@@ -143,10 +143,12 @@ pub fn runs(jobs: &[Value], now_ms: u64) -> Vec<Value> {
         let mut ids: Vec<u64> = rows.iter().filter_map(|j| n(j, "job_id")).collect();
         ids.sort_unstable();
         ids.dedup();
-        let first = rows[0];
+        // (The run's own: a job of a workflow it calls is named "caller / job" and comes from that workflow's file;
+        // else the first queued. Never which the list happened to give first.)
+        let first = rows.iter().min_by_key(|j| (j["name"].as_str().is_some_and(|n| n.contains(" / ")), n(j, "at_ms"), n(j, "job_id"))).copied().unwrap_or(rows[0]);
         let link = if first["provider"] == "local" { String::new() } else if first["provider"] == "gitlab" { format!("{}/{}/-/pipelines/{}", first["gitlab_url"].as_str().unwrap_or("https://gitlab.com"), k.0, k.1) }
             else { format!("{}/{}/actions/runs/{}{}", first["github_web"].as_str().unwrap_or("https://github.com"), k.0, k.1, if k.2 > 1 { format!("/attempts/{}", k.2) } else { String::new() }) };
-        json!({ "id": k.1, "attempt": Some(k.2).filter(|a| *a > 0), "repo": k.0, "workflow": first["workflow"].as_str().filter(|w| !w.is_empty()), "branch": first["branch"].as_str().filter(|b| !b.is_empty()),
+        json!({ "id": k.1, "attempt": Some(k.2).filter(|a| *a > 0), "repo": k.0, "workflow": first["workflow"].as_str().filter(|w| !w.is_empty()), "workflow_name": first["workflow_name"].as_str().filter(|w| !w.is_empty()), "branch": first["branch"].as_str().filter(|b| !b.is_empty()),
             "code_host": first["provider"].as_str().filter(|p| !p.is_empty()).unwrap_or("github"), "status": status, "jobs": ids.len(), "job_ids": ids, "created_at": at(Some(first_at)),
             "duration_ms": took, "cost_usd": Some(usd).filter(|c| *c > 0.0), "last": last, "link": link })
     }).collect();
@@ -162,6 +164,19 @@ mod tests {
 
     fn job(id: u64, run: u64, state: &str, conclusion: Option<&str>) -> Value {
         json!({ "job_id": id, "run_id": run, "repo": "acme/app", "name": format!("job {id}"), "workflow": "CI", "state": state, "conclusion": conclusion, "at_ms": T + id, "installation_id": 42, "cloud": "aws", "seen_in_progress": true })
+    }
+
+    /// A run that calls another workflow goes by its own, whichever job a list gives first: not the called one's
+    /// (its jobs named "caller / job"), and of its own the first queued.
+    #[test]
+    fn a_run_goes_by_its_own_workflow_not_one_it_calls() {
+        let mut called = job(3, 1, "done", Some("success"));
+        (called["name"], called["workflow"], called["at_ms"]) = ("build / compile".into(), ".github/workflows/build.yml".into(), T.into());
+        let mut own = job(2, 1, "done", Some("success"));
+        own["workflow"] = ".github/workflows/ci.yml".into();
+        let mut later = job(1, 1, "done", Some("success"));
+        (later["workflow"], later["at_ms"]) = ("other.yml".into(), (T + 9).into());
+        assert_eq!(runs(&[called, later, own], T)[0]["workflow"], ".github/workflows/ci.yml");
     }
 
     #[test]

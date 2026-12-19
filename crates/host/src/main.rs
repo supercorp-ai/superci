@@ -1146,15 +1146,14 @@ fn serve(args: &Args) -> Result<()> {
         // when another runs a newer. A failed update backs off for an hour. It must not cause a downgrade to another CI.
         tried.retain(|_, at| at.elapsed() <= retry());
         if let (Some(version), Some(exe)) = (newest(versions.iter()).filter(|v| !tried.contains_key(*v)).cloned(), exe.as_ref()) {
+            // (The app's Update Now, `app-update-once`, goes past the hour's backoff.)
             #[cfg(target_os = "macos")]
-            if version == env!("CARGO_PKG_VERSION") && vms.quiet() && vms.running.is_empty()
-                && menu_check.is_none_or(|t| t.elapsed() >= retry()) {
+            if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|home| {
+                version == env!("CARGO_PKG_VERSION") && vms.quiet() && vms.running.is_empty() && menu_task.as_ref().is_none_or(|t| t.is_finished())
+                    && (menu_check.is_none_or(|t| t.elapsed() >= retry()) || app_update::asked_once(&home.join(".superci")))
+            }) {
                 menu_check = Some(std::time::Instant::now());
-                if let Some(app) = app_update::Installation::find(exe, &folder) {
-                    menu_task = Some(std::thread::spawn(move || {
-                        if let Err(e) = app.update() { println!("SuperCI for Mac could not update: {e}") }
-                    }));
-                }
+                menu_task = app_update::attempt(exe, &folder, &home, std::path::Path::new("/Applications"), env!("CARGO_PKG_VERSION"));
             }
             #[cfg(target_os = "macos")]
             let menu_ready = menu_task.as_ref().is_none_or(|t| t.is_finished());

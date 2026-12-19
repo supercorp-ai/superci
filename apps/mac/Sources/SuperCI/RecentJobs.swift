@@ -119,65 +119,89 @@ struct RecentJob: Identifiable {
     }
 }
 
-struct RecentJobsView: View {
-    @State private var jobs: [RecentJob] = []
+/// Recent jobs: those running here, then the latest finished ones the host kept logs of, to search and open.
+struct RecentJobsPage: View {
+    @ObservedObject var model: MenuModel
+    @ObservedObject var w: WindowModel
+    @Kept private var find = ""
     private let folder = hostFolder.appendingPathComponent("logs")
 
     var body: some View {
-        VStack(spacing: 0) {
-            if jobs.isEmpty {
-                ContentUnavailableView("No recent jobs", systemImage: "clock",
-                    description: Text("Jobs appear here when the runner records them on this Mac."))
-            } else {
-                List(jobs) { job in
-                    HStack(spacing: 12) {
-                        Image(systemName: job.result.icon).foregroundStyle(job.result.color)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(job.name).fontWeight(.medium).lineLimit(1).help(job.name)
-                            if let source = job.source, let run = job.run {
-                                Link(source, destination: run).lineLimit(1).font(.caption).help("Open run on GitHub")
-                            }
-                            if let allocation = job.allocation {
-                                Text(allocation).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Text(job.started.formatted(date: .abbreviated, time: .standard))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 4) {
-                            Text(job.result.rawValue)
-                            if let n = job.seconds {
-                                Text(n < 60 ? "\(n)s" : "\(n / 60)m \(n % 60)s").monospacedDigit()
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        Button("Show Log", systemImage: "doc.text") { NSWorkspace.shared.open(job.id) }
-                            .labelStyle(.iconOnly).buttonStyle(.borderless).help("Show log")
-                    }.padding(.vertical, 6)
+        PageFrame(title: "Recent jobs") {
+            Button { NSWorkspace.shared.open(folder) } label: { Label("Show logs", systemImage: "folder") }
+                .buttonStyle(SoftButton()).disabled(!FileManager.default.fileExists(atPath: folder.path))
+        } content: {
+            HStack(alignment: .firstTextBaseline) {
+                Text("\(w.jobs.compactMap(\.seconds).reduce(0, +) / 60) min").font(.system(size: 14, weight: .semibold)) + Text(" on this Mac").foregroundColor(.secondary)
+                Spacer()
+                let estimate = w.jobs.compactMap(\.githubEstimate).reduce(0, +)
+                if estimate > 0 {
+                    HStack(spacing: 5) {
+                        Text("Up to \(estimate.formatted(.currency(code: "USD").precision(.fractionLength(3)))) on GitHub")
+                        Image(systemName: "info.circle").foregroundStyle(.secondary)
+                    }.help("Private Linux jobs at GitHub's standard 2-CPU arm64 rate, $0.005 a minute. Included minutes may make it nothing.")
+                }
+            }.padding(.bottom, 12)
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search jobs, repositories or results", text: $find).textFieldStyle(.plain)
+            }
+            .padding(.horizontal, 10).frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.card))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.line))
+            .padding(.bottom, 6)
+            let running = (model.fresh ? model.status?.running ?? [] : []).filter { matches([$0.title ?? $0.name, $0.repo ?? "", "running"]) }
+            let done = w.jobs.filter { matches([$0.name, $0.source ?? "", $0.result.rawValue]) }
+            if running.isEmpty && done.isEmpty {
+                VStack(spacing: 6) {
+                    Image(systemName: "play.circle").font(.system(size: 22)).foregroundStyle(.secondary)
+                    Text(find.isEmpty ? "No recent jobs" : "No jobs match").font(.system(size: 13, weight: .semibold))
+                    Text(find.isEmpty ? "Jobs show here once this Mac runs them." : "Try other words.").foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity).padding(.vertical, 50)
+            }
+            TimelineView(.periodic(from: .now, by: 1)) { t in
+                VStack(spacing: 0) {
+                    ForEach(Array(running.enumerated()), id: \.offset) { _, j in
+                        row(icon: AnyView(Spinner()), title: j.title?.isEmpty == false ? j.title! : j.name, sub: j.repo ?? "", os: j.os == "macos" ? "macOS" : "Linux",
+                            time: j.started_ms.map { since($0, now: t.date) } ?? "", when: "Running", run: nil, log: nil)
+                        Divider()
+                    }
+                    ForEach(done) { job in
+                        row(icon: AnyView(ResultMark(result: job.result)), title: job.name, sub: job.source ?? job.allocation ?? "", os: "",
+                            time: job.seconds.map(took) ?? "—", when: job.result == .unknown ? job.result.rawValue : RelativeDateTimeFormatter().localizedString(for: job.started, relativeTo: t.date), run: job.run, log: job.id)
+                        Divider()
+                    }
                 }
             }
-            Divider()
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(jobs.count) jobs · \(jobs.compactMap(\.seconds).reduce(0, +) / 60) min on this Mac · Last 20 VM logs")
-                    let estimate = jobs.compactMap(\.githubEstimate).reduce(0, +)
-                    if estimate > 0 {
-                        Text("Private Linux jobs · up to \(estimate.formatted(.currency(code: "USD").precision(.fractionLength(3)))) at GitHub rates")
-                            .help("Same runtime on standard 2-CPU arm64 at $0.005/min. Included minutes may make savings zero.")
-                    }
-                }.foregroundStyle(.secondary).font(.caption)
-                Spacer()
-                Button("Show Logs") { NSWorkspace.shared.open(folder) }
-                    .disabled(!FileManager.default.fileExists(atPath: folder.path))
-            }.padding().background(.bar)
         }
-        .frame(width: 540, height: 420)
-        .onAppear { reload() }
-        .onReceive(Timer.publish(every: 10, on: .main, in: .common).autoconnect()) { _ in reload() }
     }
 
-    private func reload() {
-        let folder = folder
-        Task { jobs = await Task.detached(priority: .utility) { RecentJob.read(from: folder) }.value }
+    private func matches(_ words: [String]) -> Bool {
+        let q = find.trimmingCharacters(in: .whitespaces)
+        return q.isEmpty || words.contains { $0.localizedCaseInsensitiveContains(q) }
+    }
+
+    /// A job: its mark, name and where from; its time and when; its log a press away, its GitHub run beside it.
+    func row(icon: AnyView, title: String, sub: String, os: String, time: String, when: String, run: URL?, log: URL?) -> some View {
+        HStack(spacing: 11) {
+            icon.frame(width: 16)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1).help(title)
+                Text(sub).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 10)
+            if !os.isEmpty { Text(os).font(.system(size: 12)).foregroundStyle(.secondary) }
+            if let run {
+                Button { NSWorkspace.shared.open(run) } label: { Image(systemName: "arrow.up.right.square") }.buttonStyle(.plain).foregroundStyle(.secondary).help("Open its run on GitHub")
+            }
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(time).font(.system(size: 12.5, weight: .semibold)).monospacedDigit()
+                Text(when).font(.system(size: 11.5)).foregroundStyle(.secondary)
+            }.frame(minWidth: 70, alignment: .trailing)
+            Image(systemName: "arrow.right").font(.system(size: 11)).foregroundStyle(.secondary).opacity(log == nil ? 0 : 1)
+        }
+        .padding(.vertical, 9).contentShape(Rectangle())
+        .onTapGesture { if let log { NSWorkspace.shared.open(log) } }
+        .help(log == nil ? "" : "Show its log")
     }
 }

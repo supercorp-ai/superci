@@ -2,29 +2,15 @@ Modal did not answer (acme-two: Modal AuthTokenGet: the test kit's Modal has no 
 What is there is not shown; it is asked again on the next page.
 Modal did not answer (acmeorg: Modal AuthTokenGet: the test kit's Modal has no answer for it).
 What is there is not shown; it is asked again on the next page.
-Settings Name What your CI is called.
+Settings General Access Cache Workspaces Workspace Name What your CI is called.
 SuperCI Change Labels What workflows name in runs-on .
 superci Change Labels A workflow may name any of them in runs-on .
 superci Add Name Shown in the dashboard and on GitHub.
-Save Limits For every queue Largest machine 32 CPUs · a label asking for more is refused Change Largest machine CPUs No queue's machine goes past it.
+Save Default machine What superci runs on in standard , and anything a label leaves out.
+Each queue can set its own.
+Each provider's standard size x64 Linux spot Change Default machine For runs-on: superci , and any part a label leaves out.
+CPU Provider's standard 2 4 8 16 32 64 Memory 4 GB per CPU 4 GB 8 GB 16 GB 32 GB 64 GB 128 GB 256 GB Disk Provider's standard 30 GB 60 GB 100 GB 200 GB 500 GB Disk speed (AWS) By machine size Standard, 125 MiB/s 250 MiB/s 500 MiB/s 1,000 MiB/s Architecture x64 arm64 System Linux Windows Ubuntu As ubuntu-latest 26.04 (Docker 29) 24.04 (Docker 28) Region (AWS) Any US East (N.
+Virginia) (us-east-1) No spot machines Runs on AWS aws-acme modal-acme-two cf-globex Modal aws-acme-on-demand Cancel Save Limits For every queue Largest machine 32 CPUs · a label asking for more is refused Change Largest machine CPUs No queue's machine goes past it.
 Cancel Save Longest job 6 hours · its machine is ended after this Change Longest job hours Cloudflare allows 6 hours, Modal 24.
 A queue can set less.
-Cancel Save Cache In your AWS account On.
-Jobs on AWS keep GitHub's cache in a bucket of yours, in their region.
-Turn off Each repository Up to 25 GB · the least recently used go first Change Each repository GB About $0.023 a GB a month in S3.
-Cancel Save Unused for 7 days · then an entry goes Change Unused for days One saved 30 days ago is saved anew.
-Cancel Save Docker images On.
-A job's next run reads the images it pulled from your bucket instead of the internet (Ubuntu 26.04 machines).
-Turn off Kept now Nothing kept yet.
-Secrets For runs from a computer.
-Jobs GitHub sends get GitHub's own.
-Add None kept A run from a computer gets the secrets its workflow names.
-One not kept is empty, as on GitHub.
-Add a secret Kept with your control plane's provider, never shown again.
-Name Value Where it may be used Repository Branch Workflow Environment Add Keys Who reaches this CI: each device's key, and read and run keys made for coding agents and scripts.
-Anyone signed in to its provider can add their own.
-THIS COMPUTER Device key · made N seconds ago · last used N seconds ago This device A device Device key · made N seconds ago · last used N seconds ago Remove agent Run key: reads and starts runs from a computer · N more days Remove Workspace Its id: what --workspace takes in commands.
-default Change This device Signed in: AWS account 111111111111, AWS account 222222222222, Modal workspace acme-two, Modal workspace acmeorg.
-Signing out removes this workspace's sign-ins from it; your runners keep working.
-Sign out Workspace id What --workspace takes in commands.
-Save D default AWS · 111111111111 · us-east-1 New workspace…
+Cancel Save D default AWS · 111111111111 · us-east-1 New workspace…

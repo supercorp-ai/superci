@@ -447,12 +447,11 @@ impl Net {
         let (go, gone) = channel::<()>();
         let (w, e) = (stream.clone(), self.events.clone());
         thread::spawn(move || {
-            for piece in writes {
-                match piece {
-                    Some(b) => { let _ = (&*w).write_all(&b); let _ = e.send(Event::Wrote(key)); }
-                    None => { let _ = w.shutdown(Shutdown::Write); }
-                }
-            }
+            // (Each write in turn until the sender goes; none, when it goes first.)
+            writes.into_iter().for_each(|piece| match piece {
+                Some(b) => { let _ = (&*w).write_all(&b); let _ = e.send(Event::Wrote(key)); }
+                None => { let _ = w.shutdown(Shutdown::Write); }
+            });
         });
         let (r, e) = (stream.clone(), self.events.clone());
         thread::spawn(move || {

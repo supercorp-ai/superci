@@ -205,7 +205,7 @@ fn a_ci_found_as_the_aws_sign_in_ends_is_listed_without_asking_aws_about_it() {
     aws_due(&home, "superci-refresh-short-for-tests");
     let (_child, link) = common::dashboard(&home);
     // (Not named: what it is called was not read.)
-    until("the other CI listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("A CI (otherci000001)"));
+    until("the other CI listed", || common::words(&common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1).contains("A CI (otherci000001)"));
     assert!(served.aws.asked.lock().unwrap().iter().all(|a| !a["asked"].as_str().unwrap_or_default().contains("otherci000001/NAME")));
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -267,8 +267,8 @@ fn after_a_move_ends_deleting_the_old_control_plane_is_weighed_as_any_other() {
     let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_MOVE_PAUSE_MS", "50")]);
     until("both listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains(&new.url));
     let (status, to, said) = common::post(&link, "/plane/move", &[("plane", "testplane0002")]);
-    assert!(status == 303 && to == "/?p=planes", "{status} {to} {}", common::words(&said));
-    until("the move ended", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("send their jobs there now"));
+    assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
+    until("the move ended", || common::words(&common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1).contains("send their jobs there now"));
     for id in [93u64, 94] {
         served.store.0.lock().unwrap().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 9, "repo": "acme/app", "state": "running", "cloud": "", "provider": "local",
             "at_ms": served.now_ms() - 60_000, "installation_id": 0, "seen_in_progress": true }).to_string());

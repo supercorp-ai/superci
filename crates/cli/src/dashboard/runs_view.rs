@@ -1,0 +1,254 @@
+//! Runs as the new design lists them: a row per run (its workflow, repository, branch, its jobs and how they stand,
+//! where they ran, how long, what it cost, when), each opening in place on its jobs along one time axis: how long
+//! each waited for a machine and how long it ran. The run's own page is a button away.
+
+use super::*;
+use superci_core::icons::icon;
+
+/// How many of a run's jobs its row shows when opened, past which the ones that need a look come first.
+const SHOWN: usize = 8;
+/// Of a big run, how many.
+const SAMPLE: usize = 5;
+
+/// A job's state as an icon: passed, failed, running, waiting, or neither.
+pub(super) fn state_icon(kind: &str) -> String {
+    let (name, class) = match kind { "good" => ("CheckCircle", "good"), "bad" => ("XCircle", "bad"), "accent" => ("Spinner", "run"), "open" => ("Clock", "wait"), _ => ("MinusCircle", "none") };
+    // (Named for a screen reader: the icon alone says how it stands.)
+    let said = match kind { "good" => "Passed", "bad" => "Failed", "accent" => "Running", "open" => "Waiting", _ => "Ended" };
+    icon(name, name != "Spinner").replacen(r#"class="ph""#, &format!(r#"class="ph st {class}" role="img" aria-label="{said}""#), 1).replacen(r#" aria-hidden="true""#, "", 1)
+}
+
+/// Where a job ran, by name: "AWS spot", "Cloudflare", "Blacksmith", the computer's name. Nothing: it ran nowhere yet.
+pub(super) fn ran_on(j: &serde_json::Value) -> (String, String) {
+    let cloud = j["cloud"].as_str().unwrap_or_default();
+    let name = match cloud {
+        "" => return (String::new(), String::new()),
+        "aws" if j["on_demand"] == true => "AWS on-demand".to_string(),
+        "aws" => "AWS spot".to_string(),
+        "machine" | "computers" => j["computer"].as_str().filter(|c| !c.is_empty()).unwrap_or("Your computer").to_string(),
+        c if CLOUD_NAMES.iter().any(|(k, _)| *k == c) => cloud_name(c).to_string(),
+        c => provider_name(c).to_string(),
+    };
+    (cloud.to_string(), name)
+}
+
+/// A provider's mark, square and small.
+fn mark(cloud: &str, size: u32) -> String { format!(r#"<span class="pm">{}</span>"#, logo(cloud, size)) }
+
+/// Where a run's jobs ran: one by name, a few as marks, many as marks with how many on each.
+fn providers(jobs: &[&serde_json::Value]) -> String {
+    let mut by: Vec<(String, String, usize)> = vec![];
+    for j in jobs.iter().filter(|j| j["started_ms"].is_u64()) {
+        let (cloud, name) = ran_on(j);
+        if cloud.is_empty() { continue }
+        match by.iter_mut().find(|b| b.1 == name) { Some(b) => b.2 += 1, None => by.push((cloud, name, 1)) }
+    }
+    let said = by.iter().map(|(_, name, n)| format!("{name}: {n}")).collect::<Vec<_>>().join(", ");
+    let inner = match by.len() {
+        0 => {
+            let waiting = jobs.iter().any(|j| ["waiting", "launching", "launched", ""].contains(&j["state"].as_str().unwrap_or_default()));
+            return format!(r#"<span class="faint">{}</span>"#, if waiting { "Pending" } else { "—" })
+        }
+        1 => format!(r#"{}<span class="one">{}</span>"#, mark(&by[0].0, 20), esc(&by[0].1)),
+        n if n <= 3 && jobs.len() <= 3 => by.iter().map(|(c, _, _)| mark(c, 20)).collect(),
+        n if n <= 3 => by.iter().map(|(c, _, k)| format!(r#"<span class="pn">{}<span>{k}</span></span>"#, mark(c, 20))).collect(),
+        n => format!(r#"{}<span class="pn more">{n} providers</span>"#, by.iter().take(2).map(|(c, _, _)| mark(c, 20)).collect::<String>()),
+    };
+    format!(r#"<span class="provs" title="{}">{inner}</span>"#, esc(&said))
+}
+
+/// A run's jobs as small bars, coloured by how they stand (at most a dozen; a big run one bar per kind, as wide as its share).
+fn checks(jobs: &[&serde_json::Value]) -> String {
+    let kinds: Vec<&str> = jobs.iter().map(|j| job_ended(j).0).collect();
+    let class = |k: &str| match k { "good" => "good", "bad" => "bad", "accent" => "run", "open" => "wait", _ => "none" };
+    let bars = if kinds.len() <= 12 {
+        let mut sorted = kinds.clone();
+        sorted.sort_by_key(|k| match *k { "good" => 0, "accent" => 1, "open" => 2, "bad" => 3, _ => 4 });
+        sorted.iter().map(|k| format!(r#"<i class="{}"></i>"#, class(k))).collect::<String>()
+    } else {
+        ["good", "accent", "open", "bad", ""].iter().filter_map(|k| { let n = kinds.iter().filter(|x| *x == k).count(); (n > 0).then(|| format!(r#"<i class="{}" style="flex:{n}"></i>"#, class(k))) }).collect()
+    };
+    format!(r#"<span class="jobs-n"><span>{}</span><span class="jchecks">{bars}</span></span>"#, jobs.len())
+}
+
+/// The jobs of a run, by its `job_ids`.
+pub(super) fn jobs_of<'a>(r: &serde_json::Value, jobs: &'a [serde_json::Value]) -> Vec<&'a serde_json::Value> {
+    let ids: Vec<u64> = r["job_ids"].as_array().map(|a| a.iter().filter_map(|i| i.as_u64()).collect()).unwrap_or_default();
+    let attempt = r["attempt"].as_u64();
+    let mut of: Vec<&serde_json::Value> = jobs.iter().filter(|j| j["repo"] == r["repo"] && j["run_id"] == r["id"] && (attempt.is_none() || j["attempt"].as_u64() == attempt) && j["job_id"].as_u64().is_some_and(|i| ids.contains(&i))).collect();
+    // (A job seen twice, as the latest list may give it: once.)
+    let mut seen = HashSet::new();
+    of.retain(|j| seen.insert(j["job_id"].as_u64()));
+    of.sort_by_key(|j| j["at_ms"].as_u64().unwrap_or_default());
+    of
+}
+
+/// A run's jobs along one time axis from its first job queued: each job's wait for a machine hatched, its run solid.
+pub(super) fn timeline(jobs: &[&serde_json::Value], total: usize, open_run: &str) -> String {
+    let now = now_ms();
+    let start = jobs.iter().filter_map(|j| j["at_ms"].as_u64()).min().unwrap_or(now);
+    let end = jobs.iter().map(|j| j["ended_ms"].as_u64().unwrap_or(now)).max().unwrap_or(now).max(start + 1000);
+    let width = (end - start) as f64;
+    let pct = |t: u64| (t.saturating_sub(start) as f64 / width * 100.0).clamp(0.0, 100.0);
+    let rows = jobs.iter().map(|j| {
+        let (kind, word) = job_ended(j);
+        let (name, _) = job_names(j);
+        let (cloud, prov) = ran_on(j);
+        let at = j["at_ms"].as_u64().unwrap_or(start);
+        let started = j["started_ms"].as_u64();
+        let stop = j["ended_ms"].as_u64().unwrap_or(now);
+        let wait_ms = started.unwrap_or(stop.min(now)).saturating_sub(at);
+        let run_ms = started.map(|s| stop.saturating_sub(s));
+        let class = match kind { "bad" => " failed", "" => " quiet", _ => "" };
+        let bar = format!(r#"<span class="track{class}" style="margin-left:{:.2}%;width:{:.2}%"><i style="flex:{}"></i>{}</span>"#,
+            pct(at), (pct(stop.max(at)) - pct(at)).max(0.4), wait_ms.max(1), run_ms.map(|r| format!(r#"<b style="flex:{}"></b>"#, r.max(1))).unwrap_or_default());
+        let provider = if cloud.is_empty() { r#"<span class="faint">—</span>"#.to_string() } else { format!(r#"{}<span>{}</span>"#, mark(&cloud, 18), esc(&prov)) };
+        let cost = job_cost(j).filter(|c| *c > 0.0).map(usd_fine).unwrap_or_else(|| if run_ms.is_some() { "$0.00".into() } else { String::new() });
+        format!(r#"<a class="tl-row" href="{}" title="{word}"><span class="tl-job">{}<span>{}</span></span><span class="tl-prov">{provider}</span><span class="fig">{}</span><span class="fig">{}</span><span class="tl-bar">{bar}</span><span class="fig">{cost}</span></a>"#,
+            esc(&job_page_link(j)), state_icon(kind), esc(&name), span(wait_ms), run_ms.map(span).unwrap_or_else(|| "—".into()))
+    }).collect::<String>();
+    let head = format!(r#"<div class="tl-row tl-head"><span>Job</span><span>Provider</span><span class="fig"><i class="wait-key"></i>Wait</span><span class="fig">Run</span><span class="tl-scale"><span>0s</span><span>{}</span><span>{}</span></span><span class="fig">Est. cost</span></div>"#, span((end - start) / 2), span(end - start));
+    // What the first failed job said, with its log a click away.
+    let failed = jobs.iter().find(|j| job_ended(j).0 == "bad");
+    let note = failed.map(|j| { let why = plain_reason(j); format!(r#"<span class="tl-note bad">{}<a class="button secondary xs" href="{}">{}Open job</a></span>"#,
+        if why.is_empty() { String::new() } else { format!("<span>{}</span>", esc(&why)) }, esc(&job_page_link(j)), icon("TerminalWindow", false)) }).unwrap_or_default();
+    let more = if total > jobs.len() { format!(r#"<span class="tl-note">{} of {total} jobs: the ones to look at first</span>"#, jobs.len()) } else { String::new() };
+    format!(r#"<div class="tl">{head}{rows}</div><div class="tl-foot">{note}{more}<a class="button secondary xs" href="{}">Open run{}</a></div>"#, esc(open_run), icon("ArrowUpRight", false))
+}
+
+/// Of a big run, the jobs its row shows first: failed, then running and waiting, then the longest.
+fn sample<'a>(jobs: &[&'a serde_json::Value]) -> Vec<&'a serde_json::Value> {
+    if jobs.len() <= SHOWN { return jobs.to_vec() }
+    let mut picked: Vec<&serde_json::Value> = jobs.to_vec();
+    let took = |j: &serde_json::Value| j["ended_ms"].as_u64().unwrap_or(now_ms()).saturating_sub(j["at_ms"].as_u64().unwrap_or_default());
+    picked.sort_by_key(|j| (match job_ended(j).0 { "bad" => 0, "accent" => 1, "open" => 2, _ => 3 }, std::cmp::Reverse(took(j))));
+    picked.truncate(SAMPLE);
+    picked.sort_by_key(|j| j["at_ms"].as_u64().unwrap_or_default());
+    picked
+}
+
+/// Runs as rows, each opening in place on its jobs (kept open when the page is drawn again).
+pub(super) fn run_list(runs: &[serde_json::Value], jobs: &[serde_json::Value]) -> String {
+    let rows = runs.iter().map(|r| {
+        let (kind, word) = run_state(r);
+        // (Its tooltip says which job ended it last, and how long that one waited, where the run says so.)
+        let word = match super::run_last(r) { l if l.is_empty() => word.to_string(), l => format!("{word} · {l}") };
+        let of = jobs_of(r, jobs);
+        let repo = r["repo"].as_str().unwrap_or_default();
+        let host = if r["code_host"] == "local" { format!(r#"<span class="host-mark">{}</span>"#, superci_core::icons::icon("TerminalWindow", false)) } else if r["code_host"] == "gitlab" { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("gitlab", 14)) } else { format!(r#"<span class="host-mark">{}</span>"#, crate::logos::bare("github", 14)) };
+        let (title, _) = run_names(r);
+        let again = r["attempt"].as_u64().filter(|a| *a > 1).map(|a| format!(r#"<span class="faint">attempt {a}</span>"#)).unwrap_or_default();
+        let branch = r["branch"].as_str().map(|b| format!(r#"{}<span>{}</span>"#, icon("GitBranch", false), esc(b))).unwrap_or_default();
+        let id = format!("run-{}-{}-{}", repo.replace('/', "-"), r["id"].as_u64().unwrap_or_default(), r["attempt"].as_u64().unwrap_or(0));
+        let open = if of.is_empty() { String::new() } else { format!(r#"<div class="rec-open">{}</div>"#, timeline(&sample(&of), of.len(), &run_page_link(r))) };
+        format!(r#"<details class="rec" id="{}" data-fold data-st="{kind}" data-find="{}"><summary class="rec-row" title="{}"><span class="c-wf">{}<strong>{}</strong>{again}</span><span class="c-repo">{host}<span>{}</span></span><span class="c-br">{branch}</span><span class="c-jobs">{}</span><span class="c-prov">{}</span><span class="fig c-dur">{}</span><span class="fig c-cost">{}</span><span class="fig faint c-queued">{}</span></summary>{open}</details>"#,
+            esc(&id), esc(&format!("{title} {repo} {} {}", r["branch"].as_str().unwrap_or_default(), of.iter().map(|j| j["name"].as_str().unwrap_or_default()).collect::<Vec<_>>().join(" ")).to_lowercase()), esc(&word), state_icon(kind), esc(&title), esc(repo), if of.is_empty() { format!(r#"<span class="jobs-n"><span>{}</span></span>"#, r["jobs"].as_u64().unwrap_or_default()) } else { checks(&of) }, providers(&of),
+            r["duration_ms"].as_u64().map(span).unwrap_or_default(), r["cost_usd"].as_f64().map(usd_fine).unwrap_or_else(|| "—".into()), ago(time_ms(&r["created_at"])))
+    }).collect::<String>();
+    format!(r#"<div class="rt"><div class="rt-head"><span>Workflow</span><span class="c-repo">Repository</span><span class="c-br">Branch</span><span class="c-jobs">Jobs</span><span class="c-prov">Providers</span><span class="fig c-dur">Duration</span><span class="fig c-cost">Est. cost</span><span class="fig c-queued">Queued</span></div>{rows}<p class="rt-none faint" hidden>No runs match.</p></div>"#)
+}
+
+/// A moment, as the reader's clock says it (the page puts it in their time; until then, UTC).
+pub(super) fn clock(ms: u64, with_day: bool) -> String {
+    let s = (ms / 1000) % 86_400;
+    format!(r#"<time data-ms="{ms}"{}>{:02}:{:02}:{:02}</time>"#, if with_day { r#" data-day="1""# } else { "" }, s / 3600, s / 60 % 60, s % 60)
+}
+
+/// Four figures in a row, ruled apart: a run's or a job's.
+pub(super) fn stats(items: &[(&str, String)]) -> String {
+    let cells = items.iter().map(|(name, value)| format!(r#"<div class="stat"><span>{name}</span><strong>{value}</strong></div>"#)).collect::<String>();
+    format!(r#"<div class="stats">{cells}</div>"#)
+}
+
+/// A job opened in place under its row: where it went and why, then how it ran (its wait and run against each other,
+/// and when it was queued, began and ended). Its page is the button beside the row.
+pub(super) fn preview(j: &serde_json::Value) -> String {
+    let now = now_ms();
+    let (kind, word) = job_ended(j);
+    let (cloud, prov) = ran_on(j);
+    let at = j["at_ms"].as_u64().unwrap_or(now);
+    let started = j["started_ms"].as_u64();
+    let ended = j["ended_ms"].as_u64();
+    let stop = ended.unwrap_or(now);
+    let wait_ms = started.unwrap_or(stop).saturating_sub(at);
+    let run_ms = started.map(|s| stop.saturating_sub(s));
+    let mut why: Vec<String> = vec![];
+    if let Some(q) = j["queue"].as_str().filter(|q| !q.is_empty()) { why.push(format!(r#"{}<span>Queue <strong>{}</strong></span>"#, icon("Stack", false), esc(q))) }
+    if let Some(said) = choice_said(j) { why.push(format!("<span>{}</span>", esc(&said))) }
+    if let Some((off, _)) = off_spot(j) { why.push(format!("<span>{}</span>", esc(&off))) }
+    let reason = plain_reason(j);
+    if !reason.is_empty() && (kind == "bad" || kind == "open") { why.push(format!(r#"<span class="{}">{}</span>"#, if kind == "bad" { "bad-text" } else { "" }, esc(&reason))) }
+    let machine = runner_text(j).1;
+    let machine = if machine == prov || machine == cloud_name(&cloud) { String::new() } else { machine };
+    let placed = if cloud.is_empty() { r#"<p class="faint">No machine yet.</p>"#.to_string() } else {
+        format!(r#"<div class="pv-pick">{}<strong>{}</strong><span class="faint">{}</span></div>"#, mark(&cloud, 18), esc(&prov), esc(&machine))
+    };
+    let lines = why.iter().map(|w| format!(r#"<div class="pv-line">{w}</div>"#)).collect::<String>();
+    let total = wait_ms + run_ms.unwrap_or(0);
+    let bar = format!(r#"<span class="track wide{}"><i style="flex:{}"></i>{}</span>"#, match kind { "bad" => " failed", "" => " quiet", _ => "" }, wait_ms.max(1), run_ms.map(|r| format!(r#"<b style="flex:{}"></b>"#, r.max(1))).unwrap_or_default());
+    let times = [("Queued", Some(clock(at, false))), ("Started", started.map(|s| clock(s, false))), ("Ended", ended.map(|e| clock(e, false))), ("Est. cost", job_cost(j).map(usd_fine))]
+        .iter().map(|(k, v)| format!(r#"<div><span>{k}</span><strong>{}</strong></div>"#, v.clone().unwrap_or_else(|| "—".into()))).collect::<String>();
+    format!(r#"<div class="pv"><div class="pv-side"><div class="pv-title">{}<strong>Placement</strong></div>{placed}{lines}</div><div class="pv-side"><div class="pv-title">{}<strong>Execution</strong><span class="jt-state {kind}">{word}</span></div><div class="pv-took"><strong>{}</strong><span class="pv-legend"><span><i class="wait-key"></i>Wait {}</span><span><i class="run-key"></i>Run {}</span></span></div>{bar}<div class="pv-times">{times}</div></div></div>"#,
+        icon("SlidersHorizontal", false), icon("Timer", false), span(total), span(wait_ms), run_ms.map(span).unwrap_or_else(|| "—".into()))
+}
+
+/// A job's machine as the design says it: the machine first, then its CPUs ("m7i.large · 2 CPU", "Container ·
+/// 4 CPU"). Nothing: no machine yet.
+pub(super) fn machine_said(j: &serde_json::Value) -> String {
+    let (cloud, prov) = ran_on(j);
+    // (A computer of your own: by its name.)
+    if let Some(c) = j["computer"].as_str().filter(|c| !c.is_empty()) { return match j["cpu"].as_u64() { Some(n) => format!("{c} · {n} CPU"), None => c.to_string() } }
+    let said = runner_text(j).1;
+    let mut parts: Vec<&str> = said.split(" · ").take(2).collect();
+    // (Its type first, "m8a.xlarge · 4 CPU"; CPUs and memory stay as said, "4 CPU · 12 GB".)
+    if parts.len() == 2 && parts[0].ends_with("CPU") && !parts[1].ends_with("GB") { parts.swap(0, 1) }
+    let machine = parts.join(" · ");
+    if !(machine == prov || machine == cloud_name(&cloud) || machine.is_empty()) { return machine }
+    let cpu = j["cpu"].as_u64().map(|c| format!("{c} CPU"));
+    let kind_of = match cloud.as_str() { "cloudflare" => Some("Container"), "modal" => Some("Sandbox"), _ => None };
+    match (j["machine"].as_str().filter(|m| !m.is_empty()).or(kind_of), cpu) { (Some(m), Some(c)) => format!("{m} · {c}"), (None, Some(c)) => c, (Some(m), None) => m.to_string(), _ => String::new() }
+}
+
+/// A run's jobs on its page: a row each along one time axis, opening in place on where it went and how it ran, with
+/// its page a button away; a search over them and how many ran on each provider above.
+pub(super) fn run_jobs(jobs: &[serde_json::Value]) -> String {
+    let refs: Vec<&serde_json::Value> = jobs.iter().collect();
+    let now = now_ms();
+    let start = jobs.iter().filter_map(|j| j["at_ms"].as_u64()).min().unwrap_or(now);
+    let end = jobs.iter().map(|j| j["ended_ms"].as_u64().unwrap_or(now)).max().unwrap_or(now).max(start + 1000);
+    let width = (end - start) as f64;
+    let pct = |t: u64| (t.saturating_sub(start) as f64 / width * 100.0).clamp(0.0, 100.0);
+    let rows = jobs.iter().map(|j| {
+        let (kind, _) = job_ended(j);
+        let (name, _) = job_names(j);
+        let (cloud, prov) = ran_on(j);
+        let at = j["at_ms"].as_u64().unwrap_or(start);
+        let started = j["started_ms"].as_u64();
+        let stop = j["ended_ms"].as_u64().unwrap_or(now);
+        let wait_ms = started.unwrap_or(stop).saturating_sub(at);
+        let run_ms = started.map(|s| stop.saturating_sub(s));
+        let class = match kind { "bad" => " failed", "" => " quiet", _ => "" };
+        let bar = format!(r#"<span class="track{class}" style="margin-left:{:.2}%;width:{:.2}%"><i style="flex:{}"></i>{}</span>"#,
+            pct(at), (pct(stop.max(at)) - pct(at)).max(0.4), wait_ms.max(1), run_ms.map(|r| format!(r#"<b style="flex:{}"></b>"#, r.max(1))).unwrap_or_default());
+        let provider = if cloud.is_empty() { r#"<span class="faint">—</span>"#.to_string() } else { format!(r#"{}<span>{}</span>"#, mark(&cloud, 18), esc(&prov)) };
+        let machine = machine_said(j);
+        let machine = if machine.is_empty() { "—".to_string() } else { machine };
+        let cost = job_cost(j).filter(|c| *c > 0.0).map(usd_fine).unwrap_or_else(|| if run_ms.is_some() { "$0.00".into() } else { String::new() });
+        let id = format!("job-{}", j["job_id"].as_u64().unwrap_or_default());
+        format!(r#"<details class="jrec" id="{id}" data-fold data-find="{}"><summary class="jrow"><span class="j-name">{}<span>{}</span></span><span class="j-prov">{provider}</span><span class="j-mach faint">{}</span><span class="fig">{}</span><span class="fig">{}</span><span class="tl-bar">{bar}</span><span class="fig">{cost}</span><span class="j-open"><a class="open-job" href="{}">Open job{}</a></span></summary>{}</details>"#,
+            esc(&format!("{name} {prov} {machine}").to_lowercase()), state_icon(kind), esc(&name), esc(&machine), span(wait_ms), run_ms.map(span).unwrap_or_else(|| "—".into()), esc(&job_page_link(j)), icon("ArrowRight", false), preview(j))
+    }).collect::<String>();
+    let head = format!(r#"<div class="jrow j-head"><span>Job</span><span>Provider</span><span>Machine</span><span class="fig">{sort}Wait</span><span class="fig">{sort}Run</span><span class="tl-scale"><span>0s</span><span>{}</span><span>{}</span></span><span class="fig">Est. cost</span><span></span></div>"#, span((end - start) / 2), span(end - start), sort = icon("ArrowsDownUp", false));
+    // How many ran on each provider.
+    let mut by: Vec<(String, usize)> = vec![];
+    for j in refs.iter().filter(|j| j["started_ms"].is_u64()) { let (c, _) = ran_on(j); if c.is_empty() { continue } match by.iter_mut().find(|b| b.0 == c) { Some(b) => b.1 += 1, None => by.push((c, 1)) } }
+    let prov_rows = by.iter().map(|(c, n)| format!(r#"<span class="where-row"><span>{}{}</span><b>{n}</b></span>"#, mark(c, 18), esc(cloud_name(c)))).collect::<String>();
+    let counts = if by.is_empty() { String::new() } else { format!(r#"<details class="menu lt-menu prov-pill"><summary class="button secondary sm">{}{} {}</summary><div class="menu-pop">{prov_rows}</div></details>"#, icon("SlidersHorizontal", false), by.len(), if by.len() == 1 { "provider" } else { "providers" }) };
+    // How many stand each way, when not all alike: failed first.
+    let mut states: Vec<(&str, &str, usize)> = vec![];
+    for j in jobs { let (k, w) = job_ended(j); match states.iter_mut().find(|s| s.0 == k) { Some(s) => s.2 += 1, None => states.push((k, w, 1)) } }
+    states.sort_by_key(|s| match s.0 { "bad" => 0, "accent" => 1, "open" => 2, "good" => 3, _ => 4 });
+    let states = if states.len() < 2 { String::new() } else { states.iter().map(|(k, w, n)| format!(r#"<span class="st-count">{}{w}<b>{n}</b></span>"#, state_icon(k))).collect() };
+    let find = if !jobs.is_empty() { format!(r#"<label class="find">{}<input type="search" placeholder="Find a job" aria-label="Find a job" oninput="var q=this.value.trim().toLowerCase();document.querySelectorAll('.jrec').forEach(function(d){{d.hidden=!!q&&d.dataset.find.indexOf(q)<0}})"></label>"#, icon("MagnifyingGlass", false)) } else { String::new() };
+    format!(r#"<div class="sec-head"><h2>Jobs on SuperCI <span class="count">{}</span><span class="st-counts">{states}</span></h2><span class="sec-tools">{counts}{find}</span></div><div class="jt2">{head}{rows}</div>"#, jobs.len())
+}

@@ -123,6 +123,13 @@ struct Status: Decodable {
     let x64_image: Making?
 }
 
+extension Status {
+    /// On, nothing running, and no room for a job for a reason the host gives (not pausing: that is said apart).
+    var blocked: Bool {
+        state == "on" && (running ?? []).isEmpty && room.map { $0.linuxCount == 0 && ($0.notes ?? []).contains { !$0.hasPrefix("Paused") } } == true
+    }
+}
+
 /// `joining.json`: a join under way (its code) or refused (why), as superci-host writes it.
 struct Joining: Decodable {
     let state: String

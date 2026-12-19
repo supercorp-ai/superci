@@ -28,7 +28,7 @@ fn page_saying(link: &str, page: &str, says: &[&str]) -> (String, String) {
     loop {
         let (_, html) = common::part(link, &format!("/?p={page}&fragment=1"));
         let words = common::words(&html);
-        if words.contains("What AWS allows it") && !words.contains("Asking AWS") && says.iter().all(|s| words.contains(s)) { return (words, html) }
+        if words.contains("Spot machines") && !words.contains("Asking AWS") && says.iter().all(|s| words.contains(s)) { return (words, html) }
         assert!(std::time::Instant::now() < end, "{page}: not all of {says:?} in\n{words}");
         std::thread::sleep(std::time::Duration::from_millis(300));
     }

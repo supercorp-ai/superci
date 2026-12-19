@@ -1,0 +1,12 @@
+Modal did not answer (acme-two: Modal AuthTokenGet: the test kit's Modal has no answer for it).
+What is there is not shown; it is asked again on the next page.
+Modal did not answer (acmeorg: Modal AuthTokenGet: the test kit's Modal has no answer for it).
+What is there is not shown; it is asked again on the next page.
+Settings General Access Cache Workspaces Keys Who reaches this CI: each device's key, and read and run keys made for coding agents and scripts.
+Anyone signed in to its provider can add their own.
+THIS COMPUTER Device key · made N seconds ago · last used N seconds ago This device A device Device key · made N seconds ago · last used N seconds ago Remove agent Run key: reads and starts runs from a computer · N more days Remove Secrets For runs from a computer.
+Jobs GitHub sends get GitHub's own.
+Add None kept A run from a computer gets the secrets its workflow names.
+One not kept is empty, as on GitHub.
+Add a secret Kept with your control plane's provider, never shown again.
+Name Value Where it may be used Repository Branch Workflow Environment Add D default AWS · 111111111111 · us-east-1 New workspace…

@@ -139,7 +139,9 @@ impl Browser {
 
     /// Types `text` into the field `selector` names, what was there before taken out first.
     pub fn fill(&mut self, selector: &str, text: &str) {
-        self.eval(&format!("(() => {{ const e = document.querySelector({}); e.focus(); e.select && e.select(); }})()", json!(selector)));
+        // (Focused before typing: a field in a section still opening takes focus only once it is shown.)
+        let focus = format!("(() => {{ const e = document.querySelector({}); if (!e) return false; e.focus(); e.select && e.select(); return document.activeElement === e; }})()", json!(selector));
+        self.wait_within(&focus, Duration::from_secs(5));
         self.call("Input.dispatchKeyEvent", json!({ "type": "keyDown", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8 })).unwrap();
         self.call("Input.dispatchKeyEvent", json!({ "type": "keyUp", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8 })).unwrap();
         self.call("Input.insertText", json!({ "text": text })).unwrap();
