@@ -81,6 +81,16 @@ fn scenarios() -> Vec<Scenario> {
     // Cloudflare's location.)
     Scenario { name: "named settings", settings: { let mut o = order(&["cloudflare", "modal", "aws"]); o["named"] = json!({ "LABELS": "[\"superci\",\"acmeci\"]", "NAME": "AcmeCI", "MACHINE": "{\"cpu\":4,\"ram\":16}", "AWS_REGIONS": "[\"us-east-1\",\"us-west-2\"]", "CF_LOCATION": "weur" }); o },
         labels: vec!["superci", "acmeci", "acmeci/cpu=8", "superci/cpu=2", "acmeci/arch=arm64", "acmeci/gpu=t4"], ..Default::default() },
+    // (An order saved short of what was connected, as an older dashboard saved it: shown with the rest after it, and
+    // the jobs only those can run go there, as before; this one saves the order so.)
+    Scenario { name: "saved short", settings: order(&["cloudflare"]), labels: vec!["superci", "superci/arch=arm64", "superci/gpu=t4", "superci/cpu=8"], writes: vec![
+        json!([{ "op": "set", "path": ["routing", "max_minutes"], "value": 120 }]),
+    ], ..Default::default() },
+    // (A place taken out of the order, with AWS connected: a job only AWS can run then goes nowhere, where the last
+    // release put it on AWS all the same, its order shown with AWS in it.)
+    Scenario { name: "taken out", settings: order(&["cloudflare", "aws", "modal"]), labels: vec!["superci", "superci/arch=arm64", "superci/gpu=t4"], writes: vec![
+        json!([{ "op": "set", "path": ["routing", "order"], "value": [{ "cloud": "cloudflare" }, { "cloud": "modal" }] }]),
+    ], ..Default::default() },
     // (A CI that never set its order: what it was given at first.)
         Scenario { name: "no settings", settings: Value::Null, labels: vec!["superci", "superci/cpu=4"], computers: false, writes: vec![], ..Default::default() },
         // (Own computers, each runner's: a Linux one and a Mac that takes macOS and x64 jobs, joined, asking for work.)
@@ -778,7 +788,7 @@ fn each_row_is_asked_answered_and_kept_as_the_last_release_did_and_each_reads_wh
             let r: Value = seen.store.get("route:10").and_then(|r| serde_json::from_str(r).ok()).unwrap_or_default();
             assert!(r["state"] == "routed" && r["routes"].as_array().is_some_and(|a| a.len() == ROUTED.len()), "{}: {which}'s route did not route each job: {r}", s.name);
         }
-        for row in rows_of(&s).into_iter().filter(|r| !s.name.starts_with("route") && !s.name.contains("passe") && !faulted(&s, r)) {
+        for row in rows_of(&s).into_iter().filter(|r| !s.name.starts_with("route") && !s.name.contains("passe") && !faulted(&s, r) && !(s.name == "taken out" && r == "aws")) {
             let took = |seen: &Seen| seen.store.iter().filter(|(k, _)| k.starts_with("job:")).filter(|(_, v)| serde_json::from_str::<Value>(v).is_ok_and(|j| j["cloud"] == row || row == "aws-on-demand" && j["cloud"] == "aws" && j["on_demand"] == true)).count();
             assert!(took(&w) > 0 && took(&n) > 0, "{}: the row {row} took no job ({} in the last release, {} in this one)", s.name, took(&w), took(&n));
         }
@@ -797,6 +807,18 @@ fn each_row_is_asked_answered_and_kept_as_the_last_release_did_and_each_reads_wh
         let rollback = format!("{} · rollback", s.name);
         problems.extend(unlisted(&named(&rollback, &read, &only_answers(own)), &named(&rollback, &read, &only_answers(new_by_old)), &intended, &mut used));
         problems.extend(moved(&s, &w, &n, &intended, &mut used));
+        // (Settings written by the last release over this one's, as a dashboard of either may, or a control plane put
+        // back for a while: what this one kept there that the last release does not know is kept through it.)
+        let write = [post("/settings", Some(KEY), json!({ "changes": [{ "op": "set", "path": ["routing", "max_cpu"], "value": 32 }] }))];
+        let after = was::run_at(n.at, &s.settings, n.store.clone(), &write);
+        let record = |seen: &BTreeMap<String, String>| -> BTreeMap<String, Value> {
+            let mut out = BTreeMap::new();
+            if let Some(v) = seen.get("settings").and_then(|v| serde_json::from_str::<Value>(v).ok()) { leaves("settings", &v, &mut out) }
+            out.retain(|k, _| !["settings · version", "settings · routing.max_cpu"].contains(&k.as_str()) && !k.starts_with("settings · taken") && !k.starts_with("settings · copy"));
+            out
+        };
+        let (kept, then) = (record(&n.store), record(&after.store));
+        for (k, v) in &kept { if then.get(k) != Some(v) { problems.push(format!("plane · {} · the last release's settings write · {k}: this one kept {v}, the last release's write left {}", s.name, then.get(k).cloned().unwrap_or(Value::Null))) } }
     }
     for k in intended.keys().filter(|k| k.starts_with("plane · ") && !used.contains(*k)) { problems.push(format!("{k}: listed in intended.json, but nothing differs so")) }
     assert!(problems.is_empty(), "{} differences from the last release's control plane that intended.json does not say are meant (each: was, now; list it with why and users, or fix it):\n{}", problems.len(), problems.join("\n"));
@@ -980,6 +1002,7 @@ fn show() {
     let n = now::run(&s.settings, first_store(&s), &steps);
     for c in &n.calls { if !c["to"].as_str().unwrap_or_default().contains("amazonaws") { println!("CALL {}", c.to_string().chars().take(300).collect::<String>()) } }
     for (k, v) in &n.store { if k.starts_with("job:") { let j: Value = serde_json::from_str(v).unwrap(); println!("JOB {k} {} cloud={} machine={} computer={} on_demand={} error={}", j["label"], j["cloud"], j["machine_type"], j["computer"], j["on_demand"], j["error"]) } }
+    if let Some(v) = n.store.get("settings") { let v: Value = serde_json::from_str(v).unwrap(); println!("SETTINGS order={} known={}", v["routing"]["order"], v["routing"]["known"]) }
     if let Some(r) = n.store.get("route:10") { let r: Value = serde_json::from_str(r).unwrap(); for x in r["routes"].as_array().unwrap() { println!("ROUTE {} -> {} {}", x["asked"], x["place"], x["routed"]) } }
     for (step, a) in &n.answers { if step.contains("hosts") || step.contains("settings") || step.contains("ALARM") || std::env::var_os("ALL").is_some() { println!("ANSWER {step} {}", a.to_string().chars().take(200).collect::<String>()) } }
 }

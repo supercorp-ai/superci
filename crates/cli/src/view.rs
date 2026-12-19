@@ -145,7 +145,8 @@ impl PlaneView {
         c.dedup();
         c
     }
-    /// The places jobs go, in order: as set, then any connected since. AWS is two places: its spot machines (`aws`)
+    /// The places jobs go, in order: as set, then any connected since that it never had (the control plane writes them
+    /// into it). AWS is two places: its spot machines (`aws`)
     /// and its on-demand ones (right after, unless the order has them elsewhere).
     pub fn order(&self) -> Vec<superci_core::plane::Pool> {
         use superci_core::plane::{Pool, AWS_ON_DEMAND};
@@ -163,7 +164,8 @@ impl PlaneView {
         // (A vendor's row is in the order without being connected: its machines are reached by their labels.)
         let mut order: Vec<_> = routing.order.into_iter().filter(|p| places.contains(&p.cloud) || superci_core::vendors::vendor(&p.cloud).is_some()).collect();
         for c in places {
-            if order.iter().any(|p| p.cloud == c) { continue }
+            // (One the order had and that was taken out of it: out, as the control plane has it.)
+            if order.iter().any(|p| p.cloud == c) || routing.known.contains(&c) { continue }
             let new = Pool { regions: vec![], off: records.modal_function(&c), cloud: c.clone(), max_jobs: None, monthly_usd: None, free: None };
             match c.strip_suffix("-on-demand").or(c.strip_suffix("-functions")).and_then(|first| order.iter().position(|p| p.cloud == first)) { Some(at) => order.insert(at + 1, new), None => order.push(new) }
         }
@@ -295,6 +297,17 @@ mod tests {
 
     fn seen(status: Option<Value>) -> PlaneView {
         PlaneView { plane: Plane::Seen { url: "https://plane.example".into(), plane_id: "aaaaaaaaaaaa".into() }, online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, moved_to: None, standby: false, version: None, status }
+    }
+
+    /// The order as shown: as kept, then the places connected that it never had; one taken out of it (known to the
+    /// control plane) not put back, though still connected.
+    #[test]
+    fn the_order_shown_leaves_out_a_place_taken_out_of_it() {
+        let words = |status: Value| { let mut v = seen(Some(status)); v.aws = true; v.order().into_iter().map(|p| p.cloud).collect::<Vec<_>>() };
+        let launchers = serde_json::json!([{ "cloud": "modal", "url": "https://modal.example" }]);
+        assert_eq!(words(serde_json::json!({ "routing": { "order": [{ "cloud": "modal" }] }, "launchers": launchers })), ["modal", "aws", "aws-on-demand"]);
+        assert_eq!(words(serde_json::json!({ "routing": { "order": [{ "cloud": "modal" }], "known": ["modal", "aws", "aws-on-demand"] }, "launchers": launchers })), ["modal"]);
+        assert_eq!(words(serde_json::json!({ "routing": { "order": [{ "cloud": "modal" }], "known": ["modal", "aws"] }, "launchers": launchers })), ["modal", "aws-on-demand"]);
     }
 
     /// A release comes after its candidates, a later candidate after an earlier one, and numbers count as numbers.
