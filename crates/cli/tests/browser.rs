@@ -11544,6 +11544,13 @@ mod runs_in_browser {
         b.goto(&format!("{link}&p=routing"));
         b.wait("!!document.querySelector('main a.flow-node')");
         assert_eq!(marks(&mut b, "main a.flow-node[href*=\"p=job\"]"), "true");
+        // Search (⌘K): a job by its name, with its time beside it (jobs of one name told apart); Enter opens its page.
+        b.eval("document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true })); true");
+        b.wait("document.getElementById('search').open");
+        b.eval("const i = document.querySelector('#search input'); i.value = 'slow'; i.dispatchEvent(new Event('input', { bubbles: true })); true");
+        b.wait("(() => { const r = document.querySelector('#search .search-row.on'); return !!r && r.querySelector('strong').textContent === 'slow' && /\\d{2}:\\d{2}$/.test((r.querySelector('time') || {}).textContent || '') })()");
+        b.eval("document.querySelector('#search input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); true");
+        b.wait(&format!("location.search.includes('p=job&') && {}", shows("timeout-minutes (1)")));
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&home);

@@ -5138,7 +5138,8 @@ mark();load()})();</script>"#;
     fn sidebar(section: &str) -> String {
         use superci_core::icons::icon;
         let current = match section { "plane" | "move" => "planes", "queue" => "routing", "provider" => "providers", "gitlab" => "repos", "jobs" | "job" | "run" => "runs", s => s };
-        let link = |id: &str, label: &str, glyph: &str, after: &str| format!(r#"<a href="/?p={id}" aria-current="{}">{}<span>{label}</span>{after}</a>"#, current == id, icon(glyph, current == id));
+        // (Named also as a label: in the narrow rail only the mark shows, its name on hover.)
+        let link = |id: &str, label: &str, glyph: &str, after: &str| format!(r#"<a href="/?p={id}" aria-current="{}" aria-label="{label}">{}<span>{label}</span>{after}</a>"#, current == id, icon(glyph, current == id));
         let nav = format!(r#"<nav class="nav">{}{}{}</nav><nav class="nav second">{}{}{}{}</nav>"#, link("overview", "Overview", "SquaresFour", ""), link("runs", "Runs", "PlayCircle", ""), link("usage", "Usage", "ChartBar", ""),
             link("repos", "Repositories", "BookBookmark", ""), link("workflows", "Workflows", "TreeStructure", ""), link("routing", "Routing", "SlidersHorizontal", ""), link("providers", "Providers", "Cloud", ""));
         // At the bottom: an update for the control plane, when it needs one (filled in by the page's live part), the
@@ -6234,7 +6235,7 @@ jobs:
         // opened), that reads its log itself while the job goes on (see `log_view` and `superciLog`).
         let gl = if j["provider"] == "gitlab" { j["gitlab"].as_str().unwrap_or_default().to_string() } else { String::new() };
         let host = match j["provider"].as_str().unwrap_or_default() { "gitlab" => "gitlab", "local" => "local", _ => "github" };
-        let log = format!(r#"<section class="card log-card" data-keep="log-{id}-{gl}" data-view="/job/view?id={id}&amp;gl={gl}" data-host="{host}"><div class="card-head"><h2>Job log</h2><span class="card-sub" data-log-sub></span><div class="head-actions log-tools"><button type="button" class="button secondary sm err-btn" data-log-err hidden title="Jump to the first error">{}<span></span></button><label class="lt-find">{}<input type="search" placeholder="Search log" aria-label="Search the log" data-log-search></label><button type="button" class="button secondary sm" data-log-times>{}Times</button><a class="button secondary sm" href="/job/raw?id={id}&amp;gl={gl}">{}Raw log</a></div></div><div class="log-steps" data-log-steps>{}<span class="loading-note">Reading the log…</span></div></section>"#, superci_core::icons::icon("WarningCircle", false), superci_core::icons::icon("MagnifyingGlass", false), superci_core::icons::icon("Clock", false), superci_core::icons::icon("DownloadSimple", false), sk_rows(7, 1).replace("sk-rows", "sk-rows log-sk"));
+        let log = format!(r#"<section class="card log-card" data-keep="log-{id}-{gl}" data-view="/job/view?id={id}&amp;gl={gl}" data-host="{host}"><div class="card-head"><h2>Job log</h2><span class="card-sub" data-log-sub></span><div class="head-actions log-tools"><button type="button" class="button secondary sm err-btn" data-log-err hidden title="Jump to the first error">{}<span></span></button><label class="lt-find">{}<input type="search" placeholder="Search log" aria-label="Search the log" data-log-search></label><button type="button" class="button secondary sm" data-log-times>{}Times</button><a class="button secondary sm" href="/job/raw?id={id}&amp;gl={gl}">{}Raw log</a></div></div><div class="log-steps" data-log-steps>{}<span class="loading-note">Reading the log…</span></div></section>"#, superci_core::icons::icon("WarningCircle", false), superci_core::icons::icon("MagnifyingGlass", false), superci_core::icons::icon("Clock", false), superci_core::icons::icon("DownloadSimple", false), sk_steps());
         // (The new design: back to its run, its links; its name and how it stands, where it is from; one line of where
         // it ran and how long; its details a press away; then its log.)
         let ico = superci_core::icons::icon;
@@ -7414,6 +7415,11 @@ fn code_windows(html: &str) -> String {
     out
 }
 
+/// The log's loading: step cards as the log's own, a name and a time in each.
+fn sk_steps() -> String {
+    [46, 70, 38, 58].iter().map(|w| format!(r#"<div class="sk-step"><span class="sk" style="width:{w}%"></span><span class="sk"></span></div>"#)).collect()
+}
+
 /// Loading rows: a mark, then `cols` bars of differing widths, the last one at the end; each row a little unlike the
 /// one before, as real rows are.
 pub(crate) fn sk_rows(n: usize, cols: usize) -> String {
@@ -7435,7 +7441,7 @@ fn skeleton(section: &str, title: &str) -> String {
     let body = match section {
         "overview" => format!(r#"<div class="cards">{}</div>"#, overview_skeleton_cards()),
         "routing" => format!("{}{}", tools("wide"), rows(6, 3)),
-        "job" | "run" => format!(r#"<div class="sk-job"><span class="sk sk-h"></span><span class="sk sk-btn wide"></span><div class="sk-strip">{}</div></div>{LOADING}{}"#, r#"<span class="sk"></span>"#.repeat(5), rows(8, if section == "job" { 1 } else { 5 }).replace("sk-rows", if section == "job" { "sk-rows log-sk" } else { "sk-rows" })),
+        "job" | "run" => format!(r#"<div class="sk-job"><span class="sk sk-h"></span><span class="sk sk-btn wide"></span><div class="sk-strip">{}</div></div>{LOADING}{}"#, r#"<span class="sk"></span>"#.repeat(5), if section == "job" { format!(r#"<div class="log-steps">{}</div>"#, sk_steps()) } else { rows(8, 5) }),
         "jobs" | "runs" => format!("{}{}", tools("seg"), rows(10, 5)),
         "settings" => format!("{}{}{}", tools("seg"), sec(rows(3, 2)), sec(rows(3, 2))),
         "planes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}{}"#, sec(rows(4, 2)), sec(rows(3, 2))),
@@ -12332,7 +12338,7 @@ mod tests {
         assert!(page.contains(r#"data-st="accent""#) && page.contains(r#"title="Running""#) && page.contains(r#"<span class="faint">attempt 2</span>"#), "{page}");
         let jobs_page = d.render("jobs", &[view], None);
         assert!(jobs_page.contains(r#"href="/?p=jobs" aria-current="true">Jobs</a>"#) && jobs_page.contains(r#"<h1 class="page-title">Runs</h1>"#), "{jobs_page}");
-        assert!(Dashboard::sidebar("runs").contains(r#"<a href="/?p=runs" aria-current="true">"#) && Dashboard::sidebar("jobs").contains(r#"<a href="/?p=runs" aria-current="true">"#));
+        assert!(Dashboard::sidebar("runs").contains(r#"<a href="/?p=runs" aria-current="true" aria-label="Runs">"#) && Dashboard::sidebar("jobs").contains(r#"<a href="/?p=runs" aria-current="true" aria-label="Runs">"#));
     }
 
     #[test]
@@ -12452,6 +12458,10 @@ mod tests {
         // (Workflows in its own: its table's rows, under its tools.)
         let workflows = skeleton("workflows", "Workflows");
         assert!(workflows.contains(r#"<div class="sk-tools">"#) && workflows.contains(r#"<div class="sk-rows">"#), "{workflows}");
+        // (A job's: its log's step cards, a name and a time in each; a run's, its jobs' rows.)
+        let (job, run) = (skeleton("job", "Job"), skeleton("run", "Run"));
+        assert!(job.contains(r#"<div class="log-steps"><div class="sk-step">"#) && job.matches("sk-step").count() == 4 && !job.contains("sk-rows"), "{job}");
+        assert!(run.contains(r#"<div class="sk-rows">"#) && !run.contains("sk-step"), "{run}");
     }
 
     #[test]
@@ -12610,7 +12620,7 @@ mod tests {
         assert!(older.contains(r#"<div class="kpi-num">3</div><div class="kpi-cap">Jobs</div>"#));
         assert!(older.contains(r#"<title>an hour ago: 1 ran, 1 did not</title>"#) && older.contains(r#"<rect class="b" x="221.5" y="12.5" "#), "{older}");
         // Runs is the page in the sidebar, its Runs tab first.
-        assert!(Dashboard::sidebar("overview").contains(r#"<a href="/?p=runs" aria-current="false">"#) && Dashboard::sidebar("overview").contains("<span>Runs</span>"));
+        assert!(Dashboard::sidebar("overview").contains(r#"<a href="/?p=runs" aria-current="false" aria-label="Runs">"#) && Dashboard::sidebar("overview").contains("<span>Runs</span>"));
     }
 
     #[test]
@@ -13073,7 +13083,7 @@ mod tests {
         // Settings, below the control plane in the sidebar, signs out: nothing is left on this machine, and the page
         // says so once. (No More menu.)
         let side = Dashboard::sidebar("settings");
-        assert!(side.contains(r#"<a href="/?p=settings" aria-current="true">"#) && !side.contains("More") && side.find("Control plane") < side.find("Settings") && side.find("Settings") < side.find("Changelog"));
+        assert!(side.contains(r#"<a href="/?p=settings" aria-current="true" aria-label="Settings">"#) && !side.contains("More") && side.find("Control plane") < side.find("Settings") && side.find("Settings") < side.find("Changelog"));
         let settings = d.render("settings", &[], None);
         assert!(settings.contains("Signed in: Modal workspace acme.") && settings.contains(r#"<form method="post" action="/signout"><button class="button secondary sm">Sign out</button></form>"#), "{settings}");
         // The control plane kept from the last run is listed at once, before any cloud was asked.
