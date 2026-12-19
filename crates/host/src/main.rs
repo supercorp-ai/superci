@@ -436,7 +436,7 @@ impl Vms {
     /// Whether x64 jobs can start here now (their disk made).
     fn x64_ready(&self) -> bool { stand_in().is_some() || matches!(*self.x64.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) }
 
-    /// Why it takes no jobs, or no macOS jobs, for good (until it is started again): what its page says.
+    /// Why it takes no jobs, or no macOS jobs, till its image is made (again by itself, see `retry_due`): what its page says.
     fn notes(&self, macos_jobs: u32, x64_jobs: bool) -> Vec<String> {
         let why = |d: &Disk| match &*d.lock().unwrap_or_else(std::sync::PoisonError::into_inner) { Some(Err(e)) => Some(e.trim_end_matches('.').to_string()), _ => None };
         let mut notes = vec![];
@@ -651,6 +651,37 @@ const SHORT: &str = "Free some room";
 /// much was free then is what its words say, "N GB is free": room freed before this computer looked again counts.)
 fn room_again(image: &Disk, free: Option<u64>) -> bool {
     matches!(&*image.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Err(e)) if e.contains(SHORT) && free.unwrap_or(0) > free_said(e))
+}
+
+/// Whether an image not made is made again now: for want of room once there is more (`room_again`), else after a
+/// wait (`retry_due`).
+fn made_again(image: &Disk, free: Option<u64>, failed: &mut Option<(std::time::Instant, u32)>) -> bool { room_again(image, free) || retry_due(image, failed) }
+
+/// An image not made for another reason (the network, its registry, its VM) is made again by itself, after a wait that
+/// doubles each time it fails again (`retry_wait`): a name not looked up for a moment no longer stops a computer's jobs
+/// till it is started again, and one that cannot be made is not fetched over and over. `failed`: when this failure was
+/// first seen here, and how many came before it. Whether now.
+fn retry_due(image: &Disk, failed: &mut Option<(std::time::Instant, u32)>) -> bool {
+    let other = matches!(&*image.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Err(e)) if !e.contains(SHORT));
+    // (Made, being made, or short of room (`room_again`'s): its count begins again.)
+    if !other {
+        if matches!(&*image.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) { *failed = None }
+        return false
+    }
+    let (at, tries) = *failed.get_or_insert((std::time::Instant::now(), 0));
+    if at.elapsed() < retry_wait(tries) { return false }
+    *failed = Some((std::time::Instant::now(), tries + 1));
+    true
+}
+
+/// How long an image not made waits before it is made again, its `tries` before: five minutes, doubled each time, an
+/// hour at most (`SUPERCI_HOST_IMAGE_RETRY_MS` the first in a debug build).
+fn retry_wait(tries: u32) -> Duration {
+    #[cfg(debug_assertions)]
+    let first = std::env::var("SUPERCI_HOST_IMAGE_RETRY_MS").ok().and_then(|v| v.parse().ok()).map_or(Duration::from_secs(300), Duration::from_millis);
+    #[cfg(not(debug_assertions))]
+    let first = Duration::from_secs(300);
+    first.saturating_mul(1 << tries.min(4)).min(Duration::from_secs(3600))
 }
 
 /// How much was free as an image's words say it ("N GB is free"); more than any where they say none.
@@ -1010,15 +1041,17 @@ fn serve(args: &Args) -> Result<()> {
     // (A newer image looked for now and then: made beside the one in use, see below.)
     let (mut next_disk, mut looked, next_said) = (None::<Disk>, std::time::Instant::now(), Said::default());
     let mut round = 0usize;
+    // (Images not made for a reason other than room: when, and how often, for `retry_due`.)
+    let (mut disk_failed, mut x64_failed, mut macos_failed) = (None, None, None);
     let ended = loop {
         // (Joined beside it, or left, by another command: as it is now. What a CI left goes with it.)
         // (None left: what they left goes, and it ends, below.)
         let joined = joins(&folder);
         tidy(&folder, &joined, &mut vms);
-        // (An image not made for want of room: made again by itself once there is more; jobs of the other kind
-        // meanwhile.)
+        // (An image not made: made again by itself, for want of room once there is more, else after a wait; jobs of
+        // the other kind meanwhile.)
         let free = free_gb(&folder);
-        if room_again(&vms.disk, free) { vms.disk = make_disk(args, &folder, give.job_disk_gb, &vms.disk_said, false).0 }
+        if made_again(&vms.disk, free, &mut disk_failed) { vms.disk = make_disk(args, &folder, give.job_disk_gb, &vms.disk_said, false).0 }
         // A newer image (GitHub's, each week): made beside the one in use, taken once it is made; jobs running keep
         // the disk they began on. One that cannot be made leaves the one in use.
         if next_disk.is_none() && looked.elapsed() >= image_check() && matches!(*vms.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) {
@@ -1032,8 +1065,8 @@ fn serve(args: &Args) -> Result<()> {
             next_disk = None;
         }
         if give.x64_jobs && !x64_begun && matches!(*vms.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) { vms.x64 = x64_disk(&vms); x64_begun = true }
-        if give.x64_jobs && room_again(&vms.x64, free) { vms.x64 = x64_disk(&vms) }
-        if room_again(&vms.macos, free) { vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &vms.macos_said) }
+        if give.x64_jobs && made_again(&vms.x64, free, &mut x64_failed) { vms.x64 = x64_disk(&vms) }
+        if made_again(&vms.macos, free, &mut macos_failed) { vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &vms.macos_said) }
         // What it keeps for each CI (its images, shared, and its own caches and layers), measured once a minute (and
         // after its caches are cleared).
         if measured.is_none_or(|m| m.elapsed() > Duration::from_secs(60)) {

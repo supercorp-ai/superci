@@ -1353,6 +1353,22 @@ fn dropping_first(url: &str) -> String {
     at
 }
 
+/// A server in front of the one at `url` that drops every connection made to it until `up` is set, and passes the
+/// others on: a registry not reached (as a name not looked up), then reached.
+fn down_until(url: &str, up: std::sync::Arc<std::sync::atomic::AtomicBool>) -> String {
+    let to = url.trim_start_matches("http://").to_string();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || for c in l.incoming().flatten() {
+        if !up.load(std::sync::atomic::Ordering::SeqCst) { continue }
+        let server = std::net::TcpStream::connect(&to).unwrap();
+        for (mut from, mut into) in [(c.try_clone().unwrap(), server.try_clone().unwrap()), (server, c)] {
+            std::thread::spawn(move || { let _ = std::io::copy(&mut from, &mut into); let _ = into.shutdown(std::net::Shutdown::Write); });
+        }
+    });
+    at
+}
+
 /// A server in front of the one at `url` that cuts off its first layer's answer midway (its head and a few bytes of
 /// it passed on): whether it has.
 fn cutting_first_layer(url: &str) -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
@@ -1708,6 +1724,36 @@ fn a_macos_image_not_made_for_want_of_room_is_made_once_there_is_room() {
     let (code, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--macos-jobs=1"], &[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_MACOS_IMAGE", made.to_str().unwrap()), ("SUPERCI_HOST_FREE", free.to_str().unwrap())]);
     more.join().unwrap();
     assert!(code == Some(1) && said.contains("The macOS jobs' image was not made: their image needs about 60 GB here while it is made, and 5 GB is free. Free some room") && said.contains("The macOS jobs' image is made."), "{said}");
+}
+
+/// An image's disk not made for another reason (its registry not reached, as when a name is not looked up for a
+/// moment) is made again by itself after a wait that grows (no restart): its control plane told why meanwhile, jobs
+/// once it is made.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_disk_not_made_for_want_of_its_registry_is_made_again_after_a_wait() {
+    let served = with_computers();
+    let folder = temp("unreached");
+    let free = disk_test_space();
+    let (mut first, rx) = serving_with(&served, &folder, &["--disk-gb=1"], &[("SUPERCI_HOST_FREE", &free)]);
+    approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
+    (0..200).find(|_| { std::thread::sleep(std::time::Duration::from_millis(50)); std::fs::read_to_string(folder.join("host.json")).is_ok_and(|j| j.contains(r#""host""#)) }).expect("joined");
+    let _ = first.kill();
+    let _ = first.wait();
+    let up = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (reg, kit) = (down_until(&registry(images(), None, ""), up.clone()), saying_kit("build: /dev/vda made"));
+    let (mut child, rx) = serving_with(&served, &folder, &[&format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--disk-gb=1"],
+        &[("SUPERCI_HOST_REGISTRY", &reg), ("SUPERCI_HOST_FREE", &free), ("SUPERCI_HOST_KVM", &free), ("SUPERCI_HOST_IMAGE_RETRY_MS", "200")]);
+    // (Not made, and tried again by itself: twice, the second after a longer wait.)
+    for _ in 0..2 { line_with(&rx, "The job image's disk was not made"); line_with(&rx, "Making the job image's disk"); }
+    let host = || served.store.under("host:").iter().map(|(_, h)| h.to_string()).collect::<String>();
+    // (Its control plane told why: in its notes, or, as it is tried again, in what it is making.)
+    assert!((0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); host().contains("Peer disconnected") }), "{}", host());
+    up.store(true, std::sync::atomic::Ordering::SeqCst);
+    line_with(&rx, "The job image's disk is made.");
+    assert!((0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); let h = host(); !h.contains("Peer disconnected") && !h.contains(r#""making""#) }), "{}", host());
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[cfg(target_os = "linux")]
