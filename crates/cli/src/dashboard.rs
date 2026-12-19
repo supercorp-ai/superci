@@ -7699,7 +7699,8 @@ fn label_offer(v: &PlaneView, q: &superci_core::plane::Queue, job_label: &str, h
     let names: Vec<String> = xs.iter().map(|x| format!(r#"<a href="/?p=provider&id={}">{}</a>"#, esc(x.word), esc(x.name))).collect();
     let names = view::names_said(&names.iter().map(String::as_str).collect::<Vec<_>>());
     let take = if xs.len() == 1 { "takes" } else { "take" };
-    let id = format!("route-{}", q.name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>());
+    // (A queue's name is lowercase letters, digits and dashes: an id as it is.)
+    let id = format!("route-{}", q.name);
     let yaml = route_text(&v.label(), job_label);
     let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
     // (A step of its own, said as one: what to do, why, and the button that shows it to copy.)

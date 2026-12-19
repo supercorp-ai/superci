@@ -491,6 +491,9 @@ fn a_vendors_runners_go_into_the_order_and_out_whole() {
     // Runner services in the order: each place that offers the label says they take jobs only through a route job.
     let route = "Groundbox and GitHub take its jobs only through a route job: a job `superci:` with `uses: supercorp-ai/superci/.github/workflows/route.yml@v0`";
     for args in [&["runners", "list"][..], &["machine", "retrieve"], &["queues", "retrieve", "standard"]] { let said = text(args); assert!(said.contains(route) && said.contains("(`build: superci`)"), "{args:?}: {said}") }
+    // (A label added says where it goes in a workflow: in a route job, never in runs-on.)
+    let said = text(&["labels", "create", "second"]);
+    assert!(said.contains("In a workflow: `second` in a route job.") && !said.contains("runs-on"), "{said}");
     // A word that is no vendor's nor a cloud's: the vendors listed.
     let o = superci(&home, &["runners", "create", "nobody"]);
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("blacksmith, namespace"), "{}", String::from_utf8_lossy(&o.stderr));
