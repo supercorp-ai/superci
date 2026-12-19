@@ -1058,6 +1058,10 @@ svg.ph{stroke:none!important}.button svg.ph{fill:currentColor!important}
 .prov-runs .rec-row>.c-repo,.prov-runs .rec-row>.c-cost{display:none!important}
 .prov-runs .rt{--cols:minmax(0,1.6fr) minmax(0,1fr) minmax(76px,.8fr) minmax(110px,1fr) 74px 82px!important}
 @media (max-width:640px){.prov-runs .rt{--cols:minmax(0,1fr) auto 64px!important}}
+/* A dialog is never wider than itself: its column holds to its width, its buttons wrap, a long name breaks. */
+.dlg-body{grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}.dlg-foot{flex-wrap:wrap}
+/* On a phone every control is at least 24 px each way, as WCAG 2.5.8 asks of a tap target. */
+@media (max-width:640px){.jobs-pill>summary{min-height:28px;padding:4px 9px 4px 8px}details.more>summary,.secret-form details>summary{padding:5px 0}.lcopy{flex:none;min-width:28px;min-height:28px}}
 /* usage */
 .u-tile{padding:14px 16px!important;gap:6px!important}.u-tile strong,.u-tile .u-val{font-size:24px}
 .uc-bar,.uc-field i,.uc-field span{border-radius:3px 3px 0 0}

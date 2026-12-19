@@ -122,127 +122,6 @@ fn what_the_last_release_kept_on_a_computer_is_read_as_it_read_it() {
 }
 
 
-/// A folder and all in it, copied (a workspace each dashboard has to itself: each may write what it reads).
-fn copied(from: &std::path::Path, to: &std::path::Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for e in std::fs::read_dir(from).unwrap().map_while(Result::ok) {
-        let (path, there) = (e.path(), to.join(e.file_name()));
-        if path.is_dir() { copied(&path, &there) } else { std::fs::copy(&path, &there).unwrap(); }
-    }
-}
-
-/// A tag's attributes (`name="value"`, as the dashboard writes them), its name first as `""`.
-fn attributes(tag: &str) -> BTreeMap<String, String> {
-    let mut out = BTreeMap::new();
-    let name: String = tag.chars().take_while(|c| !c.is_whitespace() && *c != '>' && *c != '/').collect();
-    out.insert(String::new(), name.to_lowercase());
-    let mut rest = &tag[name.len()..];
-    while let Some(eq) = rest.find("=\"") {
-        let key = rest[..eq].rsplit(|c: char| c.is_whitespace()).next().unwrap_or_default().to_lowercase();
-        let Some(end) = rest[eq + 2..].find('"') else { break };
-        out.insert(key, rest[eq + 2..eq + 2 + end].replace("&amp;", "&").replace("&#39;", "'").replace("&quot;", "\""));
-        rest = &rest[eq + 2 + end + 1..];
-    }
-    out
-}
-
-/// A page's address as the crawl keeps it: the dashboard's own (`/?…`), without what only says how it was asked
-/// (its key, a fragment, a page of a list), its words in order.
-fn kept_address(href: &str) -> Option<String> {
-    let query = href.strip_prefix("/?").or_else(|| href.strip_prefix('?'))?;
-    let pairs: Vec<(String, String)> = url::form_urlencoded::parse(query.as_bytes()).into_owned()
-        .filter(|(k, _)| !["k", "fragment", "went", "after", "w"].contains(&k.as_str())).collect();
-    pairs.iter().any(|(k, _)| k == "p").then(|| format!("/?{}", url::form_urlencoded::Serializer::new(String::new()).extend_pairs(&pairs).finish()))
-}
-
-/// A word with its numbers as `N` (an id, a row's index): what a form is, not which one.
-fn numbers_as_n(w: &str) -> String {
-    let mut out = String::new();
-    for c in w.chars() { if c.is_ascii_digit() { if !out.ends_with('N') { out.push('N') } } else { out.push(c) } }
-    out
-}
-
-/// What a dashboard offers, found by following its own links from Overview: each page (`page · p[ · tab|inspect]`),
-/// each form it sends (`form · METHOD path · action=…`) and each field of it (`field · path · action=… · name`), and
-/// each link of its own elsewhere (`link · path`).
-fn offered(link: &str) -> BTreeSet<String> {
-    // (Each answer within a few seconds: a page that never ends is a finding, not a wait.)
-    let (base, key) = link.split_once("/?k=").unwrap();
-    let cookie = format!("superci_local_{}={key}", base.rsplit(':').next().unwrap());
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).timeout_global(Some(std::time::Duration::from_secs(10))).build().into();
-    let get = |path: &str| agent.get(&format!("{base}{path}")).header("cookie", &cookie).header("sec-fetch-site", "same-origin").call()
-        .map(|mut r| r.body_mut().read_to_string().unwrap_or_default()).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let read = |path: &str| -> String {
-        // (Read until it has read the control plane: the first look takes a moment.)
-        let sep = if path.contains('?') { '&' } else { '?' };
-        // (The whole page holds the loader that says so until its part comes: only the part is waited for.)
-        let mut part = String::new();
-        for _ in 0..40 {
-            part = get(&format!("{path}{sep}fragment=1"));
-            if !part.contains(r#"class="loading-note""#) && !part.contains("data-loading=") { break }
-            std::thread::sleep(std::time::Duration::from_millis(250));
-        }
-        get(path) + &part
-    };
-    let (mut found, mut todo, mut seen, mut per_page) = (BTreeSet::new(), vec!["/?p=overview".to_string()], BTreeSet::new(), BTreeMap::<String, usize>::new());
-    while let Some(path) = (!todo.is_empty()).then(|| todo.remove(0)) {
-        if !seen.insert(path.clone()) || seen.len() > 150 { continue }
-        let began = std::time::Instant::now();
-        let pairs: BTreeMap<String, String> = url::form_urlencoded::parse(path.trim_start_matches("/?").as_bytes()).into_owned().collect();
-        let mut page = format!("page · {}", pairs.get("p").cloned().unwrap_or_default());
-        for k in ["tab", "inspect"] { if let Some(v) = pairs.get(k) { page += &format!(" · {k}={v}") } }
-        found.insert(page);
-        let html = read(&path);
-        // (Each tag in turn: a form's fields are the tags up to its end.)
-        let mut form: Option<(String, String, BTreeSet<String>, BTreeSet<String>)> = None;
-        let close = |f: (String, String, BTreeSet<String>, BTreeSet<String>), found: &mut BTreeSet<String>| {
-            let (method, action, actions, names) = f;
-            let actions: Vec<String> = if actions.is_empty() { vec![String::new()] } else { actions.into_iter().collect() };
-            for a in &actions {
-                found.insert(format!("form · {method} {action} · action={a}"));
-                for n in &names { found.insert(format!("field · {action} · action={a} · {n}")); }
-            }
-        };
-        let mut rest = html.as_str();
-        while let Some(at) = rest.find('<') {
-            rest = &rest[at + 1..];
-            let end = rest.find('>').unwrap_or(rest.len());
-            let tag = &rest[..end];
-            if tag.starts_with("/form") { if let Some(f) = form.take() { close(f, &mut found) } continue }
-            let a = attributes(tag);
-            match a[""].as_str() {
-                "form" => {
-                    if let Some(f) = form.take() { close(f, &mut found) }
-                    let action = a.get("action").cloned().unwrap_or_default();
-                    let action = action.split('?').next().unwrap_or_default().to_string();
-                    form = Some((a.get("method").map(|m| m.to_uppercase()).unwrap_or_else(|| "GET".into()), if action.is_empty() { "/".into() } else { action }, BTreeSet::new(), BTreeSet::new()));
-                }
-                "input" | "select" | "textarea" | "button" => {
-                    if let (Some(f), Some(name)) = (form.as_mut(), a.get("name")) {
-                        if name == "action" { if let Some(v) = a.get("value") { f.2.insert(v.clone()); } }
-                        else { f.3.insert(numbers_as_n(name)); }
-                    }
-                }
-                "a" => {
-                    let Some(href) = a.get("href") else { continue };
-                    if let Some(next) = kept_address(href) {
-                        // (Up to twelve of each page, a tab or a view of one being a page of its own.)
-                        let kind: Vec<String> = url::form_urlencoded::parse(next.trim_start_matches("/?").as_bytes()).into_owned().filter(|(k, _)| ["p", "tab", "inspect"].contains(&k.as_str())).map(|(k, v)| format!("{k}={v}")).collect();
-                        let n = per_page.entry(kind.join("&")).or_default();
-                        if !seen.contains(&next) && !todo.contains(&next) && *n < 12 { *n += 1; todo.push(next) }
-                    } else if href.starts_with('/') && !href.starts_with("//") {
-                        found.insert(format!("link · {}", numbers_as_n(href.split('?').next().unwrap_or_default())));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(f) = form.take() { close(f, &mut found) }
-        eprintln!("{path}: {} ms", began.elapsed().as_millis());
-    }
-    found
-}
-
 /// `program`'s dashboard for `home`'s workspace (with its stand-in for the clouds, which only a debug build follows),
 /// and its link.
 fn dashboard_of(program: &str, home: &std::path::Path) -> (common::Dashboard, String) {
@@ -276,14 +155,14 @@ fn every_page_and_form_of_the_last_releases_dashboard_is_still_here() {
     common::played(&served, &checkout);
     let home = common::home(&served);
     let (was_home, now_home) = (common::temp("released-dashboard"), common::temp("this-dashboard"));
-    copied(&home, &was_home);
-    copied(&home, &now_home);
+    common::copied(&home, &was_home);
+    common::copied(&home, &now_home);
     let start = dashboard_of;
     let (mut was_child, was_link) = start(&released, &was_home);
-    let was = offered(&was_link);
+    let was = common::offered(&was_link);
     let _ = was_child.kill();
     let (mut now_child, now_link) = start(env!("CARGO_BIN_EXE_superci"), &now_home);
-    let now = offered(&now_link);
+    let now = common::offered(&now_link);
     let _ = now_child.kill();
     let count = |set: &BTreeSet<String>, kind: &str| set.iter().filter(|i| i.starts_with(kind)).count();
     for (who, set) in [("the last release", &was), ("this build", &now)] {
@@ -301,42 +180,6 @@ fn every_page_and_form_of_the_last_releases_dashboard_is_still_here() {
     assert!(gone.is_empty(), "the last release's dashboard had these, this one does not (list each in crates/compat/intended.json with why, or put it back):\n{}", gone.join("\n"));
 }
 
-/// A CI with one of everything a page offers forms for, signed in to every cloud (the test kit's stand-ins): GitHub
-/// and GitLab connected, a run played, its own AWS account and a second one, Modal's and Cloudflare's further
-/// accounts, further runners, runner services, two queues with limits. Its workspace, and what to remove after.
-fn everything(served: &superci_testkit::Served) -> (std::path::PathBuf, std::path::PathBuf) {
-    use superci_testkit::PLANE;
-    served.connect_github();
-    served.connect_gitlab();
-    served.aws.put(&format!("/superci/{PLANE}/CONTAINERS"), "off");
-    let (second, account) = ("2222222222222222222222222222222b", "222222222222");
-    let launchers = serde_json::json!([{ "cloud": "modal", "url": format!("https://acmeorg--superci-runners-{PLANE}.modal.run") },
-        { "cloud": "modal-acme-two", "url": format!("https://acme-two--superci-runners-{PLANE}.modal.run") }, { "cloud": "cf-globex", "url": format!("https://superci-runners-{PLANE}.globex.workers.dev") }]);
-    served.aws.put(&format!("/superci/{PLANE}/LAUNCHERS"), &launchers.to_string());
-    served.store.0.lock().unwrap().insert("settings".into(), serde_json::json!({ "version": 1, "launchers": launchers,
-        "routing": { "order": [{ "cloud": "aws" }, { "cloud": "aws-acme" }, { "cloud": "cloudflare" }, { "cloud": "modal" }, { "cloud": "modal-acme-two" }, { "cloud": "cf-globex" }, { "cloud": "blacksmith" }, { "cloud": "github" }],
-            "monthly_usd": 100.0, "public_repos": ["acme/site"], "images": { "rust-ci": { "reference": "ghcr.io/acme/ci:1" } }, "carriers": ["acme/app"] },
-        "accounts": [{ "name": "aws-acme", "provider": "aws", "cloud_id": account }, { "name": "modal-acme-two", "provider": "modal", "cloud_id": "acme-two" }, { "name": "cf-globex", "provider": "cloudflare", "cloud_id": second }],
-        "runners": [{ "name": "aws-acme", "account": "aws-acme" }, { "name": "aws-acme-on-demand", "account": "aws-acme", "on_demand": true }, { "name": "modal-acme-two", "account": "modal-acme-two" },
-            { "name": "modal-acme-two-functions", "account": "modal-acme-two", "function": true }, { "name": "cf-globex", "account": "cf-globex" }],
-        "queues": [{ "name": "standard", "order": ["aws", "aws-acme", "cloudflare", "modal", "blacksmith", "github"] }, { "name": "release", "order": ["aws-on-demand"], "max_jobs": 2, "monthly_usd": 40.0, "pins": ["acme/app"] }] }).to_string());
-    served.store.0.lock().unwrap().insert("aws:connection:aws-acme".into(), serde_json::json!({ "account_id": account, "region": "eu-west-1", "regions": ["eu-west-1", "eu-west-2"],
-        "role_arn": format!("arn:aws:iam::{account}:role/superci-plane-{PLANE}"), "connected": true, "error": null, "name": "aws-acme" }).to_string());
-    let checkout = common::temp("checkout");
-    common::played(served, &checkout);
-    let home = common::signed_in(served);
-    let file = home.join("workspaces/default/sign-ins.json");
-    let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    let mut other = kept["aws"].clone();
-    (other["account_id"], other["creds"]["access_key_id"]) = ("222222222222".into(), "ASIATWO".into());
-    kept["aws_more"] = serde_json::json!([other]);
-    let session = |w: &str| serde_json::json!({ "token_id": format!("ak-{w}"), "token_secret": format!("as-{w}"), "workspace": w });
-    (kept["modal"], kept["modal_more"]) = (session("acmeorg"), serde_json::json!([session("acme-two")]));
-    std::fs::write(&file, kept.to_string()).unwrap();
-    served.aws.second_account("aws:ASIATWO", "222222222222");
-    (home, checkout)
-}
-
 /// What the last release's dashboard offered with every cloud signed in (`everything`), kept as
 /// `crates/compat/released/dashboard.txt` (written by that release's own debug build, which follows the test kit's
 /// stand-ins: `SUPERCI_OFFERED_PROGRAM=<it> SUPERCI_WRITE_OFFERED=1`), is offered by this one too, unless
@@ -345,10 +188,10 @@ fn everything(served: &superci_testkit::Served) -> (std::path::PathBuf, std::pat
 fn every_page_and_form_the_last_releases_dashboard_offered_signed_in_is_still_here() {
     let served = superci_testkit::serve(|c| (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())),
         Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX })));
-    let (home, checkout) = everything(&served);
+    let (home, checkout) = common::everything(&served);
     let program = std::env::var("SUPERCI_OFFERED_PROGRAM").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| env!("CARGO_BIN_EXE_superci").to_string());
     let (mut child, link) = dashboard_of(&program, &home);
-    let now = offered(&link);
+    let now = common::offered(&link);
     let _ = child.kill();
     for h in [&home, &checkout] { let _ = std::fs::remove_dir_all(h); }
     let at = concat!(env!("CARGO_MANIFEST_DIR"), "/../compat/released/dashboard.txt");

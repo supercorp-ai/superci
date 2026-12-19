@@ -283,6 +283,7 @@ jobs:
           SUPERCI_BUILT: ${{ github.workspace }}
           # (A page waits longer under a coverage run, a few at a time.)
           SUPERCI_BROWSER_WAIT_S: "120"
+          SUPERCI_SHOTS: ${{ runner.temp }}/pages
           TESTS: ${{ matrix.tests }}
           # (SuperCI's own code: the test kit the suites run on is not what they test.)
           SUPERCOV_SOURCE_ROOTS: crates/cli/src,crates/core/src
@@ -297,6 +298,13 @@ jobs:
           trap 'kill $! 2>/dev/null' EXIT
           # shellcheck disable=SC2086
           npx -y supercov@latest -- cargo test -p superci --no-fail-fast "$@" -- --test-threads=4 --exact $TESTS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pages-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/pages
+          retention-days: 14
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -364,6 +372,8 @@ jobs:
         run: echo "SUPERCI_RELEASED_CLI=$(./scripts/released-cli.sh)" >> "$GITHUB_ENV"
       - name: Measure part ${{ matrix.part }} on ${{ matrix.arch }}
         env:
+          # (Each page in light and dark at each size, as the design tests see it: kept below for a person to look at.)
+          SUPERCI_SHOTS: ${{ runner.temp }}/pages
           SUPERCI_SWEEP_FAULTS: "1"
           SUPERCI_SWEEP_SLICE: ${{ matrix.slice }}
           SUPERCI_BUILT: ${{ github.workspace }}
@@ -396,6 +406,13 @@ jobs:
           name: coverage-shard-${{ matrix.part }}
           path: .supercov/runs
           include-hidden-files: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pages-${{ matrix.part }}
+          path: ${{ runner.temp }}/pages
+          retention-days: 14
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: always()
         with:

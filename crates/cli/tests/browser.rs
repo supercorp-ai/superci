@@ -21018,3 +21018,55 @@ fn the_runners_pages_add_for_modal_goes_into_the_workspace_its_row_names() {
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Every page of a CI with one of everything (`common::everything`), and every dialog on it, at `width` × `height`,
+/// in the light look and the dark: nothing wider than the screen, no words cut off without an ellipsis, no control on
+/// another, words readable against what is behind them, every picture and icon drawn, every control big enough to
+/// tap on a phone, and no script failing (`design_checks.js`). Each page also as a picture, with `SUPERCI_SHOTS=DIR`
+/// (Coverage keeps them, for a person to look at).
+fn every_page_and_dialog_holds_together_at(width: u32, height: u32) {
+    let Some(mut b) = Browser::open(width, height) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|c| (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())),
+        Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX })));
+    let (home, checkout) = common::everything(&served);
+    let (mut child, link) = dashboard(&home);
+    let (_, pages) = common::crawled(&link);
+    assert!(pages.len() >= 15, "too few pages read: {pages:?}");
+    let base = link.split("/?k=").next().unwrap().to_string();
+    let phone = width < 768;
+    b.call("Emulation.setDeviceMetricsOverride", serde_json::json!({ "width": width, "height": height, "deviceScaleFactor": 1, "mobile": phone })).unwrap();
+    // (A script that fails, as it fails: kept for the checks to say.)
+    b.call("Page.addScriptToEvaluateOnNewDocument", serde_json::json!({ "source": "window.__failed=[];addEventListener('error',e=>__failed.push(String(e.message)));addEventListener('unhandledrejection',e=>__failed.push(String(e.reason)))" })).unwrap();
+    let shots = std::env::var_os("SUPERCI_SHOTS").map(std::path::PathBuf::from);
+    if let Some(dir) = &shots { std::fs::create_dir_all(dir).unwrap() }
+    let mut found = vec![];
+    for look in ["light", "dark"] {
+        b.call("Emulation.setEmulatedMedia", serde_json::json!({ "features": [{ "name": "prefers-color-scheme", "value": look }, { "name": "prefers-reduced-motion", "value": "reduce" }] })).unwrap();
+        b.goto(&link);
+        for page in &pages {
+            b.goto(&format!("{base}{page}"));
+            b.wait("document.querySelector('main') && !document.querySelector('main .loading-note, main [data-loading]')");
+            b.eval(include_str!("design_checks.js"));
+            let said = b.eval("(() => { const all = window.superciDesign(document.body).map(f => 'page: ' + f);
+                for (const d of document.querySelectorAll('dialog')) { try { d.showModal() } catch (e) { continue } all.push(...window.superciDesign(d).map(f => 'dialog #' + d.id + ': ' + f)); d.close() }
+                return all.concat(window.__failed.map(f => 'script failed: ' + f)) })()");
+            found.extend(said.as_array().into_iter().flatten().filter_map(|f| f.as_str()).map(|f| format!("{look} {width}px {page} · {f}")));
+            if let Some(dir) = &shots {
+                let name: String = page.trim_start_matches("/?").chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).take(60).collect();
+                b.screenshot(&dir.join(format!("{name}-{look}-{width}.png")));
+            }
+        }
+    }
+    let _ = child.kill();
+    for h in [&home, &checkout] { let _ = std::fs::remove_dir_all(h); }
+    assert!(found.is_empty(), "{} findings:\n{}", found.len(), found.join("\n"));
+}
+
+#[test]
+fn every_page_and_dialog_fits_reads_and_holds_together_on_a_desktop() { every_page_and_dialog_holds_together_at(1440, 900) }
+
+#[test]
+fn every_page_and_dialog_fits_reads_and_holds_together_on_a_tablet() { every_page_and_dialog_holds_together_at(768, 1024) }
+
+#[test]
+fn every_page_and_dialog_fits_reads_and_holds_together_on_a_phone() { every_page_and_dialog_holds_together_at(390, 844) }
