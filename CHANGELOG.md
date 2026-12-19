@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.26.0 — 2026-12-18
+## 0.26.0 — 2026-12-19
 - Jobs go only to the runners in the order. A cloud connected but not in a CI's saved order used to be taken at its end all the same (shown there by the dashboard and `superci runners list`); now it is written into the saved order once, so the order shown and the one jobs follow are the same, and one taken out of the order stays out even while it is connected. Updating changes no job's place: each CI's order is saved as it was shown, at its next settings change or job.
 - Where a queue's runners include a runner service (Blacksmith, GitHub's own, …), each place that offers its label offers the route job alone, never `runs-on` with the label (which would keep its jobs from the service): Routing's queue cards and each queue's page (a step, "Add a route job to your workflows", whose button shows the route job to copy), Workflows (its first step, the label picker and the default machine), Overview and the jobs card before any job, the labels row, the coding agent's prompt, and `superci runners list`, `queues retrieve`, `machine retrieve`, `labels create` and `workflows list|update` (the last where no workflow has a route job yet). `runs-on` with the label alone still runs a job on your clouds and computers only, as before.
 - GitHub's logo shows on the dark theme (its mark was black on black).
