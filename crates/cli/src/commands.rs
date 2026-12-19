@@ -1451,6 +1451,9 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let mut d = signed_in();
             let v = view(&mut d)?;
             let base = v.label();
+            // (Runner services in the default queue take jobs only through a route job: said where no workflow has one.)
+            let kept: Vec<String> = v.order().into_iter().filter(|p| !p.off).map(|p| p.cloud).collect();
+            let route = route_line(&v.status.clone().unwrap_or_default(), &kept, &base).filter(|_| !texts.iter().any(|(_, t)| t.contains(superci_core::route::USES.split('@').next().unwrap_or_default())));
             if w(1) == "list" {
                 use superci_core::route_lines::Route::*;
                 let jobs: Vec<(String, superci_core::route_lines::Job)> = texts.iter().flat_map(|(f, t)| superci_core::route_lines::jobs(t, &base).into_iter().map(move |j| (name(f), j))).collect();
@@ -1458,7 +1461,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                     Routed { label, fork } => format!("routed ({label}; a fork's pull request on {fork})"),
                     Routable { label, .. } => format!("not routed: `superci workflows update` routes it as {label}"),
                     Other { runs_on } => format!("left as it is: runs-on {runs_on}"),
-                }, superci_core::route_lines::vm_note(j).map(|n| format!("; {n}")).unwrap_or_default())).collect();
+                }, superci_core::route_lines::vm_note(j).map(|n| format!("; {n}")).unwrap_or_default())).chain(route.clone()).collect();
                 let data: Vec<Value> = jobs.iter().map(|(f, j)| json!({ "file": f, "job": j.id, "line": j.line + 1, "route": j.route })).collect();
                 return Ok(Done { said, data: json!({ "jobs": data }) })
             }
@@ -1470,7 +1473,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if let Some(done) = dry(args, &format!("rewrite {} workflow file{} so each job runs through SuperCI", files.len(), if files.len() == 1 { "" } else { "s" }), "", &[]) { return Ok(done) }
             changed.iter().try_for_each(|(f, text)| std::fs::write(f, text).map_err(|e| format!("{}: {e}", name(f))))?;
             let said = if files.is_empty() { vec!["Every job that can be routed is.".to_string()] } else { vec![format!("Rewrote {}. Commit and push them: each job then runs where SuperCI places it, and a fork's pull request on GitHub's own runners.", files.join(", "))] };
-            Ok(Done { said: said.into_iter().chain(notes).collect(), data: json!({ "ok": true, "files": files }) })
+            Ok(Done { said: said.into_iter().chain(notes).chain(route).collect(), data: json!({ "ok": true, "files": files }) })
         }
         ("runners", "create") if superci_core::vendors::vendor(w(2)).is_some() => {
             let v = superci_core::vendors::vendor(w(2)).unwrap_or(&superci_core::vendors::VENDORS[0]);
@@ -1753,11 +1756,15 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             }
             let seen = view(&mut d)?;
             if let Some(name) = queue.map(|q| q.name) {
-                let machine = queues_of(&seen).0.into_iter().find(|q| q.name == name).map(|q| q.machine).unwrap_or_default();
-                return Ok(Done { said: vec![format!("`runs-on: {}/queue={name}` gets: {}.", seen.label(), machine_words(&serde_json::to_value(&machine).unwrap_or_default()))], data: json!({ "ok": true, "queue": name, "machine": machine }) })
+                let (machine, order) = queues_of(&seen).0.into_iter().find(|q| q.name == name).map(|q| (q.machine, q.order)).unwrap_or_default();
+                let job_label = format!("{}/queue={name}", seen.label());
+                let said = std::iter::once(format!("`runs-on: {job_label}` gets: {}.", machine_words(&serde_json::to_value(&machine).unwrap_or_default()))).chain(route_line(&seen.status.clone().unwrap_or_default(), &order, &job_label)).collect();
+                return Ok(Done { said, data: json!({ "ok": true, "queue": name, "machine": machine }) })
             }
             let (machine, label) = (seen.machine(), seen.label());
-            Ok(Done { said: vec![format!("`runs-on: {label}` gets: {}.", machine_words(&serde_json::to_value(&machine).unwrap_or_default()))], data: json!({ "ok": true, "machine": machine }) })
+            let order: Vec<String> = seen.order().into_iter().filter(|p| !p.off).map(|p| p.cloud).collect();
+            let said = std::iter::once(format!("`runs-on: {label}` gets: {}.", machine_words(&serde_json::to_value(&machine).unwrap_or_default()))).chain(route_line(&seen.status.clone().unwrap_or_default(), &order, &label)).collect();
+            Ok(Done { said, data: json!({ "ok": true, "machine": machine }) })
         }
         ("limits", operation @ ("retrieve" | "update")) => {
             let mut d = signed_in();
@@ -2320,6 +2327,15 @@ pub fn auto_would_said(status: &Value, queue: &str) -> Option<String> {
     Some(format!("With Auto this month: {moved} of its {jobs} jobs weighed on other rows, {} and {}.", less(usd, &|u| format!("${u:.2}")), less(minutes, &|m| format!("{m:.0} minutes"))))
 }
 
+/// Where a queue's runners (`order`) have runner services: that they take its jobs only through a route job, which
+/// lists each job with `job_label`, as `runs-on` alone runs a job on the CI's clouds and computers.
+fn route_line(status: &Value, order: &[String], job_label: &str) -> Option<String> {
+    let xs = crate::view::route_services(status, order);
+    if xs.is_empty() { return None }
+    let names = crate::view::names_said(&xs.iter().map(|x| x.name).collect::<Vec<_>>());
+    Some(format!("{names} {} its jobs only through a route job: a job `superci:` with `uses: {}` and a line per job in `with: {{ jobs: … }}` (`build: {job_label}`), each job's `runs-on` read from it (`superci help workflows`). `runs-on: {job_label}` alone runs a job on your clouds and computers only.", if xs.len() == 1 { "takes" } else { "take" }, superci_core::route::USES))
+}
+
 /// A queue as `superci queues retrieve` says it (`label`: the CI's).
 fn queue_lines(q: &superci_core::plane::Queue, default: &str, status: &Value, label: &str) -> Vec<String> {
     let mut said = vec![format!("{}{}: `runs-on: {label}/queue={}`{}.", q.name, if q.name == default { " (the default)" } else { "" }, q.name, if q.name == default { format!(" or `runs-on: {label}`") } else { String::new() })];
@@ -2327,6 +2343,7 @@ fn queue_lines(q: &superci_core::plane::Queue, default: &str, status: &Value, la
     let now = queue_now(&q.name, status);
     if !now.is_empty() { said.push(format!("Now: {now}.")) }
     said.push(format!("Runners, in order: {}.", if q.order.is_empty() { format!("none yet (its jobs fail until one is added: `superci runners order aws --queue={}`)", q.name) } else { q.order.join(", ") }));
+    said.extend(route_line(status, &q.order, &if q.name == default { label.to_string() } else { format!("{label}/queue={}", q.name) }));
     said.push(format!("Machine: {}.", machine_words(&json!(q.machine))));
     let n = |v: Option<u32>, unit: &str| v.map(|n| format!("{n} {unit}")).unwrap_or_else(|| "the CI's".into());
     let usd = |v: Option<f64>| v.map(superci_core::plane::dollars).unwrap_or_else(|| "no limit".into());
@@ -2378,6 +2395,8 @@ fn runners_said(view: &PlaneView) -> Done {
     let machine = serde_json::to_value(view.machine()).unwrap_or_default();
     // (By the label workflows name here: the first of the control plane's.)
     said.push(format!("`runs-on: {}` gets: {}.", view.label(), machine_words(&machine)));
+    let kept: Vec<String> = pools.iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect();
+    said.extend(route_line(&st, &kept, &view.label()));
     Done { said, data: json!({ "ok": true, "order": order, "machine": machine, "aws_regions": view.aws_regions(), "aws_networks": st["aws_networks"], "cloudflare_location": st["cloudflare_location"], "cloudflare_image": st["cloudflare_image"] }) }
 }
 
@@ -2397,6 +2416,7 @@ fn queue_runners(v: &PlaneView, q: &superci_core::plane::Queue) -> Done {
     let mut said: Vec<String> = order.iter().enumerate().map(|(i, p)| format!("{}. {:<14} {}", i + 1, p["cloud"].as_str().unwrap_or_default(), pool_line(p)).trim_end().to_string()).collect();
     if said.is_empty() { said.push(format!("No runner in {} yet: `superci runners order aws --queue={}`.", q.name, q.name)) }
     said.push(format!("`runs-on: {}/queue={}` gets: {}.", v.label(), q.name, machine_words(&serde_json::to_value(&q.machine).unwrap_or_default())));
+    said.extend(route_line(&v.status.clone().unwrap_or_default(), &q.order, &format!("{}/queue={}", v.label(), q.name)));
     listed.said = said;
     listed.data = json!({ "ok": true, "queue": q.name, "order": order, "machine": q.machine });
     listed
@@ -2516,6 +2536,16 @@ mod tests {
         assert!(!queue_lines(&auto, "standard", &would, "acmeci").iter().any(|l| l.starts_with("With Auto")));
         assert!(queue_lines(&Queue { minute_usd: Some(0.5), ..auto }, "standard", &status, "acmeci").contains(&"Placement: auto, where a job would come to least in money and minutes, a minute at $0.50.".to_string()));
         assert_eq!(queue_lines(&empty, "standard", &json!({}), "acmeci")[..2], ["standard (the default): `runs-on: acmeci/queue=standard` or `runs-on: acmeci`.".to_string(), "Runners, in order: none yet (its jobs fail until one is added: `superci runners order aws --queue=standard`).".into()]);
+        // Runner services in a queue: they take its jobs only through a route job, said with its label (the
+        // default's, its label alone); one with none says nothing of it.
+        let vendor = Queue { name: "vendor".into(), order: vec!["blacksmith".into(), "aws".into(), "github".into(), "blacksmith".into()], ..Default::default() };
+        let said = queue_lines(&vendor, "standard", &json!({}), "acmeci");
+        assert_eq!(said[2], format!("Blacksmith and GitHub take its jobs only through a route job: a job `superci:` with `uses: {}` and a line per job in `with: {{ jobs: … }}` (`build: acmeci/queue=vendor`), each job's `runs-on` read from it (`superci help workflows`). `runs-on: acmeci/queue=vendor` alone runs a job on your clouds and computers only.", superci_core::route::USES), "{said:?}");
+        let standard = queue_lines(&Queue { name: "standard".into(), ..vendor.clone() }, "standard", &json!({}), "acmeci");
+        assert!(standard[2].starts_with("Blacksmith and GitHub take") && standard[2].contains("(`build: acmeci`)"), "{standard:?}");
+        assert!(queue_lines(&Queue { order: vec!["github".into()], ..vendor.clone() }, "standard", &json!({}), "acmeci")[2].starts_with("GitHub takes its jobs only through a route job"));
+        assert!(!lines.iter().any(|l| l.contains("route job")));
+        assert_eq!([crate::view::names_said(&[]), crate::view::names_said(&["A", "B", "C"])], ["", "A, B and C"]);
         // Joining: the default's order takes every new runner (nothing more); another queue, at its end, once.
         let queues = vec![empty.clone(), release.clone()];
         // A runner made into another queue is taken out of the order, which is the default queue's: not where it is not

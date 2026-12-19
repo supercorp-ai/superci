@@ -35,7 +35,11 @@ pub fn logo(provider: &str, size: u32) -> String {
     use base64::Engine;
     let inner = size * 58 / 100;
     if let Some((kind, bytes)) = own_logo(provider) {
-        return format!(r#"<span class="logo" style="width:{size}px;height:{size}px;overflow:hidden"><img src="data:{kind};base64,{}" width="{size}" height="{size}" alt=""></span>"#, base64::engine::general_purpose::STANDARD.encode(bytes))
+        let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+        // (One with its own colours for dark comes as two images, the page choosing by the system's theme: an image's
+        // own `prefers-color-scheme` follows the page in some browsers and not in others, as GitHub's black mark on dark.)
+        let dark = match dark_of(bytes) { Some(d) => format!(r#"<source srcset="data:{kind};base64,{}" media="(prefers-color-scheme: dark)">"#, b64(d.as_bytes())), None => String::new() };
+        return format!(r#"<span class="logo" style="width:{size}px;height:{size}px;overflow:hidden"><picture>{dark}<img src="data:{kind};base64,{}" width="{size}" height="{size}" alt=""></picture></span>"#, b64(bytes))
     }
     match provider {
         "azure" => format!(r##"<span class="logo" style="width:{size}px;height:{size}px;background:#0078D4"><svg width="{inner}" height="{inner}" viewBox="0 0 24 24"><path d="M9.6 3h5.1L9.4 18.8 4 18.9 9.6 3Zm6 4.4 4.4 12.1H8.9l6.2-1.5-2.9-3.4 3.4-7.2Z" fill="#fff"/></svg></span>"##),
@@ -51,6 +55,17 @@ pub fn logo(provider: &str, size: u32) -> String {
             },
         },
     }
+}
+
+/// An SVG logo with its colours for dark always on (its `@media (prefers-color-scheme:dark){…}` rules taken out of
+/// the media query, after the rest), or none where it has none.
+fn dark_of(bytes: &[u8]) -> Option<String> {
+    const DARK: &str = "@media (prefers-color-scheme:dark){";
+    let svg = std::str::from_utf8(bytes).ok()?;
+    let at = svg.find(DARK)?;
+    let rules = &svg[at + DARK.len()..];
+    let end = rules.find("}}")? + 1;
+    Some(format!("{}{}{}", &svg[..at], &rules[..end], &rules[end + 1..]))
 }
 
 /// A provider's mark alone, in its colour (black ones in the text colour), for inside a button.
@@ -87,6 +102,19 @@ mod tests {
     }
 
     use super::*;
+
+    /// GitHub's logo, whose black mark turns white only by its own media query, comes with a copy that is white always,
+    /// for the page to show on dark; one with no colours for dark, or not an SVG, or with its rule unclosed, has none.
+    #[test]
+    fn a_logo_with_its_own_colours_for_dark_comes_with_them_always_on() {
+        let tile = logo("github", 20);
+        assert!(tile.contains(r#"<source srcset="data:image/svg+xml;base64,"#) && tile.contains(r#"media="(prefers-color-scheme: dark)""#), "{tile}");
+        let dark = dark_of(own_logo("github").unwrap().1).unwrap();
+        assert!(!dark.contains("@media") && dark.contains(".mark{fill:#181717}") && dark.contains(".mark{fill:#f5f5f7}.tile{fill:#f5f5f7}</style>"), "{dark}");
+        assert!(dark.find(".mark{fill:#181717}") < dark.find(".mark{fill:#f5f5f7}"));
+        assert!(!logo("blacksmith", 20).contains("<source"));
+        assert_eq!([dark_of(b"<svg></svg>"), dark_of(&[0xff, 0xfe]), dark_of(b"<style>@media (prefers-color-scheme:dark){.mark{fill:#fff}</style>")], [None, None, None]);
+    }
 
     /// Each provider drawn here has its mark on its tile and alone (black ones in the theme's ink), each icon its
     /// path; a provider or icon not drawn here gets an empty tile, nothing alone, and an empty icon.

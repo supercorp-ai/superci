@@ -397,6 +397,26 @@ pub fn gitlab_token_words(t: &Value, now_ms: u64) -> Option<(&'static str, Strin
     })
 }
 
+/// The runner services in a queue's order (its runners' words; Blacksmith, GitHub's own, …), each once: a job reaches them only through a
+/// route job, never by naming the CI's label in `runs-on` itself (that runs on its clouds and computers only).
+pub fn route_services(status: &Value, order: &[String]) -> Vec<&'static superci_core::vendors::Vendor> {
+    let records = records_in(status);
+    let mut found: Vec<&'static superci_core::vendors::Vendor> = vec![];
+    for x in order.iter().filter_map(|w| superci_core::vendors::vendor(records.provider_of(w))) {
+        if !found.iter().any(|f| f.word == x.word) { found.push(x) }
+    }
+    found
+}
+
+/// Their names as a sentence says them: "Blacksmith", "Blacksmith and GitHub", "Blacksmith, Namespace and GitHub".
+pub fn names_said(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// The CI's queues (the default one first) and the default's name, from a control plane's status; one that does not
 /// know queues: `standard`, the only queue there is, as such a control plane runs every job (its order, `machine`,
 /// its CI's limits, any run).
