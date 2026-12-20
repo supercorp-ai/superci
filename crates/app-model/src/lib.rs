@@ -1,0 +1,411 @@
+//! What SuperCI's apps for Linux and Windows know of superci-host, as SuperCI for Mac knows it (its Swift, in
+//! apps/mac, is the original; each part here says which): the folder the host keeps its key and status in, what it
+//! says there (`status.json`, `joining.json`), the settings the app gives it as `serve`'s flags, the jobs it ran (their
+//! consoles), and the app's words for each. The Linux app links this; the Windows app reads it as JSON from
+//! `superci-host app`.
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub mod lifecycle;
+pub mod recent;
+pub use lifecycle::{HostService, Launch, Quit};
+pub use recent::{Outcome, RecentJob};
+
+/// A computer's CPUs and memory (GB).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resources { pub cpus: u32, pub memory_gb: u32 }
+
+impl Resources {
+    /// Half of it: what the app gives jobs at first (one CPU and 2 GB at least).
+    pub fn half(self) -> Resources { Resources { cpus: (self.cpus / 2).max(1), memory_gb: (self.memory_gb / 2).max(2) } }
+}
+
+/// How many jobs fit (Host.swift's `Capacity`; `Host::capacity` in crates/core/src/hosts.rs counts them so too).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capacity {
+    pub slots: u32,
+    pub available: Resources,
+    pub per_job: Resources,
+    /// Whether its Linux VMs give back the memory their jobs don't use: then a job is counted at half the memory it
+    /// gets, as the control plane counts one whose runs never said their peak.
+    pub grows: bool,
+}
+
+impl Capacity {
+    fn counted(&self, memory_gb: u32) -> u32 { if self.grows { (memory_gb / 2).max(1) } else { memory_gb } }
+
+    /// The size a job with no size asked for gets: GitHub's standard runner's, within what each job may have.
+    pub fn standard(&self) -> Resources { Resources { cpus: self.per_job.cpus.min(4), memory_gb: self.per_job.memory_gb.min(16) } }
+
+    /// Jobs of the standard size at once (never the budget divided among all slots).
+    pub fn jobs(&self) -> u32 {
+        let s = self.standard();
+        if s.cpus == 0 || s.memory_gb == 0 { return 0 }
+        self.slots.min(self.available.cpus / s.cpus).min(self.available.memory_gb / self.counted(s.memory_gb))
+    }
+
+    /// Jobs of GitHub's size at once: a public repository's (4 CPUs, 16 GB) or a private one's (2 CPUs, 8 GB).
+    pub fn github_jobs(&self, public_repo: bool) -> u32 {
+        let cpu = if public_repo { 4 } else { 2 };
+        let ram = 4 * cpu;
+        if self.per_job.cpus < cpu || self.per_job.memory_gb < ram { return 0 }
+        self.slots.min(self.available.cpus / cpu).min(self.available.memory_gb / self.counted(ram))
+    }
+
+    /// The most all jobs may take at once, each at its largest.
+    pub fn peak(&self) -> Resources {
+        Resources { cpus: self.available.cpus.min(self.slots * self.per_job.cpus), memory_gb: self.available.memory_gb.min(self.slots * self.per_job.memory_gb) }
+    }
+}
+
+/// A job running here, as the host's status says it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Job {
+    pub name: String,
+    /// Its CI's runner of computers.
+    pub runner: Option<String>,
+    pub os: String,
+    pub cpu: u32,
+    pub memory_mb: u64,
+    pub repo: Option<String>,
+    pub title: Option<String>,
+    pub started_ms: Option<u64>,
+}
+
+/// An image being made, made, or not made (why).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Making { pub state: String, pub said: Option<String> }
+
+/// The room the host has for jobs now (Host.swift's `Room`).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Room {
+    pub jobs: u32,
+    pub linux_jobs: Option<u32>,
+    pub macos_jobs: Option<u32>,
+    pub cpus: u32,
+    pub memory_mb: u64,
+    pub job_cpus: u32,
+    pub job_memory_mb: u64,
+    pub github_sizing: Option<bool>,
+    pub grows: Option<bool>,
+    pub free_disk_gb: Option<u64>,
+    pub notes: Option<Vec<String>>,
+}
+
+impl Room {
+    // (The host has taken running VMs, free disk and the slot limit into account already.)
+    fn capacity(&self, grows: bool) -> Capacity {
+        Capacity { slots: self.jobs, available: Resources { cpus: self.cpus, memory_gb: (self.memory_mb / 1024) as u32 },
+            per_job: Resources { cpus: self.job_cpus, memory_gb: (self.job_memory_mb / 1024) as u32 }, grows }
+    }
+    /// Linux jobs it can take now.
+    pub fn linux_count(&self) -> u32 { self.linux_jobs.unwrap_or(self.jobs).min(self.capacity(self.grows == Some(true)).jobs()) }
+    /// Jobs of GitHub's size it can take now.
+    pub fn github_count(&self, public_repo: bool) -> u32 { self.linux_jobs.unwrap_or(self.jobs).min(self.capacity(self.grows == Some(true)).github_jobs(public_repo)) }
+    /// macOS jobs it can take now (a macOS VM keeps all it is given).
+    pub fn mac_count(&self) -> Option<u32> { self.macos_jobs.map(|m| m.min(self.capacity(false).jobs())) }
+}
+
+/// A CI this computer joined: its control plane, this computer's id and runner there, and whether it answers.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Ci { pub plane: String, pub host: String, pub runner: String, pub state: String }
+
+/// `status.json`: where the host stands (written every few seconds while it serves): on, paused, off (no control plane
+/// answers) or removed, for the CIs it joined.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Status {
+    pub version: Option<String>,
+    pub state: String,
+    pub at_ms: Option<u64>,
+    pub joins: Option<Vec<Ci>>,
+    pub room: Option<Room>,
+    pub running: Option<Vec<Job>>,
+    pub image: Option<Making>,
+    pub macos_image: Option<Making>,
+    pub x64_image: Option<Making>,
+}
+
+impl Status {
+    /// On, nothing running, and no room for a job for a reason the host gives (pausing is said apart).
+    pub fn blocked(&self) -> bool {
+        self.state == "on" && self.running.as_deref().unwrap_or_default().is_empty()
+            && self.room.as_ref().is_some_and(|r| r.linux_count() == 0 && r.notes.as_deref().unwrap_or_default().iter().any(|n| !n.starts_with("Paused")))
+    }
+}
+
+/// `joining.json`: a join under way (its code) or refused (why).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Joining { pub state: String, pub plane: Option<String>, pub code: Option<String>, pub said: Option<String>, pub at_ms: Option<u64> }
+
+/// SuperCI's folder: SUPERCI_HOME, else `.superci` in the home folder.
+pub fn superci_home(env_home: Option<&str>, home: &Path) -> PathBuf {
+    env_home.filter(|h| !h.is_empty()).map_or_else(|| home.join(".superci"), PathBuf::from)
+}
+
+/// Where the host keeps its key and status: the folder it last served from (`host-at` in SuperCI's folder), when it
+/// joined there; else `host` in SuperCI's folder.
+pub fn host_folder(superci: &Path) -> PathBuf {
+    if let Ok(at) = std::fs::read_to_string(superci.join("host-at")) {
+        let folder = PathBuf::from(at.trim_end_matches(['\n', '\r']));
+        if folder.join("host.json").is_file() { return folder }
+    }
+    superci.join("host")
+}
+
+/// What the host says in its folder now.
+pub struct Folder(pub PathBuf);
+
+impl Folder {
+    /// Its status, and whether it is fresh (written in the last 20 s: serve runs).
+    pub fn status(&self, now_ms: u64) -> (Option<Status>, bool) {
+        let s: Option<Status> = std::fs::read(self.0.join("status.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        let fresh = s.as_ref().is_some_and(|s| now_ms.saturating_sub(s.at_ms.unwrap_or(0)) < 20_000);
+        (s, fresh)
+    }
+    /// A join waiting for its approval (its code lasts ten minutes), if one is.
+    pub fn joining(&self, now_ms: u64) -> Option<Joining> {
+        let j: Joining = serde_json::from_slice(&std::fs::read(self.0.join("joining.json")).ok()?).ok()?;
+        (j.state == "joining" && now_ms.saturating_sub(j.at_ms.unwrap_or(0)) < 600_000).then_some(j)
+    }
+    /// Whether this computer joined a CI (its keys kept).
+    pub fn joined(&self) -> bool { self.0.join("host.json").is_file() }
+    /// Whether it is paused (takes no new jobs).
+    pub fn paused(&self) -> bool { self.0.join("paused").exists() }
+    /// Pauses it, or resumes it.
+    pub fn set_paused(&self, paused: bool) -> std::io::Result<()> {
+        let f = self.0.join("paused");
+        if paused { std::fs::create_dir_all(&self.0)?; std::fs::write(f, b"") } else {
+            match std::fs::remove_file(f) { Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e), _ => Ok(()) }
+        }
+    }
+}
+
+/// What this computer gives jobs: superci-host serve's flags, kept in the app's settings (Host.swift's `Settings`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub jobs: u32,
+    pub cpus: u32,
+    pub memory_gb: u32,
+    pub disk_gb: u32,
+    pub macos_jobs: u32,
+    pub slim: bool,
+    pub total: Resources,
+    pub total_disk_gb: u32,
+    /// The most jobs' caches and artifacts may keep, in GB; 0: automatic (up to half the free disk, 30 GB left free).
+    pub cache_gb: u32,
+    /// x64 Linux jobs too, on a Mac with Apple silicon.
+    pub x64_jobs: bool,
+}
+
+/// The app's settings as kept (the Mac app's defaults' keys), each missing one its default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Kept {
+    #[serde(rename = "totalCPUs")]
+    pub total_cpus: Option<u32>,
+    #[serde(rename = "totalMemoryGB")]
+    pub total_memory_gb: Option<u32>,
+    pub jobs: Option<u32>,
+    pub cpus: Option<u32>,
+    #[serde(rename = "memoryGB")]
+    pub memory_gb: Option<u32>,
+    #[serde(rename = "diskGB")]
+    pub disk_gb: Option<u32>,
+    pub macos_jobs: Option<u32>,
+    pub slim: Option<bool>,
+    #[serde(rename = "totalDiskGB")]
+    pub total_disk_gb: Option<u32>,
+    #[serde(rename = "cacheGB")]
+    pub cache_gb: Option<u32>,
+    pub x64_jobs: Option<bool>,
+    /// The service found unmarked was taken as the app's once.
+    pub adopted: Option<bool>,
+    /// The app paused the host only to quit (not the person: so not paused when it opens again).
+    pub paused_to_quit: Option<bool>,
+}
+
+impl Kept {
+    /// As kept in its file (none, or not read: all defaults).
+    pub fn read(file: &Path) -> Kept { std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+    /// Written to its file, whole, at once (a reader never sees half of it).
+    pub fn write(&self, file: &Path) -> std::io::Result<()> {
+        if let Some(dir) = file.parent() { std::fs::create_dir_all(dir)? }
+        let part = file.with_extension("part");
+        std::fs::write(&part, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
+        std::fs::rename(part, file)
+    }
+}
+
+impl Settings {
+    pub fn valid(&self) -> bool { self.cpus <= self.total.cpus && self.memory_gb <= self.total.memory_gb && (14..=16000).contains(&self.total_disk_gb) }
+    pub fn linux_disk_gb(&self) -> u32 { self.disk_gb.min(self.total_disk_gb.max(14)) }
+
+    /// How many jobs fit with these settings, given the disk free now (10 GB kept free beyond the jobs' disks).
+    pub fn capacity(&self, free_gb: Option<u32>) -> Capacity {
+        let space = self.total_disk_gb.min(free_gb.map_or(self.total_disk_gb, |f| f.saturating_sub(10)));
+        let slots = self.jobs.min(space / self.linux_disk_gb());
+        // (Even a custom request needs at least one CPU and one GB a VM.)
+        Capacity { slots: slots.min(self.total.cpus).min(self.total.memory_gb), available: self.total, per_job: Resources { cpus: self.cpus, memory_gb: self.memory_gb }, grows: true }
+    }
+
+    /// Raises only the limits a public repository's job (4 CPUs, 16 GB) needs, on a computer that has them.
+    pub fn allow_public_job(&mut self, machine: Resources) {
+        if machine.cpus < 4 || machine.memory_gb < 16 { return }
+        self.total.cpus = self.total.cpus.max(4);
+        self.total.memory_gb = self.total.memory_gb.max(16);
+        self.cpus = self.cpus.max(4);
+        self.memory_gb = self.memory_gb.max(16);
+    }
+
+    /// As kept, within what this computer has.
+    pub fn load(k: &Kept, machine: Resources) -> Settings {
+        let half = machine.half();
+        let total = Resources { cpus: machine.cpus.min(k.total_cpus.unwrap_or(half.cpus).max(1)), memory_gb: machine.memory_gb.min(k.total_memory_gb.unwrap_or(half.memory_gb).max(2)) };
+        let jobs = k.jobs.unwrap_or(2).clamp(1, 16);
+        let disk = k.disk_gb.unwrap_or(60).clamp(14, 1000);
+        let macos = k.macos_jobs.unwrap_or(1).min(2);
+        // (The old most across all the VMs that may run at once, on first use.)
+        let slots = jobs.min(total.cpus).min(total.memory_gb);
+        let shared = slots * disk + slots.min(macos) * 100u32.saturating_sub(disk);
+        Settings { jobs, cpus: total.cpus.min(k.cpus.unwrap_or(4).max(1)), memory_gb: total.memory_gb.min(k.memory_gb.unwrap_or(16).max(2)), disk_gb: disk, macos_jobs: macos,
+            slim: k.slim.unwrap_or(false), total, total_disk_gb: k.total_disk_gb.unwrap_or(shared).clamp(14, 16000), cache_gb: k.cache_gb.unwrap_or(0).min(1000), x64_jobs: k.x64_jobs.unwrap_or(false) }
+    }
+
+    /// Kept, the rest of what is kept as it was.
+    pub fn save(&self, k: &mut Kept) {
+        k.total_disk_gb = Some(self.total_disk_gb);
+        k.total_cpus = Some(self.total.cpus);
+        k.total_memory_gb = Some(self.total.memory_gb);
+        k.jobs = Some(self.jobs); k.cpus = Some(self.cpus); k.memory_gb = Some(self.memory_gb); k.disk_gb = Some(self.disk_gb);
+        k.macos_jobs = Some(self.macos_jobs); k.slim = Some(self.slim); k.cache_gb = Some(self.cache_gb); k.x64_jobs = Some(self.x64_jobs);
+    }
+
+    /// superci-host serve's flags, on a Mac.
+    pub fn flags(&self) -> Vec<String> { self.flags_for(true) }
+
+    /// superci-host serve's flags: off a Mac with no macOS jobs nor x64 by Rosetta (the host refuses those flags there).
+    pub fn flags_for(&self, mac: bool) -> Vec<String> {
+        if !mac {
+            let s = Settings { macos_jobs: 0, x64_jobs: false, ..self.clone() };
+            return s.flags_for(true).into_iter().filter(|f| !f.starts_with("--macos-jobs=")).collect();
+        }
+        // (A service rolled back before shared limits takes only --jobs: safe even when every job takes its largest.)
+        let mac_slots = self.macos_jobs.min(self.total_disk_gb / 100);
+        let disk = self.linux_disk_gb().max(if mac_slots > 0 { 100 } else { 0 });
+        let legacy = self.jobs.min(self.total.cpus / self.cpus.max(1)).min(self.total.memory_gb / self.memory_gb.max(1)).min(self.total_disk_gb / disk.max(1)).max(1);
+        let mut f = vec!["--github-sizing=true".to_string(), format!("--total-cpus={}", self.total.cpus), format!("--total-memory-gb={}", self.total.memory_gb),
+            format!("--total-disk-gb={}", self.total_disk_gb), format!("--jobs={legacy}"), format!("--shared-jobs={}", self.jobs),
+            format!("--cpus={}", self.cpus), format!("--memory-gb={}", self.memory_gb), format!("--disk-gb={}", self.linux_disk_gb()),
+            format!("--macos-jobs={mac_slots}"), format!("--image={}", if self.slim { "slim" } else { "full" })];
+        if self.cache_gb > 0 { f.push(format!("--cache-gb={}", self.cache_gb)) }
+        if self.x64_jobs { f.push("--x64-jobs=true".into()) }
+        f
+    }
+}
+
+/// A page of the app's window, by its name (MainWindow.swift's `Page`; "This Mac" is this computer's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Page { ThisComputer, Recent, Resources, Images, Workspaces, General }
+
+impl Page {
+    pub const ALL: [Page; 6] = [Page::ThisComputer, Page::Recent, Page::Resources, Page::Images, Page::Workspaces, Page::General];
+    pub fn title(self, computer: &str) -> String {
+        match self {
+            Page::ThisComputer => format!("This {computer}"),
+            Page::Recent => "Recent jobs".into(),
+            Page::Resources => "Resources".into(),
+            Page::Images => "Images & cache".into(),
+            Page::Workspaces => "Workspaces".into(),
+            Page::General => "General".into(),
+        }
+    }
+    /// What a page fixes, said on its button under a note.
+    pub fn fixing(self, computer: &str) -> String {
+        match self { Page::Resources => "Smaller job disks".into(), Page::Images => "Image settings".into(), p => p.title(computer) }
+    }
+}
+
+/// A note of the host's, said short (Popover.swift's `Issue`): what does not run, why in a few words, and the pages
+/// that fix it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Issue { pub title: String, pub detail: String, pub fixes: Vec<Page> }
+
+impl Issue {
+    /// (`free`: the disk free now, which the shortfall is counted against: the note's own figure is from when it tried.)
+    pub fn of(note: &str, free: Option<u64>) -> Issue {
+        let (head, rest) = match note.split_once(": ") { Some((h, r)) => (Some(h), r), None => (None, note) };
+        let title = head.map_or_else(|| note.trim_matches('.').to_string(), str::to_string);
+        let detail = if head.is_none() { String::new() } else { Issue::reason(rest, free) };
+        let fixes = if !rest.contains("GB is free") { vec![] } else if title.starts_with("No macOS") { vec![Page::Images] } else { vec![Page::Resources, Page::Images] };
+        Issue { title, detail, fixes }
+    }
+
+    /// Why, in a few words: how short of disk it is, when its words give the sums; else its first clause.
+    pub fn reason(s: &str, free_now: Option<u64>) -> String {
+        if let (Some(said), Some(kept)) = (number_before(s, " GB is free"), number_after(s, "with ", " GB kept free")) {
+            let need = number_after(s, "needs about ", " GB").unwrap_or(0) + number_after(s, "a job ", " GB").unwrap_or(0) + kept;
+            let free = free_now.unwrap_or(said);
+            return if need > free { format!("Needs {} GB more disk", need - free) } else { "Not enough disk".into() };
+        }
+        // (A download that met the network failing: said so, not in the error's own words.)
+        const OFFLINE: [&str; 8] = ["failed to lookup address", "nodename nor servname", "network is unreachable", "dns error", "could not resolve host", "connection refused", "timed out", "no route to host"];
+        let lower = s.to_lowercase();
+        if OFFLINE.iter().any(|o| lower.contains(o)) { return "Couldn't download its image".into() }
+        // (Its first sentence or clause: a version's dots are not a sentence's end.)
+        let first = s.split("; ").next().unwrap_or_default().split(". ").next().unwrap_or_default();
+        let first = first.strip_suffix('.').unwrap_or(first);
+        let mut c = first.chars();
+        c.next().map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
+    }
+}
+
+/// The number just before `tail` (its first place): "41 GB is free" → 41.
+fn number_before(s: &str, tail: &str) -> Option<u64> {
+    let at = s.find(tail)?;
+    let digits: String = s[..at].chars().rev().take_while(char::is_ascii_digit).collect::<Vec<_>>().into_iter().rev().collect();
+    digits.parse().ok()
+}
+
+/// The number between `head` and `tail` (the first `head` followed by digits, then `tail`).
+fn number_after(s: &str, head: &str, tail: &str) -> Option<u64> {
+    s.match_indices(head).find_map(|(i, _)| {
+        let rest = &s[i + head.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        (!digits.is_empty() && rest[digits.len()..].starts_with(tail)).then(|| digits.parse().ok()).flatten()
+    })
+}
+
+/// The app's name and version, and the host's when it is another (`SuperCI 0.27.0 · Host 0.27.1`).
+pub fn versions(app: Option<&str>, host: Option<&str>) -> String {
+    let name = format!("SuperCI {}", app.unwrap_or("Development"));
+    match host { Some(h) if Some(h) != app => format!("{name} · Host {h}"), _ => name }
+}
+
+/// Where the app stands against the host (MainWindow.swift's `AppVersion`): a newer one installed (restart), one the
+/// host runs (available), or neither.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppVersion { Current, Restart(String), Available(String) }
+
+/// A version's numbers, compared as numbers ("0.25.10" after "0.25.9").
+fn numbers(v: &str) -> Vec<u64> { v.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).map(|p| p.parse().unwrap_or(0)).collect() }
+
+impl AppVersion {
+    /// (A build with no version is current; so is one older on disk than running.)
+    pub fn of(host: Option<&str>, running: Option<&str>, on_disk: Option<&str>) -> AppVersion {
+        let Some(run) = running else { return AppVersion::Current };
+        if let Some(disk) = on_disk.filter(|d| numbers(d) > numbers(run)) { return AppVersion::Restart(disk.into()) }
+        if let Some(h) = host.filter(|h| numbers(h) > numbers(run)) { return AppVersion::Available(h.into()) }
+        AppVersion::Current
+    }
+}
+
+/// A time in seconds, said short: 59s, 1m 13s, 1h 13m.
+pub fn took(s: u64) -> String {
+    if s < 60 { format!("{s}s") } else if s < 3600 { format!("{}m {:02}s", s / 60, s % 60) } else { format!("{}h {:02}m", s / 3600, s % 3600 / 60) }
+}
+
+/// A job's time since it started, said as `took` (a clock behind its start says none).
+pub fn since(started_ms: u64, now_ms: u64) -> String { took(now_ms.saturating_sub(started_ms) / 1000) }
+
+#[cfg(test)]
+mod tests;

@@ -2387,6 +2387,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "superci-app-model"
+version = "0.26.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "superci-cache"
 version = "0.26.0"
 dependencies = [
