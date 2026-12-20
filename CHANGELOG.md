@@ -21,6 +21,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - A run's workflow is its own: a run whose first job came from a called workflow (`uses: ./.github/workflows/build.yml`) was named by that file.
 - On your own computers, a job can keep a tool version it downloads, as on GitHub's runners: `actions/setup-go` asked for a Go the image does not have failed with `EACCES` on `/opt/hostedtoolcache/go`. The tool cache and each tool's folder belong to the runner now.
 - x64 jobs on a Mac build for any target the job adds to its Rust toolchain (`wasm32-unknown-unknown`, `x86_64-unknown-linux-musl`): only x64 and arm64 builds found their standard library, `wasm-pack` said the target was not found.
+- x64 jobs on a Mac: `rustc --print sysroot` says the x64 toolchain's, as on GitHub's runner, so a tool that starts that toolchain's `rustdoc` or `rustc` itself (doc tests run by a coverage tool, `wasm-pack`) builds for x86_64 too. It said the arm64 compiler's, and such a tool's doc tests failed with `couldn't find crate … with expected target triple aarch64-unknown-linux-gnu`.
 - x64 jobs on a Mac keep running x64 programs when the job empties the VM's binfmt_misc, as a privileged container booting systemd does (Docker's `--privileged` with systemd, or a binfmt tool): every program then failed with `Exec format error`. Rosetta's and the twins' entries are put back within a tenth of a second.
 
 ## 0.26.0 — 2026-12-19

@@ -2,7 +2,9 @@ name: Rust's targets for the rustc twin
 description: >
   On a Mac's x64 job VM, rustc is Rust's own arm64 rustc (the rustc twin, sysroot /.arm/rust), which images older than
   0.27.0 give only the x64 and arm64 standard libraries: each target the toolchain has added linked into it, as newer
-  images do. Nothing anywhere else.
+  images do. And their twin says its sysroot is /.arm/rust, so a tool that starts the sysroot's rustdoc (supercov's
+  doc tests) started the arm64 one directly, building for aarch64 without the x64 crates: that rustdoc goes through
+  the twin, as newer images' twin says the x64 toolchain's sysroot. Nothing anywhere else.
 
 runs:
   using: composite
@@ -15,3 +17,12 @@ runs:
           t=$(basename "$at")
           [ -e "/.arm/rust/lib/rustlib/$t" ] || sudo ln -sfn "$x64/$t" "/.arm/rust/lib/rustlib/$t"
         done
+        # (The arm64 rustdoc kept as rustdoc.arm; in its place a rustdoc that hands what names no target to the twin,
+        # which adds x86_64's and starts this again. Version and print queries go straight through.)
+        if [ "$(rustc --print sysroot)" = /.arm/rust ] && [ ! -e /.arm/rust/bin/rustdoc.arm ]; then
+          sudo mv /.arm/rust/bin/rustdoc /.arm/rust/bin/rustdoc.arm
+          printf '%s\n' '#!/bin/bash' \
+            'for a in "$@"; do case "$a" in --target|--target=*|-V|-vV|--version|--print|--print=*) exec /.arm/rust/bin/rustdoc.arm "$@";; esac; done' \
+            'exec -a rustdoc /.twin/rustc-twin "$@"' | sudo tee /.arm/rust/bin/rustdoc > /dev/null
+          sudo chmod 755 /.arm/rust/bin/rustdoc
+        fi
