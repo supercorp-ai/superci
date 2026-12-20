@@ -9785,11 +9785,11 @@ fn workflow_check(v: &PlaneView, text: &str, edit: bool) -> String {
     let changed = fixed != text;
     let rows = jobs.iter().map(|j| {
         let (kind, word, why) = match &j.route {
-            Routed { label, fork } => ("good", "Routed", format!("runs-on {label}; a fork's pull request on {fork}")),
-            Routable { label, fork } => ("warn", "Not routed", format!("routed, it runs on {label}; a fork's pull request on {fork}")),
+            Routed { label, fork } => ("good", "Routed", format!("Runs on {label} (a fork's pull request: {fork})")),
+            Routable { label, fork } => ("warn", "Not routed", format!("Would run on {label} (a fork's pull request: {fork})")),
             // (A job the route job places: its `runs-on` read from that job's answer.)
-            Other { runs_on } if runs_on.contains(".outputs.runs-on") => ("good", "Route job", "runs-on read from the route job's answer".to_string()),
-            Other { runs_on } => ("muted", "Left as it is", format!("runs-on {runs_on}")),
+            Other { runs_on } if runs_on.contains(".outputs.runs-on") => ("good", "Route job", "Runs where the route job places it".to_string()),
+            Other { runs_on } => ("muted", "Left as it is", format!("Runs on {runs_on}")),
         };
         let vm = superci_core::route_lines::vm_note(j).map(|n| format!(r#"<small class="warn-text">{}</small>"#, esc(&n))).unwrap_or_default();
         format!(r#"<div class="chk-row"><span class="chk-id"><strong>{}</strong><span class="chk-st {kind}">{word}</span></span><small>{}</small>{vm}</div>"#, esc(&j.id), esc(&why))
@@ -15404,8 +15404,8 @@ mod rest_tests {
         let file = "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make test\n  e2e:\n    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}\n    steps:\n      - run: make e2e\n  vm:\n    runs-on: superci/cpu=4\n    steps:\n      - run: ls /dev/kvm\n  other:\n    runs-on: [self-hosted, gpu]\n    steps:\n      - run: x\n  routed:\n    needs: superci\n    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).routed }}\n    steps:\n      - run: y\n";
         let page = workflow_check(&v, file, false);
         let words = plain(&page.replace('<', " <"));
-        for said in ["test Not routed routed, it runs on superci; a fork's pull request on ubuntu-latest", "e2e Routed runs-on superci; a fork's pull request on ubuntu-latest",
-            "vm Not routed", "it starts VMs (/dev/kvm): runs-on superci/cpu=4/nested-virt=true", "other Left as it is runs-on [self-hosted, gpu]", "routed Route job runs-on read from the route job's answer", "The marked lines route each job that can be.", "Copy fix"] {
+        for said in ["test Not routed Would run on superci (a fork's pull request: ubuntu-latest)", "e2e Routed Runs on superci (a fork's pull request: ubuntu-latest)",
+            "vm Not routed", "it starts VMs (/dev/kvm): runs-on superci/cpu=4/nested-virt=true", "other Left as it is Runs on [self-hosted, gpu]", "routed Route job Runs where the route job places it", "The marked lines route each job that can be.", "Copy fix"] {
             assert!(words.contains(said), "{said}: {words}");
         }
         assert!(page.contains(r#"<span class="cl on"><span class="hl">    runs-on: ${{ github.event.pull_request.head.repo.fork &amp;&amp; &#39;ubuntu-latest&#39; || &#39;superci&#39; }}</span></span>"#) || page.contains(r#"<span class="cl on"><span class="hl">    runs-on: ${{ github.event.pull_request.head.repo.fork &amp;&amp; 'ubuntu-latest' || 'superci' }}</span></span>"#), "{page}");
