@@ -38,8 +38,9 @@ fn ask(b: &Board, method: &str, path: &str, fields: &[(&str, &str)]) -> (u16, St
         let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
         agent.post(&format!("{base}{path}")).header("cookie", &cookie).header("sec-fetch-site", "same-origin").header("content-type", "application/x-www-form-urlencoded").send(body)
     } else {
-        // (A read a signal interrupted, asked again: Rosetta's x64 tests had "Interrupted system call" from a page.)
-        (1..3).fold(get(), |was, _| match was { Err(ureq::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => get(), was => was })
+        // (A read a signal interrupted, asked again: Rosetta's x64 tests had "Interrupted system call" from a page,
+        // three times running at most so far.)
+        (1..10).fold(get(), |was, _| match was { Err(ureq::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => get(), was => was })
     };
     match answered {
         Ok(mut r) => (r.status().as_u16(), r.body_mut().read_to_string().unwrap_or_default()),
