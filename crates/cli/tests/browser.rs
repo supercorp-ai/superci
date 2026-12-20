@@ -21134,8 +21134,12 @@ fn a_finished_jobs_log_shows_its_tests_a_press_away() {
     let _ = std::fs::remove_dir_all(&checkout);
     common::played(&served, &checkout);
     let id = served.store.under("job:").into_iter().map(|(_, j)| j).find(|j| j["provider"] == "local").and_then(|j| j["job_id"].as_u64()).unwrap();
+    // (Beside another workspace, as on a computer that looks after two: each request names its own.)
+    let other = home.join("workspaces/other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::copy(home.join("workspaces/default/sign-ins.json"), other.join("sign-ins.json")).unwrap();
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=job&id={id}"));
+    b.goto(&format!("{link}&p=job&id={id}&w=default"));
     b.wait("document.querySelector('[data-log-tests]') && document.querySelector('[data-log-steps] details.lstep')");
     b.eval("document.querySelector('[data-log-tests]').click()");
     // (Its log has lines of its own, which no test runner's are: none read, said so.)
@@ -21157,8 +21161,12 @@ fn workflow_files_that_ran_nothing_are_a_press_away() {
     let (_, q) = served.github.queue("tests", "superci", served.now_ms());
     assert!(served.webhook(q) < 300);
     let home = signed_in(&served);
+    // (Beside another workspace, as on a computer that looks after two: each request names its own.)
+    let other = home.join("workspaces/other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::copy(home.join("workspaces/default/sign-ins.json"), other.join("sign-ins.json")).unwrap();
     let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=workflows"));
+    b.goto(&format!("{link}&p=workflows&w=default"));
     b.wait("document.querySelector('[data-wf-idle]') && !document.querySelector('[data-wf-idle]').hidden");
     assert_eq!(b.eval("document.querySelector('[data-wf-idle]').innerText.replace(/\\s+/g, ' ').trim()"), serde_json::json!("No runs 1"));
     b.eval("document.querySelector('[data-wf-idle]').click()");
