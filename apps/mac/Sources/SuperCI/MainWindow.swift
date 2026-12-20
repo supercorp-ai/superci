@@ -125,8 +125,13 @@ struct MainView: View {
             }.padding(.leading, 8).padding(.top, 10).padding(.bottom, 8)
             HStack(spacing: 6) {
                 if model.joined && model.fresh {
-                    Button(action: act.pause) { Label(model.paused ? "Resume" : "Pause", systemImage: model.paused ? "play.fill" : "pause.fill").labelStyle(.titleAndIcon) }
-                        .buttonStyle(SoftButton(wide: true))
+                    if model.quitting {
+                        Button(action: act.keepRunning) { Label("Keep Running", systemImage: "arrow.uturn.backward").labelStyle(.titleAndIcon) }
+                            .buttonStyle(SoftButton(wide: true))
+                    } else {
+                        Button(action: act.pause) { Label(model.paused ? "Resume" : "Pause", systemImage: model.paused ? "play.fill" : "pause.fill").labelStyle(.titleAndIcon) }
+                            .buttonStyle(SoftButton(wide: true))
+                    }
                 } else if model.joined {
                     Button(action: act.start) { Label("Start", systemImage: "play.fill") }.buttonStyle(SoftButton(primary: true, wide: true))
                 } else {
@@ -179,6 +184,7 @@ struct MainView: View {
         guard model.fresh, let s = model.status else { return ("Host stopped", .warn) }
         let n = (s.running ?? []).count
         let jobs = "\(n) job\(n == 1 ? "" : "s")"
+        if model.quitting { return (Lifecycle.quitting(running: n), .secondary) }
         switch s.state {
         case "paused": return (n > 0 ? "Paused · finishing \(jobs)" : "Paused", .secondary)
         case "off": return ("Can't reach its control plane", .warn)

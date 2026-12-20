@@ -707,6 +707,34 @@ fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete()
     let left = run(&["delete", &format!("--folder={}", other.display()), "--confirm"]);
     assert!(left.status.success() && !String::from_utf8_lossy(&left.stdout).contains("service"), "{left:?}");
     assert!(home.join(".config/systemd/user/superci-host.service").is_file());
+    // Whose it is: the command line's (the app leaves it running), then the app's when the app makes it, then the
+    // command line's again when it is made from there; `retrieve` says so, and the flag is no flag of serve's.
+    let said = |o: std::process::Output| serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap();
+    assert_eq!(said(run(&["service", "retrieve", &folder_flag])), serde_json::json!({ "service": true, "by_app": false }));
+    assert!(run(&["service", "create", &folder_flag, "--jobs=1", "--by-app"]).status.success());
+    assert_eq!(said(run(&["service", "retrieve", &folder_flag])), serde_json::json!({ "service": true, "by_app": true }));
+    let unit = std::fs::read_to_string(home.join(".config/systemd/user/superci-host.service")).unwrap();
+    assert!(!unit.contains("by-app") && unit.contains("\"--jobs=1\""), "{unit}");
+    assert!(run(&["service", "create", &folder_flag, "--jobs=1"]).status.success());
+    assert_eq!(said(run(&["service", "retrieve", &folder_flag])), serde_json::json!({ "service": true, "by_app": false }));
+    // (Another folder's service is not this one's: none, for it.)
+    assert_eq!(said(run(&["service", "retrieve", &format!("--folder={}", dir.join("other").display())])), serde_json::json!({ "service": false, "by_app": false }));
+    // The app's, stopped with its jobs ended ("Stop jobs and quit"): a job running here ends, and the mark goes.
+    assert!(run(&["service", "create", &folder_flag, "--by-app"]).status.success());
+    std::fs::create_dir_all(folder.join("jobs/j1")).unwrap();
+    let mut job = locked_job(&folder.join("jobs/j1"));
+    std::fs::write(folder.join("jobs/j1/state.json"), serde_json::json!({ "name": "j1", "host": "habc", "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": 0, "version": "0.0.1" }).to_string()).unwrap();
+    let ended = run(&["service", "delete", &folder_flag, "--end-jobs"]);
+    assert!(ended.status.success() && String::from_utf8_lossy(&ended.stdout).contains("Job j1 ended.") && String::from_utf8_lossy(&ended.stdout).contains("and its jobs ended"), "{ended:?}");
+    assert!(job.wait().unwrap().code().is_none(), "the job was killed");
+    assert_eq!(said(run(&["service", "retrieve", &folder_flag])), serde_json::json!({ "service": false, "by_app": false }));
+    std::fs::remove_dir_all(folder.join("jobs")).unwrap();
+    // (A mark that cannot be written: said.)
+    std::fs::create_dir_all(folder.join("service-by-app/x")).unwrap();
+    let unmarked = run(&["service", "create", &folder_flag]);
+    assert!(unmarked.status.code() == Some(1) && String::from_utf8_lossy(&unmarked.stderr).contains("service-by-app"), "{unmarked:?}");
+    std::fs::remove_dir_all(folder.join("service-by-app")).unwrap();
+    assert!(run(&["service", "create", &folder_flag, "--jobs=1", "--image=ghcr.io/acmeci/image:1"]).status.success());
     std::fs::remove_file(&asked).unwrap();
     let gone = run(&["service", "delete", &folder_flag]);
     assert!(gone.status.success() && String::from_utf8_lossy(&gone.stdout).contains("Stopped"), "{gone:?}");

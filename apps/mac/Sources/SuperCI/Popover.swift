@@ -12,6 +12,8 @@ final class MenuModel: ObservableObject {
     @Published var joining: Joining?
     @Published var paused = false
     @Published var lastFinished: RecentJob?
+    /// Waiting to quit until the jobs running here finish.
+    @Published var quitting = false
 
     func refresh() {
         let (s, f) = HostProgram.status()
@@ -26,6 +28,8 @@ struct MenuActions {
     let history: () -> Void, settings: () -> Void, join: () -> Void
     /// The window at This Mac (SuperCI's name in the popover, and its Resources).
     var thisMac: () -> Void = {}
+    /// Waiting to quit no more.
+    var keepRunning: () -> Void = {}
 }
 
 
@@ -103,7 +107,11 @@ struct MenuPopover: View {
             }.buttonStyle(.plain).help("Open SuperCI")
             Spacer()
             if model.joined && model.fresh {
-                Button(action: act.pause) { Label(model.paused ? "Resume" : "Pause", systemImage: model.paused ? "play.fill" : "pause.fill") }.buttonStyle(SoftButton())
+                if model.quitting {
+                    Button(action: act.keepRunning) { Label("Keep Running", systemImage: "arrow.uturn.backward") }.buttonStyle(SoftButton())
+                } else {
+                    Button(action: act.pause) { Label(model.paused ? "Resume" : "Pause", systemImage: model.paused ? "play.fill" : "pause.fill") }.buttonStyle(SoftButton())
+                }
             } else if model.joined {
                 Button("Start", action: act.start).buttonStyle(SoftButton(primary: true))
             } else if model.joining == nil {
@@ -117,6 +125,7 @@ struct MenuPopover: View {
         guard model.joined else { return (model.joining != nil ? "Waiting for approval" : "Not paired", .secondary) }
         guard model.fresh, let s = model.status else { return ("Host stopped", .warn) }
         let n = (s.running ?? []).count
+        if model.quitting { return (Lifecycle.quitting(running: n), .secondary) }
         switch s.state {
         case "paused": return (n > 0 ? "Paused, finishing \(n)" : "Paused", .secondary)
         case "off": return ("Can't reach its control plane", .warn)

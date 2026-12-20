@@ -208,8 +208,12 @@ enum HostProgram {
         return p
     }
 
-    /// Serves with this Mac (a LaunchAgent, started at once and when it starts), with these settings.
-    static func serve(_ s: Settings) -> (Bool, String) { run(["service", "create"] + s.flags) }
+    /// Serves with this Mac (a LaunchAgent, started at once and when it starts), with these settings: the app's, unless
+    /// the command line made the one running (then it stays the command line's, its settings now these).
+    static func serve(_ s: Settings) -> (Bool, String) {
+        let cli = service().map { $0.service && !$0.byApp } ?? false
+        return run(["service", "create"] + s.flags + (cli ? [] : ["--by-app"]))
+    }
 }
 
 struct Resources: Equatable {

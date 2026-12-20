@@ -29,8 +29,9 @@ const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, 
                      [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--cache-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
                      [--x64-jobs=true]
   superci-host join --plane=URL [--name=NAME] [--folder=DIR]
-  superci-host service create [serve's flags]
-  superci-host service delete [--folder=DIR]
+  superci-host service create [serve's flags] [--by-app]
+  superci-host service retrieve [--folder=DIR]
+  superci-host service delete [--end-jobs] [--folder=DIR]
   superci-host delete [--plane=URL] --confirm [--folder=DIR]
 
 serve   Shows a code, waits for its approval (on the dashboard: Providers → Your own computer, or
@@ -54,7 +55,9 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
 join    Only joins, as serve does first (its app's way: then service create). A serve running from
         the folder runs that CI's jobs too.
 service Once joined: serve started with this computer and kept running (a systemd user unit on
-        Linux, a LaunchAgent on a Mac), with serve's flags; delete stops it. Jobs running go on.
+        Linux, a LaunchAgent on a Mac), with serve's flags; delete stops it. Jobs running go on,
+        unless --end-jobs. --by-app makes it the app's: the app stops it when it quits (after its
+        jobs). One made without it is left running. retrieve says whether there is one, and whose.
 delete  Takes this computer out of its CI and leaves nothing of superci-host but this program: the
         service stopped, its jobs' VMs ended, its folder (key, images, caches) removed. Joined to
         several: out of the one --plane names, its jobs ended and its caches removed.
@@ -1209,7 +1212,22 @@ fn retry() -> Duration {
     Duration::from_secs(3600)
 }
 
-/// `service create|delete`: serve started with this computer, or no longer.
+/// The file that says the service is the app's (made by `service create --by-app`): the app stops it when it quits. One
+/// made from the command line has none, and the app leaves it running.
+const BY_APP: &str = "service-by-app";
+
+/// Ends the jobs running here (each process group, killed), of one CI (its host id) or all; says each.
+fn end_jobs(folder: &Path, host: Option<&str>) {
+    for e in std::fs::read_dir(folder.join("jobs")).into_iter().flatten().flatten() {
+        if let Some(s) = std::fs::read_to_string(e.path().join("state.json")).ok().and_then(|t| serde_json::from_str::<State>(&t).ok()).filter(|s| s.pid > 0 && host.is_none_or(|h| h == s.host) && held(&e.path())) {
+            // SAFETY: kill sends a signal to the job's own process group (its pid, held by its lock).
+            unsafe { libc::kill(-s.pid, libc::SIGKILL); }
+            println!("Job {} ended.", s.name);
+        }
+    }
+}
+
+/// `service create|retrieve|delete`: serve started with this computer, or no longer; whether it is, and whose.
 fn service(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
     let folder = std::path::absolute(&folder).unwrap_or(folder);
@@ -1217,7 +1235,7 @@ fn service(args: &Args) -> Result<()> {
     match args.words.get(1).map(String::as_str) {
         Some("create") => {
             if joins(&folder).is_empty() { return Err(Fail::Usage("Join this computer first: `superci-host serve --plane=…`.".into())) }
-            let mut serve: Vec<String> = args.flags.iter().filter(|(k, _)| *k != "folder").map(|(k, v)| format!("--{k}={v}")).collect();
+            let mut serve: Vec<String> = args.flags.iter().filter(|(k, _)| !matches!(k.as_str(), "folder" | "by-app")).map(|(k, v)| format!("--{k}={v}")).collect();
             serve.sort();
             serve.insert(0, format!("--folder={}", folder.display()));
             let exe = std::env::current_exe().step().map_err(|e| Fail::Failed(e.to_string()))?;
@@ -1231,17 +1249,34 @@ fn service(args: &Args) -> Result<()> {
                 copy
             };
             let at = service::create(&home, &exe, &serve, &folder.join("serve.log")).map_err(Fail::Failed).step()?;
+            // (Whose it is: the app's, which stops it as it quits, or the command line's, which the app leaves on. Made
+            // again, it is the last one's to make it.)
+            let mark = folder.join(BY_APP);
+            if args.flags.contains_key("by-app") { std::fs::write(&mark, b"") } else { std::fs::remove_file(&mark).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) }
+                .step().map_err(|e| Fail::Failed(format!("{}: {e}", mark.display())))?;
             println!("Serving with this computer ({}); its log: {}.", at.display(), folder.join("serve.log").display());
             #[cfg(target_os = "linux")]
             println!("It starts when you sign in; `loginctl enable-linger` keeps it on without.");
             Ok(())
         }
-        Some("delete") => {
-            let had = service::delete(&home).map_err(Fail::Failed).step()?;
-            println!("{}", if had { "Stopped: no longer started with this computer. Jobs running go on to their end." } else { "No service here." });
+        Some("retrieve") => {
+            println!("{}", json!({ "service": service::serves(&home, &folder), "by_app": folder.join(BY_APP).exists() }));
             Ok(())
         }
-        _ => Err(Fail::Usage(format!("superci-host service create|delete.\n\n{HELP}"))),
+        Some("delete") => {
+            let had = service::delete(&home).map_err(Fail::Failed).step()?;
+            let _ = std::fs::remove_file(folder.join(BY_APP));
+            // (Its jobs too, when asked: the app's "Stop jobs and quit".)
+            let end = args.flags.contains_key("end-jobs");
+            if end { end_jobs(&folder, None) }
+            println!("{}", match (had, end) {
+                (true, true) => "Stopped: no longer started with this computer, and its jobs ended.",
+                (true, false) => "Stopped: no longer started with this computer. Jobs running go on to their end.",
+                (false, _) => "No service here.",
+            });
+            Ok(())
+        }
+        _ => Err(Fail::Usage(format!("superci-host service create|retrieve|delete.\n\n{HELP}"))),
     }
 }
 
@@ -1257,18 +1292,12 @@ fn delete(args: &Args) -> Result<()> {
         Err(e) => println!("The control plane did not answer ({e}): take it out there too (`superci hosts delete {} --confirm`).", k.host),
     };
     // (Jobs running here, of a CI (its id) or all: ended.)
-    let end_jobs = |host: Option<&str>| for e in std::fs::read_dir(folder.join("jobs")).into_iter().flatten().flatten() {
-        if let Some(s) = std::fs::read_to_string(e.path().join("state.json")).ok().and_then(|t| serde_json::from_str::<State>(&t).ok()).filter(|s| s.pid > 0 && host.is_none_or(|h| h == s.host) && held(&e.path())) {
-            unsafe { libc::kill(-s.pid, libc::SIGKILL); }
-            println!("Job {} ended.", s.name);
-        }
-    };
     let list = || joined.iter().map(|k| format!("  {} ({} there)", k.plane, k.host)).collect::<Vec<_>>().join("\n");
     if let Some(plane) = plane.as_ref().filter(|_| joined.len() > 1) {
         let Some(k) = joined.iter().find(|k| k.plane == *plane) else { return Err(Fail::Failed(format!("This computer did not join the CI at {plane}. It joined:\n{}", list()))) };
         if !args.flags.contains_key("confirm") { return Err(Fail::Usage(format!("This takes this computer out of the CI at {plane}, ends its jobs here and removes what it kept here. Add --confirm."))) }
         change_joins(&folder, |j| j.retain(|o| o.plane != k.plane))?;
-        end_jobs(Some(&k.host));
+        end_jobs(&folder, Some(&k.host));
         for d in ["cache", "registry"] { let _ = std::fs::remove_dir_all(own(&folder, d, &k.host)); }
         leave(k);
         return Ok(())
@@ -1283,7 +1312,7 @@ fn delete(args: &Args) -> Result<()> {
         service::delete(Path::new(&home)).map_err(Fail::Failed).step()?;
         println!("Its service is stopped and removed.")
     }
-    end_jobs(None);
+    end_jobs(&folder, None);
     for k in &joined { leave(k) }
     // What is in its folder, then the folder (kept, empty, where it is in a folder this user may not change).
     if folder.exists() {
