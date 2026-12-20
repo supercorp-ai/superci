@@ -1,0 +1,17 @@
+name: Rust's targets for the rustc twin
+description: >
+  On a Mac's x64 job VM, rustc is Rust's own arm64 rustc (the rustc twin, sysroot /.arm/rust), which images older than
+  0.27.0 give only the x64 and arm64 standard libraries: each target the toolchain has added linked into it, as newer
+  images do. Nothing anywhere else.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        [ -d /.arm/rust/lib/rustlib ] || exit 0
+        x64=$(dirname "$(dirname "$(rustup which rustc)")")/lib/rustlib
+        for at in "$x64"/*-*/; do
+          t=$(basename "$at")
+          [ -e "/.arm/rust/lib/rustlib/$t" ] || sudo ln -sfn "$x64/$t" "/.arm/rust/lib/rustlib/$t"
+        done

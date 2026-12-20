@@ -131,6 +131,11 @@ for x in sorted(glob.glob("/home/runner/.rustup/toolchains/*-x86_64-unknown-linu
         subprocess.run([f"{t}/rust-{v}-aarch64-unknown-linux-gnu/install.sh", f"--prefix={root}/.arm/rust", "--components=rustc,rust-std-aarch64-unknown-linux-gnu",
                         "--disable-ldconfig"], check=True, capture_output=True)
     os.symlink(f"{x}/lib/rustlib/x86_64-unknown-linux-gnu", f"{root}/.arm/rust/lib/rustlib/x86_64-unknown-linux-gnu")
+    # Every other target of the toolchain likewise, as a job adds it (`rustup target add wasm32-unknown-unknown`): until
+    # then a link to nothing, as missing as before. (A wasm or musl build failed, its target not in this sysroot.)
+    for target in run(f"{x}/bin/rustc", "--print", "target-list").split():
+        if not os.path.lexists(f"{root}/.arm/rust/lib/rustlib/{target}"):
+            os.symlink(f"{x}/lib/rustlib/{target}", f"{root}/.arm/rust/lib/rustlib/{target}")
     # (A proc-macro, built for arm64, is linked by rust-lld against the arm64 libraries: their plain names here.)
     os.makedirs(f"{root}/.twin/rust-host-libs")
     for lib in ("c.so.6", "m.so.6", "gcc_s.so.1", "pthread.so.0", "dl.so.2", "rt.so.1", "util.so.1"):

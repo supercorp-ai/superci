@@ -20,6 +20,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - `superci public_repos delete` takes a repository off whatever the case of its name, as GitHub takes names and as it is added. `Acme/App` did not take off `acme/app`, and said nothing.
 - A run's workflow is its own: a run whose first job came from a called workflow (`uses: ./.github/workflows/build.yml`) was named by that file.
 - On your own computers, a job can keep a tool version it downloads, as on GitHub's runners: `actions/setup-go` asked for a Go the image does not have failed with `EACCES` on `/opt/hostedtoolcache/go`. The tool cache and each tool's folder belong to the runner now.
+- x64 jobs on a Mac build for any target the job adds to its Rust toolchain (`wasm32-unknown-unknown`, `x86_64-unknown-linux-musl`): only x64 and arm64 builds found their standard library, `wasm-pack` said the target was not found.
 
 ## 0.26.0 — 2026-12-19
 - Jobs go only to the runners in the order. A cloud connected but not in a CI's saved order used to be taken at its end all the same (shown there by the dashboard and `superci runners list`); now it is written into the saved order once, so the order shown and the one jobs follow are the same, and one taken out of the order stays out even while it is connected. Updating changes no job's place: each CI's order is saved as it was shown, at its next settings change or job.

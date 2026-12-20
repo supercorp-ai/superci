@@ -187,6 +187,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown
+      # (Those targets for the rustc twin on a Mac's x64 job VM: see the action.)
+      - uses: ./.github/actions/rust-targets
       # On a computer, keep native dependencies in its own cache. Otherwise a cold VM can
       # spend longer downloading GitHub's target directory than compiling from scratch.
       - &cache-location
