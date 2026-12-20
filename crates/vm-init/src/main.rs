@@ -123,13 +123,16 @@ mod linux {
     /// What registering a binfmt_misc entry says.
     const REGISTERED: &str = "registered";
     /// A binfmt_misc entry registered: what that says (`REGISTERED`, or why not).
+    /// (A step where it is asked for: each caller's own, as a test fails it.)
+    #[track_caller]
     pub fn register(entry: &str) -> String {
-        match std::fs::write("/proc/sys/fs/binfmt_misc/register", entry) { Ok(()) => REGISTERED.into(), Err(e) => format!("not registered: {e}") }
+        match crate::faults::Step::step(std::fs::write("/proc/sys/fs/binfmt_misc/register", entry)) { Ok(()) => REGISTERED.into(), Err(e) => format!("not registered: {e}") }
     }
 
     /// The entries registered in the job's root, one a line, for `keep_binfmt`.
     const KEPT: &str = "/run/superci/binfmt";
     /// An entry registered in the job's root and kept so for the job: what registering it says.
+    #[track_caller]
     pub fn kept(entry: &str) -> String {
         let said = register(entry);
         if said == REGISTERED {
@@ -152,7 +155,7 @@ mod linux {
                 println!("superci-init: binfmt_misc turned off by the job: on again");
                 let _ = std::fs::write(at("status"), "1");
             }
-            for entry in &entries {
+            entries.iter().for_each(|entry| {
                 let name = entry.split(':').nth(1).unwrap_or_default();
                 match std::fs::read_to_string(at(name)) {
                     Err(_) => println!("superci-init: binfmt entry {name} taken away by the job: {}", register(entry)),
@@ -162,7 +165,7 @@ mod linux {
                     }
                     Ok(_) => {}
                 }
-            }
+            });
             std::thread::sleep(every);
         }
     }
