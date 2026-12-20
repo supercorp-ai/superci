@@ -3063,8 +3063,9 @@ impl Dashboard {
             ("GET", "/workflows/idle") => {
                 let Some(v) = self.current()? else { return Ok(message(404, "No control plane", "")) };
                 let answer = match cloudflare::plane_get(v.plane.url(), &self.status_key, "/workflows") {
-                    Ok(listed) if listed["workflows"].is_array() => { let (count, html) = idle_workflows(&v, &listed); serde_json::json!({ "count": count, "html": html }) }
-                    _ => serde_json::json!({ "count": serde_json::Value::Null }),
+                    // (A control plane of this release always lists them: an answer with none reads as none.)
+                    Ok(listed) => { let (count, html) = idle_workflows(&v, &listed); serde_json::json!({ "count": count, "html": html }) }
+                    Err(_) => serde_json::json!({ "count": serde_json::Value::Null }),
                 };
                 return Ok(Response::new(200, "application/json", answer.to_string()))
             }
@@ -12965,9 +12966,13 @@ mod tests {
         assert!(plain(&usage_view::usage_page(&view(serde_json::json!({ "jobs": [], "usage": { "day": usage(1.0, 0.0, 0.0, None, 24) } })), "day", "queue")).contains("No jobs listed in this period"));
         // Every job of the period listed: no word on the rows being only the latest.
         let mut all = usage(1.0, 0.0, 0.0, None, 24);
-        all["jobs"] = 1.into();
-        let whole = usage_view::usage_page(&view(serde_json::json!({ "jobs": [job(1, "aws", serde_json::json!({}))], "usage": { "day": all } })), "day", "provider");
-        assert!(!whole.contains("rows from the latest"), "{}", plain(&whole));
+        (all["jobs"], all["runs"]) = (1.into(), 1.into());
+        let whole = usage_view::usage_page(&view(serde_json::json!({ "jobs": [job(1, "aws", serde_json::json!({}))], "usage": { "day": all.clone() } })), "day", "provider");
+        assert!(!whole.contains("rows from the latest") && plain(&whole).contains("1 run · "), "{}", plain(&whole));
+        // (Runs said only when counted: none, nothing said of them.)
+        all["runs"] = 0.into();
+        assert!(!plain(&usage_view::usage_page(&view(serde_json::json!({ "jobs": [], "usage": { "day": all } })), "day", "provider")).contains(" runs · "));
+        assert!(plain(&day).contains("9 runs · "), "{said}");
         // (The page as the dashboard draws it.)
         assert!(plain(&d.render("usage", &[v.clone()], None)).contains("Breakdown"));
     }
@@ -15540,14 +15545,14 @@ mod rest_tests {
         // Keys from names that run punctuation together or start with a dash; a repository's first 30 keys alone, its
         // `test` among them not offered twice, and a job key it never ran offered first.
         assert_eq!([job_key("build & test"), job_key("-x")], ["build-test", "_-x"]);
-        let many: Vec<serde_json::Value> = (0..35).map(|i| job(100 + i, "acme/many", &if i == 0 { "test".to_string() } else { format!("j{i}") }, "")).collect();
+        let many: Vec<serde_json::Value> = (0..35).map(|i| job(100 + i, "acme/many", &if i == 34 { "test".to_string() } else { format!("j{i}") }, "")).collect();
         let lots = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": many }));
         let keys = &setup_repos(&lots)[0].2;
-        assert!(keys.len() == 30 && keys.iter().filter(|k| *k == "test").count() <= 1, "{keys:?}");
+        assert!(keys.len() == 30 && keys.contains(&"test".to_string()) && !keys.contains(&"j1".to_string()), "{keys:?}");
         (*lock(wf_repo()), *lock(wf_job())) = ("acme/many".into(), "nightly".into());
         let picked = d.workflow_setup(&lots, "standard");
         (*lock(wf_repo()), *lock(wf_job())) = (String::new(), String::new());
-        assert!(picked.contains("  nightly:</span>") && picked.matches(">test</span></a>").count() <= 1 && picked.find("job=nightly").is_some(), "{picked}");
+        assert!(picked.contains("  nightly:</span>") && picked.matches("<span>test</span></a>").count() == 1 && picked.find("job=nightly").is_some(), "{picked}");
         // A GitLab repository's jobs with GitLab no longer connected: the GitHub file, as none picked.
         let gone = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [job(4, "acme/lab", "build", "gitlab")] }));
         *lock(wf_repo()) = "acme/lab".into();

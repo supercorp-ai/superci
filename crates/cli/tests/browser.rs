@@ -1779,6 +1779,8 @@ fn a_control_plane_found_that_moved_away_is_listed_above_setting_up_a_new_one() 
     let home = common::aws_only(&empty);
     let (mut child, link) = common::dashboard(&home);
     until("none", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Control plane No control plane yet"));
+    // (No runs and a job's Tests, with none: said as none.)
+    for path in ["/workflows/idle", "/job/tests?id=1&gl=acme-2"] { assert_eq!(common::part(&link, path).0, 404, "{path}") }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
     served.aws.fail("ListRoles", 200, &roles(&[role(&format!("superci-plane-{PLANE}"), &format!("Runs the SuperCI control plane {} (Lambda, us-east-1, runs-on superci).", served.url))]), None);
