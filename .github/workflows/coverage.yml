@@ -417,7 +417,10 @@ jobs:
           # (A test running past 15 minutes, more than 4 times the slowest, is named and stopped: that test fails and
           # the rest of the part goes on.)
           .github/test-watchdog.sh 900 &
-          trap 'kill $! 2>/dev/null' EXIT
+          watchdog=$!
+          # (On a Mac's x64 job VM: when Rosetta's binfmt entry changes, and what ran then.)
+          .github/binfmt-watch.sh &
+          trap 'kill $watchdog $! 2>/dev/null' EXIT
           date +%s > "$RUNNER_TEMP/began"
           # (For the Mutation testing workflow only: each mutant's values recorded as the tests run.)
           if [ "${{ inputs.record-mutants }}" = true ]; then export SUPERCOV_MUTANTS=1; fi
