@@ -5191,6 +5191,10 @@ impl<'a> ControlPlane<'a> {
                     merged.conclusion = merged.conclusion.take().or(kept.conclusion);
                     // (What a machine ran, and which machine ran it, are told once: a copy read before keeps them.)
                     (merged.ran, merged.ran_by) = (merged.ran.or(kept.ran), merged.ran_by.or(kept.ran_by));
+                    // (Nor which job its coming machine is for, given meanwhile (see `started`): a start under way
+                    // that finds no room writes its copy, read before, as waiting. It is let go only by a machine
+                    // that began a job, or with the record's end.)
+                    if merged.for_job.is_none() && !merged.seen_in_progress && merged.ended_ms.is_none() { merged.for_job = kept.for_job }
                     merged.rev.set(kept.rev.get() + 1);
                     merged
                 }
@@ -7312,6 +7316,18 @@ impl<'a> ControlPlane<'a> {
             // Cancelled while waiting for room: nothing was started. (Noted too, for a sweep that listed it a moment
             // ago as waiting and is about to start it from that: it stops there, see `gone_key`.)
             if own.state == "waiting" {
+                // Its coming machine was given to the job whose runner took its own (`for_job`, see `started`), and it
+                // still waits for room: kept waiting for that job while it is still queued, its own job over all the
+                // same. (Ended here, that job would be left queued with no machine coming.)
+                let kept_for = match own.for_job.filter(|t| *t != job_id) {
+                    Some(t) => get_json::<Job>(self.store, &format!("job:{t}")).await?.is_some_and(|t| !t.began),
+                    None => false,
+                };
+                if kept_for {
+                    own.began = true;
+                    self.keep(&format!("job:{job_id}"), &own).await?;
+                    return Ok(());
+                }
                 if runner.is_none() { let _ = self.store.put(&gone_key(&own), self.clock.now_ms().to_string()).await; }
                 // (Unless its end names a runner of this control plane's it ran on, one no longer known: it ran, done.)
                 own.state = if ran_here { "done" } else { "cancelled" }.into();

@@ -6209,6 +6209,67 @@ fn a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step
     }
 }
 
+/// `OwnContainers`, whose starts fail while `1` is set (as Cloudflare's "temporarily unavailable").
+struct Unavailable<'a>(&'a OwnContainers, &'a std::cell::Cell<bool>);
+#[async_trait(?Send)]
+impl Containers for Unavailable<'_> {
+    async fn start(&self, name: &str, work: &superci_core::io::Work, max: u32, size: superci_core::spec::Size) -> io::Result<String> {
+        if self.1.get() { return Err("Cloudflare: temporarily unavailable".into()) }
+        self.0.start(name, work, max, size).await
+    }
+    async fn start_from(&self, name: &str, work: &superci_core::io::Work, max: u32, size: superci_core::spec::Size, image: &str, secret: Option<&str>) -> io::Result<String> {
+        if self.1.get() { return Err("Cloudflare: temporarily unavailable".into()) }
+        self.0.start_from(name, work, max, size, image, secret).await
+    }
+    async fn start_function(&self, name: &str, work: &superci_core::io::Work, max: u32, size: superci_core::spec::Size, image: Option<(&str, Option<&str>)>, notice: &str) -> io::Result<String> {
+        self.0.start_function(name, work, max, size, image, notice).await
+    }
+    async fn stop(&self, id: &str) -> io::Result<()> { self.0.stop(id).await }
+}
+
+#[test]
+fn a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at() {
+    // Job 1 has its machine; job 2's would not start and waits to be tried again. GitHub gives job 2 to job 1's idle
+    // runner at a step of the sweep that tries job 2 again (each step in turn), that try fails too, and job 2 ends
+    // there. Whatever the step, job 1, still queued, gets a machine once one starts: what was coming for job 2 is job
+    // 1's, kept waiting for it (never ended with job 2, nor lost to the try under way writing job 2 as waiting from a
+    // copy read before).
+    let (mut steps, mut at, cache) = (usize::MAX, 0, Cache::default());
+    let runner = format!("superci-{PLANE_ID}-1");
+    while at <= steps.min(400) {
+        let (store, clouds, wakes, own, gate, down) = (Mem::default(), FakeClouds::default(), Wakes::default(), OwnContainers::default(), Gate::default(), std::cell::Cell::new(false));
+        let containers = Unavailable(&own, &down);
+        let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        config.containers = true;
+        config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: None, monthly_usd: None, free: None }];
+        let (stepped_store, stepped_http) = (SteppedStore(&store, &gate), SteppedHttp(&clouds, &gate));
+        let plane = ControlPlane { store: &stepped_store, http: &stepped_http, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&containers) };
+        block_on(plane.handle(job_event("queued", 1, "acme/app", None)));
+        down.set(true);
+        block_on(plane.handle(job_event("queued", 2, "acme/app", None)));
+        assert_eq!((job(&store, 1)["state"].as_str(), job(&store, 2)["state"].as_str()), (Some("launched"), Some("waiting")), "{}", job(&store, 2));
+        clock.0.set(clock.0.get() + 30_000);
+        (gate.n.set(0), gate.at.set(if at == 0 { usize::MAX } else { at }), gate.hit.set(false));
+        let sweep = async { plane.alarm().await.unwrap(); gate.hit.set(true) };
+        let taking = async {
+            Until(&gate.hit).await;
+            plane.handle(job_event("in_progress", 2, "acme/app", Some(&runner))).await;
+        };
+        block_on(futures::future::join(sweep, taking));
+        if at == 0 { steps = gate.n.get() }
+        gate.at.set(usize::MAX);
+        block_on(plane.handle(job_event("completed", 2, "acme/app", Some(&runner))));
+        down.set(false);
+        for ms in [30_000, 30_000] { clock.0.set(clock.0.get() + ms); block_on(plane.alarm()).unwrap(); }
+        let records: Vec<serde_json::Value> = (1..=2).map(|id| job(&store, id)).collect();
+        let for_one = records.iter().filter(|r| r["state"] == "launched" && r["for_job"].as_u64().or(r["job_id"].as_u64()) == Some(1)).count();
+        assert_eq!(for_one, 1, "job 2 taken at step {at} of {steps}: {records:?}");
+        at += 1;
+    }
+}
+
 /// The plane as jobs 7 and 8 left it: both queued and each given a machine (i-1 with runner 7, i-2 with runner 8);
 /// job 8 began on runner 7, so runner 8 was for job 7; and job 7 was cancelled then, so runner 8 is idle, its machine
 /// for a job that waits no more. GitHub answers as such: job 7 cancelled, job 8 on runner 7, job 9 on runner 8.
@@ -10960,6 +11021,30 @@ fn a_job_waiting_for_room_that_ends_on_another_jobs_runner_untold_leaves_that_jo
     assert_eq!(job(&store, 7)["machine_id"].as_str(), Some("i-7"));
 }
 
+#[test]
+fn a_job_waiting_for_a_machine_kept_for_another_stays_waiting_when_its_own_ends_while_that_one_is_queued() {
+    let t = 1_790_000_000_000u64;
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    // Job 2 ran on job 1's machine; the machine coming for job 2 is job 1's (`for_job`), still waiting for room.
+    let at = |one_began: bool| {
+        store.0.borrow_mut().insert("job:1".into(), serde_json::json!({ "job_id": 1, "run_id": 3, "repo": "acme/app", "state": "running", "at_ms": t, "installation_id": 42, "cloud": "cloudflare", "seen_in_progress": true,
+            "machine_id": "c-1", "runner": "r-1", "label": "superci", "ran": 2, "began": one_began }).to_string());
+        store.0.borrow_mut().insert("runner:r-1".into(), "1".into());
+        store.0.borrow_mut().insert("job:2".into(), serde_json::json!({ "job_id": 2, "run_id": 3, "repo": "acme/app", "state": "waiting", "at_ms": t, "installation_id": 42, "cloud": "", "seen_in_progress": false,
+            "began": true, "for_job": 1, "label": "superci" }).to_string());
+        block_on(plane.handle(job_event("completed", 2, "acme/app", Some("r-1"))));
+        let two = job(&store, 2);
+        (two["state"].as_str().map(str::to_string), two["for_job"].as_u64())
+    };
+    // Job 1 still queued: job 2 waits on for it.
+    assert_eq!(at(false), (Some("waiting".into()), Some(1)));
+    // Job 1 began elsewhere meanwhile: nothing waits for it, job 2 is over.
+    assert_ne!(at(true).0.as_deref(), Some("waiting"));
+}
+
 /// GitLab answering for a token as told, one answer a call (`None`: the connection dropped); the rest of GitLab is
 /// `FakeClouds`'.
 #[derive(Default)]
@@ -12312,11 +12397,12 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_machine_whose_runner_github_will_not_give_back_is_kept_running_a_job_by_each_sweep,
         a_job_whose_machine_ran_another_and_that_no_row_lists_is_listed_by_itself_as_it_ended,
         a_job_begun_and_then_ended_on_another_jobs_runner_notes_which_machine_ran_it,
-        a_waiting_job_begun_on_a_runner_whose_machine_is_for_a_job_begun_already_takes_it_and_starts_nothing_more
+        a_waiting_job_begun_on_a_runner_whose_machine_is_for_a_job_begun_already_takes_it_and_starts_nothing_more,
+        a_job_waiting_for_a_machine_kept_for_another_stays_waiting_when_its_own_ends_while_that_one_is_queued
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
-        "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "reassignment_holds_in_every_order_of_githubs_events", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
+        "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at", "reassignment_holds_in_every_order_of_githubs_events", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
         // (And one that measures, over a thousand jobs: a fault would only make it slower.)
         "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it", "a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time", "runs_all_begun_before_a_page_reads_go_on_from_where_its_reading_stopped"];
     let all: Vec<&str> = include_str!("plane.rs").split("#[test]\nfn ").skip(1).filter_map(|t| t.split('(').next()).collect();
