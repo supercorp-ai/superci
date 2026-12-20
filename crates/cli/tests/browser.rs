@@ -21204,6 +21204,10 @@ fn workflow_files_that_ran_nothing_are_a_press_away() {
     assert!(said.as_str().unwrap().contains("acme/unlisted"), "{said}");
     b.eval("document.querySelector('[data-wf-idle]').click()");
     b.wait("document.querySelector('.wf-idle').hidden && !document.querySelector('.wf-runs').hidden");
+    // (A repository's name in the address keeps only what names can have: the same page as with the name alone.)
+    let setup = |extra: &str| common::part(&link, &format!("/?p=workflows&setup=1&repo={}{extra}&fragment=1", superci_testkit::github::REPO.replace('/', "%2F"))).1;
+    let (plain, odd) = (setup(""), setup("%20%3C%3E%22"));
+    assert!(plain == odd && plain.contains(superci_testkit::github::REPO), "{}", common::words(&odd));
     let _ = child.kill();
 }
 
