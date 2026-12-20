@@ -9296,6 +9296,9 @@ fn wait_words(ms: u64) -> String { if ms < 60_000 { format!("{} s", (ms + 500) /
 /// How many jobs of the default size (4 CPUs) an account's limit of CPUs runs at once, in words.
 fn default_jobs_at_once(cpus: u32) -> String { if cpus < 8 { "One job of the default size at a time".to_string() } else { format!("{} jobs of the default size at a time", cpus / 4) } }
 
+/// Whether a time (`at`, ms) is within the last `span` before `now`: a span's own start is past it.
+fn in_last(now: u64, at: u64, span: u64) -> bool { now.saturating_sub(at) < span }
+
 fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> String {
     let jobs: Vec<serde_json::Value> = jobs.iter().map(|j| with_hosts(v, j)).collect();
     let now = now_ms();
@@ -9402,7 +9405,7 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
             let figures = usage_figures(u, period, &jobs);
             // The jobs pill: where the jobs of the period ran, as the latest ones loaded say, and those that did not.
             let span_ms = match period { "week" => 7 * 86_400_000, "month" => 30 * 86_400_000, _ => 86_400_000 };
-            let of: Vec<&serde_json::Value> = jobs.iter().filter(|j| now.saturating_sub(j["at_ms"].as_u64().unwrap_or_default()) < span_ms).collect();
+            let of: Vec<&serde_json::Value> = jobs.iter().filter(|j| in_last(now, j["at_ms"].as_u64().unwrap_or_default(), span_ms)).collect();
             let mut counts: Vec<(String, usize)> = vec![];
             let mut never = 0;
             for j in &of { if j["started_ms"].is_null() { if !["waiting", "launching", "launched"].contains(&state(j).as_str()) { never += 1 } continue } let (key, name) = runs_view::ran_on(j); if key.is_empty() { continue } match counts.iter_mut().find(|c| c.0 == name) { Some(c) => c.1 += 1, None => counts.push((name, 1)) } }
@@ -13698,7 +13701,7 @@ mod rest_tests {
         // One started with no machine said: in no provider's count (counted by a control plane that keeps usage).
         let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "usage": { "day": { "jobs": 2, "runs": 1 } } }));
         let started = serde_json::json!({ "job_id": 6, "run_id": 1, "repo": "acme/web", "state": "running", "at_ms": at, "started_ms": at + 60_000, "cloud": "aws" });
-        assert!(plain(&overview_cards(&v, &[started], "day")).contains("AWS spot1"), "{}", plain(&overview_cards(&v, &[], "day")));
+        assert!(plain(&overview_cards(&v, &[started.clone()], "day")).contains("AWS spot1"), "{}", plain(&overview_cards(&v, &[], "day")));
         let nowhere = serde_json::json!({ "job_id": 3, "run_id": 1, "repo": "acme/web", "state": "running", "at_ms": at, "started_ms": at + 60_000, "cloud": "" });
         assert!(!overview_cards(&v, &[nowhere], "day").contains(r#"<span class="where-row">"#));
         // One launched and not started yet: neither counted nor said not to have run; one ended that never started: as not started.
@@ -13708,7 +13711,24 @@ mod rest_tests {
         assert!(!cards.contains(r#"<span class="where-row">"#) && !cards.contains("Didn't start"), "{cards}");
         let both = overview_cards(&v, &[launched, never], "day");
         assert!(plain(&both).contains("Didn't start1"), "{}", plain(&both));
+        // One job of the day: "Job"; more: "Jobs" (a control plane that keeps no usage: the latest jobs' day).
+        let latest = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [] }));
+        let one = overview_cards(&latest, &[started.clone()], "day");
+        assert!(one.contains(r#"<div class="kpi-num">1</div><div class="kpi-cap">Job</div>"#), "{}", plain(&one));
+        assert!(overview_cards(&latest, &[started.clone(), both_ran(&started)], "day").contains(r#"<div class="kpi-num">2</div><div class="kpi-cap">Jobs</div>"#));
+        // Where a period's jobs ran: those queued in its span (a day, 7 days, 30), not one queued before.
+        let ago = |id: u64, days: u64| { let at = now_ms() - days * 86_400_000 - 3_600_000; serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/web", "state": "done", "at_ms": at, "started_ms": at + 1_000, "ended_ms": at + 2_000, "cloud": "aws" }) };
+        let jobs = [ago(1, 0), ago(2, 2), ago(3, 10), ago(4, 40)];
+        let counted = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "usage": { "day": { "jobs": 1, "runs": 1 }, "week": { "jobs": 2, "runs": 2 }, "month": { "jobs": 3, "runs": 3 } } }));
+        for (period, n) in [("day", 1), ("week", 2), ("month", 3)] {
+            let c = overview_cards(&counted, &jobs, period);
+            assert!(c.contains(&format!(r#"<span class="where-row"><span>AWS spot</span><b>{n}</b></span>"#)), "{period}: {}", plain(&c));
+        }
+        assert!(in_last(1_000, 1, 1_000) && !in_last(1_000, 0, 1_000) && in_last(5, 9, 1));
     }
+
+    /// The same job, as another one that ran.
+    fn both_ran(j: &serde_json::Value) -> serde_json::Value { let mut o = j.clone(); o["job_id"] = (j["job_id"].as_u64().unwrap() + 100).into(); o }
 
     fn aws_plane(id: &str, url: &str) -> Plane { Plane::Aws { account_id: "123456789012".into(), region: "us-east-1".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
     fn cf_plane(id: &str, url: &str) -> Plane { Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme".into(), script: "superci".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
@@ -14950,6 +14970,10 @@ mod rest_tests {
         let mut od = job(13, "fast", "od");
         (od["on_demand"], od["machine_type"]) = (true.into(), "c8a.large".into());
         jobs.push(od);
+        let mut coming = job(14, "release", "later");
+        coming["machine_type"] = "r8i.large".into();
+        coming.as_object_mut().unwrap().remove("started_ms");
+        jobs.push(coming);
         let status = serde_json::json!({ "labels": ["acmeci"], "routing": { "default_queue": "standard", "order": [{ "cloud": "aws" }, { "cloud": "aws-on-demand" }] },
             "queues": [{ "name": "standard" }, { "name": "fast", "order": ["aws", "aws-on-demand"], "placement": "auto", "minute_usd": 0.01, "monthly_usd": 50.0, "daily_usd": 5.0, "max_jobs": 3 }, { "name": "release", "order": ["aws"] }], "jobs": jobs });
         *lock(routing_q()) = "fast".into();
@@ -14960,7 +14984,26 @@ mod rest_tests {
         assert_eq!(fast.matches(r#"<a href="/?p=routing&q=fast&job="#).count(), 8, "{said}");
         assert!(said.contains("$50/month · $5/day · 3 at once") && fast.contains(r#"data-minute="0.01""#), "{said}");
         assert!(!fast.contains("&job=12&") && !fast.contains(r#"&job=12""#) && fast.contains("c8a.large"), "{said}");
+        // Each runner's machine: its latest started job's (the on-demand job's on its own row; one not started yet,
+        // none).
+        let step = |html: &str, cloud: &str| { let at = html.find(&format!(r#"<li class="pool step" draggable="true" data-cloud="{cloud}""#)).unwrap_or_else(|| panic!("{cloud}")); html[at..at + html[at..].find("</li>").unwrap()].to_string() };
+        assert!(step(&fast, "aws").contains("m8a.xlarge · 4 CPU") && step(&fast, "aws-on-demand").contains("c8a.large"), "{}", step(&fast, "aws"));
+        // None picked: the queue's latest that passed, one any of its runners may take first (another queue's not
+        // among them), else one pinned to a provider; it came from GitLab, said by its mark. What it was recorded
+        // with; the queue's running jobs, counted from those listed.
         *lock(routing_job()) = String::new();
+        let mut jobs = vec![job(21, "release", "elsewhere"), job(22, "fast", "broke"), job(23, "fast", "pinned"), job(24, "fast", "going")];
+        (jobs[1]["conclusion"], jobs[2]["label"], jobs[2]["provider"]) = ("failure".into(), "acmeci/cpu=8".into(), "gitlab".into());
+        (jobs[3]["state"], jobs[3]["label"]) = ("running".into(), "acmeci/cpu=8".into());
+        jobs[3].as_object_mut().unwrap().remove("ended_ms");
+        jobs[3].as_object_mut().unwrap().remove("conclusion");
+        let mut status = status;
+        status["jobs"] = jobs.into();
+        let fast = cards(status);
+        let said = plain(&fast.replace('<', " <"));
+        assert!(said.contains("Preview · pinned") && said.contains("1 active job") && said.contains("Recorded · pinned ci · aws · 4 CPU Open job"), "{said}");
+        let node = &fast[fast.find(r#"<a class="flow-node" href="/?p=job&amp;id=23"#).unwrap_or_else(|| panic!("{said}"))..];
+        assert!(node[..node.find("</a>").unwrap()].contains(r#"data-p="gitlab""#), "{node}");
         *lock(routing_q()) = String::new();
     }
 
@@ -15335,6 +15378,101 @@ mod rest_tests {
         status
     }
 
+    /// Each page's loading shapes are its own (a page with none: the plain rows); a job's has its log's step cards,
+    /// a run's its jobs' rows. A page not known is Overview.
+    #[test]
+    fn each_page_loads_in_its_own_shapes() {
+        let body = |section: &str| { let page = skeleton(section, "T"); page[page.find("</h1></div>").unwrap()..].to_string() };
+        let plain_rows = body("nowhere");
+        for section in ["routing", "job", "run", "jobs", "runs", "settings", "planes", "workflows", "repos", "gitlab", "changes", "providers", "plane"] {
+            assert_ne!(body(section), plain_rows, "{section}");
+        }
+        assert!(body("job").contains(&format!(r#"<div class="log-steps">{}</div>"#, sk_steps())) && !body("run").contains("log-steps"));
+        assert_eq!(sk_steps().matches(r#"<div class="sk-step"><span class="sk" style="width:"#).count(), 4);
+        assert!(sk_steps().starts_with(r#"<div class="sk-step"><span class="sk" style="width:46%"></span><span class="sk"></span></div>"#));
+        assert_eq!((section_name("jobs"), section_name("gitlab"), section_name("nowhere")), ("jobs", "gitlab", "overview"));
+        // A snippet as its file, between what is around it; each of several.
+        let file = |name: &str, body: &str| format!(r#"<div class="code-win"><div class="code-file">{}{name}</div><pre class="code-lines">{body}</pre></div>"#, superci_core::icons::icon("FileCode", false));
+        assert_eq!(code_windows(r#"a<pre class="snippet labels">runs-on: x</pre>b<pre class="snippet labels">tags: [y]</pre>c"#),
+            format!("a{}b{}c", file(".github/workflows/ci.yml", r#"<span class="cl">runs-on: x</span>"#), file(".gitlab-ci.yml", r#"<span class="cl">tags: [y]</span>"#)));
+    }
+
+    /// The jobs table: a job's own name, its code host's mark, its wait (none for one that never started and does
+    /// not wait), and its cost (none for one that never started, though its machine is priced).
+    #[test]
+    fn the_jobs_table_says_each_jobs_name_host_wait_and_cost() {
+        let t = now_ms() - 3_600_000;
+        let row = |j: serde_json::Value| { let html = job_table(&[j]); plain(&html.replace("<span", " <span").replace("<strong", " <strong")).split_whitespace().collect::<Vec<_>>().join(" ") };
+        let base = serde_json::json!({ "job_id": 1, "run_id": 1, "repo": "acme/app", "name": "build", "workflow": "ci", "state": "done", "conclusion": "success", "at_ms": t, "started_ms": t + 10_000, "ended_ms": t + 70_000, "cloud": "aws", "cpu": 2 });
+        let done = job_table(&[base.clone()]);
+        assert!(done.contains("<strong>build</strong>") && done.contains(r#"<span class="fig">10s</span><span class="fig">1m</span>"#), "{}", row(base.clone()));
+        let mut lab = base.clone();
+        lab["provider"] = "gitlab".into();
+        let wf = |html: &str| html[html.find(r#"<span class="jl-wf">"#).unwrap()..].split("</small>").next().unwrap().to_string();
+        assert!(wf(&job_table(&[lab])).contains(r#"data-p="gitlab""#) && wf(&done).contains(r#"data-p="github""#));
+        // Never started, its machine priced: no wait, no run, no cost; waiting: its wait so far.
+        let mut never = base.clone();
+        (never["state"], never["conclusion"], never["machine_id"], never["usd_per_hour"]) = ("failed".into(), serde_json::Value::Null, "i-1".into(), 36.0.into());
+        never.as_object_mut().unwrap().remove("started_ms");
+        let html = job_table(&[never.clone()]);
+        assert!(html.contains(r#"<span class="fig">—</span><span class="fig">—</span><span class="fig">—</span>"#), "{}", row(never.clone()));
+        never["state"] = "waiting".into();
+        never.as_object_mut().unwrap().remove("ended_ms");
+        let html = job_table(&[never.clone()]);
+        assert!(!html.contains(r#"<span class="fig">—</span><span class="fig">—</span><span class="fig">—</span>"#) && html.contains(r#"<span class="fig">—</span><span class="fig">—</span>"#), "{}", row(never));
+    }
+
+    /// A provider's jobs: running now, and queued in the last day, an on-demand job its on-demand runner's.
+    #[test]
+    fn a_providers_figures_count_its_running_jobs_and_its_jobs_of_a_day() {
+        let now = now_ms();
+        let job = |cloud: &str, on_demand: bool, at: u64, ended: bool| { let mut j = serde_json::json!({ "job_id": at, "run_id": 1, "repo": "acme/app", "state": "running", "cloud": cloud, "on_demand": on_demand, "at_ms": at, "started_ms": at + 1 }); if ended { j["ended_ms"] = (at + 2).into() } j };
+        let v = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [job("aws", false, now - 1_000, false), job("aws", true, now - 2_000, true), job("aws", false, now - 2 * 86_400_000, true), job("modal", false, now - 3_000, false)] }));
+        assert_eq!(prov_figs(&v, |c| c == "aws"), (1, 2));
+        assert_eq!(prov_figs(&v, |c| c == AWS_ON_DEMAND), (0, 1));
+        assert_eq!(prov_figs(&v, |c| c == "modal"), (1, 1));
+    }
+
+    /// A run's and a job's pages say where they are from (a computer, GitLab, GitHub) and which attempt; a job's, the
+    /// run it is in, its branch, the row it ran on, and the others of its run a menu away.
+    #[test]
+    fn a_runs_and_a_jobs_pages_say_where_from_which_attempt_and_the_others_of_the_run() {
+        let t = now_ms() - 60_000;
+        let job = |id: u64, run: u64, repo: &str, attempt: u64, workflow: &str, extra: serde_json::Value| {
+            let mut j = serde_json::json!({ "job_id": id, "run_id": run, "repo": repo, "attempt": attempt, "state": "done", "conclusion": "success", "at_ms": t + id, "started_ms": t + 100 + id, "ended_ms": t + 1_000 + id,
+                "name": format!("job{id}"), "workflow_name": workflow, "cloud": "aws", "cpu": 4, "installation_id": 42 });
+            j.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            j
+        };
+        let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [
+            job(5, 7, "acme/web", 1, "CI", serde_json::json!({})),
+            job(1, 7, "acme/web", 2, "CI", serde_json::json!({ "branch": "main", "on_demand": true })), job(2, 7, "acme/web", 2, "CI", serde_json::json!({})),
+            job(3, 7, "acme/app", 2, "Deploy", serde_json::json!({})), job(4, 8, "acme/web", 0, "Nightly", serde_json::json!({ "branch": "" })),
+            job(6, 9, "acme/web", 0, "Local", serde_json::json!({ "provider": "local" })), job(7, 10, "acme/web", 0, "Lab", serde_json::json!({ "provider": "gitlab", "gitlab": "gl" })),
+        ] }));
+        let mut d = Dashboard::new();
+        // Its host's mark (a computer's terminal, GitLab's, GitHub's), and an attempt past the first said.
+        for (run, attempt, mark, again) in [("7", "2", "M12 .297", true), ("7", "1", "M12 .297", false), ("9", "", r#"data-i="TerminalWindow""#, false), ("10", "", "m23.6004", false)] {
+            d.run_shown = ("acme/web".into(), run.into(), attempt.into());
+            let p = d.run_page(Some(&v));
+            let meta = &p[p.find(r#"<div class="meta-line"><span><span class="host-mark">"#).unwrap_or_else(|| panic!("{run}/{attempt}: {p}"))..];
+            assert!(meta[..200].contains(mark), "{run}/{attempt}: {meta}");
+            assert_eq!(p.contains("<span>Attempt 2</span>"), again, "{run}/{attempt}");
+            assert!(!p.contains("Attempt 1") && !p.contains("Attempt 0"), "{run}/{attempt}");
+        }
+        // A job's run (the attempt it was in), its branch when it has one, the row it ran on (on-demand: its own), no
+        // reason when it has none, and the other jobs of its run (none when it is alone in it).
+        for (id, run, branch, row, others) in [("1", "id=7&amp;attempt=2\"", true, "aws-on-demand", 2), ("2", "id=7&amp;attempt=2\"", false, "aws", 2), ("4", "id=8&amp;attempt=0\"", false, "aws", 0)] {
+            d.job_shown = (id.into(), String::new());
+            let p = d.job_page(Some(&v));
+            let crumb = &p[p.find(r#"<a class="crumb" href=""#).unwrap()..];
+            assert!(crumb[..crumb.find('>').unwrap()].ends_with(run), "{id}: {}", &crumb[..80]);
+            assert_eq!(p.contains(r#"data-i="GitBranch""#), branch, "{id}");
+            assert!(p.contains(&format!(r#"data-ran-row="{row}""#)) && !p.contains("job-why"), "{id}");
+            assert_eq!(p.matches(r#"<a href="/?p=job"#).count(), others, "{id}");
+        }
+    }
+
     /// Providers: a row a runner, with its slots in use against its limit (a few as dots, many as a bar, none as
     /// open), busy when they are all in use, and a further AWS account by its name until its number is known.
     #[test]
@@ -15342,9 +15480,14 @@ mod rest_tests {
         let t = now_ms() - 60_000;
         let running = |id: u64, cloud: &str, on_demand: bool| serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "running", "at_ms": t, "started_ms": t + 1_000, "cloud": cloud,
             "on_demand": on_demand, "machine_id": "m", "cpu": 4, "name": "test", "workflow": "ci" });
-        let mut status = with_further_all(serde_json::json!({ "queues": [],
+        let mut status = with_further_all(serde_json::json!({ "queues": [{ "name": "standard", "order": [] }, { "name": "release", "order": ["modal"] }],
             "routing": { "order": [{ "cloud": "aws", "max_jobs": 2 }, { "cloud": "aws-on-demand" }, { "cloud": "aws-two", "max_jobs": 1 }, { "cloud": "modal", "max_jobs": 40 }, { "cloud": "cf-two", "max_jobs": 0 }, { "cloud": "modal-two" }, { "cloud": "aws-three" }] },
             "jobs": [running(1, "aws", false), running(2, "aws", true), running(3, "aws-two", false), running(4, "modal", false), running(5, "modal-two", false)] }));
+        // (The on-demand job on a bigger machine than the spot one; one more spot job, ended.)
+        status["jobs"][1]["cpu"] = 8.into();
+        let mut ended = running(6, "aws", false);
+        ended["ended_ms"] = (t + 2_000).into();
+        status["jobs"].as_array_mut().unwrap().push(ended);
         status["accounts"].as_array_mut().unwrap().push(serde_json::json!({ "name": "aws-three", "provider": "aws" }));
         status["runners"].as_array_mut().unwrap().push(serde_json::json!({ "name": "aws-three", "account": "aws-three" }));
         status["aws_further"].as_array_mut().unwrap().push(serde_json::json!({ "name": "aws-three", "account_id": "333333333333", "region": "us-east-1", "regions": ["us-east-1"], "role_arn": "r", "connected": true, "error": null }));
@@ -15362,7 +15505,18 @@ mod rest_tests {
         assert!(row("cf-two").contains("0 / 0") && row("cf-two").contains("Busy"), "{}", row("cf-two"));
         // An on-demand job counts on its own row; a further account whose number is not known: by its name.
         assert!(row("aws").contains("1 / 2"), "{}", row("aws"));
-        assert!(row("aws-three").contains("aws-three"), "{}", row("aws-three"));
+        assert!(row("aws-three").contains("aws-three"), "{}", row("aws-three"));        // Each row whole: its name and account, its latest job's machine (the on-demand job's on its own row), its
+        // slots, its queues (the default one's while it is in, and those naming it), its jobs in a day, how it stands.
+        let rows: Vec<String> = page.split(r#"<a class="conn-row""#).skip(1).map(|r| plain(&r[r.find('>').unwrap() + 1..r.find("</a>").unwrap()].replace('<', " <")).trim().to_string()).collect();
+        assert_eq!(rows, [
+            "AWS spot Account 123456789012 4 CPU 1 / 2 1 3 Available", "AWS on-demand Account 123456789012 8 CPU 1 · no limit 1 1 Available",
+            "aws-two Account 222222222222 4 CPU 1 / 1 1 1 Busy", "aws-two-on-demand Account 222222222222 Any size 0 · no limit 1 0 Available",
+            "Modal Sandbox · 4 CPU 1 / 40 2 1 Available", "Modal Functions Functions 0 · no limit 0 0 Taken out", "cf-two Containers sized per job 0 / 0 1 0 Busy",
+            "modal-two 4 CPU 1 · no limit 1 1 Available", "modal-two-functions modal-two Functions 0 · no limit 0 0 Taken out",
+            "aws-three aws-three Any size 0 · no limit 1 0 Available", "aws-three-on-demand 0 · no limit 1 0 Available",
+        ].map(String::from));
+        // (A few slots: a dot each, those in use on.)
+        assert!(page.contains(r#"<span class="slots"><i class="on"></i><i></i></span><span class="slots-n">1 / 2</span>"#));
     }
 
     /// A provider's page: an on-demand job counted with its runner, a place it has none of said as none, a runner
@@ -15374,16 +15528,32 @@ mod rest_tests {
         let job = |id: u64, run: u64, repo: &str, cloud: &str, on_demand: bool| serde_json::json!({ "job_id": id, "run_id": run, "repo": repo, "state": "done", "conclusion": "success", "at_ms": t + id,
             "started_ms": t + 1_000, "ended_ms": t + 30_000, "cloud": cloud, "on_demand": on_demand, "machine_id": "m", "machine_type": "m8a.xlarge", "cpu": 4, "name": format!("job{id}"), "workflow": "ci" });
         let status = with_further_all(serde_json::json!({
-            "queues": [{ "name": "standard", "order": [] }, { "name": "release", "order": ["aws"], "placement": "auto" }, { "name": "batch", "order": ["aws"] }],
-            "routing": { "order": [{ "cloud": "aws", "off": true }, { "cloud": "aws-two" }, { "cloud": "modal" }] },
+            "queues": [{ "name": "standard", "order": [] }, { "name": "release", "order": ["aws"], "placement": "auto" }, { "name": "batch", "order": ["aws"] }, { "name": "spare", "order": [] }],
+            "routing": { "order": [{ "cloud": "aws", "off": true }, { "cloud": "aws-two" }, { "cloud": "modal" }, { "cloud": "cf-two" }] },
             // One on-demand, its run's; another repository's run and another run of the same repository, with the same job ids, elsewhere.
-            "jobs": [job(1, 1, "acme/app", "aws", true), job(1, 1, "acme/web", "modal", false), job(1, 2, "acme/app", "modal", false)] }));
+            "jobs": [job(1, 1, "acme/app", "aws", true), job(1, 1, "acme/web", "modal", false), job(1, 2, "acme/app", "modal", false), job(7, 7, "acme/app", "aws-two", true)] }));
         let mut v = seen_as(aws_plane("p2", NOWHERE), status);
         v.aws = true;
         let mut d = Dashboard::new();
         d.provider_shown = "aws".into();
         let page = d.provider_page(Some(&v));
         let said = plain(&page.replace('<', " <"));
+        // Each account's figures, the queues using it, a name over each runner when it has more than one, and its
+        // recent runs: those its own jobs were in (a further account's on-demand job is its own).
+        for (word, strip, used, names, runs) in [
+            ("aws-two", "Machine 4 CPU Location N. Virginia Active slots 0 · no limit Jobs · 24h 1 Est. spend · 24h $0.00", "Used by 1 queue", 2, vec!["acme-app-7"]),
+            ("modal", "Machine Sandbox · 4 CPU Location Sandboxes Active slots 0 · no limit Jobs · 24h 2 Est. spend · 24h $0.00", "Used by 1 queue", 2, vec!["acme-web-1", "acme-app-2"]),
+            ("cf-two", "Machine — Location Containers Active slots 0 of 20 Jobs · 24h 0 Est. spend · 24h $0.00", "Used by 1 queue", 0, vec![]),
+        ] {
+            d.provider_shown = word.into();
+            let p = d.provider_page(Some(&v));
+            let at = p.find(r#"<div class="prov-strip">"#).unwrap();
+            assert_eq!(plain(&p[at..at + p[at..].find("</div></div>").unwrap()].replace('<', " <")).trim(), strip, "{word}");
+            assert!(plain(&p.replace('<', " <")).contains(used), "{word}");
+            assert_eq!(p.matches(r#"class="cap-name""#).count(), names, "{word}");
+            assert_eq!(p.match_indices(r#"id="run-"#).map(|(i, _)| p[i + 8..].split('"').next().unwrap().trim_end_matches("-0")).collect::<Vec<_>>(), runs, "{word}");
+        }
+        d.provider_shown = "aws".into();
         assert!(said.contains("Jobs · 24h 1") && said.contains("Machine m8a.xlarge · 4 CPU"), "{said}");
         assert!(said.contains("Taken out of standard: in 2 other queues") && said.contains("Used by 3 queues"), "{said}");
         assert!(page.contains(r#"href="/?p=routing&q=release""#) && page.contains(r#"<span class="mode-mark">"#) && said.contains("release Auto") && said.contains("batch Manual"), "{said}");
@@ -15641,6 +15811,9 @@ mod rest_tests {
         assert_eq!(runs[0]["workflow_name"], "Rows");
     }
 
+    /// The text inside the first `<tag>` of `html`.
+    fn between_tags(html: &str, tag: &str) -> String { let at = html.find(&format!("<{tag}>")).unwrap() + tag.len() + 2; html[at..at + html[at..].find(&format!("</{tag}>")).unwrap()].to_string() }
+
     /// The changelog's dates in words (one not a date as it is), and its page with no control plane: no head.
     #[test]
     fn the_changelog_says_dates_in_words_and_has_no_head_without_a_control_plane() {
@@ -15662,10 +15835,33 @@ mod rest_tests {
         // A control plane on an older release: what it has not installed is Pending, and a filter of its own.
         let mut old = seen_as(aws_plane("p1", NOWHERE), serde_json::json!({ "jobs": [] }));
         (old.online, old.version) = (true, Some("0.25.3".into()));
-        let behind = changes_page(&[old], &[]);
+        let behind = changes_page(&[old.clone()], &[]);
         let newest = &changelog()[0].0;
         assert!(behind.contains(r#"name="rel-scope" value="pending""#) && behind.contains(&format!(r#"id="rel-{newest}" data-fold open"#)) && behind[behind.find(&format!(r#"id="rel-{newest}""#)).unwrap()..].split("</summary>").next().unwrap().contains(" data-pending"), "{}", plain(&behind));
         assert!(!behind[behind.find(r#"id="rel-0.25.3""#).unwrap()..].split('>').next().unwrap().contains("data-pending"));
+        // Behind: Update, not again; up to date: its update a press away again, the newest release installed (that
+        // one alone); not answering: said, and nothing to press.
+        let summary = |page: &str, v: &str| page[page.find(&format!(r#"id="rel-{v}""#)).unwrap()..].split("</summary>").next().unwrap().to_string();
+        assert!(behind.contains("Update to ") && !behind.contains("/plane/update"));
+        let mut now_on = old.clone();
+        now_on.version = Some(superci_core::plane::VERSION.into());
+        let current = changes_page(&[now_on.clone()], &[]);
+        assert!(current.contains("Up to date") && current.contains(r#"action="/plane/update""#) && summary(&current, newest).contains(">Installed<") && !summary(&current, &changelog()[1].0).contains("Installed"), "{}", plain(&current));
+        now_on.online = false;
+        let down = changes_page(&[now_on], &[]);
+        assert!(down.contains("not answering") && !down.contains("/plane/update") && !down.contains("Up to date"), "{}", plain(&down));
+        // A release's title: its first change to its first stop, cut short past 90 characters with "…".
+        let first_stop = |items: &[String]| { let p = items[0].replace("**", "").replace('`', ""); let cut = [": ", ". ", "; ", " ("].iter().filter_map(|m| p.find(m)).min().unwrap_or(p.len()); p[..cut].chars().count() };
+        let releases = changelog();
+        let long = releases.iter().find(|(_, _, items)| first_stop(items) > 90).unwrap();
+        let short = releases.iter().find(|(_, _, items)| first_stop(items) < 90).unwrap();
+        assert!(between_tags(&summary(&page, &long.0), "strong").ends_with('…') && !between_tags(&summary(&page, &short.0), "strong").ends_with('…'));
+        // Marked for permissions by either: a permission it brought, or a change that speaks of permissions.
+        for (v, _, items) in releases.iter().filter(|(v, _, items)| release_grants(v).is_empty() != !items.iter().any(|i| i.to_lowercase().contains("permission"))).take(3) {
+            assert!(summary(&page, v).contains("rel-perm"), "{v}: {items:?}");
+        }
+        assert!(releases.iter().any(|(v, _, items)| !release_grants(v).is_empty() && !items.iter().any(|i| i.to_lowercase().contains("permission")))
+            && releases.iter().any(|(v, _, items)| release_grants(v).is_empty() && items.iter().any(|i| i.to_lowercase().contains("permission"))), "each kind marked alone");
         // A change's words: bold kept only when its marks pair up; code kept as code.
         assert_eq!(change_html("**a** b `c`"), "<strong>a</strong> b <code>c</code>");
         assert_eq!(change_html("2 ** 3"), "2  3");

@@ -17,8 +17,8 @@ fn pricing(j: &serde_json::Value) -> &'static str {
     if j["started_ms"].is_u64() && !j["ended_ms"].is_u64() { return "Running estimate" }
     match cloud.as_str() {
         "github" | "gitlab" => if cost.is_some_and(|c| c == 0.0) { "Included minutes" } else { "Billed rates" },
-        c if c == "aws" || c == AWS_ON_DEMAND || c.starts_with("aws") => "Billed rates",
-        "cloudflare" | "modal" => "Metered usage",
+        // (AWS's rows, its on-demand one and further accounts'; Modal's and Cloudflare's, each account's.)
+        c if c.starts_with("aws") => "Billed rates",
         c if c.contains("modal") || c.contains("cloudflare") => "Metered usage",
         _ => "List estimate",
     }
@@ -136,4 +136,60 @@ fn breakdown(jobs: &[serde_json::Value], u: &serde_json::Value, period: &str, by
     format!(r#"<section class="ub"><div class="sec-head"><h2>Breakdown</h2><nav class="seg seg-links" aria-label="Group by">{tabs}</nav></div>{}<div class="ub-row ub-cols"><span>{head}</span><span>Share of est. spend</span><span class="fig">Jobs</span><span class="fig">Machine time</span><span class="fig">Median wait</span><span class="fig">Est. cost</span><span></span></div>{body}<div class="ub-foot"><span class="faint">{runs}{} GitHub billable min{listed}</span><a class="button secondary sm" href="/?p=routing">Spend limits{}</a></div></section>"#,
         if by == "pricing" { r#"<p class="ub-note faint">Running jobs can still change. Unpriced jobs count no spend.</p>"# } else { "" },
         u["billed_minutes"].as_u64().unwrap_or(0), icon("ArrowRight", false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    /// A job that ran on `cloud` from `at` (seconds): queued, then started a second later, ended `ran` seconds after;
+    /// its machine priced at `usd` an hour (None: no machine of SuperCI's).
+    fn ran(id: u64, cloud: &str, at: u64, ran: u64, usd: Option<f64>) -> Value {
+        let mut j = json!({ "job_id": id, "run_id": 1, "repo": "acme/app", "state": "done", "conclusion": "success", "cloud": cloud, "at_ms": at * 1000,
+            "started_ms": (at + 1) * 1000, "ended_ms": (at + 1 + ran) * 1000, "installation_id": 1, "seen_in_progress": true });
+        if let Some(u) = usd { (j["machine_id"], j["usd_per_hour"]) = ("m".into(), u.into()) }
+        j
+    }
+
+    #[test]
+    fn a_jobs_cost_is_said_by_how_it_was_come_by() {
+        assert_eq!(pricing(&ran(1, "github", 0, 60, Some(0.0))), "Included minutes");
+        assert_eq!(pricing(&ran(1, "github", 0, 60, Some(0.48))), "Billed rates");
+        for cloud in ["aws", "aws-on-demand", "aws-acme"] { assert_eq!(pricing(&ran(1, cloud, 0, 60, Some(0.1))), "Billed rates", "{cloud}") }
+        for cloud in ["cloudflare", "modal", "modal-functions", "cloudflare-edge"] { assert_eq!(pricing(&ran(1, cloud, 0, 60, Some(0.1))), "Metered usage", "{cloud}") }
+        assert_eq!(pricing(&ran(1, "blacksmith", 0, 60, Some(0.1))), "List estimate");
+    }
+
+    #[test]
+    fn a_periods_chart_has_a_bar_per_step_as_tall_as_its_share_of_the_most() {
+        let u = json!({ "since_ms": 1_000_000, "step_ms": 3_600_000, "usd": 1.0, "host_usd": 1.0,
+            "steps": [{ "usd": 0.5, "ran": 2, "not_ran": 1 }, { "usd": 2.0, "ran": 1, "not_ran": 0 }, { "usd": 0.0, "ran": 0, "not_ran": 4 }] });
+        let spend = chart(&u, "day", "Est. spend", &|s| s["usd"].as_f64().unwrap_or(0.0), &|x| usd(x), true);
+        assert!(spend.contains(r#"<span class="uc-bar" data-ms="1000000" data-usd="$0.50"><i style="height:25.0%"></i></span><span class="uc-bar" data-ms="4600000" data-usd="$2.00"><i style="height:100.0%"></i></span><span class="uc-bar" data-ms="8200000" data-usd="$0.00"><i style="height:0.0%"></i></span>"#), "{spend}");
+        assert!(spend.contains(r#"<span style="left:16.67%"><time data-ms="1000000" data-only="hm"></time></span><span style="left:50.00%"><time data-ms="4600000" data-only="hm"></time></span><span style="left:83.33%">Now</span>"#), "{spend}");
+        // (Spent what GitHub would have charged: nothing below it.)
+        assert!(!spend.contains("below GitHub"), "{spend}");
+        let less = chart(&json!({ "steps": [{ "usd": 1.0 }], "usd": 1.0, "host_usd": 3.0 }), "week", "Est. spend", &|s| s["usd"].as_f64().unwrap_or(0.0), &|x| usd(x), true);
+        assert!(less.contains(r#"<span class="good-text">$2.00 below GitHub</span>"#), "{less}");
+        // Jobs per step: those that ran and those that did not.
+        let tiles = tiles(&u, "day");
+        assert!(tiles.contains(r#"data-usd="3""#) && tiles.contains(r#"data-usd="1""#) && tiles.contains(r#"data-usd="4""#), "{tiles}");
+    }
+
+    #[test]
+    fn a_breakdown_row_sums_its_jobs_and_its_share_of_the_spend() {
+        // At $18 an hour, AWS: two jobs, 70 s and 35 s ($0.525); Blacksmith: one of 175 s ($0.875); GitHub: one unpriced.
+        // Most spent first, the unpriced last (below any spent, however little).
+        let jobs = [ran(1, "aws", 100, 70, Some(18.0)), ran(2, "aws", 200, 35, Some(18.0)), ran(3, "blacksmith", 300, 175, Some(18.0)), ran(4, "github", 400, 10, None)];
+        let html = breakdown(&jobs, &json!({ "since_ms": 0 }), "day", "provider");
+        let rows: Vec<&str> = html.split(r#"<span class="ub-name">"#).skip(1).collect();
+        assert_eq!(rows.iter().map(|r| r.split('<').next().unwrap()).collect::<Vec<_>>(), ["Blacksmith", "AWS spot", "GitHub"], "{html}");
+        // (Its share of $1.40, its jobs, their machine time, their median wait, their cost.)
+        assert!(rows[0].contains(r#"<i style="width:62.5%"></i></span><span class="fig">1</span><span class="fig">2.9 min</span><span class="fig">1s</span><span class="fig">$0.875</span>"#), "{}", rows[0]);
+        assert!(rows[1].contains(r#"<i style="width:37.5%"></i></span><span class="fig">2</span><span class="fig">1.8 min</span><span class="fig">1s</span><span class="fig">$0.525</span>"#), "{}", rows[1]);
+        assert!(rows[2].contains(r#"<i style="width:0.0%"></i></span><span class="fig">1</span><span class="fig">10s</span><span class="fig">1s</span><span class="fig">—</span>"#), "{}", rows[2]);
+        // The column says what the rows are grouped by.
+        assert!(breakdown(&jobs, &json!({ "since_ms": 0 }), "day", "queue").contains("<span>Queue</span><span>Share of est. spend</span>"));
+    }
 }

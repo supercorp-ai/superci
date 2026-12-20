@@ -4461,6 +4461,8 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     // Each GitHub run's number on its jobs, asked for once and kept; a GitLab pipeline of the same id: none.
     let number = |listed: &serde_json::Value, id: u64| listed["jobs"].as_array().unwrap().iter().find(|j| j["job_id"] == id).map(|j| j["run_number"].clone()).unwrap();
     assert_eq!((number(&runs, 1), number(&runs, 2), number(&runs, 1977)), (9162.into(), 9162.into(), serde_json::Value::Null), "{runs}");
+    // (Kept as long as the job it was asked for: 90 days from when that was queued.)
+    assert_eq!(store.3.borrow().get("runnum:acme/app:1").copied(), Some(1_789_999_000_000 + 90 * 86_400_000));
     let asked = RUN_NUMBERS_ASKED.with(|n| n.get());
     assert_eq!((asked, number(&list("/run?id=1"), 2), RUN_NUMBERS_ASKED.with(|n| n.get())), (1, 9162.into(), 1), "kept: not asked again");
     assert_eq!(ids(&list("/run?id=1")).len(), 3);
@@ -4529,13 +4531,14 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     assert_eq!(store.0.borrow().get("runnum-wait").cloned(), Some((1_790_000_000_000u64 + 60_000).to_string()));
     let _ = list("/runs?limit=40");
     assert_eq!(RUN_NUMBERS_ASKED.with(|n| n.get()) - before, 1, "waiting: none asked");
-    store.0.borrow_mut().insert("runnum-wait".into(), (1_790_000_000_000u64 - 1).to_string());
+    store.0.borrow_mut().insert("runnum-wait".into(), 1_790_000_000_000u64.to_string());
     for key in ["job:950".to_string(), format!("recent:{:013}:950", many + 100), "runjob:950:0:950".to_string()] { store.0.borrow_mut().remove(&key); }
     let again = list("/runs?limit=40");
     assert_eq!((RUN_NUMBERS_ASKED.with(|n| n.get()) - before, number(&again, 3050)), (3, 50.into()), "a minute on: asked again (and run 900, which GitHub no longer has)");
     // Each repository's workflow files, as GitHub lists them on its default branch (its own, turned on), kept an hour;
     // one GitHub does not answer for: said, and asked again next time. None without a key that reads.
     let files = list("/workflows");
+    assert_eq!(store.3.borrow().get("workflows:acme/app").copied(), Some(1_790_000_000_000 + 3_600_000), "kept an hour");
     assert_eq!(files, serde_json::json!({ "workflows": [{ "repo": "acme/app", "path": ".github/workflows/ci.yml", "name": "CI" }, { "repo": "acme/app", "path": ".github/workflows/nightly.yml", "name": "Nightly" }], "unread": ["acme/many"] }));
     let asked = WORKFLOWS_ASKED.with(|n| n.get());
     assert_eq!((list("/workflows")["workflows"].as_array().unwrap().len(), WORKFLOWS_ASKED.with(|n| n.get())), (2, asked + 1), "acme/app kept, acme/many asked again");
@@ -4545,8 +4548,18 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     let orphan = many + 200;
     store.0.borrow_mut().insert("job:3200".into(), serde_json::json!({ "job_id": 3200, "run_id": 3200, "repo": "acme/orphan", "state": "done", "at_ms": orphan, "installation_id": 42, "app_id": 999, "cloud": "aws", "seen_in_progress": true }).to_string());
     for key in [format!("recent:{orphan:013}:3200"), "runjob:3200:0:3200".to_string()] { store.0.borrow_mut().insert(key, String::new()); }
+    // (And a GitHub job kept with no installation, and one of no run: no repository to list, no number, even one kept.)
+    for (id, run, repo, installation) in [(3201u64, 3201u64, "acme/none", 0u64), (3202, 0, "acme/app", 42)] {
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": repo, "state": "done", "at_ms": orphan, "installation_id": installation, "cloud": "aws", "seen_in_progress": true }).to_string());
+        store.0.borrow_mut().insert(format!("runnum:{repo}:{run}"), "5".into());
+        for key in [format!("recent:{orphan:013}:{id}"), format!("runjob:{run}:0:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
+    }
     store.0.borrow_mut().remove("newest");
-    assert!(list("/workflows")["unread"].as_array().unwrap().iter().any(|r| r == "acme/orphan"));
+    let unread = list("/workflows")["unread"].clone();
+    assert!(unread.as_array().unwrap().iter().any(|r| r == "acme/orphan") && !unread.as_array().unwrap().iter().any(|r| r == "acme/none"), "{unread}");
+    let status = list("/status");
+    let shown: Vec<&serde_json::Value> = status["jobs"].as_array().unwrap().iter().filter(|j| [3201, 3202].contains(&j["job_id"].as_u64().unwrap_or(0))).collect();
+    assert!(shown.len() == 2 && shown.iter().all(|j| j["run_number"].is_null()), "{shown:?}");
     store.refusing("get", "newest", 0);
     assert!(ask("GET", "/workflows", agent).status >= 500);
     assert_eq!(block_on(plane.handle(get("/workflows"))).status, 404);

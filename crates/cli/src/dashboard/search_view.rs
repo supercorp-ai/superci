@@ -88,3 +88,22 @@ function unpeek(){if(!on)return;on.classList.remove('peeking');on.querySelectorA
 document.addEventListener('mouseover',function(e){var g=e.target.closest&&e.target.closest('svg.spark>g');if(g)peek(g);else if(on&&!(e.target.closest&&e.target.closest('svg.spark')))unpeek()})})();
 document.addEventListener('keydown',function(e){var t=e.target,typing=t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.isContentEditable);if(((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k')||(e.key==='/'&&!typing)){e.preventDefault();superciSearch()}});
 </script>"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A job's time beside it where it has one; one kept with none (0): no time.
+    #[test]
+    fn a_found_job_carries_its_time_only_when_it_has_one() {
+        let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme Inc.".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
+        let job = |id: u64, at: u64| json!({ "job_id": id, "run_id": 0, "repo": "acme/app", "name": "test", "state": "done", "conclusion": "success", "cloud": "cloudflare", "at_ms": at });
+        let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: None,
+            status: Some(json!({ "jobs": [job(1, 1_790_000_000_000), job(2, 0)] })) };
+        let html = index(Some(&view));
+        let found: serde_json::Value = serde_json::from_str(html.trim_start_matches(r#"<script type="application/json" data-search>"#).trim_end_matches("</script>")).unwrap();
+        let at = |id: u64| found.as_array().unwrap().iter().find(|x| x["k"] == "Job" && x["h"] == format!("/?p=job&id={id}")).map(|x| x.get("m").cloned());
+        assert_eq!((at(1), at(2)), (Some(Some(1_790_000_000_000u64.into())), Some(None)), "{found}");
+    }
+}

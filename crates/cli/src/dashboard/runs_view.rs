@@ -275,6 +275,171 @@ pub(super) fn run_jobs(jobs: &[serde_json::Value]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    /// A job that ended as `conclusion` (None: one still `state`), queued, started and ended at those times (seconds).
+    fn job(id: u64, state: &str, conclusion: Option<&str>, at: u64, started: Option<u64>, ended: Option<u64>) -> Value {
+        let mut j = json!({ "job_id": id, "repo": "acme/app", "run_id": 7, "name": format!("job {id}"), "state": state, "cloud": "aws", "at_ms": at * 1000, "installation_id": 1, "seen_in_progress": false });
+        if let Some(c) = conclusion { j["conclusion"] = c.into() }
+        if let Some(s) = started { j["started_ms"] = (s * 1000).into() }
+        if let Some(e) = ended { j["ended_ms"] = (e * 1000).into() }
+        j
+    }
+    fn passed(id: u64, at: u64, started: u64, ended: u64) -> Value { job(id, "done", Some("success"), at, Some(started), Some(ended)) }
+    fn failed(id: u64, at: u64, started: u64, ended: u64) -> Value { job(id, "done", Some("failure"), at, Some(started), Some(ended)) }
+    /// The text between `from` and the next `to` after it.
+    fn between<'a>(s: &'a str, from: &str, to: &str) -> &'a str { let a = s.find(from).map(|a| a + from.len()).unwrap_or_else(|| panic!("no {from} in {s}")); &s[a..a + s[a..].find(to).unwrap_or(s.len() - a)] }
+
+    #[test]
+    fn a_state_is_its_own_icon_and_word() {
+        for (kind, class, said) in [("good", "good", "Passed"), ("bad", "bad", "Failed"), ("accent", "run", "Running"), ("open", "wait", "Waiting"), ("", "none", "Ended")] {
+            assert!(state_icon(kind).contains(&format!(r#"class="ph st {class}" role="img" aria-label="{said}""#)), "{kind}: {}", state_icon(kind));
+        }
+    }
+
+    #[test]
+    fn where_a_job_ran_is_said_by_its_place() {
+        let on = |j: Value| ran_on(&j).1;
+        assert_eq!(on(json!({ "cloud": "aws", "on_demand": true })), "AWS on-demand");
+        assert_eq!(on(json!({ "cloud": "aws" })), "AWS spot");
+        // (A cloud of SuperCI's own by its own name, whatever else the record names; a further account's by its word.)
+        assert_eq!(on(json!({ "cloud": "cloudflare", "cloud_named": "edge" })), "Cloudflare");
+        assert_eq!(on(json!({ "cloud": "blacksmith-ci", "cloud_named": "Blacksmith (ci)" })), "Blacksmith (ci)");
+        assert_eq!(ran_on(&json!({})), (String::new(), String::new()));
+    }
+
+    #[test]
+    fn a_runs_providers_are_marks_with_counts_past_three_jobs() {
+        let on = |id, cloud: &str| { let mut j = passed(id, 0, 1, 2); j["cloud"] = cloud.into(); j };
+        let (a, b, c, d) = (on(1, "aws"), on(2, "cloudflare"), on(3, "aws"), on(4, "modal"));
+        let two = providers(&[&a, &b]);
+        assert!(two.contains(r#"title="AWS spot: 1, Cloudflare: 1""#) && !two.contains("pn"), "{two}");
+        let counted = providers(&[&a, &b, &c, &on(6, "aws")]);
+        assert!(counted.contains(r#"<span class="pn">"#) && counted.contains("<span>3</span>") && counted.contains("<span>1</span>"), "{counted}");
+        let many = providers(&[&a, &b, &d, &on(5, "blacksmith")]);
+        assert!(many.contains("4 providers"), "{many}");
+    }
+
+    #[test]
+    fn a_runs_jobs_are_bars_by_how_they_stand_passed_first() {
+        let kinds = [job(5, "done", Some("cancelled"), 0, Some(1), Some(2)), job(2, "running", None, 0, Some(1), None), passed(3, 0, 1, 2), failed(1, 0, 1, 2), job(4, "waiting", None, 0, None, None)];
+        let refs: Vec<&Value> = kinds.iter().collect();
+        assert_eq!(between(&checks(&refs), r#"class="jchecks">"#, "</span>"), r#"<i class="good"></i><i class="run"></i><i class="wait"></i><i class="bad"></i><i class="none"></i>"#);
+        // (A big run: a bar per kind, as wide as how many.)
+        let big: Vec<Value> = (0..13).map(|i| if i < 10 { passed(i, 0, 1, 2) } else { failed(i, 0, 1, 2) }).collect();
+        let refs: Vec<&Value> = big.iter().collect();
+        assert_eq!(between(&checks(&refs), r#"class="jchecks">"#, "</span>"), r#"<i class="good" style="flex:10"></i><i class="bad" style="flex:3"></i>"#);
+    }
+
+    #[test]
+    fn a_runs_time_axis_places_each_job_by_its_times() {
+        // From the first queued (1000 s) to the last ended (1100 s): 100 s wide.
+        let (a, mut b) = (passed(1, 1000, 1010, 1050), failed(2, 1020, 1030, 1100));
+        b["machine_id"] = "i-1".into();
+        b["usd_per_hour"] = 36.0.into();
+        let quiet = job(3, "done", Some("cancelled"), 1000, Some(1001), Some(1002));
+        let html = timeline(&[&a, &b, &quiet], 3, "/run");
+        assert!(html.contains(r#"<span class="track" style="margin-left:0.00%;width:50.00%"><i style="flex:10000"></i><b style="flex:40000"></b></span>"#), "{html}");
+        assert!(html.contains(r#"<span class="track failed" style="margin-left:20.00%;width:80.00%"><i style="flex:10000"></i><b style="flex:70000"></b></span>"#), "{html}");
+        assert!(html.contains(r#"<span class="track quiet" style="margin-left:0.00%;width:2.00%">"#), "{html}");
+        // (Its cost: 70 s at $36 an hour, $0.70; none for one no machine of SuperCI's ran, yet it ran.)
+        assert!(html.contains(r#"<span class="fig">$0.70</span></a>"#) && html.contains(r#"<span class="fig">$0.00</span></a>"#), "{html}");
+        // The first failed job's note, with its page.
+        assert!(between(&html, r#"class="tl-note bad""#, "</span></div>").contains("id=2"), "{html}");
+        assert!(html.contains("<span>0s</span><span>50s</span><span>1m 40s</span>"), "{html}");
+        // A job that never started, its machine said and priced at nothing: no cost shown.
+        let mut held = job(4, "failed", None, 1000, None, None);
+        (held["machine_id"], held["usd_per_hour"]) = ("i-2".into(), 36.0.into());
+        let html = timeline(&[&a, &held], 2, "/run");
+        assert!(html.contains(r#"<span class="fig"></span></a>"#), "{html}");
+    }
+
+    #[test]
+    fn a_big_runs_row_shows_what_needs_a_look_first() {
+        let now = now_ms() / 1000;
+        let mut jobs: Vec<Value> = (1..=6).map(|i| passed(i, 100, 101, 101 + i * 100)).collect();
+        jobs.push(failed(7, 100, 101, 102));
+        jobs.push(job(8, "running", None, now - 1, Some(now - 1), None));
+        jobs.push(job(9, "waiting", None, now - 1, None, None));
+        let refs: Vec<&Value> = jobs.iter().collect();
+        let mut ids: Vec<u64> = sample(&refs).iter().map(|j| j["job_id"].as_u64().unwrap()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [5, 6, 7, 8, 9]);
+    }
+
+    #[test]
+    fn a_runs_row_says_how_it_stood_and_which_job_ended_it_last() {
+        let jobs = [passed(1, 0, 1, 2)];
+        let run = |extra: Value| { let mut r = json!({ "repo": "acme/app", "id": 7, "job_ids": [1], "status": "passed", "jobs": 1, "created_at": "2026-12-20T10:00:00Z" }); for (k, v) in extra.as_object().unwrap() { r[k] = v.clone() } r };
+        assert!(run_list(&[run(json!({}))], &jobs).contains(r#"<summary class="rec-row" title="Passed">"#));
+        let last = run(json!({ "jobs": 2, "last": { "job": "E2E", "ran_ms": 5000, "waited_ms": 0 } }));
+        assert!(run_list(&[last], &jobs).contains(r#"title="Passed · Last to end: E2E, 5s""#));
+    }
+
+    #[test]
+    fn a_moment_is_said_on_the_clock_and_figures_side_by_side() {
+        assert_eq!(clock(2 * 86_400_000 + 3_723_000, false), r#"<time data-ms="176523000">01:02:03</time>"#);
+        assert_eq!(clock(59_000, true), r#"<time data-ms="59000" data-day="1">00:00:59</time>"#);
+        assert_eq!(stats(&[("Jobs", "3".into()), ("Cost", "$1".into())]), r#"<div class="stats"><div class="stat"><span>Jobs</span><strong>3</strong></div><div class="stat"><span>Cost</span><strong>$1</strong></div></div>"#);
+    }
+
+    #[test]
+    fn a_jobs_preview_says_why_where_and_how_long() {
+        let mut j = failed(1, 1000, 1010, 1050);
+        (j["machine_type"], j["cpu"], j["queue"], j["error"]) = ("c8a.large".into(), 2.into(), "".into(), "AWS said no".into());
+        let html = preview(&j);
+        assert!(!html.contains("Queue <strong>"), "{html}");
+        assert!(html.contains(r#"<strong>AWS spot</strong><span class="faint">2 CPU · c8a.large</span>"#), "{html}");
+        assert!(html.contains(r#"<span class="bad-text">AWS said no</span>"#), "{html}");
+        assert!(html.contains(r#"<div class="pv-took"><strong>50s</strong>"#), "{html}");
+        j["queue"] = "release".into();
+        assert!(preview(&j).contains("Queue <strong>release</strong>"));
+        // Why is said of a job that failed or waits, never of one that passed, nor an empty why.
+        let mut ok = passed(2, 1000, 1010, 1050);
+        ok["error"] = "AWS said no".into();
+        assert!(!preview(&ok).contains("AWS said no"));
+        assert!(!preview(&failed(3, 1000, 1010, 1050)).contains("bad-text"));
+        let waiting = job(4, "waiting", None, now_ms() / 1000, None, None);
+        assert!(preview(&waiting).contains(r#"<span class="">Waiting for a free runner</span>"#), "{}", preview(&waiting));
+    }
+
+    #[test]
+    fn a_jobs_machine_is_said_type_first_and_by_kind_where_untyped() {
+        let said = |v: Value| machine_said(&v);
+        assert_eq!(said(json!({ "cloud": "cloudflare", "machine_type": "4cpu-12gb" })), "4 CPU · 12 GB");
+        assert_eq!(said(json!({ "cloud": "cloudflare", "cpu": 4 })), "Container · 4 CPU");
+        assert_eq!(said(json!({ "cloud": "modal", "cpu": 2 })), "Sandbox · 2 CPU");
+        assert_eq!(said(json!({ "cloud": "aws", "machine_type": "m8a.xlarge", "cpu": 4 })), "m8a.xlarge · 4 CPU");
+    }
+
+    #[test]
+    fn a_runs_page_lists_its_jobs_on_one_axis_with_counts() {
+        let (a, mut b, c) = (passed(1, 1000, 1010, 1050), failed(2, 1020, 1030, 1100), passed(3, 1000, 1001, 1002));
+        b["machine_id"] = "i-1".into();
+        b["usd_per_hour"] = 36.0.into();
+        let quiet = job(4, "done", Some("cancelled"), 1000, Some(1001), Some(1002));
+        let html = run_jobs(&[a.clone(), b.clone(), c, quiet]);
+        assert!(html.contains(r#"<span class="track" style="margin-left:0.00%;width:50.00%"><i style="flex:10000"></i><b style="flex:40000"></b></span>"#), "{html}");
+        assert!(html.contains(r#"<span class="track failed" style="margin-left:20.00%;width:80.00%">"#), "{html}");
+        assert!(html.contains(r#"<span class="track quiet" style="margin-left:0.00%;width:2.00%">"#), "{html}");
+        assert!(html.contains(r#"<span class="fig">$0.70</span>"#) && html.contains(r#"<span class="fig">$0.00</span>"#), "{html}");
+        // Four on AWS; failed first among the states, each counted.
+        assert!(html.contains("<b>4</b></span>"), "{html}");
+        let states = between(&html, r#"<span class="st-counts">"#, "</h2>");
+        assert!(states.find("Failed<b>1</b>").unwrap() < states.find("Passed<b>2</b>").unwrap() && states.find("Passed<b>2</b>").unwrap() < states.find("Cancelled<b>1</b>").unwrap(), "{states}");
+        // (Each way in its place, whatever order its jobs came in.)
+        let mixed = run_jobs(&[job(5, "done", Some("cancelled"), 1000, Some(1001), Some(1002)), passed(3, 1000, 1001, 1002), job(4, "waiting", None, 1000, None, None), job(2, "running", None, 1000, Some(1001), None), failed(1, 1000, 1001, 1002)]);
+        let order: Vec<&str> = mixed.split(r#"<span class="st-count">"#).skip(1).map(|s| s.split("</svg>").nth(1).unwrap().split('<').next().unwrap()).collect();
+        assert_eq!(order, ["Failed", "Running", "Waiting", "Passed", "Cancelled"]);
+        // Two ways a run's jobs stand is already worth saying; one is not.
+        assert!(run_jobs(&[a.clone(), b]).contains(r#"class="st-count""#));
+        assert!(!run_jobs(&[a]).contains(r#"class="st-count""#));
+        let mut held = job(5, "failed", None, 1000, None, None);
+        (held["machine_id"], held["usd_per_hour"]) = ("i-2".into(), 36.0.into());
+        assert!(run_jobs(&[held]).contains(r#"<span class="fig"></span><span class="j-open">"#));
+    }
+
     #[test]
     fn a_time_axis_says_each_mark_once() {
         let marks = |ms| super::scale(ms).split("<span>").skip(1).map(|m| m.split('<').next().unwrap_or_default().to_string()).collect::<Vec<_>>();

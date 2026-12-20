@@ -8761,3 +8761,53 @@ mod run_tests {
         assert_eq!((worker_message(b"no message here"), worker_message(b"Job message: none"), worker_message(b"Job message: {not json")), (None, None, None));
     }
 }
+
+#[cfg(test)]
+mod keep_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The store, in memory.
+    #[derive(Default)]
+    struct Mem(RefCell<std::collections::BTreeMap<String, String>>);
+    #[async_trait::async_trait(?Send)]
+    impl Store for Mem {
+        async fn get(&self, k: &str) -> Result<Option<String>> { Ok(self.0.borrow().get(k).cloned()) }
+        async fn put(&self, k: &str, v: String) -> Result<()> { self.0.borrow_mut().insert(k.into(), v); Ok(()) }
+        async fn put_if_absent(&self, k: &str, v: String) -> Result<bool> { if self.0.borrow().contains_key(k) { return Ok(false) } self.0.borrow_mut().insert(k.into(), v); Ok(true) }
+        async fn swap(&self, k: &str, was: Option<&str>, v: String) -> Result<bool> { crate::io::swap_in_two_steps(self, k, was, v).await }
+        async fn delete(&self, k: &str) -> Result<()> { self.0.borrow_mut().remove(k); Ok(()) }
+        async fn list(&self, p: &str) -> Result<Vec<(String, String)>> { Ok(self.0.borrow().iter().filter(|(k, _)| k.starts_with(p)).map(|(k, v)| (k.clone(), v.clone())).collect()) }
+    }
+    struct Nowhere;
+    #[async_trait::async_trait(?Send)]
+    impl Http for Nowhere { async fn send(&self, r: Request) -> Result<Response> { panic!("nothing is asked of {}", r.url) } }
+    struct At;
+    impl Clock for At { fn now_ms(&self) -> u64 { 1_790_000_000_000 } }
+    struct Never;
+    #[async_trait::async_trait(?Send)]
+    impl Timer for Never { async fn wake_in(&self, _ms: u64) -> Result<()> { Ok(()) } }
+
+    /// A copy of a job read before another request wrote that a machine coming is for job 1 (`for_job`): written, it
+    /// keeps that while the job has neither begun nor ended, and lets it go once it has either.
+    #[test]
+    fn a_copy_read_before_keeps_which_job_a_coming_machine_is_for_only_while_its_own_has_not_begun_or_ended() {
+        let job = |extra: serde_json::Value| -> Job {
+            let mut j = json!({ "job_id": 2, "run_id": 3, "repo": "acme/app", "state": "waiting", "at_ms": 1_789_999_000_000u64, "installation_id": 42, "cloud": "", "seen_in_progress": false, "label": "superci" });
+            j.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(j).unwrap()
+        };
+        let (config, cache) = (Config::new("p".into()), Cache::default());
+        let written = |copy: Job| {
+            let store = Mem::default();
+            store.0.borrow_mut().insert("job:2".into(), serde_json::to_string(&job(json!({ "for_job": 1, "began": true, "rev": 3 }))).unwrap());
+            let plane = ControlPlane { store: &store, http: &Nowhere, clock: &At, timer: &Never, config: &config, cache: &cache, containers: None };
+            futures::executor::block_on(plane.keep("job:2", &copy)).unwrap();
+            let kept: Job = serde_json::from_str(&store.0.borrow()["job:2"]).unwrap();
+            kept.for_job
+        };
+        assert_eq!(written(job(json!({ "rev": 1 }))), Some(1), "still waiting: kept");
+        assert_eq!(written(job(json!({ "rev": 1, "state": "running", "seen_in_progress": true }))), None, "begun: let go");
+        assert_eq!(written(job(json!({ "rev": 1, "state": "done", "ended_ms": 1_790_000_000_000u64 }))), None, "ended: let go");
+    }
+}
