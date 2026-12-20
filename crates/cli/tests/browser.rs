@@ -21143,7 +21143,7 @@ fn a_finished_jobs_log_shows_its_tests_a_press_away() {
     b.wait("document.querySelector('[data-log-tests]') && document.querySelector('[data-log-steps] details.lstep')");
     b.eval("document.querySelector('[data-log-tests]').click()");
     // (Its log has lines of its own, which no test runner's are: none read, said so.)
-    b.wait("document.querySelector('.log-tests:not([hidden]) .t-none') && document.querySelector('.log-tests .t-none').innerText.trim() === 'No test summary in this log' && document.querySelector('[data-log-steps]').hidden && document.querySelector('[data-log-tests]').innerText.trim() === 'Log'");
+    b.wait("document.querySelector('.log-tests:not([hidden]) .t-none') && document.querySelector('.log-tests .t-none').innerText.trim() === 'No test summary in this log' && document.querySelector('[data-log-steps]').hidden && document.querySelector('[data-log-tests]').innerText.trim() === 'Log' && document.querySelector('[data-log-tests] .ic-tests').hidden && !document.querySelector('[data-log-tests] .ic-log').hidden");
     assert_eq!(b.eval("document.querySelector('.log-tests .t-none').innerText.trim()"), serde_json::json!("No test summary in this log"));
     b.eval("document.querySelector('[data-log-tests]').click()");
     b.wait("document.querySelector('.log-tests').hidden && !document.querySelector('[data-log-steps]').hidden && document.querySelector('[data-log-tests]').innerText.trim() === 'Tests'");
