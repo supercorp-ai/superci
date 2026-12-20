@@ -21170,3 +21170,37 @@ fn workflow_files_that_ran_nothing_are_a_press_away() {
     let _ = child.kill();
 }
 
+
+/// Check workflow: a file pasted and checked, each job as it routes, the fix's lines marked; Edit YAML brings the file
+/// back to the box. Its page holds together on a phone and a desktop, light and dark.
+#[test]
+fn a_pasted_workflow_is_checked_in_the_browser() {
+    let Some(mut b) = Browser::open(1280, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    b.goto(&format!("{link}&p=workflows"));
+    b.wait("document.querySelector('main a[href=\"/?p=workflows&check=1\"]')");
+    b.eval("document.querySelector('main a[href=\"/?p=workflows&check=1\"]').click()");
+    b.wait("document.querySelector('textarea[name=yaml]')");
+    let file = "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make test\n  other:\n    runs-on: [self-hosted, gpu]\n    steps:\n      - run: x\n";
+    b.eval(&format!("document.querySelector('textarea[name=yaml]').value = {}; document.querySelector('form.wf-paste').requestSubmit()", serde_json::json!(file)));
+    b.wait("document.querySelector('.chk-rows')");
+    let rows = b.eval("[...document.querySelectorAll('.chk-row')].map(r => r.querySelector('strong').innerText + ' ' + r.querySelector('.chk-st').innerText)");
+    assert_eq!(rows, serde_json::json!(["test Not routed", "other Left as it is"]));
+    let marked = b.eval("[...document.querySelectorAll('.code-lines .cl.on')].map(l => l.innerText)");
+    assert_eq!(marked, serde_json::json!(["    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}"]));
+    for (w, h) in [(390, 844), (1440, 900)] {
+        b.call("Emulation.setDeviceMetricsOverride", serde_json::json!({ "width": w, "height": h, "deviceScaleFactor": 1, "mobile": w < 768 })).unwrap();
+        for look in ["light", "dark"] {
+            // (Without motion, as the design checks look: the rail's labels fade in as it widens.)
+            b.call("Emulation.setEmulatedMedia", serde_json::json!({ "features": [{ "name": "prefers-color-scheme", "value": look }, { "name": "prefers-reduced-motion", "value": "reduce" }] })).unwrap();
+            b.eval(include_str!("design_checks.js"));
+            assert_eq!(b.eval("window.superciDesign(document.body)"), serde_json::json!([]), "{look} {w}px");
+        }
+    }
+    b.eval("document.querySelector('main a[href=\"/?p=workflows&check=1&edit=1\"]').click()");
+    b.wait("document.querySelector('textarea[name=yaml]')");
+    assert_eq!(b.eval("document.querySelector('textarea[name=yaml]').value"), serde_json::json!(file));
+    let _ = child.kill();
+}

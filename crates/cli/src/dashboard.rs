@@ -3041,6 +3041,14 @@ impl Dashboard {
                 return Ok(Response::new(200, "application/zip", bytes).with_header("content-disposition", &format!("attachment; filename=\"{file}.zip\"")))
             }
 
+            // Check workflow's pasted file: kept in memory for its page, which reads it (`workflow_check`).
+            ("POST", "/workflows/check") => {
+                let text = form.iter().find(|(k, _)| k == "yaml").map(|(_, v)| v.replace("\r\n", "\n")).unwrap_or_default();
+                if text.chars().count() > CHECKED_MOST { return Ok(message(413, "Shorten the pasted file", "A workflow file to check is at most 100,000 characters.")) }
+                *lock(wf_checked()) = text;
+                return Ok(Response::redirect("/?p=workflows&check=1"))
+            }
+
             // Workflows' No runs (`idle_workflows`): how many, and their rows. A control plane that does not list
             // workflow files (before this release): none, and the button stays hidden.
             ("GET", "/workflows/idle") => {
@@ -6034,6 +6042,7 @@ impl Dashboard {
     /// How workflows use your runners, for the code hosts connected (a switch when both are): the label, the steps
     /// for each host; then the machines: the default one, and a picker for the label of another.
     fn workflows_page(&self, v: Option<&PlaneView>) -> String {
+        if let Some(v) = v.filter(|_| *lock(wf_check())) { return workflow_check(v, &lock(wf_checked()).clone(), *lock(wf_check_edit())) }
         match (lock(wf_setup()).clone(), v) {
             (None, Some(v)) => workflow_inventory(v),
             (Some(q), Some(v)) => self.workflow_setup(v, &q),
@@ -9441,6 +9450,11 @@ asked!(wf_setup, Option<String>, None);
 // The repository and the job Set up workflow writes for (`&repo=acme/app&job=test`); empty: none picked, and `test`.
 asked!(wf_repo, String, String::new());
 asked!(wf_job, String, String::new());
+// Workflows' Check workflow (`?check=1`, `&edit=1` for the paste box), and the file pasted there: kept in memory only,
+// while this dashboard runs, never written anywhere.
+asked!(wf_check, bool, false);
+asked!(wf_check_edit, bool, false);
+asked!(wf_checked, String, String::new());
 // Repositories' Code hosts page asked for (`?manage=1`).
 asked!(repos_manage, bool, false);
 // The control plane's sub-page asked for (`?inspect=permissions` or `deployments`); nothing: its own page.
@@ -9744,8 +9758,53 @@ fn workflow_inventory(v: &PlaneView) -> String {
     let (gh, gl) = (v.github, v.gitlab_url().is_some());
     let (switch, prompt) = if gh || gl { (format!(r#"<button type="button" class="button secondary sm agent-switch" aria-label="Switch workflows with a coding agent" aria-haspopup="dialog" onclick="superciPrompt()"><span class="agent-marks" aria-hidden="true">{}</span><span>Switch workflows</span></button>"#,
         crate::agents::MARKS.iter().map(|(brand, svg)| format!(r#"<span class="jmark agent-{brand}">{svg}</span>"#)).collect::<String>()), agent_prompt_dialog(v, gh, gl)) } else { (String::new(), String::new()) };
-    format!(r#"<div class="bar"><h1 class="page-title">Workflows</h1><span class="pick-end">{switch}<a class="button primary sm" href="/?p=workflows&setup=1">{}Set up workflow</a></span></div><div class="list-head"><strong>{n} {}</strong><span class="faint">Latest jobs</span><button type="button" class="button secondary sm wf-idle-btn" data-wf-idle="/workflows/idle" aria-pressed="false" hidden>{}<span>No runs</span><b></b></button>{tools}</div><div class="wf-runs">{body}</div><div class="wf-idle" hidden></div>{prompt}"#,
-        ph("Code"), if n == 1 { "workflow" } else { "workflows" }, ph("FileCode"))
+    format!(r#"<div class="bar"><h1 class="page-title">Workflows</h1><span class="pick-end">{switch}<a class="button secondary sm" href="/?p=workflows&check=1">{}Check YAML</a><a class="button primary sm" href="/?p=workflows&setup=1">{}Set up workflow</a></span></div><div class="list-head"><strong>{n} {}</strong><span class="faint">Latest jobs</span><button type="button" class="button secondary sm wf-idle-btn" data-wf-idle="/workflows/idle" aria-pressed="false" hidden>{}<span>No runs</span><b></b></button>{tools}</div><div class="wf-runs">{body}</div><div class="wf-idle" hidden></div>{prompt}"#,
+        ph("FileCode"), ph("Code"), if n == 1 { "workflow" } else { "workflows" }, ph("FileCode"))
+}
+
+/// The most a pasted workflow file may be (characters).
+const CHECKED_MOST: usize = 100_000;
+
+/// Workflows' Check workflow: a workflow file pasted (`superci workflows list` and `update` read a checkout's the same
+/// way), each job as it routes now (routed, can be routed, left as it is) and why; the file with each job that can be
+/// routed routed, its changed lines marked, to copy. Nothing pasted yet, or `edit`: the box to paste it in.
+fn workflow_check(v: &PlaneView, text: &str, edit: bool) -> String {
+    use superci_core::route_lines::Route::*;
+    let ph = |n: &str| superci_core::icons::icon(n, false);
+    let base = v.label();
+    let head = format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=workflows">{}Workflows</a></div><div class="bar"><h1 class="page-title">Check workflow</h1></div>"#, ph("ArrowLeft"));
+    if text.trim().is_empty() || edit {
+        let left = r#"<div class="wf-left"><h2 class="list-title">Job routing</h2><p class="note">Paste a whole GitHub Actions workflow file to see how each job's <code>runs-on</code> goes to your runners, and the lines that route it. Take any secrets out first.</p><p class="note faint">It stays on this computer. <code>superci workflows list</code> and <code>superci workflows update</code> do the same in a checkout.</p></div>"#;
+        return format!(r#"{head}<div class="wf-two setup">{left}<form class="wf-right wf-paste" method="post" action="/workflows/check"><section class="wf-actions"><div class="sec-head"><h2>GitHub Actions</h2><button class="button primary sm">{}<span>Check setup</span></button></div><textarea name="yaml" class="yaml-in" aria-label="Workflow YAML" placeholder="Paste workflow YAML" spellcheck="false" maxlength="{CHECKED_MOST}" required autofocus>{}</textarea></section></form></div>"#,
+            ph("ArrowRight"), esc(text))
+    }
+    let jobs = superci_core::route_lines::jobs(text, &base);
+    let fixed = superci_core::route_lines::update(text, &base);
+    let changed = fixed != text;
+    let rows = jobs.iter().map(|j| {
+        let (kind, word, why) = match &j.route {
+            Routed { label, fork } => ("good", "Routed", format!("runs-on {label}; a fork's pull request on {fork}")),
+            Routable { label, fork } => ("warn", "Not routed", format!("routed, it runs on {label}; a fork's pull request on {fork}")),
+            Other { runs_on } => ("muted", "Left as it is", format!("runs-on {runs_on}: no label of SuperCI's or GitHub's")),
+        };
+        let vm = superci_core::route_lines::vm_note(j).map(|n| format!(r#"<small class="warn-text">{}</small>"#, esc(&n))).unwrap_or_default();
+        format!(r#"<div class="chk-row"><span class="chk-id"><strong>{}</strong><span class="chk-st {kind}">{word}</span></span><small>{}</small>{vm}</div>"#, esc(&j.id), esc(&why))
+    }).collect::<String>();
+    let rows = if jobs.is_empty() { r#"<p class="note">No job here has a <code>runs-on</code>: is it a whole workflow file, with <code>jobs:</code>?</p>"#.to_string() } else { rows };
+    // (Runner services in the order take jobs only through a route job: said where the file has none.)
+    let kept: Vec<String> = v.order().into_iter().filter(|p| !p.off).map(|p| p.cloud).collect();
+    let services = crate::view::route_services(&v.status.clone().unwrap_or_default(), &kept);
+    let route_note = if services.is_empty() || text.contains(superci_core::route::USES.split('@').next().unwrap_or_default()) { String::new() } else {
+        format!(r#"<p class="note">{} {} jobs only through a route job. <a href="/?p=workflows&setup=1">Set up workflow</a> writes it.</p>"#, esc(&crate::view::names_said(&services.iter().map(|x| x.name).collect::<Vec<_>>())), if services.len() == 1 { "takes" } else { "take" })
+    };
+    let said = if changed { "The marked lines route each job that can be. Review them before you commit." } else if jobs.iter().any(|j| matches!(j.route, Routed { .. })) { "Every job that can be routed is." } else { "Nothing here to route." };
+    let left = format!(r#"<div class="wf-left"><h2 class="list-title">Job routing</h2><div class="chk-rows">{rows}</div><p class="note faint">{said}</p>{route_note}<a class="button secondary sm" href="/?p=workflows&check=1&edit=1">{}<span>Edit YAML</span></a></div>"#, ph("PencilSimple"));
+    // The file, each changed line marked.
+    let before: Vec<&str> = text.split('\n').collect();
+    let lines = fixed.split('\n').enumerate().map(|(i, l)| if changed && before.get(i) != Some(&l) { format!(r#"<span class="cl on"><span class="hl">{}</span></span>"#, esc(l)) } else { format!(r#"<span class="cl">{}</span>"#, esc(l)) }).collect::<String>();
+    let copy = format!(r#"<button type="button" class="button primary sm" onclick="navigator.clipboard.writeText(this.closest('.wf-actions').querySelector('.code-lines').innerText);this.lastChild.textContent='Copied'">{}<span>{}</span></button>"#, ph("CopySimple"), if changed { "Copy fix" } else { "Copy workflow" });
+    let right = format!(r#"<div class="wf-right"><section class="wf-actions"><div class="sec-head"><h2>{}</h2>{copy}</div><div class="wf-code"><div class="code-win"><div class="code-file">{}Pasted file</div><pre class="code-lines">{lines}</pre></div></div></section></div>"#, if changed { "Suggested" } else { "Pasted file" }, ph("FileCode"));
+    format!(r#"{head}<div class="wf-two setup">{left}{right}</div>"#)
 }
 
 /// Workflows' No runs: the workflow files of the repositories jobs came from (as GitHub lists them on each one's
@@ -10235,6 +10294,8 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
             *lock(wf_setup()) = Some(q("setup")).filter(|x| !x.is_empty()).map(|x| x.chars().take(64).collect());
             *lock(wf_repo()) = q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "._/-".contains(*c)).take(140).collect();
             *lock(wf_job()) = job_key(q("job"));
+            *lock(wf_check()) = q("check") == "1";
+            *lock(wf_check_edit()) = q("edit") == "1";
         }
         if q("p") == "routing" && !q("q").is_empty() { *lock(routing_q()) = q("q").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect() }
         let new_here = match q("new") { "1" => Some(true), "0" => Some(false), _ => None };
@@ -15323,6 +15384,37 @@ mod rest_tests {
         let jobs: Vec<serde_json::Value> = [("aws", 1u64), ("aws-two", 2)].iter().map(|(c, id)| with_hosts(&v, &serde_json::json!({ "job_id": id, "run_id": 7, "repo": "acme/web", "state": "done", "cloud": c, "at_ms": now_ms(), "started_ms": now_ms(), "ended_ms": now_ms(), "name": "t" }))).collect();
         let run = runs_view::run_jobs(&jobs);
         assert!(run.contains(&format!(r#"<span class="where-row"><span><span class="pm">{}</span>AWS spot · aws-two</span><b>1</b></span>"#, logo("aws", 18))), "{run}");
+    }
+
+    /// Check workflow: nothing pasted, the box; a file pasted, each job as it routes and why, and the file with the
+    /// jobs that can be routed routed, those lines marked; one with nothing to route, said; a runner service in the
+    /// order without a route job in the file, said.
+    #[test]
+    fn a_pasted_workflow_is_checked_job_by_job_and_its_fix_marked() {
+        let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [] }));
+        let empty = workflow_check(&v, "", false);
+        assert!(empty.contains(r#"<form class="wf-right wf-paste" method="post" action="/workflows/check">"#) && empty.contains(r#"<textarea name="yaml""#) && empty.contains(r#"maxlength="100000""#), "{empty}");
+        let file = "name: CI\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make test\n  e2e:\n    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}\n    steps:\n      - run: make e2e\n  vm:\n    runs-on: superci/cpu=4\n    steps:\n      - run: ls /dev/kvm\n  other:\n    runs-on: [self-hosted, gpu]\n    steps:\n      - run: x\n";
+        let page = workflow_check(&v, file, false);
+        let words = plain(&page.replace('<', " <"));
+        for said in ["test Not routed routed, it runs on superci; a fork's pull request on ubuntu-latest", "e2e Routed runs-on superci; a fork's pull request on ubuntu-latest",
+            "vm Not routed", "it starts VMs (/dev/kvm): runs-on superci/cpu=4/nested-virt=true", "other Left as it is runs-on [self-hosted, gpu]", "The marked lines route each job that can be.", "Copy fix"] {
+            assert!(words.contains(said), "{said}: {words}");
+        }
+        assert!(page.contains(r#"<span class="cl on"><span class="hl">    runs-on: ${{ github.event.pull_request.head.repo.fork &amp;&amp; &#39;ubuntu-latest&#39; || &#39;superci&#39; }}</span></span>"#) || page.contains(r#"<span class="cl on"><span class="hl">    runs-on: ${{ github.event.pull_request.head.repo.fork &amp;&amp; 'ubuntu-latest' || 'superci' }}</span></span>"#), "{page}");
+        assert_eq!(page.matches(r#"<span class="cl on">"#).count(), 2, "test's and vm's lines alone: {page}");
+        assert!(page.contains(r#"href="/?p=workflows&check=1&edit=1""#));
+        // Editing again: the box, with the file in it.
+        assert!(workflow_check(&v, file, true).contains("- run: x\n</textarea>"));
+        // Nothing to route; everything routed already.
+        assert!(plain(&workflow_check(&v, "jobs:\n  a:\n    uses: ./.github/workflows/b.yml\n", false)).contains("No job here has a runs-on"));
+        let routed = workflow_check(&v, &superci_core::route_lines::update(file, "superci"), false);
+        assert!(plain(&routed).contains("Copy workflow") && !routed.contains("cl on"), "{routed}");
+        // A runner service in the order: its route job said, where the file has none.
+        let with_service = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "routing": { "order": [{ "cloud": "blacksmith" }] }, "vendors": [{ "word": "blacksmith" }] }));
+        let said = plain(&workflow_check(&with_service, file, false));
+        assert!(said.contains("Blacksmith takes jobs only through a route job. Set up workflow writes it."), "{said}");
+        assert!(!plain(&workflow_check(&with_service, &format!("{file}  superci:\n    uses: {}\n", superci_core::route::USES), false)).contains("only through a route job"));
     }
 
     /// Workflows' No runs: the files GitHub lists that ran no job here, each a row to set it up; ones GitHub did not list,
