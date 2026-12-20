@@ -21212,3 +21212,58 @@ fn a_pasted_workflow_is_checked_in_the_browser() {
     assert_eq!(b.eval("document.querySelector('textarea[name=yaml]').value"), serde_json::json!(file));
     let _ = child.kill();
 }
+
+/// Join, from Settings' Workspaces: a teammate's computer names a workspace for the CI, signs in where its control
+/// plane is (the first page's question, not setting a new one up), and picks it once found; no invitation, and the
+/// computer gets a key of its own. The dialog and the page it leads to hold together at a phone's width and a
+/// desktop's, light and dark.
+#[test]
+fn a_teammate_joins_a_ci_from_settings_by_signing_in_where_it_runs() {
+    let Some(mut b) = Browser::open(1280, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    b.goto(&format!("{link}&p=settings&tab=workspace"));
+    b.wait("[...document.querySelectorAll('main button')].some(x => x.innerText.trim() == 'Join')");
+    b.eval("[...document.querySelectorAll('main button')].find(x => x.innerText.trim() == 'Join').click()");
+    b.wait("document.getElementById('join-workspace').open");
+    for (w, h) in [(390, 844), (1440, 900)] {
+        b.call("Emulation.setDeviceMetricsOverride", serde_json::json!({ "width": w, "height": h, "deviceScaleFactor": 1, "mobile": w < 768 })).unwrap();
+        for look in ["light", "dark"] {
+            b.call("Emulation.setEmulatedMedia", serde_json::json!({ "features": [{ "name": "prefers-color-scheme", "value": look }, { "name": "prefers-reduced-motion", "value": "reduce" }] })).unwrap();
+            b.eval(include_str!("design_checks.js"));
+            assert_eq!(b.eval("window.superciDesign(document.getElementById('join-workspace'))"), serde_json::json!([]), "dialog {look} {w}px");
+        }
+    }
+    b.eval("const d = document.getElementById('join-workspace'); d.querySelector('input[name=name]').value = 'Teammate'; d.querySelector('form').requestSubmit()");
+    b.wait("location.search.includes('w=teammate') && document.querySelector('[data-gated] .gate-panel h2') && document.querySelector('[data-gated] .gate-panel h2').innerText == 'Where is your control plane?'");
+    for (w, h) in [(390, 844), (1440, 900)] {
+        b.call("Emulation.setDeviceMetricsOverride", serde_json::json!({ "width": w, "height": h, "deviceScaleFactor": 1, "mobile": w < 768 })).unwrap();
+        for look in ["light", "dark"] {
+            b.call("Emulation.setEmulatedMedia", serde_json::json!({ "features": [{ "name": "prefers-color-scheme", "value": look }, { "name": "prefers-reduced-motion", "value": "reduce" }] })).unwrap();
+            b.eval(include_str!("design_checks.js"));
+            assert_eq!(b.eval("window.superciDesign(document.body)"), serde_json::json!([]), "page {look} {w}px");
+        }
+    }
+    assert!(home.join("workspaces/teammate").is_dir());
+    let _ = child.kill();
+    // On the teammate's own computer, signed in to the AWS account the CI is in (as a sign-in there keeps it): the
+    // CI is found, and taken with Use this one. (On the computer that made it, it is opened in its own workspace.)
+    let mut theirs: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("workspaces/default/sign-ins.json")).unwrap()).unwrap();
+    for k in ["plane", "planes_more", "key"] { theirs.as_object_mut().unwrap().remove(k); }
+    let other = common::temp("teammate");
+    std::fs::create_dir_all(other.join("workspaces/default")).unwrap();
+    std::fs::write(other.join("workspaces/default/sign-ins.json"), theirs.to_string()).unwrap();
+    std::fs::copy(home.join("aws-at"), other.join("aws-at")).unwrap();
+    let (mut child, link) = dashboard(&other);
+    b.goto(&link);
+    b.wait("[...document.querySelectorAll('main button')].some(x => x.innerText.trim() == 'Use this one')");
+    assert_eq!(b.eval("document.querySelector('main h1').innerText"), serde_json::json!("Which CI?"));
+    b.eval("[...document.querySelectorAll('main button')].find(x => x.innerText.trim() == 'Use this one').click()");
+    b.wait("document.querySelector('main') && !document.querySelector('main .loading-note, main [data-loading]') && !document.querySelector('main h1, main h1')?.innerText.includes('Which CI')");
+    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(other.join("workspaces/default/sign-ins.json")).unwrap()).unwrap();
+    assert!(kept["plane"].to_string().contains(PLANE), "{kept}");
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&other);
+}

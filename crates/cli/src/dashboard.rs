@@ -5048,7 +5048,7 @@ mark();load()})();</script>"#;
             let end = if current { format!(r#"<a class="button secondary sm" href="/?p=planes">Control plane{}</a>"#, ph("ArrowRight")) } else { format!(r#"<a class="button secondary sm" href="/?w={}&c=">Open{}</a>"#, esc(&l.id), ph("ArrowRight")) };
             format!(r#"<div class="set-row"><span><strong>{}</strong><small>{}</small></span><span class="pick-end">{end}</span></div>"#, esc(l.title()), esc(&workspace_sub(&l)))
         }).collect();
-        format!(r#"<div class="list-head set-head"><h2>On this device</h2><span class="list-tools"><button type="button" class="button primary sm" onclick="document.getElementById('new-workspace').showModal()">Create workspace</button></span></div><div class="set-rows">{rows}</div>"#)
+        format!(r#"<div class="list-head set-head"><h2>On this device</h2><span class="list-tools"><button type="button" class="button secondary sm" onclick="document.getElementById('join-workspace').showModal()">Join</button><button type="button" class="button primary sm" onclick="document.getElementById('new-workspace').showModal()">Create workspace</button></span></div><div class="set-rows">{rows}</div>"#)
     }
 
     fn workspaces_menu(&self, views: &[PlaneView]) -> String {
@@ -10002,7 +10002,7 @@ impl Hub {
     fn list_page(&self) -> Response {
         let rows = self.root.as_ref().map(|r| crate::store::listed(r, self.first().as_deref())).unwrap_or_default().iter().map(|l|
             format!(r#"<a class="pick" href="/?w={}&c=">{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{}</span></a>"#, esc(&l.id), workspace_logo(l, 36), esc(l.title()), esc(&workspace_sub(l)), icon("arrow"))).collect::<String>();
-        document(200, "SuperCI", &format!(r#"<div class="spaces"><div>{MARK}<h1>Workspaces</h1><p>Each has its own sign-ins, control plane and runners.</p><div class="picks">{rows}</div><button type="button" class="button secondary" onclick="document.getElementById('new-workspace').showModal()">New workspace</button></div></div>{}"#, new_workspace_dialog()), None)
+        document(200, "SuperCI", &format!(r#"<div class="spaces"><div>{MARK}<h1>Workspaces</h1><p>Each has its own sign-ins, control plane and runners.</p><div class="picks">{rows}</div><span class="picks-do"><button type="button" class="button secondary" onclick="document.getElementById('join-workspace').showModal()">Join</button><button type="button" class="button secondary" onclick="document.getElementById('new-workspace').showModal()">New workspace</button></span></div></div>{}"#, new_workspace_dialog()), None)
     }
 
     /// A new, empty workspace, called `name`. Its id, made from the name.
@@ -10139,7 +10139,19 @@ fn new_workspace_dialog() -> String {
 <section class="prompt-modal-step prompt-modal-step-first"><div class="prompt-modal-step-head"><span>1</span><h2>Name your workspace</h2></div><div class="perm-field"><input type="text" name="name" placeholder="AcmeCI" required autofocus pattern="[A-Za-z][A-Za-z0-9 \-]{1,23}" title="2 to 24 letters, digits, spaces and dashes" autocomplete="off" spellcheck="false" aria-label="The workspace's name"><small>What its CI is called, here and on GitHub.</small></div></section>
 <section class="prompt-modal-step"><div class="prompt-modal-step-head"><span>2</span><h2>Create it</h2></div><p class="prompt-modal-instruction">It gets separate sign-ins, control plane and runners. Nothing is made in any cloud yet.</p><div class="perm-action"><button class="prompt-modal-copy">Create workspace</button></div></section>
 </form>"#;
-    step_dialog("new-workspace", "New workspace", body).replacen(r#"onclick="if(event.target===this)this.close()""#, r#"onclick="if(event.target===this)this.close()" onclose="this.querySelector('form').reset()""#, 1)
+    let new = step_dialog("new-workspace", "New workspace", body).replacen(r#"onclick="if(event.target===this)this.close()""#, r#"onclick="if(event.target===this)this.close()" onclose="this.querySelector('form').reset()""#, 1);
+    format!("{new}{}", join_workspace_dialog())
+}
+
+/// The dialog that joins a CI a teammate set up: a workspace made for it here, then on to signing in to the account its
+/// control plane is in, where it is found and picked (no invitation: whoever can sign in there can look after it, as
+/// on the computer that made it).
+fn join_workspace_dialog() -> String {
+    let body = r#"<form method="post" action="/workspaces"><input type="hidden" name="join" value="1">
+<section class="prompt-modal-step prompt-modal-step-first"><div class="prompt-modal-step-head"><span>1</span><h2>Name it on this computer</h2></div><div class="perm-field"><input type="text" name="name" placeholder="AcmeCI" required pattern="[A-Za-z][A-Za-z0-9 \-]{1,23}" title="2 to 24 letters, digits, spaces and dashes" autocomplete="off" spellcheck="false" aria-label="The workspace's name"><small>Its CI keeps the name it has.</small></div></section>
+<section class="prompt-modal-step"><div class="prompt-modal-step-head"><span>2</span><h2>Sign in where it runs</h2></div><p class="prompt-modal-instruction">Next, sign in to the AWS account, Cloudflare account or Modal workspace its control plane is in, and pick it there.</p><div class="perm-action"><button class="prompt-modal-copy">Continue</button></div></section>
+</form>"#;
+    step_dialog("join-workspace", "Join a workspace", body).replacen(r#"onclick="if(event.target===this)this.close()""#, r#"onclick="if(event.target===this)this.close()" onclose="this.querySelector('form').reset()""#, 1)
 }
 
 const ICON_LOCK: &str = r#"<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3"/></svg>"#;
@@ -10199,7 +10211,12 @@ fn respond(hub: &Hub, req: &Req) -> Response {
     // The workspaces themselves: the list of them, a new one, a new name for one, and forgetting one.
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/workspaces") => return hub.list_page(),
-        ("POST", "/workspaces") => return said(hub.create(&field("name")).map(|name| { println!("POST /workspaces → {name}"); Response::redirect(&format!("/?w={name}&c=")) })),
+        ("POST", "/workspaces") => {
+            // (From Join: on to its first page's sign-ins where the teammate's CI is (not setting up a new one), to pick
+            // it once found.)
+            let then = if field("join") == "1" { "&new=0" } else { "" };
+            return said(hub.create(&field("name")).map(|name| { println!("POST /workspaces → {name}"); Response::redirect(&format!("/?w={name}&c={then}")) }))
+        }
         ("POST", "/workspaces/rename") => {
             let Some(from) = named.clone().or_else(|| hub.first()).filter(|w| hub.has(w)) else { return message(409, "Which workspace?", "Open one from the list of workspaces and rename it from its Settings. Nothing has changed.") };
             return said(hub.rename(&from, &field("id")).map(|to| { println!("POST /workspaces/rename → {to}"); Response::redirect(&format!("/?p=settings&w={to}")) }))
@@ -10887,6 +10904,11 @@ mod tests {
         // A new one: a name, and nothing else; its id is made from the name. It opens on its own pages, with no
         // control plane named, and is called its name there before anything is set up.
         assert_eq!(ask("POST", "/workspaces", &[("w", "acme")], "name=Initech+CI").1, "/?w=initech-ci&c=");
+        // Joined (a teammate's CI): made the same, then on to signing in where it runs, said as joining it.
+        assert!(list.contains("document.getElementById('join-workspace').showModal()") && list.contains(r#"<input type="hidden" name="join" value="1">"#), "{list}");
+        assert_eq!(ask("POST", "/workspaces", &[("w", "acme")], "name=Hooli&join=1").1, "/?w=hooli&c=&new=0");
+        assert_eq!(Store::under(&root, "hooli").about().name, "Hooli");
+        assert_eq!(ask("POST", "/workspaces/remove", &[("w", "hooli")], "").0, 303);
         assert_eq!(Store::under(&root, "initech-ci").about().name, "Initech CI");
         let (_, _, page) = ask("GET", "/", &[("w", "initech-ci"), ("fragment", "1")], "");
         assert!(page.contains(r#"<div data-called="Initech CI" hidden></div>"#) && page.contains(r#"aria-current="true"><span class="logo initial" style="width:28px;height:28px;font-size:12px">I</span><span>Initech CI</span><small>Nothing set up yet</small></a>"#), "{page}");
