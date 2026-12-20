@@ -21146,3 +21146,26 @@ fn a_finished_jobs_log_shows_its_tests_a_press_away() {
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&checkout);
 }
+
+/// Workflows' No runs: the repository's workflow files that ran no job here, as GitHub lists them (its own, turned
+/// on), a press away from the runs; each one opens Set up workflow for its repository.
+#[test]
+fn workflow_files_that_ran_nothing_are_a_press_away() {
+    let Some(mut b) = Browser::open(1280, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    let (_, q) = served.github.queue("tests", "superci", served.now_ms());
+    assert!(served.webhook(q) < 300);
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    b.goto(&format!("{link}&p=workflows"));
+    b.wait("document.querySelector('[data-wf-idle]') && !document.querySelector('[data-wf-idle]').hidden");
+    assert_eq!(b.eval("document.querySelector('[data-wf-idle]').innerText.replace(/\\s+/g, ' ').trim()"), serde_json::json!("No runs 1"));
+    b.eval("document.querySelector('[data-wf-idle]').click()");
+    b.wait("!document.querySelector('.wf-idle').hidden && document.querySelector('.wf-runs').hidden");
+    let rows = b.eval("[...document.querySelectorAll('.wf-idle a.wf-row')].map(a => a.querySelector('strong').innerText + ' ' + a.getAttribute('href'))");
+    assert_eq!(rows, serde_json::json!([format!("Nightly /?p=workflows&setup=1&repo={}", superci_testkit::github::REPO.replace('/', "%2F"))]));
+    b.eval("document.querySelector('[data-wf-idle]').click()");
+    b.wait("document.querySelector('.wf-idle').hidden && !document.querySelector('.wf-runs').hidden");
+    let _ = child.kill();
+}

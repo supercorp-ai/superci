@@ -4281,6 +4281,7 @@ fn no_gpu_allowance_is_said_at_once_even_when_spot_refuses_for_another_reason() 
 
 /// The fake clouds, with two jobs' logs: GitHub answers the first with where it is (to be fetched without the
 /// token), and has none for the second; GitLab gives a job's trace.
+thread_local!(static WORKFLOWS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 thread_local!(static RUN_NUMBERS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 struct Logs(FakeClouds);
 #[async_trait(?Send)]
@@ -4310,6 +4311,15 @@ impl Http for Logs {
                 RUN_NUMBERS_ASKED.with(|n| n.set(n.get() + 1));
                 Ok(Response::new(200, "application/json", serde_json::json!({ "run_number": u.rsplit('/').next().unwrap().parse::<u64>().unwrap() - 3000 }).to_string()))
             }
+            // The repository's workflow files: two of its own (one turned off), GitHub's Dependabot's (no file of its).
+            "https://api.github.com/repos/acme/app/actions/workflows?per_page=100" => {
+                assert_eq!(r.header("authorization"), Some("Bearer ghs_test"));
+                WORKFLOWS_ASKED.with(|n| n.set(n.get() + 1));
+                Ok(Response::new(200, "application/json", serde_json::json!({ "total_count": 4, "workflows": [
+                    { "path": ".github/workflows/ci.yml", "name": "CI", "state": "active" }, { "path": ".github/workflows/nightly.yml", "name": "Nightly", "state": "active" },
+                    { "path": ".github/workflows/old.yml", "name": "Old", "state": "disabled_manually" }, { "path": "dynamic/dependabot/dependabot-updates", "name": "Dependabot Updates", "state": "active" }] }).to_string()))
+            }
+            u if u.starts_with("https://api.github.com/repos/acme/many/actions/workflows") => { WORKFLOWS_ASKED.with(|n| n.set(n.get() + 1)); Ok(Response::new(500, "application/json", "{}")) }
             "https://gitlab.example/api/v4/projects/380/jobs/1977/trace" => {
                 assert_eq!(r.header("private-token"), Some("glpat-test"));
                 Ok(Response::new(200, "text/plain", "$ make test\nok\n"))
@@ -4498,6 +4508,15 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     let next = list("/runs?filter=repo:acme/many&limit=20");
     assert_eq!((numbered(&next), RUN_NUMBERS_ASKED.with(|n| n.get()) - before), (12, 12), "{next}");
     assert!(number(&next, 3100).is_null() && number(&next, 3101).is_null() && number(&next, 3011) == 11);
+    // Each repository's workflow files, as GitHub lists them on its default branch (its own, turned on), kept an hour;
+    // one GitHub does not answer for: said, and asked again next time. None without a key that reads.
+    let files = list("/workflows");
+    assert_eq!(files, serde_json::json!({ "workflows": [{ "repo": "acme/app", "path": ".github/workflows/ci.yml", "name": "CI" }, { "repo": "acme/app", "path": ".github/workflows/nightly.yml", "name": "Nightly" }], "unread": ["acme/many"] }));
+    let asked = WORKFLOWS_ASKED.with(|n| n.get());
+    assert_eq!((list("/workflows")["workflows"].as_array().unwrap().len(), WORKFLOWS_ASKED.with(|n| n.get())), (2, asked + 1), "acme/app kept, acme/many asked again");
+    store.0.borrow_mut().insert("workflows:acme/app".into(), serde_json::json!([1_790_000_000_000u64 - 3_600_000, [[".github/workflows/gone.yml", "Gone"]]]).to_string());
+    assert_eq!(list("/workflows")["workflows"][0]["name"], "CI", "an hour old: asked again");
+    assert_eq!(block_on(plane.handle(get("/workflows"))).status, 404);
     *store.0.borrow_mut() = as_it_was;
     assert_eq!((both["runs"].clone(), ids(&both).iter().filter(|id| [900, 901].contains(*id)).count()), (serde_json::json!([1, 900]), 2), "{both}");
     assert_eq!(list("/runs?filter=attempt:2")["runs"], serde_json::json!([900]));

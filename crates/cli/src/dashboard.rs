@@ -853,7 +853,7 @@ fn job_table(jobs: &[serde_json::Value]) -> String {
         let host = if j["provider"] == "local" { superci_core::icons::icon("TerminalWindow", false) } else if j["provider"] == "gitlab" { logo("gitlab", 12) } else { logo("github", 12) };
         let (cloud, prov) = runs_view::ran_on(j);
         // (Its machine, on hover.)
-        let provider = if cloud.is_empty() { format!(r#"<span class="faint">{}</span>"#, if state == "waiting" { "Pending" } else { "—" }) } else { format!(r#"<span class="pm">{}</span><span title="{}">{}</span>"#, logo(&cloud, 18), esc(&runner_text(j).1), esc(&prov)) };
+        let provider = if cloud.is_empty() { format!(r#"<span class="faint">{}</span>"#, if state == "waiting" { "Pending" } else { "—" }) } else { format!(r#"<span class="pm">{}</span><span title="{}">{}</span>"#, logo(&runs_view::logo_key(j), 18), esc(&runner_text(j).1), esc(&prov)) };
         let at = j["at_ms"].as_u64().unwrap_or(now);
         let started = j["started_ms"].as_u64();
         let stop = j["ended_ms"].as_u64().unwrap_or(now);
@@ -3041,6 +3041,17 @@ impl Dashboard {
                 return Ok(Response::new(200, "application/zip", bytes).with_header("content-disposition", &format!("attachment; filename=\"{file}.zip\"")))
             }
 
+            // Workflows' No runs (`idle_workflows`): how many, and their rows. A control plane that does not list
+            // workflow files (before this release): none, and the button stays hidden.
+            ("GET", "/workflows/idle") => {
+                let Some(v) = self.current()? else { return Ok(message(404, "No control plane", "")) };
+                let answer = match cloudflare::plane_get(v.plane.url(), &self.status_key, "/workflows") {
+                    Ok(listed) if listed["workflows"].is_array() => { let (count, html) = idle_workflows(&v, &listed); serde_json::json!({ "count": count, "html": html }) }
+                    _ => serde_json::json!({ "count": serde_json::Value::Null }),
+                };
+                return Ok(Response::new(200, "application/json", answer.to_string()))
+            }
+
             // A job's tests, as its whole log says them (`superci jobs retrieve --tests`): the job log's Tests.
             ("GET", "/job/tests") => {
                 let (id, gl) = (q("id"), q("gl"));
@@ -4756,6 +4767,7 @@ function qp(n){return new URLSearchParams(location.search).get(n)||''}
 function cc(){return qp('c')}
 function keep(u){['w','c'].forEach(function(n){if(!u.searchParams.has(n)){if(qp(n))u.searchParams.set(n,qp(n))}else if(!u.searchParams.get(n))u.searchParams.delete(n)});return u}
 (function(){var u=new URL(location.href);if(u.searchParams.has('c')&&!u.searchParams.get('c')){u.searchParams.delete('c');history.replaceState(null,'',u.pathname+u.search+u.hash)}})();
+function superciWfIdle(){var b=main.querySelector('[data-wf-idle]');if(!b||b.superci)return;b.superci=1;fetch(b.dataset.wfIdle,{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){if(j.count==null||!document.contains(b))return;var p=main.querySelector('.wf-idle');p.innerHTML=j.html;b.querySelector('b').textContent=j.count;b.hidden=false;b.addEventListener('click',function(){var on=b.getAttribute('aria-pressed')!=='true';b.setAttribute('aria-pressed',on?'true':'false');b.classList.toggle('on',on);p.hidden=!on;main.querySelectorAll('.wf-runs').forEach(function(x){x.hidden=on})})}).catch(function(){})}
 function superciLogs(){main.querySelectorAll('[data-view]').forEach(function(el){if(el.superci)return;el.superci={open:{}};var s=el.querySelector('[data-log-search]'),t=el.querySelector('[data-log-times]');s.addEventListener('input',function(){superciLogFind(el)});t.addEventListener('click',function(){el.classList.toggle('times');t.classList.toggle('on')});var tb=el.querySelector('[data-log-tests]');if(tb)tb.addEventListener('click',function(){var on=tb.getAttribute('aria-pressed')!=='true',p=el.querySelector('.log-tests'),st=el.querySelector('[data-log-steps]');tb.setAttribute('aria-pressed',on?'true':'false');tb.lastChild.textContent=on?'Log':'Tests';p.hidden=!on;st.hidden=on;el.classList.toggle('tests-on',on);if(on&&!p.dataset.read){p.dataset.read='1';fetch(p.dataset.tests).then(function(r){return r.text()}).then(function(h){p.innerHTML=h}).catch(function(){p.dataset.read='';p.innerHTML='<div class="t-none">Test results unavailable</div>'})}});var eb=el.querySelector('[data-log-err]');if(eb)eb.addEventListener('click',function(){var d=el.querySelector('details.lstep.failure');if(!d)return;if(!d.open){d.prog=true;d.open=true;superciLogLines(el,d)}var x=d.querySelector('.ll.ke')||d;x.scrollIntoView({block:'center',behavior:'smooth'})});el.addEventListener('click',function(e){var b=e.target.closest('.lcopy');if(!b)return;e.preventDefault();e.stopPropagation();var d=b.closest('details'),s=el.superci.v&&el.superci.v.steps[d.step];if(!s)return;var t=s.lines.filter(function(l){return l[1]!='x'}).map(function(l){return l[2].replace(/<[^>]*>/g,'').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&')}).join('\n');navigator.clipboard.writeText(t).then(function(){b.classList.add('done');setTimeout(function(){b.classList.remove('done')},1200)})});superciLog(el)})}
 function superciLog(el){if(!document.body.contains(el))return;var u=new URL(el.dataset.view,location.href);if(qp('w'))u.searchParams.set('w',qp('w'));if(cc())u.searchParams.set('c',cc());fetch(u.pathname+u.search,{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(v){superciLogDraw(el,v);if(v.going)setTimeout(function(){superciLog(el)},2500)}).catch(function(){setTimeout(function(){superciLog(el)},5000)})}
 function superciEstimates(es){var c=document.querySelector('[data-estimates]');if(!c||!es||!es.length)return;var rows=c.querySelector('[data-estimates-rows]'),ran=c.dataset.ranRow||'',cpu=+(c.dataset.ranCpu||0);function tw(ms){var s=Math.round(ms/1000);return s<60?s+'s':Math.floor(s/60)+'m '+('0'+s%60).slice(-2)+'s'}function usd(x){return x==null?'—':x===0?'$0.00':'$'+(x<0.01?x.toFixed(4):x.toFixed(x<1?3:2))}var isRan=function(e){return e.row===ran&&(!cpu||+e.cpu===cpu)};var f=es.filter(function(e){return e.finish_ms!=null}).map(function(e){return e.finish_ms}),k=es.filter(function(e){return e.usd!=null}).map(function(e){return e.usd});var top=Math.max.apply(null,f.concat([1])),fast=f.length>1?Math.min.apply(null,f):null,cheap=k.length>1?Math.min.apply(null,k):null;var list=es.slice().sort(function(a,b){return isRan(b)-isRan(a)});rows.textContent='';list.forEach(function(e,i){var d=document.createElement('div');d.className='dec-row'+(isRan(e)?' ran':'');d.title=e.text;var n=document.createElement('span');n.className='dec-name';n.textContent=e.name;var b=document.createElement('span');b.className='dec-bar';if(e.finish_ms!=null){var bi=document.createElement('i');bi.style.width=Math.max(3,e.finish_ms/top*100)+'%';b.appendChild(bi)}var t=document.createElement('span');t.className='fig';t.textContent=e.finish_ms!=null?tw(e.finish_ms):'—';var u=document.createElement('span');u.className='fig';u.textContent=e.usd!=null?usd(e.usd):e.usd_per_minute!=null?usd(e.usd_per_minute)+'/min':'—';var g=document.createElement('span');g.className='fig';var w=isRan(e)?'Ran here':e.fits===false?'Too small':(fast!=null&&e.finish_ms===fast)?'Fastest':(cheap!=null&&e.usd===cheap)?'Cheapest':'';if(w){var tag=document.createElement('span');tag.className='dec-tag'+(isRan(e)?' on':'');tag.textContent=w;g.appendChild(tag)}[n,b,t,u,g].forEach(function(x){d.appendChild(x)});rows.appendChild(d);if(isRan(e)&&list.length>1){var h=document.createElement('div');h.className='dec-also';h.textContent='Also weighed';rows.appendChild(h)}});c.hidden=false}
@@ -4774,7 +4786,7 @@ window.addEventListener('resize',function(){superciSegs()});
 function frag(){var q=location.search;return '/'+(q?q+'&fragment=1':'?fragment=1')+(nav?'&went=1':'')}
 function current(){var p=new URLSearchParams(location.search).get('p')||'overview';p=sections[p]||p;document.querySelectorAll('.side .nav a').forEach(function(a){a.setAttribute('aria-current',String(new URL(a.href).searchParams.get('p')===p))})}
 var shown='',nav=false;
-function show(h){var to=h.match(/data-go="([^"]+)"/);if(to){go(to[1]);return}document.body.classList.remove('busy');clearTimeout(timer);var ld=h.match(/data-loading="([^"]+)"/),cur=main.querySelector('[data-loading]'),again=h.match(/data-refresh="(\d+)"/);if((h===shown&&!nav)||(ld&&cur&&cur.getAttribute('data-loading')===ld[1])){if(again)timer=setTimeout(load,again[1]*1000);return}var busyEl=document.activeElement;if(!nav&&(main.querySelector('dialog[open]')||(busyEl&&main.contains(busyEl)&&/^(INPUT|TEXTAREA|SELECT)$/.test(busyEl.tagName)&&busyEl.type!=='checkbox'&&busyEl.type!=='radio'))){timer=setTimeout(load,2000);return}var fresh=nav||!!cur;nav=false;shown=h;var kept={},segWas=[].map.call(main.querySelectorAll('.thumbed>.seg-thumb'),function(t){return {k:t.parentNode.getAttribute('aria-label')||t.parentNode.className,l:getComputedStyle(t).left,w:getComputedStyle(t).width}});main.querySelectorAll('[data-keep]').forEach(function(e){kept[e.getAttribute('data-keep')]=e});var folds=[].map.call(main.querySelectorAll('details[data-fold][open]'),function(d){return d.id});main.innerHTML=h;folds.forEach(function(id){var d=document.getElementById(id);if(d)d.open=true});main.querySelectorAll('[data-keep]').forEach(function(e){var k=kept[e.getAttribute('data-keep')];if(k)e.replaceWith(k)});if(fresh){main.classList.remove('enter');void main.offsetWidth;main.classList.add('enter')}superciSegs(segWas);mark();superciTimes();superciLogs();if(window.superciPreview)superciPreview();if(window.superciWeave)superciWeave();if(window.superciRunsApply)superciRunsApply();main.querySelectorAll('form.picker').forEach(superciPick);if(location.hash){var hd=document.getElementById(location.hash.slice(1));if(hd){if(hd.tagName==='DETAILS')hd.open=true;hd.scrollIntoView({block:'center'})}}document.body.classList.toggle('gated',!!main.querySelector('[data-gated]'));var cl=main.querySelector('[data-called]');if(cl){var cn=cl.getAttribute('data-called'),cb=document.querySelector('.brand span');if(cb.textContent!==cn)cb.textContent=cn;if(document.title!==cn)document.title=cn}var u=main.querySelector('[data-side]'),su=document.getElementById('side-update'),nx=u?u.innerHTML:'';if(u)u.remove();if(su.innerHTML!==nx)su.innerHTML=nx;document.querySelectorAll('input[name=next]').forEach(function(i){i.value=location.search+(i.dataset.open&&location.search?'&open='+i.dataset.open:'')});var op=new URLSearchParams(location.search).get('open');if(op){var od=document.getElementById(op);if(od&&od.showModal)od.showModal();if(od||!main.querySelector('[data-refresh]')){var ou=new URL(location.href);ou.searchParams.delete('open');history.replaceState(null,'',ou.pathname+ou.search+ou.hash)}}clearTimeout(timer);var t=main.querySelector('[data-refresh]');if(t)timer=setTimeout(load,t.getAttribute('data-refresh')*1000)}
+function show(h){var to=h.match(/data-go="([^"]+)"/);if(to){go(to[1]);return}document.body.classList.remove('busy');clearTimeout(timer);var ld=h.match(/data-loading="([^"]+)"/),cur=main.querySelector('[data-loading]'),again=h.match(/data-refresh="(\d+)"/);if((h===shown&&!nav)||(ld&&cur&&cur.getAttribute('data-loading')===ld[1])){if(again)timer=setTimeout(load,again[1]*1000);return}var busyEl=document.activeElement;if(!nav&&(main.querySelector('dialog[open]')||(busyEl&&main.contains(busyEl)&&/^(INPUT|TEXTAREA|SELECT)$/.test(busyEl.tagName)&&busyEl.type!=='checkbox'&&busyEl.type!=='radio'))){timer=setTimeout(load,2000);return}var fresh=nav||!!cur;nav=false;shown=h;var kept={},segWas=[].map.call(main.querySelectorAll('.thumbed>.seg-thumb'),function(t){return {k:t.parentNode.getAttribute('aria-label')||t.parentNode.className,l:getComputedStyle(t).left,w:getComputedStyle(t).width}});main.querySelectorAll('[data-keep]').forEach(function(e){kept[e.getAttribute('data-keep')]=e});var folds=[].map.call(main.querySelectorAll('details[data-fold][open]'),function(d){return d.id});main.innerHTML=h;folds.forEach(function(id){var d=document.getElementById(id);if(d)d.open=true});main.querySelectorAll('[data-keep]').forEach(function(e){var k=kept[e.getAttribute('data-keep')];if(k)e.replaceWith(k)});if(fresh){main.classList.remove('enter');void main.offsetWidth;main.classList.add('enter')}superciSegs(segWas);mark();superciTimes();superciLogs();superciWfIdle();if(window.superciPreview)superciPreview();if(window.superciWeave)superciWeave();if(window.superciRunsApply)superciRunsApply();main.querySelectorAll('form.picker').forEach(superciPick);if(location.hash){var hd=document.getElementById(location.hash.slice(1));if(hd){if(hd.tagName==='DETAILS')hd.open=true;hd.scrollIntoView({block:'center'})}}document.body.classList.toggle('gated',!!main.querySelector('[data-gated]'));var cl=main.querySelector('[data-called]');if(cl){var cn=cl.getAttribute('data-called'),cb=document.querySelector('.brand span');if(cb.textContent!==cn)cb.textContent=cn;if(document.title!==cn)document.title=cn}var u=main.querySelector('[data-side]'),su=document.getElementById('side-update'),nx=u?u.innerHTML:'';if(u)u.remove();if(su.innerHTML!==nx)su.innerHTML=nx;document.querySelectorAll('input[name=next]').forEach(function(i){i.value=location.search+(i.dataset.open&&location.search?'&open='+i.dataset.open:'')});var op=new URLSearchParams(location.search).get('open');if(op){var od=document.getElementById(op);if(od&&od.showModal)od.showModal();if(od||!main.querySelector('[data-refresh]')){var ou=new URL(location.href);ou.searchParams.delete('open');history.replaceState(null,'',ou.pathname+ou.search+ou.hash)}}clearTimeout(timer);var t=main.querySelector('[data-refresh]');if(t)timer=setTimeout(load,t.getAttribute('data-refresh')*1000)}
 var loads=0,lastAt=0,shownAt='';
 function stale(fresh){if(shownAt&&shownAt!==location.pathname+location.search+location.hash){history.replaceState(null,'',shownAt);current()}var b=document.getElementById('stale-bar'),at=new Date(lastAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});document.body.classList.add('stale');if(!b){b=document.createElement('div');b.id='stale-bar';b.className='stale-bar';b.setAttribute('role','status');main.insertBefore(b,main.firstChild)}b.innerHTML=fresh?'<i class="dot"></i><span><strong>A new dashboard is running.</strong> Open the link it printed in your terminal. This is what the last one showed at '+at+'.</span>':'<span class="mini-spin"></span><span><strong>The dashboard stopped.</strong> This is what it showed at '+at+'. Run <code>superci dashboard</code> again.</span>'}
 function load(){var n=++loads;fetch(frag(),{credentials:'same-origin'}).then(function(r){if(r.status===403&&shown){document.body.classList.remove('busy');stale(true);return null}return r.text().then(function(t){if(!t.trim())throw new Error('cut off');return t})}).then(function(h){if(h!=null&&n===loads){var sb=document.getElementById('stale-bar');if(sb)sb.remove();document.body.classList.remove('stale');lastAt=Date.now();shownAt=location.pathname+location.search+location.hash;show(h)}}).catch(function(){document.body.classList.remove('busy');clearTimeout(timer);if(!shown){main.innerHTML='<div class="empty">The dashboard stopped. Run <code>superci dashboard</code> again.</div>'}else stale(false);timer=setTimeout(load,4000)})}
@@ -6346,7 +6358,7 @@ jobs:
         let wait = j["started_ms"].as_u64().unwrap_or(j["ended_ms"].as_u64().unwrap_or(now)).saturating_sub(j["at_ms"].as_u64().unwrap_or(now));
         let ran = j["started_ms"].as_u64().map(|s| j["ended_ms"].as_u64().unwrap_or(now).saturating_sub(s));
         let strip = format!(r#"<div class="job-strip">{}{}<span><span class="faint">Wait</span><strong>{}</strong></span><span><span class="faint">Run</span><strong>{}</strong></span><span><span class="faint">Est. cost</span><strong>{}</strong></span><button type="button" class="button secondary sm strip-more" onclick="var r=document.getElementById('job-route');r.hidden=!r.hidden;this.setAttribute('aria-expanded',!r.hidden);this.classList.toggle('on',!r.hidden)">{}<span>Routing &amp; timing</span></button></div>"#,
-            if cloud.is_empty() { r#"<span class="faint">No machine yet</span>"#.to_string() } else { format!(r#"<span class="strong">{}{}</span>"#, logo(&cloud, 16), esc(&prov)) },
+            if cloud.is_empty() { r#"<span class="faint">No machine yet</span>"#.to_string() } else { format!(r#"<span class="strong">{}{}</span>"#, logo(&runs_view::logo_key(&j), 16), esc(&prov)) },
             if machine.is_empty() { String::new() } else { format!(r#"<span>{}{}</span>"#, ico("Cpu", false), esc(&machine)) },
             span(wait), ran.map(span).unwrap_or_else(|| "—".into()), job_cost(&j).map(usd_fine).unwrap_or_else(|| "—".into()), ico("FlowArrow", false));
         let start = start.replace(r#"<section class="card">"#, r#"<section class="card job-start">"#);
@@ -6365,7 +6377,7 @@ jobs:
             let (cloud, prov) = runs_view::ran_on(&j);
             let reason = plain_reason(&j);
             format!(r#"<section class="wait-state"><div class="wait-art"><span class="plane-mark">{MARK}</span><span class="wait-prov">{}<i>{}</i></span></div><h2>Waiting for {}</h2><p>{}</p></section>"#,
-                if cloud.is_empty() { superci_core::icons::icon("Cpu", false) } else { logo(&cloud, 30) }, ico("Clock", true),
+                if cloud.is_empty() { superci_core::icons::icon("Cpu", false) } else { logo(&runs_view::logo_key(&j), 30) }, ico("Clock", true),
                 if prov.is_empty() { "a runner".to_string() } else { format!("{} runner", esc(&prov)) },
                 if reason.is_empty() { "Every runner in its queue is busy. It starts when one has room.".to_string() } else { esc(&reason) })
         };
@@ -9732,8 +9744,29 @@ fn workflow_inventory(v: &PlaneView) -> String {
     let (gh, gl) = (v.github, v.gitlab_url().is_some());
     let (switch, prompt) = if gh || gl { (format!(r#"<button type="button" class="button secondary sm agent-switch" aria-label="Switch workflows with a coding agent" aria-haspopup="dialog" onclick="superciPrompt()"><span class="agent-marks" aria-hidden="true">{}</span><span>Switch workflows</span></button>"#,
         crate::agents::MARKS.iter().map(|(brand, svg)| format!(r#"<span class="jmark agent-{brand}">{svg}</span>"#)).collect::<String>()), agent_prompt_dialog(v, gh, gl)) } else { (String::new(), String::new()) };
-    format!(r#"<div class="bar"><h1 class="page-title">Workflows</h1><span class="pick-end">{switch}<a class="button primary sm" href="/?p=workflows&setup=1">{}Set up workflow</a></span></div><div class="list-head"><strong>{n} {}</strong><span class="faint">Latest jobs</span>{tools}</div>{body}{prompt}"#,
-        ph("Code"), if n == 1 { "workflow" } else { "workflows" })
+    format!(r#"<div class="bar"><h1 class="page-title">Workflows</h1><span class="pick-end">{switch}<a class="button primary sm" href="/?p=workflows&setup=1">{}Set up workflow</a></span></div><div class="list-head"><strong>{n} {}</strong><span class="faint">Latest jobs</span><button type="button" class="button secondary sm wf-idle-btn" data-wf-idle="/workflows/idle" aria-pressed="false" hidden>{}<span>No runs</span><b></b></button>{tools}</div><div class="wf-runs">{body}</div><div class="wf-idle" hidden></div>{prompt}"#,
+        ph("Code"), if n == 1 { "workflow" } else { "workflows" }, ph("FileCode"))
+}
+
+/// Workflows' No runs: the workflow files of the repositories jobs came from (as GitHub lists them on each one's
+/// default branch: see the control plane's `GET /workflows`) that ran none of the jobs here, each a row to set it up.
+fn idle_workflows(v: &PlaneView, listed: &serde_json::Value) -> (usize, String) {
+    let ph = |n: &str| superci_core::icons::icon(n, false);
+    let jobs: Vec<serde_json::Value> = v.jobs().iter().map(|j| with_hosts(v, j)).collect();
+    let ran: Vec<(String, String)> = runs_of(&jobs).iter().map(|r| (r["repo"].as_str().unwrap_or_default().to_string(), run_names(r).0)).collect();
+    let idle: Vec<&serde_json::Value> = listed["workflows"].as_array().into_iter().flatten()
+        .filter(|w| { let (repo, name) = (w["repo"].as_str().unwrap_or_default(), w["name"].as_str().unwrap_or_default()); !ran.iter().any(|(r, n)| r == repo && n == name) }).collect();
+    let rows = idle.iter().map(|w| {
+        let (repo, path, name) = (w["repo"].as_str().unwrap_or_default(), w["path"].as_str().unwrap_or_default(), w["name"].as_str().unwrap_or_default());
+        let file = path.rsplit('/').next().unwrap_or(path);
+        format!(r#"<a class="wf-row" href="/?p=workflows&setup=1&repo={}" data-find="{}" data-repo="{}" data-queues=""><span class="wf-name">{}<strong>{}</strong></span><span class="wf-repo"><span>{}</span></span><span class="wf-queue faint">{}</span><span class="wf-bars faint">No runs</span><span class="faint">Set up</span>{}</a>"#,
+            url_part(repo), esc(&format!("{name} {path} {repo}").to_lowercase()), esc(repo), ph("FileCode"), esc(name), esc(repo), esc(file), ph("ArrowRight"))
+    }).collect::<String>();
+    let unread: Vec<&str> = listed["unread"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).collect();
+    let note = if unread.is_empty() { String::new() } else { format!(r#"<p class="faint wf-unread">GitHub did not list the files of {}</p>"#, esc(&unread.join(", "))) };
+    let body = if idle.is_empty() { r#"<div class="rt-none">Every workflow file here has run</div>"#.to_string() }
+        else { format!(r#"<div class="wf-table"><div class="wf-row wf-head"><span class="wf-name">Workflow</span><span class="wf-repo">Repository</span><span class="wf-queue">File</span><span class="wf-bars">Recent runs</span><span></span><span></span></div>{rows}</div>"#) };
+    (idle.len(), format!("{body}{note}"))
 }
 
 /// A list's card with the two ways to look in place of its title.
@@ -9799,6 +9832,18 @@ pub fn with_hosts(v: &PlaneView, j: &serde_json::Value) -> serde_json::Value {
     let apps = v.status.as_ref().map(status_apps).unwrap_or_default();
     let app = apps.iter().find(|a| a["id"] == j["app_id"]).or(apps.first());
     if let Some(h) = app.and_then(|a| a["host"].as_str()) { j["github_web"] = github::web_base(Some(h)).into() }
+    // A further account's runner (its own word, `aws-two`): named by its provider, then its word, and drawn with its
+    // provider's logo (`runs_view::ran_on`, `runs_view::logo_key`).
+    let cloud = j["cloud"].as_str().unwrap_or_default().to_string();
+    if !cloud.is_empty() && cloud != "computers" && !CLOUD_NAMES.iter().any(|(k, _)| *k == cloud) {
+        let r = v.records();
+        if r.runners.iter().any(|x| x.name == cloud) {
+            let provider = r.provider_of(&cloud).to_string();
+            let base = match provider.as_str() { "aws" if r.aws_on_demand(&cloud) => "AWS on-demand", "aws" => "AWS spot", _ if r.modal_function(&cloud) => "Modal Functions", p => provider_name(p) };
+            j["cloud_named"] = format!("{base} · {cloud}").into();
+            j["cloud_logo"] = provider.into();
+        }
+    }
     j
 }
 
@@ -15258,6 +15303,43 @@ mod rest_tests {
         let other = d.workflow_setup(&v, "nope");
         let said = plain(&other.replace('<', " <"));
         assert!(said.contains("In order") && said.contains("Each runner's standard size") && other.contains("runs-on: superci") && !other.contains("route.yml") && !other.contains("queue=nope"), "{said}");
+    }
+
+    /// A further account's runner, where a job ran: by its provider and then its word, with its provider's logo (spot,
+    /// on-demand, Functions as for the first account's); a place it does not name, as it was.
+    #[test]
+    fn a_further_accounts_jobs_are_named_by_their_provider_and_its_word() {
+        let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "accounts": [{ "name": "aws-two", "provider": "aws" }, { "name": "modal-two", "provider": "modal" }, { "name": "cf-two", "provider": "cloudflare" }],
+            "runners": [{ "name": "aws-two", "account": "aws-two" }, { "name": "aws-two-on-demand", "account": "aws-two", "on_demand": true }, { "name": "modal-two-functions", "account": "modal-two", "function": true }, { "name": "cf-two", "account": "cf-two" }],
+            "jobs": [] }));
+        let at = |cloud: &str| { let j = with_hosts(&v, &serde_json::json!({ "job_id": 1, "cloud": cloud })); (runs_view::ran_on(&j).1, runs_view::logo_key(&j)) };
+        assert_eq!(at("aws-two"), ("AWS spot · aws-two".to_string(), "aws".to_string()));
+        assert_eq!(at("aws-two-on-demand"), ("AWS on-demand · aws-two-on-demand".to_string(), "aws".to_string()));
+        assert_eq!(at("modal-two-functions"), ("Modal Functions · modal-two-functions".to_string(), "modal".to_string()));
+        assert_eq!(at("cf-two"), ("Cloudflare · cf-two".to_string(), "cloudflare".to_string()));
+        assert_eq!(at("cloudflare"), ("Cloudflare".to_string(), "cloudflare".to_string()));
+        assert_eq!(at("blacksmith"), ("Blacksmith".to_string(), "blacksmith".to_string()));
+        // In a run's jobs: its own row in the providers' count, with AWS's logo.
+        let jobs: Vec<serde_json::Value> = [("aws", 1u64), ("aws-two", 2)].iter().map(|(c, id)| with_hosts(&v, &serde_json::json!({ "job_id": id, "run_id": 7, "repo": "acme/web", "state": "done", "cloud": c, "at_ms": now_ms(), "started_ms": now_ms(), "ended_ms": now_ms(), "name": "t" }))).collect();
+        let run = runs_view::run_jobs(&jobs);
+        assert!(run.contains(&format!(r#"<span class="where-row"><span><span class="pm">{}</span>AWS spot · aws-two</span><b>1</b></span>"#, logo("aws", 18))), "{run}");
+    }
+
+    /// Workflows' No runs: the files GitHub lists that ran no job here, each a row to set it up; ones GitHub did not list,
+    /// said; every one run, said so.
+    #[test]
+    fn workflow_files_that_ran_nothing_are_listed_to_set_up() {
+        let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [{ "job_id": 1, "run_id": 7, "repo": "acme/web", "state": "done", "at_ms": now_ms(), "name": "test", "workflow": "CI" }] }));
+        let listed = serde_json::json!({ "workflows": [{ "repo": "acme/web", "path": ".github/workflows/ci.yml", "name": "CI" }, { "repo": "acme/web", "path": ".github/workflows/nightly.yml", "name": "Nightly" },
+            { "repo": "acme/api", "path": ".github/workflows/ci.yml", "name": "CI" }], "unread": ["acme/old"] });
+        let (n, html) = idle_workflows(&v, &listed);
+        assert_eq!(n, 2, "{html}");
+        assert!(html.contains(r#"<a class="wf-row" href="/?p=workflows&setup=1&repo=acme%2Fweb" data-find="nightly .github/workflows/nightly.yml acme/web" data-repo="acme/web""#) && html.contains("<strong>Nightly</strong>") && html.contains(r#"<span class="wf-queue faint">nightly.yml</span>"#), "{html}");
+        assert!(html.contains(r#"href="/?p=workflows&setup=1&repo=acme%2Fapi""#) && html.matches(r#"<a class="wf-row""#).count() == 2 && !html.contains("repo=acme%2Fweb\" data-find=\"ci ") && html.contains("GitHub did not list the files of acme/old"), "{html}");
+        let (none, said) = idle_workflows(&v, &serde_json::json!({ "workflows": [{ "repo": "acme/web", "path": ".github/workflows/ci.yml", "name": "CI" }], "unread": [] }));
+        assert_eq!((none, said.as_str()), (0, r#"<div class="rt-none">Every workflow file here has run</div>"#));
+        // On the page: the button, hidden until the control plane has said them.
+        assert!(workflow_inventory(&v).contains(r#"data-wf-idle="/workflows/idle" aria-pressed="false" hidden>"#));
     }
 
     /// The job log's Tests: who ran the tests and how they ended, each failure with its file and error; none read,

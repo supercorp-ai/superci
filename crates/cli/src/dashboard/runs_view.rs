@@ -27,12 +27,16 @@ pub(super) fn ran_on(j: &serde_json::Value) -> (String, String) {
         "aws" => "AWS spot".to_string(),
         "machine" | "computers" => j["computer"].as_str().filter(|c| !c.is_empty()).unwrap_or("Your computer").to_string(),
         c if CLOUD_NAMES.iter().any(|(k, _)| *k == c) => cloud_name(c).to_string(),
-        c => provider_name(c).to_string(),
+        // (A further account's runner: by its provider and its word, as `with_hosts` names it.)
+        c => j["cloud_named"].as_str().map_or_else(|| provider_name(c).to_string(), str::to_string),
     };
     (cloud.to_string(), name)
 }
 
 /// A provider's mark, square and small.
+/// The logo a job's place is drawn with: its runner's provider's for a further account's runner (`with_hosts`).
+pub(super) fn logo_key(j: &serde_json::Value) -> String { j["cloud_logo"].as_str().or(j["cloud"].as_str()).unwrap_or_default().to_string() }
+
 fn mark(cloud: &str, size: u32) -> String { format!(r#"<span class="pm">{}</span>"#, logo(cloud, size)) }
 
 /// Where a run's jobs ran: one by name, a few as marks, many as marks with how many on each.
@@ -41,7 +45,7 @@ fn providers(jobs: &[&serde_json::Value]) -> String {
     for j in jobs.iter().filter(|j| j["started_ms"].is_u64()) {
         let (cloud, name) = ran_on(j);
         if cloud.is_empty() { continue }
-        match by.iter_mut().find(|b| b.1 == name) { Some(b) => b.2 += 1, None => by.push((cloud, name, 1)) }
+        match by.iter_mut().find(|b| b.1 == name) { Some(b) => b.2 += 1, None => by.push((logo_key(j), name, 1)) }
     }
     let said = by.iter().map(|(_, name, n)| format!("{name}: {n}")).collect::<Vec<_>>().join(", ");
     let inner = match by.len() {
@@ -102,7 +106,7 @@ pub(super) fn timeline(jobs: &[&serde_json::Value], total: usize, open_run: &str
         let class = match kind { "bad" => " failed", "" => " quiet", _ => "" };
         let bar = format!(r#"<span class="track{class}" style="margin-left:{:.2}%;width:{:.2}%"><i style="flex:{}"></i>{}</span>"#,
             pct(at), (pct(stop.max(at)) - pct(at)).max(0.4), wait_ms.max(1), run_ms.map(|r| format!(r#"<b style="flex:{}"></b>"#, r.max(1))).unwrap_or_default());
-        let provider = if cloud.is_empty() { r#"<span class="faint">—</span>"#.to_string() } else { format!(r#"{}<span>{}</span>"#, mark(&cloud, 18), esc(&prov)) };
+        let provider = if cloud.is_empty() { r#"<span class="faint">—</span>"#.to_string() } else { format!(r#"{}<span>{}</span>"#, mark(&logo_key(j), 18), esc(&prov)) };
         let cost = job_cost(j).filter(|c| *c > 0.0).map(usd_fine).unwrap_or_else(|| if run_ms.is_some() { "$0.00".into() } else { String::new() });
         format!(r#"<a class="tl-row" href="{}" title="{word}"><span class="tl-job">{}<span>{}</span></span><span class="tl-prov">{provider}</span><span class="fig">{}</span><span class="fig">{}</span><span class="tl-bar">{bar}</span><span class="fig">{cost}</span></a>"#,
             esc(&job_page_link(j)), state_icon(kind), esc(&name), span(wait_ms), run_ms.map(span).unwrap_or_else(|| "—".into()))
@@ -183,7 +187,7 @@ pub(super) fn preview(j: &serde_json::Value) -> String {
     let machine = runner_text(j).1;
     let machine = if machine == prov || machine == cloud_name(&cloud) { String::new() } else { machine };
     let placed = if cloud.is_empty() { r#"<p class="faint">No machine yet.</p>"#.to_string() } else {
-        format!(r#"<div class="pv-pick">{}<strong>{}</strong><span class="faint">{}</span></div>"#, mark(&cloud, 18), esc(&prov), esc(&machine))
+        format!(r#"<div class="pv-pick">{}<strong>{}</strong><span class="faint">{}</span></div>"#, mark(&logo_key(j), 18), esc(&prov), esc(&machine))
     };
     let lines = why.iter().map(|w| format!(r#"<div class="pv-line">{w}</div>"#)).collect::<String>();
     let total = wait_ms + run_ms.unwrap_or(0);
@@ -232,7 +236,7 @@ pub(super) fn run_jobs(jobs: &[serde_json::Value]) -> String {
         let class = match kind { "bad" => " failed", "" => " quiet", _ => "" };
         let bar = format!(r#"<span class="track{class}" style="margin-left:{:.2}%;width:{:.2}%"><i style="flex:{}"></i>{}</span>"#,
             pct(at), (pct(stop.max(at)) - pct(at)).max(0.4), wait_ms.max(1), run_ms.map(|r| format!(r#"<b style="flex:{}"></b>"#, r.max(1))).unwrap_or_default());
-        let provider = if cloud.is_empty() { r#"<span class="faint">—</span>"#.to_string() } else { format!(r#"{}<span>{}</span>"#, mark(&cloud, 18), esc(&prov)) };
+        let provider = if cloud.is_empty() { r#"<span class="faint">—</span>"#.to_string() } else { format!(r#"{}<span>{}</span>"#, mark(&logo_key(j), 18), esc(&prov)) };
         let machine = machine_said(j);
         let machine = if machine.is_empty() { "—".to_string() } else { machine };
         let cost = job_cost(j).filter(|c| *c > 0.0).map(usd_fine).unwrap_or_else(|| if run_ms.is_some() { "$0.00".into() } else { String::new() });
@@ -242,9 +246,15 @@ pub(super) fn run_jobs(jobs: &[serde_json::Value]) -> String {
     }).collect::<String>();
     let head = format!(r#"<div class="jrow j-head"><span>Job</span><span>Provider</span><span>Machine</span><span class="fig">{sort}Wait</span><span class="fig">{sort}Run</span><span class="tl-scale"><span>0s</span><span>{}</span><span>{}</span></span><span class="fig">Est. cost</span><span></span></div>"#, span((end - start) / 2), span(end - start), sort = icon("ArrowsDownUp", false));
     // How many ran on each provider.
-    let mut by: Vec<(String, usize)> = vec![];
-    for j in refs.iter().filter(|j| j["started_ms"].is_u64()) { let (c, _) = ran_on(j); if c.is_empty() { continue } match by.iter_mut().find(|b| b.0 == c) { Some(b) => b.1 += 1, None => by.push((c, 1)) } }
-    let prov_rows = by.iter().map(|(c, n)| format!(r#"<span class="where-row"><span>{}{}</span><b>{n}</b></span>"#, mark(c, 18), esc(cloud_name(c)))).collect::<String>();
+    // (Each place by its cloud: a further account's runner apart, with its provider's logo and its own name.)
+    let mut by: Vec<(String, String, String, usize)> = vec![];
+    for j in refs.iter().filter(|j| j["started_ms"].is_u64()) {
+        let (c, _) = ran_on(j);
+        if c.is_empty() { continue }
+        let name = j["cloud_named"].as_str().map_or_else(|| cloud_name(&c).to_string(), str::to_string);
+        match by.iter_mut().find(|b| b.0 == c) { Some(b) => b.3 += 1, None => by.push((c, logo_key(j), name, 1)) }
+    }
+    let prov_rows = by.iter().map(|(_, l, name, n)| format!(r#"<span class="where-row"><span>{}{}</span><b>{n}</b></span>"#, mark(l, 18), esc(name))).collect::<String>();
     let counts = if by.is_empty() { String::new() } else { format!(r#"<details class="menu lt-menu prov-pill"><summary class="button secondary sm">{}{} {}</summary><div class="menu-pop">{prov_rows}</div></details>"#, icon("SlidersHorizontal", false), by.len(), if by.len() == 1 { "provider" } else { "providers" }) };
     // How many stand each way, when not all alike: failed first.
     let mut states: Vec<(&str, &str, usize)> = vec![];

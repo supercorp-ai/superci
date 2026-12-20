@@ -961,7 +961,7 @@ a.jl-row:hover{background:var(--card)}.jl-head{color:var(--muted);font-size:12px
 .job-route .pv{padding:16px 18px;border-radius:12px;background:var(--card-2);box-shadow:inset 0 0 0 1px var(--rule-soft)}.job-route .job-start{padding:14px 18px}.job-route .job-start .card-head{padding:0 0 8px}.job-route .job-start h2{font-size:13px}.job-route .job-start ul.steps{margin:0;padding:0;list-style:none;display:grid;gap:4px}.job-route .job-start ul.steps li{font:12.5px/1.5 inherit;font-family:inherit!important;color:var(--muted)}.job-route .job-start ul.steps li::before{content:none!important}
 /* Workflows: the inventory, and Set up workflow */
 .list-head{display:flex;align-items:center;gap:10px;margin:6px 0 14px;font-size:13px}.list-head .list-tools{margin-left:auto}
-.wf-table{display:grid}
+.wf-table{display:grid}.wf-runs[hidden],.wf-idle[hidden]{display:none}.wf-idle-btn b{font-weight:600;font-variant-numeric:tabular-nums}.wf-idle-btn[aria-pressed="true"]{background:var(--card-2);border-color:var(--rule)}.wf-unread{margin:10px 2px;font-size:12.5px}
 .wf-row{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1.2fr) minmax(0,1fr) 210px 90px 24px;gap:14px;align-items:center;min-height:44px;padding:0 2px;border-bottom:1px solid var(--rule-soft);color:var(--ink);text-decoration:none;font-size:13px}
 .wf-row[hidden]{display:none}.wf-row:not(.wf-head):hover{background:var(--card-2)}.wf-head{min-height:32px;color:var(--muted);font-size:12px}
 .wf-name,.wf-repo,.wf-queue{display:flex;align-items:center;gap:9px;min-width:0}.wf-name strong{font-weight:550;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.wf-repo span,.wf-queue span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

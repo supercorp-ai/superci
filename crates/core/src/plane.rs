@@ -713,6 +713,10 @@ const INDEXED: &str = "indexed";
 /// How many GitHub runs' numbers a listing asks GitHub for at most, one after another (the rest on the next listing;
 /// each kept once known).
 const RUN_NUMBERS_ASKED: usize = 10;
+/// The most repositories whose workflow files `GET /workflows` lists (the newest jobs' first), and how long each
+/// one's list is kept before GitHub is asked again.
+const WORKFLOW_REPOS: usize = 10;
+const WORKFLOWS_KEPT_MS: u64 = 3_600_000;
 const NEWEST: &str = "newest";
 const NEWEST_KEPT: usize = 200;
 /// Set once the runs of jobs counted before runs were are counted (`recount_runs`).
@@ -2326,6 +2330,7 @@ impl<'a> ControlPlane<'a> {
             ("GET", "/job") if self.reader(&req) => self.job_kept(&url).await,
             ("GET", "/jobs") if self.reader(&req) => self.jobs_listed(&url).await,
             ("GET", "/runs") if self.reader(&req) => self.runs_listed(&url).await,
+            ("GET", "/workflows") if self.reader(&req) => self.workflows_listed().await,
             ("GET", "/run") if self.reader(&req) => self.run_kept(&url).await,
             // What GitHub says of the events it sent here lately, for whoever may read: whether each arrived, and (one
             // by its id) where it was sent and what was answered. To see why a job never got a machine.
@@ -2938,6 +2943,36 @@ impl<'a> ControlPlane<'a> {
             known.insert(run.clone(), n);
         }
         for j in jobs.iter_mut() { if let Some(n) = run_of(j).and_then(|r| known.get(&r).copied()) { j["run_number"] = n.into() } }
+    }
+
+    /// `GET /workflows`: the workflow files of the GitHub repositories the newest jobs came from (`WORKFLOW_REPOS` at
+    /// most, the latest first), each `{ repo, path, name }` as GitHub lists them on its default branch: each
+    /// repository's asked with its App's token for it and kept an hour. One GitHub does not answer for is in `unread`.
+    async fn workflows_listed(&self) -> Result<Response> {
+        let now = self.clock.now_ms();
+        let mut repos: Vec<Job> = vec![];
+        for j in self.newest_jobs(NEWEST_KEPT).await? {
+            if j.provider.is_empty() && j.installation_id > 0 && !repos.iter().any(|r| r.repo == j.repo) { repos.push(j) }
+        }
+        repos.truncate(WORKFLOW_REPOS);
+        let (mut listed, mut unread) = (vec![], vec![]);
+        for j in &repos {
+            let key = format!("workflows:{}", j.repo);
+            // (Kept with when it was asked: a store may drop what has ended only later.)
+            let kept = self.store.get(&key).await.ok().flatten().and_then(|k| serde_json::from_str::<(u64, Vec<(String, String)>)>(&k).ok())
+                .filter(|(at, _)| now.saturating_sub(*at) < WORKFLOWS_KEPT_MS).map(|(_, files)| files);
+            let files = match kept {
+                Some(files) => files,
+                None => {
+                    let got = match self.github_for(j).await { Some((app, token)) => github::workflows(self.http, &app.api(), &token, &j.repo).await.ok(), None => None };
+                    let Some(files) = got else { unread.push(j.repo.clone()); continue };
+                    let _ = self.store.put_until(&key, serde_json::to_string(&(now, &files)).unwrap_or_default(), now + WORKFLOWS_KEPT_MS).await;
+                    files
+                }
+            };
+            listed.extend(files.into_iter().map(|(path, name)| serde_json::json!({ "repo": j.repo, "path": path, "name": name })));
+        }
+        Ok(Response::json(&serde_json::json!({ "workflows": listed, "unread": unread })))
     }
 
     /// `GET /runs?filter=&limit=&after=`: the runs a filter holds (see `records::RUN_FIELDS`: each attempt a run of
