@@ -1066,6 +1066,11 @@ svg.ph{stroke:none!important}.button svg.ph{fill:currentColor!important}
 @media (max-width:640px){.rel>summary .rel-tags{display:none}.rel-grants{padding:0 14px 12px 30px}}
 /* A run's number at GitHub (#N): beside its name, quieter. */
 .run-no{color:var(--muted);font-weight:450;font-variant-numeric:tabular-nums;margin-left:6px;white-space:nowrap}.title-line .run-no{font-size:22px;margin-left:0}
+/* A job's tests, in its log's place. */
+.log-tests{padding:4px 16px 16px}.log-tests[hidden],.log-steps[hidden]{display:none}.t-none{padding:18px 4px;color:var(--muted);font-size:13.5px}
+.t-totals{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;padding:10px 4px 12px;font-size:13.5px;color:var(--muted);border-bottom:1px solid var(--rule-soft)}.t-totals strong{color:var(--ink);font-weight:580}
+.t-passed{color:var(--good,#1f9d55)}.t-failed{color:var(--bad,#d93636)}
+.t-fail{padding:12px 4px;border-bottom:1px solid var(--rule-soft);font-size:13.5px;overflow-wrap:anywhere}.t-fail strong{font-weight:580}.t-fail pre{margin:8px 0 0;padding:10px 12px;border-radius:8px;background:var(--card-2);font:12px/1.5 var(--mono,ui-monospace,monospace);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
 /* A dialog is never wider than itself: its column holds to its width, its buttons wrap, a long name breaks. */
 .dlg-body{grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}.dlg-foot{flex-wrap:wrap}
 /* On a phone every control is at least 24 px each way, as WCAG 2.5.8 asks of a tap target. */

@@ -336,7 +336,7 @@ fn failed_job(j: &Value) -> bool { j["conclusion"] == "failure" || superci_core:
 
 /// What a job's whole log says of its tests (`test_results`), and where its artifacts are: a run from a computer's
 /// by name (`superci artifacts retrieve`), a code host's at its run's page.
-fn job_tests(v: &PlaneView, key: &str, j: &Value) -> Value {
+pub(crate) fn job_tests(v: &PlaneView, key: &str, j: &Value) -> Value {
     let mut tests = match crate::dashboard::whole_log(v.plane.url(), key, j) {
         Ok(log) => serde_json::to_value(crate::test_results::read(&String::from_utf8_lossy(&log))).unwrap_or_default(),
         Err(e) => return json!({ "error": e }),

@@ -21122,3 +21122,27 @@ fn set_up_workflow_writes_for_the_repository_and_job_picked() {
     assert!(b.text("main").contains("acme/app") && !b.text("main").contains("GitLab CI"));
     let _ = child.kill();
 }
+
+/// The job log's Tests: a press shows what the job's whole log says of its tests in the log's place, and the log again
+/// with a second.
+#[test]
+fn a_finished_jobs_log_shows_its_tests_a_press_away() {
+    let Some(mut b) = Browser::open(1280, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    let home = signed_in(&served);
+    let checkout = std::env::temp_dir().join(format!("superci-tests-press-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&checkout);
+    common::played(&served, &checkout);
+    let id = served.store.under("job:").into_iter().map(|(_, j)| j).find(|j| j["provider"] == "local").and_then(|j| j["job_id"].as_u64()).unwrap();
+    let (mut child, link) = dashboard(&home);
+    b.goto(&format!("{link}&p=job&id={id}"));
+    b.wait("document.querySelector('[data-log-tests]') && document.querySelector('[data-log-steps] details.lstep')");
+    b.eval("document.querySelector('[data-log-tests]').click()");
+    // (Its log has lines of its own, which no test runner's are: none read, said so.)
+    b.wait("document.querySelector('.log-tests:not([hidden]) .t-none') && document.querySelector('[data-log-steps]').hidden && document.querySelector('[data-log-tests]').innerText.trim() === 'Log'");
+    assert_eq!(b.eval("document.querySelector('.log-tests .t-none').innerText.trim()"), serde_json::json!("No test summary in this log"));
+    b.eval("document.querySelector('[data-log-tests]').click()");
+    b.wait("document.querySelector('.log-tests').hidden && !document.querySelector('[data-log-steps]').hidden && document.querySelector('[data-log-tests]').innerText.trim() === 'Tests'");
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&checkout);
+}
