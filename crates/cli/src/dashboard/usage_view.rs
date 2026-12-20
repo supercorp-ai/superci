@@ -40,7 +40,7 @@ pub(super) fn usage_page(v: &PlaneView, period: &str, by: &str) -> String {
 fn tiles(u: &serde_json::Value, period: &str) -> String {
     let f = |k: &str| u[k].as_f64().unwrap_or(0.0);
     let minutes = f("machine_minutes");
-    let time = if minutes >= 6000.0 { format!("{:.1} h", minutes / 60.0) } else { format!("{minutes:.1} min") };
+    let time = if minutes == 0.0 { "0 min".to_string() } else if minutes >= 6000.0 { format!("{:.1} h", minutes / 60.0) } else { format!("{minutes:.1} min") };
     let wait = u["wait_median_ms"].as_u64().map(|w| wait_words(w).replace(" s", "s")).unwrap_or_else(|| "—".into());
     let jobs = u["jobs"].as_u64().unwrap_or(0).to_string();
     let all = [("spend", "CurrencyDollar", "Est. spend", usd(f("usd"))), ("time", "Timer", "Machine time", time), ("wait", "Clock", "Median wait", wait), ("jobs", "PlayCircle", "Jobs", jobs)];
@@ -129,7 +129,8 @@ fn breakdown(jobs: &[serde_json::Value], u: &serde_json::Value, period: &str, by
     }).collect();
     let body = if body.is_empty() { r#"<p class="note">No jobs listed in this period.</p>"#.to_string() } else { body };
 
-    let runs = u["runs"].as_u64().map(|r| format!("{r} runs · ")).unwrap_or_default();
+    // (Runs as the control plane counts them, when it has counted any: "0 runs" beside a job read wrongly.)
+    let runs = u["runs"].as_u64().filter(|r| *r > 0).map(|r| format!("{r} {} · ", if r == 1 { "run" } else { "runs" })).unwrap_or_default();
     // (The figures above count every job; the rows, the jobs the control plane lists.)
     let listed = if (mine.len() as u64) < u["jobs"].as_u64().unwrap_or(0) { format!(" · rows from the latest {} of {} jobs", mine.len(), u["jobs"].as_u64().unwrap_or(0)) } else { String::new() };
     format!(r#"<section class="ub"><div class="sec-head"><h2>Breakdown</h2><nav class="seg seg-links" aria-label="Group by">{tabs}</nav></div>{}<div class="ub-row ub-cols"><span>{head}</span><span>Share of est. spend</span><span class="fig">Jobs</span><span class="fig">Machine time</span><span class="fig">Median wait</span><span class="fig">Est. cost</span><span></span></div>{body}<div class="ub-foot"><span class="faint">{runs}{} GitHub billable min{listed}</span><a class="button secondary sm" href="/?p=routing">Spend limits{}</a></div></section>"#,

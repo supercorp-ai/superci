@@ -401,6 +401,8 @@ pub fn crawled(link: &str) -> (BTreeSet<String>, Vec<String>) {
                 }
                 "a" => {
                     let Some(href) = a.get("href") else { continue };
+                    // (A link's fragment stays in the browser, as a browser keeps it: the page is the one before it.)
+                    let href = href.split('#').next().unwrap_or_default();
                     if let Some(next) = kept_address(href) {
                         // (Up to twelve of each page, a tab or a view of one being a page of its own.)
                         let kind: Vec<String> = url::form_urlencoded::parse(next.trim_start_matches("/?").as_bytes()).into_owned().filter(|(k, _)| ["p", "tab", "inspect"].contains(&k.as_str())).map(|(k, v)| format!("{k}={v}")).collect();

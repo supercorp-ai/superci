@@ -4319,9 +4319,15 @@ impl Http for Logs {
                 WORKFLOWS_ASKED.with(|n| n.set(n.get() + 1));
                 Ok(Response::new(200, "application/json", serde_json::json!({ "total_count": 4, "workflows": [
                     { "path": ".github/workflows/ci.yml", "name": "CI", "state": "active" }, { "path": ".github/workflows/nightly.yml", "name": "Nightly", "state": "active" },
-                    { "path": ".github/workflows/old.yml", "name": "Old", "state": "disabled_manually" }, { "path": "dynamic/dependabot/dependabot-updates", "name": "Dependabot Updates", "state": "active" }] }).to_string()))
+                    { "path": ".github/workflows/old.yml", "name": "Old", "state": "disabled_manually" }, { "path": "dynamic/dependabot/dependabot-updates", "name": "Dependabot Updates", "state": "active" },
+                    // (One with no path and one with no name: no file to list.)
+                    { "name": "No path", "state": "active" }, { "path": ".github/workflows/unnamed.yml", "state": "active" }] }).to_string()))
             }
-            u if u.starts_with("https://api.github.com/repos/acme/many/actions/workflows") => { WORKFLOWS_ASKED.with(|n| n.set(n.get() + 1)); Ok(Response::new(500, "application/json", "{}")) }
+            // (Not answering, then an answer with no list in it: unread either way.)
+            u if u.starts_with("https://api.github.com/repos/acme/many/actions/workflows") => {
+                let n = WORKFLOWS_ASKED.with(|n| { n.set(n.get() + 1); n.get() });
+                if n % 2 == 1 { Ok(Response::new(500, "application/json", "{}")) } else { Ok(Response::new(200, "application/json", r#"{"total_count":0}"#)) }
+            }
             "https://gitlab.example/api/v4/projects/380/jobs/1977/trace" => {
                 assert_eq!(r.header("private-token"), Some("glpat-test"));
                 Ok(Response::new(200, "text/plain", "$ make test\nok\n"))
@@ -4503,6 +4509,8 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
         store.0.borrow_mut().insert(format!("job:{id}"), j.to_string());
         for key in [format!("recent:{:013}:{id}", many - 1), format!("runjob:{id}:0:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
     }
+    // (One kept as no number: asked again, as one not kept.)
+    store.0.borrow_mut().insert("runnum:acme/many:3011".into(), "eleven".into());
     let numbered = |listed: &serde_json::Value| listed["jobs"].as_array().unwrap().iter().filter(|j| j["repo"] == "acme/many" && j["run_number"].is_u64()).count();
     let before = RUN_NUMBERS_ASKED.with(|n| n.get());
     let first = list("/runs?filter=repo:acme/many&limit=20");
@@ -4533,6 +4541,14 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     assert_eq!((list("/workflows")["workflows"].as_array().unwrap().len(), WORKFLOWS_ASKED.with(|n| n.get())), (2, asked + 1), "acme/app kept, acme/many asked again");
     store.0.borrow_mut().insert("workflows:acme/app".into(), serde_json::json!([1_790_000_000_000u64 - 3_600_000, [[".github/workflows/gone.yml", "Gone"]]]).to_string());
     assert_eq!(list("/workflows")["workflows"][0]["name"], "CI", "an hour old: asked again");
+    // A repository whose App is gone from here: unread. The store not answering: said, nothing listed.
+    let orphan = many + 200;
+    store.0.borrow_mut().insert("job:3200".into(), serde_json::json!({ "job_id": 3200, "run_id": 3200, "repo": "acme/orphan", "state": "done", "at_ms": orphan, "installation_id": 42, "app_id": 999, "cloud": "aws", "seen_in_progress": true }).to_string());
+    for key in [format!("recent:{orphan:013}:3200"), "runjob:3200:0:3200".to_string()] { store.0.borrow_mut().insert(key, String::new()); }
+    store.0.borrow_mut().remove("newest");
+    assert!(list("/workflows")["unread"].as_array().unwrap().iter().any(|r| r == "acme/orphan"));
+    store.refusing("get", "newest", 0);
+    assert!(ask("GET", "/workflows", agent).status >= 500);
     assert_eq!(block_on(plane.handle(get("/workflows"))).status, 404);
     *store.0.borrow_mut() = as_it_was;
     assert_eq!((both["runs"].clone(), ids(&both).iter().filter(|id| [900, 901].contains(*id)).count()), (serde_json::json!([1, 900]), 2), "{both}");

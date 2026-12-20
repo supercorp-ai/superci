@@ -5815,13 +5815,9 @@ impl Dashboard {
         let state = if here { format!(r#"<a class="faint" href="/?p=planes">Runs the control plane</a>{state}"#) } else { state };
         // (Another account of the same cloud, or another Modal workspace: its sign-in, then the Providers page, where it is
         // added as a runner of its own beside this one, which stays as it is.)
-        let add = match provider.as_str() {
-            "aws" => Some(("/aws/signin", "Add account")),
-            "cloudflare" => Some(("/cloudflare/signin", "Add account")),
-            "modal" => Some(("/modal/signin", "Add workspace")),
-            _ => None,
-        };
-        let state = add.map_or(state.clone(), |(action, label)| format!(r#"{state}<form method="post" action="{action}" class="prov-add"><input type="hidden" name="next" value="?p=providers"><button class="button secondary sm">{}{label}</button></form>"#, superci_core::icons::icon("Plugs", false)));
+        // (Here a cloud's: AWS, Cloudflare or Modal; own computers have a page of their own, `computers_page`.)
+        let label = if provider == "modal" { "Add workspace" } else { "Add account" };
+        let state = format!(r#"{state}<form method="post" action="/{provider}/signin" class="prov-add"><input type="hidden" name="next" value="?p=providers"><button class="button secondary sm">{}{label}</button></form>"#, superci_core::icons::icon("Plugs", false));
         // Capacity: each runner of it, whether it takes jobs, its parallel jobs, its settings a menu away.
         let capacity: String = runners.iter().map(|(i, p)| {
             let (_, name, _) = pool_text(v, p);
@@ -6107,7 +6103,8 @@ impl Dashboard {
         let queue_pick = format!(r#"<details class="menu lt-menu"><summary class="button secondary sm">{}<span>{}</span>{}</summary><div class="menu-pop">{menu}</div></details>"#, ph("Stack"), esc(&qname), ph("ArrowsLeftRight"));
         let m = q.map(|q| q.machine.clone()).unwrap_or_default();
         let machine_said = if m.cpu.is_none() && m.ram_gb.is_none() { "Each runner's standard size".to_string() } else { [m.cpu.map(|c| format!("{c} CPU")), m.ram_gb.map(|r| format!("{r} GB"))].into_iter().flatten().collect::<Vec<_>>().join(" · ") };
-        let marks = order.iter().take(6).map(|c| logo(c, 18)).collect::<String>();
+        // (Each runner by its provider's logo: a further account's runner, named as its CI names it, as its provider's.)
+        let marks = order.iter().take(6).map(|c| logo(v.records().provider_of(c), 18)).collect::<String>();
         let row = |name: &str, sub: &str, end: String| format!(r#"<div class="set-row"><span><strong>{name}</strong>{}</span><span class="pick-end">{end}</span></div>"#, if sub.is_empty() { String::new() } else { format!("<small>{}</small>", esc(sub)) });
         let left = format!(r#"<div class="wf-left"><h2 class="list-title">Job settings</h2><div class="set-rows">{}{}{}{}<div class="set-row elig"><span class="marks">{marks}<span>{} eligible {}</span></span><a class="faint" href="/?p=routing&q={}">Details</a></div></div><div class="wf-do"><a class="button secondary sm" href="/?p=routing&q={}">Preview routing{}</a><a class="button secondary sm" href="https://superci.dev/docs/runs-from-a-computer" target="_blank" rel="noopener">{}Runs from a computer</a></div></div>"#,
             format!("{}{}", row("Repository", "", repo_pick), row("Queue", &if refused.is_empty() { (if q.is_some_and(|q| q.auto().is_some()) { "Auto routing" } else { "In order" }).to_string() } else { refused.clone() }, queue_pick)),
@@ -7463,12 +7460,11 @@ fn job_key(name: &str) -> String {
 /// organization's App and a personal account's ask for some of the same.
 fn release_grants(version: &str) -> Vec<(&'static str, superci_core::permissions::Need)> {
     use superci_core::permissions::{github, AWS_NETWORK, AWS_RUNNER, CLOUDFLARE, GITLAB};
-    let mut out: Vec<(&'static str, superci_core::permissions::Need)> = vec![];
     let all = AWS_RUNNER.iter().chain([&AWS_NETWORK]).map(|n| ("aws", *n))
         .chain(github(true).into_iter().chain(github(false)).map(|(_, _, n)| ("github", n)))
         .chain(GITLAB.iter().map(|n| ("gitlab", *n))).chain(CLOUDFLARE.iter().map(|n| ("cloudflare", *n)));
-    for (cloud, n) in all { if n.since == version && !out.iter().any(|(c, o)| *c == cloud && o.id == n.id) { out.push((cloud, n)) } }
-    out
+    // (A fixed list, never empty: kept in one pass.)
+    all.fold(vec![], |mut out: Vec<(&'static str, superci_core::permissions::Need)>, (cloud, n)| { if n.since == version && !out.iter().any(|(c, o)| *c == cloud && o.id == n.id) { out.push((cloud, n)) } out })
 }
 
 /// "2 new read permissions in AWS" (or "permissions" that change things).
@@ -7961,7 +7957,7 @@ fn pool_text(v: &PlaneView, pool: &Pool) -> (String, String, String) {
         AWS_ON_DEMAND => ("AWS on-demand".to_string(), on_demand(pool)),
         "cloudflare" => (cloud_name("cloudflare").to_string(), "Containers sized per job · up to 4 CPU, 12 GB, x64".into()),
         "modal" => (cloud_name("modal").to_string(), "Sandboxes · up to 64 CPU, x64".into()),
-        c if v.records().modal_function(c) => (if c == MODAL_FUNCTIONS { cloud_name(c).to_string() } else { c.to_string() }, "Preemptible, at a third of a sandbox's price: a job Modal preempts runs again, down the order · up to 64 CPU, x64".into()),
+        c if v.records().modal_function(c) => (if c == MODAL_FUNCTIONS { cloud_name(c).to_string() } else { c.to_string() }, "Functions · preemptible, at a third of a sandbox's price: a job Modal preempts runs again, down the order · up to 64 CPU, x64".into()),
         c if v.records().aws_on_demand(c) => (c.to_string(), on_demand(pool)),
         c if v.records().provider_of(c) == "aws" => (c.to_string(), format!("Spot machines of any size · x64, arm64{}", at(pool))),
         c if v.records().provider_of(c) == "cloudflare" => (c.to_string(), "Containers sized per job · in a Cloudflare account of its own · up to 4 CPU, 12 GB, x64".into()),
@@ -8766,7 +8762,7 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
         let host = like.map_or("github", |j| if j["provider"] == "gitlab" { "gitlab" } else { "github" });
         let job_node = match like {
             // (A run from a computer's: the terminal it came from, in a tile as a waiting step's.)
-            Some(j) => format!(r#"<a class="flow-node" href="{}">{}<span><b>{}</b><small>{}</small></span></a>"#, esc(&job_page_link(j)), if j["provider"] == "local" { format!(r#"<span class="flow-core waiting">{}</span>"#, ph("TerminalWindow")) } else { logo(host, 49) }, esc(&job_names(j).0), esc(j["repo"].as_str().unwrap_or_default())),
+            Some(j) => format!(r#"<a class="flow-node" href="{}">{}<span><b>{}</b><small>{}</small></span></a>"#, esc(&job_page_link(j)), if j["provider"] == "local" { format!(r#"<span class="flow-core term">{}</span>"#, ph("TerminalWindow")) } else { logo(host, 49) }, esc(&job_names(j).0), esc(j["repo"].as_str().unwrap_or_default())),
             None => format!(r#"<div class="flow-node"><span class="flow-core waiting">{}</span><span><b>No job yet</b><small>Its first job shows here</small></span></div>"#, ph("Clock")),
         };
         let mode = if auto { "Auto routing" } else { "Manual routing" };
@@ -15461,6 +15457,13 @@ mod rest_tests {
         assert!(!plain(&workflow_check(&with_service, &format!("{direct}  superci:\n    uses: {}\n", superci_core::route::USES), false)).contains("only through a route job"));
         let routed_said = plain(&workflow_check(&with_service, routed_file, false));
         assert!(routed_said.contains("Every job that can be routed is.") && !routed_said.contains("only through a route job") && routed_said.contains("Copy workflow"), "{routed_said}");
+        // Two runner services in the order: both named. A file with only a job left as it is: nothing here to route.
+        let mut two = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "routing": { "order": [{ "cloud": "blacksmith" }, { "cloud": "github" }] }, "vendors": [{ "word": "blacksmith" }] }));
+        two.github = true;
+        let said = plain(&workflow_check(&two, direct, false));
+        assert!(said.contains("Blacksmith and GitHub take jobs only through a route job."), "{said}");
+        let left = plain(&workflow_check(&v, "jobs:\n  gpu:\n    runs-on: [self-hosted, gpu]\n    steps:\n      - run: x\n", false));
+        assert!(left.contains("Nothing here to route.") && left.contains("Left as it is"), "{left}");
     }
 
     /// Workflows' No runs: the files GitHub lists that ran no job here, each a row to set it up; ones GitHub did not list,
@@ -15534,6 +15537,23 @@ mod rest_tests {
         *lock(wf_repo()) = "acme/gone".into();
         assert!(plain(&d.workflow_setup(&v, "standard")).contains("Any repository"));
         *lock(wf_repo()) = String::new();
+        // Keys from names that run punctuation together or start with a dash; a repository's first 30 keys alone, its
+        // `test` among them not offered twice, and a job key it never ran offered first.
+        assert_eq!([job_key("build & test"), job_key("-x")], ["build-test", "_-x"]);
+        let many: Vec<serde_json::Value> = (0..35).map(|i| job(100 + i, "acme/many", &if i == 0 { "test".to_string() } else { format!("j{i}") }, "")).collect();
+        let lots = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": many }));
+        let keys = &setup_repos(&lots)[0].2;
+        assert!(keys.len() == 30 && keys.iter().filter(|k| *k == "test").count() <= 1, "{keys:?}");
+        (*lock(wf_repo()), *lock(wf_job())) = ("acme/many".into(), "nightly".into());
+        let picked = d.workflow_setup(&lots, "standard");
+        (*lock(wf_repo()), *lock(wf_job())) = (String::new(), String::new());
+        assert!(picked.contains("  nightly:</span>") && picked.matches(">test</span></a>").count() <= 1 && picked.find("job=nightly").is_some(), "{picked}");
+        // A GitLab repository's jobs with GitLab no longer connected: the GitHub file, as none picked.
+        let gone = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [job(4, "acme/lab", "build", "gitlab")] }));
+        *lock(wf_repo()) = "acme/lab".into();
+        let lab = d.workflow_setup(&gone, "standard");
+        *lock(wf_repo()) = String::new();
+        assert!(lab.contains("GitHub Actions") && !lab.contains("GitLab CI"), "{lab}");
     }
 
     /// A job's page: waiting with nothing said of why (its error empty), as every runner busy; started though still said waiting, its

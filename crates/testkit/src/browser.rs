@@ -150,8 +150,9 @@ impl Browser {
     /// The page as a PNG, at full size (for a person to look at).
     pub fn screenshot(&mut self, path: &std::path::Path) {
         let shot = self.call("Page.captureScreenshot", json!({ "format": "png", "captureBeyondViewport": false })).unwrap();
-        // (Its folder made here: a test may be the first in its part to keep a picture there.)
-        if let Some(dir) = path.parent() { std::fs::create_dir_all(dir).unwrap() }
+        // (Its folder made here: a test may be the first in its part to keep a picture there. A picture's path is a
+        // file's, in a folder.)
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, base64::Engine::decode(&base64::engine::general_purpose::STANDARD, shot["data"].as_str().unwrap()).unwrap()).unwrap();
     }
 }
@@ -195,7 +196,9 @@ mod tests {
     /// A Chrome that is there and gives no tab (here one that ends at once): started again once, then no test passed.
     #[test]
     fn a_chrome_that_gives_no_tab_is_started_again_then_fails() {
-        let started = std::panic::catch_unwind(|| Browser::open_among(&["/bin/true"], 800, 600));
+        // (`true` where this system keeps it: /bin on Linux, /usr/bin on a Mac.)
+        let ends = ["/bin/true", "/usr/bin/true"].into_iter().find(|p| std::path::Path::new(p).exists()).unwrap();
+        let started = std::panic::catch_unwind(|| Browser::open_among(&[ends], 800, 600));
         let said = started.err().and_then(|e| e.downcast_ref::<String>().cloned()).unwrap_or_default();
         assert!(said.contains("; started again: "), "{said}");
     }

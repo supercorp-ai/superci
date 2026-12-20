@@ -2929,12 +2929,13 @@ impl<'a> ControlPlane<'a> {
     async fn numbered(&self, jobs: &mut [serde_json::Value], ask: bool) {
         // (A run by its repository and id: a GitLab pipeline's id may be a GitHub run's.)
         let github = |j: &serde_json::Value| j["provider"].as_str().unwrap_or_default().is_empty();
-        let run_of = |j: &serde_json::Value| Some((j["repo"].as_str()?.to_string(), j["run_id"].as_u64().filter(|r| *r > 0)?)).filter(|_| github(j));
+        // (Each a job as `shown` gives it: its repository always said, and read back as a job.)
+        let run_of = |j: &serde_json::Value| Some((j["repo"].as_str().unwrap_or_default().to_string(), j["run_id"].as_u64().filter(|r| *r > 0)?)).filter(|_| github(j));
         let mut runs: Vec<((String, u64), Job)> = vec![];
         for j in jobs.iter() {
             let Some(run) = run_of(j) else { continue };
             if runs.iter().any(|(r, _)| *r == run) { continue }
-            if let Ok(job) = serde_json::from_value::<Job>(j.clone()) { if job.installation_id > 0 { runs.push((run, job)) } }
+            if let Some(job) = serde_json::from_value::<Job>(j.clone()).ok().filter(|job| job.installation_id > 0) { runs.push((run, job)) }
         }
         if runs.is_empty() { return }
         let key = |(repo, run): &(String, u64)| format!("runnum:{repo}:{run}");
@@ -2957,7 +2958,7 @@ impl<'a> ControlPlane<'a> {
             let _ = self.store.put_until(&key(run), n.to_string(), job.at_ms + JOB_KEPT_MS).await;
             known.insert(run.clone(), n);
         }
-        for j in jobs.iter_mut() { if let Some(n) = run_of(j).and_then(|r| known.get(&r).copied()) { j["run_number"] = n.into() } }
+        jobs.iter_mut().for_each(|j| if let Some(n) = run_of(j).and_then(|r| known.get(&r).copied()) { j["run_number"] = n.into() });
     }
 
     /// `GET /workflows`: the workflow files of the GitHub repositories the newest jobs came from (`WORKFLOW_REPOS` at

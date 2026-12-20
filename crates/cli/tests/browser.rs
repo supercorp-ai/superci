@@ -1355,8 +1355,8 @@ fn runners_say_how_many_jobs_wait_for_room_and_why() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A job of a further GitLab connection's: its page and its log found by its id and its connection's name (another
-/// connection's job of the same id is another job).
+/// A job of a further GitLab connection's: its page, its log and its Tests found by its id and its connection's name
+/// (another connection's job of the same id is another job).
 #[test]
 fn a_job_of_a_further_gitlab_connection_is_found_by_its_id_and_connection() {
     let served = serve(|_| {});
@@ -1373,6 +1373,11 @@ fn a_job_of_a_further_gitlab_connection_is_found_by_its_id_and_connection() {
     until("its page", || { let p = common::words(&common::part(&link, "/?p=job&id=555&gl=gextra&fragment=1").1); p.contains("unit tests") && !p.contains("lint") });
     let (status, view) = common::part(&link, "/job/view?id=555&gl=gextra");
     assert!(status == 200 && view.contains("unit tests passed"), "{status} {view}");
+    // Its Tests, by its connection: found; asked for under a connection that has no such job, not among the latest.
+    let (status, tests) = common::part(&link, "/job/tests?id=555&gl=gextra");
+    assert!(status == 200 && tests.contains("No test summary in this log"), "{status} {tests}");
+    let (status, tests) = common::part(&link, "/job/tests?id=555&gl=gother");
+    assert!(status == 200 && tests.contains("Test results unavailable"), "{status} {tests}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -21168,8 +21173,18 @@ fn workflow_files_that_ran_nothing_are_a_press_away() {
     let Some(mut b) = Browser::open(1280, 900) else { eprintln!("no Chrome here: skipped"); return };
     let served = serve(|_| {});
     served.connect_github();
-    let (_, q) = served.github.queue("tests", "superci", served.now_ms());
+    let (id, q) = served.github.queue("tests", "superci", served.now_ms());
     assert!(served.webhook(q) < 300);
+    // (A job of another repository of the App's, whose files GitHub does not list: said, not counted.)
+    {
+        let mut store = served.store.0.lock().unwrap();
+        let mut other: serde_json::Value = serde_json::from_str(&store[&format!("job:{id}")]).unwrap();
+        let at = other["at_ms"].as_u64().unwrap() - 1_000;
+        (other["job_id"], other["run_id"], other["repo"], other["at_ms"]) = (7777.into(), 7777.into(), "acme/unlisted".into(), at.into());
+        store.insert("job:7777".into(), other.to_string());
+        store.insert(format!("recent:{at:013}:7777"), String::new());
+        store.remove("newest");
+    }
     let home = signed_in(&served);
     // (Beside another workspace, as on a computer that looks after two: each request names its own.)
     let other = home.join("workspaces/other");
@@ -21183,6 +21198,8 @@ fn workflow_files_that_ran_nothing_are_a_press_away() {
     b.wait("!document.querySelector('.wf-idle').hidden && document.querySelector('.wf-runs').hidden");
     let rows = b.eval("[...document.querySelectorAll('.wf-idle a.wf-row')].map(a => a.querySelector('strong').innerText + ' ' + a.getAttribute('href'))");
     assert_eq!(rows, serde_json::json!([format!("Nightly /?p=workflows&setup=1&repo={}", superci_testkit::github::REPO.replace('/', "%2F"))]));
+    let said = b.eval("document.querySelector('.wf-idle').innerText");
+    assert!(said.as_str().unwrap().contains("acme/unlisted"), "{said}");
     b.eval("document.querySelector('[data-wf-idle]').click()");
     b.wait("document.querySelector('.wf-idle').hidden && !document.querySelector('.wf-runs').hidden");
     let _ = child.kill();
@@ -21214,6 +21231,7 @@ fn a_pasted_workflow_is_checked_in_the_browser() {
             // (Without motion, as the design checks look: the rail's labels fade in as it widens.)
             b.call("Emulation.setEmulatedMedia", serde_json::json!({ "features": [{ "name": "prefers-color-scheme", "value": look }, { "name": "prefers-reduced-motion", "value": "reduce" }] })).unwrap();
             b.eval(include_str!("design_checks.js"));
+            b.wait(&format!("document.documentElement.dataset.theme == '{look}'"));
             assert_eq!(b.eval("window.superciDesign(document.body)"), serde_json::json!([]), "{look} {w}px");
         }
     }
@@ -21242,6 +21260,8 @@ fn a_teammate_joins_a_ci_from_settings_by_signing_in_where_it_runs() {
         for look in ["light", "dark"] {
             b.call("Emulation.setEmulatedMedia", serde_json::json!({ "features": [{ "name": "prefers-color-scheme", "value": look }, { "name": "prefers-reduced-motion", "value": "reduce" }] })).unwrap();
             b.eval(include_str!("design_checks.js"));
+            // (The page's theme follows the system's by a listener, a moment after the media query does: waited for.)
+            b.wait(&format!("document.documentElement.dataset.theme == '{look}'"));
             assert_eq!(b.eval("window.superciDesign(document.getElementById('join-workspace'))"), serde_json::json!([]), "dialog {look} {w}px");
         }
     }
@@ -21252,6 +21272,7 @@ fn a_teammate_joins_a_ci_from_settings_by_signing_in_where_it_runs() {
         for look in ["light", "dark"] {
             b.call("Emulation.setEmulatedMedia", serde_json::json!({ "features": [{ "name": "prefers-color-scheme", "value": look }, { "name": "prefers-reduced-motion", "value": "reduce" }] })).unwrap();
             b.eval(include_str!("design_checks.js"));
+            b.wait(&format!("document.documentElement.dataset.theme == '{look}'"));
             assert_eq!(b.eval("window.superciDesign(document.body)"), serde_json::json!([]), "page {look} {w}px");
         }
     }
