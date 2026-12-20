@@ -93,7 +93,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/suite
         with:
-          programs: ${{ needs.coverage.outputs.programs }}
           rust-cache: coverage-all
       - uses: actions/download-artifact@v4
         timeout-minutes: 10
