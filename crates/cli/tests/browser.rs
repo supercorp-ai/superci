@@ -20069,6 +20069,12 @@ fn machines_of_a_control_plane_at_an_address_their_script_cannot_carry_start_wit
         }
     }
     *served.public.lock().unwrap() = Some("https://plane.acme.test".into());
+    // The dashboard still reads it all: its Overview, with the jobs above.
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    b.goto(&format!("{link}&p=overview"));
+    b.wait("document.querySelector('main') && !document.querySelector('main .loading-note, main [data-loading]') && document.querySelector('main').innerText.includes('Recent runs')");
+    let _ = child.kill();
     // In the new year (January, then February): a machine asked for and its job told of with those dates.
     for days in [80, 30] {
         served.later(days * 86_400_000);
@@ -20080,12 +20086,6 @@ fn machines_of_a_control_plane_at_an_address_their_script_cannot_carry_start_wit
     // (Each script reaches GitHub's addresses its runner's configuration names first, leaving out one no host could be.)
     let last = scripts().last().cloned().unwrap_or_default();
     assert!(last.contains("broker.actions.githubusercontent.com") && !last.contains("bad_host"), "{}", last.lines().filter(|l| l.contains("github")).collect::<Vec<_>>().join("\n"));
-    let home = signed_in(&served);
-    let (mut child, link) = dashboard(&home);
-    // (Its page opens. Its status is not read here in time, and Overview waits for it: see the redesign notes.)
-    b.goto(&format!("{link}&p=overview"));
-    b.wait(&shows("Overview"));
-    let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -21169,3 +21169,4 @@ fn workflow_files_that_ran_nothing_are_a_press_away() {
     b.wait("document.querySelector('.wf-idle').hidden && !document.querySelector('.wf-runs').hidden");
     let _ = child.kill();
 }
+
