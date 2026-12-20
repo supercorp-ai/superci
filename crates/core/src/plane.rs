@@ -2918,13 +2918,15 @@ impl<'a> ControlPlane<'a> {
         let Some(id) = url.query_pairs().find(|(k, _)| k == "id").and_then(|(_, v)| v.parse::<u64>().ok()).filter(|r| *r > 0) else { return Ok(Response::text(400, "which run?")) };
         let unindexed = self.runs_unindexed().await?;
         let mut jobs = self.run_jobs(id, &unindexed).await?;
-        self.numbered(&mut jobs).await;
+        self.numbered(&mut jobs, true).await;
         Ok(Response::json(&serde_json::json!({ "jobs": jobs })))
     }
 
     /// GitHub runs' numbers (#N) on their jobs, as `run_number`: each asked of GitHub once, with its App's token for
     /// its repository, and kept as long as its jobs; a few a listing (`RUN_NUMBERS_ASKED`), the others on the next. GitLab's, a computer's and one GitHub does not answer for: none, and the jobs are as they were.
-    async fn numbered(&self, jobs: &mut [serde_json::Value]) {
+    /// `ask`: GitHub asked for the ones not kept yet (Runs and a run's page); without, only those kept are read (the
+    /// status, which a page reads every few seconds: one question to the store, however many jobs it lists).
+    async fn numbered(&self, jobs: &mut [serde_json::Value], ask: bool) {
         // (A run by its repository and id: a GitLab pipeline's id may be a GitHub run's.)
         let github = |j: &serde_json::Value| j["provider"].as_str().unwrap_or_default().is_empty();
         let run_of = |j: &serde_json::Value| Some((j["repo"].as_str()?.to_string(), j["run_id"].as_u64().filter(|r| *r > 0)?)).filter(|_| github(j));
@@ -2939,8 +2941,8 @@ impl<'a> ControlPlane<'a> {
         let kept = self.store.get_many(&runs.iter().map(|(r, _)| key(r)).collect::<Vec<_>>()).await.unwrap_or_default();
         let mut known: std::collections::HashMap<(String, u64), u64> = runs.iter().zip(kept).filter_map(|((r, _), n)| Some((r.clone(), n?.parse().ok()?))).collect();
         let now = self.clock.now_ms();
-        let waiting = self.store.get("runnum-wait").await.ok().flatten().and_then(|t| t.parse::<u64>().ok()).is_some_and(|until| now < until);
-        let asked: Vec<&((String, u64), Job)> = if waiting { vec![] } else { runs.iter().filter(|(r, _)| !known.contains_key(r)).take(RUN_NUMBERS_ASKED).collect() };
+        let waiting = ask && self.store.get("runnum-wait").await.ok().flatten().and_then(|t| t.parse::<u64>().ok()).is_some_and(|until| now < until);
+        let asked: Vec<&((String, u64), Job)> = if waiting || !ask { vec![] } else { runs.iter().filter(|(r, _)| !known.contains_key(r)).take(RUN_NUMBERS_ASKED).collect() };
         for (run, job) in asked {
             // (A run GitHub no longer has: none, the others asked for. GitHub not answering, or its App's token not
             // given: the rest wait, a minute, see `RUN_NUMBERS_WAIT_MS`.)
@@ -3051,7 +3053,7 @@ impl<'a> ControlPlane<'a> {
         let next = if !more { serde_json::Value::Null } else if placed_runs.len() == limit { placed_runs.last().map(|m| m.1).into() }
             else { match met.iter().filter(|m| m.0 > position && below.is_none_or(|b| (m.0, m.1) < b)).min_by_key(|m| (m.0, m.1)) { Some(m) => m.1.into(), None => format!("{position}:{last}").into() } };
         let mut jobs: Vec<serde_json::Value> = placed_runs.iter().flat_map(|m| m.3.iter().cloned()).collect();
-        self.numbered(&mut jobs).await;
+        self.numbered(&mut jobs, true).await;
         Ok(Response::json(&serde_json::json!({ "jobs": jobs, "runs": placed_runs.iter().map(|m| m.1).collect::<Vec<_>>(), "has_more": more, "next": next })))
     }
 
@@ -3184,7 +3186,7 @@ impl<'a> ControlPlane<'a> {
         let usage: serde_json::Map<String, serde_json::Value> = USAGE_PERIODS.iter().map(|(name, step, steps)| (name.to_string(), usage_of(&hours, now, *step, *steps))).collect();
         let mut with_machines = self.shown(&jobs).await;
         // (Each GitHub run's number, #N: kept once known, so asked of GitHub once a run.)
-        self.numbered(&mut with_machines).await;
+        self.numbered(&mut with_machines, false).await;
         Ok(Response::json(&serde_json::json!({
             "plane": self.config.plane_id, "label": self.config.label, "labels": self.config.labels(), "name": self.config.name(),
             "app": self.config.app.as_ref().map(|a| serde_json::json!({ "id": a.id, "slug": self.app_slug(a), "owner": a.owner, "org": a.owner_is_org, "host": a.host })),
