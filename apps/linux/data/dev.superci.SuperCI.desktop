@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=SuperCI
+GenericName=CI Runner
+Comment=Run your CI's jobs on this computer
+Exec=superci-app %U
+Icon=dev.superci.SuperCI
+Terminal=false
+Categories=Development;ContinuousIntegration;
+Keywords=CI;GitHub;Actions;Runner;Jobs;
+MimeType=x-scheme-handler/superci;
+StartupNotify=true
+StartupWMClass=dev.superci.SuperCI
+SingleMainWindow=true

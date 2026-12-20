@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 
 pub mod lifecycle;
 pub mod recent;
+pub mod standing;
 pub use lifecycle::{HostService, Launch, Quit};
 pub use recent::{Outcome, RecentJob};
+pub use standing::{Look, Now, Tone};
 
 /// A computer's CPUs and memory (GB).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -398,6 +400,22 @@ impl AppVersion {
         AppVersion::Current
     }
 }
+
+/// A program's version as `--version` says it ("superci-host 0.22.0-rc.1"), as numbers: a release's, then 1 for a
+/// release and 0 for one of its candidates (`0.22.0-rc.1` before `0.22.0`), then the candidate's. None: never ran.
+pub fn version_numbers(said: &str) -> Vec<u64> {
+    let v = said.split_whitespace().last().unwrap_or("");
+    if v.is_empty() { return vec![] }
+    let nums = |s: &str| s.split('.').map(|p| p.trim_start_matches(|c: char| !c.is_ascii_digit()).chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0)).collect::<Vec<u64>>();
+    match v.split_once('-') {
+        None => [nums(v), vec![1]].concat(),
+        Some((release, candidate)) => [nums(release), vec![0], nums(candidate)].concat(),
+    }
+}
+
+/// Whether to copy the program the app brings over the one in SuperCI's folder: none there yet, or (not joined) an
+/// older one. A joined host follows its control plane, a rollback included.
+pub fn install_host(current: &[u64], bundled: &[u64], joined: bool) -> bool { current.is_empty() || (!joined && current < bundled) }
 
 /// A time in seconds, said short: 59s, 1m 13s, 1h 13m.
 pub fn took(s: u64) -> String {

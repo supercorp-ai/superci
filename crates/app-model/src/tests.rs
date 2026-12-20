@@ -458,3 +458,65 @@ fn kept_settings_are_written_whole_and_read_back() {
     assert_eq!(Kept::read(&file), Kept::default());
     std::fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn rollback_keeps_the_joined_host_and_restores_missing_programs() {
+    assert!(!install_host(&[0, 23, 5], &[0, 23, 6], true));
+    assert!(install_host(&[], &[0, 23, 6], true));
+    assert!(install_host(&[0, 23, 5], &[0, 23, 6], false));
+    assert!(!install_host(&[0, 23, 7], &[0, 23, 6], false));
+    assert!(!install_host(&[0, 23, 6], &[0, 23, 6], false));
+    assert_eq!(version_numbers("superci-host 0.22.0"), [0, 22, 0, 1]);
+    assert_eq!(version_numbers("superci-host 0.22.0-rc.2\n"), [0, 22, 0, 0, 0, 2]);
+    assert_eq!(version_numbers("0.25.10"), [0, 25, 10, 1]);
+    assert_eq!(version_numbers("v1.x"), [1, 0, 1]);
+    assert!(version_numbers("").is_empty() && version_numbers("  ").is_empty());
+    assert!(version_numbers("superci-host 0.22.0-rc.1") < version_numbers("superci-host 0.22.0"));
+    assert!(version_numbers("0.22.0-rc.1") < version_numbers("0.22.0-rc.2"));
+    assert!(version_numbers("0.25.9") < version_numbers("0.25.10"));
+}
+
+#[test]
+fn the_state_is_said_as_on_a_mac() {
+    let st = |json: &str| serde_json::from_str::<Status>(json).unwrap();
+    fn now(joined: bool, joining: bool, status: Option<&Status>, fresh: bool, quitting: bool) -> Now<'_> { Now { joined, joining, status, fresh, quitting } }
+    let on = st(r#"{"state":"on","running":[]}"#);
+    let busy = st(r#"{"state":"on","running":[{"name":"a","os":"linux","cpu":2,"memory_mb":8192},{"name":"b","os":"linux","cpu":2,"memory_mb":8192}]}"#);
+    let paused = st(r#"{"state":"paused","running":[]}"#);
+    let paused_busy = st(r#"{"state":"paused","running":[{"name":"a","os":"linux","cpu":2,"memory_mb":8192}]}"#);
+    let off = st(r#"{"state":"off"}"#);
+    let blocked = st(r#"{"state":"on","running":[],"room":{"jobs":2,"linux_jobs":0,"cpus":1,"memory_mb":1024,"job_cpus":4,"job_memory_mb":8192,"notes":["No jobs: ghcr.io: timed out."]}}"#);
+    let noted = st(r#"{"state":"on","running":[],"room":{"jobs":2,"linux_jobs":2,"cpus":12,"memory_mb":16384,"job_cpus":4,"job_memory_mb":8192,"notes":["No x64 jobs: x."]}}"#);
+    let quiet = st(r#"{"state":"on","running":[],"room":{"jobs":2,"cpus":12,"memory_mb":16384,"job_cpus":4,"job_memory_mb":8192,"notes":[]}}"#);
+    let said = |n: Now| n.state();
+    assert_eq!(said(now(false, false, Some(&on), true, false)), ("Not paired".into(), Tone::Neutral));
+    assert_eq!(said(now(false, true, None, false, false)), ("Waiting for approval".into(), Tone::Neutral));
+    assert_eq!(said(now(true, false, Some(&on), false, false)), ("Host stopped".into(), Tone::Warn));
+    assert_eq!(said(now(true, false, None, true, false)), ("Host stopped".into(), Tone::Warn));
+    assert_eq!(said(now(true, false, Some(&busy), true, true)), ("Quitting after 2 jobs".into(), Tone::Neutral));
+    assert_eq!(said(now(true, false, Some(&paused), true, false)), ("Paused".into(), Tone::Neutral));
+    assert_eq!(said(now(true, false, Some(&paused_busy), true, false)), ("Paused, finishing 1".into(), Tone::Neutral));
+    assert_eq!(said(now(true, false, Some(&off), true, false)), ("Can't reach its control plane".into(), Tone::Warn));
+    assert_eq!(said(now(true, false, Some(&busy), true, false)), ("Running".into(), Tone::Good));
+    assert_eq!(said(now(true, false, Some(&blocked), true, false)), ("Can't take jobs".into(), Tone::Warn));
+    assert_eq!(said(now(true, false, Some(&on), true, false)), ("Ready for jobs".into(), Tone::Good));
+    assert_eq!(now(true, false, Some(&blocked), true, false).no_jobs(), "No room for a job now");
+    assert_eq!(now(true, false, Some(&on), true, false).no_jobs(), "Idle · waiting for a compatible job");
+    assert_eq!(now(true, false, Some(&paused), true, false).no_jobs(), "No jobs running");
+    assert_eq!(now(true, false, None, true, false).no_jobs(), "No jobs running");
+    let look = |n: Now| n.look();
+    assert_eq!(look(now(false, true, None, false, false)), Look::Joining);
+    assert_eq!(look(now(false, false, Some(&busy), true, false)), Look::Out);
+    assert_eq!(look(now(true, false, Some(&paused), true, false)), Look::Paused);
+    assert_eq!(look(now(true, false, Some(&noted), true, false)), Look::Attention);
+    assert_eq!(look(now(true, false, Some(&quiet), true, false)), Look::Idle);
+    assert_eq!(look(now(true, false, Some(&on), true, false)), Look::Idle);
+    assert_eq!(look(now(true, false, Some(&busy), true, false)), Look::Running);
+    assert_eq!(look(now(true, false, Some(&off), true, false)), Look::Attention);
+    assert_eq!(look(now(true, false, Some(&on), false, false)), Look::Attention);
+    assert_eq!(now(true, false, Some(&busy), true, false).count(), 2);
+    assert_eq!(now(true, false, Some(&busy), false, false).count(), 0);
+    assert_eq!(now(false, false, Some(&busy), true, false).count(), 0);
+    assert_eq!([Look::Out, Look::Joining, Look::Idle, Look::Running, Look::Paused, Look::Attention].map(Look::icon),
+        ["dev.superci.SuperCI-out-symbolic", "dev.superci.SuperCI-joining-symbolic", "dev.superci.SuperCI-idle-symbolic", "dev.superci.SuperCI-running-symbolic", "dev.superci.SuperCI-paused-symbolic", "dev.superci.SuperCI-attention-symbolic"]);
+}
