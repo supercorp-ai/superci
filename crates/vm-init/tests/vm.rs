@@ -489,6 +489,7 @@ fn image_layers(tool: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
             ("a/", 'd', b""), ("a/keep", 'f', b"keep"), ("a/gone", 'f', b"gone"), ("a/sub/", 'd', b""), ("a/sub/x", 'f', b"x"),
             ("o/", 'd', b""), ("o/old", 'f', b"old"), ("f", 'f', b"a file"), ("g/", 'd', b""), ("g/x", 'f', b"x"),
             ("h", 'l', b"a/keep"), ("../escape", 'f', b"out"), ("l", 'l', b"../outside"),
+            ("opt/", 'd', b""), ("opt/hostedtoolcache/", 'd', b""), ("opt/hostedtoolcache/go/", 'd', b""), ("opt/hostedtoolcache/go/1.0/", 'd', b""), ("opt/hostedtoolcache/go/1.0/go", 'x', b"go"),
         ])),
         ("/2.tar.gz", layer(&[
             ("a/", 'd', b""), ("a/.wh.gone", 'f', b""), ("a/.wh.sub", 'f', b""), ("o/.wh..wh..opq", 'f', b""), ("o/new", 'f', b"new"),
@@ -529,12 +530,12 @@ fn an_images_disk_is_made_from_its_layers_and_a_job_runs_on_it() {
     let network = Network::new(&dir, Settings { config: image_config(at).into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
     let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own.clone(), true)], env: vec![], most_s: 0, bare: false, rosetta: None });
     network.stack.stop();
-    for s in ["layer 3 of 3 unpacked", "build: /dev/vda made, 26 files", "root: /dev/vda under /dev/vdb", "running /sbin/tool", "ended: exit status: 0", "power off"] {
+    for s in ["layer 3 of 3 unpacked", "build: /dev/vda made, 31 files", "root: /dev/vda under /dev/vdb", "running /sbin/tool", "ended: exit status: 0", "power off"] {
         assert!(said(&lines, s), "{s}: {lines:#?}");
     }
 
     // The image: its layers in order, a runner account added (sudo without a password, as GitHub's has it).
-    assert_eq!(names(&image, "/"), ["a/", "etc/", "f/", "g", "h", "home/", "lost+found/", "o/", "sbin/"]);
+    assert_eq!(names(&image, "/"), ["a/", "etc/", "f/", "g", "h", "home/", "lost+found/", "o/", "opt/", "sbin/"]);
     assert_eq!(names(&image, "/a"), ["keep"]);
     assert_eq!(names(&image, "/o"), ["new"]);
     assert_eq!(names(&image, "/f"), ["in"]);
@@ -553,6 +554,11 @@ fn an_images_disk_is_made_from_its_layers_and_a_job_runs_on_it() {
     assert_eq!(mode.map(|s| s.trim_start_matches('0')), Some("1777"), "{stat}");
     assert_eq!(debugfs(&own, "cat /data/etc/pam.d/runuser"), "session required pam_unix.so\n\nsession optional pam_env.so\n");
     assert!(names(&own, "/data/etc").contains(&"resolv.conf".to_string()));
+    // The tool cache and each tool's folder the runner's (uid 1001), as on GitHub's runners, where setup-go and the like
+    // keep a version they download; what is in a tool's folder left as the image has it (nothing of it copied up).
+    let owner = |at: &str| { let stat = debugfs(&own, &format!("stat {at}")); stat.split_once("User:").and_then(|(_, r)| r.split_whitespace().next().map(str::to_string)).unwrap_or(stat) };
+    assert_eq!((owner("/data/opt/hostedtoolcache"), owner("/data/opt/hostedtoolcache/go")), ("1001".to_string(), "1001".to_string()));
+    assert_eq!(names(&own, "/data/opt/hostedtoolcache/go"), Vec::<String>::new());
 }
 
 /// Minimal and custom images keep their own layout, including an executable in an existing workspace.

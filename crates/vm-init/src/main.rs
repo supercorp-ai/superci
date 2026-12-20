@@ -419,6 +419,15 @@ mod disks {
                     mount(source, work, "", libc::MS_BIND, "")?;
                 }
             }
+            // The tool cache (GitHub's /opt/hostedtoolcache), as on GitHub's runners, where it is open to all: a version
+            // setup-go, setup-node or setup-python downloads is kept there by the runner. Its folder and what is right
+            // under it (each tool's) given to GitHub's runner account; a folder's owner changed copies up no file's
+            // contents, and nothing deeper changes.
+            if let Ok(tools) = std::fs::read_dir("/newroot/opt/hostedtoolcache") {
+                for at in std::iter::once(PathBuf::from("/newroot/opt/hostedtoolcache")).chain(tools.flatten().map(|e| e.path())) {
+                    std::os::unix::fs::lchown(&at, Some(1001), Some(1001)).step().map_err(|e| format!("{}: {e}", at.display()))?;
+                }
+            }
             // (A measured run's evidence folders, where its probes write as they run: reachable in the job's root too,
             // for this program run again there, as a job's unit is under systemd.)
             std::env::vars().filter(|(k, _)| k.starts_with("SUPERCOV_RUST_EVIDENCE_DIR")).for_each(|(_, at)| {
