@@ -150,6 +150,8 @@ impl Browser {
     /// The page as a PNG, at full size (for a person to look at).
     pub fn screenshot(&mut self, path: &std::path::Path) {
         let shot = self.call("Page.captureScreenshot", json!({ "format": "png", "captureBeyondViewport": false })).unwrap();
+        // (Its folder made here: a test may be the first in its part to keep a picture there.)
+        if let Some(dir) = path.parent() { std::fs::create_dir_all(dir).unwrap() }
         std::fs::write(path, base64::Engine::decode(&base64::engine::general_purpose::STANDARD, shot["data"].as_str().unwrap()).unwrap()).unwrap();
     }
 }
