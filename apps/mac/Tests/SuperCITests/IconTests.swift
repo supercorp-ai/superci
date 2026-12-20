@@ -25,8 +25,9 @@ final class IconTests: XCTestCase {
         let middle = try at(512, 512)
         XCTAssertGreaterThan(middle.redComponent, 0.98)
         XCTAssertGreaterThan(middle.blueComponent, 0.98)
-        // (The tile beside it: blue, its top-left corner included, as the gradient reaches past its ends.)
-        for (x, y) in [(150, 512), (200, 200), (880, 880)] {
+        // (The tile beside it: blue, near its top-left and bottom-right corners too (inside their curves, 185 of 1024), as
+        // the gradient reaches past its ends.)
+        for (x, y) in [(150, 512), (200, 200), (800, 800)] {
             let tile = try at(x, y)
             XCTAssertGreaterThan(tile.blueComponent, 0.95, "\(x),\(y)")
             XCTAssertLessThan(tile.redComponent, 0.3, "\(x),\(y)")
