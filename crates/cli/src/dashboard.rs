@@ -10838,7 +10838,7 @@ mod tests {
     }
 
     /// One dashboard as the only workspace's, with no folder (as on a machine that keeps nothing).
-    fn hub_of(d: Dashboard, key: &str) -> Hub {
+    pub(super) fn hub_of(d: Dashboard, key: &str) -> Hub {
         let mut d = d;
         d.key = key.to_string();
         Hub { root: None, key: key.to_string(), base: d.base.clone(), first: Mutex::new(Some("default".into())), boards: Mutex::new(HashMap::from([("default".to_string(), Arc::new(Mutex::new(d)))])), opened: Mutex::new(None) }
@@ -14623,6 +14623,7 @@ mod rest_tests {
     /// `runs-on`, as before.
     #[test]
     fn a_label_offered_where_runner_services_take_jobs_is_their_route_job_alone() {
+        let _one = lock(&ROUTING_PICKED);
         let d = Dashboard::new();
         let seen = |order: serde_json::Value| { let mut v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "labels": ["acmeci"], "jobs": [], "routing": { "default_queue": "standard", "order": order },
             "queues": [{ "name": "standard", "order": ["aws", "blacksmith", "github"] }, { "name": "vendor", "order": ["blacksmith"] }, { "name": "own", "order": ["aws"] }] })); (v.github, v.aws) = (true, true); v };
@@ -14688,6 +14689,9 @@ mod rest_tests {
         let prompt = &switch_prompts(&one)[0].2;
         assert!(prompt.contains("- GitHub takes jobs only through a route job") && !prompt.contains("`label: "), "{prompt}");
         assert!(plain(&d.workflow_setup(&one, "")).contains("GitHub takes this queue's jobs only through a route job."));
+        // (Its route job names a label other than `superci`, and only such a one.)
+        let one_s = d.workflow_setup(&one, "");
+        assert!(!one_s.contains(">      label: ") && standard_s.contains(r#"<span class="cl">      label: acmeci</span>"#), "{standard_s}");
         assert!(plain(&route_why(&one)).ends_with("has GitHub among its runners, which takes jobs only through a route job"), "{}", route_why(&one));
     }
 
@@ -14918,6 +14922,7 @@ mod rest_tests {
     /// them (not one taken out), who may use it, what runs now; no runners, said.
     #[test]
     fn routing_shows_one_queue_at_a_time_picked_from_all_of_them() {
+        let _one = lock(&ROUTING_PICKED);
         // (AWS connected: its spot and on-demand machines in the order.)
         let seen = |status: serde_json::Value| { let mut v = seen_as(aws_plane("p0", NOWHERE), status); v.aws = true; v };
         // (The default's runners stood in for; another queue's as it is.)
@@ -15378,6 +15383,72 @@ mod rest_tests {
         status
     }
 
+    /// The control plane's page: a deploy under way said with its step (and the page looked at again soon), one
+    /// stopped said so; its GitHub App's repositories (GitLab's apart); permissions refused asking for a look.
+    #[test]
+    fn the_control_plane_page_says_a_deploy_under_way_its_repositories_and_refused_permissions() {
+        let t = now_ms() - 60_000;
+        let job = |id: u64, repo: &str, provider: &str| serde_json::json!({ "job_id": id, "run_id": id, "repo": repo, "state": "done", "at_ms": t, "provider": provider, "cloud": "aws" });
+        let mut v = seen_as(aws_plane("p2", NOWHERE), with_further_all(serde_json::json!({ "jobs": [job(1, "acme/app", ""), job(2, "acme/web", ""), job(3, "acme/lab", "gitlab")],
+            "permissions": { "denied": { "aws-two:ec2:CreateFleet": "no" } } })));
+        (v.github, v.installed, v.online) = (true, true, true);
+        let d = Dashboard::new();
+        *lock(&d.deploying) = Some(Deploy { cloud: "aws", place: "account 111111111111 · us-east-1".into(), steps: &aws_plane::DEPLOY_STEPS, at: 1, form: vec![], result: None });
+        let page = d.planes_page(&[v.clone()]);
+        let said = plain(&page.replace('<', " <"));
+        assert!(said.contains(&format!("Setting up in AWS: {}", aws_plane::DEPLOY_STEPS[1])) && page.contains(r#"<div data-refresh="2"></div>"#), "{said}");
+        assert!(said.contains("GitHub App 2 repositories") && said.contains("Something asks for a look"), "{said}");
+        *lock(&d.deploying) = Some(Deploy { cloud: "aws", place: "account 111111111111 · us-east-1".into(), steps: &aws_plane::DEPLOY_STEPS, at: 1, form: vec![], result: Some(Err("no room".into())) });
+        let page = d.planes_page(&[v]);
+        assert!(plain(&page).contains("Setting up in AWS stopped: no room") && !page.contains("data-refresh"), "{}", plain(&page));
+    }
+
+    /// (The queue and job Routing shows are kept for the whole dashboard: one test at a time changes them.)
+    static ROUTING_PICKED: Mutex<()> = Mutex::new(());
+
+    /// Routing's queue from its link: a queue's name as names are written (lowercase letters, digits, dashes),
+    /// anything else in it left out.
+    #[test]
+    fn routings_queue_from_its_link_is_kept_as_a_name() {
+        let _one = lock(&ROUTING_PICKED);
+        let key = "k".repeat(32);
+        let shared = super::tests::hub_of(Dashboard::new(), &key);
+        let link = Req { method: "GET".into(), path: "/".into(), query: vec![("p".into(), "routing".into()), ("q".into(), "Rel-9_x".into())], cookie: Some(key.clone()), last: None, body: vec![],
+            host: "localhost:8976".into(), origin: None, fetch_site: Some("same-origin".into()) };
+        let _ = respond(&shared, &link);
+        let picked = lock(routing_q()).clone();
+        *lock(routing_q()) = String::new();
+        assert_eq!(picked, "el-9x");
+    }
+
+    /// A period's figures: its waits from the fastest to the slowest, and its spend beside the code host's (within a
+    /// cent the same; a cent or more below, said); Runs' tools: its filters and its search.
+    #[test]
+    fn a_periods_figures_say_its_waits_and_its_spend_beside_the_code_hosts() {
+        let figures = |extra: serde_json::Value| { let mut u = serde_json::json!({ "jobs": 2, "steps": [] }); u.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone()); plain(&usage_figures(&u, "day", &[]).replace('<', " <")) };
+        assert!(figures(serde_json::json!({ "wait_median_ms": 5_000, "wait_fastest_ms": 3_000, "wait_slowest_ms": 9_000 })).contains("Median wait 3s – 9s"));
+        assert!(figures(serde_json::json!({ "wait_median_ms": 5_000 })).contains("Median wait From queued to running"));
+        assert!(figures(serde_json::json!({ "usd": 1.0, "host_usd": 1.004 })).contains("Same as GitHub"));
+        let below = figures(serde_json::json!({ "usd": 0.0, "host_usd": 0.005 }));
+        assert!(below.contains("below GitHub") && !below.contains("Same as"), "{below}");
+        assert!(figures(serde_json::json!({ "usd": 2.0, "host_usd": 1.0 })).contains("$1.00 above GitHub"));
+        let tools = ov_tools();
+        assert!(tools.contains(r#"<button type="button" data-st="bad" onclick="superciRunsFilter(this)">Failed</button>"#) && tools.contains(r#"placeholder="Find a run""#) && tools.contains(r#"data-col="cost""#));
+    }
+
+    /// A job on a further account's runner is named by its provider and its word; one on your computers or a cloud of
+    /// SuperCI's own keeps its own name.
+    #[test]
+    fn a_further_runners_job_is_named_by_its_provider_and_word() {
+        let v = seen_as(aws_plane("p2", NOWHERE), with_further_all(serde_json::json!({ "jobs": [] })));
+        let mut v2 = v.clone();
+        let status = v2.status.as_mut().unwrap();
+        status["accounts"].as_array_mut().unwrap().push(serde_json::json!({ "name": "computers", "provider": "machine" }));
+        status["runners"].as_array_mut().unwrap().push(serde_json::json!({ "name": "computers", "account": "computers" }));
+        let named = |cloud: &str| with_hosts(&v2, &serde_json::json!({ "job_id": 1, "cloud": cloud }))["cloud_named"].clone();
+        assert_eq!((named("aws-two"), named("computers"), named("aws"), named("")), ("AWS spot · aws-two".into(), serde_json::Value::Null, serde_json::Value::Null, serde_json::Value::Null));
+    }
+
     /// Each page's loading shapes are its own (a page with none: the plain rows); a job's has its log's step cards,
     /// a run's its jobs' rows. A page not known is Overview.
     #[test]
@@ -15785,6 +15856,8 @@ mod rest_tests {
         let mut one = views.clone();
         one[0].status.as_mut().unwrap()["jobs"][1]["state"] = "done".into();
         assert!(d.move_page(&one).contains(r#"href="/?p=jobs">1 job</a>"#));
+        one[0].status.as_mut().unwrap()["jobs"][0]["state"] = "done".into();
+        assert!(d.move_page(&one).contains(r#"<span class="faint">None now</span>"#) && !d.move_page(&one).contains(r#"href="/?p=jobs">0 jobs"#));
         let to_modal = [views[0].clone(), seen_as(modal_plane("p4", NOWHERE), serde_json::json!({ "jobs": [] }))];
         *lock(&MOVE_TO) = "p4".into();
         assert!(d.move_page(&to_modal).contains(r#"data-p="modal""#));
@@ -15823,6 +15896,15 @@ mod rest_tests {
         // Releases that asked for permissions: marked, what each first asked for said with why, and the Permissions
         // filter shows them alone (with no control plane, none is pending: no Pending filter).
         let grants = release_grants("0.17.0");
+        // (Each permission once a release, though GitHub's are listed for an organization's App and a person's.)
+        for (v, _, _) in changelog() {
+            let all = release_grants(&v);
+            let mut seen: Vec<(&str, &str)> = all.iter().map(|(c, n)| (*c, n.id)).collect();
+            seen.sort_unstable();
+            seen.dedup();
+            assert_eq!(seen.len(), all.len(), "{v}");
+        }
+        assert!(changelog().iter().any(|(v, _, _)| release_grants(v).iter().any(|(c, _)| *c == "github")), "a release that brought GitHub permissions");
         assert!(grants.len() >= 3 && grants.iter().all(|(c, n)| *c == "aws" && n.since == "0.17.0") && release_grants("0.0.1").is_empty(), "{grants:?}");
         let rel = |v: &str| { let at = page.find(&format!(r#"id="rel-{v}""#)).unwrap_or_else(|| panic!("no {v}")); page[at..at + page[at..].find("</details>").unwrap()].to_string() };
         let r17 = rel("0.17.0");
@@ -15893,6 +15975,18 @@ mod rest_tests {
         let wf = workflow_inventory(&v);
         assert!(wf.contains(r#"data-queues="release standard""#) || wf.contains(r#"data-queues="standard release""#), "{}", plain(&wf));
         assert!(plain(&wf).contains("2 queues"), "{}", plain(&wf));
+        // Each repository and each workflow with its latest run's host (GitHub, a computer, GitLab); the Workflows
+        // filters with each repository and queue once.
+        let marked = |html: &str, row: &str| html.split(row).skip(1).map(|r| { let r = &r[..r.find("</a>").unwrap()]; let name = r.split("<span>").nth(1).unwrap().split('<').next().unwrap().to_string();
+            let mark = if r.contains(&crate::logos::bare("gitlab", 13)) { "GL" } else if r.contains(r#"data-i="TerminalWindow""#) { "TERM" } else if r.contains(&crate::logos::bare("github", 13)) { "GH" } else { "?" }; format!("{name} {mark}") }).collect::<Vec<_>>();
+        assert_eq!(marked(&page, r#"<a class="rp-row""#), ["acme/web GH", "acme/cli TERM", "acme/lab GL", "acme/app GH"]);
+        assert!(page.contains(r#"<span>acme/app</span></span><span>2</span><span>3</span>"#));
+        let rows = marked(&wf, r#"<a class="wf-row""#);
+        assert!(rows.contains(&"acme/lab GL".to_string()) && rows.contains(&"acme/cli TERM".to_string()) && rows.iter().filter(|r| r.ends_with(" GH")).count() == 5, "{rows:?}");
+        let picks = |k: &str| wf.split(&format!(r#"data-k="{k}" data-v=""#)).skip(2).map(|x| x.split('"').next().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!((picks("repo"), picks("queues")), (["acme/web", "acme/cli", "acme/lab", "acme/app"].map(String::from).to_vec(), ["standard", "release"].map(String::from).to_vec()));
+        // The Runs list's statuses: a run does not wait, a job does.
+        assert!(!list_tools("runs", "", &[], None).contains("status%3Awaiting") && list_tools("jobs", "", &[], None).contains("status%3Awaiting"), "{}", list_tools("jobs", "", &[], None));
         // Two GitLabs refusing their tokens: said as that many. The App made but installed nowhere, its name unknown:
         // nothing to install from. Nothing connected and nothing ran: connecting a code host first.
         let dead = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [], "gitlabs": [{ "url": "https://gitlab.com", "token": { "dead": true } }, { "url": "https://lab.acme.test", "token": { "dead": true } }] }));

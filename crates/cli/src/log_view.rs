@@ -377,6 +377,9 @@ mod tests {
             { "row": "aws", "name": "AWS", "cpu": 2, "run_ms": 90_000, "low_ms": 60_000, "high_ms": 120_000, "sure": "high", "failed": [0, 4], "why": "4 runs here" }] });
         let said: Vec<String> = super::estimates(&ranged).iter().map(|e| e["text"].as_str().unwrap().to_string()).collect();
         assert_eq!(said, ["1m 30s (1m 00s–2m 00s) · failed 1 of 4 here · 3 runs here", "1m 30s · 4 runs here"]);
+        // (When it would be over: its start, then its run; one starting at once, its run.)
+        let finish = serde_json::json!({ "estimates": [{ "row": "aws", "name": "AWS", "cpu": 2, "run_ms": 90_000, "start_ms": 5_000, "sure": "high", "why": "" }, { "row": "aws", "name": "AWS", "cpu": 2, "run_ms": 90_000, "sure": "high", "why": "" }] });
+        assert_eq!(super::estimates(&finish).iter().map(|e| e["finish_ms"].clone()).collect::<Vec<_>>(), [95_000, 90_000]);
     }
 
     /// A job with background steps, waits and a parallel group, shaped by the message GitHub handed its runner (as

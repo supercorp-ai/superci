@@ -21343,6 +21343,11 @@ fn the_new_reads_say_what_they_cannot_answer_and_an_older_control_plane_hides_no
     // Past what the dashboard takes at all: refused whole, said so.
     let (status, _, said) = common::post(&link, "/workflows/check", &[("yaml", &"x".repeat(2_200_000))]);
     assert!(status == 413 && common::words(&said).contains("longer than this dashboard takes"), "{status}");
+    // At the most, each: taken (the file checked; the request read, and the file in it found too long to check).
+    let (status, _, _) = common::post(&link, "/workflows/check", &[("yaml", &"x".repeat(100_000))]);
+    assert_eq!(status, 303);
+    let (status, _, said) = common::post(&link, "/workflows/check", &[("yaml", &"x".repeat(2 * 1024 * 1024 - "yaml=".len()))]);
+    assert!(status == 413 && common::words(&said).contains("at most 100,000 characters"), "{status}");
     let _ = child.kill();
     // Signed in nowhere: refused, not read.
     let bare = common::temp("bare");
