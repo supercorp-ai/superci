@@ -34,5 +34,11 @@
     "now": {},
     "why": "The token request for the run number read (see plane · github down · calls to POST https://api.github.<random>): an empty body, as each token request has.",
     "users": "none: one more token request while GitHub is down"
+  },
+  "program · crates/vm-init/src": {
+    "was": "v0.26.0",
+    "now": "changed",
+    "why": "A job VM on your own computer gives the runner (uid 1001) GitHub's tool cache, /opt/hostedtoolcache and each tool's folder in it, as GitHub's runners leave it open to all: setup-go asked for a Go the image lacks failed with EACCES.",
+    "users": "none: a job that wrote nothing there runs as before; one that downloads a tool version now keeps it"
   }
 }
