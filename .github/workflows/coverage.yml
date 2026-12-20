@@ -22,6 +22,23 @@ on:
         description: With named, the tests to run (parts of their names, space between), on one machine with KVM
         type: string
         default: ""
+  # (Called by the Mutation testing workflow alone: every test measured as here, the values each mutant reads
+  # recorded as they run, the merged run kept for it. Nothing of that in Coverage's own runs.)
+  workflow_call:
+    inputs:
+      tests:
+        type: string
+        default: all
+      names:
+        type: string
+        default: ""
+      record-mutants:
+        type: boolean
+        default: false
+    outputs:
+      programs:
+        description: The cache key the programs were kept under
+        value: ${{ jobs.prepare.outputs.programs }}
 
 permissions:
   contents: read
@@ -392,6 +409,8 @@ jobs:
           .github/test-watchdog.sh 900 &
           trap 'kill $! 2>/dev/null' EXIT
           date +%s > "$RUNNER_TEMP/began"
+          # (For the Mutation testing workflow only: each mutant's values recorded as the tests run.)
+          if [ "${{ inputs.record-mutants }}" = true ]; then export SUPERCOV_MUTANTS=1; fi
           npx -y supercov@latest -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact "${tests[@]}"
       # (How long the part took: the merge scales its tests' times by it, for the next run's parts.)
       - name: How long it took
@@ -476,6 +495,13 @@ jobs:
       - name: The shards' runs merged
         if: needs.tested.outputs.by == ''
         run: npx -y supercov@latest merge
+      # (For the Mutation testing workflow: the merged run, its mutants' values in it.)
+      - uses: actions/upload-artifact@v4
+        if: inputs.record-mutants && needs.tested.outputs.by == ''
+        with:
+          name: coverage
+          path: .supercov/runs
+          include-hidden-files: true
       # Each test's time, scaled by how long its part took, for the next run's parts (Coverage times no test on its
       # own: see `.github/test-times.py scale`). Kept under a newer key than this run's own: the next run restores it.
       - uses: actions/download-artifact@v4
