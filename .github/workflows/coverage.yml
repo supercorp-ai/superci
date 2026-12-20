@@ -83,13 +83,14 @@ jobs:
   # again, and "100% coverage" passes at once. Trusted only when its workflows (.github) are its base's: the run that
   # vouches for the tree then ran with the base's own checks, not ones a pull request changed. Run by hand: in full.
   # Where `tested`, `prepare` and "100% coverage" run: the Mac while it has room, else GitHub's own runners
-  # (Supercorp CI's order). (`prepare` builds the x64 programs and the merge reads them: x64 labels.)
+  # (Supercorp CI's order). (`prepare` builds the programs for every target, read by parts on both architectures.)
   superci-tested:
     uses: ./.github/workflows/route.yml
     with:
       jobs: |
         tested: superci/arch=arm64/image=ubuntu26
-        prepare: superci/cpu=4
+        # (On arm64: x64 Rust on a Mac does not build its wasm yet.)
+        prepare: superci/arch=arm64/image=ubuntu26/cpu=4
         merge: superci/cpu=4
 
   tested:
