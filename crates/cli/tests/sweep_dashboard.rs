@@ -33,17 +33,33 @@ fn ask(b: &Board, method: &str, path: &str, fields: &[(&str, &str)]) -> (u16, St
     let port = base.rsplit(':').next().unwrap();
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).timeout_global(Some(std::time::Duration::from_secs(60))).build().into();
     let cookie = format!("superci_local_{port}={key}");
-    let get = || agent.get(&format!("{base}{path}")).header("cookie", &cookie).header("sec-fetch-site", "same-origin").call();
-    let answered = if method == "POST" {
-        let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
-        agent.post(&format!("{base}{path}")).header("cookie", &cookie).header("sec-fetch-site", "same-origin").header("content-type", "application/x-www-form-urlencoded").send(body)
-    } else {
-        // (A read a signal interrupted, asked again: Rosetta's x64 tests had "Interrupted system call" from a page,
-        // three times running at most so far.)
-        (1..10).fold(get(), |was, _| match was { Err(ureq::Error::Io(e)) if e.kind() == std::io::ErrorKind::Interrupted => get(), was => was })
-    };
+    if method != "POST" { return get(port, path, &cookie) }
+    let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
+    let answered = agent.post(&format!("{base}{path}")).header("cookie", &cookie).header("sec-fetch-site", "same-origin").header("content-type", "application/x-www-form-urlencoded").send(body);
     match answered {
         Ok(mut r) => (r.status().as_u16(), r.body_mut().read_to_string().unwrap_or_default()),
+        Err(e) => (0, e.to_string()),
+    }
+}
+
+/// A page asked for over a plain connection, its answer read to the end (the dashboard closes it): Rust's own reads go
+/// on where a signal interrupts them, as ureq's do not (Rosetta's x64 tests had "Interrupted system call" from pages
+/// time after time, with the other tests' dashboards starting and ending beside them).
+fn get(port: &str, path: &str, cookie: &str) -> (u16, String) {
+    use std::io::{Read, Write};
+    let asked = (|| {
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap()))?;
+        c.set_read_timeout(Some(std::time::Duration::from_secs(60)))?;
+        c.write_all(format!("GET {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\ncookie: {cookie}\r\nsec-fetch-site: same-origin\r\nconnection: close\r\n\r\n").as_bytes())?;
+        let mut all = vec![];
+        c.read_to_end(&mut all)?;
+        Ok::<_, std::io::Error>(String::from_utf8_lossy(&all).to_string())
+    })();
+    match asked {
+        Ok(all) => {
+            let (head, body) = all.split_once("\r\n\r\n").unwrap_or((&all, ""));
+            (head.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0), body.to_string())
+        }
         Err(e) => (0, e.to_string()),
     }
 }
