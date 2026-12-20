@@ -6226,6 +6226,7 @@ jobs:
             return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Run</h1></div><div class="cards">{}</div>"#, empty_state(&icon("play"), "Not among the latest runs", "The control plane keeps the latest jobs; this run's are not among them.", ""))
         };
         let (title, _) = run_names(&r);
+        let number = r["number"].as_u64().map(|n| format!(r#"<span class="run-no">#{n}</span>"#)).unwrap_or_default();
         let (kind, word) = run_state(&r);
         let ids: Vec<u64> = r["job_ids"].as_array().into_iter().flatten().filter_map(|i| i.as_u64()).collect();
         let mut its: Vec<serde_json::Value> = jobs.into_iter().filter(|j| j["repo"] == r["repo"] && j["run_id"] == r["id"] && j["job_id"].as_u64().is_some_and(|i| ids.contains(&i))
@@ -6261,7 +6262,7 @@ jobs:
         let crumb = format!(r#"<a class="crumb" href="/?p=runs">{}Runs</a>"#, superci_core::icons::icon("ArrowLeft", false));
         let copy = format!(r#"<button type="button" class="button secondary sm" onclick="var u=new URL(location.href);u.searchParams.delete('k');navigator.clipboard.writeText(u.href);this.lastChild.textContent='Copied'">{}<span>Copy link</span></button>"#, superci_core::icons::icon("LinkSimple", false));
         let stats = runs_view::stats(&[("Duration", r["duration_ms"].as_u64().map(span).unwrap_or_else(|| "—".into())), ("Last to finish", last), ("Machine time", span(machine_ms)), ("Est. cost", r["cost_usd"].as_f64().map(usd_fine).unwrap_or_else(|| "$0.00".into()))]);
-        format!(r#"{}<div class="bar crumbs">{crumb}<span class="pick-end">{at}{copy}</span></div><div class="title-line"><h1 class="page-title">{}</h1><span class="state-pill {}">{}{word}</span></div><div class="meta-line"><span>{host}{}</span>{branch}<span>{}{}</span>{again}</div>{stats}{artifacts}{}"#,
+        format!(r#"{}<div class="bar crumbs">{crumb}<span class="pick-end">{at}{copy}</span></div><div class="title-line"><h1 class="page-title">{}</h1>{number}<span class="state-pill {}">{}{word}</span></div><div class="meta-line"><span>{host}{}</span>{branch}<span>{}{}</span>{again}</div>{stats}{artifacts}{}"#,
             if going { r#"<div data-refresh="4"></div>"# } else { "" }, esc(&title), match kind { "good" => "good", "bad" => "bad", "accent" => "accent", _ => "" }, runs_view::state_icon(kind), esc(repo),
             superci_core::icons::icon("Clock", false), runs_view::clock(time_ms(&r["created_at"]), true), runs_view::run_jobs(&its))
     }
@@ -14146,7 +14147,11 @@ mod rest_tests {
         // A run still running.
         d.run_shown = ("acme/web".into(), "7".into(), String::new());
         let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [{ "job_id": 1, "run_id": 7, "repo": "acme/web", "state": "running", "at_ms": now_ms(), "name": "test" }] }));
-        assert!(d.run_page(Some(&v)).contains("Running"));
+        assert!(d.run_page(Some(&v)).contains("Running") && !d.run_page(Some(&v)).contains("run-no"));
+        // Its number at GitHub, where the control plane gave it: beside its name, on its page and in the runs list.
+        let numbered = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [{ "job_id": 1, "run_id": 7, "run_number": 9162, "repo": "acme/web", "state": "running", "at_ms": now_ms(), "name": "test", "workflow": "CI" }] }));
+        assert!(d.run_page(Some(&numbered)).contains(r#"<h1 class="page-title">CI</h1><span class="run-no">#9162</span>"#), "{}", d.run_page(Some(&numbered)));
+        assert!(runs_card(Some(&numbered), "").contains(r#"<strong>CI</strong><span class="run-no">#9162</span>"#) && !runs_card(Some(&v), "").contains("run-no"));
         // What a GitLab connection's newer version asks for.
         let old = PlaneView { version: Some("0.1.0".into()), ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "gitlab": { "url": "https://gitlab.com" } })) };
         assert!(!new_needs(&old, &[]).iter().any(|(cloud, _)| *cloud == "gitlab"), "GitLab's scopes are all from the first version");

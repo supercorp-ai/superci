@@ -148,9 +148,12 @@ pub fn runs(jobs: &[Value], now_ms: u64) -> Vec<Value> {
         let first = rows.iter().min_by_key(|j| (j["name"].as_str().is_some_and(|n| n.contains(" / ")), n(j, "at_ms"), n(j, "job_id"))).copied().unwrap_or(rows[0]);
         let link = if first["provider"] == "local" { String::new() } else if first["provider"] == "gitlab" { format!("{}/{}/-/pipelines/{}", first["gitlab_url"].as_str().unwrap_or("https://gitlab.com"), k.0, k.1) }
             else { format!("{}/{}/actions/runs/{}{}", first["github_web"].as_str().unwrap_or("https://github.com"), k.0, k.1, if k.2 > 1 { format!("/attempts/{}", k.2) } else { String::new() }) };
-        json!({ "id": k.1, "attempt": Some(k.2).filter(|a| *a > 0), "repo": k.0, "workflow": first["workflow"].as_str().filter(|w| !w.is_empty()), "workflow_name": first["workflow_name"].as_str().filter(|w| !w.is_empty()), "branch": first["branch"].as_str().filter(|b| !b.is_empty()),
+        let mut run = json!({ "id": k.1, "attempt": Some(k.2).filter(|a| *a > 0), "repo": k.0, "workflow": first["workflow"].as_str().filter(|w| !w.is_empty()), "workflow_name": first["workflow_name"].as_str().filter(|w| !w.is_empty()), "branch": first["branch"].as_str().filter(|b| !b.is_empty()),
             "code_host": first["provider"].as_str().filter(|p| !p.is_empty()).unwrap_or("github"), "status": status, "jobs": ids.len(), "job_ids": ids, "created_at": at(Some(first_at)),
-            "duration_ms": took, "cost_usd": Some(usd).filter(|c| *c > 0.0), "last": last, "link": link })
+            "duration_ms": took, "cost_usd": Some(usd).filter(|c| *c > 0.0), "last": last, "link": link });
+        // (Its number at GitHub, #N, where the control plane knows it: kept only then, as records before it had none.)
+        if let Some(number) = rows.iter().find_map(|j| n(j, "run_number")) { run["number"] = number.into() }
+        run
     }).collect();
     runs.sort_by(|a, b| b["created_at"].as_str().cmp(&a["created_at"].as_str()));
     runs
@@ -240,6 +243,8 @@ mod tests {
             job(5, 30, "done", Some("failure")), job(6, 30, "done", Some("cancelled")), job(7, 40, "done", Some("cancelled")), job(8, 50, "done", None), job(9, 0, "done", None)];
         for (i, j) in jobs.iter_mut().enumerate() { j["started_ms"] = (T + 100 + i as u64).into(); j["ended_ms"] = (T + 60_000 + i as u64 * 1_000).into() }
         jobs[3].as_object_mut().unwrap().remove("ended_ms");
+        // (Run 20's number at GitHub, on one of its jobs as the control plane gave it.)
+        jobs[3]["run_number"] = 9162.into();
         // A second attempt of run 10, on GitLab-hosted acme's own instance; a first attempt of a run from a computer
         // whose machine was taken back, which SuperCI starts again.
         let mut again = job(11, 10, "done", Some("success"));
@@ -257,6 +262,7 @@ mod tests {
         jobs.extend([again, gitlab, taken, taken_again, no_spot]);
         let runs = runs(&jobs, T + 120_000);
         let of = |id: u64, attempt: Option<u64>| runs.iter().find(|r| r["id"] == id && r["attempt"].as_u64() == attempt).cloned().unwrap_or_else(|| panic!("{id}: {runs:?}"));
+        assert!(of(20, None)["number"] == 9162 && of(10, None).get("number").is_none(), "a number where one is known, and no field where none is");
         assert_eq!(runs.len(), 9, "{runs:?}");
         let status = |id: u64| of(id, None)["status"].as_str().unwrap().to_string();
         assert_eq!([status(10), status(20), status(30), status(40), status(50), status(60), status(70), status(80)], ["passed", "running", "failed", "cancelled", "done", "passed", "running", "failed"]);

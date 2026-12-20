@@ -379,6 +379,12 @@ pub async fn run_status(http: &dyn Http, api: &str, token: &str, repo: &str, run
     Ok((status, conclusion, newer))
 }
 
+/// A workflow run's number in its repository (what GitHub shows as #N; a job's event does not carry it).
+pub async fn run_number(http: &dyn Http, api: &str, token: &str, repo: &str, run_id: u64) -> Result<u64> {
+    let v = gh(http, api, "GET", &format!("/repos/{repo}/actions/runs/{run_id}"), token, None).await?;
+    v["run_number"].as_u64().ok_or_else(|| "no run number".to_string())
+}
+
 /// Runs one job of a finished run again (and the jobs that depend on it), as a new attempt. Needs Actions: write;
 /// GitHub refuses while the run is still going.
 pub async fn rerun_job(http: &dyn Http, api: &str, token: &str, repo: &str, job_id: u64) -> Result<()> {

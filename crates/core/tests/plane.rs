@@ -4281,6 +4281,7 @@ fn no_gpu_allowance_is_said_at_once_even_when_spot_refuses_for_another_reason() 
 
 /// The fake clouds, with two jobs' logs: GitHub answers the first with where it is (to be fetched without the
 /// token), and has none for the second; GitLab gives a job's trace.
+thread_local!(static RUN_NUMBERS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 struct Logs(FakeClouds);
 #[async_trait(?Send)]
 impl Http for Logs {
@@ -4298,6 +4299,17 @@ impl Http for Logs {
                 Ok(Response::new(200, "text/plain", format!("{}Error: 3 tests failed\n", "a line of the build, forty characters\n".repeat(80))))
             }
             "https://api.github.com/repos/acme/app/actions/jobs/2/logs" => Ok(Response::new(404, "application/json", "{}")),
+            // A run's number (#9162), asked for once; a run GitHub no longer has: none.
+            "https://api.github.com/repos/acme/app/actions/runs/1" => {
+                assert_eq!(r.header("authorization"), Some("Bearer ghs_test"), "asked with the App's token for the run's repository");
+                RUN_NUMBERS_ASKED.with(|n| n.set(n.get() + 1));
+                Ok(Response::new(200, "application/json", serde_json::json!({ "id": 1, "run_number": 9162 }).to_string()))
+            }
+            "https://api.github.com/repos/acme/app/actions/runs/900" => { RUN_NUMBERS_ASKED.with(|n| n.set(n.get() + 1)); Ok(Response::new(404, "application/json", "{}")) }
+            u if u.starts_with("https://api.github.com/repos/acme/many/actions/runs/") => {
+                RUN_NUMBERS_ASKED.with(|n| n.set(n.get() + 1));
+                Ok(Response::new(200, "application/json", serde_json::json!({ "run_number": u.rsplit('/').next().unwrap().parse::<u64>().unwrap() - 3000 }).to_string()))
+            }
             "https://gitlab.example/api/v4/projects/380/jobs/1977/trace" => {
                 assert_eq!(r.header("private-token"), Some("glpat-test"));
                 Ok(Response::new(200, "text/plain", "$ make test\nok\n"))
@@ -4428,6 +4440,11 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     // Runs: each one's jobs, every one kept (before the run index is built, from every job); one not kept, none.
     let runs = list("/runs");
     assert_eq!((runs["runs"].clone(), ids(&runs).len(), runs["has_more"].as_bool()), (serde_json::json!([1]), 3, Some(false)), "{runs}");
+    // Each GitHub run's number on its jobs, asked for once and kept; a GitLab pipeline of the same id: none.
+    let number = |listed: &serde_json::Value, id: u64| listed["jobs"].as_array().unwrap().iter().find(|j| j["job_id"] == id).map(|j| j["run_number"].clone()).unwrap();
+    assert_eq!((number(&runs, 1), number(&runs, 2), number(&runs, 1977)), (9162.into(), 9162.into(), serde_json::Value::Null), "{runs}");
+    let asked = RUN_NUMBERS_ASKED.with(|n| n.get());
+    assert_eq!((asked, number(&list("/run?id=1"), 2), RUN_NUMBERS_ASKED.with(|n| n.get())), (1, 9162.into(), 1), "kept: not asked again");
     assert_eq!(ids(&list("/run?id=1")).len(), 3);
     assert!(ids(&list("/run?id=5")).is_empty());
     assert_eq!(list("/runs?filter=status:passed")["runs"], serde_json::json!([]), "none of its records holds");
@@ -4454,6 +4471,34 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
         for key in [format!("recent:{when:013}:{id}"), format!("runjob:900:{attempt}:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
     }
     let both = list("/runs");
+    // (Run 900, which GitHub no longer has: no number, asked again on the next listing.)
+    assert!(number(&both, 900).is_null() && number(&both, 2) == 9162);
+    let before = RUN_NUMBERS_ASKED.with(|n| n.get());
+    let _ = list("/runs?filter=attempt:2");
+    assert_eq!(RUN_NUMBERS_ASKED.with(|n| n.get()), before + 1);
+    // Twelve runs not numbered yet: ten asked for in a listing, the other two on the next. A GitHub job kept with no
+    // installation, and one whose App is gone: not asked for, no number.
+    let as_it_was = store.0.borrow().clone();
+    let many = at + 30_000;
+    for n in 0..12u64 {
+        let (id, run) = (3000 + n, 3000 + n);
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": "acme/many", "state": "done", "at_ms": many + n, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+        for key in [format!("recent:{:013}:{id}", many + n), format!("runjob:{run}:0:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
+    }
+    for (id, extra) in [(3100u64, serde_json::json!({ "installation_id": 0 })), (3101, serde_json::json!({ "installation_id": 42, "app_id": 999 }))] {
+        let mut j = serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/many", "state": "done", "at_ms": many - 1, "cloud": "aws", "seen_in_progress": true });
+        j.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        store.0.borrow_mut().insert(format!("job:{id}"), j.to_string());
+        for key in [format!("recent:{:013}:{id}", many - 1), format!("runjob:{id}:0:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
+    }
+    let numbered = |listed: &serde_json::Value| listed["jobs"].as_array().unwrap().iter().filter(|j| j["repo"] == "acme/many" && j["run_number"].is_u64()).count();
+    let before = RUN_NUMBERS_ASKED.with(|n| n.get());
+    let first = list("/runs?filter=repo:acme/many&limit=20");
+    assert_eq!((numbered(&first), RUN_NUMBERS_ASKED.with(|n| n.get()) - before), (10, 10), "{first}");
+    let next = list("/runs?filter=repo:acme/many&limit=20");
+    assert_eq!((numbered(&next), RUN_NUMBERS_ASKED.with(|n| n.get()) - before), (12, 12), "{next}");
+    assert!(number(&next, 3100).is_null() && number(&next, 3101).is_null() && number(&next, 3011) == 11);
+    *store.0.borrow_mut() = as_it_was;
     assert_eq!((both["runs"].clone(), ids(&both).iter().filter(|id| [900, 901].contains(*id)).count()), (serde_json::json!([1, 900]), 2), "{both}");
     assert_eq!(list("/runs?filter=attempt:2")["runs"], serde_json::json!([900]));
     let first = list("/runs?limit=1");

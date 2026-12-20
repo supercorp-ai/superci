@@ -710,6 +710,9 @@ const INDEXED: &str = "indexed";
 /// the `recent:` index would be read by listing all of it on a store that cannot read the last few of a kind (a
 /// Modal Dict, a Durable Object's storage), ninety days of jobs at every status. As many as the most read at once
 /// (cancelling a GitHub run looks among the newest 200).
+/// How many GitHub runs' numbers a listing asks GitHub for at most, one after another (the rest on the next listing;
+/// each kept once known).
+const RUN_NUMBERS_ASKED: usize = 10;
 const NEWEST: &str = "newest";
 const NEWEST_KEPT: usize = 200;
 /// Set once the runs of jobs counted before runs were are counted (`recount_runs`).
@@ -2906,7 +2909,35 @@ impl<'a> ControlPlane<'a> {
     async fn run_kept(&self, url: &url::Url) -> Result<Response> {
         let Some(id) = url.query_pairs().find(|(k, _)| k == "id").and_then(|(_, v)| v.parse::<u64>().ok()).filter(|r| *r > 0) else { return Ok(Response::text(400, "which run?")) };
         let unindexed = self.runs_unindexed().await?;
-        Ok(Response::json(&serde_json::json!({ "jobs": self.run_jobs(id, &unindexed).await? })))
+        let mut jobs = self.run_jobs(id, &unindexed).await?;
+        self.numbered(&mut jobs).await;
+        Ok(Response::json(&serde_json::json!({ "jobs": jobs })))
+    }
+
+    /// GitHub runs' numbers (#N) on their jobs, as `run_number`: each asked of GitHub once, with its App's token for
+    /// its repository, and kept as long as its jobs; a few a listing (`RUN_NUMBERS_ASKED`), the others on the next. GitLab's, a computer's and one GitHub does not answer for: none, and the jobs are as they were.
+    async fn numbered(&self, jobs: &mut [serde_json::Value]) {
+        // (A run by its repository and id: a GitLab pipeline's id may be a GitHub run's.)
+        let github = |j: &serde_json::Value| j["provider"].as_str().unwrap_or_default().is_empty();
+        let run_of = |j: &serde_json::Value| Some((j["repo"].as_str()?.to_string(), j["run_id"].as_u64().filter(|r| *r > 0)?)).filter(|_| github(j));
+        let mut runs: Vec<((String, u64), Job)> = vec![];
+        for j in jobs.iter() {
+            let Some(run) = run_of(j) else { continue };
+            if runs.iter().any(|(r, _)| *r == run) { continue }
+            if let Ok(job) = serde_json::from_value::<Job>(j.clone()) { if job.installation_id > 0 { runs.push((run, job)) } }
+        }
+        if runs.is_empty() { return }
+        let key = |(repo, run): &(String, u64)| format!("runnum:{repo}:{run}");
+        let kept = self.store.get_many(&runs.iter().map(|(r, _)| key(r)).collect::<Vec<_>>()).await.unwrap_or_default();
+        let mut known: std::collections::HashMap<(String, u64), u64> = runs.iter().zip(kept).filter_map(|((r, _), n)| Some((r.clone(), n?.parse().ok()?))).collect();
+        let asked: Vec<&((String, u64), Job)> = runs.iter().filter(|(r, _)| !known.contains_key(r)).take(RUN_NUMBERS_ASKED).collect();
+        for (run, job) in asked {
+            let Some((app, token)) = self.github_for(job).await else { continue };
+            let Ok(n) = github::run_number(self.http, &app.api(), &token, &run.0, run.1).await else { continue };
+            let _ = self.store.put_until(&key(run), n.to_string(), job.at_ms + JOB_KEPT_MS).await;
+            known.insert(run.clone(), n);
+        }
+        for j in jobs.iter_mut() { if let Some(n) = run_of(j).and_then(|r| known.get(&r).copied()) { j["run_number"] = n.into() } }
     }
 
     /// `GET /runs?filter=&limit=&after=`: the runs a filter holds (see `records::RUN_FIELDS`: each attempt a run of
@@ -2971,7 +3002,8 @@ impl<'a> ControlPlane<'a> {
         // given yet began there or before, and the next page reads on below it.
         let next = if !more { serde_json::Value::Null } else if placed_runs.len() == limit { placed_runs.last().map(|m| m.1).into() }
             else { match met.iter().filter(|m| m.0 > position && below.is_none_or(|b| (m.0, m.1) < b)).min_by_key(|m| (m.0, m.1)) { Some(m) => m.1.into(), None => format!("{position}:{last}").into() } };
-        let jobs: Vec<&serde_json::Value> = placed_runs.iter().flat_map(|m| m.3.iter()).collect();
+        let mut jobs: Vec<serde_json::Value> = placed_runs.iter().flat_map(|m| m.3.iter().cloned()).collect();
+        self.numbered(&mut jobs).await;
         Ok(Response::json(&serde_json::json!({ "jobs": jobs, "runs": placed_runs.iter().map(|m| m.1).collect::<Vec<_>>(), "has_more": more, "next": next })))
     }
 
@@ -3102,7 +3134,9 @@ impl<'a> ControlPlane<'a> {
         let (queue_month, queue_today) = (by_name_now(queue_month, &queues), by_name_now(queue_today, &queues));
         // What jobs used over a day, a week and 30 days, beside what the code host's runners would have charged.
         let usage: serde_json::Map<String, serde_json::Value> = USAGE_PERIODS.iter().map(|(name, step, steps)| (name.to_string(), usage_of(&hours, now, *step, *steps))).collect();
-        let with_machines = self.shown(&jobs).await;
+        let mut with_machines = self.shown(&jobs).await;
+        // (Each GitHub run's number, #N: kept once known, so asked of GitHub once a run.)
+        self.numbered(&mut with_machines).await;
         Ok(Response::json(&serde_json::json!({
             "plane": self.config.plane_id, "label": self.config.label, "labels": self.config.labels(), "name": self.config.name(),
             "app": self.config.app.as_ref().map(|a| serde_json::json!({ "id": a.id, "slug": self.app_slug(a), "owner": a.owner, "org": a.owner_is_org, "host": a.host })),

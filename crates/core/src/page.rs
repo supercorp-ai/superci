@@ -1064,6 +1064,8 @@ svg.ph{stroke:none!important}.button svg.ph{fill:currentColor!important}
 .rels-none{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 8px;color:var(--muted);font-size:13.5px}.rels-none[hidden]{display:none}
 .chg-page .sec-tools{flex-wrap:wrap;justify-content:flex-end}
 @media (max-width:640px){.rel>summary .rel-tags{display:none}.rel-grants{padding:0 14px 12px 30px}}
+/* A run's number at GitHub (#N): beside its name, quieter. */
+.run-no{color:var(--muted);font-weight:450;font-variant-numeric:tabular-nums;margin-left:6px;white-space:nowrap}.title-line .run-no{font-size:22px;margin-left:0}
 /* A dialog is never wider than itself: its column holds to its width, its buttons wrap, a long name breaks. */
 .dlg-body{grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}.dlg-foot{flex-wrap:wrap}
 /* On a phone every control is at least 24 px each way, as WCAG 2.5.8 asks of a tap target. */
