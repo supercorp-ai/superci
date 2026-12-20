@@ -89,7 +89,7 @@ fn a_second_modal_workspace_gets_a_runner_of_its_own_word_kept_through_deleting_
     // The dashboard: its row, under its word, with Modal's logo and its workspace; nothing left to add.
     let (mut child, link) = common::dashboard(&home);
     let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=routing&fragment=1").1) }).find(|p| p.contains("modal-acme-two")).unwrap_or_default();
-    assert!(page.contains("Sandboxes in the Modal workspace acme-two"), "{page}");
+    assert!(page.contains("Sandboxes · in the Modal workspace acme-two"), "{page}");
     // Its limit on its page under Providers.
     let settings = words(&part(&link, "/?p=provider&id=modal-acme-two&fragment=1").1);
     assert!(settings.contains("jobs go to the providers of other accounts") && settings.contains("Spending limit"), "{settings}");
@@ -1067,7 +1067,7 @@ fn a_second_cloudflare_accounts_refusals_are_each_said() {
     let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=providers&fragment=1").1) }).find(|p| p.contains("Cloudflare account Initech")).unwrap_or_default();
     assert!(page.contains("Cloudflare account Initech") && !page.contains("Cloudflare account Globex"), "{page}");
     let runners = words(&part(&link, "/?p=routing&fragment=1").1);
-    assert!(runners.contains("cf-globex") && runners.contains("Containers sized per job, in a Cloudflare account of its own"), "{runners}");
+    assert!(runners.contains("cf-globex") && runners.contains("Containers sized per job · in a Cloudflare account of its own"), "{runners}");
     let _ = child.kill();
     // Deleted, a job's word kept; added again it comes back as it was, under its own account.
     served.aws.fail("/workers/scripts/superci-runners", 200, r#"{"result":null,"success":true,"errors":[],"messages":[]}"#, None);
