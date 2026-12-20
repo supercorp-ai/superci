@@ -1,1 +1,38 @@
-{}
+{
+  "plane · * · calls to GET https://api.github.<random>": {
+    "was": "*",
+    "now": "*",
+    "why": "Run numbers (#N on runs and jobs): each GitHub run's number asked of GitHub once, with the App's token for its repository, then kept as long as its jobs; ten a listing at most; none asked for a minute after GitHub did not answer. One more read in each scenario that lists jobs.",
+    "users": "none: a read of GitHub's own run, with the Actions: read the App has; nothing changes in GitHub"
+  },
+  "plane · * · calls to GET https://api.github.<random> · * · aws": {
+    "was": null,
+    "now": null,
+    "why": "The run number read (see plane · * · calls to GET https://api.github.<random>): sent to GitHub, not AWS.",
+    "users": "none: a read of GitHub's own run"
+  },
+  "plane · * · calls to GET https://api.github.<random> · * · body": {
+    "was": null,
+    "now": "",
+    "why": "The run number read (see plane · * · calls to GET https://api.github.<random>): a GET, with no body.",
+    "users": "none: a read of GitHub's own run"
+  },
+  "plane · github down · calls to POST https://api.github.<random>": {
+    "was": 18,
+    "now": 19,
+    "why": "With GitHub not answering, the run number read first asks for the App's token for the run's repository, once: it fails, and no run number is asked for a minute (runnum-wait).",
+    "users": "none: one more token request while GitHub is down, then a minute's pause"
+  },
+  "plane · github down · calls to POST https://api.github.<random> · 18 · aws": {
+    "was": null,
+    "now": null,
+    "why": "The token request for the run number read (see plane · github down · calls to POST https://api.github.<random>): sent to GitHub, not AWS.",
+    "users": "none: one more token request while GitHub is down"
+  },
+  "plane · github down · calls to POST https://api.github.<random> · 18 · body": {
+    "was": null,
+    "now": {},
+    "why": "The token request for the run number read (see plane · github down · calls to POST https://api.github.<random>): an empty body, as each token request has.",
+    "users": "none: one more token request while GitHub is down"
+  }
+}

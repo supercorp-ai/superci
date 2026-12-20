@@ -4307,6 +4307,8 @@ impl Http for Logs {
                 Ok(Response::new(200, "application/json", serde_json::json!({ "id": 1, "run_number": 9162 }).to_string()))
             }
             "https://api.github.com/repos/acme/app/actions/runs/900" => { RUN_NUMBERS_ASKED.with(|n| n.set(n.get() + 1)); Ok(Response::new(404, "application/json", "{}")) }
+            // (GitHub not answering for one.)
+            "https://api.github.com/repos/acme/app/actions/runs/950" => { RUN_NUMBERS_ASKED.with(|n| n.set(n.get() + 1)); Ok(Response::new(503, "application/json", "{}")) }
             u if u.starts_with("https://api.github.com/repos/acme/many/actions/runs/") => {
                 RUN_NUMBERS_ASKED.with(|n| n.set(n.get() + 1));
                 Ok(Response::new(200, "application/json", serde_json::json!({ "run_number": u.rsplit('/').next().unwrap().parse::<u64>().unwrap() - 3000 }).to_string()))
@@ -4508,6 +4510,21 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     let next = list("/runs?filter=repo:acme/many&limit=20");
     assert_eq!((numbered(&next), RUN_NUMBERS_ASKED.with(|n| n.get()) - before), (12, 12), "{next}");
     assert!(number(&next, 3100).is_null() && number(&next, 3101).is_null() && number(&next, 3011) == 11);
+    // GitHub not answering for a run: no more asked for a minute (the next listing asks nothing), then asked again.
+    for (id, run, repo, when) in [(950u64, 950u64, "acme/app", many + 100), (3050, 3050, "acme/many", many + 50)] {
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": repo, "state": "done", "at_ms": when, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+        for key in [format!("recent:{when:013}:{id}"), format!("runjob:{run}:0:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
+    }
+    let before = RUN_NUMBERS_ASKED.with(|n| n.get());
+    let down = list("/runs?limit=40");
+    assert_eq!((RUN_NUMBERS_ASKED.with(|n| n.get()) - before, number(&down, 950).is_null(), number(&down, 3050).is_null()), (1, true, true), "{down}");
+    assert_eq!(store.0.borrow().get("runnum-wait").cloned(), Some((1_790_000_000_000u64 + 60_000).to_string()));
+    let _ = list("/runs?limit=40");
+    assert_eq!(RUN_NUMBERS_ASKED.with(|n| n.get()) - before, 1, "waiting: none asked");
+    store.0.borrow_mut().insert("runnum-wait".into(), (1_790_000_000_000u64 - 1).to_string());
+    for key in ["job:950".to_string(), format!("recent:{:013}:950", many + 100), "runjob:950:0:950".to_string()] { store.0.borrow_mut().remove(&key); }
+    let again = list("/runs?limit=40");
+    assert_eq!((RUN_NUMBERS_ASKED.with(|n| n.get()) - before, number(&again, 3050)), (3, 50.into()), "a minute on: asked again (and run 900, which GitHub no longer has)");
     // Each repository's workflow files, as GitHub lists them on its default branch (its own, turned on), kept an hour;
     // one GitHub does not answer for: said, and asked again next time. None without a key that reads.
     let files = list("/workflows");

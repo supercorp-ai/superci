@@ -21054,6 +21054,7 @@ fn every_page_and_dialog_holds_together_at(width: u32, height: u32) {
     let shots = std::env::var_os("SUPERCI_SHOTS").map(std::path::PathBuf::from);
     if let Some(dir) = &shots { std::fs::create_dir_all(dir).unwrap() }
     let mut found = vec![];
+    let mut shot_dialogs = std::collections::HashSet::new();
     for look in ["light", "dark"] {
         b.call("Emulation.setEmulatedMedia", serde_json::json!({ "features": [{ "name": "prefers-color-scheme", "value": look }, { "name": "prefers-reduced-motion", "value": "reduce" }] })).unwrap();
         b.goto(&link);
@@ -21068,6 +21069,15 @@ fn every_page_and_dialog_holds_together_at(width: u32, height: u32) {
             if let Some(dir) = &shots {
                 let name: String = page.trim_start_matches("/?").chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).take(60).collect();
                 b.screenshot(&dir.join(format!("{name}-{look}-{width}.png")));
+                // Each dialog too, once (the same one on many pages is drawn the same), open as a person opens it.
+                let ids = b.eval("[...document.querySelectorAll('dialog[id]')].map(d => d.id)");
+                for id in ids.as_array().into_iter().flatten().filter_map(|v| v.as_str()) {
+                    if !shot_dialogs.insert(format!("{look}{id}")) { continue }
+                    if b.eval(&format!("(() => {{ try {{ document.getElementById({}).showModal(); return true }} catch (e) {{ return false }} }})()", serde_json::json!(id))) != serde_json::json!(true) { continue }
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    b.screenshot(&dir.join(format!("dialog-{id}-{look}-{width}.png")));
+                    b.eval(&format!("document.getElementById({}).close()", serde_json::json!(id)));
+                }
             }
         }
     }

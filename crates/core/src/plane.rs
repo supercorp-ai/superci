@@ -713,6 +713,9 @@ const INDEXED: &str = "indexed";
 /// How many GitHub runs' numbers a listing asks GitHub for at most, one after another (the rest on the next listing;
 /// each kept once known).
 const RUN_NUMBERS_ASKED: usize = 10;
+/// After GitHub did not answer for a run's number (or its App's token), none asked for this long: a listing while
+/// GitHub is down costs it nothing more (`runnum-wait`, the time asking may start again).
+const RUN_NUMBERS_WAIT_MS: u64 = 60_000;
 /// The most repositories whose workflow files `GET /workflows` lists (the newest jobs' first), and how long each
 /// one's list is kept before GitHub is asked again.
 const WORKFLOW_REPOS: usize = 10;
@@ -2935,10 +2938,20 @@ impl<'a> ControlPlane<'a> {
         let key = |(repo, run): &(String, u64)| format!("runnum:{repo}:{run}");
         let kept = self.store.get_many(&runs.iter().map(|(r, _)| key(r)).collect::<Vec<_>>()).await.unwrap_or_default();
         let mut known: std::collections::HashMap<(String, u64), u64> = runs.iter().zip(kept).filter_map(|((r, _), n)| Some((r.clone(), n?.parse().ok()?))).collect();
-        let asked: Vec<&((String, u64), Job)> = runs.iter().filter(|(r, _)| !known.contains_key(r)).take(RUN_NUMBERS_ASKED).collect();
+        let now = self.clock.now_ms();
+        let waiting = self.store.get("runnum-wait").await.ok().flatten().and_then(|t| t.parse::<u64>().ok()).is_some_and(|until| now < until);
+        let asked: Vec<&((String, u64), Job)> = if waiting { vec![] } else { runs.iter().filter(|(r, _)| !known.contains_key(r)).take(RUN_NUMBERS_ASKED).collect() };
         for (run, job) in asked {
-            let Some((app, token)) = self.github_for(job).await else { continue };
-            let Ok(n) = github::run_number(self.http, &app.api(), &token, &run.0, run.1).await else { continue };
+            // (A run GitHub no longer has: none, the others asked for. GitHub not answering, or its App's token not
+            // given: the rest wait, a minute, see `RUN_NUMBERS_WAIT_MS`.)
+            // (A job whose App is gone from here: none, as for a run GitHub no longer has.)
+            let Some(app) = self.app_of(job) else { continue };
+            let got = match self.installation_token(app, job.installation_id).await { Ok(token) => github::run_number(self.http, &app.api(), &token, &run.0, run.1).await, Err(e) => Err(e) };
+            let n = match got {
+                Ok(n) => n,
+                Err(e) if e.contains(": 404 ") => continue,
+                Err(_) => { let _ = self.store.put("runnum-wait", (now + RUN_NUMBERS_WAIT_MS).to_string()).await; break }
+            };
             let _ = self.store.put_until(&key(run), n.to_string(), job.at_ms + JOB_KEPT_MS).await;
             known.insert(run.clone(), n);
         }
