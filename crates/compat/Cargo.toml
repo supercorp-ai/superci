@@ -8,10 +8,11 @@ publish = false
 
 # (The last release's own core, from crates.io, beside this one: what each makes of the same labels and workflows is
 # compared, and a difference fails unless `intended.json` says it is meant, and why. Moved to each release as it is
-# made: `released` here.)
+# made: `released` here, `released/`'s Modal programs (`scripts/released-cli.sh --programs`) and what its dashboard
+# offered, `released/dashboard.txt` (see crates/cli/tests/released_surface.rs).)
 [dependencies]
 superci-core = { path = "../core" }
-released = { package = "superci-core", version = "=0.25.3" }
+released = { package = "superci-core", version = "=0.26.0" }
 serde_json.workspace = true
 
 [dev-dependencies]

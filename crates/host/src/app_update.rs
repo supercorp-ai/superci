@@ -11,7 +11,6 @@ use std::{
     process::Command,
 };
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 const REQUIREMENT: &str = r#"=anchor apple generic and identifier "dev.superci.mac" and certificate leaf[subject.OU] = "BUBFP6C3V8""#;
 
 pub struct Installation {
@@ -55,6 +54,43 @@ fn swap(a: &Path, b: &Path) -> Result<(), String> {
     }
 }
 
+/// Whether the app is not to be updated: `no-app-updates` in SuperCI's folder, unless the app asked for one update
+/// anyway (`app-update-once`, its Update Now; taken away once tried).
+pub fn opted_out(data: &Path) -> bool {
+    data.join("no-app-updates").exists() && !asked_once(data)
+}
+
+/// Whether the app asked for one update though updates are off (`app-update-once`).
+pub fn asked_once(data: &Path) -> bool {
+    data.join("app-update-once").exists()
+}
+
+/// Updates the app to `target` on a thread of its own, when this computer's host may (the app in one place, not opted
+/// out). The app's Update Now (`app-update-once`) is taken away once tried, whatever came of it, so it is tried once.
+pub fn attempt(exe: &Path, folder: &Path, home: &Path, applications: &Path, target: &str) -> Option<std::thread::JoinHandle<()>> {
+    let data = home.join(".superci");
+    let once = asked_once(&data);
+    let done = move || {
+        if once {
+            let _ = fs::remove_file(data.join("app-update-once"));
+        }
+    };
+    let Some(app) = Installation::find_in(exe, folder, home, applications) else {
+        if once {
+            println!("SuperCI for Mac cannot update itself here (not in Applications, or installed twice).");
+        }
+        done();
+        return None;
+    };
+    let target = target.to_owned();
+    Some(std::thread::spawn(move || {
+        if let Err(e) = app.update_to(&target) {
+            println!("SuperCI for Mac could not update: {e}")
+        }
+        done();
+    }))
+}
+
 impl Installation {
     pub fn find(exe: &Path, folder: &Path) -> Option<Self> {
         let home = PathBuf::from(std::env::var_os("HOME")?);
@@ -66,7 +102,7 @@ impl Installation {
         if exe != data.join("bin/superci-host")
             || !crate::service::serves(home, folder)
             || unsafe { libc::getuid() } == 0
-            || data.join("no-app-updates").exists()
+            || opted_out(&data)
         {
             return None;
         }
@@ -117,10 +153,6 @@ impl Installation {
         Ok(())
     }
 
-    pub fn update(&self) -> Result<(), String> {
-        self.update_to(VERSION)
-    }
-
     fn update_to(&self, target: &str) -> Result<(), String> {
         if version(&self.app).as_deref() == Some(target) || !trusted(&self.app) {
             return Ok(());
@@ -143,7 +175,7 @@ impl Installation {
             {
                 return Err("could not unpack SuperCI for Mac".into());
             }
-            if self.data.join("no-app-updates").exists() {
+            if opted_out(&self.data) {
                 return Ok(());
             }
             self.install(&stage.join("SuperCI.app"), target)
@@ -171,6 +203,39 @@ impl Installation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn home(name: &str) -> PathBuf {
+        let home = std::env::temp_dir().join(format!("superci-app-update-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join(".superci")).unwrap();
+        home
+    }
+
+    #[test]
+    fn update_now_goes_past_the_opt_out_once() {
+        let data = home("once").join(".superci");
+        assert!(!opted_out(&data) && !asked_once(&data));
+        fs::write(data.join("no-app-updates"), "").unwrap();
+        assert!(opted_out(&data));
+        fs::write(data.join("app-update-once"), "").unwrap();
+        assert!(!opted_out(&data) && asked_once(&data));
+        fs::remove_dir_all(data.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn update_now_is_taken_away_when_this_host_cannot_update_the_app() {
+        // (No host program of its own here, so no app it may update: Update Now is said and taken away, not kept.)
+        let home = home("cannot");
+        let data = home.join(".superci");
+        let exe = data.join("bin/superci-host");
+        fs::write(data.join("no-app-updates"), "").unwrap();
+        fs::write(data.join("app-update-once"), "").unwrap();
+        assert!(attempt(&exe, &data.join("host"), &home, &home.join("Applications"), "0.25.3").is_none());
+        assert!(!asked_once(&data));
+        assert!(opted_out(&data), "the opt-out stays");
+        assert!(attempt(&exe, &data.join("host"), &home, &home.join("Applications"), "0.25.3").is_none());
+        fs::remove_dir_all(home).unwrap();
+    }
     #[test]
     fn signed_mac_upgrade_and_rollback() {
         let Some(root) = std::env::var_os("SUPERCI_SIGNED_APP_FIXTURES") else {
@@ -246,5 +311,13 @@ mod tests {
         installed.rollback("0.23.6", "0.23.5").unwrap();
         assert_eq!(version(&installed.app).as_deref(), Some("0.23.5"));
         assert_eq!(version(&installed.backup()).as_deref(), Some("0.23.6"));
+
+        // Update Now, with updates off: one update goes through, then the opt-out holds again.
+        fs::write(installed.data.join("no-app-updates"), "").unwrap();
+        assert!(attempt(&exe, &folder, &home, &apps, "0.23.6").is_none());
+        fs::write(installed.data.join("app-update-once"), "").unwrap();
+        attempt(&exe, &folder, &home, &apps, "0.23.6").unwrap().join().unwrap();
+        assert_eq!(version(&installed.app).as_deref(), Some("0.23.6"));
+        assert!(!asked_once(&installed.data) && opted_out(&installed.data));
     }
 }

@@ -187,6 +187,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown
+      # (Those targets for the rustc twin on a Mac's x64 job VM: see the action.)
+      - uses: ./.github/actions/rust-targets
       # On a computer, keep native dependencies in its own cache. Otherwise a cold VM can
       # spend longer downloading GitHub's target directory than compiling from scratch.
       - &cache-location
@@ -211,6 +213,8 @@ jobs:
         if: steps.programs.outputs.cache-hit == 'true'
         run: for p in $PROGRAMS; do [ ! -e "$p" ] || find "$p" -exec touch {} +; done
       # (No cache of Zig's own: one of 250 MB a run filled the repository's cache, and the Rust cache was evicted.)
+      # (A tool cache the runner can keep it in, on a computer's job VM: see the action.)
+      - uses: ./.github/actions/tool-cache
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
@@ -296,6 +300,8 @@ jobs:
       # program older than what it is built from.)
       - name: Extract the programs
         run: tar -m -xf test-programs.tar && rm test-programs.tar
+      # (A tool cache the runner can keep it in, on a computer's job VM: see the action.)
+      - uses: ./.github/actions/tool-cache
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0
@@ -484,6 +490,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - *cache-location
       - *rust-cache
+      # (A tool cache the runner can keep it in, on a computer's job VM: see the action.)
+      - uses: ./.github/actions/tool-cache
       - uses: actions/setup-go@v6
         with:
           go-version-file: crates/layers/conformance/go.mod

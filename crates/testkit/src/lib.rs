@@ -413,6 +413,10 @@ fn answer(plane: &ControlPlane, base: &str, stream: TcpStream, old: Option<Strin
         let (status, said): (u16, &[u8]) = if keyed { (403, b"This key reads (a run key also starts runs from a computer): what was asked needs a device's key, from the SuperCI dashboard's computer") } else { (404, b"Not found") };
         return write(stream, status, &[("content-type".into(), "text/plain".into())], said);
     }
+    // (One from before 0.27.0 does not list workflow files: it answers as to any route it does not have.)
+    if method == "GET" && before("0.27.0") && target.split('?').next() == Some("/workflows") {
+        return write(stream, 404, &[("content-type".into(), "text/plain".into())], b"Not found");
+    }
     let mut req = Request::new(&method, &format!("{base}{target}")).with_body(body);
     for (k, v) in headers { req = req.with_header(&k, &v) }
     let res = block_on(plane.handle(req));

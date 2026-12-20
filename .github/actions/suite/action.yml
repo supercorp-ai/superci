@@ -5,9 +5,6 @@ description: >
   wrangler for the Workers' tests, the kernel's EROFS and mkfs.erofs for the layer store's, Go for containerd's suites.
 
 inputs:
-  programs:
-    description: The cache key the prepare job kept the programs under
-    required: true
   rust-cache:
     description: The Rust cache's shared key
     required: true
@@ -22,6 +19,8 @@ runs:
       with:
         components: llvm-tools-preview
         targets: wasm32-unknown-unknown
+    # (That target for the rustc twin on a Mac's x64 job VM: see the action.)
+    - uses: ./.github/actions/rust-targets
     - id: location
       shell: bash
       run: |
@@ -32,21 +31,13 @@ runs:
         shared-key: ${{ inputs.rust-cache }}
         save-if: ${{ inputs.save-rust-cache == 'true' }}
     # (After the Rust cache: restoring it takes away what else is in its target folder.)
-    - uses: actions/cache/restore@v4
+    # (The programs, as prepare handed them to the run: see Coverage.)
+    - uses: actions/download-artifact@v4
       with:
-        path: |
-          crates/plane-cloudflare/build
-          crates/runners-cloudflare/build
-          crates/plane-aws/build
-          crates/plane-modal/build
-          target/x86_64-unknown-linux-musl/release/superci-cache
-          target/x86_64-unknown-linux-musl/release/superci-layers
-          target/aarch64-unknown-linux-musl/release/superci-cache
-          target/aarch64-unknown-linux-musl/release/superci-layers
-          target/x86_64-pc-windows-gnu/release/superci-cache.exe
-          target/vm
-        key: ${{ inputs.programs }}
-        fail-on-cache-miss: true
+        name: programs
+    - name: The programs unpacked
+      shell: bash
+      run: tar -m -xf programs.tar && rm programs.tar
     # (The Cloudflare Workers' tests, measured: each Worker built again from supercov's copy of its source, with
     # worker-build, and run by the wrangler on PATH, which supercov reads it through.)
     - name: GitHub CLI for Worker tools on Slim
@@ -86,6 +77,8 @@ runs:
     # (The layer store's tests make EROFS files as the converter does, and serve them as root; containerd's own suites
     # are run against it with Go. No cache of its own: its restore once hung a part for its whole hour, and a step here
     # can have no timeout; the suites' modules are fetched as they are needed.)
+    # (A tool cache the runner can keep a Go in: see the action.)
+    - uses: ./.github/actions/tool-cache
     - uses: actions/setup-go@v6
       with:
         go-version-file: crates/layers/conformance/go.mod

@@ -68,7 +68,11 @@ pub fn estimates(got: &Value) -> Vec<Value> {
         if e["fits"] == false { said.push(format!("too little memory: it needs about {:.0} GB", e["needs_gb"].as_f64().unwrap_or(0.0).ceil())) }
         if let Some([f, all]) = e["failed"].as_array().map(|a| [a[0].as_u64().unwrap_or(0), a[1].as_u64().unwrap_or(0)]) { if f > 0 { said.push(format!("failed {f} of {all} here")) } }
         said.push(e["why"].as_str().unwrap_or_default().to_string());
-        json!({ "row": e["row"], "name": format!("{} · {} CPU", e["name"].as_str().unwrap_or_default(), e["cpu"]), "text": said.join(" · "), "sure": e["sure"] })
+        // (With its figures as they are, for the job page's placement card: when it would be over, from now, and
+        // what it would cost.)
+        let finish = e["run_ms"].as_u64().map(|r| r + e["start_ms"].as_u64().unwrap_or(0));
+        json!({ "row": e["row"], "cpu": e["cpu"], "name": format!("{} · {} CPU", e["name"].as_str().unwrap_or_default(), e["cpu"]), "text": said.join(" · "), "sure": e["sure"],
+            "finish_ms": finish, "start_ms": e["start_ms"], "run_ms": e["run_ms"], "usd": e["usd"], "usd_per_minute": e["usd_per_minute"], "fits": e["fits"] })
     }).collect()
 }
 
@@ -373,6 +377,9 @@ mod tests {
             { "row": "aws", "name": "AWS", "cpu": 2, "run_ms": 90_000, "low_ms": 60_000, "high_ms": 120_000, "sure": "high", "failed": [0, 4], "why": "4 runs here" }] });
         let said: Vec<String> = super::estimates(&ranged).iter().map(|e| e["text"].as_str().unwrap().to_string()).collect();
         assert_eq!(said, ["1m 30s (1m 00s–2m 00s) · failed 1 of 4 here · 3 runs here", "1m 30s · 4 runs here"]);
+        // (When it would be over: its start, then its run; one starting at once, its run.)
+        let finish = serde_json::json!({ "estimates": [{ "row": "aws", "name": "AWS", "cpu": 2, "run_ms": 90_000, "start_ms": 5_000, "sure": "high", "why": "" }, { "row": "aws", "name": "AWS", "cpu": 2, "run_ms": 90_000, "sure": "high", "why": "" }] });
+        assert_eq!(super::estimates(&finish).iter().map(|e| e["finish_ms"].clone()).collect::<Vec<_>>(), [95_000, 90_000]);
     }
 
     /// A job with background steps, waits and a parallel group, shaped by the message GitHub handed its runner (as

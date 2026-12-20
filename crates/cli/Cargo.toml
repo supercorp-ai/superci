@@ -40,6 +40,10 @@ tonic-prost = "0.14"
 prost = "0.14"
 tokio = { version = "1", features = ["rt"] }
 
+[target.'cfg(unix)'.dependencies]
+# (A debug build's check that the test which started it is still there: `kill(pid, 0)`, no child process.)
+libc = "0.2"
+
 [dev-dependencies]
 superci-testkit = { path = "../testkit" }
 libc = "0.2"

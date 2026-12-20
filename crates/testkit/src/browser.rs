@@ -139,7 +139,9 @@ impl Browser {
 
     /// Types `text` into the field `selector` names, what was there before taken out first.
     pub fn fill(&mut self, selector: &str, text: &str) {
-        self.eval(&format!("(() => {{ const e = document.querySelector({}); e.focus(); e.select && e.select(); }})()", json!(selector)));
+        // (Focused before typing: a field in a section still opening takes focus only once it is shown.)
+        let focus = format!("(() => {{ const e = document.querySelector({}); if (!e) return false; e.focus(); e.select && e.select(); return document.activeElement === e; }})()", json!(selector));
+        self.wait_within(&focus, Duration::from_secs(5));
         self.call("Input.dispatchKeyEvent", json!({ "type": "keyDown", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8 })).unwrap();
         self.call("Input.dispatchKeyEvent", json!({ "type": "keyUp", "key": "Backspace", "code": "Backspace", "windowsVirtualKeyCode": 8 })).unwrap();
         self.call("Input.insertText", json!({ "text": text })).unwrap();
@@ -148,6 +150,9 @@ impl Browser {
     /// The page as a PNG, at full size (for a person to look at).
     pub fn screenshot(&mut self, path: &std::path::Path) {
         let shot = self.call("Page.captureScreenshot", json!({ "format": "png", "captureBeyondViewport": false })).unwrap();
+        // (Its folder made here: a test may be the first in its part to keep a picture there. A picture's path is a
+        // file's, in a folder.)
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, base64::Engine::decode(&base64::engine::general_purpose::STANDARD, shot["data"].as_str().unwrap()).unwrap()).unwrap();
     }
 }
@@ -191,7 +196,9 @@ mod tests {
     /// A Chrome that is there and gives no tab (here one that ends at once): started again once, then no test passed.
     #[test]
     fn a_chrome_that_gives_no_tab_is_started_again_then_fails() {
-        let started = std::panic::catch_unwind(|| Browser::open_among(&["/bin/true"], 800, 600));
+        // (`true` where this system keeps it: /bin on Linux, /usr/bin on a Mac.)
+        let ends = ["/bin/true", "/usr/bin/true"].into_iter().find(|p| std::path::Path::new(p).exists()).unwrap();
+        let started = std::panic::catch_unwind(|| Browser::open_among(&[ends], 800, 600));
         let said = started.err().and_then(|e| e.downcast_ref::<String>().cloned()).unwrap_or_default();
         assert!(said.contains("; started again: "), "{said}");
     }

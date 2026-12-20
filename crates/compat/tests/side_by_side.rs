@@ -85,7 +85,7 @@ macro_rules! observe {
 
 #[test]
 fn where_jobs_run_and_on_what_is_as_the_last_release_did_but_what_is_meant() {
-    let was = observe!(released, |v: &released::vendors::Vendor, s: &released::spec::Spec, bigger: bool| v.machine(s, bigger).map(|m| m.label));
+    let was = observe!(released, |v: &'static released::vendors::Vendor, s: &released::spec::Spec, bigger: bool| v.machine(s, bigger, AT_MS).map(|m| m.label));
     let now = observe!(superci_core, |v: &'static superci_core::vendors::Vendor, s: &superci_core::spec::Spec, bigger: bool| v.machine(s, bigger, AT_MS).map(|m| m.label));
     let intended: BTreeMap<String, Value> = serde_json::from_str(include_str!("../intended.json")).expect("intended.json");
     let mut problems = vec![];

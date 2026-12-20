@@ -4281,6 +4281,8 @@ fn no_gpu_allowance_is_said_at_once_even_when_spot_refuses_for_another_reason() 
 
 /// The fake clouds, with two jobs' logs: GitHub answers the first with where it is (to be fetched without the
 /// token), and has none for the second; GitLab gives a job's trace.
+thread_local!(static WORKFLOWS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+thread_local!(static RUN_NUMBERS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 struct Logs(FakeClouds);
 #[async_trait(?Send)]
 impl Http for Logs {
@@ -4298,6 +4300,34 @@ impl Http for Logs {
                 Ok(Response::new(200, "text/plain", format!("{}Error: 3 tests failed\n", "a line of the build, forty characters\n".repeat(80))))
             }
             "https://api.github.com/repos/acme/app/actions/jobs/2/logs" => Ok(Response::new(404, "application/json", "{}")),
+            // A run's number (#9162), asked for once; a run GitHub no longer has: none.
+            "https://api.github.com/repos/acme/app/actions/runs/1" => {
+                assert_eq!(r.header("authorization"), Some("Bearer ghs_test"), "asked with the App's token for the run's repository");
+                RUN_NUMBERS_ASKED.with(|n| n.set(n.get() + 1));
+                Ok(Response::new(200, "application/json", serde_json::json!({ "id": 1, "run_number": 9162 }).to_string()))
+            }
+            "https://api.github.com/repos/acme/app/actions/runs/900" => { RUN_NUMBERS_ASKED.with(|n| n.set(n.get() + 1)); Ok(Response::new(404, "application/json", "{}")) }
+            // (GitHub not answering for one.)
+            "https://api.github.com/repos/acme/app/actions/runs/950" => { RUN_NUMBERS_ASKED.with(|n| n.set(n.get() + 1)); Ok(Response::new(503, "application/json", "{}")) }
+            u if u.starts_with("https://api.github.com/repos/acme/many/actions/runs/") => {
+                RUN_NUMBERS_ASKED.with(|n| n.set(n.get() + 1));
+                Ok(Response::new(200, "application/json", serde_json::json!({ "run_number": u.rsplit('/').next().unwrap().parse::<u64>().unwrap() - 3000 }).to_string()))
+            }
+            // The repository's workflow files: two of its own (one turned off), GitHub's Dependabot's (no file of its).
+            "https://api.github.com/repos/acme/app/actions/workflows?per_page=100" => {
+                assert_eq!(r.header("authorization"), Some("Bearer ghs_test"));
+                WORKFLOWS_ASKED.with(|n| n.set(n.get() + 1));
+                Ok(Response::new(200, "application/json", serde_json::json!({ "total_count": 4, "workflows": [
+                    { "path": ".github/workflows/ci.yml", "name": "CI", "state": "active" }, { "path": ".github/workflows/nightly.yml", "name": "Nightly", "state": "active" },
+                    { "path": ".github/workflows/old.yml", "name": "Old", "state": "disabled_manually" }, { "path": "dynamic/dependabot/dependabot-updates", "name": "Dependabot Updates", "state": "active" },
+                    // (One with no path and one with no name: no file to list.)
+                    { "name": "No path", "state": "active" }, { "path": ".github/workflows/unnamed.yml", "state": "active" }] }).to_string()))
+            }
+            // (Not answering, then an answer with no list in it: unread either way.)
+            u if u.starts_with("https://api.github.com/repos/acme/many/actions/workflows") => {
+                let n = WORKFLOWS_ASKED.with(|n| { n.set(n.get() + 1); n.get() });
+                if n % 2 == 1 { Ok(Response::new(500, "application/json", "{}")) } else { Ok(Response::new(200, "application/json", r#"{"total_count":0}"#)) }
+            }
             "https://gitlab.example/api/v4/projects/380/jobs/1977/trace" => {
                 assert_eq!(r.header("private-token"), Some("glpat-test"));
                 Ok(Response::new(200, "text/plain", "$ make test\nok\n"))
@@ -4428,6 +4458,13 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     // Runs: each one's jobs, every one kept (before the run index is built, from every job); one not kept, none.
     let runs = list("/runs");
     assert_eq!((runs["runs"].clone(), ids(&runs).len(), runs["has_more"].as_bool()), (serde_json::json!([1]), 3, Some(false)), "{runs}");
+    // Each GitHub run's number on its jobs, asked for once and kept; a GitLab pipeline of the same id: none.
+    let number = |listed: &serde_json::Value, id: u64| listed["jobs"].as_array().unwrap().iter().find(|j| j["job_id"] == id).map(|j| j["run_number"].clone()).unwrap();
+    assert_eq!((number(&runs, 1), number(&runs, 2), number(&runs, 1977)), (9162.into(), 9162.into(), serde_json::Value::Null), "{runs}");
+    // (Kept as long as the job it was asked for: 90 days from when that was queued.)
+    assert_eq!(store.3.borrow().get("runnum:acme/app:1").copied(), Some(1_789_999_000_000 + 90 * 86_400_000));
+    let asked = RUN_NUMBERS_ASKED.with(|n| n.get());
+    assert_eq!((asked, number(&list("/run?id=1"), 2), RUN_NUMBERS_ASKED.with(|n| n.get())), (1, 9162.into(), 1), "kept: not asked again");
     assert_eq!(ids(&list("/run?id=1")).len(), 3);
     assert!(ids(&list("/run?id=5")).is_empty());
     assert_eq!(list("/runs?filter=status:passed")["runs"], serde_json::json!([]), "none of its records holds");
@@ -4454,6 +4491,79 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
         for key in [format!("recent:{when:013}:{id}"), format!("runjob:900:{attempt}:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
     }
     let both = list("/runs");
+    // (Run 900, which GitHub no longer has: no number, asked again on the next listing.)
+    assert!(number(&both, 900).is_null() && number(&both, 2) == 9162);
+    let before = RUN_NUMBERS_ASKED.with(|n| n.get());
+    let _ = list("/runs?filter=attempt:2");
+    assert_eq!(RUN_NUMBERS_ASKED.with(|n| n.get()), before + 1);
+    // Twelve runs not numbered yet: ten asked for in a listing, the other two on the next. A GitHub job kept with no
+    // installation, and one whose App is gone: not asked for, no number.
+    let as_it_was = store.0.borrow().clone();
+    let many = at + 30_000;
+    for n in 0..12u64 {
+        let (id, run) = (3000 + n, 3000 + n);
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": "acme/many", "state": "done", "at_ms": many + n, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+        for key in [format!("recent:{:013}:{id}", many + n), format!("runjob:{run}:0:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
+    }
+    for (id, extra) in [(3100u64, serde_json::json!({ "installation_id": 0 })), (3101, serde_json::json!({ "installation_id": 42, "app_id": 999 }))] {
+        let mut j = serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/many", "state": "done", "at_ms": many - 1, "cloud": "aws", "seen_in_progress": true });
+        j.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        store.0.borrow_mut().insert(format!("job:{id}"), j.to_string());
+        for key in [format!("recent:{:013}:{id}", many - 1), format!("runjob:{id}:0:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
+    }
+    // (One kept as no number: asked again, as one not kept.)
+    store.0.borrow_mut().insert("runnum:acme/many:3011".into(), "eleven".into());
+    let numbered = |listed: &serde_json::Value| listed["jobs"].as_array().unwrap().iter().filter(|j| j["repo"] == "acme/many" && j["run_number"].is_u64()).count();
+    let before = RUN_NUMBERS_ASKED.with(|n| n.get());
+    let first = list("/runs?filter=repo:acme/many&limit=20");
+    assert_eq!((numbered(&first), RUN_NUMBERS_ASKED.with(|n| n.get()) - before), (10, 10), "{first}");
+    let next = list("/runs?filter=repo:acme/many&limit=20");
+    assert_eq!((numbered(&next), RUN_NUMBERS_ASKED.with(|n| n.get()) - before), (12, 12), "{next}");
+    assert!(number(&next, 3100).is_null() && number(&next, 3101).is_null() && number(&next, 3011) == 11);
+    // GitHub not answering for a run: no more asked for a minute (the next listing asks nothing), then asked again.
+    for (id, run, repo, when) in [(950u64, 950u64, "acme/app", many + 100), (3050, 3050, "acme/many", many + 50)] {
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": repo, "state": "done", "at_ms": when, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+        for key in [format!("recent:{when:013}:{id}"), format!("runjob:{run}:0:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
+    }
+    let before = RUN_NUMBERS_ASKED.with(|n| n.get());
+    let down = list("/runs?limit=40");
+    assert_eq!((RUN_NUMBERS_ASKED.with(|n| n.get()) - before, number(&down, 950).is_null(), number(&down, 3050).is_null()), (1, true, true), "{down}");
+    assert_eq!(store.0.borrow().get("runnum-wait").cloned(), Some((1_790_000_000_000u64 + 60_000).to_string()));
+    let _ = list("/runs?limit=40");
+    assert_eq!(RUN_NUMBERS_ASKED.with(|n| n.get()) - before, 1, "waiting: none asked");
+    store.0.borrow_mut().insert("runnum-wait".into(), 1_790_000_000_000u64.to_string());
+    for key in ["job:950".to_string(), format!("recent:{:013}:950", many + 100), "runjob:950:0:950".to_string()] { store.0.borrow_mut().remove(&key); }
+    let again = list("/runs?limit=40");
+    assert_eq!((RUN_NUMBERS_ASKED.with(|n| n.get()) - before, number(&again, 3050)), (3, 50.into()), "a minute on: asked again (and run 900, which GitHub no longer has)");
+    // Each repository's workflow files, as GitHub lists them on its default branch (its own, turned on), kept an hour;
+    // one GitHub does not answer for: said, and asked again next time. None without a key that reads.
+    let files = list("/workflows");
+    assert_eq!(store.3.borrow().get("workflows:acme/app").copied(), Some(1_790_000_000_000 + 3_600_000), "kept an hour");
+    assert_eq!(files, serde_json::json!({ "workflows": [{ "repo": "acme/app", "path": ".github/workflows/ci.yml", "name": "CI" }, { "repo": "acme/app", "path": ".github/workflows/nightly.yml", "name": "Nightly" }], "unread": ["acme/many"] }));
+    let asked = WORKFLOWS_ASKED.with(|n| n.get());
+    assert_eq!((list("/workflows")["workflows"].as_array().unwrap().len(), WORKFLOWS_ASKED.with(|n| n.get())), (2, asked + 1), "acme/app kept, acme/many asked again");
+    store.0.borrow_mut().insert("workflows:acme/app".into(), serde_json::json!([1_790_000_000_000u64 - 3_600_000, [[".github/workflows/gone.yml", "Gone"]]]).to_string());
+    assert_eq!(list("/workflows")["workflows"][0]["name"], "CI", "an hour old: asked again");
+    // A repository whose App is gone from here: unread. The store not answering: said, nothing listed.
+    let orphan = many + 200;
+    store.0.borrow_mut().insert("job:3200".into(), serde_json::json!({ "job_id": 3200, "run_id": 3200, "repo": "acme/orphan", "state": "done", "at_ms": orphan, "installation_id": 42, "app_id": 999, "cloud": "aws", "seen_in_progress": true }).to_string());
+    for key in [format!("recent:{orphan:013}:3200"), "runjob:3200:0:3200".to_string()] { store.0.borrow_mut().insert(key, String::new()); }
+    // (And a GitHub job kept with no installation, and one of no run: no repository to list, no number, even one kept.)
+    for (id, run, repo, installation) in [(3201u64, 3201u64, "acme/none", 0u64), (3202, 0, "acme/app", 42)] {
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": repo, "state": "done", "at_ms": orphan, "installation_id": installation, "cloud": "aws", "seen_in_progress": true }).to_string());
+        store.0.borrow_mut().insert(format!("runnum:{repo}:{run}"), "5".into());
+        for key in [format!("recent:{orphan:013}:{id}"), format!("runjob:{run}:0:{id}")] { store.0.borrow_mut().insert(key, String::new()); }
+    }
+    store.0.borrow_mut().remove("newest");
+    let unread = list("/workflows")["unread"].clone();
+    assert!(unread.as_array().unwrap().iter().any(|r| r == "acme/orphan") && !unread.as_array().unwrap().iter().any(|r| r == "acme/none"), "{unread}");
+    let status = list("/status");
+    let shown: Vec<&serde_json::Value> = status["jobs"].as_array().unwrap().iter().filter(|j| [3201, 3202].contains(&j["job_id"].as_u64().unwrap_or(0))).collect();
+    assert!(shown.len() == 2 && shown.iter().all(|j| j["run_number"].is_null()), "{shown:?}");
+    store.refusing("get", "newest", 0);
+    assert!(ask("GET", "/workflows", agent).status >= 500);
+    assert_eq!(block_on(plane.handle(get("/workflows"))).status, 404);
+    *store.0.borrow_mut() = as_it_was;
     assert_eq!((both["runs"].clone(), ids(&both).iter().filter(|id| [900, 901].contains(*id)).count()), (serde_json::json!([1, 900]), 2), "{both}");
     assert_eq!(list("/runs?filter=attempt:2")["runs"], serde_json::json!([900]));
     let first = list("/runs?limit=1");
@@ -6108,6 +6218,67 @@ fn a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step
         } else {
             assert_eq!(ended.get(), 1, "given nothing (taken back first) at step {at} of {steps}: {j}");
         }
+        at += 1;
+    }
+}
+
+/// `OwnContainers`, whose starts fail while `1` is set (as Cloudflare's "temporarily unavailable").
+struct Unavailable<'a>(&'a OwnContainers, &'a std::cell::Cell<bool>);
+#[async_trait(?Send)]
+impl Containers for Unavailable<'_> {
+    async fn start(&self, name: &str, work: &superci_core::io::Work, max: u32, size: superci_core::spec::Size) -> io::Result<String> {
+        if self.1.get() { return Err("Cloudflare: temporarily unavailable".into()) }
+        self.0.start(name, work, max, size).await
+    }
+    async fn start_from(&self, name: &str, work: &superci_core::io::Work, max: u32, size: superci_core::spec::Size, image: &str, secret: Option<&str>) -> io::Result<String> {
+        if self.1.get() { return Err("Cloudflare: temporarily unavailable".into()) }
+        self.0.start_from(name, work, max, size, image, secret).await
+    }
+    async fn start_function(&self, name: &str, work: &superci_core::io::Work, max: u32, size: superci_core::spec::Size, image: Option<(&str, Option<&str>)>, notice: &str) -> io::Result<String> {
+        self.0.start_function(name, work, max, size, image, notice).await
+    }
+    async fn stop(&self, id: &str) -> io::Result<()> { self.0.stop(id).await }
+}
+
+#[test]
+fn a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at() {
+    // Job 1 has its machine; job 2's would not start and waits to be tried again. GitHub gives job 2 to job 1's idle
+    // runner at a step of the sweep that tries job 2 again (each step in turn), that try fails too, and job 2 ends
+    // there. Whatever the step, job 1, still queued, gets a machine once one starts: what was coming for job 2 is job
+    // 1's, kept waiting for it (never ended with job 2, nor lost to the try under way writing job 2 as waiting from a
+    // copy read before).
+    let (mut steps, mut at, cache) = (usize::MAX, 0, Cache::default());
+    let runner = format!("superci-{PLANE_ID}-1");
+    while at <= steps.min(400) {
+        let (store, clouds, wakes, own, gate, down) = (Mem::default(), FakeClouds::default(), Wakes::default(), OwnContainers::default(), Gate::default(), std::cell::Cell::new(false));
+        let containers = Unavailable(&own, &down);
+        let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        config.containers = true;
+        config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: None, monthly_usd: None, free: None }];
+        let (stepped_store, stepped_http) = (SteppedStore(&store, &gate), SteppedHttp(&clouds, &gate));
+        let plane = ControlPlane { store: &stepped_store, http: &stepped_http, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&containers) };
+        block_on(plane.handle(job_event("queued", 1, "acme/app", None)));
+        down.set(true);
+        block_on(plane.handle(job_event("queued", 2, "acme/app", None)));
+        assert_eq!((job(&store, 1)["state"].as_str(), job(&store, 2)["state"].as_str()), (Some("launched"), Some("waiting")), "{}", job(&store, 2));
+        clock.0.set(clock.0.get() + 30_000);
+        (gate.n.set(0), gate.at.set(if at == 0 { usize::MAX } else { at }), gate.hit.set(false));
+        let sweep = async { plane.alarm().await.unwrap(); gate.hit.set(true) };
+        let taking = async {
+            Until(&gate.hit).await;
+            plane.handle(job_event("in_progress", 2, "acme/app", Some(&runner))).await;
+        };
+        block_on(futures::future::join(sweep, taking));
+        if at == 0 { steps = gate.n.get() }
+        gate.at.set(usize::MAX);
+        block_on(plane.handle(job_event("completed", 2, "acme/app", Some(&runner))));
+        down.set(false);
+        for ms in [30_000, 30_000] { clock.0.set(clock.0.get() + ms); block_on(plane.alarm()).unwrap(); }
+        let records: Vec<serde_json::Value> = (1..=2).map(|id| job(&store, id)).collect();
+        let for_one = records.iter().filter(|r| r["state"] == "launched" && r["for_job"].as_u64().or(r["job_id"].as_u64()) == Some(1)).count();
+        assert_eq!(for_one, 1, "job 2 taken at step {at} of {steps}: {records:?}");
         at += 1;
     }
 }
@@ -10863,6 +11034,30 @@ fn a_job_waiting_for_room_that_ends_on_another_jobs_runner_untold_leaves_that_jo
     assert_eq!(job(&store, 7)["machine_id"].as_str(), Some("i-7"));
 }
 
+#[test]
+fn a_job_waiting_for_a_machine_kept_for_another_stays_waiting_when_its_own_ends_while_that_one_is_queued() {
+    let t = 1_790_000_000_000u64;
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    // Job 2 ran on job 1's machine; the machine coming for job 2 is job 1's (`for_job`), still waiting for room.
+    let at = |one_began: bool| {
+        store.0.borrow_mut().insert("job:1".into(), serde_json::json!({ "job_id": 1, "run_id": 3, "repo": "acme/app", "state": "running", "at_ms": t, "installation_id": 42, "cloud": "cloudflare", "seen_in_progress": true,
+            "machine_id": "c-1", "runner": "r-1", "label": "superci", "ran": 2, "began": one_began }).to_string());
+        store.0.borrow_mut().insert("runner:r-1".into(), "1".into());
+        store.0.borrow_mut().insert("job:2".into(), serde_json::json!({ "job_id": 2, "run_id": 3, "repo": "acme/app", "state": "waiting", "at_ms": t, "installation_id": 42, "cloud": "", "seen_in_progress": false,
+            "began": true, "for_job": 1, "label": "superci" }).to_string());
+        block_on(plane.handle(job_event("completed", 2, "acme/app", Some("r-1"))));
+        let two = job(&store, 2);
+        (two["state"].as_str().map(str::to_string), two["for_job"].as_u64())
+    };
+    // Job 1 still queued: job 2 waits on for it.
+    assert_eq!(at(false), (Some("waiting".into()), Some(1)));
+    // Job 1 began elsewhere meanwhile: nothing waits for it, job 2 is over.
+    assert_ne!(at(true).0.as_deref(), Some("waiting"));
+}
+
 /// GitLab answering for a token as told, one answer a call (`None`: the connection dropped); the rest of GitLab is
 /// `FakeClouds`'.
 #[derive(Default)]
@@ -12215,11 +12410,12 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_machine_whose_runner_github_will_not_give_back_is_kept_running_a_job_by_each_sweep,
         a_job_whose_machine_ran_another_and_that_no_row_lists_is_listed_by_itself_as_it_ended,
         a_job_begun_and_then_ended_on_another_jobs_runner_notes_which_machine_ran_it,
-        a_waiting_job_begun_on_a_runner_whose_machine_is_for_a_job_begun_already_takes_it_and_starts_nothing_more
+        a_waiting_job_begun_on_a_runner_whose_machine_is_for_a_job_begun_already_takes_it_and_starts_nothing_more,
+        a_job_waiting_for_a_machine_kept_for_another_stays_waiting_when_its_own_ends_while_that_one_is_queued
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
-        "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "reassignment_holds_in_every_order_of_githubs_events", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
+        "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at", "reassignment_holds_in_every_order_of_githubs_events", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
         // (And one that measures, over a thousand jobs: a fault would only make it slower.)
         "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it", "a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time", "runs_all_begun_before_a_page_reads_go_on_from_where_its_reading_stopped"];
     let all: Vec<&str> = include_str!("plane.rs").split("#[test]\nfn ").skip(1).filter_map(|t| t.split('(').next()).collect();

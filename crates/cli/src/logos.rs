@@ -30,28 +30,35 @@ fn mark_in(svg: &str) -> Option<(&str, &str)> {
 fn own_logo(provider: &str) -> Option<(&'static str, &'static [u8])> { superci_core::catalog::provider(provider).and_then(|p| p.logo) }
 fn any_logo(provider: &str) -> Option<(&'static str, &'static [u8])> { superci_core::catalog::logo(provider) }
 
+/// A runner's word as the provider whose logo it shows: AWS's on-demand row as AWS, Modal Functions as Modal, your own
+/// computers as a computer.
+fn same_logo(provider: &str) -> &str {
+    match provider { "computers" => "machine", "aws-on-demand" => "aws", "modal-functions" => "modal", p => p }
+}
+
 /// A provider's logo on a rounded tile (`size` in px).
 pub fn logo(provider: &str, size: u32) -> String {
     use base64::Engine;
+    let provider = same_logo(provider);
     let inner = size * 58 / 100;
     if let Some((kind, bytes)) = own_logo(provider) {
         let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
         // (One with its own colours for dark comes as two images, the page choosing by the system's theme: an image's
         // own `prefers-color-scheme` follows the page in some browsers and not in others, as GitHub's black mark on dark.)
         let dark = match dark_of(bytes) { Some(d) => format!(r#"<source srcset="data:{kind};base64,{}" media="(prefers-color-scheme: dark)">"#, b64(d.as_bytes())), None => String::new() };
-        return format!(r#"<span class="logo" style="width:{size}px;height:{size}px;overflow:hidden"><picture>{dark}<img src="data:{kind};base64,{}" width="{size}" height="{size}" alt=""></picture></span>"#, b64(bytes))
+        return format!(r#"<span class="logo" data-p="{provider}" style="width:{size}px;height:{size}px;overflow:hidden"><picture>{dark}<img src="data:{kind};base64,{}" width="{size}" height="{size}" alt=""></picture></span>"#, b64(bytes))
     }
     match provider {
-        "azure" => format!(r##"<span class="logo" style="width:{size}px;height:{size}px;background:#0078D4"><svg width="{inner}" height="{inner}" viewBox="0 0 24 24"><path d="M9.6 3h5.1L9.4 18.8 4 18.9 9.6 3Zm6 4.4 4.4 12.1H8.9l6.2-1.5-2.9-3.4 3.4-7.2Z" fill="#fff"/></svg></span>"##),
+        "azure" => format!(r##"<span class="logo" data-p="{provider}" style="width:{size}px;height:{size}px;background:#0078D4"><svg width="{inner}" height="{inner}" viewBox="0 0 24 24"><path d="M9.6 3h5.1L9.4 18.8 4 18.9 9.6 3Zm6 4.4 4.4 12.1H8.9l6.2-1.5-2.9-3.4 3.4-7.2Z" fill="#fff"/></svg></span>"##),
         p => match mark(p) {
             Some((path, color)) => {
                 // Black marks follow the theme's ink, so they stay visible on dark.
                 let fill = if ["#000000", "#181717", "#0B0D0E"].contains(&color) { "var(--ink)" } else { color };
-                format!(r##"<span class="logo" style="width:{size}px;height:{size}px;background:color-mix(in srgb,{fill} 12%,var(--card))"><svg width="{inner}" height="{inner}" viewBox="0 0 24 24"><path d="{path}" fill="{fill}"/></svg></span>"##)
+                format!(r##"<span class="logo" data-p="{provider}" style="width:{size}px;height:{size}px;background:color-mix(in srgb,{fill} 12%,var(--card))"><svg width="{inner}" height="{inner}" viewBox="0 0 24 24"><path d="{path}" fill="{fill}"/></svg></span>"##)
             }
             None => match any_logo(p) {
-                Some((kind, bytes)) => format!(r#"<span class="logo" style="width:{size}px;height:{size}px;overflow:hidden"><img src="data:{kind};base64,{}" width="{size}" height="{size}" alt=""></span>"#, base64::engine::general_purpose::STANDARD.encode(bytes)),
-                None => format!(r#"<span class="logo" style="width:{size}px;height:{size}px;background:var(--card-2)"></span>"#),
+                Some((kind, bytes)) => format!(r#"<span class="logo" data-p="{provider}" style="width:{size}px;height:{size}px;overflow:hidden"><img src="data:{kind};base64,{}" width="{size}" height="{size}" alt=""></span>"#, base64::engine::general_purpose::STANDARD.encode(bytes)),
+                None => format!(r#"<span class="logo" data-p="{provider}" style="width:{size}px;height:{size}px;background:var(--card-2)"></span>"#),
             },
         },
     }
@@ -70,6 +77,7 @@ fn dark_of(bytes: &[u8]) -> Option<String> {
 
 /// A provider's mark alone, in its colour (black ones in the text colour), for inside a button.
 pub fn bare(provider: &str, size: u32) -> String {
+    let provider = same_logo(provider);
     let Some((path, color)) = mark(provider) else { return String::new() };
     let fill = if ["#000000", "#181717", "#0B0D0E"].contains(&color) { "currentColor" } else { color };
     format!(r##"<svg width="{size}" height="{size}" viewBox="0 0 24 24" aria-hidden="true"><path d="{path}" fill="{fill}"/></svg>"##)
@@ -128,6 +136,8 @@ mod tests {
             assert_eq!(alone.contains("currentColor"), black, "{provider}");
         }
         for (name, path) in ICONS { assert!(icon(name).contains(&format!(r#"d="{path}""#)), "{name}") }
+        // (Your computers' row drawn as a computer.)
+        assert_eq!([logo("computers", 20), logo("modal-functions", 20), logo("aws-on-demand", 20)], [logo("machine", 20), logo("modal", 20), logo("aws", 20)]);
         assert!(logo("azure", 20).contains("#0078D4"));
         // Every provider's logo is its folder's; one with a mark there gives it for buttons too (GitHub's in the ink).
         for p in superci_core::catalog::RUNNER_SERVICES.iter().chain(superci_core::catalog::OTHERS.iter()) { assert!(logo(p.word, 20).contains("<img src=\"data:image/"), "{}", p.word) }

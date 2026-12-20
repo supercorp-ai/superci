@@ -489,6 +489,7 @@ fn image_layers(tool: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
             ("a/", 'd', b""), ("a/keep", 'f', b"keep"), ("a/gone", 'f', b"gone"), ("a/sub/", 'd', b""), ("a/sub/x", 'f', b"x"),
             ("o/", 'd', b""), ("o/old", 'f', b"old"), ("f", 'f', b"a file"), ("g/", 'd', b""), ("g/x", 'f', b"x"),
             ("h", 'l', b"a/keep"), ("../escape", 'f', b"out"), ("l", 'l', b"../outside"),
+            ("opt/", 'd', b""), ("opt/hostedtoolcache/", 'd', b""), ("opt/hostedtoolcache/go/", 'd', b""), ("opt/hostedtoolcache/go/1.0/", 'd', b""), ("opt/hostedtoolcache/go/1.0/go", 'x', b"go"),
         ])),
         ("/2.tar.gz", layer(&[
             ("a/", 'd', b""), ("a/.wh.gone", 'f', b""), ("a/.wh.sub", 'f', b""), ("o/.wh..wh..opq", 'f', b""), ("o/new", 'f', b"new"),
@@ -529,12 +530,12 @@ fn an_images_disk_is_made_from_its_layers_and_a_job_runs_on_it() {
     let network = Network::new(&dir, Settings { config: image_config(at).into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
     let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own.clone(), true)], env: vec![], most_s: 0, bare: false, rosetta: None });
     network.stack.stop();
-    for s in ["layer 3 of 3 unpacked", "build: /dev/vda made, 26 files", "root: /dev/vda under /dev/vdb", "running /sbin/tool", "ended: exit status: 0", "power off"] {
+    for s in ["layer 3 of 3 unpacked", "build: /dev/vda made, 31 files", "root: /dev/vda under /dev/vdb", "running /sbin/tool", "ended: exit status: 0", "power off"] {
         assert!(said(&lines, s), "{s}: {lines:#?}");
     }
 
     // The image: its layers in order, a runner account added (sudo without a password, as GitHub's has it).
-    assert_eq!(names(&image, "/"), ["a/", "etc/", "f/", "g", "h", "home/", "lost+found/", "o/", "sbin/"]);
+    assert_eq!(names(&image, "/"), ["a/", "etc/", "f/", "g", "h", "home/", "lost+found/", "o/", "opt/", "sbin/"]);
     assert_eq!(names(&image, "/a"), ["keep"]);
     assert_eq!(names(&image, "/o"), ["new"]);
     assert_eq!(names(&image, "/f"), ["in"]);
@@ -553,6 +554,11 @@ fn an_images_disk_is_made_from_its_layers_and_a_job_runs_on_it() {
     assert_eq!(mode.map(|s| s.trim_start_matches('0')), Some("1777"), "{stat}");
     assert_eq!(debugfs(&own, "cat /data/etc/pam.d/runuser"), "session required pam_unix.so\n\nsession optional pam_env.so\n");
     assert!(names(&own, "/data/etc").contains(&"resolv.conf".to_string()));
+    // The tool cache and each tool's folder the runner's (uid 1001), as on GitHub's runners, where setup-go and the like
+    // keep a version they download; what is in a tool's folder left as the image has it (nothing of it copied up).
+    let owner = |at: &str| { let stat = debugfs(&own, &format!("stat {at}")); stat.split_once("User:").and_then(|(_, r)| r.split_whitespace().next().map(str::to_string)).unwrap_or(stat) };
+    assert_eq!((owner("/data/opt/hostedtoolcache"), owner("/data/opt/hostedtoolcache/go")), ("1001".to_string(), "1001".to_string()));
+    assert_eq!(names(&own, "/data/opt/hostedtoolcache/go"), Vec::<String>::new());
 }
 
 /// Minimal and custom images keep their own layout, including an executable in an existing workspace.
@@ -885,7 +891,7 @@ fn kernel_layers(kit: &Path) -> (Vec<(&'static str, Vec<u8>)>, String) {
 /// made with the image's tools run by Rosetta (/proc in its root, AppArmor's rule for Rosetta's file written into it);
 /// the job's root with all done for Rosetta (Rosetta registered again from the root, no /dev/mem, PHP's OPcache's shm
 /// model, Docker's runc hook, AppArmor's rule, the twins' entry where its twins layer put a handler) and every service
-/// allowed memory both written and run.
+/// allowed memory both written and run; Rosetta's and the twins' entries put back when the job takes them away.
 #[test]
 fn an_x64_job_by_rosetta_gets_its_root_and_services_made_for_rosetta() {
     let (Some(kit), Some(mke2fs), Some(image), Some(rosetta)) = (kit(), mke2fs(), systemd_image(), rosetta()) else { return };
@@ -900,7 +906,12 @@ fn an_x64_job_by_rosetta_gets_its_root_and_services_made_for_rosetta() {
     let url = |p: &str| serde_json::json!({ "url": format!("http://{at}{p}") });
     let job = "echo \"rosetta=$(grep -c /run/rosetta/rosetta /proc/sys/fs/binfmt_misc/rosetta) twin=$(grep -c /.twin/handler /proc/sys/fs/binfmt_misc/twin) \
         php=$(cat /etc/php/8.5/cli/conf.d/99-rosetta.ini) runc=$([ -x /usr/local/sbin/runc ] && echo hook) apparmor=$(grep -c /run/rosetta/ /etc/apparmor.d/abstractions/base.d/rosetta) \
-        mem=$([ -e /dev/mem ] && echo there || echo gone) services=$(systemctl show -p MemoryDenyWriteExecute --value systemd-journald) natively=$([ -d /run/rosetta-stand-in ] && echo yes)\"";
+        mem=$([ -e /dev/mem ] && echo there || echo gone) services=$(systemctl show -p MemoryDenyWriteExecute --value systemd-journald) natively=$([ -d /run/rosetta-stand-in ] && echo yes)\"
+        b=/proc/sys/fs/binfmt_misc; back() { for i in $(seq 50); do eval \"$1\" && return; sleep 0.1; done; echo \"not back: $1\"; }
+        echo -1 > $b/status; back '[ -e $b/rosetta ] && [ -e $b/twin ]'
+        echo 0 > $b/twin; back 'grep -q ^enabled $b/twin'
+        echo 0 > $b/status; back 'grep -q ^enabled $b/status'
+        echo \"kept: rosetta=$(grep -c /run/rosetta/rosetta $b/rosetta) twin=$(grep -c ^enabled $b/twin) status=$(cat $b/status)\"";
     let config = serde_json::json!({
         "build": { "disk": "/dev/vda", "layers": [url("/1.tar.gz"), url("/2.tar.gz"), url("/kernel.deb"), url("/modules.deb")] },
         "root": { "base": "/dev/vda", "own": "/dev/vdb" },
@@ -912,7 +923,10 @@ fn an_x64_job_by_rosetta_gets_its_root_and_services_made_for_rosetta() {
     let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(base, true), (own, true)], most_s: 240, rosetta: Some((rosetta, true)), ..Given::default() });
     network.stack.stop();
     for s in ["rosetta: registered", "rosetta in the root: registered", "twins: registered", "systemd from here on",
-        "rosetta=1 twin=1 php=opcache.preferred_memory_model=shm runc=hook apparmor=1 mem=gone services=no natively=yes", "ended: exit status: 0", "power off"] {
+        "rosetta=1 twin=1 php=opcache.preferred_memory_model=shm runc=hook apparmor=1 mem=gone services=no natively=yes",
+        // (Taken away, turned off, all of binfmt_misc turned off, as a privileged container booting systemd does: each
+        // put back for the job.)
+        "kept: rosetta=1 twin=1 status=enabled", "ended: exit status: 0", "power off"] {
         assert!(said(&lines, s), "{s}: {lines:#?}");
     }
 }

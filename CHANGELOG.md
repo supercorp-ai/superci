@@ -2,7 +2,40 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.27.0
+
+A new dashboard, with Usage, search and a Mac app of one window
+
+- The dashboard has a new design. It follows your system's light or dark look and uses Inter, bundled. The side rail groups Overview, Runs and Usage, then Repositories, Workflows, Routing and Providers; on a narrow screen it becomes icons, and every page fits a phone.
+- Usage: machine time, median wait and estimated spend over a period, by provider or by repository, with what each provider bills (included minutes, metered use) and how much less it came to than GitHub's runners.
+- Search (⌘K or `/`) finds a page, a queue, a provider, or one of the latest runs and jobs, by its name.
+- Overview's charts are linked: pointing at a bar shows that hour or day's figures in each chart.
+- Routing shows one queue at a time: its label, the runner a job would take now and why, and its runners in order. Changing the order asks you to review where jobs would move before it is saved.
+- Providers lists each AWS account once, its spot and on-demand runners together ("2–4 CPU · spot + on-demand"). Your computers has a page of its own: each computer with its state and what it keeps, its menu (room, Clear caches, Remove), computers waiting for approval, and **Add computer**: a download of the Mac app, or two lines for Linux.
+- Each release in the changelog has a one-line title, shown in the dashboard's Changelog and on each GitHub release.
+- The Mac app has a new menu and one window (This Mac, Recent jobs, Resources, Images and cache, Workspaces, General). With updates turned off, **Update Now** updates it once and leaves them off.
+- SuperCI for Mac has an icon of its own (the mark on a blue tile) in Finder, the Dock and Applications, and says its copyright in Finder's Get Info.
+- A run shows its number at GitHub beside its name, on its page and in the runs list.
+- A finished job's log has **Tests**: what its whole log says of its tests (as `superci jobs retrieve --tests`), in the log's place: who ran them, how many passed, failed, were skipped or flaky, and each failure with its file and error.
+- Workflows has **No runs**: each repository's workflow files on its default branch that ran no job here, each opening Set up workflow for its repository. **Check YAML** takes a pasted workflow file and shows how each job routes (routed, not routed, left as it is) and why, with the lines that route it marked to copy, as `superci workflows list` and `update` do in a checkout; the file stays on your computer. Set up workflow is for a repository and a job picked (the jobs it ran, by their key), and says when a queue takes no jobs from that repository.
+- Changelog filters: **Pending** (what your control plane does not have yet) and **Permissions** (each release that first asked for one, with why). The AWS, Cloudflare and Modal pages have **Add account** (Modal: **Add workspace**).
+- Settings' Workspaces has **Join**, for a CI a teammate set up: name it on this computer, sign in to the account its control plane is in, and pick it there. No invitation is needed; this computer gets a key of its own, which `superci keys list` shows and `superci keys delete` takes out.
+- A further account's jobs are named by their provider and its word (AWS spot · aws-two), with its provider's logo, where only the word was shown.
+- Pages that say one thing (a link that has expired, a tab not connected to your dashboard) have the new look and say what to do; a tab not connected offers `superci dashboard` to copy.
+- `superci limits update --max-cpu` refuses a number it cannot be (from 1 to 192 CPUs) or a word. `--max-cpu=0`, `500` or `lots` was taken as no largest machine (the standard 32) while said as set.
+- `superci public_repos delete` takes a repository off whatever the case of its name, as GitHub takes names and as it is added. `Acme/App` did not take off `acme/app`, and said nothing.
+- A run's workflow is its own: a run whose first job came from a called workflow (`uses: ./.github/workflows/build.yml`) was named by that file.
+- On your own computers, a job can keep a tool version it downloads, as on GitHub's runners: `actions/setup-go` asked for a Go the image does not have failed with `EACCES` on `/opt/hostedtoolcache/go`. The tool cache and each tool's folder belong to the runner now.
+- x64 jobs on a Mac build for any target the job adds to its Rust toolchain (`wasm32-unknown-unknown`, `x86_64-unknown-linux-musl`): only x64 and arm64 builds found their standard library, `wasm-pack` said the target was not found.
+- Jobs on a Mac read their image disk through the Mac's cache. Now and then a Linux job read a block of it wrongly (`EXT4-fs error … iget: checksum invalid` in its log, a file there whole on the disk), and the build or install that read it failed. [Lima](https://github.com/lima-vm/lima/pull/2026) and [UTM](https://github.com/utmapp/UTM/pull/5919) made the same change against the same corruption.
+- A job whose runner another waiting job took gets a machine of its own again, also when that other job was being tried for room at that moment. The machine still to come for the other job was given to it, but it was let go once the other job ended there, or lost to the try writing it as waiting, and the first job stayed queued at GitHub with none coming.
+- x64 jobs on a Mac: `rustc --print sysroot` says the x64 toolchain's, as on GitHub's runner, so a tool that starts that toolchain's `rustdoc` or `rustc` itself (doc tests run by a coverage tool, `wasm-pack`) builds for x86_64 too. It said the arm64 compiler's, and such a tool's doc tests failed with `couldn't find crate … with expected target triple aarch64-unknown-linux-gnu`.
+- x64 jobs on a Mac keep running x64 programs when the job empties the VM's binfmt_misc, as a privileged container booting systemd does (Docker's `--privileged` with systemd, or a binfmt tool): every program then failed with `Exec format error`. Rosetta's and the twins' entries are put back within a tenth of a second.
+
 ## 0.26.0 — 2026-12-19
+
+Jobs go only to the runners in your order, and no job loses its machine to the sweep
+
 - Jobs go only to the runners in the order. A cloud connected but not in a CI's saved order used to be taken at its end all the same (shown there by the dashboard and `superci runners list`); now it is written into the saved order once, so the order shown and the one jobs follow are the same, and one taken out of the order stays out even while it is connected. Updating changes no job's place: each CI's order is saved as it was shown, at its next settings change or job.
 - Where a queue's runners include a runner service (Blacksmith, GitHub's own, …), each place that offers its label offers the route job alone, never `runs-on` with the label (which would keep its jobs from the service): Routing's queue cards and each queue's page (a step, "Add a route job to your workflows", whose button shows the route job to copy), Workflows (its first step, the label picker and the default machine), Overview and the jobs card before any job, the labels row, the coding agent's prompt, and `superci runners list`, `queues retrieve`, `machine retrieve`, `labels create` and `workflows list|update` (the last where no workflow has a route job yet). `runs-on` with the label alone still runs a job on your clouds and computers only, as before.
 - GitHub's logo shows on the dark theme (its mark was black on black).
@@ -40,12 +73,18 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 Thanks to [@jayjain-splink](https://github.com/jayjain-splink), who found machines ended under running jobs, machines left idle for hours, and jobs listed twice, and sent what we needed to trace them.
 
 ## 0.25.3 — 2026-12-17
+
+Your computers say how far a big layer's download is, and keep it through a restart
+
 - On a computer, a big layer's download says how far it is: the Mac app's menu read "layer 1 of 22 (4356 MB)" for the whole of a 4 GB download. It now goes on to "layer 1 of 22, 1280 of 4356 MB".
 - A layer a computer was downloading when its host restarted (an update, or changed settings) is no longer spoiled: the download the old host left running went on writing to the same file as the new one, and the layer failed its digest check ("came as sha256:…"), so no x64 jobs until the next restart. One download writes a layer at a time; the other waits and takes it.
 - The Mac app's menu and settings count Linux jobs as the control plane does: a Mac's Linux VMs give back the memory their jobs don't use, so a job is counted at half its memory until its runs say their peak. A Mac with 16 GB for jobs showed "1 public" and takes two.
 - On your computers, a job's **Machine** group in **Set up job** names the computer that ran it, as it joined: `MacBook Pro (8), 4 CPU, 16 GB` where it said `your computer, 4 CPU, 16 GB`. With several computers in a CI, a slow job's log now says which one it was. Anyone who can read the job's log sees the name. Thanks @nathanpalmer for making the case ([#122](https://github.com/supercorp-ai/superci/issues/122)).
 
 ## 0.25.2 — 2026-12-17
+
+Jobs use UTF-8 as on GitHub's runners, and can start VMs of their own
+
 - Jobs read and write text as UTF-8 by default, as on GitHub's runners (`LANG=C.UTF-8`): on your computers' Linux VMs, Cloudflare and Modal a job started with no locale, so Ruby, Python and others read files as ASCII, and a Ruby regular expression on UTF-8 text failed with `ArgumentError`. AWS already had it. A step's own `LANG` or `LC_ALL` still wins. Thanks @nathanpalmer for finding it and writing the fix for computers ([#162](https://github.com/supercorp-ai/superci/issues/162)).
 - After a job is re-run, downloading an artifact gets the one GitHub's client asked for. Two artifacts of one name could then be in a run, and the copy SuperCI keeps near your machines was given for either, so the download failed its digest check. Now the copy is given only to a request for the job that made it; anything else gets GitHub's. Thanks @nathanpalmer for tracing it and writing the fix ([#163](https://github.com/supercorp-ai/superci/issues/163)).
 - A job that starts VMs of its own (Android's emulator, Firecracker, QEMU with KVM) asks for a machine that lets it with `nested-virt=true` in its label: `runs-on: superci/nested-virt=true`. Such a job goes only to Cloudflare, GitHub's x64 Linux runners, or a computer that says its jobs have it (Linux with nested KVM, a Mac with M3 or newer on macOS 15 or later); never to AWS or Modal, whose machines have none. Jobs without the key go where they went. `superci workflows list` and `update` say which jobs plainly start VMs (`/dev/kvm` in a step, Android's emulator action, QEMU with `-enable-kvm`) and the label to give them, and a job's **Machine** group in **Set up job** says when its machine has no nested virtualization.
@@ -53,6 +92,9 @@ Thanks to [@jayjain-splink](https://github.com/jayjain-splink), who found machin
 - On Modal, `sudo` works: a job runs as root there, and GitHub's runner image lets only the sudo group use sudo, so `sudo apt-get install …` failed with "root is not in the sudoers file". A job's **Machine** group also says Modal runs no Docker; a job that runs Docker itself needs `provider=aws` or `provider=cloudflare`.
 
 ## 0.25.1 — 2026-12-17
+
+Jobs waiting for an environment's reviewers hold no machine, and AWS control planes scale
+
 - A job that GitHub holds back from every runner (an environment's required reviewers, or its wait timer) waits with no machine and gets one once GitHub queues it. Before, the machine started for it was ended as unused after its runner waited, and the job was marked failed and never started again, though GitHub ran it once approved. GitHub's note that it holds the job ends a machine already up for it at once, not at the next look. Thanks @ag-andesite for finding it and writing the fix ([#118](https://github.com/supercorp-ai/superci/issues/118)).
 - An AWS control plane spreads its jobs over sixteen partitions of its table. All were in one, which DynamoDB serves at most 3,000 reads a second: every webhook and sweep reads each live job, so with many short jobs at once (a pull request's checks across a stack of them) reads were throttled and jobs waited. Jobs already kept are read where they are and moved a few hundred at each sweep. A control plane rolled back to an earlier version does not see the jobs kept in the new partitions until it is updated again. Each webhook also reads the live jobs once, where a launch read them up to four times. Thanks @ag-andesite for tracing the throttling and writing the shards ([#119](https://github.com/supercorp-ai/superci/issues/119)).
 - A GitHub job's **Set up job** log says where SuperCI ran it, in a **Machine** group as GitHub's own runners have: `AWS c7i.xlarge, us-east-1`, `Cloudflare, 4 CPU, 12 GB`, `Modal, 2 CPU, 8 GB`, `Modal Functions` or `your computer, 4 CPU, 16 GB` (never the computer's name), and the CPU the job sees. Thanks @nathanpalmer, who wrote it ([#122](https://github.com/supercorp-ai/superci/issues/122)).
@@ -60,6 +102,9 @@ Thanks to [@jayjain-splink](https://github.com/jayjain-splink), who found machin
 - A computer making an image's disk no longer waits on Ubuntu's archive without end. Where the image has no `depmod` to index GitHub's kernel modules, SuperCI installs Ubuntu's `kmod` into it, and an archive that answered slowly or not at all held the disk, and every job on that computer, until it did. Now that install has 2 minutes (packages an image asks for have 10), and the disk is made without the index if the archive does not answer in time.
 
 ## 0.25.0 — 2026-12-17
+
+A Mac with Apple silicon runs x64 Linux jobs too
+
 - A Mac with Apple silicon can take x64 Linux jobs too, as GitHub's `ubuntu-latest` runs them: turn on "x64 Linux jobs too" in SuperCI for Mac's settings (`superci-host serve --x64-jobs=true`). The Mac makes a second disk from the image's x64 build and boots those jobs with Apple's Rosetta, so they see an x64 machine (`uname -m`, `dpkg --print-architecture`, `RUNNER_ARCH`) with the image's x64 tools. Short-lived tools and compilers run as arm64 builds at the same versions (the image's *twins*, made by SuperCI's image build with each image and pulled with it): coreutils, bash, git, make, tar, gcc and binutils, Rust's rustc (which still builds for x86_64) and Go. A Rust build or a C project's `make` runs about as fast as on GitHub's x64 runner, often faster; what stays on Rosetta (Node, Python, Java, Docker's containers) runs at about Rosetta's speed. The second disk is about as big as the first (32 GB for the full image). Only x64 jobs go there; a Mac without the setting takes none, as before. Docker works in x64 jobs, service containers too, and Ubuntu 26.04 containers' `tar` works there although Rosetta lacks the system call it uses (`openat2`).
 - Ubuntu 24.04 images (`--image=full24`) get their disk made on your own computers. GitHub's 24.04 kernel keeps its modules under `/lib/modules` in Ubuntu's packages, where SuperCI did not look, so the disk was not made ("has not all of kernel/fs/overlayfs/overlay.ko.zst").
 - Your own computers get an image's layers on slower internet. Each layer is fetched in parts of 64 MB, and one cut off midway goes on from where it stopped. Before, a layer had 5 minutes to arrive whole and started over on each try, so the full image's 4.2 GB layer never came under about 14 MB/s.
@@ -68,6 +113,9 @@ Thanks to [@jayjain-splink](https://github.com/jayjain-splink), who found machin
 - A computer that could not make an image's disk for want of room makes it as soon as more is free than it said. Before, room freed before it looked again was not counted, and it waited for still more.
 
 ## 0.24.0 — 2026-12-15
+
+Linux jobs on your computers boot GitHub's own kernel and image
+
 - Linux jobs on your own computers boot GitHub's own kernel: Ubuntu's linux-azure build that GitHub's hosted runners boot for the same Ubuntu release (7.0 today), with its full set of modules, instead of a kernel of SuperCI's. Each computer fetches it from Launchpad, or Ubuntu's archive when Launchpad does not answer, and checks it against the SHA-256 SuperCI pins. KVM is there inside the job where the computer allows nested VMs (Linux with KVM's nesting on, Macs with M3 and later), as on GitHub's runners. The first job after updating waits while each computer makes its image's disk again (about as long as when it was first made). Disks an earlier version made are removed first, except one a running job uses, so a computer with less free room than a second disk still updates.
 - The full image is now SuperCI's own copy of GitHub's runner image: `ghcr.io/supercorp-ai/superci-image:ubuntu26` (`full24`: `:ubuntu24`), public, with the same tools as GitHub's `ubuntu-latest`. It boots with systemd as GitHub's runner does: the job is a unit of its own, Docker and service containers are started by systemd, and GitHub's limits and settings apply. Its disk is about 32 GB on a Mac. Any image that says so (`dev.superci.boot=systemd`) boots the same way. Its AppArmor profiles are compiled once, when the computer makes the image's disk, instead of at each boot (1 s on a Mac, up to 10 s on a busy Linux machine, before the job could start).
 - Arm jobs on a Mac start with the right time. Before, a VM's clock could start in 1970, and `apt-get update` refused Ubuntu's package lists as "not valid yet".
@@ -81,14 +129,23 @@ Thanks to [@jayjain-splink](https://github.com/jayjain-splink), who found machin
 - The Control plane page no longer shows "Request has expired" for a moment when your AWS sign-in has just ended; it shows the role as still being checked.
 
 ## 0.23.9 — 2026-12-14
+
+A job's artifacts are kept where it ran, for the run's next jobs
+
 - A job's artifacts are also kept where the job ran: on the computer's disk, or in the region's bucket on AWS. Later jobs of the same run there read that copy instead of downloading from GitHub (a 377 MB artifact in 1–4 s instead of 58–169 s; 400 MB in 1–4 s on AWS). Uploads still go to GitHub first, and GitHub's answer is the one the job gets. A copy is given only while GitHub still has the artifact, every piece of it is there, and the job runs in the copy's own region; otherwise the job downloads from GitHub, and a piece that cannot be read sends it to GitHub too.
 - `upload-artifact`'s `overwrite: true` no longer fails now and then with "already exists". GitHub lists a just-finished artifact a moment late, and on a re-run its delete sometimes takes another attempt's artifact of the same name; SuperCI lists the artifact itself until GitHub does, and deletes and asks again when refused right after its own delete.
 - Your own computers keep caches and artifacts in up to half their free disk, always leaving 30 GB free, shared by every CI on the computer (before: 20 GB per CI). `--cache-gb` sets a limit, and SuperCI for Mac has a "Caches and artifacts" setting.
 
 ## 0.23.8 — 2026-12-13
+
+The relay is now the route job
+
 - The relay is now the route job: `uses: supercorp-ai/superci/.github/workflows/route.yml@v0`, the same `jobs:` list and the same `runs-on` output. Its runner label ends in `/route`. If you added `relay.yml` since 0.23.7, change that one line and run `superci planes update`. `relay.yml` is gone.
 
 ## 0.23.7 — 2026-12-13
+
+Runner services take jobs through a relay job in the workflow
+
 - Runner services (GitHub's own machines, Blacksmith and others) take jobs through the workflow's relay: a job `superci:` with `uses: supercorp-ai/superci/.github/workflows/relay.yml@v0` and `with: { jobs: … }`, a line per job with its label (`test: superci/cpu=8`, or `e2e: { runs-on: superci/cpu=4, count: 3 }` for a matrix's legs), and each job's `runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).test }}`. The control plane answers the relay itself, with no machine, no minutes and no access to your code, and places the jobs one after another by the order, each where there is room after the ones before it: a runner service's own label, so the job starts there directly, or SuperCI's label, for your clouds and computers. Each runner service's page shows the lines to add.
 - A job that names SuperCI's label itself (`runs-on: superci`) runs on your clouds and computers only. CI jobs no longer go through the carrier: list a job in the workflow's relay for it to reach a runner service.
 - A relay with a label that can never run, or a list that is not one, fails, saying why on the run's page, and the jobs after it are skipped.
@@ -97,6 +154,9 @@ Thanks to [@jayjain-splink](https://github.com/jayjain-splink), who found machin
 - A carrier whose job GitHub gave to another runner ends green and says no job came.
 
 ## 0.23.6 — 2026-12-12
+
+SuperCI for Mac shows its jobs and updates itself; limits for all jobs together
+
 - SuperCI for Mac shows the app and host versions, available jobs and recent jobs with their logs. New Linux jobs link to their assigned GitHub run when the runner records it.
 - Set CPU, memory and disk limits for all jobs together. Saving enables GitHub’s standard Linux sizes for public and private jobs. Existing settings stay in effect until you save.
 - The Mac host can update a signed, user-owned copy of SuperCI in Applications and keep the previous app for rollback. Reopen the app to use the new version. Turn this off in Settings.
@@ -104,6 +164,9 @@ Thanks to [@jayjain-splink](https://github.com/jayjain-splink), who found machin
 - The job list explains when computers had no room. Carriers show that the assigned job runs on the same machine and where to follow it in GitHub Actions.
 
 ## 0.23.5 — 2026-12-12
+
+Carriers start on the run's branch, and Linux jobs on Macs run as on GitHub
+
 - If you use the carrier, commit `.github/workflows/superci.yml` on the default branch and each branch that uses it before updating. `superci repositories update` adds missing files locally and leaves existing files alone. Keep the old carrier branch for rollback.
 - Carriers start on the run’s branch. An unpushed local branch can use its parent on GitHub when Git still has the branch history. Without a carrier, SuperCI tries the next runner in the queue.
 - When GitHub returns a carrier run ID, SuperCI waits for that run to finish or its registration to expire before requesting another machine.
@@ -116,6 +179,9 @@ Thanks to [@jayjain-splink](https://github.com/jayjain-splink), who found machin
 - `superci planes update` confirms the new version is running before reporting success.
 
 ## 0.23.3 — 2026-12-10
+
+GitHub's own machines give jobs Ubuntu 26.04, and public repositories use their minutes
+
 - GitHub's own machines give a job that names no Ubuntu 26.04, as GitHub's `ubuntu-latest` has since 2026-11-19 (it was 24.04 there, while SuperCI's own machines gave 26.04); `ubuntu-26.04` is one of GitHub's machines now.
 - `superci workflows update` keeps a version of Ubuntu a job names: `ubuntu-26.04` becomes `superci/image=ubuntu26` (it was left as it was), `ubuntu-24.04` `superci/image=ubuntu24` (it was plain `superci`, which is 26.04 now).
 - A public repository allowed in Settings, in an organization whose runner group does not allow public repositories (GitHub's default), is said before any job comes: a line on every dashboard page and in `superci status`, with GitHub's page to allow them. Such a job is no longer given a machine that GitHub never hands it to: it ends at once, saying why.
@@ -129,21 +195,33 @@ Thanks to [@jayjain-splink](https://github.com/jayjain-splink), who found machin
 - The dashboard's Add on GitHub, with several workspaces on the computer, opens GitHub's page to commit the carrier (it opened a page asking which workspace, with no way on).
 
 ## 0.23.2 — 2026-12-10
+
+GitHub's included minutes count private repositories only; carriers on provider pages
+
 - A carried job runs on the runner service's own runner (its hooks and cache with it) also where that runner is the machine's home folder, as on some of Blacksmith's: the carrier no longer copies its own copy. 0.23.1 ran those jobs on GitHub's runner release instead. Run `superci repositories update` once more in each repository with a carrier.
 - GitHub's included minutes count only private repositories' minutes, as GitHub's own do: an organization with busy public repositories no longer shows GitHub's row as used up.
 - Your own computers, or a runner service such as GitHub's own machines, count as runners: Overview's set-up steps end, and `superci status` says jobs can run, without a cloud.
 - Carriers moved to the page of each runner service that needs one (GitHub's own machines, Blacksmith and others) and off Repositories: each repository its App sees is listed, with the carrier or a button that opens GitHub's page to commit it, nothing typed. On Providers, such a service says in how many repositories its carrier is, or that it needs one.
 
 ## 0.23.1 — 2026-12-10
+
+Carried jobs run on runner services whose folders are read-only
+
 - A carried job no longer fails on a runner service's machine whose runner has read-only folders (Blacksmith's, at times): the carrier copies the runner with each folder's mode set last, and fetches GitHub's runner when the copy still fails. Run `superci repositories update` once more in each repository with a carrier (or commit it again from Repositories → Runner services).
 
 ## 0.23.0 — 2026-12-10
+
+Each job is placed when it is queued, by who has room then
+
 - Each job is placed when it is queued, by who has room right then: a row that cannot run its machine (your Mac's arm64 VMs for an x64 job), is busy or out of room passes it to the next, a runner service's machines among them. A runner service's are reached through the repository's carrier, started on its label (`superci.yml`); the `SUPERCI` variable is gone, so a run no longer keeps the place it was given when it started.
 - `superci workflows update` writes each job as `runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}`: a fork's pull request runs on GitHub's own runners, never on yours, and every other job on SuperCI's label. `ubuntu-latest` becomes plain `superci` (GitHub's standard machine, no size written); lines 0.22.0 wrote are rewritten so.
 - The carrier can be committed on the repository's default branch from GitHub's own page, filled in (Repositories → Runner services → Commit on GitHub and add), as well as pushed to its own branch with `superci repositories update`. A carried runner checks the job GitHub gives it in a queue that takes no fork's jobs, as SuperCI's own machines do, and ends when no job comes in 10 minutes.
 - The GitHub App needs no Variables permission. Organization administration (read) is optional: with it, your plan and GitHub's minutes are read from GitHub; without it, the plan is taken as Free's (2,000 minutes). The Permissions card offers it once a runner service is in the order. The `SUPERCI` variables 0.22.0 wrote are deleted at the first sweep where the App still may.
 
 ## 0.22.0 — 2026-12-10
+
+Runner services and your own computers are providers
+
 - Runner services are providers, beside AWS, Cloudflare and Modal: GitHub's own machines, Blacksmith, Namespace, Groundbox, Monk CI, Celesto and Avrea. Connect one on Providers (Connect a provider → Add) or with `superci runners create blacksmith`: it goes at the end of the default queue, as a cloud does, and its card on Providers says whether its GitHub App is installed. Its jobs reach it through each repository's own variable, `SUPERCI`, that each job's `runs-on` reads by the job's workflow file and id (`ci.yml/jobs/test`), and SuperCI keeps up to date (only in the repositories that use SuperCI; Repositories → Runner services lists them with how many jobs each has routed, `superci repositories update --routed=false` keeps one out): `runs-on: ${{ fromJSON(vars.SUPERCI || '{}')['ci.yml/jobs/test'] || 'superci/cpu=4' }}`. `superci workflows update` writes those lines for you (only those lines; GitHub's own labels become SuperCI's of the same size) and `superci workflows list` says how each job stands. See superci.dev/docs/free-minutes.
 - A runner service gets jobs only within its free amount, counted as it counts it, per organization, from GitHub's record of every job on its labels (GitHub's own also from its billing), and only while what is left covers its running jobs; one whose jobs wait without starting is passed over. Its row in Routing and `superci runners list` say what is left. A queue with rules or pinned repositories never sends jobs to one.
 - What a runner and a cloud account may spend in a month is one of three: free only, up to an amount, or no limit (its row's settings in Routing, an account's spending limit on its page; `--monthly-usd=N|free|none` on `superci runners update` and `superci accounts update`). Free only is a runner service's free minutes or credit, Cloudflare's included usage, Modal's credits; AWS has none to give. A runner service is free only unless set; set to an amount, it keeps taking jobs past its free minutes while what they cost past them (its own prices, from its pricing page) stays under it.
@@ -169,6 +247,9 @@ Thanks to [@jayjain-splink](https://github.com/jayjain-splink), who found machin
 - A repository with more routed jobs than one variable holds (48 KB) says so on Routing's Runner services card: those past it run on their lines' fallback. Your own computers' page fits narrow windows: its install command wraps, and a computer's buttons go under its name.
 
 ## 0.21.1 — 2026-12-05
+
+Queues: a job's label names where it goes, each queue with its own runners and rules
+
 - Queues: a job's label names the queue it goes to (`runs-on: superci/queue=release`), and each queue has its runners in order, the machine a label leaves unsaid, its largest machine and longest job, its jobs at once, what it may spend in a month and a day, and who may use it. A label naming none (or `queue=default`) goes to the default queue: `standard`, your order and machine as they were, until you make another the default. `superci queues list|retrieve|create|update|delete`, and `--queue=NAME` on `superci runners list|create|order` and `superci machine retrieve|update` for a queue's runners and machine (without it, the default queue's, as these always were; a runner made with it goes into that queue alone), and on the dashboard: New queue on Routing, a card there for each queue with its label to copy and its runners in order (dragged to reorder; what holds each, its settings and taking it out under its gear; Add a runner under them), and a page for each queue whose machine, limits and rules are each opened in place and saved by itself. A queue is renamed on its page (`superci queues update release --name=deploy`): its runners, limits, this month's spend and its jobs stay with it, and a label still naming the old name fails, saying the new one. Nothing changes until a queue is made: your settings are `standard` as they are. See superci.dev/docs/queues. Update your control plane for it.
 - Who may use a queue (repositories, branches, tags, events, workflows, forks) is read from GitHub's own record of each job's run, and from GitLab's of each job, never from the label. GitHub hands a waiting job to any runner with its label, so a runner of such a queue asks the control plane about the job it was given before its first step, Windows ones too: a job the queue refuses fails there, saying which rule did not hold. A refused job gets such a runner of its own (ten an hour for a repository at most), so it fails at once rather than waiting a day; a refused GitLab job is cancelled, and one a GitLab runner begins is judged as it begins.
 - A repository can be pinned to a queue (`superci queues update eu --pins=acme/eu-app`): its jobs run there and nowhere else, whatever their labels say. A queue with branch or tag rules gets GitLab runners that take jobs of protected refs only. A queue cannot list `pull_request_target`, `workflow_run` or `issue_comment` runs, nor take workflows without branches or tags (a pull request can change a workflow's file); its machine must fit one of its runners. Past ten refused jobs in an hour, a repository's refused job's run is cancelled.
@@ -187,6 +268,9 @@ Thanks to [@jayjain-splink](https://github.com/jayjain-splink), who found machin
 Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who asked for on-demand machines kept for the jobs that need them and wrote the first version of it ([#54](https://github.com/supercorp-ai/superci/issues/54)), and to [@alen-hubora](https://github.com/alen-hubora), whose jobs waited past 20 at once ([#40](https://github.com/supercorp-ai/superci/issues/40)).
 
 ## 0.21.0 — 2026-12-01
+
+Lists find any job or run of the last ninety days
+
 - Lists find any job or run the control plane keeps (ninety days), not only the latest fifty: `superci jobs list` and `superci runs list` take `--filter` in GitHub's search words, `--limit` (20 unless set, at most 100) and `--after=ID` for the next page, which the list's last line gives. `--filter='repo:acme/app status:failed created:>=-7d'`, `--filter='workflow:"Build and Tests" branch:main created:2026-11-29'`, `--filter='runner:aws spot:true cost:>0.50 duration:>10m'`: a key is a field of the list's JSON, commas for either, a `-` before a key for not, `>`, `<` and `a..b` for times, numbers, durations and dollars, a time as a day, a moment or how long ago (`-7d`). `superci jobs list --help` lists the keys. The dashboard's Runs and Jobs pages take the same filter in a box above them, kept in the page's address, with "Show more" for the next page. Paged by the control plane: update it for these; an older one gives its latest, said as that. A control plane put back to an older version for a while and then updated again lists the runs of that while too. Asked for by Philipp ([@Tentoxa](https://github.com/Tentoxa)), who added a day's jobs.
 - `superci jobs retrieve ID` and `superci runs retrieve ID` read any job or run the control plane keeps. A job no longer among the latest fifty was not found. By Philipp ([@Tentoxa](https://github.com/Tentoxa)).
 - What a machine uploads to the image store is no longer in its job's cost or counted toward your limits. It was charged as data sent to the internet ($0.09 a GB), which AWS does not charge within a region: about $0.10 more on a job that built 1.2 GB of image. Found and fixed by Philipp ([@Tentoxa](https://github.com/Tentoxa)).
@@ -205,6 +289,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who asked for on-dem
 Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the regions, the requests to KMS, the copies by kind, the spot reclaims, jobs past the latest, uploads counted as sent, built layers kept, the cache in runs from a computer and their pull requests, and fixed each, and to [@alen-hubora](https://github.com/alen-hubora), who found jobs run again after a spot reclaim going back to spot.
 
 ## 0.20.5 — 2026-11-28
+
+Jobs can be held to one AWS region, and Cloudflare keys are taken at once
+
 - `superci keys create` on a Cloudflare control plane ends with the key taken, and `keys delete` with it gone. The Worker now hands its control plane the read keys as they are at each request: the control plane read them from what it started with, so a key written was not taken until it started again, and the command said it had not been taken. Found and fixed by Nathan Palmer ([@nathanpalmer](https://github.com/nathanpalmer)).
 - `runs-on: superci/region=us-east-1`: a job's machine starts in that AWS region alone, for a job that must start where its network is (a NAT gateway or a peered network in one region). AWS's runners that start machines there take it, and no other provider; a region none of them is set up in fails the job, saying so. The same key as `superci machine update --region=REGION`, and Region in the dashboard's default machine and its machine picker, among the regions the control plane is set up in. Update your control plane for it: one from before refuses a job whose label has a region, and setting one on the default machine is refused until then (it would have been dropped, and jobs started in any region). Asked for by [@Hogyny](https://github.com/hogyny).
 - A provider with no number of jobs at once set says the 20 it runs, on its row and in its settings on the Runners page (the field said "No limit") and in `superci runners list`. Jobs past 20 waited, with nothing to say why until one read the code. Found by [@alen-hubora](https://github.com/alen-hubora).
@@ -223,6 +310,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - A matrix's `max-parallel` holds in a run from a computer: no more of its jobs run at once, and the next starts as one ends (`strategy.max-parallel` says it). All its jobs started together.
 
 ## 0.20.4 — 2026-11-11
+
+Each control plane is changed with its own account's sign-in
+
 - A preempted Modal Function stops its job in seconds. Modal stops one with SIGINT, which never reached GitHub's runner: the job stayed in progress until GitHub gave up on the lost runner, about twelve minutes, every step red, and the control plane heard of it only when Modal started the same input again. Now the control plane is told at once and the runner interrupted, as on a spot machine AWS takes back: the job's steps hear the interrupt and the job fails within seconds, then runs again once its run has finished. Found, measured on a real workspace and fixed by Taras Kornichuk ([@artile](https://github.com/artile)). Update your control plane for it.
 - A job whose machine was lost is not run again when its run passed without it (a job that may fail, `continue-on-error`): a new attempt would only cost a machine. By Taras Kornichuk.
 - A control plane in any AWS account or Modal workspace SuperCI is signed in to is changed with that one's sign-in, whichever is in hand: created there (`superci planes create modal --account=WORKSPACE`), moved to and from, updated, deleted, its settings and keys written. A command naming one other than the CI's own (`planes update ID`, `planes delete ID`, a move) used the first sign-in of its cloud, or refused, saying SuperCI was signed in elsewhere. Found and first fixed for Modal by Taras Kornichuk ([@artile](https://github.com/artile)), who tried it on real workspaces.
@@ -241,16 +331,28 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - A command naming a control plane with `--plane=ID` acts on it for that command alone. It became the one in use from then on where no control plane serves a code host, and deleting it was then refused as the one in use.
 
 ## 0.20.3 — 2026-11-09
+
+The control plane's page sums spot CPUs across regions
+
 - The control plane's page says how many spot CPUs its account may run at once across every region its spot machines start in (300 in N. Virginia and 300 in Ohio: 600, 150 jobs of the default size), and each region's own. Opened before the Runners page, it knew only its home region's and said that alone.
 
 ## 0.20.2 — 2026-11-07
+
+A Modal control plane keeps its records through an idle week
+
 - A Modal control plane nobody uses for a week keeps everything it holds. Modal drops a Dict entry after seven days with no read or write of it, and such a control plane reads nothing: its sign-ins and device keys, its settings (the order, accounts and runners), its signing key, a moved control plane's standby mark, and the days' totals and the month's spend that limits count were all lost after an idle week. Once a day it now reads every entry of each of its Dicts, never writing one back. Found by Taras Kornichuk ([@artile](https://github.com/artile)), who also made the settings it reads at each request be read entry by entry. Update your control plane for it.
 
 ## 0.20.1 — 2026-11-03
+
+Jobs boot the image build this version was tested with
+
 - A container's processes may signal each other again on AWS's Ubuntu 26.04 machines. RunsOn's image of 2 November 2026 boots a kernel (7.0.0-1016-aws) under which Docker's default AppArmor profile denied every signal inside a container (moby/moby#54099): Postgres never started, and builds that stop their workers failed with EACCES. Each Linux machine now sets `kernel.apparmor_restrict_unprivileged_unconfined=0` before Docker and the runner start, kept in `/etc/sysctl.d` so a package installed by a job does not undo it. A machine runs one job and is thrown away, so this hardening of a shared host buys nothing there. Update your control plane for it.
 - Jobs boot the build of RunsOn's image that this version of SuperCI was tested with, not each new one as it comes out: a new build reached every job at once before, as the one above did. Each kind of image (Ubuntu 24.04 and 26.04 on x64 and arm64, with GPUs, Windows Server 2025) is pinned to a build, and a release moves the pins. RunsOn keeps only its last three builds of each: once it has deleted the pinned one, jobs boot the oldest newer one left, and `superci status` and the dashboard say so and ask for an update. Your own copies of the image, in regions RunsOn does not publish in, are made of the pinned build too. Update your control plane for it.
 
 ## 0.20.0 — 2026-11-02
+
+Several AWS accounts and Modal workspaces run one CI's jobs
+
 - Several AWS accounts run one CI's jobs too: `superci login aws --add`, then `superci runners create aws --account=ID --region=R [--name=WORD]`. Each has its own role, machines, regions, spot notes and limits; a CI keeps one cache, in its first account, which machines elsewhere reach by links. Limits for any account: `superci accounts update WORD`. Each account's bill is kept in the control plane, so every computer of a CI shows it.
 - A Modal launcher that has not been used for a while is woken before a job's machine is asked of it. Starting from nothing took longer than a control plane waits, and the job then showed no machine with a note left over from waiting.
 - Several Modal workspaces run one CI's jobs, each its own runner with its own limits and spend: `superci login modal --add` signs in to one more, and `superci runners create modal --account=WORKSPACE [--name=WORD]` adds it. A runner's word stays for good. Deleting one keeps what it spent counting toward its account's limit, and its word comes back only for the same workspace. Updating, moving and deleting a control plane handle each launcher with its own workspace's sign-in and say which they could not reach. Sign-ins by Taras Kornichuk ([@artile](https://github.com/artile)).
@@ -270,9 +372,15 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - A run from a computer whose checkout names a full path inside the workspace (`path: ${{ github.workspace }}/src/github.com/acme/app`, as Go projects do) checks out there, as GitHub's checkout does; one outside the workspace is refused, saying so. The full path was put under the workspace again, so the steps after found no checkout. Update your control plane for it.
 
 ## 0.19.21 — 2026-10-27
+
+Spot machines are asked for across regions, cheapest first
+
 - A spot machine is asked for first among the pools near the cheapest in any of its regions, then in each region whole. When the first region had no room for the cheapest type, its dearer types were asked before the next region's cheap one: a job whose label names `family=c8a+m8a+r8a` got r8a in N. Virginia at three times the price, and Ohio's c8a was never asked. The first region still counts 15% cheaper. Update your control plane for it.
 
 ## 0.19.20 — 2026-10-26
+
+Jobs, caches and layers hold through a control plane failing midway
+
 - The spinner beside a step that takes more than one line ("Uploading the new functions (the control plane and its Docker image converter)", in an update) stays round, beside the step's first line. The step's text squeezed it into an oval.
 - A job whose runner said it had ended, in a request the control plane could not finish (its store or a call failing midway), is ended when the runner says so again, and its machine stopped. It stayed running, its machine paid for until its time was up, because the runner's second word said nothing new. The same for a runner saying it took its job. Update your control plane for it.
 - A GitHub job's end that the control plane could not keep is kept when GitHub sends the event again. Its runner was forgotten before the end was kept, so the event sent again found no job. Update your control plane for it.
@@ -294,6 +402,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - Whether the GitHub App is installed is not kept while there is no App yet. A dashboard that asked before the App was made saw it not installed for a minute after it was. Update your control plane for it.
 
 ## 0.19.19 — 2026-10-21
+
+Machines GitHub holds jobs back from are ended, and long logs read whole
+
 - A control plane asked for a job's log by an id that is no job's, or of a GitLab by a name that is none, answers 400 with what was wrong (it answered 500, as if it had failed itself). Update your control plane for it.
 - `superci jobs retrieve ID --out=FILE` of a GitLab job whose log is over 4 MB says the control plane gives only its last 4 MB, and that GitLab's page of the job has it whole. It said a newer control plane would give it whole, which none does for GitLab.
 - Remove from SuperCI only, when removing a runner provider in the dashboard, removes it from SuperCI only. The button's choice was lost as the dialog was sent, so it removed the provider in its cloud too, or asked to sign in there.
@@ -320,6 +431,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - A job's page says why its spot machine is the one it got: its price, the cheaper first choice that had no machine, and what was not asked for its price. Update your control plane for it.
 
 ## 0.19.18 — 2026-10-19
+
+Artifacts download as GitHub's do, and runs show their summaries at once
+
 - A change's note in the dashboard ("Removed Cloudflare. Left: …") is shown once its page has loaded. A page still loading took it, and it was not shown.
 - A job with nowhere to run names the operating systems as they are written: "Nowhere to run Windows: Cloudflare runs Linux only" (it said "windows" and "linux").
 - `superci runs create --repo=OWNER/NAME` names the GitHub repository a run is of, for a checkout whose origin is not GitHub's (a copy of it, say). Such a run's cache was its own, apart from what GitHub's jobs saved, and nothing said so: now the run says when its cache is its own, and why.
@@ -329,6 +443,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - `superci runs retrieve --tests` reads every job's tests that ran, whatever ran it. A passed job with no machine on its record was skipped, so only the failed jobs' tests were shown.
 
 ## 0.19.17 — 2026-10-18
+
+A cloud that does not answer is a note, not a broken page
+
 - `superci planes create cloudflare` after the Cloudflare sign-in ended says it ended (it said to sign in), and a Modal token given in SUPERCI_MODAL_TOKEN_ID that Modal refuses is said as Modal refused it (it was dropped, and the command said to sign in).
 - A cloud that does not answer at all (Modal or Cloudflare down, say) is a note on each dashboard page, which shows what the other clouds have and keeps working: every page said "Could not reach your cloud", even with the control plane in AWS. `superci planes list` notes it too, and a command that needs that cloud says it did not answer (it said to sign in).
 - A job no provider could start says AWS's refusal for want of GPU quota once: "AWS lets this account run no GPU machines yet…" (it said "AWS: AWS lets…").
@@ -355,6 +472,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - A machine whose cache for Docker images could not be switched in always gets Docker back. systemd starts Docker three times a minute at most, and a machine's start, the switch and putting Docker back are three already: one more left Docker off for the job.
 
 ## 0.19.16 — 2026-10-18
+
+Docker images load faster from the layer cache
+
 - Docker images are kept and served on machines whose files are in memory (`superci/scratch=ramdisk`). The cache was never switched in there: the kernel mounts no EROFS file from memory's filesystem, so its setup turned it off, while each job still said its layers came from the cache (it counted what the cache's index listed). The layers' files now go on a disk in memory, with no disk of their own beside it (and none in the price). A job says layers came from the cache only when they did, and says why the cache was off when it was. On a 16-CPU machine with files in memory, a local Supabase starts in 27 s instead of 32 s, with 6.2 GB of memory used instead of 11.6 (the images are no longer held both compressed and unpacked).
 - A machine gets every layer's link with the cache's index at its start, and fetches the layers its job's last run used right away, before Docker asks for them (106 layers, 3 GB, in 3.3 s): its pull then finds them there. It asked for links layer by layer as Docker pulled, and a burst of those waited seconds on the control plane. Layers a job used are kept in the cache as long as jobs use them, as before.
 
@@ -368,6 +488,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - `superci connections delete github OWNER` for the first organization a control plane was connected with says that its App stays while the control plane does (`superci leave` stops SuperCI); it said "That organization is not one added here".
 
 ## 0.19.14 — 2026-10-17
+
+Jobs restarted after a spot reclaim keep their artifacts and say so
+
 - A job of a run from a computer started again after AWS took back its spot machine keeps its artifacts anew, as a new attempt of a job does at GitHub: its first attempt's `upload-artifact` of the same name made the second fail with a name conflict, failing the run though every test had passed. Another job of the run keeping an artifact of that name is still refused, as GitHub refuses it.
 - `superci runs create` says a job that was started again, and which job its first attempt was: "Started again on an on-demand machine: AWS took back its spot machine".
 - `superci jobs list --run=ID` lists that run's jobs (it took the flag and listed every run's).
@@ -385,6 +508,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - `superci planes update --dry-run` says when the control plane is on this version already (it is deployed again, and what this version has beside it is made where missing), and from which version it would update. `superci planes allow --dry-run` reads the control plane's AWS role and says what it lacks, or that nothing would change. An update's step names both functions it uploads.
 
 ## 0.19.13 — 2026-10-17
+
+A job says why its spot machine was taken back, and why a machine was second choice
+
 - A job whose spot machine AWS takes back says why on GitHub: an error in its log and among its annotations, beside GitHub's "The runner has received a shutdown signal". Its row says plainly that SuperCI runs it again by itself, off spot machines, once its run has finished (GitHub runs a job again only then): "run again, off spot machines" read as something to do.
 - `superci jobs retrieve` gives a running job's log as far as it goes: GitHub has it only as far as its runner has sent it in blocks (minutes behind at times), and what its machine sent after that comes too. It says where the log came from and when its last line was written; `--out` says a running job's is its log so far. `--run=ID --job=NAME` without `--out` found the job and asked for no log.
 - A machine other than the first choice says why, with the price: "Not the first choice: AWS had no spot c8a.16xlarge in us-east-1a ($0.135 an hour)", now in `superci runs create` and `superci jobs list` too. When the first choice has no machine, AWS is asked for the cheapest of the others of that size it has room in (it took the one it had most room in: an r8a.16xlarge at nearly three times a c8a's price).
@@ -404,12 +530,21 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - The same words everywhere: a device key (each device's dashboard and commands, named after the device), a read key and a run key (`superci keys create NAME [--runs]`, for coding agents and scripts); a launcher for what SuperCI deploys in Cloudflare or Modal to start machines there for a control plane elsewhere (it was a runner agent; its Worker stays `superci-runners-ID`). The control plane keeps them under the same names (DEVICE_KEY_…, LAUNCHERS): `superci planes update` moves what it kept under the old ones (DASHBOARD_KEY_…, AGENTS) and takes those out. A device still on an older SuperCI reaches an updated control plane once it is updated too. Settings → Keys lists them in rows that fit the card.
 
 ## 0.19.12 — 2026-10-17
+
+A run from a computer prints each line once
+
 - A run from a computer no longer prints a line twice, or says a line will follow when nothing was missing: GitHub's runner leaves empty lines out of what it sends as a job goes, but counts them. Lines really missing are printed once the step's log is in, as "which came late".
 
 ## 0.19.11 — 2026-10-16
+
+Machines on AWS can run Ubuntu 26.04
+
 - Machines on AWS can run Ubuntu 26.04, with Docker 29: `runs-on: superci/image=ubuntu26` for a job, or `superci machine update --image=ubuntu26` (and the dashboard's default machine) for every job. Unset, the Ubuntu follows GitHub's `ubuntu-latest`: 24.04 until 19 November 2026, 26.04 from then on. `image=ubuntu24` keeps 24.04 after that. Cloudflare's and Modal's containers stay on 24.04 for now, and a label asking for 26.04 is not sent there.
 
 ## 0.19.10 — 2026-10-16
+
+A failed job names its failed steps, and runs send only what changed
+
 - A run from a computer's checkout on a macOS machine no longer fails now and then after unpacking the whole tree: macOS's tar stops reading at the archive's end, and what still fed it was taken for a failure.
 - A failed job's summary names the steps that failed ("Failed: Run npm run typecheck"), with `runs create`, `runs wait` and `runs retrieve --tests`: when every test passed and a type-check failed, only "The run ended: failure" said so.
 - The tests' totals count those that failed as expected (`test.fail()`) and the flaky ones ("Tests: 0 failed, 65 passed (playwright), of the passed 3 failed as expected, 1 flaky"), also when the list of tests is left out.
@@ -420,12 +555,18 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - A run from a computer's checkout on a macOS machine unpacks what changed since a run before: macOS's tar refused how it was asked.
 
 ## 0.19.9 — 2026-10-16
+
+Docker pulls sixteen layers at once on AWS
+
 - Docker on AWS machines pulls sixteen of an image's layers at once (it pulled three): a stack of many images, as a local Supabase's, is pulled sooner. Its own settings stay.
 - `superci runs create` and `runs wait` say what each job's tests came to at the end with or without `--quiet`, and when a test runner ran no tests (a run that passed having run nothing said so only with `--quiet` or `--tests`).
 - A run from a computer's checkout says the line it stopped at, when it stops.
 - The dashboard keeps sign-ins made in another terminal while it runs, however many: after it took one in, a second made before its next write was put back as it had been (a second AWS account, signed in from a terminal, was lost).
 
 ## 0.19.8 — 2026-10-16
+
+A run from a computer starts its machine while its files are still on their way
+
 - A run from a computer starts its machine while its working tree is still being sent (its checkout waits for the rest), and the machine fetches the tree's parts at once, each into a file: a connection that stalls is dropped after 10 seconds and the part asked for again from its start (one fetch took 69 seconds where the one before took 1). The checkout says how long each part took, and how much of it was the control plane's answer.
 - `superci runs create` says how a job's start went once it runs (AWS's answer, the machine switched on, its boot, its runner), and `--dry-run` checks the workflow, its job and the working tree and starts nothing: it started a real run.
 - `--tests` reads test runners whose lines are marked by the process they came from (`[slot 2] …`, several at once) apart from one another and adds them up: a failed Playwright test in such lines was missed. A failed job none of whose tests is read as failed says so, with how to get its whole log.
@@ -439,6 +580,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - AWS machines keep ports 50000-59999 for a job's own servers: the machine's own connections took one now and then (Supabase's local stack failed to start on a port in use).
 
 ## 0.19.7 — 2026-10-16
+
+Runs from a computer can be cancelled
+
 - A dashboard page asked for often (several tabs open, say) shows what changed within seconds: it showed the reading it had when the page was first opened, for as long as it was asked for every second or two.
 - `superci runs cancel ID`, and Cancel run on a run's page: a run from a computer stops as GitHub's Cancel stops one (its jobs not started end; a running one's runner is told to stop, with five minutes for its steps, then its machine ends); a GitHub run is cancelled by GitHub, asked with your App's token.
 - The cache's list names a run from a computer's repository (it showed an id such as `local-f34a…`), and `superci caches delete --repo=` takes that name.
@@ -448,6 +592,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - When AWS refuses a sign-in's last step (an account changed on its page midway), its page has Sign in again, which starts over signed out of AWS first (it sent you back to the dashboard).
 
 ## 0.19.6 — 2026-10-16
+
+Runs from a computer run steps side by side and call the repository's workflows
+
 - A run from a computer whose job's spot machine AWS took back starts that job again at once, off spot machines, and goes on (it failed before, though its job said it would run again).
 - Runners is one list in order: AWS spot, AWS on-demand, Cloudflare and Modal are alike rows, each with jobs at once, a monthly budget and where it starts machines (AWS's on-demand machines now have regions of their own, like its spot ones). Any row can be taken out of the order and put back, its settings kept; `superci runners order` takes out the ones it does not name. The accounts (AWS's own network, Cloudflare's image, removing one) are under Clouds.
 - Runs from a computer run a job that calls a workflow of the repository (`uses: ./.github/workflows/x.yml`) as GitHub does: its jobs (`caller / job`), with the inputs and secrets the caller gives (`with:`, `secrets: inherit` or named), and its outputs for the jobs that need the caller. (One of another repository is not run from a computer yet.)
@@ -468,10 +615,16 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - A job sent on-demand by the AWS account's spot limit says when machines SuperCI had just ended still counted ("machines AWS was still ending count too"): AWS counts a machine for a minute or two after its job ends.
 
 ## 0.19.5 — 2026-10-15
+
+AWS machines above 64 CPUs come in each family's own sizes
+
 - A job on AWS says the CPUs of the machine it got: one that asked for 128 on c8a (which has no 128-CPU size) got a 192-CPU c8a.48xlarge, and said 128.
 - AWS machines above 64 CPUs are asked in each family's own sizes: the 128-CPU size where a family has it (c7a, m7a, r7a, and the families with a local disk), and no size a family lacks (c7g, m7g and r7g end at 64; c6id, m6id and r6id at 128).
 
 ## 0.19.4 — 2026-10-15
+
+A finished job's whole log, whatever its size
+
 - A finished job's page shows its whole log, whatever its size: a GitHub job's from GitHub, a run from a computer's from the bucket. It read only the last 1 MB, so a large log's first steps looked empty. A log that is still cut (a running job's, or one from a control plane older than 0.19.1) says so.
 - `superci jobs retrieve ID --out=FILE` says when the control plane gave only the end of a log, instead of keeping that as the whole.
 - `superci runs create --quiet` prints how each step went and the last lines of one that failed, not every line: for a coding agent, whose every line read costs. `--detach` says the run's id and ends; `superci runs wait ID` follows it. Every run now ends with its steps' results and times, its machine and what it cost.
@@ -485,21 +638,33 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - Saving the default machine returns to Workflows, where it is set. `superci runners update CLOUD --enabled=false` is refused for a provider other than aws-on-demand (it did nothing): another is removed with `superci runners delete CLOUD`.
 
 ## 0.19.3 — 2026-10-15
+
+Runs from a computer no longer go quiet mid-run
+
 - `superci runs create` no longer goes quiet: after a burst of lines GitHub's runner did not send as fast as they came, 0.19.0 waited for the step to end before it printed more of it, minutes for a long step. What was dropped is now filled from what the machine sends of the step's own log every two seconds, and the lines go on as they come; the few the runner still holds come when the step ends, said as such.
 - A runner's lines are kept as they come, with nothing else read or written each time (each post of a hundred lines rewrote the job's whole record).
 - `superci jobs retrieve` shows a step still going from what its machine sent of the step's log, not only the lines the runner sent as it went.
 - The ids of runs from a computer are below 2^53, so GitHub's actions print them whole ("Artifact download URL" had the run's id rounded).
 
 ## 0.19.2 — 2026-10-15
+
+Runs go on when a cloud sign-in has ended
+
 - `superci runs create` and `superci caches delete` go on when SuperCI's cloud sign-in has ended, or another account is signed in: they need only this computer's key with the control plane it is kept for, as looking at jobs, runs, usage and artifacts already did. (AWS ends its sign-in after twelve hours, and when you sign out of the AWS console to sign in to another account.) Changing a control plane's settings still needs a sign-in to the cloud account it runs in, and says so.
 
 ## 0.19.1 — 2026-10-15
+
+A GitHub job's lines show while it runs
+
 - A GitHub job's page shows its lines while it runs. GitHub gives a job's log only once it has ended; its machine now sends what the runner writes of each step as it goes (every two seconds, in the pieces the runner writes them), kept in the control plane's bucket until GitHub's own log is there. A step that writes little shows its lines when it ends.
 - Runs from a computer send only what changed since the working tree this computer last sent whole (kept in the control plane's bucket as a base): a few files' worth instead of the whole tree, for an agent that runs the tests after each edit. The machine puts the base in place, then the changes, and removes what was removed. A base gone (the bucket keeps it up to a month), or changes of half the tree or more, and the whole tree is sent again.
 - A job's log is given up to 4 MB (1 MB before) by `superci jobs retrieve --bytes` and the dashboard, and a GitHub job's Raw log comes whole, from GitHub itself, whatever its size.
 - A control plane on Modal keeps each kind of record in a Dict of its own, so looking up one kind no longer reads every record; what it kept before is moved over by itself.
 
 ## 0.19.0 — 2026-10-15
+
+Records kept by kind, so busy CIs stay fast, and logs shown in steps
+
 - `superci runs create` prints every line of a run's jobs. GitHub's runner sends its lines as it goes only as fast as it can, holding 1,024 at most and dropping the rest, so a job that printed a lot (an e2e suite's 5,000 lines) was cut short though it passed. Each step's whole log, which the runner sends when the step ends, is now kept (in the control plane's bucket, where there is one) and what was dropped is printed from it, in order. The dashboard's log of such a job is the whole one too.
 - The control plane keeps its records apart by kind (on AWS, a DynamoDB partition for each), so one kind's traffic never slows another's; what an earlier version kept is moved over by itself, a little at each minute's sweep, with nothing to do.
 - Starting a machine, the minute's sweep and the dashboard read only the jobs still going and each day's totals, not every job ever kept, so they stay as fast with a year of history as with a day's. Spend, limits and usage come from each day's totals.
@@ -509,16 +674,25 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - `superci status --json` says how the control plane's store stands (`store`: its jobs indexed, nothing left in an earlier layout).
 
 ## 0.18.2 — 2026-10-14
+
+Overview covers 24 hours, 7 days or 30 days
+
 - Overview's figures cover the last 24 hours, 7 days or 30 days (a switch on the card), counted by the control plane over every job it keeps, not from the latest fifty: jobs, machine minutes beside the minutes GitHub or GitLab would bill (each job rounded up to a minute), the wait for a machine, and what they cost beside what the code host's own runners of the same sizes would have charged, with what that saved. `superci usage retrieve --period=day|week|month` says the same. The page waits in the same shape while it loads.
 - A run from a computer with a working tree of many MB failed before it started: the tree went into the control plane's DynamoDB table, which writes only so much a second, and DynamoDB refused it ("ThrottlingException"). The tree now goes into the control plane's bucket in one piece, as a build service takes its source, and its machine fetches it from there; a tree may be 1 GB packed (150 MB before). A control plane with no bucket takes it as before.
 - The control plane on AWS asks DynamoDB again when it says it is too busy, waiting a little longer each time, as AWS's own tools do, rather than fail at once.
 
 ## 0.18.1 — 2026-10-14
+
+Artifacts of runs from a computer can be fetched to the computer
+
 - What a run from a computer's jobs keep with `upload-artifact` can be fetched to the computer: `superci artifacts list --run=ID` names them, `superci artifacts retrieve NAME --run=ID [--out=DIR]` unpacks one, as `download-artifact` would. With a key that only reads too.
 - A key for coding agents has no limits of its own: its jobs keep to the control plane's, as every job does (the largest machine, what may be spent in a month and a day). `superci keys create agent --runs` takes no `--max-cpu` or `--daily-usd`; a key made by 0.18.0 is no longer taken, so make it again.
 - `superci runs create` against a control plane older than 0.18.0 says to update it, rather than that the control plane has nothing there.
 
 ## 0.18.0 — 2026-10-14
+
+GitHub's cache, kept in your own AWS account
+
 - GitHub's cache, kept in your own AWS account: each region your machines run in gets a bucket of the control plane's, and a free S3 endpoint in its network, so a cache never leaves your account and never goes over the internet. Nothing in your workflows changes: `actions/cache`, the setup actions' caches, Docker's `type=gha` and the rest reach it as they reach GitHub's. On a 16-CPU machine a 4 GB cache saved in 10 s and was back in 11 s (GitHub's own: 12 s and 21 s).
 - Each machine runs `superci-cache`, which holds no keys: for every lookup and save it asks the control plane with the job's own token, and the control plane checks it against GitHub's keys and signs links to the bucket that each do one thing. A job reads and writes what GitHub would let it: a pull request reads its own branch's caches, then its base's and the default branch's, and writes only its own.
 - On unless turned off, and what it keeps is yours to set (Settings → Cache, or `superci caches update --enabled=false --size-gb=25 --days=7`): each repository 25 GB, the least recently used going first, and an entry unused for 7 days goes. An entry saved 30 days ago is saved anew whatever its use, and the bucket removes anything older than 32 days by itself.
@@ -543,6 +717,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - Not yet: a call of another workflow, a matrix made by an expression. `actions/checkout` puts the working tree in place as one commit; another repository is not checked out.
 
 ## 0.17.0 — 2026-10-14
+
+Spot pools asked all at once, and slow runners say why
+
 - When the first choice has no spot machine, the others are asked in one request. Asked one by one, each pool (a machine type in a zone) that had none cost most of a second: a 64-CPU job with fifteen pools waited twelve to fifteen seconds for AWS to say no to all of them. One request for "any of these" answers in about three seconds whatever their number. AWS gives the machine from the pool with the most to spare, so the one least likely to be taken back. That is often an older machine type, and a job is over sooner on a newer one: the pools as fast as the first choice are asked first, and the slower ones in a second request only when none of those has a machine. The first choice is still asked by itself (about a second when it has a machine). A job's start says so: `no spot m8a.16xlarge; r8a.16xlarge in us-east-1d, AWS's choice of 14 pools`.
 - This asks four more permissions of a control plane's AWS role: to ask for a spot machine from several pools at once, and to make, use and remove launch templates tagged as its own (AWS takes such a request's machine from a launch template; one is made for the job and removed again). A control plane in AWS gets them when it is updated. One in another cloud that starts AWS machines gets them on the dashboard's Permissions page or with `superci planes allow`. Until then pools are asked one by one, as before.
 - GitHub and GitLab are answered before the machine is asked for (control planes in AWS). They wait ten seconds for an answer and count the event as failed after; with spot machines scarce, asking took longer, and such events showed as failed in `superci deliveries list` though the job got its machine. The job is claimed, the event answered, and AWS asked right after.
@@ -553,11 +730,17 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - Update your control plane for these.
 
 ## 0.16.10 — 2026-10-14
+
+Every spot pool is asked before an on-demand machine
+
 - Every spot pool is asked before an on-demand machine. One request to the control plane asks twelve pools (a machine type in a zone) at most; a job with more to ask, three families in five zones, went on to an on-demand machine with three pools never asked. It now goes on with the rest a second later, and only then on down your order. A pool that had no machine within the last minute is not asked again, by that job or by another queued beside it: two jobs queued together no longer ask the same ten pools each.
 - A zone AWS does not offer a machine type in is asked once, then not again for a day (each such request took most of a second, and came before the zone that had the machine).
 - A machine for a job cancelled before any runner took it is ended at once. Its runner is taken back from GitHub first, which GitHub refuses while a runner is running a job, so a machine that was handed another job a moment before is left alone. Before, it waited for a sweep, up to two minutes on. A job cancelled while its machine is still being asked for gets none, or has the one AWS has just given ended in the same breath: a 64-CPU machine started that way had cost eight cents for nothing. Update your control plane for these.
 
 ## 0.16.9 — 2026-10-14
+
+Labels are key=value pairs, the same keys everywhere
+
 - Labels are written as key=value pairs. `runs-on: superci` is the default machine. A label that says a machine says it after its name, one `key=value` for each thing, in any order: `runs-on: superci/cpu=8/arch=arm64`. The keys: `cpu`, `ram`, `disk`, `disk-speed`, `disk-iops`, `arch`, `os`, `gpu`, `family`, `scratch`, `provider`, `spot`. Numbers have no units (`ram=32` is 32 GB). Each thing has one way to be said.
 - The same keys everywhere. `superci machine update` takes each of them as a flag (`--cpu=8`, `--spot=false`, `--scratch=ramdisk`, `--family=m8a+r8a`; `--KEY=default` leaves one to each provider's standard again), and the label picker on Workflows writes them. The default machine's box reads "No spot machines". `--disk-speed` takes a number (125 is what AWS includes).
 - `spot` is one key: `spot=false` for a job that must never be on a spot machine, and `spot=true` in a label undoes a default machine that says never.
@@ -571,6 +754,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - A job with `scratch=ramdisk` or `scratch=localdisk` keeps the disk speed AWS includes, at no extra price: its writes go to memory or to the local disk, and the faster disk was paid for and barely used. A speed said in the label or on the default machine is still given (`superci/cpu=32/scratch=ramdisk/disk-speed=500`). Update your control plane for it.
 
 ## 0.16.8 — 2026-10-13
+
+AWS disks as fast as their size, and jobs with their files in memory or on NVMe
+
 - A machine's disk on AWS is as fast as its size deserves. Every disk had the speed AWS includes, 125 MiB a second, whatever the machine: a 32-CPU machine wrote no faster than a 2-CPU one, and a job that pulls Docker images or runs a database waited for its disk. The speed now follows the machine: 31.25 MiB a second for each CPU, up to 1,000. That is 250 on 8 CPUs, 500 on 16 and 1,000 from 32; the standard 4-CPU machine keeps what AWS includes, and costs what it did. Measured on real machines: sixteen copies of a 300 MB database made in 14 seconds on a 1,000 MiB disk where it took 110, a database's first start in 3 seconds where it took 26, and 6 GB of Docker images pulled in half the time at twice the speed. Update your control plane for it.
 - What it costs is in each job's price: $0.007 an hour on 8 CPUs, $0.021 on 16, $0.055 from 32, a twentieth to a tenth of a spot machine's price. The default machine's Disk speed sets it for every job: Standard keeps what AWS includes at no extra price, a number gives every machine that speed (250 MiB a second on the standard machine is $0.007 an hour). In commands: `superci machine update --disk-speed=125`, `=250`, or `=default` to put it back.
 - A label can say the disk's speed for one job: `superci/cpu=8/disk-speed=1000`, and `superci/disk-iops=6000` for IOPS (125 to 2000 MiB a second, 3000 to 80000 IOPS; SuperCI keeps them within what a disk of that size takes).
@@ -578,6 +764,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - `superci/scratch=localdisk`: a machine with an NVMe disk of its own (AWS's `d` families: m8id, c8id, r8id, and m8gd on arm64), with the same folders on it. Ten times the small synced writes of a disk AWS attaches; for writing a lot at once a small machine's is no faster. Nothing on it outlives the machine. AWS, Linux.
 
 ## 0.16.7 — 2026-10-13
+
+A job on AWS has the disk it was given
+
 - A job on AWS has the disk it was given. The volume had the size asked for (60 GB, or what a label like `superci/cpu=8/disk=120` says), but the root filesystem stayed at the image's 29 GB, 18 of them used: a job had 11 GB free whatever it asked for, and a large one ran out of space. The machine now grows its root filesystem to the whole disk before the runner starts (under a second), on GitHub's and GitLab's jobs alike, and the C: drive on Windows. Update your control plane for it; a step that grows the disk by hand is no longer needed.
 - A job run again after AWS took back its spot machine, in an account whose on-demand limit is too small for it, goes back on a spot machine. Before, it was kept on on-demand, where a machine larger than that limit can never start: it waited and then failed, while the spot limit it had just run under was free. The job says so: "On a spot machine again: an on-demand one does not fit your AWS account's on-demand limit".
 - A job with no spot machine to be had now, whose on-demand machine the account's limit refuses, waits for a spot machine. Before, it was tried twice more and failed.
@@ -586,12 +775,18 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - A job's row has its disk beside its machine when it is not the standard 60 GB ("32 CPU · r8a.8xlarge · 120 GB disk"), in `superci jobs list` too.
 
 ## 0.16.6 — 2026-10-13
+
+Runs: a workflow's jobs together
+
 - Runs. The Jobs page has a Runs tab: a workflow's jobs together (on GitLab, a pipeline's), with how the run stands, how long it took from its first job queued to its last one over, what its machines cost together, and the job that was over last, the one the run waited for ("Last to end: E2E (1/2), 6m 12s after 1m 5s waiting for a machine"). A run or a job run again is its own row ("attempt 2"), for jobs from this version on. Only the jobs SuperCI ran are counted. In commands: `superci runs list` and `superci runs retrieve ID` (with `--json`).
 - A control plane in AWS tries again within seconds. A job waiting for room, and a start AWS refused that is tried again, waited for the next minute's sweep; the control plane now asks itself for one twenty seconds on. Update your control plane for it (the update gives it leave to call itself, and nothing else).
 - An AWS account that is its organization's management account is said so under AWS account, with signing in to another: it is easily picked by mistake where AWS lists the sessions.
 - A project of AWS's new sign-up whose region does not have the runner image yet no longer reads "Everything SuperCI does works there" beside the step that comes first: it says the image is copied in first, and the Copy the image button says it is needed before Set up and takes about ten minutes.
 
 ## 0.16.5 — 2026-10-13
+
+Spot jobs end cleanly when AWS takes their machine back
+
 - A job on a spot machine AWS is taking back has what is left of AWS's two minutes to end by itself. Its runner is stopped twenty seconds before the machine goes (forty on Windows), and only if the job is still going. Before, the runner was stopped the moment the notice came: a job a minute from its end failed and was run again, where it now passes. A job with longer to go fails as before, and is run again once its run has finished.
 - Several jobs queued at once, in an AWS account that AWS lets ask for few machines in a moment (a new one): four of five went to on-demand machines, at about twice the price, with nothing said of why. A spot request AWS refuses for its rate is now asked again for the same pool after a wait, in place of the whole launch starting over (which spent more requests and was refused again). One still refused after its waits goes on-demand as before, and the job says so: "On-demand: AWS refused the spot request for its rate (many machines asked for at once)".
 - A spot pool (a machine type in a zone) that had no machine, or took one back, is asked last for a quarter of an hour. Each job of a burst no longer spends a request on it, and the job run again after an interruption is not followed by the next job into the same pool.
@@ -600,6 +795,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - A finished job is said by how the job itself ended: Passed, or Failed when its own steps failed (a test, a build), as GitHub said. Before, every job a machine had run to its end read "Done", in green, whether its tests passed or not. Jobs from before the update keep "Done": how they ended was not kept. In `superci jobs list` the same (`passed`, `failed`), and `--json` has it as `ended` beside `state`. Update your control plane for it.
 
 ## 0.16.4 — 2026-10-13
+
+The dashboard's tab has your organization's picture
+
 - The dashboard's tab has an icon: your GitHub organization's picture when the workspace has one, SuperCI's mark otherwise.
 - The AWS account section reads as what it is. An account its organization keeps to some regions, with everything else allowed, says where SuperCI works ("SuperCI works there in N. Virginia") in place of "Restricted: some of what SuperCI does there is refused". The Runner image row says where the image is; a region the account may also use that lacks it is no warning, and has "Copy into Stockholm" beside it (before, the image could only be copied in from a terminal once a control plane was set up). A provider's region list says where to copy it in.
 - An AWS sign-in that AWS ended early is seen as that. A sign-in lasts as long as the AWS session it was made from, twelve hours from when that session began; one made from a session eleven hours old has an hour. AWS then answered "expired" to ordinary calls before SuperCI went to renew, and the pages showed that as it came ("Not read: ExpiredToken…") and the AWS account section read "Nothing refused" with nothing known. Now the sign-in is renewed or, when it is over, the pages say so with Sign in again; and a look AWS did not answer is said as "Not known", never as an account with nothing refused. The page before AWS's sign-in says which session to choose.
@@ -607,13 +805,22 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - A GitHub App renamed on GitHub keeps working in the dashboard: the control plane asks GitHub for the App's address as it is now, and the links to the App (install it, its settings, its permissions) follow within ten minutes. Before, they went to the address the App was made with.
 
 ## 0.16.2 — 2026-10-13
+
+What an AWS account allows is read again as pages open
+
 - What an AWS account allows is asked again each time a page that shows it is opened (when the last look is older than twenty seconds), beside the page: a change made in AWS shows within seconds. Before, it showed up to ten minutes later. The AWS account section also has Refresh.
 
 ## 0.16.1 — 2026-10-13
+
+Removing SuperCI from a region-limited AWS account leaves nothing behind
+
 - Removing SuperCI from an AWS account whose organization keeps it to some regions no longer reports "its machines' network" as left behind for the regions it may not use (nothing could be made there), with AWS's refusal in full.
 - A control plane deleted from AWS no longer leaves its log behind: the function's last lines could make the log anew after it was deleted.
 
 ## 0.16.0 — 2026-10-13
+
+Daily limits, and a budget in your AWS account itself
+
 - Daily limits, beside the monthly ones on Runners (the card is now called Limits): for everything, and for the AWS account. A day that runs away stops that day (UTC). In a terminal: `superci limits update --daily-usd=N` and `superci accounts update aws --daily-usd=N` (`none` lifts one).
 - A budget in the AWS account itself, for the account's monthly limit: in the AWS account's limit dialog, "In AWS itself" is nothing, "AWS emails me at 80% and 100%", or "AWS emails me, and stops new machines at 100%". AWS counts the account's real bill, all of it and hours late, so it covers what SuperCI's estimate misses. In a terminal: `superci accounts update aws --aws-budget=emails|stops|none --email=ADDRESS`. It is made, changed and removed with your sign-in; the control plane gets no permission for it, and a budget of your own is never touched. Changing the limit changes the budget with it; removing AWS runners or the control plane removes it.
 - With "stops", at 100% AWS puts a rule on the control plane's role that refuses new machines, and takes it off when the next month begins. A job refused by it fails on GitHub at once saying so ("AWS's budget for this account reached its limit and stopped new machines there"): the rule lets through one kind of machine, the small one that tells GitHub why a job was refused, and no job's own machine is ever that kind. Nothing is reported as a missing permission, and the account's row says "Stopped by AWS's budget" with Lift (`--aws-budget=lift`). Raising the limit lifts it too.
@@ -623,6 +830,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - A runner is named by your CI's name where developers read it (a job's log on GitHub, GitLab's runner list): `acme-ci-<id>-<job>` in place of `superci-<id>-<job>`. A CI given another name names its next runners by it.
 
 ## 0.15.0 — 2026-10-13
+
+SuperCI works with AWS accounts that do not allow everything
+
 - AWS accounts that do not allow everything. SuperCI now looks at what an AWS account allows before it sets anything up there: which regions, whether spot and on-demand machines may start, how many CPUs at once, and whether the image jobs run on is in each region. It asks with reads and dry runs: nothing is made or changed by looking. Then it works with what it found. Nothing has to be changed in AWS to use SuperCI.
 - What it found is an "AWS account" section on the Control plane, set-up and Add runners pages, for every account, and `superci accounts retrieve aws` in a terminal (`superci accounts list` lists the accounts signed in to). A refusal says whose rule it is: a policy of your AWS organization, named, or the permissions of the role signed in as. Where regions are chosen, one the account cannot use is shown and cannot be picked, with why. A deploy to a region the account cannot use is refused in plain words before anything is made.
 - A project from AWS's new sign-up, which AWS keeps to one region and allows no spot machines until its advanced features are activated, is recognised and set up in its region.
@@ -636,6 +846,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - Fixes: a finished set-up step no longer fills the screen; a page that refreshes itself leaves an open dialog, and a field being typed in, alone; just back from GitHub, the Connect button says it is connecting until the control plane has the App; a control plane that misses one answer is asked again before the page says "Not answering".
 
 ## 0.14.0 — 2026-10-12
+
+Workspaces: several CIs looked after from one computer
+
 - Workspaces: several CIs looked after from one computer, each apart from the others. A workspace has its own sign-ins to its clouds, and through them its own control plane, runners, repositories and settings. Nothing of one shows in another, and signing out of one leaves the others signed in. With one workspace nothing changes and nothing needs naming.
 - The name at the top of the dashboard's sidebar is the switcher: your workspaces, each with its GitHub organization's picture once one is connected (GitLab's logo for GitLab), and "New workspace…", which asks what it is called (AcmeCI) and opens a clean first screen. The first control plane set up there gets that name. One dashboard serves them all; a page's address says which workspace it is of, so two tabs can show two. A sign-in comes back to the workspace that started it. The picture also stands beside the name at the top; it is asked for from GitHub when the dashboard starts and once a day, so a logo set there later shows by itself.
 - A workspace has an id, made from its name (Acme CI: `acme-ci`): what commands take. Settings shows it, with Change, and, when there are other workspaces, "Remove this workspace": it is signed out and forgotten on this computer, and nothing in its clouds is deleted.
@@ -647,6 +860,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - A workspace is meant to have one control plane in use. If one has several that each serve a code host, its pages open on the list of them and carry the one shown in their address, and commands name theirs with `--plane=ID` (or `SUPERCI_PLANE=ID`); one that names none stops and lists them.
 
 ## 0.13.2 — 2026-10-12
+
+Jobs wait for room under your AWS CPU limit instead of failing
+
 - A job that AWS refuses because your account's limit of running CPUs is in use by your own jobs now waits for one of them to end, as it would on GitHub's own runners, and starts at the next sweep after. Before, it was tried three times in forty seconds and then failed. When nothing of yours runs there (the limit is below what the job asks, or something else in the account uses it), it still fails after three tries, and now says so plainly: how many CPUs it asked for, and the two limits to raise in Service Quotas, with their links.
 - The runner that fails a job on GitHub with the reason is asked for as a spot machine and then as an on-demand one, in each of your regions (before: spot only, in the first region). So the reason is delivered even when the spot limit is the reason. Not when on-demand is turned off in your order.
 - Jobs GitHub never told your control plane of are also looked for in repositories whose last job was up to two weeks ago, five of them at each look (before: only repositories with a job in the last day). The first push after a quiet weekend no longer rests on one event.
@@ -662,9 +878,15 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - A second dashboard on the same computer works. With port 8976 taken, `superci dashboard` and `superci login aws` use the next free port and say so (before: "port 8976 is in use"). Signing in with AWS, Modal or GitHub comes back to that port (before, AWS's always came back to 8976, into the other dashboard). Each dashboard keeps its own tab signed in (before, opening one signed the other's tab out). Only Cloudflare's browser sign-in still needs port 8976 itself, and says so.
 
 ## 0.13.1 — 2026-10-12
+
+A Settings page
+
 - A Settings page, below Control plane in the sidebar: the name, the labels and the limits (largest machine, longest job, public repositories) moved there from Workflows, and so did signing out, which was under More. Workflows keeps the default machine and how to use your label.
 
 ## 0.13.0 — 2026-10-12
+
+Many jobs at once leave no machine idle, and control planes sweep every minute
+
 - Many jobs queued at once no longer leave a machine idling and a job called failed that passed. GitHub gives a waiting job to any idle runner with its label, so jobs often run on each other's machines; with three or more passing theirs around, the control plane could start one machine too many, let it idle for ten minutes, and then say "Its machine never started the job" of a job that had run elsewhere (seen with 16 jobs at once). No such machine is started now; a machine that ended with another job's work keeps its cost in the list; and a machine nobody waits for is ended at the first sweep after it had time to come up (a minute and a half on AWS), not after eight to ten minutes. Before ending one, the control plane asks GitHub whether its runner is busy, and a job that still waits with no machine coming gets that one.
 - A burst of launches that AWS refuses for their rate ("RequestLimitExceeded", seen from the eighth job of a burst on) is asked again within the same seconds. Before, those jobs waited for the next sweep, up to two minutes.
 - A control plane in AWS sweeps every minute (before: every two). `superci planes update` changes the schedule.
@@ -672,17 +894,26 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - `superci login aws` opens on a page of SuperCI's with one button to AWS. When AWS answers “400 Bad Request” (an old AWS sign-in in the browser is in the way), Back comes to that page again, which then offers to sign out of AWS and try again.
 
 ## 0.12.0 — 2026-10-09
+
+Your own labels and your own name
+
 - Labels of your own. Your control plane answers to a list of labels, `superci` alone to begin with: add one on Workflows → Labels, or with `superci labels create acmeci`, and workflows can name it in `runs-on` (`runs-on: acmeci`, `acmeci/cpu=8/arch=arm64`). Every label in the list works at once, so workflows change one at a time and nothing waits the day you add one; remove a label when nothing names it any more. The one added last is the one shown in examples. Two to twenty-four lowercase letters and digits.
 - A name of your own. Workflows → Name, or `superci name update AcmeCI`: the dashboard's header and tab say it, a GitHub App made for a further organization starts with it (AcmeCI acme …), GitLab's runners are described with it, and a job that could not be run says "AcmeCI could not run this job". `SuperCI` puts it back. The command stays `superci`.
 - A move to another control plane takes the labels and the name along.
 - Installs without Node too, as the same program: `brew install supercorp-ai/tap/superci`, `curl -fsSL https://superci.dev/install.sh | sh` (macOS and Linux; checked against npm's checksum, put in `~/.local/bin`), or `cargo install superci`. Then `superci dashboard`.
 
 ## 0.11.2 — 2026-10-09
+
+Jobs GitHub never told SuperCI of get their machines
+
 - A job that GitHub never told your control plane of now gets its machine all the same. GitHub sends each event once, and can lose one (seen: a job queued four seconds after a move changed the App's address was never sent anywhere, so it waited until cancelled). The control plane now asks GitHub which jobs wait for its runners: every five minutes for the repositories that had a job in the last day, and every sweep in the quarter of an hour after a move.
 - After `superci planes move`, commands read the control plane moved to at once (before: the one moved away from, until `superci planes list` or the dashboard had looked again).
 - `superci github_deliveries list` and `retrieve ID` show what GitHub says of the events it sent your control plane: when, what, how each was answered, and for one, which job, which address and what was answered. For a job that never got a machine.
 
 ## 0.11.1 — 2026-10-08
+
+A new control plane no longer replaces the one in use
+
 - `superci planes create`, with a control plane in use already: the new one no longer takes its place in what SuperCI keeps on your computer. In 0.11.0, commands run afterwards went to the new, empty control plane until the dashboard was opened again.
 - After AWS has ended a sign-in that was SuperCI's only one, the dashboard and the commands that look go on working at the next start too (in 0.11.0 only until the program ended), and a change says that the sign-in has ended and to run `superci login aws`.
 - A move to another control plane waits until the new one says every runner provider it was given is there, before GitHub and GitLab are switched over. Before, a job that arrived in the first minute could fail saying a provider was not added (seen with Cloudflare's containers).
@@ -690,6 +921,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - `superci login` says what it is waiting for and that it is done, without a line for each request of the browser.
 
 ## 0.11.0 — 2026-10-08
+
+SuperCI stays signed in, and everything the dashboard does is a command
+
 - SuperCI stays signed in. Its sign-ins to your clouds are kept in its own folder on your computer (`~/.superci`, readable by you alone), so the dashboard opens where you left it. An AWS sign-in still ends after twelve hours at most, as AWS has it; Cloudflare's no longer ends after an hour.
 - Everything the dashboard does is also a command, for scripts and coding agents, in the shape of Stripe's CLI: `superci <resource> <operation> [id] [--param=value]`, with `list`, `retrieve`, `create`, `update` and `delete` wherever they fit. The resources: `jobs`, `planes` (also `move` and `allow`), `runners` (also `order`), `machine`, `limits`, `public_repos`, `github`, `gitlab`, `gitlab_projects` and `keys`; beside them `superci status`, `login`, `logout`, `dashboard` and `leave`. A command runs the same code as its page. `--json` prints one object; `--dry-run` checks a change and says what it would do; nothing is ever asked in the terminal; what would delete something needs `--confirm`; when a person is needed first (a sign-in), the answer names the command for it and the status is 3.
 - The dashboard opens with `superci dashboard` (`npx @superci/cli dashboard`). `superci` alone lists the commands, and `superci help RESOURCE` (or `superci RESOURCE --help`) says more about one.
@@ -705,48 +939,78 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - The dashboard has a new mark: four petals, as on superci.dev, in place of the two arrows.
 
 ## 0.10.7 — 2026-10-06
+
+Runs on Windows
+
 - `npx @superci/cli` works on Windows (x64, and arm64 through Windows' own x64 support). A release tries the package on both before it is published.
 - Every push and pull request to the repository is built and tested on GitHub.
 
 ## 0.10.6 — 2026-10-06
+
+Released from its repository on GitHub
+
 - SuperCI is released by its repository on GitHub: one workflow builds the program for macOS and Linux (Apple silicon, Intel, arm64, x64), runs the tests, tries it through `npx`, and publishes `@superci/cli` to npm, which trusts that workflow (trusted publishing). No person's npm login or token is part of a release.
 - Nothing changes in the program or in a control plane.
 
 ## 0.10.5 — 2026-10-06
+
+Docker works in jobs on AWS
+
 - Docker works in jobs on AWS: service containers, container jobs and `docker` steps. The machine image left Docker to root, so these failed; the runner's user is now let in before the runner starts, and Docker starts beside it.
 - A GPU job in an AWS account that is allowed no GPU machines fails at once saying which allowance to raise, also when spot machines were refused for another reason (before: after three tries, with "AWS had no room").
 - Both found in the first runs on real clouds.
 
 ## 0.10.4 — 2026-10-06
+
+The dashboard reads the control plane again after the GitHub App is installed
+
 - Back from creating and installing the GitHub App, the dashboard reads your control plane fresh and keeps looking until it says the App is installed (a control plane takes a few seconds to see what was just stored). Before, Overview could go on saying "Connect repositories" after GitHub was connected.
 - A page shown from what the dashboard read a moment ago looks again once that has been read anew, so it does not stay on what was true before.
 
 ## 0.10.3 — 2026-10-06
+
+Overview's set-up steps each lead to their own page
+
 - Set up on Overview does nothing in place: each step says where it stands in a line and has one button to the page where it is done (Set up control plane, Connect repositories, Add runners, Open Workflows).
 - Deploying a control plane has its own page, Setting up your control plane, with its steps; when it is done you are back on Overview. Overview says a deploy is running in one line, with a link there.
 - The deploy's steps say what each one is (its permissions, its storage, its check for waiting jobs and leftover machines every 2 minutes on AWS).
 - Runners: the AWS on-demand row says "one per job, never interrupted". Like every machine, an on-demand one is ended when its job ends.
 
 ## 0.10.2 — 2026-10-05
+
+Overview shows its real shapes before there is a control plane
+
 - Before there is a control plane, Overview is the page it will be: Set up with its first step open (one button, Set up control plane) and the steps after it in one row, then the day's figures and the latest jobs, still empty.
 - An Overview with no jobs yet shows the same shapes at zero instead of one line.
 - Dark mode is darker: near-black with neutral greys and white text, as on supercov.com.
 
 ## 0.10.1 — 2026-10-05
+
+The order of your providers decides where a job goes without spot
+
 - When AWS has no spot machine for a job, the order of your runner providers decides what happens: the job goes to the next provider in the list that can run it. AWS on-demand is a row of its own there (Runners), right under AWS until you move it, with its own limits (jobs at once, a monthly budget) and a switch to turn it off.
 - The same when a provider cannot start a job's machine for any other reason (Cloudflare or Modal failing, AWS refusing the request, a provider refusing what the job asks, like GPUs): the job goes to the next provider that can run it instead of trying the same one again. When none can, each one's answer is said; the job is tried again twice, starting with the providers that have not failed it, then fails.
 - With nothing below that can run the job (on-demand off, no other provider that fits), it waits for a spot machine instead of failing.
 - A job run again after AWS took its spot machine back, and jobs started while spot is paused after several were taken, also go to the next provider below AWS's spot machines (before: always on-demand).
 
 ## 0.10.0 — 2026-10-04
+
+The name is SuperCI
+
 - The name is SuperCI. The program is `superci`, the label is `runs-on: superci` (with sizes: `superci/cpu=8`, `superci/gpu=any`, …), and what it makes in your clouds is named after it: control planes `superci-plane-<id>`, runner agents `superci-runners-<id>`, the GitHub App `SuperCI <owner>`, the tag `superci-plane`.
 
 ## 0.9.37 — 2026-10-04
+
+Several GitLabs on one control plane
+
 - Several GitLabs on one control plane: Repositories → Another GitLab adds another server, or another account's token on the same one, beside the first. Each is a row with its own settings (its projects, a new token, Disconnect) and its own line under Permissions; their jobs run on the same runners. Jobs and runners of different GitLabs are kept apart even when their numbers are the same.
 - A GitLab connection's token can be replaced in its settings (New token) without disconnecting: the projects turned on stay on.
 - A move takes every GitLab connection along.
 
 ## 0.9.36 — 2026-10-04
+
+Permissions read at a glance, and GitHub and GitLab connect in three steps
+
 - Control plane → Permissions reads at a glance: each row says in a few words how it stands, and when there is something to do, one Review button opens its steps (what is needed and why, then the one button or link that does it).
 - "Change region" beside AWS is a button, like the others in its row.
 - Connecting GitHub (the first organization or another) and GitLab are dialogs of three steps: where it is (the public one, or your own, which asks its address), whose jobs or which token, then the button that does it. Their rows have one button each.
@@ -757,6 +1021,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - After an update, while its cloud still answers with the version before (Cloudflare can take a few minutes with containers), the dashboard says "Restarting" and looks again by itself, with no Update button meanwhile.
 
 ## 0.9.35 — 2026-10-04
+
+Fixes from a second review
+
 - Fixes found by a second review, of the three versions before:
   - A job whose runner was taken by another job gets a machine even if that other job's machine never comes up (before, it could stay queued).
   - Out of time while spot is refused: the job's next try goes straight to on-demand.
@@ -766,11 +1033,17 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - Several jobs of one run taken back by AWS are run again together with that run's other failed jobs (GitHub takes one request for a run's new attempt).
 
 ## 0.9.34 — 2026-10-04
+
+GitHub Enterprise
+
 - GitHub Enterprise: an organization on your own GitHub Enterprise Server (3.10 or newer), or on GitHub Enterprise Cloud with data residency (yours.ghe.com), connects like one on github.com. When making its App, say where your GitHub is (Repositories → the field beside the name; empty: github.com). Its App, its jobs' runners and every link then use that server. One control plane can serve organizations on github.com and on your server at once.
 - What it needs: the server can reach the control plane (it sends job events there), the control plane can reach the server's API, and runners can reach the server (on AWS, a network of your own does that for a server inside your network).
 - A Cloudflare control plane hands its settings to its Durable Object in pieces, so many organizations' Apps fit.
 
 ## 0.9.33 — 2026-10-04
+
+GitHub's full image on Cloudflare is checked piece by piece
+
 - GitHub's full image on Cloudflare (experimental) is checked: every piece against its SHA-256 in the image's index; the index against the address, when the address ends in the index's checksum; the reader program against the index. A piece that is not what the index says is never used.
 - An image that cannot be loaded fails the job at once saying why, and what was set up is taken down (before, the job ran in the small image, without the tools it expected).
 - The reader survives what goes wrong: a piece that cannot be fetched fails only the reads of it, and is tried again when read again; its cache gives way when the job fills the disk (the oldest pieces are dropped, and fetched again if read again).
@@ -778,6 +1051,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - The image's environment (/etc/environment) is read as names and values, never run.
 
 ## 0.9.32 — 2026-10-04
+
+Your own network on AWS, and on-demand when no region has spot
+
 - No room for a spot machine in any region: the job gets an on-demand one (the regions in order again) rather than waiting; its machine says "on-demand" in the job list.
 - Spot machines taken back: Windows machines and GitLab jobs are handled too. A Windows machine ends the job's process so it fails at once; a GitLab job is run again by GitLab at once, on an on-demand machine. Several jobs of one GitHub run taken back are run again with one request.
 - Your own network on AWS: Runners → AWS → Your own network takes a line a region (subnets, security groups, `private` for subnets without public addresses). Machines there start in your network, so jobs reach what it reaches and leave by its NAT. A network that is wrong is said, and no machine starts anywhere else. No new permission.
@@ -792,90 +1068,153 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
   - `os=windows` and GPU labels no longer take a default machine's arm64 with them.
 
 ## 0.9.31 — 2026-10-04
+
+Several GitHub organizations on one control plane
+
 - Several GitHub organizations on one control plane: Repositories → Another organization makes a private App in that organization too (a private App belongs to one account), kept beside the first; its jobs run on the same runners, with the same limits. Each organization is a row (Install, Manage, Remove), and Control plane → Permissions says for each what its App asks for and what was accepted. Removing one uninstalls its App there; the App itself is deleted on GitHub.
 - A move takes every organization's App along.
 
 ## 0.9.30 — 2026-10-04
+
+GitHub's full runner image on Cloudflare (experimental)
+
 - Cloudflare (experimental): jobs can run inside GitHub's full runner image, which a container's 20 GB disk cannot hold. Runners → Cloudflare → GitHub's full image takes the address the image is published at; the container shows it as one file and fetches only what a job reads (several pieces at once, the commonly used ones first), with a writable layer on its own disk. GitHub's runner starts inside it as on GitHub's machines (same tools, tool cache and environment). Empty: the small image, as before; if the image cannot be reached, the small image is used.
 - New program `image-reader` (Linux): shows an image kept as small pieces at a public address as one local file.
 
 ## 0.9.29 — 2026-10-04
+
+Spot machines taken back end their jobs cleanly
+
 - AWS taking back a spot machine mid-job: the machine tells the control plane and stops its runner, so the job fails at once (GitHub otherwise waits many minutes for a runner it no longer hears from). Once the run has finished, that job is run again as a new attempt (with the jobs that need it), on an on-demand machine. GitHub's App needs Actions (write) for that: Control plane → Permissions says how; without it the job says it was not run again, and why.
 - Two spot machines taken back within a quarter of an hour: jobs start on on-demand machines for half an hour.
 
 ## 0.9.28 — 2026-10-03
+
+Spot machines try each zone of a region, cheapest first
+
 - AWS spot machines try each zone of a region, cheapest first, also in the region's default network (before, AWS picked one zone, and a full zone meant the next region).
 - A job AWS had no room for says what each region answered; "no GPU quota" only when every region refused for quota.
 
 ## 0.9.27 — 2026-10-03
+
+A prompt for your coding agent to switch your workflows
+
 - Workflows → Switch workflows: a prompt to paste into your coding agent (Claude, Codex, Copilot, Gemini) that moves a repository's jobs to SuperCI: every workflow, or one workflow first. Short prompts: what to change, what stays on GitHub (with why), one pull request (or GitLab merge request) with a table of the changes.
 
 ## 0.9.26 — 2026-10-03
+
+Signing in with Modal comes back to the dashboard
+
 - Signing in with Modal: Modal's page does not come back to the dashboard by itself, so while it waits every page looks again and notices the approval; Control plane → Permissions says to approve in Modal's tab and close it.
 
 ## 0.9.25 — 2026-10-03
+
+A provider can be removed, with what SuperCI made for it
+
 - Runners → a provider's settings → Remove: jobs stop going there at once, then what SuperCI made for it in that cloud is deleted with your sign-in there (AWS: its machines, their network and the control plane's role; Modal or Cloudflare: the runner agent). The control plane and your sign-ins stay; adding it back is Add provider. Not signed in there: sign in from the dialog, or remove it from SuperCI only (what stays is listed). Jobs running there are stopped, after saying so.
 - A control plane in AWS can remove its AWS runners too (its own role keeps its control-plane policy) and add them back.
 - Control plane → Permissions: Modal's runners work without a sign-in; it says so.
 
 ## 0.9.24 — 2026-10-03
+
+The runner that fails a job is tried in each place
+
 - The runner that fails a job on GitHub (see 0.9.15) is tried on each place in turn, and again each minute for half an hour while GitHub still has the job queued; before, a container that would not start left the job queued for a day.
 - Overview: jobs from computers (from before they were set aside) are named so.
 
 ## 0.9.23 — 2026-10-03
+
+A job whose machine never starts fails on GitHub, saying why
+
 - A job whose machine would not start, three times, now fails on GitHub saying why, instead of staying queued there for a day.
 - A cloud refusing what a job asks (Modal: GPUs need a payment method on the workspace) fails it at once with Modal's own words.
 - AWS GPU jobs say which quota to raise even when a later region has no GPU image.
 
 ## 0.9.22 — 2026-10-03
+
+GPUs and Windows on AWS
+
 - GPUs: `runs-on: superci/gpu=any` gets one NVIDIA GPU (the least costly: T4), or name one: `superci/gpu=l4`, `gpu=a10g`, `gpu=l40s` on AWS or Modal, `gpu=a100`, `gpu=h100`, `gpu=h200`, `gpu=b200` on Modal. AWS uses RunsOn's image with NVIDIA's drivers; Modal's sandboxes get the GPU, priced per second.
 - Windows: `runs-on: superci/os=windows` runs on AWS (Windows Server 2025, x64), spot by default, priced at Windows' rates.
 - An AWS account that allows no GPU machines (AWS's quota for them starts at 0) fails GPU jobs at once, saying which quota to raise, instead of trying for a day.
 - The machine picker (Workflows) offers Windows and GPUs.
 
 ## 0.9.21 — 2026-10-03
+
+AWS machines in a network of their own, and one GitLab runner per job
+
 - AWS machines start in a network of their own per control plane and region, with nothing let in: jobs can't reach each other or your other machines in AWS. The dashboard makes it when AWS is connected, when a region is added, with an update, or with Control plane → Permissions → Review; it is removed with the control plane. Until then, machines use the region's default network as before.
 - AWS spot machines start in the region's cheapest zone for their type, then the next when it has no room.
 - GitLab: each job gets a runner of its own, paused once it takes its job and removed after (runners were shared by jobs with the same tags). Runners from before are removed.
 
 ## 0.9.20 — 2026-10-03
+
+Your own computers are set aside for now
+
 - Your own computers are coming soon: until jobs on them can be kept apart from the computer as reliably as on a cloud, they can't be added. The computer agent (`superci join`) and its routes are gone; a macOS job fails at once, pointing to GitHub's macos-latest.
 
 ## 0.9.19 — 2026-10-02
+
+macOS VM runners work in a folder of their own
+
 - A macOS VM's runner works in a folder beside itself (macOS has no /home/runner).
 
 ## 0.9.18 — 2026-10-02
+
+Your Mac runs macOS jobs in a VM per job
+
 - Your Mac runs macOS jobs in a VM of its own per job (Tart, on Apple's virtualization; Cirrus Labs' plain macOS image), deleted after the job, so nothing a job does stays on the Mac. Two run at once at most. Jobs wait while the Mac fetches the image (once, about 27 GB).
 - Running jobs on a computer itself (as you, with your files) is off unless turned on for that computer.
 - A computer's jobs run in a folder without spaces in its path (GitHub's runner does not quote a step's script).
 
 ## 0.9.17 — 2026-10-02
+
+macOS jobs mean Apple silicon
+
 - `superci/os=macos` means Apple silicon (arm64), as GitHub's macos-latest does; `superci/arch=x64/os=macos` asks for an Intel Mac.
 - A macOS job with no Mac added fails saying so, and how to add one (or to use GitHub's macos-latest).
 
 ## 0.9.16 — 2026-10-02
+
+Workflows lists the public repositories the App is installed on
+
 - Workflows → Limits lists the public repositories GitHub's App is installed on (jobs come only from those), each allowed with one click, instead of typing names.
 
 ## 0.9.15 — 2026-10-02
+
+A job nothing can run fails at once, saying why
+
 - A job nothing here can run (a machine no place has, like macOS with no Mac added; one larger than allowed; a place not added) fails at once on GitHub, saying why, instead of waiting a day: a small runner takes it and fails it before any step. A GitLab job like it is cancelled.
 - A job waiting for a computer that went offline (the only place that can run it) fails after five minutes, the same way.
 
 ## 0.9.14 — 2026-10-02
+
+Permissions: what each version asks of AWS, GitHub and GitLab
+
 - Control plane → Permissions: for AWS, GitHub and GitLab, whether they allow what this version asks for, or what is missing, why, and how to give it. AWS's role is read while signed in to AWS and given what it lacks with Review → Allow; not signed in, what AWS refused lately is shown. GitHub: the App's and each installation's permissions, with links to give them. GitLab: the token's scopes.
 - An update lists the permissions it also asks for (sidebar and Changelog), and gives AWS's what it lacks when signed in to AWS.
 - AWS's permissions are made from one list in the code, each with what it allows, why and since when; the CloudFormation template (no longer used) is gone.
 
 ## 0.9.13 — 2026-10-02
+
+Each provider shows this month as its cloud bills it
+
 - Each provider on Runners shows this month as its cloud bills it: Cloudflare's containers after the usage Workers Paid includes, Modal's apps after the plan's credits (from Modal's own billing), AWS at the prices it billed.
 - An AWS machine's cost includes what it sent (CloudWatch's count, at AWS's price for data sent out), added a few minutes after it ends.
 - A Modal control plane no longer keeps a container up around the clock: its sweep's container goes as soon as it is done (it cost about $5 a month idle).
 
 ## 0.9.12 — 2026-10-02
+
+Costs settled at the prices each cloud billed
+
 - Costs are settled when a job ends. AWS: at the prices AWS billed for its time — its zone's spot price for each hour (or the on-demand list price), its disk at the region's gp3 price, and its public address ($0.005/h) — a minute at least. Cloudflare: as Cloudflare metered its container, read by the dashboard while signed in to Cloudflare. Until then a cost is marked as estimated (≈).
 - Modal sandboxes are sized in CPUs as GitHub counts them (two to one of Modal's cores) and held to what they ask for, so each is billed exactly its size.
 - The comparison with GitHub uses GitHub's arm64 prices for arm64 jobs; job costs show to the hundredth of a cent.
 
 ## 0.9.11 — 2026-10-02
+
+Limits for public repositories, machine sizes and monthly spend
+
 - Jobs from public repositories are refused unless the repository is allowed (Workflows → Limits); runs from a fork's pull request and `pull_request_target` runs are refused even then.
 - A label asking for a machine larger than allowed (32 CPUs unless set otherwise in Workflows → Limits) is refused; every cloud runs at most 20 jobs at once unless set otherwise.
 - Monthly budgets count on-demand AWS machines (estimated from their size) and the time a runner waits for its job; a Cloudflare container's wait counts its memory and disk (CPU is billed as used).
@@ -884,19 +1223,34 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - The dashboard answers only on this computer's own address and makes changes only from its own pages.
 
 ## 0.9.10 — 2026-10-02
+
+Moves to AWS or Modal switch over at once
+
 - Moving to an AWS or Modal control plane switches over without waiting for it to read its settings again (it reads them fresh for a move's steps); a move brings Cloudflare's Location along.
 
 ## 0.9.9 — 2026-10-02
+
+Cloudflare settings take effect in seconds
+
 - Changes saved for a Cloudflare control plane take effect in seconds (its Worker hands the Durable Object the settings as they are now; the Durable Object kept the ones it started with for up to half a minute).
 
 ## 0.9.8 — 2026-10-02
+
+A runner that takes another job's turn leaves no job behind
+
 - A runner that takes a job other than its own (GitHub gives a waiting job to any runner with the label) no longer leaves its own job waiting forever when the other job's machine had failed: the job it was started for gets a new machine.
 
 ## 0.9.7 — 2026-10-02
+
+Cloudflare has a location
+
 - Cloudflare has a Location in its settings: where its containers start (eastern North America by default, near GitHub and GitLab; another area; or Automatic, where Cloudflare chooses).
 - Region and location lists mark the one closest to the code hosts you connected (GitHub, gitlab.com).
 
 ## 0.9.6 — 2026-10-01
+
+AWS regions in a list, and saves that show they are saving
+
 - A Cloudflare control plane takes a new dashboard session's key at once (its Worker reads the secrets fresh and vouches for the key; the Durable Object kept the secrets it started with for about 15 seconds).
 - After a move or an update the page reads afresh, so the one in use shows at once; a move says where it went.
 - AWS's regions are a list in its settings: drag to reorder, add one, remove one.
@@ -904,17 +1258,26 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - Reordering runner providers saves in place ("Saving the order…", then "Order saved"); the page does not reload.
 
 ## 0.9.5 — 2026-10-01
+
+A faster dashboard and a faster AWS control plane
+
 - A faster first look: the dashboard searches every cloud at once and hands each control plane its key at once; an AWS or Modal control plane takes a new dashboard key at once (it read its settings every 15 or 10 seconds before).
 - An AWS control plane runs with 1024 MB (it had 256 MB, about a seventh of a CPU): it starts and answers several times faster. Update sets it on one set up before.
 - No more flicker while a page waits: it is redrawn only when something changed.
 - Overview has no control plane chip; Workflows' default machine is one card, and Choose a machine… picks another.
 
 ## 0.9.4 — 2026-10-01
+
+A job's label says plainly what it needs
+
 - A job whose label names a runner provider this control plane has not added says so plainly ("its label needs Cloudflare runners, which this control plane has not added").
 - Workflows: the default machine first; then the steps for GitHub Actions or GitLab CI; another size from Make a label…, a dialog.
 - States read as words with a capital ("Connected", "Ready"); the ⋯ menu no longer nudges its row.
 
 ## 0.9.3 — 2026-10-01
+
+Moving between control planes is safe and runs in the background
+
 - Moving is non-destructive and runs in the background, its steps in its row. Your runner providers come along (Cloudflare's containers, Modal's sandboxes, AWS), and so does job history; nothing is removed from the old control plane, so you can move back. Move here first says what comes along and what needs a sign-in.
 - The switch is safe: the new control plane waits on standby until GitHub and GitLab are pointed at it, and the old one passes on any event that still reaches it.
 - Delete a control plane that is not in use (its Worker, function or app and storage, and the runner agents made for it); Stop using SuperCI lets GitHub and GitLab go and deletes everything from your clouds.
@@ -922,23 +1285,35 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - Overview: no "Needs a look" list (each job's row says what went wrong); GitHub's price behind a small mark; a quiet line when there are no jobs yet; pages no longer flash "Reading your control plane" when one is slow to answer.
 
 ## 0.9.2 — 2026-10-01
+
+One control plane in use, others to move to
+
 - One control plane is in use at a time. Another (in another cloud or account) is somewhere to move to: Move here brings your GitHub App and its installations, GitLab and its projects' webhooks, the order of your runner providers, the default machine and your computers; jobs running at the time finish where they are.
 - Every control plane answers to the same label (`runs-on: superci`), so workflows do not change on a move. A cloud account holds one control plane.
 - A job whose machine's start was cut off midway (the control plane stopped while a cloud answered) is placed again after two minutes, twice at most; before, it stayed queued until GitHub redelivered its event.
 - Your computers follow a move by themselves. Runner providers tied to a control plane (AWS, Cloudflare, Modal) are added again on the new one; Runners says which.
 
 ## 0.9.1 — 2026-10-01
+
+Jobs keep their names, and Overview is rethought
+
 - Jobs keep their names and their workflow's (GitLab: their stage), so lists say "test · app · ci" rather than numbers.
 - Overview, rethought: jobs in a table (name, runner in words, time, cost, how it ended); what needs a look grouped by what happened, in plain words; where jobs ran only when more than one provider ran them. The control plane is one quiet chip with its own icon.
 - Cloudflare's errors are recorded by their message.
 
 ## 0.9.0 — 2026-10-01
+
+AWS machines in several regions, in order
+
 - AWS machines can go to several regions in order: when one has no spot capacity (or quota) left, the next. Adding AWS sets US East (N. Virginia), closest to GitHub with the most spot capacity, then Ohio and Oregon; change them in AWS's settings on Runners.
 - Adding AWS says what your account may run there (its spot CPU quota, as jobs of 4 CPU) and links to AWS's page to ask for more when it is low. Regions show their full names.
 - Workflows, in the sidebar: how jobs ask for your runners, for the code hosts you connected, with the default machine and the picker for another.
 - The control plane and What's new are pages of their own (Settings before); Overview says which line is your control plane.
 
 ## 0.8.1 — 2026-10-01
+
+Machines that fail to start are tried again
+
 - A machine that fails to start (Cloudflare's "temporarily unavailable", a spot shortage) is tried again, twice, instead of failing the job; a start always gets a fresh container.
 - Overview, after supercov's report: the control plane and your label on one quiet line; Jobs (how many got a machine, the median wait for one, what they cost against GitHub's runners, what needs a look, the latest); where jobs ran.
 - Every page waits in the shape of its own cards, the loader inside the first.
@@ -947,46 +1322,73 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - GitLab projects say when GitLab paused or disabled their webhook, and when the last event from GitLab arrived; Turn on all.
 
 ## 0.8.0 — 2026-10-01
+
+Docker services and containers on Cloudflare
+
 - GitHub jobs with `services:` and `container:` (and `docker://` steps) run on Cloudflare: Docker starts when a job first uses it, and containers share the machine's network (Cloudflare has no bridge networks). Service names and `job.services.<name>.ports` work as on GitHub; two services on one port would collide.
 - Runner pools are called runner providers (Add a provider).
 
 ## 0.7.0 — 2026-10-01
+
+GitLab CI
+
 - GitLab CI, next to GitHub: connect GitLab with a token (made on GitLab in one click, with the scopes ticked), then turn projects on. Jobs whose `tags:` name your label (`tags: [superci/cpu=8]`) run on your runners; GitLab's own runners keep the rest.
 - GitLab jobs run in Docker, as on GitLab's own runners: on AWS spot machines, Cloudflare containers (services on `localhost`) and your computers (macOS jobs on the Mac itself). Modal's sandboxes have no Docker, so they skip GitLab jobs and say why.
 - One project runner per set of tags is made once and reused (GitLab has no runner for one job); each machine takes one job and ends.
 - Repositories, in the sidebar: where jobs come from, GitHub and GitLab in one list (GitLab's connect form opens in its row, its projects below), and how a workflow asks for your runners on both. Overview's second step offers either.
 
 ## 0.6.0 — 2026-10-01
+
+Modal as a control plane
+
 - Modal as a control plane: a web endpoint in your Modal workspace, its state and settings in Modal Dicts, a sweep every minute. Sign in with Modal on the connect screen and deploy (about a minute).
 - A Modal control plane starts Modal sandboxes for jobs itself (Add runners → Modal → Add), sized per job.
 - `/health` also says the control plane's runs-on label.
 
 ## 0.5.2 — 2026-10-01
+
+Cloudflare containers run until their job ends
+
 - Cloudflare containers run until their job ends: under per-container scheduling Cloudflare stopped a container soon after its Durable Object went idle, which would have cut longer jobs short.
 - Spend counts only what machines were paid for: a container from when its job began (one that never began cost nothing), an AWS machine from its launch.
 - GitHub's price for the same jobs follows each job's size (2-core $0.006 a minute, 4-core $0.012, and so on) and shows as a small line under what was spent.
 
 ## 0.5.1 — 2026-10-01
+
+A machine that never begins its job is tried again
+
 - A machine that never begins its job (a container that does not start, a spot machine that does not boot) is tried again, twice, then the job fails saying why, instead of staying queued.
 - A Cloudflare container that cannot start says so as the job's error.
 
 ## 0.5.0 — 2026-10-01
+
+Cloudflare containers sized per job
+
 - Cloudflare containers are sized per job (Cloudflare's per-container scheduling): 1 to 4 CPU, up to 12 GB and 20 GB disk. The standard is the largest, 4 CPU and 12 GB, since Cloudflare bills CPU only while it is used.
 - Memory a label leaves out is each pool's usual amount: 4 GB per CPU, up to what the pool has (12 GB on Cloudflare). The machine picker shows what each pool gives.
 - Cloudflare containers start in eastern North America, near GitHub, and run 20 jobs at once unless a pool's settings say otherwise.
 - Updating a control plane waits while jobs run on Cloudflare (the update gives its containers a new setup).
 
 ## 0.4.0 — 2026-10-01
+
+The default machine has its own line and dialog
+
 - The default machine has its own line and dialog: what plain `runs-on: superci` gets, and any part a label leaves out.
 - The machine picker starts at Default for everything and names only what you pick, so `superci/cpu=4` always means 4 CPU, whatever the default.
 - A label that asks for CPU but not memory gets 4 GB per CPU, not the default machine's memory.
 
 ## 0.3.0 — 2026-10-01
+
+Runner pools and a machine picker
+
 - Runner pools: each cloud, and each of your computers, is a pool of its own. Drag pools to reorder them; each has its settings (jobs at once, a monthly budget; a computer is removed there).
 - Machines: pick CPU, memory, disk, architecture and system to get the `runs-on` label, and see which pools can run it. Use as default sets what plain `runs-on: superci` gets.
 - Rules by repository are gone from the page: a workflow picks a pool in its label instead (`runs-on: superci/provider=aws`).
 
 ## 0.2.0 — 2026-10-01
+
+Machine sizes in the label, and your own computers
+
 - Machine sizes in the label, in any order: `runs-on: superci/cpu=8`, `ram=32`, `disk=100`, `arch=arm64`, `os=macos`, `spot=false`, or a provider (`provider=aws`, `cloudflare`, `modal`).
 - A default machine for `runs-on: superci`, set on the Runners page.
 - Places in order, each with jobs at once and dollars a month. When every place is full, jobs wait for one.
@@ -995,6 +1397,9 @@ Thanks to Philipp ([@Tentoxa](https://github.com/Tentoxa)), who found the region
 - The dashboard says when your control plane needs an update, and updates it.
 
 ## 0.1.0 — 2026-09-29
+
+SuperCI's first release
+
 - A control plane in your own Cloudflare or AWS account, set up from the dashboard.
 - Runners in Cloudflare containers, AWS spot machines and Modal sandboxes.
 - A GitHub App made and installed from the dashboard.

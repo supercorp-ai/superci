@@ -309,7 +309,10 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
         config.setEntropyDevices(&NSArray::from_slice(&[&**VZVirtioEntropyDeviceConfiguration::new()]));
         let mut disks = vec![];
         for (path, read_only) in &boot.disks {
-            let a = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_error(VZDiskImageStorageDeviceAttachment::alloc(), &url(path), *read_only).map_err(|e| format!("{}: {}", path.display(), e.localizedDescription())).step()?;
+            // (Cached, not the framework's own choice: with that, a Linux job read a block of its image disk now and
+            // then as other than it is (ext4: "iget: checksum invalid" on a file whole on the disk; the build or apt
+            // that read it failed). Lima and UTM chose the same against the same corruption. Written through as before.)
+            let a = VZDiskImageStorageDeviceAttachment::initWithURL_readOnly_cachingMode_synchronizationMode_error(VZDiskImageStorageDeviceAttachment::alloc(), &url(path), *read_only, VZDiskImageCachingMode::Cached, VZDiskImageSynchronizationMode::Full).map_err(|e| format!("{}: {}", path.display(), e.localizedDescription())).step()?;
             disks.push(VZVirtioBlockDeviceConfiguration::initWithAttachment(VZVirtioBlockDeviceConfiguration::alloc(), &a));
         }
         let disks: Vec<&VZStorageDeviceConfiguration> = disks.iter().map(|d| &***d).collect();

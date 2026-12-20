@@ -58,7 +58,7 @@ fn a_control_plane_found_in_aws_at_a_plain_http_address_is_not_offered_while_htt
     let (_child, link) = dashboard(&home);
     let mut page = String::new();
     for _ in 0..40 {
-        page = common::words(&common::part(&link, "/?p=planes&w=default&fragment=1").1);
+        page = common::words(&common::part(&link, "/?p=planes&inspect=deployments&w=default&fragment=1").1);
         if page.contains("otherci000002") { break }
         std::thread::sleep(std::time::Duration::from_millis(300));
     }

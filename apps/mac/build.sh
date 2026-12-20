@@ -12,6 +12,11 @@ rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/SuperCI" "$app/Contents/MacOS/SuperCI"
 cp "$host" "$app/Contents/Resources/superci-host"
 sed "s/VERSION/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
+# Its icon, drawn by the app itself (Mark.appIcon), as the icns Info.plist names.
+icons=$(mktemp -d)/AppIcon.iconset
+"$bin/SuperCI" --write-iconset "$icons"
+iconutil -c icns -o "$app/Contents/Resources/AppIcon.icns" "$icons"
+rm -rf "$(dirname "$icons")"
 stamp=--timestamp; [ "$id" = - ] && stamp=--timestamp=none
 codesign --force --options runtime $stamp -s "$id" --entitlements "$here/../../crates/host/virtualization.entitlements" "$app/Contents/Resources/superci-host"
 codesign --force --options runtime $stamp -s "$id" "$app"

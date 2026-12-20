@@ -39,5 +39,9 @@
   { "id": "crates/core/src/estimate.rs:327:118-327:119:BinaryOperator:<=", "reason": "a row costing exactly what its own does taken as the least: what follows moves nothing unless the least costs less than its own" },
   { "id": "crates/core/src/aws.rs:398:120-398:121:BinaryOperator:*", "reason": "every AWS machine row is priced by the hour: divided by an hour over an hour (1) or multiplied by it, the same" },
   { "id": "crates/core/src/plane.rs:3642:21-3642:22:BinaryOperator:>=", "reason": "two jobs of the run left to the same millisecond: the wait is the same, only which of the two is named, as the store lists them" },
-  { "id": "crates/image-reader/src/main.rs:334:95-334:96:BinaryOperator:*", "reason": "a piece longer than its index says is refused either way: as one byte too many, or as more than it may be; only the words in the log differ" }
+  { "id": "crates/image-reader/src/main.rs:334:95-334:96:BinaryOperator:*", "reason": "a piece longer than its index says is refused either way: as one byte too many, or as more than it may be; only the words in the log differ" },
+  { "id": "crates/cli/src/dashboard.rs:5806:100-5806:102:BinaryOperator:!=", "reason": "a provider page's job counted as AWS on-demand when it is not AWS's and on-demand: only AWS's jobs are ever on-demand, so it keys only AWS's jobs otherwise, and AWS's page lists both its rows (spot and on-demand) together: the same jobs on every page" },
+  { "id": "crates/cli/src/dashboard.rs:5806:127-5806:129:BinaryOperator:!=", "reason": "an AWS job keyed to AWS's other row (spot for on-demand and back): AWS's page lists both its rows together, so it counts the same jobs" },
+  { "id": "crates/cli/src/dashboard.rs:9549:24-9549:25:BinaryOperator:>=", "reason": "the provider's price equal to what was spent: the branch before already says it as within a cent, so this one is never reached at equality" },
+  { "id": "crates/cli/src/dashboard.rs:9865:77-9865:78:BinaryOperator:<=", "reason": "a card's <h2> and </h2> found at the same place: they cannot both start at one index, so < and <= never differ" }
 ]

@@ -1,5 +1,7 @@
 # A SuperCI machine as `superci-layers setup` finds one: Ubuntu 26.04 with systemd as its first process, and Docker
 # and containerd from Docker's own packages (the versions as build arguments), started by systemd. Run privileged.
+# (binfmt_misc left alone: it is the host's, and systemd-binfmt booting here emptied it, so a Mac's x64 job VM ran
+# no x64 program from then on.)
 # (Through Google's mirror of Docker Hub, as the tests' other images: Docker Hub refuses anonymous pulls at times.)
 ARG IMAGES=mirror.gcr.io/library
 FROM ${IMAGES}/ubuntu:26.04
@@ -14,6 +16,6 @@ RUN echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries && sh /tmp/apt
  && apt-get update -qq && apt-get install -y -qq --allow-downgrades "docker-ce=$DOCKER" "docker-ce-cli=$DOCKER" "containerd.io=$CONTAINERD" >/dev/null \
  && rm -rf /var/lib/apt/lists/* \
  && systemctl enable docker containerd >/dev/null 2>&1 \
- && for u in systemd-resolved systemd-timesyncd getty@tty1 console-getty; do systemctl mask $u >/dev/null 2>&1 || true; done
+ && for u in systemd-resolved systemd-timesyncd getty@tty1 console-getty systemd-binfmt proc-sys-fs-binfmt_misc.automount proc-sys-fs-binfmt_misc.mount; do systemctl mask $u >/dev/null 2>&1 || true; done
 STOPSIGNAL SIGRTMIN+3
 ENTRYPOINT ["/sbin/init"]

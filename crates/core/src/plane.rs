@@ -710,6 +710,16 @@ const INDEXED: &str = "indexed";
 /// the `recent:` index would be read by listing all of it on a store that cannot read the last few of a kind (a
 /// Modal Dict, a Durable Object's storage), ninety days of jobs at every status. As many as the most read at once
 /// (cancelling a GitHub run looks among the newest 200).
+/// How many GitHub runs' numbers a listing asks GitHub for at most, one after another (the rest on the next listing;
+/// each kept once known).
+const RUN_NUMBERS_ASKED: usize = 10;
+/// After GitHub did not answer for a run's number (or its App's token), none asked for this long: a listing while
+/// GitHub is down costs it nothing more (`runnum-wait`, the time asking may start again).
+const RUN_NUMBERS_WAIT_MS: u64 = 60_000;
+/// The most repositories whose workflow files `GET /workflows` lists (the newest jobs' first), and how long each
+/// one's list is kept before GitHub is asked again.
+const WORKFLOW_REPOS: usize = 10;
+const WORKFLOWS_KEPT_MS: u64 = 3_600_000;
 const NEWEST: &str = "newest";
 const NEWEST_KEPT: usize = 200;
 /// Set once the runs of jobs counted before runs were are counted (`recount_runs`).
@@ -2323,6 +2333,7 @@ impl<'a> ControlPlane<'a> {
             ("GET", "/job") if self.reader(&req) => self.job_kept(&url).await,
             ("GET", "/jobs") if self.reader(&req) => self.jobs_listed(&url).await,
             ("GET", "/runs") if self.reader(&req) => self.runs_listed(&url).await,
+            ("GET", "/workflows") if self.reader(&req) => self.workflows_listed().await,
             ("GET", "/run") if self.reader(&req) => self.run_kept(&url).await,
             // What GitHub says of the events it sent here lately, for whoever may read: whether each arrived, and (one
             // by its id) where it was sent and what was answered. To see why a job never got a machine.
@@ -2906,7 +2917,78 @@ impl<'a> ControlPlane<'a> {
     async fn run_kept(&self, url: &url::Url) -> Result<Response> {
         let Some(id) = url.query_pairs().find(|(k, _)| k == "id").and_then(|(_, v)| v.parse::<u64>().ok()).filter(|r| *r > 0) else { return Ok(Response::text(400, "which run?")) };
         let unindexed = self.runs_unindexed().await?;
-        Ok(Response::json(&serde_json::json!({ "jobs": self.run_jobs(id, &unindexed).await? })))
+        let mut jobs = self.run_jobs(id, &unindexed).await?;
+        self.numbered(&mut jobs, true).await;
+        Ok(Response::json(&serde_json::json!({ "jobs": jobs })))
+    }
+
+    /// GitHub runs' numbers (#N) on their jobs, as `run_number`: each asked of GitHub once, with its App's token for
+    /// its repository, and kept as long as its jobs; a few a listing (`RUN_NUMBERS_ASKED`), the others on the next. GitLab's, a computer's and one GitHub does not answer for: none, and the jobs are as they were.
+    /// `ask`: GitHub asked for the ones not kept yet (Runs and a run's page); without, only those kept are read (the
+    /// status, which a page reads every few seconds: one question to the store, however many jobs it lists).
+    async fn numbered(&self, jobs: &mut [serde_json::Value], ask: bool) {
+        // (A run by its repository and id: a GitLab pipeline's id may be a GitHub run's.)
+        let github = |j: &serde_json::Value| j["provider"].as_str().unwrap_or_default().is_empty();
+        // (Each a job as `shown` gives it: its repository always said, and read back as a job.)
+        let run_of = |j: &serde_json::Value| Some((j["repo"].as_str().unwrap_or_default().to_string(), j["run_id"].as_u64().filter(|r| *r > 0)?)).filter(|_| github(j));
+        let mut runs: Vec<((String, u64), Job)> = vec![];
+        for j in jobs.iter() {
+            let Some(run) = run_of(j) else { continue };
+            if runs.iter().any(|(r, _)| *r == run) { continue }
+            if let Some(job) = serde_json::from_value::<Job>(j.clone()).ok().filter(|job| job.installation_id > 0) { runs.push((run, job)) }
+        }
+        if runs.is_empty() { return }
+        let key = |(repo, run): &(String, u64)| format!("runnum:{repo}:{run}");
+        let kept = self.store.get_many(&runs.iter().map(|(r, _)| key(r)).collect::<Vec<_>>()).await.unwrap_or_default();
+        let mut known: std::collections::HashMap<(String, u64), u64> = runs.iter().zip(kept).filter_map(|((r, _), n)| Some((r.clone(), n?.parse().ok()?))).collect();
+        let now = self.clock.now_ms();
+        let waiting = ask && self.store.get("runnum-wait").await.ok().flatten().and_then(|t| t.parse::<u64>().ok()).is_some_and(|until| now < until);
+        let asked: Vec<&((String, u64), Job)> = if waiting || !ask { vec![] } else { runs.iter().filter(|(r, _)| !known.contains_key(r)).take(RUN_NUMBERS_ASKED).collect() };
+        for (run, job) in asked {
+            // (A run GitHub no longer has: none, the others asked for. GitHub not answering, or its App's token not
+            // given: the rest wait, a minute, see `RUN_NUMBERS_WAIT_MS`.)
+            // (A job whose App is gone from here: none, as for a run GitHub no longer has.)
+            let Some(app) = self.app_of(job) else { continue };
+            let got = match self.installation_token(app, job.installation_id).await { Ok(token) => github::run_number(self.http, &app.api(), &token, &run.0, run.1).await, Err(e) => Err(e) };
+            let n = match got {
+                Ok(n) => n,
+                Err(e) if e.contains(": 404 ") => continue,
+                Err(_) => { let _ = self.store.put("runnum-wait", (now + RUN_NUMBERS_WAIT_MS).to_string()).await; break }
+            };
+            let _ = self.store.put_until(&key(run), n.to_string(), job.at_ms + JOB_KEPT_MS).await;
+            known.insert(run.clone(), n);
+        }
+        jobs.iter_mut().for_each(|j| if let Some(n) = run_of(j).and_then(|r| known.get(&r).copied()) { j["run_number"] = n.into() });
+    }
+
+    /// `GET /workflows`: the workflow files of the GitHub repositories the newest jobs came from (`WORKFLOW_REPOS` at
+    /// most, the latest first), each `{ repo, path, name }` as GitHub lists them on its default branch: each
+    /// repository's asked with its App's token for it and kept an hour. One GitHub does not answer for is in `unread`.
+    async fn workflows_listed(&self) -> Result<Response> {
+        let now = self.clock.now_ms();
+        let mut repos: Vec<Job> = vec![];
+        for j in self.newest_jobs(NEWEST_KEPT).await? {
+            if j.provider.is_empty() && j.installation_id > 0 && !repos.iter().any(|r| r.repo == j.repo) { repos.push(j) }
+        }
+        repos.truncate(WORKFLOW_REPOS);
+        let (mut listed, mut unread) = (vec![], vec![]);
+        for j in &repos {
+            let key = format!("workflows:{}", j.repo);
+            // (Kept with when it was asked: a store may drop what has ended only later.)
+            let kept = self.store.get(&key).await.ok().flatten().and_then(|k| serde_json::from_str::<(u64, Vec<(String, String)>)>(&k).ok())
+                .filter(|(at, _)| now.saturating_sub(*at) < WORKFLOWS_KEPT_MS).map(|(_, files)| files);
+            let files = match kept {
+                Some(files) => files,
+                None => {
+                    let got = match self.github_for(j).await { Some((app, token)) => github::workflows(self.http, &app.api(), &token, &j.repo).await.ok(), None => None };
+                    let Some(files) = got else { unread.push(j.repo.clone()); continue };
+                    let _ = self.store.put_until(&key, serde_json::to_string(&(now, &files)).unwrap_or_default(), now + WORKFLOWS_KEPT_MS).await;
+                    files
+                }
+            };
+            listed.extend(files.into_iter().map(|(path, name)| serde_json::json!({ "repo": j.repo, "path": path, "name": name })));
+        }
+        Ok(Response::json(&serde_json::json!({ "workflows": listed, "unread": unread })))
     }
 
     /// `GET /runs?filter=&limit=&after=`: the runs a filter holds (see `records::RUN_FIELDS`: each attempt a run of
@@ -2971,7 +3053,8 @@ impl<'a> ControlPlane<'a> {
         // given yet began there or before, and the next page reads on below it.
         let next = if !more { serde_json::Value::Null } else if placed_runs.len() == limit { placed_runs.last().map(|m| m.1).into() }
             else { match met.iter().filter(|m| m.0 > position && below.is_none_or(|b| (m.0, m.1) < b)).min_by_key(|m| (m.0, m.1)) { Some(m) => m.1.into(), None => format!("{position}:{last}").into() } };
-        let jobs: Vec<&serde_json::Value> = placed_runs.iter().flat_map(|m| m.3.iter()).collect();
+        let mut jobs: Vec<serde_json::Value> = placed_runs.iter().flat_map(|m| m.3.iter().cloned()).collect();
+        self.numbered(&mut jobs, true).await;
         Ok(Response::json(&serde_json::json!({ "jobs": jobs, "runs": placed_runs.iter().map(|m| m.1).collect::<Vec<_>>(), "has_more": more, "next": next })))
     }
 
@@ -3102,7 +3185,9 @@ impl<'a> ControlPlane<'a> {
         let (queue_month, queue_today) = (by_name_now(queue_month, &queues), by_name_now(queue_today, &queues));
         // What jobs used over a day, a week and 30 days, beside what the code host's runners would have charged.
         let usage: serde_json::Map<String, serde_json::Value> = USAGE_PERIODS.iter().map(|(name, step, steps)| (name.to_string(), usage_of(&hours, now, *step, *steps))).collect();
-        let with_machines = self.shown(&jobs).await;
+        let mut with_machines = self.shown(&jobs).await;
+        // (Each GitHub run's number, #N: kept once known, so asked of GitHub once a run.)
+        self.numbered(&mut with_machines, false).await;
         Ok(Response::json(&serde_json::json!({
             "plane": self.config.plane_id, "label": self.config.label, "labels": self.config.labels(), "name": self.config.name(),
             "app": self.config.app.as_ref().map(|a| serde_json::json!({ "id": a.id, "slug": self.app_slug(a), "owner": a.owner, "org": a.owner_is_org, "host": a.host })),
@@ -5106,6 +5191,10 @@ impl<'a> ControlPlane<'a> {
                     merged.conclusion = merged.conclusion.take().or(kept.conclusion);
                     // (What a machine ran, and which machine ran it, are told once: a copy read before keeps them.)
                     (merged.ran, merged.ran_by) = (merged.ran.or(kept.ran), merged.ran_by.or(kept.ran_by));
+                    // (Nor which job its coming machine is for, given meanwhile (see `started`): a start under way
+                    // that finds no room writes its copy, read before, as waiting. It is let go only by a machine
+                    // that began a job, or with the record's end.)
+                    if !merged.seen_in_progress && merged.ended_ms.is_none() { merged.for_job = merged.for_job.or(kept.for_job) }
                     merged.rev.set(kept.rev.get() + 1);
                     merged
                 }
@@ -7227,6 +7316,18 @@ impl<'a> ControlPlane<'a> {
             // Cancelled while waiting for room: nothing was started. (Noted too, for a sweep that listed it a moment
             // ago as waiting and is about to start it from that: it stops there, see `gone_key`.)
             if own.state == "waiting" {
+                // Its coming machine was given to the job whose runner took its own (`for_job`, see `started`), and it
+                // still waits for room: kept waiting for that job while it is still queued, its own job over all the
+                // same. (Ended here, that job would be left queued with no machine coming.)
+                let kept_for = match own.for_job.filter(|t| *t != job_id) {
+                    Some(t) => get_json::<Job>(self.store, &format!("job:{t}")).await?.is_some_and(|t| !t.began),
+                    None => false,
+                };
+                if kept_for {
+                    own.began = true;
+                    self.keep(&format!("job:{job_id}"), &own).await?;
+                    return Ok(());
+                }
                 if runner.is_none() { let _ = self.store.put(&gone_key(&own), self.clock.now_ms().to_string()).await; }
                 // (Unless its end names a runner of this control plane's it ran on, one no longer known: it ran, done.)
                 own.state = if ran_here { "done" } else { "cancelled" }.into();
@@ -8658,5 +8759,55 @@ mod run_tests {
         assert_eq!(read_key("READ_KEY_1800000000_AGENT", &hash).map(|k| k.0), Some(1_800_000_000_000));
         assert_eq!(worker_message(b"[2026] Job message:\n {\"a\": 1}\nmore"), Some(json!({ "a": 1 })));
         assert_eq!((worker_message(b"no message here"), worker_message(b"Job message: none"), worker_message(b"Job message: {not json")), (None, None, None));
+    }
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The store, in memory.
+    #[derive(Default)]
+    struct Mem(RefCell<std::collections::BTreeMap<String, String>>);
+    #[async_trait::async_trait(?Send)]
+    impl Store for Mem {
+        async fn get(&self, k: &str) -> Result<Option<String>> { Ok(self.0.borrow().get(k).cloned()) }
+        async fn put(&self, k: &str, v: String) -> Result<()> { self.0.borrow_mut().insert(k.into(), v); Ok(()) }
+        async fn put_if_absent(&self, k: &str, v: String) -> Result<bool> { if self.0.borrow().contains_key(k) { return Ok(false) } self.0.borrow_mut().insert(k.into(), v); Ok(true) }
+        async fn swap(&self, k: &str, was: Option<&str>, v: String) -> Result<bool> { crate::io::swap_in_two_steps(self, k, was, v).await }
+        async fn delete(&self, k: &str) -> Result<()> { self.0.borrow_mut().remove(k); Ok(()) }
+        async fn list(&self, p: &str) -> Result<Vec<(String, String)>> { Ok(self.0.borrow().iter().filter(|(k, _)| k.starts_with(p)).map(|(k, v)| (k.clone(), v.clone())).collect()) }
+    }
+    struct Nowhere;
+    #[async_trait::async_trait(?Send)]
+    impl Http for Nowhere { async fn send(&self, r: Request) -> Result<Response> { panic!("nothing is asked of {}", r.url) } }
+    struct At;
+    impl Clock for At { fn now_ms(&self) -> u64 { 1_790_000_000_000 } }
+    struct Never;
+    #[async_trait::async_trait(?Send)]
+    impl Timer for Never { async fn wake_in(&self, _ms: u64) -> Result<()> { Ok(()) } }
+
+    /// A copy of a job read before another request wrote that a machine coming is for job 1 (`for_job`): written, it
+    /// keeps that while the job has neither begun nor ended, and lets it go once it has either.
+    #[test]
+    fn a_copy_read_before_keeps_which_job_a_coming_machine_is_for_only_while_its_own_has_not_begun_or_ended() {
+        let job = |extra: serde_json::Value| -> Job {
+            let mut j = json!({ "job_id": 2, "run_id": 3, "repo": "acme/app", "state": "waiting", "at_ms": 1_789_999_000_000u64, "installation_id": 42, "cloud": "", "seen_in_progress": false, "label": "superci" });
+            j.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(j).unwrap()
+        };
+        let (config, cache) = (Config::new("p".into()), Cache::default());
+        let written = |copy: Job| {
+            let store = Mem::default();
+            store.0.borrow_mut().insert("job:2".into(), serde_json::to_string(&job(json!({ "for_job": 1, "began": true, "rev": 3 }))).unwrap());
+            let plane = ControlPlane { store: &store, http: &Nowhere, clock: &At, timer: &Never, config: &config, cache: &cache, containers: None };
+            futures::executor::block_on(plane.keep("job:2", &copy)).unwrap();
+            let kept: Job = serde_json::from_str(&store.0.borrow()["job:2"]).unwrap();
+            kept.for_job
+        };
+        assert_eq!(written(job(json!({ "rev": 1 }))), Some(1), "still waiting: kept");
+        assert_eq!(written(job(json!({ "rev": 1, "state": "running", "seen_in_progress": true }))), None, "begun: let go");
+        assert_eq!(written(job(json!({ "rev": 1, "state": "done", "ended_ms": 1_790_000_000_000u64 }))), None, "ended: let go");
     }
 }

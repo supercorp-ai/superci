@@ -22,6 +22,19 @@ on:
         description: With named, the tests to run (parts of their names, space between), on one machine with KVM
         type: string
         default: ""
+  # (Called by the Mutation testing workflow alone: every test measured as here, the values each mutant reads
+  # recorded as they run, the merged run kept for it. Nothing of that in Coverage's own runs.)
+  workflow_call:
+    inputs:
+      tests:
+        type: string
+        default: all
+      names:
+        type: string
+        default: ""
+      record-mutants:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -66,13 +79,14 @@ jobs:
   # again, and "100% coverage" passes at once. Trusted only when its workflows (.github) are its base's: the run that
   # vouches for the tree then ran with the base's own checks, not ones a pull request changed. Run by hand: in full.
   # Where `tested`, `prepare` and "100% coverage" run: the Mac while it has room, else GitHub's own runners
-  # (Supercorp CI's order). (`prepare` builds the x64 programs and the merge reads them: x64 labels.)
+  # (Supercorp CI's order). (`prepare` builds the programs for every target, read by parts on both architectures.)
   superci-tested:
     uses: ./.github/workflows/route.yml
     with:
       jobs: |
         tested: superci/arch=arm64/image=ubuntu26
-        prepare: superci/cpu=4
+        # (On arm64: x64 Rust on a Mac does not build its wasm yet.)
+        prepare: superci/arch=arm64/image=ubuntu26/cpu=4
         merge: superci/cpu=4
 
   tested:
@@ -134,7 +148,6 @@ jobs:
       arm-shards: ${{ steps.deal.outputs.arm }}
       x64-shards: ${{ steps.deal.outputs.x64 }}
       parts: ${{ steps.deal-all.outputs.parts }}
-      programs: ${{ steps.key.outputs.programs }}
     steps:
       - uses: actions/checkout@v6
       # (What the programs are built from: the control planes, the runner agent, the cache program and the layer
@@ -154,6 +167,12 @@ jobs:
       - name: Install build targets
         if: steps.programs.outputs.cache-hit != 'true'
         run: rustup target add aarch64-unknown-linux-musl x86_64-unknown-linux-musl x86_64-pc-windows-gnu wasm32-unknown-unknown
+      # (Those targets for the rustc twin on a Mac's x64 job VM: see the action.)
+      - uses: ./.github/actions/rust-targets
+        if: steps.programs.outputs.cache-hit != 'true'
+      # (A tool cache the runner can keep Zig in: see the action.)
+      - uses: ./.github/actions/tool-cache
+        if: steps.programs.outputs.cache-hit != 'true'
       - uses: mlugg/setup-zig@v2
         if: steps.programs.outputs.cache-hit != 'true'
         with:
@@ -181,6 +200,15 @@ jobs:
         with:
           path: ${{ env.PROGRAMS }}
           key: ${{ steps.key.outputs.programs }}
+      # (Handed to the parts with the run, whichever cache had them: on a computer, the cache is that computer's own,
+      # and a part elsewhere found nothing. Packed: an artifact keeps no file's mode.)
+      - name: The programs packed
+        run: tar -cf programs.tar $PROGRAMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: programs
+          path: programs.tar
+          retention-days: 3
       - name: The tests, listed and dealt into shards
         if: (inputs.tests || 'all') != 'all'
         id: deal
@@ -271,16 +299,19 @@ jobs:
           shared-key: coverage-shard
           save-if: ${{ matrix.save }}
       # (After the Rust cache: restoring it takes away what else is in its target folder.)
-      - uses: actions/cache/restore@v4
+      - uses: actions/download-artifact@v4
         with:
-          path: ${{ env.PROGRAMS }}
-          key: ${{ needs.prepare.outputs.programs }}
-          fail-on-cache-miss: true
+          name: programs
+      - name: The programs unpacked
+        run: tar -m -xf programs.tar && rm programs.tar
+      - name: The last release's program
+        run: echo "SUPERCI_RELEASED_CLI=$(./scripts/released-cli.sh)" >> "$GITHUB_ENV"
       - name: Shard ${{ matrix.shard }} of the tests, measured
         env:
           SUPERCI_BUILT: ${{ github.workspace }}
           # (A page waits longer under a coverage run, a few at a time.)
           SUPERCI_BROWSER_WAIT_S: "120"
+          SUPERCI_SHOTS: ${{ runner.temp }}/pages
           TESTS: ${{ matrix.tests }}
           # (SuperCI's own code: the test kit the suites run on is not what they test.)
           SUPERCOV_SOURCE_ROOTS: crates/cli/src,crates/core/src
@@ -295,6 +326,13 @@ jobs:
           trap 'kill $! 2>/dev/null' EXIT
           # shellcheck disable=SC2086
           npx -y supercov@latest -- cargo test -p superci --no-fail-fast "$@" -- --test-threads=4 --exact $TESTS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pages-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/pages
+          retention-days: 14
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -341,7 +379,6 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/suite
         with:
-          programs: ${{ needs.prepare.outputs.programs }}
           rust-cache: coverage-all
           save-rust-cache: ${{ matrix.save }}
       # (Through GitHub's API with gh, not the download-artifact action: ~60 parts setting up at once had GitHub refuse
@@ -356,8 +393,14 @@ jobs:
             rm -rf "$RUNNER_TEMP/parts"; echo "Not got ($i of 5), again in 20 s."; sleep 20
           done
           exit 1
+      # (The last release's program, from npm, for the tests that compare this build with it: released_surface.)
+      - name: The last release's program
+        shell: bash
+        run: echo "SUPERCI_RELEASED_CLI=$(./scripts/released-cli.sh)" >> "$GITHUB_ENV"
       - name: Measure part ${{ matrix.part }} on ${{ matrix.arch }}
         env:
+          # (Each page in light and dark at each size, as the design tests see it: kept below for a person to look at.)
+          SUPERCI_SHOTS: ${{ runner.temp }}/pages
           SUPERCI_SWEEP_FAULTS: "1"
           SUPERCI_SWEEP_SLICE: ${{ matrix.slice }}
           SUPERCI_BUILT: ${{ github.workspace }}
@@ -374,8 +417,13 @@ jobs:
           # (A test running past 15 minutes, more than 4 times the slowest, is named and stopped: that test fails and
           # the rest of the part goes on.)
           .github/test-watchdog.sh 900 &
-          trap 'kill $! 2>/dev/null' EXIT
+          watchdog=$!
+          # (On a Mac's x64 job VM: when Rosetta's binfmt entry changes, and what ran then.)
+          .github/binfmt-watch.sh &
+          trap 'kill $watchdog $! 2>/dev/null' EXIT
           date +%s > "$RUNNER_TEMP/began"
+          # (For the Mutation testing workflow only: each mutant's values recorded as the tests run.)
+          if [ "${{ inputs.record-mutants }}" = true ]; then export SUPERCOV_MUTANTS=1; fi
           npx -y supercov@latest -- cargo test --workspace --no-fail-fast -- --test-threads=4 --exact "${tests[@]}"
       # (How long the part took: the merge scales its tests' times by it, for the next run's parts.)
       - name: How long it took
@@ -390,6 +438,13 @@ jobs:
           name: coverage-shard-${{ matrix.part }}
           path: .supercov/runs
           include-hidden-files: true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pages-${{ matrix.part }}
+          path: ${{ runner.temp }}/pages
+          retention-days: 14
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -414,7 +469,6 @@ jobs:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/suite
         with:
-          programs: ${{ needs.prepare.outputs.programs }}
           rust-cache: coverage-all
       - name: The tests named
         shell: bash
@@ -453,6 +507,13 @@ jobs:
       - name: The shards' runs merged
         if: needs.tested.outputs.by == ''
         run: npx -y supercov@latest merge
+      # (For the Mutation testing workflow: the merged run, its mutants' values in it.)
+      - uses: actions/upload-artifact@v4
+        if: inputs.record-mutants && needs.tested.outputs.by == ''
+        with:
+          name: coverage
+          path: .supercov/runs
+          include-hidden-files: true
       # Each test's time, scaled by how long its part took, for the next run's parts (Coverage times no test on its
       # own: see `.github/test-times.py scale`). Kept under a newer key than this run's own: the next run restores it.
       - uses: actions/download-artifact@v4

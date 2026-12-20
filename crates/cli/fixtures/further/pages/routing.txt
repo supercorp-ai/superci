@@ -2,11 +2,12 @@ Modal did not answer (acme-two: Modal AuthTokenGet: the test kit's Modal has no 
 What is there is not shown; it is asked again on the next page.
 Modal did not answer (acmeorg: Modal AuthTokenGet: the test kit's Modal has no answer for it).
 What is there is not shown; it is asked again on the next page.
-Routing $0.00 this month · no limit + New queue Where jobs go.
-A job goes to its queue, which tries its runners in order: the first with room takes it.
-standard Default runs-on: superci Copy Jobs whose label names no queue.
-AWS spot Spot machines of any size · x64, arm64 · N.
-Virginia As many as your AWS account allows $0.00 this month · no budget Settings… Take out of the order aws-acme Spot machines of any size · x64, arm64 · Ireland, then London Up to 4 jobs at once $0.00 this month · no budget Settings… Take out of the order modal-acme-two Sandboxes in the Modal workspace acme-two · up to 64 CPU, x64 As many as your Modal workspace allows $0.00 of $50.00 this month Settings… Take out of the order cf-globex Containers sized per job, in a Cloudflare account of its own · up to 4 CPU, 12 GB, x64 Up to 20 jobs at once $0.00 this month · no budget Settings… Take out of the order Modal Sandboxes · up to 64 CPU, x64 As many as your Modal workspace allows $0.00 this month · no budget Settings… Take out of the order Add a runner Add a runner to standard It goes last in the order; drag it where you want it AWS on-demand Taken out: its settings are kept Modal Functions Taken out: its settings are kept modal-acme-two-functions Taken out: its settings are kept aws-acme-on-demand Taken out: its settings are kept Connect a provider AWS, Cloudflare, Modal, Blacksmith and more AWS spot Spot machines of any size · x64, arm64 · N.
+Routing $0.00 this month · no limit New queue standard standard Manual · 5 runners Default Queue settings Use in workflow Manual Auto First available in order No job yet Its first job shows here standard Manual routing AWS spot First available Preview details 0 active jobs runs-on: superci Copy Queue machine Runner default Edit defaults Limits No limits of its own Edit limits Estimates use current prices and this job's recorded runs.
+Busy runners are left out.
+Runner order 5 Edit runners Runner Machine Availability Est.
+wait and run Est.
+finish Est.
+cost Preview AWS spot Any size Available — — As many as your AWS account allows $0.00 this month · no budget Settings… Take out of the order aws-acme Any size Available — — Up to 4 jobs at once $0.00 this month · no budget Settings… Take out of the order modal-acme-two Sandboxes Available — — As many as your Modal workspace allows $0.00 of $50.00 this month Settings… Take out of the order cf-globex Containers sized per job Available — — Up to 20 jobs at once $0.00 this month · no budget Settings… Take out of the order Modal Sandboxes Available — — As many as your Modal workspace allows $0.00 this month · no budget Settings… Take out of the order Estimates exclude busy runners Estimated wait and run time Job history Add a runner Add a runner to standard It goes last in the order; drag it where you want it AWS on-demand Taken out: its settings are kept Modal Functions Taken out: its settings are kept modal-acme-two-functions Taken out: its settings are kept aws-acme-on-demand Taken out: its settings are kept Connect a provider AWS, Cloudflare, Modal, Blacksmith and more AWS spot Spot machines of any size · x64, arm64 · N.
 Virginia Jobs at once When this many run, the next job goes to the next provider (or waits).
 Left empty: as many as your AWS account allows.
 Monthly spend Up to $ a month No limit $0.00 this month.
@@ -24,12 +25,12 @@ Regions Europe (Ireland) eu-west-1 Europe (London) eu-west-2 + Add a region… U
 Virginia) · us-east-1 · closest to GitHub US East (Ohio) · us-east-2 US West (Oregon) · us-west-2 Canada (Central) · ca-central-1 · its runner image is copied in Europe (Frankfurt) · eu-central-1 Europe (Stockholm) · eu-north-1 · its runner image is copied in Asia Pacific (Mumbai) · ap-south-1 Asia Pacific (Tokyo) · ap-northeast-1 Asia Pacific (Singapore) · ap-southeast-1 Asia Pacific (Sydney) · ap-southeast-2 Machines start in the first; when it has no room, in the next.
 Drag to reorder.
 The runner image is not published in Canada, Stockholm: adding one copies it into your account with it (about seven minutes, and about $1.50 a month for its storage).
-Take out of the order Cancel Save modal-acme-two Sandboxes in the Modal workspace acme-two · up to 64 CPU, x64 Jobs at once When this many run, the next job goes to the next provider (or waits).
+Take out of the order Cancel Save modal-acme-two Sandboxes · in the Modal workspace acme-two · up to 64 CPU, x64 Jobs at once When this many run, the next job goes to the next provider (or waits).
 Left empty: as many as your Modal workspace allows.
 Monthly spend Free only Up to $ a month No limit $0.00 this month.
 Free only: within your Modal plan's credits.
 At a limit, jobs go to the next provider.
-Take out of the order Cancel Save cf-globex Containers sized per job, in a Cloudflare account of its own · up to 4 CPU, 12 GB, x64 Jobs at once When this many run, the next job goes to the next provider (or waits).
+Take out of the order Cancel Save cf-globex Containers sized per job · in a Cloudflare account of its own · up to 4 CPU, 12 GB, x64 Jobs at once When this many run, the next job goes to the next provider (or waits).
 Left empty: 20.
 Monthly spend Free only Up to $ a month No limit $0.00 this month.
 Free only: within the usage Workers Paid includes each month.

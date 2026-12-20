@@ -67,18 +67,25 @@ enum Test {
 /// The keys a schema has, as an error says them.
 fn keys(fields: &[Field]) -> String { fields.iter().map(Field::key).collect::<Vec<_>>().join(", ") }
 
-/// The pieces of a filter: words outside double quotes split by spaces, a quoted part kept whole (quotes dropped).
-fn pieces(q: &str) -> Result<Vec<String>, String> {
-    let (mut out, mut now, mut quoted, mut any) = (vec![], String::new(), false, false);
+/// The pieces of a filter: words outside double quotes split by spaces, a quoted part kept whole (quotes dropped);
+/// with each, whether it opens or closes with a parenthesis outside quotes (one inside them is the value's own).
+fn pieces(q: &str) -> Result<Vec<(String, bool)>, String> {
+    let (mut out, mut now, mut quoted, mut any, mut first_bare) = (vec![], String::new(), false, false, false);
+    let mut last_bare = false;
     for c in q.chars() {
         match c {
             '"' => { quoted = !quoted; any = true }
-            c if c.is_whitespace() && !quoted => { if any { out.push(std::mem::take(&mut now)) } any = false }
-            c => { now.push(c); any = true }
+            c if c.is_whitespace() && !quoted => { if any { out.push((std::mem::take(&mut now), first_bare || last_bare)) } (any, first_bare, last_bare) = (false, false, false) }
+            c => {
+                if now.is_empty() { first_bare = c == '(' && !quoted }
+                last_bare = c == ')' && !quoted;
+                now.push(c);
+                any = true
+            }
         }
     }
     if quoted { return Err("a value's double quotes are not closed".into()) }
-    if any { out.push(now) }
+    if any { out.push((now, first_bare || last_bare)) }
     Ok(out)
 }
 
@@ -86,8 +93,8 @@ fn pieces(q: &str) -> Result<Vec<String>, String> {
 /// wrong and what is taken.
 pub fn parse(q: &str, fields: &[Field], now_ms: u64) -> Result<Filter, String> {
     let mut terms = vec![];
-    for piece in pieces(q)? {
-        if ["OR", "AND", "NOT"].contains(&piece.as_str()) || piece.starts_with('(') || piece.ends_with(')') {
+    for (piece, bracketed) in pieces(q)? {
+        if ["OR", "AND", "NOT"].contains(&piece.as_str()) || bracketed {
             return Err(format!("`{piece}`: a filter's terms all hold together; OR, AND, NOT and parentheses are not taken"))
         }
         let (not, rest) = match piece.strip_prefix('-') { Some(r) => (true, r), None => (false, piece.as_str()) };
@@ -288,6 +295,18 @@ mod tests {
         assert_eq!((f.between("cpu"), parse("repo:a", FIELDS, NOW).unwrap().between("created_at")), ((None, None), (None, None)));
         // (A field said by its words bounds no time: as nothing.)
         assert_eq!(parse("repo:a repo:b", FIELDS, NOW).unwrap().between("repo"), (None, None));
+    }
+
+    /// Parentheses inside a quoted value are the value's own (a computer's name, `MacBook Pro (8)`); outside quotes, a
+    /// filter takes none.
+    #[test]
+    fn a_quoted_value_may_hold_parentheses() {
+        let f = parse(r#"repo:"MacBook Pro (8)" workflow:"(nightly)""#, FIELDS, NOW).unwrap();
+        assert!(f.matches(&json!({ "repo": "MacBook Pro (8)", "workflow": "(nightly)" })) && !f.matches(&json!({ "repo": "MacBook Pro", "workflow": "(nightly)" })));
+        assert!(parse(r#"repo:"(a" repo:"b)" repo:x"(y)""#, FIELDS, NOW).is_ok());
+        for bare in [r#"(repo:"a""#, r#"repo:"a")"#, "(repo:a", "repo:a)", r#"repo:"a b")"#] {
+            assert!(parse(bare, FIELDS, NOW).unwrap_err().contains("parentheses are not taken"), "{bare}");
+        }
     }
 
     #[test]

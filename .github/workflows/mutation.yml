@@ -1,0 +1,165 @@
+name: Mutation testing
+
+# Whether the tests catch changed code: each mutant (a condition flipped, a value changed, a call dropped) run against
+# the tests that reach it, and said killed, survived or timed out. Run by hand (Actions → Mutation testing) when extra
+# safety is wanted, before a release; never on a push, and never part of Coverage's own runs.
+# Every test is first measured as Coverage measures it (that workflow, called), the values each mutant reads recorded
+# as they run; then the mutants are dealt by supercov into shares, a GitHub x64 runner each, and their verdicts
+# gathered into one account. A mutant that survives and is not in supercov.accepted.json is listed for review.
+on:
+  workflow_dispatch:
+    inputs:
+      mutants:
+        description: What this branch changed since main, or every mutant
+        type: choice
+        options: [changed, all]
+        default: changed
+      files:
+        description: Only these source files' mutants (paths, space between)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  coverage:
+    uses: ./.github/workflows/coverage.yml
+    with:
+      tests: all
+      record-mutants: true
+
+  # (Also when the measured run fell short of 100%: its mutants are still tested.)
+  plan:
+    needs: coverage
+    if: ${{ !cancelled() && (needs.coverage.result == 'success' || needs.coverage.result == 'failure') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        # (A download that stalls fails in minutes, never holds the queue for hours.)
+        timeout-minutes: 10
+        with:
+          name: coverage
+          path: .supercov/runs
+      - id: plan
+        env:
+          FILES: ${{ inputs.files }}
+          MUTANTS: ${{ inputs.mutants }}
+        shell: bash
+        run: |
+          set -- --plan --json --plan-shards 96
+          if [ "$MUTANTS" = changed ]; then set -- "$@" --diff origin/main; fi
+          for f in $FILES; do set -- "$@" --file "$f"; done
+          npx -y supercov@latest runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast > "$RUNNER_TEMP/plan.json"
+          python3 .github/mutation-plan.py plan "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/owners.json" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mutation-owners
+          path: ${{ runner.temp }}/owners.json
+          if-no-files-found: error
+
+  mutants:
+    needs: [coverage, plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.matrix != '[]' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      SUPERCI_NO_SKIPS: "1"
+      SUPERCI_BUILT: ${{ github.workspace }}
+      SUPERCI_LAYERS_E2E: "1"
+      IMAGES: mirror.gcr.io/library
+      SUPERCI_BROWSER_WAIT_S: "120"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/suite
+        with:
+          rust-cache: coverage-all
+      - uses: actions/download-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: coverage
+          path: .supercov/runs
+      - uses: actions/download-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: mutation-owners
+          path: ${{ runner.temp }}
+      - name: Test share ${{ matrix.shard }}
+        env:
+          FILES: ${{ inputs.files }}
+          MUTANTS: ${{ inputs.mutants }}
+          SHARD: ${{ matrix.shard }}
+        shell: bash
+        run: |
+          set -- --shard "$SHARD/${{ needs.plan.outputs.count }}" --shard-plan "$RUNNER_TEMP/owners.json" --budget 19800 --json
+          if [ "$MUTANTS" = changed ]; then set -- "$@" --diff origin/main; fi
+          for f in $FILES; do set -- "$@" --file "$f"; done
+          mkdir -p share
+          code=0
+          npx -y supercov@latest runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast > "share/summary-$SHARD.json" || code=$?
+          # (What a share out of time reached, kept for a later pass.)
+          if (( code != 0 )) || jq -e '(.budget.left // 0) > 0' "share/summary-$SHARD.json" >/dev/null; then
+            for file in .supercov/runs/*/strong-mutation.json; do
+              if [ -f "$file" ]; then cp "$file" "share/strong-$SHARD.json"; fi
+            done
+          fi
+          jq '.summary' "share/summary-$SHARD.json"
+          npx -y supercov@latest runs latest mutants --format jsonl --output "$RUNNER_TEMP/results.jsonl"
+          jq -c 'select(.strong.status != null) | {id,file,mutator,status:.strong.status,reason:.strong.reason,durationMs:.strong.durationMs}' "$RUNNER_TEMP/results.jsonl" > "share/records-$SHARD.jsonl"
+          exit "$code"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants-${{ matrix.shard }}
+          path: share
+          if-no-files-found: error
+
+  # Every mutant planned, accounted for: its verdict, and those to review (survived or timed out, not accepted).
+  account:
+    needs: [plan, mutants]
+    if: ${{ !cancelled() && needs.mutants.result != 'skipped' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        timeout-minutes: 10
+        with:
+          name: mutation-owners
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@v4
+        timeout-minutes: 10
+        with:
+          pattern: mutants-*
+          path: share
+          merge-multiple: true
+      - name: Account for every mutant
+        shell: bash
+        run: python3 .github/mutation-plan.py collect "$RUNNER_TEMP/owners.json" share mutants | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants
+          path: |
+            mutants
+            share

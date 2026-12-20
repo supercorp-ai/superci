@@ -20,8 +20,9 @@ env:
   SETUP: "8"
   # (How the twins are made: a newer one makes them again for each image.)
   TWINS: "3"
-  # (How the full image for Cloudflare is made: a newer one makes it again for each copy.)
-  FULL: "1"
+  # (How the full image for Cloudflare is made: a newer one makes it again for each copy. 2: its reader waits out a
+  # short outage of the registry.)
+  FULL: "2"
 jobs:
   # Where the jobs that need no GitHub machine run: the Mac while it has room, else GitHub's own runners (Supercorp
   # CI's order). (A copy reads GitHub's own runner image: GitHub's runners, named directly.)

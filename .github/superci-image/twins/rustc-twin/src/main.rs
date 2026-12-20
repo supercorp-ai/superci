@@ -28,6 +28,18 @@ fn main() {
         let _ = std::io::stderr().write_all(&out.stderr);
         exit(out.status.code().unwrap_or(1));
     }
+    // (Its sysroot, asked for, is the x64 toolchain's, as the x64 rustc would say: a tool that starts the sysroot's own
+    // rustdoc or rustc (supercov's doc tests, wasm-pack's target check) starts the x64 one, so this twin, building for
+    // x86_64; the arm64 rustdoc started directly built for aarch64 and found none of the x64 crates.)
+    if let Some(x64) = asked_sysroot(&args) {
+        let mut a = if args.iter().any(|a| a == "--target" || a.starts_with("--target=")) { vec![] } else { vec!["--target".to_string(), X64.to_string()] };
+        a.extend(args.iter().cloned());
+        let out = Command::new(arm()).args(&a).stdin(Stdio::inherit()).output().unwrap_or_else(|e| die(&format!("{}: {e}", arm())));
+        let text: String = String::from_utf8_lossy(&out.stdout).lines().map(|l| if l == "/.arm/rust" { format!("{x64}\n") } else { format!("{l}\n") }).collect();
+        let _ = std::io::stdout().write_all(text.as_bytes());
+        let _ = std::io::stderr().write_all(&out.stderr);
+        exit(out.status.code().unwrap_or(1));
+    }
     if args.iter().any(|a| a == "--target" || a.starts_with("--target=")) { exec(args) }
     // (A proc-macro unit has that crate type alone; cargo's own query of the target names every type with --print.)
     let types = crate_types(&args);
@@ -43,6 +55,15 @@ fn main() {
     }
     a.extend(args);
     exec(a)
+}
+
+/// The x64 toolchain's root when the command asks for the sysroot (`--print sysroot`, alone or among other prints):
+/// where the x86_64 standard library this twin builds with links to (`<toolchain>/lib/rustlib/x86_64-unknown-linux-gnu`).
+fn asked_sysroot(args: &[String]) -> Option<String> {
+    let asked = args.iter().enumerate().any(|(i, a)| a == "--print=sysroot" || (a == "--print" && args.get(i + 1).is_some_and(|v| v == "sysroot")));
+    if !asked { return None }
+    let std = fs::read_link(format!("/.arm/rust/lib/rustlib/{X64}")).ok()?;
+    Some(std.parent()?.parent()?.parent()?.to_string_lossy().to_string())
 }
 
 fn die(m: &str) -> ! { eprintln!("rustc twin: {m}"); exit(101) }

@@ -128,18 +128,21 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
 
     // The page: the command, the code waiting with a choice of runner, the computers joined.
     let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=provider&id=machine&fragment=1").1) }).find(|p| p.contains("Waiting")).unwrap_or_default();
-    assert!(page.contains("the first line also installs SuperCI for Mac"), "{page}");
+    // (The command in a dialog: a Mac's app first, then Linux's two lines.)
+    assert!(page.contains("SuperCI for Mac Runs jobs from the menu bar"), "{page}");
     assert!(page.contains("curl -fsSL https://superci.dev/install-host.sh | sh") && page.contains(&format!("superci-host serve --plane={}", served.url)) && page.contains(third["code"].as_str().unwrap()) && page.contains("Linux · x64 · 16 CPU · 64 GB"), "{page}");
     let html = part(&link, "/?p=provider&id=machine&fragment=1").1;
     assert!(html.contains(&format!("href=\"superci://join?plane={}\"", served.url.replace(':', "%3A").replace('/', "%2F"))), "{html}");
+    // (The app itself, downloaded from the latest release, as the install line fetches it.)
+    assert!(html.contains(r#"<a class="button primary sm" href="https://github.com/supercorp-ai/superci/releases/latest/download/SuperCI-mac.zip" download>"#) && page.contains("Download for Mac or in Terminal"), "{page}");
     // A computer waiting: read again soon, so its approval shows without a reload.
     assert!(html.contains(r#"<div data-refresh="3">"#), "{html}");
     assert!(html.contains(r#"<select name="runner" aria-label="Runner"><option>lab</option><option>office</option></select>"#), "{html}");
     // Providers lists it, no longer "Soon".
     let providers = words(&part(&link, "/?p=providers&fragment=1").1);
     assert!(providers.contains("Your own computer Your own Mac or Linux machine, a clean VM per job Set up") && !providers.contains("Your own computer, Google Cloud"), "{providers}");
-    // A card for each runner of computers, opening their page (not taken for a Modal workspace's).
-    assert!(providers.contains("Your own computers Your own Mac or Linux machines, a clean VM per job Connected") && !providers.contains("Modal · office") && !providers.contains("Modal · lab"), "{providers}");
+    // A row for each runner of computers, opening their page (not taken for a Modal workspace's).
+    assert!(providers.contains("office Clean VM per job") && providers.contains("lab Clean VM per job") && !providers.contains("Modal · office") && !providers.contains("Modal · lab"), "{providers}");
     assert!(words(&part(&link, "/?p=provider&id=office&fragment=1").1).contains("Add a computer"));
     // Its runners are rows of Routing, put in order as any other.
     let routing = words(&part(&link, "/?p=routing&fragment=1").1);
@@ -156,18 +159,18 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     assert_eq!(ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": first["code"], "device": first["device"] })).0, 404);
     let (_, lab) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": second["code"], "device": second["device"] }));
     let page = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);
-    assert!(page.contains("build-box office · Linux") && page.contains("build-box lab") && page.contains("64 GB · on"), "{page}");
+    assert!(page.contains("build-box Linux · x64 · 16 CPU · 64 GB · office On") && page.contains("64 GB · lab On"), "{page}");
     // What one runs, on its row.
     let room = serde_json::json!({ "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 });
     ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": room, "running": ["stray"] }));
-    assert!(words(&part(&link, "/?p=provider&id=machine&fragment=1").1).contains("64 GB · 1 running"));
+    assert!(words(&part(&link, "/?p=provider&id=machine&fragment=1").1).contains("64 GB · lab 1 running"));
     // (Room for a job now, however little free disk it says.)
     let busy = serde_json::json!({ "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "free_disk_gb": 20 });
     ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": busy, "running": [] }));
-    assert!(!words(&part(&link, "/?p=provider&id=machine&fragment=1").1).contains("too little free disk"));
+    assert!(!words(&part(&link, "/?p=provider&id=machine&fragment=1").1).contains("Too little disk"));
     let short = serde_json::json!({ "jobs": 0, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "free_disk_gb": 20 });
     ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": short, "running": [] }));
-    assert!(words(&part(&link, "/?p=provider&id=machine&fragment=1").1).contains("64 GB · on · too little free disk"));
+    assert!(words(&part(&link, "/?p=provider&id=machine&fragment=1").1).contains("64 GB · lab Too little disk"));
     // Why it takes no jobs, in its own words (its image could not be made), on its row.
     let noted = serde_json::json!({ "jobs": 0, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "notes": ["No jobs: GitHub's full image needs about 42 GB <here>."] });
     ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": noted, "running": [] }));
@@ -306,14 +309,16 @@ fn only_a_runner_of_computers_there_is_takes_one_and_what_a_computer_says_must_b
     assert!(said.contains("studio") && said.contains("macOS arm64 · 12 CPU · 32 GB"), "{said}");
     // Nothing waiting: the page says only its computers.
     let page = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);
-    assert!(!page.contains("Waiting") && page.contains("studio office · macOS"), "{page}");
+    // (One runner of computers: not named on each row.)
+    assert!(!page.contains("Waiting") && page.contains("studio macOS · arm64 · 12 CPU · 32 GB On") && !page.contains("· office"), "{page}");
     // (Then now and then: what its computers run.)
     assert!(part(&link, "/?p=provider&id=machine&fragment=1").1.contains(r#"<div data-refresh="10">"#));
     // Its room for macOS jobs as it says it: some, none now (its image being made, or two running), or none taken at all.
     let key = got["key"].as_str().unwrap().to_string();
     let id = json(&home, &["hosts", "list"]).1["hosts"][0]["id"].as_str().unwrap().to_string();
-    for (macos, cli, page) in [(Some(1), "Room for 1 more macOS job (two at once at most).", "on · room for 1 macOS job"), (Some(2), "Room for 2 more macOS jobs", "on · room for 2 macOS jobs"),
-        (Some(0), "Room for 0 more macOS jobs", "on · no room for macOS jobs now"), (None, "Takes no macOS jobs.", "32 GB · on")] {
+    // (On the page, in its menu.)
+    for (macos, cli, page) in [(Some(1), "Room for 1 more macOS job (two at once at most).", "Room for 1 macOS job Images"), (Some(2), "Room for 2 more macOS jobs", "Room for 2 macOS jobs Images"),
+        (Some(0), "Room for 0 more macOS jobs", "No room for macOS jobs now Images"), (None, "Takes no macOS jobs.", "32 GB On")] {
         let mut room = serde_json::json!({ "jobs": 1, "cpus": 8, "memory_mb": 16384, "job_cpus": 4, "job_memory_mb": 8192, "job_disk_gb": 60 });
         if let Some(m) = macos { room["macos_jobs"] = m.into() }
         assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": room, "running": [] })).0, 200);
@@ -329,7 +334,7 @@ fn only_a_runner_of_computers_there_is_takes_one_and_what_a_computer_says_must_b
     assert!(said.contains("Off.") && !said.contains("macOS jobs") && !said.contains("too little room"), "{said}");
     assert!(String::from_utf8_lossy(&common::superci(&home, &["hosts", "list"]).stdout).contains(" off"));
     let shown = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);
-    assert!(shown.contains("32 GB · off · seen") && !shown.contains("macOS job") && !shown.contains("too little room"), "{shown}");
+    assert!(shown.contains("32 GB Off · ") && !shown.contains("macOS job") && !shown.contains("too little room"), "{shown}");
     let _ = child.kill();
 
     // What a computer says of itself: a name with a control character, another architecture, too little memory, a

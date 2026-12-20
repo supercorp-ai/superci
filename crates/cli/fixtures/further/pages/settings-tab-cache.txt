@@ -1,0 +1,12 @@
+Modal did not answer (acme-two: Modal AuthTokenGet: the test kit's Modal has no answer for it).
+What is there is not shown; it is asked again on the next page.
+Modal did not answer (acmeorg: Modal AuthTokenGet: the test kit's Modal has no answer for it).
+What is there is not shown; it is asked again on the next page.
+Settings General Access Cache Workspaces Workflow cache In your AWS account On.
+Jobs on AWS keep GitHub's cache in a bucket of yours, in their region.
+Turn off Each repository Up to 25 GB · the least recently used go first Change Each repository GB About $0.023 a GB a month in S3.
+Cancel Save Unused for 7 days · then an entry goes Change Unused for days One saved 30 days ago is saved anew.
+Cancel Save Docker images On.
+A job's next run reads the images it pulled from your bucket instead of the internet (Ubuntu 26.04 machines).
+Turn off Kept now Nothing kept yet.
+D default AWS · 111111111111 · us-east-1 New workspace…

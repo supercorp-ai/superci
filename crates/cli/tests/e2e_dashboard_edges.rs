@@ -205,7 +205,7 @@ fn a_ci_found_as_the_aws_sign_in_ends_is_listed_without_asking_aws_about_it() {
     aws_due(&home, "superci-refresh-short-for-tests");
     let (_child, link) = common::dashboard(&home);
     // (Not named: what it is called was not read.)
-    until("the other CI listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("A CI (otherci000001)"));
+    until("the other CI listed", || common::words(&common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1).contains("A CI (otherci000001)"));
     assert!(served.aws.asked.lock().unwrap().iter().all(|a| !a["asked"].as_str().unwrap_or_default().contains("otherci000001/NAME")));
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -267,8 +267,8 @@ fn after_a_move_ends_deleting_the_old_control_plane_is_weighed_as_any_other() {
     let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_MOVE_PAUSE_MS", "50")]);
     until("both listed", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains(&new.url));
     let (status, to, said) = common::post(&link, "/plane/move", &[("plane", "testplane0002")]);
-    assert!(status == 303 && to == "/?p=planes", "{status} {to} {}", common::words(&said));
-    until("the move ended", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("send their jobs there now"));
+    assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
+    until("the move ended", || common::words(&common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1).contains("send their jobs there now"));
     for id in [93u64, 94] {
         served.store.0.lock().unwrap().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 9, "repo": "acme/app", "state": "running", "cloud": "", "provider": "local",
             "at_ms": served.now_ms() - 60_000, "installation_id": 0, "seen_in_progress": true }).to_string());
@@ -338,4 +338,41 @@ fn a_runs_page_lists_only_its_attempts_jobs_beside_a_gitlab_job_with_the_same_nu
     until("both attempts listed", || page(2).contains("Jobs on SuperCI 1"));
     assert!(page(1).contains("Jobs on SuperCI 1"), "{}", page(1));
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A dashboard a test starts ends once the test has, even one stopped before it could end it.
+#[test]
+fn a_dashboard_ends_once_the_test_that_started_it_has() {
+    let home = std::env::temp_dir().join(format!("superci-exit-with-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let mut test = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let (mut dashboard, _) = common::dashboard_with(&home, &[("SUPERCI_EXIT_WITH", &test.id().to_string())]);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(dashboard.running(), "it runs while its test does");
+    let _ = test.kill();
+    let _ = test.wait();
+    let gone = (0..50).any(|_| { std::thread::sleep(std::time::Duration::from_millis(100)); !dashboard.running() });
+    assert!(gone, "it ended within 5 seconds of its test");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A control plane this computer's key was not written down for, while the AWS sign-in that would hand it the key has
+/// ended: taken as keyed when it takes the key already (an earlier session handed it), so its page reads it; one that
+/// does not take it stays unkeyed, said as not answering this computer.
+#[test]
+fn a_control_plane_that_takes_the_key_already_is_read_while_the_aws_sign_in_has_ended() {
+    for takes in [true, false] {
+        let served = serve(|_| {});
+        let home = common::signed_in(&served);
+        aws_due(&home, "superci-refresh-ended");
+        served.aws.replaying(&aws_renews("superci-refresh-ended", None), &[]);
+        kept_as(&home, |k| k["key"]["planes"] = serde_json::json!([]));
+        if !takes { served.aws.params.lock().unwrap().remove(&format!("/superci/{PLANE}/DEVICE_KEY_4102444800_TEST")); }
+        let (_child, link) = common::dashboard(&home);
+        let page = common::words(&common::part(&link, "/?p=overview&fragment=1").1);
+        assert!(page.contains("Your AWS sign-in has ended"), "{page}");
+        let kept = read(&sign_ins(&home));
+        assert_eq!(kept["key"]["planes"] == serde_json::json!([PLANE]), takes, "{takes}: {}", kept["key"]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }

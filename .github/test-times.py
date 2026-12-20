@@ -115,7 +115,11 @@ def deal(times_path, tests_path, n, arm=0, vm=0):
     x64.add("a_layer_from_the_store_is_served_and_mounted_again_after_a_restart")
     # (The test kit's own check that a measured run has Chrome: ARM's runners have none.)
     x64.add("tests::a_run_that_skips_nothing_has_chrome_and_the_cloudflare_control_plane")
-    vms = {x for prog, x in rows if binary(prog) == "vm"} if vm else set()
+    # (The test kit's own tests of its browser driver: Chrome's, so x64's. One was dealt to ARM as its program's quickest.)
+    x64 |= {x for _, x in rows if x.startswith("browser::tests::")}
+    # (And the layers store's machine tests: Docker in a privileged container, whose own containers' network hook runs
+    # /proc/PID/exe, Rosetta's file on a Mac's x64 VM, so a build step with a network failed there. x64 as it is.)
+    vms = {x for prog, x in rows if binary(prog) in ("vm", "machine")} if vm else set()
     parts, totals = spread(names, cost, n, x64, arm, vms, vm)
     # Keep one test per compatible program so each part measures the same sources.
     programs = {}

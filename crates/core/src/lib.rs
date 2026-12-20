@@ -17,6 +17,7 @@ pub mod images;
 pub mod layers;
 pub mod plane;
 pub mod io;
+pub mod icons;
 pub mod page;
 pub mod permissions;
 pub mod spec;

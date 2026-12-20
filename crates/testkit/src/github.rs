@@ -509,6 +509,13 @@ impl GitHub {
                 if !h.logs.contains_key(&id) { return ok(404, json!({ "message": "Not Found", "documentation_url": "https://docs.github.com/rest/actions/workflow-jobs#download-job-logs-for-a-workflow-run", "status": "404" })) }
                 Some(Response::new(302, "text/plain", "").with_header("location", &format!("{LOGS_AT}/{id}")))
             }
+            // Its workflow files, as GitHub lists them: the one its jobs come from, one that has run nothing, one turned
+            // off, and GitHub's own Dependabot's.
+            ("GET", ["repos", o, n, "actions", "workflows"]) if format!("{o}/{n}") == REPO => ok(200, json!({ "total_count": 4, "workflows": [
+                { "id": 161335, "path": ".github/workflows/test.yml", "name": "Build and Test", "state": "active" },
+                { "id": 161336, "path": ".github/workflows/nightly.yml", "name": "Nightly", "state": "active" },
+                { "id": 161337, "path": ".github/workflows/old.yml", "name": "Old", "state": "disabled_manually" },
+                { "id": 161338, "path": "dynamic/dependabot/dependabot-updates", "name": "Dependabot Updates", "state": "active" }] })),
             ("GET", ["repos", o, n, "actions", "runs", id]) if format!("{o}/{n}") == REPO => {
                 let id: u64 = id.parse().ok()?;
                 let jobs: Vec<&Value> = h.jobs.values().filter(|j| j["run_id"] == id).collect();

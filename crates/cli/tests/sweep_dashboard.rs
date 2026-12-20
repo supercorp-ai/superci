@@ -33,14 +33,33 @@ fn ask(b: &Board, method: &str, path: &str, fields: &[(&str, &str)]) -> (u16, St
     let port = base.rsplit(':').next().unwrap();
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).timeout_global(Some(std::time::Duration::from_secs(60))).build().into();
     let cookie = format!("superci_local_{port}={key}");
-    let answered = if method == "POST" {
-        let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
-        agent.post(&format!("{base}{path}")).header("cookie", &cookie).header("sec-fetch-site", "same-origin").header("content-type", "application/x-www-form-urlencoded").send(body)
-    } else {
-        agent.get(&format!("{base}{path}")).header("cookie", &cookie).header("sec-fetch-site", "same-origin").call()
-    };
+    if method != "POST" { return get(port, path, &cookie) }
+    let body = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish();
+    let answered = agent.post(&format!("{base}{path}")).header("cookie", &cookie).header("sec-fetch-site", "same-origin").header("content-type", "application/x-www-form-urlencoded").send(body);
     match answered {
         Ok(mut r) => (r.status().as_u16(), r.body_mut().read_to_string().unwrap_or_default()),
+        Err(e) => (0, e.to_string()),
+    }
+}
+
+/// A page asked for over a plain connection, its answer read to the end (the dashboard closes it): Rust's own reads go
+/// on where a signal interrupts them, as ureq's do not (Rosetta's x64 tests had "Interrupted system call" from pages
+/// time after time, with the other tests' dashboards starting and ending beside them).
+fn get(port: &str, path: &str, cookie: &str) -> (u16, String) {
+    use std::io::{Read, Write};
+    let asked = (|| {
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", port.parse::<u16>().unwrap()))?;
+        c.set_read_timeout(Some(std::time::Duration::from_secs(60)))?;
+        c.write_all(format!("GET {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\ncookie: {cookie}\r\nsec-fetch-site: same-origin\r\nconnection: close\r\n\r\n").as_bytes())?;
+        let mut all = vec![];
+        c.read_to_end(&mut all)?;
+        Ok::<_, std::io::Error>(String::from_utf8_lossy(&all).to_string())
+    })();
+    match asked {
+        Ok(all) => {
+            let (head, body) = all.split_once("\r\n\r\n").unwrap_or((&all, ""));
+            (head.split(' ').nth(1).and_then(|s| s.parse().ok()).unwrap_or(0), body.to_string())
+        }
         Err(e) => (0, e.to_string()),
     }
 }
@@ -177,7 +196,7 @@ pages! {
     the_add_runners_page_holds_with_each_call_and_store_operation_failing: "the add runners page", none, "/?p=providers&fragment=1", "Providers";
     the_workflows_page_holds_with_each_call_and_store_operation_failing: "the workflows page", none, "/?p=workflows&fragment=1", "Workflows";
     the_runs_page_holds_with_each_call_and_store_operation_failing: "the runs page", with_run, "/?p=runs&fragment=1", "Runs";
-    the_jobs_page_holds_with_each_call_and_store_operation_failing: "the jobs page", with_run, "/?p=jobs&fragment=1", "Recent jobs";
+    the_jobs_page_holds_with_each_call_and_store_operation_failing: "the jobs page", with_run, "/?p=jobs&fragment=1", "Est. cost";
     a_filtered_runs_page_holds_with_each_call_and_store_operation_failing: "a filtered runs page", with_run, "/?p=runs&filter=status%3Apassed&fragment=1", "Runs";
     a_filtered_jobs_page_holds_with_each_call_and_store_operation_failing: "a filtered jobs page", with_run, "/?p=jobs&filter=status%3Apassed&after=1&fragment=1", "Jobs";
     the_control_planes_page_holds_with_each_call_and_store_operation_failing: "the control planes page", none, "/?p=planes&fragment=1", "Control plane";

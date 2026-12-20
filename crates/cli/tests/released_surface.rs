@@ -2,10 +2,12 @@
 //! The released program is `SUPERCI_RELEASED_CLI` (fetched from npm by `scripts/released-cli.sh`); its usage lines,
 //! `superci help` and each resource's, are read beside this build's. A command or flag it had and this one lacks fails,
 //! unless `crates/compat/intended.json` says why (`cli · <command>` or `cli · <command> · --flag`). Added ones are fine.
-//! Without the released program this says so and passes, unless `SUPERCI_COMPAT_REQUIRED` is set (as CI does).
+//! Without the released program this says so and passes, unless `SUPERCI_COMPAT_REQUIRED` or `SUPERCI_NO_SKIPS` is set
+//! (as Coverage does).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
+mod common;
 
 /// A program's help: the index and each resource's.
 fn help(program: &str) -> String {
@@ -47,7 +49,7 @@ fn usage(text: &str) -> (BTreeMap<String, BTreeSet<String>>, BTreeSet<String>) {
 #[test]
 fn every_command_and_flag_of_the_last_release_is_still_here() {
     let Some(released) = std::env::var("SUPERCI_RELEASED_CLI").ok().filter(|p| !p.is_empty()) else {
-        assert!(std::env::var_os("SUPERCI_COMPAT_REQUIRED").is_none(), "SUPERCI_RELEASED_CLI is not set: scripts/released-cli.sh fetches it");
+        assert!(std::env::var_os("SUPERCI_COMPAT_REQUIRED").is_none() && std::env::var_os("SUPERCI_NO_SKIPS").is_none(), "SUPERCI_RELEASED_CLI is not set: scripts/released-cli.sh fetches it");
         eprintln!("no released program (SUPERCI_RELEASED_CLI): skipped");
         return;
     };
@@ -87,7 +89,7 @@ fn every_command_and_flag_of_the_last_release_is_still_here() {
 #[test]
 fn what_the_last_release_kept_on_a_computer_is_read_as_it_read_it() {
     let Some(released) = std::env::var("SUPERCI_RELEASED_CLI").ok().filter(|p| !p.is_empty()) else {
-        assert!(std::env::var_os("SUPERCI_COMPAT_REQUIRED").is_none(), "SUPERCI_RELEASED_CLI is not set: scripts/released-cli.sh fetches it");
+        assert!(std::env::var_os("SUPERCI_COMPAT_REQUIRED").is_none() && std::env::var_os("SUPERCI_NO_SKIPS").is_none(), "SUPERCI_RELEASED_CLI is not set: scripts/released-cli.sh fetches it");
         eprintln!("no released program (SUPERCI_RELEASED_CLI): skipped");
         return;
     };
@@ -117,4 +119,88 @@ fn what_the_last_release_kept_on_a_computer_is_read_as_it_read_it() {
     }
     let _ = std::fs::remove_dir_all(&home);
     assert!(differs.is_empty(), "read otherwise than the last release read it (list each in crates/compat/intended.json with was, now and why, or fix it):\n{}", differs.join("\n"));
+}
+
+
+/// `program`'s dashboard for `home`'s workspace (with its stand-in for the clouds, which only a debug build follows),
+/// and its link.
+fn dashboard_of(program: &str, home: &std::path::Path) -> (common::Dashboard, String) {
+    let mut child = Command::new(program).args(["dashboard", "--no-browser", "--workspace=default"]).env("SUPERCI_HOME", home).env("SUPERCI_PORT", "0")
+        .env("SUPERCI_STAND_IN", std::fs::read_to_string(home.join("aws-at")).unwrap_or_default())
+        .env_remove("SUPERCI_PLANE").env_remove("SUPERCI_KEY").env_remove("SUPERCI_WORKSPACE").stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    use std::io::BufRead;
+    let mut lines = std::io::BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
+    let link = lines.find_map(|l| l.split_whitespace().find(|w| w.starts_with("http://localhost")).map(str::to_string)).expect("the dashboard's link");
+    std::thread::spawn(move || lines.for_each(drop));
+    (common::Dashboard::of(child), link)
+}
+
+/// The last release's dashboard, and this one, on the same control plane: each page, form, action and field of a form
+/// it offered is offered here too, unless `crates/compat/intended.json` says why (`dashboard · <what>`). Added ones
+/// are fine. Neither is signed in to a cloud (the released program asks the real ones): the control plane's key alone.
+#[test]
+fn every_page_and_form_of_the_last_releases_dashboard_is_still_here() {
+    let Some(released) = std::env::var("SUPERCI_RELEASED_CLI").ok().filter(|p| !p.is_empty()) else {
+        assert!(std::env::var_os("SUPERCI_COMPAT_REQUIRED").is_none() && std::env::var_os("SUPERCI_NO_SKIPS").is_none(), "SUPERCI_RELEASED_CLI is not set: scripts/released-cli.sh fetches it");
+        eprintln!("no released program (SUPERCI_RELEASED_CLI): skipped");
+        return;
+    };
+    let served = superci_testkit::serve(|_| {});
+    served.connect_github();
+    // (Its order with a cloud of each kind and two runner services, and a second queue, as a person leaves them.)
+    served.store.0.lock().unwrap().insert("settings".into(), serde_json::json!({ "version": 1,
+        "routing": { "order": [{ "cloud": "aws" }, { "cloud": "cloudflare" }, { "cloud": "blacksmith" }, { "cloud": "github" }], "monthly_usd": 100.0 },
+        "queues": [{ "name": "standard", "order": ["aws", "cloudflare", "blacksmith", "github"] }, { "name": "release", "order": ["aws-on-demand"], "max_jobs": 2, "pins": ["acme/app"] }] }).to_string());
+    let checkout = common::temp("checkout");
+    common::played(&served, &checkout);
+    let home = common::home(&served);
+    let (was_home, now_home) = (common::temp("released-dashboard"), common::temp("this-dashboard"));
+    common::copied(&home, &was_home);
+    common::copied(&home, &now_home);
+    let start = dashboard_of;
+    let (mut was_child, was_link) = start(&released, &was_home);
+    let was = common::offered(&was_link);
+    let _ = was_child.kill();
+    let (mut now_child, now_link) = start(env!("CARGO_BIN_EXE_superci"), &now_home);
+    let now = common::offered(&now_link);
+    let _ = now_child.kill();
+    let count = |set: &BTreeSet<String>, kind: &str| set.iter().filter(|i| i.starts_with(kind)).count();
+    for (who, set) in [("the last release", &was), ("this build", &now)] {
+        eprintln!("{who}: {} pages, {} forms, {} fields, {} links", count(set, "page ·"), count(set, "form ·"), count(set, "field ·"), count(set, "link ·"));
+    }
+    if std::env::var_os("SUPERCI_SHOW_OFFERED").is_some() { eprintln!("{}", was.iter().cloned().collect::<Vec<_>>().join("\n")) }
+    assert!(count(&was, "page ·") >= 12 && count(&was, "form ·") >= 15, "too little read of the last release's dashboard:\n{}", was.iter().cloned().collect::<Vec<_>>().join("\n"));
+    let intended: BTreeMap<String, serde_json::Value> = serde_json::from_str(include_str!("../../compat/intended.json")).unwrap();
+    let meant = |key: &str| intended.get(key).is_some_and(|i| i["why"].as_str().is_some_and(|w| !w.trim().is_empty()));
+    let mut gone: Vec<String> = was.difference(&now).map(|i| format!("dashboard · {i}")).filter(|k| !meant(k)).collect();
+    for key in intended.keys().filter(|k| k.starts_with("dashboard · ")) {
+        if now.contains(key.trim_start_matches("dashboard · ")) { gone.push(format!("{key}: listed in crates/compat/intended.json, but here again")) }
+    }
+    for h in [&home, &was_home, &now_home, &checkout] { let _ = std::fs::remove_dir_all(h); }
+    assert!(gone.is_empty(), "the last release's dashboard had these, this one does not (list each in crates/compat/intended.json with why, or put it back):\n{}", gone.join("\n"));
+}
+
+/// What the last release's dashboard offered with every cloud signed in (`everything`), kept as
+/// `crates/compat/released/dashboard.txt` (written by that release's own debug build, which follows the test kit's
+/// stand-ins: `SUPERCI_OFFERED_PROGRAM=<it> SUPERCI_WRITE_OFFERED=1`), is offered by this one too, unless
+/// `crates/compat/intended.json` says why (`dashboard · <what>`). Written anew at each release, as the compat suite moves.
+#[test]
+fn every_page_and_form_the_last_releases_dashboard_offered_signed_in_is_still_here() {
+    let served = superci_testkit::serve(|c| (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())),
+        Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX })));
+    let (home, checkout) = common::everything(&served);
+    let program = std::env::var("SUPERCI_OFFERED_PROGRAM").ok().filter(|p| !p.is_empty()).unwrap_or_else(|| env!("CARGO_BIN_EXE_superci").to_string());
+    let (mut child, link) = dashboard_of(&program, &home);
+    let now = common::offered(&link);
+    let _ = child.kill();
+    for h in [&home, &checkout] { let _ = std::fs::remove_dir_all(h); }
+    let at = concat!(env!("CARGO_MANIFEST_DIR"), "/../compat/released/dashboard.txt");
+    if std::env::var_os("SUPERCI_WRITE_OFFERED").is_some() { std::fs::write(at, now.iter().cloned().collect::<Vec<_>>().join("\n") + "\n").unwrap(); return }
+    let was: BTreeSet<String> = std::fs::read_to_string(at).unwrap().lines().filter(|l| !l.is_empty()).map(str::to_string).collect();
+    let count = |set: &BTreeSet<String>, kind: &str| set.iter().filter(|i| i.starts_with(kind)).count();
+    eprintln!("the last release: {} pages, {} forms, {} fields; this build: {} pages, {} forms, {} fields", count(&was, "page ·"), count(&was, "form ·"), count(&was, "field ·"), count(&now, "page ·"), count(&now, "form ·"), count(&now, "field ·"));
+    let intended: BTreeMap<String, serde_json::Value> = serde_json::from_str(include_str!("../../compat/intended.json")).unwrap();
+    let meant = |key: &str| intended.get(key).is_some_and(|i| i["why"].as_str().is_some_and(|w| !w.trim().is_empty()));
+    let gone: Vec<String> = was.difference(&now).map(|i| format!("dashboard · {i}")).filter(|k| !meant(k)).collect();
+    assert!(gone.is_empty(), "the last release's dashboard offered these signed in, this one does not (list each in crates/compat/intended.json with why, or put it back):\n{}", gone.join("\n"));
 }
