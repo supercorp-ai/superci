@@ -952,6 +952,7 @@ a.jl-row:hover{background:var(--card)}.jl-head{color:var(--muted);font-size:12px
 .job-route .pv{padding:16px 18px;border-radius:12px;background:var(--card-2);box-shadow:inset 0 0 0 1px var(--rule-soft)}.job-route .job-start{padding:14px 18px}.job-route .job-start .card-head{padding:0 0 8px}.job-route .job-start h2{font-size:13px}.job-route .job-start ul.steps{margin:0;padding:0;list-style:none;display:grid;gap:4px}.job-route .job-start ul.steps li{font:12.5px/1.5 inherit;font-family:inherit!important;color:var(--muted)}.job-route .job-start ul.steps li::before{content:none!important}
 /* Workflows: the inventory, and Set up workflow */
 .list-head{display:flex;align-items:center;gap:10px;margin:6px 0 14px;font-size:13px}.list-head .list-tools{margin-left:auto}
+.list-head>strong,.list-head>.faint{white-space:nowrap}
 /* Check workflow: the paste box, each job as it routes. */
 .yaml-in{display:block;width:100%;min-height:420px;resize:vertical;padding:14px 16px;border:1px solid var(--rule);border-radius:10px;background:var(--card-2);color:var(--ink);font:12.5px/1.55 var(--mono);tab-size:2;white-space:pre;overflow:auto}.yaml-in:focus{outline:2px solid var(--blue,#2376ff);outline-offset:1px}
 .chk-rows{display:grid;margin:6px 0 12px;border-top:1px solid var(--rule-soft)}.chk-row{display:grid;gap:4px;padding:11px 2px;border-bottom:1px solid var(--rule-soft);overflow-wrap:anywhere}.chk-row small{color:var(--muted);font-size:12.5px}

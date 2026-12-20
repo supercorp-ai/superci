@@ -87,6 +87,14 @@ pub(super) fn jobs_of<'a>(r: &serde_json::Value, jobs: &'a [serde_json::Value]) 
     of
 }
 
+/// The time axis's marks over `total` ms: its start, middle and end, a mark said once (a run of a second has no middle
+/// "0s" beside its start; one under a second, no end either).
+fn scale(total: u64) -> String {
+    let said = |ms: u64| Some(span(ms)).filter(|s| s != "0s").unwrap_or_default();
+    let (mid, end) = (said(total / 2), said(total));
+    format!(r#"<span class="tl-scale"><span>0s</span><span>{mid}</span><span>{end}</span></span>"#)
+}
+
 /// A run's jobs along one time axis from its first job queued: each job's wait for a machine hatched, its run solid.
 pub(super) fn timeline(jobs: &[&serde_json::Value], total: usize, open_run: &str) -> String {
     let now = now_ms();
@@ -111,7 +119,7 @@ pub(super) fn timeline(jobs: &[&serde_json::Value], total: usize, open_run: &str
         format!(r#"<a class="tl-row" href="{}" title="{word}"><span class="tl-job">{}<span>{}</span></span><span class="tl-prov">{provider}</span><span class="fig">{}</span><span class="fig">{}</span><span class="tl-bar">{bar}</span><span class="fig">{cost}</span></a>"#,
             esc(&job_page_link(j)), state_icon(kind), esc(&name), span(wait_ms), run_ms.map(span).unwrap_or_else(|| "—".into()))
     }).collect::<String>();
-    let head = format!(r#"<div class="tl-row tl-head"><span>Job</span><span>Provider</span><span class="fig"><i class="wait-key"></i>Wait</span><span class="fig">Run</span><span class="tl-scale"><span>0s</span><span>{}</span><span>{}</span></span><span class="fig">Est. cost</span></div>"#, span((end - start) / 2), span(end - start));
+    let head = format!(r#"<div class="tl-row tl-head"><span>Job</span><span>Provider</span><span class="fig"><i class="wait-key"></i>Wait</span><span class="fig">Run</span>{}<span class="fig">Est. cost</span></div>"#, scale(end - start));
     // What the first failed job said, with its log a click away.
     let failed = jobs.iter().find(|j| job_ended(j).0 == "bad");
     let note = failed.map(|j| { let why = plain_reason(j); format!(r#"<span class="tl-note bad">{}<a class="button secondary xs" href="{}">{}Open job</a></span>"#,
@@ -244,7 +252,7 @@ pub(super) fn run_jobs(jobs: &[serde_json::Value]) -> String {
         format!(r#"<details class="jrec" id="{id}" data-fold data-find="{}"><summary class="jrow"><span class="j-name">{}<span>{}</span></span><span class="j-prov">{provider}</span><span class="j-mach faint">{}</span><span class="fig">{}</span><span class="fig">{}</span><span class="tl-bar">{bar}</span><span class="fig">{cost}</span><span class="j-open"><a class="open-job" href="{}">Open job{}</a></span></summary>{}</details>"#,
             esc(&format!("{name} {prov} {machine}").to_lowercase()), state_icon(kind), esc(&name), esc(&machine), span(wait_ms), run_ms.map(span).unwrap_or_else(|| "—".into()), esc(&job_page_link(j)), icon("ArrowRight", false), preview(j))
     }).collect::<String>();
-    let head = format!(r#"<div class="jrow j-head"><span>Job</span><span>Provider</span><span>Machine</span><span class="fig">{sort}Wait</span><span class="fig">{sort}Run</span><span class="tl-scale"><span>0s</span><span>{}</span><span>{}</span></span><span class="fig">Est. cost</span><span></span></div>"#, span((end - start) / 2), span(end - start), sort = icon("ArrowsDownUp", false));
+    let head = format!(r#"<div class="jrow j-head"><span>Job</span><span>Provider</span><span>Machine</span><span class="fig">{sort}Wait</span><span class="fig">{sort}Run</span>{}<span class="fig">Est. cost</span><span></span></div>"#, scale(end - start), sort = icon("ArrowsDownUp", false));
     // How many ran on each provider.
     // (Each place by its cloud: a further account's runner apart, with its provider's logo and its own name.)
     let mut by: Vec<(String, String, String, usize)> = vec![];
@@ -263,4 +271,16 @@ pub(super) fn run_jobs(jobs: &[serde_json::Value]) -> String {
     let states = if states.len() < 2 { String::new() } else { states.iter().map(|(k, w, n)| format!(r#"<span class="st-count">{}{w}<b>{n}</b></span>"#, state_icon(k))).collect() };
     let find = if !jobs.is_empty() { format!(r#"<label class="find">{}<input type="search" placeholder="Find a job" aria-label="Find a job" oninput="var q=this.value.trim().toLowerCase();document.querySelectorAll('.jrec').forEach(function(d){{d.hidden=!!q&&d.dataset.find.indexOf(q)<0}})"></label>"#, icon("MagnifyingGlass", false)) } else { String::new() };
     format!(r#"<div class="sec-head"><h2>Jobs on SuperCI <span class="count">{}</span><span class="st-counts">{states}</span></h2><span class="sec-tools">{counts}{find}</span></div><div class="jt2">{head}{rows}</div>"#, jobs.len())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_time_axis_says_each_mark_once() {
+        let marks = |ms| super::scale(ms).split("<span>").skip(1).map(|m| m.split('<').next().unwrap_or_default().to_string()).collect::<Vec<_>>();
+        assert_eq!(marks(400), ["0s", "", ""]);
+        assert_eq!(marks(1500), ["0s", "", "1s"]);
+        assert_eq!(marks(10_000), ["0s", "5s", "10s"]);
+        assert_eq!(marks(1_500_000), ["0s", "12m", "25m"]);
+    }
 }
