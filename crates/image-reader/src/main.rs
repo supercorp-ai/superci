@@ -154,6 +154,37 @@ fn pack(args: &[String]) -> Result<String, String> {
     Ok(format!("{to}\n{} pieces of {piece} bytes. Upload this directory as it is; the address to use ends in /{pin}", sums.len()))
 }
 
+/// Why a fetch failed, and whether that may pass (the network, a server for a moment) or says what it is (a piece other
+/// than the index says, a refusal), as `tries` takes it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug)]
+struct Miss(String, bool);
+
+/// How long a piece is asked for again while its failures may pass: a short outage of the network or the registry
+/// (a few seconds, which a job's reads once failed at) is waited out; a longer one fails the read.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+const PASSING_MOST: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// `once` until it ends well: a failure that says what it is tried four times in all (as a piece fetched another time
+/// may yet come whole); one that may pass, for as long as `most` from the first try, and four times at least. Waiting
+/// `step` after the first failure, a step longer after each (ten steps at most); each failure said.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn tries<T>(most: std::time::Duration, step: std::time::Duration, mut once: impl FnMut() -> Result<T, Miss>, said: impl Fn(&str)) -> Option<T> {
+    let first = std::time::Instant::now();
+    for n in 1u32.. {
+        match once() {
+            Ok(v) => return Some(v),
+            Err(Miss(e, passing)) => {
+                said(&e);
+                let wait = step * n.min(10);
+                if n >= 4 && !(passing && first.elapsed() + wait <= most) { return None }
+                std::thread::sleep(wait);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(target_os = "linux")]
 mod linux {
     use std::collections::VecDeque;
@@ -197,23 +228,29 @@ mod linux {
 
         /// What is at `url`, at most `most` bytes. A registry's refusal (401) names where a token is had: taken there,
         /// and the request made again with it, once.
-        fn get(&self, agent: &ureq::Agent, url: &str, most: u64) -> Result<Vec<u8>, String> {
+        fn get(&self, agent: &ureq::Agent, url: &str, most: u64) -> Result<Vec<u8>, String> { self.ask(agent, url, most).map_err(|m| m.0) }
+
+        /// As `get`, with whether its failure may pass (`super::Miss`): no answer, or one cut short, a token not had, a
+        /// server's 5xx, 429 or 408; not an answer that says what it is (a refusal, none such, too big).
+        fn ask(&self, agent: &ureq::Agent, url: &str, most: u64) -> Result<Vec<u8>, super::Miss> {
+            let passing = |e: String| super::Miss(e, true);
             let send = || {
                 let mut req = agent.get(url).header("user-agent", "image-reader");
                 if let Some(t) = self.token.lock().unwrap().clone() { req = req.header("authorization", format!("Bearer {t}")) }
-                req.call().map_err(|e| format!("{url}: {e}"))
+                req.call().map_err(|e| passing(format!("{url}: {e}")))
             };
             let mut res = send()?;
             if res.status() == 401 && self.blobs.is_some() {
                 let challenge = res.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
-                *self.token.lock().unwrap() = Some(token(agent, &challenge).map_err(|e| format!("{url}: {e}"))?);
+                *self.token.lock().unwrap() = Some(token(agent, &challenge).map_err(|e| passing(format!("{url}: {e}")))?);
                 res = send()?;
-                if res.status() == 401 { return Err(format!("{url}: refused with a fresh token")) }
+                if res.status() == 401 { return Err(super::Miss(format!("{url}: refused with a fresh token"), false)) }
             }
-            if !res.status().is_success() { return Err(format!("{url}: {}", res.status())) }
+            let status = res.status().as_u16();
+            if !res.status().is_success() { return Err(super::Miss(format!("{url}: {}", res.status()), status >= 500 || status == 429 || status == 408)) }
             let mut body = Vec::new();
-            res.into_body().into_reader().take(most + 1).read_to_end(&mut body).map_err(|e| format!("{url}: {e}"))?;
-            if body.len() as u64 > most { return Err(format!("{url}: more than {most} bytes")) }
+            res.into_body().into_reader().take(most + 1).read_to_end(&mut body).map_err(|e| passing(format!("{url}: {e}")))?;
+            if body.len() as u64 > most { return Err(super::Miss(format!("{url}: more than {most} bytes"), false)) }
             Ok(body)
         }
     }
@@ -314,10 +351,7 @@ mod linux {
                         s = self.changed.wait(s).unwrap();
                     }
                 };
-                let got = (0..4).find_map(|attempt| {
-                    if attempt > 0 { std::thread::sleep(Duration::from_millis(300 * attempt)) }
-                    self.fetch(&agent, i).map_err(|e| eprintln!("piece {i}: {e}")).ok()
-                });
+                let got = super::tries(super::PASSING_MOST, Duration::from_millis(300), || self.fetch(&agent, i), |e| eprintln!("piece {i}: {e}"));
                 let mut s = self.state.lock().unwrap();
                 match got {
                     Some(()) => { s.pieces[i as usize] = Piece::Present; s.kept.push_back(i); s.kept_bytes += self.len_of(i) }
@@ -329,16 +363,17 @@ mod linux {
             }
         }
 
-        fn fetch(&self, agent: &ureq::Agent, i: u64) -> Result<(), String> {
+        fn fetch(&self, agent: &ureq::Agent, i: u64) -> Result<(), super::Miss> {
             let want = self.len_of(i) as usize;
-            let body = self.source.get(agent, &self.source.piece(&self.index, i), want as u64 + 1)?;
-            if body.len() != want { return Err(format!("{} bytes, expected {want}", body.len())) }
-            if let Some(sums) = &self.index.sums { if sha256_hex(&body) != sums[i as usize] { return Err("not what the index says it is (its checksum differs)".into()) } }
+            let body = self.source.ask(agent, &self.source.piece(&self.index, i), want as u64 + 1)?;
+            let lasting = |e: String| super::Miss(e, false);
+            if body.len() != want { return Err(lasting(format!("{} bytes, expected {want}", body.len()))) }
+            if let Some(sums) = &self.index.sums { if sha256_hex(&body) != sums[i as usize] { return Err(lasting("not what the index says it is (its checksum differs)".into())) } }
             // A full disk: the oldest pieces give way, once (what was written of this one given back first, each time).
             if self.cache.write_all_at(&body, i * self.index.piece).is_err() {
                 self.punch(i);
                 self.make_room(&mut self.state.lock().unwrap(), true);
-                self.cache.write_all_at(&body, i * self.index.piece).map_err(|e| { self.punch(i); format!("kept nowhere: {e}") })?;
+                self.cache.write_all_at(&body, i * self.index.piece).map_err(|e| { self.punch(i); lasting(format!("kept nowhere: {e}")) })?;
             }
             self.fetched_bytes.fetch_add(want as u64, Ordering::Relaxed);
             self.fetched_pieces.fetch_add(1, Ordering::Relaxed);
@@ -439,7 +474,8 @@ mod linux {
     /// registry's 401 says where its token is had).
     fn agent(base: &str, seconds: u64) -> ureq::Agent {
         let local = base.starts_with("http://127.0.0.1") || base.starts_with("http://localhost");
-        ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(seconds))).https_only(!local).http_status_as_error(false).build().into()
+        // (A connection not made in 5 s is asked again (`tries`): an address that stopped answering holds no read for a minute.)
+        ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(5))).timeout_global(Some(Duration::from_secs(seconds))).https_only(!local).http_status_as_error(false).build().into()
     }
 
     fn stop(why: &str) -> ! { eprintln!("image-reader: {why}"); std::process::exit(1) }
@@ -550,12 +586,66 @@ mod linux {
             let url = serve(11);
             assert_eq!(source.get(&agent, &url, 10), Err(format!("{url}: more than 10 bytes")));
         }
+
+        /// A failure that may pass is told from one that says what it is: no answer, a server's 5xx, 429 or 408 may pass;
+        /// a refusal, none such, or too big does not.
+        #[test]
+        fn a_failure_says_whether_it_may_pass() {
+            let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+            let source = super::Source::new("http://127.0.0.1/x");
+            let answering = |status: &'static str| {
+                let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let at = format!("http://{}/f", l.local_addr().unwrap());
+                std::thread::spawn(move || for mut c in l.incoming().flatten() {
+                    let mut b = [0u8; 4096];
+                    let _ = c.read(&mut b);
+                    let _ = c.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes());
+                });
+                at
+            };
+            let passes = |url: &str| source.ask(&agent, url, 10).map(|_| ()).unwrap_err().1;
+            for (status, passing) in [("503 Service Unavailable", true), ("500 Internal Server Error", true), ("429 Too Many Requests", true), ("408 Request Timeout", true),
+                ("404 Not Found", false), ("403 Forbidden", false), ("400 Bad Request", false)] {
+                assert_eq!(passes(&answering(status)), passing, "{status}");
+            }
+            // (Nothing there: may pass.)
+            let gone = { let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://{}/f", l.local_addr().unwrap()) };
+            assert!(passes(&gone));
+            assert!(!passes(&serve(11)));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_that_may_pass_is_waited_out_for_a_while_one_that_says_what_it_is_four_times() {
+        use std::time::Duration;
+        let step = Duration::from_millis(1);
+        let said = std::cell::RefCell::new(vec![]);
+        let tell = |e: &str| said.borrow_mut().push(e.to_string());
+        // An outage of a few tries more than four, then the piece: had.
+        let mut n = 0;
+        assert_eq!(tries(Duration::from_secs(5), step, || { n += 1; if n <= 7 { Err(Miss(format!("down {n}"), true)) } else { Ok(n) } }, tell), Some(8));
+        assert_eq!(said.borrow().len(), 7);
+        assert_eq!(said.borrow()[6], "down 7");
+        // One that says what it is: four tries, however long it may wait.
+        let mut n = 0;
+        assert_eq!(tries::<()>(Duration::from_secs(5), step, || { n += 1; Err(Miss("not what the index says".into(), false)) }, |_| ()), None);
+        assert_eq!(n, 4);
+        // A passing one past its time: ends by it (four tries at least), a step longer each time, ten steps at most.
+        let (mut n, at) = (0, std::time::Instant::now());
+        assert_eq!(tries::<()>(Duration::from_millis(120), step, || { n += 1; Err(Miss("down".into(), true)) }, |_| ()), None);
+        let took = at.elapsed();
+        assert!(n > 10 && took >= Duration::from_millis(100) && took < Duration::from_millis(400), "{n} tries in {took:?}");
+        let mut n = 0;
+        assert_eq!(tries::<()>(Duration::ZERO, step, || { n += 1; Err(Miss("down".into(), true)) }, |_| ()), None);
+        assert_eq!(n, 4);
+        // (The first try's success: nothing said, no wait.)
+        assert_eq!(tries(Duration::ZERO, Duration::from_secs(60), || Ok::<_, Miss>(1), |_| panic!()), Some(1));
+    }
 
     #[test]
     fn an_index_is_taken_only_as_far_as_it_makes_sense() {

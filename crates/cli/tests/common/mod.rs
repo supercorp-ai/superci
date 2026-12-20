@@ -46,6 +46,8 @@ pub fn signed_in(served: &Served) -> std::path::PathBuf {
 pub fn command(home: &std::path::Path) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_superci"));
     c.env("SUPERCI_HOME", home).env_remove("SUPERCI_PLANE").env_remove("SUPERCI_KEY").env("SUPERCI_STAND_IN", std::fs::read_to_string(home.join("aws-at")).unwrap_or_default());
+    // (Ended with the test: one that fails, or is stopped, leaves no dashboard running.)
+    c.env("SUPERCI_EXIT_WITH", std::process::id().to_string());
     c
 }
 
@@ -107,7 +109,9 @@ pub fn played(served: &Served, dir: &std::path::Path) {
 /// A dashboard running for a test: ended when the test ends, a failed one too (`kill` ends it sooner).
 pub struct Dashboard(std::process::Child);
 // (Waited for as it ends: one still ending can write its sign-ins over what a test writes next.)
-impl Dashboard { pub fn of(child: std::process::Child) -> Dashboard { Dashboard(child) } pub fn kill(&mut self) -> std::io::Result<()> { let _ = self.0.kill(); self.0.wait().map(|_| ()) } }
+impl Dashboard { pub fn of(child: std::process::Child) -> Dashboard { Dashboard(child) } pub fn kill(&mut self) -> std::io::Result<()> { let _ = self.0.kill(); self.0.wait().map(|_| ()) }
+    /// Whether it is still running.
+    pub fn running(&mut self) -> bool { matches!(self.0.try_wait(), Ok(None)) } }
 impl Drop for Dashboard { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
 
 /// A dashboard on this computer for `home`'s workspace, and its link (with the key that opens it).

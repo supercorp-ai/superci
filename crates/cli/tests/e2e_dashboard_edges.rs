@@ -339,3 +339,19 @@ fn a_runs_page_lists_only_its_attempts_jobs_beside_a_gitlab_job_with_the_same_nu
     assert!(page(1).contains("Jobs on SuperCI 1"), "{}", page(1));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A dashboard a test starts ends once the test has, even one stopped before it could end it.
+#[test]
+fn a_dashboard_ends_once_the_test_that_started_it_has() {
+    let home = std::env::temp_dir().join(format!("superci-exit-with-{}", std::process::id()));
+    std::fs::create_dir_all(&home).unwrap();
+    let mut test = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let (mut dashboard, _) = common::dashboard_with(&home, &[("SUPERCI_EXIT_WITH", &test.id().to_string())]);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(dashboard.running(), "it runs while its test does");
+    let _ = test.kill();
+    let _ = test.wait();
+    let gone = (0..50).any(|_| { std::thread::sleep(std::time::Duration::from_millis(100)); !dashboard.running() });
+    assert!(gone, "it ended within 5 seconds of its test");
+    let _ = std::fs::remove_dir_all(&home);
+}

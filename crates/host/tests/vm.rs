@@ -685,9 +685,15 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
     assert!(console().contains("pid1=systemd rosetta=1 twin=1 php=opcache.preferred_memory_model=shm runc=hook apparmor=1 mem=gone services=1 natively=yes"), "{}", console());
     let _ = service.kill();
     let _ = service.wait();
-    // A newer image looked for now and then (here the same one, found made): the x64 jobs' disk looked for with it.
+    // A newer image looked for now and then (here the same one, found made): the x64 jobs' disk looked for with it, and
+    // kept as it is, its twins in its name, though there is no room for another (its own room no longer counted as
+    // wanted, the disk no longer taken away and made again at each start).
+    let x64_disk = folder.join("x64/disks").join(&disks[0]);
+    let made_at = std::fs::metadata(&x64_disk).unwrap().modified().unwrap();
+    std::fs::write(&free, "11").unwrap();
     let (mut service, rx) = serving_also(&plane, &["--x64-jobs=true"], &[("SUPERCI_HOST_IMAGE_CHECK_MS", "3000")]);
     for _ in 0..2 { assert_eq!(line_with(&rx, "The x64 jobs' image's disk", Duration::from_secs(120)), "The x64 jobs' image's disk is made.") }
+    assert_eq!(std::fs::metadata(&x64_disk).map(|m| m.modified().unwrap()).ok(), Some(made_at), "the x64 disk was made again");
     let _ = service.kill();
     let _ = service.wait();
 }

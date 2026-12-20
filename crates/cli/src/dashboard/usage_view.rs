@@ -189,6 +189,13 @@ mod tests {
         assert!(rows[0].contains(r#"<i style="width:62.5%"></i></span><span class="fig">1</span><span class="fig">2.9 min</span><span class="fig">1s</span><span class="fig">$0.875</span>"#), "{}", rows[0]);
         assert!(rows[1].contains(r#"<i style="width:37.5%"></i></span><span class="fig">2</span><span class="fig">1.8 min</span><span class="fig">1s</span><span class="fig">$0.525</span>"#), "{}", rows[1]);
         assert!(rows[2].contains(r#"<i style="width:0.0%"></i></span><span class="fig">1</span><span class="fig">10s</span><span class="fig">1s</span><span class="fig">—</span>"#), "{}", rows[2]);
+        // (The same whichever row comes first.)
+        for first in [ran(4, "github", 400, 10, None), ran(3, "blacksmith", 300, 175, Some(18.0))] {
+            let mut rest: Vec<_> = jobs.iter().filter(|j| j["job_id"] != first["job_id"]).cloned().collect();
+            rest.insert(0, first);
+            let html = breakdown(&rest, &json!({ "since_ms": 0 }), "day", "provider");
+            assert_eq!(html.split(r#"<span class="ub-name">"#).skip(1).map(|r| r.split('<').next().unwrap()).collect::<Vec<_>>(), ["Blacksmith", "AWS spot", "GitHub"], "{html}");
+        }
         // The column says what the rows are grouped by.
         assert!(breakdown(&jobs, &json!({ "since_ms": 0 }), "day", "queue").contains("<span>Queue</span><span>Share of est. spend</span>"));
     }

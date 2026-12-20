@@ -1338,6 +1338,17 @@ mod tests {
 
     use super::*;
 
+    /// Inter is carried in every page, whole: the font file itself, as its own bytes in base64, in the page's style.
+    #[test]
+    fn a_page_carries_inter_whole() {
+        use base64::Engine;
+        let face = font_face();
+        let data = base64::engine::general_purpose::STANDARD.encode(include_bytes!("fonts/inter-latin.woff2"));
+        assert!(face.starts_with(r#"@font-face{font-family:"Inter Variable";font-style:normal;font-display:swap;font-weight:100 900;src:url(data:font/woff2;base64,"#), "{}", &face[..200]);
+        assert!(face.contains(&format!("base64,{data}) format(\"woff2\")")) && data.starts_with("d09GMg"));
+        assert!(document(200, "T", "b", None).body_text().contains(&format!("<style>{face}")));
+    }
+
     #[test]
     fn escaping() {
         assert_eq!(esc(r#"<a href="x">&'"#), "&lt;a href=&quot;x&quot;&gt;&amp;&#39;");

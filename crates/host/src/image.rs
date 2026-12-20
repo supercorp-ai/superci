@@ -165,10 +165,9 @@ fn github_api() -> String { std::env::var("SUPERCI_HOST_GITHUB").unwrap_or(Strin
 #[cfg(not(debug_assertions))]
 fn github_api() -> String { "https://api.github.com".into() }
 
-/// GitHub's CodeQL bundle (`version/arch` as an image says it; x64 alone has one), fetched from GitHub by this computer
-/// (its terms allow no copies given on, so no image carries it), checked by the digest GitHub says, and put where
-/// GitHub's image keeps it: its tool cache, with the files that say it is whole.
-pub fn codeql(at: &str, blobs: &Path) -> Result<Layers, String> {
+/// GitHub's CodeQL bundle as an image says it (`version/arch`): its version, its arch, an agent to fetch it with, its
+/// digest as GitHub says it, and where it is.
+fn codeql_bundle(at: &str) -> Result<(String, String, ureq::Agent, String, String), String> {
     let (version, arch) = at.split_once('/').filter(|(v, a)| *a == "x64" && !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
         .ok_or_else(|| format!("no CodeQL bundle for {at}"))?;
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_recv_response(Some(Duration::from_secs(30))).timeout_recv_body(Some(Duration::from_secs(600))).build().into();
@@ -177,6 +176,35 @@ pub fn codeql(at: &str, blobs: &Path) -> Result<Layers, String> {
     let asset = release["assets"].as_array().into_iter().flatten().find(|a| a["name"] == "codeql-bundle-linux64.tar.gz").ok_or_else(|| format!("CodeQL {version}: GitHub has no bundle for it"))?;
     let (d, url) = (asset["digest"].as_str().unwrap_or_default().to_string(), asset["browser_download_url"].as_str().unwrap_or_default().to_string());
     if !d.starts_with("sha256:") { return Err(format!("CodeQL {version}: GitHub says no digest for its bundle")) }
+    Ok((version.to_string(), arch.to_string(), agent, d, url))
+}
+
+/// The parts a job image's disk is made of, as `disk` names it (each one's digest and the folder taken from it), known
+/// without fetching a layer: the image; an x64 disk's twins, where its CI made them; GitHub's CodeQL, where the image
+/// says GitHub's has it; the runner's folder; the kernel's packages. With whether its jobs boot its systemd. So that a
+/// disk made already is known to be (and kept, and its room not counted as wanted again) before anything is fetched.
+pub fn parts(image: &str, x64: bool, runner: Option<&str>, kernel: &str) -> Result<(Vec<(String, String)>, bool), String> {
+    let (_, digest, m) = manifest(image)?;
+    let mut parts = vec![(digest.clone(), String::new())];
+    if x64 { if let Ok((_, twins, _)) = manifest(&twins_of(image, &digest)) { parts.push((twins, String::new())) } }
+    if let Some(at) = m["annotations"]["dev.superci.codeql"].as_str().filter(|c| !c.is_empty()) { parts.push((codeql_bundle(at)?.3, String::new())) }
+    if let Some(r) = runner { parts.push((manifest(r)?.1, "home/runner/".into())) }
+    parts.push((kernel.to_string(), String::new()));
+    Ok((parts, boots(&m)))
+}
+
+/// Where an image's twins are, as its CI names them: by the image's digest, beside it.
+pub fn twins_of(image: &str, digest: &str) -> String {
+    let repo = image.rsplit_once(':').filter(|(_, t)| !t.contains('/')).map_or(image, |(r, _)| r);
+    format!("{repo}:twins-{}", digest.trim_start_matches("sha256:"))
+}
+
+/// GitHub's CodeQL bundle (`version/arch` as an image says it; x64 alone has one), fetched from GitHub by this computer
+/// (its terms allow no copies given on, so no image carries it), checked by the digest GitHub says, and put where
+/// GitHub's image keeps it: its tool cache, with the files that say it is whole.
+pub fn codeql(at: &str, blobs: &Path) -> Result<Layers, String> {
+    let (version, arch, agent, d, url) = codeql_bundle(at)?;
+    let (version, arch) = (version.as_str(), arch.as_str());
     // (Its image's layers pulled first: the folder is there.)
     let file = blobs.join(d.replace(':', "-"));
     if !file.exists() {

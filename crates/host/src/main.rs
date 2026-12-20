@@ -754,7 +754,7 @@ fn disk(args: &Args) -> Result<()> {
     let folder = if x64 { top.join("x64") } else { top.clone() };
     // (A disk not made yet, first or for a newer image, is made only with room for it and a job's disk besides: never a
     // smaller image in its place.)
-    let (digest, size, boot, said_kernel) = image::size(image).map_err(Fail::Failed).step()?;
+    let (_, size, _, said_kernel) = image::size(image).map_err(Fail::Failed).step()?;
     let runner = if image == RUNNER_IMAGE { None } else { Some(image::size(RUNNER_IMAGE).map_err(Fail::Failed).step()?) };
     // The Slim 26.04 base lacks the system ICU library GitHub's .NET runner needs.
     let packages: &[&str] = if image == SLIM_IMAGE { &["libicu78"] } else { &[] };
@@ -763,7 +763,11 @@ fn disk(args: &Args) -> Result<()> {
     // (An x64 disk boots this computer's own kernel: the one the image says is x64.)
     let kernel = said_kernel.as_deref().filter(|_| !x64).and_then(kernel::Pin::said).unwrap_or_else(|| kernel::pin(release_of(image)));
     let kernel_digest = format!("sha256:{}", kernel.modules);
-    let parts: Vec<(&str, &str)> = std::iter::once((digest.as_str(), "")).chain(runner.as_ref().map(|(d, _, _, _)| (d.as_str(), "home/runner/"))).chain([(kernel_digest.as_str(), "")]).collect();
+    // (Every part its name is made of, as the disk made names it: an x64 disk's twins and GitHub's CodeQL too. Named
+    // without them, a disk made already was taken for none, its room counted as wanted and the disk taken away, and
+    // made again at each start.)
+    let (parts, boot) = image::parts(image, x64, runner.as_ref().map(|_| RUNNER_IMAGE), &kernel_digest).map_err(Fail::Failed).step()?;
+    let parts: Vec<(&str, &str)> = parts.iter().map(|(d, only)| (d.as_str(), only.as_str())).collect();
     // (Disks of an earlier version, which no job of this one can boot, give back their room first; and before a new
     // disk is made, the disks of the images before it, which no new job boots.)
     image::unbootable(&folder.join("disks"), &top.join("jobs"));
@@ -790,8 +794,7 @@ fn disk(args: &Args) -> Result<()> {
     // (An x64 disk: the image's twins too, made by its CI with it and named by its digest, unpacked after its own layers:
     // arm64 builds of its short-lived tools and compilers, run natively in their place. None made: Rosetta alone.)
     if x64 {
-        let repo = image.rsplit_once(':').filter(|(_, t)| !t.contains('/')).map_or(image, |(r, _)| r);
-        let twins = format!("{repo}:twins-{}", images[0].digest.trim_start_matches("sha256:"));
+        let twins = image::twins_of(image, &images[0].digest);
         match image::pull(&twins, "", &blobs) {
             Ok(t) => { eprintln!("Pulled its twins."); images.push(t) }
             Err(e) => eprintln!("No twins for this image ({e}): its x64 jobs run on Rosetta alone."),

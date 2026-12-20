@@ -28,7 +28,22 @@ mod view;
 
 pub type Result<T> = std::result::Result<T, String>;
 
+/// In a debug build with `SUPERCI_EXIT_WITH=PID`: ends once that process has (the tests', so that a dashboard or a
+/// sign-in a test started never outlives a test that failed or was stopped before it could end it).
+#[cfg(all(debug_assertions, unix))]
+fn exit_with_its_test() {
+    let Ok(pid) = std::env::var("SUPERCI_EXIT_WITH") else { return };
+    std::thread::spawn(move || loop {
+        // (`kill -0` checks that it is there, and fails once it is gone.)
+        let there = std::process::Command::new("kill").args(["-0", &pid]).stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+        if !there { std::process::exit(1) }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    });
+}
+
 fn main() {
+    #[cfg(all(debug_assertions, unix))]
+    exit_with_its_test();
     let raw: Vec<String> = std::env::args().skip(1).collect();
     let json = raw.iter().any(|a| a == "--json");
     // A failure: said (as JSON too, with the command a person runs first when that is what it needs), and its status:

@@ -296,6 +296,11 @@ mod tests {
         for (kind, class, said) in [("good", "good", "Passed"), ("bad", "bad", "Failed"), ("accent", "run", "Running"), ("open", "wait", "Waiting"), ("", "none", "Ended")] {
             assert!(state_icon(kind).contains(&format!(r#"class="ph st {class}" role="img" aria-label="{said}""#)), "{kind}: {}", state_icon(kind));
         }
+        // (Drawn filled, the spinner alone in its regular weight; each named once, not hidden from a screen reader.)
+        let drawn = |kind: &str, name: &str, filled: bool| state_icon(kind).ends_with(&icon(name, filled).split_once('>').unwrap().1.to_string());
+        assert!(drawn("good", "CheckCircle", true) && drawn("bad", "XCircle", true) && drawn("open", "Clock", true) && drawn("", "MinusCircle", true) && drawn("accent", "Spinner", false));
+        assert!(!drawn("accent", "Spinner", true) && !drawn("good", "CheckCircle", false));
+        assert!(!state_icon("good").contains("aria-hidden"));
     }
 
     #[test]

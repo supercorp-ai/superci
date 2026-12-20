@@ -4750,7 +4750,7 @@ impl Dashboard {
                     })
                 }
                 if field("action").starts_with("carrier_") { return Ok(Response::redirect(&format!("/?p=provider&id={}", url::form_urlencoded::byte_serialize(field("back").as_bytes()).collect::<String>()))) }
-                Ok(Response::redirect(if field("to") == "repos" { "/?p=repos&manage=1" } else if field("action").starts_with("public") || field("action").starts_with("cache") || field("action").starts_with("image") || ["max_cpu", "max_hours"].contains(&field("action").as_str()) { "/?p=settings" } else { "/?p=routing" }))
+                Ok(Response::redirect(routing_back(&field("to"), &field("action"))))
             }
             // A run cancelled (see `superci runs cancel`), then its page again.
             ("POST", "/run/cancel") => {
@@ -7041,7 +7041,7 @@ jobs:
     fn move_page(&self, views: &[PlaneView]) -> String {
         // (Back to Deployments, where Move here was.)
         let crumb = format!(r#"<div class="bar crumbs"><a class="crumb" href="{DEPLOYMENTS}">{}Deployments</a></div>"#, superci_core::icons::icon("ArrowLeft", false));
-        let to_id = lock(&MOVE_TO).clone();
+        let to_id = lock(move_to()).clone();
         let used = view::in_use(views);
         let (Some(from), Some(to)) = (views.get(used), views.iter().enumerate().find(|(i, v)| *i != used && v.plane.plane_id() == to_id).map(|(_, v)| v)) else {
             return format!(r#"{crumb}<div class="bar"><h1 class="page-title">Move the control plane</h1></div><div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("lock"), "Nothing to move to", "Set up another control plane first, then Move here.", r#"<a class="button primary" href="/?p=planes">Control plane</a>"#))
@@ -9445,8 +9445,6 @@ static LOG_VIEWS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 static USAGE_SHOWN: Mutex<String> = Mutex::new(String::new());
 /// The Usage page's breakdown, as its tab last said: provider, queue or repo.
 static USAGE_BY: Mutex<String> = Mutex::new(String::new());
-/// The control plane Move's page moves to (its id).
-static MOVE_TO: Mutex<String> = Mutex::new(String::new());
 /// A page's part, as its link last said (one dashboard, one person looking); in tests, each test's own, as they run
 /// side by side.
 macro_rules! asked {
@@ -9459,6 +9457,8 @@ macro_rules! asked {
 }
 // The tab Settings shows (empty: General).
 asked!(settings_tab, String, String::new());
+// The control plane Move's page moves to (its id).
+asked!(move_to, String, String::new());
 // The queue Routing shows (empty: the default).
 asked!(routing_q, String, String::new());
 // The job Routing previews (its id; empty: the queue's latest that passed).
@@ -9650,6 +9650,12 @@ impl Dashboard {
         let older = if older { r#"<p class="note" style="margin:10px 8px">Its latest only: an older control plane. Update it to look further back.</p>"#.to_string() } else { String::new() };
         head(format!("{body}{more}{older}"))
     }
+}
+
+/// Where a change to routing goes back to: Repositories' code hosts when it came from there, Settings for what is set
+/// there (public repositories, the cache, images, the most a job may ask for), else Routing.
+fn routing_back(to: &str, action: &str) -> &'static str {
+    if to == "repos" { "/?p=repos&manage=1" } else if action.starts_with("public") || action.starts_with("cache") || action.starts_with("image") || ["max_cpu", "max_hours"].contains(&action) { "/?p=settings" } else { "/?p=routing" }
 }
 
 /// Runs' and Jobs' tools: find among the rows shown, Status and Provider (each a filter of the control plane's), and
@@ -10326,7 +10332,7 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
         if q("p") == "usage" { *lock(&USAGE_BY) = q("by").to_string() }
         // (Routing shows one queue at a time: the one picked stays picked across its forms' round trips.)
         if q("p") == "settings" && !q("tab").is_empty() { *lock(settings_tab()) = q("tab").chars().filter(|c| c.is_ascii_lowercase()).take(12).collect() }
-        if q("p") == "move" { *lock(&MOVE_TO) = q("to").chars().filter(|c| c.is_ascii_alphanumeric() || "-_.:".contains(*c)).take(120).collect() }
+        if q("p") == "move" { *lock(move_to()) = q("to").chars().filter(|c| c.is_ascii_alphanumeric() || "-_.:".contains(*c)).take(120).collect() }
         if q("p") == "routing" { *lock(routing_job()) = q("job").chars().filter(|c| c.is_ascii_digit()).take(24).collect() }
         if q("p") == "repos" { *lock(repos_manage()) = !q("manage").is_empty() }
         if q("p") == "planes" { *lock(planes_inspect()) = q("inspect").chars().filter(|c| c.is_ascii_lowercase()).take(16).collect() }
@@ -12883,8 +12889,9 @@ mod tests {
             && html.matches(r#"<svg class="spark""#).count() == 3 && html.contains("<h2>Recent jobs</h2>") && html.contains(">9 s</div>"), "{html}");
         assert!(html.contains(r#"<a class="button secondary sm" href="/?p=jobs">All jobs</a>"#) && !html.contains("jobs in the last day</span>"));
         assert!(html.contains("this hour: ") && html.contains(r#"class="vs""#) && !html.contains(r#"class="ring"#));
-        // What went wrong is said in each job's row, in plain words (no separate list).
-        assert!(!html.contains("Needs a look") && html.contains(r#"jt-why bad" title="Cloudflare could not keep its container running">Cloudflare could not keep its container running"#) && !html.contains("JsValue") && !html.contains("502"));
+        // What went wrong is said in each job's row, in plain words (no separate list), never the error as it came
+        // (its status and words: the page's times in milliseconds may hold the digits 502 on their own).
+        assert!(!html.contains("Needs a look") && html.contains(r#"jt-why bad" title="Cloudflare could not keep its container running">Cloudflare could not keep its container running"#) && !html.contains("JsValue") && !html.contains("502 the container"), "{html}");
         assert!(html.contains(r#"jt-why open" title="Cloudflare runs 20 at once">Cloudflare runs 20 at once"#));
         // Latest: a table of names, runners in words, how each ended.
         assert!(html.contains(r#"<a class="jl-row" href="/?p=job&amp;id=1" data-find="test ci acme/app " title="Done"><span class="jl-job">"#) && html.contains(r#"<span class="jl-wf"><strong>ci</strong>"#) && html.contains(r#"<span title="4 CPU · 12 GB">Cloudflare</span>"#), "{html}");
@@ -13810,6 +13817,17 @@ mod rest_tests {
         assert_eq!(read(b"GET /x HTTP/1.1\r\nHost: localhost\r\n\r\n").as_deref(), Some("/x"));
         // A body longer than is taken: refused whole, not read cut short.
         assert_eq!(read(b"POST /x HTTP/1.1\r\ncontent-length: 2097153\r\n\r\nabc").as_deref(), Some("too long"));
+        // One of exactly the most is read whole (from its own thread: more than a socket holds unread).
+        let most = std::thread::spawn(move || {
+            let mut client = TcpStream::connect(at).unwrap();
+            client.write_all(format!("POST /most HTTP/1.1\r\ncontent-length: {BODY_MOST}\r\n\r\n").as_bytes()).unwrap();
+            client.write_all(&vec![b'x'; BODY_MOST]).unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+        });
+        let (mut s, _) = listener.accept().unwrap();
+        let req = read_request(&mut s).expect("a request").expect("taken");
+        most.join().unwrap();
+        assert_eq!((req.path.as_str(), req.body.len(), BODY_MOST), ("/most", 2_097_152, 2 * 1024 * 1024));
         for (what, bytes) in [("nothing", &b""[..]), ("no target", b"GET\r\n"), ("not text", b"\xff\xfe /x\r\n\r\n"), ("a header not text", b"GET /x HTTP/1.1\r\n\xff\xfe\r\n\r\n"),
             ("a header without a colon", b"GET /x HTTP/1.1\r\nnonsense\r\n\r\n"), ("a length that is no number", b"POST /x HTTP/1.1\r\ncontent-length: many\r\n\r\n"),
             ("a body shorter than said", b"POST /x HTTP/1.1\r\ncontent-length: 10\r\n\r\nabc"), ("no address", b"GET :99999 HTTP/1.1\r\n\r\n")] {
@@ -14623,7 +14641,6 @@ mod rest_tests {
     /// `runs-on`, as before.
     #[test]
     fn a_label_offered_where_runner_services_take_jobs_is_their_route_job_alone() {
-        let _one = lock(&ROUTING_PICKED);
         let d = Dashboard::new();
         let seen = |order: serde_json::Value| { let mut v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "labels": ["acmeci"], "jobs": [], "routing": { "default_queue": "standard", "order": order },
             "queues": [{ "name": "standard", "order": ["aws", "blacksmith", "github"] }, { "name": "vendor", "order": ["blacksmith"] }, { "name": "own", "order": ["aws"] }] })); (v.github, v.aws) = (true, true); v };
@@ -14922,7 +14939,6 @@ mod rest_tests {
     /// them (not one taken out), who may use it, what runs now; no runners, said.
     #[test]
     fn routing_shows_one_queue_at_a_time_picked_from_all_of_them() {
-        let _one = lock(&ROUTING_PICKED);
         // (AWS connected: its spot and on-demand machines in the order.)
         let seen = |status: serde_json::Value| { let mut v = seen_as(aws_plane("p0", NOWHERE), status); v.aws = true; v };
         // (The default's runners stood in for; another queue's as it is.)
@@ -15403,22 +15419,124 @@ mod rest_tests {
         assert!(plain(&page).contains("Setting up in AWS stopped: no room") && !page.contains("data-refresh"), "{}", plain(&page));
     }
 
-    /// (The queue and job Routing shows are kept for the whole dashboard: one test at a time changes them.)
-    static ROUTING_PICKED: Mutex<()> = Mutex::new(());
-
     /// Routing's queue from its link: a queue's name as names are written (lowercase letters, digits, dashes),
     /// anything else in it left out.
+    /// Settings' Workspaces: each kept on this computer a row, this one going to its control plane, another opened by
+    /// its own link; the move page drawn as its own.
     #[test]
-    fn routings_queue_from_its_link_is_kept_as_a_name() {
-        let _one = lock(&ROUTING_PICKED);
+    fn settings_list_this_computers_workspaces_this_one_to_its_control_plane() {
+        let f = Folder::new("on-device");
+        std::fs::create_dir_all(f.0.join("workspaces/globex")).unwrap();
+        let d = Dashboard::signed_in(Some(Store::under(&f.0, "acme")));
+        let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [] }));
+        *lock(settings_tab()) = "workspace".into();
+        let page = d.settings_page(Some(&v));
+        *lock(settings_tab()) = String::new();
+        let rows: Vec<&str> = page.split(r#"<div class="set-row">"#).skip(1).collect();
+        assert_eq!(rows.len(), 2, "{page}");
+        assert!(rows[0].starts_with("<span><strong>acme</strong>") && rows[0].contains(r#"<a class="button secondary sm" href="/?p=planes">Control plane"#), "{}", rows[0]);
+        assert!(rows[1].starts_with("<span><strong>globex</strong>") && rows[1].contains(r#"<a class="button secondary sm" href="/?w=globex&c=">Open"#), "{}", rows[1]);
+        assert!(page.contains("<h2>On this device</h2>") && page.contains(r#"<h2 class="list-title set-h">This workspace</h2>"#));
+        // (Nowhere to keep workspaces: none listed.)
+        assert!(Dashboard::new().on_this_device().is_empty());
+        // The move page, by its name.
+        let views = [v.clone(), seen_as(cf_plane("p3", NOWHERE), serde_json::json!({ "jobs": [] }))];
+        *lock(move_to()) = "p3".into();
+        let (moving, overview) = (Dashboard::new().render("move", &views, None), Dashboard::new().render("", &views, None));
+        *lock(move_to()) = String::new();
+        assert!(moving.contains(r#"data-p="cloudflare""#) && moving.contains("Jobs in progress") && !overview.contains("Jobs in progress"));
+    }
+
+    /// A private repository takes jobs; a control plane in a cloud not signed in to here offers its sign-in in place of
+    /// its version; the prompt for a coding agent switches between code hosts only when both are connected.
+    #[test]
+    fn a_private_repository_takes_jobs_and_a_cloud_not_signed_in_to_offers_its_sign_in() {
+        let mut v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [{ "job_id": 1, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": now_ms() - 60_000 }] }));
+        (v.github, v.installed, v.online) = (true, true, true);
+        let d = Dashboard::new();
+        assert!(d.repo_rows(&v).contains(r#"<strong>acme/app</strong><small>Receiving jobs · 1 job · last 1m ago</small></span><span class="faint rr-private">Private</span>"#), "{}", d.repo_rows(&v));
+        let page = d.planes_page(&[v.clone()]);
+        assert_eq!((page.matches("Sign in with AWS").count(), page.matches(r#"class="mono faint""#).count()), (1, 0));
+        assert_eq!([(true, false), (true, true), (false, true)].map(|(gh, gl)| agent_prompt_dialog(&v, gh, gl).contains(r#"<nav class="seg prompt-hosts""#)), [false, true, false]);
+    }
+
+
+    /// A list with a filter, from a control plane that answers it from its status: Runs as runs, Jobs as a table.
+    #[test]
+    fn a_filtered_list_shows_runs_as_runs_and_jobs_as_jobs() {
+        let t = now_ms() - 60_000;
+        let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [{ "job_id": 1, "run_id": 7, "repo": "acme/app", "name": "test", "workflow_name": "CI", "state": "done", "conclusion": "success", "at_ms": t, "started_ms": t + 1_000, "ended_ms": t + 5_000, "cloud": "aws", "installation_id": 1 }] }));
+        let mut v = v;
+        v.version = Some("0.20.0".into());
+        let mut d = Dashboard::new();
+        d.list_shown = ("created:>=-1d".into(), String::new());
+        let body = |html: String| html[html.rfind("</details></span></div>").unwrap() + 23..].to_string();
+        let (runs, jobs) = (body(d.listed_card("runs", Some(&v))), body(d.listed_card("jobs", Some(&v))));
+        assert!(runs.starts_with(r#"<div class="rt"><div class="rt-head">"#) && runs.contains(r#"id="run-acme-app-7-0""#), "{runs}");
+        assert!(jobs.starts_with(r#"<div class="jl"><div class="jl-row jl-head">"#) && jobs.contains(r#"<a class="jl-row" href="/?p=job&amp;id=1""#), "{jobs}");
+    }
+
+    #[test]
+    fn a_change_to_routing_goes_back_where_it_was_made() {
+        let back = |to: &str, actions: &[&str]| actions.iter().map(|a| routing_back(to, a)).collect::<Vec<_>>();
+        assert_eq!(back("repos", &["public_add", "order"]), ["/?p=repos&manage=1"; 2]);
+        assert_eq!(back("", &["public_add", "cache_size", "image_add", "max_cpu", "max_hours"]), ["/?p=settings"; 5]);
+        assert_eq!(back("", &["order", "max_jobs", "add_public", "", "pool"]), ["/?p=routing"; 5]);
+    }
+
+    /// Runs' and Jobs' tools: each status and provider a link that swaps its term (`-status:` too) for another and keeps
+    /// the rest, the one in the filter marked; providers turned off not offered; the period its own links.
+    #[test]
+    fn a_lists_tools_swap_one_term_and_keep_the_rest() {
+        let mut v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "routing": { "default_queue": "standard", "order": [{ "cloud": "aws" }, { "cloud": "modal", "off": true }, { "cloud": "aws-on-demand" }] } }));
+        v.aws = true;
+        let t = list_tools("jobs", "created:>=-7d -status:failed runner:aws", superci_core::records::JOB_FIELDS, Some(&v));
+        let links: Vec<&str> = t.split("<a ").skip(1).map(|a| a.split("</a>").next().unwrap()).collect();
+        let f = |terms: &str| format!("/?p=jobs&filter=created%3A%3E%3D-7d+{terms}");
+        let mut want: Vec<String> = vec![format!(r#"href="{}" aria-current="false">Any status"#, f("runner%3Aaws"))];
+        want.extend(["passed", "failed", "running", "waiting", "cancelled"].iter().zip(["Passed", "Failed", "Running", "Waiting", "Cancelled"]).map(|(k, n)| format!(r#"href="{}" aria-current="false">{n}"#, f(&format!("runner%3Aaws+status%3A{k}")))));
+        want.extend([format!(r#"href="{}" aria-current="false">Any provider"#, f("-status%3Afailed")), format!(r#"href="{}" aria-current="true">AWS spot"#, f("-status%3Afailed+runner%3Aaws")),
+            format!(r#"href="{}" aria-current="false">AWS on-demand"#, f("-status%3Afailed+runner%3Aaws-on-demand")), r#"class="button secondary sm" href="/?p=jobs&filter=created%3A%3E%3D-7d">Clear"#.to_string()]);
+        assert_eq!(links, want);
+        let marked = list_tools("runs", "status:failed", superci_core::records::RUN_FIELDS, None);
+        assert!(marked.contains(r#"href="/?p=runs&filter=status%3Afailed" aria-current="true">Failed</a>"#) && marked.contains(r#"href="/?p=runs&filter=status%3Apassed" aria-current="false">Passed</a>"#), "{marked}");
+        assert_eq!(list_period("jobs", "created:>=-7d status:failed"), concat!(r#"<nav class="seg seg-links" aria-label="Period"><a href="/?p=jobs&filter=status%3Afailed+created%3A%3E%3D-1d">24h</a>"#,
+            r#"<a href="/?p=jobs&filter=status%3Afailed+created%3A%3E%3D-7d" class="on" aria-current="true">7d</a><a href="/?p=jobs&filter=status%3Afailed+created%3A%3E%3D-30d">30d</a></nav>"#));
+        // Runs' figure: its jobs, and those that did not start beside them only when some did not.
+        let runs = |not_ran: u64| usage_figures(&serde_json::json!({ "jobs": 5, "ran": 5 - not_ran, "not_ran": not_ran, "runs": 3, "steps": [] }), "day", &[]);
+        assert!(plain(&runs(2)).contains("5 jobs·2 didn't start") && !runs(0).contains("didn't start"), "{}", plain(&runs(2)));
+    }
+
+
+    #[test]
+    fn a_pages_part_is_kept_from_its_own_pages_link_as_its_kind_of_name() {
         let key = "k".repeat(32);
         let shared = super::tests::hub_of(Dashboard::new(), &key);
-        let link = Req { method: "GET".into(), path: "/".into(), query: vec![("p".into(), "routing".into()), ("q".into(), "Rel-9_x".into())], cookie: Some(key.clone()), last: None, body: vec![],
-            host: "localhost:8976".into(), origin: None, fetch_site: Some("same-origin".into()) };
-        let _ = respond(&shared, &link);
-        let picked = lock(routing_q()).clone();
-        *lock(routing_q()) = String::new();
-        assert_eq!(picked, "el-9x");
+        let get = |query: &[(&str, &str)]| { let _ = respond(&shared, &Req { method: "GET".into(), path: "/".into(), query: query.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            cookie: Some(key.clone()), last: None, body: vec![], host: "localhost:8976".into(), origin: None, fetch_site: Some("same-origin".into()) }); };
+        // Each from its own page's link, as names are written there; another page's link, or none said, keeps it.
+        get(&[("p", "routing"), ("q", "Rel-9_x"), ("job", "12a3")]);
+        get(&[("p", "settings"), ("tab", "acCess2")]);
+        get(&[("p", "move"), ("to", "aws-1:p_2.x/!")]);
+        get(&[("p", "workflows"), ("setup", "standard"), ("repo", "acme/app-1.x!"), ("job", "test"), ("check", "1"), ("edit", "1")]);
+        let picked = || (lock(routing_q()).clone(), lock(routing_job()).clone(), lock(settings_tab()).clone(), lock(move_to()).clone(), lock(wf_repo()).clone(), *lock(wf_check()), *lock(wf_check_edit()));
+        let all = ("el-9x".to_string(), "123".to_string(), "acess".to_string(), "aws-1:p_2.x".to_string(), "acme/app-1.x".to_string(), true, true);
+        assert_eq!(picked(), all);
+        assert_eq!(lock(wf_setup()).as_deref(), Some("standard"));
+        get(&[("p", "runs"), ("q", "other"), ("job", "9"), ("tab", "general"), ("to", "p9"), ("repo", "x/y"), ("edit", "1")]);
+        assert_eq!(picked(), all);
+        // (Routing's job is its link's alone: none said, none previewed; its queue stays.)
+        get(&[("p", "routing")]);
+        get(&[("p", "settings")]);
+        assert_eq!(picked(), ("el-9x".to_string(), String::new(), "acess".to_string(), "aws-1:p_2.x".to_string(), "acme/app-1.x".to_string(), true, true));
+        get(&[("p", "workflows"), ("edit", "0")]);
+        assert_eq!((*lock(wf_check()), *lock(wf_check_edit()), lock(wf_repo()).clone()), (false, false, String::new()));
+        // A list's live part: its filter as said, or the last day's when none is.
+        get(&[("p", "runs"), ("fragment", "1")]);
+        let board = lock(&shared.boards)["default"].clone();
+        assert_eq!(lock(&board).list_shown.0, "created:>=-1d");
+        get(&[("p", "runs"), ("fragment", "1"), ("filter", "status:failed")]);
+        assert_eq!(lock(&board).list_shown.0, "status:failed");
     }
 
     /// A period's figures: its waits from the fastest to the slowest, and its spend beside the code host's (within a
@@ -15477,6 +15595,20 @@ mod rest_tests {
         let base = serde_json::json!({ "job_id": 1, "run_id": 1, "repo": "acme/app", "name": "build", "workflow": "ci", "state": "done", "conclusion": "success", "at_ms": t, "started_ms": t + 10_000, "ended_ms": t + 70_000, "cloud": "aws", "cpu": 2 });
         let done = job_table(&[base.clone()]);
         assert!(done.contains("<strong>build</strong>") && done.contains(r#"<span class="fig">10s</span><span class="fig">1m</span>"#), "{}", row(base.clone()));
+        // Started on a machine that costs nothing: $0.00 plainly, with no note on how it was come by.
+        let mut free = base.clone();
+        (free["machine_id"], free["usd_per_hour"], free["installation_id"], free["seen_in_progress"]) = ("i-1".into(), 0.0.into(), 1.into(), true.into());
+        assert_eq!(superci_core::records::job_cost(&free, now_ms()), Some(0.0));
+        assert!(job_table(&[free.clone()]).contains(r#"<span class="fig">$0.00</span>"#), "{}", job_table(&[free]));
+        // On one that costs: its cost, and how it was come by on hover.
+        free["usd_per_hour"] = 36.0.into();
+        assert!(job_table(&[free.clone()]).contains(r#"<span class="fig"><span class="est" title="Estimated until it ends; then settled at the prices AWS billed">≈$0.60</span></span>"#), "{}", job_table(&[free]));
+        // A job with no name (none, or an empty one) is said by its repository's.
+        for name in [serde_json::Value::Null, "".into()] {
+            let mut unnamed = base.clone();
+            unnamed["name"] = name;
+            assert!(job_table(&[unnamed.clone()]).contains("<strong>app</strong>"), "{}", row(unnamed));
+        }
         let mut lab = base.clone();
         lab["provider"] = "gitlab".into();
         let wf = |html: &str| html[html.find(r#"<span class="jl-wf">"#).unwrap()..].split("</small>").next().unwrap().to_string();
@@ -15541,6 +15673,13 @@ mod rest_tests {
             assert_eq!(p.contains(r#"data-i="GitBranch""#), branch, "{id}");
             assert!(p.contains(&format!(r#"data-ran-row="{row}""#)) && !p.contains("job-why"), "{id}");
             assert_eq!(p.matches(r#"<a href="/?p=job"#).count(), others, "{id}");
+        }
+        // (A job's page: its host's mark, as its run's.)
+        for (id, mark) in [("1", "M12 .297"), ("6", r#"data-i="TerminalWindow""#), ("7", "m23.6004")] {
+            d.job_shown = (id.into(), if id == "7" { "gl".into() } else { String::new() });
+            let p = d.job_page(Some(&v));
+            let meta = &p[p.find(r#"<div class="meta-line"><span><span class="host-mark">"#).unwrap_or_else(|| panic!("{id}: {p}"))..];
+            assert!(meta[..200].contains(mark), "{id}: {}", &meta[..200]);
         }
     }
 
@@ -15849,7 +15988,7 @@ mod rest_tests {
         let other = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [] }));
         let views = [from, other, to];
         let d = Dashboard::new();
-        *lock(&MOVE_TO) = "p3".into();
+        *lock(move_to()) = "p3".into();
         let page = d.move_page(&views);
         let said = plain(&page.replace('<', " <"));
         assert!(said.contains("· 3 job records") && said.contains("2 jobs") && page.contains(r#"data-p="cloudflare""#), "{said}");
@@ -15859,11 +15998,11 @@ mod rest_tests {
         one[0].status.as_mut().unwrap()["jobs"][0]["state"] = "done".into();
         assert!(d.move_page(&one).contains(r#"<span class="faint">None now</span>"#) && !d.move_page(&one).contains(r#"href="/?p=jobs">0 jobs"#));
         let to_modal = [views[0].clone(), seen_as(modal_plane("p4", NOWHERE), serde_json::json!({ "jobs": [] }))];
-        *lock(&MOVE_TO) = "p4".into();
+        *lock(move_to()) = "p4".into();
         assert!(d.move_page(&to_modal).contains(r#"data-p="modal""#));
-        *lock(&MOVE_TO) = "nope".into();
+        *lock(move_to()) = "nope".into();
         assert!(plain(&d.move_page(&views)).contains("Nothing to move to"));
-        *lock(&MOVE_TO) = String::new();
+        *lock(move_to()) = String::new();
     }
 
     #[test]
