@@ -374,6 +374,13 @@ fn frame(which: usize) -> &'static Mutex<String> {
 #[cfg(not(test))]
 fn side() -> &'static Mutex<String> { frame(0) }
 /// Tests run side by side: each its own.
+/// Where a control plane runs (its provider, account and region) as the card shows it: on a narrow screen the line
+/// breaks only between its parts, never inside one (us-east-1 kept whole).
+fn place_parts(place: &str) -> String {
+    let parts: Vec<String> = place.split(" · ").map(|p| format!(r#"<span class="nw">{}</span>"#, esc(p))).collect();
+    format!("<span>{}</span>", parts.join(" · "))
+}
+
 #[cfg(test)]
 fn side() -> &'static Mutex<String> { thread_local!(static SIDE: &'static Mutex<String> = Box::leak(Box::new(Mutex::new(String::new())))); SIDE.with(|s| *s) }
 
@@ -6897,7 +6904,7 @@ jobs:
             let health = if !v.online { String::new() } else { format!(r#"<span class="hero-ok">{}Operational</span>"#, superci_core::icons::icon("CheckCircle", true)) };
             let checks = format!(r#"<button type="button" class="button secondary sm" onclick="this.disabled=true;location.reload()">{}Run checks</button>"#, superci_core::icons::icon("ArrowsClockwise", false));
             format!(r#"<section class="plane-hero"><span class="plane-mark">{MARK}</span><span class="plane-main"><strong>{}</strong><small>{}{}</small><small>{sub}</small></span><span class="pick-end">{health}{state}{checks}{leave}</span></section>"#,
-                esc(&self.called_as(Some(v))), logo(provider(v), 16), esc(&place))
+                esc(&self.called_as(Some(v))), logo(provider(v), 16), place_parts(&place))
         };
         let mut rows = String::new();
 
@@ -7124,7 +7131,7 @@ fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permiss
             let named = v.version_name();
             let named = if named.starts_with(|c: char| c.is_ascii_digit()) { format!("v{named}") } else { named };
             format!(r#"<section class="plane-hero"><span class="plane-mark">{MARK}</span><span class="plane-main"><strong>Control plane <span class="faint">{}</span></strong><small>{}{}</small></span><span class="pick-end"><span class="hero-side">{state}<small class="faint">CLI v{DASHBOARD_VERSION}</small></span>{again}</span></section>"#,
-                esc(&named), logo(v.plane.cloud(), 16), esc(&v.plane.place()))
+                esc(&named), logo(v.plane.cloud(), 16), place_parts(&v.plane.place()))
         }
         None => String::new(),
     };
@@ -15972,3 +15979,4 @@ mod rest_tests {
         assert!(status == 409 && said.contains("Which workspace?"), "{status} {said}");
     }
 }
+

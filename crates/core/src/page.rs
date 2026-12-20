@@ -788,7 +788,8 @@ a.jl-row:hover{background:var(--card)}.jl-head{color:var(--muted);font-size:12px
 .plane-main{display:grid;gap:3px;min-width:0;margin-right:auto}.plane-main strong{font-size:19px;font-weight:600}.plane-main small{display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.plane-main .addr{color:var(--faint);font-family:var(--mono,ui-monospace,monospace);font-size:12px}
 .hero-ok{display:inline-flex;align-items:center;gap:6px;color:var(--good);font-size:13px;font-weight:500}.hero-ok svg{width:15px;height:15px;fill:currentColor}
 .plane-hero .pick-end{gap:12px}
-@media (max-width:900px){.plane-hero{flex-wrap:wrap}.plane-hero .pick-end{width:100%;justify-content:flex-start;flex-wrap:wrap;row-gap:10px}.plane-hero .pick-end .button{margin-left:0}}
+.plane-hero{flex-wrap:wrap;row-gap:14px}.plane-main{flex:1 1 auto}.plane-hero .pick-end{flex-wrap:wrap;row-gap:10px}
+@media (max-width:560px){.plane-main{flex-basis:0}.plane-hero .pick-end{width:100%;justify-content:flex-start}.plane-hero .pick-end .button{margin-left:0}}
 .list-page .card-head>.seg{margin:0}.jl .fig{text-align:right;font-variant-numeric:tabular-nums}
 /* Workflows: job settings beside the workflow */
 .wf-two{display:grid;grid-template-columns:minmax(0,.9fr) minmax(0,1.25fr);gap:44px;align-items:start}.wf-left .list-title:first-child{margin-top:0}.wf-left .dm-card{padding:0;border:0;background:none}
@@ -832,7 +833,7 @@ a.jl-row:hover{background:var(--card)}.jl-head{color:var(--muted);font-size:12px
 }
 @media (max-width:640px){.tl-row{grid-template-columns:minmax(0,1fr) minmax(0,1.1fr) 58px!important;gap:10px!important}.tl-row>:nth-child(2),.tl-row>:nth-child(3),.tl-row>:nth-child(4){display:none!important}.rec-open{padding-left:8px!important;padding-right:8px!important}}
 @media (max-width:640px){.list-page .card-head{flex-wrap:wrap}.list-page .card-head .list-filter{margin-left:0;width:100%}.list-page .list-filter .log-search{flex:1;min-width:0}
-.plane-main small{white-space:normal}.plane-main .addr{word-break:break-all;white-space:normal}
+.plane-main small{white-space:normal}.plane-main .nw{white-space:nowrap}.plane-main .addr{word-break:break-all;white-space:normal}
 .card-head{flex-wrap:wrap;row-gap:10px}.card-head .pick-end{flex-wrap:wrap;justify-content:flex-start}}
 @media (max-width:640px){a.addr{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.pick-main,.pick>span{min-width:0}}
 .strat-switch{display:inline-flex;padding:2px;gap:1px;border-radius:22px;border:1px solid var(--stroke);background:var(--card-2)}.strat-switch button{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 12px;border:0;border-radius:20px;background:none;color:var(--muted);font:inherit;font-size:12.5px;font-weight:500;cursor:pointer}.strat-switch button svg.ph{width:13px;height:13px;fill:currentColor}.strat-switch button:hover{color:var(--ink)}.strat-switch button[aria-pressed="true"]{background:var(--blue,#2376ff);color:#fff}
