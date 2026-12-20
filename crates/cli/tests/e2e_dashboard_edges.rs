@@ -355,3 +355,24 @@ fn a_dashboard_ends_once_the_test_that_started_it_has() {
     assert!(gone, "it ended within 5 seconds of its test");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// A control plane this computer's key was not written down for, while the AWS sign-in that would hand it the key has
+/// ended: taken as keyed when it takes the key already (an earlier session handed it), so its page reads it; one that
+/// does not take it stays unkeyed, said as not answering this computer.
+#[test]
+fn a_control_plane_that_takes_the_key_already_is_read_while_the_aws_sign_in_has_ended() {
+    for takes in [true, false] {
+        let served = serve(|_| {});
+        let home = common::signed_in(&served);
+        aws_due(&home, "superci-refresh-ended");
+        served.aws.replaying(&aws_renews("superci-refresh-ended", None), &[]);
+        kept_as(&home, |k| k["key"]["planes"] = serde_json::json!([]));
+        if !takes { served.aws.params.lock().unwrap().remove(&format!("/superci/{PLANE}/DEVICE_KEY_4102444800_TEST")); }
+        let (_child, link) = common::dashboard(&home);
+        let page = common::words(&common::part(&link, "/?p=overview&fragment=1").1);
+        assert!(page.contains("Your AWS sign-in has ended"), "{page}");
+        let kept = read(&sign_ins(&home));
+        assert_eq!(kept["key"]["planes"] == serde_json::json!([PLANE]), takes, "{takes}: {}", kept["key"]);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}

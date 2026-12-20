@@ -2535,11 +2535,12 @@ impl Dashboard {
                 Ok(back(false))
             }
             Ok(QueueWrite::Settings { before, after, machine, default, gone }) => {
+                let written = after["queues"].as_array().and_then(|q| q.iter().find(|q| q["name"] == now.as_str())).cloned().unwrap_or_default();
                 self.put_as_said(&plane, &status, before, after)?;
                 // (The default queue's machine is the control plane's too: an older one put back gives it every job.)
                 if let Some(m) = machine { self.put_secret(&plane, "MACHINE", &m.to_string())? }
                 let shown = now.clone();
-                self.shown(&plane, move |s| queue_shown(s, &shown, gone, &default))?;
+                self.shown(&plane, move |s| queue_shown(s, &shown, gone, &default) && queue_says(s, &written))?;
                 Ok(back(gone))
             }
         }
@@ -2963,7 +2964,9 @@ impl Dashboard {
         let (name, key) = (self.status_secret.clone(), self.status_key.clone());
         let done: Vec<String> = std::thread::scope(|s| {
             let hs: Vec<_> = unkeyed.iter().map(|p| { let (writer, name, key) = (&writer, &name, &key); s.spawn(move || timed(&format!("{}: hand it this session's key", p.place()), || {
-                writer.put(p, name, &cloudflare::plane_key(key, p.url()))?;
+                // (One that cannot be handed it now (its cloud's sign-in ended) and takes it already, as an earlier
+                // session handed it: keyed. Else the dashboard read nothing from it until that sign-in was made again.)
+                if let Err(e) = writer.put(p, name, &cloudflare::plane_key(key, p.url())) { return if cloudflare::status_light(p.url(), key).is_some() { Ok(()) } else { Err(e) } }
                 // (One not updated yet reads it under the old name.)
                 if before_names(p.url()) { writer.put(p, &old_key_name(name), &cloudflare::plane_key(key, p.url()))? }
                 say_device(p.url(), key);
@@ -4819,7 +4822,7 @@ function stale(fresh){if(shownAt&&shownAt!==location.pathname+location.search+lo
 function load(){var n=++loads;fetch(frag(),{credentials:'same-origin'}).then(function(r){if(r.status===403&&shown){document.body.classList.remove('busy');stale(true);return null}return r.text().then(function(t){if(!t.trim())throw new Error('cut off');return t})}).then(function(h){if(h!=null&&n===loads){var sb=document.getElementById('stale-bar');if(sb)sb.remove();document.body.classList.remove('stale');lastAt=Date.now();shownAt=location.pathname+location.search+location.hash;show(h)}}).catch(function(){document.body.classList.remove('busy');clearTimeout(timer);if(!shown){main.innerHTML='<div class="empty">The dashboard stopped. Run <code>superci dashboard</code> again.</div>'}else stale(false);timer=setTimeout(load,4000)})}
 function go(url){nav=true;document.querySelectorAll('details.menu[open]').forEach(function(d){d.open=false});var u=keep(new URL(url,location.href));history.pushState(null,'',u.pathname+u.search+u.hash);current();clearTimeout(timer);document.body.classList.add('busy');window.scrollTo(0,0);load()}
 document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[href]');if(!a||a.target||e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;var u=new URL(a.href,location.href);if(u.origin!==location.origin||u.pathname!=='/'||u.searchParams.has('k')||(u.search===location.search&&u.hash))return;e.preventDefault();go(a.dataset.to||u.href)});
-document.addEventListener('submit',function(e){var f=e.target,act=f.getAttribute('action')||'';if(e.defaultPrevented||(f.getAttribute('method')||'').toLowerCase()!=='post'||act.charAt(0)!=='/')return;if(/signin$|^\/github\/start/.test(act)||f.target==='_blank'){['c','w'].forEach(function(n){if(qp(n)&&!f.querySelector('[name='+n+']')){var ci=document.createElement('input');ci.type='hidden';ci.name=n;ci.value=qp(n);f.appendChild(ci)}});return}e.preventDefault();var d=f.closest('dialog');document.body.classList.add('busy');var b=e.submitter||f.querySelector('button:not([type=button])');var body=new URLSearchParams(new FormData(f,e.submitter));var was=b&&b.innerHTML;if(b&&!b.disabled){b.disabled=true;b.innerHTML='<span class="mini-spin"></span>'+(b.classList.contains('danger')?'Working…':'Saving…');b.classList.add('working')}var qs=['w','c'].filter(qp).map(function(n){return n+'='+encodeURIComponent(qp(n))}).join('&');fetch(act+(qs?(act.indexOf('?')<0?'?':'&')+qs:''),{method:'POST',body:body,credentials:'same-origin'}).then(function(r){if(d&&d.open)d.close();if(!main.contains(f)){f.reset();if(b){b.disabled=false;b.innerHTML=was;b.classList.remove('working')}}var u=new URL(r.url);if(r.redirected&&u.origin===location.origin&&u.pathname==='/'){go(u.href);return}if(r.redirected){location.href=r.url;return}return r.text().then(function(t){document.open();document.write(t);document.close()})}).catch(function(){f.submit()})});
+document.addEventListener('submit',function(e){var f=e.target,act=f.getAttribute('action')||'';if(e.defaultPrevented||(f.getAttribute('method')||'').toLowerCase()!=='post'||act.charAt(0)!=='/')return;if(/signin$|^\/github\/start/.test(act)||f.target==='_blank'){['c','w'].forEach(function(n){if(qp(n)&&!f.querySelector('[name='+n+']')){var ci=document.createElement('input');ci.type='hidden';ci.name=n;ci.value=qp(n);f.appendChild(ci)}});return}e.preventDefault();var d=f.closest('dialog');document.body.classList.add('busy');var b=e.submitter||f.querySelector('button:not([type=button])');var body=new URLSearchParams(new FormData(f,e.submitter));var was=b&&b.innerHTML;if(b&&f.classList.contains('seg')){f.querySelectorAll('button').forEach(function(x){x.setAttribute('aria-pressed',x===b?'true':'false')});f.classList.add('saving')}else if(b&&!b.disabled){b.disabled=true;b.innerHTML='<span class="mini-spin"></span>'+(b.classList.contains('danger')?'Working…':'Saving…');b.classList.add('working')}var qs=['w','c'].filter(qp).map(function(n){return n+'='+encodeURIComponent(qp(n))}).join('&');fetch(act+(qs?(act.indexOf('?')<0?'?':'&')+qs:''),{method:'POST',body:body,credentials:'same-origin'}).then(function(r){if(d&&d.open)d.close();if(!main.contains(f)){f.reset();if(b){b.disabled=false;b.innerHTML=was;b.classList.remove('working')}}var u=new URL(r.url);if(r.redirected&&u.origin===location.origin&&u.pathname==='/'){go(u.href);return}if(r.redirected){location.href=r.url;return}return r.text().then(function(t){document.open();document.write(t);document.close()})}).catch(function(){f.submit()})});
 window.addEventListener('popstate',function(){nav=true;current();document.body.classList.add('busy');load()});
 window.addEventListener('pageshow',function(e){if(e.persisted)load()});
 mark();load()})();</script>"#;
@@ -5221,8 +5224,9 @@ mark();load()})();</script>"#;
         let current = match section { "plane" | "move" => "planes", "queue" => "routing", "provider" => "providers", "gitlab" => "repos", "jobs" | "job" | "run" => "runs", s => s };
         // (Named also as a label: in the narrow rail only the mark shows, its name on hover.)
         let link = |id: &str, label: &str, glyph: &str, after: &str| format!(r#"<a href="/?p={id}" aria-current="{}" aria-label="{label}">{}<span>{label}</span>{after}</a>"#, current == id, icon(glyph, current == id));
-        let nav = format!(r#"<nav class="nav">{}{}{}</nav><nav class="nav second">{}{}{}{}</nav>"#, link("overview", "Overview", "SquaresFour", ""), link("runs", "Runs", "PlayCircle", ""), link("usage", "Usage", "ChartBar", ""),
-            link("repos", "Repositories", "BookBookmark", ""), link("workflows", "Workflows", "TreeStructure", ""), link("routing", "Routing", "SlidersHorizontal", ""), link("providers", "Providers", "Cloud", ""));
+        // (Routing next to Overview: where jobs go is what is changed most.)
+        let nav = format!(r#"<nav class="nav">{}{}{}{}</nav><nav class="nav second">{}{}{}</nav>"#, link("overview", "Overview", "SquaresFour", ""), link("routing", "Routing", "SlidersHorizontal", ""), link("runs", "Runs", "PlayCircle", ""),
+            link("usage", "Usage", "ChartBar", ""), link("repos", "Repositories", "BookBookmark", ""), link("workflows", "Workflows", "TreeStructure", ""), link("providers", "Providers", "Cloud", ""));
         // At the bottom: an update for the control plane, when it needs one (filled in by the page's live part), the
         // control plane itself, its settings (and signing SuperCI out on this computer), and what is new, with the
         // version of SuperCI on this computer.
@@ -5661,11 +5665,16 @@ impl Dashboard {
         let jobs = v.jobs();
         let look = self.aws_look();
         let order = v.order();
-        let rows: String = order.iter().map(|p| {
+        // (Each runner's facts first; then one row an account: AWS's spot and on-demand runners are one account's, its
+        // two rows in Routing but one connection here, their figures together.)
+        struct Runner { id: String, name: String, sub: String, provider: String, mark: String, machine: String, running: usize, most: Option<u32>, queues: Vec<String>, day: usize, off: bool, not_ready: bool, on_demand: bool }
+        let runners: Vec<Runner> = order.iter().map(|p| {
             let records = v.records();
             let vendor = superci_core::vendors::vendor(&p.cloud);
-            let account = records.account_of(&p.cloud).to_string();
-            let provider = records.provider_of(&p.cloud).to_string();
+            // (An AWS on-demand runner is its spot runner's account's, also where no record says so yet.)
+            let spot = p.cloud.strip_suffix("-on-demand").filter(|s| records.provider_of(s) == "aws").unwrap_or(&p.cloud);
+            let account = records.account_of(spot).to_string();
+            let provider = records.provider_of(spot).to_string();
             let (_, name, what) = pool_text(v, p);
             // (An AWS row says its own account's number: a further account's, not the first one's.)
             let aws_id = || if account == "aws" { aws_account(v) } else { records.accounts.iter().find(|a| a.name == account).and_then(|a| a.cloud_id.clone()) };
@@ -5673,23 +5682,55 @@ impl Dashboard {
             let mark = logo(if vendor.is_some() { p.cloud.as_str() } else { provider.as_str() }, 26);
             let on_it = |j: &&serde_json::Value| { let c = j["cloud"].as_str().unwrap_or_default(); (if c == "aws" && j["on_demand"] == true { AWS_ON_DEMAND } else { c }) == p.cloud };
             let machine = jobs.iter().filter(on_it).max_by_key(|j| j["at_ms"].as_u64().unwrap_or_default()).map(runs_view::machine_said).filter(|m| !m.is_empty())
-                // (None run yet: what it offers, in short.)
-                .unwrap_or_else(|| if what.contains("any size") { "Any size".into() } else { what.split([':', '·']).next().unwrap_or_default().trim().trim_end_matches(',').to_string() });
+                // (None run yet: what it offers, in short; own computers, how they run a job.)
+                .unwrap_or_else(|| if provider == superci_core::hosts::PROVIDER { "Clean VM per job".into() } else if what.contains("any size") { "Any size".into() } else { what.split([':', '·']).next().unwrap_or_default().trim().trim_end_matches(',').to_string() });
             let running = jobs.iter().filter(on_it).filter(|j| j["started_ms"].is_u64() && !j["ended_ms"].is_u64()).count();
             let day = prov_figs(v, |c| c == p.cloud).1;
             // (Unset: the provider's own number at once, where SuperCI knows it.)
-            let slots = match p.max_jobs.or_else(|| v.default_jobs_at_once(&provider)) { Some(m) if m <= 16 => format!(r#"<span class="slots">{}</span><span class="slots-n">{running} / {m}</span>"#, (0..m).map(|i| format!(r#"<i{}></i>"#, if (i as usize) < running { r#" class="on""# } else { "" })).collect::<String>()),
+            let most = p.max_jobs.or_else(|| v.default_jobs_at_once(&provider));
+            let queues: Vec<String> = queues.iter().filter(|q| if q.name == default_q { !p.off } else { q.order.contains(&p.cloud) }).map(|q| q.name.clone()).collect();
+            let not_ready = !pool_state(v, p, String::new(), look).1.is_empty();
+            let id = vendor.map(|x| x.word.to_string()).unwrap_or(account);
+            Runner { id, name, sub, provider, mark, machine, running, most, queues, day, off: p.off, not_ready, on_demand: p.cloud.ends_with("-on-demand") }
+        }).collect();
+        let mut accounts: Vec<Vec<&Runner>> = vec![];
+        for r in &runners { match accounts.iter_mut().find(|a| a[0].id == r.id && a[0].provider == "aws" && r.provider == "aws") { Some(a) => a.push(r), None => accounts.push(vec![r]) } }
+        let rows: String = accounts.iter().map(|rs| {
+            let first = rs[0];
+            let (id, sub, provider, mark) = (&first.id, &first.sub, &first.provider, &first.mark);
+            // (AWS's spot and on-demand runners: named AWS, each machine said by its kind.)
+            let name = if rs.len() > 1 { "AWS".to_string() } else { first.name.clone() };
+            let machine = if rs.len() > 1 { {
+                // (Each machine's CPUs, as a range when they differ, and which kinds: one short line, as a vendor's.)
+                let cpus: Vec<u64> = rs.iter().filter_map(|r| r.machine.split(" · ").find_map(|p| p.strip_suffix(" CPU")?.parse().ok())).collect();
+                // (The kinds there are, spot first: "spot + on-demand", or one of them where an account has two of a kind.)
+                let mut kinds: Vec<&str> = rs.iter().map(|r| if r.on_demand { "on-demand" } else { "spot" }).collect();
+                kinds.sort_by(|a, b| b.cmp(a));
+                kinds.dedup();
+                let kinds = kinds.join(" + ");
+                match (cpus.iter().min(), cpus.iter().max()) {
+                    (Some(lo), Some(hi)) if lo != hi => format!("{lo}–{hi} CPU · {kinds}"),
+                    (Some(lo), _) => format!("{lo} CPU · {kinds}"),
+                    _ => kinds.to_string(),
+                }
+            } } else { first.machine.clone() };
+            let running: usize = rs.iter().map(|r| r.running).sum();
+            let most: Option<u32> = rs.iter().filter(|r| !r.off).map(|r| r.most).sum::<Option<u32>>().filter(|_| rs.iter().any(|r| !r.off));
+            let mut in_q: Vec<&String> = rs.iter().flat_map(|r| &r.queues).collect();
+            in_q.sort();
+            in_q.dedup();
+            let in_queues = in_q.len();
+            let day: usize = rs.iter().map(|r| r.day).sum();
+            let slots = match most { Some(m) if m <= 16 => format!(r#"<span class="slots">{}</span><span class="slots-n">{running} / {m}</span>"#, (0..m).map(|i| format!(r#"<i{}></i>"#, if (i as usize) < running { r#" class="on""# } else { "" })).collect::<String>()),
                 Some(m) => format!(r#"<span class="slots meter"><i class="on" style="width:{:.1}%"></i></span><span class="slots-n">{running} / {m}</span>"#, running as f64 / m as f64 * 100.0),
                 _ => format!(r#"<span class="slots meter open"><i class="on" style="width:{}%"></i></span><span class="slots-n">{running} · no limit</span>"#, if running > 0 { 6 } else { 0 }) };
-            let in_queues = queues.iter().filter(|q| if q.name == default_q { !p.off } else { q.order.contains(&p.cloud) }).count();
-            let not_ready = !pool_state(v, p, String::new(), look).1.is_empty();
-            let (dot, state) = if p.off { ("none", "Taken out") } else if not_ready { ("open", "Not ready") } else if p.max_jobs.or_else(|| v.default_jobs_at_once(&provider)).is_some_and(|m| running as u32 >= m) { ("open", "Busy") } else { ("good", "Available") };
-            let id = vendor.map(|x| x.word.to_string()).unwrap_or(account);
+            let on = rs.iter().filter(|r| !r.off).collect::<Vec<_>>();
+            let (dot, state) = if on.is_empty() { ("none", "Taken out") } else if on.iter().all(|r| r.not_ready) { ("open", "Not ready") } else if most.is_some_and(|m| running as u32 >= m) { ("open", "Busy") } else { ("good", "Available") };
             format!(r#"<a class="conn-row" href="/?p=provider&id={}" data-find="{}"><span class="conn-name">{mark}<span><strong>{}</strong>{}</span></span><span class="faint">{}</span><span class="conn-slots">{slots}</span><span>{in_queues}</span><span>{day}</span><span class="conn-state {dot}"><i></i>{state}</span><span class="wf-go">{}</span></a>"#,
                 esc(&id), esc(&format!("{name} {sub} {provider}").to_lowercase()), esc(&name), if sub.is_empty() { String::new() } else { format!("<small>{}</small>", esc(&sub)) }, esc(&machine), ph("ArrowRight"))
         }).collect();
         format!(r#"<div class="bar"><h1 class="page-title">Providers</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">{}Connect provider</button></span></div><div class="list-head conn-head"><h2>Connections <span class="count">{}</span></h2><span class="list-tools"><label class="lt-find">{}<input type="search" placeholder="Find a provider" aria-label="Find a provider" oninput="var q=this.value.trim().toLowerCase();document.querySelectorAll('.conn-row').forEach(function(r){{r.hidden=!!q&&r.dataset.find.indexOf(q)<0}})"></label></span></div><div class="conn-table"><div class="conn-row conn-top"><span>Provider</span><span>Machine</span><span>Active slots</span><span>Queues</span><span>Jobs · 24h</span><span>Status</span><span></span></div>{rows}</div>{dialog}"#,
-            ph("Plugs"), order.len(), ph("MagnifyingGlass"))
+            ph("Plugs"), accounts.len(), ph("MagnifyingGlass"))
     }
 
     /// An account's title and what it is, as its card and page say it.
@@ -7137,18 +7178,14 @@ fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permiss
     };
     // Each release a row: its version, what it is about (its first change, to its first stop), its date; the newest
     // open, each other a press away.
-    let title = |items: &[String]| {
-        let plain: String = items.first().map(|i| i.replace("**", "").replace('`', "")).unwrap_or_default();
-        let cut = [": ", ". ", "; ", " ("].iter().filter_map(|m| plain.find(m)).min().unwrap_or(plain.len());
-        let t: String = plain[..cut].chars().take(90).collect();
-        if t.chars().count() < plain[..cut].chars().count() { format!("{}…", t.trim_end()) } else { t }
-    };
+    // (Its title as written under its heading: every release has one, `scripts/changelog-check.py` sees to it.)
+    let title = |heading: &str| heading.replace("**", "").replace('`', "");
     // (What each release asked of your clouds and code hosts: the permissions it brought, each with why, and the
     // changes that speak of permissions. The Permissions filter shows those releases alone; Pending, those not installed.)
     let releases = changelog();
     let pending = |v: &str| oldest.as_ref().is_some_and(|o| view::older(o.as_deref(), v));
-    let any_pending = releases.iter().any(|(v, _, _)| pending(v));
-    let news = releases.iter().enumerate().map(|(n, (v, date, items))| {
+    let any_pending = releases.iter().any(|(v, _, _, _)| pending(v));
+    let news = releases.iter().enumerate().map(|(n, (v, date, heading, items))| {
         let grants = release_grants(v);
         let notes = items.iter().any(|i| i.to_lowercase().contains("permission"));
         let access = !grants.is_empty() || notes;
@@ -7158,7 +7195,7 @@ fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permiss
         let granted = grants.iter().map(|(cloud, need)| format!(r#"<div class="rel-grant">{}<span><strong>{}</strong> {}</span></div>"#, logo(cloud, 16), esc(need.what), esc(need.why))).collect::<String>();
         let find = format!("{v} {} {}", items.join(" "), grants.iter().map(|(c, g)| format!("{} {} {}", provider_name(c), g.what, g.why)).collect::<Vec<_>>().join(" ")).to_lowercase();
         format!(r#"<details class="rel" id="rel-{0}" data-fold{1}{8}{9} data-find="{2}"><summary><span class="rel-v">v{0}</span><strong>{3}</strong>{4}<span class="faint rel-date">{5}</span>{6}</summary>{10}{7}</details>"#,
-        esc(v), if n == 0 { " open" } else { "" }, esc(&find), esc(&title(items)),
+        esc(v), if n == 0 { " open" } else { "" }, esc(&find), esc(&title(heading)),
         tags,
         esc(&date_said(date)), superci_core::icons::icon("CaretRight", false),
         // (Three changes at first, the rest a press away; its release at GitHub beside.)
@@ -7525,57 +7562,90 @@ fn computer_runners(records: &Records) -> Vec<String> {
     runners
 }
 
-/// Your own computers: the command that joins one, those waiting for an approval, those joined.
+/// Your own computers, as a provider's page is: its figures, those waiting for an approval, each one joined (its size,
+/// whether it is on, what it keeps, its actions a menu away), and the command that joins one in a dialog.
 fn computers_page(v: &PlaneView, key: &str) -> String {
     let back = &format!(r#"<a class="crumb" href="/?p=providers">{}Providers</a>"#, superci_core::icons::icon("ArrowLeft", false));
     let got = cloudflare::plane_get(v.plane.url(), key, "/hosts").unwrap_or_default();
-    let runners = computer_runners(&v.records());
+    let records = v.records();
+    let runners = computer_runners(&records);
     let size = |h: &serde_json::Value| format!("{} · {} · {} CPU · {} GB", if h["os"] == "macos" { "macOS" } else { "Linux" }, h["arch"].as_str().unwrap_or_default(), h["cpus"], h["memory_mb"].as_u64().unwrap_or(0) / 1024);
     let pick = match runners.as_slice() {
         [_, _, ..] => format!(r#"<select name="runner" aria-label="Runner">{}</select>"#, runners.iter().map(|r| format!(r#"<option>{}</option>"#, esc(r))).collect::<String>()),
         _ => String::new(),
     };
     let waiting: String = got["waiting"].as_array().into_iter().flatten().map(|j| {
-        format!(r#"<li class="pool step still"><div class="step-top ends">{}<span class="step-main"><span><strong>{}</strong> <span class="mono">{}</span></span><small>{}</small></span><form method="post" action="/hosts/approve" class="step-do"><input type="hidden" name="code" value="{2}">{pick}<button class="button primary sm">Approve</button></form></div></li>"#,
-            logo("machine", 28), esc(j["name"].as_str().unwrap_or_default()), esc(j["code"].as_str().unwrap_or_default()), esc(&size(j)))
+        format!(r#"<div class="pc-row waiting">{}<span class="pc-name"><strong>{}</strong><small>{}</small></span><span class="pc-code mono">{}</span><form method="post" action="/hosts/approve" class="pc-do"><input type="hidden" name="code" value="{3}">{pick}<button class="button primary sm">Approve</button></form></div>"#,
+            logo("machine", 28), esc(j["name"].as_str().unwrap_or_default()), esc(&size(j)), esc(j["code"].as_str().unwrap_or_default()))
     }).collect();
-    // (On: how many jobs it runs; off: when it was last heard from.)
+    let hosts: Vec<&serde_json::Value> = got["hosts"].as_array().into_iter().flatten().collect();
+    // (On: how many jobs it runs; off: when it was last heard from, and what it waits on.)
     let state = |h: &serde_json::Value| match (h["on"].as_bool(), h["running"].as_array().map_or(0, Vec::len)) {
-        (Some(true), 0) if superci_core::hosts::short_of_disk(h).is_some() => "on · too little free disk".to_string(),
-        (Some(true), 0) => "on".to_string(),
-        (Some(true), n) => format!("{n} running"),
-        _ => format!("off · seen {}", ago(h["last_ms"].as_u64().unwrap_or(0))) + &waiting_on(h).map(|w| format!(" · {w}")).unwrap_or_default(),
-    } + &match (h["on"] == true && h["os"] == "macos", h["room"]["macos_jobs"].as_u64()) {
-        // A Mac's room for macOS jobs (none while their image is made or two run: Apple's limit).
-        (true, Some(0)) => " · no room for macOS jobs now".to_string(),
-        (true, Some(n)) => format!(" · room for {n} macOS {}", if n == 1 { "job" } else { "jobs" }),
-        _ => String::new(),
+        (Some(true), 0) if superci_core::hosts::short_of_disk(h).is_some() => r#"<span class="conn-state warn"><i></i>Too little disk</span>"#.to_string(),
+        (Some(true), 0) => r#"<span class="conn-state good"><i></i>On</span>"#.to_string(),
+        (Some(true), n) => format!(r#"<span class="conn-state good"><i></i>{n} running</span>"#),
+        _ => format!(r#"<span class="conn-state none"><i></i>Off · {}</span>"#, esc(&ago(h["last_ms"].as_u64().unwrap_or(0)))),
+    };
+    // A Mac's room for macOS jobs (none while their image is made or two run: Apple's limit), said in its menu.
+    let room = |h: &serde_json::Value| match (h["on"] == true && h["os"] == "macos", h["room"]["macos_jobs"].as_u64()) {
+        (true, Some(0)) => Some("No room for macOS jobs now".to_string()),
+        (true, Some(n)) => Some(format!("Room for {n} macOS {}", if n == 1 { "job" } else { "jobs" })),
+        _ => None,
     };
     // What it keeps: its images, its jobs' caches and Docker Hub's layers.
-    let gb = kept_words;
+    let images = |h: &serde_json::Value| h["stored"]["images"].as_u64().unwrap_or(0);
     let kept = |h: &serde_json::Value| h["stored"]["caches"].as_u64().unwrap_or(0) + h["stored"]["layers"].as_u64().unwrap_or(0);
-    let stores = |h: &serde_json::Value| match h["stored"].as_object().filter(|o| !o.is_empty()) {
-        None => String::new(),
-        Some(_) => format!(r#"<p class="note">Images {} · caches {}{}</p>"#, gb(h["stored"]["images"].as_u64().unwrap_or(0)), gb(kept(h)), if h["clearing"] == true { " · clearing" } else { "" }),
+    let stored = |h: &serde_json::Value| if h["stored"].as_object().is_none_or(|o| o.is_empty()) { "—".to_string() } else { size_words(images(h) + kept(h)) };
+    // Why it takes no jobs, or no macOS jobs, in its own words (its image could not be made), the step of each image it
+    // is making, and what an off one waits on: under its name, only when there is something to say.
+    let said = |h: &serde_json::Value| -> String {
+        let notes: Vec<String> = if h["on"] != true { waiting_on(h).into_iter().collect() } else {
+            h["room"]["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).map(str::to_string).chain(making_words(h)).collect()
+        };
+        notes.iter().map(|n| format!(r#"<p class="pc-note">{}</p>"#, esc(n))).collect()
     };
-    // Why it takes no jobs, or no macOS jobs, in its own words (its image could not be made), and the step of each
-    // image it is making.
-    let said = |h: &serde_json::Value| if h["on"] != true { String::new() } else {
-        h["room"]["notes"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).map(str::to_string).chain(making_words(h)).map(|n| format!(r#"<p class="note">{}</p>"#, esc(&n))).collect()
-    };
-    let joined: String = got["hosts"].as_array().into_iter().flatten().map(|h| {
-        format!(r#"<li class="pool step still"><div class="step-top ends">{}<span class="step-main"><span><strong>{}</strong></span><small>{} · {} · {}</small></span><span class="step-do">{}<form method="post" action="/hosts/remove"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Remove</button></form></span></div>{}</li>"#,
-            logo("machine", 28), esc(h["name"].as_str().unwrap_or_default()), esc(h["runner"].as_str().unwrap_or_default()), esc(&size(h)), esc(&state(h)),
-            if kept(h) == 0 || h["clearing"] == true { String::new() } else { format!(r#"<form method="post" action="/hosts/clear"><input type="hidden" name="id" value="{}"><button class="button secondary sm">Clear caches</button></form>"#, esc(h["id"].as_str().unwrap_or_default())) },
-            esc(h["id"].as_str().unwrap_or_default()), said(h) + &stores(h))
+    let several = runners.len() > 1;
+    let joined: String = hosts.iter().map(|h| {
+        let id = esc(h["id"].as_str().unwrap_or_default());
+        let menu_note = [room(h), Some(format!("Images {} · caches {}{}", kept_words(images(h)), kept_words(kept(h)), if h["clearing"] == true { " · clearing" } else { "" }))].into_iter().flatten().map(|n| esc(&n)).collect::<Vec<_>>().join("<br>");
+        let clear = if kept(h) == 0 || h["clearing"] == true { String::new() } else { format!(r#"<form method="post" action="/hosts/clear"><input type="hidden" name="id" value="{id}"><button>Clear caches</button></form>"#) };
+        let menu = format!(r#"<details class="menu step-menu"><summary class="icon-btn" aria-label="{} settings">{ICON_GEAR}</summary><div class="menu-pop"><span class="menu-note">{menu_note}</span>{clear}<form method="post" action="/hosts/remove"><input type="hidden" name="id" value="{id}"><button class="danger">Remove</button></form></div></details>"#, esc(h["name"].as_str().unwrap_or_default()));
+        format!(r#"<div class="pc-item"><div class="pc-row">{}<span class="pc-name"><strong>{}</strong><small>{}{}</small></span>{}<span class="pc-kept">{}</span>{menu}</div>{}</div>"#,
+            logo("machine", 28), esc(h["name"].as_str().unwrap_or_default()), esc(&size(h)), if several { format!(" · {}", esc(h["runner"].as_str().unwrap_or_default())) } else { String::new() },
+            state(h), esc(&stored(h)), said(h))
     }).collect();
-    let command = format!("curl -fsSL https://superci.dev/install-host.sh | sh\nsuperci-host serve --plane={}", v.plane.url());
+    let join = format!("superci://join?plane={}", url::form_urlencoded::byte_serialize(v.plane.url().as_bytes()).collect::<String>());
+    let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
+    let add = r#"<button type="button" class="button primary sm" onclick="document.getElementById('add-computer').showModal()">Add computer</button>"#;
+    // (A Mac: the app, which the install line also puts there, joins it with a click; Linux: the two lines. Each line
+    // copied by a button of its own.)
+    let copy = |text: &str| format!(r#"<div class="pc-line"><code>{}</code><button type="button" class="q-copy" onclick="var b=this;navigator.clipboard.writeText(b.previousElementSibling.textContent).then(function(){{b.textContent='Copied'}},function(){{}})">Copy</button></div>"#, esc(text));
+    let install = "curl -fsSL https://superci.dev/install-host.sh | sh";
+    let serve = format!("superci-host serve --plane={}", v.plane.url());
+    let dialog = format!(r#"<dialog class="dlg pc-add" id="add-computer" style="width:min(580px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Add a computer</strong><small>Each job gets a clean VM on it</small></span>{close}</div><div class="pc-tabs"><input type="radio" name="pc-os" id="pc-mac" checked><label for="pc-mac">Mac</label><input type="radio" name="pc-os" id="pc-linux"><label for="pc-linux">Linux</label></div><div class="pc-os pc-os-mac"><div class="pc-app"><span class="plane-mark">{MARK}</span><span><strong>SuperCI for Mac</strong><small>Runs jobs from the menu bar</small></span></div><ol class="pc-steps"><li><span>Install it</span>{}</li><li><span>Join this control plane</span><a class="button primary sm" href="{}">Open in SuperCI</a></li><li><span>Approve its code here</span></li></ol></div><div class="pc-os pc-os-linux"><ol class="pc-steps"><li><span>Install</span>{}</li><li><span>Join this control plane</span>{}</li><li><span>Approve its code here</span></li></ol></div></div></dialog>"#,
+        copy(install), esc(&join), copy(install), copy(&serve));
     // (Read again by itself: soon while a computer is on its way (one waits, or none has joined), now and then after.)
     let again = format!(r#"<div data-refresh="{}"></div>"#, if waiting.is_empty() && !joined.is_empty() { 10 } else { 3 });
-    let waiting = if waiting.is_empty() { String::new() } else { format!(r#"<section class="card"><h2>Waiting</h2><ul class="pools">{waiting}</ul></section>"#) };
-    let joined = if joined.is_empty() { empty_state(&logo("machine", 40), "No computers yet", "Run the command above on one.", "") } else { format!(r#"<ul class="pools">{joined}</ul>"#) };
-    format!(r#"{again}<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Your own computers</h1></div><div class="cards"><section class="card"><h2>Add a computer</h2><p class="note">Run this on it, then approve its code here.</p><pre class="mono">{}</pre><p class="note">On a Mac, the first line also installs SuperCI for Mac, which joins in place of the second: <a class="button secondary sm" href="{}">Open in SuperCI</a></p></section>{waiting}<section class="card"><h2>Computers</h2>{joined}</section></div>"#,
-        esc(&command), esc(&format!("superci://join?plane={}", url::form_urlencoded::byte_serialize(v.plane.url().as_bytes()).collect::<String>())))
+    let on = hosts.iter().filter(|h| h["on"] == true).count();
+    let running: usize = hosts.iter().map(|h| h["running"].as_array().map_or(0, Vec::len)).sum();
+    let day = prov_figs(v, |c| runners.iter().any(|r| r == c)).1;
+    let fig = |k: &str, val: String| format!(r#"<div><span>{k}</span><strong>{}</strong></div>"#, esc(&val));
+    let strip = if hosts.is_empty() { String::new() } else {
+        format!(r#"<div class="prov-strip">{}{}{}{}{}</div>"#, fig("Computers", hosts.len().to_string()), fig("On", on.to_string()), fig("Running jobs", running.to_string()), fig("Jobs · 24h", day.to_string()),
+            fig("Stored", size_words(hosts.iter().map(|h| images(h) + kept(h)).sum())))
+    };
+    let state = match (hosts.is_empty(), on) {
+        (true, _) => String::new(),
+        (false, 0) => r#"<span class="conn-state none"><i></i>None on</span>"#.to_string(),
+        (false, _) => r#"<span class="conn-state good"><i></i>Available</span>"#.to_string(),
+    };
+    let waiting = if waiting.is_empty() { String::new() } else { format!(r#"<section class="pc-sec"><div class="sec-head"><h2>Waiting for approval</h2></div><div class="pc-list">{waiting}</div></section>"#) };
+    let joined = if joined.is_empty() {
+        empty_state(&logo("machine", 40), "No computers yet", "Add a Mac or Linux machine: each job gets a clean VM on it.", add)
+    } else {
+        format!(r#"<section class="pc-sec"><div class="sec-head"><h2>Computers <span class="count">{}</span></h2></div><div class="pc-list">{joined}</div></section>"#, hosts.len())
+    };
+    format!(r#"{again}<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">Your computers</h1><span class="pick-end">{state}{add}</span></div>{strip}{waiting}{joined}{dialog}"#, logo("machine", 28))
 }
 
 /// One answer on the connect screen: a link to connecting that cloud, marked "Last used" if it is the one picked here last.
@@ -7615,10 +7685,6 @@ fn leave(url: &str, cloud: &str) -> Response {
     let js = serde_json::to_string(url).unwrap_or_default();
     document(200, "SuperCI", &format!(r#"<div class="wait"><div>{MARK}<h1>Opening {}…</h1><p>Approve there, and you come straight back.</p><div class="spinner"></div></div></div><script>location.replace({js})</script><noscript><meta http-equiv="refresh" content="0;url={}"></noscript>"#, esc(cloud), esc(url)), None)
 }
-
-/// A figure that is still being read.
-/// A list row that is still being read.
-const SK_ROWS: &str = r#"<div class="row sk-row"><span class="dot"></span><span><span class="sk w40"></span><span class="sk w30 thin"></span></span><span class="sk pillish"></span></div>"#;
 
 /// A page's snippets as files: a head naming it (a workflow's or `.gitlab-ci.yml`), its lines numbered, the lines
 /// to change marked.
@@ -7766,20 +7832,26 @@ fn update_progress(u: &Update) -> String {
 /// The changelog (CHANGELOG.md, in this program): each version with its date and changes.
 const CHANGELOG: &str = include_str!(env!("SUPERCI_CHANGELOG"));
 
-fn changelog() -> Vec<(String, String, Vec<String>)> { changelog_of(CHANGELOG) }
+fn changelog() -> Vec<Release> { changelog_of(CHANGELOG) }
 
-/// A changelog's versions offered by this dashboard: each with its date and changes.
-fn changelog_of(text: &str) -> Vec<(String, String, Vec<String>)> {
-    let mut out: Vec<(String, String, Vec<String>)> = vec![];
+/// A release in the changelog: its version, its date, its title (the line under its heading, the whole release in a
+/// sentence) and its changes.
+type Release = (String, String, String, Vec<String>);
+
+/// A changelog's versions offered by this dashboard: each with its date, its title and its changes.
+fn changelog_of(text: &str) -> Vec<Release> {
+    let mut out: Vec<Release> = vec![];
     text.lines().for_each(|line| {
         if let Some(h) = line.strip_prefix("## ") {
             let (v, date) = h.split_once(" — ").unwrap_or((h, ""));
-            out.push((v.trim().to_string(), date.trim().to_string(), vec![]));
-        } else if let (Some(item), Some(last)) = (line.strip_prefix("- "), out.last_mut()) { last.2.push(item.to_string()) }
+            out.push((v.trim().to_string(), date.trim().to_string(), String::new(), vec![]));
+        } else if let (Some(item), Some(last)) = (line.strip_prefix("- "), out.last_mut()) { last.3.push(item.to_string()) }
+        // (Its title: the line under its heading, before its changes.)
+        else if let Some(last) = out.last_mut().filter(|l| l.2.is_empty() && l.3.is_empty() && !line.trim().is_empty()) { last.2 = line.trim().to_string() }
     });
     // (A version newer than this dashboard, not released yet in a build from the repository, is not one to offer: nor
     // what is under Unreleased, which has no version yet.)
-    out.retain(|(v, _, _)| v != "Unreleased" && !view::older(Some(DASHBOARD_VERSION), v));
+    out.retain(|(v, _, _, _)| v != "Unreleased" && !view::older(Some(DASHBOARD_VERSION), v));
     out
 }
 
@@ -7844,7 +7916,7 @@ f.querySelectorAll('.fit').forEach(function(x){var got=null;JSON.parse(x.dataset
 window.superciRegions=function(f){f.querySelectorAll('input[data-rg]').forEach(function(i){i.remove()});f.querySelectorAll('.rg').forEach(function(li,n){var x=document.createElement('input');x.type='hidden';x.name='region_'+n;x.value=li.dataset.region;x.setAttribute('data-rg','');f.appendChild(x)})};
 window.superciRegionRemove=function(b){var li=b.closest('.rg'),list=li.parentNode;if(list.querySelectorAll('.rg').length<2)return;var sel=list.parentNode.querySelector('.rg-add'),o=document.createElement('option');o.value=li.dataset.region;o.textContent=li.dataset.name+' · '+li.dataset.region;sel.appendChild(o);li.remove()};
 window.superciRegionAdd=function(sel){var v=sel.value;if(!v)return;var list=sel.parentNode.querySelector('.rg-list'),tpl=list.querySelector('.rg').cloneNode(true),name=sel.options[sel.selectedIndex].textContent.split(' · ')[0];tpl.dataset.region=v;tpl.dataset.name=name;tpl.querySelector('strong').textContent=name;tpl.querySelector('small').textContent=v;tpl.querySelector('button').setAttribute('aria-label','Remove '+name);list.appendChild(tpl);sel.remove(sel.selectedIndex);sel.value=''};
-document.addEventListener('dragstart',function(e){var li=e.target.closest&&e.target.closest('.pool,.rg');if(!li)return;dragged=li;li.classList.add('dragging');e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',li.dataset.cloud)});
+document.addEventListener('dragstart',function(e){var li=e.target.closest&&e.target.closest('.pool,.rg');if(!li)return;var rs=li.closest('.route-runners'),st=rs&&rs.previousElementSibling;if(st&&st.dataset.mode==='auto'){e.preventDefault();return}dragged=li;li.classList.add('dragging');e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',li.dataset.cloud)});
 document.addEventListener('dragover',function(e){if(!dragged)return;var li=e.target.closest&&e.target.closest(dragged.classList.contains('rg')?'.rg':'.pool');e.preventDefault();if(!li||li===dragged||li.parentNode!==dragged.parentNode)return;var r=li.getBoundingClientRect(),ref=e.clientY-r.top>r.height/2?li.nextSibling:li;if(ref===dragged||ref===dragged.nextSibling)return;var list=li.parentNode,sibs=[].slice.call(list.children),first=sibs.map(function(x){return x.getBoundingClientRect().top});list.insertBefore(dragged,ref);if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;sibs.forEach(function(x,i){if(x===dragged)return;var d=first[i]-x.getBoundingClientRect().top;if(!d)return;x.style.transition='none';x.style.translate='0 '+d+'px';requestAnimationFrame(function(){requestAnimationFrame(function(){x.style.transition='translate .2s cubic-bezier(.2,.8,.2,1)';x.style.translate=''})})})});
 document.addEventListener('drop',function(e){if(dragged)e.preventDefault()});
 document.addEventListener('dragend',function(){if(!dragged)return;var li=dragged,list=li.parentNode;dragged=null;li.classList.remove('dragging');if(li.classList.contains('rg'))return;var order=[].map.call(list.querySelectorAll('.pool'),function(x){return x.dataset.cloud});if(order.join()===list.dataset.order)return;
@@ -8638,6 +8710,15 @@ fn default_machine_change(status: &serde_json::Value, spec: &Spec) -> Option<(se
 fn words_list(s: &str) -> Vec<String> { s.split([',', '\n']).map(|w| w.trim().to_string()).filter(|w| !w.is_empty()).collect() }
 
 /// Whether a control plane's status shows a queue's change: queues kept, the queue there (or gone), the default as said.
+/// Whether the status says the queue as it was written: its placement and limits (its order and machine are the control
+/// plane's own for the default queue, and who may use it an older one may write otherwise, so not compared). Without this a change was taken as shown at
+/// once, the queue being there already, and its page showed the setting from before (Auto clicked, Manual shown).
+fn queue_says(s: &serde_json::Value, written: &serde_json::Value) -> bool {
+    let Some(name) = written["name"].as_str() else { return true };
+    let Some(q) = s["queues"].as_array().and_then(|q| q.iter().find(|q| q["name"] == name)) else { return false };
+    ["placement", "minute_usd", "max_cpu", "max_minutes", "max_jobs", "monthly_usd", "daily_usd"].iter().all(|k| q[k] == written[k])
+}
+
 fn queue_shown(s: &serde_json::Value, name: &str, gone: bool, default: &str) -> bool {
     s["queues_kept"] == true && s["queues"].as_array().is_some_and(|q| q.iter().any(|q| q["name"] == name) != gone) && s["routing"]["default_queue"].as_str().unwrap_or(superci_core::plane::STANDARD) == default
 }
@@ -9569,10 +9650,21 @@ fn overview_empty_cards(label: &str, why: &str) -> String {
 }
 
 /// Overview's cards while the control plane is being read: the same shapes, empty.
+/// The runs table while it is on its way: its own head and columns (as `run_list` draws them), each cell a bar.
+fn runs_skeleton(n: usize) -> String {
+    const W: [u8; 5] = [62, 48, 70, 55, 40];
+    let rows: String = (0..n).map(|r| {
+        let bar = |c: &str, w: u8| format!(r#"<span class="{c}"><span class="sk" style="width:{w}%"></span></span>"#);
+        format!(r#"<div class="rec-row sk-rec"><span class="c-wf"><i class="sk sk-ic"></i><span class="sk" style="width:{}%"></span></span>{}{}{}{}{}{}{}</div>"#, W[r % 5],
+            bar("c-repo", W[(r + 2) % 5]), bar("c-br", 50), bar("c-jobs", 40), bar("c-prov", 45), bar("fig c-dur", 60), bar("fig c-cost", 55), bar("fig faint c-queued", 50))
+    }).collect();
+    format!(r#"<div class="rt"><div class="rt-head"><span>Workflow</span><span class="c-repo">Repository</span><span class="c-br">Branch</span><span class="c-jobs">Jobs</span><span class="c-prov">Providers</span><span class="fig c-dur">Duration</span><span class="fig c-cost">Est. cost</span><span class="fig c-queued">Queued</span></div>{rows}</div>"#)
+}
+
 fn overview_skeleton_cards() -> String {
     let kpi = r#"<div class="kpi"><span class="sk fig"></span><span class="sk w60 thin"></span><span class="sk spark-sk"></span><span class="sk w40 thin"></span></div>"#;
-    format!(r#"<section class="ov-figures"><div class="card-head"><span class="card-sub">{LOADING}</span></div><div class="kpis four">{}</div></section><section class="ov-runs"><div class="sec-head"><h2>Recent runs</h2></div><div class="rows">{}</div></section>"#,
-        kpi.repeat(4), SK_ROWS.repeat(5))
+    format!(r#"<section class="ov-figures"><div class="card-head"><span class="card-sub">{LOADING}</span></div><div class="kpis four">{}</div></section><section class="ov-runs"><div class="sec-head"><h2>Recent runs</h2></div>{}</section>"#,
+        kpi.repeat(4), runs_skeleton(5))
 }
 
 /// The loader, inside the first card of a page that is still reading its control plane.
@@ -13579,13 +13671,14 @@ mod tests {
     }
 
     /// What is under Unreleased, and a version newer than this dashboard (a build from the repository before its release),
-    /// are not offered; this version and older are, with their dates and changes.
+    /// are not offered; this version and older are, with their dates, titles and changes. A title is the line under its
+    /// heading, before its changes (none, where a release has no such line; a line after its changes is no title).
     #[test]
     fn the_changelog_offers_only_versions_this_dashboard_has() {
-        let text = format!("# Changelog\n\n## Unreleased\n- soon\n\n## 999.0.0 — 2099-01-01\n- later\n\n## {DASHBOARD_VERSION} — 2026-12-15\n- now\n- also\n\n## 0.1.0 — 2026-01-01\n- first\n");
+        let text = format!("# Changelog\n\nWhat changed.\n\n## Unreleased\n- soon\n\n## 999.0.0 — 2099-01-01\n- later\n\n## {DASHBOARD_VERSION} — 2026-12-15\n\nNow and also\n\n- now\n- also\nnot a title\n\n## 0.1.0 — 2026-01-01\n- first\n");
         let got = changelog_of(&text);
-        assert_eq!(got.iter().map(|(v, d, _)| format!("{v} {d}")).collect::<Vec<_>>(), [format!("{DASHBOARD_VERSION} 2026-12-15"), "0.1.0 2026-01-01".to_string()]);
-        assert_eq!(got[0].2, ["now", "also"]);
+        assert_eq!(got.iter().map(|(v, d, t, _)| format!("{v} {d} {t}")).collect::<Vec<_>>(), [format!("{DASHBOARD_VERSION} 2026-12-15 Now and also"), "0.1.0 2026-01-01 ".to_string()]);
+        assert_eq!(got[0].3, ["now", "also"]);
     }
 
     /// A changelog line's links are links; code, brackets that are no link and a link left open are said as they are.
@@ -14586,6 +14679,12 @@ mod rest_tests {
         assert!(queue_shown(&s, "release", false, "release") && !queue_shown(&s, "release", true, "release") && !queue_shown(&s, "release", false, "standard") && !queue_shown(&serde_json::json!({ "queues_kept": false }), "release", false, "standard"));
         assert!(queue_shown(&serde_json::json!({ "queues_kept": true, "queues": [] }), "gone", true, "standard"));
         assert!(!queue_shown(&serde_json::json!({ "queues_kept": true }), "release", false, "standard"));
+        // (And as it was written: Auto shown once the status says auto, not while it says the order.)
+        let auto = serde_json::json!({ "name": "release", "placement": "auto" });
+        assert!(!queue_says(&s, &auto) && queue_says(&serde_json::json!({ "queues": [auto.clone()] }), &auto) && queue_says(&s, &serde_json::json!({ "name": "release" })));
+        assert!(!queue_says(&serde_json::json!({ "queues": [] }), &auto) && queue_says(&s, &serde_json::Value::Null));
+        let limited = serde_json::json!({ "name": "release", "max_jobs": 2, "daily_usd": 5.0 });
+        assert!(queue_says(&serde_json::json!({ "queues": [limited.clone()] }), &limited) && !queue_says(&serde_json::json!({ "queues": [{ "name": "release", "max_jobs": 2 }] }), &limited));
     }
 
     #[test]
@@ -15474,6 +15573,14 @@ mod rest_tests {
         let (runs, jobs) = (body(d.listed_card("runs", Some(&v))), body(d.listed_card("jobs", Some(&v))));
         assert!(runs.starts_with(r#"<div class="rt"><div class="rt-head">"#) && runs.contains(r#"id="run-acme-app-7-0""#), "{runs}");
         assert!(jobs.starts_with(r#"<div class="jl"><div class="jl-row jl-head">"#) && jobs.contains(r#"<a class="jl-row" href="/?p=job&amp;id=1""#), "{jobs}");
+        // (Overview's loading rows: the list's own head, and a bar in each of its columns, so the list takes their place.)
+        let head = &runs[..runs.find("</div>").unwrap()];
+        let sk = runs_skeleton(5);
+        assert!(sk.starts_with(head) && sk.matches(r#"<div class="rec-row sk-rec">"#).count() == 5 && overview_skeleton_cards().contains(&sk), "{sk}");
+        for column in ["c-wf", "c-repo", "c-br", "c-jobs", "c-prov", "fig c-dur", "fig c-cost", "fig faint c-queued"] {
+            assert!(head.contains(&format!(r#"class="{}""#, column.replace("faint ", ""))) || column == "c-wf", "{column}");
+            assert_eq!(sk[head.len()..].matches(&format!(r#"<span class="{column}">"#)).count(), 5, "{column}");
+        }
     }
 
     #[test]
@@ -15691,7 +15798,7 @@ mod rest_tests {
         let running = |id: u64, cloud: &str, on_demand: bool| serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "running", "at_ms": t, "started_ms": t + 1_000, "cloud": cloud,
             "on_demand": on_demand, "machine_id": "m", "cpu": 4, "name": "test", "workflow": "ci" });
         let mut status = with_further_all(serde_json::json!({ "queues": [{ "name": "standard", "order": [] }, { "name": "release", "order": ["modal"] }],
-            "routing": { "order": [{ "cloud": "aws", "max_jobs": 2 }, { "cloud": "aws-on-demand" }, { "cloud": "aws-two", "max_jobs": 1 }, { "cloud": "modal", "max_jobs": 40 }, { "cloud": "cf-two", "max_jobs": 0 }, { "cloud": "modal-two" }, { "cloud": "aws-three" }] },
+            "routing": { "order": [{ "cloud": "aws", "max_jobs": 2 }, { "cloud": "aws-on-demand" }, { "cloud": "aws-two", "max_jobs": 1 }, { "cloud": "modal", "max_jobs": 40 }, { "cloud": "cf-two", "max_jobs": 0 }, { "cloud": "modal-two", "max_jobs": 3 }, { "cloud": "aws-three" }] },
             "jobs": [running(1, "aws", false), running(2, "aws", true), running(3, "aws-two", false), running(4, "modal", false), running(5, "modal-two", false)] }));
         // (The on-demand job on a bigger machine than the spot one; one more spot job, ended.)
         status["jobs"][1]["cpu"] = 8.into();
@@ -15707,26 +15814,25 @@ mod rest_tests {
         let page = d.providers_page(Some(&v));
         let row = |id: &str| { let at = page.find(&format!(r#"href="/?p=provider&id={id}""#)).unwrap_or_else(|| panic!("{id}: {}", plain(&page))); let end = page[at..].find("</a>").unwrap() + at; plain(&page[at..end].replace('<', " <")) };
         // A few slots: dots, one in use; all in use: busy; many: a bar; no limit: open, with how many run.
-        assert!(row("aws").contains("1 / 2") && row("aws").contains("Available"), "{}", row("aws"));
-        assert!(row("aws-two").contains("1 / 1") && row("aws-two").contains("Busy"), "{}", row("aws-two"));
+        // (An AWS account is one row, its spot and on-demand runners together: their jobs and slots summed, no limit
+        // where either has none, and available while either has room.)
+        assert!(row("aws").contains("2 · no limit") && row("aws").contains("spot + on-demand") && row("aws").contains("Available"), "{}", row("aws"));
+        assert!(row("aws-two").contains("1 · no limit") && row("aws-two").contains("Available"), "{}", row("aws-two"));
         assert!(page.contains(r#"<span class="slots meter"><i class="on" style="width:2.5%"></i></span><span class="slots-n">1 / 40</span>"#), "{}", row("modal"));
-        assert!(row("modal-two").contains("1 · no limit") && page.contains(r#"<span class="slots meter open"><i class="on" style="width:6%"></i></span><span class="slots-n">1 · no limit</span>"#), "{}", row("modal-two"));
+        assert!(row("aws-two").contains("1 · no limit") && page.contains(r#"<span class="slots meter open"><i class="on" style="width:6%"></i></span><span class="slots-n">1 · no limit</span>"#), "{}", row("aws-two"));
         // (A limit of none: no room, as the control plane takes it.)
         assert!(row("cf-two").contains("0 / 0") && row("cf-two").contains("Busy"), "{}", row("cf-two"));
-        // An on-demand job counts on its own row; a further account whose number is not known: by its name.
-        assert!(row("aws").contains("1 / 2"), "{}", row("aws"));
+        // A further account whose number is not known: by its name.
         assert!(row("aws-three").contains("aws-three"), "{}", row("aws-three"));        // Each row whole: its name and account, its latest job's machine (the on-demand job's on its own row), its
         // slots, its queues (the default one's while it is in, and those naming it), its jobs in a day, how it stands.
         let rows: Vec<String> = page.split(r#"<a class="conn-row""#).skip(1).map(|r| plain(&r[r.find('>').unwrap() + 1..r.find("</a>").unwrap()].replace('<', " <")).trim().to_string()).collect();
-        assert_eq!(rows, [
-            "AWS spot Account 123456789012 4 CPU 1 / 2 1 3 Available", "AWS on-demand Account 123456789012 8 CPU 1 · no limit 1 1 Available",
-            "aws-two Account 222222222222 4 CPU 1 / 1 1 1 Busy", "aws-two-on-demand Account 222222222222 Any size 0 · no limit 1 0 Available",
+                assert_eq!(rows, [
+            "AWS Account 123456789012 4–8 CPU · spot + on-demand 2 · no limit 1 4 Available", "AWS Account 222222222222 4 CPU · spot + on-demand 1 · no limit 1 1 Available",
             "Modal Sandbox · 4 CPU 1 / 40 2 1 Available", "Modal Functions Functions 0 · no limit 0 0 Taken out", "cf-two Containers sized per job 0 / 0 1 0 Busy",
-            "modal-two 4 CPU 1 · no limit 1 1 Available", "modal-two-functions modal-two Functions 0 · no limit 0 0 Taken out",
-            "aws-three aws-three Any size 0 · no limit 1 0 Available", "aws-three-on-demand 0 · no limit 1 0 Available",
+            "modal-two 4 CPU 1 / 3 1 1 Available", "modal-two-functions modal-two Functions 0 · no limit 0 0 Taken out", "AWS aws-three spot + on-demand 0 · no limit 1 0 Available",
         ].map(String::from));
         // (A few slots: a dot each, those in use on.)
-        assert!(page.contains(r#"<span class="slots"><i class="on"></i><i></i></span><span class="slots-n">1 / 2</span>"#));
+        assert!(page.contains(r#"<span class="slots"><i class="on"></i><i></i><i></i></span><span class="slots-n">1 / 3</span>"#));
     }
 
     /// A provider's page: an on-demand job counted with its runner, a place it has none of said as none, a runner
@@ -16036,14 +16142,14 @@ mod rest_tests {
         // filter shows them alone (with no control plane, none is pending: no Pending filter).
         let grants = release_grants("0.17.0");
         // (Each permission once a release, though GitHub's are listed for an organization's App and a person's.)
-        for (v, _, _) in changelog() {
+        for (v, _, _, _) in changelog() {
             let all = release_grants(&v);
             let mut seen: Vec<(&str, &str)> = all.iter().map(|(c, n)| (*c, n.id)).collect();
             seen.sort_unstable();
             seen.dedup();
             assert_eq!(seen.len(), all.len(), "{v}");
         }
-        assert!(changelog().iter().any(|(v, _, _)| release_grants(v).iter().any(|(c, _)| *c == "github")), "a release that brought GitHub permissions");
+        assert!(changelog().iter().any(|(v, _, _, _)| release_grants(v).iter().any(|(c, _)| *c == "github")), "a release that brought GitHub permissions");
         assert!(grants.len() >= 3 && grants.iter().all(|(c, n)| *c == "aws" && n.since == "0.17.0") && release_grants("0.0.1").is_empty(), "{grants:?}");
         let rel = |v: &str| { let at = page.find(&format!(r#"id="rel-{v}""#)).unwrap_or_else(|| panic!("no {v}")); page[at..at + page[at..].find("</details>").unwrap()].to_string() };
         let r17 = rel("0.17.0");
@@ -16051,7 +16157,7 @@ mod rest_tests {
             && plain(&r17).contains("Make launch templates, each tagged as this control plane's AWS takes such a request's machine"), "{r17}");
         assert!(page.contains(r#"name="rel-scope" value="access""#) && page.contains(r#"name="rel-scope" value="all" checked"#) && !page.contains(r#"value="pending""#) && page.contains(r#"<div class="rels-none" id="rels-none" hidden>"#));
         // (A release with neither new permissions nor a change about them: unmarked.)
-        let plain_one = changelog().into_iter().find(|(v, _, items)| release_grants(v).is_empty() && !items.iter().any(|i| i.to_lowercase().contains("permission"))).unwrap();
+        let plain_one = changelog().into_iter().find(|(v, _, _, items)| release_grants(v).is_empty() && !items.iter().any(|i| i.to_lowercase().contains("permission"))).unwrap();
         assert!(!rel(&plain_one.0).contains("data-access") && !rel(&plain_one.0).contains("rel-grants"));
         // A control plane on an older release: what it has not installed is Pending, and a filter of its own.
         let mut old = seen_as(aws_plane("p1", NOWHERE), serde_json::json!({ "jobs": [] }));
@@ -16071,18 +16177,15 @@ mod rest_tests {
         now_on.online = false;
         let down = changes_page(&[now_on], &[]);
         assert!(down.contains("not answering") && !down.contains("/plane/update") && !down.contains("Up to date"), "{}", plain(&down));
-        // A release's title: its first change to its first stop, cut short past 90 characters with "…".
-        let first_stop = |items: &[String]| { let p = items[0].replace("**", "").replace('`', ""); let cut = [": ", ". ", "; ", " ("].iter().filter_map(|m| p.find(m)).min().unwrap_or(p.len()); p[..cut].chars().count() };
+        // A release's title: the line under its heading, as written (every release has one).
         let releases = changelog();
-        let long = releases.iter().find(|(_, _, items)| first_stop(items) > 90).unwrap();
-        let short = releases.iter().find(|(_, _, items)| first_stop(items) < 90).unwrap();
-        assert!(between_tags(&summary(&page, &long.0), "strong").ends_with('…') && !between_tags(&summary(&page, &short.0), "strong").ends_with('…'));
+        assert!(releases.iter().all(|(v, _, title, _)| !title.is_empty() && between_tags(&summary(&page, v), "strong") == esc(&title.replace('`', ""))), "a release's title");
         // Marked for permissions by either: a permission it brought, or a change that speaks of permissions.
-        for (v, _, items) in releases.iter().filter(|(v, _, items)| release_grants(v).is_empty() != !items.iter().any(|i| i.to_lowercase().contains("permission"))).take(3) {
+        for (v, _, _, items) in releases.iter().filter(|(v, _, _, items)| release_grants(v).is_empty() != !items.iter().any(|i| i.to_lowercase().contains("permission"))).take(3) {
             assert!(summary(&page, v).contains("rel-perm"), "{v}: {items:?}");
         }
-        assert!(releases.iter().any(|(v, _, items)| !release_grants(v).is_empty() && !items.iter().any(|i| i.to_lowercase().contains("permission")))
-            && releases.iter().any(|(v, _, items)| release_grants(v).is_empty() && items.iter().any(|i| i.to_lowercase().contains("permission"))), "each kind marked alone");
+        assert!(releases.iter().any(|(v, _, _, items)| !release_grants(v).is_empty() && !items.iter().any(|i| i.to_lowercase().contains("permission")))
+            && releases.iter().any(|(v, _, _, items)| release_grants(v).is_empty() && items.iter().any(|i| i.to_lowercase().contains("permission"))), "each kind marked alone");
         // A change's words: bold kept only when its marks pair up; code kept as code.
         assert_eq!(change_html("**a** b `c`"), "<strong>a</strong> b <code>c</code>");
         assert_eq!(change_html("2 ** 3"), "2  3");
@@ -16299,9 +16402,9 @@ mod rest_tests {
             v.aws = true;
             let page = plain(&d.runners_page(Some(&v)));
             assert!(page.contains(say) && page.contains("aws-two") && page.contains("modal-two"), "{page}");
-            // (Each account a card on Providers.)
+            // (Each account one row on Providers, its spot and on-demand runners together.)
             let providers = plain(&d.providers_page(Some(&v)));
-            assert!(providers.contains("aws-twoAccount 222222222222") && providers.contains("aws-two-on-demandAccount 222222222222") && providers.contains("AWS spotAccount 123456789012"), "{providers}");
+            assert!(providers.contains("AWSAccount 222222222222spot + on-demand") && providers.contains("AWSAccount 123456789012spot + on-demand") && !providers.contains("aws-two-on-demand"), "{providers}");
             // A further Cloudflare account's page: its containers, through its own launcher, and removing it.
             d.provider_shown = "cf-two".into();
             let cf = d.provider_page(Some(&v));
