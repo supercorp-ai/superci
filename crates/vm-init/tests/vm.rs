@@ -891,7 +891,7 @@ fn kernel_layers(kit: &Path) -> (Vec<(&'static str, Vec<u8>)>, String) {
 /// made with the image's tools run by Rosetta (/proc in its root, AppArmor's rule for Rosetta's file written into it);
 /// the job's root with all done for Rosetta (Rosetta registered again from the root, no /dev/mem, PHP's OPcache's shm
 /// model, Docker's runc hook, AppArmor's rule, the twins' entry where its twins layer put a handler) and every service
-/// allowed memory both written and run.
+/// allowed memory both written and run; Rosetta's and the twins' entries put back when the job takes them away.
 #[test]
 fn an_x64_job_by_rosetta_gets_its_root_and_services_made_for_rosetta() {
     let (Some(kit), Some(mke2fs), Some(image), Some(rosetta)) = (kit(), mke2fs(), systemd_image(), rosetta()) else { return };
@@ -906,7 +906,12 @@ fn an_x64_job_by_rosetta_gets_its_root_and_services_made_for_rosetta() {
     let url = |p: &str| serde_json::json!({ "url": format!("http://{at}{p}") });
     let job = "echo \"rosetta=$(grep -c /run/rosetta/rosetta /proc/sys/fs/binfmt_misc/rosetta) twin=$(grep -c /.twin/handler /proc/sys/fs/binfmt_misc/twin) \
         php=$(cat /etc/php/8.5/cli/conf.d/99-rosetta.ini) runc=$([ -x /usr/local/sbin/runc ] && echo hook) apparmor=$(grep -c /run/rosetta/ /etc/apparmor.d/abstractions/base.d/rosetta) \
-        mem=$([ -e /dev/mem ] && echo there || echo gone) services=$(systemctl show -p MemoryDenyWriteExecute --value systemd-journald) natively=$([ -d /run/rosetta-stand-in ] && echo yes)\"";
+        mem=$([ -e /dev/mem ] && echo there || echo gone) services=$(systemctl show -p MemoryDenyWriteExecute --value systemd-journald) natively=$([ -d /run/rosetta-stand-in ] && echo yes)\"
+        b=/proc/sys/fs/binfmt_misc; back() { for i in $(seq 50); do eval \"$1\" && return; sleep 0.1; done; echo \"not back: $1\"; }
+        echo -1 > $b/status; back '[ -e $b/rosetta ] && [ -e $b/twin ]'
+        echo 0 > $b/twin; back 'grep -q ^enabled $b/twin'
+        echo 0 > $b/status; back 'grep -q ^enabled $b/status'
+        echo \"kept: rosetta=$(grep -c /run/rosetta/rosetta $b/rosetta) twin=$(grep -c ^enabled $b/twin) status=$(cat $b/status)\"";
     let config = serde_json::json!({
         "build": { "disk": "/dev/vda", "layers": [url("/1.tar.gz"), url("/2.tar.gz"), url("/kernel.deb"), url("/modules.deb")] },
         "root": { "base": "/dev/vda", "own": "/dev/vdb" },
@@ -918,7 +923,10 @@ fn an_x64_job_by_rosetta_gets_its_root_and_services_made_for_rosetta() {
     let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(base, true), (own, true)], most_s: 240, rosetta: Some((rosetta, true)), ..Given::default() });
     network.stack.stop();
     for s in ["rosetta: registered", "rosetta in the root: registered", "twins: registered", "systemd from here on",
-        "rosetta=1 twin=1 php=opcache.preferred_memory_model=shm runc=hook apparmor=1 mem=gone services=no natively=yes", "ended: exit status: 0", "power off"] {
+        "rosetta=1 twin=1 php=opcache.preferred_memory_model=shm runc=hook apparmor=1 mem=gone services=no natively=yes",
+        // (Taken away, turned off, all of binfmt_misc turned off, as a privileged container booting systemd does: each
+        // put back for the job.)
+        "kept: rosetta=1 twin=1 status=enabled", "ended: exit status: 0", "power off"] {
         assert!(said(&lines, s), "{s}: {lines:#?}");
     }
 }

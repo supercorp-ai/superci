@@ -29,7 +29,12 @@ fn main() {
     match (std::process::id(), std::env::args().nth(1).as_deref()) {
         (1, _) => linux::run(),
         (_, Some("job")) => boot::job(),
-        (_, Some("memory")) => linux::memory(),
+        (_, Some("memory")) => {
+            // (Beside them, the binfmt entries superci-init made kept: see `keep_binfmt`.)
+            let kept = std::thread::spawn(|| linux::keep_binfmt(std::time::Duration::from_millis(100)));
+            linux::memory();
+            let _ = kept.join();
+        }
         _ => eprintln!("superci-init: PID 1 in a job's VM, or `job` or `memory` there"),
     }
 }
@@ -120,6 +125,46 @@ mod linux {
     /// A binfmt_misc entry registered: what that says (`REGISTERED`, or why not).
     pub fn register(entry: &str) -> String {
         match std::fs::write("/proc/sys/fs/binfmt_misc/register", entry) { Ok(()) => REGISTERED.into(), Err(e) => format!("not registered: {e}") }
+    }
+
+    /// The entries registered in the job's root, one a line, for `keep_binfmt`.
+    const KEPT: &str = "/run/superci/binfmt";
+    /// An entry registered in the job's root and kept so for the job: what registering it says.
+    pub fn kept(entry: &str) -> String {
+        let said = register(entry);
+        if said == REGISTERED {
+            let _ = std::fs::create_dir_all("/run/superci");
+            let _ = std::fs::OpenOptions::new().create(true).append(true).open(KEPT).and_then(|mut f| writeln!(f, "{entry}"));
+        }
+        said
+    }
+
+    /// The binfmt entries superci-init registered (Rosetta's, the twins'), put back each `every` should the job take them
+    /// away: binfmt_misc is the whole VM's, and a privileged container booting systemd (systemd-binfmt) empties it, after
+    /// which no x64 program starts. (On GitHub's x64 runners x64 runs with none.) Ends at once with none kept.
+    pub fn keep_binfmt(every: Duration) {
+        let entries: Vec<String> = std::fs::read_to_string(KEPT).unwrap_or_default().lines().map(str::to_string).collect();
+        if entries.is_empty() { return }
+        let at = |name: &str| format!("/proc/sys/fs/binfmt_misc/{name}");
+        loop {
+            // (All of binfmt_misc turned off: on again.)
+            if std::fs::read_to_string(at("status")).is_ok_and(|s| s.starts_with("disabled")) {
+                println!("superci-init: binfmt_misc turned off by the job: on again");
+                let _ = std::fs::write(at("status"), "1");
+            }
+            for entry in &entries {
+                let name = entry.split(':').nth(1).unwrap_or_default();
+                match std::fs::read_to_string(at(name)) {
+                    Err(_) => println!("superci-init: binfmt entry {name} taken away by the job: {}", register(entry)),
+                    Ok(s) if s.starts_with("disabled") => {
+                        println!("superci-init: binfmt entry {name} turned off by the job: on again");
+                        let _ = std::fs::write(at(name), "1");
+                    }
+                    Ok(_) => {}
+                }
+            }
+            std::thread::sleep(every);
+        }
     }
 
     /// How a job ended, as superci-init says it (systemd's unit for it says it so too).
@@ -468,13 +513,13 @@ mod disks {
                     let _ = mount("binfmt_misc", "/proc/sys/fs/binfmt_misc", "binfmt_misc", 0, "");
                     let _ = std::fs::write("/proc/sys/fs/binfmt_misc/rosetta", "-1");
                     let entry = crate::linux::ROSETTA_ENTRY.replace("/rosetta/rosetta", "/run/rosetta/rosetta");
-                    println!("rosetta in the root: {}", crate::linux::register(&entry));
+                    println!("rosetta in the root: {}", crate::linux::kept(&entry));
                 }
                 // (The twins (arm64 builds of the image's short-lived tools, its twins layer). What they work out on first use (x64 cpuinfo as Rosetta shows it, what -march=native
                 // is) goes in /run/twin, for any user; their entry is matched only for files marked.)
                 let _ = std::fs::create_dir_all("/run/twin");
                 let _ = std::fs::set_permissions("/run/twin", std::os::unix::fs::PermissionsExt::from_mode(0o1777));
-                if Path::new("/.twin/handler").exists() { println!("twins: {}", crate::linux::register(crate::linux::TWIN_ENTRY)) }
+                if Path::new("/.twin/handler").exists() { println!("twins: {}", crate::linux::kept(crate::linux::TWIN_ENTRY)) }
             }
             // The runner starts through runuser. Load the image's /etc/environment for that user session.
             let pam = Path::new("/etc/pam.d/runuser");

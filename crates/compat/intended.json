@@ -38,7 +38,7 @@
   "program · crates/vm-init/src": {
     "was": "v0.26.0",
     "now": "changed",
-    "why": "A job VM on your own computer gives the runner (uid 1001) GitHub's tool cache, /opt/hostedtoolcache and each tool's folder in it, as GitHub's runners leave it open to all: setup-go asked for a Go the image lacks failed with EACCES.",
-    "users": "none: a job that wrote nothing there runs as before; one that downloads a tool version now keeps it"
+    "why": "A job VM on your own computer gives the runner (uid 1001) GitHub's tool cache, /opt/hostedtoolcache and each tool's folder in it, as GitHub's runners leave it open to all: setup-go asked for a Go the image lacks failed with EACCES. And on a Mac's x64 job, Rosetta's and the twins' binfmt entries are put back when the job takes them away (a privileged container booting systemd emptied binfmt_misc, and no x64 program started).",
+    "users": "none: a job that wrote nothing there runs as before; one that downloads a tool version now keeps it; an x64 job on a Mac whose container empties binfmt_misc goes on instead of failing"
   }
 }
