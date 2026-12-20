@@ -1,0 +1,15 @@
+name: The tool cache the runner's
+description: >
+  Job VMs of a computer whose superci-host is older than 0.27.0 leave GitHub's tool cache (/opt/hostedtoolcache)
+  root's, where setup-go, setup-zig and the like keep a version they download: given to the runner, as on GitHub's
+  runners, where it is open to all. Nothing on GitHub's runners or a newer host.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        [ "$RUNNER_OS" = Linux ] && [ -d /opt/hostedtoolcache ] || exit 0
+        for at in /opt/hostedtoolcache /opt/hostedtoolcache/*; do
+          if [ -d "$at" ] && ! [ -w "$at" ]; then sudo chown "$(id -u):$(id -g)" "$at"; fi
+        done

@@ -86,15 +86,8 @@ runs:
     # (The layer store's tests make EROFS files as the converter does, and serve them as root; containerd's own suites
     # are run against it with Go. No cache of its own: its restore once hung a part for its whole hour, and a step here
     # can have no timeout; the suites' modules are fetched as they are needed.)
-    # (Job VMs of a computer whose superci-host is older than 0.27.0 leave the tool cache root's, where setup-go
-    # keeps the Go it downloads: given to the runner, as on GitHub's runners, where it is open to all.)
-    - name: The tool cache the runner's
-      if: runner.os == 'Linux'
-      shell: bash
-      run: |
-        if [ -d /opt/hostedtoolcache ] && ! [ -w /opt/hostedtoolcache/go ] 2>/dev/null; then
-          sudo chown "$(id -u):$(id -g)" /opt/hostedtoolcache /opt/hostedtoolcache/*
-        fi
+    # (A tool cache the runner can keep a Go in: see the action.)
+    - uses: ./.github/actions/tool-cache
     - uses: actions/setup-go@v6
       with:
         go-version-file: crates/layers/conformance/go.mod
