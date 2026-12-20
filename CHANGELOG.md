@@ -9,6 +9,11 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - Overview's charts are linked: pointing at a bar shows that hour or day's figures in each chart.
 - Routing shows one queue at a time: its label, the runner a job would take now and why, and its runners in order. Changing the order asks you to review where jobs would move before it is saved.
 - The Mac app has a new menu and one window (This Mac, Recent jobs, Resources, Images and cache, Workspaces, General). With updates turned off, **Update Now** updates it once and leaves them off.
+- A run shows its number at GitHub beside its name, on its page and in the runs list.
+- A finished job's log has **Tests**: what its whole log says of its tests (as `superci jobs retrieve --tests`), in the log's place: who ran them, how many passed, failed, were skipped or flaky, and each failure with its file and error.
+- Workflows has **No runs**: each repository's workflow files on its default branch that ran no job here, each opening Set up workflow for its repository. Set up workflow is for a repository and a job picked (the jobs it ran, by their key), and says when a queue takes no jobs from that repository.
+- Changelog filters: **Pending** (what your control plane does not have yet) and **Permissions** (each release that first asked for one, with why). The AWS, Cloudflare and Modal pages have **Add account** (Modal: **Add workspace**).
+- A further account's jobs are named by their provider and its word (AWS spot · aws-two), with its provider's logo, where only the word was shown.
 - Pages that say one thing (a link that has expired, a tab not connected to your dashboard) have the new look and say what to do; a tab not connected offers `superci dashboard` to copy.
 - `superci limits update --max-cpu` refuses a number it cannot be (from 1 to 192 CPUs) or a word. `--max-cpu=0`, `500` or `lots` was taken as no largest machine (the standard 32) while said as set.
 - `superci public_repos delete` takes a repository off whatever the case of its name, as GitHub takes names and as it is added. `Acme/App` did not take off `acme/app`, and said nothing.
