@@ -873,7 +873,7 @@ a.jl-row:hover{background:var(--card)}.jl-head{color:var(--muted);font-size:12px
 .sw-form{margin:0}.switch{position:relative;width:38px;height:22px;border-radius:11px;border:0;background:var(--stroke);cursor:pointer;padding:0;transition:background .15s}.switch i{position:absolute;top:3px;left:3px;width:16px;height:16px;border-radius:50%;background:#fff;transition:left .15s;box-shadow:0 1px 3px #0004}.switch[aria-checked="true"]{background:var(--blue,#2376ff)}.switch[aria-checked="true"] i{left:19px}
 .prov-list+.sec-head{margin-top:30px}
 .rels{max-width:none}.rel ul{padding:2px 24px 18px 116px!important;list-style:disc}.rel>summary .rel-date{font-family:inherit}
-.rel>summary{grid-template-columns:80px minmax(0,1fr) 96px 100px 18px}.rel>summary .rel-date{grid-column:4}.rel>summary .pill,.rel>summary .lim{justify-self:end}
+.rel>summary{grid-template-columns:80px minmax(0,1fr) minmax(96px,auto) 100px 18px}.rel>summary .rel-date{grid-column:4}.rel>summary .pill,.rel>summary .lim{justify-self:end}
 /* Routing, as the design: the queue's tools, the route card (its weave), the runners table */
 .routing{display:grid}
 .queue-tools{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:2px 0 12px;flex-wrap:wrap}.queue-tools .q-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.queue-tools .pick-end{display:flex;gap:8px}
@@ -1058,6 +1058,12 @@ svg.ph{stroke:none!important}.button svg.ph{fill:currentColor!important}
 .prov-runs .rec-row>.c-repo,.prov-runs .rec-row>.c-cost{display:none!important}
 .prov-runs .rt{--cols:minmax(0,1.6fr) minmax(0,1fr) minmax(76px,.8fr) minmax(110px,1fr) 74px 82px!important}
 @media (max-width:640px){.prov-runs .rt{--cols:minmax(0,1fr) auto 64px!important}}
+/* Releases: their permission mark and tags at the row's end; what each first asked for, above its changes; none matching. */
+.rel-tags{display:inline-flex;align-items:center;gap:8px;justify-self:end}.rel-perm{display:inline-flex;color:var(--muted)}.rel-perm svg{width:16px;height:16px;fill:currentColor}
+.rel-grants{display:grid;gap:8px;padding:2px 14px 12px 30px}.rel-grant{display:flex;gap:10px;align-items:flex-start;font-size:13px;color:var(--muted);line-height:1.45}.rel-grant strong{color:var(--ink);font-weight:550}.rel-grant .logo{flex:none;margin-top:2px}
+.rels-none{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 8px;color:var(--muted);font-size:13.5px}.rels-none[hidden]{display:none}
+.chg-page .sec-tools{flex-wrap:wrap;justify-content:flex-end}
+@media (max-width:640px){.rel>summary .rel-tags{display:none}.rel-grants{padding:0 14px 12px 30px}}
 /* A dialog is never wider than itself: its column holds to its width, its buttons wrap, a long name breaks. */
 .dlg-body{grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}.dlg-foot{flex-wrap:wrap}
 /* On a phone every control is at least 24 px each way, as WCAG 2.5.8 asks of a tap target. */

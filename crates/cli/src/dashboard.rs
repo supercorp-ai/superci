@@ -5773,6 +5773,15 @@ impl Dashboard {
         let state = if all_off { r#"<span class="conn-state none"><i></i>Taken out</span>"#.to_string() } else { r#"<span class="conn-state good"><i></i>Available</span>"#.to_string() };
         // (The provider the control plane runs on says so, to its page.)
         let state = if here { format!(r#"<a class="faint" href="/?p=planes">Runs the control plane</a>{state}"#) } else { state };
+        // (Another account of the same cloud, or another Modal workspace: its sign-in, then the Providers page, where it is
+        // added as a runner of its own beside this one, which stays as it is.)
+        let add = match provider.as_str() {
+            "aws" => Some(("/aws/signin", "Add account")),
+            "cloudflare" => Some(("/cloudflare/signin", "Add account")),
+            "modal" => Some(("/modal/signin", "Add workspace")),
+            _ => None,
+        };
+        let state = add.map_or(state.clone(), |(action, label)| format!(r#"{state}<form method="post" action="{action}" class="prov-add"><input type="hidden" name="next" value="?p=providers"><button class="button secondary sm">{}{label}</button></form>"#, superci_core::icons::icon("Plugs", false)));
         // Capacity: each runner of it, whether it takes jobs, its parallel jobs, its settings a menu away.
         let capacity: String = runners.iter().map(|(i, p)| {
             let (_, name, _) = pool_text(v, p);
@@ -6027,24 +6036,51 @@ impl Dashboard {
         let order: Vec<String> = match q { Some(q) if !is_default => q.order.clone(), _ => v.order().iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect() };
         let services: Vec<&str> = order.iter().filter_map(|c| superci_core::vendors::vendor(c).map(|x| x.name)).collect();
         let (_, picker) = machines_card(v);
-        let menu = queues.iter().map(|x| format!(r#"<a href="/?p=workflows&setup={0}" aria-current="{1}">{2}<span>{0}</span></a>"#, esc(&x.name), x.name == qname, ph("Stack"))).collect::<String>();
+        // The repository it is for (one jobs came from: GitHub's or GitLab's, by its mark) and the job's key in the
+        // workflow; each a menu, kept as the others change. None picked: both hosts' files, for a job `test`.
+        let repos = setup_repos(v);
+        let repo = lock(wf_repo()).clone();
+        let repo = repos.iter().find(|(r, _, _)| *r == repo).cloned();
+        let job = Some(lock(wf_job()).clone()).filter(|j| !j.is_empty()).unwrap_or_else(|| "test".into());
+        let link = |queue: &str, repo: Option<&str>, job: &str| {
+            let mut l = format!("/?p=workflows&setup={}", url_part(queue));
+            if let Some(r) = repo { l += &format!("&repo={}", url_part(r)) }
+            if job != "test" { l += &format!("&job={}", url_part(job)) }
+            l
+        };
+        let menu = queues.iter().map(|x| format!(r#"<a href="{}" aria-current="{}">{}<span>{}</span></a>"#, link(&x.name, repo.as_ref().map(|r| r.0.as_str()), &job), x.name == qname, ph("Stack"), esc(&x.name))).collect::<String>();
+        let repo_menu = if repos.is_empty() { String::new() } else { repos.iter().map(|(r, gitlab, _)| format!(r#"<a href="{}" aria-current="{}">{}<span>{}</span></a>"#,
+            link(&qname, Some(r), &job), repo.as_ref().is_some_and(|p| p.0 == *r), logo(if *gitlab { "gitlab" } else { "github" }, 16), esc(r))).collect::<String>() };
+        let repo_pick = if repos.is_empty() { r#"<span class="faint">None has sent a job yet</span>"#.to_string() } else {
+            let shown = repo.as_ref().map_or(format!(r#"{}<span>Any repository</span>"#, ph("BookBookmark")), |(r, gitlab, _)| format!(r#"{}<span>{}</span>"#, logo(if *gitlab { "gitlab" } else { "github" }, 16), esc(r)));
+            format!(r#"<details class="menu lt-menu"><summary class="button secondary sm">{shown}{}</summary><div class="menu-pop">{repo_menu}</div></details>"#, ph("ArrowsLeftRight"))
+        };
+        // (The jobs that repository ran, by their key; `test` among them, as the example has it.)
+        let mut keys: Vec<String> = repo.as_ref().map(|r| r.2.clone()).unwrap_or_default();
+        if !keys.contains(&"test".to_string()) { keys.insert(0, "test".into()) }
+        if !keys.contains(&job) { keys.insert(0, job.clone()) }
+        let job_menu = keys.iter().map(|k| format!(r#"<a href="{}" aria-current="{}">{}<span>{}</span></a>"#, link(&qname, repo.as_ref().map(|r| r.0.as_str()), k), *k == job, ph("Code"), esc(k))).collect::<String>();
+        let job_pick = format!(r#"<details class="menu lt-menu"><summary class="button secondary sm">{}<span>{}</span>{}</summary><div class="menu-pop">{job_menu}</div></details>"#, ph("Code"), esc(&job), ph("ArrowsLeftRight"));
+        // (A queue that takes only some repositories, and not this one: said, as its jobs would not run there.)
+        let refused = match (q, &repo) { (Some(q), Some((r, _, _))) if !q.allow.repos.is_empty() && !q.allow.repos.iter().any(|a| a.eq_ignore_ascii_case(r)) => format!("{} takes no jobs from {r}", q.name), _ => String::new() };
         let queue_pick = format!(r#"<details class="menu lt-menu"><summary class="button secondary sm">{}<span>{}</span>{}</summary><div class="menu-pop">{menu}</div></details>"#, ph("Stack"), esc(&qname), ph("ArrowsLeftRight"));
         let m = q.map(|q| q.machine.clone()).unwrap_or_default();
         let machine_said = if m.cpu.is_none() && m.ram_gb.is_none() { "Each runner's standard size".to_string() } else { [m.cpu.map(|c| format!("{c} CPU")), m.ram_gb.map(|r| format!("{r} GB"))].into_iter().flatten().collect::<Vec<_>>().join(" · ") };
         let marks = order.iter().take(6).map(|c| logo(c, 18)).collect::<String>();
         let row = |name: &str, sub: &str, end: String| format!(r#"<div class="set-row"><span><strong>{name}</strong>{}</span><span class="pick-end">{end}</span></div>"#, if sub.is_empty() { String::new() } else { format!("<small>{}</small>", esc(sub)) });
-        let left = format!(r#"<div class="wf-left"><h2 class="list-title">Job settings</h2><div class="set-rows">{}{}{}<div class="set-row elig"><span class="marks">{marks}<span>{} eligible {}</span></span><a class="faint" href="/?p=routing&q={}">Details</a></div></div><div class="wf-do"><a class="button secondary sm" href="/?p=routing&q={}">Preview routing{}</a><a class="button secondary sm" href="https://superci.dev/docs/runs-from-a-computer" target="_blank" rel="noopener">{}Runs from a computer</a></div></div>"#,
-            row("Queue", if q.is_some_and(|q| q.auto().is_some()) { "Auto routing" } else { "In order" }, queue_pick),
+        let left = format!(r#"<div class="wf-left"><h2 class="list-title">Job settings</h2><div class="set-rows">{}{}{}{}<div class="set-row elig"><span class="marks">{marks}<span>{} eligible {}</span></span><a class="faint" href="/?p=routing&q={}">Details</a></div></div><div class="wf-do"><a class="button secondary sm" href="/?p=routing&q={}">Preview routing{}</a><a class="button secondary sm" href="https://superci.dev/docs/runs-from-a-computer" target="_blank" rel="noopener">{}Runs from a computer</a></div></div>"#,
+            format!("{}{}", row("Repository", "", repo_pick), row("Queue", &if refused.is_empty() { (if q.is_some_and(|q| q.auto().is_some()) { "Auto routing" } else { "In order" }).to_string() } else { refused.clone() }, queue_pick)),
+            row("Job", "Its key under jobs:", job_pick),
             row("Machine", &machine_said, format!(r#"<button type="button" class="button secondary sm" onclick="document.getElementById('label-picker').showModal()">{}Customize</button>"#, ph("Cpu"))),
             row("Label", "", format!("<code>{}</code>", esc(&runs_on))),
             order.len(), if order.len() == 1 { "runner" } else { "runners" }, esc(&qname), esc(&qname), ph("ArrowRight"), ph("TerminalWindow"));
         let direct = format!(r#"<pre class="snippet labels">name: CI
 on: [push]
 jobs:
-  test:
+  {}:
     <span class="hl">runs-on: {}</span>
     steps:
-      - uses: actions/checkout@v5</pre>"#, esc(&runs_on));
+      - uses: actions/checkout@v5</pre>"#, esc(&job), esc(&runs_on));
         let other = if label == "superci" { String::new() } else { format!("\n      label: {}", esc(&label)) };
         let route = format!(r#"<pre class="snippet labels">name: CI
 on: [push]
@@ -6053,12 +6089,12 @@ jobs:
     <span class="hl">uses: {}</span>
     with:{other}
       jobs: |
-        <span class="hl">test: {}</span>
-  test:
+        <span class="hl">{job}: {}</span>
+  {job}:
     <span class="hl">needs: superci</span>
-    <span class="hl">runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).test }}}}</span>
+    <span class="hl">runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).{job} }}}}</span>
     steps:
-      - uses: actions/checkout@v5</pre>"#, superci_core::route::USES, esc(&runs_on));
+      - uses: actions/checkout@v5</pre>"#, superci_core::route::USES, esc(&runs_on), job = esc(&job));
         // (Runner services in the queue take its jobs only through a route job: then that alone is offered, never the
         // label in runs-on, which would keep its jobs from them.)
         let routed = !services.is_empty();
@@ -6066,11 +6102,13 @@ jobs:
         let copy = r#"<button type="button" class="button primary sm" onclick="navigator.clipboard.writeText(this.closest('.wf-actions').querySelector('.wf-code .code-lines').innerText);this.lastChild.textContent='Copied'">"#.to_string() + &ph("CopySimple") + "<span>Copy workflow</span></button>";
         let note = if note.is_empty() { String::new() } else { format!(r#"<div class="wf-mode"><span class="faint">{}</span></div>"#, esc(&note)) };
         let gh = format!(r#"<section class="wf-actions"><div class="sec-head"><h2>GitHub Actions</h2>{copy}</div>{note}<div class="wf-code">{}</div><p class="note">Keep your existing steps and dependencies. Push the file, then check the first run.</p></section>"#, code_windows(&code));
-        let gl = if v.gitlab_url().is_none() { String::new() } else { format!(r#"<section class="wf-actions gl"><div class="sec-head"><h2>GitLab CI</h2></div>{}<p class="note">Turn the project on in <a href="/?p=gitlab">GitLab settings</a>. Jobs run in Docker, on AWS and Cloudflare.</p></section>"#, code_windows(&format!(r#"<pre class="snippet labels">test:
+        let gl = if v.gitlab_url().is_none() { String::new() } else { format!(r#"<section class="wf-actions gl"><div class="sec-head"><h2>GitLab CI</h2></div>{}<p class="note">Turn the project on in <a href="/?p=gitlab">GitLab settings</a>. Jobs run in Docker, on AWS and Cloudflare.</p></section>"#, code_windows(&format!(r#"<pre class="snippet labels">{}:
   <span class="hl">tags: [{}]</span>
   image: node:24
   script:
-    - npm test</pre>"#, esc(&runs_on)))) };
+    - npm test</pre>"#, esc(&job), esc(&runs_on)))) };
+        // (A repository picked: its own host's file alone.)
+        let (gh, gl) = match &repo { Some((_, true, _)) if !gl.is_empty() => (String::new(), gl), Some((_, false, _)) => (gh, String::new()), _ => (gh, gl) };
         format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=workflows">{}Workflows</a></div><div class="bar"><h1 class="page-title">Set up workflow</h1></div><div class="wf-two setup">{left}<div class="wf-right">{gh}{gl}</div></div>{picker}"#, ph("ArrowLeft"))
     }
 
@@ -7054,17 +7092,39 @@ fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permiss
         let t: String = plain[..cut].chars().take(90).collect();
         if t.chars().count() < plain[..cut].chars().count() { format!("{}…", t.trim_end()) } else { t }
     };
-    let news = changelog().iter().enumerate().map(|(n, (v, date, items))| format!(r#"<details class="rel" id="rel-{0}" data-fold{1} data-find="{2}"><summary><span class="rel-v">v{0}</span><strong>{3}</strong>{4}<span class="faint rel-date">{5}</span>{6}</summary>{7}</details>"#,
-        esc(v), if n == 0 { " open" } else { "" }, esc(&format!("{v} {}", items.join(" ")).to_lowercase()), esc(&title(items)),
-        if oldest.as_ref().is_some_and(|o| view::older(o.as_deref(), v)) { pill("open", "Not installed") } else if n == 0 { r#"<span class="lim">Installed</span>"#.to_string() } else { String::new() },
+    // (What each release asked of your clouds and code hosts: the permissions it brought, each with why, and the
+    // changes that speak of permissions. The Permissions filter shows those releases alone; Pending, those not installed.)
+    let releases = changelog();
+    let pending = |v: &str| oldest.as_ref().is_some_and(|o| view::older(o.as_deref(), v));
+    let any_pending = releases.iter().any(|(v, _, _)| pending(v));
+    let news = releases.iter().enumerate().map(|(n, (v, date, items))| {
+        let grants = release_grants(v);
+        let notes = items.iter().any(|i| i.to_lowercase().contains("permission"));
+        let access = !grants.is_empty() || notes;
+        let tag = if pending(v) { pill("open", "Not installed") } else if n == 0 { r#"<span class="lim">Installed</span>"#.to_string() } else { String::new() };
+        let shield = if access { format!(r#"<span class="rel-perm" title="Permission changes" aria-label="Permission changes">{}</span>"#, superci_core::icons::icon("ShieldCheck", false)) } else { String::new() };
+        let tags = if tag.is_empty() && shield.is_empty() { String::new() } else { format!(r#"<span class="rel-tags">{shield}{tag}</span>"#) };
+        let granted = grants.iter().map(|(cloud, need)| format!(r#"<div class="rel-grant">{}<span><strong>{}</strong> {}</span></div>"#, logo(cloud, 16), esc(need.what), esc(need.why))).collect::<String>();
+        let find = format!("{v} {} {}", items.join(" "), grants.iter().map(|(c, g)| format!("{} {} {}", provider_name(c), g.what, g.why)).collect::<Vec<_>>().join(" ")).to_lowercase();
+        format!(r#"<details class="rel" id="rel-{0}" data-fold{1}{8}{9} data-find="{2}"><summary><span class="rel-v">v{0}</span><strong>{3}</strong>{4}<span class="faint rel-date">{5}</span>{6}</summary>{10}{7}</details>"#,
+        esc(v), if n == 0 { " open" } else { "" }, esc(&find), esc(&title(items)),
+        tags,
         esc(&date_said(date)), superci_core::icons::icon("CaretRight", false),
         // (Three changes at first, the rest a press away; its release at GitHub beside.)
         format!(r#"<ul>{}</ul><div class="rel-do">{}<a class="button secondary sm" href="https://github.com/supercorp-ai/superci/releases/tag/v{}" target="_blank" rel="noopener">GitHub release{}</a></div>"#,
             items.iter().enumerate().map(|(k, i)| format!("<li{}>{}</li>", if k >= 3 && items.len() > 4 { " hidden" } else { "" }, change_html(i))).collect::<String>(),
             if items.len() > 4 { format!(r#"<button type="button" class="button secondary sm" onclick="this.closest('.rel').querySelectorAll('li[hidden]').forEach(function(l){{l.hidden=false}});this.remove()">Show {} more changes</button>"#, items.len() - 3) } else { String::new() },
-            esc(v), superci_core::icons::icon("ArrowUpRight", false)))).collect::<String>();
-    let find = format!(r#"<label class="find">{}<input type="search" placeholder="Search releases" aria-label="Search releases" oninput="var q=this.value.trim().toLowerCase();document.querySelectorAll('.rel').forEach(function(d){{d.hidden=!!q&&d.dataset.find.indexOf(q)<0}})"></label>"#, superci_core::icons::icon("MagnifyingGlass", false));
-    format!(r#"<div class="chg-page"><div class="bar"><h1 class="page-title">Changelog</h1></div>{head}<div class="sec-head"><h2>Releases</h2><span class="sec-tools">{find}</span></div>{asks}<div class="rels" id="whats-new">{news}</div></div>"#)
+            esc(v), superci_core::icons::icon("ArrowUpRight", false)),
+        if access { " data-access" } else { "" }, if pending(v) { " data-pending" } else { "" },
+        if granted.is_empty() { String::new() } else { format!(r#"<div class="rel-grants">{granted}</div>"#) })
+    }).collect::<String>();
+    // (The search and the scope together: a release shows when it is in the scope and has the words.)
+    let sift = "var r=document.getElementById('whats-new'),q=(document.querySelector('.chg-page input[type=search]').value||'').trim().toLowerCase(),c=(document.querySelector('.chg-page input[name=rel-scope]:checked')||{value:'all'}).value,n=0;r.querySelectorAll('.rel').forEach(function(d){d.hidden=(!!q&&d.dataset.find.indexOf(q)<0)||(c==='access'&&!d.hasAttribute('data-access'))||(c==='pending'&&!d.hasAttribute('data-pending'));if(!d.hidden)n++});document.getElementById('rels-none').hidden=n>0";
+    let find = format!(r#"<label class="find">{}<input type="search" placeholder="Search releases" aria-label="Search releases" oninput="{sift}"></label>"#, superci_core::icons::icon("MagnifyingGlass", false));
+    let scope = format!(r#"<span class="seg-any rel-scope" aria-label="Releases"><label><input type="radio" name="rel-scope" value="all" checked onchange="{sift}"> All</label>{}<label><input type="radio" name="rel-scope" value="access" onchange="{sift}"> Permissions</label></span>"#,
+        if any_pending { format!(r#"<label><input type="radio" name="rel-scope" value="pending" onchange="{sift}"> Pending</label>"#) } else { String::new() });
+    let none = format!(r#"<div class="rels-none" id="rels-none" hidden><span>No matching releases</span><button type="button" class="button secondary sm" onclick="var p=this.closest('.chg-page');p.querySelector('input[type=search]').value='';var a=p.querySelector('input[name=rel-scope][value=all]');a.checked=true;a.dispatchEvent(new Event('change',{{bubbles:true}}))">Clear filters</button></div>"#);
+    format!(r#"<div class="chg-page"><div class="bar"><h1 class="page-title">Changelog</h1></div>{head}<div class="sec-head"><h2>Releases</h2><span class="sec-tools">{scope}{find}</span></div>{asks}<div class="rels" id="whats-new">{news}{none}</div></div>"#)
 }
 
 
@@ -7303,6 +7363,48 @@ fn new_needs(v: &PlaneView, aws_lacks: &[&'static superci_core::permissions::Nee
     if aws_account(v).is_some() { out.extend(AWS_RUNNER.iter().chain([&AWS_NETWORK]).filter(|n| newer(n) || aws_lacks.iter().any(|l| l.id == n.id)).map(|n| ("aws", *n))) }
     if v.github { out.extend(github(org).into_iter().map(|(_, _, n)| n).filter(|n| newer(n)).map(|n| ("github", n))) }
     if v.gitlab_url().is_some() { out.extend(GITLAB.iter().filter(|n| newer(n)).map(|n| ("gitlab", *n))) }
+    out
+}
+
+/// The repositories jobs came from, the latest first: each by its name, whether it is GitLab's, and the keys of the
+/// jobs it ran (as a workflow names them: `Unit tests (1)` is `unit-tests`).
+fn setup_repos(v: &PlaneView) -> Vec<(String, bool, Vec<String>)> {
+    let mut jobs = v.jobs();
+    jobs.sort_by_key(|j| std::cmp::Reverse(j["at_ms"].as_u64().unwrap_or(0)));
+    let mut out: Vec<(String, bool, Vec<String>)> = vec![];
+    for j in &jobs {
+        let (Some(repo), provider) = (j["repo"].as_str().filter(|r| !r.is_empty()), j["provider"].as_str().unwrap_or_default()) else { continue };
+        if provider == "local" { continue }
+        let at = match out.iter().position(|(r, _, _)| r == repo) { Some(at) => at, None => { out.push((repo.to_string(), provider == "gitlab", vec![])); out.len() - 1 } };
+        let key = job_key(j["name"].as_str().unwrap_or_default().split(" (").next().unwrap_or_default());
+        if !key.is_empty() && !out[at].2.contains(&key) && out[at].2.len() < 30 { out[at].2.push(key) }
+    }
+    out
+}
+
+/// A value as a link's query takes it.
+fn url_part(s: &str) -> String { url::form_urlencoded::byte_serialize(s.as_bytes()).collect() }
+
+/// A job's key in a workflow, from its name or as asked: letters, digits, `-` and `_`, starting with a letter or `_`
+/// (as GitHub and GitLab take it); empty when nothing of it is left.
+fn job_key(name: &str) -> String {
+    let mut k = String::new();
+    for c in name.trim().chars().take(64) {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' { k.push(c.to_ascii_lowercase()) } else if !k.ends_with('-') && !k.is_empty() { k.push('-') }
+    }
+    let k = k.trim_end_matches('-').to_string();
+    if k.starts_with(|c: char| c.is_ascii_digit() || c == '-') { format!("_{k}") } else { k }
+}
+
+/// The permissions a release first asked for, each with where (AWS, GitHub, GitLab, Cloudflare): each once, as an
+/// organization's App and a personal account's ask for some of the same.
+fn release_grants(version: &str) -> Vec<(&'static str, superci_core::permissions::Need)> {
+    use superci_core::permissions::{github, AWS_NETWORK, AWS_RUNNER, CLOUDFLARE, GITLAB};
+    let mut out: Vec<(&'static str, superci_core::permissions::Need)> = vec![];
+    let all = AWS_RUNNER.iter().chain([&AWS_NETWORK]).map(|n| ("aws", *n))
+        .chain(github(true).into_iter().chain(github(false)).map(|(_, _, n)| ("github", n)))
+        .chain(GITLAB.iter().map(|n| ("gitlab", *n))).chain(CLOUDFLARE.iter().map(|n| ("cloudflare", *n)));
+    for (cloud, n) in all { if n.since == version && !out.iter().any(|(c, o)| *c == cloud && o.id == n.id) { out.push((cloud, n)) } }
     out
 }
 
@@ -9293,6 +9395,9 @@ asked!(routing_q, String, String::new());
 asked!(routing_job, String, String::new());
 // Workflows' setup page, by the queue picked there (`?setup=standard`); nothing: the inventory.
 asked!(wf_setup, Option<String>, None);
+// The repository and the job Set up workflow writes for (`&repo=acme/app&job=test`); empty: none picked, and `test`.
+asked!(wf_repo, String, String::new());
+asked!(wf_job, String, String::new());
 // Repositories' Code hosts page asked for (`?manage=1`).
 asked!(repos_manage, bool, false);
 // The control plane's sub-page asked for (`?inspect=permissions` or `deployments`); nothing: its own page.
@@ -10050,7 +10155,11 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
         if q("p") == "routing" { *lock(routing_job()) = q("job").chars().filter(|c| c.is_ascii_digit()).take(24).collect() }
         if q("p") == "repos" { *lock(repos_manage()) = !q("manage").is_empty() }
         if q("p") == "planes" { *lock(planes_inspect()) = q("inspect").chars().filter(|c| c.is_ascii_lowercase()).take(16).collect() }
-        if q("p") == "workflows" { *lock(wf_setup()) = Some(q("setup")).filter(|x| !x.is_empty()).map(|x| x.chars().take(64).collect()) }
+        if q("p") == "workflows" {
+            *lock(wf_setup()) = Some(q("setup")).filter(|x| !x.is_empty()).map(|x| x.chars().take(64).collect());
+            *lock(wf_repo()) = q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "._/-".contains(*c)).take(140).collect();
+            *lock(wf_job()) = job_key(q("job"));
+        }
         if q("p") == "routing" && !q("q").is_empty() { *lock(routing_q()) = q("q").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect() }
         let new_here = match q("new") { "1" => Some(true), "0" => Some(false), _ => None };
         if q("fragment") == "1" {
@@ -11466,6 +11575,7 @@ mod tests {
         let page = |d: &mut Dashboard, word: &str, v: &PlaneView| { d.provider_shown = word.into(); d.render("provider", &[v.clone()], None) };
         let html: String = ["aws", "cloudflare", "modal"].iter().map(|w| page(&mut d, w, &view)).collect();
         preview("provider-remove", &html);
+        assert!(page(&mut d, "modal", &view).contains(r#"<form method="post" action="/modal/signin" class="prov-add">"#) && plain(&page(&mut d, "modal", &view)).contains("Add workspace"));
         // A runner service not connected (in no order) has no page.
         assert!(page(&mut d, "blacksmith", &view).contains("No such provider"));
         // Disconnecting is the provider's (on its page, AWS, Cloudflare and Modal each), not a place's in the order: AWS's
@@ -14565,6 +14675,9 @@ mod rest_tests {
         assert!(plain(&aws).contains("Active slots0 of 20") && plain(&aws).contains("Shared across queues20") && !plain(&aws).contains("no limit"), "{}", plain(&aws));
         let cf = page("cloudflare");
         assert!(cf.contains(r#"<h1 class="page-title">Cloudflare</h1>"#) && !cf.contains("Runs the control plane"), "{cf}");
+        // (Another account of the cloud from its own page: its sign-in, then Providers, where it is added beside this one.)
+        assert!(aws.contains(r#"<form method="post" action="/aws/signin" class="prov-add"><input type="hidden" name="next" value="?p=providers">"#) && plain(&aws).contains("Add account"), "{aws}");
+        assert!(cf.contains(r#"action="/cloudflare/signin" class="prov-add""#) && plain(&cf).contains("Add account"), "{cf}");
         // (Taken out of the default queue's order but named by another queue: that queue keeps it, and says so.)
         let queues = serde_json::json!({ "containers": true, "aws": { "account_id": "123456789012", "region": "us-east-1" }, "aws_regions": ["us-east-1"],
             "routing": { "default_queue": "standard", "order": [{ "cloud": "aws" }, { "cloud": "aws-on-demand", "off": true }] },
@@ -15112,6 +15225,42 @@ mod rest_tests {
         assert!(said.contains("In order") && said.contains("Each runner's standard size") && other.contains("runs-on: superci") && !other.contains("route.yml") && !other.contains("queue=nope"), "{said}");
     }
 
+    /// Set up workflow for a repository and a job: the repositories jobs came from (GitHub's and GitLab's, the latest
+    /// first) and the keys of the jobs each ran, each a menu keeping the others; the file written with that key, for
+    /// that repository's host alone; a queue that takes no jobs from it, said.
+    #[test]
+    fn workflow_setup_is_for_a_repository_and_a_job_picked() {
+        assert_eq!([job_key("Unit tests"), job_key("  build_x86 "), job_key("1st run"), job_key("é!"), job_key("lint--fast")], ["unit-tests", "build_x86", "_1st-run", "", "lint--fast"]);
+        let job = |id: u64, repo: &str, name: &str, provider: &str| serde_json::json!({ "job_id": id, "run_id": id, "repo": repo, "name": name, "provider": provider, "at_ms": id, "state": "done" });
+        let status = serde_json::json!({ "jobs": [job(1, "acme/app", "Unit tests (1)", ""), job(2, "acme/app", "Unit tests (2)", ""), job(3, "acme/app", "lint", ""), job(4, "acme/lab", "build", "gitlab"), job(5, "acme/cli", "local", "local")],
+            "gitlab": { "url": "https://gitlab.com" }, "queues": [{ "name": "standard" }, { "name": "release", "allow": { "repos": ["acme/lab"] } }] });
+        let mut v = seen_as(aws_plane("p2", NOWHERE), status);
+        v.gitlab = true;
+        assert_eq!(setup_repos(&v), vec![("acme/lab".to_string(), true, vec!["build".to_string()]), ("acme/app".to_string(), false, vec!["lint".to_string(), "unit-tests".to_string()])]);
+        let d = Dashboard::new();
+        // Nothing picked: any repository, a job `test`, both hosts' files (as before).
+        let none = d.workflow_setup(&v, "standard");
+        assert!(plain(&none).contains("RepositoryAny repository") && plain(&none).contains("JobIts key under jobs:test") && none.contains("GitHub Actions") && none.contains("GitLab CI"), "{}", plain(&none));
+        assert!(none.contains(r#"<a href="/?p=workflows&setup=standard&repo=acme%2Fapp" aria-current="false">"#) && !none.contains("acme/cli"), "{none}");
+        // acme/app and its unit tests: GitHub's file alone, with that key, each menu keeping the others.
+        (*lock(wf_repo()), *lock(wf_job())) = ("acme/app".into(), "unit-tests".into());
+        let app = d.workflow_setup(&v, "standard");
+        *lock(wf_job()) = String::new();
+        assert!(app.contains(r#"  unit-tests:</span><span class="cl on">    <span class="hl">runs-on: superci</span>"#) && !app.contains("GitLab CI") && app.contains(r#"</picture></span><span>acme/app</span><svg"#), "{app}");
+        assert!(app.contains(r#"<a href="/?p=workflows&setup=release&repo=acme%2Fapp&job=unit-tests" aria-current="false">"#) && app.contains(r#"href="/?p=workflows&setup=standard&repo=acme%2Fapp&job=lint""#) && app.contains(r#"href="/?p=workflows&setup=standard&repo=acme%2Fapp" aria-current="false">"#), "{app}");
+        // In release, which takes jobs from acme/lab alone: said.
+        assert!(plain(&d.workflow_setup(&v, "release")).contains("Queuerelease takes no jobs from acme/app"));
+        // acme/lab, GitLab's: its file alone, its job `build` offered.
+        *lock(wf_repo()) = "acme/lab".into();
+        let lab = d.workflow_setup(&v, "release");
+        (*lock(wf_repo()), *lock(wf_job())) = (String::new(), String::new());
+        assert!(lab.contains("GitLab CI") && !lab.contains("GitHub Actions") && lab.contains("acme%2Flab&job=build") && !plain(&lab).contains("takes no jobs"), "{lab}");
+        // A repository not among them: as none picked.
+        *lock(wf_repo()) = "acme/gone".into();
+        assert!(plain(&d.workflow_setup(&v, "standard")).contains("Any repository"));
+        *lock(wf_repo()) = String::new();
+    }
+
     /// A job's page: waiting with nothing said of why (its error empty), as every runner busy; started though still said waiting, its
     /// log; placed by Auto, said so with its notes; in no run, Runs to go back to and nothing more to say of it.
     #[test]
@@ -15191,6 +15340,25 @@ mod rest_tests {
         assert_eq!([date_said("2026-12-17"), date_said("soon"), date_said("2026-13-01")], ["17 Dec 2026", "soon", "2026-13-01"]);
         let page = changes_page(&[], &[]);
         assert!(!page.contains("plane-hero") && page.contains("Releases"), "{}", plain(&page));
+        // Releases that asked for permissions: marked, what each first asked for said with why, and the Permissions
+        // filter shows them alone (with no control plane, none is pending: no Pending filter).
+        let grants = release_grants("0.17.0");
+        assert!(grants.len() >= 3 && grants.iter().all(|(c, n)| *c == "aws" && n.since == "0.17.0") && release_grants("0.0.1").is_empty(), "{grants:?}");
+        let rel = |v: &str| { let at = page.find(&format!(r#"id="rel-{v}""#)).unwrap_or_else(|| panic!("no {v}")); page[at..at + page[at..].find("</details>").unwrap()].to_string() };
+        let r17 = rel("0.17.0");
+        assert!(r17.contains(" data-access") && r17.contains(r#"<span class="rel-perm" title="Permission changes""#) && r17.contains(r#"<div class="rel-grants"><div class="rel-grant">"#)
+            && plain(&r17).contains("Make launch templates, each tagged as this control plane's AWS takes such a request's machine"), "{r17}");
+        assert!(page.contains(r#"name="rel-scope" value="access""#) && page.contains(r#"name="rel-scope" value="all" checked"#) && !page.contains(r#"value="pending""#) && page.contains(r#"<div class="rels-none" id="rels-none" hidden>"#));
+        // (A release with neither new permissions nor a change about them: unmarked.)
+        let plain_one = changelog().into_iter().find(|(v, _, items)| release_grants(v).is_empty() && !items.iter().any(|i| i.to_lowercase().contains("permission"))).unwrap();
+        assert!(!rel(&plain_one.0).contains("data-access") && !rel(&plain_one.0).contains("rel-grants"));
+        // A control plane on an older release: what it has not installed is Pending, and a filter of its own.
+        let mut old = seen_as(aws_plane("p1", NOWHERE), serde_json::json!({ "jobs": [] }));
+        (old.online, old.version) = (true, Some("0.25.3".into()));
+        let behind = changes_page(&[old], &[]);
+        let newest = &changelog()[0].0;
+        assert!(behind.contains(r#"name="rel-scope" value="pending""#) && behind.contains(&format!(r#"id="rel-{newest}" data-fold open"#)) && behind[behind.find(&format!(r#"id="rel-{newest}""#)).unwrap()..].split("</summary>").next().unwrap().contains(" data-pending"), "{}", plain(&behind));
+        assert!(!behind[behind.find(r#"id="rel-0.25.3""#).unwrap()..].split('>').next().unwrap().contains("data-pending"));
         // A change's words: bold kept only when its marks pair up; code kept as code.
         assert_eq!(change_html("**a** b `c`"), "<strong>a</strong> b <code>c</code>");
         assert_eq!(change_html("2 ** 3"), "2  3");

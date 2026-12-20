@@ -10571,6 +10571,20 @@ fn another_control_plane_behind_is_offered_its_update_beside_moving_and_restarts
     // The Changelog says what the one in use does not have yet.
     b.goto(&format!("{link}&p=changes"));
     b.wait(&format!("{} && document.querySelector('main').innerText.toLowerCase().includes('not installed')", shows("Control plane v0.19.12")));
+    // Its filters: Pending, the releases it has not installed alone; Permissions, those that asked for permissions
+    // alone; with the search, both at once; nothing matching, said, and cleared again.
+    let shown = "[...document.querySelectorAll('#whats-new .rel')].filter(r => !r.hidden)";
+    let all = b.eval("document.querySelectorAll('#whats-new .rel').length").as_u64().unwrap();
+    b.eval("document.querySelector('input[name=rel-scope][value=pending]').click()");
+    b.wait(&format!("{shown}.length > 0 && {shown}.every(r => r.hasAttribute('data-pending')) && {shown}.length < {all} && {shown}.some(r => r.id === 'rel-0.20.0')"));
+    b.eval("document.querySelector('input[name=rel-scope][value=access]').click()");
+    b.wait(&format!("{shown}.length > 0 && {shown}.every(r => r.hasAttribute('data-access')) && {shown}.some(r => r.id === 'rel-0.17.0') && !{shown}.some(r => r.id === 'rel-0.20.0')"));
+    b.eval("var i = document.querySelector('.chg-page input[type=search]'); i.value = 'launch templates'; i.dispatchEvent(new Event('input', { bubbles: true }))");
+    b.wait(&format!("{shown}.length >= 1 && {shown}.every(r => r.hasAttribute('data-access') && r.dataset.find.includes('launch templates')) && document.getElementById('rels-none').hidden"));
+    b.eval("var i = document.querySelector('.chg-page input[type=search]'); i.value = 'no release says this'; i.dispatchEvent(new Event('input', { bubbles: true }))");
+    b.wait(&format!("{shown}.length === 0 && !document.getElementById('rels-none').hidden && getComputedStyle(document.getElementById('rels-none')).display !== 'none'"));
+    b.eval("document.querySelector('#rels-none button').click()");
+    b.wait(&format!("{shown}.length === {all} && document.getElementById('rels-none').hidden && document.querySelector('input[name=rel-scope][value=all]').checked && document.querySelector('.chg-page input[type=search]').value === ''"));
     // The other updated: uploaded, and while it still answers as before, said to be restarting.
     b.goto(&format!("{link}&p=planes&inspect=deployments"));
     b.wait(&format!("{other_row} && {other_row}.querySelector('form[action=\"/plane/update\"] button')"));
@@ -21070,3 +21084,41 @@ fn every_page_and_dialog_fits_reads_and_holds_together_on_a_tablet() { every_pag
 
 #[test]
 fn every_page_and_dialog_fits_reads_and_holds_together_on_a_phone() { every_page_and_dialog_holds_together_at(390, 844) }
+
+/// Set up workflow, for a repository and a job picked in its menus: the repositories jobs came from, the jobs each ran
+/// by their key, and the workflow written for them; each pick keeps the others, the queue too.
+#[test]
+fn set_up_workflow_writes_for_the_repository_and_job_picked() {
+    let Some(mut b) = Browser::open(1280, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = signed_in(&served);
+    let now = served.now_ms();
+    {
+        let mut m = served.store.0.lock().unwrap();
+        for (n, (repo, name)) in [("acme/app", "Unit tests (1)"), ("acme/app", "lint"), ("acme/web", "e2e")].into_iter().enumerate() {
+            let (id, at) = (7_000 + n as u64, now - 60_000 + n as u64);
+            m.insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 700 + n, "repo": repo, "name": name, "workflow": "CI", "state": "done", "conclusion": "success", "at_ms": at, "started_ms": at + 1_000, "ended_ms": at + 30_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": true }).to_string());
+            m.insert(format!("recent:{at:013}:{id}"), String::new());
+            m.insert(format!("runjob:{}:0:{id}", 700 + n), String::new());
+        }
+        m.insert("runs-indexed".into(), String::new());
+        // (The newest jobs' record made again from the index, with these.)
+        m.remove("newest");
+    }
+    let (mut child, link) = dashboard(&home);
+    b.goto(&format!("{link}&p=workflows&setup=standard"));
+    let code = "(document.querySelector('.wf-code .code-lines') || {innerText: ''}).innerText";
+    b.wait(&format!("{} && {code}.includes('  test:')", reads("Any repository")));
+    // acme/app, from its menu: its jobs offered by their key; then its unit tests.
+    b.eval("[...document.querySelectorAll('.set-row')].find(r => r.innerText.startsWith('Repository')).querySelector('summary').click()");
+    b.eval("[...document.querySelectorAll('.menu-pop a')].find(a => a.innerText.trim() === 'acme/app').click()");
+    b.wait(&format!("location.search.includes('repo=acme%2Fapp') && {} && {code}.includes('  test:')", reads("acme/app")));
+    b.eval("[...document.querySelectorAll('.set-row')].find(r => r.innerText.startsWith('Job')).querySelector('summary').click()");
+    let keys = b.eval("[...[...document.querySelectorAll('.set-row')].find(r => r.innerText.startsWith('Job')).querySelectorAll('.menu-pop a')].map(a => a.innerText.trim())");
+    assert_eq!(keys, serde_json::json!(["test", "lint", "unit-tests"]));
+    b.eval("[...document.querySelectorAll('.menu-pop a')].find(a => a.innerText.trim() === 'unit-tests').click()");
+    b.wait(&format!("location.search.includes('job=unit-tests') && {code}.includes('  unit-tests:') && !{code}.includes('  test:')"));
+    assert!(b.text("main").contains("acme/app") && !b.text("main").contains("GitLab CI"));
+    let _ = child.kill();
+}
