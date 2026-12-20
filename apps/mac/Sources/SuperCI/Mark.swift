@@ -50,4 +50,62 @@ enum Mark {
         image.accessibilityDescription = "SuperCI"
         return image
     }
+
+    /// The app's icon, `pixels` square: the mark in white on the dashboard's blue tile (its gradient, top to bottom
+    /// as the dashboard's 160°), on macOS's icon grid (a tile of 824 in 1024, a little shadow under it).
+    static func appIcon(pixels: Int) -> CGImage? {
+        let side = CGFloat(pixels)
+        guard let cg = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let unit = side / 1024
+        let tile = CGRect(x: 100 * unit, y: 100 * unit, width: 824 * unit, height: 824 * unit)
+        let rounded = CGPath(roundedRect: tile, cornerWidth: 185 * unit, cornerHeight: 185 * unit, transform: nil)
+        // (The shadow, drawn with the tile's own shape, then the gradient inside it.)
+        cg.saveGState()
+        cg.setShadow(offset: CGSize(width: 0, height: -10 * unit), blur: 24 * unit, color: CGColor(srgbRed: 0.04, green: 0.2, blue: 0.6, alpha: 0.35))
+        cg.addPath(rounded)
+        cg.setFillColor(CGColor(srgbRed: 0.04, green: 0.36, blue: 1, alpha: 1))
+        cg.fillPath()
+        cg.restoreGState()
+        cg.saveGState()
+        cg.addPath(rounded)
+        cg.clip()
+        let colors = [CGColor(srgbRed: 0.239, green: 0.545, blue: 1, alpha: 1), CGColor(srgbRed: 0.039, green: 0.361, blue: 1, alpha: 1)] as CFArray
+        if let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB), colors: colors, locations: [0, 1]) {
+            cg.drawLinearGradient(gradient, start: CGPoint(x: tile.minX + tile.width * 0.33, y: tile.maxY), end: CGPoint(x: tile.maxX - tile.width * 0.33, y: tile.minY), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+        }
+        cg.restoreGState()
+        // (The mark: 19 of its 24-box units wide, half the tile; its box's y down, the context's up. Its straight lines
+        // show as facets this big: curved through each line's middle, each corner the curve's control.)
+        let scale = tile.width * 0.52 / 19
+        let at = points.map { CGPoint(x: tile.midX + ($0.x - 12) * scale, y: tile.midY - ($0.y - 12) * scale) }
+        let mid = { (a: CGPoint, b: CGPoint) in CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
+        let path = CGMutablePath()
+        path.move(to: mid(at[at.count - 1], at[0]))
+        for i in at.indices { path.addQuadCurve(to: mid(at[i], at[(i + 1) % at.count]), control: at[i]) }
+        path.closeSubpath()
+        cg.addPath(path)
+        cg.setFillColor(CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1))
+        cg.fillPath()
+        return cg.makeImage()
+    }
+
+    /// The icon set `iconutil` makes the app's AppIcon.icns from, written into `folder`: each size macOS asks for, at
+    /// 1× and 2×. Returns the files' names.
+    @discardableResult
+    static func writeIconSet(to folder: URL) throws -> [String] {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var names: [String] = []
+        for size in [16, 32, 128, 256, 512] {
+            for (scale, tail) in [(1, ""), (2, "@2x")] {
+                let name = "icon_\(size)x\(size)\(tail).png"
+                guard let image = appIcon(pixels: size * scale), let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+                    throw CocoaError(.fileWriteUnknown)
+                }
+                try data.write(to: folder.appendingPathComponent(name))
+                names.append(name)
+            }
+        }
+        return names
+    }
 }

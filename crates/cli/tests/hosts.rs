@@ -133,6 +133,8 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     assert!(page.contains("curl -fsSL https://superci.dev/install-host.sh | sh") && page.contains(&format!("superci-host serve --plane={}", served.url)) && page.contains(third["code"].as_str().unwrap()) && page.contains("Linux · x64 · 16 CPU · 64 GB"), "{page}");
     let html = part(&link, "/?p=provider&id=machine&fragment=1").1;
     assert!(html.contains(&format!("href=\"superci://join?plane={}\"", served.url.replace(':', "%3A").replace('/', "%2F"))), "{html}");
+    // (The app itself, downloaded from the latest release, as the install line fetches it.)
+    assert!(html.contains(r#"<a class="button primary sm" href="https://github.com/supercorp-ai/superci/releases/latest/download/SuperCI-mac.zip" download>"#) && page.contains("Download for Mac or in Terminal"), "{page}");
     // A computer waiting: read again soon, so its approval shows without a reload.
     assert!(html.contains(r#"<div data-refresh="3">"#), "{html}");
     assert!(html.contains(r#"<select name="runner" aria-label="Runner"><option>lab</option><option>office</option></select>"#), "{html}");

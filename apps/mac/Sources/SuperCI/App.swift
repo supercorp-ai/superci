@@ -7,6 +7,11 @@ import SwiftUI
 @main
 enum Main {
     static func main() {
+        // (`--write-iconset FOLDER`: the app's icon, for build.sh to make AppIcon.icns from; nothing else.)
+        let args = CommandLine.arguments
+        if let at = args.firstIndex(of: "--write-iconset"), at + 1 < args.count {
+            do { try Mark.writeIconSet(to: URL(fileURLWithPath: args[at + 1])); exit(0) } catch { FileHandle.standardError.write(Data("\(error)\n".utf8)); exit(1) }
+        }
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
