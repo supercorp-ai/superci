@@ -5,15 +5,16 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
 /// An answer the stand-in gives instead of its own: a status and body; bytes written as they are (a head promising
-/// more than follows, say), then the connection closed; the connection closed with no answer; its own, after a wait.
+/// more than follows, say), then the connection closed; the connection closed with no answer; its own, once the test
+/// lets it go (`Held`'s flag set).
 #[derive(Clone)]
-enum Answer { Json(u16, Value), Raw(Vec<u8>), Drop, Slow(u64) }
+enum Answer { Json(u16, Value), Raw(Vec<u8>), Drop, Held(Arc<(Mutex<bool>, Condvar)>) }
 
 /// The control plane (`/cache/t/<call>`), the bucket (`…/o/<object>`, ranges too; `/o/gen/<n>/…` an object of `n`
 /// zero bytes made as it is read), GitHub's results service (`/github/…`) and Vercel's API (`/vercel/…`), on one port.
@@ -70,7 +71,11 @@ impl Stand {
                 Some(Answer::Drop) => return,
                 Some(Answer::Raw(bytes)) => { let _ = s.write_all(&bytes); let _ = s.shutdown(Shutdown::Both); return }
                 Some(Answer::Json(status, v)) => (status, "application/json", v.to_string().into_bytes()),
-                Some(Answer::Slow(ms)) => { std::thread::sleep(Duration::from_millis(ms)); self.own(&method, &path, body, range.as_deref()) }
+                Some(Answer::Held(gate)) => {
+                    let (go, changed) = &*gate;
+                    drop(changed.wait_while(go.lock().unwrap(), |go| !*go).unwrap());
+                    self.own(&method, &path, body, range.as_deref())
+                }
                 None => self.own(&method, &path, body, range.as_deref()),
             };
             let partial = if status == 206 { format!("content-range: bytes {}\r\n", range.as_deref().unwrap_or_default().trim_start_matches("bytes=")) } else { String::new() };
@@ -653,11 +658,27 @@ fn an_upload_says_each_answer_of_the_control_plane_and_the_bucket() {
     stand.calm();
     stand.instead("PUT", "/o/", Answer::Drop, Some(1));
     assert_eq!(put(&begin("e"), b"x"), 201, "asked again");
-    // Blocks faster than the bucket takes them (more than the program stores at once): waited for, all kept.
-    stand.instead("PUT", "/o/", Answer::Slow(150), None);
+    // Blocks faster than the bucket takes them: the program stores 32 of an upload's at once, and a block past them
+    // waits for room (the bucket holds every one until let go); all kept.
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    stand.instead("PUT", "/o/", Answer::Held(gate.clone()), None);
     let many = begin("f");
     let ids: Vec<String> = (0..40).map(|i| format!("{i:04}")).collect();
-    std::thread::scope(|s| for id in &ids { let many = many.clone(); s.spawn(move || assert_eq!(put(&format!("{many}?comp=block&blockid={id}"), id.as_bytes()), 201)); });
+    let stored = || stand.asked.lock().unwrap().iter().filter(|a| a.starts_with("PUT /o/")).count();
+    let before = stored();
+    for id in &ids[..32] { assert_eq!(put(&format!("{many}?comp=block&blockid={id}"), id.as_bytes()), 201) }
+    while stored() < before + 32 { std::thread::sleep(Duration::from_millis(10)) }
+    let answered = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for id in &ids[32..] {
+            let (many, answered) = (many.clone(), &answered);
+            s.spawn(move || { assert_eq!(put(&format!("{many}?comp=block&blockid={id}"), id.as_bytes()), 201); answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst) });
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(answered.load(std::sync::atomic::Ordering::SeqCst), 0, "a block past the 32 being stored was taken");
+        *gate.0.lock().unwrap() = true;
+        gate.1.notify_all();
+    });
     let list: String = ids.iter().map(|i| format!("<Latest>{i}</Latest>")).collect();
     assert_eq!(put(&format!("{many}?comp=blocklist"), format!("<BlockList>{list}</BlockList>").as_bytes()), 201);
     stand.calm();

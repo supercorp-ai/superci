@@ -5194,7 +5194,7 @@ impl<'a> ControlPlane<'a> {
                     // (Nor which job its coming machine is for, given meanwhile (see `started`): a start under way
                     // that finds no room writes its copy, read before, as waiting. It is let go only by a machine
                     // that began a job, or with the record's end.)
-                    if merged.for_job.is_none() && !merged.seen_in_progress && merged.ended_ms.is_none() { merged.for_job = kept.for_job }
+                    if !merged.seen_in_progress && merged.ended_ms.is_none() { merged.for_job = merged.for_job.or(kept.for_job) }
                     merged.rev.set(kept.rev.get() + 1);
                     merged
                 }
