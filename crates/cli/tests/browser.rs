@@ -21277,3 +21277,54 @@ fn a_teammate_joins_a_ci_from_settings_by_signing_in_where_it_runs() {
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&other);
 }
+
+/// The new reads say what they cannot answer: No runs against a control plane from before it lists workflow files (no
+/// count, its button hidden); a job's Tests asked for no job, a job id that is no number, a GitLab job's name that is
+/// none, or a job not among the latest (unavailable, said in its panel); a pasted file past 100,000 characters
+/// (refused, nothing kept); and a workspace signed in nowhere (refused).
+#[test]
+fn the_new_reads_say_what_they_cannot_answer_and_an_older_control_plane_hides_no_runs() {
+    let Some(mut b) = Browser::open(1280, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    let (id, q) = served.github.queue("tests", "superci", served.now_ms());
+    assert!(served.webhook(q) < 300);
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    let (status, idle) = common::part(&link, "/workflows/idle");
+    assert!(status == 200 && serde_json::from_str::<serde_json::Value>(&idle).unwrap()["count"].is_u64(), "{status} {idle}");
+    // A control plane of 0.26.0: no count, and the button stays hidden.
+    *served.aws.old_version.lock().unwrap() = Some("0.26.0".into());
+    let (status, idle) = common::part(&link, "/workflows/idle");
+    assert_eq!((status, serde_json::from_str::<serde_json::Value>(&idle).unwrap()), (200, serde_json::json!({ "count": null })));
+    b.goto(&format!("{link}&p=workflows"));
+    b.wait("document.querySelector('[data-wf-idle]') && document.querySelector('.wf-runs')");
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert_eq!(b.eval("document.querySelector('[data-wf-idle]').hidden"), serde_json::json!(true));
+    *served.aws.old_version.lock().unwrap() = None;
+    // A job's Tests: which job, said; one not among the latest, unavailable; this one, read.
+    for path in ["/job/tests", "/job/tests?id=12a", "/job/tests?id=1&gl=Not_A_Name"] {
+        assert_eq!(common::part(&link, path).0, 400, "{path}");
+    }
+    let (status, none) = common::part(&link, "/job/tests?id=999999999");
+    assert!(status == 200 && none.contains("Test results unavailable"), "{status} {none}");
+    let (status, its) = common::part(&link, &format!("/job/tests?id={id}"));
+    assert!(status == 200 && its.contains(r#"class="t-"#), "{status} {its}");
+    // A pasted file past the most: refused, and the box holds nothing kept.
+    let (status, _, said) = common::post(&link, "/workflows/check", &[("yaml", &"x".repeat(100_001))]);
+    assert!(status == 413 && common::words(&said).contains("at most 100,000 characters"), "{status}");
+    // Past what the dashboard takes at all: refused whole, said so.
+    let (status, _, said) = common::post(&link, "/workflows/check", &[("yaml", &"x".repeat(2_200_000))]);
+    assert!(status == 413 && common::words(&said).contains("longer than this dashboard takes"), "{status}");
+    let _ = child.kill();
+    // Signed in nowhere: refused, not read.
+    let bare = common::temp("bare");
+    std::fs::create_dir_all(bare.join("workspaces/default")).unwrap();
+    std::fs::write(bare.join("workspaces/default/sign-ins.json"), "{}").unwrap();
+    let (mut child, link) = dashboard(&bare);
+    for path in ["/workflows/idle", &format!("/job/tests?id={id}")] {
+        assert!(common::part(&link, path).0 >= 400, "{path}");
+    }
+    let _ = child.kill();
+    for h in [&home, &bare] { let _ = std::fs::remove_dir_all(h); }
+}

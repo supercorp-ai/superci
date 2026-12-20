@@ -423,7 +423,11 @@ fn modal_cores_ask(plane: &str, next: &str) -> String {
 /// A request; `last` is the connect screen's "Last used" cloud (a cookie of its own, only a cloud's name).
 struct Req { method: String, path: String, query: Vec<(String, String)>, cookie: Option<String>, last: Option<String>, body: Vec<u8>, host: String, origin: Option<String>, fetch_site: Option<String> }
 
-fn read_request(stream: &mut TcpStream) -> Option<Req> {
+/// The longest body a request may carry (a pasted workflow file of `CHECKED_MOST` characters, encoded as a form):
+/// one longer is refused whole (`Err`), never read cut short.
+const BODY_MOST: usize = 2 * 1024 * 1024;
+
+fn read_request(stream: &mut TcpStream) -> Option<std::result::Result<Req, ()>> {
     let mut reader = BufReader::new(&*stream);
     let mut line = String::new();
     reader.read_line(&mut line).ok()?;
@@ -447,14 +451,16 @@ fn read_request(stream: &mut TcpStream) -> Option<Req> {
             _ => {}
         }
     }
-    let mut body = vec![0u8; length.min(64 * 1024)];
+    // (Read and let go, up to 16 MB, so the sender is done sending and reads the refusal.)
+    if length > BODY_MOST { let _ = std::io::copy(&mut (&mut reader).take(length.min(16 << 20) as u64), &mut std::io::sink()); return Some(Err(())) }
+    let mut body = vec![0u8; length];
     reader.read_exact(&mut body).ok()?;
     let url = url::Url::parse(&format!("http://local{target}")).ok()?;
     // This dashboard's own cookie: named for its port, since a browser keeps cookies per computer name and not per
     // port (two dashboards would take each other's).
     let name = format!("{}=", key_cookie(&host));
     let cookie = cookies.split(';').map(str::trim).find_map(|c| c.strip_prefix(name.as_str())).map(str::to_string);
-    Some(Req { method, path: url.path().to_string(), query: url.query_pairs().into_owned().collect(), cookie, last, body, host, origin, fetch_site })
+    Some(Ok(Req { method, path: url.path().to_string(), query: url.query_pairs().into_owned().collect(), cookie, last, body, host, origin, fetch_site }))
 }
 
 /// The name of the cookie that holds a dashboard's key: `superci_local` on the usual port, with the port after it
@@ -2407,8 +2413,11 @@ impl Dashboard {
                 let hub = hub.clone();
                 std::thread::spawn(move || {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                    let Some(req) = read_request(&mut stream) else { return };
-                    write_response(&mut stream, &respond(&hub, &req));
+                    match read_request(&mut stream) {
+                        Some(Ok(req)) => write_response(&mut stream, &respond(&hub, &req)),
+                        Some(Err(())) => write_response(&mut stream, &message(413, "Too long to send", "What was sent is longer than this dashboard takes (2 MB). Nothing has changed.")),
+                        None => {}
+                    }
                 });
             }));
         });
@@ -13721,7 +13730,7 @@ mod rest_tests {
         std::thread::spawn(move || listener.incoming().flatten().for_each(|mut s| {
             let answer = answer.clone();
             std::thread::spawn(move || {
-                let Some(req) = read_request(&mut s) else { return };
+                let Some(Ok(req)) = read_request(&mut s) else { return };
                 let (status, body) = answer(&req.method, &req.path, &String::from_utf8_lossy(&req.body));
                 write_response(&mut s, &Response::new(status, "application/json", body));
             });
@@ -13768,9 +13777,11 @@ mod rest_tests {
             client.write_all(bytes).unwrap();
             client.shutdown(std::net::Shutdown::Write).unwrap();
             let (mut s, _) = listener.accept().unwrap();
-            read_request(&mut s).map(|r| r.path)
+            read_request(&mut s).map(|r| r.map_or_else(|()| "too long".to_string(), |r| r.path))
         };
         assert_eq!(read(b"GET /x HTTP/1.1\r\nHost: localhost\r\n\r\n").as_deref(), Some("/x"));
+        // A body longer than is taken: refused whole, not read cut short.
+        assert_eq!(read(b"POST /x HTTP/1.1\r\ncontent-length: 2097153\r\n\r\nabc").as_deref(), Some("too long"));
         for (what, bytes) in [("nothing", &b""[..]), ("no target", b"GET\r\n"), ("not text", b"\xff\xfe /x\r\n\r\n"), ("a header not text", b"GET /x HTTP/1.1\r\n\xff\xfe\r\n\r\n"),
             ("a header without a colon", b"GET /x HTTP/1.1\r\nnonsense\r\n\r\n"), ("a length that is no number", b"POST /x HTTP/1.1\r\ncontent-length: many\r\n\r\n"),
             ("a body shorter than said", b"POST /x HTTP/1.1\r\ncontent-length: 10\r\n\r\nabc"), ("no address", b"GET :99999 HTTP/1.1\r\n\r\n")] {
