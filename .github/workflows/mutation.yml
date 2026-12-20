@@ -7,6 +7,9 @@ name: Mutation testing
 # as they run; then the mutants are dealt by supercov into shares, a GitHub x64 runner each, and their verdicts
 # gathered into one account. A mutant that survives and is not in supercov.accepted.json is listed for review.
 on:
+  # (This branch only: a run started by pushing it, since a workflow started by hand must be on main.)
+  push:
+    branches: [mutation-run]
   workflow_dispatch:
     inputs:
       mutants:
@@ -57,7 +60,7 @@ jobs:
       - id: plan
         env:
           FILES: ${{ inputs.files }}
-          MUTANTS: ${{ inputs.mutants }}
+          MUTANTS: ${{ inputs.mutants || 'changed' }}
         shell: bash
         run: |
           set -- --plan --json --plan-shards 96
@@ -107,7 +110,7 @@ jobs:
       - name: Test share ${{ matrix.shard }}
         env:
           FILES: ${{ inputs.files }}
-          MUTANTS: ${{ inputs.mutants }}
+          MUTANTS: ${{ inputs.mutants || 'changed' }}
           SHARD: ${{ matrix.shard }}
         shell: bash
         run: |
