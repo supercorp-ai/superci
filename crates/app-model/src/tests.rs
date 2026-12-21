@@ -30,6 +30,14 @@ fn github_defaults_respect_shared_limits_and_explicit_caps() {
     assert_eq!(s.capacity(Some(29)).github_jobs(false), 0);
     s.cpus = 3;
     assert_eq!(s.capacity(Some(151)).github_jobs(true), 0);
+    // (Exactly GitHub's size is enough.)
+    s.cpus = 4;
+    assert!(s.capacity(Some(151)).github_jobs(true) > 0);
+    // A service rolled back before shared limits: as many jobs as its CPUs, then its memory, hold.
+    let by_cpus = settings(10, 4, 8, Resources { cpus: 8, memory_gb: 32 }, 1000);
+    assert!(has(&by_cpus, "--jobs=2"), "{:?}", by_cpus.flags());
+    let by_memory = settings(10, 2, 8, Resources { cpus: 16, memory_gb: 16 }, 1000);
+    assert!(has(&by_memory, "--jobs=2"), "{:?}", by_memory.flags());
 }
 
 #[test]
@@ -605,7 +613,7 @@ fn pages_tones_and_looks_have_one_name_each() {
 }
 
 /// A stand-in superci-host: says what it was asked in `asked`, and answers as the real one does; `join` writes its code,
-/// waits `join_s` and joins (or is refused, with `refuse` in its folder).
+/// waits `join_s` and joins (or is refused, with `refuse` in its folder; no code said yet, with `no-code`).
 #[cfg(unix)]
 fn stand_in(dir: &Path, folder: &Path, version: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
@@ -621,7 +629,7 @@ case "$1" in
     delete) rm -f "{d}/service.json"; echo Stopped;;
   esac;;
   delete) rm -f "{f}/host.json"; echo "This computer is out of the CI.";;
-  join) printf '{{"state":"joining","plane":"https://ci.example","code":"WXYZ-1234","at_ms":%s000}}' "$(date +%s)" > "{f}/joining.json"
+  join) [ -f "{d}/no-code" ] || printf '{{"state":"joining","plane":"https://ci.example","code":"WXYZ-1234","at_ms":%s000}}' "$(date +%s)" > "{f}/joining.json"
         sleep "$(cat "{d}/join_s" 2>/dev/null || echo 0)"
         [ -f "{d}/refuse" ] && {{ echo "Asking..."; echo "The control plane refused: expired."; exit 1; }}
         rm -f "{f}/joining.json"; echo '{{"joins":[]}}' > "{f}/host.json";;
@@ -780,6 +788,17 @@ fn pairing_says_its_code_until_approved_then_serves_or_says_why_not() {
     assert_eq!(p["state"], "waiting");
     assert!((590..=600).contains(&p["left_s"].as_u64().unwrap()), "{p}");
     assert!(asked(&dir).contains("join --plane=https://ci.example --name=box"));
+    let _ = call(&a, json!({ "op": "cancel_pair" }));
+    // (No code yet: all its time left.)
+    let _ = std::fs::remove_file(folder.join("joining.json"));
+    std::fs::write(dir.join("no-code"), "").unwrap();
+    std::fs::write(dir.join("join_s"), "30").unwrap();
+    call(&a, json!({ "op": "pair", "plane": "https://ci.example", "name": "box" }));
+    assert_eq!(until("waiting"), json!({ "state": "waiting", "code": "…", "left_s": 600 }));
+    let _ = call(&a, json!({ "op": "cancel_pair" }));
+    std::fs::remove_file(dir.join("no-code")).unwrap();
+    std::fs::write(dir.join("join_s"), "1").unwrap();
+    call(&a, json!({ "op": "pair", "plane": "https://ci.example", "name": "box" }));
     assert_eq!(until("paired"), json!({ "state": "paired" }));
     assert!(folder.join("host.json").exists() && asked(&dir).contains("service create"));
     // (How it ended stays said until the next.)
@@ -826,6 +845,16 @@ fn the_app_runs_its_own_copy_of_the_host_it_brings_and_finds_its_folders_as_wind
     assert_eq!(a.host.program(), Some(copy.clone()));
     assert!(copy.is_file());
     assert_eq!(a.host.run(&["--version"]), (true, "superci-host 0.27.0".into()));
+    let made = |version: &str| { let d = temp("api-copy-other"); std::fs::rename(stand_in(&d, &d.join("folder"), version), &copy).unwrap(); };
+    let runs = || a.host.run(&["--version"]).1;
+    made("0.28.0");
+    assert_eq!(runs(), "superci-host 0.28.0");
+    made("0.26.0");
+    assert_eq!(runs(), "superci-host 0.27.0");
+    made("0.26.0");
+    std::fs::create_dir_all(dir.join("me/.superci/host")).unwrap();
+    std::fs::write(dir.join("me/.superci/host/host.json"), r#"{"joins":[{"plane":"https://ci.example","host":"h","runner":"r","key":"k"}]}"#).unwrap();
+    assert_eq!(runs(), "superci-host 0.26.0");
     // Given one: that one as it is; SUPERCI_HOME: that folder; no APPDATA: the roaming folder in the person's.
     let env = |k: &str| match k { "USERPROFILE" => Some("/u".into()), "SUPERCI_HOME" => Some("/s".into()), "SUPERCI_HOST_PROGRAM" => Some("/p/host.exe".into()), _ => None };
     let b = api::App::windows(env, &dir.join("nowhere"), "box", Resources { cpus: 2, memory_gb: 4 }, "0.27.0");
@@ -948,6 +977,26 @@ fn the_host_follows_a_command_line_service_and_a_pause_made_only_to_quit() {
     let s = Settings::load(&a.host.kept(), Resources { cpus: 8, memory_gb: 32 });
     assert_eq!(a.host.serve(&s), (true, "Serving".into()));
     assert!(asked(&dir).lines().last().unwrap().starts_with("service create") && !asked(&dir).contains("--by-app"), "{}", asked(&dir));
+    // The app's own: served as the app's.
+    std::fs::write(dir.join("service.json"), r#"{"service":true,"by_app":true}"#).unwrap();
+    assert_eq!(a.host.serve(&s), (true, "Serving".into()));
+    assert!(asked(&dir).lines().last().unwrap().ends_with("--by-app"), "{}", asked(&dir));
+    // A pause of the person's own: kept as it opens. A command line's service, taken as the app's once already: left so.
+    std::fs::write(dir.join("service.json"), r#"{"service":true,"by_app":false}"#).unwrap();
+    std::fs::write(folder.join("paused"), "").unwrap();
+    let mut k = a.host.kept();
+    k.adopted = Some(true);
+    k.write(&a.host.kept_file).unwrap();
+    let before = asked(&dir).matches("service create").count();
+    assert_eq!(a.host.opened(Resources { cpus: 8, memory_gb: 32 }), None);
+    assert!(folder.join("paused").exists() && asked(&dir).matches("service create").count() == before, "{}", asked(&dir));
+    // (Not yet taken: taken now, once.)
+    let mut k = a.host.kept();
+    k.adopted = Some(false);
+    k.write(&a.host.kept_file).unwrap();
+    assert_eq!(a.host.opened(Resources { cpus: 8, memory_gb: 32 }), None);
+    assert_eq!(asked(&dir).matches("service create").count(), before + 1);
+    std::fs::remove_file(folder.join("paused")).unwrap();
     // A pause made only to quit, left by an app that ended: taken back as it opens; a serve that fails: said.
     let mut k = a.host.kept();
     k.paused_to_quit = Some(true);
@@ -980,6 +1029,10 @@ fn links_numbers_clocks_and_repositories_are_read_only_when_whole() {
         assert!(recent::RecentJob::parse(Path::new("a.log"), &format!("{bad}: Running job: build\n")).is_none(), "{bad}");
     }
     assert!(recent::RecentJob::parse(Path::new("a.log"), "").is_none());
+    // (The last second of a day read, a leap second's too; none past it.)
+    let at = |start: &str| recent::RecentJob::parse(Path::new("a.log"), &format!("{start}: Running job: build\n2027-01-01 00:00:01Z: Job build completed with result: Succeeded\n")).and_then(|j| j.seconds);
+    assert_eq!((at("2026-12-31 23:59:59Z"), at("2026-12-31 23:59:60Z")), (Some(2), Some(1)));
+    for past in ["2026-12-31 24:00:00Z", "2026-12-31 23:60:00Z", "2026-12-31 23:59:61Z"] { assert_eq!(at(past), None, "{past}") }
 }
 
 #[test]
