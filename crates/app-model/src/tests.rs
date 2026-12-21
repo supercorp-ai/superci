@@ -707,6 +707,10 @@ fn the_windows_app_asks_its_native_library_in_json_and_the_host_follows() {
     std::fs::write(&a.host.superci, "").unwrap();
     assert!(call(&a, json!({ "op": "update_now" }))["error"].is_string());
     std::fs::remove_file(&a.host.superci).unwrap();
+    // (Its folder there, its file not writable: a folder in its place.)
+    std::fs::create_dir_all(a.host.superci.join("app-update-once")).unwrap();
+    assert!(call(&a, json!({ "op": "update_now" }))["error"].is_string());
+    std::fs::remove_dir_all(&a.host.superci).unwrap();
     std::fs::create_dir_all(&folder).unwrap();
     // Leaving: every CI.
     assert_eq!(call(&a, json!({ "op": "leave" })), json!({ "ok": true, "said": "This computer is out of the CI." }));

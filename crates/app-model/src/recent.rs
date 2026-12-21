@@ -27,10 +27,11 @@ pub struct RecentJob {
     is_private: bool,
 }
 
-/// "2026-12-12 04:12:10Z" in seconds since 1970.
-fn clock(s: &str) -> Option<i64> {
+/// A line's first 20 characters, "2026-12-12 04:12:10Z", in seconds since 1970.
+fn clock(line: &str) -> Option<i64> {
+    let s = line.get(..20)?;
     let b = s.as_bytes();
-    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b' ' || b[13] != b':' || b[16] != b':' || b[19] != b'Z' { return None }
+    if b[4] != b'-' || b[7] != b'-' || b[10] != b' ' || b[13] != b':' || b[16] != b':' || b[19] != b'Z' { return None }
     let n = |r: std::ops::Range<usize>| s.get(r).filter(|d| d.bytes().all(|c| c.is_ascii_digit())).and_then(|d| d.parse::<i64>().ok());
     let (y, mo, d, h, mi, se) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
     if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || se > 60 { return None }
@@ -83,7 +84,7 @@ impl RecentJob {
         }
         let (mut assigned, mut elapsed, mut outcome): (Option<(String, i64)>, Option<u64>, Outcome) = (None, None, Outcome::Unknown);
         for line in &lines {
-            let Some(time) = line.get(..20).and_then(clock) else { continue };
+            let Some(time) = clock(line) else { continue };
             let Some(message) = line.get(20..).and_then(|m| m.strip_prefix(": ")) else { continue };
             match &assigned {
                 None => if let Some(t) = message.strip_prefix("Running job: ").filter(|t| !t.is_empty()) { assigned = Some((t.to_string(), time)) },

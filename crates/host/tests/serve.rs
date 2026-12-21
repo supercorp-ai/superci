@@ -2023,11 +2023,12 @@ fn the_modules_a_windows_vms_network_needs_are_kept_apart_and_put_in_its_initram
         files.extend(link.iter().map(|(m, b)| (format!("./usr/lib/modules/9.9-test/kernel/net/vmw_vsock/{m}"), *b)));
         deb(&files.iter().map(|(p, b)| (p.as_str(), *b)).collect::<Vec<_>>())
     };
-    let disk = |m: &Vec<u8>, folder: &std::path::Path| {
+    let disk_with = |m: &Vec<u8>, folder: &std::path::Path, more: &[(&str, &str)]| {
         let ubuntu = ubuntu_of(same(&k), same(m));
-        let envs: Vec<(&str, &str)> = [("SUPERCI_HOST_REGISTRY", reg.as_str()), ("SUPERCI_HOST_FREE", free.as_str()), ("SUPERCI_HOST_LINK", "1")].into_iter().chain(ubuntu.iter().map(|(k, v)| (*k, v.as_str()))).collect();
+        let envs: Vec<(&str, &str)> = [("SUPERCI_HOST_REGISTRY", reg.as_str()), ("SUPERCI_HOST_FREE", free.as_str()), ("SUPERCI_HOST_LINK", "1")].into_iter().chain(ubuntu.iter().map(|(k, v)| (*k, v.as_str()))).chain(more.iter().copied()).collect();
         ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs)
     };
+    let disk = |m: &Vec<u8>, folder: &std::path::Path| disk_with(m, folder, &[]);
     let m = modules(&[("vsock.ko.zst", b"vsock"), ("hv_sock.ko.zst", b"hv_sock")]);
     let folder = temp("kernel-link");
     let (_, said) = disk(&m, &folder);
@@ -2045,6 +2046,13 @@ fn the_modules_a_windows_vms_network_needs_are_kept_apart_and_put_in_its_initram
     std::fs::remove_file(kernel.join("modules/link/hv_sock.ko.zst")).unwrap();
     let (_, said) = disk(&m, &folder);
     assert!(!said.contains("Getting GitHub's kernel") && kernel.join("modules/link/hv_sock.ko.zst").is_file(), "{said}");
+    // A link module that cannot be read as the initramfs is made: said, no disk.
+    let steps = folder.join("steps");
+    let _ = disk_with(&m, &folder, &[("SUPERCI_HOST_FAULTS", steps.to_str().unwrap())]);
+    let listed = std::fs::read_to_string(&steps).unwrap();
+    let read = listed.lines().find(|l| l.starts_with("crates/host/src/vm.rs:") && std::fs::read_to_string("src/vm.rs").unwrap().lines().nth(l.split(':').nth(1).unwrap().parse::<usize>().unwrap() - 1).unwrap().contains("modules/link/")).expect("the link modules' read, as a step");
+    let (_, said) = disk_with(&m, &folder, &[("SUPERCI_HOST_FAULT", read)]);
+    assert!(said.contains(&format!("{read} failed, as the test asked")) && said.contains("the image's disk was not made"), "{said}");
     // A package without one of them: refused, nothing kept.
     let folder = temp("kernel-link-not");
     let (code, said) = disk(&modules(&[("vsock.ko.zst", b"vsock")]), &folder);
