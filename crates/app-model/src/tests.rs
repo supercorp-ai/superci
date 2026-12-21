@@ -520,3 +520,86 @@ fn the_state_is_said_as_on_a_mac() {
     assert_eq!([Look::Out, Look::Joining, Look::Idle, Look::Running, Look::Paused, Look::Attention].map(Look::icon),
         ["dev.superci.SuperCI-out-symbolic", "dev.superci.SuperCI-joining-symbolic", "dev.superci.SuperCI-idle-symbolic", "dev.superci.SuperCI-running-symbolic", "dev.superci.SuperCI-paused-symbolic", "dev.superci.SuperCI-attention-symbolic"]);
 }
+
+#[test]
+fn the_pages_say_where_the_computer_stands_what_to_do_first_and_its_jobs() {
+    use view::{view, Seen};
+    fn seen<'a>(joined: bool, joining: Option<&'a Joining>, status: Option<&'a Status>, fresh: bool, paused: bool, quitting: bool) -> Seen<'a> {
+        Seen { computer: "build-box", machine: Resources { cpus: 8, memory_gb: 32 }, joined, joining, status, fresh, paused, quitting, recent: &[], now_ms: 1_000_000 }
+    }
+    // Not paired: pair first; a code waiting, said with where it is approved.
+    let v = view(&seen(false, None, None, false, false, false));
+    assert_eq!((v.computer.as_str(), v.machine.as_str(), v.state.as_str(), v.tone, v.look, v.primary, v.count), ("build-box", "8 cores · 32 GB RAM", "Not paired", "neutral", "out", "pair", 0));
+    assert!(v.pairing.is_none() && v.issues.is_empty() && v.jobs.is_empty() && v.allocated.is_empty() && v.cis.is_empty() && v.recent.is_empty());
+    assert_eq!(v.no_jobs, "No jobs running");
+    let j: Joining = serde_json::from_str(r#"{"state":"waiting","code":"ABCD-EFGH"}"#).unwrap();
+    let v = view(&seen(false, Some(&j), None, false, false, false));
+    assert_eq!((v.state.as_str(), v.look), ("Waiting for approval", "joining"));
+    assert_eq!(v.pairing.unwrap(), view::Pairing { code: "ABCD-EFGH".into(), hint: "Approve on your dashboard: Providers → Your computers, or superci hosts approve.".into() });
+    let no_code: Joining = serde_json::from_str(r#"{"state":"waiting"}"#).unwrap();
+    assert_eq!(view(&seen(false, Some(&no_code), None, false, false, false)).pairing.unwrap().code, "…");
+    // Joined, its host stopped: start it.
+    let on = status("on", 2, &[], r#"[{"name":"j1","os":"linux","cpu":4,"memory_mb":8192,"repo":"acme/app","title":"build (1)","started_ms":940000},{"name":"j2","os":"linux","cpu":2,"memory_mb":4096}]"#);
+    let v = view(&seen(true, None, Some(&on), false, false, false));
+    assert_eq!((v.state.as_str(), v.tone, v.primary, v.count), ("Host stopped", "warn", "start", 0));
+    assert!(v.jobs.is_empty() && v.allocated.is_empty());
+    // Running: pause; its jobs, each with its repository, size and time; what it keeps for jobs.
+    let v = view(&seen(true, None, Some(&on), true, false, false));
+    assert_eq!((v.state.as_str(), v.tone, v.look, v.primary, v.count), ("Running", "good", "running", "pause", 2));
+    assert_eq!(v.jobs, [view::Row { title: "build (1)".into(), detail: "acme/app · 4 CPUs · 8 GB · for 1m 00s".into() }, view::Row { title: "j2".into(), detail: "2 CPUs · 4 GB".into() }]);
+    assert_eq!(v.allocated.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Jobs now", "For jobs"]);
+    assert_eq!(v.allocated[1].detail, "12 cores · 16 GB memory");
+    // Paused: resume; quitting: keep running.
+    assert_eq!(view(&seen(true, None, Some(&on), true, true, false)).primary, "resume");
+    let v = view(&seen(true, None, Some(&on), true, false, true));
+    assert_eq!((v.primary, v.state.as_str()), ("keep-running", "Quitting after 2 jobs"));
+    // Something to look at: said, with the page that fixes it and the free disk.
+    let mut full = status("on", 0, &["No jobs: this computer has 3 GB free on its disk, and a job needs 20 GB."], "[]");
+    full.room.as_mut().unwrap().free_disk_gb = Some(3);
+    let v = view(&seen(true, None, Some(&full), true, false, false));
+    assert_eq!((v.state.as_str(), v.look, v.no_jobs.as_str()), ("Can't take jobs", "attention", "No room for a job now"));
+    assert_eq!(v.issues.len(), 1);
+    assert_eq!(v.issues[0].fixes.iter().map(|f| (f.page, f.label.as_str())).collect::<Vec<_>>(), Issue::of(&full.room.as_ref().unwrap().notes.as_ref().unwrap()[0], Some(3)).fixes.into_iter().map(|p| (view::page_name(p), p.fixing("computer"))).collect::<Vec<_>>().iter().map(|(a, b)| (*a, b.as_str())).collect::<Vec<_>>());
+    assert!(v.allocated[1].detail.ends_with(" · 3 GB disk free"), "{}", v.allocated[1].detail);
+    // Its CIs, as its status says them.
+    let mut joined = status("on", 1, &[], "[]");
+    joined.joins = Some(vec![Ci { plane: "https://ci.example".into(), host: "h1".into(), runner: "computers".into(), state: "on".into() }]);
+    let v = view(&seen(true, None, Some(&joined), true, false, false));
+    assert_eq!((v.cis.len(), v.no_jobs.as_str(), v.look), (1, "Idle · waiting for a compatible job", "idle"));
+}
+
+#[test]
+fn recent_jobs_say_their_outcome_when_how_long_where_and_cost() {
+    use view::{view, Seen};
+    let passed = job("SuperCI allocation 4 16384 20\n2026-12-12 04:12:10Z: Running job: build\nSuperCI run acme/tools 42 VGVzdA==\n2026-12-12 04:14:15Z: Job build completed with result: Succeeded\n").unwrap();
+    let unknown = job("2026-12-12 04:12:10Z: Running job: lint\n").unwrap();
+    let mut failed = unknown.clone();
+    failed.result = Outcome::Failed;
+    let mut cancelled = unknown.clone();
+    cancelled.result = Outcome::Cancelled;
+    let recent = [passed.clone(), unknown, failed, cancelled];
+    let v = view(&Seen { computer: "c", machine: Resources { cpus: 1, memory_gb: 1 }, joined: true, joining: None, status: None, fresh: false, paused: false, quitting: false, recent: &recent, now_ms: 1_797_048_730_000 + 3_600_000 });
+    assert_eq!(v.recent.iter().map(|r| r.outcome).collect::<Vec<_>>(), ["passed", "unknown", "failed", "cancelled"]);
+    assert_eq!(v.recent[0].name, "build");
+    assert!(v.recent[0].detail.starts_with(&format!("Passed · {} · 2m 05s · acme/tools · Test", recent::ago(3600))), "{}", v.recent[0].detail);
+    assert_eq!(v.recent[0].log, LOG);
+    assert_eq!((v.recent[0].run.clone(), v.recent[0].allocation.clone()), (passed.run.clone(), passed.allocation.clone()));
+    assert_eq!(v.recent[1].detail, format!("{} · {}", Outcome::Unknown.word(), recent::ago(3600)));
+    // (A private job of GitHub's private size: what it would cost there.)
+    let mut private = passed.clone();
+    if let Some(e) = private.github_estimate() { assert!(view(&Seen { recent: std::slice::from_ref(&private), computer: "c", machine: Resources { cpus: 1, memory_gb: 1 }, joined: true, joining: None, status: None, fresh: false, paused: false, quitting: false, now_ms: 0 }).recent[0].detail.ends_with(&format!("${e:.3} on GitHub"))) }
+    private.seconds = None;
+    assert!(!view(&Seen { recent: std::slice::from_ref(&private), computer: "c", machine: Resources { cpus: 1, memory_gb: 1 }, joined: true, joining: None, status: None, fresh: false, paused: false, quitting: false, now_ms: 0 }).recent[0].detail.contains("2m 05s"));
+}
+
+#[test]
+fn pages_tones_and_looks_have_one_name_each() {
+    use standing::{Look, Tone};
+    use view::{look_name, page_name, tone_name};
+    let pages = [Page::ThisComputer, Page::Recent, Page::Resources, Page::Images, Page::Workspaces, Page::General].map(page_name);
+    assert_eq!(pages, ["this", "recent", "resources", "images", "workspaces", "general"]);
+    assert_eq!([Tone::Neutral, Tone::Good, Tone::Warn].map(tone_name), ["neutral", "good", "warn"]);
+    assert_eq!([Look::Out, Look::Joining, Look::Idle, Look::Running, Look::Paused, Look::Attention].map(look_name), ["out", "joining", "idle", "running", "paused", "attention"]);
+    // (Each look's name is its icon's.)
+    for l in [Look::Out, Look::Joining, Look::Idle, Look::Running, Look::Paused, Look::Attention] { assert_eq!(l.icon(), format!("dev.superci.SuperCI-{}-symbolic", look_name(l))) }
+}

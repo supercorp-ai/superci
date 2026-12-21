@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub mod lifecycle;
 pub mod recent;
 pub mod standing;
+pub mod view;
 pub use lifecycle::{HostService, Launch, Quit};
 pub use recent::{Outcome, RecentJob};
 pub use standing::{Look, Now, Tone};

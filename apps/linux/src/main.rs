@@ -31,6 +31,9 @@ impl Seen {
     fn running(&self) -> usize { if self.fresh { self.status.as_ref().and_then(|s| s.running.as_ref()).map_or(0, Vec::len) } else { 0 } }
 }
 
+/// What one of the app's actions does.
+type Action = Box<dyn Fn(&Rc<App>)>;
+
 struct App {
     app: adw::Application,
     window: adw::ApplicationWindow,
@@ -204,7 +207,7 @@ impl App {
     fn say(&self, text: &str) { self.toast.add_toast(adw::Toast::builder().title(glib::markup_escape_text(text)).timeout(6).build()) }
 
     fn actions(self: &Rc<Self>) {
-        let act = |name: &str, f: Box<dyn Fn(&Rc<App>)>| {
+        let act = |name: &str, f: Action| {
             let a = gio::SimpleAction::new(name, None);
             let me = Rc::downgrade(self);
             a.connect_activate(move |_, _| if let Some(m) = me.upgrade() { f(&m) });
