@@ -12527,7 +12527,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_waiting_for_a_machine_kept_for_another_stays_waiting_when_its_own_ends_while_that_one_is_queued,
         a_busy_days_record_stays_small_and_says_its_median_wait_within_five_percent,
         a_median_wait_of_a_few_milliseconds_is_within_five_percent_too,
-        an_older_days_listed_waits_are_kept_as_steps_when_it_is_next_written
+        an_older_days_listed_waits_are_kept_as_steps_when_it_is_next_written,
+        a_control_plane_put_back_reads_an_hours_median_fastest_and_slowest_as_this_one_says_them
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
@@ -13541,6 +13542,29 @@ fn a_median_wait_of_a_few_milliseconds_is_within_five_percent_too() {
     }
 }
 
+/// A day's record lists its waits as a control plane put back reads them (`waits`, sorted, its middle one the median):
+/// one or two jobs' exactly, more as their fastest, median and slowest, so it says the same fastest and slowest and a
+/// median within 5%. Read again here, that list adds nothing to the steps.
+#[test]
+fn a_control_plane_put_back_reads_an_hours_median_fastest_and_slowest_as_this_one_says_them() {
+    use superci_core::plane::Hour;
+    let older = |waits: &[u64]| { let mut w = waits.to_vec(); w.sort(); (w.get(w.len() / 2).copied(), w.first().copied(), w.last().copied()) };
+    for waits in [vec![], vec![7], vec![40, 9], vec![0, 20, 100], (0..3000u64).map(|i| 15_000 + i).collect()] {
+        let mut h = Hour::default();
+        waits.iter().for_each(|w| h.wait(*w));
+        h.list_for_older();
+        let (median, fastest, slowest) = older(&h.waits);
+        assert_eq!((fastest, slowest), (h.wait_fastest_ms, h.wait_slowest_ms), "{waits:?}: {:?}", h.waits);
+        assert!(median.zip(h.wait_median_ms()).map_or(median == h.wait_median_ms(), |(o, m)| o.abs_diff(m) as f64 <= m as f64 * 0.05 + 0.5), "{waits:?}: {:?}", h.waits);
+        assert!(h.waits.len() <= 3, "{:?}", h.waits);
+        let read: Hour = serde_json::from_str(&serde_json::to_string(&h).unwrap()).unwrap();
+        let mut sum = Hour::default();
+        sum.add(&read);
+        sum.add(&read);
+        assert_eq!(sum.wait_steps.values().sum::<u64>(), 2 * waits.len() as u64, "{waits:?}");
+    }
+}
+
 /// A day's record an older control plane wrote, with every job's wait listed, is rewritten as steps when a job's
 /// cost next changes it: no wait lost, and the record shrinks.
 #[test]
@@ -13563,7 +13587,9 @@ fn an_older_days_listed_waits_are_kept_as_steps_when_it_is_next_written() {
     let after = p.mem.0.borrow()[&superci_core::plane::day_key(n)].clone();
     let day: superci_core::plane::Day = serde_json::from_str(&after).unwrap();
     let h = &day.hours[other as usize];
-    assert!(!after.contains("\"waits\"") && after.len() * 5 < before.len(), "{} {}", after.len(), before.len());
+    assert!(after.len() * 5 < before.len(), "{} {}", after.len(), before.len());
     assert_eq!((h.jobs, h.wait_steps.values().sum::<u64>(), h.wait_fastest_ms, h.wait_slowest_ms), (3000, 3000, Some(15_000), Some(17_999)));
+    // (As a control plane put back reads it: the fastest, median and slowest, not 3,000 waits.)
+    assert_eq!(h.waits, vec![15_000, h.wait_median_ms().unwrap(), 17_999]);
     assert!(h.wait_median_ms().is_some_and(|m| m.abs_diff(16_500) <= 825), "{h:?}");
 }

@@ -754,11 +754,13 @@ pub struct Hour {
     #[serde(default)] pub runs: u64,
     #[serde(default)] pub jobs: u64, #[serde(default)] pub ran: u64, #[serde(default)] pub not_ran: u64, #[serde(default)] pub ms: u64,
     #[serde(default)] pub billed: u64, #[serde(default)] pub usd: f64, #[serde(default)] pub host_usd: f64,
-    /// Each job's wait, one number a job, as an older control plane keeps it: read, and kept as `wait_steps` once
-    /// added (`add`) or settled (`settle`). (A day's record that kept every wait grew with every job, and each change
-    /// of a job's cost rewrites it whole: past 100 KB, a busy day's rewrites took more than DynamoDB writes to one item
-    /// a second, and the record would stop being written at DynamoDB's 400 KB.)
-    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub waits: Vec<u64>,
+    /// Waits as an older control plane reads them. With no `wait_steps`, each job's wait, one number a job, as an
+    /// older control plane keeps it: kept as `wait_steps` once added (`add`) or settled (`settle`). With `wait_steps`,
+    /// the fastest, median and slowest of them (`list_for_older`), so that a control plane put back reads the hour's
+    /// waits as this one does; this one reads them from `wait_steps` alone. (A day's record that kept every wait grew
+    /// with every job, and each change of a job's cost rewrites it whole: past 100 KB, a busy day's rewrites took more
+    /// than DynamoDB writes to one item a second, and the record would stop being written at DynamoDB's 400 KB.)
+    #[serde(default)] pub waits: Vec<u64>,
     /// How many jobs waited about so long, by step (see `wait_step`): a few hundred bytes an hour, however many jobs.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")] pub wait_steps: std::collections::BTreeMap<u16, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub wait_fastest_ms: Option<u64>,
@@ -789,7 +791,7 @@ impl Hour {
         for (step, n) in &o.wait_steps { *self.wait_steps.entry(*step).or_insert(0) += n }
         self.wait_fastest_ms = [self.wait_fastest_ms, o.wait_fastest_ms].into_iter().flatten().min();
         self.wait_slowest_ms = [self.wait_slowest_ms, o.wait_slowest_ms].into_iter().flatten().max();
-        for w in &o.waits { self.wait(*w) }
+        if o.wait_steps.is_empty() { for w in &o.waits { self.wait(*w) } }
     }
 
     /// Counts one job's wait for a machine.
@@ -799,8 +801,26 @@ impl Hour {
         self.wait_slowest_ms = Some(self.wait_slowest_ms.map_or(ms, |s| s.max(ms)));
     }
 
-    /// Keeps the waits an older control plane listed (`waits`) as steps.
-    pub fn settle(&mut self) { for w in std::mem::take(&mut self.waits) { self.wait(w) } }
+    /// Keeps the waits an older control plane listed (`waits`) as steps; with steps already, `waits` is what
+    /// `list_for_older` listed from them, and is let go.
+    pub fn settle(&mut self) {
+        let listed = std::mem::take(&mut self.waits);
+        if self.wait_steps.is_empty() { for w in listed { self.wait(w) } }
+    }
+
+    /// Lists the waits as an older control plane reads them (`waits`): one job's or two jobs' exactly, and the fastest,
+    /// median and slowest of more, so that its median, fastest and slowest are this one's.
+    pub fn list_for_older(&mut self) {
+        self.settle();
+        let n: u64 = self.wait_steps.values().sum();
+        let (Some(fastest), Some(slowest)) = (self.wait_fastest_ms, self.wait_slowest_ms) else { return };
+        self.waits = match n {
+            0 => vec![],
+            1 => vec![fastest],
+            2 => vec![fastest, slowest],
+            _ => vec![fastest, self.wait_median_ms().unwrap_or(fastest), slowest],
+        };
+    }
 
     /// The median wait: its step's middle, within the fastest and slowest (so a single job's is exact), or none
     /// when no job ran.
@@ -4984,6 +5004,7 @@ impl<'a> ControlPlane<'a> {
             // (An older control plane's waits kept as steps: the record shrinks on its first change.)
             d.hours.iter_mut().for_each(Hour::settle);
             d.hours[hour].add(h);
+            d.hours.iter_mut().for_each(Hour::list_for_older);
             *d.spend.entry(place_of(j).to_string()).or_insert(0.0) += h.usd;
             if self.store.swap_until(&key, was.as_deref(), crate::io::json(&d), Some((day + 1) * 86_400_000 + DAY_KEPT_MS)).await? { break }
         }
