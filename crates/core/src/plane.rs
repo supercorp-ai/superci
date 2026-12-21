@@ -5172,8 +5172,30 @@ impl<'a> ControlPlane<'a> {
             let kept = was.as_deref().and_then(|v| serde_json::from_str::<Job>(v).ok()).filter(|kept| kept.rev != job.rev);
             if unchanged_only && (kept.is_some() || was.is_none()) { return Ok(false) }
             let counted = was.as_deref().and_then(|v| serde_json::from_str::<Job>(v).ok()).and_then(|k| k.counted_usd);
+            // (#200) Its job began meanwhile on another job's runner, whose machine is its machine now (see `started`:
+            // that runner is known by this job). A copy read before, with a machine it has just started, is not
+            // written over it: the record keeps the machine its job runs on (and that machine's links, which say when
+            // AWS takes it back), and the copy's machine, still coming up with nothing given it, is taken back from
+            // GitHub and ended.
+            let moved = match &kept {
+                // (Its runner first: a start writes its copy before its machine is made, then again with it.)
+                Some(k) if k.ended_ms.is_none() && k.seen_in_progress && !job.seen_in_progress && k.machine_id.is_some() && job.runner.is_some() && (job.runner != k.runner || job.machine_id != k.machine_id) => match &k.runner {
+                    Some(name) => get_json::<u64>(self.store, &format!("runner:{name}")).await.ok().flatten() == Some(k.job_id),
+                    None => false,
+                },
+                _ => false,
+            };
             let mut write = match kept {
                 None => { let fresh = job.clone(); fresh.rev.set(job.rev.get() + 1); fresh }
+                Some(_) if moved => {
+                    // (Refused, it runs a job after all: left to end by itself once it has.)
+                    let mut copy = job.clone();
+                    if !matches!(self.let_go(&mut copy).await, Ok(false)) {
+                        let plane_url = get_json::<String>(self.store, "plane_url").await.ok().flatten().unwrap_or_default();
+                        self.stop_machine(&plane_url, job).await;
+                    }
+                    return Ok(true)
+                }
                 Some(kept) if kept.ended_ms.is_some() => {
                     if job.machine_id.is_some() && job.machine_id != kept.machine_id {
                         let plane_url = get_json::<String>(self.store, "plane_url").await.ok().flatten().unwrap_or_default();
