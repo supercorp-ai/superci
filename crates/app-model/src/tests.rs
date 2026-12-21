@@ -898,3 +898,100 @@ fn the_windows_apps_calls_may_come_at_once_from_many_threads() {
     }).collect();
     for t in threads { t.join().unwrap() }
 }
+
+#[cfg(unix)]
+#[test]
+fn the_app_says_what_went_wrong_where_its_files_or_host_fail_it() {
+    use serde_json::json;
+    let (a, dir, folder) = app("api-wrong");
+    // A stale status: no job counted as running, so quitting does not ask; not quitting, a tick quits nothing.
+    std::fs::write(folder.join("status.json"), r#"{"state":"on","at_ms":1,"version":"0.27.0","running":[{"name":"j1","os":"linux","cpu":2,"memory_mb":8192}]}"#).unwrap();
+    assert_eq!(call(&a, json!({ "op": "quit" })), json!({ "quit": true }));
+    assert_eq!(call(&a, json!({ "op": "tick" })), json!({ "quit": false }));
+    // Its host newer than the app: the app's update said.
+    std::fs::write(folder.join("status.json"), format!(r#"{{"state":"on","at_ms":{},"version":"0.28.0","running":[]}}"#, api::now_ms())).unwrap();
+    assert_eq!(call(&a, json!({ "op": "about" }))["update"], "0.28.0");
+    // Settings saved before it joins: kept, nothing served.
+    let s = call(&a, json!({ "op": "settings" }))["settings"].clone();
+    assert_eq!(call(&a, json!({ "op": "save", "settings": s })), json!({ "ok": true, "said": "" }));
+    assert!(!asked(&dir).contains("service create"));
+    // Settings that cannot be written: said.
+    let blocked = api::App::new(host::Host { kept_file: dir.join("no-room/app.json"), ..a.host.clone() }, "b", Resources { cpus: 8, memory_gb: 32 }, "0.27.0");
+    std::fs::write(dir.join("no-room"), "a file").unwrap();
+    assert!(call(&blocked, json!({ "op": "save", "settings": s }))["error"].is_string());
+    // A pause that cannot be written (its folder a file): said.
+    let (b, _, bfolder) = app("api-wrong-pause");
+    std::fs::remove_dir_all(&bfolder).unwrap();
+    std::fs::write(&bfolder, "a file").unwrap();
+    assert!(call(&b, json!({ "op": "pause" }))["error"].is_string());
+    // Its host's program missing: pairing says why.
+    let gone = api::App::new(host::Host { given: Some(dir.join("missing")), ..a.host.clone() }, "b", Resources { cpus: 8, memory_gb: 32 }, "0.27.0");
+    let p = call(&gone, json!({ "op": "pair", "plane": "https://ci.example" }));
+    assert_eq!(p["ok"], false);
+    assert!(!p["said"].as_str().unwrap().is_empty());
+    // A join file that is not JSON: no join waiting.
+    std::fs::write(folder.join("joining.json"), "{").unwrap();
+    assert!(a.host.folder().joining(api::now_ms()).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_host_follows_a_command_line_service_and_a_pause_made_only_to_quit() {
+    let (a, dir, folder) = app("host-cli");
+    std::fs::write(folder.join("host.json"), "{}").unwrap();
+    // A service the command line made: served with the app's settings, still not the app's.
+    std::fs::write(dir.join("service.json"), r#"{"service":true,"by_app":false}"#).unwrap();
+    let s = Settings::load(&a.host.kept(), Resources { cpus: 8, memory_gb: 32 });
+    assert_eq!(a.host.serve(&s), (true, "Serving".into()));
+    assert!(asked(&dir).lines().last().unwrap().starts_with("service create") && !asked(&dir).contains("--by-app"), "{}", asked(&dir));
+    // A pause made only to quit, left by an app that ended: taken back as it opens; a serve that fails: said.
+    let mut k = a.host.kept();
+    k.paused_to_quit = Some(true);
+    k.write(&a.host.kept_file).unwrap();
+    std::fs::write(folder.join("paused"), "").unwrap();
+    std::fs::remove_file(dir.join("service.json")).unwrap();
+    std::fs::write(dir.join("no-serve"), "").unwrap();
+    assert_eq!(a.host.opened(Resources { cpus: 8, memory_gb: 32 }), Some("Not started: no room".into()));
+    assert!(!folder.join("paused").exists() && a.host.kept().paused_to_quit.is_none());
+    // Its copy not made (SuperCI's folder a file): the app's own run.
+    let c = temp("host-copy-blocked");
+    let inside = stand_in(&c, &c.join("folder"), "0.27.0");
+    std::fs::write(c.join("superci"), "a file").unwrap();
+    let h = host::Host { superci: c.join("superci"), kept_file: c.join("app.json"), bundled: Some(inside.clone()), given: None, mac: false };
+    assert_eq!(h.program(), Some(inside));
+    // Settings with no folder to go in: not written.
+    assert!(a.host.kept().write(Path::new("/")).is_err());
+}
+
+#[test]
+fn links_numbers_clocks_and_repositories_are_read_only_when_whole() {
+    // A %-escape that is not two hex digits stays as it is.
+    assert_eq!(join_link("superci://join?plane=https://a%aé").as_deref(), Some("https://a%aé"));
+    assert_eq!(join_link("superci://join?plane=https://a%zz").as_deref(), Some("https://a%zz"));
+    // Jobs' consoles: whole clocks only, their repository's owner as GitHub writes one.
+    let log = |first: &str| format!("{first}\n2026-12-12 04:12:10Z: Running job: build\n2026-12-12 04:13:10Z: Job build completed with result: Succeeded\n");
+    let ok = recent::RecentJob::parse(Path::new("a.log"), &log("SuperCI run my_org-x/app 1")).unwrap();
+    assert_eq!((ok.seconds, ok.source.as_deref()), (Some(60), Some("my_org-x/app")));
+    for bad in ["2026-12-12 04:12:10", "2026-12/12 04:12:10Z", "2026-12-12 04:12:1xZ", "2x26-12-12 04:12:10Z", "2026-1x-12 04:12:10Z", "2026-12-1x 04:12:10Z", "2026-12-12 0x:12:10Z", "2026-12-12 04:1x:10Z"] {
+        assert!(recent::RecentJob::parse(Path::new("a.log"), &format!("{bad}: Running job: build\n")).is_none(), "{bad}");
+    }
+    assert!(recent::RecentJob::parse(Path::new("a.log"), "").is_none());
+}
+
+#[test]
+fn a_job_at_githubs_private_size_says_what_github_would_have_charged_and_a_note_about_disk_its_fixes() {
+    use view::{view, Seen};
+    let log = "SuperCI allocation 2 8192 14\nSuperCI run acme/app 1 VGVzdA== true\n2026-12-12 04:12:10Z: Running job: build\n2026-12-12 04:14:10Z: Job build completed with result: Succeeded\n";
+    let j = recent::RecentJob::parse(Path::new("a.log"), log).unwrap();
+    let mut full = status("on", 0, &["No jobs: this computer has 3 GB free on its disk, and a job needs 20 GB. 3 GB is free."], "[]");
+    full.room.as_mut().unwrap().free_disk_gb = Some(3);
+    let v = view(&Seen { computer: "b", machine: Resources { cpus: 8, memory_gb: 32 }, joined: true, joining: None, status: Some(&full), fresh: true, paused: false, quitting: false, recent: std::slice::from_ref(&j), now_ms: 1_800_000_000_000 });
+    assert!(v.recent[0].detail.ends_with(" · $0.010 on GitHub"), "{}", v.recent[0].detail);
+    assert_eq!(v.issues[0].fixes.iter().map(|f| f.page).collect::<Vec<_>>(), ["resources", "images"]);
+}
+
+#[test]
+fn a_number_is_read_only_where_its_words_follow_it() {
+    // ("with 2 cores" is not "with 10 GB kept free": the next "with" is.)
+    assert_eq!(Issue::reason("No jobs: a job 20 GB, with 2 cores, with 10 GB kept free; 25 GB is free here.", None), "Needs 5 GB more disk");
+}

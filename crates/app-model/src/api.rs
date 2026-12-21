@@ -93,7 +93,7 @@ impl App {
         let text = |k: &str| r[k].as_str().unwrap_or("").trim().to_string();
         let done = |(ok, said): (bool, String)| json!({ "ok": ok, "said": said });
         Ok(match r["op"].as_str().unwrap_or("") {
-            "view" => serde_json::to_value(self.view()).map_err(|e| e.to_string())?,
+            "view" => json!(self.view()),
             "opened" => json!({ "said": self.host.opened(self.machine) }),
             "start" => done(self.host.serve(&self.settings())),
             "pause" => json!({ "paused": self.host.toggle_pause().map_err(|e| e.to_string())? }),
@@ -148,7 +148,7 @@ impl App {
         let now = now_ms();
         let (status, fresh) = f.status(now);
         let joining = f.joining(now);
-        let recent: Vec<RecentJob> = self.logs.lock().unwrap_or_else(|e| e.into_inner()).read(&f.0.join("logs"));
+        let recent: Vec<RecentJob> = lock(&self.logs).read(&f.0.join("logs"));
         view(&Seen { computer: &self.computer, machine: self.machine, joined: f.joined(), joining: joining.as_ref(), status: status.as_ref(), fresh, paused: f.paused(), quitting: self.quitting(), recent: &recent, now_ms: now })
     }
 
@@ -156,17 +156,17 @@ impl App {
     fn pair(&self, plane: &str, name: &str) -> Value {
         if !plane.starts_with("https://") { return json!({ "ok": false, "said": "The control plane's address starts with https://." }) }
         self.cancel_pair();
-        *self.paired.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *lock(&self.paired) = None;
         match self.host.join(plane, name) {
-            Ok(child) => { *self.pairing.lock().unwrap_or_else(|e| e.into_inner()) = Some((child, plane.into())); json!({ "ok": true, "said": "" }) }
+            Ok(child) => { *lock(&self.pairing) = Some((child, plane.into())); json!({ "ok": true, "said": "" }) }
             Err(e) => json!({ "ok": false, "said": e.to_string() }),
         }
     }
 
     /// Where the join stands: its code and the time it has left while it waits; once it ends, served (or why not).
     fn pairing(&self) -> Value {
-        let mut slot = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
-        let Some((child, plane)) = slot.as_mut() else { return self.paired.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(json!({ "state": "none" })) };
+        let mut slot = lock(&self.pairing);
+        let Some((child, plane)) = slot.as_mut() else { return lock(&self.paired).clone().unwrap_or(json!({ "state": "none" })) };
         let plane = plane.clone();
         match child.try_wait() {
             Ok(None) => {
@@ -187,7 +187,7 @@ impl App {
                     let (ok, why) = if serving { (true, String::new()) } else { self.host.serve(&self.settings()) };
                     if ok { json!({ "state": "paired" }) } else { json!({ "state": "failed", "said": why }) }
                 };
-                *self.paired.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer.clone());
+                *lock(&self.paired) = Some(answer.clone());
                 answer
             }
         }
@@ -195,6 +195,9 @@ impl App {
 
     /// The join running, ended.
     fn cancel_pair(&self) {
-        if let Some((mut c, _)) = self.pairing.lock().unwrap_or_else(|e| e.into_inner()).take() { let _ = c.kill(); let _ = c.wait(); }
+        if let Some((mut c, _)) = lock(&self.pairing).take() { let _ = c.kill(); let _ = c.wait(); }
     }
 }
+
+/// Its lock, held: one a thread panicked holding still taken (what it guards is whole between calls).
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }

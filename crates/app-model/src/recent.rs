@@ -129,8 +129,8 @@ impl Logs {
         let mut now = std::collections::HashMap::new();
         for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             let p = e.path();
-            let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
-            if p.extension().is_none_or(|x| x != "log") || !m.file_type().is_file() { continue }
+            // (Its own file's, not a link's: a link is not read.)
+            let Some(m) = e.metadata().ok().filter(|m| m.file_type().is_file() && p.extension().is_some_and(|x| x == "log")) else { continue };
             let at = (m.modified().ok(), m.len());
             let job = match self.0.remove(&p) {
                 Some((t, n, j)) if (t, n) == at => j,

@@ -1389,7 +1389,15 @@ fn down_until(url: &str, up: std::sync::Arc<std::sync::atomic::AtomicBool>) -> S
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let at = format!("http://{}", l.local_addr().unwrap());
     std::thread::spawn(move || for c in l.incoming().flatten() {
-        if !up.load(std::sync::atomic::Ordering::SeqCst) { continue }
+        if !up.load(std::sync::atomic::Ordering::SeqCst) {
+            // (Its request read before it is closed: closed with a request unread, the system resets it instead, and
+            // what the host says of it would depend on which came first.)
+            let mut c = c;
+            let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let (mut got, mut buf) = (vec![], [0u8; 4096]);
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") { match std::io::Read::read(&mut c, &mut buf) { Ok(n @ 1..) => got.extend_from_slice(&buf[..n]), _ => break } }
+            continue
+        }
         let server = std::net::TcpStream::connect(&to).unwrap();
         for (mut from, mut into) in [(c.try_clone().unwrap(), server.try_clone().unwrap()), (server, c)] {
             std::thread::spawn(move || { let _ = std::io::copy(&mut from, &mut into); let _ = into.shutdown(std::net::Shutdown::Write); });

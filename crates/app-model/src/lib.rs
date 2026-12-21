@@ -236,7 +236,7 @@ impl Kept {
     pub fn write(&self, file: &Path) -> std::io::Result<()> {
         if let Some(dir) = file.parent() { std::fs::create_dir_all(dir)? }
         let part = file.with_extension("part");
-        std::fs::write(&part, serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?)?;
+        std::fs::write(&part, format!("{:#}", serde_json::json!(self)))?;
         std::fs::rename(part, file)
     }
 }

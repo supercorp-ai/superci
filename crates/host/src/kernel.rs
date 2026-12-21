@@ -165,7 +165,8 @@ pub fn unpack(pin: &Pin, blobs: &Path, at: &Path) -> Result<(), String> {
 
 /// The kernel and its first modules unpacked into `part`.
 fn made(pin: &Pin, blobs: &Path, part: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(part.join("modules").join("link")).step().map_err(|e| e.to_string())?;
+    // (`link/` only where there are such modules: on Windows.)
+    std::fs::create_dir_all(part.join("modules").join(if LINK.is_empty() { "" } else { "link" })).step().map_err(|e| e.to_string())?;
     let [(image_file, image), (modules_file, modules)] = pin.files();
     let blob = |sha: &str| blobs.join(format!("sha256-{sha}"));
     let mut kernel = vec![];
