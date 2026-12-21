@@ -725,9 +725,16 @@ fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete()
     std::fs::create_dir_all(folder.join("jobs/j1")).unwrap();
     let mut job = locked_job(&folder.join("jobs/j1"));
     std::fs::write(folder.join("jobs/j1/state.json"), serde_json::json!({ "name": "j1", "host": "habc", "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": 0, "version": "0.0.1" }).to_string()).unwrap();
+    // (One whose state says no process yet, held all the same: left, never its group 0, which is the program's own.)
+    std::fs::create_dir_all(folder.join("jobs/j0")).unwrap();
+    let mut unstarted = locked_job(&folder.join("jobs/j0"));
+    std::fs::write(folder.join("jobs/j0/state.json"), serde_json::json!({ "name": "j0", "host": "habc", "pid": 0, "cpu": 1, "memory_mb": 1024, "until_ms": 0, "version": "0.0.1" }).to_string()).unwrap();
     let ended = run(&["service", "delete", &folder_flag, "--end-jobs"]);
     assert!(ended.status.success() && String::from_utf8_lossy(&ended.stdout).contains("Job j1 ended.") && String::from_utf8_lossy(&ended.stdout).contains("and its jobs ended"), "{ended:?}");
     assert!(job.wait().unwrap().code().is_none(), "the job was killed");
+    assert!(!String::from_utf8_lossy(&ended.stdout).contains("Job j0") && unstarted.try_wait().unwrap().is_none(), "{ended:?}");
+    unstarted.kill().unwrap();
+    unstarted.wait().unwrap();
     assert_eq!(said(run(&["service", "retrieve", &folder_flag])), serde_json::json!({ "service": false, "by_app": false }));
     std::fs::remove_dir_all(folder.join("jobs")).unwrap();
     // (A mark that cannot be written: said.)
@@ -1966,6 +1973,10 @@ fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() 
     std::fs::remove_file(kernel.join("modules/optional")).unwrap();
     let (_, said) = disk(&reg, &[(ubuntu_of(same(&arm), same(&m))[0].0, "http://127.0.0.1:9".into()), ubuntu_of(same(&arm), same(&m))[1].clone()], &folder, "reg.example/acme/app:1");
     assert!(!said.contains("Getting GitHub's kernel") && kernel.join("modules/optional").is_file(), "{said}");
+    // (And one kept without the kernel itself.)
+    std::fs::remove_file(kernel.join("vmlinuz")).unwrap();
+    let (_, said) = disk(&reg, &[(ubuntu_of(same(&arm), same(&m))[0].0, "http://127.0.0.1:9".into()), ubuntu_of(same(&arm), same(&m))[1].clone()], &folder, "reg.example/acme/app:1");
+    assert!(!said.contains("Getting GitHub's kernel") && kernel.join("vmlinuz").is_file(), "{said}");
     // The one the image says its runner booted, in place of its release's.
     let said_k = deb(&[("./boot/vmlinuz-9.8-said", b"the runner's kernel")]);
     // (Its modules under /lib/modules, as 24.04's packages have them.)
@@ -2013,7 +2024,8 @@ fn the_modules_a_windows_vms_network_needs_are_kept_apart_and_put_in_its_initram
     let kit = temp("kit-link");
     for f in ["superci-init", "mke2fs"] { std::fs::write(kit.join(f), b"x").unwrap() }
     let seen = kit.join("initrd-seen");
-    std::fs::write(kit.join("cloud-hypervisor"), format!("#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --initramfs ] && cp \"$2\" {}; shift; done\necho no VM here >&2\nexit 1\n", seen.display())).unwrap();
+    let sized = kit.join("disk-size");
+    std::fs::write(kit.join("cloud-hypervisor"), format!("#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --initramfs ] && cp \"$2\" {}; [ \"$1\" = --disk ] && {{ d=${{2#path=}}; wc -c < \"${{d%%,*}}\" > {}; }}; shift; done\necho no VM here >&2\nexit 1\n", seen.display(), sized.display())).unwrap();
     std::fs::set_permissions(kit.join("cloud-hypervisor"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let reg = registry(images(), None, "");
     let (k, _) = kernel_debs();
@@ -2038,6 +2050,8 @@ fn the_modules_a_windows_vms_network_needs_are_kept_apart_and_put_in_its_initram
     assert!(!kernel.join("modules/vsock.ko.zst").exists());
     // (In the initramfs: under modules/link/, after the folder itself, in their names' order.)
     let initrd = std::fs::read(&seen).expect("the VM was given its initramfs");
+    // (Its build disk 4 GB, its layers being small: sparse, so taking no room.)
+    assert_eq!(std::fs::read_to_string(&sized).unwrap().trim(), (4u64 << 30).to_string());
     let at = |name: &str| initrd.windows(name.len()).position(|w| w == name.as_bytes()).unwrap_or_else(|| panic!("no {name} in it"));
     assert!(at("modules/link\0") < at("modules/link/hv_sock.ko.zst") && at("modules/link/hv_sock.ko.zst") < at("modules/link/vsock.ko.zst"));
     // (Kept so, it is not unpacked again; kept without one, it is.)
