@@ -2,7 +2,8 @@
 # every file under the folder given is a blob, named by its own SHA-256, of repository `r` (and `norealm`, which
 # refuses without saying where a token is had; `emptyrealm`, whose challenge names no realm; `deadrealm`, whose token
 # service is not there; `failrealm`, `junkrealm` and `bare`, whose token service fails, answers what is not JSON (or cut short, `cutrealm`), or
-# JSON with no token; `refuses`, which refuses even a fresh token; `nohot`, which has every blob but the hot list's).
+# JSON with no token; `refuses`, which refuses even a fresh token; `hangup`, which hangs up on a request with one;
+# `nohot`, which has every blob but the hot list's).
 # `/locked/` is a folder that refuses (401) without being a registry. Tag `today` of `r` is a manifest naming the folder's index.json
 # (`dev.superci.index`, as push-pieces.py tags one); tag `nothing`, one naming none. A blob is asked for with a token, taken from /token without a
 # sign-in, and good for a few requests only (as ghcr.io's end); it answers with a redirect to another host, where the bytes are, which
@@ -43,7 +44,7 @@ class Registry(http.server.BaseHTTPRequestHandler):
             if self.headers.get('Authorization'): return self.answer(400, b'a token where none belongs')
             return self.answer(200, open(blobs[p[6:]], 'rb').read())
         for repo, said in [('r', realm('token')), ('nohot', realm('token')), ('refuses', realm('token')), ('norealm', None), ('emptyrealm', 'Bearer service="test"'),
-                           ('deadrealm', 'Bearer realm="http://127.0.0.1:1/token"'), ('failrealm', realm('token-fails')), ('junkrealm', realm('token-junk')), ('cutrealm', realm('token-cut')), ('bare', realm('token-bare'))]:
+                           ('deadrealm', 'Bearer realm="http://127.0.0.1:1/token"'), ('failrealm', realm('token-fails')), ('junkrealm', realm('token-junk')), ('cutrealm', realm('token-cut')), ('bare', realm('token-bare')), ('hangup', realm('token'))]:
             prefix, tags = '/v2/%s/blobs/sha256:' % repo, '/v2/%s/manifests/' % repo
             if not p.startswith((prefix, tags)): continue
             t = (self.headers.get('Authorization') or '').removeprefix('Bearer ')
@@ -51,6 +52,7 @@ class Registry(http.server.BaseHTTPRequestHandler):
                 ok = tokens.get(t, 0) > 0 and repo != 'refuses'
                 if ok: tokens[t] -= 1
             if not ok: return self.answer(401, b'{"errors":[{"code":"UNAUTHORIZED"}]}', {'WWW-Authenticate': said} if said else {})
+            if repo == 'hangup': self.close_connection = True; return
             if p.startswith(tags):
                 notes = {'today': {'dev.superci.index': 'sha256:' + index}, 'nothing': {}}.get(p[len(tags):])
                 if notes is None: return self.answer(404, b'{"errors":[{"code":"MANIFEST_UNKNOWN"}]}')
