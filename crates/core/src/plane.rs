@@ -7553,8 +7553,6 @@ impl<'a> ControlPlane<'a> {
         let (mut active, mut waiting) = (0, 0);
         // The jobs still cared for, once the indexes are built from the jobs kept before them (a batch at a time).
         let _ = self.reindex(150).await;
-        // Counts that could not be added to their day's totals when their jobs were written, added now.
-        let _ = self.add_parked(50).await;
         // (And the runs of jobs counted before runs were, once the indexes are there.)
         if self.indexed().await {
             let _ = self.recount_runs(150).await;
@@ -7564,6 +7562,9 @@ impl<'a> ControlPlane<'a> {
         // shown: see `save_connected`).
         if let Ok(connected) = self.connected_places().await { let _ = self.save_connected(&connected).await; }
         let kept = self.live_jobs().await?;
+        // Counts that could not be added to their day's totals when their jobs were written, added now (after the jobs
+        // are read, as the labels' map below: a store that cannot list fails the upkeep there, said, not in this part).
+        let _ = self.add_parked(50).await;
         // Routes that never ended (see `routes_left`).
         let _ = self.routes_left().await;
         // The labels' map, as the order and vendors' room now say (after the jobs are read: a store that cannot list
