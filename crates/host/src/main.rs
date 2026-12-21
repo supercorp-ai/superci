@@ -30,7 +30,7 @@ const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, 
 
   superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--total-cpus=N] [--total-memory-gb=N] [--total-disk-gb=N]
                      [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--cache-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
-                     [--x64-jobs=true]
+                     [--macos-setup=DIR] [--x64-jobs=true]
   superci-host join --plane=URL [--name=NAME] [--folder=DIR]
   superci-host service create [serve's flags] [--by-app]
   superci-host service retrieve [--folder=DIR]
@@ -53,6 +53,8 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         an image's name; --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
         --macos-jobs: on a Mac, macOS jobs at once (1; 0 for none; at most 2): their image is made first,
         from Apple's (about 60 GB).
+        --macos-setup: absolute path to a folder of files. The image VM runs setup.sh there as root
+        after installing the runner. Only that VM sees the folder, read-only. Never include secrets.
         --x64-jobs=true: on a Mac with Apple silicon, x64 Linux jobs too, run by Rosetta: the image's x64
         build is made into a disk of its own first (as big again as the image's).
 join    Only joins, as serve does first (its app's way: then service create). A serve running from
@@ -202,9 +204,10 @@ pub(crate) const MACOS_SETUP: u32 = 2;
 
 /// The newest macOS jobs' image made in the folder (of this setup), if any: what jobs use while a newer one is made,
 /// or when it cannot be.
-fn macos_ready(folder: &Path) -> Option<PathBuf> {
+fn macos_ready(folder: &Path, suffix: &str) -> Option<PathBuf> {
+    let ending = format!("-{MACOS_SETUP}{suffix}");
     std::fs::read_dir(folder.join("macos")).into_iter().flatten().flatten().map(|e| e.path())
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&format!("-{MACOS_SETUP}"))) && p.join("ready").is_file())
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&ending)) && p.join("ready").is_file())
         .max_by_key(|p| p.join("ready").metadata().and_then(|m| m.modified()).ok())
 }
 #[cfg(target_arch = "aarch64")] const ARCH: &str = "arm64";
@@ -364,6 +367,16 @@ fn macos_jobs(args: &Args) -> Result<u32> {
         Some(_) if os() != "macos" => Err(Fail::Usage("--macos-jobs is for Macs.".into())),
         Some(v) => v.parse::<u32>().ok().filter(|n| *n <= MACOS_AT_ONCE).ok_or_else(|| Fail::Usage("--macos-jobs is 0, 1 or 2 (Apple's limit).".into())),
     }
+}
+
+/// The host owner supplies the files, never a job. A service can start in another working directory.
+fn macos_setup(args: &Args) -> Result<Option<&str>> {
+    let Some(path) = args.flags.get("macos-setup") else { return Ok(None) };
+    if macos_jobs(args)? == 0 { return Err(Fail::Usage("--macos-setup requires a Mac with macOS jobs enabled.".into())) }
+    if !Path::new(path).is_absolute() || !Path::new(path).join("setup.sh").is_file() {
+        return Err(Fail::Usage("Give --macos-setup an absolute path to a folder with setup.sh.".into()))
+    }
+    Ok(Some(path))
 }
 
 /// Whether it takes x64 Linux jobs too (`--x64-jobs=true`), run by Rosetta: a Mac with Apple silicon only.
@@ -742,15 +755,17 @@ fn kvm() -> std::result::Result<(), String> {
 
 /// The macOS jobs' image, made in the background by `superci-host macos` in a process of its own (the framework's
 /// VMs need a program's main thread), when this Mac takes macOS jobs; else none, for good.
-fn make_macos(jobs: u32, folder: &Path, size: (u32, u64), said: &Said) -> Disk {
+fn make_macos(jobs: u32, folder: &Path, setup: Option<&str>, size: (u32, u64), said: &Said) -> Disk {
     let image: Disk = Default::default();
     if jobs == 0 { *image.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Err("this computer takes no macOS jobs".into())); return image }
     // (One made already serves jobs at once, while a newer one is made beside it; it stays if that cannot be.)
-    let ready = macos_ready(folder);
+    // Only the builder knows the digest of the files it will mount. Never offer a different image meanwhile.
+    let ready = if setup.is_none() { macos_ready(folder, "") } else { None };
     if let Some(r) = &ready { *image.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Ok(r.clone())) }
     println!("Making the macOS jobs' image (from Apple's restore image: about 25 GB, once).");
     let mut command = std::process::Command::new(std::env::current_exe().unwrap_or_default());
     command.args(["macos".to_string(), format!("--folder={}", folder.display()), format!("--save={}x{}", size.0, size.1), format!("--places={jobs}")]);
+    if let Some(path) = setup { command.arg(format!("--macos-setup={path}")); }
     let made = image.clone();
     let said = said.clone();
     std::thread::spawn(move || {
@@ -857,7 +872,7 @@ fn macos_image(_: &Args) -> Result<()> {
 #[cfg(target_os = "macos")]
 fn macos_image(args: &Args) -> Result<()> {
     let folder = PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into())).step()?);
-    let image = macos::image(&folder).map_err(Fail::Failed).step()?;
+    let image = macos::image(&folder, macos_setup(args)?.map(Path::new)).map_err(Fail::Failed).step()?;
     // A saved state for jobs of the standard size (`--save=CPUSxMB`), so they resume rather than boot.
     if let Some((cpus, memory_mb)) = args.get("save").and_then(|s| s.split_once('x')).and_then(|(c, m)| Some((c.parse().ok()?, m.parse().ok()?))) {
         eprintln!("Saving a booted macOS for jobs of {cpus} CPUs and {} GB.", memory_mb >> 10);
@@ -1024,6 +1039,7 @@ fn ready_to_update(version: &str, images_ready: bool, menu_ready: bool) -> bool 
 fn serve(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
     let given = plane_of(args)?;
+    let setup = macos_setup(args)?;
     let give = Give::of(args, std::thread::available_parallelism().map_or(1, |n| n.get()) as u32, memory_mb()).step()?;
     let failed = |e: std::io::Error| Fail::Failed(format!("{}: {e}", folder.display()));
     let lock = || std::fs::File::create(folder.join("serve.lock")).step().map_err(failed);
@@ -1048,7 +1064,7 @@ fn serve(args: &Args) -> Result<()> {
     let (disk_said, macos_said) = (Said::default(), Said::default());
     let (disk, kit) = make_disk(args, &folder, give.job_disk_gb, &disk_said, false);
     let mut vms = Vms::new(folder.join("jobs"), disk, kit.as_deref());
-    vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &macos_said);
+    vms.macos = make_macos(give.macos_jobs, &folder, setup, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &macos_said);
     (vms.disk_said, vms.macos_said) = (disk_said, macos_said);
     // (A Mac's x64 jobs' disk, made once the one for its own architecture is: it takes those jobs first, and the two
     // never fetch the VM's programs at once.)
@@ -1095,7 +1111,7 @@ fn serve(args: &Args) -> Result<()> {
         }
         if give.x64_jobs && !x64_begun && matches!(*vms.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) { vms.x64 = x64_disk(&vms); x64_begun = true }
         if give.x64_jobs && made_again(&vms.x64, free, &mut x64_failed) { vms.x64 = x64_disk(&vms) }
-        if made_again(&vms.macos, free, &mut macos_failed) { vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &vms.macos_said) }
+        if made_again(&vms.macos, free, &mut macos_failed) { vms.macos = make_macos(give.macos_jobs, &folder, setup, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &vms.macos_said) }
         // What it keeps for each CI (its images, shared, and its own caches and layers), measured once a minute (and
         // after its caches are cleared).
         if measured.is_none_or(|m| m.elapsed() > Duration::from_secs(60)) {
@@ -1267,6 +1283,7 @@ fn service(args: &Args) -> Result<()> {
     match args.words.get(1).map(String::as_str) {
         Some("create") => {
             if joins(&folder).is_empty() { return Err(Fail::Usage("Join this computer first: `superci-host serve --plane=…`.".into())) }
+            macos_setup(args)?;
             let mut serve: Vec<String> = args.flags.iter().filter(|(k, _)| !matches!(k.as_str(), "folder" | "by-app")).map(|(k, v)| format!("--{k}={v}")).collect();
             serve.sort();
             serve.insert(0, format!("--folder={}", folder.display()));

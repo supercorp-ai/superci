@@ -2505,6 +2505,7 @@ dependencies = [
  "superci-net",
  "superci-testkit",
  "tar",
+ "tempfile",
  "uds_windows",
  "ureq",
  "windows-sys 0.61.2",

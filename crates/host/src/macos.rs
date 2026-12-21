@@ -41,16 +41,64 @@ const SAVED_AFTER: Duration = Duration::from_secs(30);
 
 use crate::MACOS_SETUP as SETUP;
 
-/// The image's folder in a computer's folder: `macos/<build>-<setup>` with `disk.img`, `aux.img`, `hardware` and
-/// `ready`.
-pub fn dir(folder: &Path, build: &str) -> PathBuf { folder.join("macos").join(format!("{build}-{SETUP}")) }
+/// Keep the files we hash unchanged while Apple installs macOS. On APFS these copies share their blocks.
+/// Only the setup VM gets this directory. A job never gets a host share.
+struct Inputs { files: tempfile::TempDir, digest: String }
+
+impl Inputs {
+    fn snapshot(folder: &Path, source: &Path) -> std::io::Result<Self> {
+        use sha2::{Digest, Sha256};
+        // The image builder removes old builds and partial downloads from this directory.
+        if folder.join("macos").exists() && source.canonicalize()?.starts_with(folder.join("macos").canonicalize()?) {
+            return Err(std::io::Error::other("Keep the setup files outside SuperCI's macos directory."))
+        }
+        let mut entries = std::fs::read_dir(source)?.collect::<std::io::Result<Vec<_>>>()?;
+        entries.sort_by_key(|e| e.file_name());
+        let files = tempfile::Builder::new().permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in(folder.canonicalize()?)?;
+        let mut hash = Sha256::new();
+        for entry in entries {
+            if !entry.file_type()?.is_file() {
+                return Err(std::io::Error::other(format!("{} is not a regular file. Put only files in the setup folder.", entry.path().display())))
+            }
+            let name = entry.file_name();
+            let copy = files.path().join(&name);
+            let len = std::fs::copy(entry.path(), &copy)?;
+            hash.update(name.as_encoded_bytes());
+            hash.update([0]);
+            hash.update(len.to_be_bytes());
+            std::io::copy(&mut std::fs::File::open(copy)?, &mut hash)?;
+        }
+        if !files.path().join("setup.sh").is_file() { return Err(std::io::Error::other("Missing setup.sh")) }
+        Ok(Self { files, digest: format!("{:x}", hash.finalize()) })
+    }
+
+    fn attach(&self, config: &VZVirtualMachineConfiguration) -> Result<(), String> {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&self.files.path().to_string_lossy()));
+        unsafe {
+            let dir = VZSharedDirectory::initWithURL_readOnly(VZSharedDirectory::alloc(), &url, true);
+            let share = VZSingleDirectoryShare::initWithDirectory(VZSingleDirectoryShare::alloc(), &dir);
+            let fs = VZVirtioFileSystemDeviceConfiguration::initWithTag(VZVirtioFileSystemDeviceConfiguration::alloc(), &NSString::from_str("superci-setup"));
+            fs.setShare(Some(&share));
+            config.setDirectorySharingDevices(&NSArray::from_slice(&[&**fs]));
+            config.validateWithError().map_err(|e| format!("sharing --macos-setup: {}", e.localizedDescription()))
+        }
+    }
+}
 
 /// The image the newest supported macOS makes, made in the folder where it is not yet (or found made); its folder.
 /// What it does is said on stderr, line by line (as `disk` does).
-pub fn image(folder: &Path) -> Result<PathBuf, String> {
+pub fn image(folder: &Path, source: Option<&Path>) -> Result<PathBuf, String> {
     let mtm = MainThreadMarker::new().ok_or("not on the program's first thread")?;
-    let (url, build) = latest()?;
-    let at = dir(folder, &build);
+    let inputs = source.map(|path| Inputs::snapshot(folder, path)).transpose().map_err(|e| format!("--macos-setup: {e}"))?;
+    let suffix = inputs.as_ref().map_or_else(String::new, |i| format!("-{}", i.digest));
+    let (url, build) = match latest() {
+        Ok(pair) => pair,
+        // The parent can find a stock image itself. Only here do we know which custom images match.
+        Err(e) if inputs.is_some() => return crate::macos_ready(folder, &suffix).ok_or(e),
+        Err(e) => return Err(e),
+    };
+    let at = folder.join("macos").join(format!("{build}-{SETUP}{suffix}"));
     if at.join("ready").is_file() { return Ok(at) }
     // (A half-made image is made again from its start, or from its setup once installed; the restore image is kept
     // until the install is done.)
@@ -77,7 +125,7 @@ pub fn image(folder: &Path) -> Result<PathBuf, String> {
         clone(&making.join("installed-aux.img"), &making.join("aux.img"))?;
     }
     eprintln!("Setting macOS up (Setup Assistant, then the runner).");
-    setup(mtm, &making)?;
+    setup(mtm, &making, inputs.as_ref())?;
     for f in ["installed", "installed.img", "installed-aux.img"] { let _ = std::fs::remove_file(making.join(f)); }
     std::fs::write(making.join("ready"), "").map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&at);
@@ -248,11 +296,29 @@ fn install(restore: &Path, dir: &Path) -> Result<(), String> {
     got.map_err(|e| format!("the install: {e}"))
 }
 
+/// The script runs in a separate shell. Wait for the host to see success before powering off, so a script
+/// that shuts down or restarts the VM cannot leave a half-made image marked ready.
+const CUSTOM_SETUP: &str = r#"
+# Keep installer output separate from the messages the host reads.
+log=$(mktemp)
+trap 'tail -8 "$log"; echo "Image setup failed"' EXIT
+mkdir /Volumes/superci-setup
+mount_virtiofs -r superci-setup /Volumes/superci-setup
+(cd /Volumes/superci-setup && /bin/bash -e ./setup.sh </dev/null) >"$log" 2>&1
+umount /Volumes/superci-setup
+if [ -d /Volumes/superci-setup ]; then rmdir /Volumes/superci-setup; fi
+rm -f "$log"
+trap - EXIT
+echo "Image setup complete"
+read -r
+"#;
+
 /// The setup script the image's VM is handed at the metadata address, run with its own sudo: the runner's sudo
 /// without a password, no sleep, no indexing, no updates installed by themselves, Xcode's Command Line Tools (git,
 /// clang, make: as GitHub's Macs have), GitHub's runner (checked by its SHA-256), and the LaunchDaemon that runs each
 /// job's script; then the VM powers off.
-fn setup_script() -> String {
+fn setup_script(custom: bool) -> String {
+    let extra = if custom { CUSTOM_SETUP } else { "" };
     let (version, sha) = RUNNER;
     format!(r#"#!/bin/bash
 set -euo pipefail
@@ -298,7 +364,7 @@ cat > /Library/LaunchDaemons/dev.superci.job.plist <<'EOF'
   <key>StandardErrorPath</key><string>/var/log/superci-job.log</string>
 </dict></plist>
 EOF
-chmod 644 /Library/LaunchDaemons/dev.superci.job.plist
+chmod 644 /Library/LaunchDaemons/dev.superci.job.plist{extra}
 rm -f /Users/runner/.zsh_history /Users/runner/.bash_history
 echo superci-setup-done
 shutdown -h +0
@@ -439,12 +505,13 @@ const UNCHECKED: &[&str] = &["Share Mac Analytics with Apple", "Enable Location 
 
 /// macOS in `dir` set up for jobs: Setup Assistant gone through, then the setup script run in its Terminal. The
 /// VM powers itself off when done.
-fn setup(mtm: MainThreadMarker, dir: &Path) -> Result<(), String> {
+fn setup(mtm: MainThreadMarker, dir: &Path, inputs: Option<&Inputs>) -> Result<(), String> {
     use superci_net::{pair, Settings, Stack};
     let machine = Machine::kept(dir)?;
     let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
-    let stack = Stack::start(stack_end, Settings::new(setup_script().into_bytes()));
+    let stack = Stack::start(stack_end, Settings::new(setup_script(inputs.is_some()).into_bytes()));
     let config = machine.config(SETUP_CPUS, SETUP_MEMORY_MB, Some(&vm_end))?;
+    if let Some(inputs) = inputs { inputs.attach(&config)? }
     let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
     let started: Rc<RefCell<Option<Result<(), String>>>> = Default::default();
     let to = started.clone();
@@ -455,7 +522,7 @@ fn setup(mtm: MainThreadMarker, dir: &Path) -> Result<(), String> {
     std::fs::write(dir.join("password"), &secret).map_err(|e| e.to_string())?;
     let _ = std::fs::set_permissions(dir.join("password"), std::os::unix::fs::PermissionsExt::from_mode(0o600));
     let went = assistant(&screen, &vm, &secret);
-    let went = went.and_then(|()| terminal(&screen, &vm, &secret));
+    let went = went.and_then(|()| terminal(&screen, &vm, &secret, inputs.is_some()));
     if let Err(e) = &went {
         let shot = dir.with_extension("stuck.png");
         let _ = std::fs::write(&shot, screen.png());
@@ -547,7 +614,7 @@ fn assistant(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(),
 }
 
 /// In the VM's Terminal, the setup script from the metadata address run with sudo; done when the VM powers off.
-fn terminal(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(), String> {
+fn terminal(screen: &Screen, vm: &VZVirtualMachine, secret: &str, custom: bool) -> Result<(), String> {
     // Finder's Utilities folder, Terminal in it (Spotlight finds nothing yet on a first start: still indexing).
     // Again every 30 s while no prompt shows (Finder can be slow to answer at first).
     let until = Instant::now() + Duration::from_secs(120);
@@ -580,13 +647,24 @@ fn terminal(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(), 
     }
     screen.typed(secret);
     screen.enter();
-    let until = Instant::now() + Duration::from_secs(20 * 60);
+    let minutes = if custom { 60 } else { 20 };
+    let until = Instant::now() + Duration::from_secs(minutes * 60);
+    let mut complete = !custom;
     while unsafe { vm.state() } != VZVirtualMachineState::Stopped {
         if Instant::now() > until {
-            return Err(format!("its setup script took more than 20 minutes ({})", screen.read().iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" | ")))
+            return Err(format!("its setup script took more than {minutes} minutes ({})", screen.read().iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" | ")))
         }
-        pump(Duration::from_secs(1));
+        if !complete {
+            let texts = screen.read();
+            if texts.iter().any(|t| t.text.contains("Image setup failed")) { return Err("--macos-setup failed. See the VM screen for details.".into()) }
+            if texts.iter().any(|t| t.text.contains("Image setup complete")) {
+                complete = true;
+                screen.enter();
+            }
+        }
+        pump(Duration::from_secs(if complete { 1 } else { 5 }));
     }
+    if !complete { return Err("The VM stopped before --macos-setup finished.".into()) }
     Ok(())
 }
 
@@ -733,6 +811,58 @@ fn clone(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_setup_files_are_frozen_and_name_the_image_by_content() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let snapshot = || Inputs::snapshot(folder.path(), source.path());
+        assert!(snapshot().is_err());
+        let script = source.path().join("setup.sh");
+        let data = source.path().join("two words.dmg");
+        std::fs::write(&script, "true").unwrap();
+        std::fs::write(&data, [0, 255]).unwrap();
+        let first = snapshot().unwrap();
+        assert_eq!(first.digest, snapshot().unwrap().digest);
+        std::fs::write(&data, [0, 254]).unwrap();
+        let second = snapshot().unwrap();
+        assert_ne!(first.digest, second.digest);
+        assert_eq!(std::fs::read(first.files.path().join("two words.dmg")).unwrap(), [0, 255]);
+        std::fs::write(&script, "exit 1").unwrap();
+        let third = snapshot().unwrap();
+        assert_ne!(second.digest, third.digest);
+        std::fs::rename(&data, source.path().join("another.dmg")).unwrap();
+        assert_ne!(third.digest, snapshot().unwrap().digest);
+        std::os::unix::fs::symlink(&script, &data).unwrap();
+        assert!(snapshot().is_err());
+        let image = folder.path().join("macos").join(format!("25A100-{SETUP}-{}", first.digest));
+        std::fs::create_dir_all(&image).unwrap();
+        std::fs::write(image.join("ready"), "").unwrap();
+        assert!(Inputs::snapshot(folder.path(), &image).is_err());
+        assert!(crate::macos_ready(folder.path(), "").is_none());
+        assert!(crate::macos_ready(folder.path(), &format!("-{}", second.digest)).is_none());
+        assert_eq!(crate::macos_ready(folder.path(), &format!("-{}", first.digest)), Some(image));
+    }
+
+    #[test]
+    fn only_a_custom_image_mounts_the_files_and_waits_for_success() {
+        let stock = setup_script(false);
+        assert!(!stock.contains("virtiofs"));
+        assert_eq!(setup_script(true).replace(CUSTOM_SETUP, ""), stock);
+        let dir = tempfile::tempdir().unwrap();
+        // Exercise the guest shell with the mount replaced by the test's folder.
+        let script = CUSTOM_SETUP.replace("/Volumes/superci-setup", r#""$SETUP_DIR""#);
+        for (body, ok) in [("false\necho missed", false), ("exit 2", false), (r#"test "$(cat asset)" = installed && echo "Image setup failed""#, true)] {
+            std::fs::write(dir.path().join("setup.sh"), body).unwrap();
+            std::fs::write(dir.path().join("asset"), "installed\n").unwrap();
+            // macOS can remove the mount point itself during unmount.
+            let stubs = "mkdir() { :; }; mount_virtiofs() { :; }; umount() { SETUP_DIR=$SETUP_DIR/gone; }; rmdir() { return 1; }";
+            let out = std::process::Command::new("/bin/bash").env("SETUP_DIR", dir.path()).env("TMPDIR", dir.path())
+                .args(["-euc", &format!("{stubs}; {{ {script} }} <<< ''")]).output().unwrap();
+            assert_eq!(out.status.success(), ok, "{out:?}");
+            assert_eq!(String::from_utf8(out.stdout).unwrap(), if ok { "Image setup complete\n" } else { "Image setup failed\n" });
+        }
+    }
 
     #[test]
     fn a_us_keyboard_types_letters_digits_and_a_command_line() {

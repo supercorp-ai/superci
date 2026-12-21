@@ -291,6 +291,23 @@ fn shared_disk_survives_restarting_the_service_with_jobs_from_an_older_version()
 }
 
 #[test]
+fn macos_setup_requires_a_script_and_macos_jobs() {
+    let folder = temp("mac-setup");
+    let setup = format!("--macos-setup={}", folder.display());
+    let mac = |flags: &[&str]| Command::new(env!("CARGO_BIN_EXE_superci-host")).arg("serve").args(flags)
+        .arg(format!("--folder={}", folder.display())).env("SUPERCI_HOST_OS", "macos").env_remove("SUPERCI_HOST_VM").output().unwrap();
+    for (flags, why) in [(&["--macos-setup="][..], "absolute path"), (&["--macos-setup=relative"], "absolute path"),
+                         (&[&setup], "setup.sh"), (&["--macos-jobs=0", &setup], "macOS jobs enabled")] {
+        let o = mac(flags);
+        assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains(why), "{flags:?}: {o:?}");
+    }
+    std::fs::write(folder.join("setup.sh"), "true").unwrap();
+    let o = mac(&[&setup]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Say which control plane"), "{o:?}");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn its_room_is_a_number_of_each_within_what_a_computer_has() {
     let folder = temp("give");
     for flag in ["--jobs=0", "--cpus=x", "--memory-gb=99999", "--disk-gb=0", "--total-cpus=0", "--total-memory-gb=x", "--total-disk-gb=0", "--cache-gb=0"] {
@@ -1018,6 +1035,14 @@ fn a_mac_goes_on_with_its_made_macos_image_when_a_newer_cannot_be_made_and_takes
     for d in ["25A100-1", "25A200-2"] { std::fs::create_dir_all(folder.join("macos").join(d)).unwrap(); std::fs::write(folder.join("macos").join(d).join("ready"), "").unwrap() }
     // (One of this setup not made to its end is not taken either.)
     std::fs::create_dir_all(folder.join("macos/25A300-2")).unwrap();
+    // A requested setup must never fall back to a ready image without those tools.
+    let inputs = temp("mac-setup");
+    std::fs::write(inputs.join("setup.sh"), "true").unwrap();
+    let (mut child, rx) = serving_with(&served, &folder, &["--macos-jobs=1", &format!("--macos-setup={}", inputs.display())], &mac);
+    assert!(line_with(&rx, "macOS jobs' image was not made").starts_with("The macOS jobs' image was not made:"));
+    let _ = child.kill();
+    let _ = child.wait();
+    std::fs::remove_dir_all(inputs).unwrap();
     // (Twenty consoles kept already, older: the oldest goes once another is kept.)
     std::fs::create_dir_all(folder.join("logs")).unwrap();
     for i in 0..20 {
