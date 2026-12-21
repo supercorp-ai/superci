@@ -340,6 +340,7 @@ jobs:
           path: .supercov/runs
           include-hidden-files: true
 
+  # (30 GB of disk each, as a cloud runner gives by default: a part given less on a computer ran out of room.)
   # Where the parts run: placed once the programs are built, the Mac while it has room and can run them, else GitHub's
   # own runners. Counts: VM_PARTS legs that start VMs (nested-virt=true), PARTS − ARM_PARTS − VM_PARTS x64 legs,
   # ARM_PARTS arm64 legs (literal here: a reusable workflow's inputs cannot read env). Run by hand for some suites:
@@ -349,10 +350,10 @@ jobs:
     uses: ./.github/workflows/route.yml
     with:
       jobs: |
-        ${{ inputs.tests == 'named' && 'named: superci/cpu=4/nested-virt=true' || '' }}
-        ${{ (inputs.tests || 'all') == 'all' && 'x64: { runs-on: superci/cpu=4, count: 47 }' || (inputs.tests != 'named' && needs.prepare.outputs.arm-shards != '0' && format('shard: {{ runs-on: superci/arch=arm64/image=ubuntu26, count: {0} }}', needs.prepare.outputs.arm-shards) || '') }}
-        ${{ (inputs.tests || 'all') == 'all' && 'arm64: { runs-on: superci/arch=arm64/image=ubuntu26/cpu=4, count: 1 }' || '' }}
-        ${{ (inputs.tests || 'all') == 'all' && 'vm: { runs-on: superci/cpu=4/nested-virt=true, count: 8 }' || (inputs.tests != 'named' && needs.prepare.outputs.x64-shards != '0' && format('browser: {{ runs-on: superci/cpu=4/nested-virt=true, count: {0} }}', needs.prepare.outputs.x64-shards) || '') }}
+        ${{ inputs.tests == 'named' && 'named: superci/cpu=4/disk=30/nested-virt=true' || '' }}
+        ${{ (inputs.tests || 'all') == 'all' && 'x64: { runs-on: superci/cpu=4/disk=30, count: 47 }' || (inputs.tests != 'named' && needs.prepare.outputs.arm-shards != '0' && format('shard: {{ runs-on: superci/arch=arm64/image=ubuntu26, count: {0} }}', needs.prepare.outputs.arm-shards) || '') }}
+        ${{ (inputs.tests || 'all') == 'all' && 'arm64: { runs-on: superci/arch=arm64/image=ubuntu26/cpu=4/disk=30, count: 1 }' || '' }}
+        ${{ (inputs.tests || 'all') == 'all' && 'vm: { runs-on: superci/cpu=4/disk=30/nested-virt=true, count: 8 }' || (inputs.tests != 'named' && needs.prepare.outputs.x64-shards != '0' && format('browser: {{ runs-on: superci/cpu=4/nested-virt=true, count: {0} }}', needs.prepare.outputs.x64-shards) || '') }}
 
   # Only the x64 parts split the fault sweeps. One sweep changes a Docker machine's layer
   # store. Each fault must still run once even when some parts have no VM kit or Chrome.
