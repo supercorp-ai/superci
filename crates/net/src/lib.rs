@@ -21,9 +21,12 @@ use smoltcp::wire::{
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::net::UnixDatagram;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError};
+use std::sync::Mutex;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -79,7 +82,7 @@ pub struct Settings {
 impl Settings {
     /// A job's network with this config, the computer's resolvers and its own addresses.
     pub fn new(config: Vec<u8>) -> Settings {
-        Settings { config, resolvers: resolvers(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default()), own: own_addresses(), allow: vec![], forward: vec![] }
+        Settings { config, resolvers: computer_resolvers(), own: own_addresses(), allow: vec![], forward: vec![] }
     }
 }
 
@@ -88,7 +91,26 @@ pub fn resolvers(conf: &str) -> Vec<SocketAddr> {
     conf.lines().filter_map(|l| l.trim().strip_prefix("nameserver ")).filter_map(|a| a.trim().parse::<IpAddr>().ok()).map(|ip| SocketAddr::new(ip, 53)).collect()
 }
 
+/// The computer's resolvers: resolv.conf's; on Windows its adapters' (those up).
+#[cfg(unix)]
+pub fn computer_resolvers() -> Vec<SocketAddr> { resolvers(&std::fs::read_to_string("/etc/resolv.conf").unwrap_or_default()) }
+#[cfg(windows)]
+pub fn computer_resolvers() -> Vec<SocketAddr> {
+    let mut seen = vec![];
+    for a in ipconfig::get_adapters().unwrap_or_default().iter().filter(|a| a.oper_status() == ipconfig::OperStatus::IfOperStatusUp) {
+        for ip in a.dns_servers() { if ip.is_ipv4() && !seen.contains(&SocketAddr::new(*ip, 53)) { seen.push(SocketAddr::new(*ip, 53)) } }
+    }
+    seen
+}
+
 /// The computer's own IPv4 addresses, on every interface.
+#[cfg(windows)]
+pub fn own_addresses() -> Vec<Ipv4Addr> {
+    ipconfig::get_adapters().unwrap_or_default().iter().flat_map(|a| a.ip_addresses().to_vec()).filter_map(|ip| match ip { IpAddr::V4(v4) => Some(v4), IpAddr::V6(_) => None }).collect()
+}
+
+/// The computer's own IPv4 addresses, on every interface.
+#[cfg(unix)]
 pub fn own_addresses() -> Vec<Ipv4Addr> {
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: getifaddrs fills `list` with a list freed below; it stays null if it fails.
@@ -108,7 +130,79 @@ pub fn refused(ip: Ipv4Addr, own: &[Ipv4Addr]) -> bool {
     REFUSED.iter().any(|(net, bits)| (u32::from(ip) ^ u32::from(*net)) >> (32 - bits) == 0) || own.contains(&ip)
 }
 
+/// Where a VM's frames come and go: a datagram each (a socket pair, a Mac's and a Linux computer's), or each with its
+/// length on a stream (a Hyper-V socket, a Windows computer's).
+pub trait Link: Send + Sync + 'static {
+    /// The next frame (0: the link closed).
+    fn recv(&self, buf: &mut [u8]) -> std::io::Result<usize>;
+    /// A frame to the VM: dropped, not waited on, when the VM has no room for it (TCP sends it again; a VM that takes
+    /// no more never holds the stack).
+    fn send(&self, frame: &[u8]) -> std::io::Result<()>;
+    /// Closed both ways: its reader wakes and ends.
+    fn close(&self);
+    /// Made ready as the stack takes it.
+    fn ready(&self) {}
+}
+
+#[cfg(unix)]
+impl Link for UnixDatagram {
+    fn recv(&self, buf: &mut [u8]) -> std::io::Result<usize> { UnixDatagram::recv(self, buf) }
+    fn send(&self, frame: &[u8]) -> std::io::Result<()> { UnixDatagram::send(self, frame).map(|_| ()) }
+    fn close(&self) { let _ = self.shutdown(Shutdown::Both); }
+    // (A frame the VM has no room for waits a second at most, then is dropped.)
+    fn ready(&self) { self.set_write_timeout(Some(Duration::from_secs(1))).expect("a socket's timeout set") }
+}
+
+/// Frames on a stream, each after its length (two bytes, big-endian): the VM's side of a Hyper-V socket says them
+/// so. Frames to the VM are written by a thread of its own from a queue of 1024: one that finds the queue full is
+/// dropped, as a datagram the VM has no room for is.
+pub struct Framed {
+    reader: Mutex<Box<dyn Read + Send>>,
+    queue: Mutex<Option<SyncSender<Vec<u8>>>>,
+    writer: Mutex<Option<JoinHandle<()>>>,
+    closer: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Framed {
+    /// The stream's two halves (a clone each way), and what closes it both ways.
+    pub fn new(reader: impl Read + Send + 'static, mut writer: impl Write + Send + 'static, close: impl Fn() + Send + Sync + 'static) -> Framed {
+        let (queue, frames) = sync_channel::<Vec<u8>>(1024);
+        let w = thread::spawn(move || {
+            for f in frames {
+                // (A frame too long for its length is not said: MTU is far below it.)
+                let Ok(n) = u16::try_from(f.len()) else { continue };
+                if writer.write_all(&[&n.to_be_bytes()[..], &f].concat()).is_err() { break }
+            }
+        });
+        Framed { reader: Mutex::new(Box::new(reader)), queue: Mutex::new(Some(queue)), writer: Mutex::new(Some(w)), closer: Box::new(close) }
+    }
+}
+
+impl Link for Framed {
+    fn recv(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut r = self.reader.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut len = [0u8; 2];
+        match r.read_exact(&mut len) { Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(0), other => other? }
+        let n = u16::from_be_bytes(len) as usize;
+        if n == 0 || n > buf.len() { return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("a frame of {n} bytes"))) }
+        r.read_exact(&mut buf[..n])?;
+        Ok(n)
+    }
+    fn send(&self, frame: &[u8]) -> std::io::Result<()> {
+        match self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|q| q.try_send(frame.to_vec())) {
+            Some(Ok(())) | Some(Err(TrySendError::Full(_))) => Ok(()),
+            _ => Err(std::io::ErrorKind::BrokenPipe.into()),
+        }
+    }
+    fn close(&self) {
+        (self.closer)();
+        self.queue.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(w) = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() { let _ = w.join(); }
+    }
+}
+
 /// A socket pair for a VM's network device, room for bursts each way: the VM's end, then the stack's.
+#[cfg(unix)]
 pub fn pair() -> std::io::Result<(UnixDatagram, UnixDatagram)> {
     UnixDatagram::pair().map(|(vm, stack)| {
         [&vm, &stack].into_iter().flat_map(|s| [(s, libc::SO_SNDBUF, 1 << 20), (s, libc::SO_RCVBUF, 4 << 20)]).for_each(|(s, option, size): (&UnixDatagram, i32, i32)| {
@@ -122,18 +216,16 @@ pub fn pair() -> std::io::Result<(UnixDatagram, UnixDatagram)> {
 /// A job's network, running until stopped.
 pub struct Stack {
     events: Sender<Event>,
-    link: Arc<UnixDatagram>,
+    link: Arc<dyn Link>,
     thread: JoinHandle<()>,
     reader: JoinHandle<()>,
 }
 
 impl Stack {
-    /// The stack on this end of the VM's socket pair.
-    pub fn start(link: UnixDatagram, settings: Settings) -> Stack {
-        // (A frame the VM has no room for waits a second at most, then is dropped: TCP sends it again, and a VM that
-        // takes no more never holds the stack.)
-        link.set_write_timeout(Some(Duration::from_secs(1))).expect("a socket's timeout set");
-        let link = Arc::new(link);
+    /// The stack on this end of the VM's link.
+    pub fn start(link: impl Link, settings: Settings) -> Stack {
+        link.ready();
+        let link: Arc<dyn Link> = Arc::new(link);
         let (events, taken) = channel();
         let (l, e) = (link.clone(), events.clone());
         let reader = thread::spawn(move || {
@@ -149,7 +241,7 @@ impl Stack {
     /// Every connection ended, the socket closed.
     pub fn stop(self) {
         let _ = self.events.send(Event::Stop);
-        let _ = self.link.shutdown(Shutdown::Both);
+        self.link.close();
         let _ = self.thread.join();
         let _ = self.reader.join();
     }
@@ -247,13 +339,12 @@ struct Udp {
 impl Drop for Udp {
     // Its reader wakes and ends.
     fn drop(&mut self) {
-        // SAFETY: shutting down an open socket.
-        unsafe { libc::shutdown(self.socket.as_raw_fd(), libc::SHUT_RDWR) };
+        let _ = socket2::SockRef::from(&*self.socket).shutdown(Shutdown::Both);
     }
 }
 
 struct Net {
-    link: Arc<UnixDatagram>,
+    link: Arc<dyn Link>,
     events: Sender<Event>,
     settings: Settings,
     config: Option<Vec<u8>>,
@@ -270,7 +361,7 @@ struct Net {
 }
 
 impl Net {
-    fn new(link: Arc<UnixDatagram>, events: Sender<Event>, settings: Settings) -> Net {
+    fn new(link: Arc<dyn Link>, events: Sender<Event>, settings: Settings) -> Net {
         let mut packets = Packets::default();
         let mut config = Config::new(HardwareAddress::Ip);
         config.random_seed = Instant::now().elapsed().as_nanos() as u64 ^ std::process::id() as u64;
@@ -588,7 +679,7 @@ fn answer(said: &[u8], config: &mut Option<Vec<u8>>) -> Vec<u8> {
 }
 
 /// A frame from the gateway.
-fn send(link: &UnixDatagram, to: EthernetAddress, kind: EthernetProtocol, len: usize, fill: impl FnOnce(&mut [u8])) {
+fn send(link: &Arc<dyn Link>, to: EthernetAddress, kind: EthernetProtocol, len: usize, fill: impl FnOnce(&mut [u8])) {
     let mut b = vec![0; 14 + len];
     let mut f = EthernetFrame::new_unchecked(&mut b[..]);
     EthernetRepr { src_addr: GATEWAY_MAC, dst_addr: to, ethertype: kind }.emit(&mut f);
