@@ -50,7 +50,8 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += (_, e) => { if (!quitting) { e.Cancel = true; AppWindow.Hide(); } };
         tray = new Tray(ShowWindow, () => _ = Pause(), () => _ = Quit());
         timer.Tick += async (_, _) => await Refresh();
-        nav.SelectedItem = nav.MenuItems[0];
+        // (A NavigationView takes a selection once it is loaded.)
+        nav.Loaded += (_, _) => nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == shown);
     }
 
     public void ShowWindow()
@@ -93,7 +94,7 @@ public sealed partial class MainWindow : Window
     void Show(string tag)
     {
         shown = tag;
-        if (nav.SelectedItem is not NavigationViewItem { Tag: string t } || t != tag) nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == tag);
+        if (nav.IsLoaded && (nav.SelectedItem is not NavigationViewItem { Tag: string t } || t != tag)) nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == tag);
         drawn = "";
         _ = Draw();
     }
