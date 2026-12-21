@@ -1,0 +1,61 @@
+{
+  "$schema": "../schema.json",
+  "id": "offstage",
+  "name": "Offstage",
+  "type": "cloud",
+  "website": "https://offstage.cloud",
+  "status": "coming",
+  "coming": {
+    "runners": "Offstage Mac sandboxes, one per job."
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://offstage.cloud/docs/pricing.md",
+      "read_on": "2026-12-22",
+      "quote": "$1.10 an hour for each Mac sandbox or task (Mac Studio M5 Max); billed per second, rounded up to the whole second, with no minimum. Up to 4 tasks or GitHub Actions jobs run per team."
+    },
+    "docs": {
+      "url": "https://offstage.cloud/docs",
+      "read_on": "2026-12-22",
+      "quote": "New personal accounts get $5 in free credit, with no credit card needed; an isolated macOS 27 sandbox on Apple silicon."
+    }
+  },
+  "prices": [
+    {
+      "meter": "machine",
+      "per": "hour",
+      "amount": "1.10",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "A Mac Studio M5 Max sandbox."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "stated",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Per second, rounded up to the whole second, no minimum."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "5",
+      "resets": "never",
+      "per": "account",
+      "from": "2026-12-22",
+      "source": "docs",
+      "notes": "New personal accounts, no card."
+    }
+  ],
+  "limits": [
+    {
+      "concurrent_jobs": 4,
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Tasks or GitHub Actions jobs per team; open sandboxes have no fixed limit."
+    }
+  ]
+}

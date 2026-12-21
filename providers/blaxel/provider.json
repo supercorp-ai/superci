@@ -1,0 +1,56 @@
+{
+  "$schema": "../schema.json",
+  "id": "blaxel",
+  "name": "Blaxel",
+  "type": "cloud",
+  "website": "https://blaxel.ai",
+  "status": "coming",
+  "coming": {
+    "runners": "Blaxel sandboxes, one per job."
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://blaxel.ai/pricing",
+      "read_on": "2026-12-22",
+      "quote": "Up to $200 in free credits. Active CPU $0.0000115 / GB RAM · second, billed by allocated memory. Every agent runs in its own hardware-isolated microVM. Concurrency Tier 0 (Free) 10."
+    }
+  },
+  "prices": [
+    {
+      "meter": "memory_gb",
+      "per": "second",
+      "amount": "0.0000115",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "CPU comes with the memory: one price by the GB allocated."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "assumed",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Its rate is per second; the increment is not said."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "200",
+      "resets": "never",
+      "per": "account",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Up to $200; whether a card is asked for is not said on its pricing page."
+    }
+  ],
+  "limits": [
+    {
+      "concurrent_jobs": 10,
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Tier 0, free."
+    }
+  ]
+}
