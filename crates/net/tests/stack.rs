@@ -590,6 +590,42 @@ fn a_job_network_takes_the_computers_resolvers_and_addresses() {
 }
 
 #[test]
+fn a_stack_stopped_ends_its_connections_and_lets_go_of_its_flows_sockets() {
+    each(|| {
+        let far = TcpListener::bind("127.0.0.1:0").unwrap();
+        let SocketAddr::V4(tcp_at) = far.local_addr().unwrap() else { unreachable!() };
+        // (A far end that answers once and says where the flow's socket is.)
+        let echo = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let SocketAddr::V4(udp_at) = echo.local_addr().unwrap() else { unreachable!() };
+        let (flow_at, at) = channel();
+        thread::spawn(move || {
+            let mut b = [0; 64];
+            let (n, from) = echo.recv_from(&mut b).unwrap();
+            echo.send_to(&b[..n], from).unwrap();
+            flow_at.send(from).unwrap();
+        });
+        let (mut vm, _) = Vm::up(Settings { allow: vec![tcp_at, udp_at], ..Settings::default() });
+        let c = vm.connect(tcp_at);
+        assert!(vm.opened(c));
+        let (mut accepted, _) = far.accept().unwrap();
+        let s = vm.udp(40000);
+        assert_eq!(vm.ask(s, udp_at, b"hi").map(|a| a.0), Some(b"hi".to_vec()));
+        let flow = at.recv_timeout(Duration::from_secs(5)).unwrap();
+        vm.stack.stop();
+        // Its connection ended at the far end...
+        accepted.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let ended = accepted.read(&mut [0; 16]);
+        assert!(matches!(ended, Ok(0)) || ended.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionReset), "{ended:?}");
+        // ...and its flow's socket closed, its reader ended: its port free again.
+        let start = Instant::now();
+        while UdpSocket::bind(flow).is_err() {
+            assert!(start.elapsed() < Duration::from_secs(5), "{flow} still held");
+            thread::sleep(Duration::from_millis(20));
+        }
+    });
+}
+
+#[test]
 fn a_stack_stopped_before_any_frame_ends() {
     each(|| {
         let t = Instant::now();
