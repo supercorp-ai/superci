@@ -11,8 +11,8 @@
   "sources": {
     "prices": {
       "url": "https://celesto.ai/ci",
-      "read_on": "2026-12-18",
-      "quote": "CI computers have a two-hour safety limit."
+      "read_on": "2026-12-21",
+      "quote": "Celesto doesn’t cap how long a running job can take."
     },
     "pricing": {
       "url": "https://celesto.ai/pricing",
@@ -225,6 +225,8 @@
     {
       "longest_job_minutes": 120,
       "from": "2026-12-05",
+      "until": "2026-12-21",
+      "notes": "Its page said CI computers had a two-hour safety limit; on 2026-12-21 it says it does not cap how long a running job takes (GitHub's timeout-minutes, 360 by default, still applies).",
       "source": "prices"
     },
     {
