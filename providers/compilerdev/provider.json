@@ -1,0 +1,157 @@
+{
+  "$schema": "../schema.json",
+  "id": "compilerdev",
+  "name": "compiler.dev",
+  "type": "runner-service",
+  "website": "https://compiler.dev",
+  "github_app": "compiler-dev-app",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-budget",
+  "sources": {
+    "pricing": {
+      "url": "https://compiler.dev/pricing",
+      "read_on": "2026-12-22",
+      "quote": "100 free minutes. No charge until they run out. To keep going you add a card and set a monthly spending cap. compiler-2cpu $0.003, compiler-4cpu $0.006, compiler-8cpu $0.012, compiler-16cpu $0.024 a minute; Trial: 100 minutes on the default 8 vCPU runner ($1.20 of credit), Linux, 14 days, one per GitHub organization."
+    },
+    "docs": {
+      "url": "https://compiler.dev/docs",
+      "read_on": "2026-12-22",
+      "quote": "Sizes: compiler-2cpu (2 vCPU, 4 GB), compiler-4cpu (4 vCPU, 16 GB), compiler-8cpu (8 vCPU, 16 GB) and compiler-16cpu (16 vCPU, 32 GB). Eligible: Linux jobs (ubuntu-*). Billing: per started minute, at least one, from the moment the runner receives the job until it finishes; starting the machine is not billed."
+    },
+    "runners": {
+      "url": "https://compiler.dev/runners",
+      "read_on": "2026-12-22",
+      "quote": "Set a monthly cap. runs-on: compiler-8cpu on its own has no automatic fallback: the job waits for a compiler.dev runner. Fresh VM per job."
+    }
+  },
+  "offerings": [
+    {
+      "id": "compiler-2cpu",
+      "label": "compiler-2cpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 4,
+      "from": "2026-12-22",
+      "source": "docs",
+      "notes": "Its pages name Linux ubuntu-* jobs and Ubuntu 24.04 as the default image; the architecture is assumed x64 (ARM jobs stay on your runners)."
+    },
+    {
+      "id": "compiler-4cpu",
+      "label": "compiler-4cpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "docs"
+    },
+    {
+      "id": "compiler-8cpu",
+      "label": "compiler-8cpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "docs"
+    },
+    {
+      "id": "compiler-16cpu",
+      "label": "compiler-16cpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "docs"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.003",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Basic, for organizations created from 2026-11-04."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.006",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.012",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.024",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "scope": "job",
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-22",
+      "source": "docs",
+      "notes": "Per started minute, at least one, from the runner receiving the job to its end; the machine's start is not billed."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "1.20",
+      "resets": "never",
+      "per": "account",
+      "valid_days": 14,
+      "on_exceed": "queue",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Trial: 100 minutes of compiler-8cpu, Linux, 14 days, one per GitHub organization, no card. Past it, jobs wait until a card, a monthly cap and credit are added."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-22",
+      "source": "runners",
+      "notes": "Its pages give no longest job: GitHub's 6 hours."
+    }
+  ]
+}
