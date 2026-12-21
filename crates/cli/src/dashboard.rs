@@ -9954,7 +9954,7 @@ fn idle_workflows(v: &PlaneView, listed: &serde_json::Value) -> (usize, String) 
     let rows = idle.iter().map(|w| {
         let (repo, path, name) = (w["repo"].as_str().unwrap_or_default(), w["path"].as_str().unwrap_or_default(), w["name"].as_str().unwrap_or_default());
         let file = path.rsplit('/').next().unwrap_or(path);
-        format!(r#"<a class="wf-row" href="/?p=workflows&setup=1&repo={}" data-find="{}" data-repo="{}" data-queues=""><span class="wf-name">{}<strong>{}</strong></span><span class="wf-repo"><span>{}</span></span><span class="wf-queue faint">{}</span><span class="wf-bars faint">No runs</span><span class="faint">Set up</span>{}</a>"#,
+        format!(r#"<a class="wf-row" href="/?p=workflows&setup=1&repo={}" data-find="{}" data-repo="{}" data-queues=""><span class="wf-name">{}<strong>{}</strong></span><span class="wf-repo"><span>{}</span></span><span class="wf-queue faint">{}</span><span class="wf-bars faint">No runs</span><span class="faint">Set up</span><span class="wf-go">{}</span></a>"#,
             url_part(repo), esc(&format!("{name} {path} {repo}").to_lowercase()), esc(repo), ph("FileCode"), esc(name), esc(repo), esc(file), ph("ArrowRight"))
     }).collect::<String>();
     let unread: Vec<&str> = listed["unread"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).collect();

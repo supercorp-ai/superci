@@ -16,7 +16,7 @@ const STYLE: &str = r#":root{color-scheme:light;--bg:#f2f1ed;--bg-deep:#e9e8e3;-
 :root[data-theme=dark]{color-scheme:dark;--bg:#0b0b0c;--bg-deep:#050506;--card:#141415;--card-2:#1c1c1e;--ink:#f5f5f7;--muted:#a1a1a6;--faint:#8e8e93;
 --rule:rgba(255,255,255,.15);--rule-soft:rgba(255,255,255,.09);--accent:#2997ff;--accent-hover:#52abff;--accent-soft:rgba(41,151,255,.16);--open:#ff9f0a;--open-ink:#ffb340;--open-soft:rgba(255,159,10,.15);
 --good:#32d74b;--good-fill:#30d158;--good-soft:rgba(50,215,75,.15);--bad:#ff6961;--bad-fill:#ff453a;--bad-soft:rgba(255,69,58,.16);--pick-last:#0f1d2e;--sk:#1c1c1e;--sk-hi:rgba(255,255,255,.06);--shadow:0 1px 2px rgba(0,0,0,.5),0 14px 34px rgba(0,0,0,.45)}
-*,*::before,*::after{box-sizing:border-box}html{min-width:320px;background:var(--bg);-webkit-text-size-adjust:100%}
+*,*::before,*::after{box-sizing:border-box}svg.ph{width:16px;height:16px;flex:none;fill:currentColor}html{min-width:320px;background:var(--bg);-webkit-text-size-adjust:100%}
 body{margin:0;color:var(--ink);background:var(--bg);font:400 14px/1.5 var(--sans);letter-spacing:-.006em;-webkit-font-smoothing:antialiased}
 button,input,select{font:inherit;color:inherit;letter-spacing:inherit}button{border:0;background:none;padding:0;text-align:left;cursor:pointer}
 a{color:var(--accent);text-decoration:none}h1,h2,h3{margin:0;font-weight:600;letter-spacing:-.035em;line-height:1.05}
@@ -99,6 +99,9 @@ body>.done h1{font-size:28px;letter-spacing:-.035em;margin-bottom:10px}body>.don
 .ov-figures .split-legend{gap:6px 18px;font-size:var(--small)}.ov-figures .split-item>i{display:none}.ov-figures .split-item strong{font-weight:500}
 .sec-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:6px 0 10px}.sec-head h2{font-size:19px}
 .ov-runs{display:grid}
+.ov-foot{margin-top:16px}
+/* (Icons in a menu's rows and the No runs rows, in the faint colour of the rows' other icons.) */
+.sample-pick .menu-pop a>svg.ph,.wf-name svg.ph[data-i=FileCode]{color:var(--faint)}
 /* Runs as rows, each opening in place on its jobs along one time axis. */
 .rt{--cols:minmax(0,1.36fr) minmax(0,1.08fr) minmax(0,.98fr) minmax(76px,.69fr) minmax(110px,1fr) 74px 68px 82px;--gap:13px;--bleed:15px}
 .rt-head,.rec-row{display:grid;grid-template-columns:var(--cols);gap:var(--gap);align-items:center}

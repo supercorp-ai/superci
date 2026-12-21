@@ -21200,6 +21200,9 @@ fn workflow_files_that_ran_nothing_are_a_press_away() {
     b.wait("!document.querySelector('.wf-idle').hidden && document.querySelector('.wf-runs').hidden");
     let rows = b.eval("[...document.querySelectorAll('.wf-idle a.wf-row')].map(a => a.querySelector('strong').innerText + ' ' + a.getAttribute('href'))");
     assert_eq!(rows, serde_json::json!([format!("Nightly /?p=workflows&setup=1&repo={}", superci_testkit::github::REPO.replace('/', "%2F"))]));
+    // (Its icons as the other rows' are: the file and the arrow at 15 px, in the page's colours, never black.)
+    let icons = b.eval("[...document.querySelectorAll('.wf-idle a.wf-row svg.ph')].map(s => [s.dataset.i, Math.round(s.getBoundingClientRect().width), getComputedStyle(s).fill !== 'rgb(0, 0, 0)'])");
+    assert_eq!(icons, serde_json::json!([["FileCode", 15, true], ["ArrowRight", 15, true]]));
     let said = b.eval("document.querySelector('.wf-idle').innerText");
     assert!(said.as_str().unwrap().contains("acme/unlisted"), "{said}");
     b.eval("document.querySelector('[data-wf-idle]').click()");
