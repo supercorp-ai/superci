@@ -46,6 +46,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # (Each test thread a 16 MB stack: the control plane's async steps, unoptimized, ran past the 2 MB default in tests that
+  # step a sweep through every point, on arm64.)
+  RUST_MIN_STACK: "16777216"
   # (Nothing a test needs, Chrome, Node or the built Worker, may be missing here: such a test fails, not skipped.)
   SUPERCI_NO_SKIPS: "1"
   # What `./build.sh` makes that the tests need (the program crates carry it): kept between runs while the sources it
