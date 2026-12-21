@@ -194,7 +194,8 @@ jobs:
         run: |
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { choco install innosetup -y --no-progress | Out-Null; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-          Set-Content -NoNewline out/version 0.0.0
+          [IO.File]::WriteAllText((Join-Path $pwd "out\version"), "0.0.0")
+          if (-not (Test-Path out/version)) { throw "out/version was not written" }
           & $iscc /Q "/DVersion=0.0.0" "/DFiles=$pwd\out" "/DOut=$pwd\setup" apps/windows/installer.iss
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           # (Installed for this person alone, silently; then taken out the same way.)
