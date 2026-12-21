@@ -1884,11 +1884,10 @@ impl Dashboard {
             _ => return Err(format!("{account} is not a {name} account signed in here ({}).", ins.join(", "))),
         };
         let which = match cloud { "aws" => format!("AWS account {id}"), "modal" => format!("Modal workspace {id}"), _ => "Cloudflare".to_string() };
-        // (The control planes as they are now, when none was read yet: a command's first look.)
-        if self.views.is_none() && !self.planes.is_empty() {
-            let planes: Vec<(Plane, bool)> = self.planes.iter().map(|p| (p.clone(), self.keyed.contains(p.plane_id()))).collect();
-            self.views = Some((read_views(&planes, &self.status_key), now_ms()));
-        }
+        // (The control planes as they are now: a command comes here with none read, and the dashboard clears what it
+        // read before each action.)
+        let planes: Vec<(Plane, bool)> = self.planes.iter().map(|p| (p.clone(), self.keyed.contains(p.plane_id()))).collect();
+        self.views = Some((read_views(&planes, &self.status_key), now_ms()));
         if let Some(first) = self.sign_in_holds(cloud, &id) { return Err(format!("{which} is still in use here: {first}. Then sign out of it.")) }
         let said = match cloud {
             "aws" => {
