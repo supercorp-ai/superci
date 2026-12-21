@@ -116,7 +116,7 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     let none = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); part(&link, "/?p=provider&id=machine&fragment=1").1 }).find(|p| p.contains("No computers yet")).unwrap_or_default();
     assert!(none.contains(r#"<div data-refresh="3">"#), "{none}");
     // (The dialog's last step says where the code will show.)
-    assert!(none.contains(r#"<div data-live="pc-codes"><p class="pc-wait">Its code shows here once it asks to join.</p></div>"#), "{none}");
+    assert!(none.contains(r#"<div data-live="pc-codes"><p class="pc-wait"><i></i>After Open in SuperCI, its code shows here.</p></div>"#), "{none}");
     // Two runners of computers: which one is asked.
     let (_, first) = ask(&served, "/hosts/join", None, machine());
     let (status, _, said) = post(&link, "/hosts/approve", &[("code", first["code"].as_str().unwrap()), ("runner", "office")]);

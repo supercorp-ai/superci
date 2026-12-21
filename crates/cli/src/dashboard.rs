@@ -7634,7 +7634,12 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
     let download = superci_core::icons::icon("DownloadSimple", false);
     let app = |name: &str, says: &str| format!(r#"<div class="pc-app"><span class="plane-mark">{MARK}</span><span><strong>{name}</strong><small>{says}</small></span></div>"#);
     // (The computers waiting, right here: read again while the dialog stays open, see `data-live`.)
-    let codes = if waiting.is_empty() { r#"<p class="pc-wait">Its code shows here once it asks to join.</p>"#.to_string() } else { format!(r#"<div class="pc-list">{waiting}</div>"#) };
+    // (Each on one line in the dialog: the computer, its code, Approve. None yet: that it is awaited, after step 2.)
+    let asks: String = got["waiting"].as_array().into_iter().flatten().map(|j| {
+        format!(r#"<div class="pc-ask">{}<span class="pc-name"><strong>{}</strong><small>{}</small></span><span class="pc-code mono">{}</span><form method="post" action="/hosts/approve" class="pc-do"><input type="hidden" name="code" value="{3}">{pick}<button class="button primary sm">Approve</button></form></div>"#,
+            logo("machine", 28), esc(j["name"].as_str().unwrap_or_default()), esc(&size(j)), esc(j["code"].as_str().unwrap_or_default()))
+    }).collect();
+    let codes = if asks.is_empty() { r#"<p class="pc-wait"><i></i>After Open in SuperCI, its code shows here.</p>"#.to_string() } else { asks };
     let approve = format!(r#"<li><span>Approve its code here</span><div data-live="pc-codes">{codes}</div></li>"#);
     let joins = format!(r#"<li><span>Join this control plane</span><a class="button sm" href="{}">Open in SuperCI</a></li>{approve}"#, esc(&join));
     let tab = |id: &str, name: &str, on: bool| format!(r#"<input type="radio" name="pc-os" id="pc-{id}"{}><label for="pc-{id}">{name}</label>"#, if on { " checked" } else { "" });
