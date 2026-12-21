@@ -1016,6 +1016,9 @@ fn serve(args: &Args) -> Result<()> {
         lock.lock().step().map_err(failed)?;
     }
     served_at(&folder);
+    // (On Windows its process id, for `service delete` to end it should it outlive its service: see `serve_pid`.)
+    #[cfg(windows)]
+    let _ = std::fs::write(folder.join("serve.pid"), std::process::id().to_string());
     println!("{}", joins(&folder).iter().map(|k| format!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane)).collect::<Vec<_>>().join("\n"));
     let (disk_said, macos_said) = (Said::default(), Said::default());
     let (disk, kit) = make_disk(args, &folder, give.job_disk_gb, &disk_said, false);
@@ -1259,6 +1262,8 @@ fn service(args: &Args) -> Result<()> {
         }
         Some("delete") => {
             let had = service::delete(&home).map_err(Fail::Failed).step()?;
+            #[cfg(windows)]
+            serve_pid(&folder).into_iter().for_each(os::end);
             let _ = std::fs::remove_file(folder.join(BY_APP));
             // (Its jobs too, when asked: the app's "Stop jobs and quit".)
             let end = args.flags.contains_key("end-jobs");
@@ -1324,6 +1329,14 @@ fn delete(args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// On Windows, the serve of this folder still running (it holds `serve.lock`), by the id it keeps: ended with its
+/// service, which may end only the window-less console it ran in.
+#[cfg(windows)]
+fn serve_pid(folder: &Path) -> Option<i32> {
+    let held = std::fs::File::open(folder.join("serve.lock")).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+    held.then(|| std::fs::read_to_string(folder.join("serve.pid")).ok()?.trim().parse().ok()).flatten().filter(|p: &i32| *p as u32 != std::process::id())
+}
+
 /// `job --dir=DIR`: one job's VM, run to its end (started by `serve`, in a process of its own).
 fn job(args: &Args) -> Result<()> {
     let dir = PathBuf::from(args.get("dir").ok_or_else(|| Fail::Usage("Say the job's folder: --dir=….".into())).step()?);
@@ -1359,7 +1372,11 @@ fn run(args: &Args) -> Result<()> {
 }
 
 fn main() {
-    match run(&Args::of(std::env::args().skip(1))) {
+    let args = Args::of(std::env::args().skip(1));
+    // (On Windows its service writes to its log itself: Task Scheduler keeps no program's output.)
+    #[cfg(windows)]
+    if let Some(log) = args.get("log") { os::log_to(Path::new(log)) }
+    match run(&args) {
         Ok(()) => {}
         Err(Fail::Usage(e)) => { eprintln!("{e}"); std::process::exit(2) }
         Err(Fail::Failed(e)) => { eprintln!("{e}"); std::process::exit(1) }

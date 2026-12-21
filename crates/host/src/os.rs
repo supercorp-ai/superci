@@ -139,6 +139,18 @@ pub fn again(exe: &Path) -> std::io::Error {
     }
 }
 
+/// This program's output and errors written to the end of `log` from now on (a service's, on Windows: Task Scheduler
+/// keeps none). Left as they are when it cannot be opened.
+#[cfg(windows)]
+pub fn log_to(log: &Path) {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(log) else { return };
+    let h = f.into_raw_handle();
+    // SAFETY: the file's handle, kept open for the process's life, made its output and errors.
+    unsafe { SetStdHandle(STD_OUTPUT_HANDLE, h); SetStdHandle(STD_ERROR_HANDLE, h); }
+}
+
 /// The computer's memory in MB.
 #[cfg(windows)]
 pub fn memory_mb() -> Option<u64> {
