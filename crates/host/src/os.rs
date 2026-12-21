@@ -2,6 +2,7 @@
 //! apart from the service, ended and told ended; the room on a disk; a sparse file; this program started again.
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use crate::faults::Step;
 
 /// The person's home folder: HOME (on Windows, USERPROFILE where HOME is not set).
 pub fn home() -> Option<PathBuf> {
@@ -113,7 +114,7 @@ pub fn on_disk(path: &Path, meta: &std::fs::Metadata) -> u64 {
 /// A new file this long, sparse (what is not written takes no room: so on Linux and a Mac already; on Windows, marked so
 /// before its length is set).
 pub fn sparse(path: &Path, len: u64) -> std::io::Result<std::fs::File> {
-    let f = std::fs::File::create(path)?;
+    let f = std::fs::File::create(path).step()?;
     #[cfg(windows)]
     {
         use std::os::windows::io::AsRawHandle;
@@ -122,7 +123,7 @@ pub fn sparse(path: &Path, len: u64) -> std::io::Result<std::fs::File> {
         let ok = unsafe { windows_sys::Win32::System::IO::DeviceIoControl(f.as_raw_handle(), windows_sys::Win32::System::Ioctl::FSCTL_SET_SPARSE, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut n, std::ptr::null_mut()) };
         if ok == 0 { return Err(std::io::Error::last_os_error()) }
     }
-    f.set_len(len)?;
+    f.set_len(len).step()?;
     Ok(f)
 }
 

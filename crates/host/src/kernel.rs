@@ -141,7 +141,7 @@ pub fn layers(pin: &Pin, blobs: &Path) -> Result<Layers, String> {
         }
         Ok(d)
     }).collect::<Result<Vec<_>, String>>()?;
-    Ok(Layers { digest: layers[1].clone(), layers, only: String::new(), into: String::new(), touch: vec![], codeql: None, boot: false })
+    Ok(Layers { digest: layers[1].clone(), layers, only: String::new(), into: String::new(), touch: vec![], boot: false })
 }
 
 /// Where a disk's VMs find their kernel: beside it, `<disk>.kernel`.

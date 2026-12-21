@@ -776,7 +776,8 @@ fn disk(args: &Args) -> Result<()> {
     let folder = if x64 { top.join("x64") } else { top.clone() };
     // (A disk not made yet, first or for a newer image, is made only with room for it and a job's disk besides: never a
     // smaller image in its place.)
-    let (_, size, _, said_kernel) = image::size(image).map_err(Fail::Failed).step()?;
+    let sized = image::size(image).map_err(Fail::Failed).step()?;
+    let (size, said_kernel) = (sized.bytes, sized.kernel.clone());
     let runner = if image == RUNNER_IMAGE { None } else { Some(image::size(RUNNER_IMAGE).map_err(Fail::Failed).step()?) };
     // The Slim 26.04 base lacks the system ICU library GitHub's .NET runner needs.
     let packages: &[&str] = if image == SLIM_IMAGE { &["libicu78"] } else { &[] };
@@ -788,7 +789,8 @@ fn disk(args: &Args) -> Result<()> {
     // (Every part its name is made of, as the disk made names it: an x64 disk's twins and GitHub's CodeQL too. Named
     // without them, a disk made already was taken for none, its room counted as wanted and the disk taken away, and
     // made again at each start.)
-    let (parts, boot) = image::parts(image, x64, runner.as_ref().map(|_| RUNNER_IMAGE), &kernel_digest).map_err(Fail::Failed).step()?;
+    let (parts, bundle) = image::parts(image, &sized, x64, runner.as_ref().map(|r| r.digest.as_str()), &kernel_digest).map_err(Fail::Failed).step()?;
+    let boot = sized.boots;
     let parts: Vec<(&str, &str)> = parts.iter().map(|(d, only)| (d.as_str(), only.as_str())).collect();
     // (Disks of an earlier version, which no job of this one can boot, give back their room first; and before a new
     // disk is made, the disks of the images before it, which no new job boots.)
@@ -798,11 +800,11 @@ fn disk(args: &Args) -> Result<()> {
         image::unwanted(&folder.join("disks"), &top.join("jobs"));
         let job = args.get("job-disk-gb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let _ = std::fs::create_dir_all(&folder);
-        let need = |layers: u64| (layers * 4 + runner.as_ref().map_or(0, |r| r.1)).div_ceil(1 << 30);
+        let need = |layers: u64| (layers * 4 + runner.as_ref().map_or(0, |r| r.bytes)).div_ceil(1 << 30);
         let (gb, free) = (need(size), free_gb(&top).unwrap_or(u64::MAX));
         if free < gb + job + DISK_KEPT_GB {
             let name = if image == FULL_IMAGE { "GitHub's full image".to_string() } else { image.to_string() };
-            let slim = if image == SLIM_IMAGE { String::new() } else { image::size(SLIM_IMAGE).map(|(_, b, _, _)| format!(", or use --image=slim (fewer tools, about {} GB)", need(b))).unwrap_or_default() };
+            let slim = if image == SLIM_IMAGE { String::new() } else { image::size(SLIM_IMAGE).map(|s| format!(", or use --image=slim (fewer tools, about {} GB)", need(s.bytes))).unwrap_or_default() };
             return Err(Fail::Failed(format!("{name} needs about {gb} GB and a job {job} GB, with {DISK_KEPT_GB} GB kept free; {free} GB is free here. Free some room, lower --disk-gb{slim}")))
         }
     }
@@ -823,7 +825,7 @@ fn disk(args: &Args) -> Result<()> {
         }
     }
     // (GitHub's CodeQL, where its image says GitHub's has it: fetched from GitHub by this computer itself.)
-    if let Some(at) = images[0].codeql.clone() { images.push(image::codeql(&at, &blobs).map_err(Fail::Failed).step()?) }
+    if let Some(b) = &bundle { images.push(image::codeql(b, &blobs).map_err(Fail::Failed).step()?) }
     if image != RUNNER_IMAGE { images.push(pull(RUNNER_IMAGE, "home/runner/").step()?) }
     images.push(kernel::layers(&kernel, &blobs).map_err(Fail::Failed).step()?);
     eprintln!("Unpacking {} layers in a VM.", images.iter().map(|i| i.layers.len()).sum::<usize>());

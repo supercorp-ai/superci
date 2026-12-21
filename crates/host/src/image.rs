@@ -26,9 +26,8 @@ fn rosetta() -> bool { ARCH.get().is_some() }
 
 /// An image's layers to unpack: each one's digest, and the folder taken from it alone (empty: all of it).
 #[derive(Clone, Debug)]
-/// (`into`: the folder its files go under, none: the root; `touch`: empty files made once it is unpacked; `codeql`: the
-/// CodeQL GitHub's image has, `<version>/<arch>` as its tool cache keeps it, when its image says.)
-pub struct Layers { pub digest: String, pub layers: Vec<String>, pub only: String, pub into: String, pub touch: Vec<String>, pub codeql: Option<String>, pub boot: bool }
+/// (`into`: the folder its files go under, none: the root; `touch`: empty files made once it is unpacked.)
+pub struct Layers { pub digest: String, pub layers: Vec<String>, pub only: String, pub into: String, pub touch: Vec<String>, pub boot: bool }
 
 /// Where a registry is asked: `https://HOST`, or in a debug build `SUPERCI_HOST_REGISTRY` (a test's own registry, for
 /// every name).
@@ -106,13 +105,25 @@ fn manifest(reference: &str) -> Result<(Registry, String, serde_json::Value), St
     Ok((reg, digest, m))
 }
 
-/// An image's digest (as `pull` keeps it), its layers' size (this computer's architecture), as its registry says
-/// them (what pulling it fetches), whether it boots with its own systemd (`boots`), and the kernel it says its runner
-/// booted (`dev.superci.kernel`, SuperCI's copy of GitHub's image says it: see `kernel::Pin::said`).
-pub fn size(reference: &str) -> Result<(String, u64, bool, Option<String>), String> {
+/// An image as its registry says it (this computer's architecture), without fetching a layer.
+pub struct Sized {
+    /// Its digest, as `pull` keeps it.
+    pub digest: String,
+    /// Its layers' size: what pulling it fetches.
+    pub bytes: u64,
+    /// Whether its jobs boot with its own systemd (`boots`).
+    pub boots: bool,
+    /// The kernel it says its runner booted (`dev.superci.kernel`, SuperCI's copy of GitHub's image says it: see
+    /// `kernel::Pin::said`).
+    pub kernel: Option<String>,
+    /// The CodeQL bundle it says GitHub's image has (`dev.superci.codeql`, `version/arch`).
+    pub codeql: Option<String>,
+}
+
+pub fn size(reference: &str) -> Result<Sized, String> {
     let (_, digest, m) = manifest(reference)?;
-    let kernel = m["annotations"]["dev.superci.kernel"].as_str().map(str::to_string);
-    Ok((digest, m["layers"].as_array().into_iter().flatten().filter_map(|l| l["size"].as_u64()).sum(), boots(&m), kernel))
+    let said = |k: &str| m["annotations"][k].as_str().filter(|c| !c.is_empty()).map(str::to_string);
+    Ok(Sized { bytes: m["layers"].as_array().into_iter().flatten().filter_map(|l| l["size"].as_u64()).sum(), boots: boots(&m), kernel: said("dev.superci.kernel"), codeql: said("dev.superci.codeql"), digest })
 }
 
 /// Whether an image's jobs boot it with its own systemd, as GitHub's runner boots (SuperCI's copy of GitHub's image
@@ -156,8 +167,7 @@ pub fn pull(reference: &str, only: &str, blobs: &Path) -> Result<Layers, String>
         }
         Ok(d)
     }).collect::<Result<Vec<_>, String>>()?;
-    let codeql = m["annotations"]["dev.superci.codeql"].as_str().filter(|c| !c.is_empty()).map(str::to_string);
-    Ok(Layers { digest, layers, only: only.to_string(), into: String::new(), touch: vec![], codeql, boot: boots(&m) })
+    Ok(Layers { digest, layers, only: only.to_string(), into: String::new(), touch: vec![], boot: boots(&m) })
 }
 
 #[cfg(debug_assertions)]
@@ -167,7 +177,9 @@ fn github_api() -> String { "https://api.github.com".into() }
 
 /// GitHub's CodeQL bundle as an image says it (`version/arch`): its version, its arch, an agent to fetch it with, its
 /// digest as GitHub says it, and where it is.
-fn codeql_bundle(at: &str) -> Result<(String, String, ureq::Agent, String, String), String> {
+pub struct Bundle { version: String, arch: String, agent: ureq::Agent, digest: String, url: String }
+
+fn codeql_bundle(at: &str) -> Result<Bundle, String> {
     let (version, arch) = at.split_once('/').filter(|(v, a)| *a == "x64" && !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
         .ok_or_else(|| format!("no CodeQL bundle for {at}"))?;
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_recv_response(Some(Duration::from_secs(30))).timeout_recv_body(Some(Duration::from_secs(600))).build().into();
@@ -176,21 +188,25 @@ fn codeql_bundle(at: &str) -> Result<(String, String, ureq::Agent, String, Strin
     let asset = release["assets"].as_array().into_iter().flatten().find(|a| a["name"] == "codeql-bundle-linux64.tar.gz").ok_or_else(|| format!("CodeQL {version}: GitHub has no bundle for it"))?;
     let (d, url) = (asset["digest"].as_str().unwrap_or_default().to_string(), asset["browser_download_url"].as_str().unwrap_or_default().to_string());
     if !d.starts_with("sha256:") { return Err(format!("CodeQL {version}: GitHub says no digest for its bundle")) }
-    Ok((version.to_string(), arch.to_string(), agent, d, url))
+    Ok(Bundle { version: version.to_string(), arch: arch.to_string(), agent, digest: d, url })
 }
+
+/// Each part's digest and the folder taken from it.
+pub type Parts = Vec<(String, String)>;
 
 /// The parts a job image's disk is made of, as `disk` names it (each one's digest and the folder taken from it), known
 /// without fetching a layer: the image; an x64 disk's twins, where its CI made them; GitHub's CodeQL, where the image
-/// says GitHub's has it; the runner's folder; the kernel's packages. With whether its jobs boot its systemd. So that a
-/// disk made already is known to be (and kept, and its room not counted as wanted again) before anything is fetched.
-pub fn parts(image: &str, x64: bool, runner: Option<&str>, kernel: &str) -> Result<(Vec<(String, String)>, bool), String> {
-    let (_, digest, m) = manifest(image)?;
-    let mut parts = vec![(digest.clone(), String::new())];
-    if x64 { if let Ok((_, twins, _)) = manifest(&twins_of(image, &digest)) { parts.push((twins, String::new())) } }
-    if let Some(at) = m["annotations"]["dev.superci.codeql"].as_str().filter(|c| !c.is_empty()) { parts.push((codeql_bundle(at)?.3, String::new())) }
-    if let Some(r) = runner { parts.push((manifest(r)?.1, "home/runner/".into())) }
+/// says GitHub's has it; the runner's folder; the kernel's packages. So that a disk made already is known to be (and
+/// kept, and its room not counted as wanted again) before anything is fetched. (`sized` is the image as `size` said it,
+/// `runner` the runner's digest: each fetched once.) With its CodeQL bundle, as GitHub said it, for `codeql`.
+pub fn parts(image: &str, sized: &Sized, x64: bool, runner: Option<&str>, kernel: &str) -> Result<(Parts, Option<Bundle>), String> {
+    let mut parts = vec![(sized.digest.clone(), String::new())];
+    if x64 { if let Ok((_, twins, _)) = manifest(&twins_of(image, &sized.digest)) { parts.push((twins, String::new())) } }
+    let bundle = sized.codeql.as_deref().map(codeql_bundle).transpose()?;
+    if let Some(b) = &bundle { parts.push((b.digest.clone(), String::new())) }
+    if let Some(r) = runner { parts.push((r.to_string(), "home/runner/".into())) }
     parts.push((kernel.to_string(), String::new()));
-    Ok((parts, boots(&m)))
+    Ok((parts, bundle))
 }
 
 /// Where an image's twins are, as its CI names them: by the image's digest, beside it.
@@ -202,19 +218,19 @@ pub fn twins_of(image: &str, digest: &str) -> String {
 /// GitHub's CodeQL bundle (`version/arch` as an image says it; x64 alone has one), fetched from GitHub by this computer
 /// (its terms allow no copies given on, so no image carries it), checked by the digest GitHub says, and put where
 /// GitHub's image keeps it: its tool cache, with the files that say it is whole.
-pub fn codeql(at: &str, blobs: &Path) -> Result<Layers, String> {
-    let (version, arch, agent, d, url) = codeql_bundle(at)?;
-    let (version, arch) = (version.as_str(), arch.as_str());
+pub fn codeql(bundle: &Bundle, blobs: &Path) -> Result<Layers, String> {
+    let Bundle { version, arch, agent, digest: d, url } = bundle;
+    let (version, arch, d) = (version.as_str(), arch.as_str(), d.clone());
     // (Its image's layers pulled first: the folder is there.)
     let file = blobs.join(d.replace(':', "-"));
     if !file.exists() {
         eprintln!("Getting CodeQL {version} from GitHub.");
-        let mut r = agent.get(&url).call().step().map_err(|e| format!("CodeQL {version}: {e}"))?;
+        let mut r = agent.get(url).call().step().map_err(|e| format!("CodeQL {version}: {e}"))?;
         if r.status() != 200 { return Err(format!("CodeQL {version}: {}", r.status())) }
         keep(r.body_mut().with_config().limit(u64::MAX).reader(), &format!("CodeQL {version}"), &d, &file)?;
     }
     let into = format!("opt/hostedtoolcache/CodeQL/{version}/{arch}");
-    Ok(Layers { digest: d.clone(), layers: vec![d], only: String::new(), touch: vec![format!("{into}/pinned-version"), format!("{into}.complete")], into, codeql: None, boot: false })
+    Ok(Layers { digest: d.clone(), layers: vec![d], only: String::new(), touch: vec![format!("{into}/pinned-version"), format!("{into}.complete")], into, boot: false })
 }
 
 /// A layer of `reference` fetched into `file`, checked by its digest `d`; how far it is said after each part, after
