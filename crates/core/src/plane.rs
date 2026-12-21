@@ -7273,8 +7273,13 @@ impl<'a> ControlPlane<'a> {
         if let (Some(name), Some(mut j)) = (runner, self.by_runner(runner).await?) {
             // (Another's: its machine ran this job, its beginning maybe never told. Its row lists this job.)
             if j.job_id != job_id { (on_anothers, ran_by, app_id, j.ran) = (Some(j.for_job.unwrap_or(j.job_id)), Some(j.job_id), j.app_id, Some(job_id)) }
+            // Only the machine this runner is on: a record whose machine was put back under it (a start under way, from
+            // a copy read before its job began on another's runner, wrote the machine it started) holds a machine that
+            // runs whatever GitHub gave it, and is not ended for this runner's job. This runner's own machine goes off
+            // by itself, its one job done. (#200)
+            if j.runner.as_deref() != Some(name) {}
             // (One that keeps its job's images goes off by itself once it has: ended later only if it has not.)
-            if j.keeps && self.config.records.provider_of(&j.cloud) == "aws" {
+            else if j.keeps && self.config.records.provider_of(&j.cloud) == "aws" {
                 self.store.put_until(&format!("keeping:{}", j.job_id), (self.clock.now_ms() + KEEPING_MS).to_string(), self.clock.now_ms() + 2 * KEEPING_MS).await?;
                 self.timer.wake_in(KEEPING_MS).await?;
             } else { self.stop_machine(plane_url, &j).await; }
