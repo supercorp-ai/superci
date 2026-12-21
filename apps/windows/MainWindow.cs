@@ -36,7 +36,9 @@ public sealed partial class MainWindow : Window
         SystemBackdrop = new MicaBackdrop();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "SuperCI.ico"));
         AppWindow.Resize(new Windows.Graphics.SizeInt32(980, 700));
-        foreach (var (tag, title, glyph) in Pages) nav.MenuItems.Add(new NavigationViewItem { Content = title, Tag = tag, Icon = new FontIcon { Glyph = glyph } });
+        // (The first page selected as it is made: a NavigationView told its selection before its items are realized
+        // stops the app, "Element not found".)
+        foreach (var (tag, title, glyph) in Pages) nav.MenuItems.Add(new NavigationViewItem { Content = title, Tag = tag, Icon = new FontIcon { Glyph = glyph }, IsSelected = tag == shown });
         nav.SelectionChanged += (_, e) => { if (e.SelectedItem is NavigationViewItem i && i.Tag is string t) Show(t); };
         var body = new Grid();
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -50,8 +52,6 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += (_, e) => { if (!quitting) { e.Cancel = true; AppWindow.Hide(); } };
         tray = new Tray(ShowWindow, () => _ = Pause(), () => _ = Quit());
         timer.Tick += async (_, _) => await Refresh();
-        // (A NavigationView takes a selection once it is loaded.)
-        nav.Loaded += (_, _) => nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == shown);
     }
 
     public void ShowWindow()
@@ -94,7 +94,12 @@ public sealed partial class MainWindow : Window
     void Show(string tag)
     {
         shown = tag;
-        if (nav.IsLoaded && (nav.SelectedItem is not NavigationViewItem { Tag: string t } || t != tag)) nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == tag);
+        // (Its item selected too, when it was not the one clicked: the page is drawn either way.)
+        foreach (var i in nav.MenuItems.OfType<NavigationViewItem>())
+        {
+            if (i.IsSelected == ((string)i.Tag == tag)) continue;
+            try { i.IsSelected = (string)i.Tag == tag; } catch (Exception e) { Program.Said($"page {tag} not selected: {e.Message}"); }
+        }
         drawn = "";
         _ = Draw();
     }
