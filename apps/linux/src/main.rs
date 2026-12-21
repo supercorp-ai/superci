@@ -57,9 +57,9 @@ fn main() -> glib::ExitCode {
     }
     {
         let me = me.clone();
-        let mut first = background;
+        let first = Cell::new(background);
         app.connect_activate(move |_| {
-            if let Some(a) = me.borrow().as_ref() { if !std::mem::take(&mut first) { a.window.present() } }
+            if let Some(a) = me.borrow().as_ref() { if !first.replace(false) { a.window.present() } }
         });
     }
     {
@@ -127,7 +127,7 @@ impl App {
             tray: RefCell::default(), pairing: RefCell::default(), linked: RefCell::default() });
         a.build();
         // (The app runs with its window closed: the host follows it, not its window.)
-        app.hold().into_raw_hold();
+        std::mem::forget(app.hold());
         a.window.connect_close_request(|w| { w.set_visible(false); glib::Propagation::Stop });
         a.actions();
         a.start_tray();
@@ -742,7 +742,7 @@ impl App {
                 // (Served already: that serve takes this workspace on.)
                 let serving = host::folder().status(now_ms()).1;
                 let (ok, why) = if serving { (true, String::new()) } else { gio::spawn_blocking(|| host::serve(&host::settings())).await.unwrap_or((false, String::new())) };
-                if let Some(a) = me.upgrade() { if ok { d.close() } else { a.say(&why) } a.refresh() }
+                if let Some(a) = me.upgrade() { if ok { d.close(); } else { a.say(&why) } a.refresh() }
             });
             glib::ControlFlow::Break
         });
