@@ -130,7 +130,11 @@ fn a_job_runs_in_its_vm_outlives_its_service_and_is_taken_on_then_stopped_when_t
     assert_eq!(line_with(&rx, "Job a", Duration::from_secs(60)), "Job a started.");
     let dir = folder.join("jobs/habc-a");
     let console = || std::fs::read_to_string(dir.join("console.log")).unwrap_or_default();
-    until(Duration::from_secs(180), "the job did not run", || console().contains("dns works"), console);
+    // (Not run: everything the job's folder and the host's logs say.)
+    let said = || [dir.clone(), folder.join("logs")].iter().flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+        .map(|e| format!("--- {}:\n{}", e.path().display(), std::fs::read(e.path()).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| e.to_string())))
+        .collect::<Vec<_>>().join("\n");
+    until(Duration::from_secs(180), "the job did not run", || console().contains("dns works"), said);
     assert!(console().contains("the job runs as root"), "{}", console());
     let state: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("state.json")).unwrap()).unwrap();
     let pid = state["pid"].as_i64().unwrap() as i32;
