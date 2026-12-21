@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # test-watchdog.sh LIMIT_S [EVERY_S]
 #
-# Each test supercov runs is a process of its own (`…/deps/<program> --exact <name> …`). One that runs past LIMIT_S
+# Each test supercov runs is a process of its own (`…/deps/<program> --exact <name> …`, or as supercov builds them now,
+# `…/target/…/out/<program> --exact <name> …`). One that runs past LIMIT_S
 # seconds is named as an error on the run's page and stopped (asked, then made to 5 s later), so that test fails and
 # the rest of the part goes on, instead of the whole part ending at the job's limit with nothing said.
 # Runs until it is stopped; looks every EVERY_S seconds (30).
@@ -24,7 +25,7 @@ said=" "
 if (( limit % 60 == 0 )); then said_limit="$((limit / 60)) minutes"; else said_limit="$limit s"; fi
 while sleep "$every"; do
   while read -r pid etime program flag name _; do
-    [[ $program == */deps/* && $flag == --exact && -n ${name:-} ]] || continue
+    [[ ($program == */deps/* || $program == */target/*) && $flag == --exact && -n ${name:-} ]] || continue
     (( $(secs "$etime") > limit )) || continue
     [[ $said == *" $pid "* ]] && continue
     said="$said$pid "

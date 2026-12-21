@@ -233,7 +233,9 @@ fn planned(fault: Fault, calls: &[String], ops: &[String]) -> String {
 fn swept(name: &str, outages: bool, scenario: impl Fn(Fault) -> Outcome + Sync) -> Swept { swept_as(name, outages, Plan::said(|name| std::env::var(name).ok()), scenario) }
 
 fn swept_as(name: &str, outages: bool, plan: Plan, scenario: impl Fn(Fault) -> Outcome + Sync) -> Swept {
-    swept_saying(name, outages, plan, scenario, &|said| eprintln!("{said}"))
+    // (Straight to the process's stderr: the test harness keeps what eprintln! says until the test ends, and a run that
+    // hangs is to be seen while it hangs.)
+    swept_saying(name, outages, plan, scenario, &|said| { use std::io::Write; let _ = writeln!(std::io::stderr(), "{said}"); })
 }
 
 fn swept_saying(name: &str, outages: bool, plan: Plan, scenario: impl Fn(Fault) -> Outcome + Sync, say: &(dyn Fn(String) + Sync)) -> Swept {
@@ -266,22 +268,24 @@ fn swept_saying(name: &str, outages: bool, plan: Plan, scenario: impl Fn(Fault) 
     // (Each run on a control plane of its own: side by side.)
     let next = Mutex::new(0usize);
     let found: Mutex<Vec<String>> = Mutex::default();
-    // (The runs going, each with when it began: what the watch looks at.)
-    let running: Mutex<Vec<(usize, std::time::Instant)>> = Mutex::default();
-    let ended = std::sync::atomic::AtomicUsize::new(0);
+    // (The runs going, each with when it began, and how many runners have ended: what the watch looks at. It sleeps
+    // until a run starts or ends, or the next one reaches its limit: no looking in between.)
+    let watched: (Mutex<(Vec<(usize, std::time::Instant)>, usize)>, std::sync::Condvar) = Default::default();
+    let (running, changed) = (&watched.0, &watched.1);
     std::thread::scope(|s| {
         // The watch: a run going longer than the limit, named once.
         s.spawn(|| {
             let mut named = std::collections::HashSet::new();
-            // (Looked at often: a sweep that ends waits for its watch no longer than this.)
-            let every = (plan.limit / 4).clamp(std::time::Duration::from_millis(5), std::time::Duration::from_millis(20));
-            while ended.load(std::sync::atomic::Ordering::SeqCst) < plan.threads {
-                std::thread::sleep(every);
-                for (i, began) in running.lock().unwrap().iter() {
+            let mut seen = running.lock().unwrap();
+            while seen.1 < plan.threads {
+                for (i, began) in &seen.0 {
                     if began.elapsed() >= plan.limit && named.insert(*i) {
                         say(format!("{name}: {} ({}) still running after {} s", faults[*i], planned(faults[*i], &calls, &ops), began.elapsed().as_secs()));
                     }
                 }
+                let next = seen.0.iter().filter(|(i, _)| !named.contains(i)).map(|(_, began)| plan.limit.saturating_sub(began.elapsed())).min().unwrap_or(plan.limit);
+                // (A millisecond at least: a limit of none does not spin.)
+                seen = changed.wait_timeout(seen, next.max(std::time::Duration::from_millis(1))).unwrap().0;
             }
         });
         (0..plan.threads).for_each(|_| { s.spawn(|| {
@@ -289,9 +293,11 @@ fn swept_saying(name: &str, outages: bool, plan: Plan, scenario: impl Fn(Fault) 
             let i = { let mut n = next.lock().unwrap(); *n += 1; *n - 1 };
             let Some(fault) = faults.get(i).copied() else { break };
             let planned = planned(fault, &calls, &ops);
-            running.lock().unwrap().push((i, std::time::Instant::now()));
+            running.lock().unwrap().0.push((i, std::time::Instant::now()));
+            changed.notify_all();
             let ran = run(&scenario, fault);
-            running.lock().unwrap().retain(|(j, _)| *j != i);
+            running.lock().unwrap().0.retain(|(j, _)| *j != i);
+            changed.notify_all();
             let problems = match ran {
                 Ok((o, p)) => {
                     let f = o.served.faults();
@@ -302,7 +308,8 @@ fn swept_saying(name: &str, outages: bool, plan: Plan, scenario: impl Fn(Fault) 
             };
             if !problems.is_empty() { found.lock().unwrap().push(format!("{fault} ({planned}):\n    {}", problems.join("\n    "))) }
           }
-          ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+          running.lock().unwrap().1 += 1;
+          changed.notify_all();
         }); });
     });
     let swept = Swept { calls: calls.len(), store_ops: ops.len(), runs: faults.len(), ms: started.elapsed().as_millis() };
@@ -387,6 +394,9 @@ mod tests {
         let swept = swept_saying("slow", false, slow, |f| { if f != Fault::None { std::thread::sleep(std::time::Duration::from_millis(200)) } small(f, |_| true) }, &say);
         assert_eq!(swept.runs, 1);
         assert_eq!(said.into_inner().unwrap(), ["slow: call 1 failing (a call) still running after 0 s"]);
+        // (Said by the sweep itself straight to stderr: a run of its own past a limit of none.)
+        let at_once = Plan { limit: std::time::Duration::ZERO, threads: 1, ..plan(Some("call:1")) };
+        assert_eq!(swept_as("at once", false, at_once, |f| small(f, |_| true)).runs, 1);
         // (One within its limit: nothing said.)
         let said = Mutex::new(vec![]);
         let say = |s: String| said.lock().unwrap().push(s);
