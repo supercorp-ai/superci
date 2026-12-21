@@ -814,9 +814,9 @@ impl Hour {
         self.settle();
         let n: u64 = self.wait_steps.values().sum();
         let (Some(fastest), Some(slowest)) = (self.wait_fastest_ms, self.wait_slowest_ms) else { return };
+        // (A fastest and slowest kept means a job's wait was: at least one.)
         self.waits = match n {
-            0 => vec![],
-            1 => vec![fastest],
+            ..=1 => vec![fastest],
             2 => vec![fastest, slowest],
             _ => vec![fastest, self.wait_median_ms().unwrap_or(fastest), slowest],
         };
@@ -830,7 +830,8 @@ impl Hour {
         let n: u64 = h.wait_steps.values().sum();
         let mut seen = 0;
         let step = h.wait_steps.iter().find(|(_, c)| { seen += **c; seen > n / 2 }).map(|(s, _)| *s)?;
-        Some(wait_of_step(step).clamp(h.wait_fastest_ms?, h.wait_slowest_ms?))
+        // (A step found means a job's wait was, so its fastest and slowest are kept.)
+        Some(wait_of_step(step).clamp(h.wait_fastest_ms.unwrap_or(0), h.wait_slowest_ms.unwrap_or(u64::MAX)))
     }
 }
 
@@ -5053,10 +5054,10 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// The counts kept as not added (see `park`), added, `budget` at a time: each let go once all of it is added, and
-    /// kept as what is still left when a part is not.
+    /// kept as what is still left when a part is not. (One that does not read is left to its end.)
     async fn add_parked(&self, budget: usize) -> Result<()> {
-        for (key, v) in self.store.list("uncounted:").await?.into_iter().take(budget) {
-            let Ok(mut left) = serde_json::from_str::<Uncounted>(&v) else { self.store.delete(&key).await?; continue };
+        let parked = self.store.list("uncounted:").await?.into_iter().filter_map(|(key, v)| serde_json::from_str::<Uncounted>(&v).ok().map(|left| (key, left)));
+        for (key, mut left) in parked.take(budget) {
             let added = self.add_counted(&mut left).await;
             if added.is_ok() { self.store.delete(&key).await? }
             else { self.store.put_until(&key, crate::io::json(&left), left.at_ms / 86_400_000 * 86_400_000 + 86_400_000 + DAY_KEPT_MS).await? }
@@ -7553,8 +7554,6 @@ impl<'a> ControlPlane<'a> {
         let (mut active, mut waiting) = (0, 0);
         // The jobs still cared for, once the indexes are built from the jobs kept before them (a batch at a time).
         let _ = self.reindex(150).await;
-        // Counts that could not be added to their day's totals when their jobs were written, added now.
-        let _ = self.add_parked(50).await;
         // (And the runs of jobs counted before runs were, once the indexes are there.)
         if self.indexed().await {
             let _ = self.recount_runs(150).await;
@@ -7564,6 +7563,9 @@ impl<'a> ControlPlane<'a> {
         // shown: see `save_connected`).
         if let Ok(connected) = self.connected_places().await { let _ = self.save_connected(&connected).await; }
         let kept = self.live_jobs().await?;
+        // Counts that could not be added to their day's totals when their jobs were written, added now (after the jobs
+        // are read, as the labels' map below: a store that cannot list fails the upkeep there, said, not in this part).
+        let _ = self.add_parked(50).await;
         // Routes that never ended (see `routes_left`).
         let _ = self.routes_left().await;
         // The labels' map, as the order and vendors' room now say (after the jobs are read: a store that cannot list
