@@ -6319,6 +6319,15 @@ fn a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends
         block_on(futures::future::join(sweep, taking));
         if at == 0 { steps = gate.n.get() }
         gate.at.set(usize::MAX);
+        // Job 2's record holds the machine it runs on, job 1's first (its links with it: AWS's notice that it takes the
+        // machine back reaches job 2), and no other machine started for it is left up.
+        // (Job 1's record moved to a new machine: its first went to job 2, which runs there.)
+        let two = job(&store, 2);
+        if job(&store, 1)["runner"].as_str() != Some(runner.as_str()) {
+            let up: Vec<String> = own.0.borrow().iter().filter_map(|l| l.strip_prefix("start ").map(|r| r.split(' ').next().unwrap_or_default().to_string()))
+                .filter(|n| n.contains("-2") && !own.0.borrow().iter().any(|l| *l == format!("stop {n}"))).collect();
+            if two["runner"].as_str() != Some(runner.as_str()) || !up.is_empty() { broke.push(format!("job 2 taken at step {at} of {steps}: its record holds {} (it runs on {runner}); its own left up: {up:?}", two["runner"])) }
+        }
         // The machines up now, other than job 1's (which runs job 2): GitHub gives job 3 to the newest one's runner.
         let stops = |own: &OwnContainers| own.0.borrow().iter().filter(|l| l.starts_with("stop ")).map(|l| l[5..].to_string()).collect::<Vec<_>>();
         let started: Vec<String> = own.0.borrow().iter().filter_map(|l| l.strip_prefix("start ").map(|r| r.split(' ').next().unwrap_or_default().to_string())).collect();
