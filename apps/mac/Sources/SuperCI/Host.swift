@@ -89,6 +89,10 @@ struct ImageProgress: Equatable {
         if let n = nums(#"(\d+)% of ([\d.]+) GB"#), n[0] >= 0 {
             fraction = min(1, n[0] / 100)
             words = said.hasPrefix("Downloading macOS") ? "Downloading macOS from Apple · \(Int(n[1])) GB" : "Downloading · \(Int(n[1])) GB"
+        } else if let n = nums(#"^([^:]+): (\d+)%\.?$"#), n[1] >= 0 {
+            // ("Installing macOS: 28%.": a step's own percent.)
+            fraction = min(1, n[1] / 100)
+            words = String(said.prefix { $0 != ":" })
         } else if let n = nums(#"layer (\d+) of (\d+)(?:, (\d+) of (\d+) MB)?"#), n[0] >= 1, n[1] >= 1 {
             let part = n[2] >= 0 && n[3] > 0 ? min(1, n[2] / n[3]) : 0
             fraction = min(1, (n[0] - 1 + part) / n[1])

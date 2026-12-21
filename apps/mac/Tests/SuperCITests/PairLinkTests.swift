@@ -30,6 +30,8 @@ final class PairLinkTests: XCTestCase {
         XCTAssertEqual(pulling.fraction!, 2.5 / 16, accuracy: 0.0001)
         XCTAssertEqual(pulling.words, "Downloading the image · layer 3 of 16")
         XCTAssertEqual(ImageProgress("Pulling ghcr.io/x: layer 2 of 16 (160 MB).").fraction!, 1.0 / 16, accuracy: 0.0001)
+        XCTAssertEqual(ImageProgress("Installing macOS: 28%.").fraction, 0.28)
+        XCTAssertEqual(ImageProgress("Installing macOS: 28%.").words, "Installing macOS")
         XCTAssertNil(ImageProgress("Unpacking 36 layers in a VM.").fraction)
         XCTAssertEqual(ImageProgress("Unpacking 36 layers in a VM.").words, "Unpacking 36 layers in a VM.")
         XCTAssertEqual(ImageProgress(nil).words, "Preparing the image…")
