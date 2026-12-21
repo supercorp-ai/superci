@@ -1351,6 +1351,13 @@ fn runners_say_how_many_jobs_wait_for_room_and_why() {
     let (mut child, link) = common::dashboard(&home);
     let runners = || common::words(&common::part(&link, "/?p=routing&fragment=1").1);
     until("the jobs waiting", || runners().contains("Waiting 2 jobs · Cloudflare has no room for its container yet"));
+    // (In the runs list, its waiting jobs' marks are the bar's own: each the same 5 px line, not the waiting page's.)
+    if let Some(mut b) = Browser::open(1300, 900) {
+        b.goto(&format!("{link}&p=runs"));
+        b.wait("[...document.querySelectorAll('.jchecks i.wait')].some(i => i.getBoundingClientRect().width > 0)");
+        let marks = b.eval("[...document.querySelectorAll('.jchecks')].find(j => j.querySelector('i.wait') && j.getBoundingClientRect().width > 0).querySelectorAll('i').length + ' ' + [...new Set([...[...document.querySelectorAll('.jchecks')].find(j => j.querySelector('i.wait') && j.getBoundingClientRect().width > 0).querySelectorAll('i')].map(i => Math.round(i.getBoundingClientRect().height) + 'x' + Math.round(i.getBoundingClientRect().width)))].length + ' ' + Math.round(document.querySelector('.jchecks i.wait').getBoundingClientRect().height)");
+        assert_eq!(marks, serde_json::json!("2 1 5"));
+    }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }

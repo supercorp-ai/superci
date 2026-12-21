@@ -124,7 +124,7 @@ body>.done h1{font-size:28px;letter-spacing:-.035em;margin-bottom:10px}body>.don
 svg.ph.st{width:15px;height:15px;flex:none;fill:currentColor}.ph.st.good{color:var(--good-fill)}.ph.st.bad{color:var(--bad-fill)}.ph.st.wait{color:var(--open)}.ph.st.none{color:var(--faint)}
 .ph.st.run{color:var(--blue);animation:spin 1.2s linear infinite}
 .jobs-n{display:inline-flex;align-items:center;gap:8px}.jobs-n>span:first-child{min-width:1ch;text-align:right}
-.jchecks{display:flex;gap:2px;width:clamp(39px,3.8vw,65px);height:5px}.jchecks i{flex:1;height:100%;border-radius:3px;background:var(--track)}
+.jchecks{display:flex;gap:2px;width:clamp(39px,3.8vw,65px);height:5px}.jchecks i{flex:1;height:100%;min-height:0;padding:0;display:block;border-radius:3px;background:var(--track)}
 .jchecks .good{background:var(--good-fill)}.jchecks .bad{background:var(--bad-fill)}.jchecks .run{background:var(--blue)}.jchecks .wait{background:var(--open)}
 .provs{display:inline-flex;align-items:center;gap:6px;min-width:0}.provs .one{overflow:hidden;text-overflow:ellipsis}
 .pm{display:inline-flex;flex:none}.pn{display:inline-flex;align-items:center;gap:5px;margin-right:4px}.pn.more{color:var(--muted)}
