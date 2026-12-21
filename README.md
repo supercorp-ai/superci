@@ -91,6 +91,7 @@ The npm packages are packed with `./scripts/npm-pack.sh` (the program for macOS,
 - [@jayjain-splink](https://github.com/jayjain-splink)
 - Alejandro Garcia ([@ag-andesite](https://github.com/ag-andesite))
 - Tom Longhurst ([@thomhurst](https://github.com/thomhurst))
+- Douglas Coelho ([@douglaspontua](https://github.com/douglaspontua))
 
 ## License
 

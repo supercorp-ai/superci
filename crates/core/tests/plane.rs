@@ -86,6 +86,8 @@ mod faults {
     #[derive(Default)]
     pub struct Plan { pub on: bool, pub fault: Option<Fault>, pub calls: usize, pub ops: usize, pub swaps: usize, depth: usize, pub cap: usize }
     thread_local! { pub static PLAN: RefCell<Plan> = RefCell::default(); }
+    // (Only calls to addresses with this in them counted and failed, when set.)
+    thread_local! { pub static ONLY: RefCell<Option<&'static str>> = const { RefCell::new(None) }; }
 
     /// Counting on this thread, with `fault` planned, until `off`; a run that goes on far past what the clean run did
     /// (a test waiting for what a fault keeps from happening) is stopped at `cap` operations.
@@ -111,6 +113,7 @@ mod faults {
             if !p.on { return (Outer(false), None) }
             p.depth += 1;
             if p.depth > 1 { return (Outer(true), None) }
+            if ONLY.with(|o| o.borrow().is_some_and(|o| !url.contains(o))) { return (Outer(true), None) }
             p.calls += 1;
             runaway(&p);
             let k = p.calls;
@@ -6283,6 +6286,59 @@ fn a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of
     }
 }
 
+#[test]
+fn a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends_that_machine_under_a_third() {
+    // (#200) Job 2 waits for room. A sweep tries it again and its machine starts this time; at a step of that sweep
+    // (each in turn) GitHub gives job 2 to job 1's idle runner. GitHub then gives job 3 to the machine just started
+    // for job 2, and job 2 ends on job 1's runner: the machine job 3 runs on is not ended under it, whichever step.
+    let (mut steps, mut at, cache) = (usize::MAX, 0, Cache::default());
+    let runner = format!("superci-{PLANE_ID}-1");
+    let mut broke = vec![];
+    while at <= steps.min(400) {
+        let (store, clouds, wakes, own, gate, down) = (Mem::default(), FakeClouds::default(), Wakes::default(), OwnContainers::default(), Gate::default(), std::cell::Cell::new(false));
+        let containers = Unavailable(&own, &down);
+        let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        config.containers = true;
+        config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: None, monthly_usd: None, free: None }];
+        let (stepped_store, stepped_http) = (SteppedStore(&store, &gate), SteppedHttp(&clouds, &gate));
+        let plane = ControlPlane { store: &stepped_store, http: &stepped_http, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&containers) };
+        block_on(plane.handle(job_event("queued", 1, "acme/app", None)));
+        down.set(true);
+        block_on(plane.handle(job_event("queued", 2, "acme/app", None)));
+        assert_eq!((job(&store, 1)["state"].as_str(), job(&store, 2)["state"].as_str()), (Some("launched"), Some("waiting")));
+        down.set(false);
+        clock.0.set(clock.0.get() + 30_000);
+        (gate.n.set(0), gate.at.set(if at == 0 { usize::MAX } else { at }), gate.hit.set(false));
+        let sweep = async { plane.alarm().await.unwrap(); gate.hit.set(true) };
+        let taking = async {
+            Until(&gate.hit).await;
+            plane.handle(job_event("in_progress", 2, "acme/app", Some(&runner))).await;
+        };
+        block_on(futures::future::join(sweep, taking));
+        if at == 0 { steps = gate.n.get() }
+        gate.at.set(usize::MAX);
+        // The machines up now, other than job 1's (which runs job 2): GitHub gives job 3 to the newest one's runner.
+        let stops = |own: &OwnContainers| own.0.borrow().iter().filter(|l| l.starts_with("stop ")).map(|l| l[5..].to_string()).collect::<Vec<_>>();
+        let started: Vec<String> = own.0.borrow().iter().filter_map(|l| l.strip_prefix("start ").map(|r| r.split(' ').next().unwrap_or_default().to_string())).collect();
+        let Some(third) = started.iter().rev().find(|n| !n.ends_with("-1") && !stops(&own).contains(n)).cloned() else { at += 1; continue };
+        block_on(plane.handle(job_event("queued", 3, "acme/app", None)));
+        block_on(plane.handle(job_event("in_progress", 3, "acme/app", Some(&third))));
+        let before = stops(&own);
+        block_on(plane.handle(job_event("completed", 2, "acme/app", Some(&runner))));
+        clock.0.set(clock.0.get() + 60_000);
+        block_on(plane.alarm()).unwrap();
+        let ended: Vec<String> = stops(&own).into_iter().filter(|s| !before.contains(s)).collect();
+        if ended.contains(&third) { broke.push(format!("job 2 taken at step {at} of {steps}: {third}, running job 3, ended: {:?}", (1..=3).map(|id| job(&store, id)).collect::<Vec<_>>())) }
+        // (And once job 3 ends, the machine it ran on is.)
+        block_on(plane.handle(job_event("completed", 3, "acme/app", Some(&third))));
+        if !stops(&own).contains(&third) { broke.push(format!("job 2 taken at step {at} of {steps}: {third} left up after job 3 ended")) }
+        at += 1;
+    }
+    assert!(broke.is_empty(), "{} of {steps} steps:\n{}", broke.len(), broke.join("\n"));
+}
+
 /// The plane as jobs 7 and 8 left it: both queued and each given a machine (i-1 with runner 7, i-2 with runner 8);
 /// job 8 began on runner 7, so runner 8 was for job 7; and job 7 was cancelled then, so runner 8 is idle, its machine
 /// for a job that waits no more. GitHub answers as such: job 7 cancelled, job 8 on runner 7, job 9 on runner 8.
@@ -6493,6 +6549,15 @@ impl Http for Truth {
 /// One run of the model: `setup` delivered in order, then `events` in `order`, a sweep after the `sweep`-th (a minute
 /// and a half on), then sweeps over a quarter of an hour. Ok(None): it held. Ok(Some): GitHub could not have done so.
 fn model_run(the_app: &App, setup: &[Ev], events: &[Ev], order: &[usize], sweep: Option<usize>, ahead: bool, ends_itself: bool, expect: &[(u64, &str)]) -> Result<bool, String> {
+    model_run_failing(the_app, setup, events, order, sweep, ahead, ends_itself, expect, None)
+}
+
+thread_local! { static LATE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+/// As `model_run`, with the `k`-th call the sweeps of its minutes passing (`Late`) make answered with its service's
+/// error (GitHub's 500): how many calls they made is kept in `LATE_CALLS`.
+#[allow(clippy::too_many_arguments)]
+fn model_run_failing(the_app: &App, setup: &[Ev], events: &[Ev], order: &[usize], sweep: Option<usize>, ahead: bool, ends_itself: bool, expect: &[(u64, &str)], fail: Option<usize>) -> Result<bool, String> {
     let store = Mem::default();
     // GitHub's own order: as delivered, or (`ahead`) every job begun before any ends, so that GitHub may know of a
     // beginning or an end whose event has not come yet.
@@ -6527,7 +6592,11 @@ fn model_run(the_app: &App, setup: &[Ev], events: &[Ev], order: &[usize], sweep:
             Ev::S(j, _) => { block_on(plane.handle(job_event("in_progress", j, "acme/app", truth.runner_of_job(j).as_deref()))); }
             Ev::C(j, Some(_), c) => { block_on(plane.handle(concluded(j, &truth.runner_of_job(j).unwrap_or_default(), c))); }
             Ev::Quiet(..) => {}
-            Ev::Late(minutes) => for _ in 0..minutes { clock.0.set(clock.0.get() + 60_000); block_on(plane.alarm()).unwrap(); },
+            Ev::Late(minutes) => {
+                if let Some(k) = fail { faults::on(Some(faults::Fault::Call(k)), 1_000_000) }
+                for _ in 0..minutes { clock.0.set(clock.0.get() + 60_000); let _ = block_on(plane.alarm()); }
+                if fail.is_some() { LATE_CALLS.with(|c| c.set(faults::off().0)) }
+            }
             Ev::C(j, None, c) => {
                 let payload = serde_json::json!({ "action": "completed", "workflow_job": { "id": j, "run_id": 3, "labels": ["superci"], "runner_name": null, "conclusion": c }, "repository": { "full_name": "acme/app", "private": true }, "installation": { "id": 42 } }).to_string();
                 let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
@@ -6578,6 +6647,31 @@ fn orders_of(n: usize) -> Vec<Vec<usize>> {
 }
 
 #[test]
+fn a_machine_running_another_legs_job_is_not_ended_when_github_fails_one_answer() {
+    // (#200) A matrix's legs on each other's machines: leg 9 runs on leg 7's machine, leg 7 ends on leg 8's, and minutes
+    // pass. Whichever one of GitHub's answers in those minutes fails (a 500, as GitHub gives now and then), leg 9's
+    // machine is not ended under it: its beginning told, or its event lost.
+    use Ev::*;
+    let the_app = app();
+    let worlds: Vec<(&str, Vec<Ev>, Vec<Ev>, Vec<(u64, &str)>)> = vec![
+        ("its beginning told", vec![Q(7), Q(8), Q(9), S(9, 7)], vec![S(7, 8), C(7, Some(8), "success"), Late(4), C(9, Some(7), "success"), C(8, None, "cancelled")], vec![(7, "passed"), (8, "cancelled"), (9, "passed")]),
+        ("its beginning never told", vec![Q(7), Q(8), Q(9), Quiet(9, 7)], vec![S(7, 8), C(7, Some(8), "success"), Late(4), C(9, Some(7), "success"), C(8, None, "cancelled")], vec![(7, "passed"), (8, "cancelled"), (9, "passed")]),
+        ("its beginning never told, ten minutes on", vec![Q(7), Q(8), Q(9), Quiet(9, 7)], vec![S(7, 8), C(7, Some(8), "success"), Late(12), C(9, Some(7), "success"), C(8, None, "cancelled")], vec![(7, "passed"), (8, "cancelled"), (9, "passed")]),
+    ];
+    let mut broke = vec![];
+    faults::ONLY.with(|o| *o.borrow_mut() = Some("api.github.com"));
+    for (name, setup, events, expect) in &worlds {
+        let order: Vec<usize> = (0..events.len()).collect();
+        model_run_failing(&the_app, setup, events, &order, None, false, false, expect, Some(usize::MAX)).unwrap();
+        let calls = LATE_CALLS.with(|c| c.get());
+        for k in 1..=calls {
+            if let Err(e) = model_run_failing(&the_app, setup, events, &order, None, false, false, expect, Some(k)) { broke.push(format!("{name}, GitHub's answer {k} of {calls} failing: {e}")) }
+        }
+    }
+    assert!(broke.is_empty(), "{}", broke.join("\n"));
+}
+
+#[test]
 fn reassignment_holds_in_every_order_of_githubs_events() {
     // GitHub gives a waiting job to any idle runner with its label, and sends each job's events side by side, in no
     // set order. Small worlds of jobs running on each other's runners, each in every order of its events GitHub could
@@ -6611,6 +6705,10 @@ fn reassignment_holds_in_every_order_of_githubs_events() {
         ("its queueing told twice", vec![], vec![Q(7), Q(7), S(7, 7), C(7, Some(7), "success")], vec![(7, "passed")]),
         ("on an idle runner, its beginning told twice", vec![Q(7), Q(8), S(8, 7), C(7, None, "cancelled")], vec![Q(9), S(9, 8), S(9, 8), C(9, Some(8), "success"), C(8, Some(7), "failure")], vec![(7, "cancelled"), (8, "failed"), (9, "passed")]),
         ("on an idle runner, its end told twice", vec![Q(7), Q(8), S(8, 7), C(7, None, "cancelled")], vec![Q(9), S(9, 8), C(9, Some(8), "success"), C(9, Some(8), "success"), C(8, Some(7), "failure")], vec![(7, "cancelled"), (8, "failed"), (9, "passed")]),
+        // (#200) A matrix's legs on each other's machines: one ends on another's machine while its own machine runs a
+        // third leg for minutes after. That third leg's machine is not ended under it.
+        ("one ends elsewhere while its own machine runs a third for minutes", vec![Q(7), Q(8), Q(9), S(9, 7)], vec![S(7, 8), C(7, Some(8), "success"), Late(3), S(8, 9), C(8, Some(9), "success"), C(9, Some(7), "success")], vec![(7, "passed"), (8, "passed"), (9, "passed")]),
+        ("one ends elsewhere, a third begun on its own machine any time", vec![Q(7), Q(8), Q(9)], vec![S(9, 7), S(7, 8), C(7, Some(8), "success"), Late(3), C(9, Some(7), "success"), C(8, None, "cancelled")], vec![(7, "passed"), (8, "cancelled"), (9, "passed")]),
         ("two on each other's runners, a beginning told twice", vec![Q(7), Q(8)], vec![S(7, 8), S(8, 7), S(8, 7), C(7, Some(8), "success"), C(8, Some(7), "failure")], vec![(7, "passed"), (8, "failed")]),
     ];
     // (Each world and way of GitHub's timing on a thread of its own: runs share nothing.)
@@ -12415,7 +12513,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
-        "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at", "reassignment_holds_in_every_order_of_githubs_events", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
+        "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at", "reassignment_holds_in_every_order_of_githubs_events", "a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends_that_machine_under_a_third", "a_machine_running_another_legs_job_is_not_ended_when_github_fails_one_answer", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
         // (And one that measures, over a thousand jobs: a fault would only make it slower.)
         "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it", "a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time", "runs_all_begun_before_a_page_reads_go_on_from_where_its_reading_stopped"];
     let all: Vec<&str> = include_str!("plane.rs").split("#[test]\nfn ").skip(1).filter_map(|t| t.split('(').next()).collect();
