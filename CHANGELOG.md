@@ -15,7 +15,7 @@ SuperCI for Windows and Linux, a new dashboard with Usage and search, a one-wind
 - Search (⌘K or `/`) finds a page, a queue, a provider, or one of the latest runs and jobs, by its name.
 - Overview's charts are linked: pointing at a bar shows that hour or day's figures in each chart.
 - Routing shows one queue at a time: its label, the runner a job would take now and why, and its runners in order. Changing the order asks you to review where jobs would move before it is saved.
-- Providers lists each AWS account once, its spot and on-demand runners together ("2–4 CPU · spot + on-demand"). Your computers has a page of its own: each computer with its state and what it keeps, its menu (room, Clear caches, Remove), computers waiting for approval, and **Add computer**: a download of the Mac app, or two lines for Linux.
+- Providers lists each AWS account once, its spot and on-demand runners together ("2–4 CPU · spot + on-demand"). Your computers has a page of its own: each computer with its state and what it keeps, its menu (room, Clear caches, Remove), computers waiting for approval, and **Add computer**: the Mac, Windows or Linux app to download (Linux as a `.deb` or `.rpm`), joined with a click, or two lines for a Linux server.
 - Each release in the changelog has a one-line title, shown in the dashboard's Changelog and on each GitHub release.
 - The Mac app has a new menu and one window (This Mac, Recent jobs, Resources, Images and cache, Workspaces, General). With updates turned off, **Update Now** updates it once and leaves them off.
 - The Mac, Windows and Linux apps have the dashboard's look: Inter (bundled with each), its light and dark surfaces as your system is set, soft-lined cards and ink buttons, blue only for what runs.

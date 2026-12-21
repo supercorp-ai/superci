@@ -5,8 +5,7 @@ name: Windows
 on:
   workflow_dispatch:
   push:
-    # (platforms: while SuperCI for Windows is being built on it; taken out before it merges.)
-    branches: [main, platforms]
+    branches: [main]
     paths:
       - crates/host/**
       - crates/net/**
