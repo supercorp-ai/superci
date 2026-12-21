@@ -4,10 +4,9 @@
   "name": "InstaBox",
   "type": "runner-service",
   "website": "https://instabox.sh",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "instabox-cloud",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
   "sources": {
     "pricing": {
       "url": "https://instabox.sh/docs/pricing.md",
@@ -16,8 +15,8 @@
     },
     "ci": {
       "url": "https://instabox.sh/docs/ci.md",
-      "read_on": "2026-12-18",
-      "quote": "instabox-small to instabox-2xlarge at the machine rate by plan; instabox-macos $0.04 a minute, instabox-macos-large $0.08 a minute, rounded up to the next whole minute per job"
+      "read_on": "2026-12-22",
+      "quote": "instabox-small 2 vCPU 4 GiB (Pro), instabox-medium 4/8 (Free and up), -large 8/16, -xlarge 16/32 (Builder), -2xlarge 32/64 (Team); each job gets a fresh Ubuntu 24.04 machine; instabox-macos $0.04 a minute, instabox-macos-large $0.08, rounded up per job"
     },
     "billing": {
       "url": "https://instabox.sh/docs/billing.md",
@@ -30,6 +29,85 @@
       "quote": "A GitHub Actions job on an InstaBox CI box waits out a full minute or hour and then starts on its own. At a daily limit it is refused instead"
     }
   },
+  "offerings": [
+    {
+      "id": "instabox-small",
+      "label": "instabox-small",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 4,
+      "from": "2026-12-22",
+      "source": "ci"
+    },
+    {
+      "id": "instabox-medium",
+      "label": "instabox-medium",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "ci"
+    },
+    {
+      "id": "instabox-large",
+      "label": "instabox-large",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "ci"
+    },
+    {
+      "id": "instabox-xlarge",
+      "label": "instabox-xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "ci"
+    },
+    {
+      "id": "instabox-2xlarge",
+      "label": "instabox-2xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 64,
+      "from": "2026-12-22",
+      "source": "ci"
+    },
+    {
+      "id": "instabox-macos",
+      "label": "instabox-macos",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 6,
+      "ram_gb": 8,
+      "disk_gb": 180,
+      "from": "2026-12-22",
+      "source": "ci"
+    },
+    {
+      "id": "instabox-macos-large",
+      "label": "instabox-macos-large",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 12,
+      "ram_gb": 16,
+      "disk_gb": 360,
+      "from": "2026-12-22",
+      "source": "ci"
+    }
+  ],
   "plans": [
     {
       "id": "free",
@@ -102,6 +180,61 @@
   "prices": [
     {
       "where": {
+        "offering": "instabox-small"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.017",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Its vCPU and memory rates for 2 vCPU and 4 GiB (2 × $0.004 + 4 × $0.00225 an hour), by the second from create to delete."
+    },
+    {
+      "where": {
+        "offering": "instabox-medium"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.034",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Its vCPU and memory rates for 4 vCPU and 8 GiB (4 × $0.004 + 8 × $0.00225 an hour), by the second from create to delete."
+    },
+    {
+      "where": {
+        "offering": "instabox-large"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.068",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Its vCPU and memory rates for 8 vCPU and 16 GiB (8 × $0.004 + 16 × $0.00225 an hour), by the second from create to delete."
+    },
+    {
+      "where": {
+        "offering": "instabox-xlarge"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.136",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Its vCPU and memory rates for 16 vCPU and 32 GiB (16 × $0.004 + 32 × $0.00225 an hour), by the second from create to delete."
+    },
+    {
+      "where": {
+        "offering": "instabox-2xlarge"
+      },
+      "meter": "machine",
+      "per": "hour",
+      "amount": "0.272",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Its vCPU and memory rates for 32 vCPU and 64 GiB (32 × $0.004 + 64 × $0.00225 an hour), by the second from create to delete."
+    },
+    {
+      "where": {
         "os": "linux",
         "arch": "x64"
       },
@@ -127,7 +260,8 @@
     {
       "where": {
         "os": "macos",
-        "cpu": 6
+        "cpu": 6,
+        "arch": "arm64"
       },
       "meter": "machine",
       "per": "minute",
@@ -139,7 +273,8 @@
     {
       "where": {
         "os": "macos",
-        "cpu": 12
+        "cpu": 12,
+        "arch": "arm64"
       },
       "meter": "machine",
       "per": "minute",
@@ -454,6 +589,12 @@
     }
   ],
   "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-22",
+      "source": "ci",
+      "notes": "Its pages give no longest job: GitHub's 6 hours."
+    },
     {
       "where": {
         "plan": "free"

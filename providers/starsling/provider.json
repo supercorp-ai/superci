@@ -4,10 +4,9 @@
   "name": "StarSling",
   "type": "runner-service",
   "website": "https://starsling.dev",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "starslingdev",
+  "runs_from_a_computer": false,
+  "spend_cap": "superci-counts",
   "sources": {
     "pricing": {
       "url": "https://starsling.dev/pricing",
@@ -18,8 +17,75 @@
       "url": "https://docs.starsling.dev/pricing",
       "read_on": "2026-12-18",
       "quote": "Disks $0.50 per GB-month; existing paid subscriptions billed max(1, ceil(duration / 60s)) until migrated; the 2,000 minutes ($8 of compute) are a one-time introductory offer for your first month"
+    },
+    "labels": {
+      "url": "https://docs.starsling.dev/configuration/label-reference",
+      "read_on": "2026-12-22",
+      "quote": "The label without a suffix is the 4 vCPU default; the numeric suffix on a base label indicates the vCPU count; only Ubuntu 26.04 and Ubuntu 24.04 are supported"
     }
   },
+  "offerings": [
+    {
+      "id": "starsling-ubuntu-26.04",
+      "label": "starsling-ubuntu-26.04",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "labels"
+    },
+    {
+      "id": "starsling-ubuntu-26.04-sized",
+      "label": "starsling-ubuntu-26.04-{cpu}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": {
+        "choices": [
+          2,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "from": "2026-12-22",
+      "source": "labels"
+    },
+    {
+      "id": "starsling-ubuntu-24.04",
+      "label": "starsling-ubuntu-24.04",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "labels"
+    },
+    {
+      "id": "starsling-ubuntu-24.04-sized",
+      "label": "starsling-ubuntu-24.04-{cpu}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          2,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "from": "2026-12-22",
+      "source": "labels"
+    }
+  ],
   "prices": [
     {
       "where": {
@@ -169,6 +235,14 @@
       "eligibility": "YC alumni; CPU runners only; its page shows no percent.",
       "from": "2026-12-18",
       "source": "pricing"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Its pages give no longest job: GitHub's 6 hours. Concurrency is unlimited."
     }
   ]
 }

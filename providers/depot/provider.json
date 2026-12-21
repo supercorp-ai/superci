@@ -4,10 +4,9 @@
   "name": "Depot",
   "type": "runner-service",
   "website": "https://depot.dev",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "depot-managed-runners",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-budget",
   "sources": {
     "pricing": {
       "url": "https://depot.dev/pricing",
@@ -23,6 +22,11 @@
       "url": "https://depot.dev/docs/github-actions/overview",
       "read_on": "2026-12-18",
       "quote": "Pricing is based on a per-minute basis, tracked per second, with no enforced one-minute minimum; we track builds by the second and bill for whole minutes used at the end of the month"
+    },
+    "troubleshooting": {
+      "url": "https://depot.dev/docs/github-actions/troubleshooting",
+      "read_on": "2026-12-22",
+      "quote": "In the Usage caps section … builds won't start until the next billing period or until you adjust the limit; Depot only bills for the time the job actually runs on a runner instance"
     }
   },
   "offerings": [
@@ -557,6 +561,15 @@
   ],
   "billing": [
     {
+      "increment_seconds": 1.0,
+      "scope": "job",
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-22",
+      "source": "troubleshooting",
+      "notes": "Each job by the second while it runs on a runner; the month's seconds are added up and billed in whole minutes (the next row)."
+    },
+    {
       "increment_seconds": 60.0,
       "scope": "month",
       "basis": "stated",
@@ -703,6 +716,12 @@
     }
   ],
   "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-22",
+      "source": "runner-types",
+      "notes": "Its pages give no longest job: GitHub's 6 hours."
+    },
     {
       "seats": 1,
       "where": {
