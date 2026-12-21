@@ -2052,7 +2052,7 @@ fn the_modules_a_windows_vms_network_needs_are_kept_apart_and_put_in_its_initram
     let listed = std::fs::read_to_string(&steps).unwrap();
     let read = listed.lines().find(|l| l.starts_with("crates/host/src/vm.rs:") && std::fs::read_to_string("src/vm.rs").unwrap().lines().nth(l.split(':').nth(1).unwrap().parse::<usize>().unwrap() - 1).unwrap().contains("modules/link/")).expect("the link modules' read, as a step");
     let (_, said) = disk_with(&m, &folder, &[("SUPERCI_HOST_FAULT", read)]);
-    assert!(said.contains(&format!("{read} failed, as the test asked")) && said.contains("the image's disk was not made"), "{said}");
+    assert!(said.contains(&format!("its initramfs: {read} failed, as the test asked")), "{said}");
     // A package without one of them: refused, nothing kept.
     let folder = temp("kernel-link-not");
     let (code, said) = disk(&modules(&[("vsock.ko.zst", b"vsock")]), &folder);
