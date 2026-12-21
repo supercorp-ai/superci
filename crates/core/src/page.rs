@@ -102,6 +102,8 @@ body>.done h1{font-size:28px;letter-spacing:-.035em;margin-bottom:10px}body>.don
 .ov-foot{margin-top:16px}
 /* (Icons in a menu's rows and the No runs rows, in the faint colour of the rows' other icons.) */
 .sample-pick .menu-pop a>svg.ph,.wf-name svg.ph[data-i=FileCode]{color:var(--faint)}
+/* (Routing's notes above its runners stand apart from the heading above and the table below.) */
+.route-runners>.waiting{margin:4px 0 14px}
 /* Runs as rows, each opening in place on its jobs along one time axis. */
 .rt{--cols:minmax(0,1.36fr) minmax(0,1.08fr) minmax(0,.98fr) minmax(76px,.69fr) minmax(110px,1fr) 74px 68px 82px;--gap:13px;--bleed:15px}
 .rt-head,.rec-row{display:grid;grid-template-columns:var(--cols);gap:var(--gap);align-items:center}
