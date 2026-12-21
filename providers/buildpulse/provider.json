@@ -1,0 +1,400 @@
+{
+  "$schema": "../schema.json",
+  "id": "buildpulse",
+  "name": "BuildPulse",
+  "type": "runner-service",
+  "website": "https://buildpulse.io",
+  "github_app": "buildpulse-v2",
+  "runs_from_a_computer": false,
+  "spend_cap": "superci-counts",
+  "sources": {
+    "pricing": {
+      "url": "https://buildpulse.io/pricing",
+      "read_on": "2026-12-22",
+      "quote": "Linux x64 1 vCPU $0.0015 … 64 vCPU $0.128 a minute, 4 GB a vCPU; Windows x64 2 vCPU $0.008 … 32 vCPU $0.128, 80 GB disk; billed per minute, no minimums"
+    },
+    "runners": {
+      "url": "https://buildpulse.io/products/runners",
+      "read_on": "2026-12-22",
+      "quote": "Every account gets 3,000 free minutes a month. With no card on file, new jobs wait in the queue once the minutes are used. The meter resets on the first of the month."
+    },
+    "github-actions": {
+      "url": "https://buildpulse.io/runners/github-actions",
+      "read_on": "2026-12-22",
+      "quote": "How is a minute billed? Per minute, the same way GitHub bills. Concurrency comes from a per-organization CPU quota, raised on request."
+    },
+    "setup": {
+      "url": "https://buildpulse.io/organizations",
+      "read_on": "2026-12-22",
+      "quote": "Setup page, signed in: arm64 1x $0.0015, 2x $0.0025, 4x $0.005, 8x $0.010, 16x $0.020, 32x $0.040, 64x $0.080; storage 50, 75, 150, 300, 600, 1200, 2400 GB; 16x and up 'Add a card'; labels bp-ubuntu-latest/-24/-26-{arch}-{n}x; 3,000 free minutes of the x64 2x runner"
+    }
+  },
+  "offerings": [
+    {
+      "id": "bp-ubuntu-24-x64",
+      "label": "bp-ubuntu-24-x64-{cpu}x",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          1,
+          2,
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "from": "2026-12-22",
+      "source": "setup",
+      "notes": "A size is added on BuildPulse's setup page before its jobs run; 16x and larger need a card. Disk 25 GB a vCPU from 2x (1x: 50 GB). bp-ubuntu-latest-* is 24.04 until 2027-01-12, then 26.04."
+    },
+    {
+      "id": "bp-ubuntu-26-x64",
+      "label": "bp-ubuntu-26-x64-{cpu}x",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": {
+        "choices": [
+          1,
+          2,
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "from": "2026-12-22",
+      "source": "setup"
+    },
+    {
+      "id": "bp-ubuntu-24-arm64",
+      "label": "bp-ubuntu-24-arm64-{cpu}x",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          1,
+          2,
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "from": "2026-12-22",
+      "source": "setup"
+    },
+    {
+      "id": "bp-ubuntu-26-arm64",
+      "label": "bp-ubuntu-26-arm64-{cpu}x",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": {
+        "choices": [
+          1,
+          2,
+          4,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "from": "2026-12-22",
+      "source": "setup"
+    },
+    {
+      "id": "bp-windows-x64",
+      "label": "bp-windows-latest-x64-{cpu}x",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": {
+        "choices": [
+          2,
+          4,
+          8,
+          16,
+          32
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "disk_gb": 80,
+      "from": "2026-12-22",
+      "source": "setup",
+      "notes": "Windows Server 2025; a size turns on with its first job; 16x and larger need a card."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 1
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0015",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.064",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 64
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.128",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 1
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0015",
+      "from": "2026-12-22",
+      "source": "setup"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0025",
+      "from": "2026-12-22",
+      "source": "setup"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.005",
+      "from": "2026-12-22",
+      "source": "setup"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.010",
+      "from": "2026-12-22",
+      "source": "setup"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.020",
+      "from": "2026-12-22",
+      "source": "setup"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.040",
+      "from": "2026-12-22",
+      "source": "setup"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 64
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.080",
+      "from": "2026-12-22",
+      "source": "setup"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.064",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.128",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "scope": "job",
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-22",
+      "source": "github-actions",
+      "notes": "Per minute, the way GitHub bills: each job rounded up to the minute; no minimums."
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 3000,
+      "resets": "month",
+      "per": "account",
+      "on_exceed": "queue",
+      "from": "2026-12-22",
+      "source": "runners",
+      "notes": "Each BuildPulse organization, calendar month; counted in x64 2x minutes ($12 of compute) and used by every size up to 8x. No card: jobs wait past it and nothing is billed."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-22",
+      "source": "github-actions",
+      "notes": "Its pages give no longest job: GitHub's 6 hours. Concurrency is a per-organization CPU quota, raised on request."
+    }
+  ]
+}
