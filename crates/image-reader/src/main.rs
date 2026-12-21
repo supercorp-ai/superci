@@ -170,8 +170,9 @@ const PASSING_MOST: std::time::Duration = std::time::Duration::from_secs(30);
 /// `step` after the first failure, a step longer after each (ten steps at most); each failure said.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn tries<T>(most: std::time::Duration, step: std::time::Duration, mut once: impl FnMut() -> Result<T, Miss>, said: impl Fn(&str)) -> Option<T> {
-    let first = std::time::Instant::now();
-    for n in 1u32.. {
+    let (first, mut n) = (std::time::Instant::now(), 0u32);
+    loop {
+        n = n.saturating_add(1);
         match once() {
             Ok(v) => return Some(v),
             Err(Miss(e, passing)) => {
@@ -182,7 +183,6 @@ fn tries<T>(most: std::time::Duration, step: std::time::Duration, mut once: impl
             }
         }
     }
-    None
 }
 
 #[cfg(target_os = "linux")]

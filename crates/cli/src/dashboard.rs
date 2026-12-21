@@ -2540,7 +2540,7 @@ impl Dashboard {
                 // (The default queue's machine is the control plane's too: an older one put back gives it every job.)
                 if let Some(m) = machine { self.put_secret(&plane, "MACHINE", &m.to_string())? }
                 let shown = now.clone();
-                self.shown(&plane, move |s| queue_shown(s, &shown, gone, &default) && queue_says(s, &written))?;
+                self.shown(&plane, move |s| queue_written(s, &shown, gone, &default, &written))?;
                 Ok(back(gone))
             }
         }
@@ -4917,7 +4917,7 @@ mark();load()})();</script>"#;
                             let mut d = lock(&shared);
                             d.refreshing = false;
                             // A change made meanwhile cleared what was kept: this reading may be from before it.
-                            let complete = views.iter().all(|v| !v.online || v.status.is_some() || !d.keyed.contains(v.plane.plane_id()));
+                            let complete = whole_reading(&views, &d.keyed);
                             if d.views.is_some() && complete { let views = d.remember(views); d.views = Some((views, now_ms())) }
                         });
                     }
@@ -5694,7 +5694,8 @@ impl Dashboard {
             Runner { id, name, sub, provider, mark, machine, running, most, queues, day, off: p.off, not_ready, on_demand: p.cloud.ends_with("-on-demand") }
         }).collect();
         let mut accounts: Vec<Vec<&Runner>> = vec![];
-        for r in &runners { match accounts.iter_mut().find(|a| a[0].id == r.id && a[0].provider == "aws" && r.provider == "aws") { Some(a) => a.push(r), None => accounts.push(vec![r]) } }
+        // (An account's word is one provider's alone: an AWS runner joins the row of the account it names.)
+        runners.iter().for_each(|r| match accounts.iter_mut().find(|a| r.provider == "aws" && a[0].id == r.id) { Some(a) => a.push(r), None => accounts.push(vec![r]) });
         let rows: String = accounts.iter().map(|rs| {
             let first = rs[0];
             let (id, sub, provider, mark) = (&first.id, &first.sub, &first.provider, &first.mark);
@@ -8719,6 +8720,18 @@ fn queue_says(s: &serde_json::Value, written: &serde_json::Value) -> bool {
     let Some(name) = written["name"].as_str() else { return true };
     let Some(q) = s["queues"].as_array().and_then(|q| q.iter().find(|q| q["name"] == name)) else { return false };
     ["placement", "minute_usd", "max_cpu", "max_minutes", "max_jobs", "monthly_usd", "daily_usd"].iter().all(|k| q[k] == written[k])
+}
+
+/// Whether a reading of the control planes is whole: each one answering read with its status, unless this computer has
+/// no key to it (then none is to be had). One that is not was begun before a change cleared what was kept.
+fn whole_reading(views: &[PlaneView], keyed: &HashSet<String>) -> bool {
+    views.iter().all(|v| !v.online || v.status.is_some() || !keyed.contains(v.plane.plane_id()))
+}
+
+/// Whether a control plane's status shows a queue's change written: the queue there (or gone), the default as said,
+/// and the queue's settings as written.
+fn queue_written(s: &serde_json::Value, name: &str, gone: bool, default: &str, written: &serde_json::Value) -> bool {
+    queue_shown(s, name, gone, default) && queue_says(s, written)
 }
 
 fn queue_shown(s: &serde_json::Value, name: &str, gone: bool, default: &str) -> bool {
@@ -11959,6 +11972,12 @@ mod tests {
         assert!(crate::commands::free_minutes_words(&serde_json::json!({})).is_empty());
         assert_eq!(crate::commands::free_minutes_words(&serde_json::json!({ "label_rows": { "owners": [{ "owner": "beta", "vendors": [] }, { "owner": "gamma", "vendors": [{ "vendor": "celesto", "name": "celesto", "free": "$5 once" }] }] } })),
             ["celesto for gamma: $5 once (it stops by itself); free only"]);
+        // On Providers, a row each: one that something keeps from jobs (its jobs waiting), Not ready; one taken out, so;
+        // AWS's spot and on-demand runners, one account's row.
+        let rows = Dashboard::new().providers_page(Some(&view));
+        let row = |w: &str| rows.split(r#"<a class="conn-row""#).find(|r| r.contains(&format!("id={w}\""))).map(plain).unwrap_or_default();
+        assert!(row("namespace").contains("Not ready") && row("groundbox").contains("Taken out") && row("blacksmith").contains("Available"), "{}", plain(&rows));
+        assert_eq!(rows.matches(r#"<a class="conn-row""#).count(), 6, "{}", plain(&rows));
     }
 
     #[test]
@@ -14426,6 +14445,26 @@ mod rest_tests {
         d.aws_ended = true;
         let v = d.current().unwrap().unwrap();
         assert!(v.status.is_some() && d.planes.is_empty());
+    }
+
+    /// A background reading is kept only when whole; a queue's change is shown only once its settings are there too.
+    #[test]
+    fn a_reading_is_kept_only_whole_and_a_queue_change_only_once_its_settings_show() {
+        let v = |online: bool, status: Option<serde_json::Value>| PlaneView { plane: modal_plane("xyz000000001", "https://a.modal.run"), online, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status };
+        let keyed: HashSet<String> = ["xyz000000001".to_string()].into();
+        assert!(whole_reading(&[v(false, None)], &keyed) && whole_reading(&[v(true, Some(serde_json::json!({})))], &keyed) && whole_reading(&[v(true, None)], &HashSet::new()));
+        assert!(!whole_reading(&[v(true, None)], &keyed));
+        let s = serde_json::json!({ "queues_kept": true, "queues": [{ "name": "release", "max_jobs": 2 }], "routing": { "default_queue": "standard" } });
+        assert!(queue_written(&s, "release", false, "standard", &serde_json::json!({ "name": "release", "max_jobs": 2 })));
+        assert!(!queue_written(&s, "release", false, "standard", &serde_json::json!({ "name": "release", "max_jobs": 3 })));
+        assert!(!queue_written(&s, "release", true, "standard", &serde_json::json!({ "name": "release", "max_jobs": 2 })));
+    }
+
+    /// A control plane whose organizations are not said yet (no status read): said by its code host alone.
+    #[test]
+    fn a_plane_serving_no_one_said_yet_is_said_by_its_code_host() {
+        let v = |github: bool| PlaneView { plane: modal_plane("xyz000000001", "https://acme--superci-plane-xyz.modal.run"), online: true, github, installed: false, aws: false, runners: false, gitlab: !github, moved_to: None, standby: false, version: None, status: None };
+        assert_eq!((serves(&v(true)), serves(&v(false))), ("GitHub".to_string(), "GitLab".to_string()));
     }
 
     #[test]

@@ -304,9 +304,11 @@ mod tests {
         let f = parse(r#"repo:"MacBook Pro (8)" workflow:"(nightly)""#, FIELDS, NOW).unwrap();
         assert!(f.matches(&json!({ "repo": "MacBook Pro (8)", "workflow": "(nightly)" })) && !f.matches(&json!({ "repo": "MacBook Pro", "workflow": "(nightly)" })));
         assert!(parse(r#"repo:"(a" repo:"b)" repo:x"(y)""#, FIELDS, NOW).is_ok());
-        for bare in [r#"(repo:"a""#, r#"repo:"a")"#, "(repo:a", "repo:a)", r#"repo:"a b")"#] {
+        for bare in [r#"(repo:"a""#, r#"repo:"a")"#, "(repo:a", "repo:a)", r#"repo:"a b")"#, "(repo:a repo:b", "repo:a) repo:b"] {
             assert!(parse(bare, FIELDS, NOW).unwrap_err().contains("parentheses are not taken"), "{bare}");
         }
+        // (A piece that opens with a quoted parenthesis: the value's own, not a bracket.)
+        assert!(parse(r#""(a b)" repo:x"#, FIELDS, NOW).unwrap_err().contains("say key:value"));
     }
 
     #[test]
