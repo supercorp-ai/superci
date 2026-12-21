@@ -52,6 +52,11 @@ fn a_frame_of_no_bytes_or_more_than_its_room_is_refused_and_a_cut_one_fails() {
     assert_eq!(read(vec![0, 4, 1]).unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
     assert_eq!(read(vec![0]).unwrap(), 0);
     assert_eq!(read(vec![]).unwrap(), 0);
+    // (A stream that fails, not ended: its error.)
+    struct Failing;
+    impl std::io::Read for Failing { fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> { Err(std::io::ErrorKind::ConnectionReset.into()) } }
+    let l = Framed::new(Failing, std::io::sink(), no_close);
+    assert_eq!(l.recv(&mut [0; 4]).unwrap_err().kind(), std::io::ErrorKind::ConnectionReset);
 }
 
 /// A writer that takes nothing until let go, keeping what it was given.

@@ -54,51 +54,62 @@ pub mod linux {
     pub fn up(port: u32, modules: &std::path::Path) -> String {
         let there: Vec<std::path::PathBuf> = MODULES.iter().map(|m| modules.join(m)).filter(|p| p.is_file()).collect();
         let loaded = crate::linux::load(&there);
-        let tap = match tap() { Ok(t) => t, Err(e) => return format!("modules: {loaded}; no TAP ({e})") };
-        let sock = match vsock(port, Duration::from_secs(10)) { Ok(s) => s, Err(e) => return format!("modules: {loaded}; no vsock to the computer's port {port} ({e})") };
-        // SAFETY: fork(2) while this is the only thread; the child only carries frames until either end closes.
-        match unsafe { libc::fork() } {
-            0 => {
-                let (t2, s2) = (tap.try_clone(), sock.try_clone());
-                if let (Ok(t2), Ok(s2)) = (t2, s2) { std::thread::spawn(move || super::into(File::from(s2), File::from(t2))); }
-                let _ = super::out(File::from(tap), File::from(sock));
-                // SAFETY: the child ends here, nothing of its own to flush.
-                unsafe { libc::_exit(0) }
-            }
-            -1 => format!("modules: {loaded}; not carried ({})", std::io::Error::last_os_error()),
-            child => format!("modules: {loaded}; eth0 carried over vsock port {port} (process {child})"),
-        }
+        format!("modules: {loaded}; {}", carried(port, tap(std::path::Path::new("/dev/net/tun")), || vsock(libc::AF_VSOCK, port, Duration::from_secs(10)), apart))
     }
 
-    /// A TAP named eth0, its frames without a header of their own.
-    fn tap() -> std::io::Result<OwnedFd> {
-        let f = std::fs::OpenOptions::new().read(true).write(true).open("/dev/net/tun")?;
+    /// What came of carrying eth0: its TAP (made or not), then a socket to the computer, then a process carrying them.
+    pub fn carried(port: u32, tap: std::io::Result<OwnedFd>, sock: impl FnOnce() -> std::io::Result<OwnedFd>, carrier: impl FnOnce(OwnedFd, OwnedFd) -> std::io::Result<i32>) -> String {
+        let tap = match tap { Ok(t) => t, Err(e) => return format!("no TAP ({e})") };
+        let sock = match sock() { Ok(s) => s, Err(e) => return format!("no vsock to the computer's port {port} ({e})") };
+        match carrier(tap, sock) { Ok(child) => format!("eth0 carried over vsock port {port} (process {child})"), Err(e) => format!("not carried ({e})") }
+    }
+
+    /// A system call's answer: below 0, its error.
+    pub fn cvt(r: i32) -> std::io::Result<i32> { if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(r) } }
+
+    /// `carry` in a process of its own: its id.
+    fn apart(tap: OwnedFd, sock: OwnedFd) -> std::io::Result<i32> {
+        // SAFETY: fork(2) while this is the only thread; the child only carries frames until either end closes.
+        cvt(unsafe { libc::fork() }).inspect(|&child| if child == 0 { std::process::exit(carry(tap, sock)) })
+    }
+
+    /// Frames both ways between a TAP and the computer, until either ends: 0 then.
+    pub fn carry(tap: OwnedFd, sock: OwnedFd) -> i32 {
+        // (Each read and write one call on its file, so both ways may share them.)
+        let (tap, sock) = (std::sync::Arc::new(File::from(tap)), std::sync::Arc::new(File::from(sock)));
+        let (t2, s2) = (tap.clone(), sock.clone());
+        std::thread::spawn(move || super::into(&*s2, &*t2));
+        let _ = super::out(&*tap, &*sock);
+        0
+    }
+
+    /// A TAP named eth0 (made by `tun`, /dev/net/tun), its frames without a header of their own.
+    pub fn tap(tun: &std::path::Path) -> std::io::Result<OwnedFd> {
+        let f = std::fs::OpenOptions::new().read(true).write(true).open(tun)?;
         // SAFETY: TUNSETIFF with an ifreq naming eth0, IFF_TAP | IFF_NO_PI.
-        unsafe {
+        let set = unsafe {
             let mut r: libc::ifreq = std::mem::zeroed();
             r.ifr_name.iter_mut().zip(b"eth0").for_each(|(c, b)| *c = *b as libc::c_char);
             r.ifr_ifru.ifru_flags = (libc::IFF_TAP | libc::IFF_NO_PI) as libc::c_short;
-            if libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(&f), libc::TUNSETIFF as _, &r) != 0 { return Err(std::io::Error::last_os_error()) }
-        }
-        Ok(OwnedFd::from(f))
+            libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(&f), libc::TUNSETIFF as _, &r)
+        };
+        cvt(set).map(|_| OwnedFd::from(f))
     }
 
-    /// A vsock connected to the computer's `port`, tried until `within` is up (the computer listens as the VM starts).
-    fn vsock(port: u32, within: Duration) -> std::io::Result<OwnedFd> {
+    /// A socket of `family` (AF_VSOCK) connected to the computer's `port`, tried until `within` is up (the computer
+    /// listens as the VM starts).
+    pub fn vsock(family: i32, port: u32, within: Duration) -> std::io::Result<OwnedFd> {
         let start = Instant::now();
         loop {
             // SAFETY: a socket made, then connect(2) with a sockaddr_vm for the host's CID and the port.
-            let tried = unsafe {
-                let s = libc::socket(libc::AF_VSOCK, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
-                if s < 0 { Err(std::io::Error::last_os_error()) } else {
-                    let s = OwnedFd::from_raw_fd(s);
-                    let mut a: libc::sockaddr_vm = std::mem::zeroed();
-                    a.svm_family = libc::AF_VSOCK as libc::sa_family_t;
-                    a.svm_cid = libc::VMADDR_CID_HOST;
-                    a.svm_port = port;
-                    if libc::connect(std::os::fd::AsRawFd::as_raw_fd(&s), &a as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_vm>() as u32) == 0 { Ok(s) } else { Err(std::io::Error::last_os_error()) }
-                }
-            };
+            let tried = cvt(unsafe { libc::socket(family, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0) }).and_then(|s| unsafe {
+                let s = OwnedFd::from_raw_fd(s);
+                let mut a: libc::sockaddr_vm = std::mem::zeroed();
+                a.svm_family = libc::AF_VSOCK as libc::sa_family_t;
+                a.svm_cid = libc::VMADDR_CID_HOST;
+                a.svm_port = port;
+                cvt(libc::connect(std::os::fd::AsRawFd::as_raw_fd(&s), &a as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_vm>() as u32)).map(|_| s)
+            });
             match tried {
                 Ok(s) => return Ok(s),
                 Err(e) if start.elapsed() >= within => return Err(e),
@@ -158,5 +169,58 @@ mod tests {
         // (Ended within a length: ended.)
         assert!(into(&[0u8][..], &mut Tap(vec![], false)).is_ok());
         assert_eq!(into(&[0u8, 2, 1, 2][..], &mut Tap(vec![], true)).unwrap_err().kind(), std::io::ErrorKind::WriteZero);
+        // (Either end failing: its error.)
+        assert_eq!(into(Failing, &mut Tap(vec![], false)).unwrap_err().kind(), std::io::ErrorKind::ConnectionReset);
+        assert_eq!(into(&[0u8, 1, 9][..], Failing).unwrap_err().kind(), std::io::ErrorKind::ConnectionReset);
+        assert_eq!(out(Failing, &mut vec![]).unwrap_err().kind(), std::io::ErrorKind::ConnectionReset);
+    }
+
+    /// A stream that fails either way.
+    struct Failing;
+    impl Read for Failing { fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> { Err(std::io::ErrorKind::ConnectionReset.into()) } }
+    impl Write for Failing {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> { Err(std::io::ErrorKind::ConnectionReset.into()) }
+        fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+    }
+
+    /// eth0's carrying, on this computer: each step's failure said; frames carried both ways until either end closes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_carrier_says_what_failed_and_carries_frames_both_ways_until_an_end_closes() {
+        use linux::*;
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::{UnixDatagram, UnixStream};
+        use std::time::Duration;
+        let fd = || OwnedFd::from(UnixStream::pair().unwrap().0);
+        // Each step's failure, said.
+        assert!(tap(std::path::Path::new("/no/such/tun")).is_err());
+        // (Not a TUN device: TUNSETIFF refused.)
+        assert!(tap(std::path::Path::new("/dev/null")).is_err());
+        assert!(vsock(-1, 5000, Duration::ZERO).is_err());
+        // (A socket made, its connect refused: tried again until its time is up.)
+        let t = std::time::Instant::now();
+        assert!(vsock(libc::AF_UNIX, 5000, Duration::from_millis(150)).is_err());
+        assert!(t.elapsed() >= Duration::from_millis(150));
+        assert_eq!(cvt(3).unwrap(), 3);
+        assert!(cvt(-1).is_err());
+        let no = || Err(std::io::Error::other("refused"));
+        assert_eq!(carried(5000, no(), || unreachable!(), |_, _| unreachable!()), "no TAP (refused)");
+        assert_eq!(carried(5000, Ok(fd()), no, |_, _| unreachable!()), "no vsock to the computer's port 5000 (refused)");
+        assert_eq!(carried(5000, Ok(fd()), || Ok(fd()), |_, _| Err(std::io::Error::other("no process"))), "not carried (no process)");
+        assert_eq!(carried(5000, Ok(fd()), || Ok(fd()), |_, _| Ok(42)), "eth0 carried over vsock port 5000 (process 42)");
+        // Carried: a frame each way (the TAP one read a frame), until the TAP's other end closes.
+        let (tap_here, tap_there) = UnixDatagram::pair().unwrap();
+        let (sock_here, sock_there) = UnixStream::pair().unwrap();
+        let carrier = std::thread::spawn(move || carry(OwnedFd::from(tap_there), OwnedFd::from(sock_there)));
+        tap_here.send(&[1, 2, 3]).unwrap();
+        let mut got = [0u8; 5];
+        (&sock_here).read_exact(&mut got).unwrap();
+        assert_eq!(got, [0, 3, 1, 2, 3]);
+        (&sock_here).write_all(&[0, 2, 7, 8]).unwrap();
+        let mut frame = [0u8; 16];
+        let n = tap_here.recv(&mut frame).unwrap();
+        assert_eq!(&frame[..n], [7, 8]);
+        drop(tap_here);
+        assert_eq!(carrier.join().unwrap(), 0);
     }
 }

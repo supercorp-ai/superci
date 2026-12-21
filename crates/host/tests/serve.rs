@@ -2002,6 +2002,56 @@ fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() 
     }
 }
 
+/// On Windows, the modules its VMs' network is carried by (vsock and Hyper-V's sockets): taken with the kernel, kept
+/// under `modules/link/` and put there in the VM's initramfs; a package without one refused. (Taken here on Linux as a
+/// debug build takes them when told, `SUPERCI_HOST_LINK=1`.)
+#[cfg(target_os = "linux")]
+#[test]
+fn the_modules_a_windows_vms_network_needs_are_kept_apart_and_put_in_its_initramfs() {
+    let free = disk_test_space();
+    // (A VM that keeps the initramfs it was given, then fails.)
+    let kit = temp("kit-link");
+    for f in ["superci-init", "mke2fs"] { std::fs::write(kit.join(f), b"x").unwrap() }
+    let seen = kit.join("initrd-seen");
+    std::fs::write(kit.join("cloud-hypervisor"), format!("#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --initramfs ] && cp \"$2\" {}; shift; done\necho no VM here >&2\nexit 1\n", seen.display())).unwrap();
+    std::fs::set_permissions(kit.join("cloud-hypervisor"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let reg = registry(images(), None, "");
+    let (k, _) = kernel_debs();
+    let same = |b: &Vec<u8>| (b.clone(), b.clone(), 200);
+    let modules = |link: &[(&str, &[u8])]| {
+        let mut files: Vec<(String, &[u8])> = vec![("./usr/lib/modules/9.9-test/kernel/fs/overlayfs/overlay.ko.zst".into(), b"overlay"), ("./usr/lib/modules/9.9-test/kernel/drivers/rtc/rtc-pl031.ko.zst".into(), b"pl031")];
+        files.extend(link.iter().map(|(m, b)| (format!("./usr/lib/modules/9.9-test/kernel/net/vmw_vsock/{m}"), *b)));
+        deb(&files.iter().map(|(p, b)| (p.as_str(), *b)).collect::<Vec<_>>())
+    };
+    let disk = |m: &Vec<u8>, folder: &std::path::Path| {
+        let ubuntu = ubuntu_of(same(&k), same(m));
+        let envs: Vec<(&str, &str)> = [("SUPERCI_HOST_REGISTRY", reg.as_str()), ("SUPERCI_HOST_FREE", free.as_str()), ("SUPERCI_HOST_LINK", "1")].into_iter().chain(ubuntu.iter().map(|(k, v)| (*k, v.as_str()))).collect();
+        ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs)
+    };
+    let m = modules(&[("vsock.ko.zst", b"vsock"), ("hv_sock.ko.zst", b"hv_sock")]);
+    let folder = temp("kernel-link");
+    let (_, said) = disk(&m, &folder);
+    assert!(said.contains("the image's disk was not made"), "{said}");
+    let kernel = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with(".kernel")).expect("its kernel");
+    assert_eq!((std::fs::read(kernel.join("modules/link/vsock.ko.zst")).unwrap(), std::fs::read(kernel.join("modules/link/hv_sock.ko.zst")).unwrap()), (b"vsock".to_vec(), b"hv_sock".to_vec()));
+    assert!(!kernel.join("modules/vsock.ko.zst").exists());
+    // (In the initramfs: under modules/link/, after the folder itself, in their names' order.)
+    let initrd = std::fs::read(&seen).expect("the VM was given its initramfs");
+    let at = |name: &str| initrd.windows(name.len()).position(|w| w == name.as_bytes()).unwrap_or_else(|| panic!("no {name} in it"));
+    assert!(at("modules/link\0") < at("modules/link/hv_sock.ko.zst") && at("modules/link/hv_sock.ko.zst") < at("modules/link/vsock.ko.zst"));
+    // (Kept so, it is not unpacked again; kept without one, it is.)
+    let (_, said) = disk(&m, &folder);
+    assert!(!said.contains("Getting GitHub's kernel"), "{said}");
+    std::fs::remove_file(kernel.join("modules/link/hv_sock.ko.zst")).unwrap();
+    let (_, said) = disk(&m, &folder);
+    assert!(!said.contains("Getting GitHub's kernel") && kernel.join("modules/link/hv_sock.ko.zst").is_file(), "{said}");
+    // A package without one of them: refused, nothing kept.
+    let folder = temp("kernel-link-not");
+    let (code, said) = disk(&modules(&[("vsock.ko.zst", b"vsock")]), &folder);
+    assert!(code == Some(1) && said.contains("has not all of") && said.contains("hv_sock.ko.zst"), "{said}");
+    assert_eq!(std::fs::read_dir(folder.join("disks")).map_or(0, |d| d.count()), 0);
+}
+
 /// A job's cache node with its Docker Hub mirror (`superci-host cache-node`), Docker Hub being this registry: it, its
 /// two addresses (the cache's, the mirror's) and its folder.
 fn cache_node(plane: &str, reg: &str, envs: &[(&str, &str)]) -> (Child, Option<(String, String)>, std::path::PathBuf) {
