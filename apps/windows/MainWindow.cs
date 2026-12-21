@@ -70,7 +70,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Another start, or a link: shown, and a join link's pairing opened.</summary>
-    public void Activated(AppActivationArguments a)
+    public void Reactivated(AppActivationArguments a)
     {
         ShowWindow();
         if (Links.Of(a) is { } link) Open(link);

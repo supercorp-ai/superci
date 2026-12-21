@@ -21,7 +21,7 @@ public static class Program
             Task.Run(() => me.RedirectActivationToAsync(activated).AsTask().Wait()).Wait();
             return 0;
         }
-        Application.Start(_ =>
+        Application.Start(p =>
         {
             SynchronizationContext.SetSynchronizationContext(new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
             _ = new App(args);
@@ -46,7 +46,7 @@ public partial class App : Application
         Links.Register();
         var shots = args.FirstOrDefault(a => a.StartsWith("--screenshots=", StringComparison.Ordinal))?["--screenshots=".Length..];
         window = new MainWindow(shots);
-        AppInstance.GetCurrent().Activated += (_, a) => window.DispatcherQueue.TryEnqueue(() => window.Activated(a));
+        AppInstance.GetCurrent().Activated += (_, a) => window.DispatcherQueue.TryEnqueue(() => window.Reactivated(a));
         var first = AppInstance.GetCurrent().GetActivatedEventArgs();
         var link = Links.Of(first) ?? args.FirstOrDefault(a => a.StartsWith("superci:", StringComparison.OrdinalIgnoreCase));
         if (link is not null) window.Open(link);
