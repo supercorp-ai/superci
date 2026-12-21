@@ -6291,11 +6291,15 @@ fn a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends
     // (#200) Job 2 waits for room. A sweep tries it again and its machine starts this time; at a step of that sweep
     // (each in turn) GitHub gives job 2 to job 1's idle runner. GitHub then gives job 3 to the machine just started
     // for job 2, and job 2 ends on job 1's runner: the machine job 3 runs on is not ended under it, whichever step.
+    // In the second world GitHub refuses to take any runner back (it says each is busy): the machine started for job
+    // 2 is then left up, for whatever GitHub gives it.
+    for busy in [false, true] {
     let (mut steps, mut at, cache) = (usize::MAX, 0, Cache::default());
     let runner = format!("superci-{PLANE_ID}-1");
     let mut broke = vec![];
     while at <= steps.min(400) {
-        let (store, clouds, wakes, own, gate, down) = (Mem::default(), FakeClouds::default(), Wakes::default(), OwnContainers::default(), Gate::default(), std::cell::Cell::new(false));
+        let refusing = move |r: &Request, _: &str| (busy && r.method == "DELETE" && r.url.contains("/actions/runners/")).then(|| Response::new(422, "application/json", r#"{"message":"Bad request - Runner is still running a job"}"#.to_string()));
+        let (store, clouds, wakes, own, gate, down) = (Mem::default(), With(FakeClouds::default(), refusing), Wakes::default(), OwnContainers::default(), Gate::default(), std::cell::Cell::new(false));
         let containers = Unavailable(&own, &down);
         let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
         let mut config = Config::new(PLANE_ID.into());
@@ -6326,7 +6330,7 @@ fn a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends
         if job(&store, 1)["runner"].as_str() != Some(runner.as_str()) {
             let up: Vec<String> = own.0.borrow().iter().filter_map(|l| l.strip_prefix("start ").map(|r| r.split(' ').next().unwrap_or_default().to_string()))
                 .filter(|n| n.contains("-2") && !own.0.borrow().iter().any(|l| *l == format!("stop {n}"))).collect();
-            if two["runner"].as_str() != Some(runner.as_str()) || !up.is_empty() { broke.push(format!("job 2 taken at step {at} of {steps}: its record holds {} (it runs on {runner}); its own left up: {up:?}", two["runner"])) }
+            if two["runner"].as_str() != Some(runner.as_str()) || (!busy && !up.is_empty()) { broke.push(format!("job 2 taken at step {at} of {steps}: its record holds {} (it runs on {runner}); its own left up: {up:?}", two["runner"])) }
         }
         // The machines up now, other than job 1's (which runs job 2): GitHub gives job 3 to the newest one's runner.
         let stops = |own: &OwnContainers| own.0.borrow().iter().filter(|l| l.starts_with("stop ")).map(|l| l[5..].to_string()).collect::<Vec<_>>();
@@ -6340,12 +6344,14 @@ fn a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends
         block_on(plane.alarm()).unwrap();
         let ended: Vec<String> = stops(&own).into_iter().filter(|s| !before.contains(s)).collect();
         if ended.contains(&third) { broke.push(format!("job 2 taken at step {at} of {steps}: {third}, running job 3, ended: {:?}", (1..=3).map(|id| job(&store, id)).collect::<Vec<_>>())) }
-        // (And once job 3 ends, the machine it ran on is.)
+        // (And once job 3 ends, the machine it ran on is; one GitHub would not take back, given job 3 while job 2's
+        // record held another, goes off by itself, its runner's one job done.)
         block_on(plane.handle(job_event("completed", 3, "acme/app", Some(&third))));
-        if !stops(&own).contains(&third) { broke.push(format!("job 2 taken at step {at} of {steps}: {third} left up after job 3 ended")) }
+        if !busy && !stops(&own).contains(&third) { broke.push(format!("job 2 taken at step {at} of {steps}: {third} left up after job 3 ended")) }
         at += 1;
     }
-    assert!(broke.is_empty(), "{} of {steps} steps:\n{}", broke.len(), broke.join("\n"));
+    assert!(broke.is_empty(), "busy {busy}: {} of {steps} steps:\n{}", broke.len(), broke.join("\n"));
+    }
 }
 
 /// The plane as jobs 7 and 8 left it: both queued and each given a machine (i-1 with runner 7, i-2 with runner 8);
