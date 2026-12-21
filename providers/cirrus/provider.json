@@ -1,0 +1,63 @@
+{
+  "$schema": "../schema.json",
+  "id": "cirrus",
+  "name": "Cirrus Runners",
+  "type": "runner-service",
+  "website": "https://cirrus-runners.app",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels."
+  },
+  "github_app": "cirrus-runners",
+  "sources": {
+    "pricing": {
+      "url": "https://cirrus-runners.app/pricing/",
+      "read_on": "2026-12-22",
+      "quote": "Each Cirrus Runner costs $150 a month and there is no limit on the amount of minutes; 15% off for a 12-month commitment; 50% off for nonprofits"
+    },
+    "setup": {
+      "url": "https://cirrus-runners.app/setup/",
+      "read_on": "2026-12-22",
+      "quote": "runs-on: ghcr.io/cirruslabs/ubuntu-runner-amd64:24.04-md; sizes xs 2 CPU 6 GB … xl 32 CPU 96 GB (Linux x64), sm 2/6 … lg 8/24 (arm64), macOS lg 4/16, xl 8/32; xs, sm, md use 0.125, 0.25, 0.5 of a runner, macOS xl 2; 10 days of free trial; We require to provide billing information in advance; only private repositories can use the default runner group unless overridden"
+    }
+  },
+  "fees": [
+    {
+      "fee": "slot",
+      "name": "A runner (one job at once)",
+      "amount": "150",
+      "per": "month",
+      "counted": "purchased",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Unlimited minutes on it. A smaller Linux size takes a part of a runner (xs 1/8, sm 1/4, md 1/2), a macOS xl two."
+    }
+  ],
+  "discounts": [
+    {
+      "kind": "commitment",
+      "percent": 15,
+      "term_months": 12,
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "kind": "nonprofit",
+      "percent": 50,
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "free": [
+    {
+      "kind": "trial",
+      "trial_days": 10,
+      "requires": [
+        "card"
+      ],
+      "from": "2026-12-22",
+      "source": "setup",
+      "notes": "Billing details (Stripe) are asked before the trial starts."
+    }
+  ]
+}
