@@ -9,6 +9,7 @@ Adding a computer, clearer
 - **Add a computer** shows the computer's code under "Approve its code here", with its Approve button, as soon as it asks to join, while the dialog stays open. Before, the code only showed on the page behind the dialog, after closing it.
 - On a Mac, **Open in SuperCI** fills in the pairing window when it is already open: the control plane's address, and the computer's name if empty. Before, the window had to be closed first.
 - The Mac app shows how far making the jobs' images is, as a bar with its percent: the Linux image by its layers, macOS by its download and its install. While the image is made, the app says **Getting ready** and shows that bar, not "No free slots" and "Ready for jobs".
+- **Sign out of one cloud account** and keep the others ([#88](https://github.com/supercorp-ai/superci/issues/88)): `superci logout aws`, `superci logout cloudflare` or `superci logout modal`, with `--account=ID` when several AWS accounts or Modal workspaces are signed in. In the dashboard, Settings → Workspaces lists each signed-in account with its own **Sign out** button. It is refused while the workspace's control plane or runners are in that account, and says what to move or delete first. Only the sign-in on this computer goes; nothing in the cloud is deleted. Plain `superci logout` still signs out of everything.
 
 ## 0.27.0 — 2026-12-21
 

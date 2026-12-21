@@ -1457,3 +1457,34 @@ fn an_accounts_plan_is_taken_only_for_an_account_and_plan_there_are() {
     assert!(routing().contains(r#""account_plan":{"cf-two":"workers-paid"}"#), "{}", routing());
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn settings_lists_each_account_signed_in_and_signs_out_of_one_alone_when_nothing_of_the_workspace_is_there() {
+    let served = serve(|c| c.containers = false);
+    let home = common::signed_in(&served);
+    kept_as(&home, |k| {
+        k["modal"] = serde_json::json!({ "token_id": "ak-modal-for-tests", "token_secret": "as-modal-for-tests", "workspace": "globex" });
+    });
+    let (mut child, link) = common::dashboard(&home);
+    let page = || common::part(&link, "/?p=settings&tab=workspace&fragment=1").1;
+    let rows = |html: &str| html.split(r#"data-sign-in=""#).skip(1).map(|r| common::words(&r[..r.find("</div>").unwrap()])).collect::<Vec<_>>();
+    let mut shown = rows(&page());
+    for _ in 0..50 { if shown.len() == 2 && shown[0].contains("In use") { break } std::thread::sleep(std::time::Duration::from_millis(100)); shown = rows(&page()) }
+    // The control plane's account: its Sign out disabled, with why; Modal's workspace, holding nothing, to sign out of.
+    assert_eq!(shown.len(), 2, "{shown:?} {}", common::words(&page()));
+    assert!(shown[0].contains("AWS account 111111111111") && shown[0].contains("In use: The control plane (AWS · 111111111111 · us-east-1) runs there"), "{shown:?}");
+    assert!(shown[1].contains("Modal workspace globex") && shown[1].contains("Signing out of it alone keeps the others"), "{shown:?}");
+    // Refused for the control plane's account, said at the top; Modal's signed out of alone.
+    let (status, to, _) = common::post(&link, "/signout", &[("cloud", "aws"), ("account", "111111111111")]);
+    assert!(status == 303 && to.contains("p=settings"), "{status} {to}");
+    assert!(common::words(&page()).contains("AWS account 111111111111 is still in use here"), "refusal said");
+    let (status, _, _) = common::post(&link, "/signout", &[("cloud", "modal"), ("account", "globex")]);
+    assert_eq!(status, 303);
+    let html = page();
+    assert!(common::words(&html).contains("Signed out of Modal workspace globex here"), "said");
+    assert_eq!(rows(&html).len(), 1, "AWS's row alone left");
+    let k: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(sign_ins(&home)).unwrap()).unwrap();
+    assert!(k["modal"].is_null() && k["aws"]["account_id"] == "111111111111", "{k}");
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}

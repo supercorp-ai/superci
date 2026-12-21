@@ -1839,6 +1839,84 @@ impl Dashboard {
         Ok(said)
     }
 
+    /// The sign-ins kept on this machine, by cloud and account: AWS's by account, Cloudflare's one (no account said),
+    /// Modal's by workspace. One given for this run alone (a SUPERCI_* value) is not kept, and is not among them.
+    pub fn sign_ins(&self) -> Vec<(&'static str, String)> {
+        let mut out: Vec<(&'static str, String)> = self.aws_accounts().into_iter().map(|a| ("aws", a.account_id)).collect();
+        if self.cf.is_some() && !self.cf_given { out.push(("cloudflare", String::new())) }
+        let given = self.modal.as_ref().filter(|_| self.modal_given).map(|m| m.workspace.clone());
+        out.extend(self.modal_accounts().into_iter().filter(|m| Some(&m.workspace) != given.as_ref()).map(|m| ("modal", m.workspace)));
+        out
+    }
+
+    /// What still needs a sign-in (`sign_ins`): a control plane of this workspace in its account, or runners there in
+    /// a control plane's queues, as last read. What to do first, or none.
+    fn sign_in_holds(&self, cloud: &str, id: &str) -> Option<String> {
+        for p in &self.planes {
+            let there = match p { Plane::Aws { account_id, .. } => cloud == "aws" && account_id == id, Plane::Cloudflare { .. } => cloud == "cloudflare", Plane::Modal { workspace, .. } => cloud == "modal" && workspace == id, Plane::Seen { .. } => false };
+            if there { return Some(format!("the control plane ({}) runs there: move it first (`superci planes move`), or delete it", p.place())) }
+        }
+        for v in self.views.iter().flat_map(|(views, _)| views) {
+            let (records, clouds) = (v.records(), v.clouds());
+            let runner = match cloud {
+                "aws" => clouds.iter().find(|w| (w.as_str() == "aws" && aws_account(v).as_deref() == Some(id)) || records.accounts.iter().any(|a| &a.name == *w && a.provider == "aws" && a.cloud_id.as_deref() == Some(id))).cloned(),
+                "cloudflare" => clouds.iter().find(|w| records.provider_of(w) == "cloudflare").cloned(),
+                _ => v.launchers().into_iter().find(|l| l.url.starts_with(&format!("https://{id}--"))).map(|l| l.cloud),
+            };
+            if let Some(w) = runner { return Some(format!("its runners ({w}) are connected: delete them first (`superci runners delete {w} --confirm`)")) }
+        }
+        None
+    }
+
+    /// Signs SuperCI out of one cloud account on this machine (`superci logout CLOUD`, and each account's Sign out in
+    /// Settings): the others stay, and nothing in the cloud is deleted. Refused while the account still holds this
+    /// workspace's control plane or runners, and when several accounts of the cloud are signed in and none is named.
+    pub fn sign_out_of(&mut self, cloud: &str, account: &str) -> Result<Vec<String>> {
+        if !["aws", "cloudflare", "modal"].contains(&cloud) { return Err(format!("{cloud} is not a cloud SuperCI signs in to: aws, cloudflare or modal.")) }
+        let name = superci_core::plane::cloud_name(cloud);
+        let ins: Vec<String> = self.sign_ins().into_iter().filter(|(c, _)| *c == cloud).map(|(_, id)| id).collect();
+        let id = match ins.as_slice() {
+            [] => return Err(format!("Not signed in to {name} on this machine.")),
+            _ if cloud == "cloudflare" && !account.is_empty() => return Err("Cloudflare has one sign-in here, for every account it reaches: `superci logout cloudflare`, with no --account.".into()),
+            [one] if account.is_empty() => one.clone(),
+            _ if account.is_empty() => return Err(format!("Signed in to {} {name} accounts here: say which, with --account={}.", ins.len(), ins.join(" or --account="))),
+            _ if ins.iter().any(|i| i == account) => account.to_string(),
+            _ => return Err(format!("{account} is not a {name} account signed in here ({}).", ins.join(", "))),
+        };
+        let which = match cloud { "aws" => format!("AWS account {id}"), "modal" => format!("Modal workspace {id}"), _ => "Cloudflare".to_string() };
+        // (The control planes as they are now, when none was read yet: a command's first look.)
+        if self.views.is_none() && !self.planes.is_empty() {
+            let planes: Vec<(Plane, bool)> = self.planes.iter().map(|p| (p.clone(), self.keyed.contains(p.plane_id()))).collect();
+            self.views = Some((read_views(&planes, &self.status_key), now_ms()));
+        }
+        if let Some(first) = self.sign_in_holds(cloud, &id) { return Err(format!("{which} is still in use here: {first}. Then sign out of it.")) }
+        let said = match cloud {
+            "aws" => {
+                self.aws_others.retain(|a| a.account_id != id);
+                if self.aws.as_ref().is_some_and(|a| a.account_id == id) { self.aws = (!self.aws_others.is_empty()).then(|| self.aws_others.remove(0)) }
+                self.aws_ended_in.retain(|a| *a != id);
+                (self.aws_ended, self.looked_aws, self.quotas_for) = (false, false, None);
+                format!("Signed out of {which} here; AWS ends SuperCI's sign-in by itself within twelve hours of when it was made.")
+            }
+            "cloudflare" => {
+                let ended = self.cf.as_ref().and_then(|s| s.refresh_token()).map(cloudflare::end_sign_in);
+                (self.cf, self.cf_ended, self.looked_cf) = (None, false, false);
+                self.cf_accounts.clear();
+                match ended { Some(true) => "Signed out of Cloudflare here, and Cloudflare ended SuperCI's sign-in.".into(), Some(false) => "Signed out of Cloudflare here; Cloudflare did not confirm ending SuperCI's sign-in.".into(), None => "Signed out of Cloudflare here.".into() }
+            }
+            _ => {
+                self.modal_others.retain(|m| m.workspace != id);
+                if self.modal.as_ref().is_some_and(|m| m.workspace == id) { self.modal = (!self.modal_others.is_empty()).then(|| self.modal_others.remove(0)) }
+                self.modal_ended_in.retain(|m| *m != id);
+                (self.modal_ended, self.looked_modal) = (false, false);
+                format!("Signed out of {which} here; SuperCI's token stays listed in Modal (Settings → API tokens) until deleted there.")
+            }
+        };
+        self.keep();
+        let left = self.signed_in_as().map_or("No cloud is signed in to here now.".to_string(), |w| format!("Still signed in: {w}."));
+        Ok(vec![said, left])
+    }
+
     /// What is to be kept, as things are now.
     fn kept(&self) -> Kept {
         let mut planes: Vec<String> = self.keyed.iter().cloned().collect();
@@ -3496,6 +3574,11 @@ impl Dashboard {
             }
 
             // Sign out (the sidebar's More menu): SuperCI's sign-ins leave this machine, as with `superci logout`.
+            // One account's (Settings → This device), by its cloud and account; refused while it is still in use.
+            ("POST", "/signout") if form_has("cloud") => {
+                self.notice = Some(match self.sign_out_of(&field("cloud"), &field("account")) { Ok(said) => said.join(" "), Err(e) => e });
+                Ok(Response::redirect("/?p=settings&tab=workspace"))
+            }
             ("POST", "/signout") => {
                 self.sign_out()?;
                 lock(side()).clear();
@@ -6249,6 +6332,15 @@ jobs:
         }
         // (Nothing to sign out of in a workspace that is signed in nowhere.)
         if self.signed_in_as().is_some() || self.aws_ended { rows.push(format!(r#"<div class="default-machine">{}<span class="dm-main"><strong>This device</strong><small>{who} Signing out removes this workspace's sign-ins from it; your runners keep working.</small></span><form method="post" action="/signout"><button class="button secondary sm">Sign out</button></form></div>"#, logo(ICON_SIGNOUT))) }
+        // Each account signed in to, to sign out of alone: not while this workspace's control plane or runners are there.
+        for (cloud, id) in self.sign_ins() {
+            let which = match cloud { "aws" => format!("AWS account {id}"), "modal" => format!("Modal workspace {id}"), _ => "Cloudflare".to_string() };
+            let (said, button) = match self.sign_in_holds(cloud, &id) {
+                Some(first) => (format!("In use: {}.", capitalized(&first)), r#"<button class="button secondary sm" disabled>Sign out</button>"#.to_string()),
+                None => ("Signed in on this computer. Signing out of it alone keeps the others; nothing in it is deleted.".to_string(), format!(r#"<form method="post" action="/signout"><input type="hidden" name="cloud" value="{cloud}"><input type="hidden" name="account" value="{}"><button class="button secondary sm">Sign out</button></form>"#, esc(&id))),
+            };
+            rows.push(format!(r#"<div class="default-machine" data-sign-in="{cloud}">{}<span class="dm-main"><strong>{}</strong><small>{}</small></span>{button}</div>"#, crate::logos::logo(cloud, 36), esc(&which), esc(&said)));
+        }
         // With other workspaces beside it, this one can be forgotten here.
         if root.is_some_and(|r| crate::store::listed(&r, Some(&self.workspace())).len() > 1) {
             rows.push(format!(r#"<div class="default-machine">{}<span class="dm-main"><strong>Remove this workspace</strong><small>Forgets {called} on this computer. Nothing with its providers is deleted.</small></span><button type="button" class="button danger sm" onclick="document.getElementById('remove-workspace').showModal()">Remove</button></div>"#, logo(ICON_REMOVE)));
