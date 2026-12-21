@@ -128,19 +128,25 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
 
     // The page: the command, the code waiting with a choice of runner, the computers joined.
     let page = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=provider&id=machine&fragment=1").1) }).find(|p| p.contains("Waiting")).unwrap_or_default();
-    // (The command in a dialog: a Mac's app first, then Linux's two lines.)
+    // (The command in a dialog: a Mac's app first, then Windows' and Linux's.)
     assert!(page.contains("SuperCI for Mac Runs jobs from the menu bar"), "{page}");
     assert!(page.contains("curl -fsSL https://superci.dev/install-host.sh | sh") && page.contains(&format!("superci-host serve --plane={}", served.url)) && page.contains(third["code"].as_str().unwrap()) && page.contains("Linux · x64 · 16 CPU · 64 GB"), "{page}");
     let html = part(&link, "/?p=provider&id=machine&fragment=1").1;
     assert!(html.contains(&format!("href=\"superci://join?plane={}\"", served.url.replace(':', "%3A").replace('/', "%2F"))), "{html}");
     // (The app itself, downloaded from the latest release, as the install line fetches it.)
     assert!(html.contains(r#"<a class="button primary sm" href="https://github.com/supercorp-ai/superci/releases/latest/download/SuperCI-mac.zip" download>"#) && page.contains("Download for Mac or in Terminal"), "{page}");
+    // (Windows' app the same way; Linux's packages, this release's, then a server's two lines.)
+    assert!(html.contains(r#"href="https://github.com/supercorp-ai/superci/releases/latest/download/SuperCI-windows-x64-setup.exe" download>"#) && page.contains("SuperCI for Windows Runs Linux jobs from the tray") && page.contains("Download for Windows Installs for you alone"), "{page}");
+    let release = format!("https://github.com/supercorp-ai/superci/releases/download/v{0}/superci-app", env!("CARGO_PKG_VERSION"));
+    assert!(html.contains(&format!(r#"href="{release}_{0}_amd64.deb" download>"#, env!("CARGO_PKG_VERSION"))) && html.contains(&format!(r#"href="{release}-{0}-1.x86_64.rpm" download>"#, env!("CARGO_PKG_VERSION"))), "{html}");
+    assert!(page.contains("SuperCI for Linux Runs jobs from the tray") && page.contains("On a server with no desktop"), "{page}");
+    assert_eq!(html.matches(r#"name="pc-os""#).count(), 3, "{html}");
     // A computer waiting: read again soon, so its approval shows without a reload.
     assert!(html.contains(r#"<div data-refresh="3">"#), "{html}");
     assert!(html.contains(r#"<select name="runner" aria-label="Runner"><option>lab</option><option>office</option></select>"#), "{html}");
     // Providers lists it, no longer "Soon".
     let providers = words(&part(&link, "/?p=providers&fragment=1").1);
-    assert!(providers.contains("Your own computer Your own Mac or Linux machine, a clean VM per job Set up") && !providers.contains("Your own computer, Google Cloud"), "{providers}");
+    assert!(providers.contains("Your own computer Your own Mac, Windows or Linux machine, a clean VM per job Set up") && !providers.contains("Your own computer, Google Cloud"), "{providers}");
     // A row for each runner of computers, opening their page (not taken for a Modal workspace's).
     assert!(providers.contains("office Clean VM per job") && providers.contains("lab Clean VM per job") && !providers.contains("Modal · office") && !providers.contains("Modal · lab"), "{providers}");
     assert!(words(&part(&link, "/?p=provider&id=office&fragment=1").1).contains("Add a computer"));
