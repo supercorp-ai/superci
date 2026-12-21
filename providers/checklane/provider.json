@@ -4,10 +4,9 @@
   "name": "Checklane",
   "type": "runner-service",
   "website": "https://checklane.sh",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "checklane",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
   "sources": {
     "pricing": {
       "url": "https://checklane.sh/pricing",
@@ -28,8 +27,121 @@
       "url": "https://checklane.sh/docs/runners",
       "read_on": "2026-12-18",
       "quote": "checklane (default) 4 vCPU 16 GB; checklane-2vcpu 8 GB; checklane-8vcpu 32 GB; checklane-16vcpu 64 GB; each job runs in an isolated Linux x64 VM"
+    },
+    "image": {
+      "url": "https://checklane.sh/docs/runners/image",
+      "read_on": "2026-12-21"
     }
   },
+  "offerings": [
+    {
+      "id": "checklane-2vcpu",
+      "label": "checklane-2vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 8,
+      "aliases": [
+        "checklane-2vcpu-ubuntu-2604"
+      ],
+      "from": "2026-12-21",
+      "source": "runners"
+    },
+    {
+      "id": "checklane-4vcpu",
+      "label": "checklane-4vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "aliases": [
+        "checklane-4vcpu-ubuntu-2604",
+        "checklane"
+      ],
+      "from": "2026-12-21",
+      "source": "runners"
+    },
+    {
+      "id": "checklane-8vcpu",
+      "label": "checklane-8vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "aliases": [
+        "checklane-8vcpu-ubuntu-2604"
+      ],
+      "from": "2026-12-21",
+      "source": "runners"
+    },
+    {
+      "id": "checklane-16vcpu",
+      "label": "checklane-16vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "aliases": [
+        "checklane-16vcpu-ubuntu-2604"
+      ],
+      "from": "2026-12-21",
+      "source": "runners"
+    },
+    {
+      "id": "checklane-2vcpu-ubuntu-2404",
+      "label": "checklane-2vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-21",
+      "source": "image"
+    },
+    {
+      "id": "checklane-4vcpu-ubuntu-2404",
+      "label": "checklane-4vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "from": "2026-12-21",
+      "source": "image"
+    },
+    {
+      "id": "checklane-8vcpu-ubuntu-2404",
+      "label": "checklane-8vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "from": "2026-12-21",
+      "source": "image"
+    },
+    {
+      "id": "checklane-16vcpu-ubuntu-2404",
+      "label": "checklane-16vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "from": "2026-12-21",
+      "source": "image"
+    }
+  ],
   "prices": [
     {
       "where": {
@@ -169,6 +281,12 @@
     }
   ],
   "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-21",
+      "source": "runners",
+      "notes": "Its pages give no longest job: GitHub's 6 hours. The plain labels (checklane, checklane-<n>vcpu) run its default image, Ubuntu 26.04 since 2026-12-21; checklane is 4 vCPU unless a team picks another default."
+    },
     {
       "concurrent_cpus": 64,
       "on_exceed": "queue",

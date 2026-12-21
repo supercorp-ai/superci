@@ -4,10 +4,9 @@
   "name": "Runloft",
   "type": "runner-service",
   "website": "https://runloft.dev",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "runloft",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
   "sources": {
     "pricing": {
       "url": "https://runloft.dev/pricing/",
@@ -25,6 +24,34 @@
       "quote": "Concurrent jobs 200; longest job 6 hours; monthly spend limit none by default"
     }
   },
+  "offerings": [
+    {
+      "id": "runloft-ubuntu-24.04",
+      "label": "runloft-ubuntu-24.04",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "aliases": [
+        "runloft-2cpu"
+      ],
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "runloft-ubuntu-24.04-4cpu",
+      "label": "runloft-ubuntu-24.04-4cpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 12,
+      "units_per_minute": 2.0,
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ],
   "prices": [
     {
       "where": {
