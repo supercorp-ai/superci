@@ -167,6 +167,14 @@ jobs:
             # (Windows writes a crash's event a few seconds after it.)
             Start-Sleep -Seconds 8
             Get-WinEvent -FilterHashtable @{ LogName = "Application"; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in "Application Error", ".NET Runtime", "Windows Error Reporting" } | Format-List TimeCreated, ProviderName, Message
+            Get-ChildItem out -Filter *.pri | Format-Table Name, Length
+            # (Run again under the debugger: what a stowed exception, which no handler of the app sees, said.)
+            $cdb = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cdb) {
+              $d = Start-Process $cdb.FullName -ArgumentList "-G", "-c", "`"g;!analyze -v;q`"", "out\SuperCI.exe", "--screenshots=$pwd\snaps-debug" -NoNewWindow -PassThru -RedirectStandardOutput debug.txt
+              if (-not $d.WaitForExit(180000)) { $d.Kill() }
+              Get-Content debug.txt | Select-String -Pattern "STOWED|Stowed|ERROR_CODE|EXCEPTION_CODE_STR|Error Message|ExceptionCode|ResultCode|Message:|FAILURE_BUCKET|SYMBOL_NAME|STACK_TEXT" -Context 0,3
+            } else { "No debugger on this runner." }
             throw "SuperCI did not draw its pages"
           }
           Get-ChildItem snaps
