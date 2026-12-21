@@ -18,6 +18,14 @@
       <Thickness x:Key="NavigationViewMinimalContentGridBorderThickness">0</Thickness>
       <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Light">
+          <!-- (Windows' accent colour is ink here, as the dashboard's buttons, switches and selection.) -->
+          <Color x:Key="SystemAccentColor">#151518</Color>
+          <Color x:Key="SystemAccentColorLight1">#151518</Color>
+          <Color x:Key="SystemAccentColorLight2">#151518</Color>
+          <Color x:Key="SystemAccentColorLight3">#151518</Color>
+          <Color x:Key="SystemAccentColorDark1">#151518</Color>
+          <Color x:Key="SystemAccentColorDark2">#151518</Color>
+          <Color x:Key="SystemAccentColorDark3">#151518</Color>
           <Color x:Key="SuperPageColor">#FFFFFF</Color>
           <Color x:Key="SuperRailColor">#F7F7F8</Color>
           <Color x:Key="SuperCardColor">#F8F8F9</Color>
@@ -91,6 +99,14 @@
           <SolidColorBrush x:Key="ComboBoxBorderBrushPointerOver" Color="#E5E5E8" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Dark">
+          <!-- (Windows' accent colour is ink here, as the dashboard's buttons, switches and selection.) -->
+          <Color x:Key="SystemAccentColor">#F5F5F6</Color>
+          <Color x:Key="SystemAccentColorLight1">#F5F5F6</Color>
+          <Color x:Key="SystemAccentColorLight2">#F5F5F6</Color>
+          <Color x:Key="SystemAccentColorLight3">#F5F5F6</Color>
+          <Color x:Key="SystemAccentColorDark1">#F5F5F6</Color>
+          <Color x:Key="SystemAccentColorDark2">#F5F5F6</Color>
+          <Color x:Key="SystemAccentColorDark3">#F5F5F6</Color>
           <Color x:Key="SuperPageColor">#090909</Color>
           <Color x:Key="SuperRailColor">#070707</Color>
           <Color x:Key="SuperCardColor">#111112</Color>
