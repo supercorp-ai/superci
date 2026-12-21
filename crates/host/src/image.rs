@@ -223,8 +223,9 @@ fn fetch(reg: &mut Registry, reference: &str, says: &str, d: &str, size: u64, fi
     let what = format!("{reference}: layer {d}");
     let part = file.with_extension("part");
     // (One writer at a time: a maker left running by a host that restarted goes on appending to the part, so this
-    // one waits for it, and takes what it kept when it is done.)
-    let lock = std::fs::OpenOptions::new().create(true).append(true).open(file.with_extension("lock")).step().map_err(|e| e.to_string())?;
+    // one waits for it, and takes what it kept when it is done. Open to read as well: Windows locks no file opened only
+    // to append.)
+    let lock = std::fs::OpenOptions::new().create(true).append(true).read(true).open(file.with_extension("lock")).step().map_err(|e| e.to_string())?;
     lock.lock().step().map_err(|e| e.to_string())?;
     if file.exists() { return Ok(()) }
     // (Tries in a row that brought nothing: after the third, the layer is not got.)
@@ -316,7 +317,7 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path,
     // (One maker of disks at a time: another, its x64 one made again with a newer image while the last is still being
     // made, or one a host that restarted left running, waits for it, and takes the disk it made. Two builder VMs on one
     // part fail: its VM refuses a file another holds. The lock beside the folder, where tidying never takes it.)
-    let lock = std::fs::OpenOptions::new().create(true).append(true).open(disks.with_extension("lock")).step().map_err(|e| e.to_string())?;
+    let lock = std::fs::OpenOptions::new().create(true).append(true).read(true).open(disks.with_extension("lock")).step().map_err(|e| e.to_string())?;
     lock.lock().step().map_err(|e| e.to_string())?;
     crate::kernel::unpack(kernel, blobs, &crate::kernel::beside(&disk))?;
     if disk.exists() { return Ok(disk) }
