@@ -1,0 +1,29 @@
+{
+  "$schema": "../schema.json",
+  "id": "fasterci",
+  "name": "Faster CI",
+  "type": "runner-service",
+  "website": "https://fasterci.com",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels (fasterci-medium and larger)."
+  },
+  "github_app": "faster-ci",
+  "sources": {
+    "pricing": {
+      "url": "https://fasterci.com",
+      "read_on": "2026-12-22",
+      "quote": "Starter from $0: up to $6 usage credit per month, up to 2 active users, 10 concurrent job runs; Pro from $0.006/min, $15 credit for a month free trial; fasterci-medium 2 vCPU 8 GB $0.006/min to fasterci-2xlarge 16 vCPU 64 GB $0.05; arm64 in beta. On 2026-12-22 its app listed our probe jobs but never started them."
+    }
+  },
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "6",
+      "resets": "month",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Starter, no card asked at sign-in. What happens past it is not said."
+    }
+  ]
+}
