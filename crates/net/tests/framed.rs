@@ -72,16 +72,19 @@ fn frames_the_vm_has_no_room_for_are_dropped_not_waited_on_and_one_too_long_is_n
     let held = Held(Arc::default(), Arc::default());
     let gate = held.1.lock().unwrap();
     let link = Framed::new(std::io::empty(), held.clone(), || {});
+    // (One too long for its length first, while the queue is empty, so the writer always comes to it: sent after
+    // the queue is full, it was dropped there, the writer reaching it only when it happened to have taken one more.)
+    link.send(&vec![7; 70_000]).unwrap();
     let start = std::time::Instant::now();
     // (One taken by the writer, held; 1024 queued; the rest dropped, none waited on.)
     for i in 0..3000u16 { link.send(&i.to_be_bytes()).unwrap() }
     assert!(start.elapsed() < Duration::from_secs(2));
-    link.send(&vec![7; 70_000]).unwrap();
     drop(gate);
     link.close();
     let written = held.0.lock().unwrap().clone();
     let frames: Vec<u16> = written.chunks(4).map(|c| { assert_eq!(&c[..2], [0, 2]); u16::from_be_bytes([c[2], c[3]]) }).collect();
-    assert!((1024..=1026).contains(&frames.len()), "{}", frames.len());
+    // (The long one holds a place in the queue until the writer comes to it: one fewer of the rest when it had not yet.)
+    assert!((1023..=1026).contains(&frames.len()), "{}", frames.len());
     assert_eq!(frames[..10], (0..10).collect::<Vec<_>>()[..]);
 }
 
