@@ -74,6 +74,43 @@ struct Job: Decodable {
 /// An image being made, made, or not made (why).
 struct Making: Decodable { let state: String; let said: String? }
 
+/// How far an image being made has got, read from what the host says: a share when it says one (a download's
+/// percent, or the layer it pulls and how much of it), and a short line saying what it does.
+struct ImageProgress: Equatable {
+    let fraction: Double?
+    let words: String
+
+    init(_ said: String?) {
+        let said = (said ?? "").trimmingCharacters(in: .whitespaces)
+        func nums(_ pattern: String) -> [Double]? {
+            guard let re = try? NSRegularExpression(pattern: pattern), let m = re.firstMatch(in: said, range: NSRange(said.startIndex..., in: said)) else { return nil }
+            return (1..<m.numberOfRanges).map { Range(m.range(at: $0), in: said).flatMap { Double(said[$0]) } ?? -1 }
+        }
+        if let n = nums(#"(\d+)% of ([\d.]+) GB"#), n[0] >= 0 {
+            fraction = min(1, n[0] / 100)
+            words = said.hasPrefix("Downloading macOS") ? "Downloading macOS from Apple · \(Int(n[1])) GB" : "Downloading · \(Int(n[1])) GB"
+        } else if let n = nums(#"^([^:]+): (\d+)%\.?$"#), n[1] >= 0 {
+            // ("Installing macOS: 28%.": a step's own percent.)
+            fraction = min(1, n[1] / 100)
+            words = String(said.prefix { $0 != ":" })
+        } else if let n = nums(#"layer (\d+) of (\d+)(?:, (\d+) of (\d+) MB)?"#), n[0] >= 1, n[1] >= 1 {
+            let part = n[2] >= 0 && n[3] > 0 ? min(1, n[2] / n[3]) : 0
+            fraction = min(1, (n[0] - 1 + part) / n[1])
+            words = "Downloading the image · layer \(Int(n[0])) of \(Int(n[1]))"
+        } else {
+            fraction = nil
+            words = said.isEmpty ? "Preparing the image…" : said
+        }
+    }
+}
+
+/// The line under a Mac's room: how many more jobs fit, or, while the jobs' image is still being made (nothing fits
+/// until it is), that it is getting ready, not that it is full.
+func roomWords(free: Int, image: Making?) -> String {
+    if free > 0 { return "Room for \(free) more" }
+    return image?.state == "making" ? "Getting ready: making the jobs' image" : "No free slots"
+}
+
 struct Room: Decodable {
     let jobs: Int
     let linux_jobs: Int?
@@ -124,6 +161,8 @@ struct Status: Decodable {
 }
 
 extension Status {
+    /// On, nothing running, and its jobs' image still being made: no job fits until it is, which is not a fault.
+    var gettingReady: Bool { state == "on" && (running ?? []).isEmpty && image?.state == "making" }
     /// On, nothing running, and no room for a job for a reason the host gives (not pausing: that is said apart).
     var blocked: Bool {
         state == "on" && (running ?? []).isEmpty && room.map { $0.linuxCount == 0 && ($0.notes ?? []).contains { !$0.hasPrefix("Paused") } } == true

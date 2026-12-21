@@ -178,7 +178,7 @@ struct ImagesPage: View {
             VStack(alignment: .leading, spacing: 3) {
                 RowText(title: title, sub: sub)
                 switch image?.state {
-                case "making": HStack(spacing: 6) { Spinner(size: 11); Text(image?.said.flatMap { $0.isEmpty ? nil : $0 } ?? "Preparing the image…").lineLimit(1) }.font(.inter(11.5)).foregroundStyle(.secondary)
+                case "making": Progress(ImageProgress(image?.said)).padding(.top, 3)
                 case "failed": Label(image?.said.map { Issue.reason($0, free: model.status?.room?.free_disk_gb) } ?? "Not made", systemImage: "exclamationmark.triangle.fill").font(.inter(11.5)).foregroundStyle(Color.warn).lineLimit(1)
                 default: EmptyView()
                 }

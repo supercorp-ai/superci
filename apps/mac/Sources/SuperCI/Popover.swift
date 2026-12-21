@@ -43,7 +43,7 @@ struct MenuPopover: View {
             if model.joined, model.fresh, let s = model.status {
                 Divider()
                 jobs(s).padding(.vertical, 12)
-                if let r = s.room { Divider(); resources(r, s.running ?? []).padding(.vertical, 12) }
+                if let r = s.room { Divider(); resources(r, s.running ?? [], image: s.image).padding(.vertical, 12) }
                 if let notes = s.room?.notes?.filter({ !$0.hasPrefix("Paused") }), !notes.isEmpty {
                     // (One line each, to This Mac, where it says what fixes it.)
                     VStack(spacing: 2) {
@@ -129,7 +129,7 @@ struct MenuPopover: View {
         switch s.state {
         case "paused": return (n > 0 ? "Paused, finishing \(n)" : "Paused", .secondary)
         case "off": return ("Can't reach its control plane", .warn)
-        default: return n > 0 ? ("Running", .good) : s.blocked ? ("Can't take jobs", .warn) : ("Ready for jobs", .good)
+        default: return n > 0 ? ("Running", .good) : s.gettingReady ? ("Getting ready", .secondary) : s.blocked ? ("Can't take jobs", .warn) : ("Ready for jobs", .good)
         }
     }
 
@@ -164,7 +164,7 @@ struct MenuPopover: View {
     }
 
     /// What running jobs take of what this Mac gives them: CPU and memory, as bars.
-    func resources(_ r: Room, _ running: [Job]) -> some View {
+    func resources(_ r: Room, _ running: [Job], image: Making? = nil) -> some View {
         let cpu = running.reduce(0) { $0 + $1.cpu }, ram = running.reduce(0) { $0 + $1.memory_mb } / 1024
         let free = r.linuxCount
         return VStack(alignment: .leading, spacing: 8) {
@@ -175,7 +175,7 @@ struct MenuPopover: View {
                 meter("RAM", ram, r.memory_mb / 1024, " GB")
             }
             HStack {
-                Text(free == 0 ? "No free slots" : "Room for \(free) more").foregroundStyle(.secondary)
+                Text(roomWords(free: free, image: image)).foregroundStyle(.secondary)
                 Spacer()
                 if let f = r.free_disk_gb { Text("\(f) GB free").foregroundStyle(.secondary) }
             }.font(.inter(11.5))
