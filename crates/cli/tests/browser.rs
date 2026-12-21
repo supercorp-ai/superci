@@ -3372,6 +3372,9 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     let queues = b.eval(r#"[...document.querySelectorAll('main a[href^="/?p=routing&q="] > span')].map(s => s.textContent)"#);
     assert_eq!(queues.as_array().map(|c| c[..2].to_vec()), Some(vec![serde_json::json!("standard"), serde_json::json!("release")]), "{queues}");
     b.click("main details.q-pick summary", "");
+    // (Escape closes an open menu, the way it opened, and a click on its summary opens it again.)
+    assert_eq!(b.eval("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); document.querySelector('main details.q-pick').open"), serde_json::json!(false));
+    b.click("main details.q-pick summary", "");
     b.click(r#"main a[href="/?p=routing&q=release"]"#, "release");
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]') !== null"#);
     // (Its label in its head; its runners' section with Edit runners.)
