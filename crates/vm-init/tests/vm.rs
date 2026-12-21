@@ -804,7 +804,7 @@ fn a_disk_not_made_or_a_root_not_switched_to_is_said_and_the_vm_ends() {
     type Config = Box<dyn Fn(SocketAddrV4) -> serde_json::Value + Send>;
     type Served = Vec<(&'static str, Vec<u8>)>;
     let cases: Vec<(&str, Served, Config, &str)> = vec![
-        ("no-disk", vec![], Box::new(|_| serde_json::json!({ "build": { "disk": "/dev/vdz", "layers": [] } })), "build: /dev/vdz not formatted"),
+        ("disk-not-a-disk", vec![], Box::new(|_| serde_json::json!({ "build": { "disk": "/dev/null", "layers": [] } })), "build: /dev/null not formatted"),
         ("not-http", vec![], Box::new(|_| serde_json::json!({ "build": { "disk": "/dev/vda", "layers": [{ "url": "ftp://x/1" }] } })), "build: ftp://x/1: not http://"),
         ("refused", vec![], Box::new(|at: SocketAddrV4| serde_json::json!({ "build": { "disk": "/dev/vda", "layers": [{ "url": format!("http://{}:{}/1", at.ip(), at.port() ^ 1) }] } })), "Connection refused"),
         ("closed", vec![], Box::new(|at| build(at, &["/closed"])), "/closed: failed to fill whole buffer"),
