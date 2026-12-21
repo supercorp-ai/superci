@@ -815,8 +815,12 @@ fn a_disk_not_made_or_a_root_not_switched_to_is_said_and_the_vm_ends() {
         ("deb-without-files", vec![("/1.deb", deb(&[("debian-binary", b"2.0\n".to_vec())]))], Box::new(|at| build(at, &["/1.deb"])), "/1.deb: a Debian package without data.tar"),
         ("link", vec![("/1.tar.gz", layer(&[("k", 'l', b"missing")]))], Box::new(|at| build(at, &["/1.tar.gz"])), "/1.tar.gz: k to missing: No such file or directory"),
         ("under-a-file", vec![("/1.tar.gz", layer(&[("p", 'f', b"p"), ("p/x", 'f', b"x")]))], Box::new(|at| build(at, &["/1.tar.gz"])), "/1.tar.gz: p/x: failed to unpack `/image/p/x`: failed to unpack `p/x` into `/image/p/x`: Not a directory"),
-        ("no-base", vec![], Box::new(|_| serde_json::json!({ "root": { "base": "/dev/vdz", "own": "/dev/vdb" } })), "root: /dev/vdz not mounted at /lower"),
-        ("no-own", vec![("/1.tar.gz", layer(&[("x", 'f', b"x")]))], Box::new(|at| { let mut c = build(at, &["/1.tar.gz"]); c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdz" }); c }), "root: /dev/vdz not formatted"),
+        // (A disk that never appears, waited for as a SCSI disk is; one there that is no disk, refused.)
+        ("no-base", vec![], Box::new(|_| serde_json::json!({ "root": { "base": "/dev/vdz", "own": "/dev/vdb" } })), "root: /dev/vdz did not appear"),
+        ("base-not-a-disk", vec![], Box::new(|_| serde_json::json!({ "root": { "base": "/dev/null", "own": "/dev/null" } })), "root: /dev/null not mounted at /lower"),
+        ("no-own", vec![("/1.tar.gz", layer(&[("x", 'f', b"x")]))], Box::new(|at| { let mut c = build(at, &["/1.tar.gz"]); c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdz" }); c }), "root: /dev/vdz did not appear"),
+        ("own-not-a-disk", vec![("/1.tar.gz", layer(&[("x", 'f', b"x")]))], Box::new(|at| { let mut c = build(at, &["/1.tar.gz"]); c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/null" }); c }), "root: /dev/null not formatted"),
+        ("no-build-disk", vec![("/1.tar.gz", layer(&[("x", 'f', b"x")]))], Box::new(|at| { let mut c = build(at, &["/1.tar.gz"]); c["build"]["disk"] = serde_json::json!("/dev/vdz"); c }), "/dev/vdz did not appear"),
         ("half", vec![], Box::new(|_| serde_json::json!({ "root": { "base": "/dev/vda" } })), r#"no job: {"root""#),
     ];
     if kit().is_none() || mke2fs().is_none() { return }
