@@ -822,4 +822,21 @@ mod tests {
         assert_eq!(super::join_link("superci://other?plane=https://q"), None);
         assert_eq!(super::join_link("superci://join?x=1"), None);
     }
+
+    /// The icons and font the app draws with are beside its source, where the packages take them from.
+    #[test]
+    fn its_icons_and_font_are_there() {
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for icon in ["computer", "passed", "failed", "cancelled", "unknown"] {
+            let f = here.join(format!("data/icons/{}-{icon}-symbolic.svg", super::APP_ID));
+            assert!(std::fs::read_to_string(&f).is_ok_and(|s| s.starts_with("<svg ")), "{}", f.display());
+        }
+        assert!(here.join("../fonts/InterVariable.ttf").is_file());
+        for css in [include_str!("../data/light.css"), include_str!("../data/dark.css")] {
+            // (Each colour the shapes use is defined in both appearances.)
+            for name in include_str!("../data/style.css").split('@').skip(1).filter_map(|w| w.split(|c: char| !(c.is_alphanumeric() || c == '_')).next()) {
+                if name.starts_with("super_") || name.ends_with("_color") { assert!(css.contains(&format!("@define-color {name} ")), "{name}") }
+            }
+        }
+    }
 }

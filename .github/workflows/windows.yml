@@ -203,7 +203,7 @@ jobs:
           $p = Start-Process setup/SuperCI-windows-x64-setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TASKS=" -PassThru -Wait
           if ($p.ExitCode) { throw "the installer ended with $($p.ExitCode)" }
           $app = Join-Path $env:LOCALAPPDATA "Programs\SuperCI"
-          foreach ($f in "SuperCI.exe", "superci_native.dll", "version", "Assets\SuperCI.ico") { if (-not (Test-Path (Join-Path $app $f))) { throw "not installed: $f" } }
+          foreach ($f in "SuperCI.exe", "superci_native.dll", "version", "Assets\SuperCI.ico", "Assets\Fonts\InterVariable.ttf", "Assets\Fonts\Inter-LICENSE.txt") { if (-not (Test-Path (Join-Path $app $f))) { throw "not installed: $f" } }
           $p = Start-Process (Join-Path $app "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru -Wait
           Start-Sleep 3
           if (Test-Path (Join-Path $app "SuperCI.exe")) { throw "still there after uninstalling" }
