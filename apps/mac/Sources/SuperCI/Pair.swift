@@ -5,7 +5,20 @@
 import AppKit
 import SwiftUI
 
+extension Notification.Name {
+    /// The dashboard's "Open in SuperCI" while the pairing window is open: its control plane's address.
+    static let pairLink = Notification.Name("dev.superci.pairLink")
+}
+
 struct PairView: View {
+    /// What the pairing window holds once a link from the dashboard comes in: the link's control plane, and this
+    /// Mac's name if the field is empty. One asking for a code, or showing one, is left as it is.
+    static func linked(plane: String, name: String, link: String?, busy: Bool, machine: String = HostProgram.machineName) -> (String, String) {
+        guard !busy, let link, !link.isEmpty else { return (plane, name) }
+        return (link, name.trimmingCharacters(in: .whitespaces).isEmpty ? machine : name)
+    }
+
+
     @Kept var plane: String
     @Kept var name = HostProgram.machineName
     @Kept var joining: Process?
@@ -63,6 +76,9 @@ struct PairView: View {
         .background(Color.page)
         .font(.inter(12.5))
         .animation(still ? nil : .float, value: code)
+        .onReceive(NotificationCenter.default.publisher(for: .pairLink)) { n in
+            (plane, name) = PairView.linked(plane: plane, name: name, link: n.object as? String, busy: joining != nil || code != nil)
+        }
         .onReceive(timer) { t in
             now = t
             if joining != nil, let j = HostProgram.joining(), j.plane == plane.trimmingCharacters(in: .whitespaces) { code = j.code; startedMs = j.at_ms }
