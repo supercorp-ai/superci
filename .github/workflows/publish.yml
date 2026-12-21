@@ -394,6 +394,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet publish apps/windows/SuperCI.csproj -c Release -r win-x64 -p:Platform=x64 -o out
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Test-Path out/SuperCI.pri) -and -not (Test-Path out/resources.pri)) { throw "the app's resources were not published" }
           Copy-Item apps/windows/native/target/release/superci_native.dll out/
           Copy-Item host/superci-host-windows-x64.exe out/superci-host.exe
           # (Its version, where its host reads it to update it: see app_update_windows.rs.)

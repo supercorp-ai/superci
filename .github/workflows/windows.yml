@@ -148,7 +148,13 @@ jobs:
           cargo clippy --locked --manifest-path apps/windows/native/Cargo.toml -- -D warnings
           cargo build --locked --release --manifest-path apps/windows/native/Cargo.toml
       - name: The app
-        run: dotnet publish apps/windows/SuperCI.csproj -c Release -r win-x64 -p:Platform=x64 -o out
+        shell: pwsh
+        run: |
+          dotnet publish apps/windows/SuperCI.csproj -c Release -r win-x64 -p:Platform=x64 -o out
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # (Its resources, the app's own among them: without them no control has its template.)
+          Get-ChildItem apps/windows/bin -Recurse -Filter *.pri | ForEach-Object { $_.FullName }
+          if (-not (Test-Path out/SuperCI.pri) -and -not (Test-Path out/resources.pri)) { throw "the app's resources were not published" }
       - name: Its pages
         shell: pwsh
         run: |

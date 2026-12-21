@@ -33,4 +33,12 @@
     <Compile Remove="native\**" />
     <None Remove="native\**" />
   </ItemGroup>
+  <!-- (The app's own resources, its XAML's among them, with it: publishing an unpackaged app left its .pri behind,
+       and without it no control had its template.) -->
+  <Target Name="SuperCIResources" AfterTargets="Publish">
+    <ItemGroup>
+      <SuperCIPri Include="$(OutDir)*.pri" />
+    </ItemGroup>
+    <Copy SourceFiles="@(SuperCIPri)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>
