@@ -19,6 +19,7 @@
 //! | `cancel_pair`   |                                        | `{}`                                                |
 //! | `leave`         |                                        | `ok`, `said`                                        |
 //! | `about`         |                                        | `versions`, `update`, `log`                         |
+//! | `update_now`    |                                        | `{}`: its host updates the app once it can          |
 //! | `link`          | `uri`: a superci:// link               | `plane`: the control plane it names, if any         |
 use crate::host::Host;
 use crate::lifecycle::{self, Quit};
@@ -125,6 +126,12 @@ impl App {
             "cancel_pair" => { self.cancel_pair(); json!({}) }
             "leave" => done(self.host.leave()),
             "link" => json!({ "plane": crate::join_link(&text("uri")) }),
+            "update_now" => {
+                // (Its host updates the app once it can, updates turned off or not: as SuperCI for Mac's Update Now.)
+                std::fs::create_dir_all(&self.host.superci).map_err(|e| e.to_string())?;
+                std::fs::write(self.host.superci.join("app-update-once"), b"").map_err(|e| e.to_string())?;
+                json!({})
+            }
             "about" => {
                 let (status, fresh) = self.host.folder().status(now_ms());
                 let host_v = status.filter(|_| fresh).and_then(|s| s.version);

@@ -315,7 +315,7 @@ public sealed partial class MainWindow : Window
         var about = await Native.CallAsync("about");
         var c = Column();
         var rows = new List<UIElement> { Row(about.Text("versions"), "SuperCI Host updates itself with your control plane.") };
-        if (about.Text("update") is { Length: > 0 } n) rows.Add(Row($"SuperCI {n} is out", "Download it from the release.", Action("Download", () => { OpenPath("https://github.com/supercorp-ai/superci/releases/latest"); return Task.CompletedTask; })));
+        if (about.Text("update") is { Length: > 0 } n) rows.Add(Row($"SuperCI {n} is out", "SuperCI Host updates the app between jobs.", Action("Update Now", async () => { await Native.CallAsync("update_now"); Say("SuperCI updates once no job is running.", InfoBarSeverity.Informational); })));
         var login = new ToggleSwitch { IsOn = Startup.On, OnContent = "", OffContent = "" };
         login.Toggled += (_, _) => { try { Startup.Set(login.IsOn); } catch (Exception e) { Say(e.Message); } };
         rows.Add(Row("Open at sign-in", "SuperCI runs jobs while it is open.", login));

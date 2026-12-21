@@ -701,6 +701,13 @@ fn the_windows_app_asks_its_native_library_in_json_and_the_host_follows() {
     assert!(a.call("{").contains("\"error\":\"not JSON"));
     assert_eq!(call(&a, json!({ "op": "link", "uri": "superci://join?plane=https%3A%2F%2Fci.example" })), json!({ "plane": "https://ci.example" }));
     assert_eq!(call(&a, json!({ "op": "link" })), json!({ "plane": null }));
+    assert_eq!(call(&a, json!({ "op": "update_now" })), json!({}));
+    assert!(a.host.superci.join("app-update-once").exists());
+    std::fs::remove_dir_all(&a.host.superci).unwrap();
+    std::fs::write(&a.host.superci, "").unwrap();
+    assert!(call(&a, json!({ "op": "update_now" }))["error"].is_string());
+    std::fs::remove_file(&a.host.superci).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
     // Leaving: every CI.
     assert_eq!(call(&a, json!({ "op": "leave" })), json!({ "ok": true, "said": "This computer is out of the CI." }));
     assert!(!folder.join("host.json").exists());

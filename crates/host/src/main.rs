@@ -19,6 +19,8 @@ mod os;
 mod update;
 #[cfg(target_os = "macos")]
 mod app_update;
+#[cfg(windows)]
+mod app_update_windows;
 mod service;
 mod vm;
 #[cfg(target_os = "macos")]
@@ -1057,9 +1059,9 @@ fn serve(args: &Args) -> Result<()> {
     let exe = std::env::current_exe().ok();
     // (Versions that could not be moved to, and when.)
     let mut tried: std::collections::BTreeMap<String, std::time::Instant> = Default::default();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let mut menu_check = None::<std::time::Instant>;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let mut menu_task = None::<std::thread::JoinHandle<()>>;
     let (mut stored, mut measured) = (std::collections::BTreeMap::<String, Value>::new(), None::<std::time::Instant>);
     let mut said_short = None::<String>;
@@ -1180,9 +1182,19 @@ fn serve(args: &Args) -> Result<()> {
                 menu_check = Some(std::time::Instant::now());
                 menu_task = app_update::attempt(exe, &folder, &home, std::path::Path::new("/Applications"), env!("CARGO_PKG_VERSION"));
             }
-            #[cfg(target_os = "macos")]
+            // (SuperCI for Windows, as SuperCI for Mac: once this host runs the control plane's version.)
+            #[cfg(windows)]
+            if let (Some(home), Some(local)) = (os::home(), std::env::var_os("LOCALAPPDATA").map(PathBuf::from)) {
+                let data = home.join(".superci");
+                if version == env!("CARGO_PKG_VERSION") && vms.quiet() && menu_task.as_ref().is_none_or(|t| t.is_finished())
+                    && (menu_check.is_none_or(|t| t.elapsed() >= retry()) || data.join("app-update-once").exists()) {
+                    menu_check = Some(std::time::Instant::now());
+                    menu_task = app_update_windows::attempt(&data, &local, env!("CARGO_PKG_VERSION"));
+                }
+            }
+            #[cfg(any(target_os = "macos", windows))]
             let menu_ready = menu_task.as_ref().is_none_or(|t| t.is_finished());
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", windows)))]
             let menu_ready = true;
             if ready_to_update(&version, vms.quiet(), menu_ready) {
                 println!("Updating to {version}, as {}.", if joined.len() > 1 { "the newest of its control planes" } else { "the control plane" });

@@ -396,6 +396,8 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item apps/windows/native/target/release/superci_native.dll out/
           Copy-Item host/superci-host-windows-x64.exe out/superci-host.exe
+          # (Its version, where its host reads it to update it: see app_update_windows.rs.)
+          Set-Content -NoNewline out/version $env:RELEASE_VERSION
           Remove-Item out/*.pdb -ErrorAction SilentlyContinue
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
           if (-not $iscc) { choco install innosetup -y --no-progress | Out-Null; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
