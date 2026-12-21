@@ -76,6 +76,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func url(_ event: NSAppleEventDescriptor, with reply: NSAppleEventDescriptor) {
         guard let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let u = URLComponents(string: s), u.host == "join" else { return }
         linked = u.queryItems?.first { $0.name == "plane" }?.value
+        // (A pairing window already open takes the link's control plane too: made before, it had none or another.)
+        if windows["join"] != nil { NotificationCenter.default.post(name: .pairLink, object: linked) }
         pair()
     }
 

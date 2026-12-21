@@ -2,6 +2,14 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.27.1
+
+Adding a computer, clearer
+
+- **Add a computer** shows the computer's code under "Approve its code here", with its Approve button, as soon as it asks to join, while the dialog stays open. Before, the code only showed on the page behind the dialog, after closing it.
+- On a Mac, **Open in SuperCI** fills in the pairing window when it is already open: the control plane's address, and the computer's name if empty. Before, the window had to be closed first.
+- The Mac app shows how far making the jobs' images is, as a bar with its percent: the Linux image by its layers, macOS by its download and its install. While the image is made, the app says **Getting ready** and shows that bar, not "No free slots" and "Ready for jobs".
+
 ## 0.27.0 — 2026-12-21
 
 SuperCI for Windows and Linux, a new dashboard with Usage and search, a one-window Mac app

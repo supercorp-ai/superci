@@ -308,6 +308,30 @@ struct Meter: View {
     }
 }
 
+/// An image being made: what it does and, when the host says how far it is, a bar and its percent (else a spinner).
+struct Progress: View {
+    let p: ImageProgress
+    init(_ p: ImageProgress) { self.p = p }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                if p.fraction == nil { Spinner(size: 11) }
+                Text(p.words).lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 8)
+                if let f = p.fraction { Text("\(Int(f * 100))%").monospacedDigit() }
+            }.font(.inter(11.5)).foregroundStyle(.secondary)
+            if let f = p.fraction {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.track)
+                        Capsule().fill(superBlue).frame(width: g.size.width * f)
+                    }
+                }.frame(height: 4).animation(.quick, value: f)
+            }
+        }.frame(maxWidth: 320, alignment: .leading)
+    }
+}
+
 /// A coloured dot, as a state's.
 struct Dot: View {
     let color: Color

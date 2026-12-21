@@ -14,7 +14,7 @@ struct ThisMacPage: View {
         PageFrame(title: nil) {
             hero
             if model.joined, model.fresh, let s = model.status {
-                if let r = s.room { allocated(r, s.running ?? []).padding(.top, 12) }
+                if let r = s.room { allocated(r, s.running ?? [], image: s.image).padding(.top, 12) }
                 notes(s)
                 SectionHead(title: (s.running ?? []).isEmpty ? "Last job" : "Active jobs") {
                     Button { w.page = .recent } label: { HStack(spacing: 5) { Text("Recent jobs"); Image(systemName: "arrow.right") } }.buttonStyle(QuietButton())
@@ -50,7 +50,7 @@ struct ThisMacPage: View {
     }
 
     /// What running jobs take of what this Mac gives them, and the room left.
-    func allocated(_ r: Room, _ running: [Job]) -> some View {
+    func allocated(_ r: Room, _ running: [Job], image: Making? = nil) -> some View {
         let cpu = running.reduce(0) { $0 + $1.cpu }, ram = running.reduce(0) { $0 + $1.memory_mb } / 1024
         let saved = Settings.saved
         let disk = running.reduce(0) { $0 + ($1.os == "macos" ? 100 : saved.linuxDiskGB) }
@@ -66,11 +66,16 @@ struct ThisMacPage: View {
                 Meter(name: "RAM", used: ram, all: r.memory_mb / 1024, unit: " GB")
                 Meter(name: "Job disks", used: disk, all: saved.totalDiskGB, unit: " GB")
             }
-            HStack {
-                Text(free == 0 ? "No free slots" : "Room for \(free) more")
-                Spacer()
-                if let f = r.free_disk_gb { Text("\(f) GB free") }
-            }.font(.inter(12)).foregroundStyle(.secondary).padding(.top, 14)
+            if free == 0 && running.isEmpty && image?.state == "making" {
+                // (Nothing fits until the jobs' image is made: how far that is, not "no free slots".)
+                Progress(ImageProgress(image?.said)).padding(.top, 14)
+            } else {
+                HStack {
+                    Text(roomWords(free: free, image: image))
+                    Spacer()
+                    if let f = r.free_disk_gb { Text("\(f) GB free") }
+                }.font(.inter(12)).foregroundStyle(.secondary).padding(.top, 14)
+            }
         }
     }
 

@@ -115,6 +115,8 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     // None yet: the page says so, and reads itself again soon (one may be on its way).
     let none = (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); part(&link, "/?p=provider&id=machine&fragment=1").1 }).find(|p| p.contains("No computers yet")).unwrap_or_default();
     assert!(none.contains(r#"<div data-refresh="3">"#), "{none}");
+    // (The dialog's last step says where the code will show.)
+    assert!(none.contains(r#"<div data-live="pc-codes"><p class="pc-wait"><i></i>After Open in SuperCI, its code shows here.</p></div>"#), "{none}");
     // Two runners of computers: which one is asked.
     let (_, first) = ask(&served, "/hosts/join", None, machine());
     let (status, _, said) = post(&link, "/hosts/approve", &[("code", first["code"].as_str().unwrap()), ("runner", "office")]);
@@ -141,6 +143,10 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     assert!(html.contains(&format!(r#"href="{release}_{0}_amd64.deb" download>"#, env!("CARGO_PKG_VERSION"))) && html.contains(&format!(r#"href="{release}-{0}-1.x86_64.rpm" download>"#, env!("CARGO_PKG_VERSION"))), "{html}");
     assert!(page.contains("SuperCI for Linux Runs jobs from the tray") && page.contains("On a server with no desktop"), "{page}");
     assert_eq!(html.matches(r#"name="pc-os""#).count(), 3, "{html}");
+    // (The code waiting, inside the dialog too, under "Approve its code here": the page reads it again while the
+    // dialog stays open, so it shows there without closing it. In each of the four places that step is.)
+    let live: Vec<&str> = html.split(r#"<div data-live="pc-codes">"#).skip(1).collect();
+    assert!(live.len() == 4 && live.iter().all(|l| l.split("</li>").next().unwrap_or_default().contains(third["code"].as_str().unwrap())), "{html}");
     // A computer waiting: read again soon, so its approval shows without a reload.
     assert!(html.contains(r#"<div data-refresh="3">"#), "{html}");
     assert!(html.contains(r#"<select name="runner" aria-label="Runner"><option>lab</option><option>office</option></select>"#), "{html}");
