@@ -1032,7 +1032,8 @@ fn the_programs_jobs_start_in_are_as_they_were() {
             (Some(0), Some(_)) => problems.push(format!("{key}: listed in intended.json, but as {tag} made it")),
             (Some(1), None) => problems.push(format!("{key}: changed since {tag}, and not compared here: list it in intended.json (was: \"{tag}\", now: \"changed\") with why and users")),
             (Some(1), Some(_)) => { used.insert(key); }
-            (code, _) => { eprintln!("git diff {tag} -- {path}: {code:?} {}", String::from_utf8_lossy(&out.stderr)); tag_missing(&tag) }
+            // (The tag not here, nothing is compared: what is listed is not said to differ nothing.)
+            (code, _) => { eprintln!("git diff {tag} -- {path}: {code:?} {}", String::from_utf8_lossy(&out.stderr)); tag_missing(&tag); used.insert(key); }
         }
     }
     for k in intended.keys().filter(|k| k.starts_with("program · ") && !used.contains(*k)) { problems.push(format!("{k}: listed in intended.json, but nothing differs so")) }
