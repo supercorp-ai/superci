@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn the_carrier_says_what_failed_and_carries_frames_both_ways_until_an_end_closes() {
         use linux::*;
-        use std::os::fd::OwnedFd;
+        use std::os::fd::{FromRawFd, OwnedFd};
         use std::os::unix::net::{UnixDatagram, UnixStream};
         use std::time::Duration;
         let fd = || OwnedFd::from(UnixStream::pair().unwrap().0);
@@ -208,10 +208,16 @@ mod tests {
         assert_eq!(carried(5000, Ok(fd()), no, |_, _| unreachable!()), "no vsock to the computer's port 5000 (refused)");
         assert_eq!(carried(5000, Ok(fd()), || Ok(fd()), |_, _| Err(std::io::Error::other("no process"))), "not carried (no process)");
         assert_eq!(carried(5000, Ok(fd()), || Ok(fd()), |_, _| Ok(42)), "eth0 carried over vsock port 5000 (process 42)");
-        // Carried: a frame each way (the TAP one read a frame), until the TAP's other end closes.
-        let (tap_here, tap_there) = UnixDatagram::pair().unwrap();
+        // Carried: a frame each way (the TAP one read a frame), until the TAP's other end closes. (A TAP stood in for by
+        // a SOCK_SEQPACKET pair: a frame a read, as a TAP's, and its end read as one; a datagram pair's never is.)
+        let mut ends = [0; 2];
+        // SAFETY: a socket pair into two descriptors this test then owns.
+        assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC, 0, ends.as_mut_ptr()) }, 0);
+        // SAFETY: each descriptor just made, owned once.
+        let (tap_here, tap_there) = unsafe { (UnixDatagram::from_raw_fd(ends[0]), OwnedFd::from_raw_fd(ends[1])) };
         let (sock_here, sock_there) = UnixStream::pair().unwrap();
-        let carrier = std::thread::spawn(move || carry(OwnedFd::from(tap_there), OwnedFd::from(sock_there)));
+        let (ended, carrier) = std::sync::mpsc::channel();
+        std::thread::spawn(move || ended.send(carry(tap_there, OwnedFd::from(sock_there))));
         tap_here.send(&[1, 2, 3]).unwrap();
         let mut got = [0u8; 5];
         (&sock_here).read_exact(&mut got).unwrap();
@@ -221,6 +227,7 @@ mod tests {
         let n = tap_here.recv(&mut frame).unwrap();
         assert_eq!(&frame[..n], [7, 8]);
         drop(tap_here);
-        assert_eq!(carrier.join().unwrap(), 0);
+        // (Within seconds: a carrier that missed its end fails here, not as a test that never ends.)
+        assert_eq!(carrier.recv_timeout(Duration::from_secs(10)), Ok(0));
     }
 }
