@@ -6611,6 +6611,10 @@ fn reassignment_holds_in_every_order_of_githubs_events() {
         ("its queueing told twice", vec![], vec![Q(7), Q(7), S(7, 7), C(7, Some(7), "success")], vec![(7, "passed")]),
         ("on an idle runner, its beginning told twice", vec![Q(7), Q(8), S(8, 7), C(7, None, "cancelled")], vec![Q(9), S(9, 8), S(9, 8), C(9, Some(8), "success"), C(8, Some(7), "failure")], vec![(7, "cancelled"), (8, "failed"), (9, "passed")]),
         ("on an idle runner, its end told twice", vec![Q(7), Q(8), S(8, 7), C(7, None, "cancelled")], vec![Q(9), S(9, 8), C(9, Some(8), "success"), C(9, Some(8), "success"), C(8, Some(7), "failure")], vec![(7, "cancelled"), (8, "failed"), (9, "passed")]),
+        // (#200) A matrix's legs on each other's machines: one ends on another's machine while its own machine runs a
+        // third leg for minutes after. That third leg's machine is not ended under it.
+        ("one ends elsewhere while its own machine runs a third for minutes", vec![Q(7), Q(8), Q(9), S(9, 7)], vec![S(7, 8), C(7, Some(8), "success"), Late(3), S(8, 9), C(8, Some(9), "success"), C(9, Some(7), "success")], vec![(7, "passed"), (8, "passed"), (9, "passed")]),
+        ("one ends elsewhere, a third begun on its own machine any time", vec![Q(7), Q(8), Q(9)], vec![S(9, 7), S(7, 8), C(7, Some(8), "success"), Late(3), C(9, Some(7), "success"), C(8, None, "cancelled")], vec![(7, "passed"), (8, "cancelled"), (9, "passed")]),
         ("two on each other's runners, a beginning told twice", vec![Q(7), Q(8)], vec![S(7, 8), S(8, 7), S(8, 7), C(7, Some(8), "success"), C(8, Some(7), "failure")], vec![(7, "passed"), (8, "failed")]),
     ];
     // (Each world and way of GitHub's timing on a thread of its own: runs share nothing.)
