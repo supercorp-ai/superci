@@ -118,6 +118,19 @@ fn column() -> (gtk::ScrolledWindow, gtk::Box) {
     (gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&clamp).build(), b)
 }
 
+/// Asks the desktop to let it run in the background (the Background portal): GNOME then lists it under Background Apps,
+/// where it can be opened or stopped though no tray icon shows (GNOME shows none without an extension). Where there is
+/// no portal, nothing is asked.
+fn background() {
+    let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else { return };
+    let options = glib::VariantDict::new(None);
+    options.insert("reason", "SuperCI runs your CI's jobs while it is open.");
+    options.insert("autostart", false);
+    let args = glib::Variant::tuple_from_iter([glib::Variant::from(""), options.end()]);
+    bus.call(Some("org.freedesktop.portal.Desktop"), "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Background", "RequestBackground",
+        Some(&args), None, gio::DBusCallFlags::NONE, 5000, gio::Cancellable::NONE, |_| {});
+}
+
 fn clear(b: &gtk::Box) { while let Some(c) = b.first_child() { b.remove(&c) } }
 
 impl App {
@@ -134,6 +147,7 @@ impl App {
         a.window.connect_close_request(|w| { w.set_visible(false); glib::Propagation::Stop });
         a.actions();
         a.start_tray();
+        background();
         a.opened();
         a.refresh();
         // (A preview: the window opened at once on a page, to be seen: SUPERCI_APP_OPEN=this, recent, resources, …)
