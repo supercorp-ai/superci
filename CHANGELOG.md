@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.27.0
+## 0.27.0 — 2026-12-21
 
 SuperCI for Windows and Linux, a new dashboard with Usage and search, a one-window Mac app
 

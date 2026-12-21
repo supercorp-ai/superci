@@ -3,7 +3,7 @@
 # is: its logic is superci-app-model's (in the workspace, tested and covered there); this is its windows.
 [package]
 name = "superci-linux"
-version = "0.26.0"
+version = "0.27.0"
 edition = "2021"
 license = "MIT"
 publish = false
