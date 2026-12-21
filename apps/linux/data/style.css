@@ -54,3 +54,6 @@ spinner { color: @super_blue; }
 .error { color: @error_color; }
 
 toast { border-radius: 10px; }
+row image.success { color: @success_color; }
+row image.error { color: @error_color; }
+row image.dim-label { color: @super_faint; }
