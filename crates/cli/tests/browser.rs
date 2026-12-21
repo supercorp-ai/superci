@@ -21206,8 +21206,19 @@ fn workflow_files_that_ran_nothing_are_a_press_away() {
     b.wait("document.querySelector('.wf-idle').hidden && !document.querySelector('.wf-runs').hidden");
     // (A repository's name in the address keeps only what names can have: the same page as with the name alone.)
     let setup = |extra: &str| common::part(&link, &format!("/?p=workflows&setup=1&repo={}{extra}&fragment=1", superci_testkit::github::REPO.replace('/', "%2F"))).1;
-    let (plain, odd) = (setup(""), setup("%20%3C%3E%22"));
-    assert!(plain == odd && plain.contains(superci_testkit::github::REPO), "{}", common::words(&odd));
+    // (Once the page is settled: the dashboard's readings may still be coming in as it is first asked for.)
+    let start = std::time::Instant::now();
+    let mut plain = setup("");
+    loop {
+        let again = setup("");
+        if again == plain { break }
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "never settled: {}", common::words(&again));
+        plain = again;
+    }
+    let odd = setup("%20%3C%3E%22");
+    let (pw, ow) = (common::words(&plain), common::words(&odd));
+    let at = pw.chars().zip(ow.chars()).take_while(|(a, b)| a == b).count();
+    assert!(plain == odd && plain.contains(superci_testkit::github::REPO), "differs at {at}: {:?} / {:?}", pw.chars().skip(at.saturating_sub(80)).take(240).collect::<String>(), ow.chars().skip(at.saturating_sub(80)).take(240).collect::<String>());
     let _ = child.kill();
 }
 
