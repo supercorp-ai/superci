@@ -704,8 +704,29 @@ fn made_by(mut command: std::process::Command, said: &Said) -> std::result::Resu
     match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
 }
 
-/// Why jobs' VMs cannot run here: Linux's KVM missing (`/dev/kvm`; in a debug build, `SUPERCI_HOST_KVM` in its place).
+/// Why jobs' VMs cannot run here: Linux's KVM missing (`/dev/kvm`; in a debug build, `SUPERCI_HOST_KVM` in its place);
+/// on Windows, the Windows Hypervisor Platform off (an optional feature: its library is there only when it is on), or
+/// its hypervisor not running (virtualization off in the PC's firmware).
 fn kvm() -> std::result::Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        const OFF: &str = "the Windows Hypervisor Platform is off on this PC: turn it on in Windows Features, then restart";
+        // SAFETY: a system library by its name; WHvGetCapability as WinHvPlatform.h declares it, given a buffer larger
+        // than any WHV_CAPABILITY.
+        unsafe {
+            let lib = LoadLibraryW(os::wide(Path::new("WinHvPlatform.dll")).as_ptr());
+            if lib.is_null() { return Err(OFF.into()) }
+            let Some(f) = GetProcAddress(lib, c"WHvGetCapability".as_ptr().cast()) else { return Err(OFF.into()) };
+            type Get = unsafe extern "system" fn(u32, *mut std::ffi::c_void, u32, *mut u32) -> i32;
+            let get: Get = std::mem::transmute(f);
+            let (mut cap, mut written) = ([0u8; 64], 0u32);
+            // (WHvCapabilityCodeHypervisorPresent: a BOOL.)
+            if get(0, cap.as_mut_ptr().cast(), cap.len() as u32, &mut written) < 0 || cap[..4] == [0; 4] {
+                return Err("this PC's hypervisor is not running: turn on virtualization in its firmware settings and the Windows Hypervisor Platform".into())
+            }
+        }
+    }
     #[cfg(target_os = "linux")]
     {
         let at = std::path::PathBuf::from("/dev/kvm");

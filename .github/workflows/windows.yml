@@ -160,6 +160,21 @@ jobs:
           Get-ChildItem snaps
           foreach ($page in "this", "recent", "resources", "images", "workspaces", "general") { if (-not (Test-Path "snaps/$page.png")) { throw "no picture of $page" } }
           Get-ChildItem out | Measure-Object -Property Length -Sum | ForEach-Object { "The app: {0:N1} MB" -f ($_.Sum / 1MB) }
+      - name: Its installer
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { choco install innosetup -y --no-progress | Out-Null; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc /Q "/DVersion=0.0.0" "/DFiles=$pwd\out" "/DOut=$pwd\setup" apps/windows/installer.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # (Installed for this person alone, silently; then taken out the same way.)
+          $p = Start-Process setup/SuperCI-windows-x64-setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TASKS=" -PassThru -Wait
+          if ($p.ExitCode) { throw "the installer ended with $($p.ExitCode)" }
+          $app = Join-Path $env:LOCALAPPDATA "Programs\SuperCI"
+          foreach ($f in "SuperCI.exe", "superci_native.dll", "Assets\SuperCI.ico") { if (-not (Test-Path (Join-Path $app $f))) { throw "not installed: $f" } }
+          $p = Start-Process (Join-Path $app "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru -Wait
+          Start-Sleep 3
+          if (Test-Path (Join-Path $app "SuperCI.exe")) { throw "still there after uninstalling" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
