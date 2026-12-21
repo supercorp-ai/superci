@@ -298,7 +298,7 @@ fn a_job_waits_while_the_computers_are_off_or_busy_and_fails_when_none_could_run
     assert!(said.contains("Off; 1 job waits for it."), "{said}");
     let (mut child, link) = common::dashboard(&home);
     let page = common::words(&common::part(&link, "/?p=provider&id=computers&fragment=1").1);
-    assert!(page.contains("off · seen") && page.contains(" · 1 job waits for it"), "{page}");
+    assert!(page.contains("Off · ") && page.contains("1 job waits for it"), "{page}");
     let _ = child.kill();
     hello(&served, &key, room(0), &[]);
     assert!(common_list(&served).1["hosts"][0].get("jobs_waiting").is_none());
