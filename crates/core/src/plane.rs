@@ -5178,8 +5178,9 @@ impl<'a> ControlPlane<'a> {
             // AWS takes it back), and the copy's machine, still coming up with nothing given it, is taken back from
             // GitHub and ended.
             let moved = match &kept {
-                // (Its runner first: a start writes its copy before its machine is made, then again with it.)
-                Some(k) if k.ended_ms.is_none() && k.seen_in_progress && !job.seen_in_progress && k.machine_id.is_some() && job.runner.is_some() && (job.runner != k.runner || job.machine_id != k.machine_id) => match &k.runner {
+                // (By its runner, which names its machine: a start writes its copy before its machine is made, then again
+                // with it. A copy with none, a start that found no room, would drop the machine as well.)
+                Some(k) if k.ended_ms.is_none() && k.seen_in_progress && !job.seen_in_progress && job.runner != k.runner => match &k.runner {
                     Some(name) => get_json::<u64>(self.store, &format!("runner:{name}")).await.ok().flatten() == Some(k.job_id),
                     None => false,
                 },
