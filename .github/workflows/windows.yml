@@ -1,0 +1,124 @@
+name: Windows
+# SuperCI on a Windows computer, on GitHub's Windows runner: superci-host's job VMs end to end (OpenVMM on the Windows
+# Hypervisor Platform, built from its pinned source; the VM's programs built on Linux), superci-net's and the app
+# model's tests, and the host's lint for Windows.
+on:
+  workflow_dispatch:
+  push:
+    # (platforms: while SuperCI for Windows is being built on it; taken out before it merges.)
+    branches: [main, platforms]
+    paths:
+      - crates/host/**
+      - crates/net/**
+      - crates/vm-init/**
+      - crates/app-model/**
+      - .github/workflows/windows.yml
+      - Cargo.lock
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # OpenVMM 0.6.0 (microsoft/openvmm, tag openvmm-v0.6.0), by its commit.
+  OPENVMM_COMMIT: f5fbeb5b0eacb8540bdf2a7103d747e756260b65
+
+jobs:
+  # What a job's VM starts with (Linux programs): superci-init, mke2fs and superci-cache, as ./build.sh makes them.
+  vm-programs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-vm-programs
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+          use-cache: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: The VM's programs
+        run: |
+          cargo zigbuild --release --target x86_64-unknown-linux-musl -p superci-init -p superci-cache
+          scripts/mke2fs/build.sh x86_64 target/vm/x86_64
+          cp target/x86_64-unknown-linux-musl/release/superci-init target/x86_64-unknown-linux-musl/release/superci-cache target/vm/x86_64/
+          ls -l target/vm/x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vm-programs
+          retention-days: 3
+          if-no-files-found: error
+          path: target/vm/x86_64
+
+  # OpenVMM from its pinned source (eleven minutes or so), kept between runs.
+  openvmm:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/cache@v4
+        id: built
+        with:
+          path: openvmm.exe
+          key: openvmm-${{ env.OPENVMM_COMMIT }}-release
+      - if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: microsoft/openvmm
+          ref: ${{ env.OPENVMM_COMMIT }}
+          path: openvmm
+      - if: steps.built.outputs.cache-hit != 'true'
+        shell: pwsh
+        working-directory: openvmm
+        run: |
+          cargo xflowey restore-packages
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release -p openvmm
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target\release\openvmm.exe ..\openvmm.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openvmm
+          retention-days: 7
+          if-no-files-found: error
+          path: openvmm.exe
+
+  windows:
+    needs: [vm-programs, openvmm]
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: vm-programs
+          path: target/vm/x86_64
+      - uses: actions/download-artifact@v4
+        with:
+          name: openvmm
+          path: openvmm
+      - name: Lint (the host, its network, the app model)
+        run: cargo clippy -p superci-host -p superci-net -p superci-app-model -- -D warnings
+      - name: superci-net and the app model
+        run: cargo test -p superci-net -p superci-app-model
+      - name: A job's VM end to end
+        shell: pwsh
+        env:
+          SUPERCI_NO_SKIPS: "1"
+          RUST_BACKTRACE: "1"
+        run: |
+          $env:SUPERCI_OPENVMM = (Resolve-Path openvmm\openvmm.exe).Path
+          cargo test -p superci-host --test windows -- --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }

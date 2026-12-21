@@ -323,7 +323,7 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path,
     // (Sparse, four times the layers' size and 4 GB at least: what is not written takes no room.)
     let size: u64 = images.iter().flat_map(|i| &i.layers).map(|d| std::fs::metadata(blobs.join(d.replace(':', "-"))).map_or(0, |m| m.len())).sum();
     let part = disk.with_extension("part");
-    std::fs::File::create(&part).and_then(|f| f.set_len((size * 4).max(4 << 30).next_multiple_of(1 << 20))).step().map_err(|e| e.to_string())?;
+    crate::os::sparse(&part, (size * 4).max(4 << 30).next_multiple_of(1 << 20)).step().map_err(|e| e.to_string())?;
     let at = serve_blobs(blobs.to_path_buf()).step().map_err(|e| e.to_string())?;
     let layers: Vec<serde_json::Value> = images.iter().flat_map(|i| i.layers.iter().map(|d| serde_json::json!({ "url": format!("http://169.254.169.254:{LAYERS_PORT}/{d}"), "only": i.only, "into": i.into, "touch": i.touch })).collect::<Vec<_>>()).collect();
     let config = serde_json::json!({ "build": { "disk": "/dev/vda", "layers": layers, "packages": packages } }).to_string().into_bytes();

@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! `superci-host serve` on "this computer": joins by a code (approved here with a device key, as the dashboard and
 //! `superci hosts approve` do), keeps its key for its owner only, says it is there, and stops when taken out.
 use std::io::{BufRead, BufReader};

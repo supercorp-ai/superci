@@ -69,13 +69,23 @@ pub fn fetch(version: &str, exe: &Path) -> Result<(), String> {
     let stage = exe.with_extension(format!("update-{}", std::process::id()));
     std::fs::create_dir(&stage).step().map_err(|e| format!("{}: {e}", stage.display()))?;
     let replace = || -> Result<(), String> {
-        use std::os::unix::fs::PermissionsExt;
         let new = stage.join("new");
-        let old = stage.join("old");
         std::fs::write(&new, &body).step().map_err(|e| format!("{}: {e}", new.display()))?;
-        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).step().map_err(|e| e.to_string())?;
-        std::fs::hard_link(exe, &old).step().map_err(|e| e.to_string())?;
-        std::fs::rename(&old, exe.with_extension("previous")).step().map_err(|e| e.to_string())?;
+        crate::os::executable(&new).step().map_err(|e| e.to_string())?;
+        // (The one running kept as the previous: a second name for it, then the new one over its own. On Windows a
+        // running program's file cannot be replaced, only renamed: renamed away, the new one put in its place.)
+        #[cfg(unix)]
+        {
+            let old = stage.join("old");
+            std::fs::hard_link(exe, &old).step().map_err(|e| e.to_string())?;
+            std::fs::rename(&old, exe.with_extension("previous")).step().map_err(|e| e.to_string())?;
+        }
+        #[cfg(windows)]
+        {
+            let previous = exe.with_extension("previous");
+            let _ = std::fs::remove_file(&previous);
+            std::fs::rename(exe, &previous).step().map_err(|e| e.to_string())?;
+        }
         std::fs::rename(&new, exe).step().map_err(|e| format!("{}: {e}", exe.display()))
     };
     let result = replace();

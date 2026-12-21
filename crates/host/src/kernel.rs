@@ -44,6 +44,17 @@ const FIRST: &[&str] = &["kernel/fs/overlayfs/overlay.ko.zst", "kernel/drivers/r
 /// taken, kept beside them (`OPTIONAL_FILE`).
 const OPTIONAL: &[&str] = &["kernel/fs/binfmt_misc.ko.zst", "kernel/fs/fuse/virtiofs.ko.zst"];
 const OPTIONAL_FILE: &str = "optional";
+/// On Windows, the modules its VMs' network is carried by (vsock, and Hyper-V's sockets: its computer gives no network
+/// device), kept under `modules/link/`, where superci-init loads them in its order (see its `link`).
+#[cfg(windows)]
+const LINK: &[&str] = &["kernel/net/vmw_vsock/vsock.ko.zst", "kernel/net/vmw_vsock/hv_sock.ko.zst"];
+#[cfg(not(windows))]
+const LINK: &[&str] = &[];
+/// Where a module is kept in the kernel's folder: its file's name, under `link/` for one of `LINK`.
+fn kept_as(m: &str) -> PathBuf {
+    let name = m.rsplit('/').next().unwrap_or(m);
+    if LINK.contains(&m) { Path::new("link").join(name) } else { PathBuf::from(name) }
+}
 
 /// The kernel an image of this Ubuntu release boots (one not known: the newest's, as `ubuntu-latest`). (A debug build
 /// may be given another, for its tests: `SUPERCI_HOST_KERNEL`, `version build sha256 sha256`.)
@@ -139,7 +150,7 @@ pub fn beside(disk: &Path) -> PathBuf {
 /// framework and Cloud Hypervisor boot it so), and `modules/`.
 pub fn unpack(pin: &Pin, blobs: &Path, at: &Path) -> Result<(), String> {
     // (Kept with every module taken now: one kept with fewer, as an earlier build took, made again.)
-    if at.join("vmlinuz").is_file() && at.join("modules").join(OPTIONAL_FILE).is_file() && FIRST.iter().all(|m| at.join("modules").join(m.rsplit('/').next().unwrap_or(m)).is_file()) { return Ok(()) }
+    if at.join("vmlinuz").is_file() && at.join("modules").join(OPTIONAL_FILE).is_file() && FIRST.iter().chain(LINK).all(|m| at.join("modules").join(kept_as(m)).is_file()) { return Ok(()) }
     let mut part = at.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
@@ -154,7 +165,7 @@ pub fn unpack(pin: &Pin, blobs: &Path, at: &Path) -> Result<(), String> {
 
 /// The kernel and its first modules unpacked into `part`.
 fn made(pin: &Pin, blobs: &Path, part: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(part.join("modules")).step().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(part.join("modules").join("link")).step().map_err(|e| e.to_string())?;
     let [(image_file, image), (modules_file, modules)] = pin.files();
     let blob = |sha: &str| blobs.join(format!("sha256-{sha}"));
     let mut kernel = vec![];
@@ -175,13 +186,13 @@ fn made(pin: &Pin, blobs: &Path, part: &Path) -> Result<(), String> {
     // (Under /usr/lib/modules in 26.04's packages, /lib/modules in 24.04's.)
     let module_of = |path: &str| path.strip_prefix("usr/").unwrap_or(path).strip_prefix(&format!("lib/modules/{}/", pin.version)).map(str::to_string);
     files(&blob(modules), &modules_file, |path, r| {
-        let Some(m) = module_of(path).and_then(|p| FIRST.iter().chain(OPTIONAL).find(|m| **m == p).copied()) else { return Ok(false) };
-        let mut out = std::fs::File::create(part.join("modules").join(m.rsplit('/').next().unwrap_or(m))).step().map_err(|e| e.to_string())?;
+        let Some(m) = module_of(path).and_then(|p| FIRST.iter().chain(OPTIONAL).chain(LINK).find(|m| **m == p).copied()) else { return Ok(false) };
+        let mut out = std::fs::File::create(part.join("modules").join(kept_as(m))).step().map_err(|e| e.to_string())?;
         std::io::copy(r, &mut out).step().map_err(|e| format!("{modules_file}: {e}"))?;
         found.push(m);
-        Ok(found.len() == FIRST.len() + OPTIONAL.len())
+        Ok(found.len() == FIRST.len() + OPTIONAL.len() + LINK.len())
     })?;
-    if !FIRST.iter().all(|m| found.contains(m)) { return Err(format!("{modules_file} has not all of {}", FIRST.join(", "))) }
+    if !FIRST.iter().chain(LINK).all(|m| found.contains(m)) { return Err(format!("{modules_file} has not all of {}", FIRST.iter().chain(LINK).copied().collect::<Vec<_>>().join(", "))) }
     let taken: Vec<&str> = OPTIONAL.iter().filter(|m| found.contains(m)).map(|m| m.rsplit('/').next().unwrap_or(m)).collect();
     std::fs::write(part.join("modules").join(OPTIONAL_FILE), taken.join("\n")).step().map_err(|e| e.to_string())
 }
