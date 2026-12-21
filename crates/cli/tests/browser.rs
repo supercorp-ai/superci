@@ -1357,6 +1357,9 @@ fn runners_say_how_many_jobs_wait_for_room_and_why() {
         b.wait("[...document.querySelectorAll('.jchecks i.wait')].some(i => i.getBoundingClientRect().width > 0)");
         let marks = b.eval("[...document.querySelectorAll('.jchecks')].find(j => j.querySelector('i.wait') && j.getBoundingClientRect().width > 0).querySelectorAll('i').length + ' ' + [...new Set([...[...document.querySelectorAll('.jchecks')].find(j => j.querySelector('i.wait') && j.getBoundingClientRect().width > 0).querySelectorAll('i')].map(i => Math.round(i.getBoundingClientRect().height) + 'x' + Math.round(i.getBoundingClientRect().width)))].length + ' ' + Math.round(document.querySelector('.jchecks i.wait').getBoundingClientRect().height)");
         assert_eq!(marks, serde_json::json!("2 1 5"));
+        // (Its run marked waiting, a small mark too: the waiting pages' rule is theirs alone, not every .wait's.)
+        b.wait("document.querySelector('main svg.st.wait') !== null");
+        assert_eq!(b.eval("Math.round(document.querySelector('main svg.st.wait').getBoundingClientRect().height) <= 20"), serde_json::json!(true));
     }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
