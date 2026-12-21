@@ -152,16 +152,16 @@ public sealed partial class MainWindow : Window
 
     // MARK: pieces
 
-    static readonly Windows.UI.Text.FontWeight Strong = new() { Weight = 560 }, Title = new() { Weight = 625 };
+    static readonly Windows.UI.Text.FontWeight StrongWeight = new() { Weight = 560 }, TitleWeight = new() { Weight = 625 };
 
     /// <summary>A page: its title, as the dashboard's, then what it holds.</summary>
     static StackPanel Column(string title, double spacing = 28)
     {
         var c = new StackPanel { Spacing = spacing, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left };
-        c.Children.Add(new TextBlock { Text = title, FontSize = 23, FontWeight = Title, CharacterSpacing = -27, Margin = new Thickness(0, 0, 0, -8) });
+        c.Children.Add(new TextBlock { Text = title, FontSize = 23, FontWeight = TitleWeight, CharacterSpacing = -27, Margin = new Thickness(0, 0, 0, -8) });
         return c;
     }
-    static TextBlock Heading(string text) => new() { Text = text, FontSize = 15, FontWeight = Title, CharacterSpacing = -20 };
+    static TextBlock Heading(string text) => new() { Text = text, FontSize = 15, FontWeight = TitleWeight, CharacterSpacing = -20 };
     static TextBlock Dim(string text) => new() { Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Resource<Brush>("SuperFaint") };
 
     /// <summary>A group: its heading, and rows in a card.</summary>
@@ -190,7 +190,7 @@ public sealed partial class MainWindow : Window
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         if (start is not null) { Grid.SetColumn((FrameworkElement)start, 0); ((FrameworkElement)start).VerticalAlignment = VerticalAlignment.Center; g.Children.Add(start); }
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        words.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = Strong, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+        words.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = StrongWeight, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         if (detail.Length > 0) words.Children.Add(Dim(detail));
         Grid.SetColumn(words, 1);
         g.Children.Add(words);
@@ -200,7 +200,7 @@ public sealed partial class MainWindow : Window
 
     static Button Action(string text, Func<Task> on, bool accent = false)
     {
-        var b = new Button { Content = text, FontSize = 12.5, FontWeight = Strong, Padding = new Thickness(12, 5, 12, 6), CornerRadius = new CornerRadius(8) };
+        var b = new Button { Content = text, FontSize = 12.5, FontWeight = StrongWeight, Padding = new Thickness(12, 5, 12, 6), CornerRadius = new CornerRadius(8) };
         if (accent) { b.Style = Resource<Style>("AccentButtonStyle"); b.Padding = new Thickness(14, 5, 14, 6); }
         b.Click += async (_, _) => { b.IsEnabled = false; try { await on(); } finally { b.IsEnabled = true; } };
         return b;
@@ -232,7 +232,7 @@ public sealed partial class MainWindow : Window
     UIElement DrawThis()
     {
         var c = Column("This PC");
-        var state = new TextBlock { Text = view.Text("state"), FontSize = 13, FontWeight = Strong, Foreground = Tone(view.Text("tone")) };
+        var state = new TextBlock { Text = view.Text("state"), FontSize = 13, FontWeight = StrongWeight, Foreground = Tone(view.Text("tone")) };
         c.Children.Add(Group("", [Row(view.Text("computer"), view.Text("machine"), state, new FontIcon { Glyph = "", FontSize = 28 })]));
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         actions.Children.Add(view.Text("primary") switch
