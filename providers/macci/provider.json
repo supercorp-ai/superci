@@ -1,0 +1,180 @@
+{
+  "$schema": "../schema.json",
+  "id": "macci",
+  "name": "macCI",
+  "type": "runner-service",
+  "website": "https://macci.dev",
+  "github_app": "macci-runners",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "pricing": {
+      "url": "https://macci.dev/docs/pricing",
+      "read_on": "2026-12-22",
+      "quote": "Billed per minute from 1.9¢ to 2.2¢ a minute: pay as you go 2.2¢, Pro 2¢ ($50 a month), Team 1.9¢ ($200 a month); a plan fee is credit for that month's jobs. Add credit in packs starting at $10. Billing runs from the moment the Mac is ready until it stops after the job, at least one minute."
+    },
+    "docs": {
+      "url": "https://macci.dev/docs",
+      "read_on": "2026-12-22",
+      "quote": "runs-on: macci or macci-cache (a 20 GB build cache per repository); up to 8 cores and 12 GB of an Apple-silicon Mac (M4 to M6); macOS 26.6.2 with Xcode 27.2. 6 h 10 min for the Mac. 2 at once on pay as you go, 5 on Pro, 10 on Team."
+    }
+  },
+  "offerings": [
+    {
+      "id": "macci",
+      "label": "macci",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 8,
+      "ram_gb": 12,
+      "from": "2026-12-22",
+      "source": "docs",
+      "notes": "Up to 8 cores and 12 GB; macOS 26.6.2, Xcode 27.2."
+    },
+    {
+      "id": "macci-cache",
+      "label": "macci-cache",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 8,
+      "ram_gb": 12,
+      "from": "2026-12-22",
+      "source": "docs",
+      "notes": "With a 20 GB build cache per repository."
+    }
+  ],
+  "plans": [
+    {
+      "id": "payg",
+      "name": "Pay as you go",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "id": "team",
+      "name": "Team",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "50",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Credit for that month's jobs."
+    },
+    {
+      "fee": "plan",
+      "amount": "200",
+      "per": "month",
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Credit for that month's jobs."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.022",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 8,
+        "plan": "pro"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.02",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 8,
+        "plan": "team"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.019",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "scope": "machine",
+      "boot_billed": false,
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "From the Mac being ready until it stops after the job, at least one minute."
+    }
+  ],
+  "free": [
+    {
+      "kind": "none",
+      "requires": [
+        "credit-balance"
+      ],
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Prepaid: credit in packs from $10 before jobs run."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 370,
+      "concurrent_jobs": 2,
+      "from": "2026-12-22",
+      "source": "docs",
+      "notes": "Pay as you go; 6 h 10 min: GitHub's 6 hours plus startup."
+    },
+    {
+      "longest_job_minutes": 370,
+      "concurrent_jobs": 5,
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-22",
+      "source": "docs"
+    },
+    {
+      "longest_job_minutes": 370,
+      "concurrent_jobs": 10,
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-22",
+      "source": "docs"
+    }
+  ]
+}

@@ -1,0 +1,85 @@
+{
+  "$schema": "../schema.json",
+  "id": "skipbox",
+  "name": "Skipbox",
+  "type": "runner-service",
+  "website": "https://skipbox.dev",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels, on a flat monthly plan."
+  },
+  "github_app": "skipbox-ci",
+  "sources": {
+    "pricing": {
+      "url": "https://skipbox.dev/pricing",
+      "read_on": "2026-12-22",
+      "quote": "S $39/month, M $79/month, L $149/month; minutes are unlimited, no usage charges; the 7-day trial requires a card and runs one job at a time on S. Up to 6 hours per job; 4-vCPU jobs at once: S 1, M 2, L 4."
+    }
+  },
+  "plans": [
+    {
+      "id": "s",
+      "name": "S",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "id": "m",
+      "name": "M",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "id": "l",
+      "name": "L",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "39",
+      "per": "month",
+      "where": {
+        "plan": "s"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "79",
+      "per": "month",
+      "where": {
+        "plan": "m"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "149",
+      "per": "month",
+      "where": {
+        "plan": "l"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "free": [
+    {
+      "kind": "trial",
+      "trial_days": 7,
+      "requires": [
+        "card"
+      ],
+      "resets": "never",
+      "per": "account",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "One job at a time on S; labels skipbox, skipbox-8x16 (M), skipbox-16x32 (L), Ubuntu 24.04 x64."
+    }
+  ]
+}
