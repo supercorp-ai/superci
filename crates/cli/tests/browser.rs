@@ -10789,7 +10789,7 @@ fn control_planes_whose_status_this_computer_cannot_read_are_listed_by_the_code_
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     loop {
         let page = common::words(&common::part(&link, "/?p=all&fragment=1").1);
-        if page.contains("GitHub · AWS · 111111111111") && page.contains("GitLab · AWS · 111111111111") { break }
+        if page.contains("GitHub: acme · AWS · 111111111111") && page.contains("GitLab: gitlab.com · AWS · 111111111111") { break }
         assert!(std::time::Instant::now() < end, "{page}");
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
