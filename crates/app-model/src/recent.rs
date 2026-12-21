@@ -114,16 +114,36 @@ impl RecentJob {
     }
 
     /// The consoles in a folder (regular `.log` files, no links; their first MB), latest start first.
-    pub fn read(folder: &Path) -> Vec<RecentJob> {
+    pub fn read(folder: &Path) -> Vec<RecentJob> { Logs::default().read(folder) }
+}
+
+/// The jobs' logs as last read: each one read again only once it changed (its time or size), for an app that looks
+/// every two seconds at a folder of tens of logs, each up to a MB read.
+#[derive(Default)]
+pub struct Logs(std::collections::HashMap<std::path::PathBuf, (Option<std::time::SystemTime>, u64, Option<RecentJob>)>);
+
+impl Logs {
+    /// The jobs in `folder`'s logs (its regular `.log` files, the first MB of each), the latest started first.
+    pub fn read(&mut self, folder: &Path) -> Vec<RecentJob> {
         use std::io::Read;
-        let mut jobs: Vec<RecentJob> = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|e| {
+        let mut now = std::collections::HashMap::new();
+        for e in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             let p = e.path();
-            if p.extension()? != "log" || !std::fs::symlink_metadata(&p).ok()?.file_type().is_file() { return None }
-            let mut bytes = Vec::new();
-            std::fs::File::open(&p).ok()?.take(1 << 20).read_to_end(&mut bytes).ok()?;
-            RecentJob::parse(&p, &String::from_utf8_lossy(&bytes))
-        }).collect();
-        jobs.sort_by_key(|j| std::cmp::Reverse(j.started));
+            let Ok(m) = std::fs::symlink_metadata(&p) else { continue };
+            if p.extension().is_none_or(|x| x != "log") || !m.file_type().is_file() { continue }
+            let at = (m.modified().ok(), m.len());
+            let job = match self.0.remove(&p) {
+                Some((t, n, j)) if (t, n) == at => j,
+                _ => {
+                    let mut bytes = Vec::new();
+                    std::fs::File::open(&p).and_then(|f| f.take(1 << 20).read_to_end(&mut bytes)).ok().and_then(|_| RecentJob::parse(&p, &String::from_utf8_lossy(&bytes)))
+                }
+            };
+            now.insert(p, (at.0, at.1, job));
+        }
+        self.0 = now;
+        let mut jobs: Vec<RecentJob> = self.0.values().filter_map(|(_, _, j)| j.clone()).collect();
+        jobs.sort_by(|a, b| b.started.cmp(&a.started).then_with(|| a.log.cmp(&b.log)));
         jobs
     }
 }

@@ -841,3 +841,53 @@ fn join_links_name_their_control_plane() {
     assert_eq!(join_link("superci://other?plane=https://q"), None);
     assert_eq!(join_link("superci://join?x=1"), None);
 }
+
+#[test]
+fn logs_are_read_again_only_once_they_change_and_the_latest_started_comes_first() {
+    let dir = temp("logs");
+    let log = |name: &str, at: &str, job: &str| std::fs::write(dir.join(name), format!("{at}Z: Running job: {job}\n")).unwrap();
+    log("a.log", "2026-12-12 04:12:10", "build");
+    log("b.log", "2026-12-12 05:12:10", "test");
+    std::fs::write(dir.join("notes.txt"), "2026-12-12 06:12:10Z: Running job: no\n").unwrap();
+    std::fs::create_dir(dir.join("c.log")).unwrap();
+    let mut logs = recent::Logs::default();
+    let names = |l: &mut recent::Logs| l.read(&dir).into_iter().map(|j| j.name).collect::<Vec<_>>();
+    assert_eq!(names(&mut logs), ["test", "build"]);
+    // (Kept as read: a log changed in place with its time and size the same is not read again.)
+    let t = std::fs::metadata(dir.join("a.log")).unwrap().modified().unwrap();
+    std::fs::write(dir.join("a.log"), "2026-12-12 04:12:10Z: Running job: BUILD\n").unwrap();
+    std::fs::File::options().write(true).open(dir.join("a.log")).unwrap().set_modified(t).unwrap();
+    assert_eq!(names(&mut logs), ["test", "build"]);
+    // Changed: read again. Gone: gone. One that says no job: none.
+    log("a.log", "2026-12-12 06:12:10", "deploy");
+    std::fs::remove_file(dir.join("b.log")).unwrap();
+    std::fs::write(dir.join("d.log"), "Listening for Jobs\n").unwrap();
+    assert_eq!(names(&mut logs), ["deploy"]);
+    // (The same start: by their logs' names.)
+    log("e.log", "2026-12-12 06:12:10", "lint");
+    assert_eq!(names(&mut logs), ["deploy", "lint"]);
+    assert_eq!(RecentJob::read(&dir.join("none")), []);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_windows_apps_calls_may_come_at_once_from_many_threads() {
+    use serde_json::json;
+    let (a, dir, folder) = app("api-threads");
+    std::fs::write(folder.join("host.json"), "{}").unwrap();
+    std::fs::create_dir_all(folder.join("logs")).unwrap();
+    std::fs::write(folder.join("logs/a.log"), "2026-12-12 04:12:10Z: Running job: build\n").unwrap();
+    serving(&folder, r#"[{"name":"j1","os":"linux","cpu":2,"memory_mb":8192}]"#);
+    std::fs::write(dir.join("join_s"), "0").unwrap();
+    let a = std::sync::Arc::new(a);
+    let threads: Vec<_> = (0..16).map(|i| {
+        let a = a.clone();
+        std::thread::spawn(move || for n in 0..20 {
+            let op = ["view", "pause", "pairing", "settings", "about", "tick"][(i + n) % 6];
+            let answer = call(&a, json!({ "op": op }));
+            assert!(answer.get("error").is_none(), "{op}: {answer}");
+            if op == "view" { assert_eq!(answer["recent"][0]["name"], "build"); assert_eq!(answer["count"], 1) }
+        })
+    }).collect();
+    for t in threads { t.join().unwrap() }
+}

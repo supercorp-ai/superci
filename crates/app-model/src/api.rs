@@ -22,7 +22,7 @@
 //! | `link`          | `uri`: a superci:// link               | `plane`: the control plane it names, if any         |
 use crate::host::Host;
 use crate::lifecycle::{self, Quit};
-use crate::recent::RecentJob;
+use crate::recent::{Logs, RecentJob};
 use crate::view::{view, Seen};
 use crate::{versions, AppVersion, Resources, Settings};
 use serde_json::{json, Value};
@@ -47,6 +47,8 @@ pub struct App {
     pairing: Mutex<Option<(Child, String)>>,
     /// How the last join ended (none: still running, or none yet).
     paired: Mutex<Option<Value>>,
+    /// The jobs' logs as last read.
+    logs: Mutex<Logs>,
 }
 
 /// The time now, in ms since 1970.
@@ -54,7 +56,7 @@ pub fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::
 
 impl App {
     pub fn new(host: Host, computer: &str, machine: Resources, version: &str) -> App {
-        App { host, computer: computer.into(), machine, version: version.into(), word: "computer", quitting: AtomicBool::new(false), pairing: Mutex::new(None), paired: Mutex::new(None) }
+        App { host, computer: computer.into(), machine, version: version.into(), word: "computer", quitting: AtomicBool::new(false), pairing: Mutex::new(None), paired: Mutex::new(None), logs: Mutex::default() }
     }
 
     /// The app as SuperCI for Windows finds it: SuperCI's folder from `SUPERCI_HOME`, else `.superci` in the person's
@@ -139,7 +141,7 @@ impl App {
         let now = now_ms();
         let (status, fresh) = f.status(now);
         let joining = f.joining(now);
-        let recent: Vec<RecentJob> = RecentJob::read(&f.0);
+        let recent: Vec<RecentJob> = self.logs.lock().unwrap_or_else(|e| e.into_inner()).read(&f.0.join("logs"));
         view(&Seen { computer: &self.computer, machine: self.machine, joined: f.joined(), joining: joining.as_ref(), status: status.as_ref(), fresh, paused: f.paused(), quitting: self.quitting(), recent: &recent, now_ms: now })
     }
 
