@@ -21,6 +21,7 @@
 
 #[cfg(target_os = "linux")]
 mod faults;
+mod link;
 
 fn main() {
     // (PID 1 is the VM's first program; any other is this program run again by systemd, for the job or the memory
@@ -61,6 +62,10 @@ mod linux {
         console();
         if let Some(loaded) = modules(std::path::Path::new("/modules")) { say(&format!("modules: {loaded}")) }
         if let Some(r) = rosetta() { say(&format!("rosetta: {r}")) }
+        // (Carried over a vsock where the computer gives no network device: before any thread of this program.)
+        if let Some(port) = std::fs::read_to_string("/proc/cmdline").ok().as_deref().and_then(crate::link::port) {
+            say(&format!("link: {}", crate::link::linux::up(port, std::path::Path::new("/modules/link"))));
+        }
         // (Both opened now: the job's root, switched to later, need not have them.)
         let (out, info) = (std::fs::OpenOptions::new().write(true).open("/dev/hvc1"), std::fs::File::open("/proc/meminfo"));
         std::thread::spawn(move || memory_reports(out, info, Duration::from_secs(1)));
@@ -183,9 +188,16 @@ mod linux {
     /// The kernel's modules in `dir` loaded, in their names' order (none there: none to load): what was, each by its
     /// name, one not loaded with why. (One built in or loaded already counts as loaded.)
     pub(crate) fn modules(dir: &std::path::Path) -> Option<String> {
-        use std::os::fd::AsRawFd;
-        let mut all: Vec<std::path::PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+        // (Its files alone: a folder in it is for later, as `link/`.)
+        let mut all: Vec<std::path::PathBuf> = std::fs::read_dir(dir).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_dir())).map(|e| e.path()).collect();
         all.sort();
+        Some(load(&all))
+    }
+
+    /// These modules loaded, in this order (each after those it needs): what was, each by its name, one not loaded
+    /// with why.
+    pub(crate) fn load(all: &[std::path::PathBuf]) -> String {
+        use std::os::fd::AsRawFd;
         let said: Vec<String> = all.iter().map(|p| {
             let file = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let name = file.split('.').next().unwrap_or_default().to_string();
@@ -201,7 +213,7 @@ mod linux {
                 _ => name,
             }
         }).collect();
-        Some(said.join(", "))
+        said.join(", ")
     }
 
     /// finit_module(2)'s flag for a compressed module.
