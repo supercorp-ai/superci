@@ -16,7 +16,9 @@ fn releases() -> String { RELEASES.into() }
 
 #[cfg(target_os = "macos")]
 const OS: &str = "darwin";
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+const OS: &str = "windows";
+#[cfg(not(any(target_os = "macos", windows)))]
 const OS: &str = "linux";
 #[cfg(target_arch = "aarch64")]
 const CPU: &str = "arm64";
@@ -42,8 +44,9 @@ fn signed(body: &[u8], sig: &[u8]) -> bool {
     p256::ecdsa::Signature::from_der(&sig).is_ok_and(|sig| key.verify(body, &sig.normalize_s().unwrap_or(sig)).is_ok())
 }
 
-/// The release file's name for this computer: `superci-host-<system>-<cpu>`, as npm's packages name them.
-pub fn file() -> String { format!("superci-host-{OS}-{CPU}") }
+/// The release file's name for this computer: `superci-host-<system>-<cpu>`, as npm's packages name them (`.exe` on
+/// Windows).
+pub fn file() -> String { format!("superci-host-{OS}-{CPU}{}", std::env::consts::EXE_SUFFIX) }
 
 pub fn download(version: &str, asset: &str) -> Result<Vec<u8>, String> {
     if version.is_empty() || !version.chars().all(|c| c.is_ascii_alphanumeric() || ".+-".contains(c)) { return Err(format!("{version:?} is not a version")) }

@@ -153,3 +153,41 @@ fn a_job_runs_in_its_vm_outlives_its_service_and_is_taken_on_then_stopped_when_t
     let _ = service.kill();
     let _ = service.wait();
 }
+
+/// What `superci-host` says, run with these words and this environment.
+fn said(args: &[&str], envs: &[(&str, &str)]) -> (bool, String) {
+    let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(args).envs(envs.iter().copied()).output().unwrap();
+    (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)))
+}
+
+/// Whether Task Scheduler has SuperCI's task.
+fn task() -> bool { Command::new("schtasks").args(["/Query", "/TN", "SuperCI\\superci-host"]).output().unwrap().status.success() }
+
+#[test]
+fn its_service_is_a_task_run_at_sign_in_with_its_own_log_and_ends_with_its_serve_when_deleted() {
+    let (plane, _stop) = offering(serde_json::json!({ "name": "never" }));
+    let home = temp("service-home");
+    let folder = home.join("host");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
+    let envs = [("SUPERCI_HOME", home.to_str().unwrap()), ("SUPERCI_HOST_EVERY_MS", "200")];
+    let f = format!("--folder={}", folder.display());
+    let (ok, out) = said(&["service", "create", &f, "--jobs=1", "--by-app"], &envs);
+    assert!(ok, "{out}");
+    assert!(task(), "no task: {out}");
+    // (A copy of the program in SuperCI's folder runs it: this one is outside the person's home.)
+    assert!(home.join("bin/superci-host.exe").is_file());
+    // Its serve runs, writing to its log, and says it is the app's.
+    until(Duration::from_secs(60), "its serve did not start", || std::fs::read_to_string(folder.join("serve.log")).unwrap_or_default().contains("This computer is habc"), || std::fs::read_to_string(folder.join("serve.log")).unwrap_or_default());
+    let pid: i32 = std::fs::read_to_string(folder.join("serve.pid")).unwrap().trim().parse().unwrap();
+    assert!(alive(pid));
+    let (_, out) = said(&["service", "retrieve", &f], &envs);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(out.trim()).unwrap(), serde_json::json!({ "service": true, "by_app": true }), "{out}");
+    // Deleted: out of Task Scheduler, its serve ended.
+    let (ok, out) = said(&["service", "delete", &f], &envs);
+    assert!(ok && out.contains("Stopped"), "{out}");
+    assert!(!task());
+    until(Duration::from_secs(10), "its serve runs on", || !alive(pid), String::new);
+    let (_, out) = said(&["service", "retrieve", &f], &envs);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(out.trim()).unwrap()["service"], false);
+}
