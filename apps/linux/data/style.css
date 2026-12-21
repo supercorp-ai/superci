@@ -24,7 +24,7 @@ preferencesgroup .description { color: @super_faint; font-size: 12px; }
 .boxed-list > row:last-child { border-bottom: none; }
 row.activatable:hover { background: alpha(@window_fg_color, 0.03); }
 row .title { font-weight: 560; font-size: 13px; }
-row .subtitle { color: @super_faint; font-size: 12px; }
+row .subtitle { color: @super_faint; font-size: 12px; opacity: 1; }
 .dim-label { color: @super_faint; opacity: 1; }
 
 /* Buttons: 8 px corners, 30 px high; the main one in ink. */
@@ -37,8 +37,12 @@ button.destructive-action { background: @card_bg_color; color: @error_color; box
 button.flat, headerbar button { box-shadow: none; background: transparent; }
 headerbar button:hover { background: @super_raised; }
 
-entry, spinbutton { border-radius: 8px; background: @window_bg_color; box-shadow: inset 0 0 0 1px @super_stroke; }
-entry:focus-within, spinbutton:focus-within { box-shadow: inset 0 0 0 1px @super_ink; outline: none; }
+entry { border-radius: 8px; background: @window_bg_color; box-shadow: inset 0 0 0 1px @super_stroke; }
+entry:focus-within { box-shadow: inset 0 0 0 1px @super_ink; outline: none; }
+/* (Fields in rows stay the row's: a number at its end, no pencil.) */
+row spinbutton, row spinbutton > text, row.entry, row.entry text { background: transparent; box-shadow: none; }
+row spinbutton > button { border-radius: 8px; min-width: 26px; min-height: 26px; padding: 0; }
+row.entry .edit-icon { opacity: 0; }
 switch:checked { background: @super_ink; }
 switch:checked > slider { background: @super_on_ink; }
 

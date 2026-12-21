@@ -104,6 +104,8 @@ fn look() {
     // (Above the application's priority, where libadwaita puts its own colours.)
     gtk::style_context_add_provider_for_display(&display, &colours, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
     gtk::style_context_add_provider_for_display(&display, &shapes, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+    // (The app's own icons, from beside the source when run from it; the packages put them in the icon theme.)
+    gtk::IconTheme::for_display(&display).add_search_path(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("data/icons"));
     let style = adw::StyleManager::default();
     paint(&style);
     style.connect_dark_notify(paint);
@@ -448,7 +450,7 @@ impl App {
         let m = host::machine();
         let head = group("");
         let me = row(&host::machine_name(), &format!("{} cores · {} GB RAM", m.cpus, m.memory_gb));
-        me.add_prefix(&gtk::Image::builder().icon_name("computer-symbolic").pixel_size(32).build());
+        me.add_prefix(&gtk::Image::builder().icon_name("dev.superci.SuperCI-computer-symbolic").pixel_size(32).build());
         let s = label(&state, &["heading"]);
         tone(&s, t);
         me.add_suffix(&s);
@@ -542,8 +544,10 @@ impl App {
             if let Some(src) = &j.source { sub.push(src.clone()) }
             if let Some(e) = j.github_estimate() { sub.push(format!("${e:.3} on GitHub")) }
             let r = row(&j.name, &sub.join(" · "));
-            let icon = match j.result { Outcome::Passed => "emblem-ok-symbolic", Outcome::Failed => "dialog-error-symbolic", Outcome::Cancelled => "action-unavailable-symbolic", Outcome::Unknown => "dialog-question-symbolic" };
-            r.add_prefix(&gtk::Image::from_icon_name(icon));
+            let icon = match j.result { Outcome::Passed => "passed", Outcome::Failed => "failed", Outcome::Cancelled => "cancelled", Outcome::Unknown => "unknown" };
+            let mark = gtk::Image::from_icon_name(&format!("{APP_ID}-{icon}-symbolic"));
+            mark.add_css_class(match j.result { Outcome::Passed => "success", Outcome::Failed => "error", _ => "dim-label" });
+            r.add_prefix(&mark);
             if let Some(alloc) = &j.allocation { r.set_tooltip_text(Some(alloc)) }
             let log = button("Log", &["flat"]);
             let (a, p) = (Rc::downgrade(self), j.log.clone());
