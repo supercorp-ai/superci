@@ -42,7 +42,9 @@ RestartApplications=no
 Name: "signin"; Description: "Open SuperCI when I sign in (it runs jobs while it is open)"
 
 [Files]
-Source: "{#Files}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#Files}\*"; Excludes: "version"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; (Its version, named: a file with no extension, which its host reads to update it.)
+Source: "{#Files}\version"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\SuperCI"; Filename: "{app}\SuperCI.exe"

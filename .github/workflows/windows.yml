@@ -184,6 +184,9 @@ jobs:
             throw "SuperCI did not draw its pages"
           }
           Get-ChildItem snaps
+          # (What the app said as it drew; a page it could not draw is a failure, though it went on.)
+          Get-Content $log
+          if (Select-String -Path $log -Pattern "not drawn|a resource not found|a task failed" -Quiet) { throw "SuperCI did not draw every page" }
           foreach ($page in "this", "recent", "resources", "images", "workspaces", "general") { if (-not (Test-Path "snaps/$page.png")) { throw "no picture of $page" } }
           Get-ChildItem out | Measure-Object -Property Length -Sum | ForEach-Object { "The app: {0:N1} MB" -f ($_.Sum / 1MB) }
       - name: Its installer
