@@ -12528,7 +12528,9 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_busy_days_record_stays_small_and_says_its_median_wait_within_five_percent,
         a_median_wait_of_a_few_milliseconds_is_within_five_percent_too,
         an_older_days_listed_waits_are_kept_as_steps_when_it_is_next_written,
-        a_control_plane_put_back_reads_an_hours_median_fastest_and_slowest_as_this_one_says_them
+        a_control_plane_put_back_reads_an_hours_median_fastest_and_slowest_as_this_one_says_them,
+        a_cost_the_days_totals_do_not_take_when_its_job_is_written_is_kept_and_added_by_the_next_sweep_once,
+        a_count_whose_day_is_written_and_its_queue_is_not_adds_only_the_queues_part_later
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
@@ -13592,4 +13594,98 @@ fn an_older_days_listed_waits_are_kept_as_steps_when_it_is_next_written() {
     // (As a control plane put back reads it: the fastest, median and slowest, not 3,000 waits.)
     assert_eq!(h.waits, vec![15_000, h.wait_median_ms().unwrap(), 17_999]);
     assert!(h.wait_median_ms().is_some_and(|m| m.abs_diff(16_500) <= 825), "{h:?}");
+}
+
+/// A store whose totals of one kind (`day:` or `qday:`) lose every write to another writer while `refuse` names it.
+struct RefusesTotals<'a> { inner: &'a Mem, refuse: std::cell::Cell<&'static str> }
+#[async_trait(?Send)]
+impl Store for RefusesTotals<'_> {
+    async fn get(&self, k: &str) -> io::Result<Option<String>> { self.inner.get(k).await }
+    async fn put(&self, k: &str, v: String) -> io::Result<()> { self.inner.put(k, v).await }
+    async fn put_if_absent(&self, k: &str, v: String) -> io::Result<bool> { self.inner.put_if_absent(k, v).await }
+    async fn swap(&self, k: &str, was: Option<&str>, v: String) -> io::Result<bool> {
+        let refuse = self.refuse.get();
+        if !refuse.is_empty() && k.starts_with(refuse) { return Ok(false) }
+        self.inner.swap(k, was, v).await
+    }
+    async fn delete(&self, k: &str) -> io::Result<()> { self.inner.delete(k).await }
+    async fn list(&self, p: &str) -> io::Result<Vec<(String, String)>> { self.inner.list(p).await }
+    async fn get_many(&self, keys: &[String]) -> io::Result<Vec<Option<String>>> { let mut out = vec![]; for k in keys { out.push(self.inner.get(k).await?) } Ok(out) }
+}
+
+#[test]
+fn a_cost_the_days_totals_do_not_take_when_its_job_is_written_is_kept_and_added_by_the_next_sweep_once() {
+    let (mem, wakes, cache, clouds) = (Mem::default(), Wakes::default(), Cache::default(), FakeClouds::default());
+    let store = RefusesTotals { inner: &mem, refuse: std::cell::Cell::new("day:") };
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let run = |r: Request| block_on(plane.handle(r));
+    let totals = |kind: &str| mem.0.borrow().iter().filter(|(k, _)| k.starts_with(kind)).map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).unwrap()).collect::<Vec<_>>();
+    let jobs = || totals("day:").iter().map(|d| d["hours"].as_array().unwrap().iter().map(|h| h["jobs"].as_u64().unwrap_or(0)).sum::<u64>()).sum::<u64>();
+    let usd = || totals("day:").iter().map(|d| d["spend"].as_object().unwrap().values().map(|v| v.as_f64().unwrap()).sum::<f64>()).sum::<f64>();
+    let parked = || totals("uncounted:");
+    // Two jobs of a run, their day's totals refusing every write meanwhile (another writer always first).
+    for id in [41, 42] {
+        let runner = format!("superci-{PLANE_ID}-{id}");
+        run(job_event("queued", id, "acme/app", None));
+        clock.0.set(clock.0.get() + 5_000);
+        run(job_event("in_progress", id, "acme/app", Some(&runner)));
+        clock.0.set(clock.0.get() + 240_000);
+        run(job_event("completed", id, "acme/app", Some(&runner)));
+    }
+    // Their records say counted; the totals hold none of it; what they would add is kept, not lost.
+    assert!([41, 42].iter().all(|id| job(&mem, *id)["counted_usd"].is_number()), "{}", job(&mem, 41));
+    assert_eq!(jobs(), 0);
+    let kept = parked();
+    assert!(!kept.is_empty() && kept.iter().map(|p| p["hour"]["jobs"].as_u64().unwrap_or(0)).sum::<u64>() == 2, "{kept:?}");
+    let runs: u64 = kept.iter().map(|p| p["hour"]["runs"].as_u64().unwrap_or(0)).sum();
+    assert_eq!(runs, 1, "the run once");
+    let owed: f64 = kept.iter().map(|p| p["hour"]["usd"].as_f64().unwrap_or(0.0)).sum();
+    // Still refused at the next sweep: kept as it was.
+    clock.0.set(clock.0.get() + 60_000);
+    block_on(plane.alarm()).unwrap();
+    assert_eq!((jobs(), parked().len()), (0, kept.len()));
+    // Taken once the totals take writes again: all of it, once (a further sweep adds nothing).
+    store.refuse.set("");
+    clock.0.set(clock.0.get() + 60_000);
+    block_on(plane.alarm()).unwrap();
+    assert_eq!(jobs(), 2);
+    assert!((usd() - owed).abs() < 1e-9 && owed > 0.0, "{} {owed}", usd());
+    assert!(parked().is_empty());
+    clock.0.set(clock.0.get() + 60_000);
+    block_on(plane.alarm()).unwrap();
+    assert_eq!(jobs(), 2);
+}
+
+#[test]
+fn a_count_whose_day_is_written_and_its_queue_is_not_adds_only_the_queues_part_later() {
+    let (mem, wakes, cache, clouds) = (Mem::default(), Wakes::default(), Cache::default(), FakeClouds::default());
+    let store = RefusesTotals { inner: &mem, refuse: std::cell::Cell::new("qday:") };
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let run = |r: Request| block_on(plane.handle(r));
+    let runner = format!("superci-{PLANE_ID}-51");
+    run(job_event("queued", 51, "acme/app", None));
+    clock.0.set(clock.0.get() + 5_000);
+    run(job_event("in_progress", 51, "acme/app", Some(&runner)));
+    clock.0.set(clock.0.get() + 240_000);
+    run(job_event("completed", 51, "acme/app", Some(&runner)));
+    let j = job(&mem, 51);
+    let day = |kind: &str| mem.0.borrow().iter().find(|(k, _)| k.starts_with(kind)).map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).unwrap());
+    let jobs = || day("day:").map(|d| d["hours"].as_array().unwrap().iter().map(|h| h["jobs"].as_u64().unwrap_or(0)).sum::<u64>()).unwrap_or(0);
+    assert_eq!(jobs(), 1, "its day's part written");
+    let parked: Vec<serde_json::Value> = mem.0.borrow().iter().filter(|(k, _)| k.starts_with("uncounted:")).map(|(_, v)| serde_json::from_str(v).unwrap()).collect();
+    assert!(parked.len() == 1 && parked[0]["hour"].is_null() && parked[0]["queue_usd"].as_f64().unwrap() > 0.0, "{parked:?}");
+    store.refuse.set("");
+    clock.0.set(clock.0.get() + 60_000);
+    block_on(plane.alarm()).unwrap();
+    assert_eq!(jobs(), 1, "the day's part not added again");
+    let q = day("qday:").unwrap();
+    assert!((q[j["queue"].as_str().unwrap()].as_f64().unwrap() - parked[0]["queue_usd"].as_f64().unwrap()).abs() < 1e-9, "{q}");
 }

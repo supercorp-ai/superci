@@ -835,6 +835,17 @@ impl Hour {
 }
 
 /// Where a day's totals are kept: by the day's number since the epoch, so they sort by time.
+/// What of a job's count its day's or queue's totals do not hold yet (see `Plane::count`): the day's part (`hour`)
+/// until it is written, then the queue's (`queue_usd`) until it is.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+struct Uncounted {
+    at_ms: u64,
+    #[serde(default)] place: String,
+    #[serde(default)] queue: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] hour: Option<Hour>,
+    #[serde(default)] queue_usd: f64,
+}
+
 pub fn day_key(day: u64) -> String { format!("day:{day:06}") }
 
 /// Where a day's spend by queue is kept: a record of its own beside the day's (`day_key`), which an older control plane
@@ -4990,34 +5001,67 @@ impl<'a> ControlPlane<'a> {
             || (self.config.routing.aws_budget.as_ref().is_some_and(|b| b.stop) && e.contains("explicit deny") && aws::refusal(e).is_some_and(|r| r.by == aws::By::Identity))
     }
 
-    /// Adds what a job's cost changed by (all of it when it is first counted) to its day's totals.
+    /// Adds what a job's cost changed by (all of it when it is first counted) to its day's totals, and its queue's.
+    /// The job's record already says it is counted: a total not written now is kept to be added (`park`), never lost.
     async fn count(&self, j: &Job, h: &Hour) -> Result<()> {
-        let (day, hour) = (j.at_ms / 86_400_000, (j.at_ms % 86_400_000 / 3_600_000) as usize);
-        let key = day_key(day);
-        let mut tries = 0;
-        loop {
-            if tries == 8 { return Err(format!("{key} kept changing while it was written")) }
-            tries += 1;
-            let was = self.store.get(&key).await?;
-            let mut d: Day = was.as_deref().and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
-            d.hours.resize(24, Hour::default());
-            // (An older control plane's waits kept as steps: the record shrinks on its first change.)
-            d.hours.iter_mut().for_each(Hour::settle);
-            d.hours[hour].add(h);
-            d.hours.iter_mut().for_each(Hour::list_for_older);
-            *d.spend.entry(place_of(j).to_string()).or_insert(0.0) += h.usd;
-            if self.store.swap_until(&key, was.as_deref(), crate::io::json(&d), Some((day + 1) * 86_400_000 + DAY_KEPT_MS)).await? { break }
+        let mut left = Uncounted { at_ms: j.at_ms, place: place_of(j).to_string(), queue: j.queue.clone(), hour: Some(h.clone()), queue_usd: h.usd };
+        let done = self.add_counted(&mut left).await;
+        if done.is_ok() { return Ok(()) }
+        // (Kept under a key of its own, written once: nothing else writes it, so it is not refused as the totals were.)
+        self.park(&left).await.map_err(|e| format!("{}; what it adds could not be kept either: {e}", done.unwrap_err()))
+    }
+
+    /// Adds what is left of a count to its day's totals, then to its queue's: each part taken off `left` once
+    /// written, so a part written is never added again when what failed after it is.
+    async fn add_counted(&self, left: &mut Uncounted) -> Result<()> {
+        let (day, hour) = (left.at_ms / 86_400_000, (left.at_ms % 86_400_000 / 3_600_000) as usize);
+        let until = Some((day + 1) * 86_400_000 + DAY_KEPT_MS);
+        if let Some(h) = left.hour.clone() {
+            let key = day_key(day);
+            let mut tries = 0;
+            loop {
+                if tries == 8 { return Err(format!("{key} kept changing while it was written")) }
+                tries += 1;
+                let was = self.store.get(&key).await?;
+                let mut d: Day = was.as_deref().and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
+                d.hours.resize(24, Hour::default());
+                // (An older control plane's waits kept as steps: the record shrinks on its first change.)
+                d.hours.iter_mut().for_each(Hour::settle);
+                d.hours[hour].add(&h);
+                d.hours.iter_mut().for_each(Hour::list_for_older);
+                *d.spend.entry(left.place.clone()).or_insert(0.0) += h.usd;
+                if self.store.swap_until(&key, was.as_deref(), crate::io::json(&d), until).await? { break }
+            }
+            left.hour = None;
         }
         // And by its queue.
-        if j.queue.is_empty() || h.usd == 0.0 { return Ok(()) }
+        if left.queue.is_empty() || left.queue_usd == 0.0 { return Ok(()) }
         let key = queue_day_key(day);
         for _ in 0..8 {
             let was = self.store.get(&key).await?;
             let mut q: std::collections::BTreeMap<String, f64> = was.as_deref().and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
-            *q.entry(j.queue.clone()).or_insert(0.0) += h.usd;
-            if self.store.swap_until(&key, was.as_deref(), crate::io::json(&q), Some((day + 1) * 86_400_000 + DAY_KEPT_MS)).await? { return Ok(()) }
+            *q.entry(left.queue.clone()).or_insert(0.0) += left.queue_usd;
+            if self.store.swap_until(&key, was.as_deref(), crate::io::json(&q), until).await? { left.queue_usd = 0.0; return Ok(()) }
         }
         Err(format!("{key} kept changing while it was written"))
+    }
+
+    /// What a count could not add yet, kept to be added by the next sweep (see `add_parked`): until its day's totals go.
+    async fn park(&self, left: &Uncounted) -> Result<()> {
+        let key = format!("uncounted:{:013}:{}", left.at_ms, crate::crypto::random_id(12));
+        self.store.put_until(&key, crate::io::json(left), left.at_ms / 86_400_000 * 86_400_000 + 86_400_000 + DAY_KEPT_MS).await
+    }
+
+    /// The counts kept as not added (see `park`), added, `budget` at a time: each let go once all of it is added, and
+    /// kept as what is still left when a part is not.
+    async fn add_parked(&self, budget: usize) -> Result<()> {
+        for (key, v) in self.store.list("uncounted:").await?.into_iter().take(budget) {
+            let Ok(mut left) = serde_json::from_str::<Uncounted>(&v) else { self.store.delete(&key).await?; continue };
+            let added = self.add_counted(&mut left).await;
+            if added.is_ok() { self.store.delete(&key).await? }
+            else { self.store.put_until(&key, crate::io::json(&left), left.at_ms / 86_400_000 * 86_400_000 + 86_400_000 + DAY_KEPT_MS).await? }
+        }
+        Ok(())
     }
 
     /// What a job's record is to carry before it is written: what of its cost its day's totals will hold, and what to
@@ -7509,6 +7553,8 @@ impl<'a> ControlPlane<'a> {
         let (mut active, mut waiting) = (0, 0);
         // The jobs still cared for, once the indexes are built from the jobs kept before them (a batch at a time).
         let _ = self.reindex(150).await;
+        // Counts that could not be added to their day's totals when their jobs were written, added now.
+        let _ = self.add_parked(50).await;
         // (And the runs of jobs counted before runs were, once the indexes are there.)
         if self.indexed().await {
             let _ = self.recount_runs(150).await;
