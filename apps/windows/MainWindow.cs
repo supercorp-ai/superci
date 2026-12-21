@@ -1,0 +1,490 @@
+// SuperCI for Windows' window: its pages (This PC, Recent jobs, Resources, Images & cache, Workspaces, General) drawn
+// from what the native library says, every two seconds; closing it leaves SuperCI in the tray.
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+using Microsoft.UI.Text;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.Windows.AppLifecycle;
+
+namespace SuperCI;
+
+public sealed partial class MainWindow : Window
+{
+    static readonly (string Tag, string Title, string Glyph)[] Pages =
+    [
+        ("this", "This PC", ""), ("recent", "Recent jobs", ""), ("resources", "Resources", ""),
+        ("images", "Images & cache", ""), ("workspaces", "Workspaces", ""), ("general", "General", ""),
+    ];
+
+    readonly NavigationView nav = new() { IsSettingsVisible = false, IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed, PaneDisplayMode = NavigationViewPaneDisplayMode.Left, OpenPaneLength = 220 };
+    readonly ScrollViewer page = new() { Padding = new Thickness(32, 24, 32, 32) };
+    readonly InfoBar said = new() { IsOpen = false, Margin = new Thickness(32, 8, 32, 0) };
+    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(2) };
+    readonly string? shots;
+    readonly Tray tray;
+    string shown = "this", drawn = "";
+    JsonObject view = new();
+    bool asking, quitting;
+
+    public MainWindow(string? shots)
+    {
+        this.shots = shots;
+        Title = "SuperCI";
+        SystemBackdrop = new MicaBackdrop();
+        AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "SuperCI.ico"));
+        AppWindow.Resize(new Windows.Graphics.SizeInt32(980, 700));
+        foreach (var (tag, title, glyph) in Pages) nav.MenuItems.Add(new NavigationViewItem { Content = title, Tag = tag, Icon = new FontIcon { Glyph = glyph } });
+        nav.SelectionChanged += (_, e) => { if (e.SelectedItem is NavigationViewItem i && i.Tag is string t) Show(t); };
+        var body = new Grid();
+        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        body.RowDefinitions.Add(new RowDefinition());
+        Grid.SetRow(page, 1);
+        body.Children.Add(said);
+        body.Children.Add(page);
+        nav.Content = body;
+        Content = nav;
+        // Closed: hidden, SuperCI stays in the tray.
+        AppWindow.Closing += (_, e) => { if (!quitting) { e.Cancel = true; AppWindow.Hide(); } };
+        tray = new Tray(ShowWindow, () => _ = Pause(), () => _ = Quit());
+        timer.Tick += async (_, _) => await Refresh();
+        nav.SelectedItem = nav.MenuItems[0];
+    }
+
+    public void ShowWindow()
+    {
+        AppWindow.Show();
+        Activate();
+    }
+
+    /// <summary>As the app opens: the host started (or taken on), then drawn every two seconds.</summary>
+    public async void Opened()
+    {
+        var a = await Native.CallAsync("opened");
+        if (a.Text("said") is { Length: > 0 } s) Say(s);
+        await Refresh();
+        timer.Start();
+        if (shots is not null) await Screenshots(shots);
+    }
+
+    /// <summary>Another start, or a link: shown, and a join link's pairing opened.</summary>
+    public void Activated(AppActivationArguments a)
+    {
+        ShowWindow();
+        if (Links.Of(a) is { } link) Open(link);
+    }
+
+    public async void Open(string link)
+    {
+        ShowWindow();
+        var plane = (await Native.CallAsync("link", new JsonObject { ["uri"] = link })).Text("plane");
+        if (plane.Length > 0) await Pair(plane);
+    }
+
+    void Say(string text, InfoBarSeverity severity = InfoBarSeverity.Warning)
+    {
+        said.Message = text;
+        said.Severity = severity;
+        said.IsOpen = text.Length > 0;
+    }
+
+    void Show(string tag)
+    {
+        shown = tag;
+        if (nav.SelectedItem is not NavigationViewItem { Tag: string t } || t != tag) nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>().First(i => (string)i.Tag == tag);
+        drawn = "";
+        _ = Draw();
+    }
+
+    async Task Refresh()
+    {
+        view = await Native.CallAsync("view");
+        var count = view.Number("count");
+        var state = view.Text("state");
+        var joined = view.Text("primary") is "pause" or "resume";
+        tray.Update(view.Text("look"), count > 0 ? $"{state} · {count} job{(count == 1 ? "" : "s")}" : state, view.Text("primary") == "resume", joined);
+        if (quitting && (await Native.CallAsync("tick")).Flag("quit")) { Exit(); return; }
+        await Draw();
+    }
+
+    /// <summary>The page shown, drawn again when what it shows changed (the live pages) or when shown again.</summary>
+    async Task Draw()
+    {
+        var key = shown switch { "this" or "recent" or "workspaces" => shown + view.ToJsonString(), _ => shown };
+        if (key == drawn) return;
+        drawn = key;
+        page.Content = shown switch
+        {
+            "this" => DrawThis(),
+            "recent" => DrawRecent(),
+            "resources" => await DrawResources(),
+            "images" => await DrawImages(),
+            "workspaces" => DrawWorkspaces(),
+            _ => await DrawGeneral(),
+        };
+    }
+
+    // MARK: pieces
+
+    static StackPanel Column(double spacing = 24) => new() { Spacing = spacing, MaxWidth = 760, HorizontalAlignment = HorizontalAlignment.Left };
+    static TextBlock Heading(string text) => new() { Text = text, Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"] };
+    static TextBlock Dim(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"] };
+
+    /// <summary>A group: its heading, and rows in a card.</summary>
+    static StackPanel Group(string title, IEnumerable<UIElement> rows, string? description = null)
+    {
+        var g = new StackPanel { Spacing = 8 };
+        if (title.Length > 0) g.Children.Add(Heading(title));
+        if (description is not null) g.Children.Add(Dim(description));
+        var card = new StackPanel { Spacing = 1 };
+        foreach (var r in rows) card.Children.Add(r);
+        g.Children.Add(new Border { Child = card, CornerRadius = new CornerRadius(8), Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"], BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"], BorderThickness = new Thickness(1) });
+        return g;
+    }
+
+    /// <summary>A row: its title, the line under it, and what sits at its end.</summary>
+    static Grid Row(string title, string detail, UIElement? end = null, UIElement? start = null)
+    {
+        var g = new Grid { Padding = new Thickness(16, 12, 16, 12), ColumnSpacing = 12, MinHeight = 56 };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition());
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        if (start is not null) { Grid.SetColumn((FrameworkElement)start, 0); ((FrameworkElement)start).VerticalAlignment = VerticalAlignment.Center; g.Children.Add(start); }
+        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        words.Children.Add(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+        if (detail.Length > 0) words.Children.Add(Dim(detail));
+        Grid.SetColumn(words, 1);
+        g.Children.Add(words);
+        if (end is not null) { Grid.SetColumn((FrameworkElement)end, 2); ((FrameworkElement)end).VerticalAlignment = VerticalAlignment.Center; g.Children.Add(end); }
+        return g;
+    }
+
+    static Button Action(string text, Func<Task> on, bool accent = false)
+    {
+        var b = new Button { Content = text };
+        if (accent) b.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        b.Click += async (_, _) => { b.IsEnabled = false; try { await on(); } finally { b.IsEnabled = true; } };
+        return b;
+    }
+
+    static Brush Tone(string tone) => (Brush)Application.Current.Resources[tone switch
+    {
+        "good" => "SystemFillColorSuccessBrush",
+        "warn" => "SystemFillColorCautionBrush",
+        _ => "TextFillColorSecondaryBrush",
+    }];
+
+    static void OpenPath(string path)
+    {
+        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch (Exception) { /* (Nothing to open it with: nothing happens.) */ }
+    }
+
+    // MARK: pages
+
+    UIElement DrawThis()
+    {
+        var c = Column();
+        var state = new TextBlock { Text = view.Text("state"), FontWeight = FontWeights.SemiBold, Foreground = Tone(view.Text("tone")) };
+        c.Children.Add(Group("", [Row(view.Text("computer"), view.Text("machine"), state, new FontIcon { Glyph = "", FontSize = 28 })]));
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        actions.Children.Add(view.Text("primary") switch
+        {
+            "pair" => Action("Pair this PC", () => Pair(""), accent: true),
+            "start" => Action("Start", Start, accent: true),
+            "keep-running" => Action("Keep Running", KeepRunning),
+            "resume" => Action("Resume", Pause),
+            _ => Action("Pause", Pause),
+        });
+        actions.Children.Add(Action("Recent jobs", () => { Show("recent"); return Task.CompletedTask; }));
+        c.Children.Add(actions);
+        if (view["pairing"] is JsonObject p)
+        {
+            var code = p.Text("code");
+            var copy = Action("Copy", () => { var d = new Windows.ApplicationModel.DataTransfer.DataPackage(); d.SetText(code); Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(d); return Task.CompletedTask; });
+            c.Children.Add(Group("Pairing", [Row(code, p.Text("hint"), copy)]));
+        }
+        var issues = view.Items("issues").Select(i =>
+        {
+            var fixes = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            foreach (var f in i.Items("fixes")) { var to = f.Text("page"); fixes.Children.Add(Action(f.Text("label"), () => { Show(to); return Task.CompletedTask; })); }
+            return (UIElement)Row(i.Text("title"), i.Text("detail"), fixes, new FontIcon { Glyph = "", Foreground = Tone("warn") });
+        }).ToList();
+        if (issues.Count > 0) c.Children.Add(Group("Needs a look", issues));
+        var jobs = view.Items("jobs").Select(j => (UIElement)Row(j.Text("title"), j.Text("detail"), null, new ProgressRing { IsActive = true, Width = 16, Height = 16 })).ToList();
+        if (jobs.Count == 0) jobs.Add(Row(view.Text("no_jobs"), ""));
+        c.Children.Add(Group("Active jobs", jobs));
+        var kept = view.Items("allocated").Select(r => (UIElement)Row(r.Text("title"), r.Text("detail"))).ToList();
+        if (kept.Count > 0) c.Children.Add(Group("Allocated", kept));
+        return c;
+    }
+
+    UIElement DrawRecent()
+    {
+        var c = Column();
+        var rows = view.Items("recent").Select(r =>
+        {
+            var (glyph, tone) = r.Text("outcome") switch { "passed" => ("", "good"), "failed" => ("", "warn"), "cancelled" => ("", "neutral"), _ => ("", "neutral") };
+            var ends = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            if (r.Text("run") is { Length: > 0 } run) ends.Children.Add(Action("Run", () => { OpenPath(run); return Task.CompletedTask; }));
+            var log = r.Text("log");
+            ends.Children.Add(Action("Log", () => { OpenPath(log); return Task.CompletedTask; }));
+            return (UIElement)Row(r.Text("name"), r.Text("detail"), ends, new FontIcon { Glyph = glyph, Foreground = Tone(tone) });
+        }).ToList();
+        if (rows.Count == 0) rows.Add(Row("No jobs yet", "Jobs this PC runs are listed here, with their logs."));
+        c.Children.Add(Group("Recent jobs", rows));
+        return c;
+    }
+
+    async Task<UIElement> DrawResources()
+    {
+        var a = await Native.CallAsync("settings");
+        var s = a["settings"]!.AsObject();
+        var m = a["machine"]!;
+        NumberBox Box(double value, double lo, double hi, Action<int> set)
+        {
+            var b = new NumberBox { Value = value, Minimum = lo, Maximum = Math.Max(lo, hi), SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline, SmallChange = 1, MinWidth = 140 };
+            b.ValueChanged += (_, e) => { if (!double.IsNaN(e.NewValue)) set((int)e.NewValue); };
+            return b;
+        }
+        var total = s["total"]!.AsObject();
+        var c = Column();
+        c.Children.Add(Group("For all jobs", [
+            Row("Cores", "", Box(total.Number("cpus"), 1, m.Number("cpus"), v => total["cpus"] = v)),
+            Row("Memory", "GB", Box(total.Number("memory_gb"), 2, m.Number("memory_gb"), v => total["memory_gb"] = v)),
+            Row("Disk", "GB for job disks", Box(s.Number("total_disk_gb"), 14, 16000, v => s["total_disk_gb"] = v)),
+            Row("Jobs at once", "", Box(s.Number("jobs"), 1, 16, v => s["jobs"] = v)),
+        ], $"This PC has {m.Number("cpus")} cores and {m.Number("memory_gb")} GB of memory."));
+        c.Children.Add(Group("Each job, at most", [
+            Row("Cores", "", Box(s.Number("cpus"), 1, m.Number("cpus"), v => s["cpus"] = v)),
+            Row("Memory", "GB", Box(s.Number("memory_gb"), 2, m.Number("memory_gb"), v => s["memory_gb"] = v)),
+            Row("Disk", "GB", Box(s.Number("disk_gb"), 14, 1000, v => s["disk_gb"] = v)),
+        ], "Jobs get GitHub's sizes: 4 cores and 16 GB for a public repository, 2 and 8 for a private one."));
+        c.Children.Add(SaveButton(s));
+        return c;
+    }
+
+    async Task<UIElement> DrawImages()
+    {
+        var s = (await Native.CallAsync("settings"))["settings"]!.AsObject();
+        var image = new ComboBox { ItemsSource = new[] { "Full", "Slim" }, SelectedIndex = s.Flag("slim") ? 1 : 0, MinWidth = 160 };
+        image.SelectionChanged += (_, _) => s["slim"] = image.SelectedIndex == 1;
+        int[] sizes = [0, 10, 25, 50, 100, 250];
+        var cache = new ComboBox { ItemsSource = new[] { "Automatic", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB" }, SelectedIndex = Math.Max(0, Array.IndexOf(sizes, s.Number("cache_gb"))), MinWidth = 160 };
+        cache.SelectionChanged += (_, _) => s["cache_gb"] = sizes[Math.Max(0, cache.SelectedIndex)];
+        var c = Column();
+        c.Children.Add(Group("Job image", [
+            Row("Image", "Full has GitHub's tools; Slim is smaller and quicker to get.", image),
+            Row("Cache", "Automatic uses up to half the free disk, leaving at least 30 GB free.", cache),
+        ]));
+        c.Children.Add(SaveButton(s));
+        return c;
+    }
+
+    Button SaveButton(JsonObject s)
+    {
+        var b = Action("Save", async () =>
+        {
+            var a = await Native.CallAsync("save", new JsonObject { ["settings"] = s.DeepClone() });
+            if (a.Text("error") is { Length: > 0 } e) Say(e);
+            else if (!a.Flag("ok")) Say(a.Text("said"));
+            else Say("Saved.", InfoBarSeverity.Success);
+            drawn = "";
+            await Draw();
+        }, accent: true);
+        b.HorizontalAlignment = HorizontalAlignment.Right;
+        return b;
+    }
+
+    UIElement DrawWorkspaces()
+    {
+        var c = Column();
+        var cis = view.Items("cis").Select(ci => (UIElement)Row(ci.Text("plane"), $"{ci.Text("runner")} · {ci.Text("state")}")).ToList();
+        if (cis.Count == 0) cis.Add(Row("Not paired", "Pair this PC with your CI to take its jobs."));
+        c.Children.Add(Group("Workspaces", cis));
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        actions.Children.Add(Action(view.Items("cis").Any() ? "Pair with another workspace" : "Pair this PC", () => Pair(""), accent: !view.Items("cis").Any()));
+        if (view.Items("cis").Any()) actions.Children.Add(Action(view.Items("cis").Count() > 1 ? "Leave all workspaces…" : "Leave workspace…", Leave));
+        c.Children.Add(actions);
+        return c;
+    }
+
+    async Task<UIElement> DrawGeneral()
+    {
+        var about = await Native.CallAsync("about");
+        var c = Column();
+        var rows = new List<UIElement> { Row(about.Text("versions"), "SuperCI Host updates itself with your control plane.") };
+        if (about.Text("update") is { Length: > 0 } n) rows.Add(Row($"SuperCI {n} is out", "Download it from the release.", Action("Download", () => { OpenPath("https://github.com/supercorp-ai/superci/releases/latest"); return Task.CompletedTask; })));
+        var login = new ToggleSwitch { IsOn = Startup.On, OnContent = "", OffContent = "" };
+        login.Toggled += (_, _) => { try { Startup.Set(login.IsOn); } catch (Exception e) { Say(e.Message); } };
+        rows.Add(Row("Open at sign-in", "SuperCI runs jobs while it is open.", login));
+        var log = about.Text("log");
+        rows.Add(Row("Host log", log, Action("Open", () => { OpenPath(log); return Task.CompletedTask; })));
+        c.Children.Add(Group("SuperCI", rows));
+        c.Children.Add(Action("Quit SuperCI", Quit));
+        return c;
+    }
+
+    // MARK: what the buttons do
+
+    async Task Start()
+    {
+        var a = await Native.CallAsync("start");
+        if (!a.Flag("ok")) Say(a.Text("said"));
+        await Refresh();
+    }
+
+    async Task Pause()
+    {
+        var a = await Native.CallAsync("pause");
+        if (a.Text("error") is { Length: > 0 } e) Say(e);
+        await Refresh();
+    }
+
+    async Task KeepRunning()
+    {
+        quitting = false;
+        await Native.CallAsync("keep_running");
+        await Refresh();
+    }
+
+    async Task Quit()
+    {
+        if (asking) return;
+        var a = await Native.CallAsync("quit");
+        if (a.Flag("quit")) { Exit(); return; }
+        if (a["ask"] is not JsonObject ask) return;
+        ShowWindow();
+        var buttons = ask["buttons"]!.AsArray().Select(b => b!.GetValue<string>()).ToArray();
+        var d = new ContentDialog { XamlRoot = Content.XamlRoot, Title = ask.Text("title"), Content = new TextBlock { Text = ask.Text("detail"), TextWrapping = TextWrapping.Wrap }, PrimaryButtonText = buttons[0], SecondaryButtonText = buttons[1], CloseButtonText = buttons[2], DefaultButton = ContentDialogButton.Primary };
+        asking = true;
+        var r = await d.ShowAsync();
+        asking = false;
+        if (r == ContentDialogResult.Primary) { await Native.CallAsync("wait_to_quit"); quitting = true; await Refresh(); }
+        else if (r == ContentDialogResult.Secondary) { await Native.CallAsync("stop_and_quit"); Exit(); }
+    }
+
+    void Exit()
+    {
+        quitting = true;
+        timer.Stop();
+        tray.Dispose();
+        Close();
+        Application.Current.Exit();
+    }
+
+    async Task Leave()
+    {
+        var many = view.Items("cis").Count() > 1;
+        var d = new ContentDialog { XamlRoot = Content.XamlRoot, Title = many ? "Leave every workspace?" : "Leave this workspace?", Content = "Its jobs stop and this PC's key, images and caches are removed.", PrimaryButtonText = "Leave", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close };
+        if (await d.ShowAsync() != ContentDialogResult.Primary) return;
+        var a = await Native.CallAsync("leave");
+        Say(a.Flag("ok") ? "This PC left. Its images and caches were removed." : a.Text("said"), a.Flag("ok") ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
+        await Refresh();
+    }
+
+    /// <summary>Pairing: the control plane's address (a superci://join link fills it) and this PC's name; then the code
+    /// to approve, until it is approved, refused, cancelled or expires.</summary>
+    async Task Pair(string plane)
+    {
+        if (asking) return;
+        var address = new TextBox { Header = "Control plane address", Text = plane, PlaceholderText = "https://" };
+        var name = new TextBox { Header = "Computer name", Text = Environment.MachineName };
+        var why = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Tone("warn") };
+        var form = new StackPanel { Spacing = 12, MinWidth = 380 };
+        form.Children.Add(Dim("Check the details from your dashboard."));
+        form.Children.Add(address);
+        form.Children.Add(name);
+        form.Children.Add(why);
+        var d = new ContentDialog { XamlRoot = Content.XamlRoot, Title = "Pair this PC", Content = form, PrimaryButtonText = "Get pairing code", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary };
+        void Check() => d.IsPrimaryButtonEnabled = address.Text.Trim().StartsWith("https://", StringComparison.Ordinal);
+        address.TextChanged += (_, _) => Check();
+        Check();
+        var waiting = false;
+        d.PrimaryButtonClick += async (_, e) =>
+        {
+            if (waiting) { e.Cancel = true; return; }
+            e.Cancel = true;
+            var deferral = e.GetDeferral();
+            var a = await Native.CallAsync("pair", new JsonObject { ["plane"] = address.Text.Trim(), ["name"] = name.Text.Trim() });
+            deferral.Complete();
+            if (!a.Flag("ok")) { why.Text = a.Text("said"); return; }
+            waiting = true;
+            Waiting(d);
+        };
+        asking = true;
+        var r = await d.ShowAsync();
+        asking = false;
+        if (r != ContentDialogResult.Primary) await Native.CallAsync("cancel_pair");
+        await Refresh();
+    }
+
+    /// <summary>The code to approve and the time it has left, until the join ends: then served (or why not).</summary>
+    void Waiting(ContentDialog d)
+    {
+        var code = new TextBlock { Text = "…", FontSize = 32, FontFamily = new FontFamily("Cascadia Mono, Consolas"), HorizontalAlignment = HorizontalAlignment.Center, IsTextSelectionEnabled = true };
+        var left = new TextBlock { Text = "Waiting for approval", HorizontalAlignment = HorizontalAlignment.Center, Foreground = Tone("neutral") };
+        var why = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Tone("warn") };
+        var body = new StackPanel { Spacing = 12, MinWidth = 380 };
+        body.Children.Add(Dim("Providers → Your computers, or superci hosts approve."));
+        body.Children.Add(code);
+        body.Children.Add(left);
+        body.Children.Add(why);
+        d.Title = "Approve on your dashboard";
+        d.Content = body;
+        d.IsPrimaryButtonEnabled = false;
+        var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        t.Tick += async (_, _) =>
+        {
+            var p = await Native.CallAsync("pairing");
+            switch (p.Text("state"))
+            {
+                case "waiting":
+                    code.Text = p.Text("code");
+                    var s = p.Number("left_s");
+                    left.Text = $"Waiting for approval · expires in {s / 60}:{s % 60:00}";
+                    break;
+                case "paired": t.Stop(); d.Hide(); Say("This PC is paired.", InfoBarSeverity.Success); break;
+                default: t.Stop(); why.Text = p.Text("said") is { Length: > 0 } w ? w : "Not paired."; break;
+            }
+        };
+        d.Closed += (_, _) => t.Stop();
+        t.Start();
+    }
+
+    // MARK: screenshots
+
+    /// <summary>`--screenshots=DIR`: each page drawn and kept as a PNG there, then the app quits (its CI's look at it).</summary>
+    async Task Screenshots(string dir)
+    {
+        Directory.CreateDirectory(dir);
+        foreach (var (tag, _, _) in Pages)
+        {
+            Show(tag);
+            await Task.Delay(1500);
+            var r = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+            await r.RenderAsync(nav);
+            var pixels = await r.GetPixelsAsync();
+            using var file = File.Create(Path.Combine(dir, $"{tag}.png"));
+            using var stream = file.AsRandomAccessStream();
+            var e = await Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, stream);
+            e.SetPixelData(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied, (uint)r.PixelWidth, (uint)r.PixelHeight, 96, 96, System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.ToArray(pixels));
+            await e.FlushAsync();
+        }
+        Exit();
+    }
+}
+
+/// <summary>Opening at sign-in: the person's Run key, opening it in the tray.</summary>
+static class Startup
+{
+    const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    public static bool On => Microsoft.Win32.Registry.CurrentUser.OpenSubKey(Key)?.GetValue("SuperCI") is string;
+    public static void Set(bool on)
+    {
+        using var k = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(Key);
+        if (on) k.SetValue("SuperCI", $"\"{Environment.ProcessPath}\" --background");
+        else k.DeleteValue("SuperCI", throwOnMissingValue: false);
+    }
+}

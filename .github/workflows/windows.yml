@@ -1,7 +1,7 @@
 name: Windows
 # SuperCI on a Windows computer, on GitHub's Windows runner: superci-host's job VMs end to end (OpenVMM on the Windows
 # Hypervisor Platform, built from its pinned source; the VM's programs built on Linux), superci-net's and the app
-# model's tests, and the host's lint for Windows.
+# model's tests, and the host's lint for Windows; SuperCI for Windows (the app) built as it ships, its pages drawn.
 on:
   workflow_dispatch:
   push:
@@ -12,6 +12,7 @@ on:
       - crates/net/**
       - crates/vm-init/**
       - crates/app-model/**
+      - apps/windows/**
       - .github/workflows/windows.yml
       - Cargo.lock
 permissions:
@@ -122,3 +123,46 @@ jobs:
           $env:SUPERCI_OPENVMM = (Resolve-Path openvmm\openvmm.exe).Path
           cargo test -p superci-host --test windows -- --nocapture
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  # SuperCI for Windows: its native library and its window (WinUI 3, Native AOT), built as they ship; each page drawn
+  # for a PC that runs jobs (a stand-in host), kept as pictures.
+  windows-app:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-app
+          workspaces: apps/windows/native
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Its native library
+        run: |
+          cargo clippy --locked --manifest-path apps/windows/native/Cargo.toml -- -D warnings
+          cargo build --locked --release --manifest-path apps/windows/native/Cargo.toml
+      - name: The app
+        run: dotnet publish apps/windows/SuperCI.csproj -c Release -r win-x64 -p:Platform=x64 -o out
+      - name: Its pages
+        shell: pwsh
+        run: |
+          Copy-Item apps/windows/native/target/release/superci_native.dll out/
+          $home_ = Join-Path $env:RUNNER_TEMP superci
+          & apps/windows/fixtures/pages.ps1 -SuperCI $home_
+          $env:SUPERCI_HOME = $home_
+          $env:SUPERCI_HOST_PROGRAM = (Resolve-Path apps/windows/fixtures/superci-host.cmd).Path
+          $p = Start-Process out/SuperCI.exe -ArgumentList "--screenshots=$pwd\snaps" -PassThru
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "SuperCI did not draw its pages in two minutes" }
+          Get-ChildItem snaps
+          foreach ($page in "this", "recent", "resources", "images", "workspaces", "general") { if (-not (Test-Path "snaps/$page.png")) { throw "no picture of $page" } }
+          Get-ChildItem out | Measure-Object -Property Length -Sum | ForEach-Object { "The app: {0:N1} MB" -f ($_.Sum / 1MB) }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-app-pages
+          path: snaps
+          if-no-files-found: ignore

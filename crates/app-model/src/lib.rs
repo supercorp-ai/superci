@@ -308,6 +308,19 @@ impl Settings {
     }
 }
 
+/// superci://join?plane=https://… (the dashboard's "Add a computer"): its control plane, its %-escapes read.
+pub fn join_link(uri: &str) -> Option<String> {
+    let q = uri.trim().strip_prefix("superci://join?")?;
+    let v = q.split('&').find_map(|kv| kv.strip_prefix("plane="))?;
+    let b = v.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        let hex = b.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
+        match (b[i], hex) { (b'%', Some(c)) => { out.push(c); i += 3 } (c, _) => { out.push(c); i += 1 } }
+    }
+    Some(String::from_utf8_lossy(&out).into_owned()).filter(|p| !p.is_empty())
+}
+
 /// A page of the app's window, by its name (MainWindow.swift's `Page`; "This Mac" is this computer's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Page { ThisComputer, Recent, Resources, Images, Workspaces, General }

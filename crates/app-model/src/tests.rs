@@ -699,6 +699,8 @@ fn the_windows_app_asks_its_native_library_in_json_and_the_host_follows() {
     // Unknown calls and text that is not JSON are said.
     assert_eq!(call(&a, json!({ "op": "fly" })), json!({ "error": "no such call: \"fly\"" }));
     assert!(a.call("{").contains("\"error\":\"not JSON"));
+    assert_eq!(call(&a, json!({ "op": "link", "uri": "superci://join?plane=https%3A%2F%2Fci.example" })), json!({ "plane": "https://ci.example" }));
+    assert_eq!(call(&a, json!({ "op": "link" })), json!({ "plane": null }));
     // Leaving: every CI.
     assert_eq!(call(&a, json!({ "op": "leave" })), json!({ "ok": true, "said": "This computer is out of the CI." }));
     assert!(!folder.join("host.json").exists());
@@ -826,4 +828,16 @@ fn the_app_runs_its_own_copy_of_the_host_it_brings_and_finds_its_folders_as_wind
     let c = api::App::windows(|_| None, &dir.join("nowhere"), "box", Resources { cpus: 2, memory_gb: 4 }, "0.27.0");
     assert_eq!(c.host.run(&["service", "retrieve"]), (false, "superci-host is missing from this app.".into()));
     assert_eq!(c.host.join("https://x", "").unwrap_err().to_string(), "superci-host is missing from this app.");
+}
+
+#[test]
+fn join_links_name_their_control_plane() {
+    assert_eq!(join_link("superci://join?plane=https%3A%2F%2Fp.example.com").as_deref(), Some("https://p.example.com"));
+    assert_eq!(join_link(" superci://join?x=1&plane=https://q ").as_deref(), Some("https://q"));
+    assert_eq!(join_link("superci://join?plane=a%2"), Some("a%2".into()));
+    assert_eq!(join_link("superci://join?plane=a%zz%41"), Some("a%zzA".into()));
+    assert_eq!(join_link("superci://join?plane=%E2%86%92"), Some("→".into()));
+    assert_eq!(join_link("superci://join?plane="), None);
+    assert_eq!(join_link("superci://other?plane=https://q"), None);
+    assert_eq!(join_link("superci://join?x=1"), None);
 }

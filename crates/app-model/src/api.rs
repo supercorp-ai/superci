@@ -19,6 +19,7 @@
 //! | `cancel_pair`   |                                        | `{}`                                                |
 //! | `leave`         |                                        | `ok`, `said`                                        |
 //! | `about`         |                                        | `versions`, `update`, `log`                         |
+//! | `link`          | `uri`: a superci:// link               | `plane`: the control plane it names, if any         |
 use crate::host::Host;
 use crate::lifecycle::{self, Quit};
 use crate::recent::RecentJob;
@@ -121,6 +122,7 @@ impl App {
             "pairing" => self.pairing(),
             "cancel_pair" => { self.cancel_pair(); json!({}) }
             "leave" => done(self.host.leave()),
+            "link" => json!({ "plane": crate::join_link(&text("uri")) }),
             "about" => {
                 let (status, fresh) = self.host.folder().status(now_ms());
                 let host_v = status.filter(|_| fresh).and_then(|s| s.version);
