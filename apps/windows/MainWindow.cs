@@ -147,8 +147,8 @@ public sealed partial class MainWindow : Window
     // MARK: pieces
 
     static StackPanel Column(double spacing = 24) => new() { Spacing = spacing, MaxWidth = 760, HorizontalAlignment = HorizontalAlignment.Left };
-    static TextBlock Heading(string text) => new() { Text = text, Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"] };
-    static TextBlock Dim(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"] };
+    static TextBlock Heading(string text) => new() { Text = text, Style = Resource<Style>("SubtitleTextBlockStyle") };
+    static TextBlock Dim(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, Foreground = Resource<Brush>("TextFillColorSecondaryBrush") };
 
     /// <summary>A group: its heading, and rows in a card.</summary>
     static StackPanel Group(string title, IEnumerable<UIElement> rows, string? description = null)
@@ -158,7 +158,7 @@ public sealed partial class MainWindow : Window
         if (description is not null) g.Children.Add(Dim(description));
         var card = new StackPanel { Spacing = 1 };
         foreach (var r in rows) card.Children.Add(r);
-        g.Children.Add(new Border { Child = card, CornerRadius = new CornerRadius(8), Background = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"], BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"], BorderThickness = new Thickness(1) });
+        g.Children.Add(new Border { Child = card, CornerRadius = new CornerRadius(8), Background = Resource<Brush>("CardBackgroundFillColorDefaultBrush"), BorderBrush = Resource<Brush>("CardStrokeColorDefaultBrush"), BorderThickness = new Thickness(1) });
         return g;
     }
 
@@ -182,17 +182,25 @@ public sealed partial class MainWindow : Window
     static Button Action(string text, Func<Task> on, bool accent = false)
     {
         var b = new Button { Content = text };
-        if (accent) b.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        if (accent) b.Style = Resource<Style>("AccentButtonStyle");
         b.Click += async (_, _) => { b.IsEnabled = false; try { await on(); } finally { b.IsEnabled = true; } };
         return b;
     }
 
-    static Brush Tone(string tone) => (Brush)Application.Current.Resources[tone switch
+    static Brush Tone(string tone) => Resource<Brush>(tone switch
     {
         "good" => "SystemFillColorSuccessBrush",
         "warn" => "SystemFillColorCautionBrush",
         _ => "TextFillColorSecondaryBrush",
-    }];
+    });
+
+    /// <summary>One of the app's resources (WinUI's theme brushes and styles), as this type. (Compiled ahead of time,
+    /// a resource comes back as a WinRT object a plain cast refuses: it is asked for the type instead.)</summary>
+    static T Resource<T>(string key) where T : class => Application.Current.Resources[key] switch
+    {
+        T t => t,
+        var o => WinRT.CastExtensions.As<T>(o),
+    };
 
     static void OpenPath(string path)
     {
