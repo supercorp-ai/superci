@@ -425,7 +425,10 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
         .args(["-c", &format!("console=ttyS0 quiet panic=-1 superci.link=vsock:{LINK_PORT}")])
         .args(["-m", &format!("{}MB", boot.memory_mb), "-p", &boot.cpus.to_string(), "--hv"])
         .args(["--vmbus-vsock-path", &vsock.to_string_lossy()])
-        .args(["--com1", &format!("file={}", console.display())]);
+        .args(["--com1", &format!("file={}", console.display())])
+        // (One process per VM, no worker of its own: the process the host keeps, its job object and its memory are the
+        // VM's whole.)
+        .arg("--single-process");
     // (SCSI disks, in their order: LUN 0, 1, … are sda, sdb, … in the guest.)
     for d in &disks { vm.args(["--disk", d]); }
     // (What it says, in a file, read as it is written: once it says the guest halted it has ended, though it waits on.)

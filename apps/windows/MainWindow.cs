@@ -33,7 +33,8 @@ public sealed partial class MainWindow : Window
     {
         this.shots = shots;
         Title = "SuperCI";
-        SystemBackdrop = new MicaBackdrop();
+        // (Mica where Windows has it: not on every edition, Windows Server's among them.)
+        if (Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported()) SystemBackdrop = new MicaBackdrop();
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "SuperCI.ico"));
         AppWindow.Resize(new Windows.Graphics.SizeInt32(980, 700));
         // (The first page selected as it is made: a NavigationView told its selection before its items are realized
@@ -63,7 +64,9 @@ public sealed partial class MainWindow : Window
     /// <summary>As the app opens: the host started (or taken on), then drawn every two seconds.</summary>
     public async void Opened()
     {
+        Program.Said("opening");
         var a = await Native.CallAsync("opened");
+        Program.Said("opened");
         if (a.Text("said") is { Length: > 0 } s) Say(s);
         await Refresh();
         timer.Start();
@@ -121,15 +124,24 @@ public sealed partial class MainWindow : Window
         var key = shown switch { "this" or "recent" or "workspaces" => shown + view.ToJsonString(), _ => shown };
         if (key == drawn) return;
         drawn = key;
-        page.Content = shown switch
+        // (A page that cannot be drawn says why in its place, and in the app's log: the app goes on.)
+        try
         {
-            "this" => DrawThis(),
-            "recent" => DrawRecent(),
-            "resources" => await DrawResources(),
-            "images" => await DrawImages(),
-            "workspaces" => DrawWorkspaces(),
-            _ => await DrawGeneral(),
-        };
+            page.Content = shown switch
+            {
+                "this" => DrawThis(),
+                "recent" => DrawRecent(),
+                "resources" => await DrawResources(),
+                "images" => await DrawImages(),
+                "workspaces" => DrawWorkspaces(),
+                _ => await DrawGeneral(),
+            };
+        }
+        catch (Exception e)
+        {
+            Program.Said($"page {shown} not drawn: {e}");
+            page.Content = new TextBlock { Text = $"This page could not be drawn: {e.Message}", TextWrapping = TextWrapping.Wrap };
+        }
     }
 
     // MARK: pieces
@@ -469,6 +481,7 @@ public sealed partial class MainWindow : Window
         {
             Show(tag);
             await Task.Delay(1500);
+            Program.Said($"picture of {tag}");
             var r = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
             await r.RenderAsync(nav);
             var pixels = await r.GetPixelsAsync();

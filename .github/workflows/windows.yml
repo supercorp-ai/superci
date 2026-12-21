@@ -165,8 +165,8 @@ jobs:
             "SuperCI ended with $($p.ExitCode)"
             if (Test-Path $log) { Get-Content $log }
             # (Windows writes a crash's event a few seconds after it.)
-          Start-Sleep -Seconds 8
-          Get-WinEvent -FilterHashtable @{ LogName = "Application"; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in "Application Error", ".NET Runtime", "Windows Error Reporting" } | Format-List TimeCreated, ProviderName, Message
+            Start-Sleep -Seconds 8
+            Get-WinEvent -FilterHashtable @{ LogName = "Application"; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in "Application Error", ".NET Runtime", "Windows Error Reporting" } | Format-List TimeCreated, ProviderName, Message
             throw "SuperCI did not draw its pages"
           }
           Get-ChildItem snaps

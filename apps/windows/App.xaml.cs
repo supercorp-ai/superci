@@ -51,18 +51,22 @@ public partial class App : Application
         this.args = args;
         InitializeComponent();
         UnhandledException += (_, e) => Program.Said($"stopped: {e.Exception}");
+        DebugSettings.XamlResourceReferenceFailed += (_, e) => Program.Said($"a resource not found: {e.Message}");
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs e)
     {
         Links.Register();
         var shots = args.FirstOrDefault(a => a.StartsWith("--screenshots=", StringComparison.Ordinal))?["--screenshots=".Length..];
+        Program.Said($"started {string.Join(' ', args)}");
         window = new MainWindow(shots);
+        Program.Said("its window made");
         AppInstance.GetCurrent().Activated += (_, a) => window.DispatcherQueue.TryEnqueue(() => window.Reactivated(a));
         var first = AppInstance.GetCurrent().GetActivatedEventArgs();
         var link = Links.Of(first) ?? args.FirstOrDefault(a => a.StartsWith("superci:", StringComparison.OrdinalIgnoreCase));
         if (link is not null) window.Open(link);
         else if (shots is not null || !args.Contains("--background")) window.ShowWindow();
+        Program.Said("shown");
         window.Opened();
     }
 }
