@@ -6,6 +6,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+pub mod api;
+pub mod host;
 pub mod lifecycle;
 pub mod recent;
 pub mod standing;
@@ -184,7 +186,7 @@ impl Folder {
 }
 
 /// What this computer gives jobs: superci-host serve's flags, kept in the app's settings (Host.swift's `Settings`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     pub jobs: u32,
     pub cpus: u32,

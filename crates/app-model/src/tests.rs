@@ -603,3 +603,227 @@ fn pages_tones_and_looks_have_one_name_each() {
     // (Each look's name is its icon's.)
     for l in [Look::Out, Look::Joining, Look::Idle, Look::Running, Look::Paused, Look::Attention] { assert_eq!(l.icon(), format!("dev.superci.SuperCI-{}-symbolic", look_name(l))) }
 }
+
+/// A stand-in superci-host: says what it was asked in `asked`, and answers as the real one does; `join` writes its code,
+/// waits `join_s` and joins (or is refused, with `refuse` in its folder).
+#[cfg(unix)]
+fn stand_in(dir: &Path, folder: &Path, version: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join("superci-host");
+    let (d, f) = (dir.display(), folder.display());
+    std::fs::write(&p, format!(r#"#!/bin/sh
+echo "$*" >> "{d}/asked"
+case "$1" in
+  --version) echo "superci-host {version}";;
+  service) case "$2" in
+    retrieve) cat "{d}/service.json" 2>/dev/null || echo '{{"service":false,"by_app":false}}';;
+    create) [ -f "{d}/no-serve" ] && {{ echo "no room"; exit 1; }}; echo '{{"service":true,"by_app":true}}' > "{d}/service.json"; echo Serving;;
+    delete) rm -f "{d}/service.json"; echo Stopped;;
+  esac;;
+  delete) rm -f "{f}/host.json"; echo "This computer is out of the CI.";;
+  join) printf '{{"state":"joining","plane":"https://ci.example","code":"WXYZ-1234","at_ms":%s000}}' "$(date +%s)" > "{f}/joining.json"
+        sleep "$(cat "{d}/join_s" 2>/dev/null || echo 0)"
+        [ -f "{d}/refuse" ] && {{ echo "Asking..."; echo "The control plane refused: expired."; exit 1; }}
+        rm -f "{f}/joining.json"; echo '{{"joins":[]}}' > "{f}/host.json";;
+esac
+"#)).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+#[cfg(unix)]
+fn app(name: &str) -> (api::App, std::path::PathBuf, std::path::PathBuf) {
+    let dir = temp(name);
+    let superci = dir.join("superci");
+    let folder = superci.join("host");
+    std::fs::create_dir_all(&folder).unwrap();
+    let program = stand_in(&dir, &folder, "0.27.0");
+    let host = host::Host { superci, kept_file: dir.join("config/app.json"), bundled: None, given: Some(program), mac: false };
+    (api::App::new(host, "build-box", Resources { cpus: 8, memory_gb: 32 }, "0.27.0"), dir, folder)
+}
+
+#[cfg(unix)]
+fn call(a: &api::App, req: serde_json::Value) -> serde_json::Value { serde_json::from_str(&a.call(&req.to_string())).unwrap() }
+
+#[cfg(unix)]
+fn asked(dir: &Path) -> String { std::fs::read_to_string(dir.join("asked")).unwrap_or_default() }
+
+#[cfg(unix)]
+fn serving(folder: &Path, running: &str) {
+    std::fs::write(folder.join("status.json"), format!(r#"{{"state":"on","at_ms":{},"version":"0.27.0","running":{running}}}"#, api::now_ms())).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_windows_app_asks_its_native_library_in_json_and_the_host_follows() {
+    use serde_json::json;
+    let (a, dir, folder) = app("api");
+    // Not paired: nothing started as it opens; its pages say so.
+    assert_eq!(call(&a, json!({ "op": "opened" })), json!({ "said": null }));
+    assert!(!asked(&dir).contains("service create"));
+    let v = call(&a, json!({ "op": "view" }));
+    assert_eq!((v["state"].as_str(), v["primary"].as_str(), v["computer"].as_str()), (Some("Not paired"), Some("pair"), Some("build-box")));
+    // Joined, no service: started as it opens, as the app's, with the settings kept.
+    std::fs::write(folder.join("host.json"), "{}").unwrap();
+    assert_eq!(call(&a, json!({ "op": "opened" })), json!({ "said": null }));
+    let said = asked(&dir);
+    assert!(said.contains("service create --github-sizing=true") && said.contains("--by-app") && !said.contains("--macos-jobs"), "{said}");
+    assert_eq!(a.host.kept().adopted, Some(true));
+    // Settings: as kept, within the computer; saved and served; refused when they don't fit.
+    let s = call(&a, json!({ "op": "settings" }));
+    assert_eq!(s["machine"], json!({ "cpus": 8, "memory_gb": 32 }));
+    assert_eq!((s["settings"]["total"]["cpus"].as_u64(), s["settings"]["jobs"].as_u64()), (Some(4), Some(2)));
+    let mut changed = s["settings"].clone();
+    changed["jobs"] = json!(3);
+    assert_eq!(call(&a, json!({ "op": "save", "settings": changed })), json!({ "ok": true, "said": "Serving" }));
+    assert_eq!(a.host.kept().jobs, Some(3));
+    assert!(asked(&dir).contains("--shared-jobs=3"));
+    changed["cpus"] = json!(99);
+    let no = call(&a, json!({ "op": "save", "settings": changed }));
+    assert_eq!(no["ok"], false);
+    assert!(no["said"].as_str().unwrap().starts_with("Each job's cores"));
+    assert!(call(&a, json!({ "op": "save", "settings": { "jobs": 1 } }))["error"].as_str().unwrap().starts_with("settings: "));
+    // Start, pause and resume.
+    std::fs::write(dir.join("no-serve"), "").unwrap();
+    assert_eq!(call(&a, json!({ "op": "start" })), json!({ "ok": false, "said": "no room" }));
+    std::fs::remove_file(dir.join("no-serve")).unwrap();
+    assert_eq!(call(&a, json!({ "op": "start" })), json!({ "ok": true, "said": "Serving" }));
+    assert_eq!(call(&a, json!({ "op": "pause" })), json!({ "paused": true }));
+    assert!(folder.join("paused").exists());
+    assert_eq!(call(&a, json!({ "op": "pause" })), json!({ "paused": false }));
+    // About: both versions, the host's log.
+    serving(&folder, "[]");
+    let about = call(&a, json!({ "op": "about" }));
+    assert_eq!(about["versions"], versions(Some("0.27.0"), Some("0.27.0")));
+    assert_eq!((about["update"].clone(), about["log"].as_str().unwrap().ends_with("host.log")), (json!(null), true));
+    // Unknown calls and text that is not JSON are said.
+    assert_eq!(call(&a, json!({ "op": "fly" })), json!({ "error": "no such call: \"fly\"" }));
+    assert!(a.call("{").contains("\"error\":\"not JSON"));
+    // Leaving: every CI.
+    assert_eq!(call(&a, json!({ "op": "leave" })), json!({ "ok": true, "said": "This computer is out of the CI." }));
+    assert!(!folder.join("host.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn quitting_with_jobs_running_asks_then_waits_for_them_or_stops_them() {
+    use serde_json::json;
+    let (a, dir, folder) = app("api-quit");
+    std::fs::write(folder.join("host.json"), "{}").unwrap();
+    std::fs::write(dir.join("service.json"), r#"{"service":true,"by_app":true}"#).unwrap();
+    serving(&folder, r#"[{"name":"j1","os":"linux","cpu":2,"memory_mb":8192},{"name":"j2","os":"linux","cpu":2,"memory_mb":8192}]"#);
+    let q = call(&a, json!({ "op": "quit" }));
+    assert_eq!(q["ask"]["title"], "2 jobs are running on this computer");
+    assert_eq!(q["ask"]["buttons"], json!(["Quit When Finished", "Stop Jobs and Quit", "Cancel"]));
+    // Waits: paused for quitting only; quits once no job runs, its service stopped and the pause taken back.
+    assert_eq!(call(&a, json!({ "op": "wait_to_quit" })), json!({}));
+    assert!(a.quitting() && folder.join("paused").exists() && a.host.kept().paused_to_quit == Some(true));
+    assert_eq!(call(&a, json!({ "op": "view" }))["state"], "Quitting after 2 jobs");
+    assert_eq!(call(&a, json!({ "op": "tick" })), json!({ "quit": false }));
+    serving(&folder, "[]");
+    assert_eq!(call(&a, json!({ "op": "tick" })), json!({ "quit": true }));
+    assert!(!a.quitting() && !folder.join("paused").exists() && a.host.kept().paused_to_quit.is_none());
+    assert!(asked(&dir).ends_with("service delete\n"), "{}", asked(&dir));
+    // Keeps running after all: the pause made to quit taken back; one the person made stays.
+    std::fs::write(dir.join("service.json"), r#"{"service":true,"by_app":true}"#).unwrap();
+    serving(&folder, r#"[{"name":"j1","os":"linux","cpu":2,"memory_mb":8192}]"#);
+    call(&a, json!({ "op": "wait_to_quit" }));
+    assert_eq!(call(&a, json!({ "op": "keep_running" })), json!({}));
+    assert!(!a.quitting() && !folder.join("paused").exists());
+    std::fs::write(folder.join("paused"), "").unwrap();
+    call(&a, json!({ "op": "wait_to_quit" }));
+    assert_eq!(a.host.kept().paused_to_quit, None);
+    call(&a, json!({ "op": "keep_running" }));
+    assert!(folder.join("paused").exists());
+    // Or stops them now.
+    assert_eq!(call(&a, json!({ "op": "stop_and_quit" })), json!({ "quit": true }));
+    assert!(asked(&dir).ends_with("service delete --end-jobs\n"));
+    // With no service of the app's, it quits at once and stops nothing; with one and no jobs, it stops it.
+    serving(&folder, "[]");
+    assert_eq!(call(&a, json!({ "op": "quit" })), json!({ "quit": true }));
+    assert!(asked(&dir).ends_with("service retrieve\n"));
+    std::fs::write(dir.join("service.json"), r#"{"service":true,"by_app":true}"#).unwrap();
+    assert_eq!(call(&a, json!({ "op": "quit" })), json!({ "quit": true }));
+    assert!(asked(&dir).ends_with("service delete\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn pairing_says_its_code_until_approved_then_serves_or_says_why_not() {
+    use serde_json::json;
+    let (a, dir, folder) = app("api-pair");
+    let when = |ok: &dyn Fn(&serde_json::Value) -> bool| {
+        for _ in 0..100 { let p = call(&a, json!({ "op": "pairing" })); if ok(&p) { return p } std::thread::sleep(std::time::Duration::from_millis(50)) }
+        panic!("never so")
+    };
+    let until = |state: &str| when(&|p| p["state"] == state);
+    assert_eq!(call(&a, json!({ "op": "pairing" })), json!({ "state": "none" }));
+    assert_eq!(call(&a, json!({ "op": "pair", "plane": "http://ci.example" })), json!({ "ok": false, "said": "The control plane's address starts with https://." }));
+    std::fs::write(dir.join("join_s"), "1").unwrap();
+    assert_eq!(call(&a, json!({ "op": "pair", "plane": " https://ci.example ", "name": "box" })), json!({ "ok": true, "said": "" }));
+    // (Its code once the host has it: "…" until then.)
+    assert!(["…", "WXYZ-1234"].contains(&until("waiting")["code"].as_str().unwrap()));
+    let p = when(&|p| p["code"] == "WXYZ-1234");
+    assert_eq!(p["state"], "waiting");
+    assert!((590..=600).contains(&p["left_s"].as_u64().unwrap()), "{p}");
+    assert!(asked(&dir).contains("join --plane=https://ci.example --name=box"));
+    assert_eq!(until("paired"), json!({ "state": "paired" }));
+    assert!(folder.join("host.json").exists() && asked(&dir).contains("service create"));
+    // (How it ended stays said until the next.)
+    assert_eq!(call(&a, json!({ "op": "pairing" })), json!({ "state": "paired" }));
+    // Refused: its last words.
+    std::fs::write(dir.join("refuse"), "").unwrap();
+    std::fs::write(dir.join("join_s"), "0").unwrap();
+    call(&a, json!({ "op": "pair", "plane": "https://ci.example" }));
+    assert_eq!(until("failed"), json!({ "state": "failed", "said": "The control plane refused: expired." }));
+    // Served already (by another serve): not served again. Its serve failing: why.
+    std::fs::remove_file(dir.join("refuse")).unwrap();
+    serving(&folder, "[]");
+    let before = asked(&dir).matches("service create").count();
+    call(&a, json!({ "op": "pair", "plane": "https://ci.example" }));
+    until("paired");
+    assert_eq!(asked(&dir).matches("service create").count(), before);
+    std::fs::remove_file(folder.join("status.json")).unwrap();
+    std::fs::write(dir.join("no-serve"), "").unwrap();
+    call(&a, json!({ "op": "pair", "plane": "https://ci.example" }));
+    assert_eq!(until("failed"), json!({ "state": "failed", "said": "no room" }));
+    // Cancelled: its join ended.
+    std::fs::write(dir.join("join_s"), "30").unwrap();
+    call(&a, json!({ "op": "pair", "plane": "https://ci.example" }));
+    until("waiting");
+    assert_eq!(call(&a, json!({ "op": "cancel_pair" })), json!({}));
+    assert_eq!(call(&a, json!({ "op": "pairing" })), json!({ "state": "none" }));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_app_runs_its_own_copy_of_the_host_it_brings_and_finds_its_folders_as_windows_says() {
+    let dir = temp("api-copy");
+    let app_dir = dir.join("app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let inside = stand_in(&app_dir, &dir.join("folder"), "0.27.0");
+    std::fs::rename(&inside, app_dir.join("superci-host.exe")).unwrap();
+    let env = |k: &str| match k { "USERPROFILE" => Some(dir.join("me").display().to_string()), "APPDATA" => Some(dir.join("roaming").display().to_string()), _ => None };
+    let a = api::App::windows(env, &app_dir, "box", Resources { cpus: 2, memory_gb: 4 }, "0.27.0");
+    assert_eq!(a.host.superci, dir.join("me/.superci"));
+    assert_eq!(a.host.kept_file, dir.join("roaming/SuperCI/app.json"));
+    assert_eq!((a.host.bundled.clone(), a.host.given.clone(), a.host.mac, a.word), (Some(app_dir.join("superci-host.exe")), None, false, "PC"));
+    // Its copy in SuperCI's folder, made once, and again for a newer one until it joins.
+    let copy = dir.join(format!("me/.superci/bin/superci-host{}", std::env::consts::EXE_SUFFIX));
+    assert_eq!(a.host.program(), Some(copy.clone()));
+    assert!(copy.is_file());
+    assert_eq!(a.host.run(&["--version"]), (true, "superci-host 0.27.0".into()));
+    // Given one: that one as it is; SUPERCI_HOME: that folder; no APPDATA: the roaming folder in the person's.
+    let env = |k: &str| match k { "USERPROFILE" => Some("/u".into()), "SUPERCI_HOME" => Some("/s".into()), "SUPERCI_HOST_PROGRAM" => Some("/p/host.exe".into()), _ => None };
+    let b = api::App::windows(env, &dir.join("nowhere"), "box", Resources { cpus: 2, memory_gb: 4 }, "0.27.0");
+    assert_eq!((b.host.superci.clone(), b.host.kept_file.clone(), b.host.bundled.clone()), (Path::new("/s").into(), Path::new("/u/AppData/Roaming/SuperCI/app.json").into(), None));
+    assert_eq!(b.host.program(), Some(Path::new("/p/host.exe").into()));
+    let (ok, said) = b.host.run(&["service", "retrieve"]);
+    assert!(!ok && !said.is_empty());
+    assert!(b.host.service().is_none());
+    assert!(b.host.join("https://x", "").is_err());
+    // None brought, none given: said.
+    let c = api::App::windows(|_| None, &dir.join("nowhere"), "box", Resources { cpus: 2, memory_gb: 4 }, "0.27.0");
+    assert_eq!(c.host.run(&["service", "retrieve"]), (false, "superci-host is missing from this app.".into()));
+    assert_eq!(c.host.join("https://x", "").unwrap_err().to_string(), "superci-host is missing from this app.");
+}

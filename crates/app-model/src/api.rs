@@ -1,0 +1,189 @@
+//! The app's calls, in JSON: what SuperCI for Windows asks of its native library (one request, one answer), so that its
+//! window only draws. Each request is `{"op": "...", ...}`; each answer an object, `{"error": "..."}` when it fails.
+//!
+//! | op              | asks                                   | answers                                             |
+//! |-----------------|----------------------------------------|-----------------------------------------------------|
+//! | `view`          |                                        | the pages' whole say (`view::View`)                 |
+//! | `opened`        |                                        | `said`: why the host did not start, if it did not   |
+//! | `start`         |                                        | `ok`, `said`                                        |
+//! | `pause`         |                                        | `paused`: as it is now                              |
+//! | `quit`          |                                        | `quit: true`, or `ask`: `title`, `detail`, `buttons`|
+//! | `wait_to_quit`  |                                        | `{}`: quits once its jobs finish (see `tick`)       |
+//! | `stop_and_quit` |                                        | `quit: true`: its jobs stopped                      |
+//! | `keep_running`  |                                        | `{}`                                                |
+//! | `tick`          |                                        | `quit`: whether the app quits now                   |
+//! | `settings`      |                                        | `settings`, `machine`                               |
+//! | `save`          | `settings`                             | `ok`, `said`                                        |
+//! | `pair`          | `plane`, `name`                        | `ok`, `said`                                        |
+//! | `pairing`       |                                        | `state` (`waiting`, `paired`, `failed`, `none`), `code`, `left_s`, `said` |
+//! | `cancel_pair`   |                                        | `{}`                                                |
+//! | `leave`         |                                        | `ok`, `said`                                        |
+//! | `about`         |                                        | `versions`, `update`, `log`                         |
+use crate::host::Host;
+use crate::lifecycle::{self, Quit};
+use crate::recent::RecentJob;
+use crate::view::{view, Seen};
+use crate::{versions, AppVersion, Resources, Settings};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+/// How long a pairing code waits for its approval (as the control plane keeps it).
+const PAIRING_MS: u64 = 600_000;
+
+/// What the app is: where superci-host is, this computer and the app's version.
+pub struct App {
+    pub host: Host,
+    pub computer: String,
+    pub machine: Resources,
+    pub version: String,
+    /// What the computer is called in its questions: "PC" on Windows.
+    pub word: &'static str,
+    quitting: AtomicBool,
+    /// The join running, and its control plane.
+    pairing: Mutex<Option<(Child, String)>>,
+    /// How the last join ended (none: still running, or none yet).
+    paired: Mutex<Option<Value>>,
+}
+
+/// The time now, in ms since 1970.
+pub fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
+
+impl App {
+    pub fn new(host: Host, computer: &str, machine: Resources, version: &str) -> App {
+        App { host, computer: computer.into(), machine, version: version.into(), word: "computer", quitting: AtomicBool::new(false), pairing: Mutex::new(None), paired: Mutex::new(None) }
+    }
+
+    /// The app as SuperCI for Windows finds it: SuperCI's folder from `SUPERCI_HOME`, else `.superci` in the person's
+    /// folder; its settings in `%APPDATA%\SuperCI\app.json`; superci-host beside the app, or `SUPERCI_HOST_PROGRAM`.
+    pub fn windows(env: impl Fn(&str) -> Option<String>, app_dir: &Path, computer: &str, machine: Resources, version: &str) -> App {
+        let profile = PathBuf::from(env("USERPROFILE").unwrap_or_default());
+        let superci = crate::superci_home(env("SUPERCI_HOME").as_deref(), &profile);
+        let appdata = env("APPDATA").filter(|a| !a.is_empty()).map_or_else(|| profile.join("AppData/Roaming"), PathBuf::from);
+        let bundled = Some(app_dir.join("superci-host.exe")).filter(|p| p.is_file());
+        let given = env("SUPERCI_HOST_PROGRAM").filter(|p| !p.is_empty()).map(PathBuf::from);
+        App { word: "PC", ..App::new(Host { superci, kept_file: appdata.join("SuperCI/app.json"), bundled, given, mac: false }, computer, machine, version) }
+    }
+
+    pub fn quitting(&self) -> bool { self.quitting.load(Ordering::SeqCst) }
+    fn settings(&self) -> Settings { Settings::load(&self.host.kept(), self.machine) }
+
+    /// The jobs running now (none when its status is stale).
+    fn running(&self) -> usize {
+        let (status, fresh) = self.host.folder().status(now_ms());
+        if fresh { status.and_then(|s| s.running).map_or(0, |r| r.len()) } else { 0 }
+    }
+
+    /// One request's answer (its JSON as text, either way).
+    pub fn call(&self, request: &str) -> String {
+        let answer = match serde_json::from_str::<Value>(request) {
+            Ok(r) => self.answer(&r).unwrap_or_else(|e| json!({ "error": e })),
+            Err(e) => json!({ "error": format!("not JSON: {e}") }),
+        };
+        answer.to_string()
+    }
+
+    fn answer(&self, r: &Value) -> Result<Value, String> {
+        let text = |k: &str| r[k].as_str().unwrap_or("").trim().to_string();
+        let done = |(ok, said): (bool, String)| json!({ "ok": ok, "said": said });
+        Ok(match r["op"].as_str().unwrap_or("") {
+            "view" => serde_json::to_value(self.view()).map_err(|e| e.to_string())?,
+            "opened" => json!({ "said": self.host.opened(self.machine) }),
+            "start" => done(self.host.serve(&self.settings())),
+            "pause" => json!({ "paused": self.host.toggle_pause().map_err(|e| e.to_string())? }),
+            "quit" => match self.host.quit(self.running()) {
+                Quit::Now { .. } => json!({ "quit": true }),
+                Quit::Ask { running } => {
+                    let (title, detail, buttons) = lifecycle::question(running, self.word);
+                    json!({ "ask": { "title": title, "detail": detail, "buttons": buttons } })
+                }
+            },
+            "wait_to_quit" => { self.host.wait_to_quit(); self.quitting.store(true, Ordering::SeqCst); json!({}) }
+            "stop_and_quit" => { let _ = self.host.stop(true); json!({ "quit": true }) }
+            "keep_running" => { self.quitting.store(false, Ordering::SeqCst); self.host.unpause_from_quit(); json!({}) }
+            "tick" => {
+                let now = self.quitting() && self.running() == 0;
+                if now { self.quitting.store(false, Ordering::SeqCst); self.host.finish_quitting(); }
+                json!({ "quit": now })
+            }
+            "settings" => json!({ "settings": self.settings(), "machine": self.machine }),
+            "save" => {
+                let s: Settings = serde_json::from_value(r["settings"].clone()).map_err(|e| format!("settings: {e}"))?;
+                if !s.valid() { return Ok(json!({ "ok": false, "said": "Each job's cores and memory must fit in what all jobs get, and job disks need 14 to 16000 GB." })) }
+                let mut k = self.host.kept();
+                s.save(&mut k);
+                k.write(&self.host.kept_file).map_err(|e| e.to_string())?;
+                if self.host.folder().joined() { done(self.host.serve(&s)) } else { json!({ "ok": true, "said": "" }) }
+            }
+            "pair" => self.pair(&text("plane"), &text("name")),
+            "pairing" => self.pairing(),
+            "cancel_pair" => { self.cancel_pair(); json!({}) }
+            "leave" => done(self.host.leave()),
+            "about" => {
+                let (status, fresh) = self.host.folder().status(now_ms());
+                let host_v = status.filter(|_| fresh).and_then(|s| s.version);
+                let update = match AppVersion::of(host_v.as_deref(), Some(&self.version), Some(&self.version)) { AppVersion::Available(n) => Some(n), _ => None };
+                json!({ "versions": versions(Some(&self.version), host_v.as_deref()), "update": update, "log": self.host.folder().0.join("host.log") })
+            }
+            other => return Err(format!("no such call: {other:?}")),
+        })
+    }
+
+    /// The pages' whole say now.
+    pub fn view(&self) -> crate::view::View {
+        let f = self.host.folder();
+        let now = now_ms();
+        let (status, fresh) = f.status(now);
+        let joining = f.joining(now);
+        let recent: Vec<RecentJob> = RecentJob::read(&f.0);
+        view(&Seen { computer: &self.computer, machine: self.machine, joined: f.joined(), joining: joining.as_ref(), status: status.as_ref(), fresh, paused: f.paused(), quitting: self.quitting(), recent: &recent, now_ms: now })
+    }
+
+    /// Starts joining the control plane at `plane` (an https:// address), as `name`.
+    fn pair(&self, plane: &str, name: &str) -> Value {
+        if !plane.starts_with("https://") { return json!({ "ok": false, "said": "The control plane's address starts with https://." }) }
+        self.cancel_pair();
+        *self.paired.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        match self.host.join(plane, name) {
+            Ok(child) => { *self.pairing.lock().unwrap_or_else(|e| e.into_inner()) = Some((child, plane.into())); json!({ "ok": true, "said": "" }) }
+            Err(e) => json!({ "ok": false, "said": e.to_string() }),
+        }
+    }
+
+    /// Where the join stands: its code and the time it has left while it waits; once it ends, served (or why not).
+    fn pairing(&self) -> Value {
+        let mut slot = self.pairing.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((child, plane)) = slot.as_mut() else { return self.paired.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or(json!({ "state": "none" })) };
+        let plane = plane.clone();
+        match child.try_wait() {
+            Ok(None) => {
+                let j = self.host.folder().joining(now_ms()).filter(|j| j.plane.as_deref() == Some(plane.as_str()));
+                let left = j.as_ref().map_or(PAIRING_MS / 1000, |j| (j.at_ms.unwrap_or(0) + PAIRING_MS).saturating_sub(now_ms()) / 1000);
+                json!({ "state": "waiting", "code": j.and_then(|j| j.code).unwrap_or("…".into()), "left_s": left })
+            }
+            ended => {
+                let (child, _) = slot.take().expect("a join");
+                drop(slot);
+                let ok = matches!(ended, Ok(Some(s)) if s.success());
+                let out = child.wait_with_output().map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
+                let answer = if !ok {
+                    json!({ "state": "failed", "said": out.trim().lines().last().unwrap_or("Not paired.") })
+                } else {
+                    // (Served already: that serve takes this workspace on.)
+                    let serving = self.host.folder().status(now_ms()).1;
+                    let (ok, why) = if serving { (true, String::new()) } else { self.host.serve(&self.settings()) };
+                    if ok { json!({ "state": "paired" }) } else { json!({ "state": "failed", "said": why }) }
+                };
+                *self.paired.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer.clone());
+                answer
+            }
+        }
+    }
+
+    /// The join running, ended.
+    fn cancel_pair(&self) {
+        if let Some((mut c, _)) = self.pairing.lock().unwrap_or_else(|e| e.into_inner()).take() { let _ = c.kill(); let _ = c.wait(); }
+    }
+}
