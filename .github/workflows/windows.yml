@@ -156,7 +156,15 @@ jobs:
           $env:SUPERCI_HOME = $home_
           $env:SUPERCI_HOST_PROGRAM = (Resolve-Path apps/windows/fixtures/superci-host.cmd).Path
           $p = Start-Process out/SuperCI.exe -ArgumentList "--screenshots=$pwd\snaps" -PassThru
-          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "SuperCI did not draw its pages in two minutes" }
+          $ended = $p.WaitForExit(120000)
+          if (-not $ended) { $p.Kill() }
+          $log = Join-Path $env:LOCALAPPDATA "SuperCI\app.log"
+          if (-not $ended -or $p.ExitCode -or -not (Test-Path snaps)) {
+            "SuperCI ended with $($p.ExitCode)"
+            if (Test-Path $log) { Get-Content $log }
+            Get-WinEvent -FilterHashtable @{ LogName = "Application"; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in "Application Error", ".NET Runtime", "Windows Error Reporting" } | Format-List TimeCreated, ProviderName, Message
+            throw "SuperCI did not draw its pages"
+          }
           Get-ChildItem snaps
           foreach ($page in "this", "recent", "resources", "images", "workspaces", "general") { if (-not (Test-Path "snaps/$page.png")) { throw "no picture of $page" } }
           Get-ChildItem out | Measure-Object -Property Length -Sum | ForEach-Object { "The app: {0:N1} MB" -f ($_.Sum / 1MB) }

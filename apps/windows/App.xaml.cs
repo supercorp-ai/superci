@@ -9,9 +9,20 @@ namespace SuperCI;
 
 public static class Program
 {
+    /// <summary>Where the app says what stopped it: %LOCALAPPDATA%\SuperCI\app.log.</summary>
+    public static readonly string Log = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SuperCI", "app.log");
+
+    public static void Said(string what)
+    {
+        try { Directory.CreateDirectory(Path.GetDirectoryName(Log)!); File.AppendAllText(Log, $"{DateTime.UtcNow:u} {what}{Environment.NewLine}"); }
+        catch (Exception) { /* (Nowhere to say it.) */ }
+    }
+
     [STAThread]
     static int Main(string[] args)
     {
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Said($"stopped: {e.ExceptionObject}");
+        TaskScheduler.UnobservedTaskException += (_, e) => { Said($"a task failed: {e.Exception}"); e.SetObserved(); };
         WinRT.ComWrappersSupport.InitializeComWrappers();
         var me = AppInstance.FindOrRegisterForKey("SuperCI");
         if (!me.IsCurrent)
@@ -39,6 +50,7 @@ public partial class App : Application
     {
         this.args = args;
         InitializeComponent();
+        UnhandledException += (_, e) => Program.Said($"stopped: {e.Exception}");
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs e)
