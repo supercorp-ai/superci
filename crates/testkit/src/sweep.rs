@@ -211,14 +211,17 @@ fn slice_of(said: &str) -> (usize, usize) {
 
 /// What a sweep does besides its clean run, as `said` (the environment) has it: its faulted runs (`SUPERCI_SWEEP_FAULTS=1`),
 /// this run's slice of them, one alone (`SUPERCI_SWEEP_ONLY`), and how many at once.
-struct Plan { faults: bool, slice: (usize, usize), only: Option<String>, threads: usize }
+/// A faulted run still going after `limit` is named, with what it was to fail (`SUPERCI_SWEEP_RUN_LIMIT_S`, 120 by
+/// default): a run that hangs is then found in the log, to be run alone, not only as a test that ran out of time.
+struct Plan { faults: bool, slice: (usize, usize), only: Option<String>, threads: usize, limit: std::time::Duration }
 
 impl Plan {
     fn said(said: impl Fn(&str) -> Option<String>) -> Plan {
         // (Fewer with `SUPERCI_SWEEP_THREADS=N`: on macOS, whose closed connections hold their ports half a minute and are
         // not reused on loopback as Linux reuses them, a sweep of the CLI's cloud flows under a coverage tool runs out.)
         Plan { faults: said("SUPERCI_SWEEP_FAULTS").as_deref() == Some("1"), slice: slice_of(&said("SUPERCI_SWEEP_SLICE").unwrap_or_default()), only: said("SUPERCI_SWEEP_ONLY"),
-            threads: said("SUPERCI_SWEEP_THREADS").and_then(|n| n.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8)).max(1) }
+            threads: said("SUPERCI_SWEEP_THREADS").and_then(|n| n.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8)).max(1),
+            limit: std::time::Duration::from_secs(said("SUPERCI_SWEEP_RUN_LIMIT_S").and_then(|s| s.parse().ok()).unwrap_or(120)) }
     }
 }
 
@@ -230,6 +233,10 @@ fn planned(fault: Fault, calls: &[String], ops: &[String]) -> String {
 fn swept(name: &str, outages: bool, scenario: impl Fn(Fault) -> Outcome + Sync) -> Swept { swept_as(name, outages, Plan::said(|name| std::env::var(name).ok()), scenario) }
 
 fn swept_as(name: &str, outages: bool, plan: Plan, scenario: impl Fn(Fault) -> Outcome + Sync) -> Swept {
+    swept_saying(name, outages, plan, scenario, &|said| eprintln!("{said}"))
+}
+
+fn swept_saying(name: &str, outages: bool, plan: Plan, scenario: impl Fn(Fault) -> Outcome + Sync, say: &(dyn Fn(String) + Sync)) -> Swept {
     let started = std::time::Instant::now();
     let clean = run(&scenario, Fault::None);
     let (calls, ops) = match clean {
@@ -259,12 +266,33 @@ fn swept_as(name: &str, outages: bool, plan: Plan, scenario: impl Fn(Fault) -> O
     // (Each run on a control plane of its own: side by side.)
     let next = Mutex::new(0usize);
     let found: Mutex<Vec<String>> = Mutex::default();
-    std::thread::scope(|s| (0..plan.threads).for_each(|_| {
-        s.spawn(|| loop {
+    // (The runs going, each with when it began: what the watch looks at.)
+    let running: Mutex<Vec<(usize, std::time::Instant)>> = Mutex::default();
+    let ended = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        // The watch: a run going longer than the limit, named once.
+        s.spawn(|| {
+            let mut named = std::collections::HashSet::new();
+            // (Looked at often: a sweep that ends waits for its watch no longer than this.)
+            let every = (plan.limit / 4).clamp(std::time::Duration::from_millis(5), std::time::Duration::from_millis(20));
+            while ended.load(std::sync::atomic::Ordering::SeqCst) < plan.threads {
+                std::thread::sleep(every);
+                for (i, began) in running.lock().unwrap().iter() {
+                    if began.elapsed() >= plan.limit && named.insert(*i) {
+                        say(format!("{name}: {} ({}) still running after {} s", faults[*i], planned(faults[*i], &calls, &ops), began.elapsed().as_secs()));
+                    }
+                }
+            }
+        });
+        (0..plan.threads).for_each(|_| { s.spawn(|| {
+          loop {
             let i = { let mut n = next.lock().unwrap(); *n += 1; *n - 1 };
             let Some(fault) = faults.get(i).copied() else { break };
             let planned = planned(fault, &calls, &ops);
-            let problems = match run(&scenario, fault) {
+            running.lock().unwrap().push((i, std::time::Instant::now()));
+            let ran = run(&scenario, fault);
+            running.lock().unwrap().retain(|(j, _)| *j != i);
+            let problems = match ran {
                 Ok((o, p)) => {
                     let f = o.served.faults();
                     if only.is_some() { eprintln!("{fault}: {:?}\ncalls: {:#?}\nanswers: {:#?}", f.fired(), f.calls(), f.answers()) }
@@ -273,8 +301,10 @@ fn swept_as(name: &str, outages: bool, plan: Plan, scenario: impl Fn(Fault) -> O
                 Err(e) => vec![e],
             };
             if !problems.is_empty() { found.lock().unwrap().push(format!("{fault} ({planned}):\n    {}", problems.join("\n    "))) }
-        });
-    }));
+          }
+          ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }); });
+    });
     let swept = Swept { calls: calls.len(), store_ops: ops.len(), runs: faults.len(), ms: started.elapsed().as_millis() };
     eprintln!("{name}: {} calls, {} store operations, {} faulted runs in {} ms", swept.calls, swept.store_ops, swept.runs, swept.ms);
     let mut found = found.into_inner().unwrap();
@@ -299,7 +329,7 @@ mod tests {
     use crate::serve;
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
-    fn plan(only: Option<&str>) -> Plan { Plan { faults: true, slice: (1, 1), only: only.map(str::to_string), threads: 2 } }
+    fn plan(only: Option<&str>) -> Plan { Plan { faults: true, slice: (1, 1), only: only.map(str::to_string), threads: 2, limit: std::time::Duration::from_secs(120) } }
 
     /// A scenario of one call and one store operation, each as it was asked; holding unless `check` says otherwise.
     fn small(fault: Fault, check: impl Fn(Fault) -> bool) -> Outcome {
@@ -326,7 +356,8 @@ mod tests {
         assert_eq!(slice_of("2/3"), (2, 3));
         for said in ["", "x/3", "2/x", "0/3", "2/0", "4/3"] { assert_eq!(slice_of(said), (1, 1), "{said}") }
         let p = Plan::said(|name| match name { "SUPERCI_SWEEP_FAULTS" => Some("1".into()), "SUPERCI_SWEEP_SLICE" => Some("2/3".into()), "SUPERCI_SWEEP_ONLY" => Some("store:1".into()), "SUPERCI_SWEEP_THREADS" => Some("0".into()), _ => None });
-        assert!(p.faults && p.slice == (2, 3) && p.only.as_deref() == Some("store:1") && p.threads == 1);
+        assert!(p.faults && p.slice == (2, 3) && p.only.as_deref() == Some("store:1") && p.threads == 1 && p.limit == std::time::Duration::from_secs(120));
+        assert_eq!(Plan::said(|name| (name == "SUPERCI_SWEEP_RUN_LIMIT_S").then(|| "7".to_string())).limit, std::time::Duration::from_secs(7));
         let p = Plan::said(|_| None);
         assert!(!p.faults && p.slice == (1, 1) && p.only.is_none() && (1..=8).contains(&p.threads));
         assert!(!Plan::said(|name| (name == "SUPERCI_SWEEP_FAULTS").then(|| "0".to_string())).faults);
@@ -346,6 +377,21 @@ mod tests {
         // (A scenario that makes no call and no store operation: nothing to fail.)
         let none = swept_as("none", true, plan(None), |f| { let o = Outcome::new(serve(|_| {})); o.served.arm(f); o });
         assert_eq!(none.runs, 0);
+    }
+
+    #[test]
+    fn a_faulted_run_going_past_its_limit_is_named_once_with_what_it_was_to_fail() {
+        let said = Mutex::new(vec![]);
+        let say = |s: String| said.lock().unwrap().push(s);
+        let slow = Plan { limit: std::time::Duration::from_millis(40), threads: 1, ..plan(Some("call:1")) };
+        let swept = swept_saying("slow", false, slow, |f| { if f != Fault::None { std::thread::sleep(std::time::Duration::from_millis(200)) } small(f, |_| true) }, &say);
+        assert_eq!(swept.runs, 1);
+        assert_eq!(said.into_inner().unwrap(), ["slow: call 1 failing (a call) still running after 0 s"]);
+        // (One within its limit: nothing said.)
+        let said = Mutex::new(vec![]);
+        let say = |s: String| said.lock().unwrap().push(s);
+        swept_saying("quick", false, plan(None), |f| small(f, |_| true), &say);
+        assert!(said.into_inner().unwrap().is_empty());
     }
 
     #[test]
