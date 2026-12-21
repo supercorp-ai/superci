@@ -1,0 +1,59 @@
+/* SuperCI for Linux in the dashboard's look: Inter, near-white and near-black surfaces (as the desktop is set),
+   cards with a soft line, buttons in ink, blue only for what runs. The colours are @define-color'd per appearance
+   (light.css / dark.css), the shapes here. */
+window, popover, dialog { font-family: "Inter", sans-serif; font-size: 13px; letter-spacing: -0.15px; font-feature-settings: "tnum"; }
+
+headerbar { background: @window_bg_color; box-shadow: none; border-bottom: none; min-height: 46px; }
+.navigation-sidebar-pane headerbar, .sidebar-pane headerbar { background: @sidebar_bg_color; }
+headerbar .title { font-weight: 650; font-size: 14px; letter-spacing: -0.3px; }
+
+/* The rail: 33 px rows, 7 px corners, the selected one in a grey, as the dashboard's. */
+.navigation-sidebar { background: transparent; padding: 4px 8px; }
+.navigation-sidebar > row { border-radius: 7px; min-height: 33px; padding: 0 6px; margin: 1px 0; color: @super_strong; font-weight: 455; }
+.navigation-sidebar > row:hover { background: @super_raised; }
+.navigation-sidebar > row:selected { background: @super_select; color: @window_fg_color; font-weight: 560; }
+
+/* Pages: a title, then groups. */
+.page-title { font-size: 23px; font-weight: 625; letter-spacing: -0.62px; margin-bottom: 2px; }
+preferencesgroup > box > box > box > .title, preferencesgroup .heading { font-size: 15px; font-weight: 625; letter-spacing: -0.4px; }
+preferencesgroup .description { color: @super_faint; font-size: 12px; }
+
+/* Cards: 12 px corners, a soft line, rows split by one. */
+.boxed-list, list.boxed-list { background: @card_bg_color; border-radius: 12px; box-shadow: 0 0 0 1px @super_rule; }
+.boxed-list > row, list.boxed-list > row { border-bottom: 1px solid @super_rule; }
+.boxed-list > row:last-child { border-bottom: none; }
+row.activatable:hover { background: alpha(@window_fg_color, 0.03); }
+row .title { font-weight: 560; font-size: 13px; }
+row .subtitle { color: @super_faint; font-size: 12px; opacity: 1; }
+.dim-label { color: @super_faint; opacity: 1; }
+
+/* Buttons: 8 px corners, 30 px high; the main one in ink. */
+button.pill, button.text-button { border-radius: 8px; min-height: 22px; padding: 4px 12px; font-size: 12.5px; font-weight: 550;
+  background: @card_bg_color; color: @window_fg_color; box-shadow: inset 0 0 0 1px @super_stroke; }
+button.pill:hover, button.text-button:hover { background: @super_raised; }
+button.suggested-action, button.pill.suggested-action { background: @super_ink; color: @super_on_ink; box-shadow: none; }
+button.suggested-action:hover { background: @super_ink_hover; }
+button.destructive-action { background: @card_bg_color; color: @error_color; box-shadow: inset 0 0 0 1px @super_stroke; }
+button.flat, headerbar button { box-shadow: none; background: transparent; }
+headerbar button:hover { background: @super_raised; }
+
+entry { border-radius: 8px; background: @window_bg_color; box-shadow: inset 0 0 0 1px @super_stroke; }
+entry:focus-within { box-shadow: inset 0 0 0 1px @super_ink; outline: none; }
+/* (Fields in rows stay the row's: a number at its end, no pencil.) */
+row spinbutton, row spinbutton > text, row.entry, row.entry text { background: transparent; box-shadow: none; }
+row spinbutton > button { border-radius: 8px; min-width: 26px; min-height: 26px; padding: 0; }
+row.entry .edit-icon { opacity: 0; }
+switch:checked { background: @super_ink; }
+switch:checked > slider { background: @super_on_ink; }
+
+/* Blue only for what runs. */
+progressbar > trough > progress, levelbar > trough > block.filled { background: @super_blue; }
+spinner { color: @super_blue; }
+.success { color: @success_color; }
+.warning { color: @warning_color; }
+.error { color: @error_color; }
+
+toast { border-radius: 10px; }
+row image.success { color: @success_color; }
+row image.error { color: @error_color; }
+row image.dim-label { color: @super_faint; }

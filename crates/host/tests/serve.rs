@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! `superci-host serve` on "this computer": joins by a code (approved here with a device key, as the dashboard and
 //! `superci hosts approve` do), keeps its key for its owner only, says it is there, and stops when taken out.
 use std::io::{BufRead, BufReader};
@@ -707,6 +708,41 @@ fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete()
     let left = run(&["delete", &format!("--folder={}", other.display()), "--confirm"]);
     assert!(left.status.success() && !String::from_utf8_lossy(&left.stdout).contains("service"), "{left:?}");
     assert!(home.join(".config/systemd/user/superci-host.service").is_file());
+    // Whose it is: the command line's (the app leaves it running), then the app's when the app makes it, then the
+    // command line's again when it is made from there; `retrieve` says so, and the flag is no flag of serve's.
+    let said = |o: std::process::Output| serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap();
+    assert_eq!(said(run(&["service", "retrieve", &folder_flag])), serde_json::json!({ "service": true, "by_app": false }));
+    assert!(run(&["service", "create", &folder_flag, "--jobs=1", "--by-app"]).status.success());
+    assert_eq!(said(run(&["service", "retrieve", &folder_flag])), serde_json::json!({ "service": true, "by_app": true }));
+    let unit = std::fs::read_to_string(home.join(".config/systemd/user/superci-host.service")).unwrap();
+    assert!(!unit.contains("by-app") && unit.contains("\"--jobs=1\""), "{unit}");
+    assert!(run(&["service", "create", &folder_flag, "--jobs=1"]).status.success());
+    assert_eq!(said(run(&["service", "retrieve", &folder_flag])), serde_json::json!({ "service": true, "by_app": false }));
+    // (Another folder's service is not this one's: none, for it.)
+    assert_eq!(said(run(&["service", "retrieve", &format!("--folder={}", dir.join("other").display())])), serde_json::json!({ "service": false, "by_app": false }));
+    // The app's, stopped with its jobs ended ("Stop jobs and quit"): a job running here ends, and the mark goes.
+    assert!(run(&["service", "create", &folder_flag, "--by-app"]).status.success());
+    std::fs::create_dir_all(folder.join("jobs/j1")).unwrap();
+    let mut job = locked_job(&folder.join("jobs/j1"));
+    std::fs::write(folder.join("jobs/j1/state.json"), serde_json::json!({ "name": "j1", "host": "habc", "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": 0, "version": "0.0.1" }).to_string()).unwrap();
+    // (One whose state says no process yet, held all the same: left, never its group 0, which is the program's own.)
+    std::fs::create_dir_all(folder.join("jobs/j0")).unwrap();
+    let mut unstarted = locked_job(&folder.join("jobs/j0"));
+    std::fs::write(folder.join("jobs/j0/state.json"), serde_json::json!({ "name": "j0", "host": "habc", "pid": 0, "cpu": 1, "memory_mb": 1024, "until_ms": 0, "version": "0.0.1" }).to_string()).unwrap();
+    let ended = run(&["service", "delete", &folder_flag, "--end-jobs"]);
+    assert!(ended.status.success() && String::from_utf8_lossy(&ended.stdout).contains("Job j1 ended.") && String::from_utf8_lossy(&ended.stdout).contains("and its jobs ended"), "{ended:?}");
+    assert!(job.wait().unwrap().code().is_none(), "the job was killed");
+    assert!(!String::from_utf8_lossy(&ended.stdout).contains("Job j0") && unstarted.try_wait().unwrap().is_none(), "{ended:?}");
+    unstarted.kill().unwrap();
+    unstarted.wait().unwrap();
+    assert_eq!(said(run(&["service", "retrieve", &folder_flag])), serde_json::json!({ "service": false, "by_app": false }));
+    std::fs::remove_dir_all(folder.join("jobs")).unwrap();
+    // (A mark that cannot be written: said.)
+    std::fs::create_dir_all(folder.join("service-by-app/x")).unwrap();
+    let unmarked = run(&["service", "create", &folder_flag]);
+    assert!(unmarked.status.code() == Some(1) && String::from_utf8_lossy(&unmarked.stderr).contains("service-by-app"), "{unmarked:?}");
+    std::fs::remove_dir_all(folder.join("service-by-app")).unwrap();
+    assert!(run(&["service", "create", &folder_flag, "--jobs=1", "--image=ghcr.io/acmeci/image:1"]).status.success());
     std::fs::remove_file(&asked).unwrap();
     let gone = run(&["service", "delete", &folder_flag]);
     assert!(gone.status.success() && String::from_utf8_lossy(&gone.stdout).contains("Stopped"), "{gone:?}");
@@ -1360,7 +1396,15 @@ fn down_until(url: &str, up: std::sync::Arc<std::sync::atomic::AtomicBool>) -> S
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let at = format!("http://{}", l.local_addr().unwrap());
     std::thread::spawn(move || for c in l.incoming().flatten() {
-        if !up.load(std::sync::atomic::Ordering::SeqCst) { continue }
+        if !up.load(std::sync::atomic::Ordering::SeqCst) {
+            // (Its request read before it is closed: closed with a request unread, the system resets it instead, and
+            // what the host says of it would depend on which came first.)
+            let mut c = c;
+            let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let (mut got, mut buf) = (vec![], [0u8; 4096]);
+            while !got.windows(4).any(|w| w == b"\r\n\r\n") { match std::io::Read::read(&mut c, &mut buf) { Ok(n @ 1..) => got.extend_from_slice(&buf[..n]), _ => break } }
+            continue
+        }
         let server = std::net::TcpStream::connect(&to).unwrap();
         for (mut from, mut into) in [(c.try_clone().unwrap(), server.try_clone().unwrap()), (server, c)] {
             std::thread::spawn(move || { let _ = std::io::copy(&mut from, &mut into); let _ = into.shutdown(std::net::Shutdown::Write); });
@@ -1929,6 +1973,10 @@ fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() 
     std::fs::remove_file(kernel.join("modules/optional")).unwrap();
     let (_, said) = disk(&reg, &[(ubuntu_of(same(&arm), same(&m))[0].0, "http://127.0.0.1:9".into()), ubuntu_of(same(&arm), same(&m))[1].clone()], &folder, "reg.example/acme/app:1");
     assert!(!said.contains("Getting GitHub's kernel") && kernel.join("modules/optional").is_file(), "{said}");
+    // (And one kept without the kernel itself.)
+    std::fs::remove_file(kernel.join("vmlinuz")).unwrap();
+    let (_, said) = disk(&reg, &[(ubuntu_of(same(&arm), same(&m))[0].0, "http://127.0.0.1:9".into()), ubuntu_of(same(&arm), same(&m))[1].clone()], &folder, "reg.example/acme/app:1");
+    assert!(!said.contains("Getting GitHub's kernel") && kernel.join("vmlinuz").is_file(), "{said}");
     // The one the image says its runner booted, in place of its release's.
     let said_k = deb(&[("./boot/vmlinuz-9.8-said", b"the runner's kernel")]);
     // (Its modules under /lib/modules, as 24.04's packages have them.)
@@ -1963,6 +2011,67 @@ fn githubs_kernel_is_fetched_from_ubuntu_checked_and_unpacked_beside_the_disk() 
         // (Nothing of its kernel left, nor a disk.)
         assert_eq!(std::fs::read_dir(folder.join("disks")).map_or(0, |d| d.count()), 0, "{says}");
     }
+}
+
+/// On Windows, the modules its VMs' network is carried by (vsock and Hyper-V's sockets): taken with the kernel, kept
+/// under `modules/link/` and put there in the VM's initramfs; a package without one refused. (Taken here on Linux as a
+/// debug build takes them when told, `SUPERCI_HOST_LINK=1`.)
+#[cfg(target_os = "linux")]
+#[test]
+fn the_modules_a_windows_vms_network_needs_are_kept_apart_and_put_in_its_initramfs() {
+    let free = disk_test_space();
+    // (A VM that keeps the initramfs it was given, then fails.)
+    let kit = temp("kit-link");
+    for f in ["superci-init", "mke2fs"] { std::fs::write(kit.join(f), b"x").unwrap() }
+    let seen = kit.join("initrd-seen");
+    let sized = kit.join("disk-size");
+    std::fs::write(kit.join("cloud-hypervisor"), format!("#!/bin/sh\nwhile [ $# -gt 0 ]; do [ \"$1\" = --initramfs ] && cp \"$2\" {}; [ \"$1\" = --disk ] && {{ d=${{2#path=}}; wc -c < \"${{d%%,*}}\" > {}; }}; shift; done\necho no VM here >&2\nexit 1\n", seen.display(), sized.display())).unwrap();
+    std::fs::set_permissions(kit.join("cloud-hypervisor"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let reg = registry(images(), None, "");
+    let (k, _) = kernel_debs();
+    let same = |b: &Vec<u8>| (b.clone(), b.clone(), 200);
+    let modules = |link: &[(&str, &[u8])]| {
+        let mut files: Vec<(String, &[u8])> = vec![("./usr/lib/modules/9.9-test/kernel/fs/overlayfs/overlay.ko.zst".into(), b"overlay"), ("./usr/lib/modules/9.9-test/kernel/drivers/rtc/rtc-pl031.ko.zst".into(), b"pl031")];
+        files.extend(link.iter().map(|(m, b)| (format!("./usr/lib/modules/9.9-test/kernel/net/vmw_vsock/{m}"), *b)));
+        deb(&files.iter().map(|(p, b)| (p.as_str(), *b)).collect::<Vec<_>>())
+    };
+    let disk_with = |m: &Vec<u8>, folder: &std::path::Path, more: &[(&str, &str)]| {
+        let ubuntu = ubuntu_of(same(&k), same(m));
+        let envs: Vec<(&str, &str)> = [("SUPERCI_HOST_REGISTRY", reg.as_str()), ("SUPERCI_HOST_FREE", free.as_str()), ("SUPERCI_HOST_LINK", "1")].into_iter().chain(ubuntu.iter().map(|(k, v)| (*k, v.as_str()))).chain(more.iter().copied()).collect();
+        ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", kit.display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs)
+    };
+    let disk = |m: &Vec<u8>, folder: &std::path::Path| disk_with(m, folder, &[]);
+    let m = modules(&[("vsock.ko.zst", b"vsock"), ("hv_sock.ko.zst", b"hv_sock")]);
+    let folder = temp("kernel-link");
+    let (_, said) = disk(&m, &folder);
+    assert!(said.contains("the image's disk was not made"), "{said}");
+    let kernel = std::fs::read_dir(folder.join("disks")).unwrap().flatten().map(|e| e.path()).find(|p| p.to_string_lossy().ends_with(".kernel")).expect("its kernel");
+    assert_eq!((std::fs::read(kernel.join("modules/link/vsock.ko.zst")).unwrap(), std::fs::read(kernel.join("modules/link/hv_sock.ko.zst")).unwrap()), (b"vsock".to_vec(), b"hv_sock".to_vec()));
+    assert!(!kernel.join("modules/vsock.ko.zst").exists());
+    // (In the initramfs: under modules/link/, after the folder itself, in their names' order.)
+    let initrd = std::fs::read(&seen).expect("the VM was given its initramfs");
+    // (Its build disk 4 GB, its layers being small: sparse, so taking no room.)
+    assert_eq!(std::fs::read_to_string(&sized).unwrap().trim(), (4u64 << 30).to_string());
+    let at = |name: &str| initrd.windows(name.len()).position(|w| w == name.as_bytes()).unwrap_or_else(|| panic!("no {name} in it"));
+    assert!(at("modules/link\0") < at("modules/link/hv_sock.ko.zst") && at("modules/link/hv_sock.ko.zst") < at("modules/link/vsock.ko.zst"));
+    // (Kept so, it is not unpacked again; kept without one, it is.)
+    let (_, said) = disk(&m, &folder);
+    assert!(!said.contains("Getting GitHub's kernel"), "{said}");
+    std::fs::remove_file(kernel.join("modules/link/hv_sock.ko.zst")).unwrap();
+    let (_, said) = disk(&m, &folder);
+    assert!(!said.contains("Getting GitHub's kernel") && kernel.join("modules/link/hv_sock.ko.zst").is_file(), "{said}");
+    // A link module that cannot be read as the initramfs is made: said, no disk.
+    let steps = folder.join("steps");
+    let _ = disk_with(&m, &folder, &[("SUPERCI_HOST_FAULTS", steps.to_str().unwrap())]);
+    let listed = std::fs::read_to_string(&steps).unwrap();
+    let read = listed.lines().find(|l| l.starts_with("crates/host/src/vm.rs:") && std::fs::read_to_string("src/vm.rs").unwrap().lines().nth(l.split(':').nth(1).unwrap().parse::<usize>().unwrap() - 1).unwrap().contains("modules/link/")).expect("the link modules' read, as a step");
+    let (_, said) = disk_with(&m, &folder, &[("SUPERCI_HOST_FAULT", read)]);
+    assert!(said.contains(&format!("its initramfs: {read} failed, as the test asked")), "{said}");
+    // A package without one of them: refused, nothing kept.
+    let folder = temp("kernel-link-not");
+    let (code, said) = disk(&modules(&[("vsock.ko.zst", b"vsock")]), &folder);
+    assert!(code == Some(1) && said.contains("has not all of") && said.contains("hv_sock.ko.zst"), "{said}");
+    assert_eq!(std::fs::read_dir(folder.join("disks")).map_or(0, |d| d.count()), 0);
 }
 
 /// A job's cache node with its Docker Hub mirror (`superci-host cache-node`), Docker Hub being this registry: it, its

@@ -81,6 +81,8 @@ jobs:
           carried=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           [ "$carried" = "$RELEASE_VERSION" ] || { echo "This commit carries $carried, and $RELEASE_VERSION was asked for." >&2; exit 1; }
           grep -q "^## $RELEASE_VERSION " CHANGELOG.md || { echo "CHANGELOG.md has no entry for $RELEASE_VERSION." >&2; exit 1; }
+          for app in apps/linux/Cargo.toml apps/windows/native/Cargo.toml; do grep -q "^version = \"$RELEASE_VERSION\"" "$app" || { echo "$app carries another version than $RELEASE_VERSION." >&2; exit 1; }; done
+          grep -q "<Version>$RELEASE_VERSION</Version>" apps/windows/SuperCI.csproj || { echo "SuperCI for Windows carries another version than $RELEASE_VERSION." >&2; exit 1; }
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown
@@ -310,6 +312,167 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # OpenVMM, which runs a Windows PC's job VMs, from its pinned source (as the Windows workflow builds it; kept between
+  # runs by its commit).
+  openvmm:
+    needs: trust
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      # OpenVMM 0.6.0 (microsoft/openvmm, tag openvmm-v0.6.0), by its commit: the Windows workflow's.
+      OPENVMM_COMMIT: f5fbeb5b0eacb8540bdf2a7103d747e756260b65
+    steps:
+      - uses: actions/cache@v4
+        id: built
+        with:
+          path: openvmm.exe
+          key: openvmm-${{ env.OPENVMM_COMMIT }}-release
+      - if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: microsoft/openvmm
+          ref: ${{ env.OPENVMM_COMMIT }}
+          path: openvmm
+      - if: steps.built.outputs.cache-hit != 'true'
+        shell: pwsh
+        working-directory: openvmm
+        run: |
+          cargo xflowey restore-packages
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release -p openvmm
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target\release\openvmm.exe ..\openvmm.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openvmm
+          retention-days: 7
+          if-no-files-found: error
+          path: openvmm.exe
+
+  host-windows:
+    # superci-host for Windows (it carries the job VM's first programs and OpenVMM), and SuperCI for Windows: the app,
+    # its native library and superci-host in one installer (unsigned by Microsoft: SmartScreen asks once). Each beside
+    # its SHA-256 and signed with SuperCI's release key, as the other systems' files are.
+    needs: [programs, openvmm]
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      SUPERCI_STALE_OK: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: publish-host-windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: programs
+      - uses: actions/download-artifact@v4
+        with:
+          name: openvmm
+          path: target/vm/x86_64
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: superci-host for Windows
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          cargo build --release -p superci-host
+          mkdir -p host && cp target/release/superci-host.exe host/superci-host-windows-x64.exe
+          # (It carries the VM's programs and OpenVMM: a build without them would say so on every computer.)
+          carried=$(cat target/vm/x86_64/superci-init target/vm/x86_64/mke2fs target/vm/x86_64/openvmm.exe | wc -c)
+          size=$(wc -c < host/superci-host-windows-x64.exe); [ "$size" -gt "$carried" ] || { echo "superci-host is $size bytes, less than the $carried it carries" >&2; exit 1; }
+          [ "$(host/superci-host-windows-x64.exe --version | tr -d '\r')" = "superci-host $RELEASE_VERSION" ]
+      - name: SuperCI for Windows, and its installer
+        shell: pwsh
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          cargo build --locked --release --manifest-path apps/windows/native/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet publish apps/windows/SuperCI.csproj -c Release -r win-x64 -p:Platform=x64 -o out
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not (Test-Path out/SuperCI.pri) -and -not (Test-Path out/resources.pri)) { throw "the app's resources were not published" }
+          Copy-Item apps/windows/native/target/release/superci_native.dll out/
+          Copy-Item host/superci-host-windows-x64.exe out/superci-host.exe
+          # (Its version, where its host reads it to update it: see app_update_windows.rs.)
+          [IO.File]::WriteAllText((Join-Path $pwd "out\version"), $env:RELEASE_VERSION)
+          if (-not (Test-Path out/version)) { throw "out/version was not written" }
+          Remove-Item out/*.pdb -ErrorAction SilentlyContinue
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { choco install innosetup -y --no-progress | Out-Null; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc /Q "/DVersion=$env:RELEASE_VERSION" "/DFiles=$pwd\out" "/DOut=$pwd\host" apps/windows/installer.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: SHA-256s, signed with SuperCI's release key (computers take no update without it)
+        shell: bash
+        env:
+          HOST_SIGNING_KEY: ${{ secrets.HOST_SIGNING_KEY }}
+        run: |
+          [ -n "$HOST_SIGNING_KEY" ] || { echo "No HOST_SIGNING_KEY secret: computers would refuse this release's superci-host." >&2; exit 1; }
+          k="$RUNNER_TEMP/host-signing.pem"
+          printf '%s\n' "$HOST_SIGNING_KEY" > "$k"
+          carried=$(sed -n 's/^const SIGNED_BY: &str = "\(.*\)";$/\1/p' crates/host/src/update.rs)
+          [ "$(openssl ec -in "$k" -pubout -outform DER 2>/dev/null | tail -c 65 | od -An -tx1 | tr -d ' \n')" = "$carried" ] || { echo "HOST_SIGNING_KEY is not the key superci-host carries." >&2; exit 1; }
+          cd host
+          for f in superci-host-windows-x64.exe SuperCI-windows-x64-setup.exe; do
+            sha256sum "$f" > "$f.sha256" && cat "$f.sha256"
+            openssl dgst -sha256 -sign "$k" "$f" | base64 | tr -d '\n' > "$f.sig"
+          done
+          rm "$k"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-windows
+          path: host/
+          if-no-files-found: error
+          retention-days: 7
+
+  app-linux:
+    # SuperCI for Linux (GTK 4 and libadwaita), with superci-host inside: a .deb and an .rpm for each architecture.
+    needs: host
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { os: ubuntu-24.04, host: superci-host-linux-x64, deb: amd64, rpm: x86_64 }
+          - { os: ubuntu-24.04-arm, host: superci-host-linux-arm64, deb: arm64, rpm: aarch64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libgtk-4-dev libadwaita-1-dev libdbus-1-dev pkg-config rpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: publish-app-linux-${{ matrix.deb }}
+          workspaces: apps/linux
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: host-*-linux-musl
+          path: built
+          merge-multiple: true
+      - name: SuperCI for Linux, packaged
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: |
+          grep -q "^version = \"$RELEASE_VERSION\"" apps/linux/Cargo.toml || { echo "SuperCI for Linux carries another version (scripts/release-prepare.sh moves it)." >&2; exit 1; }
+          cargo build --release --manifest-path apps/linux/Cargo.toml
+          chmod +x built/${{ matrix.host }}
+          mkdir -p host
+          ./scripts/app-packages.sh apps/linux/target/release/superci-app built/${{ matrix.host }} "$RELEASE_VERSION" ${{ matrix.deb }} ${{ matrix.rpm }} host
+          (cd host && for f in superci-app*; do sha256sum "$f" > "$f.sha256"; done)
+          # (It installs, and its packaged host says its version.)
+          sudo apt-get install -yq ./host/superci-app_*.deb
+          [ "$(/usr/lib/superci/superci-host --version)" = "superci-host $RELEASE_VERSION" ]
+          test -x /usr/bin/superci-app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: host-app-linux-${{ matrix.deb }}
+          path: host/
+          if-no-files-found: error
+          retention-days: 7
+
   pack:
     needs: cli
     runs-on: macos-15
@@ -379,7 +542,7 @@ jobs:
           grep -q 'SuperCI' page.html
 
   publish:
-    needs: [pack, windows, host]
+    needs: [pack, windows, host, host-windows, app-linux]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 45

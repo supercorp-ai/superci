@@ -1351,6 +1351,16 @@ fn runners_say_how_many_jobs_wait_for_room_and_why() {
     let (mut child, link) = common::dashboard(&home);
     let runners = || common::words(&common::part(&link, "/?p=routing&fragment=1").1);
     until("the jobs waiting", || runners().contains("Waiting 2 jobs · Cloudflare has no room for its container yet"));
+    // (In the runs list, its waiting jobs' marks are the bar's own: each the same 5 px line, not the waiting page's.)
+    if let Some(mut b) = Browser::open(1300, 900) {
+        b.goto(&format!("{link}&p=runs"));
+        b.wait("[...document.querySelectorAll('.jchecks i.wait')].some(i => i.getBoundingClientRect().width > 0)");
+        let marks = b.eval("[...document.querySelectorAll('.jchecks')].find(j => j.querySelector('i.wait') && j.getBoundingClientRect().width > 0).querySelectorAll('i').length + ' ' + [...new Set([...[...document.querySelectorAll('.jchecks')].find(j => j.querySelector('i.wait') && j.getBoundingClientRect().width > 0).querySelectorAll('i')].map(i => Math.round(i.getBoundingClientRect().height) + 'x' + Math.round(i.getBoundingClientRect().width)))].length + ' ' + Math.round(document.querySelector('.jchecks i.wait').getBoundingClientRect().height)");
+        assert_eq!(marks, serde_json::json!("2 1 5"));
+        // (Its run marked waiting, a small mark too: the waiting pages' rule is theirs alone, not every .wait's.)
+        b.wait("document.querySelector('main svg.st.wait') !== null");
+        assert_eq!(b.eval("Math.round(document.querySelector('main svg.st.wait').getBoundingClientRect().height) <= 20"), serde_json::json!(true));
+    }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -3371,6 +3381,9 @@ fn each_queue_has_its_card_on_the_runners_page_and_its_runners_are_dragged_there
     // Each queue in the picker, the default first; release picked shows its own runners.
     let queues = b.eval(r#"[...document.querySelectorAll('main a[href^="/?p=routing&q="] > span')].map(s => s.textContent)"#);
     assert_eq!(queues.as_array().map(|c| c[..2].to_vec()), Some(vec![serde_json::json!("standard"), serde_json::json!("release")]), "{queues}");
+    b.click("main details.q-pick summary", "");
+    // (Escape closes an open menu, the way it opened, and a click on its summary opens it again.)
+    assert_eq!(b.eval("document.activeElement.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); document.querySelector('main details.q-pick').open"), serde_json::json!(false));
     b.click("main details.q-pick summary", "");
     b.click(r#"main a[href="/?p=routing&q=release"]"#, "release");
     b.wait(r#"document.querySelector('ol.pools[data-queue="release"]') !== null"#);
@@ -21200,14 +21213,28 @@ fn workflow_files_that_ran_nothing_are_a_press_away() {
     b.wait("!document.querySelector('.wf-idle').hidden && document.querySelector('.wf-runs').hidden");
     let rows = b.eval("[...document.querySelectorAll('.wf-idle a.wf-row')].map(a => a.querySelector('strong').innerText + ' ' + a.getAttribute('href'))");
     assert_eq!(rows, serde_json::json!([format!("Nightly /?p=workflows&setup=1&repo={}", superci_testkit::github::REPO.replace('/', "%2F"))]));
+    // (Its icons as the other rows' are: the file and the arrow at 15 px, in the page's colours, never black.)
+    let icons = b.eval("[...document.querySelectorAll('.wf-idle a.wf-row svg.ph')].map(s => [s.dataset.i, Math.round(s.getBoundingClientRect().width), getComputedStyle(s).fill !== 'rgb(0, 0, 0)'])");
+    assert_eq!(icons, serde_json::json!([["FileCode", 15, true], ["ArrowRight", 15, true]]));
     let said = b.eval("document.querySelector('.wf-idle').innerText");
     assert!(said.as_str().unwrap().contains("acme/unlisted"), "{said}");
     b.eval("document.querySelector('[data-wf-idle]').click()");
     b.wait("document.querySelector('.wf-idle').hidden && !document.querySelector('.wf-runs').hidden");
     // (A repository's name in the address keeps only what names can have: the same page as with the name alone.)
     let setup = |extra: &str| common::part(&link, &format!("/?p=workflows&setup=1&repo={}{extra}&fragment=1", superci_testkit::github::REPO.replace('/', "%2F"))).1;
-    let (plain, odd) = (setup(""), setup("%20%3C%3E%22"));
-    assert!(plain == odd && plain.contains(superci_testkit::github::REPO), "{}", common::words(&odd));
+    // (Once the page is settled: the dashboard's readings may still be coming in as it is first asked for.)
+    let start = std::time::Instant::now();
+    let mut plain = setup("");
+    loop {
+        let again = setup("");
+        if again == plain { break }
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "never settled: {}", common::words(&again));
+        plain = again;
+    }
+    let odd = setup("%20%3C%3E%22");
+    let (pw, ow) = (common::words(&plain), common::words(&odd));
+    let at = pw.chars().zip(ow.chars()).take_while(|(a, b)| a == b).count();
+    assert!(plain == odd && plain.contains(superci_testkit::github::REPO), "differs at {at}: {:?} / {:?}", pw.chars().skip(at.saturating_sub(80)).take(240).collect::<String>(), ow.chars().skip(at.saturating_sub(80)).take(240).collect::<String>());
     let _ = child.kill();
 }
 

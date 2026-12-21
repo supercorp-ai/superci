@@ -207,6 +207,8 @@ for case in "emptyrealm:not told where a token is had" "deadrealm:a token: " "fa
   ok "a registry, ${case#*:}: it stops" "$(stops "http://127.0.0.1:8004/v2/${case%%:*}/blobs/sha256:$INDEX" /mnt/c/file /mnt/c/cache | grep -c "^1 .*${case#*:}")" 1
 done
 ok "a folder that refuses stops it" "$(stops http://127.0.0.1:8004/locked /mnt/c/file /mnt/c/cache | grep -c '^1 .*401')" 1
+# (A registry that hangs up on the request made again with its fresh token: stops it, said.)
+ok "a registry hanging up once a token is had stops it" "$(stops "http://127.0.0.1:8004/v2/hangup/blobs/sha256:$INDEX" /mnt/c/file /mnt/c/cache | grep -c '^1 .*hangup/blobs')" 1
 # (A hot list the registry has not: the image read as packed without it.)
 start_at "http://127.0.0.1:8004/v2/nohot/blobs/sha256:$INDEX" s
 ok "a hot list the registry has not: files read as packed" "$(sums s | sha256sum)" "$(cat /t/expected.txt | sha256sum)"

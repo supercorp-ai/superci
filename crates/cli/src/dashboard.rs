@@ -2540,7 +2540,7 @@ impl Dashboard {
                 // (The default queue's machine is the control plane's too: an older one put back gives it every job.)
                 if let Some(m) = machine { self.put_secret(&plane, "MACHINE", &m.to_string())? }
                 let shown = now.clone();
-                self.shown(&plane, move |s| queue_shown(s, &shown, gone, &default) && queue_says(s, &written))?;
+                self.shown(&plane, move |s| queue_written(s, &shown, gone, &default, &written))?;
                 Ok(back(gone))
             }
         }
@@ -4917,7 +4917,7 @@ mark();load()})();</script>"#;
                             let mut d = lock(&shared);
                             d.refreshing = false;
                             // A change made meanwhile cleared what was kept: this reading may be from before it.
-                            let complete = views.iter().all(|v| !v.online || v.status.is_some() || !d.keyed.contains(v.plane.plane_id()));
+                            let complete = whole_reading(&views, &d.keyed);
                             if d.views.is_some() && complete { let views = d.remember(views); d.views = Some((views, now_ms())) }
                         });
                     }
@@ -5694,7 +5694,8 @@ impl Dashboard {
             Runner { id, name, sub, provider, mark, machine, running, most, queues, day, off: p.off, not_ready, on_demand: p.cloud.ends_with("-on-demand") }
         }).collect();
         let mut accounts: Vec<Vec<&Runner>> = vec![];
-        for r in &runners { match accounts.iter_mut().find(|a| a[0].id == r.id && a[0].provider == "aws" && r.provider == "aws") { Some(a) => a.push(r), None => accounts.push(vec![r]) } }
+        // (An account's word is one provider's alone: an AWS runner joins the row of the account it names.)
+        runners.iter().for_each(|r| match accounts.iter_mut().find(|a| r.provider == "aws" && a[0].id == r.id) { Some(a) => a.push(r), None => accounts.push(vec![r]) });
         let rows: String = accounts.iter().map(|rs| {
             let first = rs[0];
             let (id, sub, provider, mark) = (&first.id, &first.sub, &first.provider, &first.mark);
@@ -5744,7 +5745,7 @@ impl Dashboard {
             // (A further account by its word, as AWS's and Modal's are: two pages are never both just "Cloudflare".)
             "cloudflare" => (if word == "cloudflare" { "Cloudflare".to_string() } else { format!("Cloudflare · {word}") }, "Containers, through a small launcher in your Cloudflare".to_string()),
             // (Its runners, by name, in the chips under it.)
-            superci_core::hosts::PROVIDER => ("Your own computers".to_string(), "Your own Mac or Linux machines, a clean VM per job".to_string()),
+            superci_core::hosts::PROVIDER => ("Your own computers".to_string(), "Your own Mac, Windows or Linux machines, a clean VM per job".to_string()),
             _ => (if word == "modal" { "Modal".to_string() } else { format!("Modal · {word}") }, "Sandboxes, through a small launcher in your Modal workspace".to_string()),
         }
     }
@@ -5961,7 +5962,7 @@ impl Dashboard {
             provider_row(x.word, &service_what(x), &end)
         }).collect();
         // People's own computers: joined by a code; their page says how.
-        let computers = provider_row("machine", "Your own Mac or Linux machine, a clean VM per job", r#"<a class="button secondary sm" href="/?p=provider&id=machine">Set up</a>"#);
+        let computers = provider_row("machine", "Your own Mac, Windows or Linux machine, a clean VM per job", r#"<a class="button secondary sm" href="/?p=provider&id=machine">Set up</a>"#);
         let rows = format!("{}{further_cf}{}{further_aws}{}{further}{services}{computers}{}", provider_row("cloudflare", containers, &cloudflare), provider_row_html("aws", &aws_what, &aws),
             provider_row("modal", &match modal_where { Some(w) => format!("Sandboxes, one per job, in the Modal workspace {w}. The first add builds a small image."), None => "Sandboxes, one per job, in your Modal workspace. The first add builds a small image.".to_string() }, &modal), more_clouds(&soon(|c| c.runners)));
         format!(r#"<div class="bar"><h1 class="page-title">Providers</h1></div><p class="note" style="margin-bottom:22px">Where runners come from: each account here starts a fresh one for every job. Which jobs go where is Routing.</p><div class="picks page">{rows}</div>"#)
@@ -7617,15 +7618,31 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
     let join = format!("superci://join?plane={}", url::form_urlencoded::byte_serialize(v.plane.url().as_bytes()).collect::<String>());
     let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
     let add = r#"<button type="button" class="button primary sm" onclick="document.getElementById('add-computer').showModal()">Add computer</button>"#;
-    // (A Mac: the app, which the install line also puts there, joins it with a click; Linux: the two lines. Each line
-    // copied by a button of its own.)
+    // (Each computer's app, downloaded, joins it with a click: a Mac's (which the install line also puts there), a
+    // Windows PC's, a Linux desktop's; a Linux server with no desktop, the two lines. Each line copied by a button of
+    // its own.)
     let copy = |text: &str| format!(r#"<div class="pc-line"><code>{}</code><button type="button" class="q-copy" onclick="var b=this;navigator.clipboard.writeText(b.previousElementSibling.textContent).then(function(){{b.textContent='Copied'}},function(){{}})">Copy</button></div>"#, esc(text));
     let install = "curl -fsSL https://superci.dev/install-host.sh | sh";
-    // (The app itself, as the install line fetches it: the latest release's, notarized.)
+    // (The apps as each release carries them: the Mac's and Windows' by the latest release's names, notarized and
+    // signed; Linux's packages, named by their version, this dashboard's release's.)
     const MAC_APP_ZIP: &str = "https://github.com/supercorp-ai/superci/releases/latest/download/SuperCI-mac.zip";
+    const WINDOWS_SETUP: &str = "https://github.com/supercorp-ai/superci/releases/latest/download/SuperCI-windows-x64-setup.exe";
+    let version = env!("CARGO_PKG_VERSION");
+    let release = format!("https://github.com/supercorp-ai/superci/releases/download/v{version}");
+    let (deb, rpm) = (format!("{release}/superci-app_{version}_amd64.deb"), format!("{release}/superci-app-{version}-1.x86_64.rpm"));
     let serve = format!("superci-host serve --plane={}", v.plane.url());
-    let dialog = format!(r#"<dialog class="dlg pc-add" id="add-computer" style="width:min(580px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Add a computer</strong><small>Each job gets a clean VM on it</small></span>{close}</div><div class="pc-tabs"><input type="radio" name="pc-os" id="pc-mac" checked><label for="pc-mac">Mac</label><input type="radio" name="pc-os" id="pc-linux"><label for="pc-linux">Linux</label></div><div class="pc-os pc-os-mac"><div class="pc-app"><span class="plane-mark">{MARK}</span><span><strong>SuperCI for Mac</strong><small>Runs jobs from the menu bar · Apple silicon, macOS 14 or later</small></span></div><ol class="pc-steps"><li><span>Download it, and move it to Applications</span><div class="pc-get"><a class="button primary sm" href="{MAC_APP_ZIP}" download>{}Download for Mac</a><small>or in Terminal</small></div>{}</li><li><span>Join this control plane</span><a class="button sm" href="{}">Open in SuperCI</a></li><li><span>Approve its code here</span></li></ol></div><div class="pc-os pc-os-linux"><ol class="pc-steps"><li><span>Install</span>{}</li><li><span>Join this control plane</span>{}</li><li><span>Approve its code here</span></li></ol></div></div></dialog>"#,
-        superci_core::icons::icon("DownloadSimple", false), copy(install), esc(&join), copy(install), copy(&serve));
+    let download = superci_core::icons::icon("DownloadSimple", false);
+    let app = |name: &str, says: &str| format!(r#"<div class="pc-app"><span class="plane-mark">{MARK}</span><span><strong>{name}</strong><small>{says}</small></span></div>"#);
+    let joins = format!(r#"<li><span>Join this control plane</span><a class="button sm" href="{}">Open in SuperCI</a></li><li><span>Approve its code here</span></li>"#, esc(&join));
+    let tab = |id: &str, name: &str, on: bool| format!(r#"<input type="radio" name="pc-os" id="pc-{id}"{}><label for="pc-{id}">{name}</label>"#, if on { " checked" } else { "" });
+    let mac = format!(r#"<div class="pc-os pc-os-mac">{}<ol class="pc-steps"><li><span>Download it, and move it to Applications</span><div class="pc-get"><a class="button primary sm" href="{MAC_APP_ZIP}" download>{download}Download for Mac</a><small>or in Terminal</small></div>{}</li>{joins}</ol></div>"#,
+        app("SuperCI for Mac", "Runs jobs from the menu bar · Apple silicon, macOS 14 or later"), copy(install));
+    let windows = format!(r#"<div class="pc-os pc-os-windows">{}<ol class="pc-steps"><li><span>Download it, and run it</span><div class="pc-get"><a class="button primary sm" href="{WINDOWS_SETUP}" download>{download}Download for Windows</a><small>Installs for you alone</small></div></li>{joins}</ol></div>"#,
+        app("SuperCI for Windows", "Runs Linux jobs from the tray · x64, with the Windows Hypervisor Platform on"));
+    let linux = format!(r#"<div class="pc-os pc-os-linux">{}<ol class="pc-steps"><li><span>Download it, and install it</span><div class="pc-get"><a class="button primary sm" href="{}" download>{download}Download .deb</a><a class="button sm" href="{}" download>Download .rpm</a><small>x64 · <a href="https://github.com/supercorp-ai/superci/releases/tag/v{version}">Arm on the release</a></small></div></li>{joins}</ol><p class="pc-alt">On a server with no desktop</p><ol class="pc-steps"><li><span>Install</span>{}</li><li><span>Join this control plane</span>{}</li><li><span>Approve its code here</span></li></ol></div>"#,
+        app("SuperCI for Linux", "Runs jobs from the tray · GNOME and other desktops"), esc(&deb), esc(&rpm), copy(install), copy(&serve));
+    let dialog = format!(r#"<dialog class="dlg pc-add" id="add-computer" style="width:min(580px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Add a computer</strong><small>Each job gets a clean VM on it</small></span>{close}</div><div class="pc-tabs">{}{}{}</div>{mac}{windows}{linux}</div></dialog>"#,
+        tab("mac", "Mac", true), tab("windows", "Windows", false), tab("linux", "Linux", false));
     // (Read again by itself: soon while a computer is on its way (one waits, or none has joined), now and then after.)
     let again = format!(r#"<div data-refresh="{}"></div>"#, if waiting.is_empty() && !joined.is_empty() { 10 } else { 3 });
     let on = hosts.iter().filter(|h| h["on"] == true).count();
@@ -7643,7 +7660,7 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
     };
     let waiting = if waiting.is_empty() { String::new() } else { format!(r#"<section class="pc-sec"><div class="sec-head"><h2>Waiting for approval</h2></div><div class="pc-list">{waiting}</div></section>"#) };
     let joined = if joined.is_empty() {
-        empty_state(&logo("machine", 40), "No computers yet", "Add a Mac or Linux machine: each job gets a clean VM on it.", add)
+        empty_state(&logo("machine", 40), "No computers yet", "Add a Mac, Windows or Linux machine: each job gets a clean VM on it.", add)
     } else {
         format!(r#"<section class="pc-sec"><div class="sec-head"><h2>Computers <span class="count">{}</span></h2></div><div class="pc-list">{joined}</div></section>"#, hosts.len())
     };
@@ -7888,7 +7905,7 @@ fn change_links(text: &str) -> String {
 
 /// The page's own behaviour, for every fragment it shows: the machine picker (its label and which pools can run it) and
 /// dragging runner pools into a new order (saved when dropped).
-const PAGE_JS: &str = r#"<script>document.addEventListener('click',function(e){document.querySelectorAll('details.menu[open]').forEach(function(d){if(!d.contains(e.target))d.open=false})});
+const PAGE_JS: &str = r#"<script>document.addEventListener('click',function(e){document.querySelectorAll('details.menu[open]').forEach(function(d){if(!d.contains(e.target))d.open=false})}); document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;document.querySelectorAll('details.menu[open]').forEach(function(d){var f=d.contains(document.activeElement);d.open=false;if(f)d.querySelector('summary').focus()})});
 (function(){var sm=HTMLDialogElement.prototype.showModal;HTMLDialogElement.prototype.showModal=function(){sm.call(this);if(!this.querySelector('[autofocus]')){this.setAttribute('tabindex','-1');this.focus()}}})();
 
 function superciFit(k,c,r,d,arch,os,gpu,img){var cpu=c||k.std_cpu,ram=r||(c?Math.min(c*k.ram_per_cpu,k.max_ram_gb):k.std_ram_gb);ram=Math.max(ram,cpu*k.min_ram_per_cpu);var disk=d||k.std_disk_gb,gs=k.gpus||[];
@@ -8719,6 +8736,18 @@ fn queue_says(s: &serde_json::Value, written: &serde_json::Value) -> bool {
     let Some(name) = written["name"].as_str() else { return true };
     let Some(q) = s["queues"].as_array().and_then(|q| q.iter().find(|q| q["name"] == name)) else { return false };
     ["placement", "minute_usd", "max_cpu", "max_minutes", "max_jobs", "monthly_usd", "daily_usd"].iter().all(|k| q[k] == written[k])
+}
+
+/// Whether a reading of the control planes is whole: each one answering read with its status, unless this computer has
+/// no key to it (then none is to be had). One that is not was begun before a change cleared what was kept.
+fn whole_reading(views: &[PlaneView], keyed: &HashSet<String>) -> bool {
+    views.iter().all(|v| !v.online || v.status.is_some() || !keyed.contains(v.plane.plane_id()))
+}
+
+/// Whether a control plane's status shows a queue's change written: the queue there (or gone), the default as said,
+/// and the queue's settings as written.
+fn queue_written(s: &serde_json::Value, name: &str, gone: bool, default: &str, written: &serde_json::Value) -> bool {
+    queue_shown(s, name, gone, default) && queue_says(s, written)
 }
 
 fn queue_shown(s: &serde_json::Value, name: &str, gone: bool, default: &str) -> bool {
@@ -9941,7 +9970,7 @@ fn idle_workflows(v: &PlaneView, listed: &serde_json::Value) -> (usize, String) 
     let rows = idle.iter().map(|w| {
         let (repo, path, name) = (w["repo"].as_str().unwrap_or_default(), w["path"].as_str().unwrap_or_default(), w["name"].as_str().unwrap_or_default());
         let file = path.rsplit('/').next().unwrap_or(path);
-        format!(r#"<a class="wf-row" href="/?p=workflows&setup=1&repo={}" data-find="{}" data-repo="{}" data-queues=""><span class="wf-name">{}<strong>{}</strong></span><span class="wf-repo"><span>{}</span></span><span class="wf-queue faint">{}</span><span class="wf-bars faint">No runs</span><span class="faint">Set up</span>{}</a>"#,
+        format!(r#"<a class="wf-row" href="/?p=workflows&setup=1&repo={}" data-find="{}" data-repo="{}" data-queues=""><span class="wf-name">{}<strong>{}</strong></span><span class="wf-repo"><span>{}</span></span><span class="wf-queue faint">{}</span><span class="wf-bars faint">No runs</span><span class="faint">Set up</span><span class="wf-go">{}</span></a>"#,
             url_part(repo), esc(&format!("{name} {path} {repo}").to_lowercase()), esc(repo), ph("FileCode"), esc(name), esc(repo), esc(file), ph("ArrowRight"))
     }).collect::<String>();
     let unread: Vec<&str> = listed["unread"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).collect();
@@ -11556,7 +11585,7 @@ mod tests {
         assert!(html.contains(r#"<div class="pick act">"#) && html.contains("Added") && html.contains(r#"action="/aws/signin""#) && html.contains(r#"action="/modal/signin""#));
         assert!(html.contains("More providers") && html.contains("Hetzner") && !html.contains("CloudFormation"));
         // Your own computers: a page of their own, where one joins.
-        assert!(html.contains("Your own Mac or Linux machine, a clean VM per job") && html.contains(r#"href="/?p=provider&id=machine""#) && !html.contains("Update available"));
+        assert!(html.contains("Your own Mac, Windows or Linux machine, a clean VM per job") && html.contains(r#"href="/?p=provider&id=machine""#) && !html.contains("Update available"));
 
         // A control plane from an earlier SuperCI: updated first.
         let mut old = view.clone();
@@ -11959,6 +11988,12 @@ mod tests {
         assert!(crate::commands::free_minutes_words(&serde_json::json!({})).is_empty());
         assert_eq!(crate::commands::free_minutes_words(&serde_json::json!({ "label_rows": { "owners": [{ "owner": "beta", "vendors": [] }, { "owner": "gamma", "vendors": [{ "vendor": "celesto", "name": "celesto", "free": "$5 once" }] }] } })),
             ["celesto for gamma: $5 once (it stops by itself); free only"]);
+        // On Providers, a row each: one that something keeps from jobs (its jobs waiting), Not ready; one taken out, so;
+        // AWS's spot and on-demand runners, one account's row.
+        let rows = Dashboard::new().providers_page(Some(&view));
+        let row = |w: &str| rows.split(r#"<a class="conn-row""#).find(|r| r.contains(&format!("id={w}\""))).map(plain).unwrap_or_default();
+        assert!(row("namespace").contains("Not ready") && row("groundbox").contains("Taken out") && row("blacksmith").contains("Available"), "{}", plain(&rows));
+        assert_eq!(rows.matches(r#"<a class="conn-row""#).count(), 6, "{}", plain(&rows));
     }
 
     #[test]
@@ -14426,6 +14461,26 @@ mod rest_tests {
         d.aws_ended = true;
         let v = d.current().unwrap().unwrap();
         assert!(v.status.is_some() && d.planes.is_empty());
+    }
+
+    /// A background reading is kept only when whole; a queue's change is shown only once its settings are there too.
+    #[test]
+    fn a_reading_is_kept_only_whole_and_a_queue_change_only_once_its_settings_show() {
+        let v = |online: bool, status: Option<serde_json::Value>| PlaneView { plane: modal_plane("xyz000000001", "https://a.modal.run"), online, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status };
+        let keyed: HashSet<String> = ["xyz000000001".to_string()].into();
+        assert!(whole_reading(&[v(false, None)], &keyed) && whole_reading(&[v(true, Some(serde_json::json!({})))], &keyed) && whole_reading(&[v(true, None)], &HashSet::new()));
+        assert!(!whole_reading(&[v(true, None)], &keyed));
+        let s = serde_json::json!({ "queues_kept": true, "queues": [{ "name": "release", "max_jobs": 2 }], "routing": { "default_queue": "standard" } });
+        assert!(queue_written(&s, "release", false, "standard", &serde_json::json!({ "name": "release", "max_jobs": 2 })));
+        assert!(!queue_written(&s, "release", false, "standard", &serde_json::json!({ "name": "release", "max_jobs": 3 })));
+        assert!(!queue_written(&s, "release", true, "standard", &serde_json::json!({ "name": "release", "max_jobs": 2 })));
+    }
+
+    /// A control plane whose organizations are not said yet (no status read): said by its code host alone.
+    #[test]
+    fn a_plane_serving_no_one_said_yet_is_said_by_its_code_host() {
+        let v = |github: bool| PlaneView { plane: modal_plane("xyz000000001", "https://acme--superci-plane-xyz.modal.run"), online: true, github, installed: false, aws: false, runners: false, gitlab: !github, moved_to: None, standby: false, version: None, status: None };
+        assert_eq!((serves(&v(true)), serves(&v(false))), ("GitHub".to_string(), "GitLab".to_string()));
     }
 
     #[test]

@@ -132,7 +132,7 @@ struct RecentJobsPage: View {
                 .buttonStyle(SoftButton()).disabled(!FileManager.default.fileExists(atPath: folder.path))
         } content: {
             HStack(alignment: .firstTextBaseline) {
-                Text("\(w.jobs.compactMap(\.seconds).reduce(0, +) / 60) min").font(.system(size: 14, weight: .semibold)) + Text(" on this Mac").foregroundColor(.secondary)
+                Text("\(w.jobs.compactMap(\.seconds).reduce(0, +) / 60) min").font(.inter(14, .semibold)) + Text(" on this Mac").foregroundColor(.secondary)
                 Spacer()
                 let estimate = w.jobs.compactMap(\.githubEstimate).reduce(0, +)
                 if estimate > 0 {
@@ -155,7 +155,7 @@ struct RecentJobsPage: View {
             if running.isEmpty && done.isEmpty {
                 VStack(spacing: 6) {
                     Image(systemName: "play.circle").font(.system(size: 22)).foregroundStyle(.secondary)
-                    Text(find.isEmpty ? "No recent jobs" : "No jobs match").font(.system(size: 13, weight: .semibold))
+                    Text(find.isEmpty ? "No recent jobs" : "No jobs match").font(.inter(13, .semibold))
                     Text(find.isEmpty ? "Jobs show here once this Mac runs them." : "Try other words.").foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity).padding(.vertical, 50)
             }
@@ -186,17 +186,17 @@ struct RecentJobsPage: View {
         HStack(spacing: 11) {
             icon.frame(width: 16)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1).help(title)
-                Text(sub).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                Text(title).font(.inter(13, .semibold)).lineLimit(1).help(title)
+                Text(sub).font(.inter(12)).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 10)
-            if !os.isEmpty { Text(os).font(.system(size: 12)).foregroundStyle(.secondary) }
+            if !os.isEmpty { Text(os).font(.inter(12)).foregroundStyle(.secondary) }
             if let run {
                 Button { NSWorkspace.shared.open(run) } label: { Image(systemName: "arrow.up.right.square") }.buttonStyle(.plain).foregroundStyle(.secondary).help("Open its run on GitHub")
             }
             VStack(alignment: .trailing, spacing: 2) {
-                Text(time).font(.system(size: 12.5, weight: .semibold)).monospacedDigit()
-                Text(when).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                Text(time).font(.inter(12.5, .semibold)).monospacedDigit()
+                Text(when).font(.inter(11.5)).foregroundStyle(.secondary)
             }.frame(minWidth: 70, alignment: .trailing)
             Image(systemName: "arrow.right").font(.system(size: 11)).foregroundStyle(.secondary).opacity(log == nil ? 0 : 1)
         }

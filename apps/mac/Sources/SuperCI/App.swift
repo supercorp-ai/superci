@@ -1,5 +1,6 @@
 // SuperCI for Mac: a popover from the menu bar saying where this Mac stands as a runner of a SuperCI CI, with
-// Pause, Settings and joining. superci-host does the work (as a LaunchAgent): quitting the app leaves jobs running.
+// Pause, Settings and joining. superci-host does the work (as a LaunchAgent the app makes): it runs while the app does,
+// and quitting stops it once the jobs running here finish (Lifecycle). One made from the command line goes on.
 import AppKit
 import ServiceManagement
 import SwiftUI
@@ -38,19 +39,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        registerInter()
         let close = { [weak self] (f: @escaping () -> Void) in { self?.popover.performClose(nil); f() } }
         act = MenuActions(pause: { [weak self] in self?.pause() }, start: { [weak self] in self?.start() }, copyCode: { [weak self] in self?.copyCode() },
                           showLog: close { [weak self] in self?.showLog() }, quit: { NSApp.terminate(nil) },
                           history: close { [weak self] in self?.open(.recent) }, settings: close { [weak self] in self?.open(.general) }, join: close { [weak self] in self?.pair() },
-                          thisMac: close { [weak self] in self?.open(.thisMac) })
+                          thisMac: close { [weak self] in self?.open(.thisMac) }, keepRunning: { [weak self] in self?.keepRunning() })
         if let snap { pictures(to: snap); return }
-        popover.contentViewController = NSHostingController(rootView: MenuPopover(model: model, act: act))
+        popover.contentViewController = NSHostingController(rootView: MenuPopover(model: model, act: act).font(.inter(13)))
         popover.behavior = .transient
         item.button?.target = self
         item.button?.action = #selector(toggle)
         item.button?.imagePosition = .imageLeading
-        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.refresh() }
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.refresh(); self?.quitWhenFinished() }
         RunLoop.main.add(timer, forMode: .common)
+        opened()
         refresh()
         // (A preview: the popover opened at once, to be seen.)
         if ProcessInfo.processInfo.environment["SUPERCI_APP_OPEN"] == "menu" { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.toggle() } }
@@ -117,6 +120,78 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Actions
 
     @objc func pause() { HostProgram.paused.toggle(); refresh() }
+
+    // MARK: The host follows the app
+
+    /// Defaults: the service found unmarked was taken as the app's once (`adopted`); the app paused it only to quit
+    /// (`pausedToQuit`: not paused by the person, so not paused when it opens again).
+    let defaults = UserDefaults.standard
+
+    /// As the app opens: a pause made only to quit taken back, then its service started, or taken as the app's.
+    func opened() {
+        guard snap == nil else { return }
+        if defaults.bool(forKey: "pausedToQuit") { HostProgram.paused = false; defaults.removeObject(forKey: "pausedToQuit") }
+        let service = HostProgram.joined ? HostProgram.service() : nil
+        switch Lifecycle.launch(joined: HostProgram.joined, service: service, adopted: defaults.bool(forKey: "adopted")) {
+        case .start, .adopt: let (ok, said) = HostProgram.serve(Settings.saved); if !ok { alert("Not started", said) }
+        case .nothing: break
+        }
+        defaults.set(true, forKey: "adopted")
+    }
+
+    /// Waiting to quit until the jobs running here finish (none: not waiting).
+    var waitingToQuit = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if waitingToQuit { return .terminateNow }
+        let running = model.fresh ? (model.status?.running ?? []).count : 0
+        switch Lifecycle.quit(service: HostProgram.joined ? HostProgram.service() : nil, running: running) {
+        case .now(let stop):
+            if stop { HostProgram.stop() }
+            return .terminateNow
+        case .ask(let n):
+            let q = Lifecycle.question(running: n)
+            let a = NSAlert()
+            a.messageText = q.title
+            a.informativeText = q.detail
+            q.buttons.forEach { a.addButton(withTitle: $0) }
+            NSApp.activate(ignoringOtherApps: true)
+            switch a.runModal() {
+            case .alertFirstButtonReturn:
+                // (No new jobs; quit once the running ones end, checked as the menu is read again.)
+                if !HostProgram.paused { HostProgram.paused = true; defaults.set(true, forKey: "pausedToQuit") }
+                waitingToQuit = true
+                model.quitting = true
+                refresh()
+                return .terminateLater
+            case .alertSecondButtonReturn:
+                HostProgram.stop(endJobs: true)
+                return .terminateNow
+            default:
+                return .terminateCancel
+            }
+        }
+    }
+
+    /// While waiting to quit: once no job runs here, the service stopped and the app gone.
+    func quitWhenFinished() {
+        guard waitingToQuit else { return }
+        let running = model.fresh ? (model.status?.running ?? []).count : 0
+        guard running == 0 else { return }
+        HostProgram.stop()
+        if defaults.bool(forKey: "pausedToQuit") { HostProgram.paused = false; defaults.removeObject(forKey: "pausedToQuit") }
+        NSApp.reply(toApplicationShouldTerminate: true)
+    }
+
+    /// Waiting to quit no more: it keeps running, taking jobs again unless the person paused it.
+    @objc func keepRunning() {
+        guard waitingToQuit else { return }
+        waitingToQuit = false
+        model.quitting = false
+        if defaults.bool(forKey: "pausedToQuit") { HostProgram.paused = false; defaults.removeObject(forKey: "pausedToQuit") }
+        NSApp.reply(toApplicationShouldTerminate: false)
+        refresh()
+    }
     @objc func start() { let (ok, said) = HostProgram.serve(Settings.saved); if !ok { alert("Not started", said) } }
     @objc func copyCode() {
         NSPasteboard.general.clearContents()
@@ -136,7 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func open(_ page: Page) {
         window.page = page
         if let w = windows["main"] { w.makeKeyAndOrderFront(nil); NSApp.activate(); return }
-        let w = NSWindow(contentViewController: NSHostingController(rootView: MainView(model: model, w: window, act: act)))
+        let w = NSWindow(contentViewController: NSHostingController(rootView: MainView(model: model, w: window, act: act).font(.inter(13))))
         w.title = "SuperCI"
         w.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
@@ -150,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Pairing, in a panel of its own (joining another workspace leaves the ones it is in serving).
     func pair() {
         if let w = windows["join"] { w.makeKeyAndOrderFront(nil); NSApp.activate(); return }
-        let w = NSWindow(contentViewController: NSHostingController(rootView: PairView(plane: linked ?? "", close: { [weak self] in self?.windows["join"]?.close() })))
+        let w = NSWindow(contentViewController: NSHostingController(rootView: PairView(plane: linked ?? "", close: { [weak self] in self?.windows["join"]?.close() }).font(.inter(13))))
         w.title = HostProgram.joined ? "Add a Workspace" : "Pair this Mac"
         w.styleMask = [.titled, .closable, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
@@ -183,7 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         func host<V: View>(_ view: V, _ size: NSSize) -> NSWindow {
             let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
-            w.contentView = NSHostingView(rootView: view)
+            w.contentView = NSHostingView(rootView: view.font(.inter(13)))
             w.setFrameOrigin(NSPoint(x: -4000, y: 0))
             w.orderFront(nil)
             return w

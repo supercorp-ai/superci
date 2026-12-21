@@ -12,6 +12,8 @@ final class MenuModel: ObservableObject {
     @Published var joining: Joining?
     @Published var paused = false
     @Published var lastFinished: RecentJob?
+    /// Waiting to quit until the jobs running here finish.
+    @Published var quitting = false
 
     func refresh() {
         let (s, f) = HostProgram.status()
@@ -26,6 +28,8 @@ struct MenuActions {
     let history: () -> Void, settings: () -> Void, join: () -> Void
     /// The window at This Mac (SuperCI's name in the popover, and its Resources).
     var thisMac: () -> Void = {}
+    /// Waiting to quit no more.
+    var keepRunning: () -> Void = {}
 }
 
 
@@ -51,7 +55,7 @@ struct MenuPopover: View {
                                     Text(i.detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
                                     Spacer(minLength: 4)
                                     Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
-                                }.font(.system(size: 11.5)).padding(.horizontal, 9).frame(height: 28)
+                                }.font(.inter(11.5)).padding(.horizontal, 9).frame(height: 28)
                                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.warn.opacity(0.1)))
                                 .contentShape(Rectangle())
                             }.buttonStyle(.plain)
@@ -63,7 +67,7 @@ struct MenuPopover: View {
             } else if let code = model.joining?.code {
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Approve this code on the dashboard").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text("Approve this code on the dashboard").font(.inter(12)).foregroundStyle(.secondary)
                     HStack {
                         Text(code).font(.system(size: 20, weight: .semibold, design: .monospaced))
                         Spacer()
@@ -81,7 +85,7 @@ struct MenuPopover: View {
         }
         .padding(14)
         .frame(width: 334)
-        .font(.system(size: 12.5))
+        .font(.inter(12.5))
     }
 
     // MARK: Parts
@@ -93,17 +97,21 @@ struct MenuPopover: View {
                 HStack(spacing: 10) {
                     AppTile(size: 34)
                     VStack(alignment: .leading, spacing: 1) {
-                Text("SuperCI").font(.system(size: 14, weight: .semibold))
+                Text("SuperCI").font(.inter(14, .semibold))
                 HStack(spacing: 5) {
                     Circle().fill(state.1).frame(width: 7, height: 7)
-                    Text(state.0).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    Text(state.0).font(.inter(11.5)).foregroundStyle(.secondary)
                 }
                     }
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).help("Open SuperCI")
             Spacer()
             if model.joined && model.fresh {
-                Button(action: act.pause) { Label(model.paused ? "Resume" : "Pause", systemImage: model.paused ? "play.fill" : "pause.fill") }.buttonStyle(SoftButton())
+                if model.quitting {
+                    Button(action: act.keepRunning) { Label("Keep Running", systemImage: "arrow.uturn.backward") }.buttonStyle(SoftButton())
+                } else {
+                    Button(action: act.pause) { Label(model.paused ? "Resume" : "Pause", systemImage: model.paused ? "play.fill" : "pause.fill") }.buttonStyle(SoftButton())
+                }
             } else if model.joined {
                 Button("Start", action: act.start).buttonStyle(SoftButton(primary: true))
             } else if model.joining == nil {
@@ -117,6 +125,7 @@ struct MenuPopover: View {
         guard model.joined else { return (model.joining != nil ? "Waiting for approval" : "Not paired", .secondary) }
         guard model.fresh, let s = model.status else { return ("Host stopped", .warn) }
         let n = (s.running ?? []).count
+        if model.quitting { return (Lifecycle.quitting(running: n), .secondary) }
         switch s.state {
         case "paused": return (n > 0 ? "Paused, finishing \(n)" : "Paused", .secondary)
         case "off": return ("Can't reach its control plane", .warn)
@@ -132,7 +141,7 @@ struct MenuPopover: View {
                 Text("Active jobs").foregroundStyle(.secondary)
                 Spacer()
                 Text(running.isEmpty ? "" : "\(running.count) job\(running.count == 1 ? "" : "s")").foregroundStyle(.tertiary)
-            }.font(.system(size: 11.5))
+            }.font(.inter(11.5))
             if running.isEmpty {
                 Text(s.blocked ? "No room for a job now" : s.state == "on" ? "Idle · waiting for a compatible job" : "No jobs running").foregroundStyle(.secondary)
                 if let last = model.lastFinished {
@@ -145,7 +154,7 @@ struct MenuPopover: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(j.title?.isEmpty == false ? j.title! : j.name).fontWeight(.semibold).lineLimit(1)
                         Text([j.repo, j.os == "macos" ? "macOS" : "Linux", "\(j.cpu) CPU", "\(j.memory_mb / 1024) GB"].compactMap { $0 }.joined(separator: " · "))
-                            .font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+                            .font(.inter(11.5)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()
                     if let st = j.started_ms { Text(since(st)).monospacedDigit().foregroundStyle(.secondary) }
@@ -160,7 +169,7 @@ struct MenuPopover: View {
         let free = r.linuxCount
         return VStack(alignment: .leading, spacing: 8) {
             Button(action: act.thisMac) { HStack { Text("Resources"); Spacer(); Image(systemName: "arrow.right") }.contentShape(Rectangle()) }
-                .buttonStyle(.plain).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                .buttonStyle(.plain).font(.inter(11.5)).foregroundStyle(.secondary)
             HStack(spacing: 16) {
                 meter("CPU", cpu, r.cpus, "")
                 meter("RAM", ram, r.memory_mb / 1024, " GB")
@@ -169,16 +178,16 @@ struct MenuPopover: View {
                 Text(free == 0 ? "No free slots" : "Room for \(free) more").foregroundStyle(.secondary)
                 Spacer()
                 if let f = r.free_disk_gb { Text("\(f) GB free").foregroundStyle(.secondary) }
-            }.font(.system(size: 11.5))
+            }.font(.inter(11.5))
         }
     }
 
     func meter(_ name: String, _ used: Int, _ all: Int, _ unit: String) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack {
-                Text(name).font(.system(size: 11.5))
+                Text(name).font(.inter(11.5))
                 Spacer()
-                (Text("\(used)").fontWeight(.semibold) + Text(" / \(all)\(unit)").foregroundColor(.secondary)).font(.system(size: 11.5)).monospacedDigit()
+                (Text("\(used)").fontWeight(.semibold) + Text(" / \(all)\(unit)").foregroundColor(.secondary)).font(.inter(11.5)).monospacedDigit()
             }
             GeometryReader { g in
                 ZStack(alignment: .leading) {
@@ -199,7 +208,7 @@ struct MenuPopover: View {
                     if let p = planeProvider(ci.plane) { Text(p).foregroundStyle(.secondary) }
                     Spacer()
                     let up = ci.state != "off"
-                    Text(up ? "Connected" : "Can't reach it").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    Text(up ? "Connected" : "Can't reach it").font(.inter(11.5)).foregroundStyle(.secondary)
                     Dot(color: up ? .good : .warn)
                 }
             }
@@ -210,11 +219,11 @@ struct MenuPopover: View {
     var foot: some View {
         HStack {
             switch AppVersion.state(host: model.fresh ? model.status?.version : nil) {
-            case .restart(let v): Button { AppVersion.relaunch() } label: { Label("Restart for \(v)", systemImage: "arrow.clockwise.circle") }.buttonStyle(.plain).foregroundStyle(superBlue).font(.system(size: 11.5, weight: .medium))
-            case .available(let v): Button(action: act.settings) { Label("SuperCI \(v) available", systemImage: "arrow.up.circle") }.buttonStyle(.plain).font(.system(size: 11.5)).foregroundStyle(.secondary)
+            case .restart(let v): Button { AppVersion.relaunch() } label: { Label("Restart for \(v)", systemImage: "arrow.clockwise.circle") }.buttonStyle(.plain).foregroundStyle(superBlue).font(.inter(11.5, .medium))
+            case .available(let v): Button(action: act.settings) { Label("SuperCI \(v) available", systemImage: "arrow.up.circle") }.buttonStyle(.plain).font(.inter(11.5)).foregroundStyle(.secondary)
             case .current: EmptyView()
             }
-            Text(versions(host: model.fresh ? model.status?.version : nil)).font(.system(size: 11.5)).foregroundStyle(.secondary)
+            Text(versions(host: model.fresh ? model.status?.version : nil)).font(.inter(11.5)).foregroundStyle(.secondary)
             Spacer()
             Menu {
                 Button("Show Host Log", action: act.showLog)
@@ -232,7 +241,7 @@ struct MenuPopover: View {
                 Image(systemName: symbol).frame(width: 16).foregroundStyle(.secondary)
                 Text(title)
                 Spacer()
-                trail.font(.system(size: 11.5)).foregroundStyle(.secondary)
+                trail.font(.inter(11.5)).foregroundStyle(.secondary)
             }.contentShape(Rectangle()).padding(.vertical, 5)
         }.buttonStyle(.plain)
     }

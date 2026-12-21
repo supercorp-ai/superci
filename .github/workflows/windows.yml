@@ -1,0 +1,214 @@
+name: Windows
+# SuperCI on a Windows computer, on GitHub's Windows runner: superci-host's job VMs end to end (OpenVMM on the Windows
+# Hypervisor Platform, built from its pinned source; the VM's programs built on Linux), superci-net's and the app
+# model's tests, and the host's lint for Windows; SuperCI for Windows (the app) built as it ships, its pages drawn.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - crates/host/**
+      - crates/net/**
+      - crates/vm-init/**
+      - crates/app-model/**
+      - apps/windows/**
+      - apps/fonts/**
+      - .github/workflows/windows.yml
+      - Cargo.lock
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # OpenVMM 0.6.0 (microsoft/openvmm, tag openvmm-v0.6.0), by its commit.
+  OPENVMM_COMMIT: f5fbeb5b0eacb8540bdf2a7103d747e756260b65
+
+jobs:
+  # What a job's VM starts with (Linux programs): superci-init, mke2fs and superci-cache, as ./build.sh makes them.
+  vm-programs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-vm-programs
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.16.0
+          use-cache: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+      - name: The VM's programs
+        run: |
+          cargo zigbuild --release --target x86_64-unknown-linux-musl -p superci-init -p superci-cache
+          scripts/mke2fs/build.sh x86_64 target/vm/x86_64
+          cp target/x86_64-unknown-linux-musl/release/superci-init target/x86_64-unknown-linux-musl/release/superci-cache target/vm/x86_64/
+          ls -l target/vm/x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vm-programs
+          retention-days: 3
+          if-no-files-found: error
+          path: target/vm/x86_64
+
+  # OpenVMM from its pinned source (eleven minutes or so), kept between runs.
+  openvmm:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/cache@v4
+        id: built
+        with:
+          path: openvmm.exe
+          key: openvmm-${{ env.OPENVMM_COMMIT }}-release
+      - if: steps.built.outputs.cache-hit != 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: microsoft/openvmm
+          ref: ${{ env.OPENVMM_COMMIT }}
+          path: openvmm
+      - if: steps.built.outputs.cache-hit != 'true'
+        shell: pwsh
+        working-directory: openvmm
+        run: |
+          cargo xflowey restore-packages
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --release -p openvmm
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Copy-Item target\release\openvmm.exe ..\openvmm.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: openvmm
+          retention-days: 7
+          if-no-files-found: error
+          path: openvmm.exe
+
+  windows:
+    needs: [vm-programs, openvmm]
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: vm-programs
+          path: target/vm/x86_64
+      - uses: actions/download-artifact@v4
+        with:
+          name: openvmm
+          path: openvmm
+      - name: Lint (the host, its network, the app model)
+        run: cargo clippy -p superci-host -p superci-net -p superci-app-model -- -D warnings
+      - name: superci-net, the app model, and the host's updates of SuperCI for Windows
+        run: |
+          cargo test -p superci-net -p superci-app-model
+          cargo test -p superci-host --bin superci-host app_update_windows
+      - name: A job's VM end to end
+        shell: pwsh
+        env:
+          SUPERCI_NO_SKIPS: "1"
+          RUST_BACKTRACE: "1"
+        run: |
+          $env:SUPERCI_OPENVMM = (Resolve-Path openvmm\openvmm.exe).Path
+          cargo test -p superci-host --test windows -- --nocapture
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+  # SuperCI for Windows: its native library and its window (WinUI 3, Native AOT), built as they ship; each page drawn
+  # for a PC that runs jobs (a stand-in host), kept as pictures.
+  windows-app:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-app
+          workspaces: apps/windows/native
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Its native library
+        run: |
+          cargo clippy --locked --manifest-path apps/windows/native/Cargo.toml -- -D warnings
+          cargo build --locked --release --manifest-path apps/windows/native/Cargo.toml
+      - name: The app
+        shell: pwsh
+        run: |
+          dotnet publish apps/windows/SuperCI.csproj -c Release -r win-x64 -p:Platform=x64 -o out
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # (Its resources, the app's own among them: without them no control has its template.)
+          Get-ChildItem apps/windows/bin -Recurse -Filter *.pri | ForEach-Object { $_.FullName }
+          if (-not (Test-Path out/SuperCI.pri) -and -not (Test-Path out/resources.pri)) { throw "the app's resources were not published" }
+      - name: Its pages
+        shell: pwsh
+        run: |
+          Copy-Item apps/windows/native/target/release/superci_native.dll out/
+          $home_ = Join-Path $env:RUNNER_TEMP superci
+          & apps/windows/fixtures/pages.ps1 -SuperCI $home_
+          $env:SUPERCI_HOME = $home_
+          $env:SUPERCI_HOST_PROGRAM = (Resolve-Path apps/windows/fixtures/superci-host.cmd).Path
+          $p = Start-Process out/SuperCI.exe -ArgumentList "--screenshots=$pwd\snaps" -PassThru
+          $ended = $p.WaitForExit(120000)
+          if (-not $ended) { $p.Kill() }
+          $log = Join-Path $env:LOCALAPPDATA "SuperCI\app.log"
+          if (-not $ended -or $p.ExitCode -or -not (Test-Path snaps)) {
+            "SuperCI ended with $($p.ExitCode)"
+            if (Test-Path $log) { Get-Content $log }
+            # (Windows writes a crash's event a few seconds after it.)
+            Start-Sleep -Seconds 8
+            Get-WinEvent -FilterHashtable @{ LogName = "Application"; StartTime = (Get-Date).AddMinutes(-5) } -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -in "Application Error", ".NET Runtime", "Windows Error Reporting" } | Format-List TimeCreated, ProviderName, Message
+            Get-ChildItem out -Filter *.pri | Format-Table Name, Length
+            # (Run again under the debugger: what a stowed exception, which no handler of the app sees, said.)
+            $cdb = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($cdb) {
+              $d = Start-Process $cdb.FullName -ArgumentList "-G", "-c", "`"g;!analyze -v;q`"", "out\SuperCI.exe", "--screenshots=$pwd\snaps-debug" -NoNewWindow -PassThru -RedirectStandardOutput debug.txt
+              if (-not $d.WaitForExit(180000)) { $d.Kill() }
+              Get-Content debug.txt | Select-String -Pattern "STOWED|Stowed|ERROR_CODE|EXCEPTION_CODE_STR|Error Message|ExceptionCode|ResultCode|Message:|FAILURE_BUCKET|SYMBOL_NAME|STACK_TEXT" -Context 0,3
+            } else { "No debugger on this runner." }
+            throw "SuperCI did not draw its pages"
+          }
+          Get-ChildItem snaps
+          # (What the app said as it drew; a page it could not draw is a failure, though it went on.)
+          Get-Content $log
+          if (Select-String -Path $log -Pattern "not drawn|a resource not found|a task failed" -Quiet) { throw "SuperCI did not draw every page" }
+          foreach ($page in "this", "recent", "resources", "images", "workspaces", "general") { if (-not (Test-Path "snaps/$page.png")) { throw "no picture of $page" } }
+          Get-ChildItem out | Measure-Object -Property Length -Sum | ForEach-Object { "The app: {0:N1} MB" -f ($_.Sum / 1MB) }
+      - name: Its installer
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { choco install innosetup -y --no-progress | Out-Null; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          [IO.File]::WriteAllText((Join-Path $pwd "out\version"), "0.0.0")
+          if (-not (Test-Path out/version)) { throw "out/version was not written" }
+          & $iscc /Q "/DVersion=0.0.0" "/DFiles=$pwd\out" "/DOut=$pwd\setup" apps/windows/installer.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # (Installed for this person alone, silently; then taken out the same way.)
+          $p = Start-Process setup/SuperCI-windows-x64-setup.exe -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/TASKS=" -PassThru -Wait
+          if ($p.ExitCode) { throw "the installer ended with $($p.ExitCode)" }
+          $app = Join-Path $env:LOCALAPPDATA "Programs\SuperCI"
+          foreach ($f in "SuperCI.exe", "superci_native.dll", "version", "Assets\SuperCI.ico", "Assets\Fonts\InterVariable.ttf", "Assets\Fonts\Inter-LICENSE.txt") { if (-not (Test-Path (Join-Path $app $f))) { throw "not installed: $f" } }
+          $p = Start-Process (Join-Path $app "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru -Wait
+          Start-Sleep 3
+          if (Test-Path (Join-Path $app "SuperCI.exe")) { throw "still there after uninstalling" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-app-pages
+          path: snaps
+          if-no-files-found: ignore

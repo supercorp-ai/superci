@@ -353,6 +353,11 @@ fn a_dashboard_ends_once_the_test_that_started_it_has() {
     let _ = test.wait();
     let gone = (0..50).any(|_| { std::thread::sleep(std::time::Duration::from_millis(100)); !dashboard.running() });
     assert!(gone, "it ended within 5 seconds of its test");
+    // (A process there that it may not signal, the system's first: there, so it keeps running.)
+    let (mut kept, _) = common::dashboard_with(&home, &[("SUPERCI_EXIT_WITH", "1")]);
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert!(kept.running(), "it runs while that process does");
+    drop(kept);
     let _ = std::fs::remove_dir_all(&home);
 }
 

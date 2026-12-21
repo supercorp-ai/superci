@@ -1,6 +1,7 @@
 //! Finds the programs a job's VM starts with, built by `./build.sh` for this computer's architecture (`target/vm/`):
 //! superci-init and mke2fs (with its licenses), superci-cache for the job's cache node, and for a Mac macOS jobs'
-//! superci-cache (`superci-cache-macos`, built for the Mac). In the crate published to
+//! superci-cache (`superci-cache-macos`, built for the Mac), and for Windows OpenVMM (`openvmm.exe`, built by the publish
+//! workflow from its pinned source; not in the crate: crates.io takes no file its size). In the crate published to
 //! crates.io they are in `embedded/`; in a copy of the repository built elsewhere (a coverage tool's isolated copy), in
 //! the one `SUPERCI_BUILT` names. A build without them carries none (its computer is told so when it would make a VM).
 use std::path::{Path, PathBuf};
@@ -12,11 +13,11 @@ fn main() {
     println!("cargo:rerun-if-env-changed=SUPERCI_BUILT");
     println!("cargo::rustc-check-cfg=cfg(carries_cache)");
     println!("cargo::rustc-check-cfg=cfg(carries_macos_cache)");
-    let mac = std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "macos";
-    let files = [("VM_INIT", "superci-init"), ("VM_MKE2FS", "mke2fs"), ("VM_MKE2FS_LICENSES", "mke2fs.LICENSES"), ("VM_CACHE", "superci-cache"), ("VM_CACHE_MACOS", "superci-cache-macos")];
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap();
+    let files = [("VM_INIT", "superci-init"), ("VM_MKE2FS", "mke2fs"), ("VM_MKE2FS_LICENSES", "mke2fs.LICENSES"), ("VM_CACHE", "superci-cache"), ("VM_CACHE_MACOS", "superci-cache-macos"), ("VM_OPENVMM", "openvmm.exe")];
     for (name, file) in files {
-        // (macOS jobs' superci-cache only on a Mac.)
-        let file = if file == "superci-cache-macos" && !mac { "none" } else { file };
+        // (macOS jobs' superci-cache only on a Mac; OpenVMM, which runs a Windows computer's VMs, only on Windows.)
+        let file = match file { "superci-cache-macos" if os != "macos" => "none", "openvmm.exe" if os != "windows" => "none", f => f };
         let built = here.join("../../target/vm").join(&arch).join(file);
         let packed = here.join("embedded").join(&arch).join(file);
         let elsewhere = std::env::var("SUPERCI_BUILT").ok().map(|root| Path::new(&root).join("target/vm").join(&arch).join(file));

@@ -12,7 +12,9 @@ use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 const FILES: [&str; 3] = ["cloud-hypervisor", "superci-init", "mke2fs"];
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+const FILES: [&str; 3] = ["openvmm.exe", "superci-init", "mke2fs"];
+#[cfg(not(any(target_os = "linux", windows)))]
 const FILES: [&str; 2] = ["superci-init", "mke2fs"];
 
 /// The kit's folder.
@@ -21,7 +23,11 @@ pub struct Kit(PathBuf);
 /// What this program carries for a job's VM: the VM's first program, mke2fs and its licenses (empty in a build made
 /// without them: then what makes them is said).
 const PROGRAMS: &str = "VM programs (./build.sh makes them)";
+#[cfg(not(windows))]
 const CARRIED: &[(&str, &[u8], &str)] = &[("superci-init", include_bytes!(env!("VM_INIT")), PROGRAMS), ("mke2fs", include_bytes!(env!("VM_MKE2FS")), PROGRAMS), ("mke2fs.LICENSES", include_bytes!(env!("VM_MKE2FS_LICENSES")), PROGRAMS)];
+/// (On Windows OpenVMM too, which runs its VMs on the Windows Hypervisor Platform.)
+#[cfg(windows)]
+const CARRIED: &[(&str, &[u8], &str)] = &[("openvmm.exe", include_bytes!(env!("VM_OPENVMM")), "OpenVMM (the publish workflow builds it)"), ("superci-init", include_bytes!(env!("VM_INIT")), PROGRAMS), ("mke2fs", include_bytes!(env!("VM_MKE2FS")), PROGRAMS), ("mke2fs.LICENSES", include_bytes!(env!("VM_MKE2FS_LICENSES")), PROGRAMS)];
 
 /// What a kit gets from where it is published, each pinned by its SHA-256: Cloud Hypervisor 55.0 (static). (A Mac's
 /// framework is the Mac's own.)
@@ -58,10 +64,7 @@ fn parts() -> (Vec<(&'static str, std::borrow::Cow<'static, [u8]>, &'static str)
 
 /// `p` made one that runs.
 #[track_caller]
-fn executable(p: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).step().map_err(|e| e.to_string())
-}
+fn executable(p: &Path) -> Result<(), String> { crate::os::executable(p).step().map_err(|e| e.to_string()) }
 
 impl Kit {
     /// The folder of this version's kit in a computer's folder (its own per version: a job keeps the kit it started
@@ -127,11 +130,17 @@ impl Kit {
         let mut modules: Vec<(String, Vec<u8>)> = std::fs::read_dir(kernel.join("modules")).step()?.flatten().filter(|m| m.file_name().to_string_lossy().ends_with(".ko.zst"))
             .map(|m| Ok((format!("modules/{}", m.file_name().to_string_lossy()), std::fs::read(m.path()).step()?))).collect::<std::io::Result<_>>()?;
         modules.sort();
+        // (And those its network is carried by, where its computer gives no network device (Windows): under `link/`.)
+        let mut link: Vec<(String, Vec<u8>)> = std::fs::read_dir(kernel.join("modules").join("link")).into_iter().flatten().flatten().filter(|m| m.file_name().to_string_lossy().ends_with(".ko.zst"))
+            .map(|m| Ok((format!("modules/link/{}", m.file_name().to_string_lossy()), std::fs::read(m.path()).step()?))).collect::<std::io::Result<_>>()?;
+        link.sort();
         let mut out = [
             entry("dev", 0o40755, b"", none), entry("dev/console", 0o20600, b"", (5, 1)), entry("proc", 0o40755, b"", none), entry("sys", 0o40755, b"", none),
             entry("init", 0o100755, &init, none), entry("mke2fs", 0o100755, &mke2fs, none), entry("modules", 0o40755, b"", none),
         ].concat();
         out.extend(modules.iter().flat_map(|(name, m)| entry(name, 0o100644, m, none)));
+        if !link.is_empty() { out.extend(entry("modules/link", 0o40755, b"", none)) }
+        out.extend(link.iter().flat_map(|(name, m)| entry(name, 0o100644, m, none)));
         out.extend(entry("TRAILER!!!", 0, b"", none));
         out.resize(out.len().next_multiple_of(512), 0);
         std::fs::File::create(&at).step()?.write_all(&out).step()?;
@@ -362,6 +371,121 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     Ok(Ended { status, over, console: std::fs::read_to_string(&console).unwrap_or_default() })
 }
 
+/// The port of this computer a Windows VM's network reaches it at, over its Hyper-V socket (see superci-init's `link`).
+#[cfg(windows)]
+const LINK_PORT: u32 = 5000;
+
+/// A VM's `n`th disk as its guest names it: virtio's (`/dev/vda`, …); on Windows, Hyper-V's SCSI disks (`/dev/sda`, …:
+/// OpenVMM on the Windows Hypervisor Platform gives a second virtio disk the first's device id).
+pub fn disk_device(n: u8) -> String {
+    #[cfg(windows)]
+    { format!("/dev/sd{}", (b'a' + n) as char) }
+    #[cfg(not(windows))]
+    { format!("/dev/vd{}", (b'a' + n) as char) }
+}
+
+/// Runs a VM until it powers off (or its time is up): OpenVMM on the Windows Hypervisor Platform, its disks Hyper-V's SCSI,
+/// its network superci-net's over a Hyper-V socket (OpenVMM gives no network device a program of this computer can
+/// serve: the VM's init makes eth0 a TAP and carries its frames over the socket, each after its length; a VM's
+/// connection to this computer's port P arrives at the Unix socket `<vsock>_P`). OpenVMM is in a job object that ends
+/// it with this process, so a job's process ended ends its VM.
+#[cfg(windows)]
+pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    use std::time::Instant;
+    use superci_net::{Framed, Settings, Stack};
+    if boot.rosetta { return Err("Rosetta runs on a Mac only".into()) }
+    std::fs::create_dir_all(&boot.dir).step().map_err(|e| e.to_string())?;
+    let initrd = kit.initrd(&boot.dir, &boot.kernel).step().map_err(|e| format!("its initramfs: {e}"))?;
+    let console = boot.dir.join("console.log");
+    // (A socket's path is 107 bytes at most: in a folder of its own in this user's temporary folder.)
+    let private = std::env::temp_dir().join(format!("superci-vm-{}", random_hex()));
+    std::fs::create_dir_all(&private).step().map_err(|e| format!("{}: {e}", private.display()))?;
+    let vsock = private.join("vsock");
+    let at = PathBuf::from(format!("{}_{LINK_PORT}", vsock.display()));
+    let listener = uds_windows::UnixListener::bind(&at).step().map_err(|e| format!("its network: {e}"));
+    let listener = match listener { Ok(l) => l, Err(e) => { let _ = std::fs::remove_dir_all(&private); return Err(e) } };
+    // (Its network once the VM connects: the first connection, the VM's init's. Asked to end, it takes none.)
+    let settings = Settings { forward: boot.forward.clone(), ..Settings::new(boot.config.clone()) };
+    let (stacks, stack) = std::sync::mpsc::channel();
+    let done = Arc::new(AtomicBool::new(false));
+    let ending = done.clone();
+    let accepting = std::thread::spawn(move || {
+        let Ok((s, _)) = listener.accept() else { return };
+        if ending.load(Ordering::Relaxed) { return }
+        let (Ok(reader), Ok(closer)) = (s.try_clone(), s.try_clone()) else { return };
+        let link = Framed::new(reader, s, move || { let _ = closer.shutdown(std::net::Shutdown::Both); });
+        let _ = stacks.send(Stack::start(link, settings));
+    });
+    let disks: Vec<String> = boot.disks.iter().map(|(p, ro)| format!("file:{}{}", p.display(), if *ro { ",ro" } else { "" })).collect();
+    let mut vm = Command::new(kit.0.join("openvmm.exe"));
+    vm.args(["--kernel", &boot.kernel.join("vmlinuz").to_string_lossy(), "--initrd", &initrd.to_string_lossy()])
+        .args(["-c", &format!("console=ttyS0 quiet panic=-1 superci.link=vsock:{LINK_PORT}")])
+        .args(["-m", &format!("{}MB", boot.memory_mb), "-p", &boot.cpus.to_string(), "--hv"])
+        .args(["--vmbus-vsock-path", &vsock.to_string_lossy()])
+        .args(["--com1", &format!("file={}", console.display())])
+        // (One process per VM, no worker of its own: the process the host keeps, its job object and its memory are the
+        // VM's whole.)
+        .arg("--single-process");
+    // (SCSI disks, in their order: LUN 0, 1, … are sda, sdb, … in the guest.)
+    for d in &disks { vm.args(["--disk", d]); }
+    // (What it says, in a file, read as it is written: once it says the guest halted it has ended, though it waits on.)
+    let said = boot.dir.join("openvmm.log");
+    let log = std::fs::File::create(&said).step().map_err(|e| e.to_string())?;
+    let started = Instant::now();
+    // (Its input held open: it ends when that ends.)
+    let mut child = match vm.stdin(Stdio::piped()).stdout(log.try_clone().step().map_err(|e| e.to_string())?).stderr(log).spawn().step() {
+        Ok(c) => c,
+        Err(e) => { done.store(true, Ordering::Relaxed); let _ = uds_windows::UnixStream::connect(&at); let _ = accepting.join(); let _ = std::fs::remove_dir_all(&private); return Err(format!("OpenVMM: {e}")) }
+    };
+    let _held = job_object(&child);
+    let over = loop {
+        if child.try_wait().map_or(true, |s| s.is_some()) { break false }
+        if std::fs::read_to_string(&said).is_ok_and(|t| t.contains("guest halted")) { break false }
+        if started.elapsed() >= boot.most { break true }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let _ = child.kill();
+    let out = child.wait().step().map_err(|e| e.to_string())?;
+    // (Its network's thread let go of, whether the VM connected or not.)
+    done.store(true, Ordering::Relaxed);
+    let _ = uds_windows::UnixStream::connect(&at);
+    let _ = accepting.join();
+    if let Ok(stack) = stack.try_recv() { stack.stop() }
+    let _ = std::fs::remove_dir_all(&private);
+    let text = std::fs::read_to_string(&said).unwrap_or_default();
+    let halted = text.contains("guest halted");
+    let status = if halted || over { "ended".to_string() } else { format!("{out} ({})", text.trim()) };
+    Ok(Ended { status, over, console: std::fs::read_to_string(&console).unwrap_or_default() })
+}
+
+/// A job object that ends `child` when this process ends, however it ends: held as long as it is to.
+#[cfg(windows)]
+fn job_object(child: &std::process::Child) -> Option<JobObject> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::JobObjects::*;
+    // SAFETY: a job object made, set to end its processes as its last handle closes, and the child put in it.
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() { return None }
+        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        let set = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits as *const _ as *const _, std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32);
+        if set == 0 || AssignProcessToJobObject(job, child.as_raw_handle()) == 0 { windows_sys::Win32::Foundation::CloseHandle(job); return None }
+        Some(JobObject(job))
+    }
+}
+
+#[cfg(windows)]
+struct JobObject(windows_sys::Win32::Foundation::HANDLE);
+#[cfg(windows)]
+impl Drop for JobObject {
+    // SAFETY: its own handle, closed once.
+    fn drop(&mut self) { unsafe { windows_sys::Win32::Foundation::CloseHandle(self.0); } }
+}
+
 /// Whether its Linux jobs (of its own architecture) can start VMs of their own: a Linux computer's KVM that allows
 /// nesting, a Mac with nested virtualisation (M3 and later, macOS 15 and later).
 pub fn nested_virt() -> bool {
@@ -391,4 +515,12 @@ fn random_hex() -> String {
     let mut b = [0u8; 4];
     let _ = std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b));
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+/// Eight random hex digits (for a folder's name): from the system's random hasher's keys, new for each.
+#[cfg(windows)]
+fn random_hex() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u32(std::process::id());
+    format!("{:08x}", h.finish() as u32)
 }

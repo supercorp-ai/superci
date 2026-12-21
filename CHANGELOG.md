@@ -2,18 +2,23 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.27.0
+## 0.27.0 — 2026-12-21
 
-A new dashboard, with Usage, search and a Mac app of one window
+SuperCI for Windows and Linux, a new dashboard with Usage and search, a one-window Mac app
 
+- **SuperCI for Windows**: a Windows PC runs your CI's Linux jobs, each in a VM of its own (OpenVMM on the Windows Hypervisor Platform, with GitHub's kernel and image as on Linux and Mac computers). Its app sits in the tray and has the Mac app's pages (This PC, Recent jobs, Resources, Images and cache, Workspaces, General); it pairs by code or by the dashboard's `superci://join` link. `SuperCI-windows-x64-setup.exe` on each release installs it for you alone, no administrator needed (Windows asks once before running it: it is not signed by Microsoft yet). Turn on **Windows Hypervisor Platform** in Windows Features first; the app says so when it is off. Its host updates the app between jobs, as on a Mac. Thanks to Tom Longhurst ([@thomhurst](https://github.com/thomhurst)) for asking ([#197](https://github.com/supercorp-ai/superci/issues/197)).
+- **SuperCI for Linux**: the same app for GNOME and other Linux desktops (GTK 4 and libadwaita), with a tray icon where the desktop shows one. `superci-app` packages (`.deb` and `.rpm`, x64 and arm64) on each release carry `superci-host`.
+- The host follows its app on every system: a service the app made stops when the app quits, at once with no job running, else after asking whether to quit when the jobs finish (taking no new ones) or to stop them; opening the app starts it again. A service made from the command line is left running. `superci-host service retrieve` says whether there is one and whose, and `superci-host service delete --end-jobs` ends the jobs running too.
+- `superci-host` for Windows (`superci-host-windows-x64.exe` on the release, carrying OpenVMM): `superci-host service create` makes a task of yours in Task Scheduler, run at sign-in with no window and started again a minute after it fails. Jobs run on when the service stops or updates, as on Linux and Mac.
 - The dashboard has a new design. It follows your system's light or dark look and uses Inter, bundled. The side rail groups Overview, Runs and Usage, then Repositories, Workflows, Routing and Providers; on a narrow screen it becomes icons, and every page fits a phone.
 - Usage: machine time, median wait and estimated spend over a period, by provider or by repository, with what each provider bills (included minutes, metered use) and how much less it came to than GitHub's runners.
 - Search (⌘K or `/`) finds a page, a queue, a provider, or one of the latest runs and jobs, by its name.
 - Overview's charts are linked: pointing at a bar shows that hour or day's figures in each chart.
 - Routing shows one queue at a time: its label, the runner a job would take now and why, and its runners in order. Changing the order asks you to review where jobs would move before it is saved.
-- Providers lists each AWS account once, its spot and on-demand runners together ("2–4 CPU · spot + on-demand"). Your computers has a page of its own: each computer with its state and what it keeps, its menu (room, Clear caches, Remove), computers waiting for approval, and **Add computer**: a download of the Mac app, or two lines for Linux.
+- Providers lists each AWS account once, its spot and on-demand runners together ("2–4 CPU · spot + on-demand"). Your computers has a page of its own: each computer with its state and what it keeps, its menu (room, Clear caches, Remove), computers waiting for approval, and **Add computer**: the Mac, Windows or Linux app to download (Linux as a `.deb` or `.rpm`), joined with a click, or two lines for a Linux server.
 - Each release in the changelog has a one-line title, shown in the dashboard's Changelog and on each GitHub release.
 - The Mac app has a new menu and one window (This Mac, Recent jobs, Resources, Images and cache, Workspaces, General). With updates turned off, **Update Now** updates it once and leaves them off.
+- The Mac, Windows and Linux apps have the dashboard's look: Inter (bundled with each), its light and dark surfaces as your system is set, soft-lined cards and ink buttons, blue only for what runs.
 - SuperCI for Mac has an icon of its own (the mark on a blue tile) in Finder, the Dock and Applications, and says its copyright in Finder's Get Info.
 - A run shows its number at GitHub beside its name, on its page and in the runs list.
 - A finished job's log has **Tests**: what its whole log says of its tests (as `superci jobs retrieve --tests`), in the log's place: who ran them, how many passed, failed, were skipped or flaky, and each failure with its file and error.

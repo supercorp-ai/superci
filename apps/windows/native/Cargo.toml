@@ -1,0 +1,28 @@
+# SuperCI for Windows' native library: superci-app-model's calls (`api`), for its WinUI 3 window (C#) to ask in JSON.
+# Outside the Cargo workspace, as the other apps are: its logic is superci-app-model's (tested and covered there).
+[package]
+name = "superci-windows-native"
+version = "0.27.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "superci_native"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+superci-app-model = { path = "../../../crates/app-model" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[workspace]

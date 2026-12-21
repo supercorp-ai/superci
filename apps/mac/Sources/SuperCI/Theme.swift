@@ -2,6 +2,7 @@
 // system is set), blue for actions and running things, rounded cards, 12–13 pt labels and tabular digits; and the
 // parts the window, the popover and pairing share.
 import AppKit
+import CoreText
 import SwiftUI
 
 /// SwiftUI's `State` as its property wrapper: the macOS 27 SDK makes `@State` a macro whose plugin only Xcode has,
@@ -28,6 +29,25 @@ extension Color {
     static let good = look(0x1E9E4A, 0x4ADE80)
     static let warn = look(0xC2620A, 0xF5A524)
     static let bad = look(0xD93636, 0xF87171)
+}
+
+/// Inter, as the dashboard's text: the app's own copy (Regular, Medium and SemiBold, in its Resources), registered
+/// for this process as it starts. A weight it has not falls to the nearest it has; with none registered, the system's.
+extension Font {
+    static func inter(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
+        let name = switch weight { case .semibold, .bold, .heavy, .black: "Inter-SemiBold"; case .medium: "Inter-Medium"; default: "Inter-Regular" }
+        return registeredInter ? .custom(name, fixedSize: size) : .system(size: size, weight: weight)
+    }
+}
+
+/// Whether the app's Inter was registered (`registerInter`).
+nonisolated(unsafe) private(set) var registeredInter = false
+
+/// Inter's files in the app's Resources, registered for this process only (nothing is installed on the Mac).
+func registerInter() {
+    let files = ["Inter-Regular", "Inter-Medium", "Inter-SemiBold"].compactMap { Bundle.main.url(forResource: $0, withExtension: "ttf") }
+    guard files.count == 3 else { return }
+    registeredInter = files.allSatisfy { CTFontManagerRegisterFontsForURL($0 as CFURL, .process, nil) }
 }
 
 /// Motion as the design's: short, eased; none when the system asks for less.
@@ -220,7 +240,7 @@ struct SectionHead<Trailing: View>: View {
     let title: String
     @ViewBuilder var trailing: Trailing
     var body: some View {
-        HStack { Text(title).font(.system(size: 14, weight: .semibold)); Spacer(); trailing }
+        HStack { Text(title).font(.inter(14, .semibold)); Spacer(); trailing }
             .padding(.top, 18).padding(.bottom, 8)
     }
 }
@@ -234,8 +254,8 @@ struct RowText: View {
     var sub: String?
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.system(size: 13, weight: .semibold))
-            if let sub { Text(sub).font(.system(size: 11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            Text(title).font(.inter(13, .semibold))
+            if let sub { Text(sub).font(.inter(11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         }
     }
 }
@@ -246,7 +266,7 @@ struct SoftButton: ButtonStyle {
     var wide = false
     func makeBody(configuration c: Configuration) -> some View {
         c.label
-            .font(.system(size: 12.5, weight: primary ? .semibold : .medium))
+            .font(.inter(12.5, primary ? .semibold : .medium))
             .padding(.horizontal, 11).frame(height: 27).frame(maxWidth: wide ? .infinity : nil)
             .foregroundStyle(primary ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(primary ? AnyShapeStyle(superBlue.opacity(c.isPressed ? 0.85 : 1)) : AnyShapeStyle(Color.selection.opacity(c.isPressed ? 1.6 : 1))))
@@ -260,7 +280,7 @@ struct SoftButton: ButtonStyle {
 /// A link-like row action: an icon and words, quiet until hovered.
 struct QuietButton: ButtonStyle {
     func makeBody(configuration c: Configuration) -> some View {
-        c.label.font(.system(size: 12.5)).foregroundStyle(.secondary).opacity(c.isPressed ? 0.6 : 1).contentShape(Rectangle())
+        c.label.font(.inter(12.5)).foregroundStyle(.secondary).opacity(c.isPressed ? 0.6 : 1).contentShape(Rectangle())
     }
 }
 
@@ -273,9 +293,9 @@ struct Meter: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(name).font(.system(size: 12))
+                Text(name).font(.inter(12))
                 Spacer()
-                (Text("\(used)").fontWeight(.bold) + Text(" / \(all)\(unit)").foregroundColor(.secondary)).font(.system(size: 12)).monospacedDigit()
+                (Text("\(used)").fontWeight(.bold) + Text(" / \(all)\(unit)").foregroundColor(.secondary)).font(.inter(12)).monospacedDigit()
             }
             GeometryReader { g in
                 ZStack(alignment: .leading) {

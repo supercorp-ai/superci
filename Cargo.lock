@@ -852,7 +852,7 @@ dependencies = [
  "hyper",
  "libc",
  "pin-project-lite",
- "socket2",
+ "socket2 0.6.5",
  "tokio",
  "tower-service",
  "tracing",
@@ -964,7 +964,7 @@ dependencies = [
 
 [[package]]
 name = "image-reader"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "fuser",
  "libc",
@@ -981,6 +981,19 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
+]
+
+[[package]]
+name = "ipconfig"
+version = "0.3.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7abb1e07b0e8d30f90c5555a8201d19176373d6a6bad988f7a44bbe89d3877b8"
+dependencies = [
+ "socket2 0.6.5",
+ "widestring",
+ "windows-link 0.101.0",
+ "windows-registry",
+ "windows-result",
 ]
 
 [[package]]
@@ -1624,7 +1637,7 @@ dependencies = [
  "libc",
  "redox_syscall",
  "smallvec",
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -2301,6 +2314,16 @@ dependencies = [
 
 [[package]]
 name = "socket2"
+version = "0.5.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e22376abed350d73dd1cd119b57ffccad95b4e585a7cda43e286245ce23c0678"
+dependencies = [
+ "libc",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "socket2"
 version = "0.6.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
@@ -2360,7 +2383,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "superci"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2374,7 +2397,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "superci-core 0.26.0",
+ "superci-core 0.27.0",
  "superci-programs-cache",
  "superci-programs-layers",
  "superci-programs-planes",
@@ -2387,19 +2410,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "superci-app-model"
+version = "0.27.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "superci-cache"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "getrandom 0.2.17",
  "serde_json",
- "superci-core 0.26.0",
+ "superci-core 0.27.0",
  "superci-testkit",
  "ureq",
 ]
 
 [[package]]
 name = "superci-compat"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2408,27 +2440,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "superci-core 0.26.0",
- "superci-core 0.26.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "superci-core 0.27.0",
  "url",
-]
-
-[[package]]
-name = "superci-core"
-version = "0.26.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "futures",
- "getrandom 0.2.17",
- "hmac",
- "p256",
- "rsa",
- "serde",
- "serde_json",
- "sha2",
- "superci-providers 0.26.0",
- "url",
- "yaml-rust2",
 ]
 
 [[package]]
@@ -2446,14 +2459,33 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "superci-providers 0.26.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "superci-providers 0.26.0",
+ "url",
+ "yaml-rust2",
+]
+
+[[package]]
+name = "superci-core"
+version = "0.27.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "futures",
+ "getrandom 0.2.17",
+ "hmac",
+ "p256",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha2",
+ "superci-providers 0.27.0",
  "url",
  "yaml-rust2",
 ]
 
 [[package]]
 name = "superci-host"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -2469,16 +2501,18 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "superci-core 0.26.0",
+ "superci-core 0.27.0",
  "superci-net",
  "superci-testkit",
  "tar",
+ "uds_windows",
  "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "superci-init"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "flate2",
  "libc",
@@ -2489,7 +2523,7 @@ dependencies = [
 
 [[package]]
 name = "superci-layers"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "base64 0.22.1",
  "hyper-util",
@@ -2513,11 +2547,13 @@ dependencies = [
 
 [[package]]
 name = "superci-net"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
+ "ipconfig",
  "libc",
  "serde_json",
  "smoltcp",
+ "socket2 0.5.10",
  "vhost",
  "vhost-user-backend",
  "virtio-queue",
@@ -2527,7 +2563,7 @@ dependencies = [
 
 [[package]]
 name = "superci-plane-aws"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2537,7 +2573,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "superci-core 0.26.0",
+ "superci-core 0.27.0",
  "superci-testkit",
  "ureq",
  "zstd",
@@ -2545,7 +2581,7 @@ dependencies = [
 
 [[package]]
 name = "superci-plane-cloudflare"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2553,7 +2589,7 @@ dependencies = [
  "js-sys",
  "libc",
  "serde_json",
- "superci-core 0.26.0",
+ "superci-core 0.27.0",
  "superci-testkit",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2562,37 +2598,29 @@ dependencies = [
 
 [[package]]
 name = "superci-plane-modal"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "futures",
  "libc",
  "serde_json",
- "superci-core 0.26.0",
+ "superci-core 0.27.0",
  "superci-testkit",
  "ureq",
 ]
 
 [[package]]
 name = "superci-programs-cache"
-version = "0.26.0"
+version = "0.27.0"
 
 [[package]]
 name = "superci-programs-layers"
-version = "0.26.0"
+version = "0.27.0"
 
 [[package]]
 name = "superci-programs-planes"
-version = "0.26.0"
-
-[[package]]
-name = "superci-providers"
-version = "0.26.0"
-dependencies = [
- "serde",
- "serde_json",
-]
+version = "0.27.0"
 
 [[package]]
 name = "superci-providers"
@@ -2605,13 +2633,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "superci-providers"
+version = "0.27.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "superci-runners-cloudflare"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "getrandom 0.2.17",
  "js-sys",
  "serde_json",
- "superci-core 0.26.0",
+ "superci-core 0.27.0",
  "superci-testkit",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2620,7 +2656,7 @@ dependencies = [
 
 [[package]]
 name = "superci-testkit"
-version = "0.26.0"
+version = "0.27.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2630,7 +2666,7 @@ dependencies = [
  "http",
  "libc",
  "serde_json",
- "superci-core 0.26.0",
+ "superci-core 0.27.0",
  "tokio",
  "url",
 ]
@@ -2769,7 +2805,7 @@ dependencies = [
  "mio",
  "pin-project-lite",
  "signal-hook-registry",
- "socket2",
+ "socket2 0.6.5",
  "tokio-macros",
  "windows-sys 0.61.2",
 ]
@@ -2869,7 +2905,7 @@ dependencies = [
  "hyper-util",
  "percent-encoding",
  "pin-project",
- "socket2",
+ "socket2 0.6.5",
  "sync_wrapper",
  "tokio",
  "tokio-rustls",
@@ -2993,6 +3029,17 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "uds_windows"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
+dependencies = [
+ "memoffset",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "unicase"
@@ -3263,6 +3310,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "widestring"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "72069c3113ab32ab29e5584db3c6ec55d416895e60715417b5b883a357c3e471"
+
+[[package]]
 name = "winapi"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3291,6 +3344,41 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
+name = "windows-registry"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12fbe4d85e19fcacc2735a3585205c4fb144b6a434db14d4c17919f2caca2ae7"
+dependencies = [
+ "windows-link 0.101.0",
+ "windows-result",
+ "windows-strings",
+]
+
+[[package]]
+name = "windows-result"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a02baed928b12dbc90e3a37d1504af179d275e13427510f6bcded0607c9251a7"
+dependencies = [
+ "windows-link 0.101.0",
+]
+
+[[package]]
+name = "windows-strings"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3301e29c2a308301e0e84fe4242684b1310864f3e15aba65b4ae41f1a44f7f95"
+dependencies = [
+ "windows-link 0.101.0",
+]
+
+[[package]]
 name = "windows-sys"
 version = "0.52.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3305,7 +3393,7 @@ version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
- "windows-link",
+ "windows-link 0.2.1",
 ]
 
 [[package]]

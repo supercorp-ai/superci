@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.superci.SuperCI</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>SuperCI</name>
+  <summary>Run your CI's jobs on this computer</summary>
+  <description>
+    <p>SuperCI runs your GitHub Actions jobs on your own computers, each in a fresh VM of its own. Pair this computer with your workspace, choose what it gives jobs, and pause it whenever you need it back.</p>
+  </description>
+  <launchable type="desktop-id">dev.superci.SuperCI.desktop</launchable>
+  <url type="homepage">https://superci.dev</url>
+  <url type="bugtracker">https://github.com/supercorp-ai/superci/issues</url>
+  <developer id="dev.superci"><name>Supercorp</name></developer>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.26.0" date="2026-12-19"/>
+  </releases>
+</component>

@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
-members = ["crates/providers", "crates/core", "crates/plane-cloudflare", "crates/plane-aws", "crates/plane-modal", "crates/runners-cloudflare", "crates/cli", "crates/host", "crates/net", "crates/vm-init", "crates/image-reader", "crates/cache", "crates/testkit", "crates/layers", "crates/programs-planes", "crates/programs-cache", "crates/programs-layers", "crates/compat"]
+members = ["crates/providers", "crates/core", "crates/plane-cloudflare", "crates/plane-aws", "crates/plane-modal", "crates/runners-cloudflare", "crates/cli", "crates/host", "crates/app-model", "crates/net", "crates/vm-init", "crates/image-reader", "crates/cache", "crates/testkit", "crates/layers", "crates/programs-planes", "crates/programs-cache", "crates/programs-layers", "crates/compat"]
 
 [workspace.package]
-version = "0.26.0"
+version = "0.27.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/supercorp-ai/superci"

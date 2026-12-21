@@ -15,9 +15,12 @@ mod cache;
 mod job;
 mod kernel;
 mod mirror;
+mod os;
 mod update;
 #[cfg(target_os = "macos")]
 mod app_update;
+#[cfg(windows)]
+mod app_update_windows;
 mod service;
 mod vm;
 #[cfg(target_os = "macos")]
@@ -29,8 +32,9 @@ const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, 
                      [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--cache-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
                      [--x64-jobs=true]
   superci-host join --plane=URL [--name=NAME] [--folder=DIR]
-  superci-host service create [serve's flags]
-  superci-host service delete [--folder=DIR]
+  superci-host service create [serve's flags] [--by-app]
+  superci-host service retrieve [--folder=DIR]
+  superci-host service delete [--end-jobs] [--folder=DIR]
   superci-host delete [--plane=URL] --confirm [--folder=DIR]
 
 serve   Shows a code, waits for its approval (on the dashboard: Providers → Your own computer, or
@@ -54,7 +58,9 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
 join    Only joins, as serve does first (its app's way: then service create). A serve running from
         the folder runs that CI's jobs too.
 service Once joined: serve started with this computer and kept running (a systemd user unit on
-        Linux, a LaunchAgent on a Mac), with serve's flags; delete stops it. Jobs running go on.
+        Linux, a LaunchAgent on a Mac), with serve's flags; delete stops it. Jobs running go on,
+        unless --end-jobs. --by-app makes it the app's: the app stops it when it quits (after its
+        jobs). One made without it is left running. retrieve says whether there is one, and whose.
 delete  Takes this computer out of its CI and leaves nothing of superci-host but this program: the
         service stopped, its jobs' VMs ended, its folder (key, images, caches) removed. Joined to
         several: out of the one --plane names, its jobs ended and its caches removed.
@@ -101,7 +107,7 @@ struct Joins { joins: Vec<Kept> }
 /// SuperCI's folder: SUPERCI_HOME, else `.superci` in the home folder.
 fn superci_home() -> Option<PathBuf> {
     let var = |n: &str| std::env::var_os(n).filter(|v| !v.is_empty()).map(PathBuf::from);
-    var("SUPERCI_HOME").or_else(|| var("HOME").map(|h| h.join(".superci")))
+    var("SUPERCI_HOME").or_else(|| os::home().map(|h| h.join(".superci")))
 }
 
 /// The folder this computer's runner keeps its things in: `--folder`; else the one it last served from (`host-at` in
@@ -179,7 +185,8 @@ fn every(default_s: u64) -> Duration { Duration::from_millis(std::env::var("SUPE
 
 /// This computer's system and architecture, as the control plane says them.
 #[cfg(target_os = "macos")] const OS: &str = "macos";
-#[cfg(not(target_os = "macos"))] const OS: &str = "linux";
+#[cfg(windows)] const OS: &str = "windows";
+#[cfg(not(any(target_os = "macos", windows)))] const OS: &str = "linux";
 
 /// This computer's system: `OS`, or in a debug build `SUPERCI_HOST_OS=macos`, a test's Linux computer taken for a Mac
 /// (its macOS jobs' image refused, as `superci-host macos` is elsewhere), so that what a Mac does runs where it is
@@ -378,19 +385,12 @@ fn held(dir: &Path) -> bool {
     std::fs::File::open(dir.join("lock")).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
 }
 
-/// Whether a child of this process has ended (not waited for: it stays a zombie, its id kept).
-fn exited(pid: i32) -> bool {
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    // (Nothing said of it, while it runs: its id stays 0.)
-    unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOHANG | libc::WNOWAIT); info.si_pid() != 0 }
-}
-
 impl Proc {
     /// Whether it runs still. (An ended one this program started is left unwaited for till `stop` has ended its
     /// group: its id is not given to another process meanwhile, whose group `stop` would end.)
     fn running(&self) -> bool {
         match self {
-            Proc::Started(c) => !exited(c.id() as i32),
+            Proc::Started(c) => !os::exited(c),
             Proc::Adopted(_, dir) => held(dir),
         }
     }
@@ -451,7 +451,6 @@ impl Vms {
     /// Starts a job's VM of the CI `k`, with its work; why not, when it could not. Its process is in a process group of
     /// its own, so it outlives this service (updated, or started again), and ends with its VM.
     fn start(&mut self, job: &Value, k: &Kept, disk_left: Option<u64>, cache_most: Option<u64>) -> std::result::Result<String, String> {
-        use std::os::unix::process::CommandExt;
         let name = job["name"].as_str().unwrap_or_default().to_string();
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) || name.starts_with('.') { return Err("its name is not one this computer takes".into()) }
         let (cpu, memory_mb) = (job["cpu"].as_u64().unwrap_or(1) as u32, job["ram_gb"].as_u64().unwrap_or(1) * 1024);
@@ -469,7 +468,7 @@ impl Vms {
                 // (A folder of its own, as a VM's: what it says there is read as a VM's is.)
                 let dir = self.jobs.join(job_key(&k.host, &name));
                 std::fs::create_dir_all(&dir).step().map_err(|e| e.to_string())?;
-                let mut child = std::process::Command::new(program).arg(&name).arg(&dir).process_group(0).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().step()
+                let mut child = os::spawn_apart(std::process::Command::new(program).arg(&name).arg(&dir).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())).step()
                     .map_err(|e| { let _ = std::fs::remove_dir_all(&dir); e.to_string() })?;
                 let _ = std::io::Write::write_all(&mut child.stdin.take().expect("piped"), job["work"].to_string().as_bytes());
                 (child, dir)
@@ -498,17 +497,19 @@ impl Vms {
     /// A job's process (`job --dir`), in a process group of its own, what it is kept for its adoption.
     #[allow(clippy::too_many_arguments)]
     fn job_process(&self, dir: &Path, name: &str, host: &str, cpu: u32, memory_mb: u64, minutes: u64, macos: bool, about: &About) -> std::result::Result<std::process::Child, String> {
-        use std::os::unix::process::CommandExt;
         let log = std::fs::File::create(dir.join("job.log")).step().map_err(|e| e.to_string())?;
         let me = std::env::current_exe().step().map_err(|e| e.to_string())?;
         let mut command = std::process::Command::new(me);
         command.arg("job").arg(format!("--dir={}", dir.display()));
         if let Some(k) = self.kit.as_ref().filter(|_| !macos) { command.arg(format!("--kit={k}")); }
-        // (Its lock, held as long as it or a process it started runs.)
+        // (Its lock, held as long as it or a process it started runs: taken here and given it as its input. On Windows a
+        // lock is its process's alone, so the job's process takes it itself: see `job`.)
         let lock = std::fs::File::create(dir.join("lock")).step().map_err(|e| e.to_string())?;
+        #[cfg(unix)]
         lock.lock().step().map_err(|e| e.to_string())?;
-        let child = command.process_group(0)
-            .stdin(lock).stdout(log.try_clone().step().map_err(|e| e.to_string())?).stderr(log).spawn().step().map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        let lock = { drop(lock); std::process::Stdio::null() };
+        let child = os::spawn_apart(command.stdin(lock).stdout(log.try_clone().step().map_err(|e| e.to_string())?).stderr(log)).step().map_err(|e| e.to_string())?;
         let state = State { name: name.to_string(), pid: child.id() as i32, cpu, memory_mb, until_ms: now_ms() + minutes * 60_000, version: env!("CARGO_PKG_VERSION").into(), macos, about: about.clone(), host: host.to_string() };
         let _ = std::fs::write(dir.join("state.json"), serde_json::to_string(&state).unwrap_or_default());
         Ok(child)
@@ -547,13 +548,13 @@ impl Vms {
         let Some(mut vm) = self.running.remove(key) else { return false };
         match &mut vm.proc {
             // (Not waited for till now: its id is its still.)
-            Proc::Started(c) => { unsafe { libc::kill(-(c.id() as i32), libc::SIGKILL); } let _ = c.wait(); }
+            Proc::Started(c) => { os::end(c.id() as i32); let _ = c.wait(); }
             // (Its id its still while it holds its lock. Not this service's child: the system's init waits for it; or
             // one this process started before it was updated in place: waited for here, when it has ended.)
-            Proc::Adopted(p, dir) => unsafe {
-                if held(dir) { libc::kill(-*p, libc::SIGKILL); }
-                libc::waitpid(*p, std::ptr::null_mut(), libc::WNOHANG);
-            },
+            Proc::Adopted(p, dir) => {
+                if held(dir) { os::end(*p) }
+                os::reap(*p);
+            }
         }
         keep_console(&self.jobs.with_file_name("logs"), key, &vm.dir, (vm.cpu, vm.memory_mb, vm.disk_gb));
         if let Some(mb) = peak_of(&vm.dir) { self.peaks.entry(vm.host.clone()).or_default().insert(vm.name.clone(), mb.into()); }
@@ -592,7 +593,7 @@ fn keep_console(logs: &Path, name: &str, dir: &Path, (cpu, memory_mb, disk_gb): 
 fn size_of(dir: &Path) -> u64 {
     // (What it takes on the disk: the images' disks are sparse.)
     std::fs::read_dir(dir).into_iter().flatten().flatten()
-        .map(|e| e.metadata().map_or(0, |m| if m.is_dir() { size_of(&e.path()) } else { std::os::unix::fs::MetadataExt::blocks(&m) * 512 })).sum()
+        .map(|e| e.metadata().map_or(0, |m| if m.is_dir() { size_of(&e.path()) } else { os::on_disk(&e.path(), &m) })).sum()
 }
 
 /// Removes the kits of other versions that no job running uses (one an older version started keeps its own).
@@ -705,8 +706,29 @@ fn made_by(mut command: std::process::Command, said: &Said) -> std::result::Resu
     match c.wait() { Ok(s) if s.success() => Ok(PathBuf::from(out.trim())), _ => Err(last) }
 }
 
-/// Why jobs' VMs cannot run here: Linux's KVM missing (`/dev/kvm`; in a debug build, `SUPERCI_HOST_KVM` in its place).
+/// Why jobs' VMs cannot run here: Linux's KVM missing (`/dev/kvm`; in a debug build, `SUPERCI_HOST_KVM` in its place);
+/// on Windows, the Windows Hypervisor Platform off (an optional feature: its library is there only when it is on), or
+/// its hypervisor not running (virtualization off in the PC's firmware).
 fn kvm() -> std::result::Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        const OFF: &str = "the Windows Hypervisor Platform is off on this PC: turn it on in Windows Features, then restart";
+        // SAFETY: a system library by its name; WHvGetCapability as WinHvPlatform.h declares it, given a buffer larger
+        // than any WHV_CAPABILITY.
+        unsafe {
+            let lib = LoadLibraryW(os::wide(Path::new("WinHvPlatform.dll")).as_ptr());
+            if lib.is_null() { return Err(OFF.into()) }
+            let Some(f) = GetProcAddress(lib, c"WHvGetCapability".as_ptr().cast()) else { return Err(OFF.into()) };
+            type Get = unsafe extern "system" fn(u32, *mut std::ffi::c_void, u32, *mut u32) -> i32;
+            let get: Get = std::mem::transmute(f);
+            let (mut cap, mut written) = ([0u8; 64], 0u32);
+            // (WHvCapabilityCodeHypervisorPresent: a BOOL.)
+            if get(0, cap.as_mut_ptr().cast(), cap.len() as u32, &mut written) < 0 || cap[..4] == [0; 4] {
+                return Err("this PC's hypervisor is not running: turn on virtualization in its firmware settings and the Windows Hypervisor Platform".into())
+            }
+        }
+    }
     #[cfg(target_os = "linux")]
     {
         let at = std::path::PathBuf::from("/dev/kvm");
@@ -754,7 +776,8 @@ fn disk(args: &Args) -> Result<()> {
     let folder = if x64 { top.join("x64") } else { top.clone() };
     // (A disk not made yet, first or for a newer image, is made only with room for it and a job's disk besides: never a
     // smaller image in its place.)
-    let (_, size, _, said_kernel) = image::size(image).map_err(Fail::Failed).step()?;
+    let sized = image::size(image).map_err(Fail::Failed).step()?;
+    let (size, said_kernel) = (sized.bytes, sized.kernel.clone());
     let runner = if image == RUNNER_IMAGE { None } else { Some(image::size(RUNNER_IMAGE).map_err(Fail::Failed).step()?) };
     // The Slim 26.04 base lacks the system ICU library GitHub's .NET runner needs.
     let packages: &[&str] = if image == SLIM_IMAGE { &["libicu78"] } else { &[] };
@@ -766,7 +789,8 @@ fn disk(args: &Args) -> Result<()> {
     // (Every part its name is made of, as the disk made names it: an x64 disk's twins and GitHub's CodeQL too. Named
     // without them, a disk made already was taken for none, its room counted as wanted and the disk taken away, and
     // made again at each start.)
-    let (parts, boot) = image::parts(image, x64, runner.as_ref().map(|_| RUNNER_IMAGE), &kernel_digest).map_err(Fail::Failed).step()?;
+    let (parts, bundle) = image::parts(image, &sized, x64, runner.as_ref().map(|r| r.digest.as_str()), &kernel_digest).map_err(Fail::Failed).step()?;
+    let boot = sized.boots;
     let parts: Vec<(&str, &str)> = parts.iter().map(|(d, only)| (d.as_str(), only.as_str())).collect();
     // (Disks of an earlier version, which no job of this one can boot, give back their room first; and before a new
     // disk is made, the disks of the images before it, which no new job boots.)
@@ -776,11 +800,11 @@ fn disk(args: &Args) -> Result<()> {
         image::unwanted(&folder.join("disks"), &top.join("jobs"));
         let job = args.get("job-disk-gb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let _ = std::fs::create_dir_all(&folder);
-        let need = |layers: u64| (layers * 4 + runner.as_ref().map_or(0, |r| r.1)).div_ceil(1 << 30);
+        let need = |layers: u64| (layers * 4 + runner.as_ref().map_or(0, |r| r.bytes)).div_ceil(1 << 30);
         let (gb, free) = (need(size), free_gb(&top).unwrap_or(u64::MAX));
         if free < gb + job + DISK_KEPT_GB {
             let name = if image == FULL_IMAGE { "GitHub's full image".to_string() } else { image.to_string() };
-            let slim = if image == SLIM_IMAGE { String::new() } else { image::size(SLIM_IMAGE).map(|(_, b, _, _)| format!(", or use --image=slim (fewer tools, about {} GB)", need(b))).unwrap_or_default() };
+            let slim = if image == SLIM_IMAGE { String::new() } else { image::size(SLIM_IMAGE).map(|s| format!(", or use --image=slim (fewer tools, about {} GB)", need(s.bytes))).unwrap_or_default() };
             return Err(Fail::Failed(format!("{name} needs about {gb} GB and a job {job} GB, with {DISK_KEPT_GB} GB kept free; {free} GB is free here. Free some room, lower --disk-gb{slim}")))
         }
     }
@@ -801,7 +825,7 @@ fn disk(args: &Args) -> Result<()> {
         }
     }
     // (GitHub's CodeQL, where its image says GitHub's has it: fetched from GitHub by this computer itself.)
-    if let Some(at) = images[0].codeql.clone() { images.push(image::codeql(&at, &blobs).map_err(Fail::Failed).step()?) }
+    if let Some(b) = &bundle { images.push(image::codeql(b, &blobs).map_err(Fail::Failed).step()?) }
     if image != RUNNER_IMAGE { images.push(pull(RUNNER_IMAGE, "home/runner/").step()?) }
     images.push(kernel::layers(&kernel, &blobs).map_err(Fail::Failed).step()?);
     eprintln!("Unpacking {} layers in a VM.", images.iter().map(|i| i.layers.len()).sum::<usize>());
@@ -894,10 +918,7 @@ fn ubuntu_of(image: &str) -> Vec<&'static str> {
 pub(crate) fn free_gb(at: &Path) -> Option<u64> {
     #[cfg(debug_assertions)]
     if let Some(said) = std::env::var_os("SUPERCI_HOST_FREE") { return std::fs::read_to_string(said).ok().and_then(|s| s.trim().parse().ok()) }
-    // (A path with a NUL in it is none: statvfs then fails.)
-    let at = std::ffi::CString::new(at.as_os_str().as_encoded_bytes()).unwrap_or_default();
-    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
-    (unsafe { libc::statvfs(at.as_ptr(), &mut s) } == 0).then(|| (s.f_bavail as u64 * s.f_frsize as u64) >> 30)
+    os::free_gb(at)
 }
 /// GitHub's runner image: Ubuntu with the runner in /home/runner, Docker and sudo.
 const RUNNER_IMAGE: &str = "ghcr.io/actions/actions-runner:latest";
@@ -917,7 +938,9 @@ fn hostname() -> String { std::process::Command::new("hostname").output().map(|o
 fn memory_mb() -> u64 {
     std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok().and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok()).unwrap_or(1 << 30) >> 20
 }
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn memory_mb() -> u64 { os::memory_mb().unwrap_or(1 << 10) }
+#[cfg(not(any(target_os = "macos", windows)))]
 fn memory_mb() -> u64 {
     // (Its first line: `MemTotal:  16384 kB`.)
     std::fs::read_to_string("/proc/meminfo").ok().and_then(|m| m.split_whitespace().nth(1).and_then(|n| n.parse::<u64>().ok())).unwrap_or(1 << 20) >> 10
@@ -1018,6 +1041,9 @@ fn serve(args: &Args) -> Result<()> {
         lock.lock().step().map_err(failed)?;
     }
     served_at(&folder);
+    // (On Windows its process id, for `service delete` to end it should it outlive its service: see `serve_pid`.)
+    #[cfg(windows)]
+    let _ = std::fs::write(folder.join("serve.pid"), std::process::id().to_string());
     println!("{}", joins(&folder).iter().map(|k| format!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane)).collect::<Vec<_>>().join("\n"));
     let (disk_said, macos_said) = (Said::default(), Said::default());
     let (disk, kit) = make_disk(args, &folder, give.job_disk_gb, &disk_said, false);
@@ -1035,9 +1061,9 @@ fn serve(args: &Args) -> Result<()> {
     let exe = std::env::current_exe().ok();
     // (Versions that could not be moved to, and when.)
     let mut tried: std::collections::BTreeMap<String, std::time::Instant> = Default::default();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let mut menu_check = None::<std::time::Instant>;
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     let mut menu_task = None::<std::thread::JoinHandle<()>>;
     let (mut stored, mut measured) = (std::collections::BTreeMap::<String, Value>::new(), None::<std::time::Instant>);
     let mut said_short = None::<String>;
@@ -1151,16 +1177,26 @@ fn serve(args: &Args) -> Result<()> {
         if let (Some(version), Some(exe)) = (newest(versions.iter()).filter(|v| !tried.contains_key(*v)).cloned(), exe.as_ref()) {
             // (The app's Update Now, `app-update-once`, goes past the hour's backoff.)
             #[cfg(target_os = "macos")]
-            if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from).filter(|home| {
+            if let Some(home) = os::home().filter(|home| {
                 version == env!("CARGO_PKG_VERSION") && vms.quiet() && vms.running.is_empty() && menu_task.as_ref().is_none_or(|t| t.is_finished())
                     && (menu_check.is_none_or(|t| t.elapsed() >= retry()) || app_update::asked_once(&home.join(".superci")))
             }) {
                 menu_check = Some(std::time::Instant::now());
                 menu_task = app_update::attempt(exe, &folder, &home, std::path::Path::new("/Applications"), env!("CARGO_PKG_VERSION"));
             }
-            #[cfg(target_os = "macos")]
+            // (SuperCI for Windows, as SuperCI for Mac: once this host runs the control plane's version.)
+            #[cfg(windows)]
+            if let (Some(home), Some(local)) = (os::home(), std::env::var_os("LOCALAPPDATA").map(PathBuf::from)) {
+                let data = home.join(".superci");
+                if version == env!("CARGO_PKG_VERSION") && vms.quiet() && menu_task.as_ref().is_none_or(|t| t.is_finished())
+                    && (menu_check.is_none_or(|t| t.elapsed() >= retry()) || data.join("app-update-once").exists()) {
+                    menu_check = Some(std::time::Instant::now());
+                    menu_task = app_update_windows::attempt(&data, &local, env!("CARGO_PKG_VERSION"));
+                }
+            }
+            #[cfg(any(target_os = "macos", windows))]
             let menu_ready = menu_task.as_ref().is_none_or(|t| t.is_finished());
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", windows)))]
             let menu_ready = true;
             if ready_to_update(&version, vms.quiet(), menu_ready) {
                 println!("Updating to {version}, as {}.", if joined.len() > 1 { "the newest of its control planes" } else { "the control plane" });
@@ -1172,9 +1208,8 @@ fn serve(args: &Args) -> Result<()> {
                                 if let Err(e) = app.rollback(env!("CARGO_PKG_VERSION"), &version) { println!("SuperCI for Mac could not roll back: {e}") }
                             }
                         }
-                        use std::os::unix::process::CommandExt;
-                        let e = std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec();
-                        // exec returns only on failure. Restore the running binary for the next service start.
+                        let e = os::again(exe);
+                        // It returns only on failure. Restore the running binary for the next service start.
                         let restored = restore_host(exe);
                         println!("Not started again on {version}: {e}. {restored}");
                     }
@@ -1209,39 +1244,73 @@ fn retry() -> Duration {
     Duration::from_secs(3600)
 }
 
-/// `service create|delete`: serve started with this computer, or no longer.
+/// The file that says the service is the app's (made by `service create --by-app`): the app stops it when it quits. One
+/// made from the command line has none, and the app leaves it running.
+const BY_APP: &str = "service-by-app";
+
+/// Ends the jobs running here (each process group, killed), of one CI (its host id) or all; says each.
+fn end_jobs(folder: &Path, host: Option<&str>) {
+    for e in std::fs::read_dir(folder.join("jobs")).into_iter().flatten().flatten() {
+        if let Some(s) = std::fs::read_to_string(e.path().join("state.json")).ok().and_then(|t| serde_json::from_str::<State>(&t).ok()).filter(|s| s.pid > 0 && host.is_none_or(|h| h == s.host) && held(&e.path())) {
+            // (Its own process group: its pid, held by its lock.)
+            os::end(s.pid);
+            println!("Job {} ended.", s.name);
+        }
+    }
+}
+
+/// `service create|retrieve|delete`: serve started with this computer, or no longer; whether it is, and whose.
 fn service(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
     let folder = std::path::absolute(&folder).unwrap_or(folder);
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from).ok_or_else(|| Fail::Failed("No home folder (HOME) for the service's file.".into())).step()?;
+    let home = os::home().ok_or_else(|| Fail::Failed("No home folder (HOME) for the service's file.".into())).step()?;
     match args.words.get(1).map(String::as_str) {
         Some("create") => {
             if joins(&folder).is_empty() { return Err(Fail::Usage("Join this computer first: `superci-host serve --plane=…`.".into())) }
-            let mut serve: Vec<String> = args.flags.iter().filter(|(k, _)| *k != "folder").map(|(k, v)| format!("--{k}={v}")).collect();
+            let mut serve: Vec<String> = args.flags.iter().filter(|(k, _)| !matches!(k.as_str(), "folder" | "by-app")).map(|(k, v)| format!("--{k}={v}")).collect();
             serve.sort();
             serve.insert(0, format!("--folder={}", folder.display()));
             let exe = std::env::current_exe().step().map_err(|e| Fail::Failed(e.to_string()))?;
             // (A program outside the home folder, as a package's in /usr/bin or Homebrew's, is not this user's to
             // update: the service runs a copy of it in SuperCI's folder, which moves to its control plane's version.)
             let exe = if exe.starts_with(&home) { exe } else {
-                let copy = superci_home().unwrap_or(home.join(".superci")).join("bin/superci-host");
+                let copy = superci_home().unwrap_or(home.join(".superci")).join(format!("bin/superci-host{}", std::env::consts::EXE_SUFFIX));
                 let part = copy.with_extension("part");
                 std::fs::create_dir_all(copy.parent().unwrap_or(&home)).and_then(|()| std::fs::copy(&exe, &part)).and_then(|_| std::fs::rename(&part, &copy)).step()
                     .map_err(|e| Fail::Failed(format!("{}: {e}", copy.display())))?;
                 copy
             };
             let at = service::create(&home, &exe, &serve, &folder.join("serve.log")).map_err(Fail::Failed).step()?;
+            // (Whose it is: the app's, which stops it as it quits, or the command line's, which the app leaves on. Made
+            // again, it is the last one's to make it.)
+            let mark = folder.join(BY_APP);
+            if args.flags.contains_key("by-app") { std::fs::write(&mark, b"") } else { std::fs::remove_file(&mark).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) }
+                .step().map_err(|e| Fail::Failed(format!("{}: {e}", mark.display())))?;
             println!("Serving with this computer ({}); its log: {}.", at.display(), folder.join("serve.log").display());
             #[cfg(target_os = "linux")]
             println!("It starts when you sign in; `loginctl enable-linger` keeps it on without.");
             Ok(())
         }
-        Some("delete") => {
-            let had = service::delete(&home).map_err(Fail::Failed).step()?;
-            println!("{}", if had { "Stopped: no longer started with this computer. Jobs running go on to their end." } else { "No service here." });
+        Some("retrieve") => {
+            println!("{}", json!({ "service": service::serves(&home, &folder), "by_app": folder.join(BY_APP).exists() }));
             Ok(())
         }
-        _ => Err(Fail::Usage(format!("superci-host service create|delete.\n\n{HELP}"))),
+        Some("delete") => {
+            let had = service::delete(&home).map_err(Fail::Failed).step()?;
+            #[cfg(windows)]
+            serve_pid(&folder).into_iter().for_each(os::end);
+            let _ = std::fs::remove_file(folder.join(BY_APP));
+            // (Its jobs too, when asked: the app's "Stop jobs and quit".)
+            let end = args.flags.contains_key("end-jobs");
+            if end { end_jobs(&folder, None) }
+            println!("{}", match (had, end) {
+                (true, true) => "Stopped: no longer started with this computer, and its jobs ended.",
+                (true, false) => "Stopped: no longer started with this computer. Jobs running go on to their end.",
+                (false, _) => "No service here.",
+            });
+            Ok(())
+        }
+        _ => Err(Fail::Usage(format!("superci-host service create|retrieve|delete.\n\n{HELP}"))),
     }
 }
 
@@ -1257,18 +1326,12 @@ fn delete(args: &Args) -> Result<()> {
         Err(e) => println!("The control plane did not answer ({e}): take it out there too (`superci hosts delete {} --confirm`).", k.host),
     };
     // (Jobs running here, of a CI (its id) or all: ended.)
-    let end_jobs = |host: Option<&str>| for e in std::fs::read_dir(folder.join("jobs")).into_iter().flatten().flatten() {
-        if let Some(s) = std::fs::read_to_string(e.path().join("state.json")).ok().and_then(|t| serde_json::from_str::<State>(&t).ok()).filter(|s| s.pid > 0 && host.is_none_or(|h| h == s.host) && held(&e.path())) {
-            unsafe { libc::kill(-s.pid, libc::SIGKILL); }
-            println!("Job {} ended.", s.name);
-        }
-    };
     let list = || joined.iter().map(|k| format!("  {} ({} there)", k.plane, k.host)).collect::<Vec<_>>().join("\n");
     if let Some(plane) = plane.as_ref().filter(|_| joined.len() > 1) {
         let Some(k) = joined.iter().find(|k| k.plane == *plane) else { return Err(Fail::Failed(format!("This computer did not join the CI at {plane}. It joined:\n{}", list()))) };
         if !args.flags.contains_key("confirm") { return Err(Fail::Usage(format!("This takes this computer out of the CI at {plane}, ends its jobs here and removes what it kept here. Add --confirm."))) }
         change_joins(&folder, |j| j.retain(|o| o.plane != k.plane))?;
-        end_jobs(Some(&k.host));
+        end_jobs(&folder, Some(&k.host));
         for d in ["cache", "registry"] { let _ = std::fs::remove_dir_all(own(&folder, d, &k.host)); }
         leave(k);
         return Ok(())
@@ -1278,12 +1341,12 @@ fn delete(args: &Args) -> Result<()> {
     if let Some(plane) = plane.filter(|p| joined.first().is_some_and(|k| k.plane != *p)) { return Err(Fail::Failed(format!("This computer did not join the CI at {plane}. It joined:\n{}", list()))) }
     if !args.flags.contains_key("confirm") { return Err(Fail::Usage(format!("This takes this computer out of its CI and removes {} (its key, images and caches), its service and its jobs' VMs. Add --confirm.", folder.display()))) }
     // (Only the service of this folder: one serving another folder of this user goes on.)
-    if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()).filter(|h| service::serves(Path::new(h), &std::path::absolute(&folder).unwrap_or(folder.clone()))) {
+    if let Some(home) = os::home().filter(|h| service::serves(h, &std::path::absolute(&folder).unwrap_or(folder.clone()))) {
         // (Its service's file was just read: there is one to take out.)
-        service::delete(Path::new(&home)).map_err(Fail::Failed).step()?;
+        service::delete(&home).map_err(Fail::Failed).step()?;
         println!("Its service is stopped and removed.")
     }
-    end_jobs(None);
+    end_jobs(&folder, None);
     for k in &joined { leave(k) }
     // What is in its folder, then the folder (kept, empty, where it is in a folder this user may not change).
     if folder.exists() {
@@ -1301,9 +1364,20 @@ fn delete(args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// On Windows, the serve of this folder still running (it holds `serve.lock`), by the id it keeps: ended with its
+/// service, which may end only the window-less console it ran in.
+#[cfg(windows)]
+fn serve_pid(folder: &Path) -> Option<i32> {
+    let held = std::fs::File::open(folder.join("serve.lock")).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
+    held.then(|| std::fs::read_to_string(folder.join("serve.pid")).ok()?.trim().parse().ok()).flatten().filter(|p: &i32| *p as u32 != std::process::id())
+}
+
 /// `job --dir=DIR`: one job's VM, run to its end (started by `serve`, in a process of its own).
 fn job(args: &Args) -> Result<()> {
     let dir = PathBuf::from(args.get("dir").ok_or_else(|| Fail::Usage("Say the job's folder: --dir=….".into())).step()?);
+    // (On Windows its lock is taken here, its own while it runs: a lock is its process's alone there.)
+    #[cfg(windows)]
+    let _lock = std::fs::OpenOptions::new().write(true).open(dir.join("lock")).and_then(|f| f.lock().map(|()| f)).map_err(|e| Fail::Failed(format!("its lock: {e}"))).step()?;
     let ended = job::run(&dir, args.get("kit")).map_err(Fail::Failed).step()?;
     println!("The job's VM {ended}.");
     Ok(())
@@ -1333,7 +1407,11 @@ fn run(args: &Args) -> Result<()> {
 }
 
 fn main() {
-    match run(&Args::of(std::env::args().skip(1))) {
+    let args = Args::of(std::env::args().skip(1));
+    // (On Windows its service writes to its log itself: Task Scheduler keeps no program's output.)
+    #[cfg(windows)]
+    if let Some(log) = args.get("log") { os::log_to(Path::new(log)) }
+    match run(&args) {
         Ok(()) => {}
         Err(Fail::Usage(e)) => { eprintln!("{e}"); std::process::exit(2) }
         Err(Fail::Failed(e)) => { eprintln!("{e}"); std::process::exit(1) }

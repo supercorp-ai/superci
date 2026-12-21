@@ -1,19 +1,27 @@
 //! `superci-host service create|delete`: `serve` started with this computer and kept running (a systemd user unit on
-//! Linux, a LaunchAgent on a Mac), or no longer. Either leaves the jobs' VMs running when it stops or starts `serve`
+//! Linux, a LaunchAgent on a Mac, a task of the person's in Windows' Task Scheduler, run at sign-in), or no longer. Either leaves the jobs' VMs running when it stops or starts `serve`
 //! again (their processes are their own: see `job`), so an update or a restart disrupts no job.
 use crate::faults::Step;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 const UNIT: &str = "superci-host.service";
+/// The task's name in Task Scheduler (in a folder of SuperCI's), and the file kept of it (what it runs: `serves` reads
+/// it, as the other systems' service files).
+#[cfg(windows)]
+const TASK: &str = "SuperCI\\superci-host";
 #[cfg(target_os = "macos")]
 const AGENT: &str = "dev.superci.host";
 
-/// Where its file goes: the user's systemd units, or LaunchAgents.
+/// Where its file goes: the user's systemd units, LaunchAgents, or (on Windows) SuperCI's folder.
 #[cfg(target_os = "macos")]
 fn file(home: &Path) -> PathBuf { home.join("Library/LaunchAgents").join(format!("{AGENT}.plist")) }
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn file(home: &Path) -> PathBuf {
+    std::env::var_os("SUPERCI_HOME").filter(|v| !v.is_empty()).map_or_else(|| home.join(".superci"), PathBuf::from).join("superci-host-task.xml")
+}
+#[cfg(not(any(target_os = "macos", windows)))]
 fn file(home: &Path) -> PathBuf {
     std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map_or_else(|| home.join(".config"), PathBuf::from).join("systemd/user").join(UNIT)
 }
@@ -49,7 +57,40 @@ fn start(at: &Path, program: &[String], log: &Path) -> Result<(), String> {
     run("launchctl", &["bootstrap", &domain(), &at.to_string_lossy()]).step()
 }
 
-#[cfg(not(target_os = "macos"))]
+/// A task run at the person's sign-in, as the person, with no window (conhost without one: superci-host is a console
+/// program), writing to its log itself (`--log`), started again a minute after it fails; its jobs' processes break away
+/// from it (see `os::spawn_apart`). Registered from its file (UTF-16, as Task Scheduler reads it), then started now.
+#[cfg(windows)]
+fn start(at: &Path, program: &[String], log: &Path) -> Result<(), String> {
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) { (Ok(d), Ok(u)) if !d.is_empty() => format!("{d}\\{u}"), (_, Ok(u)) => u, _ => return Err("no USERNAME: whose task is it?".into()) };
+    let args: Vec<String> = program.iter().map(|a| arg(a)).chain(std::iter::once(arg(&format!("--log={}", log.display())))).collect();
+    let xml = format!(r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>SuperCI: this computer's jobs</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <Hidden>true</Hidden>
+  </Settings>
+  <Actions Context="Author"><Exec><Command>conhost.exe</Command><Arguments>--headless {}</Arguments></Exec></Actions>
+</Task>
+"#, esc(&args.join(" ")), user = esc(&user));
+    let bytes: Vec<u8> = [0xFF, 0xFE].into_iter().chain(xml.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+    std::fs::write(at, bytes).step().map_err(|e| e.to_string())?;
+    let _ = run("schtasks", &["/End", "/TN", TASK]);
+    run("schtasks", &["/Create", "/F", "/TN", TASK, "/XML", &at.to_string_lossy()]).step()?;
+    run("schtasks", &["/Run", "/TN", TASK]).step()
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn start(at: &Path, program: &[String], log: &Path) -> Result<(), String> {
     let exec: Vec<String> = program.iter().map(|a| arg(a)).collect();
     // (KillMode=process: its jobs' VMs outlive it.)
@@ -62,13 +103,42 @@ fn start(at: &Path, program: &[String], log: &Path) -> Result<(), String> {
 /// The one argument as the service's file has it.
 #[cfg(target_os = "macos")]
 fn arg(a: &str) -> String { format!("<string>{}</string>", a.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")) }
-#[cfg(not(target_os = "macos"))]
+/// (On Windows quoted as a program's command line is read: backslashes doubled only before a quote.)
+#[cfg(windows)]
+fn arg(a: &str) -> String {
+    let mut out = String::from("\"");
+    let mut slashes = 0;
+    for c in a.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => { out.extend(std::iter::repeat_n('\\', slashes * 2 + 1)); out.push('"'); slashes = 0; continue }
+            _ => {}
+        }
+        if c != '\\' { out.extend(std::iter::repeat_n('\\', slashes)); slashes = 0; out.push(c) }
+    }
+    out.extend(std::iter::repeat_n('\\', slashes * 2));
+    out.push('"');
+    out
+}
+#[cfg(not(any(target_os = "macos", windows)))]
 fn arg(a: &str) -> String { format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\"").replace('%', "%%")) }
 
 /// Whether the service there serves this folder (an absolute path, as `create` writes it): another folder's is not
 /// this one's to stop.
 pub fn serves(home: &Path, folder: &Path) -> bool {
-    std::fs::read_to_string(file(home)).is_ok_and(|t| t.contains(&arg(&format!("--folder={}", folder.display()))))
+    read(&file(home)).is_some_and(|t| t.contains(&arg(&format!("--folder={}", folder.display()))))
+}
+
+/// The service's file as text (on Windows UTF-16, its XML's escapes read back).
+fn read(at: &Path) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let b = std::fs::read(at).ok()?;
+        let units: Vec<u16> = b.get(2..)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        Some(String::from_utf16_lossy(&units).replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"))
+    }
+    #[cfg(not(windows))]
+    std::fs::read_to_string(at).ok()
 }
 
 /// Stops the service and removes it; whether there was one.
@@ -77,12 +147,19 @@ pub fn delete(home: &Path) -> Result<bool, String> {
     if !at.exists() { return Ok(false) }
     stop()?;
     std::fs::remove_file(&at).step().map_err(|e| e.to_string())?;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     run("systemctl", &["--user", "daemon-reload"]).step()?;
     Ok(true)
 }
 
 #[cfg(target_os = "macos")]
 fn stop() -> Result<(), String> { let _ = run("launchctl", &["bootout", &format!("{}/{AGENT}", domain())]); Ok(()) }
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", windows)))]
 fn stop() -> Result<(), String> { run("systemctl", &["--user", "disable", "--now", UNIT]).step() }
+/// Ended and taken out of Task Scheduler (its serve, should it outlive the window-less console it ran in, is ended by
+/// `service delete`: see `serve_pid`).
+#[cfg(windows)]
+fn stop() -> Result<(), String> {
+    let _ = run("schtasks", &["/End", "/TN", TASK]);
+    run("schtasks", &["/Delete", "/F", "/TN", TASK]).step()
+}

@@ -21,6 +21,7 @@
 
 #[cfg(target_os = "linux")]
 mod faults;
+mod link;
 
 fn main() {
     // (PID 1 is the VM's first program; any other is this program run again by systemd, for the job or the memory
@@ -61,6 +62,10 @@ mod linux {
         console();
         if let Some(loaded) = modules(std::path::Path::new("/modules")) { say(&format!("modules: {loaded}")) }
         if let Some(r) = rosetta() { say(&format!("rosetta: {r}")) }
+        // (Carried over a vsock where the computer gives no network device: before any thread of this program.)
+        if let Some(port) = std::fs::read_to_string("/proc/cmdline").ok().as_deref().and_then(crate::link::port) {
+            say(&format!("link: {}", crate::link::linux::up(port, std::path::Path::new("/modules/link"))));
+        }
         // (Both opened now: the job's root, switched to later, need not have them.)
         let (out, info) = (std::fs::OpenOptions::new().write(true).open("/dev/hvc1"), std::fs::File::open("/proc/meminfo"));
         std::thread::spawn(move || memory_reports(out, info, Duration::from_secs(1)));
@@ -183,9 +188,16 @@ mod linux {
     /// The kernel's modules in `dir` loaded, in their names' order (none there: none to load): what was, each by its
     /// name, one not loaded with why. (One built in or loaded already counts as loaded.)
     pub(crate) fn modules(dir: &std::path::Path) -> Option<String> {
-        use std::os::fd::AsRawFd;
-        let mut all: Vec<std::path::PathBuf> = std::fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).collect();
+        // (Its files alone: a folder in it is for later, as `link/`.)
+        let mut all: Vec<std::path::PathBuf> = std::fs::read_dir(dir).ok()?.flatten().filter(|e| e.file_type().is_ok_and(|t| !t.is_dir())).map(|e| e.path()).collect();
         all.sort();
+        Some(load(&all))
+    }
+
+    /// These modules loaded, in this order (each after those it needs): what was, each by its name, one not loaded
+    /// with why.
+    pub(crate) fn load(all: &[std::path::PathBuf]) -> String {
+        use std::os::fd::AsRawFd;
         let said: Vec<String> = all.iter().map(|p| {
             let file = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let name = file.split('.').next().unwrap_or_default().to_string();
@@ -201,7 +213,7 @@ mod linux {
                 _ => name,
             }
         }).collect();
-        Some(said.join(", "))
+        said.join(", ")
     }
 
     /// finit_module(2)'s flag for a compressed module.
@@ -434,10 +446,35 @@ mod disks {
         out.status.success().then_some(()).ok_or_else(|| format!("{disk} not formatted: {}", String::from_utf8_lossy(&out.stderr).trim()))
     }
 
+    /// Waits for a disk's device, up to `within`: SCSI disks (a Windows computer's VMs') appear as their bus is probed,
+    /// after init starts; virtio's are there already.
+    pub fn appeared(device: &str, within: std::time::Duration) -> Result<(), String> {
+        let end = std::time::Instant::now() + within;
+        while !Path::new(device).exists() {
+            if std::time::Instant::now() >= end { return Err(format!("{device} did not appear")) }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_disk_is_waited_for_until_it_appears_or_its_time_is_up() {
+        let dir = std::env::temp_dir().join(format!("superci-init-appeared-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let later = dir.join("sdb");
+        let made = later.clone();
+        let t = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(100)); std::fs::write(made, b"").unwrap() });
+        appeared(later.to_str().unwrap(), std::time::Duration::from_secs(5)).unwrap();
+        t.join().unwrap();
+        assert_eq!(appeared(dir.join("sdz").to_str().unwrap(), std::time::Duration::from_millis(50)).unwrap_err(), format!("{}/sdz did not appear", dir.display()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The job's root: the image's disk read-only, the job's own on it, switched to. What was done.
     pub fn root(said: &Value) -> Option<Result<String, String>> {
         let (base, own) = said["base"].as_str().zip(said["own"].as_str())?;
         let done = (|| {
+            for d in [base, own] { appeared(d, std::time::Duration::from_secs(10))? }
             mount(base, "/lower", "ext4", libc::MS_RDONLY, "")?;
             format(own)?;
             mount(own, "/upper", "ext4", 0, "")?;
@@ -539,6 +576,7 @@ mod disks {
     pub fn build(said: &Value) -> Option<Result<String, String>> {
         let disk = said["disk"].as_str()?;
         let done = (|| {
+            appeared(disk, std::time::Duration::from_secs(10))?;
             format(disk)?;
             mount(disk, "/image", "ext4", 0, "")?;
             let layers = said["layers"].as_array().cloned().unwrap_or_default();

@@ -1,0 +1,1054 @@
+//! The Mac app's own tests (apps/mac/Tests/SuperCITests), case by case: the apps for Linux and Windows say and count
+//! as SuperCI for Mac does.
+use super::*;
+use std::path::Path;
+
+const MAC: Resources = Resources { cpus: 15, memory_gb: 24 };
+
+fn settings(jobs: u32, cpus: u32, memory_gb: u32, total: Resources, total_disk_gb: u32) -> Settings {
+    Settings { jobs, cpus, memory_gb, disk_gb: 20, macos_jobs: 0, slim: true, total, total_disk_gb, cache_gb: 0, x64_jobs: false }
+}
+fn has(s: &Settings, flag: &str) -> bool { s.flags().iter().any(|f| f == flag) }
+
+#[test]
+fn github_defaults_respect_shared_limits_and_explicit_caps() {
+    let mut s = settings(16, 7, 8, MAC.half(), 120);
+    assert!(has(&s, "--github-sizing=true") && has(&s, "--shared-jobs=16") && has(&s, "--jobs=1"));
+    s.macos_jobs = 2;
+    assert!(has(&s, "--macos-jobs=1"));
+    s.total_disk_gb = 99;
+    assert!(has(&s, "--macos-jobs=0"));
+    s.total_disk_gb = 120;
+    s.macos_jobs = 0;
+    assert_eq!(s.capacity(Some(151)).github_jobs(true), 0);
+    assert_eq!(s.capacity(Some(151)).github_jobs(false), 3);
+    s.total = MAC;
+    assert_eq!(s.capacity(Some(151)).github_jobs(true), 0);
+    assert_eq!(s.capacity(Some(151)).github_jobs(false), 6);
+    s.memory_gb = 16;
+    assert_eq!(s.capacity(Some(151)).github_jobs(true), 3);
+    assert_eq!(s.capacity(Some(29)).github_jobs(false), 0);
+    s.cpus = 3;
+    assert_eq!(s.capacity(Some(151)).github_jobs(true), 0);
+    // (Exactly GitHub's size is enough.)
+    s.cpus = 4;
+    assert!(s.capacity(Some(151)).github_jobs(true) > 0);
+    // A service rolled back before shared limits: as many jobs as its CPUs, then its memory, hold.
+    let by_cpus = settings(10, 4, 8, Resources { cpus: 8, memory_gb: 32 }, 1000);
+    assert!(has(&by_cpus, "--jobs=2"), "{:?}", by_cpus.flags());
+    let by_memory = settings(10, 2, 8, Resources { cpus: 16, memory_gb: 16 }, 1000);
+    assert!(has(&by_memory, "--jobs=2"), "{:?}", by_memory.flags());
+}
+
+#[test]
+fn caches_are_automatic_until_a_limit_is_chosen_and_x64_is_asked_for() {
+    let mut s = settings(16, 4, 8, MAC, 120);
+    assert!(!s.flags().iter().any(|f| f.starts_with("--cache-gb") || f.starts_with("--x64")));
+    assert!(has(&s, "--image=slim"));
+    s.cache_gb = 50;
+    s.x64_jobs = true;
+    s.slim = false;
+    assert!(has(&s, "--cache-gb=50") && has(&s, "--x64-jobs=true") && has(&s, "--image=full"));
+    // (Off a Mac: no macOS jobs, no Rosetta; the legacy count as with no macOS VM.)
+    s.macos_jobs = 2;
+    s.total_disk_gb = 200;
+    let off = s.flags_for(false);
+    assert!(!off.iter().any(|f| f.starts_with("--macos-jobs") || f.starts_with("--x64")));
+    assert!(off.contains(&"--cache-gb=50".to_string()) && off.contains(&"--jobs=3".to_string()));
+    assert!(has(&s, "--jobs=2") && has(&s, "--macos-jobs=2"));
+}
+
+#[test]
+fn allow_public_jobs_raises_only_the_limits_that_need_it() {
+    let mut s = settings(16, 7, 8, MAC.half(), 60);
+    let before = s.clone();
+    s.allow_public_job(Resources { cpus: 8, memory_gb: 8 });
+    assert_eq!(s, before);
+    s.allow_public_job(Resources { cpus: 3, memory_gb: 64 });
+    assert_eq!(s, before);
+    s.allow_public_job(MAC);
+    assert_eq!(s.total, Resources { cpus: 7, memory_gb: 16 });
+    assert_eq!((s.cpus, s.memory_gb), (7, 16));
+    assert_eq!(s.capacity(Some(151)).github_jobs(true), 1);
+    assert_eq!((s.total_disk_gb, s.disk_gb), (60, 20));
+    assert!(has(&s, "--jobs=1"));
+    let mut small = settings(1, 1, 2, Resources { cpus: 2, memory_gb: 4 }, 60);
+    small.allow_public_job(Resources { cpus: 4, memory_gb: 16 });
+    assert_eq!((small.total, small.cpus, small.memory_gb), (Resources { cpus: 4, memory_gb: 16 }, 4, 16));
+}
+
+#[test]
+fn existing_settings_keep_half_until_changed_and_save_round_trips() {
+    let mut k = Kept { jobs: Some(16), cpus: Some(7), memory_gb: Some(8), disk_gb: Some(20), ..Kept::default() };
+    // (One 100 GB macOS VM and six 20 GB Linux VMs, or seven Linux VMs on their own.)
+    assert_eq!(Settings::load(&k, MAC).total_disk_gb, 220);
+    k.macos_jobs = Some(0);
+    let mut s = Settings::load(&k, MAC);
+    assert_eq!(s.total_disk_gb, 140);
+    s.total_disk_gb = 60;
+    assert!(has(&s, "--total-disk-gb=60"));
+    assert_eq!(s.total, Resources { cpus: 7, memory_gb: 12 });
+    assert_eq!(s.capacity(Some(151)).jobs(), 1);
+    s.total = MAC;
+    let full = s.capacity(Some(151));
+    assert_eq!(full.jobs(), 3);
+    assert_eq!(full.standard(), Resources { cpus: 4, memory_gb: 8 });
+    assert_eq!(full.peak(), MAC);
+    assert!(has(&s, "--total-cpus=15") && has(&s, "--total-memory-gb=24"));
+    s.save(&mut k);
+    assert_eq!(Settings::load(&k, MAC), s);
+    s.memory_gb = 16;
+    assert_eq!(s.capacity(Some(151)).jobs(), 3);
+    s.cpus = 15;
+    s.memory_gb = 24;
+    assert_eq!(s.capacity(Some(151)).standard(), Resources { cpus: 4, memory_gb: 16 });
+    assert!(has(&s, "--cpus=15") && has(&s, "--memory-gb=24"));
+}
+
+#[test]
+fn kept_values_are_held_within_what_the_computer_has() {
+    let k = Kept { total_cpus: Some(99), total_memory_gb: Some(0), jobs: Some(40), cpus: Some(0), memory_gb: Some(99), disk_gb: Some(5), macos_jobs: Some(9), total_disk_gb: Some(1), cache_gb: Some(5000), ..Kept::default() };
+    let s = Settings::load(&k, MAC);
+    assert_eq!(s.total, Resources { cpus: 15, memory_gb: 2 });
+    assert_eq!((s.jobs, s.cpus, s.memory_gb, s.disk_gb, s.macos_jobs, s.total_disk_gb, s.cache_gb), (16, 1, 2, 14, 2, 14, 1000));
+    let d = Settings::load(&Kept::default(), MAC);
+    assert_eq!((d.total, d.jobs, d.cpus, d.memory_gb, d.disk_gb, d.macos_jobs, d.slim, d.x64_jobs), (MAC.half(), 2, 4, 12, 60, 1, false, false));
+    assert_eq!(d.total_disk_gb, 2 * 60 + 40);
+    let big = Kept { total_disk_gb: Some(20000), disk_gb: Some(5000), ..Kept::default() };
+    assert_eq!((Settings::load(&big, MAC).total_disk_gb, Settings::load(&big, MAC).disk_gb), (16000, 1000));
+    assert_eq!(Resources { cpus: 1, memory_gb: 1 }.half(), Resources { cpus: 1, memory_gb: 2 });
+}
+
+#[test]
+fn disk_reserve_and_job_count_limit_the_preview() {
+    let mut s = settings(16, 4, 8, MAC, 120);
+    assert_eq!(s.capacity(Some(29)).jobs(), 0);
+    assert_eq!(s.capacity(Some(50)).jobs(), 2);
+    assert_eq!(s.capacity(None).jobs(), 3);
+    s.total_disk_gb = 14;
+    assert!(s.valid());
+    assert!(has(&s, "--disk-gb=14"));
+    assert_eq!(s.capacity(Some(24)).jobs(), 1);
+    s.total_disk_gb = 13;
+    assert!(!s.valid());
+    s.total_disk_gb = 16001;
+    assert!(!s.valid());
+    s.total_disk_gb = 16000;
+    assert!(s.valid());
+    s.total_disk_gb = 39;
+    assert_eq!(s.capacity(Some(151)).jobs(), 1);
+    s.total_disk_gb = 40;
+    assert_eq!(s.capacity(Some(151)).jobs(), 2);
+    s.jobs = 1;
+    assert_eq!(s.capacity(Some(151)).peak(), Resources { cpus: 4, memory_gb: 8 });
+    s.total.cpus = 3;
+    assert!(!s.valid());
+    s.total.cpus = 15;
+    s.total.memory_gb = 7;
+    assert!(!s.valid());
+    // (No job size at all: no jobs, not a division by nothing.)
+    let none = Capacity { slots: 4, available: MAC, per_job: Resources { cpus: 0, memory_gb: 8 }, grows: false };
+    assert_eq!(none.jobs(), 0);
+    assert_eq!(Capacity { per_job: Resources { cpus: 4, memory_gb: 0 }, ..none }.jobs(), 0);
+}
+
+fn room(json: &str) -> Room { serde_json::from_str(json).unwrap() }
+
+#[test]
+fn menu_uses_remaining_resources_and_image_readiness() {
+    let r = |cpu: u32, mb: u32, linux: u32| room(&format!(r#"{{"jobs":7,"cpus":{cpu},"memory_mb":{mb},"job_cpus":7,"job_memory_mb":8192,"linux_jobs":{linux},"macos_jobs":2}}"#));
+    assert_eq!(r(7, 12288, 7).linux_count(), 1);
+    assert_eq!(r(3, 12288, 7).linux_count(), 0);
+    assert_eq!(r(7, 4096, 7).linux_count(), 0);
+    assert_eq!(r(15, 24576, 0).linux_count(), 0);
+    assert_eq!(r(15, 24576, 7).mac_count(), Some(2));
+    assert_eq!(r(7, 12288, 7).mac_count(), Some(1));
+    assert_eq!(room(r#"{"jobs":3,"cpus":16,"memory_mb":65536,"job_cpus":4,"job_memory_mb":16384}"#).linux_count(), 3);
+    assert_eq!(room(r#"{"jobs":3,"cpus":16,"memory_mb":65536,"job_cpus":4,"job_memory_mb":16384}"#).mac_count(), None);
+}
+
+#[test]
+fn growing_vms_count_as_the_control_plane_does() {
+    let json = r#"{"jobs":16,"cpus":12,"memory_mb":16384,"job_cpus":7,"job_memory_mb":16384,"github_sizing":true,"grows":true,"macos_jobs":1}"#;
+    let r = room(json);
+    assert_eq!((r.github_count(true), r.github_count(false), r.linux_count(), r.mac_count()), (2, 4, 2, Some(1)));
+    assert_eq!(room(&json.replace(r#""grows":true,"#, "")).github_count(true), 1);
+    // (Counted at half, one GB at least.)
+    let tiny = Capacity { slots: 9, available: Resources { cpus: 9, memory_gb: 3 }, per_job: Resources { cpus: 1, memory_gb: 1 }, grows: true };
+    assert_eq!(tiny.jobs(), 3);
+}
+
+fn status(state: &str, linux: u32, notes: &[&str], running: &str) -> Status {
+    serde_json::from_str(&format!(r#"{{"state":"{state}","room":{{"jobs":2,"linux_jobs":{linux},"cpus":12,"memory_mb":16384,"job_cpus":4,"job_memory_mb":8192,"notes":{}}},"running":{running}}}"#,
+        serde_json::to_string(notes).unwrap())).unwrap()
+}
+
+#[test]
+fn a_computer_on_with_no_room_for_a_reason_cannot_take_jobs() {
+    assert!(status("on", 0, &["No jobs: ghcr.io: operation timed out."], "[]").blocked());
+    assert!(!status("on", 2, &["No x64 jobs: ghcr.io: operation timed out."], "[]").blocked(), "room for Linux jobs");
+    assert!(!status("on", 0, &["Paused: no new jobs."], "[]").blocked(), "paused is said apart");
+    assert!(!status("on", 0, &[], "[]").blocked(), "no reason given");
+    assert!(!status("paused", 0, &["No jobs: ghcr.io: operation timed out."], "[]").blocked());
+    let busy = r#"[{"name":"j1","os":"linux","cpu":4,"memory_mb":8192}]"#;
+    assert!(!status("on", 0, &["No jobs: ghcr.io: operation timed out."], busy).blocked(), "its own jobs running");
+    assert!(!serde_json::from_str::<Status>(r#"{"state":"on"}"#).unwrap().blocked());
+}
+
+const X64: &str = "No x64 jobs: GitHub's full image needs about 66 GB and a job 20 GB, with 10 GB kept free; 91 GB is free here. Free some room, lower --disk-gb, or use --image=slim (fewer tools, about 3 GB).";
+
+#[test]
+fn disk_notes_say_the_shortfall_against_the_disk_free_now() {
+    let i = Issue::of(X64, Some(68));
+    assert_eq!((i.title.as_str(), i.detail.as_str()), ("No x64 jobs", "Needs 28 GB more disk"));
+    assert_eq!(i.fixes, vec![Page::Resources, Page::Images]);
+    assert_eq!(Issue::of(X64, None).detail, "Needs 5 GB more disk");
+    assert_eq!(Issue::of(X64, Some(200)).detail, "Not enough disk");
+    assert_eq!(Issue::of(X64, Some(96)).detail, "Not enough disk");
+    assert_eq!(Issue::of(X64, Some(95)).detail, "Needs 1 GB more disk");
+    let mac = Issue::of("No macOS jobs: their image needs about 60 GB here while it is made, with 10 GB kept free, and 41 GB is free. Free some room, or --macos-jobs=0.", Some(41));
+    assert_eq!((mac.title.as_str(), mac.detail.as_str(), mac.fixes.clone()), ("No macOS jobs", "Needs 29 GB more disk", vec![Page::Images]));
+}
+
+#[test]
+fn other_notes_keep_their_first_clause_and_offer_no_page() {
+    let memory = Issue::of("No further jobs while this Mac is short of memory.", None);
+    assert_eq!((memory.title.as_str(), memory.detail.as_str(), memory.fixes.len()), ("No further jobs while this Mac is short of memory", "", 0));
+    let failed = Issue::of("No Linux jobs: could not get superci-image 0.25.3 from ghcr.io. It is tried again in an hour.", None);
+    assert_eq!((failed.detail.as_str(), failed.fixes.len()), ("Could not get superci-image 0.25.3 from ghcr.io", 0));
+    assert_eq!(Issue::of("No jobs: first part; second part", None).detail, "First part");
+    assert_eq!(Issue::of("No jobs: ", None).detail, "");
+    let dns = Issue::of("No jobs: supercorp-ai/superci-image: io: failed to lookup address information: nodename nor servname provided, or not known.", None);
+    assert_eq!((dns.title.as_str(), dns.detail.as_str()), ("No jobs", "Couldn't download its image"));
+    for o in ["Network is unreachable", "DNS error", "Could not resolve host", "Connection refused", "timed out", "No route to host"] {
+        assert_eq!(Issue::reason(o, None), "Couldn't download its image", "{o}");
+    }
+    // (A number not right before its words is not taken for it.)
+    assert_eq!(Issue::reason("with 10 GB kept free; much GB is free", None), "With 10 GB kept free");
+    assert_eq!(Issue::reason("with x GB kept free; 5 GB is free", None), "With x GB kept free");
+    assert_eq!(Issue::reason("with 9 GB kept free; 5 GB is free; a job 2 GB", None), "Needs 6 GB more disk");
+}
+
+#[test]
+fn pages_are_named_for_the_computer_and_say_what_they_fix() {
+    assert_eq!(Page::ThisComputer.title("PC"), "This PC");
+    assert_eq!(Page::ALL.map(|p| p.title("Mac")), ["This Mac", "Recent jobs", "Resources", "Images & cache", "Workspaces", "General"]);
+    assert_eq!(Page::Resources.fixing("PC"), "Smaller job disks");
+    assert_eq!(Page::Images.fixing("PC"), "Image settings");
+    assert_eq!(Page::General.fixing("PC"), "General");
+}
+
+#[test]
+fn the_app_restarts_for_a_newer_one_on_disk_and_is_offered_the_hosts_version() {
+    use AppVersion::*;
+    assert_eq!(AppVersion::of(Some("0.25.3"), Some("0.25.3"), Some("0.25.3")), Current);
+    assert_eq!(AppVersion::of(Some("0.25.4"), Some("0.25.3"), Some("0.25.4")), Restart("0.25.4".into()));
+    assert_eq!(AppVersion::of(Some("0.25.10"), Some("0.25.9"), Some("0.25.9")), Available("0.25.10".into()));
+    assert_eq!(AppVersion::of(Some("0.25.3"), Some("0.25.4"), Some("0.25.3")), Current);
+    assert_eq!(AppVersion::of(None, Some("0.25.3"), None), Current);
+    assert_eq!(AppVersion::of(Some("0.26.0"), None, None), Current);
+}
+
+#[test]
+fn app_and_host_versions_are_distinct() {
+    assert_eq!(versions(Some("0.22.0"), Some("0.23.5")), "SuperCI 0.22.0 · Host 0.23.5");
+    assert_eq!(versions(Some("0.23.5"), Some("0.23.5")), "SuperCI 0.23.5");
+    assert_eq!(versions(Some("0.23.5"), None), "SuperCI 0.23.5");
+    assert_eq!(versions(None, Some("0.27.0")), "SuperCI Development · Host 0.27.0");
+}
+
+#[test]
+fn job_times_say_seconds_minutes_and_hours() {
+    assert_eq!([0, 59, 60, 73, 3599, 3600, 4385].map(took), ["0s", "59s", "1m 00s", "1m 13s", "59m 59s", "1h 00m", "1h 13m"]);
+    assert_eq!(since(990_000, 1_000_000), "10s");
+    assert_eq!(since(1_005_000, 1_000_000), "0s");
+    assert_eq!([-5, 0, 59, 60, 3599, 3600, 86399, 86400, 172800].map(recent::ago), ["now", "now", "now", "1 min ago", "59 min ago", "1 hr ago", "23 hr ago", "yesterday", "2 days ago"]);
+}
+
+#[test]
+fn opening_starts_a_stopped_service_adopts_an_unmarked_one_once_and_leaves_the_rest() {
+    use lifecycle::{launch, Launch::*};
+    let (app, cli, none) = (HostService { service: true, by_app: true }, HostService { service: true, by_app: false }, HostService { service: false, by_app: false });
+    assert_eq!(launch(true, Some(none), true), Start);
+    assert_eq!(launch(true, Some(none), false), Start);
+    assert_eq!(launch(true, Some(cli), false), Adopt);
+    assert_eq!(launch(true, Some(cli), true), Nothing);
+    assert_eq!(launch(true, Some(app), true), Nothing);
+    assert_eq!(launch(true, Some(app), false), Nothing);
+    assert_eq!(launch(false, Some(none), false), Nothing);
+    assert_eq!(launch(true, None, false), Nothing);
+}
+
+#[test]
+fn quitting_stops_only_the_apps_service_and_asks_while_jobs_run() {
+    use lifecycle::{quit, Quit::*};
+    let (app, cli) = (HostService { service: true, by_app: true }, HostService { service: true, by_app: false });
+    assert_eq!(quit(Some(app), 0), Now { stop: true });
+    assert_eq!(quit(Some(app), 1), Ask { running: 1 });
+    assert_eq!(quit(Some(app), 3), Ask { running: 3 });
+    assert_eq!(quit(Some(cli), 2), Now { stop: false });
+    assert_eq!(quit(Some(HostService { service: false, by_app: false }), 0), Now { stop: false });
+    assert_eq!(quit(Some(HostService { service: false, by_app: true }), 1), Now { stop: false });
+    assert_eq!(quit(None, 1), Now { stop: false });
+    let (t, d, b) = lifecycle::question(1, "PC");
+    assert_eq!(t, "1 job is running on this PC");
+    assert_eq!(d, "SuperCI stops when you quit. It can take no new jobs and quit when this one finishes, or stop it now: a stopped job fails.");
+    assert_eq!(b, ["Quit When Finished", "Stop Jobs and Quit", "Cancel"]);
+    let (t, d, _) = lifecycle::question(2, "computer");
+    assert_eq!(t, "2 jobs are running on this computer");
+    assert_eq!(d, "SuperCI stops when you quit. It can take no new jobs and quit when these finish, or stop them now: a stopped job fails.");
+    assert_eq!([0, 1, 4].map(lifecycle::quitting), ["Quitting after 0 jobs", "Quitting after 1 job", "Quitting after 4 jobs"]);
+    assert_eq!(serde_json::from_str::<HostService>(r#"{"service":true,"by_app":false}"#).unwrap(), cli);
+    assert!(serde_json::from_str::<HostService>(r#"{"service":true}"#).is_err());
+}
+
+const LOG: &str = "/tmp/runner.log";
+fn job(console: &str) -> Option<RecentJob> { RecentJob::parse(Path::new(LOG), console) }
+
+#[test]
+fn only_the_assigned_job_and_its_own_result_count() {
+    let start = "2026-12-12 04:12:10Z: Running job: release-checks\r\n";
+    let end = "2026-12-12 04:14:15Z: Job release-checks completed with result: Succeeded\r\n";
+    let r = job(&format!("{start}{end}superci-init ended: exit status: 1\n")).unwrap();
+    assert_eq!((r.name.as_str(), r.seconds, r.result), ("release-checks", Some(125), Outcome::Passed));
+    assert_eq!(r.started, 1_797_048_730);
+    assert_eq!(job(&format!("{start}{}", end.replace("Succeeded", "Failed"))).unwrap().result, Outcome::Failed);
+    assert_eq!(job(&format!("{start}{}", end.replace("Succeeded", "Canceled"))).unwrap().result, Outcome::Cancelled);
+    assert_eq!(job(&format!("{start}{}", end.replace("Succeeded", "Cancelled"))).unwrap().result, Outcome::Cancelled);
+    assert_eq!(job(&format!("{start}{}", end.replace("Succeeded", "Skipped"))).unwrap().result, Outcome::Unknown);
+    assert_eq!(job(&format!("{start}{}", end.replace("release-checks", "build"))).unwrap().result, Outcome::Unknown);
+    // (An end before its start is not its end.)
+    assert_eq!(job(&format!("{start}{}", end.replace("04:14:15", "04:12:09"))).unwrap().seconds, None);
+    assert!(job("2026-12-12 04:12:07Z: Listening for Jobs\nRunner stopped.").is_none());
+    assert!(job(end).is_none());
+    assert!(job("2026-12-12 04:12:10Z: Running job: \n").is_none());
+    for bad in ["2026-13-12 04:12:10Z", "2026-12-12T04:12:10Z", "2026-12-12 24:12:10Z", "2026-12-32 04:12:10Z", "2026-12-12 04:60:10Z", "2026-00-12 04:12:10Z", "2026-12-00 04:12:10Z", "2026-12-12 04:12:10+", "2026-12-12 04:12:61Z", "2026-1a-12 04:12:10Z", "2026/12/12 04:12:10Z", "2026-12-12 04-12:10Z", "2026-12-12 04:12-10Z"] {
+        assert!(job(&format!("{bad}: Running job: x\n")).is_none(), "{bad}");
+    }
+    assert!(job("2026-12-12 04:12:10Z Running job: x\n").is_none());
+    assert_eq!(job("2000-02-29 00:00:00Z: Running job: x\n").unwrap().started, 951_782_400);
+    assert_eq!(job("1970-01-01 00:00:00Z: Running job: x\n").unwrap().started, 0);
+    assert_eq!(job("2026-03-01 00:00:00Z: Running job: x\n").unwrap().started, 1_772_323_200);
+}
+
+#[test]
+fn history_links_only_to_the_assigned_github_run() {
+    let start = "SuperCI allocation 4 16384 20\n2026-12-12 04:12:10Z: Running job: build\n";
+    let j = job(&format!("{start}SuperCI run acme/tools 42 VGVzdA==\n")).unwrap();
+    assert_eq!(j.source.as_deref(), Some("acme/tools · Test"));
+    assert_eq!(j.run.as_deref(), Some("https://github.com/acme/tools/actions/runs/42"));
+    assert_eq!(j.allocation.as_deref(), Some("4 CPUs · 16 GB memory · 20 GB disk limit"));
+    assert_eq!(job(&format!("{start}SuperCI run acme/tools 42\n")).unwrap().source.as_deref(), Some("acme/tools"));
+    assert_eq!(job(&format!("{start}SuperCI run acme/tools 42 !!\n")).unwrap().source.as_deref(), Some("acme/tools"));
+    for bad in ["acme/.. 12", "acme/. 12", "https://example.org 1", "acme/tools 0", "a/b/c 12", "a/b nope", "/b 1", "a/ 1", "a 1", "acme/tools"] {
+        assert!(job(&format!("{start}SuperCI run {bad}")).unwrap().run.is_none(), "{bad}");
+    }
+    assert!(job("SuperCI allocation 4 16384\n2026-12-12 04:12:10Z: Running job: b\n").unwrap().allocation.is_none());
+}
+
+#[test]
+fn only_known_private_standard_jobs_get_an_estimate() {
+    let start = "SuperCI allocation 2 8192 20\n2026-12-12 04:12:10Z: Running job: build\n";
+    let done = "2026-12-12 04:13:11Z: Job build completed with result: Succeeded\n";
+    let run = "SuperCI run acme/tools 42 VGVzdA==";
+    let est = |t: String| job(&t).unwrap().github_estimate();
+    assert_eq!(est(format!("{start}{done}{run} true")), Some(0.01));
+    assert_eq!(est(format!("{start}{}{run} true", done.replace("04:13:11", "04:12:10"))), Some(0.005));
+    assert_eq!(est(format!("{start}{done}{run} false")), None);
+    assert_eq!(est(format!("{start}{done}{run}")), None);
+    assert_eq!(est(format!("{start}{run} true")), None);
+    assert_eq!(est(format!("{}{done}{run} true", start.replace("2 8192", "4 16384"))), None);
+    assert_eq!(est(format!("{}{done}{run} true", start.replace("2 8192", "2 4096"))), None);
+    assert_eq!(est(format!("{}{done}{run} true", start.replace("2 8192", "1 8192"))), None);
+}
+
+#[test]
+fn idle_menu_uses_the_most_recent_completion_and_skips_unfinished_jobs() {
+    let start = "2026-12-12 04:12:10Z: Running job: build\n";
+    let end = "2026-12-12 04:14:15Z: Job build completed with result: Succeeded\n";
+    let build = job(&format!("{start}{end}")).unwrap();
+    let later = job(&format!("{}{}", start.replace("12:10", "13:10"), end.replace("14:15", "13:15"))).unwrap();
+    let unfinished = job(start).unwrap();
+    assert!(RecentJob::last_finished(std::slice::from_ref(&unfinished)).is_none());
+    let all = [later, unfinished, build];
+    let last = RecentJob::last_finished(&all).unwrap();
+    assert_eq!(last.seconds, Some(125));
+    assert_eq!(last.menu_text(last.started + 185), "Last job · build · Passed 1 min ago");
+    let long = job("2026-12-12 04:12:10Z: Running job: a-very-long-job-name-that-goes-on-and-on-and-on\n").unwrap();
+    assert_eq!(long.menu_text(long.started), "Last job · a-very-long-job-name-that-goes-on-a… · Result unavailable now");
+    let exact = job(&format!("2026-12-12 04:12:10Z: Running job: {}\n", "x".repeat(36))).unwrap();
+    assert!(exact.menu_text(0).contains(&"x".repeat(36)));
+}
+
+fn temp(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("superci-app-model-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn history_reads_only_local_job_logs_and_orders_by_actual_start() {
+    let d = temp("history");
+    std::fs::write(d.join("early.log"), "2026-12-12 03:56:18Z: Running job: changes\r\n").unwrap();
+    std::fs::write(d.join("unassigned.log"), "Process terminated before connecting.\n").unwrap();
+    std::fs::write(d.join("late.log"), "2026-12-12 04:12:10Z: Running job: release-checks\r\n").unwrap();
+    std::fs::write(d.join("ignore.txt"), "2026-12-12 05:12:10Z: Running job: ignore\n").unwrap();
+    std::fs::create_dir(d.join("dir.log")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(d.join("early.log"), d.join("link.log")).unwrap();
+    assert_eq!(RecentJob::read(&d).iter().map(|j| j.name.as_str()).collect::<Vec<_>>(), ["release-checks", "changes"]);
+    assert!(RecentJob::read(&d.join("none")).is_empty());
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn the_host_folder_is_where_it_last_served_when_it_joined_there() {
+    let d = temp("folder");
+    assert_eq!(superci_home(Some("/x"), Path::new("/home/a")), Path::new("/x"));
+    assert_eq!(superci_home(Some(""), Path::new("/home/a")), Path::new("/home/a/.superci"));
+    assert_eq!(superci_home(None, Path::new("/home/a")), Path::new("/home/a/.superci"));
+    assert_eq!(host_folder(&d), d.join("host"));
+    let other = d.join("elsewhere");
+    std::fs::write(d.join("host-at"), format!("{}\n", other.display())).unwrap();
+    assert_eq!(host_folder(&d), d.join("host"), "not joined there");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("host.json"), "{}").unwrap();
+    assert_eq!(host_folder(&d), other);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn the_folder_says_its_status_join_and_pause() {
+    let d = temp("status");
+    let f = Folder(d.join("host"));
+    assert_eq!(f.status(0), (None, false));
+    assert!(!f.joined() && !f.paused() && f.joining(0).is_none());
+    f.set_paused(false).unwrap();
+    f.set_paused(true).unwrap();
+    assert!(f.paused());
+    f.set_paused(false).unwrap();
+    assert!(!f.paused());
+    std::fs::write(f.0.join("host.json"), "{}").unwrap();
+    assert!(f.joined());
+    std::fs::write(f.0.join("status.json"), r#"{"version":"0.27.0","state":"on","at_ms":100000,"joins":[{"plane":"https://p","host":"h1","runner":"r","state":"on"}],"running":[]}"#).unwrap();
+    let (s, fresh) = f.status(119_999);
+    assert!(fresh);
+    assert_eq!(s.unwrap().joins.unwrap()[0].host, "h1");
+    assert!(!f.status(120_000).1);
+    std::fs::write(f.0.join("status.json"), "{").unwrap();
+    assert_eq!(f.status(0), (None, false));
+    std::fs::write(f.0.join("joining.json"), r#"{"state":"joining","code":"ABCD","at_ms":1000}"#).unwrap();
+    assert_eq!(f.joining(600_999).unwrap().code.as_deref(), Some("ABCD"));
+    assert!(f.joining(601_000).is_none());
+    std::fs::write(f.0.join("joining.json"), r#"{"state":"refused","said":"no","at_ms":1000}"#).unwrap();
+    assert!(f.joining(1000).is_none());
+    // (A pause that cannot be lifted says why.)
+    std::fs::remove_file(f.0.join("paused")).ok();
+    std::fs::create_dir_all(f.0.join("paused/x")).unwrap();
+    assert!(f.set_paused(false).is_err());
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn kept_settings_are_written_whole_and_read_back() {
+    let d = temp("kept");
+    let file = d.join("app/settings.json");
+    assert_eq!(Kept::read(&file), Kept::default());
+    let mut k = Kept { adopted: Some(true), paused_to_quit: Some(false), ..Kept::default() };
+    Settings::load(&k, MAC).save(&mut k);
+    k.write(&file).unwrap();
+    assert_eq!(Kept::read(&file), k);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"totalCPUs\"") && text.contains("\"memoryGB\"") && text.contains("\"pausedToQuit\"") && text.contains("\"macosJobs\""));
+    assert!(!file.with_extension("part").exists());
+    std::fs::write(&file, "not json").unwrap();
+    assert_eq!(Kept::read(&file), Kept::default());
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn rollback_keeps_the_joined_host_and_restores_missing_programs() {
+    assert!(!install_host(&[0, 23, 5], &[0, 23, 6], true));
+    assert!(install_host(&[], &[0, 23, 6], true));
+    assert!(install_host(&[0, 23, 5], &[0, 23, 6], false));
+    assert!(!install_host(&[0, 23, 7], &[0, 23, 6], false));
+    assert!(!install_host(&[0, 23, 6], &[0, 23, 6], false));
+    assert_eq!(version_numbers("superci-host 0.22.0"), [0, 22, 0, 1]);
+    assert_eq!(version_numbers("superci-host 0.22.0-rc.2\n"), [0, 22, 0, 0, 0, 2]);
+    assert_eq!(version_numbers("0.25.10"), [0, 25, 10, 1]);
+    assert_eq!(version_numbers("v1.x"), [1, 0, 1]);
+    assert!(version_numbers("").is_empty() && version_numbers("  ").is_empty());
+    assert!(version_numbers("superci-host 0.22.0-rc.1") < version_numbers("superci-host 0.22.0"));
+    assert!(version_numbers("0.22.0-rc.1") < version_numbers("0.22.0-rc.2"));
+    assert!(version_numbers("0.25.9") < version_numbers("0.25.10"));
+}
+
+#[test]
+fn the_state_is_said_as_on_a_mac() {
+    let st = |json: &str| serde_json::from_str::<Status>(json).unwrap();
+    fn now(joined: bool, joining: bool, status: Option<&Status>, fresh: bool, quitting: bool) -> Now<'_> { Now { joined, joining, status, fresh, quitting } }
+    let on = st(r#"{"state":"on","running":[]}"#);
+    let busy = st(r#"{"state":"on","running":[{"name":"a","os":"linux","cpu":2,"memory_mb":8192},{"name":"b","os":"linux","cpu":2,"memory_mb":8192}]}"#);
+    let paused = st(r#"{"state":"paused","running":[]}"#);
+    let paused_busy = st(r#"{"state":"paused","running":[{"name":"a","os":"linux","cpu":2,"memory_mb":8192}]}"#);
+    let off = st(r#"{"state":"off"}"#);
+    let blocked = st(r#"{"state":"on","running":[],"room":{"jobs":2,"linux_jobs":0,"cpus":1,"memory_mb":1024,"job_cpus":4,"job_memory_mb":8192,"notes":["No jobs: ghcr.io: timed out."]}}"#);
+    let noted = st(r#"{"state":"on","running":[],"room":{"jobs":2,"linux_jobs":2,"cpus":12,"memory_mb":16384,"job_cpus":4,"job_memory_mb":8192,"notes":["No x64 jobs: x."]}}"#);
+    let quiet = st(r#"{"state":"on","running":[],"room":{"jobs":2,"cpus":12,"memory_mb":16384,"job_cpus":4,"job_memory_mb":8192,"notes":[]}}"#);
+    let said = |n: Now| n.state();
+    assert_eq!(said(now(false, false, Some(&on), true, false)), ("Not paired".into(), Tone::Neutral));
+    assert_eq!(said(now(false, true, None, false, false)), ("Waiting for approval".into(), Tone::Neutral));
+    assert_eq!(said(now(true, false, Some(&on), false, false)), ("Host stopped".into(), Tone::Warn));
+    assert_eq!(said(now(true, false, None, true, false)), ("Host stopped".into(), Tone::Warn));
+    assert_eq!(said(now(true, false, Some(&busy), true, true)), ("Quitting after 2 jobs".into(), Tone::Neutral));
+    assert_eq!(said(now(true, false, Some(&paused), true, false)), ("Paused".into(), Tone::Neutral));
+    assert_eq!(said(now(true, false, Some(&paused_busy), true, false)), ("Paused, finishing 1".into(), Tone::Neutral));
+    assert_eq!(said(now(true, false, Some(&off), true, false)), ("Can't reach its control plane".into(), Tone::Warn));
+    assert_eq!(said(now(true, false, Some(&busy), true, false)), ("Running".into(), Tone::Good));
+    assert_eq!(said(now(true, false, Some(&blocked), true, false)), ("Can't take jobs".into(), Tone::Warn));
+    assert_eq!(said(now(true, false, Some(&on), true, false)), ("Ready for jobs".into(), Tone::Good));
+    assert_eq!(now(true, false, Some(&blocked), true, false).no_jobs(), "No room for a job now");
+    assert_eq!(now(true, false, Some(&on), true, false).no_jobs(), "Idle · waiting for a compatible job");
+    assert_eq!(now(true, false, Some(&paused), true, false).no_jobs(), "No jobs running");
+    assert_eq!(now(true, false, None, true, false).no_jobs(), "No jobs running");
+    let look = |n: Now| n.look();
+    assert_eq!(look(now(false, true, None, false, false)), Look::Joining);
+    assert_eq!(look(now(false, false, Some(&busy), true, false)), Look::Out);
+    assert_eq!(look(now(true, false, Some(&paused), true, false)), Look::Paused);
+    assert_eq!(look(now(true, false, Some(&noted), true, false)), Look::Attention);
+    assert_eq!(look(now(true, false, Some(&quiet), true, false)), Look::Idle);
+    assert_eq!(look(now(true, false, Some(&on), true, false)), Look::Idle);
+    assert_eq!(look(now(true, false, Some(&busy), true, false)), Look::Running);
+    assert_eq!(look(now(true, false, Some(&off), true, false)), Look::Attention);
+    assert_eq!(look(now(true, false, Some(&on), false, false)), Look::Attention);
+    assert_eq!(now(true, false, Some(&busy), true, false).count(), 2);
+    assert_eq!(now(true, false, Some(&busy), false, false).count(), 0);
+    assert_eq!(now(false, false, Some(&busy), true, false).count(), 0);
+    assert_eq!([Look::Out, Look::Joining, Look::Idle, Look::Running, Look::Paused, Look::Attention].map(Look::icon),
+        ["dev.superci.SuperCI-out-symbolic", "dev.superci.SuperCI-joining-symbolic", "dev.superci.SuperCI-idle-symbolic", "dev.superci.SuperCI-running-symbolic", "dev.superci.SuperCI-paused-symbolic", "dev.superci.SuperCI-attention-symbolic"]);
+}
+
+#[test]
+fn the_pages_say_where_the_computer_stands_what_to_do_first_and_its_jobs() {
+    use view::{view, Seen};
+    fn seen<'a>(joined: bool, joining: Option<&'a Joining>, status: Option<&'a Status>, fresh: bool, paused: bool, quitting: bool) -> Seen<'a> {
+        Seen { computer: "build-box", machine: Resources { cpus: 8, memory_gb: 32 }, joined, joining, status, fresh, paused, quitting, recent: &[], now_ms: 1_000_000 }
+    }
+    // Not paired: pair first; a code waiting, said with where it is approved.
+    let v = view(&seen(false, None, None, false, false, false));
+    assert_eq!((v.computer.as_str(), v.machine.as_str(), v.state.as_str(), v.tone, v.look, v.primary, v.count), ("build-box", "8 cores · 32 GB RAM", "Not paired", "neutral", "out", "pair", 0));
+    assert!(v.pairing.is_none() && v.issues.is_empty() && v.jobs.is_empty() && v.allocated.is_empty() && v.cis.is_empty() && v.recent.is_empty());
+    assert_eq!(v.no_jobs, "No jobs running");
+    let j: Joining = serde_json::from_str(r#"{"state":"waiting","code":"ABCD-EFGH"}"#).unwrap();
+    let v = view(&seen(false, Some(&j), None, false, false, false));
+    assert_eq!((v.state.as_str(), v.look), ("Waiting for approval", "joining"));
+    assert_eq!(v.pairing.unwrap(), view::Pairing { code: "ABCD-EFGH".into(), hint: "Approve on your dashboard: Providers → Your computers, or superci hosts approve.".into() });
+    let no_code: Joining = serde_json::from_str(r#"{"state":"waiting"}"#).unwrap();
+    assert_eq!(view(&seen(false, Some(&no_code), None, false, false, false)).pairing.unwrap().code, "…");
+    // Joined, its host stopped: start it.
+    let on = status("on", 2, &[], r#"[{"name":"j1","os":"linux","cpu":4,"memory_mb":8192,"repo":"acme/app","title":"build (1)","started_ms":940000},{"name":"j2","os":"linux","cpu":2,"memory_mb":4096}]"#);
+    let v = view(&seen(true, None, Some(&on), false, false, false));
+    assert_eq!((v.state.as_str(), v.tone, v.primary, v.count), ("Host stopped", "warn", "start", 0));
+    assert!(v.jobs.is_empty() && v.allocated.is_empty());
+    // Running: pause; its jobs, each with its repository, size and time; what it keeps for jobs.
+    let v = view(&seen(true, None, Some(&on), true, false, false));
+    assert_eq!((v.state.as_str(), v.tone, v.look, v.primary, v.count), ("Running", "good", "running", "pause", 2));
+    assert_eq!(v.jobs, [view::Row { title: "build (1)".into(), detail: "acme/app · 4 CPUs · 8 GB · for 1m 00s".into() }, view::Row { title: "j2".into(), detail: "2 CPUs · 4 GB".into() }]);
+    assert_eq!(v.allocated.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Jobs now", "For jobs"]);
+    assert_eq!(v.allocated[1].detail, "12 cores · 16 GB memory");
+    // Paused: resume; quitting: keep running.
+    assert_eq!(view(&seen(true, None, Some(&on), true, true, false)).primary, "resume");
+    let v = view(&seen(true, None, Some(&on), true, false, true));
+    assert_eq!((v.primary, v.state.as_str()), ("keep-running", "Quitting after 2 jobs"));
+    // Something to look at: said, with the page that fixes it and the free disk.
+    let mut full = status("on", 0, &["No jobs: this computer has 3 GB free on its disk, and a job needs 20 GB."], "[]");
+    full.room.as_mut().unwrap().free_disk_gb = Some(3);
+    let v = view(&seen(true, None, Some(&full), true, false, false));
+    assert_eq!((v.state.as_str(), v.look, v.no_jobs.as_str()), ("Can't take jobs", "attention", "No room for a job now"));
+    assert_eq!(v.issues.len(), 1);
+    assert_eq!(v.issues[0].fixes.iter().map(|f| (f.page, f.label.as_str())).collect::<Vec<_>>(), Issue::of(&full.room.as_ref().unwrap().notes.as_ref().unwrap()[0], Some(3)).fixes.into_iter().map(|p| (view::page_name(p), p.fixing("computer"))).collect::<Vec<_>>().iter().map(|(a, b)| (*a, b.as_str())).collect::<Vec<_>>());
+    assert!(v.allocated[1].detail.ends_with(" · 3 GB disk free"), "{}", v.allocated[1].detail);
+    // Its CIs, as its status says them.
+    let mut joined = status("on", 1, &[], "[]");
+    joined.joins = Some(vec![Ci { plane: "https://ci.example".into(), host: "h1".into(), runner: "computers".into(), state: "on".into() }]);
+    let v = view(&seen(true, None, Some(&joined), true, false, false));
+    assert_eq!((v.cis.len(), v.no_jobs.as_str(), v.look), (1, "Idle · waiting for a compatible job", "idle"));
+}
+
+#[test]
+fn recent_jobs_say_their_outcome_when_how_long_where_and_cost() {
+    use view::{view, Seen};
+    let passed = job("SuperCI allocation 4 16384 20\n2026-12-12 04:12:10Z: Running job: build\nSuperCI run acme/tools 42 VGVzdA==\n2026-12-12 04:14:15Z: Job build completed with result: Succeeded\n").unwrap();
+    let unknown = job("2026-12-12 04:12:10Z: Running job: lint\n").unwrap();
+    let mut failed = unknown.clone();
+    failed.result = Outcome::Failed;
+    let mut cancelled = unknown.clone();
+    cancelled.result = Outcome::Cancelled;
+    let recent = [passed.clone(), unknown, failed, cancelled];
+    let v = view(&Seen { computer: "c", machine: Resources { cpus: 1, memory_gb: 1 }, joined: true, joining: None, status: None, fresh: false, paused: false, quitting: false, recent: &recent, now_ms: 1_797_048_730_000 + 3_600_000 });
+    assert_eq!(v.recent.iter().map(|r| r.outcome).collect::<Vec<_>>(), ["passed", "unknown", "failed", "cancelled"]);
+    assert_eq!(v.recent[0].name, "build");
+    assert!(v.recent[0].detail.starts_with(&format!("Passed · {} · 2m 05s · acme/tools · Test", recent::ago(3600))), "{}", v.recent[0].detail);
+    assert_eq!(v.recent[0].log, LOG);
+    assert_eq!((v.recent[0].run.clone(), v.recent[0].allocation.clone()), (passed.run.clone(), passed.allocation.clone()));
+    assert_eq!(v.recent[1].detail, format!("{} · {}", Outcome::Unknown.word(), recent::ago(3600)));
+    // (A private job of GitHub's private size: what it would cost there.)
+    let mut private = passed.clone();
+    if let Some(e) = private.github_estimate() { assert!(view(&Seen { recent: std::slice::from_ref(&private), computer: "c", machine: Resources { cpus: 1, memory_gb: 1 }, joined: true, joining: None, status: None, fresh: false, paused: false, quitting: false, now_ms: 0 }).recent[0].detail.ends_with(&format!("${e:.3} on GitHub"))) }
+    private.seconds = None;
+    assert!(!view(&Seen { recent: std::slice::from_ref(&private), computer: "c", machine: Resources { cpus: 1, memory_gb: 1 }, joined: true, joining: None, status: None, fresh: false, paused: false, quitting: false, now_ms: 0 }).recent[0].detail.contains("2m 05s"));
+}
+
+#[test]
+fn pages_tones_and_looks_have_one_name_each() {
+    use standing::{Look, Tone};
+    use view::{look_name, page_name, tone_name};
+    let pages = [Page::ThisComputer, Page::Recent, Page::Resources, Page::Images, Page::Workspaces, Page::General].map(page_name);
+    assert_eq!(pages, ["this", "recent", "resources", "images", "workspaces", "general"]);
+    assert_eq!([Tone::Neutral, Tone::Good, Tone::Warn].map(tone_name), ["neutral", "good", "warn"]);
+    assert_eq!([Look::Out, Look::Joining, Look::Idle, Look::Running, Look::Paused, Look::Attention].map(look_name), ["out", "joining", "idle", "running", "paused", "attention"]);
+    // (Each look's name is its icon's.)
+    for l in [Look::Out, Look::Joining, Look::Idle, Look::Running, Look::Paused, Look::Attention] { assert_eq!(l.icon(), format!("dev.superci.SuperCI-{}-symbolic", look_name(l))) }
+}
+
+/// A stand-in superci-host: says what it was asked in `asked`, and answers as the real one does; `join` writes its code,
+/// waits `join_s` and joins (or is refused, with `refuse` in its folder; no code said yet, with `no-code`).
+#[cfg(unix)]
+fn stand_in(dir: &Path, folder: &Path, version: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let p = dir.join("superci-host");
+    let (d, f) = (dir.display(), folder.display());
+    std::fs::write(&p, format!(r#"#!/bin/sh
+echo "$*" >> "{d}/asked"
+case "$1" in
+  --version) echo "superci-host {version}";;
+  service) case "$2" in
+    retrieve) cat "{d}/service.json" 2>/dev/null || echo '{{"service":false,"by_app":false}}';;
+    create) [ -f "{d}/no-serve" ] && {{ echo "no room"; exit 1; }}; echo '{{"service":true,"by_app":true}}' > "{d}/service.json"; echo Serving;;
+    delete) rm -f "{d}/service.json"; echo Stopped;;
+  esac;;
+  delete) rm -f "{f}/host.json"; echo "This computer is out of the CI.";;
+  join) [ -f "{d}/no-code" ] || printf '{{"state":"joining","plane":"https://ci.example","code":"WXYZ-1234","at_ms":%s000}}' "$(date +%s)" > "{f}/joining.json"
+        sleep "$(cat "{d}/join_s" 2>/dev/null || echo 0)"
+        [ -f "{d}/refuse" ] && {{ echo "Asking..."; echo "The control plane refused: expired."; exit 1; }}
+        rm -f "{f}/joining.json"; echo '{{"joins":[]}}' > "{f}/host.json";;
+esac
+"#)).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+#[cfg(unix)]
+fn app(name: &str) -> (api::App, std::path::PathBuf, std::path::PathBuf) {
+    let dir = temp(name);
+    let superci = dir.join("superci");
+    let folder = superci.join("host");
+    std::fs::create_dir_all(&folder).unwrap();
+    let program = stand_in(&dir, &folder, "0.27.0");
+    let host = host::Host { superci, kept_file: dir.join("config/app.json"), bundled: None, given: Some(program), mac: false };
+    (api::App::new(host, "build-box", Resources { cpus: 8, memory_gb: 32 }, "0.27.0"), dir, folder)
+}
+
+#[cfg(unix)]
+fn call(a: &api::App, req: serde_json::Value) -> serde_json::Value { serde_json::from_str(&a.call(&req.to_string())).unwrap() }
+
+#[cfg(unix)]
+fn asked(dir: &Path) -> String { std::fs::read_to_string(dir.join("asked")).unwrap_or_default() }
+
+#[cfg(unix)]
+fn serving(folder: &Path, running: &str) {
+    std::fs::write(folder.join("status.json"), format!(r#"{{"state":"on","at_ms":{},"version":"0.27.0","running":{running}}}"#, api::now_ms())).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn the_windows_app_asks_its_native_library_in_json_and_the_host_follows() {
+    use serde_json::json;
+    let (a, dir, folder) = app("api");
+    // Not paired: nothing started as it opens; its pages say so.
+    assert_eq!(call(&a, json!({ "op": "opened" })), json!({ "said": null }));
+    assert!(!asked(&dir).contains("service create"));
+    let v = call(&a, json!({ "op": "view" }));
+    assert_eq!((v["state"].as_str(), v["primary"].as_str(), v["computer"].as_str()), (Some("Not paired"), Some("pair"), Some("build-box")));
+    // Joined, no service: started as it opens, as the app's, with the settings kept.
+    std::fs::write(folder.join("host.json"), "{}").unwrap();
+    assert_eq!(call(&a, json!({ "op": "opened" })), json!({ "said": null }));
+    let said = asked(&dir);
+    assert!(said.contains("service create --github-sizing=true") && said.contains("--by-app") && !said.contains("--macos-jobs"), "{said}");
+    assert_eq!(a.host.kept().adopted, Some(true));
+    // Settings: as kept, within the computer; saved and served; refused when they don't fit.
+    let s = call(&a, json!({ "op": "settings" }));
+    assert_eq!(s["machine"], json!({ "cpus": 8, "memory_gb": 32 }));
+    assert_eq!((s["settings"]["total"]["cpus"].as_u64(), s["settings"]["jobs"].as_u64()), (Some(4), Some(2)));
+    let mut changed = s["settings"].clone();
+    changed["jobs"] = json!(3);
+    assert_eq!(call(&a, json!({ "op": "save", "settings": changed })), json!({ "ok": true, "said": "Serving" }));
+    assert_eq!(a.host.kept().jobs, Some(3));
+    assert!(asked(&dir).contains("--shared-jobs=3"));
+    changed["cpus"] = json!(99);
+    let no = call(&a, json!({ "op": "save", "settings": changed }));
+    assert_eq!(no["ok"], false);
+    assert!(no["said"].as_str().unwrap().starts_with("Each job's cores"));
+    assert!(call(&a, json!({ "op": "save", "settings": { "jobs": 1 } }))["error"].as_str().unwrap().starts_with("settings: "));
+    // Start, pause and resume.
+    std::fs::write(dir.join("no-serve"), "").unwrap();
+    assert_eq!(call(&a, json!({ "op": "start" })), json!({ "ok": false, "said": "no room" }));
+    std::fs::remove_file(dir.join("no-serve")).unwrap();
+    assert_eq!(call(&a, json!({ "op": "start" })), json!({ "ok": true, "said": "Serving" }));
+    assert_eq!(call(&a, json!({ "op": "pause" })), json!({ "paused": true }));
+    assert!(folder.join("paused").exists());
+    assert_eq!(call(&a, json!({ "op": "pause" })), json!({ "paused": false }));
+    // About: both versions, the host's log.
+    serving(&folder, "[]");
+    let about = call(&a, json!({ "op": "about" }));
+    assert_eq!(about["versions"], versions(Some("0.27.0"), Some("0.27.0")));
+    assert_eq!((about["update"].clone(), about["log"].as_str().unwrap().ends_with("host.log")), (json!(null), true));
+    // Unknown calls and text that is not JSON are said.
+    assert_eq!(call(&a, json!({ "op": "fly" })), json!({ "error": "no such call: \"fly\"" }));
+    assert!(a.call("{").contains("\"error\":\"not JSON"));
+    assert_eq!(call(&a, json!({ "op": "link", "uri": "superci://join?plane=https%3A%2F%2Fci.example" })), json!({ "plane": "https://ci.example" }));
+    assert_eq!(call(&a, json!({ "op": "link" })), json!({ "plane": null }));
+    assert_eq!(call(&a, json!({ "op": "update_now" })), json!({}));
+    assert!(a.host.superci.join("app-update-once").exists());
+    std::fs::remove_dir_all(&a.host.superci).unwrap();
+    std::fs::write(&a.host.superci, "").unwrap();
+    assert!(call(&a, json!({ "op": "update_now" }))["error"].is_string());
+    std::fs::remove_file(&a.host.superci).unwrap();
+    // (Its folder there, its file not writable: a folder in its place.)
+    std::fs::create_dir_all(a.host.superci.join("app-update-once")).unwrap();
+    assert!(call(&a, json!({ "op": "update_now" }))["error"].is_string());
+    std::fs::remove_dir_all(&a.host.superci).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    // Leaving: every CI.
+    assert_eq!(call(&a, json!({ "op": "leave" })), json!({ "ok": true, "said": "This computer is out of the CI." }));
+    assert!(!folder.join("host.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn quitting_with_jobs_running_asks_then_waits_for_them_or_stops_them() {
+    use serde_json::json;
+    let (a, dir, folder) = app("api-quit");
+    std::fs::write(folder.join("host.json"), "{}").unwrap();
+    std::fs::write(dir.join("service.json"), r#"{"service":true,"by_app":true}"#).unwrap();
+    serving(&folder, r#"[{"name":"j1","os":"linux","cpu":2,"memory_mb":8192},{"name":"j2","os":"linux","cpu":2,"memory_mb":8192}]"#);
+    let q = call(&a, json!({ "op": "quit" }));
+    assert_eq!(q["ask"]["title"], "2 jobs are running on this computer");
+    assert_eq!(q["ask"]["buttons"], json!(["Quit When Finished", "Stop Jobs and Quit", "Cancel"]));
+    // Waits: paused for quitting only; quits once no job runs, its service stopped and the pause taken back.
+    assert_eq!(call(&a, json!({ "op": "wait_to_quit" })), json!({}));
+    assert!(a.quitting() && folder.join("paused").exists() && a.host.kept().paused_to_quit == Some(true));
+    assert_eq!(call(&a, json!({ "op": "view" }))["state"], "Quitting after 2 jobs");
+    assert_eq!(call(&a, json!({ "op": "tick" })), json!({ "quit": false }));
+    serving(&folder, "[]");
+    assert_eq!(call(&a, json!({ "op": "tick" })), json!({ "quit": true }));
+    assert!(!a.quitting() && !folder.join("paused").exists() && a.host.kept().paused_to_quit.is_none());
+    assert!(asked(&dir).ends_with("service delete\n"), "{}", asked(&dir));
+    // Keeps running after all: the pause made to quit taken back; one the person made stays.
+    std::fs::write(dir.join("service.json"), r#"{"service":true,"by_app":true}"#).unwrap();
+    serving(&folder, r#"[{"name":"j1","os":"linux","cpu":2,"memory_mb":8192}]"#);
+    call(&a, json!({ "op": "wait_to_quit" }));
+    assert_eq!(call(&a, json!({ "op": "keep_running" })), json!({}));
+    assert!(!a.quitting() && !folder.join("paused").exists());
+    std::fs::write(folder.join("paused"), "").unwrap();
+    call(&a, json!({ "op": "wait_to_quit" }));
+    assert_eq!(a.host.kept().paused_to_quit, None);
+    call(&a, json!({ "op": "keep_running" }));
+    assert!(folder.join("paused").exists());
+    // Or stops them now.
+    assert_eq!(call(&a, json!({ "op": "stop_and_quit" })), json!({ "quit": true }));
+    assert!(asked(&dir).ends_with("service delete --end-jobs\n"));
+    // With no service of the app's, it quits at once and stops nothing; with one and no jobs, it stops it.
+    serving(&folder, "[]");
+    assert_eq!(call(&a, json!({ "op": "quit" })), json!({ "quit": true }));
+    assert!(asked(&dir).ends_with("service retrieve\n"));
+    std::fs::write(dir.join("service.json"), r#"{"service":true,"by_app":true}"#).unwrap();
+    assert_eq!(call(&a, json!({ "op": "quit" })), json!({ "quit": true }));
+    assert!(asked(&dir).ends_with("service delete\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn pairing_says_its_code_until_approved_then_serves_or_says_why_not() {
+    use serde_json::json;
+    let (a, dir, folder) = app("api-pair");
+    let when = |ok: &dyn Fn(&serde_json::Value) -> bool| {
+        for _ in 0..100 { let p = call(&a, json!({ "op": "pairing" })); if ok(&p) { return p } std::thread::sleep(std::time::Duration::from_millis(50)) }
+        panic!("never so")
+    };
+    let until = |state: &str| when(&|p| p["state"] == state);
+    assert_eq!(call(&a, json!({ "op": "pairing" })), json!({ "state": "none" }));
+    assert_eq!(call(&a, json!({ "op": "pair", "plane": "http://ci.example" })), json!({ "ok": false, "said": "The control plane's address starts with https://." }));
+    std::fs::write(dir.join("join_s"), "1").unwrap();
+    assert_eq!(call(&a, json!({ "op": "pair", "plane": " https://ci.example ", "name": "box" })), json!({ "ok": true, "said": "" }));
+    // (Its code once the host has it: "…" until then.)
+    assert!(["…", "WXYZ-1234"].contains(&until("waiting")["code"].as_str().unwrap()));
+    let p = when(&|p| p["code"] == "WXYZ-1234");
+    assert_eq!(p["state"], "waiting");
+    assert!((590..=600).contains(&p["left_s"].as_u64().unwrap()), "{p}");
+    assert!(asked(&dir).contains("join --plane=https://ci.example --name=box"));
+    let _ = call(&a, json!({ "op": "cancel_pair" }));
+    // (No code yet: all its time left.)
+    let _ = std::fs::remove_file(folder.join("joining.json"));
+    std::fs::write(dir.join("no-code"), "").unwrap();
+    std::fs::write(dir.join("join_s"), "30").unwrap();
+    call(&a, json!({ "op": "pair", "plane": "https://ci.example", "name": "box" }));
+    assert_eq!(until("waiting"), json!({ "state": "waiting", "code": "…", "left_s": 600 }));
+    let _ = call(&a, json!({ "op": "cancel_pair" }));
+    std::fs::remove_file(dir.join("no-code")).unwrap();
+    std::fs::write(dir.join("join_s"), "1").unwrap();
+    call(&a, json!({ "op": "pair", "plane": "https://ci.example", "name": "box" }));
+    assert_eq!(until("paired"), json!({ "state": "paired" }));
+    assert!(folder.join("host.json").exists() && asked(&dir).contains("service create"));
+    // (How it ended stays said until the next.)
+    assert_eq!(call(&a, json!({ "op": "pairing" })), json!({ "state": "paired" }));
+    // Refused: its last words.
+    std::fs::write(dir.join("refuse"), "").unwrap();
+    std::fs::write(dir.join("join_s"), "0").unwrap();
+    call(&a, json!({ "op": "pair", "plane": "https://ci.example" }));
+    assert_eq!(until("failed"), json!({ "state": "failed", "said": "The control plane refused: expired." }));
+    // Served already (by another serve): not served again. Its serve failing: why.
+    std::fs::remove_file(dir.join("refuse")).unwrap();
+    serving(&folder, "[]");
+    let before = asked(&dir).matches("service create").count();
+    call(&a, json!({ "op": "pair", "plane": "https://ci.example" }));
+    until("paired");
+    assert_eq!(asked(&dir).matches("service create").count(), before);
+    std::fs::remove_file(folder.join("status.json")).unwrap();
+    std::fs::write(dir.join("no-serve"), "").unwrap();
+    call(&a, json!({ "op": "pair", "plane": "https://ci.example" }));
+    assert_eq!(until("failed"), json!({ "state": "failed", "said": "no room" }));
+    // Cancelled: its join ended.
+    std::fs::write(dir.join("join_s"), "30").unwrap();
+    call(&a, json!({ "op": "pair", "plane": "https://ci.example" }));
+    until("waiting");
+    assert_eq!(call(&a, json!({ "op": "cancel_pair" })), json!({}));
+    assert_eq!(call(&a, json!({ "op": "pairing" })), json!({ "state": "none" }));
+}
+
+#[cfg(unix)]
+#[test]
+fn the_app_runs_its_own_copy_of_the_host_it_brings_and_finds_its_folders_as_windows_says() {
+    let dir = temp("api-copy");
+    let app_dir = dir.join("app");
+    std::fs::create_dir_all(&app_dir).unwrap();
+    let inside = stand_in(&app_dir, &dir.join("folder"), "0.27.0");
+    std::fs::rename(&inside, app_dir.join("superci-host.exe")).unwrap();
+    let env = |k: &str| match k { "USERPROFILE" => Some(dir.join("me").display().to_string()), "APPDATA" => Some(dir.join("roaming").display().to_string()), _ => None };
+    let a = api::App::windows(env, &app_dir, "box", Resources { cpus: 2, memory_gb: 4 }, "0.27.0");
+    assert_eq!(a.host.superci, dir.join("me/.superci"));
+    assert_eq!(a.host.kept_file, dir.join("roaming/SuperCI/app.json"));
+    assert_eq!((a.host.bundled.clone(), a.host.given.clone(), a.host.mac, a.word), (Some(app_dir.join("superci-host.exe")), None, false, "PC"));
+    // Its copy in SuperCI's folder, made once, and again for a newer one until it joins.
+    let copy = dir.join(format!("me/.superci/bin/superci-host{}", std::env::consts::EXE_SUFFIX));
+    assert_eq!(a.host.program(), Some(copy.clone()));
+    assert!(copy.is_file());
+    assert_eq!(a.host.run(&["--version"]), (true, "superci-host 0.27.0".into()));
+    let made = |version: &str| { let d = temp("api-copy-other"); std::fs::rename(stand_in(&d, &d.join("folder"), version), &copy).unwrap(); };
+    let runs = || a.host.run(&["--version"]).1;
+    made("0.28.0");
+    assert_eq!(runs(), "superci-host 0.28.0");
+    made("0.26.0");
+    assert_eq!(runs(), "superci-host 0.27.0");
+    made("0.26.0");
+    std::fs::create_dir_all(dir.join("me/.superci/host")).unwrap();
+    std::fs::write(dir.join("me/.superci/host/host.json"), r#"{"joins":[{"plane":"https://ci.example","host":"h","runner":"r","key":"k"}]}"#).unwrap();
+    assert_eq!(runs(), "superci-host 0.26.0");
+    // Given one: that one as it is; SUPERCI_HOME: that folder; no APPDATA: the roaming folder in the person's.
+    let env = |k: &str| match k { "USERPROFILE" => Some("/u".into()), "SUPERCI_HOME" => Some("/s".into()), "SUPERCI_HOST_PROGRAM" => Some("/p/host.exe".into()), _ => None };
+    let b = api::App::windows(env, &dir.join("nowhere"), "box", Resources { cpus: 2, memory_gb: 4 }, "0.27.0");
+    assert_eq!((b.host.superci.clone(), b.host.kept_file.clone(), b.host.bundled.clone()), (Path::new("/s").into(), Path::new("/u/AppData/Roaming/SuperCI/app.json").into(), None));
+    assert_eq!(b.host.program(), Some(Path::new("/p/host.exe").into()));
+    let (ok, said) = b.host.run(&["service", "retrieve"]);
+    assert!(!ok && !said.is_empty());
+    assert!(b.host.service().is_none());
+    assert!(b.host.join("https://x", "").is_err());
+    // None brought, none given: said.
+    let c = api::App::windows(|_| None, &dir.join("nowhere"), "box", Resources { cpus: 2, memory_gb: 4 }, "0.27.0");
+    assert_eq!(c.host.run(&["service", "retrieve"]), (false, "superci-host is missing from this app.".into()));
+    assert_eq!(c.host.join("https://x", "").unwrap_err().to_string(), "superci-host is missing from this app.");
+}
+
+#[test]
+fn join_links_name_their_control_plane() {
+    assert_eq!(join_link("superci://join?plane=https%3A%2F%2Fp.example.com").as_deref(), Some("https://p.example.com"));
+    assert_eq!(join_link(" superci://join?x=1&plane=https://q ").as_deref(), Some("https://q"));
+    assert_eq!(join_link("superci://join?plane=a%2"), Some("a%2".into()));
+    assert_eq!(join_link("superci://join?plane=a%zz%41"), Some("a%zzA".into()));
+    assert_eq!(join_link("superci://join?plane=%E2%86%92"), Some("→".into()));
+    assert_eq!(join_link("superci://join?plane="), None);
+    assert_eq!(join_link("superci://other?plane=https://q"), None);
+    assert_eq!(join_link("superci://join?x=1"), None);
+}
+
+#[test]
+fn logs_are_read_again_only_once_they_change_and_the_latest_started_comes_first() {
+    let dir = temp("logs");
+    let log = |name: &str, at: &str, job: &str| std::fs::write(dir.join(name), format!("{at}Z: Running job: {job}\n")).unwrap();
+    log("a.log", "2026-12-12 04:12:10", "build");
+    log("b.log", "2026-12-12 05:12:10", "test");
+    std::fs::write(dir.join("notes.txt"), "2026-12-12 06:12:10Z: Running job: no\n").unwrap();
+    std::fs::create_dir(dir.join("c.log")).unwrap();
+    let mut logs = recent::Logs::default();
+    let names = |l: &mut recent::Logs| l.read(&dir).into_iter().map(|j| j.name).collect::<Vec<_>>();
+    assert_eq!(names(&mut logs), ["test", "build"]);
+    // (Kept as read: a log changed in place with its time and size the same is not read again.)
+    let t = std::fs::metadata(dir.join("a.log")).unwrap().modified().unwrap();
+    std::fs::write(dir.join("a.log"), "2026-12-12 04:12:10Z: Running job: BUILD\n").unwrap();
+    std::fs::File::options().write(true).open(dir.join("a.log")).unwrap().set_modified(t).unwrap();
+    assert_eq!(names(&mut logs), ["test", "build"]);
+    // Changed: read again. Gone: gone. One that says no job: none.
+    log("a.log", "2026-12-12 06:12:10", "deploy");
+    std::fs::remove_file(dir.join("b.log")).unwrap();
+    std::fs::write(dir.join("d.log"), "Listening for Jobs\n").unwrap();
+    assert_eq!(names(&mut logs), ["deploy"]);
+    // (The same start: by their logs' names.)
+    log("e.log", "2026-12-12 06:12:10", "lint");
+    assert_eq!(names(&mut logs), ["deploy", "lint"]);
+    assert_eq!(RecentJob::read(&dir.join("none")), []);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_windows_apps_calls_may_come_at_once_from_many_threads() {
+    use serde_json::json;
+    let (a, dir, folder) = app("api-threads");
+    std::fs::write(folder.join("host.json"), "{}").unwrap();
+    std::fs::create_dir_all(folder.join("logs")).unwrap();
+    std::fs::write(folder.join("logs/a.log"), "2026-12-12 04:12:10Z: Running job: build\n").unwrap();
+    serving(&folder, r#"[{"name":"j1","os":"linux","cpu":2,"memory_mb":8192}]"#);
+    std::fs::write(dir.join("join_s"), "0").unwrap();
+    let a = std::sync::Arc::new(a);
+    let threads: Vec<_> = (0..16).map(|i| {
+        let a = a.clone();
+        std::thread::spawn(move || for n in 0..20 {
+            let op = ["view", "pause", "pairing", "settings", "about", "tick"][(i + n) % 6];
+            let answer = call(&a, json!({ "op": op }));
+            assert!(answer.get("error").is_none(), "{op}: {answer}");
+            if op == "view" { assert_eq!(answer["recent"][0]["name"], "build"); assert_eq!(answer["count"], 1) }
+        })
+    }).collect();
+    for t in threads { t.join().unwrap() }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_app_says_what_went_wrong_where_its_files_or_host_fail_it() {
+    use serde_json::json;
+    let (a, dir, folder) = app("api-wrong");
+    // A stale status: no job counted as running, so quitting does not ask; not quitting, a tick quits nothing.
+    std::fs::write(folder.join("status.json"), r#"{"state":"on","at_ms":1,"version":"0.27.0","running":[{"name":"j1","os":"linux","cpu":2,"memory_mb":8192}]}"#).unwrap();
+    assert_eq!(call(&a, json!({ "op": "quit" })), json!({ "quit": true }));
+    assert_eq!(call(&a, json!({ "op": "tick" })), json!({ "quit": false }));
+    // Its host newer than the app: the app's update said.
+    std::fs::write(folder.join("status.json"), format!(r#"{{"state":"on","at_ms":{},"version":"0.28.0","running":[]}}"#, api::now_ms())).unwrap();
+    assert_eq!(call(&a, json!({ "op": "about" }))["update"], "0.28.0");
+    // Settings saved before it joins: kept, nothing served.
+    let s = call(&a, json!({ "op": "settings" }))["settings"].clone();
+    assert_eq!(call(&a, json!({ "op": "save", "settings": s })), json!({ "ok": true, "said": "" }));
+    assert!(!asked(&dir).contains("service create"));
+    // Settings that cannot be written: said.
+    let blocked = api::App::new(host::Host { kept_file: dir.join("no-room/app.json"), ..a.host.clone() }, "b", Resources { cpus: 8, memory_gb: 32 }, "0.27.0");
+    std::fs::write(dir.join("no-room"), "a file").unwrap();
+    assert!(call(&blocked, json!({ "op": "save", "settings": s }))["error"].is_string());
+    // A pause that cannot be written (its folder a file): said.
+    let (b, _, bfolder) = app("api-wrong-pause");
+    std::fs::remove_dir_all(&bfolder).unwrap();
+    std::fs::write(&bfolder, "a file").unwrap();
+    assert!(call(&b, json!({ "op": "pause" }))["error"].is_string());
+    // Its host's program missing: pairing says why.
+    let gone = api::App::new(host::Host { given: Some(dir.join("missing")), ..a.host.clone() }, "b", Resources { cpus: 8, memory_gb: 32 }, "0.27.0");
+    let p = call(&gone, json!({ "op": "pair", "plane": "https://ci.example" }));
+    assert_eq!(p["ok"], false);
+    assert!(!p["said"].as_str().unwrap().is_empty());
+    // A join file that is not JSON: no join waiting.
+    std::fs::write(folder.join("joining.json"), "{").unwrap();
+    assert!(a.host.folder().joining(api::now_ms()).is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn the_host_follows_a_command_line_service_and_a_pause_made_only_to_quit() {
+    let (a, dir, folder) = app("host-cli");
+    std::fs::write(folder.join("host.json"), "{}").unwrap();
+    // A service the command line made: served with the app's settings, still not the app's.
+    std::fs::write(dir.join("service.json"), r#"{"service":true,"by_app":false}"#).unwrap();
+    let s = Settings::load(&a.host.kept(), Resources { cpus: 8, memory_gb: 32 });
+    assert_eq!(a.host.serve(&s), (true, "Serving".into()));
+    assert!(asked(&dir).lines().last().unwrap().starts_with("service create") && !asked(&dir).contains("--by-app"), "{}", asked(&dir));
+    // The app's own: served as the app's.
+    std::fs::write(dir.join("service.json"), r#"{"service":true,"by_app":true}"#).unwrap();
+    assert_eq!(a.host.serve(&s), (true, "Serving".into()));
+    assert!(asked(&dir).lines().last().unwrap().ends_with("--by-app"), "{}", asked(&dir));
+    // A pause of the person's own: kept as it opens. A command line's service, taken as the app's once already: left so.
+    std::fs::write(dir.join("service.json"), r#"{"service":true,"by_app":false}"#).unwrap();
+    std::fs::write(folder.join("paused"), "").unwrap();
+    let mut k = a.host.kept();
+    k.adopted = Some(true);
+    k.write(&a.host.kept_file).unwrap();
+    let before = asked(&dir).matches("service create").count();
+    assert_eq!(a.host.opened(Resources { cpus: 8, memory_gb: 32 }), None);
+    assert!(folder.join("paused").exists() && asked(&dir).matches("service create").count() == before, "{}", asked(&dir));
+    // (Not yet taken: taken now, once.)
+    let mut k = a.host.kept();
+    k.adopted = Some(false);
+    k.write(&a.host.kept_file).unwrap();
+    assert_eq!(a.host.opened(Resources { cpus: 8, memory_gb: 32 }), None);
+    assert_eq!(asked(&dir).matches("service create").count(), before + 1);
+    std::fs::remove_file(folder.join("paused")).unwrap();
+    // A pause made only to quit, left by an app that ended: taken back as it opens; a serve that fails: said.
+    let mut k = a.host.kept();
+    k.paused_to_quit = Some(true);
+    k.write(&a.host.kept_file).unwrap();
+    std::fs::write(folder.join("paused"), "").unwrap();
+    std::fs::remove_file(dir.join("service.json")).unwrap();
+    std::fs::write(dir.join("no-serve"), "").unwrap();
+    assert_eq!(a.host.opened(Resources { cpus: 8, memory_gb: 32 }), Some("Not started: no room".into()));
+    assert!(!folder.join("paused").exists() && a.host.kept().paused_to_quit.is_none());
+    // Its copy not made (SuperCI's folder a file): the app's own run.
+    let c = temp("host-copy-blocked");
+    let inside = stand_in(&c, &c.join("folder"), "0.27.0");
+    std::fs::write(c.join("superci"), "a file").unwrap();
+    let h = host::Host { superci: c.join("superci"), kept_file: c.join("app.json"), bundled: Some(inside.clone()), given: None, mac: false };
+    assert_eq!(h.program(), Some(inside));
+    // Settings with no folder to go in: not written.
+    assert!(a.host.kept().write(Path::new("/")).is_err());
+}
+
+#[test]
+fn links_numbers_clocks_and_repositories_are_read_only_when_whole() {
+    // A %-escape that is not two hex digits stays as it is.
+    assert_eq!(join_link("superci://join?plane=https://a%aé").as_deref(), Some("https://a%aé"));
+    assert_eq!(join_link("superci://join?plane=https://a%zz").as_deref(), Some("https://a%zz"));
+    // Jobs' consoles: whole clocks only, their repository's owner as GitHub writes one.
+    let log = |first: &str| format!("{first}\n2026-12-12 04:12:10Z: Running job: build\n2026-12-12 04:13:10Z: Job build completed with result: Succeeded\n");
+    let ok = recent::RecentJob::parse(Path::new("a.log"), &log("SuperCI run my_org-x/app 1")).unwrap();
+    assert_eq!((ok.seconds, ok.source.as_deref()), (Some(60), Some("my_org-x/app")));
+    for bad in ["2026-12-12 04:12:10", "2026-12/12 04:12:10Z", "2026-12-12 04:12:1xZ", "2x26-12-12 04:12:10Z", "2026-1x-12 04:12:10Z", "2026-12-1x 04:12:10Z", "2026-12-12 0x:12:10Z", "2026-12-12 04:1x:10Z"] {
+        assert!(recent::RecentJob::parse(Path::new("a.log"), &format!("{bad}: Running job: build\n")).is_none(), "{bad}");
+    }
+    assert!(recent::RecentJob::parse(Path::new("a.log"), "").is_none());
+    // (The last second of a day read, a leap second's too; none past it.)
+    let at = |start: &str| recent::RecentJob::parse(Path::new("a.log"), &format!("{start}: Running job: build\n2027-01-01 00:00:01Z: Job build completed with result: Succeeded\n")).and_then(|j| j.seconds);
+    assert_eq!((at("2026-12-31 23:59:59Z"), at("2026-12-31 23:59:60Z")), (Some(2), Some(1)));
+    for past in ["2026-12-31 24:00:00Z", "2026-12-31 23:60:00Z", "2026-12-31 23:59:61Z"] { assert_eq!(at(past), None, "{past}") }
+}
+
+#[test]
+fn a_job_at_githubs_private_size_says_what_github_would_have_charged_and_a_note_about_disk_its_fixes() {
+    use view::{view, Seen};
+    let log = "SuperCI allocation 2 8192 14\nSuperCI run acme/app 1 VGVzdA== true\n2026-12-12 04:12:10Z: Running job: build\n2026-12-12 04:14:10Z: Job build completed with result: Succeeded\n";
+    let j = recent::RecentJob::parse(Path::new("a.log"), log).unwrap();
+    let mut full = status("on", 0, &["No jobs: this computer has 3 GB free on its disk, and a job needs 20 GB. 3 GB is free."], "[]");
+    full.room.as_mut().unwrap().free_disk_gb = Some(3);
+    let v = view(&Seen { computer: "b", machine: Resources { cpus: 8, memory_gb: 32 }, joined: true, joining: None, status: Some(&full), fresh: true, paused: false, quitting: false, recent: std::slice::from_ref(&j), now_ms: 1_800_000_000_000 });
+    assert!(v.recent[0].detail.ends_with(" · $0.010 on GitHub"), "{}", v.recent[0].detail);
+    assert_eq!(v.issues[0].fixes.iter().map(|f| f.page).collect::<Vec<_>>(), ["resources", "images"]);
+}
+
+#[test]
+fn a_number_is_read_only_where_its_words_follow_it() {
+    // ("with 2 cores" is not "with 10 GB kept free": the next "with" is.)
+    assert_eq!(Issue::reason("No jobs: a job 20 GB, with 2 cores, with 10 GB kept free; 25 GB is free here.", None), "Needs 5 GB more disk");
+}
