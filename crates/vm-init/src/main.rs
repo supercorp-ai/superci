@@ -446,10 +446,35 @@ mod disks {
         out.status.success().then_some(()).ok_or_else(|| format!("{disk} not formatted: {}", String::from_utf8_lossy(&out.stderr).trim()))
     }
 
+    /// Waits for a disk's device, up to `within`: SCSI disks (a Windows computer's VMs') appear as their bus is probed,
+    /// after init starts; virtio's are there already.
+    pub fn appeared(device: &str, within: std::time::Duration) -> Result<(), String> {
+        let end = std::time::Instant::now() + within;
+        while !Path::new(device).exists() {
+            if std::time::Instant::now() >= end { return Err(format!("{device} did not appear")) }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_disk_is_waited_for_until_it_appears_or_its_time_is_up() {
+        let dir = std::env::temp_dir().join(format!("superci-init-appeared-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let later = dir.join("sdb");
+        let made = later.clone();
+        let t = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(100)); std::fs::write(made, b"").unwrap() });
+        appeared(later.to_str().unwrap(), std::time::Duration::from_secs(5)).unwrap();
+        t.join().unwrap();
+        assert_eq!(appeared(dir.join("sdz").to_str().unwrap(), std::time::Duration::from_millis(50)).unwrap_err(), format!("{}/sdz did not appear", dir.display()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The job's root: the image's disk read-only, the job's own on it, switched to. What was done.
     pub fn root(said: &Value) -> Option<Result<String, String>> {
         let (base, own) = said["base"].as_str().zip(said["own"].as_str())?;
         let done = (|| {
+            for d in [base, own] { appeared(d, std::time::Duration::from_secs(10))? }
             mount(base, "/lower", "ext4", libc::MS_RDONLY, "")?;
             format(own)?;
             mount(own, "/upper", "ext4", 0, "")?;
@@ -551,6 +576,7 @@ mod disks {
     pub fn build(said: &Value) -> Option<Result<String, String>> {
         let disk = said["disk"].as_str()?;
         let done = (|| {
+            appeared(disk, std::time::Duration::from_secs(10))?;
             format(disk)?;
             mount(disk, "/image", "ext4", 0, "")?;
             let layers = said["layers"].as_array().cloned().unwrap_or_default();

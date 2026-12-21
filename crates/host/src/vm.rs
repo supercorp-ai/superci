@@ -375,7 +375,16 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
 #[cfg(windows)]
 const LINK_PORT: u32 = 5000;
 
-/// Runs a VM until it powers off (or its time is up): OpenVMM on the Windows Hypervisor Platform, its disks virtio's,
+/// A VM's `n`th disk as its guest names it: virtio's (`/dev/vda`, …); on Windows, Hyper-V's SCSI disks (`/dev/sda`, …:
+/// OpenVMM on the Windows Hypervisor Platform gives a second virtio disk the first's device id).
+pub fn disk_device(n: u8) -> String {
+    #[cfg(windows)]
+    { format!("/dev/sd{}", (b'a' + n) as char) }
+    #[cfg(not(windows))]
+    { format!("/dev/vd{}", (b'a' + n) as char) }
+}
+
+/// Runs a VM until it powers off (or its time is up): OpenVMM on the Windows Hypervisor Platform, its disks Hyper-V's SCSI,
 /// its network superci-net's over a Hyper-V socket (OpenVMM gives no network device a program of this computer can
 /// serve: the VM's init makes eth0 a TAP and carries its frames over the socket, each after its length; a VM's
 /// connection to this computer's port P arrives at the Unix socket `<vsock>_P`). OpenVMM is in a job object that ends
@@ -417,7 +426,8 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
         .args(["-m", &format!("{}MB", boot.memory_mb), "-p", &boot.cpus.to_string(), "--hv"])
         .args(["--vmbus-vsock-path", &vsock.to_string_lossy()])
         .args(["--com1", &format!("file={}", console.display())]);
-    for d in &disks { vm.args(["--virtio-blk", d]); }
+    // (SCSI disks, in their order: LUN 0, 1, … are sda, sdb, … in the guest.)
+    for d in &disks { vm.args(["--disk", d]); }
     // (What it says, in a file, read as it is written: once it says the guest halted it has ended, though it waits on.)
     let said = boot.dir.join("openvmm.log");
     let log = std::fs::File::create(&said).step().map_err(|e| e.to_string())?;

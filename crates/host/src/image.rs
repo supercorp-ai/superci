@@ -343,12 +343,13 @@ pub fn disk(kit: &crate::vm::Kit, images: &[Layers], blobs: &Path, disks: &Path,
     crate::os::sparse(&part, (size * 4).max(4 << 30).next_multiple_of(1 << 20)).step().map_err(|e| e.to_string())?;
     let at = serve_blobs(blobs.to_path_buf()).step().map_err(|e| e.to_string())?;
     let layers: Vec<serde_json::Value> = images.iter().flat_map(|i| i.layers.iter().map(|d| serde_json::json!({ "url": format!("http://169.254.169.254:{LAYERS_PORT}/{d}"), "only": i.only, "into": i.into, "touch": i.touch })).collect::<Vec<_>>()).collect();
-    let config = serde_json::json!({ "build": { "disk": "/dev/vda", "layers": layers, "packages": packages } }).to_string().into_bytes();
+    let device = crate::vm::disk_device(0);
+    let config = serde_json::json!({ "build": { "disk": device, "layers": layers, "packages": packages } }).to_string().into_bytes();
     let dir = disks.join(format!("{name}.build"));
     let ended = crate::vm::run(kit, crate::vm::Boot { cpus: 2, memory_mb: 1024, kernel: crate::kernel::beside(&disk), disks: vec![(part.clone(), false)], config, forward: vec![(LAYERS_PORT, at)], dir: dir.clone(), most: Duration::from_secs(3600), rosetta: rosetta() }).step()?;
     let _ = std::fs::remove_dir_all(&dir);
     match ended.console.lines().find(|l| l.contains("build: ")) {
-        Some(l) if l.contains("build: /dev/vda made") => { std::fs::rename(&part, &disk).step().map_err(|e| e.to_string())?; Ok(disk) }
+        Some(l) if l.contains(&format!("build: {device} made")) => { std::fs::rename(&part, &disk).step().map_err(|e| e.to_string())?; Ok(disk) }
         said => { let _ = std::fs::remove_file(&part); Err(format!("the image's disk was not made: {}", said.map(str::to_string).unwrap_or_else(|| format!("its VM {}: {}", ended.status, ended.console.lines().rev().take(20).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"))))) }
     }
 }

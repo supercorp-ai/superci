@@ -35,7 +35,7 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     let own = dir.join("own.raw");
     crate::os::sparse(&own, job["disk_gb"].as_u64().unwrap_or(60) << 30).step().map_err(|e| format!("its disk: {e}"))?;
     let mut config = json!({
-        "root": { "base": "/dev/vda", "own": "/dev/vdb" },
+        "root": { "base": crate::vm::disk_device(0), "own": crate::vm::disk_device(1) },
         "run": ["/bin/bash", "-c", job["script"].as_str().unwrap_or_default()],
         "env": { "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root" },
     });
