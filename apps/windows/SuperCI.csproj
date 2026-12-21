@@ -30,6 +30,8 @@
   </ItemGroup>
   <ItemGroup>
     <Content Include="Assets\*.ico" CopyToOutputDirectory="PreserveNewest" />
+    <!-- (Inter, the dashboard's type, with its licence.) -->
+    <Content Include="..\fonts\InterVariable.ttf;..\fonts\Inter-LICENSE.txt" Link="Assets\Fonts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Compile Remove="native\**" />
     <None Remove="native\**" />
   </ItemGroup>

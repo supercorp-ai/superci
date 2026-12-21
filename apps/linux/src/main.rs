@@ -51,12 +51,13 @@ struct App {
 }
 
 fn main() -> glib::ExitCode {
+    inter();
     let background = std::env::args().any(|a| a == "--background");
     let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::HANDLES_OPEN).build();
     let me: Rc<RefCell<Option<Rc<App>>>> = Rc::default();
     {
         let me = me.clone();
-        app.connect_startup(move |app| { *me.borrow_mut() = Some(App::new(app)); });
+        app.connect_startup(move |app| { look(); *me.borrow_mut() = Some(App::new(app)); });
     }
     {
         let me = me.clone();
@@ -78,6 +79,38 @@ fn main() -> glib::ExitCode {
     let args: Vec<String> = std::env::args().filter(|a| a != "--background").collect();
     app.run_with_args(&args)
 }
+
+/// Inter, the dashboard's type: the app's own copy (/usr/share/superci/fonts, as the packages put it; beside the
+/// source when run from it) added to this process's fonts, before any is drawn. Without it, the desktop's.
+fn inter() {
+    #[link(name = "fontconfig")]
+    unsafe extern "C" { fn FcConfigAppFontAddFile(config: *mut std::ffi::c_void, file: *const std::ffi::c_char) -> i32; }
+    let exe = std::env::current_exe().unwrap_or_default();
+    let places = [exe.parent().and_then(|d| d.parent()).map(|u| u.join("share/superci/fonts")), Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fonts"))];
+    let Some(file) = places.into_iter().flatten().map(|d| d.join("InterVariable.ttf")).find(|f| f.is_file()) else { return };
+    let Ok(c) = std::ffi::CString::new(file.as_os_str().as_encoded_bytes()) else { return };
+    // SAFETY: a NUL-ended path; a null config is fontconfig's current one.
+    unsafe { FcConfigAppFontAddFile(std::ptr::null_mut(), c.as_ptr()) };
+}
+
+/// The dashboard's look over libadwaita's: its shapes, and its colours in light or dark as the desktop is set.
+fn look() {
+    let Some(display) = gtk::gdk::Display::default() else { return };
+    let shapes = gtk::CssProvider::new();
+    shapes.load_from_string(include_str!("../data/style.css"));
+    let colours = gtk::CssProvider::new();
+    let to = colours.clone();
+    let paint = move |s: &adw::StyleManager| to.load_from_string(if s.is_dark() { include_str!("../data/dark.css") } else { include_str!("../data/light.css") });
+    // (Above the application's priority, where libadwaita puts its own colours.)
+    gtk::style_context_add_provider_for_display(&display, &colours, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+    gtk::style_context_add_provider_for_display(&display, &shapes, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+    let style = adw::StyleManager::default();
+    paint(&style);
+    style.connect_dark_notify(paint);
+}
+
+/// A page's title, as the dashboard's.
+fn page_title(page: Page) -> gtk::Label { label(&page.title(COMPUTER).replace("This computer", "This Computer"), &["page-title"]) }
 
 /// superci://join?plane=https://… (the dashboard's "Add a computer"): its control plane.
 fn join_link(uri: &str) -> Option<String> {
@@ -112,9 +145,9 @@ fn tone(l: &gtk::Label, t: Tone) {
 
 /// A page's content: a scrolled, clamped column.
 fn column() -> (gtk::ScrolledWindow, gtk::Box) {
-    let b = gtk::Box::new(gtk::Orientation::Vertical, 18);
-    b.set_margin_top(24); b.set_margin_bottom(24); b.set_margin_start(12); b.set_margin_end(12);
-    let clamp = adw::Clamp::builder().maximum_size(720).child(&b).build();
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    b.set_margin_top(28); b.set_margin_bottom(36); b.set_margin_start(32); b.set_margin_end(32);
+    let clamp = adw::Clamp::builder().maximum_size(820).child(&b).build();
     (gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&clamp).build(), b)
 }
 
@@ -408,6 +441,7 @@ impl App {
     fn draw_this(self: &Rc<Self>) {
         let b = self.page_box(Page::ThisComputer);
         clear(&b);
+        b.append(&page_title(Page::ThisComputer));
         let seen = self.seen.borrow();
         let now = seen.now(self.quitting.get());
         let (state, t) = now.state();
@@ -496,8 +530,9 @@ impl App {
     fn draw_recent(self: &Rc<Self>) {
         let b = self.page_box(Page::Recent);
         clear(&b);
+        b.append(&page_title(Page::Recent));
         let jobs = RecentJob::read(&host::folder().0.join("logs"));
-        let g = group("Recent jobs");
+        let g = group("");
         g.set_description(Some("The latest jobs this computer ran, from the consoles it keeps."));
         if jobs.is_empty() { g.add(&row("No jobs yet", "Jobs this computer runs show here.")) }
         let now = (now_ms() / 1000) as i64;
@@ -528,8 +563,9 @@ impl App {
     fn draw_workspaces(self: &Rc<Self>) {
         let b = self.page_box(Page::Workspaces);
         clear(&b);
+        b.append(&page_title(Page::Workspaces));
         let seen = self.seen.borrow();
-        let g = group("Workspaces");
+        let g = group("");
         let add = button("Add workspace", &["flat"]);
         let a = Rc::downgrade(self);
         add.connect_clicked(move |_| if let Some(a) = a.upgrade() { a.pair() });
@@ -577,6 +613,7 @@ impl App {
     fn draw_general(self: &Rc<Self>) {
         let b = self.page_box(Page::General);
         clear(&b);
+        b.append(&page_title(Page::General));
         let seen = self.seen.borrow();
         let host_v = seen.status.as_ref().filter(|_| seen.fresh).and_then(|s| s.version.clone());
         let g = group("SuperCI");
@@ -627,6 +664,7 @@ impl App {
         };
         let b = self.page_box(Page::Resources);
         clear(&b);
+        b.append(&page_title(Page::Resources));
         let total = group("For all jobs");
         total.set_description(Some(&format!("This computer has {} cores and {} GB of memory.", m.cpus, m.memory_gb)));
         total.add(&spin("Cores", "", s.total.cpus, 1, m.cpus, |s, v| s.total.cpus = v));
@@ -643,6 +681,7 @@ impl App {
         b.append(&self.save_button(draft.clone()));
         let b = self.page_box(Page::Images);
         clear(&b);
+        b.append(&page_title(Page::Images));
         let g = group("Job image");
         let image = adw::ComboRow::builder().title("Image").subtitle("Full has GitHub's tools; Slim is smaller and quicker to get.").model(&gtk::StringList::new(&["Full", "Slim"])).selected(u32::from(s.slim)).build();
         let d = draft.clone();

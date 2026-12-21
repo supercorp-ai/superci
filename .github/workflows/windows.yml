@@ -13,6 +13,7 @@ on:
       - crates/vm-init/**
       - crates/app-model/**
       - apps/windows/**
+      - apps/fonts/**
       - .github/workflows/windows.yml
       - Cargo.lock
 permissions:

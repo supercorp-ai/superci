@@ -39,13 +39,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        registerInter()
         let close = { [weak self] (f: @escaping () -> Void) in { self?.popover.performClose(nil); f() } }
         act = MenuActions(pause: { [weak self] in self?.pause() }, start: { [weak self] in self?.start() }, copyCode: { [weak self] in self?.copyCode() },
                           showLog: close { [weak self] in self?.showLog() }, quit: { NSApp.terminate(nil) },
                           history: close { [weak self] in self?.open(.recent) }, settings: close { [weak self] in self?.open(.general) }, join: close { [weak self] in self?.pair() },
                           thisMac: close { [weak self] in self?.open(.thisMac) }, keepRunning: { [weak self] in self?.keepRunning() })
         if let snap { pictures(to: snap); return }
-        popover.contentViewController = NSHostingController(rootView: MenuPopover(model: model, act: act))
+        popover.contentViewController = NSHostingController(rootView: MenuPopover(model: model, act: act).font(.inter(13)))
         popover.behavior = .transient
         item.button?.target = self
         item.button?.action = #selector(toggle)
@@ -210,7 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func open(_ page: Page) {
         window.page = page
         if let w = windows["main"] { w.makeKeyAndOrderFront(nil); NSApp.activate(); return }
-        let w = NSWindow(contentViewController: NSHostingController(rootView: MainView(model: model, w: window, act: act)))
+        let w = NSWindow(contentViewController: NSHostingController(rootView: MainView(model: model, w: window, act: act).font(.inter(13))))
         w.title = "SuperCI"
         w.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
@@ -224,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Pairing, in a panel of its own (joining another workspace leaves the ones it is in serving).
     func pair() {
         if let w = windows["join"] { w.makeKeyAndOrderFront(nil); NSApp.activate(); return }
-        let w = NSWindow(contentViewController: NSHostingController(rootView: PairView(plane: linked ?? "", close: { [weak self] in self?.windows["join"]?.close() })))
+        let w = NSWindow(contentViewController: NSHostingController(rootView: PairView(plane: linked ?? "", close: { [weak self] in self?.windows["join"]?.close() }).font(.inter(13))))
         w.title = HostProgram.joined ? "Add a Workspace" : "Pair this Mac"
         w.styleMask = [.titled, .closable, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
@@ -257,7 +258,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         func host<V: View>(_ view: V, _ size: NSSize) -> NSWindow {
             let w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
-            w.contentView = NSHostingView(rootView: view)
+            w.contentView = NSHostingView(rootView: view.font(.inter(13)))
             w.setFrameOrigin(NSPoint(x: -4000, y: 0))
             w.orderFront(nil)
             return w

@@ -19,9 +19,9 @@ public sealed partial class MainWindow : Window
         ("images", "Images & cache", ""), ("workspaces", "Workspaces", ""), ("general", "General", ""),
     ];
 
-    readonly NavigationView nav = new() { IsSettingsVisible = false, IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed, PaneDisplayMode = NavigationViewPaneDisplayMode.Left, OpenPaneLength = 220 };
-    readonly ScrollViewer page = new() { Padding = new Thickness(32, 24, 32, 32) };
-    readonly InfoBar said = new() { IsOpen = false, Margin = new Thickness(32, 8, 32, 0) };
+    readonly NavigationView nav = new() { IsSettingsVisible = false, IsBackButtonVisible = NavigationViewBackButtonVisible.Collapsed, IsPaneToggleButtonVisible = false, PaneDisplayMode = NavigationViewPaneDisplayMode.Left, OpenPaneLength = 216 };
+    readonly ScrollViewer page = new() { Padding = new Thickness(40, 28, 40, 40) };
+    readonly InfoBar said = new() { IsOpen = false, Margin = new Thickness(40, 12, 40, 0) };
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(2) };
     readonly string? shots;
     readonly Tray tray;
@@ -33,14 +33,20 @@ public sealed partial class MainWindow : Window
     {
         this.shots = shots;
         Title = "SuperCI";
-        // (Mica where Windows has it: not on every edition, Windows Server's among them.)
-        if (Microsoft.UI.Composition.SystemBackdrops.MicaController.IsSupported()) SystemBackdrop = new MicaBackdrop();
+        // (The dashboard's flat surfaces, as Windows is set, light or dark: no Mica.)
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "SuperCI.ico"));
         AppWindow.Resize(new Windows.Graphics.SizeInt32(980, 700));
         // (The first page selected as it is made: a NavigationView told its selection before its items are realized
         // stops the app, "Element not found".)
         foreach (var (tag, title, glyph) in Pages) nav.MenuItems.Add(new NavigationViewItem { Content = title, Tag = tag, Icon = new FontIcon { Glyph = glyph }, IsSelected = tag == shown });
         nav.SelectionChanged += (_, e) => { if (e.SelectedItem is NavigationViewItem i && i.Tag is string t) Show(t); };
+        // (SuperCI's name at the top of the rail, as on the dashboard; Inter for every word.)
+        var brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Margin = new Thickness(16, 18, 0, 14) };
+        brand.Children.Add(new Image { Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "SuperCI.ico"))), Width = 20, Height = 20 });
+        brand.Children.Add(new TextBlock { Text = "SuperCI", FontSize = 15, FontWeight = new Windows.UI.Text.FontWeight { Weight = 650 }, CharacterSpacing = -20, VerticalAlignment = VerticalAlignment.Center });
+        nav.PaneHeader = brand;
+        nav.FontFamily = Resource<FontFamily>("SuperFont");
+        nav.Background = Resource<Brush>("SuperPage");
         var body = new Grid();
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         body.RowDefinitions.Add(new RowDefinition());
@@ -146,9 +152,17 @@ public sealed partial class MainWindow : Window
 
     // MARK: pieces
 
-    static StackPanel Column(double spacing = 24) => new() { Spacing = spacing, MaxWidth = 760, HorizontalAlignment = HorizontalAlignment.Left };
-    static TextBlock Heading(string text) => new() { Text = text, Style = Resource<Style>("SubtitleTextBlockStyle") };
-    static TextBlock Dim(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, Foreground = Resource<Brush>("TextFillColorSecondaryBrush") };
+    static readonly Windows.UI.Text.FontWeight Strong = new() { Weight = 560 }, Title = new() { Weight = 625 };
+
+    /// <summary>A page: its title, as the dashboard's, then what it holds.</summary>
+    static StackPanel Column(string title, double spacing = 28)
+    {
+        var c = new StackPanel { Spacing = spacing, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left };
+        c.Children.Add(new TextBlock { Text = title, FontSize = 23, FontWeight = Title, CharacterSpacing = -27, Margin = new Thickness(0, 0, 0, -8) });
+        return c;
+    }
+    static TextBlock Heading(string text) => new() { Text = text, FontSize = 15, FontWeight = Title, CharacterSpacing = -20 };
+    static TextBlock Dim(string text) => new() { Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Resource<Brush>("SuperFaint") };
 
     /// <summary>A group: its heading, and rows in a card.</summary>
     static StackPanel Group(string title, IEnumerable<UIElement> rows, string? description = null)
@@ -156,22 +170,27 @@ public sealed partial class MainWindow : Window
         var g = new StackPanel { Spacing = 8 };
         if (title.Length > 0) g.Children.Add(Heading(title));
         if (description is not null) g.Children.Add(Dim(description));
-        var card = new StackPanel { Spacing = 1 };
-        foreach (var r in rows) card.Children.Add(r);
-        g.Children.Add(new Border { Child = card, CornerRadius = new CornerRadius(8), Background = Resource<Brush>("CardBackgroundFillColorDefaultBrush"), BorderBrush = Resource<Brush>("CardStrokeColorDefaultBrush"), BorderThickness = new Thickness(1) });
+        // (A soft line between rows, as the dashboard's lists have.)
+        var card = new StackPanel();
+        foreach (var r in rows)
+        {
+            if (card.Children.Count > 0) card.Children.Add(new Border { Height = 1, Margin = new Thickness(16, 0, 16, 0), Background = Resource<Brush>("SuperRule") });
+            card.Children.Add(r);
+        }
+        g.Children.Add(new Border { Child = card, CornerRadius = new CornerRadius(12), Background = Resource<Brush>("SuperCard"), BorderBrush = Resource<Brush>("SuperRule"), BorderThickness = new Thickness(1) });
         return g;
     }
 
     /// <summary>A row: its title, the line under it, and what sits at its end.</summary>
     static Grid Row(string title, string detail, UIElement? end = null, UIElement? start = null)
     {
-        var g = new Grid { Padding = new Thickness(16, 12, 16, 12), ColumnSpacing = 12, MinHeight = 56 };
+        var g = new Grid { Padding = new Thickness(16, 11, 16, 11), ColumnSpacing = 12, MinHeight = 52 };
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         g.ColumnDefinitions.Add(new ColumnDefinition());
         g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         if (start is not null) { Grid.SetColumn((FrameworkElement)start, 0); ((FrameworkElement)start).VerticalAlignment = VerticalAlignment.Center; g.Children.Add(start); }
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        words.Children.Add(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+        words.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = Strong, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         if (detail.Length > 0) words.Children.Add(Dim(detail));
         Grid.SetColumn(words, 1);
         g.Children.Add(words);
@@ -181,17 +200,18 @@ public sealed partial class MainWindow : Window
 
     static Button Action(string text, Func<Task> on, bool accent = false)
     {
-        var b = new Button { Content = text };
-        if (accent) b.Style = Resource<Style>("AccentButtonStyle");
+        var b = new Button { Content = text, FontSize = 12.5, FontWeight = Strong, Padding = new Thickness(12, 5, 12, 6), CornerRadius = new CornerRadius(8) };
+        if (accent) { b.Style = Resource<Style>("AccentButtonStyle"); b.Padding = new Thickness(14, 5, 14, 6); }
         b.Click += async (_, _) => { b.IsEnabled = false; try { await on(); } finally { b.IsEnabled = true; } };
         return b;
     }
 
     static Brush Tone(string tone) => Resource<Brush>(tone switch
     {
-        "good" => "SystemFillColorSuccessBrush",
-        "warn" => "SystemFillColorCautionBrush",
-        _ => "TextFillColorSecondaryBrush",
+        "good" => "SuperGood",
+        "warn" => "SuperWarn",
+        "bad" => "SuperBad",
+        _ => "SuperFaint",
     });
 
     /// <summary>One of the app's resources (WinUI's theme brushes and styles), as this type. (Compiled ahead of time,
@@ -211,8 +231,8 @@ public sealed partial class MainWindow : Window
 
     UIElement DrawThis()
     {
-        var c = Column();
-        var state = new TextBlock { Text = view.Text("state"), FontWeight = FontWeights.SemiBold, Foreground = Tone(view.Text("tone")) };
+        var c = Column("This PC");
+        var state = new TextBlock { Text = view.Text("state"), FontSize = 13, FontWeight = Strong, Foreground = Tone(view.Text("tone")) };
         c.Children.Add(Group("", [Row(view.Text("computer"), view.Text("machine"), state, new FontIcon { Glyph = "", FontSize = 28 })]));
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         actions.Children.Add(view.Text("primary") switch
@@ -238,7 +258,7 @@ public sealed partial class MainWindow : Window
             return (UIElement)Row(i.Text("title"), i.Text("detail"), fixes, new FontIcon { Glyph = "", Foreground = Tone("warn") });
         }).ToList();
         if (issues.Count > 0) c.Children.Add(Group("Needs a look", issues));
-        var jobs = view.Items("jobs").Select(j => (UIElement)Row(j.Text("title"), j.Text("detail"), null, new ProgressRing { IsActive = true, Width = 16, Height = 16 })).ToList();
+        var jobs = view.Items("jobs").Select(j => (UIElement)Row(j.Text("title"), j.Text("detail"), null, new ProgressRing { IsActive = true, Width = 16, Height = 16, Foreground = Resource<Brush>("SuperBlue") })).ToList();
         if (jobs.Count == 0) jobs.Add(Row(view.Text("no_jobs"), ""));
         c.Children.Add(Group("Active jobs", jobs));
         var kept = view.Items("allocated").Select(r => (UIElement)Row(r.Text("title"), r.Text("detail"))).ToList();
@@ -248,7 +268,7 @@ public sealed partial class MainWindow : Window
 
     UIElement DrawRecent()
     {
-        var c = Column();
+        var c = Column("Recent jobs");
         var rows = view.Items("recent").Select(r =>
         {
             var (glyph, tone) = r.Text("outcome") switch { "passed" => ("", "good"), "failed" => ("", "warn"), "cancelled" => ("", "neutral"), _ => ("", "neutral") };
@@ -259,7 +279,7 @@ public sealed partial class MainWindow : Window
             return (UIElement)Row(r.Text("name"), r.Text("detail"), ends, new FontIcon { Glyph = glyph, Foreground = Tone(tone) });
         }).ToList();
         if (rows.Count == 0) rows.Add(Row("No jobs yet", "Jobs this PC runs are listed here, with their logs."));
-        c.Children.Add(Group("Recent jobs", rows));
+        c.Children.Add(Group("", rows));
         return c;
     }
 
@@ -275,7 +295,7 @@ public sealed partial class MainWindow : Window
             return b;
         }
         var total = s["total"]!.AsObject();
-        var c = Column();
+        var c = Column("Resources");
         c.Children.Add(Group("For all jobs", [
             Row("Cores", "", Box(total.Number("cpus"), 1, m.Number("cpus"), v => total["cpus"] = v)),
             Row("Memory", "GB", Box(total.Number("memory_gb"), 2, m.Number("memory_gb"), v => total["memory_gb"] = v)),
@@ -299,7 +319,7 @@ public sealed partial class MainWindow : Window
         int[] sizes = [0, 10, 25, 50, 100, 250];
         var cache = new ComboBox { ItemsSource = new[] { "Automatic", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB" }, SelectedIndex = Math.Max(0, Array.IndexOf(sizes, s.Number("cache_gb"))), MinWidth = 160 };
         cache.SelectionChanged += (_, _) => s["cache_gb"] = sizes[Math.Max(0, cache.SelectedIndex)];
-        var c = Column();
+        var c = Column("Images & cache");
         c.Children.Add(Group("Job image", [
             Row("Image", "Full has GitHub's tools; Slim is smaller and quicker to get.", image),
             Row("Cache", "Automatic uses up to half the free disk, leaving at least 30 GB free.", cache),
@@ -325,10 +345,10 @@ public sealed partial class MainWindow : Window
 
     UIElement DrawWorkspaces()
     {
-        var c = Column();
+        var c = Column("Workspaces");
         var cis = view.Items("cis").Select(ci => (UIElement)Row(ci.Text("plane"), $"{ci.Text("runner")} · {ci.Text("state")}")).ToList();
         if (cis.Count == 0) cis.Add(Row("Not paired", "Pair this PC with your CI to take its jobs."));
-        c.Children.Add(Group("Workspaces", cis));
+        c.Children.Add(Group("", cis));
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         actions.Children.Add(Action(view.Items("cis").Any() ? "Pair with another workspace" : "Pair this PC", () => Pair(""), accent: !view.Items("cis").Any()));
         if (view.Items("cis").Any()) actions.Children.Add(Action(view.Items("cis").Count() > 1 ? "Leave all workspaces…" : "Leave workspace…", Leave));
@@ -339,7 +359,7 @@ public sealed partial class MainWindow : Window
     async Task<UIElement> DrawGeneral()
     {
         var about = await Native.CallAsync("about");
-        var c = Column();
+        var c = Column("General");
         var rows = new List<UIElement> { Row(about.Text("versions"), "SuperCI Host updates itself with your control plane.") };
         if (about.Text("update") is { Length: > 0 } n) rows.Add(Row($"SuperCI {n} is out", "SuperCI Host updates the app between jobs.", Action("Update Now", async () => { await Native.CallAsync("update_now"); Say("SuperCI updates once no job is running.", InfoBarSeverity.Informational); })));
         var login = new ToggleSwitch { IsOn = Startup.On, OnContent = "", OffContent = "" };

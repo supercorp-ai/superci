@@ -38,8 +38,8 @@ struct ThisMacPage: View {
             DotField().clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(macModel).font(.system(size: 19, weight: .semibold)).tracking(-0.3)
-                    Text("\(mac.cpus) cores · \(mac.memoryGB) GB RAM").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text(macModel).font(.inter(19, .semibold)).tracking(-0.3)
+                    Text("\(mac.cpus) cores · \(mac.memoryGB) GB RAM").font(.inter(12)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Notebook().frame(width: 136, height: 80)
@@ -57,7 +57,7 @@ struct ThisMacPage: View {
         let free = r.linuxCount
         return Card {
             HStack {
-                Text("Allocated to jobs").font(.system(size: 13, weight: .semibold))
+                Text("Allocated to jobs").font(.inter(13, .semibold))
                 Spacer()
                 Button { w.page = .resources } label: { HStack(spacing: 5) { Image(systemName: "gauge.with.dots.needle.33percent"); Text("Edit limits") } }.buttonStyle(QuietButton())
             }.padding(.bottom, 12)
@@ -70,7 +70,7 @@ struct ThisMacPage: View {
                 Text(free == 0 ? "No free slots" : "Room for \(free) more")
                 Spacer()
                 if let f = r.free_disk_gb { Text("\(f) GB free") }
-            }.font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 14)
+            }.font(.inter(12)).foregroundStyle(.secondary).padding(.top, 14)
         }
     }
 
@@ -81,8 +81,8 @@ struct ThisMacPage: View {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warn).font(.system(size: 13))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(i.title).font(.system(size: 12.5, weight: .semibold))
-                    if !i.detail.isEmpty { Text(i.detail).font(.system(size: 12)).foregroundStyle(.secondary) }
+                    Text(i.title).font(.inter(12.5, .semibold))
+                    if !i.detail.isEmpty { Text(i.detail).font(.inter(12)).foregroundStyle(.secondary) }
                 }
                 Spacer(minLength: 12)
                 ForEach(i.fixes, id: \.self) { p in
@@ -124,12 +124,12 @@ struct ThisMacPage: View {
             HStack(spacing: 11) {
                 icon.frame(width: 16)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                    Text(sub).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(title).font(.inter(13, .semibold)).lineLimit(1)
+                    Text(sub).font(.inter(12)).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 12)
-                Text(spec).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
-                Text(time).font(.system(size: 12.5, weight: .semibold)).monospacedDigit().frame(minWidth: 52, alignment: .trailing)
+                Text(spec).font(.inter(12)).foregroundStyle(.secondary).lineLimit(1)
+                Text(time).font(.inter(12.5, .semibold)).monospacedDigit().frame(minWidth: 52, alignment: .trailing)
                 Image(systemName: "arrow.right").font(.system(size: 11)).foregroundStyle(.secondary)
             }.padding(.vertical, 9).contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -140,7 +140,7 @@ struct ThisMacPage: View {
         Button { w.page = .workspaces } label: {
             HStack(spacing: 10) {
                 ProviderTile(provider: planeProvider(ci.plane))
-                Text(ci.runner).font(.system(size: 13, weight: .semibold))
+                Text(ci.runner).font(.inter(13, .semibold))
                 Text(planeProvider(ci.plane) ?? "").foregroundStyle(.secondary)
                 Spacer()
                 Dot(color: ci.state != "off" ? .good : .warn)

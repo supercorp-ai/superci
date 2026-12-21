@@ -27,10 +27,10 @@ struct ResourcesPage: View {
             warnings(plan, peak).padding(.top, 10)
             Divider().padding(.top, 14)
             HStack {
-                Text("Capacity by job type").font(.system(size: 14, weight: .semibold))
+                Text("Capacity by job type").font(.inter(14, .semibold))
                 Image(systemName: "info.circle").foregroundStyle(.secondary).help("Each row is another use of the same room: jobs of one kind at once.")
                 Spacer()
-                Text("Max. at once").font(.system(size: 12)).foregroundStyle(.secondary)
+                Text("Max. at once").font(.inter(12)).foregroundStyle(.secondary)
             }.padding(.top, 14).padding(.bottom, 4)
             capacityRow("Private Linux", "2 CPU · 8 GB", plan.githubJobs(publicRepo: false), linux: true)
             capacityRow("Public Linux", "4 CPU · 16 GB", plan.githubJobs(publicRepo: true), linux: true)
@@ -48,10 +48,10 @@ struct ResourcesPage: View {
             DotField().clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Kept free at peak Linux load").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text("Kept free at peak Linux load").font(.inter(12)).foregroundStyle(.secondary)
                     (Text("\(max(0, mac.cpus - peak.cpus)) cores") + Text("  ·  ").foregroundColor(.secondary) + Text("\(max(0, mac.memoryGB - peak.memoryGB)) GB RAM"))
-                        .font(.system(size: 19, weight: .semibold)).monospacedDigit().contentTransition(.numericText())
-                    Text("\(mac.cpus) cores · \(mac.memoryGB) GB RAM\(freeGB.map { " · \($0) GB free" } ?? "")").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        .font(.inter(19, .semibold)).monospacedDigit().contentTransition(.numericText())
+                    Text("\(mac.cpus) cores · \(mac.memoryGB) GB RAM\(freeGB.map { " · \($0) GB free" } ?? "")").font(.inter(11.5)).foregroundStyle(.secondary)
                 }
                 Spacer()
                 Notebook().frame(width: 136, height: 80)
@@ -68,8 +68,8 @@ struct ResourcesPage: View {
             // (No step given the slider: it would draw a tick for each; the value rounds to its step instead.)
             Slider(value: number(value, step: step), in: Double(range.lowerBound)...Double(range.upperBound)).tint(superBlue)
             HStack(spacing: 4) {
-                TextField(name, value: value, format: .number.grouping(.never)).textFieldStyle(.plain).multilineTextAlignment(.trailing).font(.system(size: 13, weight: .semibold)).monospacedDigit()
-                Text(unit).font(.system(size: 11.5)).foregroundStyle(.secondary)
+                TextField(name, value: value, format: .number.grouping(.never)).textFieldStyle(.plain).multilineTextAlignment(.trailing).font(.inter(13, .semibold)).monospacedDigit()
+                Text(unit).font(.inter(11.5)).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 9).frame(width: 84, height: 28)
             .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.card))
@@ -96,7 +96,7 @@ struct ResourcesPage: View {
                 if peak.cpus == mac.cpus || peak.memoryGB == mac.memoryGB { warn("Using all CPUs or memory can slow down this Mac and its jobs.") }
                 if d.macosJobs > 0 && d.totalDiskGB < 100 { warn("A macOS job needs 100 GB of the job disks.") }
             }
-        }.font(.system(size: 12))
+        }.font(.inter(12))
     }
     func warn(_ s: String) -> some View { Label(s, systemImage: "exclamationmark.triangle").foregroundStyle(Color.warn) }
 
@@ -108,7 +108,7 @@ struct ResourcesPage: View {
             Text(size).foregroundStyle(.secondary)
             Spacer()
             HStack(spacing: 3) { ForEach(0..<min(n, 8), id: \.self) { _ in RoundedRectangle(cornerRadius: 2.5).fill(superBlue).frame(width: 11, height: 11) } }
-            Text(n == 0 ? "None" : "\(n) job\(n == 1 ? "" : "s")").font(.system(size: 12.5, weight: .semibold)).monospacedDigit().frame(width: 52, alignment: .trailing)
+            Text(n == 0 ? "None" : "\(n) job\(n == 1 ? "" : "s")").font(.inter(12.5, .semibold)).monospacedDigit().frame(width: 52, alignment: .trailing)
         }
         .padding(.vertical, 6)
         .animation(.quick, value: n)
@@ -117,7 +117,7 @@ struct ResourcesPage: View {
     /// Advanced limits: jobs at once, and each job's CPUs, memory and Linux disk.
     var advanced: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Advanced limits").font(.system(size: 15, weight: .semibold)).padding(.bottom, 4)
+            Text("Advanced limits").font(.inter(15, .semibold)).padding(.bottom, 4)
             Text("Per-job limits, inside the totals.").foregroundStyle(.secondary).padding(.bottom, 14)
             Card {
                 VStack(spacing: 10) {
@@ -166,7 +166,7 @@ struct ImagesPage: View {
                 }.pickerStyle(.segmented).labelsHidden()
                 Text("GB").foregroundStyle(.secondary)
             }
-            Text("Automatic uses up to half the free disk, leaving at least 30 GB free.").font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 8)
+            Text("Automatic uses up to half the free disk, leaving at least 30 GB free.").font(.inter(12)).foregroundStyle(.secondary).padding(.top, 8)
         } foot: {
             SaveFoot(w: w, fresh: model.status?.room?.github_sizing == true)
         }
@@ -178,8 +178,8 @@ struct ImagesPage: View {
             VStack(alignment: .leading, spacing: 3) {
                 RowText(title: title, sub: sub)
                 switch image?.state {
-                case "making": HStack(spacing: 6) { Spinner(size: 11); Text(image?.said.flatMap { $0.isEmpty ? nil : $0 } ?? "Preparing the image…").lineLimit(1) }.font(.system(size: 11.5)).foregroundStyle(.secondary)
-                case "failed": Label(image?.said.map { Issue.reason($0, free: model.status?.room?.free_disk_gb) } ?? "Not made", systemImage: "exclamationmark.triangle.fill").font(.system(size: 11.5)).foregroundStyle(Color.warn).lineLimit(1)
+                case "making": HStack(spacing: 6) { Spinner(size: 11); Text(image?.said.flatMap { $0.isEmpty ? nil : $0 } ?? "Preparing the image…").lineLimit(1) }.font(.inter(11.5)).foregroundStyle(.secondary)
+                case "failed": Label(image?.said.map { Issue.reason($0, free: model.status?.room?.free_disk_gb) } ?? "Not made", systemImage: "exclamationmark.triangle.fill").font(.inter(11.5)).foregroundStyle(Color.warn).lineLimit(1)
                 default: EmptyView()
                 }
             }
@@ -209,7 +209,7 @@ struct WorkspacesPage: View {
                     Card {
                         HStack(spacing: 9) {
                             ProviderTile(provider: planeProvider(ci.plane))
-                            Text(ci.runner).font(.system(size: 14, weight: .semibold))
+                            Text(ci.runner).font(.inter(14, .semibold))
                             Spacer()
                             Dot(color: ci.state != "off" ? .good : .warn)
                             Text(ci.state != "off" ? "Connected" : "Can't reach it").foregroundStyle(ci.state != "off" ? Color.good : Color.warn)
@@ -224,13 +224,13 @@ struct WorkspacesPage: View {
                 }
             }
             if !cis.isEmpty {
-                Text("All workspaces share this Mac's limits and pause state.").font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 10)
+                Text("All workspaces share this Mac's limits and pause state.").font(.inter(12)).foregroundStyle(.secondary).padding(.top, 10)
             }
             if HostProgram.joined {
                 Divider().padding(.vertical, 16)
                 Button(cis.count > 1 ? "Leave all workspaces…" : "Leave workspace…") { w.leaving = true }.buttonStyle(SoftButton()).foregroundStyle(Color.bad)
             }
-            if !w.said.isEmpty { Text(w.said).font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 8) }
+            if !w.said.isEmpty { Text(w.said).font(.inter(12)).foregroundStyle(.secondary).padding(.top, 8) }
         }
         .confirmationDialog("Leave \((model.status?.joins ?? []).count > 1 ? "every workspace" : "this workspace")?", isPresented: $w.leaving) {
             Button("Leave", role: .destructive) {
@@ -275,11 +275,11 @@ struct GeneralPage: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 7) {
-                            Text("SuperCI Host\(model.fresh ? model.status?.version.map { " " + $0 } ?? "" : "")").font(.system(size: 13, weight: .semibold))
+                            Text("SuperCI Host\(model.fresh ? model.status?.version.map { " " + $0 } ?? "" : "")").font(.inter(13, .semibold))
                             Dot(color: model.fresh ? .good : .warn)
-                            Text(model.fresh ? "Running" : "Stopped").font(.system(size: 12, weight: .medium)).foregroundStyle(model.fresh ? Color.good : Color.warn)
+                            Text(model.fresh ? "Running" : "Stopped").font(.inter(12, .medium)).foregroundStyle(model.fresh ? Color.good : Color.warn)
                         }
-                        Text("Updates itself with your control plane.").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        Text("Updates itself with your control plane.").font(.inter(11.5)).foregroundStyle(.secondary)
                     }
                     Spacer()
                     if !model.fresh && model.joined { Button(action: act.start) { Label("Start", systemImage: "play.fill") }.buttonStyle(SoftButton(primary: true)) }
@@ -287,7 +287,7 @@ struct GeneralPage: View {
                 }
             }
             HStack {
-                Text(w.said.isEmpty ? "The host keeps running when you quit." : w.said).font(.system(size: 12)).foregroundStyle(.secondary)
+                Text(w.said.isEmpty ? "The host keeps running when you quit." : w.said).font(.inter(12)).foregroundStyle(.secondary)
                 Spacer()
                 Button(action: act.quit) { Label("Quit SuperCI", systemImage: "power") }.buttonStyle(SoftButton())
             }.padding(.top, 16)

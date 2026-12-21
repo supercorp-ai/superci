@@ -89,7 +89,7 @@ jobs:
           if grep -qE '^crates/core/(src/(plane|hosts)|tests/plane)\.rs$' <<< "$changed"; then echo "routing=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qE '^(crates/core/src/label_rows\.rs|\.github/workflows/superci\.yml)$' <<< "$changed"; then echo "carrier=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qE '^apps/mac/' <<< "$changed"; then echo "app=true" >> "$GITHUB_OUTPUT"; fi
-          if grep -qE '^(apps/linux/|crates/app-model/|scripts/app-icons\.py$)' <<< "$changed"; then echo "linux_app=true" >> "$GITHUB_OUTPUT"; fi
+          if grep -qE '^(apps/linux/|apps/fonts/|crates/app-model/|scripts/app-icons\.py$|scripts/app-packages\.sh$)' <<< "$changed"; then echo "linux_app=true" >> "$GITHUB_OUTPUT"; fi
           if grep -qE '^(crates/host/src/(app_update|update)\.rs|\.github/check-mac-update\.sh)$' <<< "$changed"; then echo "updater=true" >> "$GITHUB_OUTPUT"; fi
           if [ -n "$changed" ] && ! echo "$changed" | grep -qvE '^[^/]+\.md$'; then
             echo "Text alone ($(echo $changed)): nothing to build." | tee -a "$GITHUB_STEP_SUMMARY"

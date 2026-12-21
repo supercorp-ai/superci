@@ -22,7 +22,7 @@ struct PairView: View {
         VStack(spacing: 0) {
             tiles.padding(.top, 30)
             if let code {
-                Text("Approve on your dashboard").font(.system(size: 19, weight: .semibold)).padding(.top, 16)
+                Text("Approve on your dashboard").font(.inter(19, .semibold)).padding(.top, 16)
                 Text("Providers → Your computers, or superci hosts approve.").foregroundStyle(.secondary).padding(.top, 6).multilineTextAlignment(.center)
                 HStack {
                     Text(code).font(.system(size: 26, weight: .semibold, design: .monospaced)).textSelection(.enabled).tracking(1)
@@ -36,19 +36,19 @@ struct PairView: View {
                 HStack(spacing: 7) {
                     Spinner(size: 12)
                     Text("Waiting for approval\(left.map { " · expires in \($0)" } ?? "")").monospacedDigit()
-                }.font(.system(size: 12)).foregroundStyle(.secondary).padding(.top, 14)
+                }.font(.inter(12)).foregroundStyle(.secondary).padding(.top, 14)
                 Button("Cancel") { joining?.terminate(); close() }.buttonStyle(QuietButton()).padding(.top, 14)
             } else {
-                Text("Pair this Mac").font(.system(size: 19, weight: .semibold)).padding(.top, 16)
+                Text("Pair this Mac").font(.inter(19, .semibold)).padding(.top, 16)
                 Text("Check the details from your dashboard.").foregroundStyle(.secondary).padding(.top, 6)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Control plane address").font(.system(size: 12.5, weight: .semibold))
+                    Text("Control plane address").font(.inter(12.5, .semibold))
                     field("https://…", $plane)
-                    Text("Computer name").font(.system(size: 12.5, weight: .semibold)).padding(.top, 10)
+                    Text("Computer name").font(.inter(12.5, .semibold)).padding(.top, 10)
                     field("This Mac", $name)
                 }.padding(.top, 20)
                 if !said.isEmpty {
-                    Label(said, systemImage: "exclamationmark.circle").font(.system(size: 12)).foregroundStyle(Color.warn).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
+                    Label(said, systemImage: "exclamationmark.circle").font(.inter(12)).foregroundStyle(Color.warn).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 10)
                 }
                 Button { join() } label: { HStack(spacing: 6) { Text(joining == nil ? "Get pairing code" : "Asking…"); Image(systemName: "arrow.right") } }
                     .buttonStyle(SoftButton(primary: true, wide: true)).keyboardShortcut(.defaultAction)
@@ -61,7 +61,7 @@ struct PairView: View {
         .padding(.horizontal, 26).padding(.bottom, 22)
         .frame(width: 380)
         .background(Color.page)
-        .font(.system(size: 12.5))
+        .font(.inter(12.5))
         .animation(still ? nil : .float, value: code)
         .onReceive(timer) { t in
             now = t

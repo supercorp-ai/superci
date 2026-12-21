@@ -11,6 +11,8 @@ app="$here/build/SuperCI.app"
 rm -rf "$app"; mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/SuperCI" "$app/Contents/MacOS/SuperCI"
 cp "$host" "$app/Contents/Resources/superci-host"
+# (Inter, as the dashboard's text, with its licence.)
+cp "$here/../fonts/Inter-Regular.ttf" "$here/../fonts/Inter-Medium.ttf" "$here/../fonts/Inter-SemiBold.ttf" "$here/../fonts/Inter-LICENSE.txt" "$app/Contents/Resources/"
 sed "s/VERSION/$version/g" "$here/Info.plist" > "$app/Contents/Info.plist"
 # Its icon, drawn by the app itself (Mark.appIcon), as the icns Info.plist names.
 icons=$(mktemp -d)/AppIcon.iconset

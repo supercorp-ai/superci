@@ -22,6 +22,9 @@ install -D -m 755 "$host" "$root/usr/lib/superci/superci-host"
 install -D -m 644 "$data/dev.superci.SuperCI.desktop" "$root/usr/share/applications/dev.superci.SuperCI.desktop"
 install -D -m 644 "$data/dev.superci.SuperCI.metainfo.xml" "$root/usr/share/metainfo/dev.superci.SuperCI.metainfo.xml"
 install -D -m 644 "$data/icons/dev.superci.SuperCI.svg" "$root/usr/share/icons/hicolor/scalable/apps/dev.superci.SuperCI.svg"
+# (Inter, the dashboard's type, which the app adds to its own fonts.)
+install -D -m 644 "$data/../../fonts/InterVariable.ttf" "$root/usr/share/superci/fonts/InterVariable.ttf"
+install -D -m 644 "$data/../../fonts/Inter-LICENSE.txt" "$root/usr/share/superci/fonts/Inter-LICENSE.txt"
 for i in "$data"/icons/*-symbolic.svg; do install -D -m 644 "$i" "$root/usr/share/icons/hicolor/symbolic/apps/$(basename "$i")"; done
 
 mkdir -p "$work/deb/DEBIAN"
@@ -64,6 +67,8 @@ cp -R %{_sourcedir}/root/. %{buildroot}/
 /usr/share/metainfo/dev.superci.SuperCI.metainfo.xml
 /usr/share/icons/hicolor/scalable/apps/dev.superci.SuperCI.svg
 /usr/share/icons/hicolor/symbolic/apps/*.svg
+/usr/share/superci/fonts/InterVariable.ttf
+/usr/share/superci/fonts/Inter-LICENSE.txt
 EOF
 rpmbuild -bb --quiet --target "$rpm" --define "_topdir $work/rpm" "$work/rpm/superci-app.spec"
 cp "$work"/rpm/RPMS/*/superci-app-*.rpm "$out/"

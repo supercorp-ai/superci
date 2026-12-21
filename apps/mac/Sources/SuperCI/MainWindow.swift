@@ -101,7 +101,7 @@ struct MainView: View {
         }
         .background(Color.sidebar)
         .frame(width: 734, height: 538)
-        .font(.system(size: 12.5))
+        .font(.inter(12.5))
         .onAppear { w.reload() }
         .onReceive(Timer.publish(every: 10, on: .main, in: .common).autoconnect()) { _ in w.reload() }
     }
@@ -112,16 +112,16 @@ struct MainView: View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 7) {
                 MarkShape().fill(.primary).frame(width: 19, height: 19)
-                Text("SuperCI").font(.system(size: 17, weight: .semibold)).tracking(-0.3)
+                Text("SuperCI").font(.inter(17, .semibold)).tracking(-0.3)
             }.padding(.leading, 12).padding(.top, 48).padding(.bottom, 18)
             item(.thisMac); item(.recent)
-            Text("Settings").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 12).padding(.top, 16).padding(.bottom, 4)
+            Text("Settings").font(.inter(11, .semibold)).foregroundStyle(.secondary).padding(.leading, 12).padding(.top, 16).padding(.bottom, 4)
             item(.resources); item(.images); item(.workspaces); item(.general)
             Spacer()
             Divider().padding(.horizontal, 4)
             HStack(spacing: 6) {
                 Dot(color: standing.1)
-                Text(standing.0).font(.system(size: 12)).lineLimit(1)
+                Text(standing.0).font(.inter(12)).lineLimit(1)
             }.padding(.leading, 8).padding(.top, 10).padding(.bottom, 8)
             HStack(spacing: 6) {
                 if model.joined && model.fresh {
@@ -156,10 +156,10 @@ struct MainView: View {
         Button { withAnimation(still ? nil : .quick) { w.page = p } } label: {
             HStack(spacing: 9) {
                 Image(systemName: p.symbol).font(.system(size: 13)).frame(width: 17).foregroundStyle(w.page == p ? .primary : .secondary)
-                Text(p.rawValue).font(.system(size: 13, weight: w.page == p ? .semibold : .regular)).lineLimit(1).fixedSize()
+                Text(p.rawValue).font(.inter(13, w.page == p ? .semibold : .regular)).lineLimit(1).fixedSize()
                 Spacer()
                 if p == .general, let badge = updateBadge {
-                    Text(badge).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 2).background(Capsule().fill(superBlue))
+                    Text(badge).font(.inter(10.5, .semibold)).foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 2).background(Capsule().fill(superBlue))
                 }
             }
             .padding(.horizontal, 10).frame(height: 32)
@@ -221,7 +221,7 @@ struct PageFrame<Tools: View, Content: View, Foot: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if let title {
-                        HStack { Text(title).font(.system(size: 20, weight: .semibold)).tracking(-0.4); Spacer(); tools }.padding(.bottom, 14)
+                        HStack { Text(title).font(.inter(20, .semibold)).tracking(-0.4); Spacer(); tools }.padding(.bottom, 14)
                     }
                     content
                 }
@@ -247,7 +247,7 @@ struct SaveFoot: View {
         VStack(spacing: 0) {
             Divider()
             HStack {
-                Text(w.said.isEmpty ? "Applies to new jobs only" : w.said).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(2)
+                Text(w.said.isEmpty ? "Applies to new jobs only" : w.said).font(.inter(12)).foregroundStyle(.secondary).lineLimit(2)
                 Spacer()
                 Button("Save") { w.save() }.buttonStyle(SoftButton(primary: w.unsaved && w.draft.valid))
                     .keyboardShortcut(.defaultAction)
