@@ -1947,7 +1947,7 @@ fn a_job_runs_in_a_sandbox_providers_machine_by_its_key_and_the_machine_goes_whe
     refuses.set(false);
     let vm = |id: &str, name: &str| serde_json::json!({ "id": id, "metadata": { "superci": name } });
     at(&config, start + 130_000, Some(labelled("queued", 2, "acme/app", None, "superci")));
-    *listed.borrow_mut() = serde_json::json!({ "vms": [vm("vm7", "superci-abc123def456-1"), vm("vm8", "superci-another-1"), vm("vm9", "superci-abc123def456-2"), vm("vm10", "superci-abc123def456-1-x"), vm("vm11", "superci-abc123def456-99")] });
+    *listed.borrow_mut() = serde_json::json!({ "vms": [vm("vm7", "superci-abc123def456-1"), vm("vm8", "superci-another-1"), vm("vm9", "superci-abc123def456-2"), vm("vm10", "superci-abc123def456-1-x"), vm("vm11", "superci-abc123def456-99"), vm("vm12", "superci-abc123def456-1-r7")] });
     store.0.borrow_mut().remove("sandboxes:swept");
     at(&config, start + 140_000, None);
     let deleted = || calls("DELETE").iter().map(|c| c.1.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>();
@@ -1956,18 +1956,18 @@ fn a_job_runs_in_a_sandbox_providers_machine_by_its_key_and_the_machine_goes_whe
     assert_eq!(deleted().len(), 2);
     // A runner given a name of its own (its first was taken at GitHub): found by its whole name.
     let kept = store.0.borrow()["job:1"].clone();
-    store.0.borrow_mut().insert("job:1".into(), kept.replace("\"superci-abc123def456-1\"", "\"superci-abc123def456-1-x\""));
+    store.0.borrow_mut().insert("job:1".into(), kept.replace("\"superci-abc123def456-1\"", "\"superci-abc123def456-1-r7\""));
     store.0.borrow_mut().remove("sandboxes:swept");
     at(&config, start + 202_000, None);
-    assert_eq!(deleted()[2..], ["vm10"]);
+    assert_eq!(deleted()[2..], ["vm12"]);
     store.0.borrow_mut().insert("job:1".into(), kept);
     // Its key about to go: every machine of this control plane's there is deleted, whatever its job; another's is not.
     let stop = |word: &str| at(&config, start + 205_000, Some(Request::new("POST", &format!("{PLANE_URL}/sandboxes/stop")).with_body(serde_json::json!({ "provider": word }).to_string()).with_header("authorization", "Bearer dashboard-session-key-1")));
-    assert_eq!(json(&stop("freestyle")), serde_json::json!({ "stopped": 4, "left": 0 }));
-    assert_eq!(deleted()[3..], ["vm7", "vm9", "vm10", "vm11"]);
+    assert_eq!(json(&stop("freestyle")), serde_json::json!({ "stopped": 5, "left": 0 }));
+    assert_eq!(deleted()[3..], ["vm7", "vm9", "vm10", "vm11", "vm12"]);
     assert_eq!((stop("e2b").status, stop("acme").status), (404, 404));
     refuses.set(true);
-    assert_eq!(json(&stop("freestyle")), serde_json::json!({ "stopped": 0, "left": 4 }));
+    assert_eq!(json(&stop("freestyle")), serde_json::json!({ "stopped": 0, "left": 5 }));
     // Refused by the provider: said in its words, on the job.
     at(&config, start + 210_000, Some(labelled("queued", 3, "acme/app", None, "superci/provider=freestyle")));
     assert!(job(&store, 3)["error"].as_str().is_some_and(|e| e.contains("Freestyle: 402 no credit left")), "{}", job(&store, 3));

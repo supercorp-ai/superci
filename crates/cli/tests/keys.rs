@@ -49,6 +49,8 @@ fn a_provider_is_connected_by_its_key_runs_a_job_and_is_removed_with_its_machine
     assert!(words(&its).contains("API key Kept in your control plane's secrets") && words(&its).contains("0 of 10") && !its.contains("/freestyle/signin"), "{}", words(&its));
     for at in ["/?p=provider&id=freestyle", "/?p=providers", "/?p=routing", "/?p=overview"] { assert!(!page(at).contains(KEY), "{at}") }
     assert!(words(&page("/?p=routing")).contains("Freestyle"));
+    // (A limit of its own: the order is saved, with it in it.)
+    assert_eq!(post(&link, "/routing", &[("action", "pool"), ("cloud", "freestyle"), ("current", "freestyle"), ("max", "5"), ("spend", "cap"), ("usd", "10")]).0, 303);
     // A job runs there; its machine is this control plane's, and goes with the provider: another's stays.
     let (id, queued) = served.github.queue("build", "superci", served.now_ms());
     assert_eq!(served.webhook(queued), 202);
