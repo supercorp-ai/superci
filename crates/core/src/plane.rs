@@ -4858,7 +4858,16 @@ impl<'a> ControlPlane<'a> {
                 let Some(name) = m.name.filter(|n| n.contains(&mine)) else { continue };
                 // (A failing runner's job is over from the start: its machine ends in ten minutes by itself.)
                 if failing_runner(&name) { continue }
-                if self.by_runner(Some(&name)).await?.is_some_and(|j| over(&j)) { let _ = s.stop(self.http, k, &m.id).await; }
+                // (A job's runner is forgotten once its end is kept: found then by the job the name was made for, when
+                // that job still says the runner was its own.)
+                let job = match self.by_runner(Some(&name)).await? {
+                    Some(j) => Some(j),
+                    None => {
+                        let id: String = name.rsplit(&mine).next().unwrap_or_default().chars().take_while(char::is_ascii_digit).collect();
+                        get_json::<Job>(self.store, &format!("job:{id}")).await?.filter(|j| j.runner.as_deref() == Some(&name))
+                    }
+                };
+                if job.is_some_and(|j| over(&j)) { let _ = s.stop(self.http, k, &m.id).await; }
             }
         }
         Ok(())
