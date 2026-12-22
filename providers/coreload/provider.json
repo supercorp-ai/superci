@@ -1,0 +1,249 @@
+{
+  "$schema": "../schema.json",
+  "id": "coreload",
+  "name": "Coreload",
+  "type": "runner-service",
+  "website": "https://coreload.com",
+  "github_app": "coreload-ci",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "sizes": {
+      "url": "https://docs.coreload.com/sizes",
+      "read_on": "2026-12-22",
+      "quote": "coreload-fast-2core-4thread-8gb 2 cores · 4 threads · 8 GiB $0.002 / min coreload-fast-4core-8thread-16gb 4 cores · 8 threads · 16 GiB $0.004 / min coreload-fast-8core-16thread-32gb 8 cores · 16 threads · 32 GiB $0.008 / min coreload-fast-2core-4thread-8gb-iso 2 cores · 4 threads · 8 GiB $0.0022 / min … coreload-fast-4core-4thread-16gb 4 cores · 4 threads · 16 GiB $0.004 / min … Every core is a whole, dedicated AMD Zen 5 physical core, shared with no other job."
+    },
+    "billing": {
+      "url": "https://docs.coreload.com/billing",
+      "read_on": "2026-12-22",
+      "quote": "You pay by the second for the time a job runs, with no per-job minimum. … Eligible GitHub accounts (30+-day organization or 90+-day personal account) automatically receive $6 free credit - no credit card required - for 2c-8c runners (including ISO-DC), up to 64 physical cores concurrency, and 30 min max job duration."
+    },
+    "limits": {
+      "url": "https://docs.coreload.com/limits",
+      "read_on": "2026-12-22",
+      "quote": "Paid Stripe credit is required to run public-repository jobs. … Linux x64 only. … One fresh VM per job."
+    },
+    "runners": {
+      "url": "https://docs.coreload.com/runners",
+      "read_on": "2026-12-22",
+      "quote": "Our image, built on GitHub's official actions-runner image, with Go, Node.js and Python preinstalled"
+    }
+  },
+  "offerings": [
+    {
+      "id": "coreload-fast-2core-4thread-8gb",
+      "label": "coreload-fast-2core-4thread-8gb",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 8,
+      "processor": {
+        "model": "AMD Zen 5"
+      },
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "coreload-fast-4core-8thread-16gb",
+      "label": "coreload-fast-4core-8thread-16gb",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 16,
+      "processor": {
+        "model": "AMD Zen 5"
+      },
+      "from": "2026-12-22",
+      "source": "sizes"
+    },
+    {
+      "id": "coreload-fast-8core-16thread-32gb",
+      "label": "coreload-fast-8core-16thread-32gb",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 32,
+      "processor": {
+        "model": "AMD Zen 5"
+      },
+      "from": "2026-12-22",
+      "source": "sizes"
+    },
+    {
+      "id": "coreload-fast-2core-4thread-8gb-iso",
+      "label": "coreload-fast-2core-4thread-8gb-iso",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 8,
+      "processor": {
+        "model": "AMD Zen 5"
+      },
+      "by_label_only": true,
+      "notes": "In an ISO 27001 data centre.",
+      "from": "2026-12-22",
+      "source": "sizes"
+    },
+    {
+      "id": "coreload-fast-4core-8thread-16gb-iso",
+      "label": "coreload-fast-4core-8thread-16gb-iso",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 16,
+      "processor": {
+        "model": "AMD Zen 5"
+      },
+      "by_label_only": true,
+      "notes": "In an ISO 27001 data centre.",
+      "from": "2026-12-22",
+      "source": "sizes"
+    },
+    {
+      "id": "coreload-fast-8core-16thread-32gb-iso",
+      "label": "coreload-fast-8core-16thread-32gb-iso",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 32,
+      "processor": {
+        "model": "AMD Zen 5"
+      },
+      "by_label_only": true,
+      "notes": "In an ISO 27001 data centre.",
+      "from": "2026-12-22",
+      "source": "sizes"
+    },
+    {
+      "id": "coreload-fast-4core-4thread-16gb",
+      "label": "coreload-fast-4core-4thread-16gb",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "processor": {
+        "model": "AMD Zen 5"
+      },
+      "by_label_only": true,
+      "notes": "4 whole cores with SMT off (one thread each); the 2-core size with SMT on gives the same 4 CPUs for half.",
+      "from": "2026-12-22",
+      "source": "sizes"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "coreload-fast-2core-4thread-8gb"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-22",
+      "source": "sizes"
+    },
+    {
+      "where": {
+        "offering": "coreload-fast-4core-8thread-16gb"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-22",
+      "source": "sizes"
+    },
+    {
+      "where": {
+        "offering": "coreload-fast-8core-16thread-32gb"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-22",
+      "source": "sizes"
+    },
+    {
+      "where": {
+        "offering": "coreload-fast-2core-4thread-8gb-iso"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0022",
+      "from": "2026-12-22",
+      "source": "sizes"
+    },
+    {
+      "where": {
+        "offering": "coreload-fast-4core-8thread-16gb-iso"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0044",
+      "from": "2026-12-22",
+      "source": "sizes"
+    },
+    {
+      "where": {
+        "offering": "coreload-fast-8core-16thread-32gb-iso"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0088",
+      "from": "2026-12-22",
+      "source": "sizes"
+    },
+    {
+      "where": {
+        "offering": "coreload-fast-4core-4thread-16gb"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-22",
+      "source": "sizes"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "scope": "job",
+      "basis": "stated",
+      "from": "2026-12-22",
+      "source": "billing",
+      "notes": "By the second, no per-job minimum."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "6",
+      "resets": "never",
+      "per": "account",
+      "from": "2026-12-22",
+      "source": "billing",
+      "notes": "Once, no card, for GitHub organizations 30 days old or personal accounts 90 days old (newer ones after a first $20 top-up); 2–8 core runners, jobs of 30 minutes at most; private repositories only (public ones need paid credit)."
+    }
+  ],
+  "limits": [
+    {
+      "concurrent_jobs": 16,
+      "longest_job_minutes": 30,
+      "on_exceed": "queue",
+      "from": "2026-12-22",
+      "source": "billing",
+      "notes": "On free credit: 64 physical cores at once (16 jobs of the 2-core size) and 30-minute jobs. Prepaid credit raises both. Public repositories need paid credit."
+    },
+    {
+      "on_exceed": "refuse",
+      "from": "2026-12-22",
+      "source": "limits",
+      "notes": "Linux x64 only; public repositories run only on paid credit."
+    }
+  ]
+}

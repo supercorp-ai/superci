@@ -1,0 +1,73 @@
+{
+  "$schema": "../schema.json",
+  "id": "hopx",
+  "name": "hopx",
+  "type": "cloud",
+  "website": "https://hopx.ai",
+  "status": "coming",
+  "coming": {
+    "runners": "hopx sandboxes (Firecracker microVMs), one per job."
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://hopx.ai/pricing",
+      "read_on": "2026-12-22",
+      "quote": "vCPU $0.00001400/second, memory $0.00000450/second, storage $0.00000003/second; billed per second of actual usage, no rounding up to hours or minutes. Start with $200 in free credits, no credit card required. No subscriptions, unlimited sandboxes."
+    },
+    "home": {
+      "url": "https://hopx.ai",
+      "read_on": "2026-12-22",
+      "quote": "Firecracker microVMs provide hardware-level security and kernel isolation. Full Linux. No execution time limits."
+    }
+  },
+  "prices": [
+    {
+      "meter": "cpu",
+      "per": "second",
+      "amount": "0.000014",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "meter": "memory_gib",
+      "per": "second",
+      "amount": "0.0000045",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "meter": "storage_gib",
+      "per": "second",
+      "amount": "0.00000003",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "stated",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Per second of actual usage, no rounding up."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "200",
+      "resets": "never",
+      "per": "account",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "No card to sign up; whether the credit expires is not said."
+    }
+  ],
+  "limits": [
+    {
+      "from": "2026-12-22",
+      "source": "home",
+      "notes": "No run time limit and no number of sandboxes at once said; a sandbox's size is its template's."
+    }
+  ]
+}

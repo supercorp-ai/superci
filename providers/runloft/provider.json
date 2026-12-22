@@ -4,27 +4,54 @@
   "name": "Runloft",
   "type": "runner-service",
   "website": "https://runloft.dev",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "runloft",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
   "sources": {
     "pricing": {
       "url": "https://runloft.dev/pricing/",
       "read_on": "2026-12-18",
-      "quote": "runloft-ubuntu-24.04 2 vCPU 8 GB $0.003/min; -4cpu 4 vCPU 12 GB $0.006/min; arm64 20% below x64; Windows Server 2025 from $0.007/min; macOS 15 6 vCPU 24 GB $0.06/min; no plans, seat fees or concurrency tiers"
+      "quote": "runloft-ubuntu-24.04 2 vCPU, 8 GB 2 vCPU, 8 GB $0.003 $0.18 runloft-ubuntu-24.04-4cpu 4 vCPU, 12 GB 4 vCPU, 12 GB $0.006 $0.36 … the planned arm64 rates are 20% below x64. … runloft-windows-2025 Not yet available 2 vCPU, 8 GB 2 vCPU, 8 GB $0.007 … no seats, tiers or concurrency add-ons."
     },
     "billing": {
       "url": "https://runloft.dev/docs/billing/",
       "read_on": "2026-12-18",
-      "quote": "There is no minimum and no rounding to the minute; queue time is not billed; failed and cancelled jobs are billed for the seconds they ran; 3,000 Linux minutes per calendar month; top-ups in whole dollars from $5 to $10,000; credits do not expire"
+      "quote": "Queue time is not billed. There is no minimum and no rounding to the minute. Failed and cancelled jobs are billed for the seconds they ran. … 3,000 Linux minutes per calendar month … whole dollars from $5 to $10,000 at a time … Credits do not expire."
     },
     "limits": {
       "url": "https://runloft.dev/docs/limits/",
       "read_on": "2026-12-18",
-      "quote": "Concurrent jobs 200; longest job 6 hours; monthly spend limit none by default"
+      "quote": "Concurrent jobs 200 … Job duration 6 hours … Monthly spend limit None"
     }
   },
+  "offerings": [
+    {
+      "id": "runloft-ubuntu-24.04",
+      "label": "runloft-ubuntu-24.04",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "aliases": [
+        "runloft-2cpu"
+      ],
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "id": "runloft-ubuntu-24.04-4cpu",
+      "label": "runloft-ubuntu-24.04-4cpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 12,
+      "units_per_minute": 2.0,
+      "from": "2026-12-18",
+      "source": "pricing"
+    }
+  ],
   "prices": [
     {
       "where": {

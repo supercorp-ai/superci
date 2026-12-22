@@ -1,0 +1,115 @@
+{
+  "$schema": "../schema.json",
+  "id": "craci",
+  "name": "CRACI",
+  "type": "runner-service",
+  "website": "https://craci.com",
+  "github_app": "craci-app",
+  "runs_from_a_computer": false,
+  "spend_cap": "superci-counts",
+  "sources": {
+    "pricing": {
+      "url": "https://craci.com/pricing",
+      "read_on": "2026-12-22",
+      "quote": "€1,999 per month for your whole team 100,000 vCPU-minutes a month included Then €0.002 per vCPU-minute … No concurrency limits 3 weeks free to start … No card is needed to start."
+    },
+    "runner-workflows": {
+      "url": "https://docs.craci.com/guides/runner-workflows/",
+      "read_on": "2026-12-22",
+      "quote": "runs-on: craci runs the job with 2 compute units (2 vCPU and 6 GiB of memory) on CRACI's Ubuntu 24.04 image when using the built-in default template."
+    }
+  },
+  "offerings": [
+    {
+      "id": "craci",
+      "label": "craci",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 6,
+      "from": "2026-12-22",
+      "source": "runner-workflows",
+      "notes": "6 GiB. Other sizes (1 to 64 vCPU) and ARM64 are chosen by a cracicorp/setup step in the job, not by its label."
+    }
+  ],
+  "plans": [
+    {
+      "id": "secure",
+      "name": "Secure",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "1999",
+      "currency": "EUR",
+      "per": "month",
+      "where": {
+        "plan": "secure"
+      },
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "For the whole team, up to 100 seats."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "currency": "EUR",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "€0.002 a vCPU-minute past the plan's included minutes."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "scope": "job",
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "By the second; VM boot isn't billed; no minimum charge."
+    }
+  ],
+  "free": [
+    {
+      "kind": "trial",
+      "trial_days": 21,
+      "resets": "never",
+      "per": "account",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "3 weeks of the Secure plan free; no card needed to start."
+    },
+    {
+      "kind": "plan_minutes",
+      "minutes_by_plan": {
+        "secure": 50000
+      },
+      "resets": "month",
+      "on_exceed": "bill",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "100,000 vCPU-minutes a month: 50,000 minutes of the 2 vCPU runner; they don't carry over."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Its pages give no longest job: GitHub's 6 hours. No limit on parallel jobs."
+    }
+  ]
+}

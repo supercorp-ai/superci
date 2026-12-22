@@ -1,0 +1,831 @@
+{
+  "$schema": "../schema.json",
+  "id": "machinedev",
+  "name": "machine.dev",
+  "type": "runner-service",
+  "website": "https://machine.dev",
+  "github_app": "machine-provisioner",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "cpu-runners": {
+      "url": "https://machine.dev/docs/platform-specifications/cpu-runners/",
+      "read_on": "2026-12-22",
+      "quote": "CPU runners for GitHub Actions from 2 to 64 vCPUs in X64 (Intel/AMD) and ARM64 (Graviton). … The tables below show the best rates across all regions. X64 (Intel/AMD) vCPU RAM Spot $/min (from) OD $/min (from) 2 4 GB $0.00083 $0.00297 … 64 128 GB $0.01743 $0.09520 ARM64 (Graviton) vCPU RAM Spot $/min (from) OD $/min (from) 2 4 GB $0.00058 $0.00241"
+    },
+    "configuration": {
+      "url": "https://machine.dev/docs/platform-specifications/configuration/",
+      "read_on": "2026-12-22",
+      "quote": "N is one of: 2, 4, 8, 16, 32, 48, 64 … architecture x64 x64 or arm64."
+    },
+    "pricing": {
+      "url": "https://machine.dev/docs/reference/pricing/",
+      "read_on": "2026-12-22",
+      "quote": "Builder $25/mo $25 of compute ~115 hours T4G spot - 10 Included Developer $50/mo $55 of compute ~254 hours T4G spot 10% 25 Included Growth $85/mo $100 of compute ~463 hours T4G spot ~18% 30 Included Pro $160/mo $200 of compute ~926 hours T4G spot 25% 40 Included Business $300/mo $375 of compute ~1737 hours T4G spot 25% 50 Included … No charge for provisioning. … New accounts receive $10 of free compute on signup."
+    },
+    "billing": {
+      "url": "https://machine.dev/docs/guides/billing/",
+      "read_on": "2026-12-22",
+      "quote": "Non-paying 1 30 minutes Pay-as-you-go, after buying compute 5 GitHub's 5-day limit Builder 10 GitHub's 5-day limit Developer 25 GitHub's 5-day limit Growth 30 GitHub's 5-day limit Pro 40 GitHub's 5-day limit Business 50 GitHub's 5-day limit … Starter credit and promotional grants alone do not count as a purchase or unlock paid limits. … 15 minutes. If no slot becomes available within that admission window, the job fails rather than waiting indefinitely."
+    },
+    "signup": {
+      "url": "https://app.machine.dev/signup",
+      "read_on": "2026-12-22"
+    }
+  },
+  "offerings": [
+    {
+      "id": "machine-x64-2cpu",
+      "label": "machine/cpu=2",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 2,
+      "ram_gb": 4,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "On-demand unless tenancy=spot. 100 GB disk. A unique id= in the label (as its docs advise) keeps another job from taking the runner."
+    },
+    {
+      "id": "machine-x64-4cpu",
+      "label": "machine/cpu=4",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "On-demand unless tenancy=spot. 100 GB disk. A unique id= in the label (as its docs advise) keeps another job from taking the runner."
+    },
+    {
+      "id": "machine-x64-8cpu",
+      "label": "machine/cpu=8",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "On-demand unless tenancy=spot. 100 GB disk. A unique id= in the label (as its docs advise) keeps another job from taking the runner."
+    },
+    {
+      "id": "machine-x64-16cpu",
+      "label": "machine/cpu=16",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "On-demand unless tenancy=spot. 100 GB disk. A unique id= in the label (as its docs advise) keeps another job from taking the runner."
+    },
+    {
+      "id": "machine-x64-32cpu",
+      "label": "machine/cpu=32",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 32,
+      "ram_gb": 64,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "On-demand unless tenancy=spot. 100 GB disk. A unique id= in the label (as its docs advise) keeps another job from taking the runner."
+    },
+    {
+      "id": "machine-x64-48cpu",
+      "label": "machine/cpu=48",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 48,
+      "ram_gb": 96,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "On-demand unless tenancy=spot. 100 GB disk. A unique id= in the label (as its docs advise) keeps another job from taking the runner."
+    },
+    {
+      "id": "machine-x64-64cpu",
+      "label": "machine/cpu=64",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 64,
+      "ram_gb": 128,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "On-demand unless tenancy=spot. 100 GB disk. A unique id= in the label (as its docs advise) keeps another job from taking the runner."
+    },
+    {
+      "id": "machine-arm64-2cpu",
+      "label": "machine/cpu=2/architecture=arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 2,
+      "ram_gb": 4,
+      "from": "2026-12-22",
+      "source": "configuration"
+    },
+    {
+      "id": "machine-arm64-4cpu",
+      "label": "machine/cpu=4/architecture=arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "configuration"
+    },
+    {
+      "id": "machine-arm64-8cpu",
+      "label": "machine/cpu=8/architecture=arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "configuration"
+    },
+    {
+      "id": "machine-arm64-16cpu",
+      "label": "machine/cpu=16/architecture=arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "configuration"
+    },
+    {
+      "id": "machine-arm64-32cpu",
+      "label": "machine/cpu=32/architecture=arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 32,
+      "ram_gb": 64,
+      "from": "2026-12-22",
+      "source": "configuration"
+    },
+    {
+      "id": "machine-arm64-48cpu",
+      "label": "machine/cpu=48/architecture=arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 48,
+      "ram_gb": 96,
+      "from": "2026-12-22",
+      "source": "configuration"
+    },
+    {
+      "id": "machine-arm64-64cpu",
+      "label": "machine/cpu=64/architecture=arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 64,
+      "ram_gb": 128,
+      "from": "2026-12-22",
+      "source": "configuration"
+    },
+    {
+      "id": "machine-x64-spot-2cpu",
+      "label": "machine/cpu=2/tenancy=spot",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 2,
+      "ram_gb": 4,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-x64-spot-4cpu",
+      "label": "machine/cpu=4/tenancy=spot",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-x64-spot-8cpu",
+      "label": "machine/cpu=8/tenancy=spot",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-x64-spot-16cpu",
+      "label": "machine/cpu=16/tenancy=spot",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-x64-spot-32cpu",
+      "label": "machine/cpu=32/tenancy=spot",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 32,
+      "ram_gb": 64,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-x64-spot-48cpu",
+      "label": "machine/cpu=48/tenancy=spot",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 48,
+      "ram_gb": 96,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-x64-spot-64cpu",
+      "label": "machine/cpu=64/tenancy=spot",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 64,
+      "ram_gb": 128,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-arm64-spot-2cpu",
+      "label": "machine/cpu=2/architecture=arm64/tenancy=spot",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 2,
+      "ram_gb": 4,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-arm64-spot-4cpu",
+      "label": "machine/cpu=4/architecture=arm64/tenancy=spot",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-arm64-spot-8cpu",
+      "label": "machine/cpu=8/architecture=arm64/tenancy=spot",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-arm64-spot-16cpu",
+      "label": "machine/cpu=16/architecture=arm64/tenancy=spot",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-arm64-spot-32cpu",
+      "label": "machine/cpu=32/architecture=arm64/tenancy=spot",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 32,
+      "ram_gb": 64,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-arm64-spot-48cpu",
+      "label": "machine/cpu=48/architecture=arm64/tenancy=spot",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 48,
+      "ram_gb": 96,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-arm64-spot-64cpu",
+      "label": "machine/cpu=64/architecture=arm64/tenancy=spot",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 64,
+      "ram_gb": 128,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    }
+  ],
+  "plans": [
+    {
+      "id": "builder",
+      "name": "Builder",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "id": "developer",
+      "name": "Developer",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "id": "growth",
+      "name": "Growth",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "id": "business",
+      "name": "Business",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "25",
+      "per": "month",
+      "where": {
+        "plan": "builder"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "50",
+      "per": "month",
+      "where": {
+        "plan": "developer"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "85",
+      "per": "month",
+      "where": {
+        "plan": "growth"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "160",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "300",
+      "per": "month",
+      "where": {
+        "plan": "business"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "machine-x64-2cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00297",
+      "from": "2026-12-22",
+      "source": "cpu-runners",
+      "notes": "The best rate across its regions; spot rates follow AWS's market, charged at the rate at job start."
+    },
+    {
+      "where": {
+        "offering": "machine-x64-4cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00595",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-x64-8cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.01190",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-x64-16cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.02380",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-x64-32cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.04760",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-x64-48cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.07140",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-x64-64cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.09520",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-arm64-2cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00241",
+      "from": "2026-12-22",
+      "source": "cpu-runners",
+      "notes": "The best rate across its regions; spot rates follow AWS's market, charged at the rate at job start."
+    },
+    {
+      "where": {
+        "offering": "machine-arm64-4cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00482",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-arm64-8cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00963",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-arm64-16cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.01927",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-arm64-32cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.03854",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-arm64-48cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.05781",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-arm64-64cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.07708",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-x64-spot-2cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00083",
+      "from": "2026-12-22",
+      "source": "cpu-runners",
+      "notes": "The best rate across its regions; spot rates follow AWS's market, charged at the rate at job start."
+    },
+    {
+      "where": {
+        "offering": "machine-x64-spot-4cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00195",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-x64-spot-8cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00257",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-x64-spot-16cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00435",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-x64-spot-32cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00956",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-x64-spot-48cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.01304",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-x64-spot-64cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.01743",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-arm64-spot-2cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00058",
+      "from": "2026-12-22",
+      "source": "cpu-runners",
+      "notes": "The best rate across its regions; spot rates follow AWS's market, charged at the rate at job start."
+    },
+    {
+      "where": {
+        "offering": "machine-arm64-spot-4cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00111",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-arm64-spot-8cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00206",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-arm64-spot-16cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00387",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-arm64-spot-32cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00733",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-arm64-spot-48cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00874",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    },
+    {
+      "where": {
+        "offering": "machine-arm64-spot-64cpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00985",
+      "from": "2026-12-22",
+      "source": "cpu-runners"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "scope": "job",
+      "waiting_billed": false,
+      "basis": "assumed",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Per minute of runtime; provisioning, teardown and failed provisioning are free. Whether a part minute is rounded up is not said. EBS above the defaults is extra."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "10",
+      "resets": "never",
+      "per": "account",
+      "on_exceed": "refuse",
+      "from": "2026-12-22",
+      "source": "signup",
+      "notes": "On sign-up, once a card is added (nothing charged). Until compute is bought: one job at a time, 30 minutes each; a job needs a balance to start.",
+      "requires": [
+        "card"
+      ]
+    },
+    {
+      "kind": "plan_credit",
+      "credit_usd_by_plan": {
+        "builder": "25",
+        "developer": "55",
+        "growth": "100",
+        "pro": "200",
+        "business": "375"
+      },
+      "resets": "month",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 30,
+      "concurrent_jobs": 1,
+      "on_exceed": "queue",
+      "from": "2026-12-22",
+      "source": "billing",
+      "notes": "A team that has bought nothing. After a pay-as-you-go purchase: 5 at a time and GitHub's 5-day limit. Jobs above the cap wait up to 15 minutes, then fail."
+    },
+    {
+      "longest_job_minutes": 7200,
+      "concurrent_jobs": 10,
+      "where": {
+        "plan": "builder"
+      },
+      "from": "2026-12-22",
+      "source": "billing"
+    },
+    {
+      "longest_job_minutes": 7200,
+      "concurrent_jobs": 25,
+      "where": {
+        "plan": "developer"
+      },
+      "from": "2026-12-22",
+      "source": "billing"
+    },
+    {
+      "longest_job_minutes": 7200,
+      "concurrent_jobs": 30,
+      "where": {
+        "plan": "growth"
+      },
+      "from": "2026-12-22",
+      "source": "billing"
+    },
+    {
+      "longest_job_minutes": 7200,
+      "concurrent_jobs": 40,
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-22",
+      "source": "billing"
+    },
+    {
+      "longest_job_minutes": 7200,
+      "concurrent_jobs": 50,
+      "where": {
+        "plan": "business"
+      },
+      "from": "2026-12-22",
+      "source": "billing"
+    }
+  ]
+}

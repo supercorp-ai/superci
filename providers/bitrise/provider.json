@@ -1,0 +1,30 @@
+{
+  "$schema": "../schema.json",
+  "id": "bitrise",
+  "name": "Bitrise Build Hub",
+  "type": "runner-service",
+  "website": "https://bitrise.io/platform/build-hub",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to a machine pool you make, by its labels."
+  },
+  "github_app": "bitrise-build-hub",
+  "sources": {
+    "build-hub": {
+      "url": "https://bitrise.io/platform/build-hub",
+      "read_on": "2026-12-22",
+      "quote": "Start a 14-day free trial, no automatic charges. The trial runs on M6 Large and M6 X Large Macs and Linux machines, and paid plans start at $15 a month."
+    }
+  },
+  "free": [
+    {
+      "kind": "trial",
+      "trial_days": 14,
+      "resets": "never",
+      "per": "account",
+      "from": "2026-12-22",
+      "source": "build-hub",
+      "notes": "No automatic charges; M6 Large and M6 X Large Macs and Linux machines."
+    }
+  ]
+}

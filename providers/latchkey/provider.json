@@ -4,20 +4,29 @@
   "name": "Latchkey",
   "type": "runner-service",
   "website": "https://latchkey.dev",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "latchkey-app",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
   "sources": {
     "pricing": {
       "url": "https://latchkey.dev/pricing",
       "read_on": "2026-12-18",
-      "quote": "Developer $5 2,000 free min, Launch $19 4,000, Scale $49 6,000; minutes from $0.0025/min; seats $5 /seat only past included seats; billed per minute, rounded up per job; 30 days, no credit card"
+      "quote": "Plan Price Free min / mo Developer $5 2,000 Launch $19 4,000 Scale $49 6,000 … Minutes from $0.0025 /min only once your free minutes are used … Seats $5 /seat only past included seats … rounded up per job. … 30-day free trial of Launch. No credit card."
     },
     "runners": {
       "url": "https://latchkey.dev/documentation/runners-overview",
       "read_on": "2026-12-18",
       "quote": "All runners are Ubuntu 24.04 LTS on x86_64 (AWS m6a-class hardware)"
+    },
+    "runner-limits": {
+      "url": "https://latchkey.dev/documentation/runner-limits",
+      "read_on": "2026-12-22",
+      "quote": "a Latchkey on GH runner for up to 4 hours from its start, or up to 8 when the job is still running at 4. … Developer 20, Launch 40, Scale 80 busy runners per workspace … a trial runs at the Launch number"
+    },
+    "plans-and-trial": {
+      "url": "https://latchkey.dev/documentation/plans-and-trial",
+      "read_on": "2026-12-22",
+      "quote": "A 30-day free trial of the Launch plan, with no credit card; one free trial per person. At expiry the dashboard, API, and runner launches pause until you subscribe … queued on GitHub rather than erroring"
     }
   },
   "offerings": [
@@ -248,11 +257,18 @@
         "plan": "launch"
       },
       "from": "2026-12-18",
-      "source": "pricing",
-      "notes": "Every trial starts on Launch (10 repos, 3 seats, 4,000 free minutes), no credit card; choosing a plan starts billing and ends the trial."
+      "source": "plans-and-trial",
+      "notes": "Every trial starts on Launch (10 repos, 3 seats, 4,000 free minutes), no credit card; choosing a plan starts billing and ends the trial.",
+      "on_exceed": "queue"
     }
   ],
   "limits": [
+    {
+      "longest_job_minutes": 240,
+      "from": "2026-12-22",
+      "source": "runner-limits",
+      "notes": "Its GitHub runners: 4 hours from a job's start (up to 8 when still running at 4)."
+    },
     {
       "repositories": 1,
       "seats": 1,

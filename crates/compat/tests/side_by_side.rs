@@ -3,6 +3,8 @@
 //! disk speed, a runner service's machine, GitHub's label for it, a workflow's jobs and its rewritten lines — must be
 //! the same, unless `intended.json` says what changed and why. An unlisted difference fails, and so does a listed one
 //! that is no longer there (or no longer the same), so the file stays the list of what an existing user would notice.
+//! An entry's key may be a pattern (`*` for any run of characters), and its `was` or `now` `"*"` for any value: one
+//! entry for a provider added, whose every machine was none.
 //! Prices and estimates are not compared: they may be fixed freely.
 
 use serde_json::{json, Value};
@@ -90,17 +92,38 @@ fn where_jobs_run_and_on_what_is_as_the_last_release_did_but_what_is_meant() {
     let intended: BTreeMap<String, Value> = serde_json::from_str(include_str!("../intended.json")).expect("intended.json");
     let mut problems = vec![];
     let keys: std::collections::BTreeSet<&String> = was.keys().chain(now.keys()).collect();
+    let fits = |i: &Value, w: &Value, n: &Value| (i["was"] == "*" || i["was"] == *w) && (i["now"] == "*" || i["now"] == *n) && i["why"].as_str().is_some_and(|w| !w.trim().is_empty());
+    let mut used = std::collections::BTreeSet::new();
     for key in keys {
         let (w, n) = (was.get(key).cloned().unwrap_or(Value::Null), now.get(key).cloned().unwrap_or(Value::Null));
+        // (Said by its own key, else by a pattern that fits it.)
+        let pattern = intended.iter().find(|(k, i)| k.contains('*') && glob(k, key) && fits(i, &w, &n)).map(|(k, _)| k);
         match (w == n, intended.get(key)) {
             (true, None) => {}
             (true, Some(_)) => problems.push(format!("{key}: listed in intended.json, but no longer differs")),
-            (false, Some(i)) if i["was"] == w && i["now"] == n && i["why"].as_str().is_some_and(|w| !w.trim().is_empty()) => {}
+            (false, Some(i)) if fits(i, &w, &n) => {}
             (false, Some(_)) => problems.push(format!("{key}: differs otherwise than intended.json says: {}", json!({ "was": w, "now": n }))),
+            (false, None) if pattern.is_some() => { used.extend(pattern) }
             (false, None) => problems.push(format!("{key}: {}", json!({ "was": w, "now": n }))),
         }
     }
     // (The CLI's own, `cli · …`, are crates/cli/tests/released_surface.rs's.)
-    for key in intended.keys().filter(|k| !k.starts_with("cli · ") && !k.starts_with("plane · ") && !k.starts_with("modal · ") && !k.starts_with("program · ") && !k.starts_with("cli reads · ") && !was.contains_key(*k) && !now.contains_key(*k)) { problems.push(format!("{key}: listed in intended.json, but asked of neither")) }
+    for key in intended.keys().filter(|k| !k.starts_with("cli · ") && !k.starts_with("plane · ") && !k.starts_with("modal · ") && !k.starts_with("program · ") && !k.starts_with("cli reads · ")) {
+        if key.contains('*') { if !used.contains(key) { problems.push(format!("{key}: listed in intended.json, but no difference fits it")) } }
+        else if !was.contains_key(key) && !now.contains_key(key) { problems.push(format!("{key}: listed in intended.json, but asked of neither")) }
+    }
     assert!(problems.is_empty(), "{} differences from the last release that intended.json does not say are meant (each: was, now; list it with why, or fix it):\n{}", problems.len(), problems.join("\n"));
+}
+
+/// Whether `key` is matched by `pattern`, where `*` stands for any run of characters.
+fn glob(pattern: &str, key: &str) -> bool {
+    let (p, k): (Vec<char>, Vec<char>) = (pattern.chars().collect(), key.chars().collect());
+    let (mut pi, mut ki, mut star, mut back) = (0, 0, None, 0);
+    while ki < k.len() {
+        if pi < p.len() && p[pi] == '*' { star = Some(pi); pi += 1; back = ki }
+        else if pi < p.len() && p[pi] == k[ki] { pi += 1; ki += 1 }
+        else if let Some(s) = star { pi = s + 1; back += 1; ki = back }
+        else { return false }
+    }
+    p[pi..].iter().all(|c| *c == '*')
 }

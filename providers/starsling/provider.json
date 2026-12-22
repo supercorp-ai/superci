@@ -4,22 +4,88 @@
   "name": "StarSling",
   "type": "runner-service",
   "website": "https://starsling.dev",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "starslingdev",
+  "runs_from_a_computer": false,
+  "spend_cap": "superci-counts",
   "sources": {
     "pricing": {
       "url": "https://starsling.dev/pricing",
       "read_on": "2026-12-18",
-      "quote": "Pay by the second. No one-minute minimum. 2 vCPU / 8 GB $0.004/min … 64 vCPU / 256 GB $0.128/min; queue time is never billed; concurrency is unlimited; new accounts get 2,000 free minutes in their first month"
+      "quote": "Pay by the second. No one-minute minimum. … 2 vCPU / 8 GB $0.00006667 $0.004 … 64 vCPU / 256 GB $0.00213333 $0.128 … Queue time is never billed. Concurrency is unlimited. New accounts get 2,000 free minutes in their first month."
     },
     "docs-pricing": {
       "url": "https://docs.starsling.dev/pricing",
       "read_on": "2026-12-18",
-      "quote": "Disks $0.50 per GB-month; existing paid subscriptions billed max(1, ceil(duration / 60s)) until migrated; the 2,000 minutes ($8 of compute) are a one-time introductory offer for your first month"
+      "quote": "$0.50 per GB-month, with no per-job attach fee. … 2,000 free minutes for your first month to get started. The introductory allowance is tracked as 2-vCPU-equivalent whole minutes, worth $8 of compute."
+    },
+    "labels": {
+      "url": "https://docs.starsling.dev/configuration/label-reference",
+      "read_on": "2026-12-22",
+      "quote": "The numeric suffix on a base label indicates the vCPU count (e.g. -8 = 8 vCPU). The label without a suffix is the 4 vCPU default. … Ubuntu 26.04 and Ubuntu 24.04 are supported"
     }
   },
+  "offerings": [
+    {
+      "id": "starsling-ubuntu-26.04",
+      "label": "starsling-ubuntu-26.04",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "labels"
+    },
+    {
+      "id": "starsling-ubuntu-26.04-sized",
+      "label": "starsling-ubuntu-26.04-{cpu}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": {
+        "choices": [
+          2,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "from": "2026-12-22",
+      "source": "labels"
+    },
+    {
+      "id": "starsling-ubuntu-24.04",
+      "label": "starsling-ubuntu-24.04",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "labels"
+    },
+    {
+      "id": "starsling-ubuntu-24.04-sized",
+      "label": "starsling-ubuntu-24.04-{cpu}",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": {
+        "choices": [
+          2,
+          8,
+          16,
+          32,
+          64
+        ]
+      },
+      "ram_gb_per_cpu": 4,
+      "from": "2026-12-22",
+      "source": "labels"
+    }
+  ],
   "prices": [
     {
       "where": {
@@ -169,6 +235,14 @@
       "eligibility": "YC alumni; CPU runners only; its page shows no percent.",
       "from": "2026-12-18",
       "source": "pricing"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Its pages give no longest job: GitHub's 6 hours. Concurrency is unlimited."
     }
   ]
 }

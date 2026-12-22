@@ -12102,6 +12102,14 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     run(&config, labelled("in_progress", 46, "acme/app", Some("x"), "superci/route"));
     run(&config, labelled("completed", 47, "acme/app", Some("x"), "superci/route"));
     assert!(!store.0.borrow().contains_key("route:46") && !store.0.borrow().contains_key("route:47"));
+    // Avrea, which ties each machine to the job GitHub gave it and so takes no run from a computer, takes a route
+    // job's job: its App installed, its own label for it.
+    *repo.borrow_mut() = "acme/app".into();
+    private.set(true);
+    *once.borrow_mut() = vec![("GET", "/installations", answer(200, serde_json::json!({ "total_count": 1, "installations": [{ "id": 2, "app_slug": "avrea-organizations" }] })).unwrap())];
+    let avrea = Config { routing: Routing { order: vec![Pool::of("avrea")], ..config.routing.clone() }, launchers: vec![], ..config.clone() };
+    queue_run(&avrea, 60, "acme/app", "build: superci/cpu=4");
+    assert_eq!((out(), route(60)["routes"][0]["place"].as_str()), (serde_json::json!({ "build": "avrea-ubuntu-24.04-4-vcpu" }), Some("avrea")), "{}", route(60));
     // A public repository not allowed on your own machines: Blacksmith's machine only; with none, the route fails
     // saying how to allow it.
     *repo.borrow_mut() = "acme/site-public".into();

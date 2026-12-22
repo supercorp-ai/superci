@@ -1,0 +1,640 @@
+{
+  "$schema": "../schema.json",
+  "id": "runnersio",
+  "name": "runners.io",
+  "type": "runner-service",
+  "website": "https://runners.io",
+  "github_app": "runners-io",
+  "runs_from_a_computer": false,
+  "spend_cap": "superci-counts",
+  "sources": {
+    "pricing": {
+      "url": "https://www.runners.io/pricing",
+      "read_on": "2026-12-22",
+      "quote": "1 vCPU 4 GB memory · 50 GB disk runnersio-1vcpu-ubuntu-2404 Copy the label runnersio-1vcpu-ubuntu-2404 $0.002 … runnersio-32vcpu-ubuntu-2404 Copy the label runnersio-32vcpu-ubuntu-2404 $0.064 … Ours also rounds up to whole minutes, with a one-minute minimum. … 3,000 run-minutes included every month. … Card required: a $5.00 authorisation, released at once and never charged. … 6 hours per job, adjustable."
+    },
+    "runners": {
+      "url": "https://www.runners.io/runners",
+      "read_on": "2026-12-22",
+      "quote": "2 vCPU 8 GB memory · 75 GB disk runnersio-2vcpu-ubuntu-2404-arm Copy the label runnersio-2vcpu-ubuntu-2404-arm $0.004 … 16 vCPU 64 GB memory · 75 GB disk runnersio-16vcpu-ubuntu-2404-arm Copy the label runnersio-16vcpu-ubuntu-2404-arm $0.022 … Windows Server 2025 and 2022, 2 to 16 vCPU"
+    }
+  },
+  "offerings": [
+    {
+      "id": "runnersio-1vcpu-ubuntu-2204",
+      "label": "runnersio-1vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 1,
+      "ram_gb": 4,
+      "from": "2026-12-22",
+      "source": "runners",
+      "notes": "50 GB disk (32 vCPU: 400 GB; arm64: 75 GB). Add -priority to any label."
+    },
+    {
+      "id": "runnersio-2vcpu-ubuntu-2204",
+      "label": "runnersio-2vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 2,
+      "ram_gb": 7,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-4vcpu-ubuntu-2204",
+      "label": "runnersio-4vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 15,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-8vcpu-ubuntu-2204",
+      "label": "runnersio-8vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 30,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-16vcpu-ubuntu-2204",
+      "label": "runnersio-16vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 60,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-32vcpu-ubuntu-2204",
+      "label": "runnersio-32vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 32,
+      "ram_gb": 125,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-2vcpu-ubuntu-2204-arm",
+      "label": "runnersio-2vcpu-ubuntu-2204-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-4vcpu-ubuntu-2204-arm",
+      "label": "runnersio-4vcpu-ubuntu-2204-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-8vcpu-ubuntu-2204-arm",
+      "label": "runnersio-8vcpu-ubuntu-2204-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-16vcpu-ubuntu-2204-arm",
+      "label": "runnersio-16vcpu-ubuntu-2204-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 64,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-1vcpu-ubuntu-2404",
+      "label": "runnersio-1vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 1,
+      "ram_gb": 4,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-2vcpu-ubuntu-2404",
+      "label": "runnersio-2vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 7,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-4vcpu-ubuntu-2404",
+      "label": "runnersio-4vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 15,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-8vcpu-ubuntu-2404",
+      "label": "runnersio-8vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 30,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-16vcpu-ubuntu-2404",
+      "label": "runnersio-16vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 60,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-32vcpu-ubuntu-2404",
+      "label": "runnersio-32vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 125,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-2vcpu-ubuntu-2404-arm",
+      "label": "runnersio-2vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-4vcpu-ubuntu-2404-arm",
+      "label": "runnersio-4vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-8vcpu-ubuntu-2404-arm",
+      "label": "runnersio-8vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-16vcpu-ubuntu-2404-arm",
+      "label": "runnersio-16vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-1vcpu-ubuntu-2604",
+      "label": "runnersio-1vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 1,
+      "ram_gb": 4,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-2vcpu-ubuntu-2604",
+      "label": "runnersio-2vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 7,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-4vcpu-ubuntu-2604",
+      "label": "runnersio-4vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 15,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-8vcpu-ubuntu-2604",
+      "label": "runnersio-8vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 30,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-16vcpu-ubuntu-2604",
+      "label": "runnersio-16vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 60,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-32vcpu-ubuntu-2604",
+      "label": "runnersio-32vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 32,
+      "ram_gb": 125,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-2vcpu-ubuntu-2604-arm",
+      "label": "runnersio-2vcpu-ubuntu-2604-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-4vcpu-ubuntu-2604-arm",
+      "label": "runnersio-4vcpu-ubuntu-2604-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-8vcpu-ubuntu-2604-arm",
+      "label": "runnersio-8vcpu-ubuntu-2604-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-16vcpu-ubuntu-2604-arm",
+      "label": "runnersio-16vcpu-ubuntu-2604-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 64,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-2vcpu-windows-2022",
+      "label": "runnersio-2vcpu-windows-2022",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 7,
+      "from": "2026-12-22",
+      "source": "runners",
+      "notes": "Server Core with the Visual Studio Build Tools; 100 GB disk."
+    },
+    {
+      "id": "runnersio-4vcpu-windows-2022",
+      "label": "runnersio-4vcpu-windows-2022",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 15,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-8vcpu-windows-2022",
+      "label": "runnersio-8vcpu-windows-2022",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 30,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-16vcpu-windows-2022",
+      "label": "runnersio-16vcpu-windows-2022",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 16,
+      "ram_gb": 60,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-2vcpu-windows-2025",
+      "label": "runnersio-2vcpu-windows-2025",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 2,
+      "ram_gb": 7,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-4vcpu-windows-2025",
+      "label": "runnersio-4vcpu-windows-2025",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 15,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-8vcpu-windows-2025",
+      "label": "runnersio-8vcpu-windows-2025",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 30,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "runnersio-16vcpu-windows-2025",
+      "label": "runnersio-16vcpu-windows-2025",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 16,
+      "ram_gb": 60,
+      "from": "2026-12-22",
+      "source": "runners"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 1
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.064",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.007",
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.012",
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.022",
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.010",
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.020",
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.040",
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "windows",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.080",
+      "from": "2026-12-22",
+      "source": "runners"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "scope": "job",
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Rounded up to whole minutes, at least one."
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 3000,
+      "resets": "month",
+      "per": "account",
+      "requires": [
+        "card"
+      ],
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Run-minutes; a $5 card authorisation, released, never charged."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "concurrent_jobs": 60,
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "6 hours, adjustable; more at once on request."
+    }
+  ]
+}

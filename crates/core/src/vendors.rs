@@ -109,12 +109,17 @@ impl Vendor {
 }
 
 /// A vendor's free minutes left this month, by its rule: `used` as counted (its free amount's own unit), `plan` the
-/// organization's (GitHub's amount follows it). None: not counted by minutes (a trial by days, credit in dollars):
-/// such a vendor stops by itself, and is moved past when its jobs wait.
+/// organization's on GitHub (GitHub's amount follows it). None: not counted by minutes (a trial by days, credit in
+/// dollars): such a vendor stops by itself, and is moved past when its jobs wait.
 pub fn minutes_left(v: &'static Vendor, plan: &str, used: f64, at_ms: u64) -> Option<f64> {
     match v.free(&Ctx::default(), at_ms) {
         Free::Minutes(n) => Some(n as f64 - used),
-        f @ (Free::Plan(_) | Free::PlanCredit(_)) => Some(plan_minutes(v, f, plan, at_ms) as f64 - used),
+        // (Another service's plan is its own, not GitHub's: its default plan's amount; none known, not counted, as a
+        // credit is (Depot's, Latchkey's: a plan bought there).)
+        f @ (Free::Plan(_) | Free::PlanCredit(_)) => {
+            let plan = if v.word == "github" { Some(plan) } else { v.plans.iter().find(|p| p.default).map(|p| p.id) };
+            plan.map(|plan| plan_minutes(v, f, plan, at_ms) as f64 - used)
+        }
         Free::Trial { minutes, .. } if minutes > 0 => Some(minutes as f64 - used),
         Free::None | Free::Trial { .. } | Free::Credit { .. } | Free::Included(_) => None,
     }
@@ -229,6 +234,14 @@ mod tests {
         assert_eq!(plan_minutes(aws, aws.free(&Ctx::default(), T), "free", T), 0);
         // (Dollars by plan where a minute costs nothing: no minutes.)
         assert_eq!(plan_minutes(aws, Free::PlanCredit(&[("free", 1_000_000_000)]), "free", T), 0);
+        // (Minutes for Linux alone (Runloft's), no machine named: its usual machine's, said and counted.)
+        let runloft = catalog::named("runloft");
+        assert_eq!((runloft.free_words(T), minutes_left(runloft, "", 0.0, T)), ("3000 minutes a month".to_string(), Some(3000.0)));
+        // (A service's plan its own, not the organization's on GitHub: its default plan's minutes (Homemade's Hobby);
+        // with none, not counted (Depot's), so not taken for used up.)
+        let (homemade, depot) = (vendor("homemade").unwrap(), vendor("depot").unwrap());
+        assert_eq!((minutes_left(homemade, "free", 100.0, T), minutes_left(depot, "free", 0.0, T), minutes_left(depot, "team", 0.0, T)), (Some(1400.0), None, None));
+        assert_eq!((room(depot, "free", 50.0, 1.0, false, true, None, T), room(depot, "free", 50.0, 1.0, true, true, None, T)), (Room::Decided(true), Room::Decided(false)));
     }
 
     /// Machines listed only by their label (newly listed sizes, systems, arches) are counted and priced when a job
@@ -394,24 +407,29 @@ mod tests {
     fn every_vendor_is_whole() {
         assert_eq!(vendor("nobody"), None);
         let words: Vec<&str> = VENDORS.iter().map(|v| v.word).collect();
-        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea"]);
+        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "flockvm", "getmac", "homemade", "instabox", "latchkey", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling", "vitko"]);
+        // (Each as its rows are once all of them begin: the later providers' rows start after T.)
+        let at = T + 5 * 86_400_000;
         for v in VENDORS {
-            assert!(v.labeled().count() > 0 && v.longest_min(T) > 0, "{}", v.word);
+            assert!(v.labeled().count() > 0 && v.longest_min(at) > 0, "{}", v.word);
             // Every label is one vendor's, and each machine is said in a way `machine` can match.
             for m in v.labeled() {
                 assert_eq!(of_label(m.label).map(|(w, _)| w.word), Some(v.word));
-                assert!(["linux", "windows", "macos"].contains(&m.os) && ["x64", "arm64"].contains(&m.arch) && m.factor > 0.0 && v.usd_min(m, T) > 0.0);
+                assert!(["linux", "windows", "macos"].contains(&m.os) && ["x64", "arm64"].contains(&m.arch) && m.factor > 0.0 && v.usd_min(m, at) > 0.0, "{}", m.label);
                 assert_eq!(m.os == "linux", !m.ubuntu.is_empty(), "{}", m.label);
             }
             assert_eq!(v.app.is_none(), v.word == "github");
         }
+        // (The first seven, as they were before the registry's later rows: what each says of carried jobs, free amounts
+        // and caps. The later ones are whole by the loop above, their figures checked by the registry's build.)
+        let first: Vec<&'static Vendor> = VENDORS.iter().take(7).collect();
         // Only Avrea refuses carried jobs; only GitHub's free amount depends on the plan.
-        assert_eq!(VENDORS.iter().filter(|v| v.carrier).map(|v| v.word).collect::<Vec<_>>(), ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto"]);
+        assert_eq!(first.iter().filter(|v| v.carrier).map(|v| v.word).collect::<Vec<_>>(), ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto"]);
         let free = |v: &'static Vendor| v.free(&Ctx::default(), T);
-        assert_eq!(VENDORS.iter().filter(|v| matches!(free(v), Free::Plan(_) | Free::PlanCredit(_))).count(), 1);
+        assert_eq!(first.iter().filter(|v| matches!(free(v), Free::Plan(_) | Free::PlanCredit(_))).count(), 1);
         assert_eq!((plan_minutes(vendor("github").unwrap(), Free::None, "free", T), plan_minutes(vendor("github").unwrap(), free(vendor("github").unwrap()), "team", T), github_free_minutes("pro", T)), (0, 3000, 3000));
         assert!(matches!(free(vendor("monkci").unwrap()), Free::Trial { minutes: 5000, days: 14 }) && free(vendor("avrea").unwrap()) == Free::Credit { usd: 12_000_000_000 });
-        assert_eq!(VENDORS.iter().filter(|v| v.cap == Cap::Counted).map(|v| v.word).collect::<Vec<_>>(), ["blacksmith"]);
-        assert_eq!(VENDORS.iter().map(|v| v.free_words(T)).collect::<Vec<_>>(), ["the plan's included usage", "3000 minutes a month", "a 30-day trial", "3000 minutes a month", "5000 minutes over a 14-day trial", "$5 once", "$12 a month"]);
+        assert_eq!(first.iter().filter(|v| v.cap == Cap::Counted).map(|v| v.word).collect::<Vec<_>>(), ["blacksmith"]);
+        assert_eq!(first.iter().map(|v| v.free_words(T)).collect::<Vec<_>>(), ["the plan's included usage", "3000 minutes a month", "a 30-day trial", "3000 minutes a month", "5000 minutes over a 14-day trial", "$5 once", "$12 a month"]);
     }
 }

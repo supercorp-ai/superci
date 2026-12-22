@@ -1,0 +1,312 @@
+{
+  "$schema": "../schema.json",
+  "id": "getmac",
+  "name": "GetMac",
+  "type": "runner-service",
+  "website": "https://getmac.io",
+  "github_app": "getmac-runners",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "pricing": {
+      "url": "https://getmac.io/pricing",
+      "read_on": "2026-12-22",
+      "quote": "Free For occasional users and hobbyists $0 / month Includes 100 compute minutes per month Up to 1 concurrent virtual machine … Developer For individual developers $11.99 / month Includes 1,000 compute minutes per month Up to 1 concurrent virtual machine … Team For small teams and startups $33.99 / month Includes 3,000 compute minutes per month Up to 3 concurrent virtual machines … Growth For growing teams $66.99 / month Includes 6,000 compute minutes per month Up to 6 concurrent virtual machines … Business For established businesses $110.99 / month Includes 10,000 compute minutes per month Up to 10 concurrent virtual machines … Base Minutes × Machine Type Multiplier Base Minutes The actual time your virtual machine is running, measured from start to stop"
+    },
+    "free-plan": {
+      "url": "https://getmac.io/docs/billing/free-plan",
+      "read_on": "2026-12-22",
+      "quote": "The Free plan lets you try GetMac without a credit card: 100 compute minutes and 1 virtual machine at a time, with no subscription. … Jobs that are already running are not stopped."
+    },
+    "top-up": {
+      "url": "https://getmac.io/docs/billing/top-up-minutes",
+      "read_on": "2026-12-22",
+      "quote": "Pack Minutes Price per minute $10 600 $0.0167 $25 1,600 $0.0156 $50 3,300 $0.0152 $100 6,800 $0.0147 $200 14,000 $0.0143 … they expire 12 months after the purchase of their pack."
+    },
+    "labels": {
+      "url": "https://getmac.io/docs/runner-images/workflow-labels",
+      "read_on": "2026-12-22",
+      "quote": "Label macOS Xcode Status getmac-latest Tahoe (26.5.2) 26.6 Active getmac Tahoe (26.5.2) 26.6 Active getmac-tahoe Tahoe (26.5.2) 26.6 Active getmac-golden-gate-rc … getmac-tahoe-rc … getmac-tahoe-legacy … getmac-sequoia … getmac-latest and getmac are aliases that always point to the most recent stable image."
+    }
+  },
+  "offerings": [
+    {
+      "id": "getmac",
+      "label": "getmac",
+      "aliases": [
+        "getmac-latest"
+      ],
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "labels",
+      "notes": "The newest stable image: probed 2026-12-22 as macOS 26.6.2 with Xcode 27.2 (its page still says 26.5.2 / 26.6). Mac M4 Base, 4 cores, 8 GB; Pro (8/16) and Max (12/32) are coming."
+    },
+    {
+      "id": "getmac-tahoe",
+      "label": "getmac-tahoe",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "labels"
+    },
+    {
+      "id": "getmac-tahoe-rc",
+      "label": "getmac-tahoe-rc",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "labels"
+    },
+    {
+      "id": "getmac-golden-gate-rc",
+      "label": "getmac-golden-gate-rc",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "labels",
+      "notes": "macOS 27 release candidate; its page warns against simulator tests on it for now."
+    },
+    {
+      "id": "getmac-tahoe-legacy",
+      "label": "getmac-tahoe-legacy",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "labels"
+    },
+    {
+      "id": "getmac-sequoia",
+      "label": "getmac-sequoia",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "labels"
+    }
+  ],
+  "plans": [
+    {
+      "id": "developer",
+      "name": "Developer",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "id": "team",
+      "name": "Team",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "id": "growth",
+      "name": "Growth",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "id": "business",
+      "name": "Business",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0167",
+      "from": "2026-12-22",
+      "source": "top-up",
+      "notes": "A minute past the plan's comes from a top-up pack: $0.0167 in the $10 pack down to $0.0143 in the $200 one. Inside a plan a minute is $0.0120 (Developer) to $0.0111 (Business)."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "11.99",
+      "per": "month",
+      "where": {
+        "plan": "developer"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "33.99",
+      "per": "month",
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "66.99",
+      "per": "month",
+      "where": {
+        "plan": "growth"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "fee": "plan",
+      "amount": "110.99",
+      "per": "month",
+      "where": {
+        "plan": "business"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "scope": "machine",
+      "boot_billed": true,
+      "waiting_billed": false,
+      "basis": "assumed",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Its pages count a VM's running time from start to stop and do not say how it is rounded: whole minutes assumed."
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 100,
+      "resets": "month",
+      "per": "account",
+      "on_exceed": "queue",
+      "from": "2026-12-22",
+      "source": "free-plan",
+      "notes": "No card. Shared by every Free project on the same GitHub organization over a rolling 30 days; up to 3 projects. Past it, new jobs wait; running ones finish."
+    },
+    {
+      "kind": "plan_minutes",
+      "minutes_by_plan": {
+        "developer": 1000,
+        "team": 3000,
+        "growth": 6000,
+        "business": 10000
+      },
+      "resets": "month",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Counted at the machine's multiplier (M4 Base 1x)."
+    }
+  ],
+  "packs": [
+    {
+      "unit": "minutes",
+      "size": 600,
+      "amount": "10",
+      "expires_days": 365,
+      "refundable": false,
+      "from": "2026-12-22",
+      "source": "top-up"
+    },
+    {
+      "unit": "minutes",
+      "size": 1600,
+      "amount": "25",
+      "expires_days": 365,
+      "refundable": false,
+      "from": "2026-12-22",
+      "source": "top-up"
+    },
+    {
+      "unit": "minutes",
+      "size": 3300,
+      "amount": "50",
+      "expires_days": 365,
+      "refundable": false,
+      "from": "2026-12-22",
+      "source": "top-up"
+    },
+    {
+      "unit": "minutes",
+      "size": 6800,
+      "amount": "100",
+      "expires_days": 365,
+      "refundable": false,
+      "from": "2026-12-22",
+      "source": "top-up"
+    },
+    {
+      "unit": "minutes",
+      "size": 14000,
+      "amount": "200",
+      "expires_days": 365,
+      "refundable": false,
+      "from": "2026-12-22",
+      "source": "top-up"
+    }
+  ],
+  "limits": [
+    {
+      "concurrent_jobs": 1,
+      "longest_job_minutes": 360,
+      "on_exceed": "queue",
+      "from": "2026-12-22",
+      "source": "free-plan",
+      "notes": "Free: one VM at a time. Its pages give no longest job: GitHub's 6 hours."
+    },
+    {
+      "concurrent_jobs": 1,
+      "on_exceed": "queue",
+      "where": {
+        "plan": "developer"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "concurrent_jobs": 3,
+      "on_exceed": "queue",
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "concurrent_jobs": 6,
+      "on_exceed": "queue",
+      "where": {
+        "plan": "growth"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "concurrent_jobs": 10,
+      "on_exceed": "queue",
+      "where": {
+        "plan": "business"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ]
+}

@@ -1,0 +1,195 @@
+{
+  "$schema": "../schema.json",
+  "id": "sengi",
+  "name": "Sengi",
+  "type": "runner-service",
+  "website": "https://sengi.run",
+  "notes": "Sengi, Inc. (Delaware). Basic is built to match GitHub's runners; Premium runs on its bare-metal servers with local NVMe, and on AWS at peak. No region to pick. Its GitHub Actions cache is served by Sengi itself.",
+  "github_app": "sengi-runners-for-organizations",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "pricing": {
+      "url": "https://sengi.run/pricing",
+      "read_on": "2026-12-21"
+    },
+    "sizes": {
+      "url": "https://sengi.run/docs/runner-sizes",
+      "read_on": "2026-12-21",
+      "quote": "Account Runs at most No payment method or prepaid credit 32 vCPU at once"
+    },
+    "billing": {
+      "url": "https://sengi.run/docs/billing",
+      "read_on": "2026-12-21",
+      "quote": "3,000 free credits each UTC calendar month, on Basic or Premium"
+    }
+  },
+  "offerings": [
+    {
+      "id": "sengi-basic-2-ubuntu-2404",
+      "label": "sengi-basic-2-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-21",
+      "source": "sizes"
+    },
+    {
+      "id": "sengi-basic-4-ubuntu-2404",
+      "label": "sengi-basic-4-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "from": "2026-12-21",
+      "source": "sizes"
+    },
+    {
+      "id": "sengi-basic-8-ubuntu-2404",
+      "label": "sengi-basic-8-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "from": "2026-12-21",
+      "source": "sizes"
+    },
+    {
+      "id": "sengi-premium-2-ubuntu-2404",
+      "label": "sengi-premium-2-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "units_per_minute": 3.0,
+      "from": "2026-12-21",
+      "source": "sizes"
+    },
+    {
+      "id": "sengi-premium-4-ubuntu-2404",
+      "label": "sengi-premium-4-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 6.0,
+      "from": "2026-12-21",
+      "source": "sizes"
+    },
+    {
+      "id": "sengi-premium-8-ubuntu-2404",
+      "label": "sengi-premium-8-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 12.0,
+      "from": "2026-12-21",
+      "source": "sizes"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "sengi-basic-2-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.001",
+      "from": "2026-12-21",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "sengi-basic-4-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-21",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "sengi-basic-8-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-21",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "sengi-premium-2-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.003",
+      "from": "2026-12-21",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "sengi-premium-4-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.006",
+      "from": "2026-12-21",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "sengi-premium-8-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.012",
+      "from": "2026-12-21",
+      "source": "pricing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "scope": "job",
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-21",
+      "source": "billing",
+      "notes": "GitHub's start to finish times, rounded up to a whole minute once per job; queueing, machine start and cleanup not billed."
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 3000,
+      "resets": "month",
+      "per": "account",
+      "on_exceed": "queue",
+      "from": "2026-12-21",
+      "source": "billing",
+      "notes": "3,000 credits each UTC calendar month, shared by the account's projects; a credit is a Basic 2-vCPU minute (Premium 3 a minute at 2 vCPU). Past them, new jobs wait until a payment method is added; GitHub cancels them after 24 hours."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 120,
+      "concurrent_cpus": 32,
+      "on_exceed": "queue",
+      "from": "2026-12-21",
+      "source": "sizes",
+      "notes": "Without a payment method: 2 hours a job, 32 vCPUs at once. With one: no stated job limit and 300 vCPUs; 500 after a paid invoice."
+    }
+  ]
+}

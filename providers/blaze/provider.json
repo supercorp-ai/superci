@@ -1,0 +1,102 @@
+{
+  "$schema": "../schema.json",
+  "id": "blaze",
+  "name": "Blaze",
+  "type": "runner-service",
+  "website": "https://runblaze.dev",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels; a fixed fee per job at once."
+  },
+  "github_app": "blaze-runners",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "hardware": {
+      "url": "https://runblaze.dev/docs/runners/hardware",
+      "read_on": "2026-12-22",
+      "quote": "All runners are ARM64. blaze/macos-26 4 vCPU 12 GiB 1 unit; :lg 8 vCPU 24 GiB 2 units; blaze/macos-15 likewise; blaze/ubuntu-24.04 2 vCPU 8 GiB 1 unit; :lg 4 vCPU 16 GiB 2 units; blaze/ubuntu-22.04 likewise; blaze/macos-latest points to macOS 26; blaze/ubuntu-latest points to Ubuntu 24.04"
+    },
+    "pricing": {
+      "url": "https://runblaze.dev/pricing",
+      "read_on": "2026-12-22",
+      "quote": "Unlimited build minutes at a fixed monthly cost. Price per unit, monthly, euros, each tier only for the units in it: 1 €125 macOS / €29 Linux; 2–5 €118 / €28; 6–10 €112 / €27; 11+ €106 / €26. Annual: pay for 10 months, get 12."
+    },
+    "docs": {
+      "url": "https://runblaze.dev/docs",
+      "read_on": "2026-12-22",
+      "quote": "The trial provides 2 concurrency units per OS, with 300 macOS and 1,000 Linux minutes for the lifetime of the account. GitHub accounts younger than 28 days cannot enable CI yet."
+    }
+  },
+  "fees": [
+    {
+      "fee": "slot",
+      "name": "A macOS unit (a standard job at once)",
+      "amount": "125",
+      "currency": "EUR",
+      "per": "month",
+      "counted": "purchased",
+      "where": {
+        "os": "macos"
+      },
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Unlimited minutes; a large job takes two units. Less from the 2nd unit: €118 (2–5), €112 (6–10), €106 (11+), each tier only for its units."
+    },
+    {
+      "fee": "slot",
+      "name": "A Linux unit (a standard job at once)",
+      "amount": "29",
+      "currency": "EUR",
+      "per": "month",
+      "counted": "purchased",
+      "where": {
+        "os": "linux"
+      },
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Unlimited minutes; a large job takes two units. Less from the 2nd unit: €28 (2–5), €27 (6–10), €26 (11+), each tier only for its units."
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 300,
+      "resets": "never",
+      "per": "account",
+      "where": {
+        "os": "macos"
+      },
+      "from": "2026-12-22",
+      "source": "docs",
+      "notes": "Trial, no card, once per account, 2 units at once; GitHub accounts younger than 28 days cannot enable CI."
+    },
+    {
+      "kind": "minutes",
+      "minutes": 1000,
+      "resets": "never",
+      "per": "account",
+      "where": {
+        "os": "linux"
+      },
+      "from": "2026-12-22",
+      "source": "docs",
+      "notes": "Trial, no card, once per account, 2 units at once."
+    }
+  ],
+  "limits": [
+    {
+      "concurrent_jobs": 2,
+      "on_exceed": "queue",
+      "from": "2026-12-22",
+      "source": "docs",
+      "notes": "On the trial: 2 units per OS. Paid: the units bought; jobs can still wait when runners are busy."
+    },
+    {
+      "on_exceed": "refuse",
+      "from": "2026-12-22",
+      "source": "hardware",
+      "notes": "ARM64 only (macOS 26 and 15, Ubuntu 24.04 and 22.04); exactly one Blaze label per job."
+    }
+  ]
+}

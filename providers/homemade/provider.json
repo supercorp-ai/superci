@@ -4,22 +4,89 @@
   "name": "Homemade",
   "type": "runner-service",
   "website": "https://homemade.dev",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "homemade-for-github",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
   "sources": {
     "pricing": {
       "url": "https://homemade.dev/pricing",
       "read_on": "2026-12-18",
-      "quote": "Hobby $0, 25 computer-hours a month; Pro $20 a month with $20 of running time included; $20 a month for each member after you; Prices in US dollars, before VAT"
+      "quote": "Pro is $20 a month with $20 of running time included, then you pay per second for what runs. … $0 a month … 25 computer-hours a month … $20 a month for each member after you … Prices in US dollars, before VAT."
     },
     "github-actions": {
       "url": "https://www.homemade.dev/integrations/github-actions.md",
       "read_on": "2026-12-18",
-      "quote": "runs-on homemade- plus a size your plan offers: nano, tiny, small, medium or large; Ubuntu 24.04; a job is stopped after 6 hours"
+      "quote": "change runs-on to a Homemade label such as homemade-tiny … Ubuntu 24.04, the same release as GitHub's ubuntu-24.04 runners … 6 hours, the same as GitHub-hosted runners."
+    },
+    "ci-runners": {
+      "url": "https://docs.homemade.dev/ci-runners",
+      "read_on": "2026-12-22",
+      "quote": "homemade-nano 0.5 vCPU, shared 1 GB 10 GB $0.012 homemade-tiny 2 vCPU 4 GB 20 GB $0.0162 homemade-small 4 vCPU 8 GB 30 GB $0.0324 homemade-medium 8 vCPU 16 GB 60 GB $0.0648 homemade-large 16 vCPU 32 GB 100 GB $0.18 … by the second, including startup."
     }
   },
+  "offerings": [
+    {
+      "id": "homemade-nano",
+      "label": "homemade-nano",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 1,
+      "ram_gb": 1,
+      "disk_gb": 10,
+      "from": "2026-12-22",
+      "source": "ci-runners",
+      "notes": "0.5 vCPU, shared (one CPU seen by the job)."
+    },
+    {
+      "id": "homemade-tiny",
+      "label": "homemade-tiny",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 4,
+      "disk_gb": 20,
+      "from": "2026-12-22",
+      "source": "ci-runners"
+    },
+    {
+      "id": "homemade-small",
+      "label": "homemade-small",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 8,
+      "disk_gb": 30,
+      "from": "2026-12-22",
+      "source": "ci-runners"
+    },
+    {
+      "id": "homemade-medium",
+      "label": "homemade-medium",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 16,
+      "disk_gb": 60,
+      "from": "2026-12-22",
+      "source": "ci-runners"
+    },
+    {
+      "id": "homemade-large",
+      "label": "homemade-large",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 32,
+      "disk_gb": 100,
+      "from": "2026-12-22",
+      "source": "ci-runners"
+    }
+  ],
   "plans": [
     {
       "id": "hobby",
@@ -193,8 +260,7 @@
     },
     {
       "where": {
-        "os": "linux",
-        "size": "nano"
+        "offering": "homemade-nano"
       },
       "meter": "machine",
       "per": "hour",

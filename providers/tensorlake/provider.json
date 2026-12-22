@@ -1,0 +1,138 @@
+{
+  "$schema": "../schema.json",
+  "id": "tensorlake",
+  "name": "Tensorlake",
+  "type": "cloud",
+  "website": "https://www.tensorlake.ai",
+  "status": "coming",
+  "coming": {
+    "runners": "Tensorlake sandboxes, one per job."
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://www.tensorlake.ai/pricing",
+      "read_on": "2026-12-22",
+      "quote": "Free $0 forever, no credit card required: 1 sandbox at a time, 1 vCPU, 1 GB RAM, 10 GB disk, up to 2 hours. Usage Credits: active CPU $0.07 per core-hour, RAM $0.015 per GB-hour; up to 100 at once, 4 vCPU, 16 GB, 24 hours. Pro $250: $0.042, $0.009."
+    }
+  },
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "id": "credits",
+      "name": "Usage Credits",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "250",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "25,000 compute units ($250) included."
+    }
+  ],
+  "prices": [
+    {
+      "meter": "core",
+      "per": "hour",
+      "amount": "0.07",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "where": {
+        "plan": "credits"
+      },
+      "notes": "Active CPU, at least 20% of the allocated vCPUs."
+    },
+    {
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "0.015",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "where": {
+        "plan": "credits"
+      }
+    },
+    {
+      "meter": "core",
+      "per": "hour",
+      "amount": "0.042",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "where": {
+        "plan": "pro"
+      }
+    },
+    {
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "0.009",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "where": {
+        "plan": "pro"
+      }
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "assumed",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Billed in whole compute units ($0.01), pooled per organization; the time increment is not said."
+    }
+  ],
+  "free": [
+    {
+      "kind": "none",
+      "where": {
+        "plan": "free"
+      },
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Free tier: one 1 vCPU, 1 GB sandbox at a time, up to 2 hours; no card."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 120,
+      "concurrent_jobs": 1,
+      "largest_cpus": 1,
+      "largest_memory_gb": 1,
+      "where": {
+        "plan": "free"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "longest_job_minutes": 1440,
+      "concurrent_jobs": 100,
+      "largest_cpus": 4,
+      "largest_memory_gb": 16,
+      "where": {
+        "plan": "credits"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ]
+}

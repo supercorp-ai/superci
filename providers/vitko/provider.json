@@ -1,0 +1,78 @@
+{
+  "$schema": "../schema.json",
+  "id": "vitko",
+  "name": "Vitko Runners",
+  "type": "runner-service",
+  "website": "https://runners.vitko.inc",
+  "github_app": "vitko-runners",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "facts": {
+      "url": "https://runners.vitko.inc/.well-known/vitko-runners.json",
+      "read_on": "2026-12-22",
+      "quote": "It costs $0.002 per minute for a runner with up to 2 vCPU and 8 GB, billed per second, with 2,000 free minutes a month … concurrency_cap\": 4, \"free_tier_max_job_minutes\": 30, \"funded_default_concurrency_cap\": 20, \"default_monthly_spend_cap_usd\": 100 … \"repositories\": \"private only\""
+    },
+    "llms": {
+      "url": "https://runners.vitko.inc/llms.txt",
+      "read_on": "2026-12-22",
+      "quote": "You switch by changing one runs-on line to vitko-ubuntu-24.04. … Billed per second (rounded up to the whole second), no minimum per job."
+    }
+  },
+  "offerings": [
+    {
+      "id": "vitko-ubuntu-24.04",
+      "label": "vitko-ubuntu-24.04",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "llms"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "vitko-ubuntu-24.04"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-22",
+      "source": "facts"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "scope": "job",
+      "basis": "stated",
+      "from": "2026-12-22",
+      "source": "llms",
+      "notes": "Per second, rounded up to the whole second; no minimum per job."
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 2000,
+      "resets": "month",
+      "per": "organization",
+      "from": "2026-12-22",
+      "source": "facts",
+      "notes": "Promotional, no card, no rollover; GitHub organizations only, private repositories only."
+    }
+  ],
+  "limits": [
+    {
+      "concurrent_jobs": 4,
+      "longest_job_minutes": 30,
+      "on_exceed": "queue",
+      "from": "2026-12-22",
+      "source": "facts",
+      "notes": "On the free tier; 20 jobs at once once funded, with a $100 monthly spend cap by default. Private repositories only."
+    }
+  ]
+}

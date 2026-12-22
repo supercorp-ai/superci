@@ -1,0 +1,180 @@
+{
+  "$schema": "../schema.json",
+  "id": "flockvm",
+  "name": "flockvm",
+  "type": "runner-service",
+  "website": "https://flockvm.com",
+  "github_app": "flockvm",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "pricing": {
+      "url": "https://flockvm.com/pricing",
+      "read_on": "2026-12-22",
+      "quote": "Every new organization starts with a 7 -day free trial (no card required, no automatic charge). When you upgrade, the $18 monthly plan comes back entirely as VM and CI time, with a prepaid wallet for what goes past it."
+    },
+    "labels": {
+      "url": "https://flockvm.com/docs/ci/labels",
+      "read_on": "2026-12-22",
+      "quote": "flockvm-small small 2 4 GB 50 GB $0.002 $0.12 $0.006 (2-core) flockvm default 4 8 GB 50 GB $0.004 $0.24 $0.012 (4-core) flockvm-large large 8 16 GB 110 GB $0.00733 $0.44 $0.022 (8-core) flockvm-xlarge xlarge 16 32 GB 250 GB $0.014 $0.84 $0.042 (16-core) … seconds for the VM to boot and register the runner, then your steps, then the teardown. There is no rounding to the minute."
+    },
+    "limits": {
+      "url": "https://flockvm.com/docs/ci/limits",
+      "read_on": "2026-12-22",
+      "quote": "Runner VMs at once 4 on the host, across all organizations … Job timeout 6 hours … Platforms Linux x64 only Repositories Private only … During the free trial No job runs: CI starts with the paid plan, and every new job is held until the first plan payment"
+    }
+  },
+  "offerings": [
+    {
+      "id": "flockvm-small",
+      "label": "flockvm-small",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 4,
+      "from": "2026-12-22",
+      "source": "labels"
+    },
+    {
+      "id": "flockvm",
+      "label": "flockvm",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "labels"
+    },
+    {
+      "id": "flockvm-large",
+      "label": "flockvm-large",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "labels"
+    },
+    {
+      "id": "flockvm-xlarge",
+      "label": "flockvm-xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "labels"
+    }
+  ],
+  "plans": [
+    {
+      "id": "paid",
+      "name": "Paid",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "18",
+      "per": "month",
+      "where": {
+        "plan": "paid"
+      },
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Per organization, by card; it comes back as VM and CI time."
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00733",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.014",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "scope": "machine",
+      "boot_billed": true,
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-22",
+      "source": "labels",
+      "notes": "Per second; the VM's ~25 s boot is in it."
+    }
+  ],
+  "free": [
+    {
+      "kind": "plan_credit",
+      "credit_usd_by_plan": {
+        "paid": "18"
+      },
+      "resets": "month",
+      "requires": [
+        "card"
+      ],
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "The 7-day trial (no card) holds CI jobs; CI starts with the $18 plan."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "concurrent_jobs": 4,
+      "from": "2026-12-22",
+      "source": "limits",
+      "notes": "4 runner VMs at once on its host, across all organizations; xlarge one at a time. Private repositories only."
+    }
+  ]
+}

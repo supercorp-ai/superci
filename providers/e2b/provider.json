@@ -1,0 +1,104 @@
+{
+  "$schema": "../schema.json",
+  "id": "e2b",
+  "name": "E2B",
+  "type": "cloud",
+  "website": "https://e2b.dev",
+  "status": "coming",
+  "coming": {
+    "runners": "E2B sandboxes, one per job."
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://e2b.dev/pricing",
+      "read_on": "2026-12-22",
+      "quote": "Hobby includes a one-time $100 in usage credits; no credit card required to start. $0.000014 per vCPU-second, $0.0000045 per GiB-second, disk free; billed per second. Hobby: up to 1 hour per sandbox, 10 at once, 8 vCPUs and 8 GiB; Pro $150 a month: 24 hours, 100 at once."
+    }
+  },
+  "plans": [
+    {
+      "id": "hobby",
+      "name": "Hobby",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "id": "pro",
+      "name": "Pro",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "150",
+      "per": "month",
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "prices": [
+    {
+      "meter": "cpu",
+      "per": "second",
+      "amount": "0.000014",
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "meter": "memory_gib",
+      "per": "second",
+      "amount": "0.0000045",
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "basis": "stated",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Running sandboxes are billed per second for provisioned CPU and RAM."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "100",
+      "resets": "never",
+      "per": "account",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "One-time, no card to start; some accounts are asked for a one-time $5 card payment."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 60,
+      "concurrent_jobs": 10,
+      "largest_cpus": 8,
+      "largest_memory_gib": 8,
+      "where": {
+        "plan": "hobby"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    },
+    {
+      "longest_job_minutes": 1440,
+      "concurrent_jobs": 100,
+      "largest_cpus": 8,
+      "largest_memory_gib": 8,
+      "where": {
+        "plan": "pro"
+      },
+      "from": "2026-12-22",
+      "source": "pricing"
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "$schema": "../schema.json",
+  "id": "runjob",
+  "name": "RunJob",
+  "type": "runner-service",
+  "website": "https://runjob.eu",
+  "status": "coming",
+  "coming": {
+    "runners": "Jobs sent to it by its labels (puzl-ubuntu-24.04 and others)."
+  },
+  "github_app": "runjob-eu",
+  "sources": {
+    "home": {
+      "url": "https://runjob.eu/",
+      "read_on": "2026-12-22",
+      "quote": "Free €0/m: 400 vCPU-minutes and 800 GB-minutes included monthly, then €0.00002 per vCPU-second and €0.000001 per GB-second; 10 concurrent jobs; 12 vCPU and 32 GB per job. Business €50/m: 2000 vCPU-minutes, 4000 GB-minutes. Only Linux x86-64. GitHub runners work with organisation accounts only."
+    }
+  },
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "from": "2026-12-22",
+      "source": "home"
+    },
+    {
+      "id": "business",
+      "name": "Business",
+      "from": "2026-12-22",
+      "source": "home"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "50",
+      "currency": "EUR",
+      "per": "month",
+      "where": {
+        "plan": "business"
+      },
+      "from": "2026-12-22",
+      "source": "home"
+    }
+  ],
+  "free": [
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "cpu",
+          "per": "month",
+          "amount": "400"
+        }
+      ],
+      "resets": "month",
+      "where": {
+        "plan": "free"
+      },
+      "requires": [
+        "card"
+      ],
+      "from": "2026-12-22",
+      "source": "home",
+      "notes": "vCPU-minutes, with 800 GB-minutes of memory; billed on use, not allocation. Its Free plan's checkout asked for a card (2026-12-22)."
+    }
+  ]
+}

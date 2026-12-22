@@ -6,6 +6,7 @@
   "website": "https://vercel.com",
   "status": "coming",
   "coming": {
+    "runners": "Vercel Sandboxes (Firecracker microVMs), one per job.",
     "control_plane": "A Vercel Function with KV."
   },
   "spend_cap": "provider-budget",
@@ -29,6 +30,11 @@
       "url": "https://vercel.com/docs/limits",
       "read_on": "2026-12-18",
       "quote": "Deployments Created per Day: Hobby 100, Pro 6000; Projects: Hobby 200"
+    },
+    "sandbox": {
+      "url": "https://vercel.com/docs/vercel-sandbox/pricing",
+      "read_on": "2026-12-22",
+      "quote": "Pro: Active CPU $0.128/hour, Provisioned Memory $0.0212/GB-hour (1 minute minimum increments), Creations $0.60/1M. Hobby a month: 5 hours Active CPU, 420 GB-hours memory, 5,000 creations. Max session 45 minutes Hobby, 24 hours Pro; 10 sandboxes at once Hobby, 10,000 Pro; 4 vCPUs and 8 GB Hobby, 8 vCPUs and 16 GB Pro."
     }
   },
   "plans": [
@@ -312,6 +318,45 @@
       "from": "2026-12-18",
       "source": "pricing",
       "notes": "Elastic build machines, $0.0035 per CPU minute (also Vercel CI). Fixed build machines: basic $0.007, standard $0.014, enhanced $0.028, turbo $0.105 a minute."
+    },
+    {
+      "meter": "cpu",
+      "per": "hour",
+      "amount": "0.128",
+      "basis": "used",
+      "where": {
+        "plan": "pro",
+        "product": "sandbox"
+      },
+      "from": "2026-12-22",
+      "source": "sandbox",
+      "notes": "Active CPU, iad1 (the cheapest region); others cost more."
+    },
+    {
+      "meter": "memory_gb",
+      "per": "hour",
+      "amount": "0.0212",
+      "basis": "provisioned",
+      "where": {
+        "plan": "pro",
+        "product": "sandbox"
+      },
+      "from": "2026-12-22",
+      "source": "sandbox",
+      "notes": "Provisioned Memory, iad1; billed in whole minutes at least."
+    },
+    {
+      "meter": "start",
+      "per": "each",
+      "amount": "0.6",
+      "quantity": 1000000,
+      "where": {
+        "plan": "pro",
+        "product": "sandbox"
+      },
+      "from": "2026-12-22",
+      "source": "sandbox",
+      "notes": "Sandbox creations, $0.60 per 1M."
     }
   ],
   "billing": [
@@ -498,6 +543,35 @@
       "from": "2026-12-18",
       "source": "pricing",
       "notes": "Vercel CI: 200 CPU minutes a month."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "cpu",
+          "per": "hour",
+          "amount": "5"
+        },
+        {
+          "meter": "memory_gb",
+          "per": "hour",
+          "amount": "420"
+        },
+        {
+          "meter": "start",
+          "per": "each",
+          "amount": "5000"
+        }
+      ],
+      "where": {
+        "plan": "hobby",
+        "product": "sandbox"
+      },
+      "resets": "month",
+      "on_exceed": "pause",
+      "from": "2026-12-22",
+      "source": "sandbox",
+      "notes": "5 hours of Active CPU, 420 GB-hours of memory and 5,000 sandbox creations a month. Past a cap new sandboxes wait until 30 days have passed since first use; Hobby cannot buy more."
     }
   ],
   "limits": [
@@ -568,6 +642,32 @@
       ],
       "source": "limits",
       "from": "2026-12-18"
+    },
+    {
+      "where": {
+        "plan": "hobby",
+        "product": "sandbox"
+      },
+      "longest_job_minutes": 45,
+      "concurrent_jobs": 10,
+      "largest_cpus": 4,
+      "largest_memory_gb": 8,
+      "from": "2026-12-22",
+      "source": "sandbox",
+      "notes": "A sandbox's session; each has a 64 GB disk."
+    },
+    {
+      "where": {
+        "plan": "pro",
+        "product": "sandbox"
+      },
+      "longest_job_minutes": 1440,
+      "concurrent_jobs": 10000,
+      "largest_cpus": 8,
+      "largest_memory_gb": 16,
+      "from": "2026-12-22",
+      "source": "sandbox",
+      "notes": "A sandbox's session; each has a 64 GB disk."
     }
   ]
 }
