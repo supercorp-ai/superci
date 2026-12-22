@@ -2,10 +2,18 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.27.1
+## 0.28.0 — 2026-12-22
 
-Adding a computer, clearer
+Eighteen more runner services, and adding a computer made clearer
 
+- **Eighteen more runner services** SuperCI can send jobs to, each through its own GitHub App: BuildPulse, Checklane, compiler.dev, Coreload, CRACI, Depot, flockvm, GetMac, Homemade, InstaBox, Latchkey, macCI, machine.dev, Runloft, runners.io, Sengi, StarSling and Vitko Runners. `superci runners create <name>`, or **Add** on Providers, puts one in the order. Each stays off until its row is in the order. Providers shows each one's sizes, systems and free amount; its labels, prices, plans, longest job and spend cap are in the registry (`providers/`).
+- Route jobs reach runner services that take no runs from a computer, such as Avrea. Only jobs carried from a computer are refused there, and the route job says so. Before, it refused every job for them.
+- A runner service's plan is its own, not your GitHub organization's. Its default plan's free minutes are counted (Homemade's Hobby: 1,500 a month). A service whose free minutes are not known (Depot, Latchkey) is no longer taken for used up, which refused its jobs.
+- A free amount for Linux alone counts when a job names no machine: Runloft's 3,000 minutes a month are shown and counted, where none were.
+- InstaBox's routing starts at `instabox-medium`, which every plan has. `instabox-small` is on Pro alone.
+- A runner service with only Macs (GetMac, macCI) lists macOS alone among its systems, not Linux too.
+- Coming, listed on Providers but not routed yet: hopx, Vercel Sandbox, Blaze, RWX, Cirrus Runners, Bitrise Build Hub, Skipbox, RunJob, Faster CI, Freestyle, Daytona, E2B, Blaxel, Tensorlake and Offstage.
+- Set up's **Add runners** step, and Routing with no runners, show a row of providers' logos and how many more there are: clouds, runner services and your own computers alike. **Use it in a workflow** shows the one line that changes, `runs-on`, as a diff.
 - **Add a computer** shows the computer's code under "Approve its code here", with its Approve button, as soon as it asks to join, while the dialog stays open. Before, the code only showed on the page behind the dialog, after closing it.
 - On a Mac, **Open in SuperCI** fills in the pairing window when it is already open: the control plane's address, and the computer's name if empty. Before, the window had to be closed first.
 - The Mac app shows how far making the jobs' images is, as a bar with its percent: the Linux image by its layers, macOS by its download and its install. While the image is made, the app says **Getting ready** and shows that bar, not "No free slots" and "Ready for jobs".
