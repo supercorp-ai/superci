@@ -1722,3 +1722,38 @@ fn with_no_control_plane_here_the_aws_account_in_hand_is_signed_out_of() {
     assert!(!ok && text.contains("Not signed in to AWS on this machine."), "{text}");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn signing_out_of_the_aws_account_in_hand_hands_its_place_to_another_and_one_that_ended_stays_said() {
+    let served = serve(own_aws);
+    let home = common::signed_in(&served);
+    signs_in(&home, |k| {
+        k.as_object_mut().unwrap().remove("plane");
+        let mut other = k["aws"].clone();
+        (other["account_id"], other["creds"]["access_key_id"]) = ("333333333333".into(), "ASIATHREE".into());
+        k["aws_more"] = serde_json::json!([other]);
+        k["aws_ended_in"] = serde_json::json!(["444444444444"]);
+    });
+    let (ok, text) = common::superci_in_time(&home, &["logout", "aws", "--account=111111111111"], &[], 60);
+    assert!(ok && text.contains("Signed out of AWS account 111111111111 here"), "{text}");
+    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("workspaces/default/sign-ins.json")).unwrap()).unwrap();
+    assert!(kept["aws"]["account_id"] == "333333333333" && kept["aws_ended_in"] == serde_json::json!(["444444444444"]), "{kept}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn with_a_control_plane_only_seen_the_modal_workspace_in_hand_is_signed_out_of_and_another_takes_its_place() {
+    let served = serve(own_aws);
+    let home = common::signed_in(&served);
+    signs_in(&home, |k| {
+        k["plane"] = serde_json::json!({ "Seen": { "url": served.url, "plane_id": PLANE } });
+        k["modal"] = serde_json::json!({ "token_id": "ak-modal-for-tests", "token_secret": "as-modal-for-tests", "workspace": "acmeorg" });
+        k["modal_more"] = serde_json::json!([{ "token_id": "ak-modal-for-tests-2", "token_secret": "as-modal-for-tests-2", "workspace": "globex" }]);
+        k["modal_ended_in"] = serde_json::json!(["initech"]);
+    });
+    let (ok, text) = common::superci_in_time(&home, &["logout", "modal", "--account=acmeorg"], &[], 60);
+    assert!(ok && text.contains("Signed out of Modal workspace acmeorg here"), "{text}");
+    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("workspaces/default/sign-ins.json")).unwrap()).unwrap();
+    assert!(kept["modal"]["workspace"] == "globex" && kept["modal_ended_in"] == serde_json::json!(["initech"]), "{kept}");
+    let _ = std::fs::remove_dir_all(&home);
+}
