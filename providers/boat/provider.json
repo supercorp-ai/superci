@@ -552,19 +552,8 @@
       "resets": "billing-cycle",
       "from": "2026-12-18",
       "source": "docs-pricing",
-      "notes": "VM time included each month: the fee, plus 5% on $100 up to 12.5% on $2,000; it expires at the end of the billing period; then the wallet pays.",
+      "notes": "VM time included each month: the fee, plus 5% on $100 up to 12.5% on $2,000; it expires at the end of the billing period; then the wallet pays. The 7-day trial (with a card, not for organizations) refuses CI jobs; CI starts with the $20 plan.",
       "per_seat": true
-    },
-    {
-      "kind": "trial",
-      "trial_days": 7,
-      "requires": [
-        "card"
-      ],
-      "resets": "never",
-      "from": "2026-12-18",
-      "source": "trial",
-      "notes": "A person's first plan; its limits are the trial's limits row. CI jobs are refused during the trial. Organizations get no trial."
     },
     {
       "kind": "included",
