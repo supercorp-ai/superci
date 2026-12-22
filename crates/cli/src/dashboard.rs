@@ -8257,9 +8257,9 @@ fn pool_state(v: &PlaneView, p: &Pool, what: String, look: Option<&aws::Look>) -
 /// picks for jobs; machines reached only by naming their label are in its table).
 fn vendor_machines(x: &'static superci_core::vendors::Vendor) -> String {
     let (lo, hi) = (x.picked().map(|m| m.cpu).min().unwrap_or(0), x.picked().map(|m| m.cpu).max().unwrap_or(0));
-    // (Linux on x64 always; Arm, Windows and macOS where it has them.)
+    // (Each system it has: Linux on x64, Arm, Windows, macOS; a Mac-only service says macOS alone.)
     let has = |os: &str, arch: Option<&str>| x.picked().any(|m| m.os == os && arch.is_none_or(|a| m.arch == a));
-    let kinds: Vec<&str> = [("Linux", true), ("Arm", has("linux", Some("arm64"))), ("Windows", has("windows", None)), ("macOS", has("macos", None))].into_iter().filter(|k| k.1).map(|k| k.0).collect();
+    let kinds: Vec<&str> = [("Linux", has("linux", Some("x64"))), ("Arm", has("linux", Some("arm64"))), ("Windows", has("windows", None)), ("macOS", has("macos", None))].into_iter().filter(|k| k.1).map(|k| k.0).collect();
     format!("{} CPU · {}", if lo == hi { lo.to_string() } else { format!("{lo}–{hi}") }, kinds.join(", "))
 }
 

@@ -21234,7 +21234,10 @@ fn workflow_files_that_ran_nothing_are_a_press_away() {
     let odd = setup("%20%3C%3E%22");
     let (pw, ow) = (common::words(&plain), common::words(&odd));
     let at = pw.chars().zip(ow.chars()).take_while(|(a, b)| a == b).count();
-    assert!(plain == odd && plain.contains(superci_testkit::github::REPO), "differs at {at}: {:?} / {:?}", pw.chars().skip(at.saturating_sub(80)).take(240).collect::<String>(), ow.chars().skip(at.saturating_sub(80)).take(240).collect::<String>());
+    // (Where the pages differ: in their words, else in their markup.)
+    let raw = plain.chars().zip(odd.chars()).take_while(|(a, b)| a == b).count();
+    let around = |s: &str, at: usize| s.chars().skip(at.saturating_sub(160)).take(400).collect::<String>();
+    assert!(plain == odd && plain.contains(superci_testkit::github::REPO), "differs at {at}: {:?} / {:?}; markup at {raw}: {:?} / {:?}", around(&pw, at), around(&ow, at), around(&plain, raw), around(&odd, raw));
     let _ = child.kill();
 }
 
