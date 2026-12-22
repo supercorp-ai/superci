@@ -16643,6 +16643,9 @@ mod commands_dashboard_in_browser {
             (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX }));
         });
         let home = common::signed_in(&served);
+        // (Its order saved, as any CI's is once it is changed: one never saved takes in whatever is connected.)
+        let (code, order) = json(&home, &["runners", "order", "aws", "aws-on-demand", "cloudflare"]);
+        assert_eq!((code, order["order"].clone()), (0, serde_json::json!(["aws", "aws-on-demand", "cloudflare"])), "{order}");
         let (mut child, link) = common::dashboard(&home);
         let setting = |n: &str| served.aws.settings(superci_testkit::PLANE).into_iter().find(|(k, _)| k == n).map(|(_, v)| v);
         let page = || common::words(&common::part(&link, "/?p=routing&fragment=1").1);
