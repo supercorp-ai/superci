@@ -394,7 +394,7 @@ mod tests {
     fn every_vendor_is_whole() {
         assert_eq!(vendor("nobody"), None);
         let words: Vec<&str> = VENDORS.iter().map(|v| v.word).collect();
-        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea"]);
+        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "buildpulse", "checklane", "compilerdev", "craci", "depot", "flockvm", "getmac", "homemade", "instabox", "latchkey", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling"]);
         for v in VENDORS {
             assert!(v.labeled().count() > 0 && v.longest_min(T) > 0, "{}", v.word);
             // Every label is one vendor's, and each machine is said in a way `machine` can match.
@@ -405,13 +405,16 @@ mod tests {
             }
             assert_eq!(v.app.is_none(), v.word == "github");
         }
+        // (The first seven, as they were before the registry's later rows: what each says of carried jobs, free amounts
+        // and caps. The later ones are whole by the loop above, their figures checked by the registry's build.)
+        let first: Vec<&'static Vendor> = VENDORS.iter().take(7).collect();
         // Only Avrea refuses carried jobs; only GitHub's free amount depends on the plan.
-        assert_eq!(VENDORS.iter().filter(|v| v.carrier).map(|v| v.word).collect::<Vec<_>>(), ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto"]);
+        assert_eq!(first.iter().filter(|v| v.carrier).map(|v| v.word).collect::<Vec<_>>(), ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto"]);
         let free = |v: &'static Vendor| v.free(&Ctx::default(), T);
-        assert_eq!(VENDORS.iter().filter(|v| matches!(free(v), Free::Plan(_) | Free::PlanCredit(_))).count(), 1);
+        assert_eq!(first.iter().filter(|v| matches!(free(v), Free::Plan(_) | Free::PlanCredit(_))).count(), 1);
         assert_eq!((plan_minutes(vendor("github").unwrap(), Free::None, "free", T), plan_minutes(vendor("github").unwrap(), free(vendor("github").unwrap()), "team", T), github_free_minutes("pro", T)), (0, 3000, 3000));
         assert!(matches!(free(vendor("monkci").unwrap()), Free::Trial { minutes: 5000, days: 14 }) && free(vendor("avrea").unwrap()) == Free::Credit { usd: 12_000_000_000 });
-        assert_eq!(VENDORS.iter().filter(|v| v.cap == Cap::Counted).map(|v| v.word).collect::<Vec<_>>(), ["blacksmith"]);
-        assert_eq!(VENDORS.iter().map(|v| v.free_words(T)).collect::<Vec<_>>(), ["the plan's included usage", "3000 minutes a month", "a 30-day trial", "3000 minutes a month", "5000 minutes over a 14-day trial", "$5 once", "$12 a month"]);
+        assert_eq!(first.iter().filter(|v| v.cap == Cap::Counted).map(|v| v.word).collect::<Vec<_>>(), ["blacksmith"]);
+        assert_eq!(first.iter().map(|v| v.free_words(T)).collect::<Vec<_>>(), ["the plan's included usage", "3000 minutes a month", "a 30-day trial", "3000 minutes a month", "5000 minutes over a 14-day trial", "$5 once", "$12 a month"]);
     }
 }
