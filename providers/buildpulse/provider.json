@@ -11,7 +11,7 @@
     "pricing": {
       "url": "https://buildpulse.io/pricing",
       "read_on": "2026-12-22",
-      "quote": "Linux x64 1 vCPU $0.0015 … 64 vCPU $0.128 a minute, 4 GB a vCPU; Windows x64 2 vCPU $0.008 … 32 vCPU $0.128, 80 GB disk; billed per minute, no minimums"
+      "quote": "Per-minute runner billing with no minimums … 1 vCPU 4 GB $0.0015 … 64 vCPU 256 GB $0.128 … 2 vCPU bp-windows-latest-x64-2x $0.008 $0.010 20% less 8 GB 80 GB"
     },
     "runners": {
       "url": "https://buildpulse.io/products/runners",
@@ -21,12 +21,11 @@
     "github-actions": {
       "url": "https://buildpulse.io/runners/github-actions",
       "read_on": "2026-12-22",
-      "quote": "How is a minute billed? Per minute, the same way GitHub bills. Concurrency comes from a per-organization CPU quota, raised on request."
+      "quote": "How is a minute billed? Per minute, the same way GitHub bills. The first 3,000 base minutes each month are free on every size, and there are no minimums."
     },
     "setup": {
       "url": "https://buildpulse.io/organizations",
-      "read_on": "2026-12-22",
-      "quote": "Setup page, signed in: arm64 1x $0.0015, 2x $0.0025, 4x $0.005, 8x $0.010, 16x $0.020, 32x $0.040, 64x $0.080; storage 50, 75, 150, 300, 600, 1200, 2400 GB; 16x and up 'Add a card'; labels bp-ubuntu-latest/-24/-26-{arch}-{n}x; 3,000 free minutes of the x64 2x runner"
+      "read_on": "2026-12-22"
     }
   },
   "offerings": [

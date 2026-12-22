@@ -11,12 +11,12 @@
     "pricing": {
       "url": "https://macci.dev/docs/pricing",
       "read_on": "2026-12-22",
-      "quote": "Billed per minute from 1.9¢ to 2.2¢ a minute: pay as you go 2.2¢, Pro 2¢ ($50 a month), Team 1.9¢ ($200 a month); a plan fee is credit for that month's jobs. Add credit in packs starting at $10. Billing runs from the moment the Mac is ready until it stops after the job, at least one minute."
+      "quote": "Billed per minute from 1.9¢ to 2.2¢ a minute … Pay as you go No monthly fee, 2.2¢ a minute, 2 jobs at once. … Pro $50 a month, 2¢ a minute, 5 jobs at once. … Team $200 a month, 1.9¢ a minute, 10 jobs at once. … A plan's fee is that month's credit. … ready until it stops after the job, at least one minute. … Add credit in packs starting at $10"
     },
     "docs": {
       "url": "https://macci.dev/docs",
       "read_on": "2026-12-22",
-      "quote": "runs-on: macci or macci-cache (a 20 GB build cache per repository); up to 8 cores and 12 GB of an Apple-silicon Mac (M4 to M6); macOS 26.6.2 with Xcode 27.2. 6 h 10 min for the Mac. 2 at once on pay as you go, 5 on Pro, 10 on Team."
+      "quote": "macci-cache to keep a 20 GB build cache per repository … up to 8 cores and 12 GB of an Apple-silicon Mac (M4 to M6). Installed macOS 26.6.2, Xcode 27.2 … 6 h 10 min for the Mac"
     }
   },
   "offerings": [

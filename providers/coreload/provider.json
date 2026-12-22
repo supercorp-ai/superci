@@ -11,17 +11,17 @@
     "sizes": {
       "url": "https://docs.coreload.com/sizes",
       "read_on": "2026-12-22",
-      "quote": "coreload-fast-2core-4thread-8gb 2 cores · 4 threads · 8 GiB $0.002/min; -4core-8thread-16gb $0.004; -8core-16thread-32gb $0.008; -iso sizes 10% more; -4core-4thread-16gb $0.004; every core a whole AMD Zen 5 physical core"
+      "quote": "coreload-fast-2core-4thread-8gb 2 cores · 4 threads · 8 GiB $0.002 / min coreload-fast-4core-8thread-16gb 4 cores · 8 threads · 16 GiB $0.004 / min coreload-fast-8core-16thread-32gb 8 cores · 16 threads · 32 GiB $0.008 / min coreload-fast-2core-4thread-8gb-iso 2 cores · 4 threads · 8 GiB $0.0022 / min … coreload-fast-4core-4thread-16gb 4 cores · 4 threads · 16 GiB $0.004 / min … Every core is a whole, dedicated AMD Zen 5 physical core, shared with no other job."
     },
     "billing": {
       "url": "https://docs.coreload.com/billing",
       "read_on": "2026-12-22",
-      "quote": "You pay by the second for the time a job runs, with no per-job minimum. Eligible GitHub accounts (30+-day organization or 90+-day personal account) automatically receive $6 free credit — no credit card required — for 2c–8c runners, up to 64 physical cores concurrency, and 30 min max job duration"
+      "quote": "You pay by the second for the time a job runs, with no per-job minimum. … Eligible GitHub accounts (30+-day organization or 90+-day personal account) automatically receive $6 free credit - no credit card required - for 2c-8c runners (including ISO-DC), up to 64 physical cores concurrency, and 30 min max job duration."
     },
     "limits": {
       "url": "https://docs.coreload.com/limits",
       "read_on": "2026-12-22",
-      "quote": "Paid Stripe credit is required to run public-repository jobs. Linux x64 only. One fresh VM per job."
+      "quote": "Paid Stripe credit is required to run public-repository jobs. … Linux x64 only. … One fresh VM per job."
     },
     "runners": {
       "url": "https://docs.coreload.com/runners",

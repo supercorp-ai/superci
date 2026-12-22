@@ -11,17 +11,17 @@
     "pricing": {
       "url": "https://homemade.dev/pricing",
       "read_on": "2026-12-18",
-      "quote": "Hobby $0, 25 computer-hours a month; Pro $20 a month with $20 of running time included; $20 a month for each member after you; Prices in US dollars, before VAT"
+      "quote": "Pro is $20 a month with $20 of running time included, then you pay per second for what runs. … $0 a month … 25 computer-hours a month … $20 a month for each member after you … Prices in US dollars, before VAT."
     },
     "github-actions": {
       "url": "https://www.homemade.dev/integrations/github-actions.md",
       "read_on": "2026-12-18",
-      "quote": "runs-on homemade- plus a size your plan offers: nano, tiny, small, medium or large; Ubuntu 24.04; a job is stopped after 6 hours"
+      "quote": "change runs-on to a Homemade label such as homemade-tiny … Ubuntu 24.04, the same release as GitHub's ubuntu-24.04 runners … 6 hours, the same as GitHub-hosted runners."
     },
     "ci-runners": {
       "url": "https://docs.homemade.dev/ci-runners",
       "read_on": "2026-12-22",
-      "quote": "nano 0.5 vCPU shared 1 GB 10 GB, tiny 2/4/20, small 4/8/30, medium 8/16/60, large 16/32/100; Ubuntu 24.04, the same release as GitHub's ubuntu-24.04 runners; runner time counts by the second, including startup"
+      "quote": "homemade-nano 0.5 vCPU, shared 1 GB 10 GB $0.012 homemade-tiny 2 vCPU 4 GB 20 GB $0.0162 homemade-small 4 vCPU 8 GB 30 GB $0.0324 homemade-medium 8 vCPU 16 GB 60 GB $0.0648 homemade-large 16 vCPU 32 GB 100 GB $0.18 … by the second, including startup."
     }
   },
   "offerings": [

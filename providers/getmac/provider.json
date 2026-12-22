@@ -11,22 +11,22 @@
     "pricing": {
       "url": "https://getmac.io/pricing",
       "read_on": "2026-12-22",
-      "quote": "Free $0/month, 100 compute minutes, 1 concurrent VM; Developer $11.99 1,000 min, 1 VM; Team $33.99 3,000, 3; Growth $66.99 6,000, 6; Business $110.99 10,000, 10. Usage = Base Minutes x Machine Type Multiplier; base minutes: the VM's running time, start to stop"
+      "quote": "Free For occasional users and hobbyists $0 / month Includes 100 compute minutes per month Up to 1 concurrent virtual machine … Developer For individual developers $11.99 / month Includes 1,000 compute minutes per month Up to 1 concurrent virtual machine … Team For small teams and startups $33.99 / month Includes 3,000 compute minutes per month Up to 3 concurrent virtual machines … Growth For growing teams $66.99 / month Includes 6,000 compute minutes per month Up to 6 concurrent virtual machines … Business For established businesses $110.99 / month Includes 10,000 compute minutes per month Up to 10 concurrent virtual machines … Base Minutes × Machine Type Multiplier Base Minutes The actual time your virtual machine is running, measured from start to stop"
     },
     "free-plan": {
       "url": "https://getmac.io/docs/billing/free-plan",
       "read_on": "2026-12-22",
-      "quote": "The Free plan lets you try GetMac without a credit card: 100 compute minutes and 1 virtual machine at a time; when the shared minutes run out new jobs wait in the queue"
+      "quote": "The Free plan lets you try GetMac without a credit card: 100 compute minutes and 1 virtual machine at a time, with no subscription. … Jobs that are already running are not stopped."
     },
     "top-up": {
       "url": "https://getmac.io/docs/billing/top-up-minutes",
       "read_on": "2026-12-22",
-      "quote": "Packs $10 600 min, $25 1,600, $50 3,300, $100 6,800, $200 14,000; expire 12 months after purchase; when everything is used, new jobs wait in the queue"
+      "quote": "Pack Minutes Price per minute $10 600 $0.0167 $25 1,600 $0.0156 $50 3,300 $0.0152 $100 6,800 $0.0147 $200 14,000 $0.0143 … they expire 12 months after the purchase of their pack."
     },
     "labels": {
       "url": "https://getmac.io/docs/runner-images/workflow-labels",
       "read_on": "2026-12-22",
-      "quote": "getmac-latest, getmac, getmac-tahoe, getmac-golden-gate-rc, getmac-tahoe-rc, getmac-tahoe-legacy, getmac-sequoia; getmac-latest and getmac are aliases for the most recent stable image"
+      "quote": "Label macOS Xcode Status getmac-latest Tahoe (26.5.2) 26.6 Active getmac Tahoe (26.5.2) 26.6 Active getmac-tahoe Tahoe (26.5.2) 26.6 Active getmac-golden-gate-rc … getmac-tahoe-rc … getmac-tahoe-legacy … getmac-sequoia … getmac-latest and getmac are aliases that always point to the most recent stable image."
     }
   },
   "offerings": [

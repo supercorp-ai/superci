@@ -11,27 +11,26 @@
     "cpu-runners": {
       "url": "https://machine.dev/docs/platform-specifications/cpu-runners/",
       "read_on": "2026-12-22",
-      "quote": "CPU runners from 2 to 64 vCPUs in X64 (Intel/AMD) and ARM64 (Graviton). All runners run Ubuntu 22.04 LTS; 100 GB gp3 root volume by default. X64 OD $/min (from) 2: $0.00297 … 64: $0.09520; ARM64 2: $0.00241 … 64: $0.07708; spot from $0.00083 (X64 2) and $0.00058 (ARM64 2). The tables show the best rates across all regions."
+      "quote": "CPU runners for GitHub Actions from 2 to 64 vCPUs in X64 (Intel/AMD) and ARM64 (Graviton). … The tables below show the best rates across all regions. X64 (Intel/AMD) vCPU RAM Spot $/min (from) OD $/min (from) 2 4 GB $0.00083 $0.00297 … 64 128 GB $0.01743 $0.09520 ARM64 (Graviton) vCPU RAM Spot $/min (from) OD $/min (from) 2 4 GB $0.00058 $0.00241"
     },
     "configuration": {
       "url": "https://machine.dev/docs/platform-specifications/configuration/",
       "read_on": "2026-12-22",
-      "quote": "cpu=N CPU runner. N is one of: 2, 4, 8, 16, 32, 48, 64. architecture x64 (default) or arm64. tenancy on_demand (default) or spot. Always lead with machine."
+      "quote": "N is one of: 2, 4, 8, 16, 32, 48, 64 … architecture x64 x64 or arm64."
     },
     "pricing": {
       "url": "https://machine.dev/docs/reference/pricing/",
       "read_on": "2026-12-22",
-      "quote": "Per-minute, USD. No charge for provisioning. New accounts receive $10 of free compute on signup. Builder $25/mo $25 of compute, 10 runners; Developer $50/mo $55; Growth $85/mo $100; Pro $160/mo $200; Business $300/mo $375."
+      "quote": "Builder $25/mo $25 of compute ~115 hours T4G spot - 10 Included Developer $50/mo $55 of compute ~254 hours T4G spot 10% 25 Included Growth $85/mo $100 of compute ~463 hours T4G spot ~18% 30 Included Pro $160/mo $200 of compute ~926 hours T4G spot 25% 40 Included Business $300/mo $375 of compute ~1737 hours T4G spot 25% 50 Included … No charge for provisioning. … New accounts receive $10 of free compute on signup."
     },
     "billing": {
       "url": "https://machine.dev/docs/guides/billing/",
       "read_on": "2026-12-22",
-      "quote": "Non-paying: 1 concurrent runner, 30 minutes maximum job runtime; Pay-as-you-go, after buying compute: 5, GitHub's 5-day limit; Builder 10, Developer 25, Growth 30, Pro 40, Business 50. Starter credit and promotional grants alone do not count as a purchase. Above the cap, jobs wait up to 15 minutes, then fail."
+      "quote": "Non-paying 1 30 minutes Pay-as-you-go, after buying compute 5 GitHub's 5-day limit Builder 10 GitHub's 5-day limit Developer 25 GitHub's 5-day limit Growth 30 GitHub's 5-day limit Pro 40 GitHub's 5-day limit Business 50 GitHub's 5-day limit … Starter credit and promotional grants alone do not count as a purchase or unlock paid limits. … 15 minutes. If no slot becomes available within that admission window, the job fails rather than waiting indefinitely."
     },
     "signup": {
       "url": "https://app.machine.dev/signup",
-      "read_on": "2026-12-22",
-      "quote": "$10 free compute when you add a card. Nothing is charged. Work email required."
+      "read_on": "2026-12-22"
     }
   },
   "offerings": [

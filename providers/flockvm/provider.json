@@ -11,17 +11,17 @@
     "pricing": {
       "url": "https://flockvm.com/pricing",
       "read_on": "2026-12-22",
-      "quote": "$18 a month per organization, paid upfront by card when you upgrade; the $18 comes back as VM and CI time. Per minute: small $0.002, flockvm $0.004, large $0.00733, xlarge $0.014. Every price is in USD."
+      "quote": "Every new organization starts with a 7 -day free trial (no card required, no automatic charge). When you upgrade, the $18 monthly plan comes back entirely as VM and CI time, with a prepaid wallet for what goes past it."
     },
     "labels": {
       "url": "https://flockvm.com/docs/ci/labels",
       "read_on": "2026-12-22",
-      "quote": "flockvm-small 2 vCPU 4 GB 50 GB; flockvm 4/8/50; flockvm-large 8/16/110; flockvm-xlarge 16/32/250. Billed per second, no rounding to the minute; about 25 seconds for the VM to boot and register the runner."
+      "quote": "flockvm-small small 2 4 GB 50 GB $0.002 $0.12 $0.006 (2-core) flockvm default 4 8 GB 50 GB $0.004 $0.24 $0.012 (4-core) flockvm-large large 8 16 GB 110 GB $0.00733 $0.44 $0.022 (8-core) flockvm-xlarge xlarge 16 32 GB 250 GB $0.014 $0.84 $0.042 (16-core) … seconds for the VM to boot and register the runner, then your steps, then the teardown. There is no rounding to the minute."
     },
     "limits": {
       "url": "https://flockvm.com/docs/ci/limits",
       "read_on": "2026-12-22",
-      "quote": "Runners are Linux x64 (Ubuntu 26.04). During the trial, CI jobs are held. A job may run for 6 hours. At most 4 runner VMs exist at once on the host, across all organizations. Private repositories only."
+      "quote": "Runner VMs at once 4 on the host, across all organizations … Job timeout 6 hours … Platforms Linux x64 only Repositories Private only … During the free trial No job runs: CI starts with the paid plan, and every new job is held until the first plan payment"
     }
   },
   "offerings": [

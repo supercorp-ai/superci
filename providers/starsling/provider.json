@@ -11,17 +11,17 @@
     "pricing": {
       "url": "https://starsling.dev/pricing",
       "read_on": "2026-12-18",
-      "quote": "Pay by the second. No one-minute minimum. 2 vCPU / 8 GB $0.004/min … 64 vCPU / 256 GB $0.128/min; queue time is never billed; concurrency is unlimited; new accounts get 2,000 free minutes in their first month"
+      "quote": "Pay by the second. No one-minute minimum. … 2 vCPU / 8 GB $0.00006667 $0.004 … 64 vCPU / 256 GB $0.00213333 $0.128 … Queue time is never billed. Concurrency is unlimited. New accounts get 2,000 free minutes in their first month."
     },
     "docs-pricing": {
       "url": "https://docs.starsling.dev/pricing",
       "read_on": "2026-12-18",
-      "quote": "Disks $0.50 per GB-month; existing paid subscriptions billed max(1, ceil(duration / 60s)) until migrated; the 2,000 minutes ($8 of compute) are a one-time introductory offer for your first month"
+      "quote": "$0.50 per GB-month, with no per-job attach fee. … 2,000 free minutes for your first month to get started. The introductory allowance is tracked as 2-vCPU-equivalent whole minutes, worth $8 of compute."
     },
     "labels": {
       "url": "https://docs.starsling.dev/configuration/label-reference",
       "read_on": "2026-12-22",
-      "quote": "The label without a suffix is the 4 vCPU default; the numeric suffix on a base label indicates the vCPU count; only Ubuntu 26.04 and Ubuntu 24.04 are supported"
+      "quote": "The numeric suffix on a base label indicates the vCPU count (e.g. -8 = 8 vCPU). The label without a suffix is the 4 vCPU default. … Ubuntu 26.04 and Ubuntu 24.04 are supported"
     }
   },
   "offerings": [

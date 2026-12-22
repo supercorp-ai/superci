@@ -9,19 +9,19 @@
   "spend_cap": "provider-stops",
   "sources": {
     "pricing": {
-      "url": "https://instabox.sh/docs/pricing.md",
+      "url": "https://instabox.sh/docs/account/pricing.md",
       "read_on": "2026-12-18",
-      "quote": "Pro $20/month + usage with $20 / month free credits; vCPU $0.004 per vCPU-hour, Memory $0.00225 per GiB-hour, Egress $0.02 per GiB; Mac $0.50 an hour, 24-hour minimum $12.00; Windows license $0.04 per vCPU"
+      "quote": "Pro · \\$20/month + usage > > * \\$20 / month free credits … | vCPU | \\$0.004 | per vCPU-hour | … | Memory | \\$0.00225 | per GiB-hour | … | Egress | \\$0.02 | per GiB | … 24-hour minimum … license per vCPU-hour while they run."
     },
     "ci": {
-      "url": "https://instabox.sh/docs/ci.md",
+      "url": "https://instabox.sh/docs/use-cases/ci.md",
       "read_on": "2026-12-22",
-      "quote": "instabox-small 2 vCPU 4 GiB (Pro), instabox-medium 4/8 (Free and up), -large 8/16, -xlarge 16/32 (Builder), -2xlarge 32/64 (Team); each job gets a fresh Ubuntu 24.04 machine; instabox-macos $0.04 a minute, instabox-macos-large $0.08, rounded up per job"
+      "quote": "instabox-small` | 2 vCPU, 4 GiB | Machine rate | Pro, Builder, Team | | `instabox-medium` | 4 vCPU, 8 GiB | Machine rate | Free, Pro, Builder, Team | | `instabox-large` | 8 vCPU, 16 GiB | Machine rate | Pro, Builder, Team | | `instabox-xlarge` | 16 vCPU, 32 GiB | Machine rate | Builder, Team | | `instabox-2xlarge` | 32 vCPU, 64 GiB | Machine rate | Team | | `instabox-macos` | macOS, 6 vCPU, 8 GiB, 180 GiB disk | \\$0.04 a minute | … `instabox-macos-large` | macOS, a whole Mac: 12 vCPU, 16 GiB, 360 GiB disk | \\$0.08 a minute | … Each job gets a fresh Ubuntu 24.04 machine"
     },
     "billing": {
-      "url": "https://instabox.sh/docs/billing.md",
+      "url": "https://instabox.sh/docs/account/billing.md",
       "read_on": "2026-12-18",
-      "quote": "Runtime: vCPUs and GiB of memory times the seconds it was running; extra starts at $0.05 when an owner or admin has allowed them"
+      "quote": "each paid machine's vCPUs and GiB of memory times the seconds it was `running` (not starting, paused, or stopped) … at \\$0.05, when an owner or admin has allowed extra starts."
     },
     "limits": {
       "url": "https://instabox.sh/docs/account/limits.md",

@@ -11,22 +11,22 @@
     "pricing": {
       "url": "https://checklane.sh/pricing",
       "read_on": "2026-12-18",
-      "quote": "$0.001 per vCPU-minute, billed by the second; 3,000 free minutes a month on 2 vCPUs; top-ups $50 to $5,000, unused paid credit refundable; 64 to 512 concurrent vCPUs set by your largest top-up; 10 GB cache per repository; referral: everyone 3,000, 3 teams 4,000, 5 teams 6,000, 10 teams 10,000, 20 teams 15,000"
+      "quote": "$0.001 per vCPU-minute, billed by the second. 3,000 free minutes a month on 2 vCPUs. … $50 to $5,000 per top-up Unused paid credit is refundable. … 64 to 512 concurrent vCPUs … Everyone 3,000 min 3 teams 4,000 min 5 teams 6,000 min 10 teams 10,000 min 20 teams 15,000 min"
     },
     "billing": {
       "url": "https://checklane.sh/docs/billing",
       "read_on": "2026-12-18",
-      "quote": "Time runs from machine start to shutdown, rounded up to the next second, for every job; auto top-up when credit falls under $5"
+      "quote": "The time runs from when the machine starts to when it shuts down, rounded up to the next second, for every job. … in any amount from $50 to $5,000"
     },
     "concurrency": {
       "url": "https://checklane.sh/docs/runners/concurrency",
       "read_on": "2026-12-18",
-      "quote": "up to 64 vCPUs at the same time; 128 from $500, 256 from $1,000 and 512 for $5,000; a job that doesn't fit waits in the queue"
+      "quote": "Your organization's jobs use up to 64 vCPUs at the same time … 128 from $500, 256 from $1,000 and 512 for $5,000. … More jobs wait. Nothing fails."
     },
     "runners": {
       "url": "https://checklane.sh/docs/runners",
       "read_on": "2026-12-18",
-      "quote": "checklane (default) 4 vCPU 16 GB; checklane-2vcpu 8 GB; checklane-8vcpu 32 GB; checklane-16vcpu 64 GB; each job runs in an isolated Linux x64 VM"
+      "quote": "Label vCPUs Memory Disk checklane default 4 16 GB 160 GB checklane-2vcpu 2 8 GB 80 GB checklane-4vcpu 4 16 GB 160 GB checklane-8vcpu 8 32 GB 220 GB checklane-16vcpu 16 64 GB 480 GB … Each job runs in an isolated Linux x64 VM."
     },
     "image": {
       "url": "https://checklane.sh/docs/runners/image",

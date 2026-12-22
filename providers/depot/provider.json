@@ -11,22 +11,22 @@
     "pricing": {
       "url": "https://depot.dev/pricing",
       "read_on": "2026-12-18",
-      "quote": "Developer $20/month: 2,000 sandbox minutes, 2,000 GitHub Actions minutes, 500 container build minutes, 25 GB of cache, registry and package storage, 1 user; Startup $200/month: 20,000, 20,000, 5,000, 250 GB, unlimited users; SSO $500/month on Startup; storage $0.20 per GB per month"
+      "quote": "Developer $20 per month … Included each month 2,000 sandbox minutes 2,000 GitHub Actions minutes 500 container build minutes 25 GB cache, registry, and package storage … 1 user … Startup Most popular $200 per month … 20,000 sandbox minutes 20,000 GitHub Actions minutes 5,000 container build minutes 250 GB cache, registry, and package storage … Unlimited users"
     },
     "runner-types": {
       "url": "https://depot.dev/docs/github-actions/runner-types",
       "read_on": "2026-12-18",
-      "quote": "Billed minutes equals the minutes multiplier times the elapsed minutes"
+      "quote": "Billed minutes multiples the Minutes multiplier (from the table above) by the Elapsed minutes. … What you pay is the total Billed minutes minus the included minutes of your plan."
     },
     "actions-overview": {
       "url": "https://depot.dev/docs/github-actions/overview",
       "read_on": "2026-12-18",
-      "quote": "Pricing is based on a per-minute basis, tracked per second, with no enforced one-minute minimum; we track builds by the second and bill for whole minutes used at the end of the month"
+      "quote": "We track builds by the second and bill for whole minutes used at the end of the month. No one minute minimum enforced."
     },
     "troubleshooting": {
       "url": "https://depot.dev/docs/github-actions/troubleshooting",
       "read_on": "2026-12-22",
-      "quote": "In the Usage caps section … builds won't start until the next billing period or until you adjust the limit; Depot only bills for the time the job actually runs on a runner instance"
+      "quote": "Usage caps section, review your current GitHub Actions minutes limit. Either remove the limit or increase it to allow builds to continue. … Depot only bills for the time the job actually runs on a runner instance."
     }
   },
   "offerings": [

@@ -11,12 +11,12 @@
     "facts": {
       "url": "https://runners.vitko.inc/.well-known/vitko-runners.json",
       "read_on": "2026-12-22",
-      "quote": "$0.002 per minute for a runner with up to 2 vCPU and 8 GB, billed per second, with 2,000 free minutes a month; free tier concurrency cap 4, max job 30 minutes; funded default 20 concurrent; default monthly spend cap $100; Ubuntu 24.04 x64; private repositories only; GitHub organizations only"
+      "quote": "It costs $0.002 per minute for a runner with up to 2 vCPU and 8 GB, billed per second, with 2,000 free minutes a month … concurrency_cap\": 4, \"free_tier_max_job_minutes\": 30, \"funded_default_concurrency_cap\": 20, \"default_monthly_spend_cap_usd\": 100 … \"repositories\": \"private only\""
     },
     "llms": {
       "url": "https://runners.vitko.inc/llms.txt",
       "read_on": "2026-12-22",
-      "quote": "change runs-on: ubuntu-latest to runs-on: vitko-ubuntu-24.04; billed per second (rounded up to the whole second), no minimum per job"
+      "quote": "You switch by changing one runs-on line to vitko-ubuntu-24.04. … Billed per second (rounded up to the whole second), no minimum per job."
     }
   },
   "offerings": [

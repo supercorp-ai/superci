@@ -9,14 +9,14 @@
   "spend_cap": "superci-counts",
   "sources": {
     "pricing": {
-      "url": "https://runners.io/pricing",
+      "url": "https://www.runners.io/pricing",
       "read_on": "2026-12-22",
-      "quote": "Linux x64 $0.002 (1 vCPU) … $0.064 (32); ARM64 $0.004 (2 vCPU) to $0.022 (16); Windows $0.010 (2 vCPU) to $0.080 (16). No monthly fee. Rounds up to whole minutes, one-minute minimum. 3,000 run-minutes every month. A card is required to start. Up to 6 hours per job; 60 jobs."
+      "quote": "1 vCPU 4 GB memory · 50 GB disk runnersio-1vcpu-ubuntu-2404 Copy the label runnersio-1vcpu-ubuntu-2404 $0.002 … runnersio-32vcpu-ubuntu-2404 Copy the label runnersio-32vcpu-ubuntu-2404 $0.064 … Ours also rounds up to whole minutes, with a one-minute minimum. … 3,000 run-minutes included every month. … Card required: a $5.00 authorisation, released at once and never charged. … 6 hours per job, adjustable."
     },
     "runners": {
-      "url": "https://runners.io/runners",
+      "url": "https://www.runners.io/runners",
       "read_on": "2026-12-22",
-      "quote": "ARM64: 2 vCPU 8 GB $0.004, 4/16 $0.007, 8/32 $0.012, 16/64 $0.022 (75 GB disk); Windows 2025: 2/7 $0.010, 4/15 $0.020, 8/30 $0.040, 16/60 $0.080 (100 GB disk); Ubuntu 24.04, 22.04, 26.04 tabs."
+      "quote": "2 vCPU 8 GB memory · 75 GB disk runnersio-2vcpu-ubuntu-2404-arm Copy the label runnersio-2vcpu-ubuntu-2404-arm $0.004 … 16 vCPU 64 GB memory · 75 GB disk runnersio-16vcpu-ubuntu-2404-arm Copy the label runnersio-16vcpu-ubuntu-2404-arm $0.022 … Windows Server 2025 and 2022, 2 to 16 vCPU"
     }
   },
   "offerings": [

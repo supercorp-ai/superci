@@ -11,12 +11,12 @@
     "pricing": {
       "url": "https://craci.com/pricing",
       "read_on": "2026-12-22",
-      "quote": "Secure plan €1,999 per month for your whole team; 100,000 vCPU-minutes a month included, then €0.002 per vCPU-minute, billed by the second; VM boot isn't billed, no minimum charge; 3 weeks free to start; No card is needed to start; no concurrency limits."
+      "quote": "€1,999 per month for your whole team 100,000 vCPU-minutes a month included Then €0.002 per vCPU-minute … No concurrency limits 3 weeks free to start … No card is needed to start."
     },
     "runner-workflows": {
       "url": "https://docs.craci.com/guides/runner-workflows/",
       "read_on": "2026-12-22",
-      "quote": "runs-on: craci runs the job with 2 compute units (2 vCPU and 6 GiB of memory) on CRACI's Ubuntu 24.04 image when using the built-in default template. To change these resources, add cracicorp/setup@v1."
+      "quote": "runs-on: craci runs the job with 2 compute units (2 vCPU and 6 GiB of memory) on CRACI's Ubuntu 24.04 image when using the built-in default template."
     }
   },
   "offerings": [

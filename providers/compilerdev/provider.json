@@ -11,17 +11,17 @@
     "pricing": {
       "url": "https://compiler.dev/pricing",
       "read_on": "2026-12-22",
-      "quote": "100 free minutes. No charge until they run out. To keep going you add a card and set a monthly spending cap. compiler-2cpu $0.003, compiler-4cpu $0.006, compiler-8cpu $0.012, compiler-16cpu $0.024 a minute; Trial: 100 minutes on the default 8 vCPU runner ($1.20 of credit), Linux, 14 days, one per GitHub organization."
+      "quote": "100 free minutes No charge until they run out. To keep going you add a card and set a monthly spending cap. … compiler-2cpu 2 $0.003 compiler-4cpu 4 $0.006 compiler-8cpu 8 $0.012 compiler-16cpu 16 $0.024 … Trial: 100 minutes on the default 8 vCPU runner ($1.20 of credit), Linux, 14 days, one per GitHub organization."
     },
     "docs": {
       "url": "https://compiler.dev/docs",
       "read_on": "2026-12-22",
-      "quote": "Sizes: compiler-2cpu (2 vCPU, 4 GB), compiler-4cpu (4 vCPU, 16 GB), compiler-8cpu (8 vCPU, 16 GB) and compiler-16cpu (16 vCPU, 32 GB). Eligible: Linux jobs (ubuntu-*). Billing: per started minute, at least one, from the moment the runner receives the job until it finishes; starting the machine is not billed."
+      "quote": "Sizes: compiler-2cpu (2 vCPU, 4 GB, $0.003 per minute), compiler-4cpu (4 vCPU, 16 GB, $0.006), compiler-8cpu (8 vCPU, 16 GB, $0.012) and compiler-16cpu (16 vCPU, 32 GB, $0.024). … Per started minute, at least one, from the moment the runner receives the job until it finishes, the same way as GitHub jobs. Starting the machine is not billed. … The one-line runs-on: compiler-8cpu label works once the GitHub App is installed, but has no automatic fallback: the job waits for a compiler.dev runner"
     },
     "runners": {
       "url": "https://compiler.dev/runners",
       "read_on": "2026-12-22",
-      "quote": "Set a monthly cap. runs-on: compiler-8cpu on its own has no automatic fallback: the job waits for a compiler.dev runner. Fresh VM per job."
+      "quote": "Fresh VM per job Every job starts on a clean machine that is deleted after the job."
     }
   },
   "offerings": [
