@@ -41,11 +41,11 @@ final class JobLogTests: XCTestCase {
     }
 
     func testARunningJobIsReadFromItsFolderAndAnOlderHostsHasNoLog() throws {
-        let json = #"{"name":"j1","cpu":4,"memory_mb":8192,"repo":"acme/app","title":"build","started_ms":1,"steps":"\#(folder.path)/job.steps"}"#
+        let json = #"{"name":"j1","os":"linux","cpu":4,"memory_mb":8192,"repo":"acme/app","title":"build","started_ms":1,"steps":"\#(folder.path)/job.steps"}"#
         let of = try XCTUnwrap(LogOf.running(try JSONDecoder().decode(Job.self, from: Data(json.utf8))))
         XCTAssertEqual(of.title, "build")
         XCTAssertEqual(JobLogFile.steps(of).count, 3)
-        XCTAssertNil(LogOf.running(try JSONDecoder().decode(Job.self, from: Data(#"{"name":"j1","cpu":4,"memory_mb":8192}"#.utf8))))
+        XCTAssertNil(LogOf.running(try JSONDecoder().decode(Job.self, from: Data(#"{"name":"j1","os":"linux","cpu":4,"memory_mb":8192}"#.utf8))))
     }
 
     func testColoursAreTheTerminalsEightAndOtherControlsAreLeftOut() {
