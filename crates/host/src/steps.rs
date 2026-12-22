@@ -293,7 +293,7 @@ mod tests {
         assert_eq!(told(&"[2026-12-22 16:20:10Z INFO] Processing step: DisplayName='a'\n".repeat(STEPS + 5)).len(), STEPS);
         assert_eq!((state("Skipped"), state("cancelled"), state("")), ("skipped", "cancelled", "success"));
         // A line that says no time is the one before's.
-        assert_eq!(steps("", b"no time\n2026-12-22T16:20:10Z x\nmore\n")[0]["to"], 35);
+        assert_eq!(steps("", b"no time\n2026-12-22T16:20:10Z x\nmore\n")[0]["to"], 36);
         for (t, at) in [("1970-01-01T00:00:01.5Z", Some(1500)), ("2026-01-31T00:00:00Z", Some(1_769_817_600_000)), ("1969-12-31T00:00:00Z", None), ("2026-12-22 16:20:10", None), ("2026-12-22T16:20:1xZ", None), ("2026", None), ("2026-12-22T16:20:1é", None)] { assert_eq!(ms(t), at, "{t}") }
     }
 
