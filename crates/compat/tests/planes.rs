@@ -1136,7 +1136,7 @@ fn read_by_each(s: &Scenario, old_cli: &str, new_cli: &str, intended: &BTreeMap<
                     let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
                     match (parsed(&own.0), parsed(&other.0)) {
                         (Some(x), Some(y)) => { leaves(&key, &said_steady(&steady(&x)), &mut a); leaves(&key, &said_steady(&steady(&y)), &mut b) }
-                        _ => { a.insert(key.clone(), Value::String(money_out(&steady_text(&own.0)))); b.insert(key.clone(), Value::String(money_out(&steady_text(&other.0)))); }
+                        _ => { a.insert(key.clone(), Value::String(clock_out(&money_out(&steady_text(&own.0))))); b.insert(key.clone(), Value::String(clock_out(&money_out(&steady_text(&other.0))))); }
                     }
                     // (Its own first: in JSON a value only the other has is no difference.)
                     problems.extend(unlisted(&a, &b, intended, used).into_iter().map(|p| if p.len() > 1500 { format!("{}…", p.chars().take(1500).collect::<String>()) } else { p }));
@@ -1163,11 +1163,30 @@ fn money_out(s: &str) -> String {
     out.split(" ($<money> saved, ").enumerate().map(|(i, p)| if i == 0 { p.to_string() } else { p.split_once(" less)").map_or(p.to_string(), |(_, r)| r.to_string()) }).collect()
 }
 
+/// A CLI's text with a run still going said without its length: each CLI asks at its own moment, a minute apart at
+/// times (4981m and 4982m), so a running line's minutes are said as `<clock>m`.
+fn clock_out(s: &str) -> String {
+    s.split('\n').map(|line| if !line.contains(" running ") { line.to_string() } else {
+        line.split(' ').map(|w| {
+            let digits = w.trim_end_matches('m');
+            if w.ends_with('m') && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) { "<clock>m".to_string() } else { w.to_string() }
+        }).collect::<Vec<_>>().join(" ")
+    }).collect::<Vec<_>>().join("\n")
+}
+
 /// What a CLI printed as JSON, steady: a run still going is as long as the CLI's own clock says when it asks, so its
-/// length is said to the minute (as its text says it).
+/// length is said to the minute (as its text says it), and a running one's not at all (each CLI asks at its own
+/// moment, at times either side of a minute's turn).
 fn said_steady(v: &Value) -> Value {
     match v {
-        Value::Object(m) => Value::Object(m.iter().map(|(k, v)| (k.clone(), match v { Value::Number(n) if k == "duration_ms" => json!(n.as_u64().map(|ms| ms / 60_000 * 60_000)), v => said_steady(v) })).collect()),
+        Value::Object(m) => {
+            let running = m.values().any(|v| v.as_str() == Some("running"));
+            Value::Object(m.iter().map(|(k, v)| (k.clone(), match v {
+                Value::Number(_) if k == "duration_ms" && running => json!("<clock>"),
+                Value::Number(n) if k == "duration_ms" => json!(n.as_u64().map(|ms| ms / 60_000 * 60_000)),
+                v => said_steady(v),
+            })).collect())
+        }
         Value::Array(a) => Value::Array(a.iter().map(said_steady).collect()),
         v => v.clone(),
     }
