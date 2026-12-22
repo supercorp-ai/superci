@@ -259,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_virtualization_is_only_githubs_x64_linux_machines() {
+    fn nested_virtualization_is_where_the_service_says_its_machines_have_it() {
         let github = super::vendor("github").unwrap();
         let m = github.machine(&spec("superci/nested-virt=true"), false, T).unwrap();
         assert_eq!((m.os, m.arch), ("linux", "x64"));
@@ -270,7 +270,11 @@ mod tests {
             assert!(github.machine(&spec(&format!("superci/os={os}")), false, T).is_some(), "{os}");
             assert!(github.machine(&spec(&format!("superci/os={os}/nested-virt=true")), false, T).is_none(), "{os}");
         }
-        for v in super::VENDORS.iter().filter(|v| v.word != "github") { assert!(v.machine(&spec("superci/nested-virt=true"), false, T).is_none(), "{}", v.word) }
+        // Of the other services, only those whose pages say their machines have it. (Asked once the later ones' rows begin.)
+        let at = T + 5 * 86_400_000;
+        let have = |label: &str| super::VENDORS.iter().filter(|v| v.machine(&spec(label), false, at).is_some()).map(|v| v.word).collect::<Vec<_>>();
+        assert_eq!(have("superci/nested-virt=true"), ["github", "boat"]);
+        assert_eq!(have("superci/nested-virt=true/arch=arm64"), Vec::<&str>::new());
     }
 
     #[test]
