@@ -39,7 +39,9 @@
       "cpu": 2,
       "ram_gb": 4,
       "from": "2026-12-22",
-      "source": "ci"
+      "source": "ci",
+      "by_label_only": true,
+      "notes": "Pro and up only (Free starts at instabox-medium): taken only when a label names it."
     },
     {
       "id": "instabox-medium",
