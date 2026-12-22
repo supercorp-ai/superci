@@ -11,6 +11,7 @@ A job's log inside the apps, step by step
 - The Mac app is in the Dock and the app switcher while one of its windows is open, with Edit and Window menus, and in the menu bar alone once it is closed. Its window can be made larger.
 - The Mac app's **Restart** mark beside General has its full width. It was squeezed.
 - Depot's, Bitrise's, Freestyle's, RWX's and Scaleway's dark logos sit on white in the dashboard, where they could not be seen in dark mode.
+- **Six more runner services** SuperCI can send jobs to, each through its own GitHub App: BerryBox, Boat, FlameWill, Jog, Ubicloud and WarpBuild. As before, each stays off until its row is in the order. None of them has run a job for us yet: most ask for a card or prepaid credit first, and their sizes, prices and limits are as their own pages say.
 - `superci runs create` says when a job's `runs-on` reads as a SuperCI label with a machine (`NAME/key=value`) but names none of this CI's labels: the job runs on the default machine, as before, and the note names the CI's labels and the label it likely meant (`myci/provider=cloudflare`). Before, such a job's `provider=` and other keys were left unread without a word.
 
 ## 0.28.0 — 2026-12-22

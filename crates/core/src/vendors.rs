@@ -259,7 +259,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_virtualization_is_only_githubs_x64_linux_machines() {
+    fn nested_virtualization_is_where_the_service_says_its_machines_have_it() {
         let github = super::vendor("github").unwrap();
         let m = github.machine(&spec("superci/nested-virt=true"), false, T).unwrap();
         assert_eq!((m.os, m.arch), ("linux", "x64"));
@@ -270,7 +270,11 @@ mod tests {
             assert!(github.machine(&spec(&format!("superci/os={os}")), false, T).is_some(), "{os}");
             assert!(github.machine(&spec(&format!("superci/os={os}/nested-virt=true")), false, T).is_none(), "{os}");
         }
-        for v in super::VENDORS.iter().filter(|v| v.word != "github") { assert!(v.machine(&spec("superci/nested-virt=true"), false, T).is_none(), "{}", v.word) }
+        // Of the other services, only those whose pages say their machines have it. (Asked once the later ones' rows begin.)
+        let at = T + 5 * 86_400_000;
+        let have = |label: &str| super::VENDORS.iter().filter(|v| v.machine(&spec(label), false, at).is_some()).map(|v| v.word).collect::<Vec<_>>();
+        assert_eq!(have("superci/nested-virt=true"), ["github", "boat"]);
+        assert_eq!(have("superci/nested-virt=true/arch=arm64"), Vec::<&str>::new());
     }
 
     #[test]
@@ -407,7 +411,7 @@ mod tests {
     fn every_vendor_is_whole() {
         assert_eq!(vendor("nobody"), None);
         let words: Vec<&str> = VENDORS.iter().map(|v| v.word).collect();
-        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "flockvm", "getmac", "homemade", "instabox", "latchkey", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling", "vitko"]);
+        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "berrybox", "boat", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "flamewill", "flockvm", "getmac", "homemade", "instabox", "jog", "latchkey", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling", "ubicloud", "vitko", "warpbuild"]);
         // (Each as its rows are once all of them begin: the later providers' rows start after T.)
         let at = T + 5 * 86_400_000;
         for v in VENDORS {

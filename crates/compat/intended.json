@@ -59,7 +59,9 @@
     ],
     "now": [
       "avrea",
+      "berrybox",
       "blacksmith",
+      "boat",
       "buildpulse",
       "celesto",
       "checklane",
@@ -67,12 +69,14 @@
       "coreload",
       "craci",
       "depot",
+      "flamewill",
       "flockvm",
       "getmac",
       "github",
       "groundbox",
       "homemade",
       "instabox",
+      "jog",
       "latchkey",
       "macci",
       "machinedev",
@@ -82,9 +86,11 @@
       "runnersio",
       "sengi",
       "starsling",
-      "vitko"
+      "ubicloud",
+      "vitko",
+      "warpbuild"
     ],
-    "why": "Eighteen runner services added to the registry (providers/), each a row SuperCI can send jobs to once it is put in a queue's order.",
+    "why": "Twenty-four runner services added to the registry (providers/), each a row SuperCI can send jobs to once it is put in a queue's order.",
     "users": "none: a provider is off until its row is put in the order; an order made before lists none of them, so no job moves"
   },
   "* · buildpulse machine*": {
@@ -194,5 +200,41 @@
     "now": "*",
     "why": "vitko added to the registry: its machine for each label, none before.",
     "users": "none: vitko runs a job only once its row is put in a queue's order"
+  },
+  "* · berrybox machine*": {
+    "was": null,
+    "now": "*",
+    "why": "berrybox added to the registry: its machine for each label, none before.",
+    "users": "none: berrybox runs a job only once its row is put in a queue's order"
+  },
+  "* · boat machine*": {
+    "was": null,
+    "now": "*",
+    "why": "boat added to the registry: its machine for each label, none before.",
+    "users": "none: boat runs a job only once its row is put in a queue's order"
+  },
+  "* · flamewill machine*": {
+    "was": null,
+    "now": "*",
+    "why": "flamewill added to the registry: its machine for each label, none before.",
+    "users": "none: flamewill runs a job only once its row is put in a queue's order"
+  },
+  "* · jog machine*": {
+    "was": null,
+    "now": "*",
+    "why": "jog added to the registry: its machine for each label, none before.",
+    "users": "none: jog runs a job only once its row is put in a queue's order"
+  },
+  "* · ubicloud machine*": {
+    "was": null,
+    "now": "*",
+    "why": "ubicloud added to the registry: its machine for each label, none before.",
+    "users": "none: ubicloud runs a job only once its row is put in a queue's order"
+  },
+  "* · warpbuild machine*": {
+    "was": null,
+    "now": "*",
+    "why": "warpbuild added to the registry: its machine for each label, none before.",
+    "users": "none: warpbuild runs a job only once its row is put in a queue's order"
   }
 }
