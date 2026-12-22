@@ -1,0 +1,35 @@
+{
+  "name": "superci",
+  "version": "0.28.0",
+  "description": "Run GitHub Actions and GitLab CI jobs on your own computers, your cloud accounts and runner services. Move a repository's workflows, run them before pushing, and find out why a job did not start.",
+  "author": {
+    "name": "Supercorp",
+    "url": "https://supercorp.ai"
+  },
+  "homepage": "https://superci.dev",
+  "displayName": "SuperCI",
+  "icon": "./assets/logo.png",
+  "documentationUrl": "https://superci.dev/docs",
+  "supportUrl": "https://github.com/supercorp-ai/superci/issues",
+  "privacyPolicyUrl": "https://superci.dev/privacy",
+  "termsOfServiceUrl": "https://superci.dev/terms",
+  "repository": "https://github.com/supercorp-ai/superci",
+  "license": "MIT",
+  "keywords": [
+    "ci",
+    "github-actions",
+    "gitlab-ci",
+    "ci-runner",
+    "self-hosted-runner",
+    "github-runner",
+    "macos-runner",
+    "ci-router",
+    "spot-instances",
+    "aws",
+    "cloudflare",
+    "modal",
+    "workflows",
+    "devops",
+    "ci-cost"
+  ]
+}
