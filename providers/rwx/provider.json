@@ -1,0 +1,54 @@
+{
+  "$schema": "../schema.json",
+  "id": "rwx",
+  "name": "RWX",
+  "type": "cloud",
+  "website": "https://www.rwx.com",
+  "status": "coming",
+  "coming": {
+    "runners": "RWX runs or sandboxes, one per job."
+  },
+  "sources": {
+    "pricing": {
+      "url": "https://www.rwx.com/docs/pricing",
+      "read_on": "2026-12-22",
+      "quote": "General Purpose: 4 GB per vCPU, $0.00007 per vCPU/second. Compute is charged per second with a 1 minute minimum per runner size per run. When spend reaches a limit, RWX blocks new runs and manual retries."
+    },
+    "plans": {
+      "url": "https://www.rwx.com/pricing",
+      "read_on": "2026-12-22",
+      "quote": "Start with $100 free credit."
+    }
+  },
+  "prices": [
+    {
+      "meter": "cpu",
+      "per": "second",
+      "amount": "0.00007",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "General Purpose, 4 GB per vCPU; Compute Optimized (2 GB) $0.000062, Memory Optimized (8 GB) $0.000092."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "minimum_seconds": 60,
+      "basis": "stated",
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "Per second, a minute at least per runner size per run."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "100",
+      "resets": "never",
+      "per": "account",
+      "from": "2026-12-22",
+      "source": "plans",
+      "notes": "Trial credit for eligible new accounts. Whether a card is needed is not said; a version control sign-in verifies the account."
+    }
+  ]
+}
