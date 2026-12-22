@@ -16661,6 +16661,9 @@ mod commands_dashboard_in_browser {
         let (status, to, said) = common::post(&link, "/runners/aws-own", &[]);
         assert!(status == 303 && to.contains("p=routing"), "{status} {}", common::words(&said));
         assert_eq!(setting("AWS_RUNNERS").as_deref(), Some("on"));
+        // Back in the order, at its end, its on-demand machines after its spot ones.
+        let order = serde_json::from_str::<serde_json::Value>(&served.store.0.lock().unwrap()["settings"]).unwrap()["routing"]["order"].as_array().unwrap().iter().map(|p| p["cloud"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(order, ["cloudflare", "aws", "aws-on-demand"]);
         // Its role given the permissions it lacks (a newer version's), and told so; a control plane not known here refused.
         let puts = || served.aws.asked.lock().unwrap().iter().filter(|a| a["asked"].as_str().unwrap_or_default().starts_with("Action=PutRolePolicy")).count();
         let before = puts();
