@@ -98,12 +98,15 @@ fn cache_plane() -> (Served, String) {
     served.connect_github();
     let now = served.now_ms();
     let link = "machine-cache-link-000000000021".to_string();
+    // (The run GitHub has a record of, by a job of it that is over: whether it came from a fork is asked.)
+    let (known, _) = served.github.queue("lint", "ubuntu-latest", now);
+    served.github.cancel(known, now);
     {
         let mut m = served.store.0.lock().unwrap();
         m.insert("aws".into(), json!({ "account_id": "111111111111", "region": "us-east-1", "role_arn": "arn:aws:iam::111111111111:role/superci-testplane0001", "connected": true }).to_string());
         m.insert(format!("cachem:{link}"), json!({ "region": "us-east-1", "arch": "x86_64", "until": u64::MAX / 4, "runner": "a-runner" }).to_string());
         m.insert("runner:a-runner".into(), "5001".into());
-        m.insert("job:5001".into(), json!({ "job_id": 5001, "run_id": 1, "repo": "acme/app", "repo_id": 197814629, "branch": "main", "default_branch": "main", "state": "running", "at_ms": now,
+        m.insert("job:5001".into(), json!({ "job_id": 5001, "run_id": known - 60_000_000_000, "repo": "acme/app", "repo_id": 197814629, "branch": "main", "default_branch": "main", "state": "running", "at_ms": now,
             "installation_id": 42, "cloud": "aws", "seen_in_progress": true, "name": "test" }).to_string());
     }
     (served, link)
@@ -142,7 +145,8 @@ fn index_holds(out: &Outcome, given: &[&str]) {
 /// saved and found; what the dashboard reads and takes out of the cache; a month on, the cache's upkeep.
 fn machine_cache(fault: Fault) -> Outcome {
     let (served, link) = cache_plane();
-    let github = superci_testkit::GitHub::job_token(&json!({ "repository_id": "197814629", "run_id": "1", "ac": json!([{ "Scope": "refs/heads/main", "Permission": 3 }]).to_string(), "exp": 4_102_444_800u64 }));
+    let run = serde_json::from_str::<Value>(&served.store.0.lock().unwrap()["job:5001"]).unwrap()["run_id"].to_string();
+    let github = superci_testkit::GitHub::job_token(&json!({ "repository_id": "197814629", "run_id": run, "ac": json!([{ "Scope": "refs/heads/main", "Permission": 3 }]).to_string(), "exp": 4_102_444_800u64 }));
     served.arm(fault);
     let version = "c".repeat(64);
     let (call, again) = (|what: &str, body: Value| cache_call(&served, &link, what, body), |what: &str, body: Value| cache_call_again(&served, &link, what, body));
