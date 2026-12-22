@@ -27,6 +27,11 @@
       "url": "https://machine.dev/docs/guides/billing/",
       "read_on": "2026-12-22",
       "quote": "Non-paying: 1 concurrent runner, 30 minutes maximum job runtime; Pay-as-you-go, after buying compute: 5, GitHub's 5-day limit; Builder 10, Developer 25, Growth 30, Pro 40, Business 50. Starter credit and promotional grants alone do not count as a purchase. Above the cap, jobs wait up to 15 minutes, then fail."
+    },
+    "signup": {
+      "url": "https://app.machine.dev/signup",
+      "read_on": "2026-12-22",
+      "quote": "$10 free compute when you add a card. Nothing is charged. Work email required."
     }
   },
   "offerings": [
@@ -535,8 +540,11 @@
       "per": "account",
       "on_exceed": "refuse",
       "from": "2026-12-22",
-      "source": "pricing",
-      "notes": "On sign-up, no card. Until compute is bought: one job at a time, 30 minutes each."
+      "source": "signup",
+      "notes": "On sign-up, once a card is added (nothing charged). Until compute is bought: one job at a time, 30 minutes each; a job needs a balance to start.",
+      "requires": [
+        "card"
+      ]
     },
     {
       "kind": "plan_credit",
