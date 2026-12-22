@@ -1654,3 +1654,70 @@ fn a_modal_control_plane_kept_in_one_workspace_is_not_taken_for_another_workspac
         let _ = std::fs::remove_dir_all(&home);
     }
 }
+
+/// The sign-ins kept in `home`'s workspace, changed by `change`.
+fn signs_in(home: &std::path::Path, change: impl FnOnce(&mut serde_json::Value)) {
+    let file = home.join("workspaces/default/sign-ins.json");
+    let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    change(&mut kept);
+    std::fs::write(&file, kept.to_string()).unwrap();
+}
+
+/// Signing out of a further AWS account is refused while its runners are connected; another account, holding none of
+/// the workspace's, is signed out of alone; and a Cloudflare token given for one run is no sign-in to end.
+#[test]
+fn signing_out_of_an_aws_account_is_refused_while_a_further_runner_is_in_it_and_another_is_signed_out_of_alone() {
+    let served = serve(own_aws);
+    with_further_aws(&served, &[("aws-acme", "222222222222")]);
+    let home = signed_in_two_aws(&served);
+    signs_in(&home, |k| {
+        let mut third = k["aws"].clone();
+        (third["account_id"], third["creds"]["access_key_id"]) = ("333333333333".into(), "ASIATHREE".into());
+        k["aws_more"].as_array_mut().unwrap().push(third);
+    });
+    let said = |args: &[&str], envs: &[(&str, &str)]| common::superci_in_time(&home, args, envs, 60);
+    let (ok, text) = said(&["logout", "aws", "--account=222222222222"], &[]);
+    assert!(!ok && text.contains("AWS account 222222222222 is still in use here: its runners (aws-acme) are connected: delete them first (`superci runners delete aws-acme --confirm`)"), "{text}");
+    let (ok, text) = said(&["logout", "aws", "--account=333333333333"], &[]);
+    assert!(ok && text.contains("Signed out of AWS account 333333333333 here"), "{text}");
+    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("workspaces/default/sign-ins.json")).unwrap()).unwrap();
+    assert!(kept["aws"]["account_id"] == "111111111111" && kept["aws_more"].as_array().unwrap().iter().all(|a| a["account_id"] == "222222222222"), "{kept}");
+    // (Given by name for this run: nothing kept here to sign out of.)
+    let (ok, text) = said(&["logout", "cloudflare"], &[("SUPERCI_CLOUDFLARE_TOKEN", "example-token-for-this-run")]);
+    assert!(!ok && text.contains("Not signed in to Cloudflare on this machine."), "{text}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A control plane in a Modal workspace: signing out of that workspace is refused, and so is the AWS account its own
+/// AWS machines start in; another Modal workspace is signed out of alone.
+#[test]
+fn signing_out_where_a_modal_control_plane_runs_or_its_aws_machines_start_is_refused() {
+    let served = serve(own_aws);
+    let home = common::signed_in(&served);
+    signs_in(&home, |k| {
+        k["plane"] = serde_json::json!({ "Modal": { "workspace": "acmeorg", "url": served.url, "plane_id": PLANE, "label": "superci" } });
+        k["modal"] = serde_json::json!({ "token_id": "ak-modal-for-tests", "token_secret": "as-modal-for-tests", "workspace": "acmeorg" });
+        k["modal_more"] = serde_json::json!([{ "token_id": "ak-modal-for-tests-2", "token_secret": "as-modal-for-tests-2", "workspace": "globex" }]);
+    });
+    let said = |args: &[&str]| common::superci_in_time(&home, args, &[], 60);
+    let (ok, text) = said(&["logout", "modal", "--account=acmeorg"]);
+    assert!(!ok && text.contains("Modal workspace acmeorg is still in use here: the control plane (Modal · acmeorg) runs there: move it first"), "{text}");
+    let (ok, text) = said(&["logout", "aws"]);
+    assert!(!ok && text.contains("AWS account 111111111111 is still in use here: its runners (aws) are connected"), "{text}");
+    let (ok, text) = said(&["logout", "modal", "--account=globex"]);
+    assert!(ok && text.contains("Signed out of Modal workspace globex here"), "{text}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// With no control plane kept here, the AWS account in hand is signed out of: nothing of the workspace is there.
+#[test]
+fn with_no_control_plane_here_the_aws_account_in_hand_is_signed_out_of() {
+    let served = serve(own_aws);
+    let home = common::signed_in(&served);
+    signs_in(&home, |k| { k.as_object_mut().unwrap().remove("plane"); });
+    let (ok, text) = common::superci_in_time(&home, &["logout", "aws"], &[], 60);
+    assert!(ok && text.contains("Signed out of AWS account 111111111111 here"), "{text}");
+    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("workspaces/default/sign-ins.json")).unwrap()).unwrap();
+    assert!(kept["aws"].is_null(), "{kept}");
+    let _ = std::fs::remove_dir_all(&home);
+}
