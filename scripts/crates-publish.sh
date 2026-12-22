@@ -59,8 +59,9 @@ if [ "${1:-}" = "--dry-run" ]; then
     cargo update --workspace --offline -q
   fi
   # (Built anew: cargo takes a packed crate built before for this one when their versions are the same, and between two
-  # releases every commit's are. CI's Rust cache brings such builds from other commits.)
-  rm -rf target/debug/.fingerprint/superci-*
+  # releases every commit's are. CI's Rust cache brings such builds from other commits. (Cargo's
+  # records of them are in either folder, by its version.))
+  rm -rf target/debug/.fingerprint/superci-* target/debug/build/superci target/debug/build/superci-*
   cargo package $(for c in $crates; do printf -- '-p %s ' "$c"; done) --allow-dirty
   ls -l target/package/*-"$version".crate
   # (crates.io takes 10 MB a crate.)
