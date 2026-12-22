@@ -58,6 +58,9 @@ if [ "${1:-}" = "--dry-run" ]; then
     sed -i.bak '/^released = /d' crates/compat/Cargo.toml && rm -f crates/compat/Cargo.toml.bak
     cargo update --workspace --offline -q
   fi
+  # (Built anew: cargo takes a packed crate built before for this one when their versions are the same, and between two
+  # releases every commit's are. CI's Rust cache brings such builds from other commits.)
+  rm -rf target/debug/.fingerprint/superci-*
   cargo package $(for c in $crates; do printf -- '-p %s ' "$c"; done) --allow-dirty
   ls -l target/package/*-"$version".crate
   # (crates.io takes 10 MB a crate.)
