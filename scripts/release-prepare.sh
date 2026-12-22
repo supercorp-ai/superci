@@ -31,6 +31,11 @@ for app in apps/linux apps/windows/native; do
 done
 sed -i.bak "s|<Version>$was</Version>|<Version>$version</Version>|" apps/windows/SuperCI.csproj && rm -f apps/windows/SuperCI.csproj.bak
 grep -q "<Version>$version</Version>" apps/windows/SuperCI.csproj || { echo "apps/windows/SuperCI.csproj was not moved to $version." >&2; exit 1; }
+# The plugin for coding agents: Claude Code and Codex offer an update when its version moves.
+for manifest in plugins/superci/.claude-plugin/plugin.json plugins/superci/.codex-plugin/plugin.json; do
+  sed -i.bak "s/^  \"version\": \".*\"/  \"version\": \"$version\"/" "$manifest" && rm -f "$manifest.bak"
+  grep -q "^  \"version\": \"$version\"" "$manifest" || { echo "$manifest was not moved to $version." >&2; exit 1; }
+done
 [ "$(grep -c "\"=$version\"" crates/cli/Cargo.toml)" = 4 ] || { echo "The CLI's pins were not all moved: see crates/cli/Cargo.toml." >&2; exit 1; }
 [ "$(grep -c "\"=$version\"" crates/core/Cargo.toml)" = 2 ] || { echo "Core's pins on superci-providers were not both moved: see crates/core/Cargo.toml." >&2; exit 1; }
 echo "This commit now carries $version ($was before). Next: commit, let Test and Coverage pass, merge into main, then run"
