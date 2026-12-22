@@ -28,6 +28,7 @@ pub mod records;
 pub mod route;
 pub mod route_lines;
 pub mod runner_service;
+pub mod sandboxes;
 pub mod secrets;
 pub mod settings;
 pub mod vendors;

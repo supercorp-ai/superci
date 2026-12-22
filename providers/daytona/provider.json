@@ -4,20 +4,16 @@
   "name": "Daytona",
   "type": "cloud",
   "website": "https://www.daytona.io",
-  "status": "coming",
-  "coming": {
-    "runners": "Daytona sandboxes (VM class), one per job."
-  },
   "sources": {
     "pricing": {
       "url": "https://www.daytona.io/pricing",
       "read_on": "2026-12-22",
-      "quote": "$200 in free compute included. Sign up for a free trial - no credit card required. vCPU $0.0504/h, Memory GiB $0.0162/h, Storage GiB $0.000108/h. All billing is calculated per second."
+      "quote": "vCPU $0.0504/h Memory GiB $0.0162/h Storage GiB $0.000108/h … $200 in free compute included. … All billing is calculated per second. … Sign up for a free trial - no credit card required"
     },
     "limits": {
       "url": "https://www.daytona.io/docs/en/limits",
       "read_on": "2026-12-22",
-      "quote": "Tier 1 (Email verified): 10 vCPU, 10 GiB memory, 30 GiB storage across the organization."
+      "quote": "Tier 1 10 / 10GiB / 30GiB Email verified"
     }
   },
   "prices": [
