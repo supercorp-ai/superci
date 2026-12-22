@@ -10,18 +10,18 @@
   "sources": {
     "runners": {
       "url": "https://docs.berrybox.io/docs/ci-runners",
-      "read_on": "2026-12-18",
-      "quote": "Balanced 2 vCPU 8 GiB $0.002, 4 vCPU $0.004, 8 vCPU $0.008, 16 vCPU $0.016 a minute; memory optimized from $0.003/minute for 2 vCPU / 16 GiB, scaling proportionally"
+      "read_on": "2026-12-22",
+      "quote": "starting at $0.003/minute for 2 vCPU / 16 GiB, scaling proportionally"
     },
     "billing": {
       "url": "https://docs.berrybox.io/docs/teams-and-billing/billing",
-      "read_on": "2026-12-18",
-      "quote": "Prepaid, at least $20; no minimum duration and no rounding to a full minute; not charged for queue time, machine startup, skipped jobs or platform failures; Build $100 / month with $100 credit"
+      "read_on": "2026-12-22",
+      "quote": "Add at least $20 through Stripe Checkout, then use the balance for CI. … Balanced 2 vCPU / 8 GiB starts at $0.002 per minute. … no minimum duration and no rounding to a full minute"
     },
     "caching": {
       "url": "https://docs.berrybox.io/docs/ci-runners/caching",
-      "read_on": "2026-12-18",
-      "quote": "Included storage: none (pay as you go), 100 GB (Build); above it $0.10 per GB-month"
+      "read_on": "2026-12-22",
+      "quote": "Included storage None 100 GB Storage above included $0.10 per GB-month"
     },
     "github": {
       "url": "https://docs.berrybox.io/docs/teams-and-billing/github",

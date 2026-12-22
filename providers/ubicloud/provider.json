@@ -10,8 +10,8 @@
   "sources": {
     "pricing": {
       "url": "https://www.ubicloud.com/docs/about/pricing",
-      "read_on": "2026-12-18",
-      "quote": "Every account gets a $2.5/month credit that's equivalent to 1,250 minutes of Ubicloud runner time; 30 GB of free cache storage per repository, rising to 100 GB per repository when premium runners are enabled; $1.00 per 25 GB/month per repository"
+      "read_on": "2026-12-22",
+      "quote": "Every account gets a $2.5/month credit that's equivalent to 1,250 minutes of Ubicloud runner time. … We calculate resource consumption at per minute granularity and bill monthly."
     },
     "runner-types": {
       "url": "https://www.ubicloud.com/docs/github-actions-integration/runner-types",

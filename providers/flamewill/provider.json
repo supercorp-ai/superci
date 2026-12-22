@@ -10,13 +10,12 @@
   "sources": {
     "pricing": {
       "url": "https://flamewill.com/pricing.md",
-      "read_on": "2026-12-18",
-      "quote": "From $0.0009 a minute; prepaid from $10, credit never expires; setup at most 2 minutes billed, waiting never; each repository's first 25 GB of cache free, above it $0.25 a GB a month from 9 December 2026; storage $0.50 a GB a month"
+      "read_on": "2026-12-18"
     },
     "terms": {
       "url": "https://flamewill.com/terms/",
-      "read_on": "2026-12-18",
-      "quote": "At least one minute for a job whose own steps ran; nothing for an attempt that failed because of our infrastructure; credit at least $10 and at most $1000 at a time, not refundable"
+      "read_on": "2026-12-22",
+      "quote": "At least one minute for a job whose own steps ran; nothing for a job none of whose own steps ran, and nothing for an attempt that failed because of our infrastructure … at least $10 and at most $1000 at a time"
     },
     "docs": {
       "url": "https://flamewill.com/docs/",

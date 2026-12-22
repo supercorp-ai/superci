@@ -10,8 +10,8 @@
   "sources": {
     "pricing": {
       "url": "https://www.warpbuild.com/pricing",
-      "read_on": "2026-12-18",
-      "quote": "Cache storage $0.20 per GB-month; cache write / restore $0.0001 per operation; snapshot restore $0.04 per job; Warp Drive and Persistent Runner storage $0.50 per GB-month; SAML SSO $250/month; data residency $250/month; audit logs $400/month; BYOC: cache and snapshots free"
+      "read_on": "2026-12-22",
+      "quote": "CI runners are billed on a per-minute basis"
     },
     "runners": {
       "url": "https://www.warpbuild.com/docs/ci/cloud-runners",
@@ -19,8 +19,8 @@
     },
     "start": {
       "url": "https://www.warpbuild.com/start",
-      "read_on": "2026-12-18",
-      "quote": "Enter promo code START50 under Settings > Billing for $50 in free credits. No credit card is needed."
+      "read_on": "2026-12-22",
+      "quote": "Enter promo code START50 under Settings > Billing for $50 in free credits."
     },
     "quick-start": {
       "url": "https://www.warpbuild.com/docs/ci/quick-start",

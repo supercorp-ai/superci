@@ -10,8 +10,8 @@
   "sources": {
     "pricing": {
       "url": "https://usejog.com/docs/pricing/",
-      "read_on": "2026-12-18",
-      "quote": "jog 2 vCPU 8 GB $0.0012 a minute up to jog-32vcpu $0.0176; Jog Max at twice Jog's price; 5,000 free minutes a month while you have credits; billed by the second; cache $0.04 per GB-month above 100 GB"
+      "read_on": "2026-12-22",
+      "quote": "5,000 free minutes a month while you have credits, used first (2 vCPU; 4 vCPU 2×, 8 4×, 16 8×, 32 16×). … $0.04 per GB-month above 100 GB"
     },
     "runners": {
       "url": "https://usejog.com/docs/runners/",
