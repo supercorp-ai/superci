@@ -1,0 +1,15 @@
+{
+  "name": "superci",
+  "description": "SuperCI's plugin for coding agents.",
+  "owner": {
+    "name": "Supercorp",
+    "url": "https://supercorp.ai"
+  },
+  "plugins": [
+    {
+      "name": "superci",
+      "source": "./plugins/superci",
+      "description": "Run GitHub Actions and GitLab CI jobs on your own computers, your cloud accounts and runner services. Move a repository's workflows, run them before pushing, and find out why a job did not start."
+    }
+  ]
+}
