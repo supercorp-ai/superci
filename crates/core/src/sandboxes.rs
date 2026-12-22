@@ -1,0 +1,573 @@
+//! Jobs in sandbox providers' machines (Daytona, E2B, Freestyle, Tensorlake): one machine per job, made over the
+//! provider's HTTP API with a time it ends by whatever happens, GitHub's runner started in it, and the machine deleted
+//! when the job is over. Each provider's part is what it calls a machine and how a command runs there; the rest is one
+//! path. The key is the caller's to hold and give: nothing here keeps it, and no error says it.
+use crate::io::{Http, Request, Response, Result, Timer, Work};
+use crate::spec::{Capacity, Size};
+use base64::Engine;
+use serde_json::{json, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sandboxes { Daytona, E2b, Freestyle, Tensorlake }
+
+/// The machine a job asks for, and what starts its runner there (`start_script`).
+#[derive(Clone, Debug)]
+pub struct Ask { pub name: String, pub minutes: u32, pub cpu: u32, pub ram_gb: u32, pub disk_gb: u32, pub script: String }
+
+/// A machine as its provider has it: its id, and the runner's name it was made for, where the provider keeps one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Machine { pub id: String, pub name: Option<String> }
+
+/// The ones reached with a key of theirs, kept in the control plane. (Tensorlake can trust the control plane's own
+/// signed tokens instead: not one of these.)
+pub const KEYED: [Sandboxes; 3] = [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle];
+
+/// The template E2B's machines start from, made once in the team's account (`e2b_template`).
+pub const E2B_TEMPLATE: &str = "superci-runner";
+/// How long a machine may take to run before it is given up (seconds, asked once each).
+const STARTS_WITHIN: u32 = 60;
+/// Daytona's own Linux VMs (their size is the snapshot's), least first: CPUs, GiB of memory, GiB of disk.
+const DAYTONA: &[(&str, u32, u32, u32)] = &[("daytona-vm-medium", 2, 4, 8), ("daytona-vm-large", 4, 8, 10)];
+/// Freestyle's own Ubuntu 24.04 machines, as Daytona's.
+const FREESTYLE: &[(&str, u32, u32, u32)] = &[("freestyle/ubuntu-sm", 2, 4, 16), ("freestyle/ubuntu", 4, 8, 32), ("freestyle/ubuntu-lg", 8, 16, 64), ("freestyle/ubuntu-xl", 16, 32, 128), ("freestyle/ubuntu-2xl", 32, 64, 128)];
+
+/// The least of a provider's own machines that is what a job asks for.
+fn least(of: &[(&'static str, u32, u32, u32)], a: &Ask) -> Result<&'static str> {
+    of.iter().find(|(_, cpu, ram, disk)| *cpu >= a.cpu && *ram >= a.ram_gb && *disk >= a.disk_gb).map(|m| m.0)
+        .ok_or_else(|| format!("no machine of {} CPU, {} GB memory and {} GB disk", a.cpu, a.ram_gb, a.disk_gb))
+}
+
+/// What a machine runs for a job: GitHub's runner fetched (its newest release) and started with the job's
+/// configuration, as a user with sudo. It is written to a file only its user reads, which it deletes as it starts.
+/// A failing runner says why and fails its job before any step; a queue with rules' asks first whether the job it was
+/// given may run there (as on every other machine: see `aws::check_hook`). GitLab's jobs run in none.
+pub fn start_script(of: Sandboxes, work: &Work, size: Size) -> Result<String> {
+    let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+    let (jit, hook) = match work {
+        Work::GitHub { jit, check: None } => (jit, None),
+        Work::GitHub { jit, check: Some(link) } => (jit, Some(crate::aws::check_hook(link)?)),
+        Work::Fail { jit, why } => (jit, Some(b64(&format!("#!/bin/bash\necho {} | base64 -d\nexit 1\n", quoted(why))))),
+        Work::GitLab { .. } => return Err(format!("{} runs no GitLab jobs yet", of.name())),
+    };
+    // (Written where the job's own steps cannot change it: it is root's.)
+    let (write, with) = match hook {
+        Some(h) => (format!("echo {h} | base64 -d | $sudo tee /opt/superci-hook.sh >/dev/null\n$sudo chmod 755 /opt/superci-hook.sh\n"), "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/superci-hook.sh "),
+        None => (String::new(), ""),
+    };
+    let info = b64(&format!("root=/home/runner\nmachine='{}, {} CPU, {} GB'\n{}", of.name(), size.cpu, size.ram_gb, crate::github::SETUP_INFO));
+    Ok(format!(r#"#!/bin/bash
+rm -f "$0"
+set -e
+sudo=$([ "$(id -u)" = 0 ] || echo "sudo -n")
+command -v sudo >/dev/null && command -v curl >/dev/null || {{ $sudo apt-get update && $sudo apt-get install -y sudo curl ca-certificates; }} >/dev/null 2>&1
+[ ! -c /dev/kvm ] || $sudo chmod 666 /dev/kvm || :
+id runner >/dev/null 2>&1 || $sudo useradd -m -s /bin/bash runner
+echo 'runner ALL=(ALL) NOPASSWD:ALL' | $sudo tee /etc/sudoers.d/superci-runner >/dev/null
+! getent group docker >/dev/null || $sudo usermod -aG docker runner
+v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p')
+arch=$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64)
+curl -fsSL "https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-$arch-$v.tar.gz" | $sudo tar -xz -C /home/runner
+$sudo chown -R runner:runner /home/runner
+$sudo /home/runner/bin/installdependencies.sh >/dev/null 2>&1
+{write}echo {info} | base64 -d | sudo -n -u runner bash || :
+exec sudo -n -H -u runner env LANG=C.UTF-8 {with}/home/runner/run.sh --jitconfig {jit}
+"#, jit = quoted(jit)))
+}
+
+/// A shell's word for `s`.
+fn quoted(s: &str) -> String { format!("'{}'", s.replace('\'', r"'\''")) }
+
+/// The command that starts `script` and is over at once: what it starts goes on by itself (a provider's command ends
+/// with its call, or after minutes).
+fn detached(script: &str) -> String {
+    let b = base64::engine::general_purpose::STANDARD.encode(script);
+    format!("umask 077; f=$(mktemp /tmp/superci.XXXXXX) && echo {b} | base64 -d > $f && (setsid nohup bash $f > /tmp/superci.log 2>&1 < /dev/null &)")
+}
+
+fn encoded(s: &str) -> String { url::form_urlencoded::byte_serialize(s.as_bytes()).collect() }
+
+/// `s` as part of an address: what a provider answered goes into the next call's, so only an id's own characters.
+fn id_of(v: &Value) -> Result<String> {
+    v.as_str().filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).map(str::to_string).ok_or_else(|| "its answer names no machine".into())
+}
+
+impl Sandboxes {
+    /// One jobs run at, by its word.
+    pub fn of(word: &str) -> Option<Sandboxes> { KEYED.into_iter().find(|s| s.word() == word) }
+
+    /// The secret its key is kept in.
+    pub fn secret(self) -> String { format!("SANDBOX_KEY_{}", self.word().to_uppercase()) }
+
+    /// What its machines can be, on its largest plan (a smaller plan's account refuses the larger ones, and the job goes
+    /// on down the order): Ubuntu 24.04 with less on it than GitHub's runner image.
+    /// On its largest plan: see `capacity_on`.
+    pub fn capacity(self) -> Capacity {
+        let (max_cpu, max_ram_gb, max_disk_gb, std_disk_gb) = match self {
+            Sandboxes::Daytona => (4, 8, 10, 8),
+            Sandboxes::E2b => (8, 8, 10, 10),
+            Sandboxes::Freestyle => (32, 64, 128, 16),
+            Sandboxes::Tensorlake => (8, 16, 10, 10),
+        };
+        Capacity { max_cpu, max_ram_gb, max_disk_gb, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: false,
+            std_cpu: 2, std_ram_gb: 4, std_disk_gb, ram_per_cpu: 2, min_ram_per_cpu: 0, gpus: vec![], scratch: false, nested_virt: false }
+    }
+
+    /// What it runs on `plan` (none said: its first): Freestyle's machines grow with its plan.
+    pub fn capacity_on(self, plan: Option<&str>) -> Capacity {
+        let mut c = self.capacity();
+        if self == Sandboxes::Freestyle && plan != Some("pro") {
+            (c.max_cpu, c.max_ram_gb, c.max_disk_gb) = if plan == Some("hobby") { (8, 16, 64) } else { (4, 8, 32) };
+        }
+        c
+    }
+
+    /// The machine it starts for a job of `size`: of a provider with machines of set sizes, the least that has it.
+    pub fn sized(self, size: Size) -> Size {
+        let of = match self { Sandboxes::Daytona => DAYTONA, Sandboxes::Freestyle => FREESTYLE, _ => &[] };
+        of.iter().find(|(_, cpu, ram, disk)| *cpu >= size.cpu && *ram >= size.ram_gb && *disk >= size.disk_gb).map_or(size, |(_, cpu, ram, disk)| Size { cpu: *cpu, ram_gb: *ram, disk_gb: *disk, gpu: None })
+    }
+
+    /// The longest it lets a machine live, in minutes, on `plan` (none said: its first): E2B an hour, a day on Pro.
+    pub fn longest_minutes(self, plan: Option<&str>) -> u32 { if self == Sandboxes::E2b && plan != Some("pro") { 60 } else { 24 * 60 } }
+
+    /// How many jobs run there at once unless set otherwise: what its first plan runs (Daytona's 10 vCPU: 5 machines).
+    pub fn at_once(self) -> u32 { if self == Sandboxes::Daytona { 5 } else { 10 } }
+
+    pub fn word(self) -> &'static str { match self { Sandboxes::Daytona => "daytona", Sandboxes::E2b => "e2b", Sandboxes::Freestyle => "freestyle", Sandboxes::Tensorlake => "tensorlake" } }
+
+    pub fn name(self) -> &'static str { match self { Sandboxes::Daytona => "Daytona", Sandboxes::E2b => "E2B", Sandboxes::Freestyle => "Freestyle", Sandboxes::Tensorlake => "Tensorlake" } }
+
+    /// Where its machines are: all of them, or one.
+    fn at(self, id: Option<&str>) -> String {
+        let all = match self {
+            Sandboxes::Daytona => "https://app.daytona.io/api/sandbox",
+            Sandboxes::E2b => "https://api.e2b.app/sandboxes",
+            Sandboxes::Freestyle => "https://api.freestyle.sh/v5/vms",
+            Sandboxes::Tensorlake => "https://api.tensorlake.ai/sandboxes",
+        };
+        id.map_or(all.to_string(), |i| format!("{all}/{i}"))
+    }
+
+    fn request(self, method: &str, url: &str, key: &str, body: Option<Value>) -> Request {
+        let r = Request::new(method, url);
+        let r = if self == Sandboxes::E2b { r.with_header("x-api-key", key) } else { r.with_header("authorization", &format!("Bearer {key}")) };
+        match body { Some(b) => r.with_header("content-type", "application/json").with_body(b.to_string()), None => r }
+    }
+
+    /// Its answer, or what it refused, in its words (never with the key it was asked with).
+    async fn call(self, http: &dyn Http, r: Request, key: &str) -> Result<Response> { self.answered(http.send(r).await, key) }
+
+    fn answered(self, a: Result<Response>, key: &str) -> Result<Response> {
+        let a = a.map_err(|e| format!("{}: {}", self.name(), e.replace(key, "…")))?;
+        if a.status < 300 { return Ok(a) }
+        let said = serde_json::from_slice::<Value>(&a.body).ok().and_then(|v| ["message", "error", "detail"].iter().find_map(|k| v[k].as_str().or_else(|| v[k]["message"].as_str()).map(str::to_string)))
+            .unwrap_or_else(|| a.body_text());
+        Err(format!("{}: {} {}", self.name(), a.status, said.replace(key, "…").chars().take(300).collect::<String>()))
+    }
+
+    async fn ask(self, http: &dyn Http, method: &str, url: &str, key: &str, body: Option<Value>) -> Result<Value> {
+        let a = self.call(http, self.request(method, url, key, body), key).await?;
+        serde_json::from_slice(&a.body).map_err(|e| format!("{}: {e}", self.name()))
+    }
+
+    /// The machine a job asks for, as the provider is asked for it: where, and with what.
+    fn made(self, a: &Ask) -> Result<(String, Value)> {
+        let seconds = a.minutes * 60;
+        Ok(match self {
+            // (Never stopped for being idle, as a job is quiet to Daytona; deleted when stopped, and by its time.)
+            Sandboxes::Daytona => (self.at(None), json!({ "name": a.name, "snapshot": least(DAYTONA, a)?, "labels": { "superci": a.name }, "autoStopInterval": 0, "autoDeleteInterval": 0, "ttlMinutes": a.minutes })),
+            Sandboxes::E2b => ("https://api.e2b.app/v2/sandboxes".into(), json!({ "templateID": E2B_TEMPLATE, "timeout": seconds, "cpuCount": a.cpu, "memoryMB": a.ram_gb * 1024, "metadata": { "superci": a.name } })),
+            // (A machine there reaches nothing it is not allowed to: here the internet, as a job's elsewhere.)
+            Sandboxes::Freestyle => (self.at(None), json!({ "displayName": a.name, "snapshotId": least(FREESTYLE, a)?, "metadata": { "superci": a.name }, "ttlSeconds": seconds, "idleTimeoutSeconds": -1, "autoDeleteSeconds": 0,
+                "firewall": { "rules": [{ "action": "allow", "source": {}, "destination": { "public": true } }] } })),
+            // (Without a name it ends at its time; one with a name would be kept, asleep. The time counts from the
+            // last call to it, which is the one that starts the runner.)
+            Sandboxes::Tensorlake => (self.at(None), json!({ "image": "tensorlake/ubuntu-systemd:24.04", "resources": { "cpus": a.cpu, "memory_mb": a.ram_gb * 1024, "disk_mb": a.disk_gb * 1024 }, "timeout_secs": seconds })),
+        })
+    }
+
+    /// Its id in an answer about it.
+    fn id(self, v: &Value) -> Result<String> {
+        id_of(&v[match self { Sandboxes::E2b => "sandboxID", Sandboxes::Tensorlake => "sandbox_id", _ => "id" }]).map_err(|e| format!("{}: {e}", self.name()))
+    }
+
+    /// Whether it runs, by an answer about it: yes, not yet, or never (it failed).
+    fn runs(self, v: &Value) -> Result<bool> {
+        let state = v["state"].as_str().or_else(|| v["status"].as_str()).unwrap_or("running");
+        match state {
+            "started" | "running" => Ok(true),
+            "error" | "build_failed" | "destroyed" | "destroying" | "terminated" | "failed" | "stopped" => Err(format!("{}: the machine did not start ({state}{})", self.name(), v["errorReason"].as_str().map(|r| format!(": {r}")).unwrap_or_default())),
+            _ => Ok(false),
+        }
+    }
+
+    /// Runs `command` in a machine; over when the command is.
+    async fn run(self, http: &dyn Http, key: &str, made: &Value, id: &str, command: &str) -> Result<()> {
+        let failed = |code: i64, said: &str| Err(format!("{}: the runner did not start (exit {code}) {}", self.name(), said.chars().take(300).collect::<String>().trim()));
+        match self {
+            Sandboxes::Daytona => {
+                let base = made["toolboxProxyUrl"].as_str().filter(|u| u.starts_with("https://")).unwrap_or("https://proxy.app.daytona.io/toolbox").trim_end_matches('/');
+                // (Without a shell of its own around it, as its commands have none.)
+                let v = self.ask(http, "POST", &format!("{base}/{id}/process/execute"), key, Some(json!({ "command": format!("bash -c {}", quoted(command)), "timeout": 60 }))).await?;
+                match v["exitCode"].as_i64().unwrap_or(0) { 0 => Ok(()), c => failed(c, v["result"].as_str().unwrap_or_default()) }
+            }
+            Sandboxes::Freestyle => {
+                let v = self.ask(http, "POST", &format!("{}/exec-await", self.at(Some(id))), key, Some(json!({ "command": command, "timeoutMs": 60_000 }))).await?;
+                match v["statusCode"].as_i64().unwrap_or(0) { 0 => Ok(()), c => failed(c, v["stderr"].as_str().unwrap_or_default()) }
+            }
+            // (Tensorlake answers once the command has begun; it is not waited for.)
+            Sandboxes::Tensorlake => {
+                let base = made["ingress_endpoint"].as_str().filter(|u| u.starts_with("https://")).map_or(format!("https://{id}.sandbox.tensorlake.ai"), |u| u.trim_end_matches('/').to_string());
+                self.ask(http, "POST", &format!("{base}/api/v1/processes"), key, Some(json!({ "command": "bash", "args": ["-c", command] }))).await.map(|_| ())
+            }
+            Sandboxes::E2b => {
+                let domain = made["domain"].as_str().unwrap_or("e2b.app");
+                let body = framed(&json!({ "process": { "cmd": "/bin/bash", "args": ["-c", command] }, "stdin": false }));
+                let mut r = Request::new("POST", &format!("https://49983-{id}.{domain}/process.Process/Start")).with_header("content-type", "application/connect+json").with_header("connect-protocol-version", "1")
+                    .with_header("authorization", &format!("Basic {}", base64::engine::general_purpose::STANDARD.encode("root:"))).with_body(body);
+                if let Some(t) = made["envdAccessToken"].as_str() { r = r.with_header("x-access-token", t) }
+                let a = self.call(http, r, key).await?;
+                match ended(&a.body)? { (0, _) => Ok(()), (c, said) => failed(c, &said) }
+            }
+        }
+    }
+
+    /// Starts a job's machine and its runner; its id. A machine whose runner could not be started is deleted.
+    pub async fn start(self, http: &dyn Http, key: &str, a: &Ask, timer: &dyn Timer) -> Result<String> {
+        let (url, body) = self.made(a).map_err(|e| format!("{}: {e}", self.name()))?;
+        let mut made = self.ask(http, "POST", &url, key, Some(body)).await?;
+        let id = self.id(&made)?;
+        let started = async {
+            let mut asked = 0;
+            while !self.runs(&made)? {
+                if asked == STARTS_WITHIN { return Err(format!("{}: the machine did not start in {STARTS_WITHIN} seconds", self.name())) }
+                asked += 1;
+                timer.pause(1000).await;
+                made = self.ask(http, "GET", &self.at(Some(&id)), key, None).await?;
+            }
+            self.run(http, key, &made, &id, &detached(&a.script)).await
+        }.await;
+        match started {
+            Ok(()) => Ok(id),
+            Err(e) => match self.stop(http, key, &id).await { Ok(()) => Err(e), Err(left) => Err(format!("{e}; and it is still there: {left}")) },
+        }
+    }
+
+    /// Deletes a machine; one already gone is as asked.
+    pub async fn stop(self, http: &dyn Http, key: &str, id: &str) -> Result<()> {
+        let id = id_of(&id.into())?;
+        let a = http.send(self.request("DELETE", &self.at(Some(&id)), key, None)).await;
+        if a.as_ref().is_ok_and(|a| a.status == 404) { return Ok(()) }
+        self.answered(a, key).map(|_| ())
+    }
+
+    /// The machines SuperCI made there, whichever of its runners they are for. (Tensorlake keeps no mark on a machine
+    /// without a name: every one in the project, with none.)
+    pub async fn machines(self, http: &dyn Http, key: &str) -> Result<Vec<Machine>> {
+        let (mut found, mut next) = (vec![], None::<String>);
+        // (A hundred pages: more than any account's machines at once, and an end if a provider's pages have none.)
+        for _ in 0..100 {
+            let at = |base: &str, q: &str| format!("{base}?{q}{}", next.as_ref().map(|n| format!("&{}={}", match self { Sandboxes::E2b => "nextToken", Sandboxes::Freestyle => "offset", _ => "cursor" }, encoded(n))).unwrap_or_default());
+            let url = match self { Sandboxes::E2b => at("https://api.e2b.app/v2/sandboxes", "limit=100"), _ => at(&self.at(None), "limit=100") };
+            let a = self.call(http, self.request("GET", &url, key, None), key).await?;
+            let v: Value = serde_json::from_slice(&a.body).map_err(|e| format!("{}: {e}", self.name()))?;
+            let rows = match self { Sandboxes::Daytona => &v["items"], Sandboxes::E2b => &v, Sandboxes::Freestyle => &v["vms"], Sandboxes::Tensorlake => &v["sandboxes"] }.as_array().cloned().unwrap_or_default();
+            for r in &rows {
+                let name = match self { Sandboxes::Daytona => &r["labels"], _ => &r["metadata"] }["superci"].as_str().map(str::to_string);
+                if name.is_some() || self == Sandboxes::Tensorlake { found.push(Machine { id: self.id(r)?, name }) }
+            }
+            next = match self {
+                Sandboxes::Daytona => v["nextCursor"].as_str().map(str::to_string),
+                Sandboxes::E2b => a.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("x-next-token")).map(|(_, t)| t.clone()),
+                Sandboxes::Freestyle => (rows.len() == 100).then(|| (next.as_ref().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0) + 100).to_string()),
+                Sandboxes::Tensorlake => v["next_cursor"].as_str().or_else(|| v["cursor"].as_str()).map(str::to_string),
+            }.filter(|n| !n.is_empty());
+            if next.is_none() { break }
+        }
+        Ok(found)
+    }
+}
+
+/// A message as E2B's machines take one (Connect's framing: a byte of flags, four of length, the message).
+fn framed(v: &Value) -> Vec<u8> {
+    let b = v.to_string().into_bytes();
+    [&[0][..], &(b.len() as u32).to_be_bytes(), &b].concat()
+}
+
+/// How a command E2B ran ended: its exit code and what it said, from the messages of its answer. The last message (its
+/// flag 2) has the error of a call that failed, though the answer's status says it did not.
+fn ended(body: &[u8]) -> Result<(i64, String)> {
+    let (mut rest, mut said, mut code) = (body, String::new(), None);
+    while let Some((head, after)) = rest.split_first_chunk::<5>() {
+        let n = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
+        let Some(message) = after.get(..n) else { break };
+        rest = &after[n..];
+        let v: Value = serde_json::from_slice(message).map_err(|e| format!("E2B: {e}"))?;
+        if let Some(e) = v["error"]["message"].as_str().or_else(|| v["error"]["code"].as_str()) { return Err(format!("E2B: {e}")) }
+        for stream in ["stdout", "stderr"] {
+            if let Some(d) = v["event"]["data"][stream].as_str().and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok()) { said += &String::from_utf8_lossy(&d) }
+        }
+        // (An exit code of 0 is left out, as Protobuf's JSON leaves out every zero.)
+        if v["event"]["end"].is_object() { code = Some(v["event"]["end"]["exitCode"].as_i64().unwrap_or(0)) }
+    }
+    code.map(|c| (c, said)).ok_or_else(|| "E2B: the command's end was not said".into())
+}
+
+/// Makes the template E2B's machines start from in the team's account (Ubuntu 24.04 with what the runner's start
+/// needs, sizes up to `cpu` and `ram_gb`): asked once, and again to make it anew. Its build goes on there; the ids to ask
+/// about it with (`e2b_template_ready`).
+pub async fn e2b_template(http: &dyn Http, key: &str, cpu: u32, ram_gb: u32) -> Result<(String, String)> {
+    let e2b = Sandboxes::E2b;
+    let v = e2b.ask(http, "POST", "https://api.e2b.app/v3/templates", key, Some(json!({ "name": E2B_TEMPLATE, "cpuCount": 2, "maxCpuCount": cpu, "memoryMB": 4096, "maxMemoryMB": ram_gb * 1024 }))).await?;
+    let (template, build) = (id_of(&v["templateID"])?, id_of(&v["buildID"])?);
+    let install = "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl sudo git jq xz-utils zstd zip unzip wget build-essential pkg-config docker.io docker-buildx";
+    let r = e2b.request("POST", &format!("https://api.e2b.app/v2/templates/{template}/builds/{build}"), key, Some(json!({ "fromImage": "ubuntu:24.04", "steps": [{ "type": "RUN", "args": [install, "root"] }] })));
+    e2b.call(http, r, key).await?;
+    Ok((template, build))
+}
+
+/// Whether the template's build is done: not yet, or why it failed.
+pub async fn e2b_template_ready(http: &dyn Http, key: &str, template: &str, build: &str) -> Result<bool> {
+    let v = Sandboxes::E2b.ask(http, "GET", &format!("https://api.e2b.app/templates/{template}/builds/{build}/status"), key, None).await?;
+    match v["status"].as_str() {
+        Some("ready") => Ok(true),
+        Some("error") => Err(format!("E2B: the template was not made: {}", v["reason"]["message"].as_str().unwrap_or("no reason given"))),
+        _ => Ok(false),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    /// A provider that gives these answers in turn, and keeps what it was asked. (Their shapes are from each provider's
+    /// own API description, read 2026-12-22; not yet recorded from a real account.)
+    struct Provider { answers: RefCell<Vec<Result<Response>>>, asked: RefCell<Vec<Request>> }
+    #[async_trait::async_trait(?Send)]
+    impl Http for Provider {
+        async fn send(&self, r: Request) -> Result<Response> { self.asked.borrow_mut().push(r); self.answers.borrow_mut().remove(0) }
+    }
+    fn provider(answers: Vec<Result<Response>>) -> Provider { Provider { answers: answers.into(), asked: RefCell::default() } }
+    fn ok(v: Value) -> Result<Response> { Ok(Response::json(&v)) }
+    fn refused(status: u16, said: &str) -> Result<Response> { Ok(Response::new(status, "application/json", said.to_string())) }
+    impl Provider {
+        fn asked(&self) -> Vec<String> { self.asked.borrow().iter().map(|r| format!("{} {}", r.method, r.url)).collect() }
+        fn body(&self, i: usize) -> Value { serde_json::from_slice(&self.asked.borrow()[i].body).unwrap() }
+        fn header(&self, i: usize, k: &str) -> Option<String> { self.asked.borrow()[i].header(k).map(str::to_string) }
+    }
+    fn run<T>(f: impl std::future::Future<Output = T>) -> T { futures::executor::block_on(f) }
+    struct AtOnce;
+    #[async_trait::async_trait(?Send)]
+    impl Timer for AtOnce { async fn wake_in(&self, _ms: u64) -> Result<()> { Ok(()) } }
+    fn ask() -> Ask { Ask { name: "superci-abc-1".into(), minutes: 70, cpu: 2, ram_gb: 4, disk_gb: 8, script: "echo hello".into() } }
+    fn start(s: Sandboxes, p: &Provider, a: &Ask) -> Result<String> { run(s.start(p, "k-secret", a, &AtOnce)) }
+    /// E2B's answer to a command: each message framed, the last one with the flag that ends it.
+    fn stream(messages: &[Value]) -> Result<Response> { Ok(Response::new(200, "application/connect+json", messages.iter().flat_map(framed).collect::<Vec<u8>>())) }
+
+    #[test]
+    fn each_provider_is_known_by_its_word() {
+        for (s, word, name, secret) in [(Sandboxes::Daytona, "daytona", "Daytona", "SANDBOX_KEY_DAYTONA"), (Sandboxes::E2b, "e2b", "E2B", "SANDBOX_KEY_E2B"), (Sandboxes::Freestyle, "freestyle", "Freestyle", "SANDBOX_KEY_FREESTYLE")] {
+            assert_eq!((Sandboxes::of(word), s.word(), s.name(), s.secret().as_str()), (Some(s), word, name, secret));
+        }
+        // (Tensorlake's takes no key here, so no job goes there yet.)
+        assert_eq!((Sandboxes::of("modal"), Sandboxes::of("tensorlake"), Sandboxes::Tensorlake.word(), Sandboxes::Tensorlake.name()), (None, None, "tensorlake", "Tensorlake"));
+    }
+
+    /// Every size a provider says it has starts a machine there, and no job is priced below the machine it gets.
+    #[test]
+    fn what_a_provider_can_run_is_what_it_starts() {
+        let size = |cpu, ram_gb, disk_gb| Size { cpu, ram_gb, disk_gb, gpu: None };
+        for s in [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle, Sandboxes::Tensorlake] {
+            let c = s.capacity();
+            for spec in ["superci".to_string(), format!("superci/cpu={}", c.max_cpu), format!("superci/cpu=1/ram={}", c.max_ram_gb), format!("superci/disk={}", c.max_disk_gb)] {
+                let fit = c.fit(&crate::spec::Spec::parse(&spec, "superci").unwrap().unwrap()).unwrap();
+                let got = s.sized(fit);
+                assert!(got.cpu >= fit.cpu && got.ram_gb >= fit.ram_gb && got.disk_gb >= fit.disk_gb, "{spec}: {got:?}");
+                assert!(s.made(&Ask { cpu: got.cpu, ram_gb: got.ram_gb, disk_gb: got.disk_gb, ..ask() }).is_ok(), "{} {spec}", s.name());
+            }
+        }
+        assert_eq!((Sandboxes::Daytona.sized(size(3, 4, 8)), Sandboxes::Freestyle.sized(size(2, 8, 16)), Sandboxes::E2b.sized(size(3, 4, 8))), (size(4, 8, 10), size(4, 8, 32), size(3, 4, 8)));
+        assert_eq!((Sandboxes::E2b.longest_minutes(None), Sandboxes::E2b.longest_minutes(Some("pro")), Sandboxes::Daytona.longest_minutes(None)), (60, 1440, 1440));
+        assert_eq!(KEYED.map(Sandboxes::at_once), [5, 10, 10]);
+        let most = |s: Sandboxes, plan| { let c = s.capacity_on(plan); (c.max_cpu, c.max_ram_gb, c.max_disk_gb) };
+        assert_eq!([None, Some("free"), Some("hobby"), Some("pro")].map(|p| most(Sandboxes::Freestyle, p)), [(4, 8, 32), (4, 8, 32), (8, 16, 64), (32, 64, 128)]);
+        assert_eq!((most(Sandboxes::E2b, None), most(Sandboxes::Daytona, Some("pro"))), ((8, 8, 10), (4, 8, 10)));
+    }
+
+    /// The runner's start is a shell's (checked by one), its configuration one word whatever is in it.
+    #[test]
+    #[cfg(unix)]
+    fn the_start_script_and_its_command_are_a_shells() {
+        let size = Size { cpu: 2, ram_gb: 4, disk_gb: 8, gpu: None };
+        let of = |work: Work| start_script(Sandboxes::E2b, &work, size);
+        let job = of(Work::GitHub { jit: "ab'c$(x)".into(), check: None }).unwrap();
+        assert!(job.contains(r"--jitconfig 'ab'\''c$(x)'") && job.contains("exec sudo -n -H -u runner env LANG=C.UTF-8 /home/runner/run.sh") && !job.contains("superci-hook"));
+        let decoded = |script: &str, before: &str| { let b = script.lines().find(|l| l.contains(before)).unwrap().split_whitespace().nth(1).unwrap().to_string(); String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b).unwrap()).unwrap() };
+        assert!(decoded(&job, "-u runner bash").contains("machine='E2B, 2 CPU, 4 GB'"));
+        // One that fails its job before any step, saying why; and one that asks first whether it may run the job.
+        let why = base64::engine::general_purpose::STANDARD.encode("::error::no such machine");
+        let fails = of(Work::Fail { jit: "j".into(), why: why.clone() }).unwrap();
+        assert!(fails.contains("env LANG=C.UTF-8 ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/superci-hook.sh /home/runner/run.sh"));
+        let ran = std::process::Command::new("bash").args(["-c", &decoded(&fails, "tee /opt/superci-hook.sh")]).output().unwrap();
+        assert_eq!((ran.status.code(), String::from_utf8(ran.stdout).unwrap().as_str()), (Some(1), "::error::no such machine"));
+        let asks = of(Work::GitHub { jit: "j".into(), check: Some("https://plane.example/check?t=1".into()) }).unwrap();
+        assert!(decoded(&asks, "tee /opt/superci-hook.sh").contains("https://plane.example/check?t=1"));
+        assert_eq!(of(Work::GitHub { jit: "j".into(), check: Some("http://x".into()) }), Err("invalid check address".into()));
+        assert_eq!(of(Work::GitLab { url: "u".into(), token: "t".into() }), Err("E2B runs no GitLab jobs yet".into()));
+        for text in [job.clone(), fails, asks, detached(&job)] { assert!(std::process::Command::new("bash").args(["-n", "-c", &text]).status().unwrap().success()) }
+        let sent = detached("echo hello");
+        assert!(sent.contains("ZWNobyBoZWxsbw==") && sent.contains("setsid nohup"));
+    }
+
+    #[test]
+    fn daytona_starts_the_least_vm_that_fits_once_it_runs() {
+        let p = provider(vec![ok(json!({ "id": "sb-1", "state": "starting", "toolboxProxyUrl": "https://proxy.eu.daytona.io/toolbox/" })), ok(json!({ "id": "sb-1", "state": "started", "toolboxProxyUrl": "https://proxy.eu.daytona.io/toolbox/" })), ok(json!({ "exitCode": 0, "result": "" }))]);
+        assert_eq!(start(Sandboxes::Daytona, &p, &ask()).unwrap(), "sb-1");
+        assert_eq!(p.asked(), ["POST https://app.daytona.io/api/sandbox", "GET https://app.daytona.io/api/sandbox/sb-1", "POST https://proxy.eu.daytona.io/toolbox/sb-1/process/execute"]);
+        assert_eq!(p.body(0), json!({ "name": "superci-abc-1", "snapshot": "daytona-vm-medium", "labels": { "superci": "superci-abc-1" }, "autoStopInterval": 0, "autoDeleteInterval": 0, "ttlMinutes": 70 }));
+        assert_eq!((p.header(0, "authorization").as_deref(), p.body(2)["timeout"].as_u64()), (Some("Bearer k-secret"), Some(60)));
+        assert!(p.body(2)["command"].as_str().unwrap().starts_with("bash -c '"));
+        // More than its smallest: the next; more than its largest: refused before anything is asked.
+        let p = provider(vec![ok(json!({ "id": "sb-2" })), ok(json!({}))]);
+        assert_eq!(start(Sandboxes::Daytona, &p, &Ask { ram_gb: 8, ..ask() }).unwrap(), "sb-2");
+        assert_eq!((p.body(0)["snapshot"].as_str(), p.asked()[1].as_str()), (Some("daytona-vm-large"), "POST https://proxy.app.daytona.io/toolbox/sb-2/process/execute"));
+        for a in [Ask { cpu: 8, ..ask() }, Ask { ram_gb: 16, ..ask() }, Ask { disk_gb: 40, ..ask() }] {
+            let p = provider(vec![]);
+            assert!(start(Sandboxes::Daytona, &p, &a).unwrap_err().starts_with("Daytona: no machine of ") && p.asked().is_empty());
+        }
+    }
+
+    #[test]
+    fn freestyle_starts_an_ubuntu_that_reaches_the_internet_and_ends_by_its_time() {
+        let p = provider(vec![ok(json!({ "id": "vm1", "state": "running" })), ok(json!({ "statusCode": 0 }))]);
+        assert_eq!(start(Sandboxes::Freestyle, &p, &Ask { cpu: 8, ..ask() }).unwrap(), "vm1");
+        assert_eq!(p.asked(), ["POST https://api.freestyle.sh/v5/vms", "POST https://api.freestyle.sh/v5/vms/vm1/exec-await"]);
+        assert_eq!(p.body(0), json!({ "displayName": "superci-abc-1", "snapshotId": "freestyle/ubuntu-lg", "metadata": { "superci": "superci-abc-1" }, "ttlSeconds": 4200, "idleTimeoutSeconds": -1, "autoDeleteSeconds": 0,
+            "firewall": { "rules": [{ "action": "allow", "source": {}, "destination": { "public": true } }] } }));
+        // A command that fails: said with its words, and the machine deleted.
+        let p = provider(vec![ok(json!({ "id": "vm1" })), ok(json!({ "statusCode": 127, "stderr": "no setsid\n" })), ok(json!({}))]);
+        assert_eq!(start(Sandboxes::Freestyle, &p, &ask()).unwrap_err(), "Freestyle: the runner did not start (exit 127) no setsid");
+        assert_eq!(p.asked()[2], "DELETE https://api.freestyle.sh/v5/vms/vm1");
+    }
+
+    #[test]
+    fn tensorlake_starts_the_runner_where_it_says_the_machine_is() {
+        let p = provider(vec![ok(json!({ "sandbox_id": "t1", "status": "running", "ingress_endpoint": "https://t1.eu.tensorlake.ai/" })), ok(json!({ "pid": 9, "status": "running" }))]);
+        assert_eq!(start(Sandboxes::Tensorlake, &p, &ask()).unwrap(), "t1");
+        assert_eq!(p.asked(), ["POST https://api.tensorlake.ai/sandboxes", "POST https://t1.eu.tensorlake.ai/api/v1/processes"]);
+        assert_eq!(p.body(0), json!({ "image": "tensorlake/ubuntu-systemd:24.04", "resources": { "cpus": 2, "memory_mb": 4096, "disk_mb": 8192 }, "timeout_secs": 4200 }));
+        assert_eq!((p.body(1)["command"].as_str(), p.body(1)["args"][0].as_str()), (Some("bash"), Some("-c")));
+        // Without an address said, or with one that is not HTTPS (the key goes there): its usual one.
+        for made in [json!({ "sandbox_id": "t1" }), json!({ "sandbox_id": "t1", "ingress_endpoint": "http://elsewhere" })] {
+            let p = provider(vec![ok(made), ok(json!({}))]);
+            start(Sandboxes::Tensorlake, &p, &ask()).unwrap();
+            assert_eq!(p.asked()[1], "POST https://t1.sandbox.tensorlake.ai/api/v1/processes");
+        }
+    }
+
+    #[test]
+    fn e2b_starts_from_its_template_with_the_machines_own_token() {
+        let end = json!({ "event": { "end": { "exited": true, "status": "exit status 0" } } });
+        let p = provider(vec![ok(json!({ "sandboxID": "i1", "envdAccessToken": "tok", "domain": "e2b.dev" })), stream(&[json!({ "event": { "start": { "pid": 5 } } }), end.clone(), json!({})])]);
+        assert_eq!(start(Sandboxes::E2b, &p, &ask()).unwrap(), "i1");
+        assert_eq!(p.asked(), ["POST https://api.e2b.app/v2/sandboxes", "POST https://49983-i1.e2b.dev/process.Process/Start"]);
+        assert_eq!(p.body(0), json!({ "templateID": "superci-runner", "timeout": 4200, "cpuCount": 2, "memoryMB": 4096, "metadata": { "superci": "superci-abc-1" } }));
+        assert_eq!((p.header(0, "x-api-key").as_deref(), p.header(0, "authorization")), (Some("k-secret"), None));
+        // (The account's key never goes to the machine: its own token does.)
+        assert_eq!((p.header(1, "x-access-token").as_deref(), p.header(1, "x-api-key"), p.header(1, "authorization").as_deref()), (Some("tok"), None, Some("Basic cm9vdDo=")));
+        let sent = p.asked.borrow()[1].body.clone();
+        assert_eq!((sent[0], u32::from_be_bytes([sent[1], sent[2], sent[3], sent[4]]) as usize), (0, sent.len() - 5));
+        // Neither token nor domain said.
+        let p = provider(vec![ok(json!({ "sandboxID": "i1" })), stream(&[end])]);
+        start(Sandboxes::E2b, &p, &ask()).unwrap();
+        assert_eq!((p.asked()[1].as_str(), p.header(1, "x-access-token")), ("POST https://49983-i1.e2b.app/process.Process/Start", None));
+    }
+
+    #[test]
+    fn a_command_e2b_could_not_run_is_said() {
+        let failed = |messages: &[Value]| { let p = provider(vec![ok(json!({ "sandboxID": "i1" })), stream(messages), Ok(Response::new(204, "", ""))]); let e = start(Sandboxes::E2b, &p, &ask()).unwrap_err(); assert_eq!(p.asked()[2], "DELETE https://api.e2b.app/sandboxes/i1"); e };
+        let data = |stream: &str, d: &str| json!({ "event": { "data": { stream: d } } });
+        assert_eq!(failed(&[data("stdout", "b25l"), data("stderr", "dHdv"), data("stderr", "?"), json!({ "event": { "end": { "exitCode": 3 } } })]), "E2B: the runner did not start (exit 3) onetwo");
+        assert_eq!(failed(&[json!({ "error": { "code": "unauthenticated", "message": "bad token" } })]), "E2B: bad token");
+        assert_eq!(failed(&[json!({ "error": { "code": "unavailable" } })]), "E2B: unavailable");
+        assert_eq!(failed(&[json!({ "event": {} })]), "E2B: the command's end was not said");
+        // Cut short, in a message's head or in the message; a message that is no JSON.
+        assert!(ended(&[0, 0]).is_err() && ended(&[0, 0, 0, 0, 9, b'{']).is_err());
+        assert!(ended(&[0, 0, 0, 0, 1, b'x']).unwrap_err().starts_with("E2B: expected value"));
+    }
+
+    #[test]
+    fn a_machine_that_does_not_start_is_deleted_and_said() {
+        let p = provider(vec![ok(json!({ "id": "sb-1", "state": "creating" })), ok(json!({ "state": "error", "errorReason": "no room" })), refused(404, "{}")]);
+        assert_eq!(start(Sandboxes::Daytona, &p, &ask()).unwrap_err(), "Daytona: the machine did not start (error: no room)");
+        let p = provider(vec![ok(json!({ "sandbox_id": "t1", "status": "terminated" })), refused(500, r#"{"error":"try later"}"#)]);
+        assert_eq!(start(Sandboxes::Tensorlake, &p, &ask()).unwrap_err(), "Tensorlake: the machine did not start (terminated); and it is still there: Tensorlake: 500 try later");
+        // Never running: given up after a minute of asking.
+        let p = provider((0..=STARTS_WITHIN).map(|_| ok(json!({ "id": "sb-1", "state": "creating" }))).chain([ok(json!({}))]).collect());
+        assert_eq!(start(Sandboxes::Daytona, &p, &ask()).unwrap_err(), "Daytona: the machine did not start in 60 seconds");
+        assert_eq!(p.asked().len(), STARTS_WITHIN as usize + 2);
+        // Asked about and not answered.
+        let p = provider(vec![ok(json!({ "id": "sb-1", "state": "creating" })), Err("timed out".into()), ok(json!({}))]);
+        assert_eq!(start(Sandboxes::Daytona, &p, &ask()).unwrap_err(), "Daytona: timed out");
+    }
+
+    /// What a provider refuses is said in its words, and never with the key.
+    #[test]
+    fn a_refusal_is_said_without_the_key() {
+        for (answer, said) in [(refused(402, r#"{"message":"no credit"}"#), "Daytona: 402 no credit"), (refused(401, r#"{"error":{"message":"bad key k-secret"}}"#), "Daytona: 401 bad key …"),
+            (refused(422, r#"{"detail":"cpu"}"#), "Daytona: 422 cpu"), (refused(502, "<html>"), "Daytona: 502 <html>"), (refused(400, "{}"), "Daytona: 400 {}"), (Err("no route for k-secret".into()), "Daytona: no route for …")] {
+            assert_eq!(start(Sandboxes::Daytona, &provider(vec![answer]), &ask()).unwrap_err(), said);
+        }
+        assert!(start(Sandboxes::Daytona, &provider(vec![refused(200, "x")]), &ask()).unwrap_err().starts_with("Daytona: expected value"));
+        // An answer without an id, or with one that would change the address it goes into.
+        for v in [json!({}), json!({ "id": "" }), json!({ "id": "../keys" })] { assert_eq!(start(Sandboxes::Daytona, &provider(vec![ok(v)]), &ask()).unwrap_err(), "Daytona: its answer names no machine") }
+    }
+
+    #[test]
+    fn a_machine_already_gone_is_stopped() {
+        assert_eq!(run(Sandboxes::Freestyle.stop(&provider(vec![refused(404, "{}")]), "k", "vm1")), Ok(()));
+        assert_eq!(run(Sandboxes::Freestyle.stop(&provider(vec![Err("offline".into())]), "k", "vm1")), Err("Freestyle: offline".into()));
+        let p = provider(vec![]);
+        assert!(run(Sandboxes::Freestyle.stop(&p, "k", "a/b")).is_err() && p.asked().is_empty());
+    }
+
+    #[test]
+    fn the_machines_supercis_own_are_listed_page_by_page() {
+        let m = |id: &str, name: Option<&str>| Machine { id: id.into(), name: name.map(str::to_string) };
+        let p = provider(vec![ok(json!({ "items": [{ "id": "a", "labels": { "superci": "one" } }, { "id": "b", "labels": {} }], "nextCursor": "n&2" })), ok(json!({ "items": [{ "id": "c", "labels": { "superci": "two" } }], "nextCursor": null }))]);
+        assert_eq!(run(Sandboxes::Daytona.machines(&p, "k")).unwrap(), [m("a", Some("one")), m("c", Some("two"))]);
+        assert_eq!(p.asked(), ["GET https://app.daytona.io/api/sandbox?limit=100", "GET https://app.daytona.io/api/sandbox?limit=100&cursor=n%262"]);
+        let mut first = Response::json(&json!([{ "sandboxID": "i1", "metadata": { "superci": "one" } }]));
+        first.headers.push(("X-Next-Token".into(), "t2".into()));
+        let p = provider(vec![Ok(first), ok(json!([]))]);
+        assert_eq!(run(Sandboxes::E2b.machines(&p, "k")).unwrap(), [m("i1", Some("one"))]);
+        assert_eq!(p.asked(), ["GET https://api.e2b.app/v2/sandboxes?limit=100", "GET https://api.e2b.app/v2/sandboxes?limit=100&nextToken=t2"]);
+        let full = json!({ "vms": (0..100).map(|i| json!({ "id": format!("v{i}"), "metadata": null })).collect::<Vec<_>>() });
+        let p = provider(vec![ok(full.clone()), ok(full), ok(json!({ "vms": [{ "id": "mine", "metadata": { "superci": "x" } }] }))]);
+        assert_eq!(run(Sandboxes::Freestyle.machines(&p, "k")).unwrap(), [m("mine", Some("x"))]);
+        assert_eq!(p.asked()[1..], ["GET https://api.freestyle.sh/v5/vms?limit=100&offset=100", "GET https://api.freestyle.sh/v5/vms?limit=100&offset=200"]);
+        let p = provider(vec![ok(json!({ "sandboxes": [{ "sandbox_id": "t1" }], "next_cursor": "z" })), ok(json!({ "sandboxes": [{ "sandbox_id": "t2" }], "cursor": "" }))]);
+        assert_eq!(run(Sandboxes::Tensorlake.machines(&p, "k")).unwrap(), [m("t1", None), m("t2", None)]);
+        // Pages without an end stop; an answer that is no list has none; a refusal or no JSON is said.
+        let p = provider((0..100).map(|_| ok(json!({ "nextCursor": "again" }))).collect());
+        assert_eq!((run(Sandboxes::Daytona.machines(&p, "k")).unwrap(), p.asked().len()), (vec![], 100));
+        assert!(run(Sandboxes::Daytona.machines(&provider(vec![refused(403, "{}")]), "k")).is_err() && run(Sandboxes::Daytona.machines(&provider(vec![refused(200, "x")]), "k")).is_err());
+        assert!(run(Sandboxes::Daytona.machines(&provider(vec![ok(json!({ "items": [{ "id": 5, "labels": { "superci": "x" } }] }))]), "k")).is_err());
+    }
+
+    #[test]
+    fn e2bs_template_is_made_and_waited_for() {
+        let p = provider(vec![ok(json!({ "templateID": "tpl", "buildID": "b-1" })), refused(202, "")]);
+        assert_eq!(run(e2b_template(&p, "k", 8, 16)).unwrap(), ("tpl".into(), "b-1".into()));
+        assert_eq!(p.asked(), ["POST https://api.e2b.app/v3/templates", "POST https://api.e2b.app/v2/templates/tpl/builds/b-1"]);
+        assert_eq!(p.body(0), json!({ "name": "superci-runner", "cpuCount": 2, "maxCpuCount": 8, "memoryMB": 4096, "maxMemoryMB": 16384 }));
+        assert_eq!((p.body(1)["fromImage"].as_str(), p.body(1)["steps"][0]["args"][1].as_str()), (Some("ubuntu:24.04"), Some("root")));
+        for answers in [vec![refused(403, "{}")], vec![ok(json!({ "buildID": "b" }))], vec![ok(json!({ "templateID": "t" }))], vec![ok(json!({ "templateID": "t", "buildID": "b" })), refused(500, "{}")]] { assert!(run(e2b_template(&provider(answers), "k", 8, 16)).is_err()) }
+        let ready = |a: Result<Response>| run(e2b_template_ready(&provider(vec![a]), "k", "tpl", "b-1"));
+        assert_eq!((ready(ok(json!({ "status": "ready" }))), ready(ok(json!({ "status": "building" })))), (Ok(true), Ok(false)));
+        assert_eq!(ready(ok(json!({ "status": "error", "reason": { "message": "apt failed" } }))), Err("E2B: the template was not made: apt failed".into()));
+        assert_eq!(ready(ok(json!({ "status": "error" }))), Err("E2B: the template was not made: no reason given".into()));
+        assert!(ready(refused(404, "{}")).is_err());
+    }
+}

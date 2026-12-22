@@ -1164,7 +1164,7 @@ fn runners_of_a_control_plane_from_before_regions_networks_and_locations_show_on
     served.answer_as("", &["aws_regions", "aws_networks", "cloudflare_location", "active"]);
     // (Its runners' settings on Routing; the account's own, and removing it, on its page.)
     let account = |word: &str| common::part(&link, &format!("/?p=provider&id={word}&fragment=1")).1;
-    until("the runners of one from before", || { let p = runners(); let aws = account("aws"); aws.contains("1 job is running there") && !p.contains("data-region=") && !p.contains(r#"name="location""#) && !aws.contains(r#"name="networks""#) && !account("cloudflare").contains(r#"name="image""#) });
+    until("the runners of one from before", || { let p = runners(); let aws = account("aws"); aws.contains("1 job running there") && !p.contains("data-region=") && !p.contains(r#"name="location""#) && !aws.contains(r#"name="networks""#) && !account("cloudflare").contains(r#"name="image""#) });
     // None given, to one that keeps none: nothing written.
     let (status, _, said) = common::post(&link, "/routing", &[("action", "account"), ("cloud", "aws"), ("networks", "")]);
     assert!(status < 400 && setting("AWS_NETWORKS") == Some(kept), "{status} {}", common::words(&said));
@@ -3291,7 +3291,7 @@ fn a_runner_providers_limits_and_location_are_set_in_its_dialog_and_it_is_remove
     b.click(".qsec.flat button.danger", "Disconnect");
     b.wait("document.getElementById('pool-remove-100').open");
     // (A job running there finishes on its own: the containers are the control plane's.)
-    assert!(b.eval("document.getElementById('pool-remove-100').innerText").as_str().unwrap().replace('\n', " ").contains("1 job is running there finish on their own"));
+    assert!(b.eval("document.getElementById('pool-remove-100').innerText").as_str().unwrap().replace('\n', " ").contains("1 job running there finishes on its own"));
     b.click("#pool-remove-100 button.danger", "");
     until("its containers off", || setting("CONTAINERS").as_deref() == Some("off"));
     b.wait(&shows("Removed Cloudflare"));
@@ -3306,7 +3306,7 @@ fn a_runner_providers_limits_and_location_are_set_in_its_dialog_and_it_is_remove
     b.click(".qsec.flat button.danger", "Disconnect");
     b.wait("document.getElementById('pool-remove-100').open");
     let dialog = b.eval("document.getElementById('pool-remove-100').innerText").as_str().unwrap().replace('\n', " ");
-    assert!(dialog.contains("1 job is running there stop, and fail on GitHub") && dialog.contains("Sign in with Cloudflare to delete these") && dialog.contains("superci-runners-"), "{dialog}");
+    assert!(dialog.contains("1 job running there stops, and fails on GitHub") && dialog.contains("Sign in with Cloudflare to delete these") && dialog.contains("superci-runners-"), "{dialog}");
     // (Not signed in with Cloudflare here: taken out of SuperCI only.)
     b.click("#pool-remove-100 button[name=only]", "");
     b.wait(&shows("Removed Cloudflare"));
@@ -10919,7 +10919,7 @@ fn a_ci_of_github_alone_with_two_jobs_on_cloudflare_an_app_short_of_a_read_permi
     assert!(html.contains(" data-gh=\"") && !html.contains(" data-gl=\""));
     // Removing Cloudflare (on its page) says both jobs finish on their own; AWS is said not to be added, on Routing.
     let page = common::words(&common::part(&link, "/?p=provider&id=cloudflare&fragment=1").1);
-    assert!(page.contains("2 jobs are running there finish on their own"), "{page}");
+    assert!(page.contains("2 jobs running there finish on their own"), "{page}");
     let page = common::words(&common::part(&link, "/?p=routing&fragment=1").1);
     assert!(page.contains("Not added AWS is not added to this control plane yet") && !page.contains("laptop is not added"), "{page}");
     let status: serde_json::Value = ureq::get(&format!("{}/status?light=1", served.url)).header("authorization", &format!("Bearer {}", served.key)).call().unwrap().body_mut().read_json().unwrap();
@@ -19292,7 +19292,7 @@ fn each_address_a_machine_or_computer_calls_without_its_link_or_key_finds_nothin
     // dashboard's is needed: nothing.
     for (method, path) in [("GET", "/caches"), ("GET", "/github/deliveries"), ("GET", "/github/public-repos"), ("GET", "/gitlab/projects"), ("GET", "/job/log?id=1"), ("GET", "/keys"), ("GET", "/secrets"),
         ("POST", "/aws/forget"), ("POST", "/caches/delete"), ("POST", "/costs"), ("POST", "/github/uninstall"), ("POST", "/gitlab/projects"), ("POST", "/keys/hello"), ("POST", "/leave"), ("POST", "/move/away"),
-        ("POST", "/move/claim"), ("POST", "/move/export"), ("POST", "/move/import"), ("POST", "/permissions/given"), ("POST", "/runs"), ("POST", "/runs/tree"), ("POST", "/gitlab/webhook")] {
+        ("POST", "/move/claim"), ("POST", "/move/export"), ("POST", "/move/import"), ("POST", "/permissions/given"), ("POST", "/runs"), ("POST", "/runs/tree"), ("POST", "/sandboxes/stop"), ("POST", "/gitlab/webhook")] {
         let url = format!("{}{path}", served.url);
         for key in ["", served.run_key.as_str()] {
             let auth = format!("Bearer {key}");

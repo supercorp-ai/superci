@@ -439,7 +439,7 @@ mod tests {
     #[test]
     fn every_provider_is_built_in_from_its_folder() {
         let words: Vec<&str> = RUNNER_SERVICES.iter().chain(OTHERS.iter()).map(|p| p.word).collect();
-        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "berrybox", "boat", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "flamewill", "flockvm", "getmac", "homemade", "instabox", "jog", "latchkey", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling", "ubicloud", "vitko", "warpbuild", "aws", "cloudflare", "gitlab", "modal"]);
+        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "berrybox", "boat", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "flamewill", "flockvm", "getmac", "homemade", "instabox", "jog", "latchkey", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling", "ubicloud", "vitko", "warpbuild", "aws", "cloudflare", "daytona", "e2b", "freestyle", "gitlab", "modal"]);
         assert_eq!((provider("nobody"), named("nobody").word), (None, "github"));
         // (The same as the files say, read again here.)
         let (folders, currencies) = crate::providers_file::folders(std::path::Path::new(env!("SUPERCI_PROVIDERS_DIR")));

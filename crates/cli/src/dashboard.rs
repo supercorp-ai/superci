@@ -18,6 +18,7 @@ use superci_core::crypto::{random_token, safe_eq};
 use superci_core::github::{self, app_manifest, manifest_target, Owner};
 use superci_core::plane::AUDIENCE;
 use superci_core::io::Response;
+use superci_core::sandboxes::Sandboxes;
 use superci_core::settings::Conflict;
 use superci_core::plane::{Account, AwsBudget, Launcher, Pool, Records, Routing, RunnerRecord, AWS_ON_DEMAND, MODAL_FUNCTIONS, CLOUDFLARE_LOCATIONS as CF_LOCATIONS, MAX_CPU, MAX_JOB_MINUTES};
 use superci_core::spec::{Capacity, Spec};
@@ -3297,6 +3298,7 @@ impl Dashboard {
                     return Ok(message(503, "The control plane did not answer yet", "It is starting with a new setting. Try again in a few seconds."))
                 };
                 let records = view::records_in(&status);
+                if let Some(s) = Sandboxes::of(&cloud) { return self.forget_key(&plane, &status, s, field("stop") == "on") }
                 let further = records.runners.iter().any(|r| r.name == cloud && !r.gone);
                 if !further && !["aws", "cloudflare", "modal"].contains(&cloud.as_str()) { return Ok(message(400, "Unknown provider", "")) }
                 let is_modal = records.provider_of(&cloud) == "modal";
@@ -4172,6 +4174,7 @@ impl Dashboard {
                 Ok(Response::redirect("/?p=routing"))
             }
             // `account`: which Modal workspace signed in to (none: the one in hand); `name`: its word, chosen once for good.
+            ("POST", "/runners/key") => self.keep_key(&field("provider"), &field("token")),
             ("POST", "/runners/modal") => {
                 let plane = self.plane()?;
                 let asked = field("account");
@@ -4502,7 +4505,7 @@ impl Dashboard {
                     "account_plan" => {
                         let account = field("account");
                         if !status.as_ref().is_some_and(|s| s["account_plans"] == true) { return Ok(message(409, "Update the control plane first", "An account's plan needs a newer control plane: update it on the Control plane page (or `superci planes update`), then set it.")) }
-                        if !["aws", "cloudflare", "modal"].contains(&account.as_str()) && !records.accounts.iter().any(|a| a.name == account) { return Ok(message(400, "Which account?", "A plan is for one of this CI's accounts: aws, cloudflare, modal, or a further one's word.")) }
+                        if !first_account(&account) && !records.accounts.iter().any(|a| a.name == account) { return Ok(message(400, "Which account?", "A plan is for one of this CI's accounts: aws, cloudflare, modal, or a further one's word.")) }
                         let (provider, plan) = (account_provider(&records, &account).to_string(), field("plan"));
                         if ["", "none"].contains(&plan.as_str()) { routing.account_plan.remove(&account); }
                         else if superci_core::catalog::plan(&provider, &plan).is_none() {
@@ -4515,7 +4518,7 @@ impl Dashboard {
                     "account_usd" => {
                         let account = field("account");
                         // (Every provider's first account, and each further one; AWS's own budget is AWS's.)
-                        if !["aws", "cloudflare", "modal"].contains(&account.as_str()) && !records.accounts.iter().any(|a| a.name == account) { return Ok(message(400, "Which account?", "An account's limit is for one of its accounts: aws, cloudflare, modal, or a further one by its word. Nothing has changed.")) }
+                        if !first_account(&account) && !records.accounts.iter().any(|a| a.name == account) { return Ok(message(400, "Which account?", "An account's limit is for one of its accounts: aws, cloudflare, modal, or a further one by its word. Nothing has changed.")) }
                         let (was, limit) = (routing.account_usd.get(&account).copied(), usd());
                         // Free only, up to an amount, or no limit (a form without the choice: the amount alone).
                         let spend = field("spend");
@@ -4777,6 +4780,7 @@ impl Dashboard {
                             // (Jobs at once it cannot be: refused, never taken as none, which would lift the limit.)
                             let max = field("max");
                             if !(["", "none"].contains(&max.trim()) || max.trim().parse::<u32>().is_ok_and(|n| n <= 999)) { return Ok(message(400, "Jobs at once is from 1 to 999", "Or empty for no limit. Nothing has changed.")) }
+                            if spend == "free" && Sandboxes::of(&cloud).is_some() { return Ok(message(400, "Free only is not for this one yet", "Set a monthly amount, or no limit.")) }
                             if spend == "free" && records.provider_of(&cloud) == "aws" { return Ok(message(400, "AWS gives nothing for free here", "Its machines are billed from the first minute: set a monthly amount, or no limit.")) }
                             order.iter_mut().filter(|p| p.cloud == cloud).for_each(|p| {
                                 p.max_jobs = max.trim().parse().ok().filter(|n| *n > 0);
@@ -5830,6 +5834,7 @@ impl Dashboard {
             "cloudflare" => (if word == "cloudflare" { "Cloudflare".to_string() } else { format!("Cloudflare · {word}") }, "Containers, through a small launcher in your Cloudflare".to_string()),
             // (Its runners, by name, in the chips under it.)
             superci_core::hosts::PROVIDER => ("Your own computers".to_string(), "Your own Mac, Windows or Linux machines, a clean VM per job".to_string()),
+            p if Sandboxes::of(p).is_some() => (cloud_name(p).to_string(), "Sandboxes, started with your API key".to_string()),
             _ => (if word == "modal" { "Modal".to_string() } else { format!("Modal · {word}") }, "Sandboxes, through a small launcher in your Modal workspace".to_string()),
         }
     }
@@ -5859,6 +5864,8 @@ impl Dashboard {
                 return service_page(v, x, i, &p, &self.quotas, self.aws_look(), repos.as_deref())
             } }
         }
+        // One reached with a key, not connected: its key, asked for.
+        if let Some((v, s)) = v.zip(Sandboxes::of(&word)).filter(|(v, _)| !v.clouds().contains(&word)) { return keys_view::connect_page(v, s, back) }
         let Some(v) = v.filter(|v| v.clouds().contains(&word)) else { return format!(r#"<div class="bar crumbs">{back}</div><div class="bar"><h1 class="page-title">Provider</h1></div><div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("runners"), "No such provider", "It is not one of this CI's accounts.", "")) };
         let provider = v.records().provider_of(&word).to_string();
         let (title, sub) = self.provider_said(v, &word);
@@ -5873,7 +5880,7 @@ impl Dashboard {
         let account_dialogs = dialogs_in(&clouds_card(v, &signed_in), &format!(r#"id="pool-remove-{n}""#));
         // Its one setting (AWS's own network, Cloudflare's runner image), a line opened in place; removing it, last.
         let (_, what, field) = account_parts(v, &word);
-        let setting = if field.is_empty() { String::new() } else {
+        let setting = if let Some(s) = Sandboxes::of(&word) { keys_view::key_setting(s) } else if field.is_empty() { String::new() } else {
             let (label, said) = if provider == "aws" { ("Network", what.rsplit(" · ").next().unwrap_or_default().to_string()) } else { ("Runner image", what.clone()) };
             let said = { let mut c = said.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default() };
             format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>{label}</strong><small>{}</small></span><span class="qsec-open">Change</span></summary><form method="post" action="/routing" class="qsec-body"><input type="hidden" name="action" value="account"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="provider" value="{1}">{field}<div class="qsec-foot"><button type="button" class="button secondary sm" onclick="this.closest('details').open=false">Cancel</button><button class="button primary sm">Save</button></div></form></details>"#, esc(&said), esc(&word))
@@ -5914,6 +5921,7 @@ impl Dashboard {
                 let month = bill_said(v, &word, self.cf_month, None);
                 format!(r#"<div class="qsecs">{}{}</div>"#, folded_fact("Containers start in", &esc(&place), "", ""), folded_fact("This month", &esc(&month), "", ""))
             }
+            p if Sandboxes::of(p).is_some() => format!(r#"<div class="qsecs">{}</div>"#, folded_fact("This month", &esc(&format!("{} by SuperCI's count", usd(v.spend_account(&word)))), "", "")),
             _ => {
                 let workspace = v.launchers().into_iter().find(|a| a.cloud == word).map(|a| launcher_workspace(&a.url).to_string()).unwrap_or_default();
                 let month = bill_said(v, &word, None, self.modal_months.get(&workspace));
@@ -5951,7 +5959,8 @@ impl Dashboard {
         // added as a runner of its own beside this one, which stays as it is.)
         // (Here a cloud's: AWS, Cloudflare or Modal; own computers have a page of their own, `computers_page`.)
         let label = if provider == "modal" { "Add workspace" } else { "Add account" };
-        let state = format!(r#"{state}<form method="post" action="/{provider}/signin" class="prov-add"><input type="hidden" name="next" value="?p=providers"><button class="button secondary sm">{}{label}</button></form>"#, superci_core::icons::icon("Plugs", false));
+        // (One reached with a key has one account: its key's.)
+        let state = if Sandboxes::of(&word).is_some() { state } else { format!(r#"{state}<form method="post" action="/{provider}/signin" class="prov-add"><input type="hidden" name="next" value="?p=providers"><button class="button secondary sm">{}{label}</button></form>"#, superci_core::icons::icon("Plugs", false)) };
         // Capacity: each runner of it, whether it takes jobs, its parallel jobs, its settings a menu away.
         let capacity: String = runners.iter().map(|(i, p)| {
             let (_, name, _) = pool_text(v, p);
@@ -6045,9 +6054,14 @@ impl Dashboard {
             };
             provider_row(x.word, &service_what(x), &end)
         }).collect();
+        // Those reached with an API key: their page asks for it.
+        let keyed: String = superci_core::sandboxes::KEYED.iter().map(|s| {
+            let word = s.word();
+            provider_row(word, &keys_view::machines_said(*s), &if v.sandboxes().contains(s) { added.clone() } else { format!(r#"<a class="button secondary sm" href="/?p=provider&id={word}">Connect</a>"#) })
+        }).collect();
         // People's own computers: joined by a code; their page says how.
         let computers = provider_row("machine", "Your own Mac, Windows or Linux machine, a clean VM per job", r#"<a class="button secondary sm" href="/?p=provider&id=machine">Set up</a>"#);
-        let rows = format!("{}{further_cf}{}{further_aws}{}{further}{services}{computers}{}", provider_row("cloudflare", containers, &cloudflare), provider_row_html("aws", &aws_what, &aws),
+        let rows = format!("{}{further_cf}{}{further_aws}{}{further}{keyed}{services}{computers}{}", provider_row("cloudflare", containers, &cloudflare), provider_row_html("aws", &aws_what, &aws),
             provider_row("modal", &match modal_where { Some(w) => format!("Sandboxes, one per job, in the Modal workspace {w}. The first add builds a small image."), None => "Sandboxes, one per job, in your Modal workspace. The first add builds a small image.".to_string() }, &modal), more_clouds(&soon(|c| c.runners)));
         format!(r#"<div class="bar"><h1 class="page-title">Providers</h1></div><p class="note" style="margin-bottom:22px">Where runners come from: each account here starts a fresh one for every job. Which jobs go where is Routing.</p><div class="picks page">{rows}</div>"#)
     }
@@ -6809,6 +6823,8 @@ jobs:
             let signed = match modal_runs_in(from) { Some(w) => self.modal_for(&w).is_some(), None => self.modal.is_some() };
             plan.push(if signed { Carry::Comes("modal") } else { Carry::NeedsSignIn("modal") })
         }
+        // (Their keys go along, but not where everyone in a workspace could read them: see `keys_view::keys_refused`.)
+        for s in from.sandboxes() { plan.push(if matches!(to.plane, Plane::Modal { .. }) { Carry::Cannot(s.word(), "a Modal control plane takes no API keys") } else { Carry::Comes(s.word()) }) }
         if from.aws {
             let account = st["aws"]["account_id"].as_str().unwrap_or_default().to_string();
             plan.push(match &to.plane {
@@ -7458,6 +7474,7 @@ fn running_on(status: &serde_json::Value, cloud: &str) -> usize {
 fn provider_connected(status: &serde_json::Value, cloud: &str) -> bool {
     match cloud {
         "aws" => status["aws"]["connected"] == true,
+        c if Sandboxes::of(c).is_some() => status["sandboxes"].as_array().is_some_and(|s| s.iter().any(|w| w == c)),
         c if status["aws_further"].as_array().is_some_and(|f| f.iter().any(|a| a["name"] == c)) => status["aws_further"].as_array().is_some_and(|f| f.iter().any(|a| a["name"] == c && a["connected"] == true)),
         c => (status["containers"] == true && status["own_cloud"].as_str().unwrap_or("cloudflare") == c) || status["launchers"].as_array().is_some_and(|a| a.iter().any(|a| a["cloud"] == c)),
     }
@@ -7471,11 +7488,13 @@ fn remove_dialog(v: &PlaneView, cloud: &str, i: usize, signed_in: &[&str]) -> St
     let id = v.plane.plane_id();
     let st = v.status.clone().unwrap_or_default();
     let own = st["containers"] == true && st["own_cloud"].as_str().unwrap_or("cloudflare") == cloud;
+    let keyed = Sandboxes::of(cloud).is_some();
     let account = aws_account(v).unwrap_or_default();
     let deleted: Vec<String> = match provider.as_str() {
         "aws" if cloud != "aws" => vec!["Its machines, and their network in each region".into(), format!("The role superci-plane-{id} and its identity provider in that account")],
         "aws" => vec!["Its machines, and their network in each region".into(), if matches!(v.plane, Plane::Aws { .. }) { format!("The machines' policy on the role superci-plane-{id} (the control plane's own role stays)") } else { format!("The role superci-plane-{id} and its identity provider, in account {account}") }],
         _ if own => vec![],
+        _ if keyed => vec!["The machines SuperCI started".into()],
         "modal" => vec![format!("The app superci-runners-{id} in your Modal workspace, and its sandboxes")],
         _ => vec![format!("The launcher superci-runners-{id} in your Cloudflare account, and its containers")],
     };
@@ -7483,14 +7502,14 @@ fn remove_dialog(v: &PlaneView, cloud: &str, i: usize, signed_in: &[&str]) -> St
         else { format!(r#"<p class="note">Deleted in {name}:</p><ul class="needs">{}</ul>"#, deleted.iter().map(|d| format!("<li><span>{}</span></li>", esc(d))).collect::<String>()) };
     let running = running_on(&st, cloud);
     let (stop, warn) = if running == 0 { (String::new(), String::new()) } else {
-        (r#"<input type="hidden" name="stop" value="on">"#.to_string(), format!(r#"<p class="note bad-text">{running} job{} running there {}.</p>"#, if running == 1 { " is" } else { "s are" }, if own { "finish on their own" } else { "stop, and fail on GitHub" }))
+        (r#"<input type="hidden" name="stop" value="on">"#.to_string(), format!(r#"<p class="note bad-text">{running} job{} running there {}.</p>"#, if running == 1 { "" } else { "s" }, match (own, running) { (true, 1) => "finishes on its own", (true, _) => "finish on their own", (_, 1) => "stops, and fails on GitHub", _ => "stop, and fail on GitHub" }))
     };
-    let can = own || signed_in.contains(&cloud);
+    let can = own || keyed || signed_in.contains(&cloud);
     let main = if can { format!(r#"<button class="button danger sm">{}</button>"#, if running > 0 && !own { format!("Stop {running} and disconnect") } else { "Disconnect".into() }) } else { String::new() };
     let signin = if can { String::new() } else { format!(r#"<div class="dlg-signin"><span class="note">Sign in with {name} to delete these.</span>{}</div>"#, signin_button(&provider, &format!("Sign in with {name}"), true)) };
-    let only = if own { String::new() } else { r#"<button class="button secondary sm" name="only" value="on">Disconnect in SuperCI only</button>"#.to_string() };
-    format!(r#"<dialog class="dlg" id="pool-remove-{i}" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head">{}<span><strong>Disconnect {}?</strong><small>Jobs stop going to {}. Your control plane and your sign-ins stay; adding it back is a click.</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>{what}{warn}{signin}<form method="post" action="/runners/remove" class="dlg-foot"><input type="hidden" name="plane" value="{}"><input type="hidden" name="cloud" value="{}">{stop}<button type="button" class="button secondary sm" style="margin-right:auto" onclick="this.closest('dialog').close()">Cancel</button>{only}{main}</form></div></dialog>"#,
-        logo(&logo_key, 36), esc(&name), esc(&name), esc(id), esc(cloud))
+    let only = if own || keyed { String::new() } else { r#"<button class="button secondary sm" name="only" value="on">Disconnect in SuperCI only</button>"#.to_string() };
+    format!(r#"<dialog class="dlg" id="pool-remove-{i}" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head">{}<span><strong>Disconnect {}?</strong><small>Jobs stop going to {}. {}</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>{what}{warn}{signin}<form method="post" action="/runners/remove" class="dlg-foot"><input type="hidden" name="plane" value="{}"><input type="hidden" name="cloud" value="{}">{stop}<button type="button" class="button secondary sm" style="margin-right:auto" onclick="this.closest('dialog').close()">Cancel</button>{only}{main}</form></div></dialog>"#,
+        logo(&logo_key, 36), esc(&name), esc(&name), if keyed { format!("Its key leaves your control plane: delete it at {name} too.") } else { "Your control plane and your sign-ins stay; adding it back is a click.".into() }, esc(id), esc(cloud))
 }
 
 /// The regions where a control plane's AWS machines need its own network, from its status: the regions they go to
@@ -7614,11 +7633,13 @@ fn needs_text(needs: &[(&str, superci_core::permissions::Need)]) -> String {
 }
 
 /// Each provider and code host the dashboard names, as people call it.
-const PROVIDER_NAMES: [(&str, &str); 6] = [
+const PROVIDER_NAMES: [(&str, &str); 9] = [
+    ("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"),
     ("aws", "AWS"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), ("github", "GitHub"), ("gitlab", "GitLab"), ("machine", "Your own computer"),
 ];
 
 /// A name from a table of (id, name), or the id itself when the table has none for it.
+mod keys_view;
 mod runs_view;
 mod usage_view;
 mod search_view;
@@ -7914,7 +7935,7 @@ fn section_title(section: &str) -> &'static str { SECTION_TITLES.iter().find(|(k
 
 
 /// Each place a job can run, as the dashboard names it.
-const CLOUD_NAMES: [(&str, &str); 6] = [("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions"), ("machine", "Your computer")];
+const CLOUD_NAMES: [(&str, &str); 9] = [("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"), ("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions"), ("machine", "Your computer")];
 
 fn cloud_name(cloud: &str) -> &str { named(&CLOUD_NAMES, cloud) }
 
@@ -8057,7 +8078,7 @@ function superciQueueSave(f){f.querySelectorAll('.chip-add').forEach(superciChip
 
 /// A pool's name in the order: a cloud.
 fn pool_name_ok(name: &str, records: &Records) -> bool {
-    ["aws", AWS_ON_DEMAND, "cloudflare", "modal", MODAL_FUNCTIONS].contains(&name) || records.runners.iter().any(|r| r.name == name && !r.gone) || superci_core::vendors::vendor(name).is_some()
+    ["aws", AWS_ON_DEMAND, "cloudflare", "modal", MODAL_FUNCTIONS].contains(&name) || Sandboxes::of(name).is_some() || records.runners.iter().any(|r| r.name == name && !r.gone) || superci_core::vendors::vendor(name).is_some()
 }
 
 /// The workspace a Modal launcher's address is in.
@@ -8130,8 +8151,8 @@ fn setup_locked(what: &str) -> String { format!(r#"<div class="locked-note">{}Ne
 /// A few providers' logos in a row, and how many more there are: every provider a job can run on, one kind.
 fn runner_kinds() -> String {
     const SHOWN: [&str; 7] = ["aws", "cloudflare", "modal", "github", "blacksmith", "namespace", "computers"];
-    // (AWS, Cloudflare and Modal, the runner services, your own computers.)
-    let more = 3 + superci_core::vendors::VENDORS.len() + 1 - SHOWN.len();
+    // (AWS, Cloudflare and Modal, those reached with a key, the runner services, your own computers.)
+    let more = 3 + superci_core::sandboxes::KEYED.len() + superci_core::vendors::VENDORS.len() + 1 - SHOWN.len();
     format!(r#"<div class="kinds"><span class="logos">{}</span><span class="more">+{more} more</span></div>"#, SHOWN.iter().map(|p| logo(p, 24)).collect::<String>())
 }
 
@@ -8172,7 +8193,7 @@ fn pool_text(v: &PlaneView, pool: &Pool) -> (String, String, String) {
         c if v.records().provider_of(c) == "modal" => (c.to_string(), format!("Sandboxes · in the Modal workspace {} · up to 64 CPU, x64", v.launchers().iter().find(|a| a.cloud == c).map_or("", |a| launcher_workspace(&a.url)))),
         c if v.records().provider_of(c) == superci_core::hosts::PROVIDER => (if c == "computers" { "Your computers".to_string() } else { c.to_string() }, "Your own computers, a clean VM per job · Linux, as each computer gives a job".into()),
         c if superci_core::vendors::vendor(c).is_some() => { let x = superci_core::vendors::vendor(c).unwrap_or(&superci_core::vendors::VENDORS[0]); (x.name.to_string(), format!("{} · {}", vendor_machines(x), vendor_free(x))) }
-        c => (cloud_name(c).to_string(), String::new()),
+        c => (cloud_name(c).to_string(), Sandboxes::of(c).map(keys_view::machines_said).unwrap_or_default()),
     };
     // (A spot row, while AWS's taking machines back keeps its jobs off some of them: what, for now.)
     let what = if v.records().aws_spot(&pool.cloud) { format!("{what}{}", spot_avoided(v, v.records().account_of(&pool.cloud))) } else { what };
@@ -8193,12 +8214,12 @@ fn spot_avoided(v: &PlaneView, account: &str) -> String {
 
 /// What each pool can run, for the machine picker: its capacity (the largest machine, systems, standard machine and
 /// memory rule).
-fn pool_caps(pool: &str) -> serde_json::Value {
+fn pool_caps(pool: &str, plan: Option<&str>) -> serde_json::Value {
     match pool {
         "aws" => serde_json::json!([Capacity::aws()]),
         "cloudflare" => serde_json::json!([Capacity::cloudflare()]),
         "modal" => serde_json::json!([Capacity::modal()]),
-        _ => serde_json::json!([]),
+        p => Sandboxes::of(p).map_or(serde_json::json!([]), |s| serde_json::json!([s.capacity_on(plan)])),
     }
 }
 
@@ -8517,6 +8538,9 @@ fn carriers_card(v: &PlaneView, x: &'static superci_core::vendors::Vendor, repos
 }
 
 /// The provider of a cloud account: a further one's as kept, the first's its own word.
+/// Whether a word is a provider's first account (a further one has a word of its own, in the records).
+fn first_account(word: &str) -> bool { ["aws", "cloudflare", "modal"].contains(&word) || Sandboxes::of(word).is_some() }
+
 fn account_provider<'a>(records: &'a Records, account: &'a str) -> &'a str { records.accounts.iter().find(|a| a.name == account).map_or(account, |a| a.provider.as_str()) }
 
 /// A repository's full name as GitHub writes it: owner/name.
@@ -8706,7 +8730,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
         // (Free only where its cloud gives something for free: Cloudflare's included usage, Modal's credits.)
         let provider = v.records().provider_of(&p.cloud).to_string();
         let free_said = match provider.as_str() { "cloudflare" => "Free only: within the usage Workers Paid includes each month. ", "modal" => "Free only: within your Modal plan's credits. ", _ => "" };
-        let budget = spend_field(provider != "aws" && v.spend_choices(), p.free_only(), p.monthly_usd, &format!("{} this month. {free_said}At a limit, jobs go to the next provider.", usd(spent)));
+        let budget = spend_field(["cloudflare", "modal"].contains(&provider.as_str()) && v.spend_choices(), p.free_only(), p.monthly_usd, &format!("{} this month. {free_said}At a limit, jobs go to the next provider.", usd(spent)));
         let place = if v.records().provider_of(&p.cloud) == "aws" && v.status.as_ref().is_some_and(|s| s.get("aws_regions").is_some()) { regions_field(v, p, quotas, look) }
             else if p.cloud == "cloudflare" && v.status.as_ref().is_some_and(|s| s.get("cloudflare_location").is_some()) {
                 // Cloudflare: where its containers start.
@@ -8767,6 +8791,7 @@ match cloud {
         }
         c if v.records().provider_of(c) == "aws" => (format!("{c}: AWS account {}", v.records().accounts.iter().find(|a| a.name == *c).and_then(|a| a.cloud_id.clone()).unwrap_or_default()), format!("Set up in {}", regions_text(&v.pool_regions(&Pool::of(c))).replace(", then", ",")), String::new()),
         c if v.records().provider_of(c) == "cloudflare" => (name.clone(), "Its launcher starts the containers".to_string(), String::new()),
+        c if Sandboxes::of(c).is_some() => (name.clone(), "Your control plane starts the sandboxes".to_string(), String::new()),
         _ => (name.clone(), "Its launcher starts the sandboxes".to_string(), String::new()),
     }
 }
@@ -9343,7 +9368,7 @@ fn machines_card(v: &PlaneView) -> (String, String) {
         let opts = opts.iter().map(|(val, text)| format!(r#"<option value="{val}"{}>{text}</option>"#, if current == Some(*val) { " selected" } else { "" })).collect::<String>();
         format!(r#"<label class="field"><span>{label}</span><select name="{name}">{}{opts}</select></label>"#, if first.is_empty() { String::new() } else { format!(r#"<option value="">{first}</option>"#) })
     };
-    let pools = || v.order().iter().filter(|p| p.cloud != AWS_ON_DEMAND && !v.records().modal_function(&p.cloud)).map(|p| { let (key, name) = (p.cloud.clone(), cloud_name(&p.cloud).to_string()); format!(r#"<span class="fit" data-caps="{}"{}>{}{}<small data-size></small></span>"#, esc(&pool_caps(&p.cloud).to_string()), if v.records().provider_of(&p.cloud) == "aws" { " data-aws" } else { "" }, logo(&key, 18), esc(&name)) }).collect::<String>();
+    let pools = || v.order().iter().filter(|p| p.cloud != AWS_ON_DEMAND && !v.records().modal_function(&p.cloud)).map(|p| { let (key, name) = (p.cloud.clone(), cloud_name(&p.cloud).to_string()); format!(r#"<span class="fit" data-caps="{}"{}>{}{}<small data-size></small></span>"#, esc(&pool_caps(&p.cloud, v.routing().account_plan.get(v.records().account_of(&p.cloud)).map(String::as_str)).to_string()), if v.records().provider_of(&p.cloud) == "aws" { " data-aws" } else { "" }, logo(&key, 18), esc(&name)) }).collect::<String>();
     // The disk's speed on AWS: by the machine's size unless set (what AWS includes, at no extra price, or a number).
     let speed = m.disk_mibs.map(|s| s.to_string());
     let custom = speed.clone().filter(|s| !["125", "250", "500", "1000"].contains(&s.as_str())).map(|s| (s.clone(), format!("{s} MiB/s")));
@@ -10731,6 +10756,10 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
     for stale in cloudflare::status(to.url(), key).unwrap_or_default()["gitlabs"].as_array().into_iter().flatten().filter_map(|g| g["id"].as_str()).filter(|id| !id.is_empty() && !gitlabs.iter().any(|g| g == id)) {
         w.drop(to, &format!("GITLAB_{}", safe_id(stale)))?;
     }
+    // The keys of sandbox providers that come along (never onto a Modal control plane: `carry_plan`).
+    for s in superci_core::sandboxes::KEYED {
+        if let Some(k) = out["sandbox_keys"][s.secret()].as_str().filter(|_| plan.contains(&Carry::Comes(s.word()))) { w.put(to, &s.secret(), k)? }
+    }
     // The secrets it keeps for runs from a computer, each a setting of its own; one the new control plane has from
     // before and the old one does not goes.
     let secrets: Vec<(String, String)> = serde_json::from_value(out["secrets"].clone()).unwrap_or_default();
@@ -12015,7 +12044,7 @@ mod tests {
         assert!(cf.contains("Nothing is deleted: your control plane stops starting containers.") && cf.contains(r#"<button class="button danger sm">Disconnect</button>"#) && !cf.contains("only"));
         // Modal, a job running there: said, and the removal stops it (once signed in).
         let modal = dialog("modal");
-        assert!(modal.contains("superci-runners-p1") && modal.contains("1 job is running there stop, and fail on GitHub"));
+        assert!(modal.contains("superci-runners-p1") && modal.contains("1 job running there stops, and fails on GitHub"));
         assert!(running_on(&status, "modal") == 1 && provider_connected(&status, "aws") && provider_connected(&status, "modal") && provider_connected(&status, "cloudflare") && !provider_connected(&status, "x"));
         d.modal = Some(modal::Session { token_id: "ak-test".into(), token_secret: "as-test".into(), workspace: "acme".into() });
         assert!(page(&mut d, "modal", &view).contains(r#"<button class="button danger sm">Stop 1 and disconnect</button>"#));
@@ -14146,7 +14175,7 @@ mod rest_tests {
     #[test]
     fn everything_that_changes_a_control_plane_needs_one_first() {
         let mut d = Dashboard::new();
-        for path in ["/runners/aws-own", "/runners/remove", "/runners/modal-own", "/gitlab/connect", "/gitlab/project", "/gitlab/disconnect", "/github/start", "/github/remove", "/aws/connect",
+        for path in ["/runners/aws-own", "/runners/key", "/runners/remove", "/runners/modal-own", "/gitlab/connect", "/gitlab/project", "/gitlab/disconnect", "/github/start", "/github/remove", "/aws/connect",
             "/runners/modal", "/runners/cloudflare", "/labels", "/name", "/machine", "/routing", "/run/cancel", "/caches/delete", "/plane/update", "/queue", "/queues"] {
             assert_eq!(send(&mut d, path, &[]).err().as_deref(), Some("no control plane yet"), "{path}");
         }
@@ -14640,7 +14669,7 @@ mod rest_tests {
         let v = seen_as(modal_plane("p2", NOWHERE), serde_json::json!({}));
         assert_eq!(pool_text(&v, &Pool::of("modal")).1, "Modal");
         assert_eq!(pool_text(&v, &Pool::of("machine:mac")).2, "");
-        assert!(pool_caps("modal").as_array().is_some_and(|a| a.len() == 1) && pool_caps("machine:mac").as_array().is_some_and(|a| a.is_empty()));
+        assert!(pool_caps("modal", None).as_array().is_some_and(|a| a.len() == 1) && pool_caps("machine:mac", None).as_array().is_some_and(|a| a.is_empty()));
         // Clouds: AWS's account unsaid (a control plane elsewhere that does not say it), and none at all.
         let v = PlaneView { aws: true, ..seen_as(modal_plane("p2", NOWHERE), serde_json::json!({})) };
         assert!(clouds_card(&v, &[]).contains("<strong>AWS</strong>"));
@@ -15008,6 +15037,21 @@ mod rest_tests {
     }
 
     /// Repositories: a GitLab whose token GitLab refuses, and one whose token was not looked at, each said on its card;
+    /// A control plane in Modal takes no provider's key, and says why; a move there leaves them behind, one elsewhere
+    /// carries them.
+    #[test]
+    fn a_modal_control_plane_takes_no_providers_key() {
+        let mut d = Dashboard::new();
+        let mut page = |v: &PlaneView| { d.provider_shown = "e2b".into(); plain(&d.provider_page(Some(v))) };
+        let of = |plane: Plane, keys: serde_json::Value| seen_as(plane, serde_json::json!({ "sandboxes": keys }));
+        let modal = of(modal_plane("p1", NOWHERE), serde_json::json!([]));
+        assert!(page(&modal).contains("Not on a Modal control plane") && page(&modal).contains("can read what a control plane there keeps"), "{}", page(&modal));
+        assert!(page(&of(cf_plane("p2", NOWHERE), serde_json::json!([]))).contains("Paste it here"));
+        let from = of(aws_plane("p0", NOWHERE), serde_json::json!(["e2b", "nothing-known"]));
+        assert_eq!(d.carry_plan(&from, &modal), vec![Carry::Cannot("e2b", "a Modal control plane takes no API keys")]);
+        assert_eq!(d.carry_plan(&from, &of(cf_plane("p2", NOWHERE), serde_json::json!([]))), vec![Carry::Comes("e2b")]);
+    }
+
     /// GitHub just connected, on its way.
     #[test]
     fn repositories_say_a_gitlab_token_that_needs_a_look_and_github_on_its_way() {
