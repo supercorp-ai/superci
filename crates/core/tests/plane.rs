@@ -12108,8 +12108,8 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     private.set(true);
     *once.borrow_mut() = vec![("GET", "/installations", answer(200, serde_json::json!({ "total_count": 1, "installations": [{ "id": 2, "app_slug": "avrea-organizations" }] })).unwrap())];
     let avrea = Config { routing: Routing { order: vec![Pool::of("avrea")], ..config.routing.clone() }, launchers: vec![], ..config.clone() };
-    queue_run(&avrea, 36, "acme/app", "build: superci/cpu=4");
-    assert_eq!((out(), route(36)["routes"][0]["place"].as_str()), (serde_json::json!({ "build": "avrea-ubuntu-24.04-4-vcpu" }), Some("avrea")), "{}", route(36));
+    queue_run(&avrea, 60, "acme/app", "build: superci/cpu=4");
+    assert_eq!((out(), route(36)["routes"][0]["place"].as_str()), (serde_json::json!({ "build": "avrea-ubuntu-24.04-4-vcpu" }), Some("avrea")), "{}", route(60));
     // A public repository not allowed on your own machines: Blacksmith's machine only; with none, the route fails
     // saying how to allow it.
     *repo.borrow_mut() = "acme/site-public".into();

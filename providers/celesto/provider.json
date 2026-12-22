@@ -230,6 +230,12 @@
       "source": "prices"
     },
     {
+      "longest_job_minutes": 360,
+      "from": "2026-12-21",
+      "notes": "No cap of its own on how long a running job takes: GitHub's timeout-minutes, 360 by default.",
+      "source": "prices"
+    },
+    {
       "where": {
         "trial": true
       },
