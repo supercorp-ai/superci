@@ -73,7 +73,9 @@ fn a_provider_is_connected_by_its_key_runs_a_job_and_is_removed_with_its_machine
     assert_eq!(post(&link, "/routing", &[("action", "pool"), ("cloud", "freestyle"), ("current", "freestyle"), ("max", "3"), ("spend", "cap"), ("usd", "20")]).0, 303);
     let (status, _, said) = post(&link, "/routing", &[("action", "pool"), ("cloud", "freestyle"), ("current", "freestyle"), ("max", ""), ("spend", "free")]);
     assert!(status == 400 && said.contains("Free only is not for this one yet"), "{status} {}", words(&said));
-    assert!(words(&page("/?p=provider&id=freestyle")).contains("0 of 3"));
+    // (The job whose machine was stopped is still running, as far as GitHub has said.)
+    let its = words(&page("/?p=provider&id=freestyle"));
+    assert!(its.contains("1 of 3"), "{its}");
     let _ = std::fs::remove_dir_all(&home);
 }
 
