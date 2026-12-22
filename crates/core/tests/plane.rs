@@ -12252,8 +12252,8 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     queue_run(&config, 19, "acme/docs-public", "mac: superci/os=macos/cpu=8\nwin: superci/os=windows/cpu=16\nplain: superci/os=macos");
     assert_eq!(out(), serde_json::json!({ "mac": "macos-15", "win": "windows-2025", "plain": "macos-15" }));
     assert!(route(19)["routes"][0]["note"].as_str().is_some_and(|n| n.contains("GitHub has none of its size")), "{}", route(19));
-    queue_run(&config, 21, "acme/docs-public", "intel: superci/os=macos/arch=x64");
-    assert!(ended()["annotations"][0]["message"].as_str().is_some_and(|m| m.contains("GitHub has no macOS runner on x64")) && route(21)["state"] == "refused", "{}", route(21));
+    queue_run(&config, 71, "acme/docs-public", "intel: superci/os=macos/arch=x64");
+    assert!(ended()["annotations"][0]["message"].as_str().is_some_and(|m| m.contains("GitHub has no macOS runner on x64")) && route(71)["state"] == "refused", "{}", route(71));
     // (GitHub not saying whose the run is: GitHub's own all the same.)
     *repo.borrow_mut() = "acme/gone-public".into();
     config.routing.public_repos.push("acme/gone-public".into());
