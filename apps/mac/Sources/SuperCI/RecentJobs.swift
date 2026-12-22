@@ -124,13 +124,13 @@ struct RecentJobsPage: View {
     @ObservedObject var model: MenuModel
     @ObservedObject var w: WindowModel
     @Kept private var find = ""
-    private let folder = hostFolder.appendingPathComponent("logs")
 
     var body: some View {
+        if let of = w.log { JobLogPage(of: of) { w.log = nil }.id(of.steps) } else { list }
+    }
+
+    private var list: some View {
         PageFrame(title: "Recent jobs") {
-            Button { NSWorkspace.shared.open(folder) } label: { Label("Show logs", systemImage: "folder") }
-                .buttonStyle(SoftButton()).disabled(!FileManager.default.fileExists(atPath: folder.path))
-        } content: {
             HStack(alignment: .firstTextBaseline) {
                 Text("\(w.jobs.compactMap(\.seconds).reduce(0, +) / 60) min").font(.inter(14, .semibold)) + Text(" on this Mac").foregroundColor(.secondary)
                 Spacer()
@@ -163,12 +163,12 @@ struct RecentJobsPage: View {
                 VStack(spacing: 0) {
                     ForEach(Array(running.enumerated()), id: \.offset) { _, j in
                         row(icon: AnyView(Spinner()), title: j.title?.isEmpty == false ? j.title! : j.name, sub: j.repo ?? "", os: j.os == "macos" ? "macOS" : "Linux",
-                            time: j.started_ms.map { since($0, now: t.date) } ?? "", when: "Running", run: nil, log: nil)
+                            time: j.started_ms.map { since($0, now: t.date) } ?? "", when: "Running", run: nil, log: LogOf.running(j))
                         Divider()
                     }
                     ForEach(done) { job in
                         row(icon: AnyView(ResultMark(result: job.result)), title: job.name, sub: job.source ?? job.allocation ?? "", os: "",
-                            time: job.seconds.map(took) ?? "—", when: job.result == .unknown ? job.result.rawValue : RelativeDateTimeFormatter().localizedString(for: job.started, relativeTo: t.date), run: job.run, log: job.id)
+                            time: job.seconds.map(took) ?? "—", when: job.result == .unknown ? job.result.rawValue : RelativeDateTimeFormatter().localizedString(for: job.started, relativeTo: t.date), run: job.run, log: .ended(job))
                         Divider()
                     }
                 }
@@ -182,7 +182,7 @@ struct RecentJobsPage: View {
     }
 
     /// A job: its mark, name and where from; its time and when; its log a press away, its GitHub run beside it.
-    func row(icon: AnyView, title: String, sub: String, os: String, time: String, when: String, run: URL?, log: URL?) -> some View {
+    func row(icon: AnyView, title: String, sub: String, os: String, time: String, when: String, run: URL?, log: LogOf?) -> some View {
         HStack(spacing: 11) {
             icon.frame(width: 16)
             VStack(alignment: .leading, spacing: 2) {
@@ -201,7 +201,7 @@ struct RecentJobsPage: View {
             Image(systemName: "arrow.right").font(.system(size: 11)).foregroundStyle(.secondary).opacity(log == nil ? 0 : 1)
         }
         .padding(.vertical, 9).contentShape(Rectangle())
-        .onTapGesture { if let log { NSWorkspace.shared.open(log) } }
+        .onTapGesture { if let log { w.log = log } }
         .help(log == nil ? "" : "Show its log")
     }
 }

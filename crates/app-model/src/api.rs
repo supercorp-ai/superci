@@ -125,6 +125,17 @@ impl App {
             "pairing" => self.pairing(),
             "cancel_pair" => { self.cancel_pair(); json!({}) }
             "leave" => done(self.host.leave()),
+            // (A job's log for its page: `log` its console, or `steps` a running one's folder; then one of its steps' lines.)
+            "log" | "log_lines" => {
+                let source = match r["log"].as_str() { Some(l) => crate::log::Source::ended(l.as_ref()), None => crate::log::Source::running(text("steps").as_ref()) };
+                let (steps, cut) = crate::log::steps(&source);
+                if r["op"] == "log" { json!({ "cut": cut, "steps": steps.iter().map(|s| json!({ "name": s.name, "state": s.state, "time": crate::log::time(s), "size": s.to - s.from.min(s.to) })).collect::<Vec<_>>() }) }
+                else {
+                    let step = r["step"].as_u64().and_then(|i| steps.get(i as usize)).ok_or("no such step")?;
+                    let (lines, left) = crate::log::lines(&source, step, &text("find"), r["most"].as_u64().unwrap_or(2000) as usize);
+                    json!({ "lines": lines, "left": left })
+                }
+            }
             "link" => json!({ "plane": crate::join_link(&text("uri")) }),
             "update_now" => {
                 // (Its host updates the app once it can, updates turned off or not: as SuperCI for Mac's Update Now.)

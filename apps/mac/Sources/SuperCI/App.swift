@@ -68,7 +68,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sub.addItem(.separator())
         sub.addItem(withTitle: "Quit SuperCI", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         app.submenu = sub
+        // (Seen while a window is open, when it is an app as any other: its text's keys, and its window's.)
+        func more(_ title: String, _ items: [(String, Selector, String)]) -> NSMenu {
+            let top = NSMenuItem(), m = NSMenu(title: title)
+            items.forEach { m.addItem(withTitle: $0.0, action: $0.1, keyEquivalent: $0.2) }
+            top.submenu = m
+            menu.addItem(top)
+            return m
+        }
+        _ = more("Edit", [("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a")])
+        NSApp.windowsMenu = more("Window", [("Close", #selector(NSWindow.performClose(_:)), "w"), ("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m")])
         NSApp.mainMenu = menu
+    }
+    /// Its Dock icon clicked: its window forward (out of the Dock, when it is there).
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard let w = windows["main"] ?? windows["join"] else { return true }
+        w.makeKeyAndOrderFront(nil)
+        return false
     }
     @objc func settings() { open(.general) }
 
@@ -215,7 +231,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let w = windows["main"] { w.makeKeyAndOrderFront(nil); NSApp.activate(); return }
         let w = NSWindow(contentViewController: NSHostingController(rootView: MainView(model: model, w: window, act: act).font(.inter(13))))
         w.title = "SuperCI"
-        w.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+        w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        w.setContentSize(NSSize(width: 734, height: 538))
+        w.contentMinSize = NSSize(width: 734, height: 538)
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
         w.isMovableByWindowBackground = true
@@ -239,8 +257,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func show(_ w: NSWindow, as which: String) {
-        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in self?.windows[which] = nil }
+        NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
+            self?.windows[which] = nil
+            if self?.windows.isEmpty == true { NSApp.setActivationPolicy(.accessory) }
+        }
         windows[which] = w
+        // (In the Dock and the app switcher while a window is open, as other apps are; in the menu bar alone after.)
+        NSApp.setActivationPolicy(.regular)
         w.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
@@ -269,8 +292,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = host(MenuPopover(model: model, act: act).background(Color.page), NSSize(width: 334, height: 560))
         let join = host(PairView(plane: linked ?? "https://2al4f2hwekqga77ypv6keqrvui0ahhjw.lambda-url.us-east-1.on.aws", close: {}), NSSize(width: 380, height: 420))
         var pages = Page.allCases
+        // (Then a job's log: one running, when its host keeps its steps, and the latest that failed, else the latest.)
+        var logs = (model.status?.running ?? []).compactMap(LogOf.running).prefix(1).map { ("Log-running", $0) }
+        let ran = RecentJob.read(from: hostFolder.appendingPathComponent("logs"))
+        if let j = ran.first(where: { $0.result == .failed }) ?? ran.first { logs.append(("Log", .ended(j))) }
         func next() {
             guard !pages.isEmpty else {
+                if !logs.isEmpty {
+                    let (name, of) = logs.removeFirst()
+                    window.show(of)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { if let v = main.contentView { picture(v, name) }; next() }
+                    return
+                }
                 if let v = menu.contentView { v.setFrameSize(v.fittingSize); picture(v, "menu") }
                 if let v = join.contentView { v.setFrameSize(v.fittingSize); picture(v, "pair") }
                 NSApp.terminate(nil)

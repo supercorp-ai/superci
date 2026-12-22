@@ -547,14 +547,14 @@ fn the_pages_say_where_the_computer_stands_what_to_do_first_and_its_jobs() {
     let no_code: Joining = serde_json::from_str(r#"{"state":"waiting"}"#).unwrap();
     assert_eq!(view(&seen(false, Some(&no_code), None, false, false, false)).pairing.unwrap().code, "…");
     // Joined, its host stopped: start it.
-    let on = status("on", 2, &[], r#"[{"name":"j1","os":"linux","cpu":4,"memory_mb":8192,"repo":"acme/app","title":"build (1)","started_ms":940000},{"name":"j2","os":"linux","cpu":2,"memory_mb":4096}]"#);
+    let on = status("on", 2, &[], r#"[{"name":"j1","os":"linux","cpu":4,"memory_mb":8192,"repo":"acme/app","title":"build (1)","started_ms":940000,"steps":"/jobs/j1/steps"},{"name":"j2","os":"linux","cpu":2,"memory_mb":4096}]"#);
     let v = view(&seen(true, None, Some(&on), false, false, false));
     assert_eq!((v.state.as_str(), v.tone, v.primary, v.count), ("Host stopped", "warn", "start", 0));
     assert!(v.jobs.is_empty() && v.allocated.is_empty());
     // Running: pause; its jobs, each with its repository, size and time; what it keeps for jobs.
     let v = view(&seen(true, None, Some(&on), true, false, false));
     assert_eq!((v.state.as_str(), v.tone, v.look, v.primary, v.count), ("Running", "good", "running", "pause", 2));
-    assert_eq!(v.jobs, [view::Row { title: "build (1)".into(), detail: "acme/app · 4 CPUs · 8 GB · for 1m 00s".into() }, view::Row { title: "j2".into(), detail: "2 CPUs · 4 GB".into() }]);
+    assert_eq!(v.jobs, [view::JobView { title: "build (1)".into(), detail: "acme/app · 4 CPUs · 8 GB · for 1m 00s".into(), steps: Some("/jobs/j1/steps".into()) }, view::JobView { title: "j2".into(), detail: "2 CPUs · 4 GB".into(), steps: None }]);
     assert_eq!(v.allocated.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Jobs now", "For jobs"]);
     assert_eq!(v.allocated[1].detail, "12 cores · 16 GB memory");
     // Paused: resume; quitting: keep running.
@@ -1051,4 +1051,82 @@ fn a_job_at_githubs_private_size_says_what_github_would_have_charged_and_a_note_
 fn a_number_is_read_only_where_its_words_follow_it() {
     // ("with 2 cores" is not "with 10 GB kept free": the next "with" is.)
     assert_eq!(Issue::reason("No jobs: a job 20 GB, with 2 cores, with 10 GB kept free; 25 GB is free here.", None), "Needs 5 GB more disk");
+}
+
+/// A job's log as its host keeps it: its console and, beside it, its steps' lines.
+fn kept_log(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("superci-app-log-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("job.steps")).unwrap();
+    std::fs::write(dir.join("job.log"), "superci-init [0.5s] up\nListening for Jobs\n").unwrap();
+    let parts = ["\u{feff}2026-12-22T16:20:10.48Z Runner\n2026-12-22T16:20:10.49Z \n2026-12-22T16:20:10.50Z\n",
+        "2026-12-22T16:20:11.1Z ##[group]Run make\n2026-12-22T16:20:11.2Z \u{1b}[36;1mmake\u{1b}[0m\n2026-12-22T16:20:11.3Z ##[endgroup]\n2026-12-22T16:20:11.4Z [command]/usr/bin/make\n2026-12-22T16:20:11.5Z ##[warning]old\n2026-12-22T16:20:11.6Z ##[notice]new\nno time\n2026-12-22T16:20:12.1Z ##[error]Exit 2\n"];
+    std::fs::write(dir.join("job.steps/log.txt"), parts.concat()).unwrap();
+    let (a, b) = (parts[0].len(), parts[0].len() + parts[1].len());
+    std::fs::write(dir.join("job.steps/steps.json"), format!(r#"{{"steps":[{{"name":"Set up job","state":"success","ms":420,"from":0,"to":{a}}},{{"name":"Run make","state":"failure","ms":72400,"from":{a},"to":{b}}},{{"name":"Lint","state":"skipped","ms":null}}],"cut":true}}"#)).unwrap();
+    dir
+}
+
+#[test]
+fn a_jobs_log_is_its_steps_with_their_lines_and_what_its_machine_said() {
+    use crate::log::{lines, steps, time, Source, Step};
+    let dir = kept_log("steps");
+    let ended = Source::ended(&dir.join("job.log"));
+    let (all, cut) = steps(&ended);
+    assert!(cut);
+    assert_eq!(all.iter().map(|s| (s.name.as_str(), s.state.as_str(), time(s))).collect::<Vec<_>>(), [("Set up job", "success", "0.4s".to_string()), ("Run make", "failure", crate::took(72)), ("Lint", "skipped", String::new()), ("Machine", "console", String::new())]);
+    let text = |l: &crate::log::Line| l.text.iter().map(|p| p.text.as_str()).collect::<String>();
+    let (first, _) = lines(&ended, &all[0], "", 100);
+    assert_eq!(first.iter().map(|l| (l.n, l.time.as_str(), text(l))).collect::<Vec<_>>(), [(1, "16:20:10", "Runner".to_string()), (2, "16:20:10", String::new()), (3, "16:20:10", String::new())]);
+    // Each line by what it is (the end of a group is no line), in its colours.
+    let (make, left) = lines(&ended, &all[1], "", 100);
+    assert_eq!(make.iter().map(|l| (l.n, l.kind, text(l))).collect::<Vec<_>>(), [(1, "group", "Run make".to_string()), (2, "", "make".into()), (3, "command", "/usr/bin/make".into()), (4, "warning", "old".into()), (5, "notice", "new".into()), (6, "", "no time".into()), (7, "error", "Exit 2".into())]);
+    assert_eq!((left, make[1].text[0].color, make[1].text[0].bold, make[5].time.as_str()), (0, "cyan", true, ""));
+    // Its last lines alone, and those with a word in them, each by its own number.
+    let (last, left) = lines(&ended, &all[1], "", 2);
+    assert_eq!((left, last[0].n, last[1].n), (5, 6, 7));
+    assert_eq!(lines(&ended, &all[1], " MAKE ", 100).0.iter().map(|l| l.n).collect::<Vec<_>>(), [1, 2, 3]);
+    assert_eq!(text(&lines(&ended, &all[3], "", 100).0[1]), "Listening for Jobs");
+    // Running: its folder's, with no machine's words yet; nothing kept: nothing.
+    assert_eq!(steps(&Source::running(&dir.join("job.steps"))).0.len(), 3);
+    let none = Source::running(&dir.join("none"));
+    assert!(steps(&none).0.is_empty() && lines(&none, &Step { name: String::new(), state: "success".into(), ms: Some(3), from: 9, to: 2 }, "", 9).0.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_lines_colours_are_the_terminals_eight_and_every_other_control_is_left_out() {
+    use crate::log::{lines, Source, Step};
+    let dir = kept_log("colours");
+    let of = |raw: &str| {
+        std::fs::write(dir.join("job.log"), raw).unwrap();
+        let step = Step { name: String::new(), state: "console".into(), ms: None, from: 0, to: raw.len() as u64 };
+        lines(&Source::ended(&dir.join("job.log")), &step, "", 9).0[0].text.iter().map(|p| (p.text.clone(), p.color, p.bold)).collect::<Vec<_>>()
+    };
+    let t = |s: &str, c: &'static str, b: bool| (s.to_string(), c, b);
+    assert_eq!(of("a\u{1b}[31mb\u{1b}[1mc\u{1b}[22;92md\u{1b}[39me\u{1b}[mf"), [t("a", "", false), t("b", "red", false), t("c", "red", true), t("d", "green", false), t("e", "", false), t("f", "", false)]);
+    // (One of 256, or its own colour: the line's.)
+    assert_eq!(of("\u{1b}[38;5;31mx\u{1b}[38;2;31;32;33my\u{1b}[48;5;1;34mz"), [t("x", "", false), t("y", "", false), t("z", "blue", false)]);
+    assert_eq!(of("\u{1b}[2Ka\tb\u{7}\u{1b}c\u{1b}[4m!"), [t("a\tbc", "", false), t("!", "", false)]);
+    assert_eq!(of("\u{1b}[3"), []);
+    for almost in ["2026-12-22T16:20:10.123456789012345678901234567890Z x", "2026-12-22 16:20:10.1Z x", "2026/12/22T16:20:10.1Z x", "2026-12-22T16:20:10.1é x", "20x6-12-22T16:20:10.1Z x"] { assert_eq!(of(almost)[0].0, almost) }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_windows_app_is_told_a_jobs_steps_and_one_steps_lines() {
+    let dir = kept_log("api");
+    let (a, home, _) = app("joblog");
+    let ask = |r: serde_json::Value| call(&a, r);
+    let log = dir.join("job.log").display().to_string();
+    let v = ask(serde_json::json!({ "op": "log", "log": log }));
+    assert_eq!((v["cut"].as_bool(), v["steps"][0]["time"].as_str(), v["steps"][2]["size"].as_u64(), v["steps"][3]["state"].as_str()), (Some(true), Some("0.4s"), Some(0), Some("console")));
+    let v = ask(serde_json::json!({ "op": "log_lines", "log": log, "step": 1, "find": "exit", "most": 5 }));
+    assert_eq!((v["left"].as_u64(), v["lines"].as_array().unwrap().len(), v["lines"][0]["kind"].as_str(), v["lines"][0]["text"][0]["text"].as_str()), (Some(0), 1, Some("error"), Some("Exit 2")));
+    let steps = dir.join("job.steps").display().to_string();
+    assert_eq!(ask(serde_json::json!({ "op": "log", "steps": steps }))["steps"].as_array().unwrap().len(), 3);
+    assert_eq!(ask(serde_json::json!({ "op": "log_lines", "steps": steps, "step": 0 }))["lines"].as_array().unwrap().len(), 3);
+    for step in [serde_json::json!(9), serde_json::Value::Null] { assert_eq!(ask(serde_json::json!({ "op": "log_lines", "steps": steps, "step": step }))["error"], "no such step") }
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(home).unwrap();
 }

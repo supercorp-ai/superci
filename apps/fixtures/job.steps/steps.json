@@ -1,0 +1,15 @@
+{"steps":[
+ {"from": 0, "ms": 1030, "name": "Set up job", "state": "success", "to": 1051},
+ {"from": 1051, "ms": 816, "name": "Run actions/checkout@v4", "state": "success", "to": 6792},
+ {"from": 6792, "ms": 496, "name": "Run actions/setup-node@v4", "state": "success", "to": 7693},
+ {"from": 7693, "ms": 62, "name": "Run npm --version", "state": "success", "to": 7938},
+ {"from": 7938, "ms": 32, "name": "Colours and groups", "state": "success", "to": 8859},
+ {"from": 8859, "ms": 10, "name": "Allowed to fail", "state": "success", "to": 9215},
+ {"from": 0, "ms": 0, "name": "Only on main", "state": "skipped", "to": 0},
+ {"from": 9215, "ms": 11055, "name": "Slow tests", "state": "success", "to": 9948},
+ {"from": 9948, "ms": 9, "name": "Check", "state": "failure", "to": 10316},
+ {"from": 0, "ms": 0, "name": "Run echo not run", "state": "skipped", "to": 0},
+ {"from": 0, "ms": 0, "name": "Post Run actions/setup-node@v4", "state": "skipped", "to": 0},
+ {"from": 10316, "ms": 235, "name": "Post Run actions/checkout@v4", "state": "success", "to": 12016},
+ {"from": 12016, "ms": 5, "name": "Complete job", "state": "success", "to": 12074}
+],"cut":false}

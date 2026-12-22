@@ -24,6 +24,10 @@ case "$*" in
 esac
 SH
 chmod +x "$work/bin/superci-host"
+# (Its icons in an icon theme, as the packages put them: GTK gives only those their colours.)
+export XDG_DATA_HOME="$work/data"
+mkdir -p "$XDG_DATA_HOME/icons/hicolor/symbolic/apps"
+cp "$(dirname "$0")"/data/icons/*-symbolic.svg "$XDG_DATA_HOME/icons/hicolor/symbolic/apps/"
 export SUPERCI_HOST_PROGRAM="$work/bin/superci-host"
 echo '{}' > "$host/host.json"
 now=$(($(date +%s) * 1000))
@@ -39,12 +43,14 @@ JSON
 write_status
 printf 'SuperCI allocation 2 8192 20\n2026-12-20 10:00:00Z: Running job: build\n2026-12-20 10:03:10Z: Job build completed with result: Succeeded\nSuperCI run acme/tools 42 VGVzdA== true\n' > "$host/logs/a.log"
 printf '2026-12-20 11:00:00Z: Running job: lint\n2026-12-20 11:00:40Z: Job lint completed with result: Failed\n' > "$host/logs/b.log"
+# (Its failed job's steps, as a real one's host kept them.)
+cp -r "$(dirname "$0")/../fixtures/job.steps" "$host/logs/b.steps"
 ( while sleep 2; do write_status; done ) &
 Xvfb :99 -screen 0 1100x760x24 >/dev/null 2>&1 &
 export DISPLAY=:99 GDK_BACKEND=x11 GTK_A11Y=none
 sleep 1
 eval "$(dbus-launch --sh-syntax)"
-for page in this recent resources images workspaces general pair; do
+for page in this recent log resources images workspaces general pair; do
   SUPERCI_APP_OPEN=$page "$app" > "$work/$page.out" 2>&1 &
   pid=$!
   sleep 4

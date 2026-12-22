@@ -22,7 +22,7 @@ pub struct View {
     /// A join waiting: its code, and where it is approved.
     pub pairing: Option<Pairing>,
     pub issues: Vec<IssueView>,
-    pub jobs: Vec<Row>,
+    pub jobs: Vec<JobView>,
     /// What the jobs list says with none running.
     pub no_jobs: String,
     /// What it keeps for jobs now: rows of a name and what it is.
@@ -44,6 +44,10 @@ pub struct IssueView { pub title: String, pub detail: String, pub fixes: Vec<Fix
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Fix { pub page: &'static str, pub label: String }
+
+/// A job running here: its name, the line under it, and its steps' folder (for its log as it runs).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct JobView { pub title: String, pub detail: String, pub steps: Option<String> }
 
 /// A job it ran: its name, outcome (`passed`, `failed`, `cancelled`, `unknown`), the line under it, its log, its run's
 /// page, and the size it was given.
@@ -98,7 +102,7 @@ pub fn view(s: &Seen) -> View {
     let jobs = live.and_then(|st| st.running.as_ref()).into_iter().flatten().map(|j| {
         let mut sub = vec![j.repo.clone().unwrap_or_default(), format!("{} CPUs · {} GB", j.cpu, j.memory_mb / 1024)];
         if let Some(ms) = j.started_ms { sub.push(format!("for {}", since(ms, s.now_ms))) }
-        Row { title: j.title.clone().unwrap_or_else(|| j.name.clone()), detail: sub.into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ") }
+        JobView { title: j.title.clone().unwrap_or_else(|| j.name.clone()), detail: sub.into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), steps: j.steps.as_ref().map(|p| p.display().to_string()) }
     }).collect();
     let allocated = live.and_then(|st| st.room.as_ref()).map(|room| vec![
         Row { title: "Jobs now".into(), detail: format!("{} at GitHub's private size · {} at the public size", room.github_count(false), room.github_count(true)) },

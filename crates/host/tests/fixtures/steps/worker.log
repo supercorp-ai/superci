@@ -1,0 +1,161 @@
+[2026-12-22 16:20:11Z INFO ExecutionContext] Publish step telemetry for current step {
+  "action": "setup_job",
+  "type": "runner",
+  "stage": "Pre",
+  "stepId": "2e4b8698-9a8b-4ab6-8d92-110a0bb2824e",
+  "result": "succeeded",
+  "errorMessages": [],
+  "executionTimeInSeconds": 2,
+  "startTime": "2026-12-22T16:20:10.4804157Z",
+  "finishTime": "2026-12-22T16:20:11.5023556Z"
+}.
+[2026-12-22 16:20:11Z INFO StepsRunner] Processing step: DisplayName='Run actions/checkout@v4'
+[2026-12-22 16:20:11Z INFO StepsRunner] Starting the step.
+[2026-12-22 16:20:12Z INFO StepsRunner] Step result: 
+[2026-12-22 16:20:12Z INFO ExecutionContext] Publish step telemetry for current step {
+  "action": "actions/checkout",
+  "ref": "v4",
+  "type": "node24",
+  "stage": "Main",
+  "stepId": "7a7ad8d2-8358-4611-9ea1-1c7710a602bc",
+  "stepContextName": "__actions_checkout",
+  "hasPreStep": false,
+  "hasPostStep": true,
+  "result": "succeeded",
+  "errorMessages": [],
+  "executionTimeInSeconds": 1,
+  "startTime": "2026-12-22T16:20:11.5111892Z",
+  "finishTime": "2026-12-22T16:20:12.327899Z"
+}.
+[2026-12-22 16:20:12Z INFO StepsRunner] Processing step: DisplayName='Run actions/setup-node@v4'
+[2026-12-22 16:20:12Z INFO StepsRunner] Starting the step.
+[2026-12-22 16:20:12Z INFO StepsRunner] Step result: 
+[2026-12-22 16:20:12Z INFO ExecutionContext] Publish step telemetry for current step {
+  "action": "actions/setup-node",
+  "ref": "v4",
+  "type": "node24",
+  "stage": "Main",
+  "stepId": "cb993bc7-357d-44b9-ba74-92d5fea45711",
+  "stepContextName": "__actions_setup-node",
+  "hasPreStep": false,
+  "hasPostStep": true,
+  "result": "succeeded",
+  "errorMessages": [],
+  "executionTimeInSeconds": 1,
+  "startTime": "2026-12-22T16:20:12.3295798Z",
+  "finishTime": "2026-12-22T16:20:12.8254398Z"
+}.
+[2026-12-22 16:20:12Z INFO StepsRunner] Processing step: DisplayName='Run npm --version'
+[2026-12-22 16:20:12Z INFO StepsRunner] Starting the step.
+[2026-12-22 16:20:12Z INFO StepsRunner] Step result: 
+[2026-12-22 16:20:12Z INFO ExecutionContext] Publish step telemetry for current step {
+  "action": "sh",
+  "type": "run",
+  "stage": "Main",
+  "stepId": "5edd8de1-1d06-499f-9207-9c3cf4407c26",
+  "stepContextName": "__run",
+  "result": "succeeded",
+  "errorMessages": [],
+  "executionTimeInSeconds": 1,
+  "startTime": "2026-12-22T16:20:12.8266405Z",
+  "finishTime": "2026-12-22T16:20:12.8881383Z"
+}.
+[2026-12-22 16:20:12Z INFO StepsRunner] Processing step: DisplayName='Colours and groups'
+[2026-12-22 16:20:12Z INFO StepsRunner] Starting the step.
+[2026-12-22 16:20:12Z INFO StepsRunner] Step result: 
+[2026-12-22 16:20:12Z INFO ExecutionContext] Publish step telemetry for current step {
+  "action": "sh",
+  "type": "run",
+  "stage": "Main",
+  "stepId": "8c123f02-df47-4b6e-88d7-b17f30088227",
+  "stepContextName": "__run_2",
+  "result": "succeeded",
+  "errorMessages": [
+    "careful"
+  ],
+  "executionTimeInSeconds": 1,
+  "startTime": "2026-12-22T16:20:12.8891649Z",
+  "finishTime": "2026-12-22T16:20:12.9217712Z"
+}.
+[2026-12-22 16:20:12Z INFO StepsRunner] Processing step: DisplayName='Allowed to fail'
+[2026-12-22 16:20:12Z INFO StepsRunner] Starting the step.
+[2026-12-22 16:20:12Z INFO StepsRunner] Step result: Succeeded
+[2026-12-22 16:20:12Z INFO ExecutionContext] Publish step telemetry for current step {
+  "action": "sh",
+  "type": "run",
+  "stage": "Main",
+  "stepId": "4a16af96-49fb-498b-9f6f-59dd2abe70c1",
+  "stepContextName": "__run_3",
+  "result": "succeeded",
+  "errorMessages": [
+    "Process completed with exit code 3."
+  ],
+  "executionTimeInSeconds": 1,
+  "startTime": "2026-12-22T16:20:12.9234977Z",
+  "finishTime": "2026-12-22T16:20:12.933215Z"
+}.
+[2026-12-22 16:20:12Z INFO StepsRunner] Processing step: DisplayName='Only on main'
+[2026-12-22 16:20:12Z INFO StepsRunner] Skipping step due to condition evaluation.
+[2026-12-22 16:20:12Z INFO StepsRunner] Processing step: DisplayName='Slow tests'
+[2026-12-22 16:20:12Z INFO StepsRunner] Starting the step.
+[2026-12-22 16:20:23Z INFO StepsRunner] Step result: 
+[2026-12-22 16:20:23Z INFO ExecutionContext] Publish step telemetry for current step {
+  "action": "sh",
+  "type": "run",
+  "stage": "Main",
+  "stepId": "2ebcd7c7-bb6a-458e-b501-28492aa0f632",
+  "stepContextName": "__run_5",
+  "result": "succeeded",
+  "errorMessages": [],
+  "executionTimeInSeconds": 12,
+  "startTime": "2026-12-22T16:20:12.9349718Z",
+  "finishTime": "2026-12-22T16:20:23.9898049Z"
+}.
+[2026-12-22 16:20:23Z INFO StepsRunner] Processing step: DisplayName='Check'
+[2026-12-22 16:20:23Z INFO StepsRunner] Starting the step.
+[2026-12-22 16:20:23Z INFO StepsRunner] Step result: Failed
+[2026-12-22 16:20:23Z INFO ExecutionContext] Publish step telemetry for current step {
+  "action": "sh",
+  "type": "run",
+  "stage": "Main",
+  "stepId": "d5577504-3b6a-4f16-9c47-e70c1ca9feb3",
+  "stepContextName": "__run_6",
+  "result": "failed",
+  "errorMessages": [
+    "Process completed with exit code 1."
+  ],
+  "executionTimeInSeconds": 1,
+  "startTime": "2026-12-22T16:20:23.9905929Z",
+  "finishTime": "2026-12-22T16:20:23.9994847Z"
+}.
+[2026-12-22 16:20:23Z INFO StepsRunner] Processing step: DisplayName='Run echo not run'
+[2026-12-22 16:20:24Z INFO StepsRunner] Skipping step due to condition evaluation.
+[2026-12-22 16:20:24Z INFO StepsRunner] Processing step: DisplayName='Post Run actions/setup-node@v4'
+[2026-12-22 16:20:24Z INFO StepsRunner] Skipping step due to condition evaluation.
+[2026-12-22 16:20:24Z INFO StepsRunner] Processing step: DisplayName='Post Run actions/checkout@v4'
+[2026-12-22 16:20:24Z INFO StepsRunner] Starting the step.
+[2026-12-22 16:20:24Z INFO StepsRunner] Step result: 
+[2026-12-22 16:20:24Z INFO ExecutionContext] Publish step telemetry for current step {
+  "action": "actions/checkout",
+  "ref": "v4",
+  "type": "node24",
+  "stage": "Post",
+  "stepId": "95b4acb9-f058-4a7b-b041-17e8fbbea78c",
+  "result": "succeeded",
+  "errorMessages": [],
+  "executionTimeInSeconds": 1,
+  "startTime": "2026-12-22T16:20:24.0029728Z",
+  "finishTime": "2026-12-22T16:20:24.2375268Z"
+}.
+[2026-12-22 16:20:24Z INFO ExecutionContext] Publish step telemetry for current step {
+  "action": "complete_job",
+  "type": "runner",
+  "stage": "Post",
+  "stepId": "183e3ebc-9db0-4ecb-bf23-7d832f1bb045",
+  "result": "succeeded",
+  "errorMessages": [],
+  "executionTimeInSeconds": 1,
+  "startTime": "2026-12-22T16:20:24.2421727Z",
+  "finishTime": "2026-12-22T16:20:24.2673774Z"
+}.
+[2026-12-22 16:20:24Z INFO JobRunner] Job result after all job steps finish: Failed

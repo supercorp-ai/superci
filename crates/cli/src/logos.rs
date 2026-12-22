@@ -36,11 +36,18 @@ fn same_logo(provider: &str) -> &str {
     match provider { "computers" => "machine", "aws-on-demand" => "aws", "modal-functions" => "modal", p => p }
 }
 
+/// Logos drawn dark on nothing (black, or a deep purple): on a white tile, as on the site, so they are seen on dark.
+const ON_WHITE: &[&str] = &["bitrise", "depot", "freestyle", "rwx", "scaleway"];
+
 /// A provider's logo on a rounded tile (`size` in px).
 pub fn logo(provider: &str, size: u32) -> String {
     use base64::Engine;
     let provider = same_logo(provider);
     let inner = size * 58 / 100;
+    if let Some((kind, bytes)) = any_logo(provider).filter(|_| ON_WHITE.contains(&provider)) {
+        let mark = size * 70 / 100;
+        return format!(r#"<span class="logo" data-p="{provider}" style="width:{size}px;height:{size}px;background:#fff"><img src="data:{kind};base64,{}" width="{mark}" height="{mark}" alt=""></span>"#, base64::engine::general_purpose::STANDARD.encode(bytes))
+    }
     if let Some((kind, bytes)) = own_logo(provider) {
         let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
         // (One with its own colours for dark comes as two images, the page choosing by the system's theme: an image's
@@ -122,6 +129,14 @@ mod tests {
         assert!(dark.find(".mark{fill:#181717}") < dark.find(".mark{fill:#f5f5f7}"));
         assert!(!logo("blacksmith", 20).contains("<source"));
         assert_eq!([dark_of(b"<svg></svg>"), dark_of(&[0xff, 0xfe]), dark_of(b"<style>@media (prefers-color-scheme:dark){.mark{fill:#fff}</style>")], [None, None, None]);
+    }
+
+    /// A logo drawn dark on nothing (Depot's black lines, not seen on a dark card) sits on a white tile, smaller than it;
+    /// one with a tile of its own keeps it, whole.
+    #[test]
+    fn a_dark_logo_on_nothing_sits_on_a_white_tile() {
+        for p in ON_WHITE { let l = logo(p, 20); assert!(l.contains("background:#fff") && l.contains(r#"width="14" height="14""#), "{p}: {l}") }
+        assert!(!logo("blacksmith", 20).contains("background:#fff") && logo("blacksmith", 20).contains(r#"width="20" height="20""#));
     }
 
     /// Each provider drawn here has its mark on its tile and alone (black ones in the theme's ink), each icon its

@@ -107,7 +107,7 @@ struct ThisMacPage: View {
         if running.isEmpty {
             if let last = model.lastFinished ?? w.jobs.first(where: { $0.result != .unknown }) {
                 jobRow(icon: AnyView(ResultMark(result: last.result)), title: last.name, sub: last.source ?? "Last job", spec: last.allocation.map { $0.components(separatedBy: " · ").prefix(2).joined(separator: " · ") } ?? "",
-                       time: last.seconds.map(took) ?? last.result.rawValue) { NSWorkspace.shared.open(last.id) }
+                       time: last.seconds.map(took) ?? last.result.rawValue) { w.show(.ended(last)) }
             } else {
                 Text(s.blocked ? "No room for a job now" : s.state == "on" ? "Idle · waiting for a compatible job" : "No jobs running").foregroundStyle(.secondary).padding(.vertical, 6)
             }
@@ -117,7 +117,7 @@ struct ThisMacPage: View {
                     ForEach(Array(running.enumerated()), id: \.offset) { i, j in
                         if i > 0 { Divider() }
                         jobRow(icon: AnyView(Spinner()), title: j.title?.isEmpty == false ? j.title! : j.name, sub: j.repo ?? j.runner ?? "",
-                               spec: "\(j.os == "macos" ? "macOS" : "Linux") · \(j.cpu) CPU · \(j.memory_mb / 1024) GB", time: j.started_ms.map { since($0, now: t.date) } ?? "") { w.page = .recent }
+                               spec: "\(j.os == "macos" ? "macOS" : "Linux") · \(j.cpu) CPU · \(j.memory_mb / 1024) GB", time: j.started_ms.map { since($0, now: t.date) } ?? "") { if let of = LogOf.running(j) { w.show(of) } else { w.page = .recent } }
                     }
                 }
             }
