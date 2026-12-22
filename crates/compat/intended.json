@@ -241,6 +241,6 @@
     "was": "v0.26.0",
     "now": "changed",
     "why": "The Worker hands its Durable Object the secrets named SANDBOX_KEY_* too: the API keys of Daytona, E2B and Freestyle, for the machines jobs there run on.",
-    "users": "none until one connects such a provider: a control plane without those secrets is handed what it was"
+    "users": "none: until such a provider is connected, a control plane without those secrets is handed what it was"
   }
 }

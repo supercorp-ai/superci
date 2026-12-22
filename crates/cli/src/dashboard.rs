@@ -7494,7 +7494,7 @@ fn remove_dialog(v: &PlaneView, cloud: &str, i: usize, signed_in: &[&str]) -> St
         "aws" if cloud != "aws" => vec!["Its machines, and their network in each region".into(), format!("The role superci-plane-{id} and its identity provider in that account")],
         "aws" => vec!["Its machines, and their network in each region".into(), if matches!(v.plane, Plane::Aws { .. }) { format!("The machines' policy on the role superci-plane-{id} (the control plane's own role stays)") } else { format!("The role superci-plane-{id} and its identity provider, in account {account}") }],
         _ if own => vec![],
-        _ if keyed => vec!["The machines SuperCI started".into(), "Its key, from your control plane (delete it at the provider too)".into()],
+        _ if keyed => vec!["The machines SuperCI started".into()],
         "modal" => vec![format!("The app superci-runners-{id} in your Modal workspace, and its sandboxes")],
         _ => vec![format!("The launcher superci-runners-{id} in your Cloudflare account, and its containers")],
     };
@@ -7502,14 +7502,14 @@ fn remove_dialog(v: &PlaneView, cloud: &str, i: usize, signed_in: &[&str]) -> St
         else { format!(r#"<p class="note">Deleted in {name}:</p><ul class="needs">{}</ul>"#, deleted.iter().map(|d| format!("<li><span>{}</span></li>", esc(d))).collect::<String>()) };
     let running = running_on(&st, cloud);
     let (stop, warn) = if running == 0 { (String::new(), String::new()) } else {
-        (r#"<input type="hidden" name="stop" value="on">"#.to_string(), format!(r#"<p class="note bad-text">{running} job{} running there {}.</p>"#, if running == 1 { " is" } else { "s are" }, if own { "finish on their own" } else { "stop, and fail on GitHub" }))
+        (r#"<input type="hidden" name="stop" value="on">"#.to_string(), format!(r#"<p class="note bad-text">{running} job{} running there {}.</p>"#, if running == 1 { "" } else { "s" }, match (own, running) { (true, 1) => "finishes on its own", (true, _) => "finish on their own", (_, 1) => "stops, and fails on GitHub", _ => "stop, and fail on GitHub" }))
     };
     let can = own || keyed || signed_in.contains(&cloud);
     let main = if can { format!(r#"<button class="button danger sm">{}</button>"#, if running > 0 && !own { format!("Stop {running} and disconnect") } else { "Disconnect".into() }) } else { String::new() };
     let signin = if can { String::new() } else { format!(r#"<div class="dlg-signin"><span class="note">Sign in with {name} to delete these.</span>{}</div>"#, signin_button(&provider, &format!("Sign in with {name}"), true)) };
     let only = if own || keyed { String::new() } else { r#"<button class="button secondary sm" name="only" value="on">Disconnect in SuperCI only</button>"#.to_string() };
-    format!(r#"<dialog class="dlg" id="pool-remove-{i}" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head">{}<span><strong>Disconnect {}?</strong><small>Jobs stop going to {}. Your control plane and your sign-ins stay; adding it back is a click.</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>{what}{warn}{signin}<form method="post" action="/runners/remove" class="dlg-foot"><input type="hidden" name="plane" value="{}"><input type="hidden" name="cloud" value="{}">{stop}<button type="button" class="button secondary sm" style="margin-right:auto" onclick="this.closest('dialog').close()">Cancel</button>{only}{main}</form></div></dialog>"#,
-        logo(&logo_key, 36), esc(&name), esc(&name), esc(id), esc(cloud))
+    format!(r#"<dialog class="dlg" id="pool-remove-{i}" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head">{}<span><strong>Disconnect {}?</strong><small>Jobs stop going to {}. {}</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>{what}{warn}{signin}<form method="post" action="/runners/remove" class="dlg-foot"><input type="hidden" name="plane" value="{}"><input type="hidden" name="cloud" value="{}">{stop}<button type="button" class="button secondary sm" style="margin-right:auto" onclick="this.closest('dialog').close()">Cancel</button>{only}{main}</form></div></dialog>"#,
+        logo(&logo_key, 36), esc(&name), esc(&name), if keyed { format!("Its key leaves your control plane: delete it at {name} too.") } else { "Your control plane and your sign-ins stay; adding it back is a click.".into() }, esc(id), esc(cloud))
 }
 
 /// The regions where a control plane's AWS machines need its own network, from its status: the regions they go to
@@ -12044,7 +12044,7 @@ mod tests {
         assert!(cf.contains("Nothing is deleted: your control plane stops starting containers.") && cf.contains(r#"<button class="button danger sm">Disconnect</button>"#) && !cf.contains("only"));
         // Modal, a job running there: said, and the removal stops it (once signed in).
         let modal = dialog("modal");
-        assert!(modal.contains("superci-runners-p1") && modal.contains("1 job is running there stop, and fail on GitHub"));
+        assert!(modal.contains("superci-runners-p1") && modal.contains("1 job running there stops, and fails on GitHub"));
         assert!(running_on(&status, "modal") == 1 && provider_connected(&status, "aws") && provider_connected(&status, "modal") && provider_connected(&status, "cloudflare") && !provider_connected(&status, "x"));
         d.modal = Some(modal::Session { token_id: "ak-test".into(), token_secret: "as-test".into(), workspace: "acme".into() });
         assert!(page(&mut d, "modal", &view).contains(r#"<button class="button danger sm">Stop 1 and disconnect</button>"#));

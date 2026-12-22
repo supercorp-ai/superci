@@ -13,11 +13,8 @@ fn makes_keys(s: Sandboxes) -> (&'static str, &'static str) {
     }
 }
 
-/// Its machines in a line, as its rows say them.
-pub(super) fn machines_said(s: Sandboxes) -> String {
-    let c = s.capacity();
-    format!("Sandboxes · up to {} CPU, {} GB, x64 · Ubuntu 24.04 with fewer tools than GitHub's", c.max_cpu, c.max_ram_gb)
-}
+/// It in a line, as its rows say it.
+pub(super) fn machines_said(s: Sandboxes) -> String { format!("With your API key · up to {} CPU · Linux", s.capacity().max_cpu) }
 
 /// Why this control plane takes no provider's key, with its one step; None: it does.
 pub(super) fn keys_refused(v: &PlaneView) -> Option<(&'static str, &'static str, &'static str)> {
@@ -34,8 +31,8 @@ fn key_form(s: Sandboxes, again: bool) -> String {
     let name = s.name();
     let more = if s == Sandboxes::E2b && !again { " The first time makes a template there: about two minutes." } else { "" };
     format!(r#"<form method="post" action="/runners/key" class="key-steps"><input type="hidden" name="provider" value="{}">
-<div class="set-row"><span><strong>Make an API key</strong><small>Best in an account for SuperCI alone: a key reaches everything in its account.{picks}</small></span><a class="button secondary sm" href="{at}" target="_blank" rel="noopener">Open {name}</a></div>
-<div class="set-row"><span><strong>Paste it here</strong><small>Kept in your control plane's secrets. Never shown again, never given to a job.{more}</small></span><span class="pick-end"><input type="password" name="token" required autocomplete="off" spellcheck="false" aria-label="{name} API key"><button class="button primary sm">{}</button></span></div></form>"#,
+<div class="set-row"><span><strong>Make an API key</strong><small>Best in an account for SuperCI alone: a key reaches everything in its account.{picks}</small></span><span class="pick-end"><a class="button secondary sm" href="{at}" target="_blank" rel="noopener">Open {name}</a></span></div>
+<div class="set-row"><span><strong>Paste it here</strong><small>Kept in your control plane's secrets. Never shown again, never given to a job.{more}</small></span><span class="pick-end"><input type="password" name="token" required placeholder="{name} API key" autocomplete="off" spellcheck="false" aria-label="{name} API key"><button class="button primary sm">{}</button></span></div></form>"#,
         s.word(), if again { "Replace" } else { "Connect" })
 }
 
@@ -45,7 +42,8 @@ pub(super) fn connect_page(v: &PlaneView, s: Sandboxes, back: &str) -> String {
         Some((title, why, step)) => format!(r#"<div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("lock"), title, why, step)),
         None => format!(r#"<section class="prov-acct"><div class="set-rows">{}</div></section>"#, key_form(s, false)),
     };
-    format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1></div><p class="note">{}</p>{body}"#, logo(s.word(), 28), esc(s.name()), esc(&machines_said(s)))
+    format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1></div><p class="note" style="margin-bottom:22px">A fresh sandbox for every job, up to {} CPU and {} GB. Ubuntu 24.04, with fewer tools on it than GitHub's runners have.</p>{body}"#,
+        logo(s.word(), 28), esc(s.name()), s.capacity().max_cpu, s.capacity().max_ram_gb)
 }
 
 /// A connected one's key, a line opened in place: replaced, never shown.
