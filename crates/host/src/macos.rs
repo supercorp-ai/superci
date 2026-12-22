@@ -556,7 +556,8 @@ fn assistant(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(),
         // Or the welcome's Get Started answered, its screen gone (the menu bar comes later at times).
         if started && exactly("Get Started").is_none() { pump(Duration::from_secs(5)); return Ok(()) }
         // The language list (chosen by the greeting it was left on): English, then on.
-        if has("English (UK)") && has("Deutsch") {
+        // Some releases list regional English variants before German, pushing Deutsch below the fold.
+        if has("English (UK)") && (has("Deutsch") || exactly("Language").is_some()) {
             // English chosen once the list's own title says so; then its arrow, at the window's bottom right
             // (Return would take the greeting's language).
             if exactly("Language").is_some() { screen.click(screen.at(0.754, 0.20)); pump(Duration::from_secs(5)) }
@@ -613,6 +614,16 @@ fn assistant(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(),
     }
 }
 
+// Setup Assistant starts Terminal in a fresh account. macOS treats the read-only virtiofs
+// share as a network volume. Vision may split the question across lines and vary the quotes.
+fn installer_access(texts: &[Text]) -> Option<NSPoint> {
+    let allow = texts.iter().find(|t| t.text.trim() == "Allow")?;
+    let question = ["Terminal", "would", "like", "to", "access", "files", "on", "a", "network", "volume"];
+    let words: Vec<_> = texts.iter().flat_map(|t| t.text.split_whitespace())
+        .map(|w| w.trim_matches(|c: char| !c.is_alphabetic())).collect();
+    words.windows(question.len()).any(|part| part == question).then_some(allow.at)
+}
+
 /// In the VM's Terminal, the setup script from the metadata address run with sudo; done when the VM powers off.
 fn terminal(screen: &Screen, vm: &VZVirtualMachine, secret: &str, custom: bool) -> Result<(), String> {
     // Finder's Utilities folder, Terminal in it (Spotlight finds nothing yet on a first start: still indexing).
@@ -650,12 +661,20 @@ fn terminal(screen: &Screen, vm: &VZVirtualMachine, secret: &str, custom: bool) 
     let minutes = if custom { 60 } else { 20 };
     let until = Instant::now() + Duration::from_secs(minutes * 60);
     let mut complete = !custom;
+    let mut allowed = false;
     while unsafe { vm.state() } != VZVirtualMachineState::Stopped {
         if Instant::now() > until {
             return Err(format!("its setup script took more than {minutes} minutes ({})", screen.read().iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" | ")))
         }
         if !complete {
             let texts = screen.read();
+            if !allowed {
+                if let Some(at) = installer_access(&texts) {
+                    screen.click(at);
+                    allowed = true;
+                    continue
+                }
+            }
             if texts.iter().any(|t| t.text.contains("Image setup failed")) { return Err("--macos-setup failed. See the VM screen for details.".into()) }
             if texts.iter().any(|t| t.text.contains("Image setup complete")) {
                 complete = true;
@@ -811,6 +830,18 @@ fn clone(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_terminal_network_volume_prompt_gets_access() {
+        let at = NSPoint::new(1.0, 2.0);
+        let lines = |lines: &[&str]| lines.iter().map(|s| Text { text: s.to_string(), at }).collect::<Vec<_>>();
+        let title = "“Terminal” would like to access";
+        let share = "files on a network volume.";
+        assert!(installer_access(&lines(&[title, share, "Don’t Allow", "Allow"])).is_some());
+        assert!(installer_access(&lines(&[title, share, "Don’t Allow"])).is_none());
+        assert!(installer_access(&lines(&[title, "files in your Documents folder.", "Allow"])).is_none());
+        assert!(installer_access(&lines(&["OtherTerminal would like to access", share, "Allow"])).is_none());
+    }
 
     #[test]
     fn the_setup_files_are_frozen_and_name_the_image_by_content() {
