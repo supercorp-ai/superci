@@ -35,18 +35,18 @@ fn program(c: &mut TcpStream, macos: bool) -> std::io::Result<()> {
     match [LINUX, MACOS][macos as usize] { [] => reply(c, 404, "", b""), p => reply(c, 200, "content-type: application/octet-stream\r\n", p) }
 }
 
-struct Node { plane: String, dir: PathBuf, agent: ureq::Agent, allowed: Mutex<HashSet<(bool, String)>>, macos: bool }
+struct Node { plane: String, dir: PathBuf, agent: ureq::Agent, allowed: Mutex<HashSet<(bool, String)>>, macos: bool, steps: Mutex<PathBuf> }
 
 /// Serves the node on 127.0.0.1 (forwarded to the job's metadata address by its network stack), after the folder's
 /// objects past their age, or beyond `most_gb` (the least recently used first), are removed. (`macos`: a macOS job's,
-/// given macOS's `superci-cache`.)
-pub fn serve(plane: &str, dir: &Path, most_gb: u64, macos: bool) -> std::io::Result<SocketAddr> {
+/// given macOS's `superci-cache`; `steps`: where the job's steps' lines are kept, see `steps`.)
+pub fn serve(plane: &str, dir: &Path, most_gb: u64, macos: bool, steps: &Path) -> std::io::Result<SocketAddr> {
     std::fs::create_dir_all(dir).step()?;
     tidy(dir, most_gb << 30);
     let l = TcpListener::bind("127.0.0.1:0").step()?;
     let at = l.local_addr().step()?;
     let agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(30))).build().into();
-    let node = Arc::new(Node { plane: plane.trim_end_matches('/').to_string(), dir: dir.to_path_buf(), agent, allowed: Default::default(), macos });
+    let node = Arc::new(Node { plane: plane.trim_end_matches('/').to_string(), dir: dir.to_path_buf(), agent, allowed: Default::default(), macos, steps: Mutex::new(steps.to_path_buf()) });
     std::thread::spawn(move || l.incoming().flatten().for_each(|c| {
         let node = node.clone();
         std::thread::spawn(move || { let _ = node.answer(c); });
@@ -82,6 +82,15 @@ impl Node {
         let done = match (method.as_str(), path.split_once('?').map_or(path.as_str(), |(p, _)| p)) {
             ("GET", p) if p.starts_with("/o/") => self.read(&mut c, &p[3..], range.as_deref()),
             ("PUT", p) if p.starts_with("/o/") => self.write(&mut c, &p[3..], &mut body, length),
+            // (What the job's runner wrote since: at most what a log's page is, 8 MB, and some.)
+            ("POST", p) if p.starts_with("/steps/") && length <= 128 << 20 => {
+                let mut sent = vec![];
+                body.read_to_end(&mut sent).step()?;
+                let at = path.split_once("?at=").and_then(|(_, n)| n.parse().ok()).unwrap_or(0);
+                // (One at a time: the last of them may come while one is under way.)
+                let dir = self.steps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                match crate::steps::take(&dir, &p[7..], at, &sent) { Ok(true) => reply(&mut c, 200, "", b""), Ok(false) => reply(&mut c, 404, "", b""), Err(e) => reply(&mut c, 500, "", e.to_string().as_bytes()) }
+            }
             ("GET", p) if p.starts_with("/cache/") && p.ends_with("/program") => program(&mut c, self.macos),
             (m, p) if p.starts_with("/cache/") && p[7..].split('/').count() == 2 && (m == "GET" || m == "POST") => {
                 let mut sent = vec![];

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 pub mod api;
 pub mod host;
 pub mod lifecycle;
+pub mod log;
 pub mod recent;
 pub mod standing;
 pub mod view;
@@ -75,6 +76,9 @@ pub struct Job {
     pub repo: Option<String>,
     pub title: Option<String>,
     pub started_ms: Option<u64>,
+    /// The folder its steps' lines come to as it runs (a host that keeps them).
+    #[serde(default)]
+    pub steps: Option<PathBuf>,
 }
 
 /// An image being made, made, or not made (why).

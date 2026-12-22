@@ -4,8 +4,13 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 
 ## 0.28.1
 
-A run from a computer says when a job's label is not its CI's
+A job's log inside the apps, step by step
 
+- **A job's log opens inside the app** on Mac, Windows and Linux, as it does in the dashboard: its steps, each with how it went and its time, and each step's lines with their colours, to search and copy. A failed job opens with the step that failed, and a running job's lines show as they come. Before, **Recent jobs** opened a text file in another program, and it held only what the job's machine said, not its steps.
+- superci-host keeps each job's steps on its computer (`logs/<job>.steps/`), its secrets masked by GitHub's runner as on GitHub: at most 100 MB a job and 500 MB in all, for its last 20 jobs. A job that ran before this release, and a GitLab job, shows what its machine said.
+- The Mac app is in the Dock and the app switcher while one of its windows is open, with Edit and Window menus, and in the menu bar alone once it is closed. Its window can be made larger.
+- The Mac app's **Restart** mark beside General has its full width. It was squeezed.
+- Depot's, Bitrise's, Freestyle's, RWX's and Scaleway's dark logos sit on white in the dashboard, where they could not be seen in dark mode.
 - `superci runs create` says when a job's `runs-on` reads as a SuperCI label with a machine (`NAME/key=value`) but names none of this CI's labels: the job runs on the default machine, as before, and the note names the CI's labels and the label it likely meant (`myci/provider=cloudflare`). Before, such a job's `provider=` and other keys were left unread without a word.
 
 ## 0.28.0 — 2026-12-22

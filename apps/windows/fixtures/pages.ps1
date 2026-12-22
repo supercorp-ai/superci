@@ -26,3 +26,5 @@ foreach ($j in $jobs) {
     Set-Content -NoNewline (Join-Path $logs "job-$i.log")
   $i++
 }
+# (The failed job's steps, as a real one's host kept them.)
+Copy-Item -Recurse (Join-Path $PSScriptRoot ../../fixtures/job.steps) (Join-Path $logs job-1.steps)

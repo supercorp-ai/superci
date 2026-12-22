@@ -22,7 +22,11 @@ enum Page: String, CaseIterable {
 /// What the window keeps while it is open: its page, the settings being edited (kept across pages until saved), what
 /// it last said, the recent jobs read from the host's logs.
 final class WindowModel: ObservableObject {
-    @Published var page: Page = .thisMac
+    /// (A page picked from the sidebar is its own, not a log left open on it.)
+    @Published var page: Page = .thisMac { didSet { log = nil } }
+    /// The job whose log Recent jobs shows, in its list's place.
+    @Published var log: LogOf?
+    func show(_ of: LogOf) { page = .recent; log = of }
     @Published var draft = Settings.saved
     @Published var said = ""
     @Published var jobs: [RecentJob] = []
@@ -100,7 +104,7 @@ struct MainView: View {
             .padding(.vertical, 8).padding(.trailing, 8)
         }
         .background(Color.sidebar)
-        .frame(width: 734, height: 538)
+        .frame(minWidth: 734, maxWidth: .infinity, minHeight: 538, maxHeight: .infinity)
         .font(.inter(12.5))
         .onAppear { w.reload() }
         .onReceive(Timer.publish(every: 10, on: .main, in: .common).autoconnect()) { _ in w.reload() }
@@ -157,9 +161,11 @@ struct MainView: View {
             HStack(spacing: 9) {
                 Image(systemName: p.symbol).font(.system(size: 13)).frame(width: 17).foregroundStyle(w.page == p ? .primary : .secondary)
                 Text(p.rawValue).font(.inter(13, w.page == p ? .semibold : .regular)).lineLimit(1).fixedSize()
-                Spacer()
-                if p == .general, let badge = updateBadge {
-                    Text(badge).font(.inter(10.5, .semibold)).foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 2).background(Capsule().fill(superBlue))
+                // (No room lost to the row's spacing on both sides of the gap: the pill's word stays on one line.)
+                Spacer(minLength: 0).overlay(alignment: .trailing) {
+                    if p == .general, let badge = updateBadge {
+                        Text(badge).font(.inter(10.5, .semibold)).lineLimit(1).fixedSize().foregroundStyle(.white).padding(.horizontal, 6).padding(.vertical, 2).background(Capsule().fill(superBlue))
+                    }
                 }
             }
             .padding(.horizontal, 10).frame(height: 32)

@@ -3,6 +3,7 @@
 //! the app makes: it runs while the app does, and quitting stops it once the jobs running here finish. One made from
 //! the command line goes on. As SuperCI for Mac does, in GNOME's own widgets.
 mod host;
+mod log;
 mod tray;
 
 use adw::prelude::*;
@@ -48,6 +49,8 @@ struct App {
     pairing: RefCell<Option<std::process::Child>>,
     /// A control plane a superci://join link named.
     linked: RefCell<Option<String>>,
+    /// The job's log shown.
+    log: RefCell<Option<Rc<log::LogPage>>>,
 }
 
 fn main() -> glib::ExitCode {
@@ -175,7 +178,7 @@ impl App {
         let toast = adw::ToastOverlay::new();
         let window = adw::ApplicationWindow::builder().application(app).title("SuperCI").default_width(900).default_height(640).build();
         let a = Rc::new(App { app: app.clone(), window, pages, sidebar, toast, seen: RefCell::default(), drawn: RefCell::default(), quitting: Cell::new(false),
-            tray: RefCell::default(), pairing: RefCell::default(), linked: RefCell::default() });
+            tray: RefCell::default(), pairing: RefCell::default(), linked: RefCell::default(), log: RefCell::default() });
         a.build();
         // (The app runs with its window closed: the host follows it, not its window.)
         std::mem::forget(app.hold());
@@ -188,6 +191,10 @@ impl App {
         // (A preview: the window opened at once on a page, to be seen: SUPERCI_APP_OPEN=this, recent, resources, …)
         if let Ok(p) = std::env::var("SUPERCI_APP_OPEN") {
             if let Some(page) = Page::ALL.into_iter().find(|x| name(*x) == p) { a.show(page) }
+            // (`log`: the latest job's that failed.)
+            if p == "log" { if let Some(j) = RecentJob::read(&host::folder().0.join("logs")).into_iter().find(|j| j.result == Outcome::Failed) {
+                a.show_log(&j.name, &[Some(j.result.word().to_string()), j.source.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · "), superci_app_model::log::Source::ended(&j.log), j.run.clone())
+            } }
             if p == "pair" { a.pair() } else if p == "quit" { a.quit() } else { a.window.present() }
         }
         let weak = Rc::downgrade(&a);
@@ -195,6 +202,8 @@ impl App {
             let Some(a) = weak.upgrade() else { return glib::ControlFlow::Break };
             a.refresh();
             a.quit_when_finished();
+            let log = a.log.borrow().clone();
+            if let Some(l) = log { l.look() }
             glib::ControlFlow::Continue
         });
         a
@@ -209,9 +218,20 @@ impl App {
             let (scroll, _) = column();
             self.pages.add_named(&scroll, Some(name(page)));
         }
+        self.pages.add_named(&column().0, Some("log"));
         let me = Rc::downgrade(self);
         self.sidebar.connect_row_selected(move |_, r| {
-            if let (Some(a), Some(r)) = (me.upgrade(), r) { a.show(Page::ALL[r.index() as usize]) }
+            let (Some(a), Some(r)) = (me.upgrade(), r) else { return };
+            // (Recent jobs' row is a log's too: selected for one, the log stays.)
+            let page = Page::ALL[r.index() as usize];
+            if page == Page::Recent && a.log.borrow().is_some() { return }
+            a.show(page);
+        });
+        // (Pressed with a log open: its list.)
+        let me = Rc::downgrade(self);
+        self.sidebar.connect_row_activated(move |_, r| {
+            let Some(a) = me.upgrade() else { return };
+            if a.log.borrow().is_some() { a.show(Page::ALL[r.index() as usize]) }
         });
         let side_bar = adw::ToolbarView::new();
         let side_head = adw::HeaderBar::new();
@@ -242,14 +262,49 @@ impl App {
     }
 
     fn show(self: &Rc<Self>, page: Page) {
+        *self.log.borrow_mut() = None;
         self.pages.set_visible_child_name(name(page));
         if let Some(r) = self.sidebar.row_at_index(Page::ALL.iter().position(|p| *p == page).unwrap_or(0) as i32) {
             if !r.is_selected() { self.sidebar.select_row(Some(&r)) }
         }
     }
 
-    fn page_box(&self, page: Page) -> gtk::Box {
-        let scroll = self.pages.child_by_name(name(page)).and_downcast::<gtk::ScrolledWindow>().unwrap();
+    /// A job's log, in the place of its list: Back, its name and the line under it, then its steps (`LogPage`).
+    fn show_log(self: &Rc<Self>, title: &str, sub: &str, source: superci_app_model::log::Source, run: Option<String>) {
+        let b = self.box_of("log");
+        clear(&b);
+        let back = button("Recent jobs", &["flat"]);
+        back.set_child(Some(&adw::ButtonContent::builder().icon_name("go-previous-symbolic").label("Recent jobs").build()));
+        back.set_halign(gtk::Align::Start);
+        back.set_margin_start(-10);
+        back.set_margin_top(-12);
+        back.set_margin_bottom(-14);
+        let a = Rc::downgrade(self);
+        back.connect_clicked(move |_| if let Some(a) = a.upgrade() { a.show(Page::Recent) });
+        b.append(&back);
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        words.set_hexpand(true);
+        words.append(&label(title, &["page-title"]));
+        words.append(&label(sub, &["dim-label"]));
+        head.append(&words);
+        if let Some(run) = run {
+            let open = button("GitHub", &[]);
+            let a = Rc::downgrade(self);
+            open.connect_clicked(move |_| if let Some(a) = a.upgrade() { a.open_uri(&run) });
+            head.append(&open);
+        }
+        b.append(&head);
+        let scroll = self.pages.child_by_name("log").and_downcast::<gtk::ScrolledWindow>().unwrap();
+        *self.log.borrow_mut() = Some(log::LogPage::new(source, &b, &scroll));
+        // (Its list's row is the one picked: from it, or from This Computer.)
+        if let Some(r) = self.sidebar.row_at_index(Page::ALL.iter().position(|p| *p == Page::Recent).unwrap_or(0) as i32) { self.sidebar.select_row(Some(&r)) }
+        self.pages.set_visible_child_name("log");
+    }
+
+    fn page_box(&self, page: Page) -> gtk::Box { self.box_of(name(page)) }
+    fn box_of(&self, page: &str) -> gtk::Box {
+        let scroll = self.pages.child_by_name(page).and_downcast::<gtk::ScrolledWindow>().unwrap();
         scroll.child().and_downcast::<gtk::Viewport>().and_then(|v| v.child()).and_downcast::<adw::Clamp>().and_then(|c| c.child()).and_downcast::<gtk::Box>().unwrap()
     }
 
@@ -513,6 +568,12 @@ impl App {
                 if let Some(ms) = j.started_ms { sub.push(format!("for {}", since(ms, now_ms()))) }
                 let r = row(j.title.as_deref().unwrap_or(&j.name), &sub.into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "));
                 r.add_prefix(&gtk::Spinner::builder().spinning(true).build());
+                if let Some(steps) = j.steps.clone() {
+                    let log = button("Log", &["flat"]);
+                    let (a, title, repo) = (Rc::downgrade(self), j.title.clone().unwrap_or_else(|| j.name.clone()), j.repo.clone().unwrap_or_default());
+                    log.connect_clicked(move |_| if let Some(a) = a.upgrade() { a.show_log(&title, &repo, superci_app_model::log::Source::running(&steps), None) });
+                    r.add_suffix(&log);
+                }
                 g.add(&r);
             }
             b.append(&g);
@@ -550,8 +611,8 @@ impl App {
             r.add_prefix(&mark);
             if let Some(alloc) = &j.allocation { r.set_tooltip_text(Some(alloc)) }
             let log = button("Log", &["flat"]);
-            let (a, p) = (Rc::downgrade(self), j.log.clone());
-            log.connect_clicked(move |_| if let Some(a) = a.upgrade() { a.open_path(&p) });
+            let (a, j2, under) = (Rc::downgrade(self), j.clone(), sub.join(" · "));
+            log.connect_clicked(move |_| if let Some(a) = a.upgrade() { a.show_log(&j2.name, &under, superci_app_model::log::Source::ended(&j2.log), j2.run.clone()) });
             r.add_suffix(&log);
             if let Some(run) = j.run.clone() {
                 let open = button("Run", &["flat"]);

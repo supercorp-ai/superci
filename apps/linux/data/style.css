@@ -57,3 +57,13 @@ toast { border-radius: 10px; }
 row image.success { color: @success_color; }
 row image.error { color: @error_color; }
 row image.dim-label { color: @super_faint; }
+
+/* A job's log: each step a row on the card's colour, its lines under it in the terminal's type. */
+button.log-step { background: @card_bg_color; box-shadow: inset 0 0 0 1px @super_rule; border-radius: 8px; min-height: 22px; padding: 5px 11px; font-size: 13px; font-weight: 530; }
+button.log-step:hover { background: @super_raised; }
+button.log-step:disabled { background: @card_bg_color; opacity: 1; filter: none; }
+button.log-step .numeric { font-size: 12px; font-weight: 450; }
+textview.log-lines, textview.log-lines text { background: transparent; font-family: "JetBrains Mono", "Adwaita Mono", "Ubuntu Mono", monospace; font-size: 12px; letter-spacing: 0; }
+image.success { color: @success_color; }
+image.error { color: @error_color; }
+image.dim-label { color: @super_faint; }

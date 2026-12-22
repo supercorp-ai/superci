@@ -69,6 +69,8 @@ struct Job: Decodable {
     let repo: String?
     let title: String?
     let started_ms: Int?
+    /// The folder its steps' lines come to as it runs (a host that keeps them).
+    var steps: String? = nil
 }
 
 /// An image being made, made, or not made (why).

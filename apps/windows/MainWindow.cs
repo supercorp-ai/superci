@@ -28,6 +28,7 @@ public sealed partial class MainWindow : Window
     string shown = "this", drawn = "";
     JsonObject view = new();
     bool asking, quitting;
+    JobLog? log;
 
     public MainWindow(string? shots)
     {
@@ -39,7 +40,9 @@ public sealed partial class MainWindow : Window
         // (The first page selected as it is made: a NavigationView told its selection before its items are realized
         // stops the app, "Element not found".)
         foreach (var (tag, title, glyph) in Pages) nav.MenuItems.Add(new NavigationViewItem { Content = title, Tag = tag, Icon = new FontIcon { Glyph = glyph }, IsSelected = tag == shown });
-        nav.SelectionChanged += (_, e) => { if (e.SelectedItem is NavigationViewItem i && i.Tag is string t) Show(t); };
+        nav.SelectionChanged += (_, e) => { if (e.SelectedItem is NavigationViewItem i && i.Tag is string t && !(shown == "log" && t == "recent")) Show(t); };
+        // (Recent jobs picked again from a log opened in its place: its list.)
+        nav.ItemInvoked += (_, e) => { if (shown == "log" && e.InvokedItemContainer?.Tag is "recent") Show("recent"); };
         // (SuperCI's name at the top of the rail, as on the dashboard; Inter for every word.)
         var brand = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9, Margin = new Thickness(16, 18, 0, 14) };
         brand.Children.Add(new Image { Source = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "SuperCI.ico"))), Width = 20, Height = 20 });
@@ -106,11 +109,19 @@ public sealed partial class MainWindow : Window
         // (Its item selected too, when it was not the one clicked: the page is drawn either way.)
         foreach (var i in nav.MenuItems.OfType<NavigationViewItem>())
         {
-            if (i.IsSelected == ((string)i.Tag == tag)) continue;
-            try { i.IsSelected = (string)i.Tag == tag; } catch (Exception e) { Program.Said($"page {tag} not selected: {e.Message}"); }
+            var its = (string)i.Tag == (tag == "log" ? "recent" : tag);
+            if (i.IsSelected == its) continue;
+            try { i.IsSelected = its; } catch (Exception e) { Program.Said($"page {tag} not selected: {e.Message}"); }
         }
         drawn = "";
         _ = Draw();
+    }
+
+    /// <summary>A job's log, in the place of the list it is in.</summary>
+    void ShowLog(string title, string sub, string run, string key, string path)
+    {
+        log = new JobLog(title, sub, run, key, path, () => Show("recent"));
+        Show("log");
     }
 
     async Task Refresh()
@@ -127,6 +138,13 @@ public sealed partial class MainWindow : Window
     /// <summary>The page shown, drawn again when what it shows changed (the live pages) or when shown again.</summary>
     async Task Draw()
     {
+        if (shown == "log" && log is { } l)
+        {
+            if (page.Content != l.Root) { page.Content = l.Root; page.ChangeView(null, 0, null, true); }
+            // (A running job's newest lines in sight.)
+            if (await l.Look() && l.Running) { page.UpdateLayout(); page.ChangeView(null, page.ScrollableHeight, null, true); }
+            return;
+        }
         var key = shown switch { "this" or "recent" or "workspaces" => shown + view.ToJsonString(), _ => shown };
         if (key == drawn) return;
         drawn = key;
@@ -152,7 +170,7 @@ public sealed partial class MainWindow : Window
 
     // MARK: pieces
 
-    static readonly Windows.UI.Text.FontWeight StrongWeight = new() { Weight = 560 }, TitleWeight = new() { Weight = 625 };
+    internal static readonly Windows.UI.Text.FontWeight StrongWeight = new() { Weight = 560 }, TitleWeight = new() { Weight = 625 };
 
     /// <summary>A page: its title, as the dashboard's, then what it holds.</summary>
     static StackPanel Column(string title, double spacing = 28)
@@ -162,7 +180,7 @@ public sealed partial class MainWindow : Window
         return c;
     }
     static TextBlock Heading(string text) => new() { Text = text, FontSize = 15, FontWeight = TitleWeight, CharacterSpacing = -20 };
-    static TextBlock Dim(string text) => new() { Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Resource<Brush>("SuperFaint") };
+    internal static TextBlock Dim(string text) => new() { Text = text, FontSize = 12, TextWrapping = TextWrapping.Wrap, Foreground = Resource<Brush>("SuperFaint") };
 
     /// <summary>A group: its heading, and rows in a card.</summary>
     static StackPanel Group(string title, IEnumerable<UIElement> rows, string? description = null)
@@ -198,7 +216,7 @@ public sealed partial class MainWindow : Window
         return g;
     }
 
-    static Button Action(string text, Func<Task> on, bool accent = false)
+    internal static Button Action(string text, Func<Task> on, bool accent = false)
     {
         var b = new Button { Content = text, FontSize = 12.5, FontWeight = StrongWeight, Padding = new Thickness(12, 5, 12, 6), CornerRadius = new CornerRadius(8) };
         if (accent) { b.Style = Resource<Style>("AccentButtonStyle"); b.Padding = new Thickness(14, 5, 14, 6); }
@@ -206,7 +224,7 @@ public sealed partial class MainWindow : Window
         return b;
     }
 
-    static Brush Tone(string tone) => Resource<Brush>(tone switch
+    internal static Brush Tone(string tone) => Resource<Brush>(tone switch
     {
         "good" => "SuperGood",
         "warn" => "SuperWarn",
@@ -216,13 +234,13 @@ public sealed partial class MainWindow : Window
 
     /// <summary>One of the app's resources (WinUI's theme brushes and styles), as this type. (Compiled ahead of time,
     /// a resource comes back as a WinRT object a plain cast refuses: it is asked for the type instead.)</summary>
-    static T Resource<T>(string key) where T : class => Application.Current.Resources[key] switch
+    internal static T Resource<T>(string key) where T : class => Application.Current.Resources[key] switch
     {
         T t => t,
         var o => WinRT.CastExtensions.As<T>(o),
     };
 
-    static void OpenPath(string path)
+    internal static void OpenPath(string path)
     {
         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch (Exception) { /* (Nothing to open it with: nothing happens.) */ }
     }
@@ -258,7 +276,7 @@ public sealed partial class MainWindow : Window
             return (UIElement)Row(i.Text("title"), i.Text("detail"), fixes, new FontIcon { Glyph = "", Foreground = Tone("warn") });
         }).ToList();
         if (issues.Count > 0) c.Children.Add(Group("Needs a look", issues));
-        var jobs = view.Items("jobs").Select(j => (UIElement)Row(j.Text("title"), j.Text("detail"), null, new ProgressRing { IsActive = true, Width = 16, Height = 16, Foreground = Resource<Brush>("SuperBlue") })).ToList();
+        var jobs = view.Items("jobs").Select(j => (UIElement)Row(j.Text("title"), j.Text("detail"), j.Text("steps") is { Length: > 0 } steps ? Action("Log", () => { ShowLog(j.Text("title"), j.Text("detail"), "", "steps", steps); return Task.CompletedTask; }) : null, new ProgressRing { IsActive = true, Width = 16, Height = 16, Foreground = Resource<Brush>("SuperBlue") })).ToList();
         if (jobs.Count == 0) jobs.Add(Row(view.Text("no_jobs"), ""));
         c.Children.Add(Group("Active jobs", jobs));
         var kept = view.Items("allocated").Select(r => (UIElement)Row(r.Text("title"), r.Text("detail"))).ToList();
@@ -274,8 +292,7 @@ public sealed partial class MainWindow : Window
             var (glyph, tone) = r.Text("outcome") switch { "passed" => ("", "good"), "failed" => ("", "warn"), "cancelled" => ("", "neutral"), _ => ("", "neutral") };
             var ends = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             if (r.Text("run") is { Length: > 0 } run) ends.Children.Add(Action("Run", () => { OpenPath(run); return Task.CompletedTask; }));
-            var log = r.Text("log");
-            ends.Children.Add(Action("Log", () => { OpenPath(log); return Task.CompletedTask; }));
+            ends.Children.Add(Action("Log", () => { ShowLog(r.Text("name"), r.Text("detail"), r.Text("run"), "log", r.Text("log")); return Task.CompletedTask; }));
             return (UIElement)Row(r.Text("name"), r.Text("detail"), ends, new FontIcon { Glyph = glyph, Foreground = Tone(tone) });
         }).ToList();
         if (rows.Count == 0) rows.Add(Row("No jobs yet", "Jobs this PC runs are listed here, with their logs."));
@@ -505,9 +522,11 @@ public sealed partial class MainWindow : Window
     async Task Screenshots(string dir)
     {
         Directory.CreateDirectory(dir);
-        foreach (var (tag, _, _) in Pages)
+        // (Then a job's log: the latest that failed.)
+        var failed = view.Items("recent").FirstOrDefault(r => r.Text("outcome") == "failed");
+        foreach (var tag in Pages.Select(p => p.Tag).Concat(failed is null ? [] : ["log"]))
         {
-            Show(tag);
+            if (tag == "log") ShowLog(failed.Text("name"), failed.Text("detail"), failed.Text("run"), "log", failed.Text("log")); else Show(tag);
             await Task.Delay(1500);
             Program.Said($"picture of {tag}");
             var r = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();

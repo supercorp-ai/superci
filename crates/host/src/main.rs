@@ -22,6 +22,7 @@ mod app_update;
 #[cfg(windows)]
 mod app_update_windows;
 mod service;
+mod steps;
 mod vm;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -584,9 +585,11 @@ fn keep_console(logs: &Path, name: &str, dir: &Path, (cpu, memory_mb, disk_gb): 
     let _ = std::fs::create_dir_all(logs);
     let header = format!("SuperCI allocation {cpu} {memory_mb} {disk_gb}\n");
     let _ = std::fs::write(logs.join(format!("{name}.log")), [header.as_bytes(), &said].concat());
-    let mut kept: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(logs).into_iter().flatten().flatten().filter_map(|e| e.metadata().and_then(|m| m.modified()).ok().map(|t| (t, e.path()))).collect();
+    // (Its steps' lines beside it, in a folder of their own that goes with it.)
+    steps::keep(&dir.join("steps"), logs, name, steps::KEPT);
+    let mut kept: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(logs).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "log")).filter_map(|e| e.metadata().and_then(|m| m.modified()).ok().map(|t| (t, e.path()))).collect();
     kept.sort_by_key(|k| std::cmp::Reverse(k.0));
-    for (_, p) in kept.into_iter().skip(LOGS_KEPT) { let _ = std::fs::remove_file(p); }
+    for (_, p) in kept.into_iter().skip(LOGS_KEPT) { let _ = std::fs::remove_file(&p); let _ = std::fs::remove_dir_all(p.with_extension("steps")); }
 }
 
 /// What the files under a folder take on the disk, in bytes (none: 0).
@@ -1219,7 +1222,7 @@ fn serve(args: &Args) -> Result<()> {
             }
         }
         let joined = joins(&folder);
-        let jobs: Vec<Value> = vms.running.values().map(|v| json!({ "name": v.name, "runner": joined.iter().find(|k| k.host == v.host).map(|k| k.runner.as_str()), "os": if v.macos { "macos" } else { "linux" }, "cpu": v.cpu, "memory_mb": v.memory_mb, "repo": v.about.repo, "title": assigned_title(&v.dir).as_deref().unwrap_or(&v.about.title), "started_ms": v.about.started_ms })).collect();
+        let jobs: Vec<Value> = vms.running.values().map(|v| json!({ "name": v.name, "runner": joined.iter().find(|k| k.host == v.host).map(|k| k.runner.as_str()), "os": if v.macos { "macos" } else { "linux" }, "cpu": v.cpu, "memory_mb": v.memory_mb, "repo": v.about.repo, "title": assigned_title(&v.dir).as_deref().unwrap_or(&v.about.title), "started_ms": v.about.started_ms, "steps": v.dir.join("steps") })).collect();
         let cis: Vec<Value> = joined.iter().map(|k| json!({ "plane": k.plane, "host": k.host, "runner": k.runner, "state": if down.get(&k.host).copied().unwrap_or(false) { "off" } else { "on" } })).collect();
         let all_down = !joined.is_empty() && joined.iter().all(|k| down.get(&k.host).copied().unwrap_or(false));
         write_status(&folder, json!({ "state": if joined.is_empty() { "removed" } else if all_down { "off" } else if paused { "paused" } else { "on" }, "joins": cis, "room": room_now(&vms), "running": jobs,
@@ -1396,7 +1399,7 @@ fn run(args: &Args) -> Result<()> {
         // (A job's cache node alone, for its tests: its address, then serving till ended.)
         #[cfg(debug_assertions)]
         Some("cache-node") => {
-            let at = cache::serve(args.get("plane").unwrap_or_default(), Path::new(args.get("dir").unwrap_or("cache")), args.get("most-gb").and_then(|g| g.parse().ok()).unwrap_or(CACHE_GB), args.flags.contains_key("macos")).step().map_err(|e| Fail::Failed(e.to_string()))?;
+            let at = cache::serve(args.get("plane").unwrap_or_default(), Path::new(args.get("dir").unwrap_or("cache")), args.get("most-gb").and_then(|g| g.parse().ok()).unwrap_or(CACHE_GB), args.flags.contains_key("macos"), Path::new(args.get("steps").unwrap_or("steps"))).step().map_err(|e| Fail::Failed(e.to_string()))?;
             println!("{at}");
             if let Some(r) = args.get("registry") { println!("{}", mirror::serve(Path::new(r), CACHE_GB).step().map_err(|e| Fail::Failed(e.to_string()))?) }
             loop { std::thread::sleep(Duration::from_secs(3600)) }
