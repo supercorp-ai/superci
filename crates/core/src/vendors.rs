@@ -229,6 +229,9 @@ mod tests {
         assert_eq!(plan_minutes(aws, aws.free(&Ctx::default(), T), "free", T), 0);
         // (Dollars by plan where a minute costs nothing: no minutes.)
         assert_eq!(plan_minutes(aws, Free::PlanCredit(&[("free", 1_000_000_000)]), "free", T), 0);
+        // (Minutes for Linux alone (Runloft's), no machine named: its usual machine's, said and counted.)
+        let runloft = catalog::named("runloft");
+        assert_eq!((runloft.free_words(T), minutes_left(runloft, "", 0.0, T)), ("3000 minutes a month".to_string(), Some(3000.0)));
     }
 
     /// Machines listed only by their label (newly listed sizes, systems, arches) are counted and priced when a job
