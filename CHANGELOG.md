@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.28.0
+## 0.28.0 — 2026-12-22
 
 Eighteen more runner services, and adding a computer made clearer
 
