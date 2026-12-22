@@ -133,12 +133,20 @@ impl PlaneView {
     pub fn region_label(&self) -> bool { self.status.as_ref().is_some_and(|s| s["region_label"] == true) }
     /// Whether this control plane starts Cloudflare containers itself.
     pub fn own_containers(&self) -> bool { self.status.as_ref().is_some_and(|s| s["containers"] == true) }
+    /// The sandbox providers whose keys the control plane keeps.
+    pub fn sandboxes(&self) -> Vec<superci_core::sandboxes::Sandboxes> {
+        self.status.as_ref().and_then(|s| s["sandboxes"].as_array()).into_iter().flatten().filter_map(|w| superci_core::sandboxes::Sandboxes::of(w.as_str()?)).collect()
+    }
+    /// Whether the control plane can keep a sandbox provider's key (an older one does not say).
+    pub fn takes_keys(&self) -> bool { self.status.as_ref().is_some_and(|s| s["sandboxes"].is_array()) }
     /// The clouds connected for jobs, AWS first.
     pub fn clouds(&self) -> Vec<String> {
         let own = self.status.as_ref().and_then(|s| s["own_cloud"].as_str().map(str::to_string)).unwrap_or_else(|| "cloudflare".into());
         let mut c: Vec<String> = self.aws.then(|| "aws".to_string()).into_iter().chain(self.own_containers().then_some(own)).chain(self.launchers().into_iter().map(|a| a.cloud)).collect();
         // (A further AWS account by its word; its on-demand machines come with the order, as AWS's first's.)
         c.extend(self.status.as_ref().and_then(|s| s["aws_further"].as_array().cloned()).unwrap_or_default().iter().filter(|a| a["connected"] == true).filter_map(|a| a["name"].as_str().map(str::to_string)));
+        // (A provider whose key it keeps: see `superci_core::sandboxes`.)
+        c.extend(self.sandboxes().into_iter().map(|s| s.word().to_string()));
         // (Runners of your own computers: there as they are added, their computers on or not.)
         let records = self.records();
         c.extend(records.runners.iter().filter(|r| !r.gone && records.provider_of(&r.name) == superci_core::hosts::PROVIDER).map(|r| r.name.clone()));

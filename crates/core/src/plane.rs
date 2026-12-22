@@ -2540,6 +2540,19 @@ impl<'a> ControlPlane<'a> {
                 self.cache.image.borrow_mut().clear();
                 Ok(Response::json(&serde_json::json!({ "aws": false })))
             }
+            // A sandbox provider's key is about to go: this control plane's machines there are deleted while it still can
+            // (after, nothing could: each would be billed until its time). One it could not delete is said.
+            ("POST", "/sandboxes/stop") if self.dashboard(&req) => {
+                let word = serde_json::from_slice::<serde_json::Value>(&req.body).unwrap_or_default()["provider"].as_str().unwrap_or_default().to_string();
+                let Some((s, k)) = self.config.sandbox_key(&word) else { return Ok(Response::text(404, "no key of that provider is kept here")) };
+                let mine = format!("-{}-", self.config.plane_id);
+                let machines = match s.machines(self.http, k).await { Ok(m) => m, Err(e) => return Ok(Response::json(&serde_json::json!({ "error": e })).with_status(502)) };
+                let (mut stopped, mut left) = (0, 0);
+                for m in machines.iter().filter(|m| m.name.as_deref().is_some_and(|n| n.contains(&mine))) {
+                    if s.stop(self.http, k, &m.id).await.is_ok() { stopped += 1 } else { left += 1 }
+                }
+                Ok(Response::json(&serde_json::json!({ "stopped": stopped, "left": left })))
+            }
             ("POST", "/permissions/given") if self.dashboard(&req) => {
                 let cloud = serde_json::from_slice::<serde_json::Value>(&req.body).unwrap_or_default()["cloud"].as_str().unwrap_or_default().to_string();
                 let mut cleared = 0;

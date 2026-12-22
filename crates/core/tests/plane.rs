@@ -1954,8 +1954,14 @@ fn a_job_runs_in_a_sandbox_providers_machine_by_its_key_and_the_machine_goes_whe
     assert_eq!(deleted(), ["vm7", "vm7"]);
     at(&config, start + 200_000, None);
     assert_eq!(deleted().len(), 2);
-    // Refused by the provider: said in its words, on the job.
+    // Its key about to go: every machine of this control plane's there is deleted, whatever its job; another's is not.
+    let stop = |word: &str| at(&config, start + 205_000, Some(Request::new("POST", &format!("{PLANE_URL}/sandboxes/stop")).with_body(serde_json::json!({ "provider": word }).to_string()).with_header("authorization", "Bearer dashboard-session-key-1")));
+    assert_eq!(json(&stop("freestyle")), serde_json::json!({ "stopped": 4, "left": 0 }));
+    assert_eq!(deleted()[2..], ["vm7", "vm9", "vm10", "vm11"]);
+    assert_eq!((stop("e2b").status, stop("acme").status), (404, 404));
     refuses.set(true);
+    assert_eq!(json(&stop("freestyle")), serde_json::json!({ "stopped": 0, "left": 4 }));
+    // Refused by the provider: said in its words, on the job.
     at(&config, start + 210_000, Some(labelled("queued", 3, "acme/app", None, "superci/provider=freestyle")));
     assert!(job(&store, 3)["error"].as_str().is_some_and(|e| e.contains("Freestyle: 402 no credit left")), "{}", job(&store, 3));
     refuses.set(false);
@@ -4502,7 +4508,7 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     for (key, status) in [("superci_read_one-that-ended", 401), ("superci_read_never-made-here", 401), ("", 404)] { assert_eq!(ask("GET", "/status", key).status, status, "{key}") }
     assert!(String::from_utf8_lossy(&ask("GET", "/status", "superci_read_one-that-ended").body).starts_with(superci_core::plane::KEY_REFUSED));
     // It changes nothing: what the dashboard's key may do is refused to it, as needing a device's key.
-    for path in ["/costs", "/gitlab/projects", "/leave", "/aws/forget", "/move/export", "/github/uninstall", "/permissions/given"] {
+    for path in ["/costs", "/gitlab/projects", "/leave", "/aws/forget", "/sandboxes/stop", "/move/export", "/github/uninstall", "/permissions/given"] {
         assert_eq!(ask("POST", path, agent).status, 403, "{path}");
     }
     assert_ne!(ask("POST", "/permissions/given", dashboard).status, 404);

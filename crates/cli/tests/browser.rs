@@ -19292,7 +19292,7 @@ fn each_address_a_machine_or_computer_calls_without_its_link_or_key_finds_nothin
     // dashboard's is needed: nothing.
     for (method, path) in [("GET", "/caches"), ("GET", "/github/deliveries"), ("GET", "/github/public-repos"), ("GET", "/gitlab/projects"), ("GET", "/job/log?id=1"), ("GET", "/keys"), ("GET", "/secrets"),
         ("POST", "/aws/forget"), ("POST", "/caches/delete"), ("POST", "/costs"), ("POST", "/github/uninstall"), ("POST", "/gitlab/projects"), ("POST", "/keys/hello"), ("POST", "/leave"), ("POST", "/move/away"),
-        ("POST", "/move/claim"), ("POST", "/move/export"), ("POST", "/move/import"), ("POST", "/permissions/given"), ("POST", "/runs"), ("POST", "/runs/tree"), ("POST", "/gitlab/webhook")] {
+        ("POST", "/move/claim"), ("POST", "/move/export"), ("POST", "/move/import"), ("POST", "/permissions/given"), ("POST", "/runs"), ("POST", "/runs/tree"), ("POST", "/sandboxes/stop"), ("POST", "/gitlab/webhook")] {
         let url = format!("{}{path}", served.url);
         for key in ["", served.run_key.as_str()] {
             let auth = format!("Bearer {key}");

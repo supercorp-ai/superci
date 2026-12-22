@@ -6,6 +6,7 @@
 pub mod github;
 pub use github::GitHub;
 pub mod gitlab;
+pub mod sandboxes;
 pub use gitlab::GitLab;
 #[cfg(unix)]
 pub mod cloudflare;
