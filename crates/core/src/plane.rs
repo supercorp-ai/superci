@@ -4562,7 +4562,10 @@ impl<'a> ControlPlane<'a> {
                     never.push(if gitlab { format!("{} takes only GitHub's jobs", v.name) } else { format!("{} takes a job through a route job (`uses: {}`), and this one names {} itself", v.name, crate::route::USES, self.config.name()) });
                     continue
                 };
-                let Some(m) = v.carrier_machine(spec, public, self.clock.now_ms()).filter(|_| v.carrier) else { never.push(format!("{} has no {} machine", v.name, spec.describe())); continue };
+                // (A service that ties each machine to the job GitHub gave it takes no carried job, a run from a computer's; a
+                // route job's jobs it takes, as GitHub gives them.)
+                if !route && !v.carrier { never.push(format!("{} takes no runs from a computer: it ties each machine to the job GitHub gave it", v.name)); continue }
+                let Some(m) = v.carrier_machine(spec, public, self.clock.now_ms()) else { never.push(format!("{} has no machine for {}", v.name, spec.describe())); continue };
                 if !route && !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier (`superci repositories update` in its checkout, then commit the workflow)", v.name)); continue }
                 // (Its jobs at once: those carried here, or for a route, those GitHub says it has.)
                 if let Some(max) = pool.and_then(|p| p.max_jobs) {
