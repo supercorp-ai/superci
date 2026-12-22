@@ -3,6 +3,7 @@
 //! (`_diag/Worker_*.log`). The job's VM hands both on as they grow (`watched`) to its cache node (`/steps/…`), which keeps
 //! them in the job's folder (`steps/`): the lines as they came (`log.txt`), and where each step's are in them with its
 //! name, state and time (`steps.json`). They stay on this computer: the app reads them there, as the job runs and after.
+use crate::faults::Step;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::Path;
@@ -52,18 +53,18 @@ pub fn watched(script: &str, macos: bool) -> String {
 pub fn take(dir: &Path, name: &str, at: u64, sent: &[u8]) -> std::io::Result<bool> {
     let page = name.strip_suffix(".log").and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..1000).contains(n));
     if page.is_none() && name != "worker.log" { return Ok(false) }
-    std::fs::create_dir_all(dir)?;
+    std::fs::create_dir_all(dir).step()?;
     let file = dir.join(name);
     let len = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
     let have = len(&file);
     // (A page's room is what the pages before and after it left.)
-    let others = if page.is_some() { std::fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(|p| *p != file && p.file_stem().is_some_and(|s| s.to_string_lossy().parse::<u32>().is_ok())).map(|p| len(&p)).sum() } else { 0 };
+    let others = if page.is_some() { std::fs::read_dir(dir).step()?.flatten().map(|e| e.path()).filter(|p| *p != file && p.file_stem().is_some_and(|s| s.to_string_lossy().parse::<u32>().is_ok())).map(|p| len(&p)).sum() } else { 0 };
     // (What came before is not taken twice; past the most, or after a gap, nothing is: the VM goes on all the same.)
     let new = sent.get(have.saturating_sub(at) as usize..).unwrap_or_default();
-    if at <= have && others + have + (new.len() as u64) <= MOST { std::fs::OpenOptions::new().create(true).append(true).open(&file)?.write_all(new)?; }
+    if at <= have && others + have + (new.len() as u64) <= MOST { std::fs::OpenOptions::new().create(true).append(true).open(&file).and_then(|mut f| f.write_all(new)).step()?; }
     // (A long log less often, as it is written whole: a second for each 2 MB of it.)
-    let told = std::fs::metadata(dir.join("log.txt")).ok().and_then(|m| Some((m.len(), m.modified().ok()?.elapsed().ok()?)));
-    if name == "worker.log" && told.is_none_or(|(len, ago)| ago.as_secs() >= len / (2 << 20)) { tell(dir, false)?; }
+    let told = std::fs::metadata(dir.join("log.txt")).and_then(|m| m.modified().map(|t| (m.len(), t.elapsed().unwrap_or_default())));
+    if name == "worker.log" && told.map_or(true, |(len, ago)| ago.as_secs() >= len / (2 << 20)) { tell(dir, false).step()?; }
     Ok(true)
 }
 
@@ -77,8 +78,7 @@ fn tell(dir: &Path, over: bool) -> std::io::Result<()> {
     // (Each whole or not at all: the app reads them meanwhile. The lines first: `steps.json` says where in them.)
     for (name, bytes) in [("log.txt", log), ("steps.json", said.to_string().into_bytes())] {
         let part = dir.join(format!("{name}.part"));
-        std::fs::write(&part, bytes)?;
-        std::fs::rename(&part, dir.join(name))?;
+        std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, dir.join(name))).step()?;
     }
     Ok(())
 }
@@ -91,7 +91,7 @@ pub fn keep(dir: &Path, logs: &Path, name: &str, most: u64) {
         for f in ["log.txt", "steps.json"] { let _ = std::fs::copy(dir.join(f), to.join(f)); }
     }
     let mut kept: Vec<_> = std::fs::read_dir(logs).into_iter().flatten().flatten().map(|e| e.path().join("log.txt"))
-        .filter_map(|p| { let m = p.metadata().ok()?; Some((m.modified().ok()?, m.len(), p)) }).collect();
+        .filter_map(|p| p.metadata().and_then(|m| m.modified().map(|t| (t, m.len()))).ok().map(|(t, len)| (t, len, p))).collect();
     kept.sort_by_key(|k| std::cmp::Reverse(k.0));
     let mut all = 0;
     for (_, len, p) in kept { all += len; if all > most { let _ = std::fs::remove_dir_all(p.parent().unwrap_or(&p)); } }
@@ -163,8 +163,8 @@ fn steps(worker: &str, log: &[u8]) -> Vec<Value> {
 fn ms(t: &str) -> Option<u64> {
     let b = t.as_bytes();
     if b.len() < 19 || !t.is_ascii() || [b[4], b[7], b[10], b[13], b[16]] != *b"--T::" { return None }
-    let n = |r: std::ops::Range<usize>| t[r].parse::<i64>().ok();
-    let (y, mo, d, h, mi, s) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
+    let parts: Vec<i64> = [0..4, 5..7, 8..10, 11..13, 14..16, 17..19].into_iter().filter_map(|r| t[r].parse().ok()).collect();
+    let [y, mo, d, h, mi, s] = parts[..] else { return None };
     // Days from the civil date (Howard Hinnant's algorithm).
     let (y, m) = if mo <= 2 { (y - 1, mo + 9) } else { (y, mo - 3) };
     let era = y.div_euclid(400);
@@ -274,6 +274,13 @@ mod tests {
             f.set_len(10).unwrap();
             f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(100 - i as u64)).unwrap();
         }
+        // (Nowhere to keep them: the job's are left where they are.)
+        let (job, file) = (temp("kept-job"), logs.join("file"));
+        take(&job, "worker.log", 0, b"x").unwrap();
+        std::fs::write(&file, "").unwrap();
+        keep(&job, &file, "job", KEPT);
+        assert!(file.is_file() && job.join("steps.json").exists());
+        std::fs::remove_dir_all(job).unwrap();
         // (A job that kept no steps: none made for it.)
         keep(&logs.join("none"), &logs, "none", 25);
         assert!(!logs.join("none.steps").exists() && !logs.join("old.steps").exists() && logs.join("mid.steps").exists() && logs.join("new.steps").exists());
@@ -302,6 +309,8 @@ mod tests {
         let linux = watched("#!/bin/bash\necho hi\npoweroff\n", false);
         assert!(linux.starts_with("#!/bin/bash\nsuperci_steps() {\n  local d=/home/runner/_diag ") && linux.ends_with("echo hi\npoweroff\n") && linux.contains("http://169.254.169.254:82/steps/") && linux.contains("\npoweroff() { "));
         let mac = watched("true", true);
+        // (Its first line, when that says nothing of what runs it, after them.)
+        assert!(watched("true\nfalse", false).ends_with("\ntrue\nfalse"));
         assert!(mac.starts_with("superci_steps() {\n  local d=/Users/runner/actions-runner/_diag ") && mac.ends_with("\ntrue") && mac.contains("\nshutdown() { "));
     }
 }

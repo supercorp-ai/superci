@@ -1108,8 +1108,8 @@ fn a_lines_colours_are_the_terminals_eight_and_every_other_control_is_left_out()
     // (One of 256, or its own colour: the line's.)
     assert_eq!(of("\u{1b}[38;5;31mx\u{1b}[38;2;31;32;33my\u{1b}[48;5;1;34mz"), [t("x", "", false), t("y", "", false), t("z", "blue", false)]);
     assert_eq!(of("\u{1b}[2Ka\tb\u{7}\u{1b}c\u{1b}[4m!"), [t("a\tbc", "", false), t("!", "", false)]);
-    assert_eq!(of("\u{1b}[3"), []);
-    for almost in ["2026-12-22T16:20:10.123456789012345678901234567890Z x", "2026-12-22 16:20:10.1Z x", "2026/12/22T16:20:10.1Z x", "2026-12-22T16:20:10.1é x", "20x6-12-22T16:20:10.1Z x"] { assert_eq!(of(almost)[0].0, almost) }
+    for cut in ["\u{1b}[3", "\u{1b}["] { assert_eq!(of(cut), []) }
+    for almost in ["2026-12-22T16:20:10.123456789012345678901234567890Z x", "2026-12-22 16:20:10.1Z x", "2026/12/22T16:20:10.1Z x", "2026-12-22T16:20:10.1é x", "2026-12-22T16:20:10.1éZ x", "2026-12-22T16:20:10.1éZ", "2026-12-22T16:20:10.123456789012345678901234567890Z", "2026-12-22TZ and more", "20x6-12-22T16:20:10.1Z x"] { assert_eq!(of(almost)[0].0, almost) }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
