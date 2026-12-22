@@ -46,5 +46,153 @@
     "now": "*",
     "why": "A day's record keeps its jobs' waits as how many waited about so long, in steps of 10% (wait_steps), with the fastest and slowest (wait_fastest_ms, wait_slowest_ms): it listed every job's wait, grew past 100 KB on a busy day, and each change of a job's cost rewrote it whole, more than DynamoDB writes to one item a second. waits now lists one or two jobs' waits as they are, and more as their fastest, median and slowest, which the last release reads as the hour's.",
     "users": "migration: a day's record kept before is moved to steps when a job's cost next changes it, every wait counted; the last release reads the new record's waits as the same fastest and slowest and a median within 5% (tests/planes.rs reads each version's store with the other)"
+  },
+  "runner services": {
+    "was": [
+      "avrea",
+      "blacksmith",
+      "celesto",
+      "github",
+      "groundbox",
+      "monkci",
+      "namespace"
+    ],
+    "now": [
+      "avrea",
+      "blacksmith",
+      "buildpulse",
+      "celesto",
+      "checklane",
+      "compilerdev",
+      "coreload",
+      "craci",
+      "depot",
+      "flockvm",
+      "getmac",
+      "github",
+      "groundbox",
+      "homemade",
+      "instabox",
+      "latchkey",
+      "macci",
+      "machinedev",
+      "monkci",
+      "namespace",
+      "runloft",
+      "runnersio",
+      "sengi",
+      "starsling",
+      "vitko"
+    ],
+    "why": "Eighteen runner services added to the registry (providers/), each a row SuperCI can send jobs to once it is put in a queue's order.",
+    "users": "none: a provider is off until its row is put in the order; an order made before lists none of them, so no job moves"
+  },
+  "* · buildpulse machine*": {
+    "was": null,
+    "now": "*",
+    "why": "buildpulse added to the registry: its machine for each label, none before.",
+    "users": "none: buildpulse runs a job only once its row is put in a queue's order"
+  },
+  "* · checklane machine*": {
+    "was": null,
+    "now": "*",
+    "why": "checklane added to the registry: its machine for each label, none before.",
+    "users": "none: checklane runs a job only once its row is put in a queue's order"
+  },
+  "* · compilerdev machine*": {
+    "was": null,
+    "now": "*",
+    "why": "compilerdev added to the registry: its machine for each label, none before.",
+    "users": "none: compilerdev runs a job only once its row is put in a queue's order"
+  },
+  "* · coreload machine*": {
+    "was": null,
+    "now": "*",
+    "why": "coreload added to the registry: its machine for each label, none before.",
+    "users": "none: coreload runs a job only once its row is put in a queue's order"
+  },
+  "* · craci machine*": {
+    "was": null,
+    "now": "*",
+    "why": "craci added to the registry: its machine for each label, none before.",
+    "users": "none: craci runs a job only once its row is put in a queue's order"
+  },
+  "* · depot machine*": {
+    "was": null,
+    "now": "*",
+    "why": "depot added to the registry: its machine for each label, none before.",
+    "users": "none: depot runs a job only once its row is put in a queue's order"
+  },
+  "* · flockvm machine*": {
+    "was": null,
+    "now": "*",
+    "why": "flockvm added to the registry: its machine for each label, none before.",
+    "users": "none: flockvm runs a job only once its row is put in a queue's order"
+  },
+  "* · getmac machine*": {
+    "was": null,
+    "now": "*",
+    "why": "getmac added to the registry: its machine for each label, none before.",
+    "users": "none: getmac runs a job only once its row is put in a queue's order"
+  },
+  "* · homemade machine*": {
+    "was": null,
+    "now": "*",
+    "why": "homemade added to the registry: its machine for each label, none before.",
+    "users": "none: homemade runs a job only once its row is put in a queue's order"
+  },
+  "* · instabox machine*": {
+    "was": null,
+    "now": "*",
+    "why": "instabox added to the registry: its machine for each label, none before.",
+    "users": "none: instabox runs a job only once its row is put in a queue's order"
+  },
+  "* · latchkey machine*": {
+    "was": null,
+    "now": "*",
+    "why": "latchkey added to the registry: its machine for each label, none before.",
+    "users": "none: latchkey runs a job only once its row is put in a queue's order"
+  },
+  "* · macci machine*": {
+    "was": null,
+    "now": "*",
+    "why": "macci added to the registry: its machine for each label, none before.",
+    "users": "none: macci runs a job only once its row is put in a queue's order"
+  },
+  "* · machinedev machine*": {
+    "was": null,
+    "now": "*",
+    "why": "machinedev added to the registry: its machine for each label, none before.",
+    "users": "none: machinedev runs a job only once its row is put in a queue's order"
+  },
+  "* · runloft machine*": {
+    "was": null,
+    "now": "*",
+    "why": "runloft added to the registry: its machine for each label, none before.",
+    "users": "none: runloft runs a job only once its row is put in a queue's order"
+  },
+  "* · runnersio machine*": {
+    "was": null,
+    "now": "*",
+    "why": "runnersio added to the registry: its machine for each label, none before.",
+    "users": "none: runnersio runs a job only once its row is put in a queue's order"
+  },
+  "* · sengi machine*": {
+    "was": null,
+    "now": "*",
+    "why": "sengi added to the registry: its machine for each label, none before.",
+    "users": "none: sengi runs a job only once its row is put in a queue's order"
+  },
+  "* · starsling machine*": {
+    "was": null,
+    "now": "*",
+    "why": "starsling added to the registry: its machine for each label, none before.",
+    "users": "none: starsling runs a job only once its row is put in a queue's order"
+  },
+  "* · vitko machine*": {
+    "was": null,
+    "now": "*",
+    "why": "vitko added to the registry: its machine for each label, none before.",
+    "users": "none: vitko runs a job only once its row is put in a queue's order"
   }
 }
