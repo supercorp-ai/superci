@@ -14,7 +14,7 @@ fn makes_keys(s: Sandboxes) -> (&'static str, &'static str) {
 }
 
 /// It in a line, as its rows say it.
-pub(super) fn machines_said(s: Sandboxes) -> String { format!("With your API key · up to {} CPU · Linux", s.capacity().max_cpu) }
+pub(super) fn machines_said(s: Sandboxes) -> String { format!("With your API key · up to {} CPU · Linux", s.capacity_on(None).max_cpu) }
 
 /// Why this control plane takes no provider's key, with its one step; None: it does.
 pub(super) fn keys_refused(v: &PlaneView) -> Option<(&'static str, &'static str, &'static str)> {
@@ -42,8 +42,8 @@ pub(super) fn connect_page(v: &PlaneView, s: Sandboxes, back: &str) -> String {
         Some((title, why, step)) => format!(r#"<div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("lock"), title, why, step)),
         None => format!(r#"<section class="prov-acct"><div class="set-rows">{}</div></section>"#, key_form(s, false)),
     };
-    format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1></div><p class="note" style="margin-bottom:22px">A fresh sandbox for every job, up to {} CPU and {} GB. Ubuntu 24.04, with fewer tools on it than GitHub's runners have.</p>{body}"#,
-        logo(s.word(), 28), esc(s.name()), s.capacity().max_cpu, s.capacity().max_ram_gb)
+    format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1></div><p class="note" style="margin-bottom:22px">A fresh sandbox for every job, up to {} CPU and {} GB{}. Ubuntu 24.04, with fewer tools on it than GitHub's runners have.</p>{body}"#,
+        logo(s.word(), 28), esc(s.name()), s.capacity_on(None).max_cpu, s.capacity_on(None).max_ram_gb, if s == Sandboxes::Freestyle { " (32 and 64 on its Pro plan)" } else { "" })
 }
 
 /// A connected one's key, a line opened in place: replaced, never shown.

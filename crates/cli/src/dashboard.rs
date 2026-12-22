@@ -8214,12 +8214,12 @@ fn spot_avoided(v: &PlaneView, account: &str) -> String {
 
 /// What each pool can run, for the machine picker: its capacity (the largest machine, systems, standard machine and
 /// memory rule).
-fn pool_caps(pool: &str) -> serde_json::Value {
+fn pool_caps(pool: &str, plan: Option<&str>) -> serde_json::Value {
     match pool {
         "aws" => serde_json::json!([Capacity::aws()]),
         "cloudflare" => serde_json::json!([Capacity::cloudflare()]),
         "modal" => serde_json::json!([Capacity::modal()]),
-        p => Sandboxes::of(p).map_or(serde_json::json!([]), |s| serde_json::json!([s.capacity()])),
+        p => Sandboxes::of(p).map_or(serde_json::json!([]), |s| serde_json::json!([s.capacity_on(plan)])),
     }
 }
 
@@ -9368,7 +9368,7 @@ fn machines_card(v: &PlaneView) -> (String, String) {
         let opts = opts.iter().map(|(val, text)| format!(r#"<option value="{val}"{}>{text}</option>"#, if current == Some(*val) { " selected" } else { "" })).collect::<String>();
         format!(r#"<label class="field"><span>{label}</span><select name="{name}">{}{opts}</select></label>"#, if first.is_empty() { String::new() } else { format!(r#"<option value="">{first}</option>"#) })
     };
-    let pools = || v.order().iter().filter(|p| p.cloud != AWS_ON_DEMAND && !v.records().modal_function(&p.cloud)).map(|p| { let (key, name) = (p.cloud.clone(), cloud_name(&p.cloud).to_string()); format!(r#"<span class="fit" data-caps="{}"{}>{}{}<small data-size></small></span>"#, esc(&pool_caps(&p.cloud).to_string()), if v.records().provider_of(&p.cloud) == "aws" { " data-aws" } else { "" }, logo(&key, 18), esc(&name)) }).collect::<String>();
+    let pools = || v.order().iter().filter(|p| p.cloud != AWS_ON_DEMAND && !v.records().modal_function(&p.cloud)).map(|p| { let (key, name) = (p.cloud.clone(), cloud_name(&p.cloud).to_string()); format!(r#"<span class="fit" data-caps="{}"{}>{}{}<small data-size></small></span>"#, esc(&pool_caps(&p.cloud, v.routing().account_plan.get(v.records().account_of(&p.cloud)).map(String::as_str)).to_string()), if v.records().provider_of(&p.cloud) == "aws" { " data-aws" } else { "" }, logo(&key, 18), esc(&name)) }).collect::<String>();
     // The disk's speed on AWS: by the machine's size unless set (what AWS includes, at no extra price, or a number).
     let speed = m.disk_mibs.map(|s| s.to_string());
     let custom = speed.clone().filter(|s| !["125", "250", "500", "1000"].contains(&s.as_str())).map(|s| (s.clone(), format!("{s} MiB/s")));
@@ -14669,7 +14669,7 @@ mod rest_tests {
         let v = seen_as(modal_plane("p2", NOWHERE), serde_json::json!({}));
         assert_eq!(pool_text(&v, &Pool::of("modal")).1, "Modal");
         assert_eq!(pool_text(&v, &Pool::of("machine:mac")).2, "");
-        assert!(pool_caps("modal").as_array().is_some_and(|a| a.len() == 1) && pool_caps("machine:mac").as_array().is_some_and(|a| a.is_empty()));
+        assert!(pool_caps("modal", None).as_array().is_some_and(|a| a.len() == 1) && pool_caps("machine:mac", None).as_array().is_some_and(|a| a.is_empty()));
         // Clouds: AWS's account unsaid (a control plane elsewhere that does not say it), and none at all.
         let v = PlaneView { aws: true, ..seen_as(modal_plane("p2", NOWHERE), serde_json::json!({})) };
         assert!(clouds_card(&v, &[]).contains("<strong>AWS</strong>"));

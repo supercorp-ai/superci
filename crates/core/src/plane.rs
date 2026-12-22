@@ -2834,11 +2834,14 @@ impl<'a> ControlPlane<'a> {
         self.minutes_there(set, runner)
     }
 
+    /// The plan `runner`'s account is said to have with its provider.
+    fn plan_of(&self, runner: &str) -> Option<&str> { self.config.routing.account_plan.get(self.config.records.account_of(runner)).map(String::as_str) }
+
     /// `job_minutes` on `runner`, as its account's plan has it where the plan says how long a machine lives (E2B's).
     fn minutes_there(&self, set: Option<u32>, runner: &str) -> u32 {
         let provider = self.config.records.provider_of(runner);
         match crate::sandboxes::Sandboxes::of(provider) {
-            Some(s) => set.unwrap_or(MAX_JOB_MINUTES).clamp(1, s.longest_minutes(self.config.routing.account_plan.get(self.config.records.account_of(runner)).map(String::as_str))),
+            Some(s) => set.unwrap_or(MAX_JOB_MINUTES).clamp(1, s.longest_minutes(self.plan_of(runner))),
             None => job_minutes(set, provider),
         }
     }
@@ -3790,7 +3793,8 @@ impl<'a> ControlPlane<'a> {
                 Row { place: Place { row: word.clone(), cpu: size.cpu }, name: word.clone(), provider: None, arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::Free, worth: 1.0 }
             } else {
                 // (Cloudflare's containers, Modal's, or a sandbox provider's machines.)
-                let Ok(size) = capacity_of(provider).fit(&spec) else { continue };
+                let capacity = crate::sandboxes::Sandboxes::of(provider).map_or_else(|| capacity_of(provider), |s| s.capacity_on(self.plan_of(word)));
+                let Ok(size) = capacity.fit(&spec) else { continue };
                 let usd = match crate::sandboxes::Sandboxes::of(provider) { Some(s) => sandbox_usd_per_hour(s, size, now), None if provider == "cloudflare" => cloudflare_usd_per_hour(size, now), None => modal_usd_per_hour(size.cpu, size.ram_gb, now) };
                 Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(provider).into(), provider: Some(provider.into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::PerHour { usd, increment_ms: 1000, minimum_ms: 0 }, worth: 1.0 }
             };
@@ -4591,7 +4595,7 @@ impl<'a> ControlPlane<'a> {
                 // (Your own computers': as its computers say their room, below.)
                 c if self.config.records.provider_of(c) == crate::hosts::PROVIDER => self.computer_runners().iter().any(|r| r == c).then_some((None, Runner::Hosts(Vec::new()))),
                 c if self.config.records.launcher_word(c) == self.config.own_cloud && self.own_containers() => Some((Some(capacity_of(self.config.records.provider_of(c))), Runner::Own)),
-                c if crate::sandboxes::Sandboxes::of(c).is_some() => self.config.sandbox_key(c).map(|(s, k)| (Some(s.capacity()), Runner::Sandbox(s, k.to_string()))),
+                c if crate::sandboxes::Sandboxes::of(c).is_some() => self.config.sandbox_key(c).map(|(s, k)| (Some(s.capacity_on(self.plan_of(c))), Runner::Sandbox(s, k.to_string()))),
                 c => self.config.launchers.iter().find(|a| a.cloud == self.config.records.launcher_word(c)).map(|a| (Some(capacity_of(self.config.records.provider_of(c))), Runner::Launcher(a.clone()))),
             };
             // Limits from the order: turned off, jobs at once, spend this month.
@@ -4664,7 +4668,12 @@ impl<'a> ControlPlane<'a> {
             if gitlab && crate::sandboxes::Sandboxes::of(cloud).is_some() { never.push(format!("{name} runs no GitLab jobs yet")); continue }
             if gitlab && spec.os() == "windows" { never.push(format!("{name} runs no GitLab jobs on Windows")); continue }
             let size = match capacity {
-                Some(capacity) => match capacity.fit(spec) { Ok(size) => size, Err(why) => { never.push(format!("{name} runs {why}")); continue } },
+                Some(capacity) => match capacity.fit(spec) { Ok(size) => size, Err(why) => {
+                    // (A larger plan of its provider's has it: how to say so.)
+                    let larger = crate::sandboxes::Sandboxes::of(cloud).filter(|s| s.capacity().fit(spec).is_ok()).map(|_| format!(" on its plan as set here (change it: superci accounts update {cloud} --plan=ID)"));
+                    never.push(format!("{name} runs {why}{}", larger.unwrap_or_default()));
+                    continue
+                } },
                 // Your own computers: as one of those that are on, with room for it now, has it; none, it waits for
                 // them (off, or busy), or none ever could (too large for each).
                 None => {

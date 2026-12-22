@@ -1971,6 +1971,12 @@ fn a_job_runs_in_a_sandbox_providers_machine_by_its_key_and_the_machine_goes_whe
     assert!(job(&store, 4)["error"].as_str().is_some_and(|e| e.contains("Freestyle runs no GPUs")) && job(&store, 4)["failed_fast"] == true, "{}", job(&store, 4));
     let made = serde_json::from_str::<serde_json::Value>(&calls("POST")[before].2).unwrap();
     assert_eq!((made["snapshotId"].as_str(), made["ttlSeconds"].as_u64()), (Some("freestyle/ubuntu-sm"), Some(600)));
+    // A machine larger than its first plan has: not asked for there, until its account is said to have a plan with it.
+    at(&config, start + 222_000, Some(labelled("queued", 6, "acme/app", None, "superci/cpu=8")));
+    assert!(job(&store, 6)["error"].as_str().is_some_and(|e| e.contains("Freestyle runs at most 4 CPU on its plan as set here (change it: superci accounts update freestyle --plan=ID)")), "{}", job(&store, 6));
+    config.routing.account_plan.insert("freestyle".into(), "pro".into());
+    at(&config, start + 224_000, Some(labelled("queued", 7, "acme/app", None, "superci/cpu=8")));
+    assert_eq!((job(&store, 7)["state"].as_str(), job(&store, 7)["machine_type"].as_str()), (Some("launched"), Some("8cpu-16gb")), "{}", job(&store, 7));
     // Its key taken away: no job goes there, and its label says it is not added.
     config.sandbox_keys.clear();
     at(&config, start + 230_000, Some(labelled("queued", 5, "acme/app", None, "superci/provider=freestyle")));

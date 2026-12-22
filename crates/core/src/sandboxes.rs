@@ -100,6 +100,7 @@ impl Sandboxes {
 
     /// What its machines can be, on its largest plan (a smaller plan's account refuses the larger ones, and the job goes
     /// on down the order): Ubuntu 24.04 with less on it than GitHub's runner image.
+    /// On its largest plan: see `capacity_on`.
     pub fn capacity(self) -> Capacity {
         let (max_cpu, max_ram_gb, max_disk_gb, std_disk_gb) = match self {
             Sandboxes::Daytona => (4, 8, 10, 8),
@@ -109,6 +110,15 @@ impl Sandboxes {
         };
         Capacity { max_cpu, max_ram_gb, max_disk_gb, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: false,
             std_cpu: 2, std_ram_gb: 4, std_disk_gb, ram_per_cpu: 2, min_ram_per_cpu: 0, gpus: vec![], scratch: false, nested_virt: false }
+    }
+
+    /// What it runs on `plan` (none said: its first): Freestyle's machines grow with its plan.
+    pub fn capacity_on(self, plan: Option<&str>) -> Capacity {
+        let mut c = self.capacity();
+        if self == Sandboxes::Freestyle && plan != Some("pro") {
+            (c.max_cpu, c.max_ram_gb, c.max_disk_gb) = if plan == Some("hobby") { (8, 16, 64) } else { (4, 8, 32) };
+        }
+        c
     }
 
     /// The machine it starts for a job of `size`: of a provider with machines of set sizes, the least that has it.
@@ -380,6 +390,9 @@ mod tests {
         assert_eq!((Sandboxes::Daytona.sized(size(3, 4, 8)), Sandboxes::Freestyle.sized(size(2, 8, 16)), Sandboxes::E2b.sized(size(3, 4, 8))), (size(4, 8, 10), size(4, 8, 32), size(3, 4, 8)));
         assert_eq!((Sandboxes::E2b.longest_minutes(None), Sandboxes::E2b.longest_minutes(Some("pro")), Sandboxes::Daytona.longest_minutes(None)), (60, 1440, 1440));
         assert_eq!(KEYED.map(Sandboxes::at_once), [5, 10, 10]);
+        let most = |s: Sandboxes, plan| { let c = s.capacity_on(plan); (c.max_cpu, c.max_ram_gb, c.max_disk_gb) };
+        assert_eq!([None, Some("free"), Some("hobby"), Some("pro")].map(|p| most(Sandboxes::Freestyle, p)), [(4, 8, 32), (4, 8, 32), (8, 16, 64), (32, 64, 128)]);
+        assert_eq!((most(Sandboxes::E2b, None), most(Sandboxes::Daytona, Some("pro"))), ((8, 8, 10), (4, 8, 10)));
     }
 
     /// The runner's start is a shell's (checked by one), its configuration one word whatever is in it.
