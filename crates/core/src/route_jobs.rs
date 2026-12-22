@@ -332,8 +332,14 @@ impl<'a> ControlPlane<'a> {
             None => return Base::Fails(format!("{asked} is not this control plane's label")),
         };
         if let Some(why) = outside {
-            let own = crate::vendors::vendor("github").and_then(|v| v.carrier_machine(&spec, true, self.clock.now_ms())).map_or("ubuntu-latest".to_string(), |m| m.label.to_string());
-            return Base::Given(own, Some("github".into()), Some(format!("{why}: GitHub's own runner")));
+            let (github, now) = (crate::vendors::vendor("github").expect("GitHub is a row"), self.clock.now_ms());
+            // (One GitHub has not: for Linux its `ubuntu-latest`; for another system its standard machine of that system,
+            // never one of another.)
+            let given = github.carrier_machine(&spec, true, now).map(|m| (m.label, "GitHub's own runner"))
+                .or_else(|| (spec.os() == "linux").then_some(("ubuntu-latest", "GitHub's own runner")))
+                .or_else(|| github.machine(&Spec { os: spec.os.clone(), arch: spec.arch.clone(), ..Default::default() }, false, now).map(|m| (m.label, "GitHub's own runner of its system, as GitHub has none of its size")));
+            let Some((label, which)) = given else { return Base::Fails(format!("{why}: not run on your own machines, and GitHub has no {} runner on {} here", crate::spec::OS_NAMES.iter().find(|(o, _)| *o == spec.os()).map_or("such", |o| o.1), spec.arch())) };
+            return Base::Given(label.to_string(), Some("github".into()), Some(format!("{why}: {which}")));
         }
         let same = |note: String| Base::Given(asked.to_string(), None, Some(note));
         let queue = match self.config.queue_for(spec.queue.as_deref()) { Ok(q) => q, Err(e) => return Base::Fails(e) };

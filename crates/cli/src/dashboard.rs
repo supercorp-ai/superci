@@ -5648,7 +5648,7 @@ fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> Stri
     let kept_as_is = m.pairs().iter().filter(|(key, _)| ["disk-speed", "disk-iops", "family", "scratch", "provider", "docker-cache", "nested-virt"].contains(key)).map(|(key, value)| format!(r#"<input type="hidden" name="{key}" value="{}">"#, esc(value))).collect::<String>();
     let machine_fields = format!(r#"<div class="picker-fields">{}{}{}{}{}{}{}{region}</div>{kept_as_is}<label class="check"><input type="checkbox" name="nospot"{}> No spot machines</label>"#,
         sizes("cpu", "CPU", "Provider's standard", &CPUS, m.cpu), sizes("ram", "Memory", "4 GB per CPU", &RAMS, m.ram_gb), sizes("disk", "Disk", "Provider's standard", &DISKS, m.disk_gb),
-        choice("arch", "Architecture", "x64", &[("arm64", "arm64")], m.arch.as_deref().filter(|a| *a != "x64")), choice("os", "System", "Linux", &[("windows", "Windows")], m.os.as_deref().filter(|o| *o != "linux")),
+        choice("arch", "Architecture", "x64 (macOS: arm64)", &[("arm64", "arm64")], m.arch.as_deref().filter(|a| *a != "x64")), choice("os", "System", "Linux", &[("windows", "Windows"), ("macos", "macOS")], m.os.as_deref().filter(|o| *o != "linux")),
         choice("image", "Ubuntu", "As ubuntu-latest", &UBUNTU_CHOICES, m.image.as_deref()), choice("gpu", "GPU", "None", &GPU_CHOICES, m.gpu.as_deref()), if m.on_demand() { " checked" } else { "" });
     let words = crate::commands::machine_words(&json_value(m));
     let words = { let mut c = words.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default() };
@@ -14823,7 +14823,7 @@ mod rest_tests {
         // Renamed: by a name it had too, those said; its jobs under them its own; a job of no workflow said so.
         let deploy = page("ship");
         assert!(deploy.starts_with("Routingdeploy") && deploy.contains("Jobs with this label · formerly ship, outruns-on") && deploy.contains("Who may use itrepositories acme/app · forks' pull requests refused") && deploy.contains("acme/web · a workflow") && deploy.contains("No runners yet"), "{deploy}");
-        assert!(html("deploy", None).contains(r#"href="/?p=jobs&filter=queue%3Adeploy,ship,out""#) && html("deploy", None).contains(r#"<option value="windows" selected>Windows</option>"#) && !html("deploy", None).contains("notice\">"), "{deploy}");
+        assert!(html("deploy", None).contains(r#"href="/?p=jobs&filter=queue%3Adeploy,ship,out""#) && html("deploy", None).contains(r#"<option value="windows" selected>Windows</option><option value="macos">macOS</option>"#) && !html("deploy", None).contains("notice\">"), "{deploy}");
         assert!(page("nope").contains("nope is no queue of this CI"), "{}", page("nope"));
         assert!(plain(&queue_page_of(None, "release", None)).contains("Queue"));
         // (No AWS region to hold it to: no region picker; the default with no runners, said.)
