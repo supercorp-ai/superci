@@ -395,12 +395,14 @@ mod tests {
         assert_eq!(vendor("nobody"), None);
         let words: Vec<&str> = VENDORS.iter().map(|v| v.word).collect();
         assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "buildpulse", "checklane", "compilerdev", "craci", "depot", "flockvm", "getmac", "homemade", "instabox", "latchkey", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling"]);
+        // (Each as its rows are once all of them begin: the later providers' rows start after T.)
+        let at = T + 5 * 86_400_000;
         for v in VENDORS {
-            assert!(v.labeled().count() > 0 && v.longest_min(T) > 0, "{}", v.word);
+            assert!(v.labeled().count() > 0 && v.longest_min(at) > 0, "{}", v.word);
             // Every label is one vendor's, and each machine is said in a way `machine` can match.
             for m in v.labeled() {
                 assert_eq!(of_label(m.label).map(|(w, _)| w.word), Some(v.word));
-                assert!(["linux", "windows", "macos"].contains(&m.os) && ["x64", "arm64"].contains(&m.arch) && m.factor > 0.0 && v.usd_min(m, T) > 0.0);
+                assert!(["linux", "windows", "macos"].contains(&m.os) && ["x64", "arm64"].contains(&m.arch) && m.factor > 0.0 && v.usd_min(m, at) > 0.0, "{}", m.label);
                 assert_eq!(m.os == "linux", !m.ubuntu.is_empty(), "{}", m.label);
             }
             assert_eq!(v.app.is_none(), v.word == "github");

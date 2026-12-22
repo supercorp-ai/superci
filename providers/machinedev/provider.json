@@ -36,88 +36,330 @@
   },
   "offerings": [
     {
-      "id": "machine-x64",
-      "label": "machine/cpu={cpu}",
+      "id": "machine-x64-2cpu",
+      "label": "machine/cpu=2",
       "os": "linux",
       "arch": "x64",
       "image": "ubuntu22",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          32,
-          48,
-          64
-        ]
-      },
-      "ram_gb_per_cpu": 2,
+      "cpu": 2,
+      "ram_gb": 4,
       "from": "2026-12-22",
       "source": "configuration",
       "notes": "On-demand unless tenancy=spot. 100 GB disk. A unique id= in the label (as its docs advise) keeps another job from taking the runner."
     },
     {
-      "id": "machine-arm64",
-      "label": "machine/cpu={cpu}/architecture=arm64",
+      "id": "machine-x64-4cpu",
+      "label": "machine/cpu=4",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "On-demand unless tenancy=spot. 100 GB disk. A unique id= in the label (as its docs advise) keeps another job from taking the runner."
+    },
+    {
+      "id": "machine-x64-8cpu",
+      "label": "machine/cpu=8",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "On-demand unless tenancy=spot. 100 GB disk. A unique id= in the label (as its docs advise) keeps another job from taking the runner."
+    },
+    {
+      "id": "machine-x64-16cpu",
+      "label": "machine/cpu=16",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "On-demand unless tenancy=spot. 100 GB disk. A unique id= in the label (as its docs advise) keeps another job from taking the runner."
+    },
+    {
+      "id": "machine-x64-32cpu",
+      "label": "machine/cpu=32",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 32,
+      "ram_gb": 64,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "On-demand unless tenancy=spot. 100 GB disk. A unique id= in the label (as its docs advise) keeps another job from taking the runner."
+    },
+    {
+      "id": "machine-x64-48cpu",
+      "label": "machine/cpu=48",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 48,
+      "ram_gb": 96,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "On-demand unless tenancy=spot. 100 GB disk. A unique id= in the label (as its docs advise) keeps another job from taking the runner."
+    },
+    {
+      "id": "machine-x64-64cpu",
+      "label": "machine/cpu=64",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 64,
+      "ram_gb": 128,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "On-demand unless tenancy=spot. 100 GB disk. A unique id= in the label (as its docs advise) keeps another job from taking the runner."
+    },
+    {
+      "id": "machine-arm64-2cpu",
+      "label": "machine/cpu=2/architecture=arm64",
       "os": "linux",
       "arch": "arm64",
       "image": "ubuntu22",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          32,
-          48,
-          64
-        ]
-      },
-      "ram_gb_per_cpu": 2,
+      "cpu": 2,
+      "ram_gb": 4,
       "from": "2026-12-22",
       "source": "configuration"
     },
     {
-      "id": "machine-x64-spot",
-      "label": "machine/cpu={cpu}/tenancy=spot",
+      "id": "machine-arm64-4cpu",
+      "label": "machine/cpu=4/architecture=arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "configuration"
+    },
+    {
+      "id": "machine-arm64-8cpu",
+      "label": "machine/cpu=8/architecture=arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "configuration"
+    },
+    {
+      "id": "machine-arm64-16cpu",
+      "label": "machine/cpu=16/architecture=arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "configuration"
+    },
+    {
+      "id": "machine-arm64-32cpu",
+      "label": "machine/cpu=32/architecture=arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 32,
+      "ram_gb": 64,
+      "from": "2026-12-22",
+      "source": "configuration"
+    },
+    {
+      "id": "machine-arm64-48cpu",
+      "label": "machine/cpu=48/architecture=arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 48,
+      "ram_gb": 96,
+      "from": "2026-12-22",
+      "source": "configuration"
+    },
+    {
+      "id": "machine-arm64-64cpu",
+      "label": "machine/cpu=64/architecture=arm64",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 64,
+      "ram_gb": 128,
+      "from": "2026-12-22",
+      "source": "configuration"
+    },
+    {
+      "id": "machine-x64-spot-2cpu",
+      "label": "machine/cpu=2/tenancy=spot",
       "os": "linux",
       "arch": "x64",
       "image": "ubuntu22",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          32,
-          48,
-          64
-        ]
-      },
-      "ram_gb_per_cpu": 2,
+      "cpu": 2,
+      "ram_gb": 4,
       "from": "2026-12-22",
       "source": "configuration",
       "notes": "Spot: may be interrupted; billed up to the interruption."
     },
     {
-      "id": "machine-arm64-spot",
-      "label": "machine/cpu={cpu}/architecture=arm64/tenancy=spot",
+      "id": "machine-x64-spot-4cpu",
+      "label": "machine/cpu=4/tenancy=spot",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-x64-spot-8cpu",
+      "label": "machine/cpu=8/tenancy=spot",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-x64-spot-16cpu",
+      "label": "machine/cpu=16/tenancy=spot",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-x64-spot-32cpu",
+      "label": "machine/cpu=32/tenancy=spot",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 32,
+      "ram_gb": 64,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-x64-spot-48cpu",
+      "label": "machine/cpu=48/tenancy=spot",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 48,
+      "ram_gb": 96,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-x64-spot-64cpu",
+      "label": "machine/cpu=64/tenancy=spot",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 64,
+      "ram_gb": 128,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-arm64-spot-2cpu",
+      "label": "machine/cpu=2/architecture=arm64/tenancy=spot",
       "os": "linux",
       "arch": "arm64",
       "image": "ubuntu22",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          32,
-          48,
-          64
-        ]
-      },
-      "ram_gb_per_cpu": 2,
+      "cpu": 2,
+      "ram_gb": 4,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-arm64-spot-4cpu",
+      "label": "machine/cpu=4/architecture=arm64/tenancy=spot",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-arm64-spot-8cpu",
+      "label": "machine/cpu=8/architecture=arm64/tenancy=spot",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-arm64-spot-16cpu",
+      "label": "machine/cpu=16/architecture=arm64/tenancy=spot",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-arm64-spot-32cpu",
+      "label": "machine/cpu=32/architecture=arm64/tenancy=spot",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 32,
+      "ram_gb": 64,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-arm64-spot-48cpu",
+      "label": "machine/cpu=48/architecture=arm64/tenancy=spot",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 48,
+      "ram_gb": 96,
+      "from": "2026-12-22",
+      "source": "configuration",
+      "notes": "Spot: may be interrupted; billed up to the interruption."
+    },
+    {
+      "id": "machine-arm64-spot-64cpu",
+      "label": "machine/cpu=64/architecture=arm64/tenancy=spot",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 64,
+      "ram_gb": 128,
       "from": "2026-12-22",
       "source": "configuration",
       "notes": "Spot: may be interrupted; billed up to the interruption."
@@ -210,8 +452,7 @@
   "prices": [
     {
       "where": {
-        "offering": "machine-x64",
-        "cpu": 2
+        "offering": "machine-x64-2cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -222,8 +463,7 @@
     },
     {
       "where": {
-        "offering": "machine-x64",
-        "cpu": 4
+        "offering": "machine-x64-4cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -233,8 +473,7 @@
     },
     {
       "where": {
-        "offering": "machine-x64",
-        "cpu": 8
+        "offering": "machine-x64-8cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -244,8 +483,7 @@
     },
     {
       "where": {
-        "offering": "machine-x64",
-        "cpu": 16
+        "offering": "machine-x64-16cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -255,8 +493,7 @@
     },
     {
       "where": {
-        "offering": "machine-x64",
-        "cpu": 32
+        "offering": "machine-x64-32cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -266,8 +503,7 @@
     },
     {
       "where": {
-        "offering": "machine-x64",
-        "cpu": 48
+        "offering": "machine-x64-48cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -277,8 +513,7 @@
     },
     {
       "where": {
-        "offering": "machine-x64",
-        "cpu": 64
+        "offering": "machine-x64-64cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -288,8 +523,7 @@
     },
     {
       "where": {
-        "offering": "machine-arm64",
-        "cpu": 2
+        "offering": "machine-arm64-2cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -300,8 +534,7 @@
     },
     {
       "where": {
-        "offering": "machine-arm64",
-        "cpu": 4
+        "offering": "machine-arm64-4cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -311,8 +544,7 @@
     },
     {
       "where": {
-        "offering": "machine-arm64",
-        "cpu": 8
+        "offering": "machine-arm64-8cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -322,8 +554,7 @@
     },
     {
       "where": {
-        "offering": "machine-arm64",
-        "cpu": 16
+        "offering": "machine-arm64-16cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -333,8 +564,7 @@
     },
     {
       "where": {
-        "offering": "machine-arm64",
-        "cpu": 32
+        "offering": "machine-arm64-32cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -344,8 +574,7 @@
     },
     {
       "where": {
-        "offering": "machine-arm64",
-        "cpu": 48
+        "offering": "machine-arm64-48cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -355,8 +584,7 @@
     },
     {
       "where": {
-        "offering": "machine-arm64",
-        "cpu": 64
+        "offering": "machine-arm64-64cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -366,8 +594,7 @@
     },
     {
       "where": {
-        "offering": "machine-x64-spot",
-        "cpu": 2
+        "offering": "machine-x64-spot-2cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -378,8 +605,7 @@
     },
     {
       "where": {
-        "offering": "machine-x64-spot",
-        "cpu": 4
+        "offering": "machine-x64-spot-4cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -389,8 +615,7 @@
     },
     {
       "where": {
-        "offering": "machine-x64-spot",
-        "cpu": 8
+        "offering": "machine-x64-spot-8cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -400,8 +625,7 @@
     },
     {
       "where": {
-        "offering": "machine-x64-spot",
-        "cpu": 16
+        "offering": "machine-x64-spot-16cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -411,8 +635,7 @@
     },
     {
       "where": {
-        "offering": "machine-x64-spot",
-        "cpu": 32
+        "offering": "machine-x64-spot-32cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -422,8 +645,7 @@
     },
     {
       "where": {
-        "offering": "machine-x64-spot",
-        "cpu": 48
+        "offering": "machine-x64-spot-48cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -433,8 +655,7 @@
     },
     {
       "where": {
-        "offering": "machine-x64-spot",
-        "cpu": 64
+        "offering": "machine-x64-spot-64cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -444,8 +665,7 @@
     },
     {
       "where": {
-        "offering": "machine-arm64-spot",
-        "cpu": 2
+        "offering": "machine-arm64-spot-2cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -456,8 +676,7 @@
     },
     {
       "where": {
-        "offering": "machine-arm64-spot",
-        "cpu": 4
+        "offering": "machine-arm64-spot-4cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -467,8 +686,7 @@
     },
     {
       "where": {
-        "offering": "machine-arm64-spot",
-        "cpu": 8
+        "offering": "machine-arm64-spot-8cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -478,8 +696,7 @@
     },
     {
       "where": {
-        "offering": "machine-arm64-spot",
-        "cpu": 16
+        "offering": "machine-arm64-spot-16cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -489,8 +706,7 @@
     },
     {
       "where": {
-        "offering": "machine-arm64-spot",
-        "cpu": 32
+        "offering": "machine-arm64-spot-32cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -500,8 +716,7 @@
     },
     {
       "where": {
-        "offering": "machine-arm64-spot",
-        "cpu": 48
+        "offering": "machine-arm64-spot-48cpu"
       },
       "meter": "machine",
       "per": "minute",
@@ -511,8 +726,7 @@
     },
     {
       "where": {
-        "offering": "machine-arm64-spot",
-        "cpu": 64
+        "offering": "machine-arm64-spot-64cpu"
       },
       "meter": "machine",
       "per": "minute",
