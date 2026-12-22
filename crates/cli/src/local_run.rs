@@ -392,7 +392,15 @@ pub fn create(plane: &str, key: &str, workflow: &str, job: Option<&str>, event: 
     let repo = repository(&root, event.repo.as_deref());
     let cache_said = (made["cache_own"] == true).then(|| if repo.starts_with("local/") { "Its cache is its own: this checkout has no GitHub remote, so it does not read what GitHub's jobs saved. --repo=OWNER/NAME names its repository.".to_string() }
         else { format!("Its cache is its own: GitHub's App is not installed on {repo}, so it does not read what GitHub's jobs saved.") });
-    let notes = match (missing_said, cache_said) { (Some(m), Some(c)) => Some(format!("{m}\n{c}")), (m, c) => m.or(c) };
+    // Jobs whose runs-on reads as a control plane's label, but not this CI's: on the default machine, said so.
+    let labels: Vec<&str> = made["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
+    let not_ours: Vec<String> = made["not_ours"].as_array().into_iter().flatten().map(|j| {
+        let (job, runs_on) = (j["job"].as_str().unwrap_or_default(), j["runs_on"].as_str().unwrap_or_default());
+        let fix = labels.first().and_then(|l| runs_on.split_once('/').map(|(_, rest)| format!(" (`{l}/{rest}`?)"))).unwrap_or_default();
+        format!("Not this CI's label: {job}'s runs-on {runs_on} names none of its labels ({}), so it runs on the default machine{fix}.", labels.join(", "))
+    }).collect();
+    let notes = [missing_said, cache_said].into_iter().flatten().chain(not_ours).collect::<Vec<_>>();
+    let notes = (!notes.is_empty()).then(|| notes.join("\n"));
     // The tree still to send goes while the machine starts; the control plane is told once it is all there. Not
     // sent: the run is cancelled (its machine would wait for it).
     let sending = pending.map(|(link, bytes, base)| {
