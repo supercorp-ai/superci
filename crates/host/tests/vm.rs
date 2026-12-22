@@ -680,7 +680,15 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
     assert!(disks.len() == 1 && disks[0].ends_with(".systemd.ext4"), "{disks:?}");
     assert_eq!(line_with(&rx, "Job x", Duration::from_secs(30)), "Job x started.");
     let console = || std::fs::read_to_string(folder.join("jobs/habc-x/console.log")).unwrap_or_default();
-    until(Duration::from_secs(180), "the x64 job did not say", || console().contains("natively="), console);
+    // (Not said in time: what the computer said since, and what its job left (its folder's files, or its kept log once
+    // it ended), so a VM that never started or ended at once says why.)
+    let left = || {
+        let said: Vec<String> = rx.try_iter().collect();
+        let job = folder.join("jobs/habc-x");
+        let files = ["job.log", "cloud-hypervisor.log"].map(|f| format!("{f}: {}", std::fs::read_to_string(job.join(f)).unwrap_or_default()));
+        format!("console: {}\nthe computer said: {said:?}\n{}\nkept: {}", console(), files.join("\n"), std::fs::read_to_string(kept_log(&folder, "x")).unwrap_or_default())
+    };
+    until(Duration::from_secs(180), "the x64 job did not say", || console().contains("natively="), left);
     assert!(["rosetta: registered", "rosetta in the root: registered", "twins: registered"].iter().all(|l| console().contains(l)), "{}", console());
     assert!(console().contains("pid1=systemd rosetta=1 twin=1 php=opcache.preferred_memory_model=shm runc=hook apparmor=1 mem=gone services=1 natively=yes"), "{}", console());
     let _ = service.kill();
