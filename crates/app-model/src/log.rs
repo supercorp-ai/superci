@@ -48,7 +48,7 @@ pub fn lines(s: &Source, step: &Step, find: &str, most: usize) -> (Vec<Line>, us
     use std::io::{Read, Seek, SeekFrom};
     let file = if step.state == "console" { s.console.clone().unwrap_or_default() } else { s.steps.join("log.txt") };
     let mut bytes = vec![];
-    let _ = std::fs::File::open(file).and_then(|mut f| { f.seek(SeekFrom::Start(step.from))?; f.take(step.to.saturating_sub(step.from)).read_to_end(&mut bytes) });
+    let _ = std::fs::File::open(file).and_then(|mut f| { f.seek(SeekFrom::Start(step.from)).and_then(|_| f.take(step.to.saturating_sub(step.from)).read_to_end(&mut bytes)) });
     let text = String::from_utf8_lossy(&bytes);
     let find = find.trim().to_lowercase();
     let kept: Vec<(usize, &str)> = text.trim_start_matches('\u{feff}').lines().filter(|l| !split_time(l).1.starts_with("##[endgroup]")).enumerate()
@@ -61,9 +61,9 @@ pub fn lines(s: &Source, step: &Step, find: &str, most: usize) -> (Vec<Line>, us
 fn split_time(raw: &str) -> (&str, &str) {
     let b = raw.as_bytes();
     if b.len() > 20 && b[..4].iter().all(u8::is_ascii_digit) && b[4] == b'-' && b[10] == b'T' {
-        if let Some((when, rest)) = raw.split_once("Z ").filter(|(w, _)| w.len() < 40 && w.is_ascii()) { return (&when[11..19], rest) }
         // (An empty line: its time alone.)
-        if let Some(when) = raw.strip_suffix('Z').filter(|w| w.len() < 40 && w.is_ascii()) { return (&when[11..19], "") }
+        let said = raw.split_once("Z ").or_else(|| raw.strip_suffix('Z').map(|w| (w, "")));
+        if let Some((when, rest)) = said.filter(|(w, _)| (19..40).contains(&w.len()) && w.is_ascii()) { return (&when[11..19], rest) }
     }
     ("", raw)
 }
@@ -78,32 +78,31 @@ fn line(n: usize, raw: &str) -> Line {
 /// A line's text by its colours (SGR: bold, the terminal's eight, dim or bright); every other control left out.
 fn pieces(s: &str) -> Vec<Piece> {
     const COLORS: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
-    let mut out = vec![Piece { text: String::new(), color: "", bold: false }];
+    let (mut out, mut now) = (vec![], Piece { text: String::new(), color: "", bold: false });
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\u{1b}' && chars.peek() == Some(&'[') {
             chars.next();
-            let (mut code, mut end) = (String::new(), ' ');
-            for n in chars.by_ref() { if n.is_ascii_alphabetic() { end = n; break } code.push(n) }
-            if end != 'm' { continue }
-            let (mut color, mut bold) = out.last().map_or(("", false), |p| (p.color, p.bold));
+            // (To the letter that ends it.)
+            let code: String = std::iter::from_fn(|| chars.next_if(|n| !n.is_ascii_alphabetic())).collect();
+            if chars.next() != Some('m') { continue }
+            let (mut color, mut bold) = (now.color, now.bold);
             let mut codes = code.split(';').map(|p| p.parse::<usize>().unwrap_or(0));
-            while let Some(p) = codes.next() {
-                match p {
-                    0 => (color, bold) = ("", false),
-                    1 => bold = true,
-                    22 => bold = false,
-                    30..=37 => color = COLORS[p - 30],
-                    90..=97 => color = COLORS[p - 90],
-                    39 => color = "",
-                    // (One of 256, or its own: not the terminal's eight, so the line's own colour.)
-                    38 | 48 => { let more = if codes.next() == Some(5) { 1 } else { 3 }; codes.by_ref().take(more).for_each(drop) }
-                    _ => {}
-                }
-            }
-            out.push(Piece { text: String::new(), color, bold });
-        } else if c == '\t' || !c.is_control() { if let Some(p) = out.last_mut() { p.text.push(c) } }
+            std::iter::from_fn(|| codes.next().map(|p| match p {
+                0 => (color, bold) = ("", false),
+                1 => bold = true,
+                22 => bold = false,
+                30..=37 => color = COLORS[p - 30],
+                90..=97 => color = COLORS[p - 90],
+                39 => color = "",
+                // (One of 256, or its own: not the terminal's eight, so the line's own colour.)
+                38 | 48 => { let more = if codes.next() == Some(5) { 1 } else { 3 }; codes.by_ref().take(more).for_each(drop) }
+                _ => {}
+            })).for_each(drop);
+            out.push(std::mem::replace(&mut now, Piece { text: String::new(), color, bold }));
+        } else if c == '\t' || !c.is_control() { now.text.push(c) }
     }
+    out.push(now);
     out.retain(|p| !p.text.is_empty());
     out
 }

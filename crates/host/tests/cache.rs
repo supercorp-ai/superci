@@ -251,3 +251,54 @@ fn a_cache_node_refuses_what_is_not_a_jobs_question_and_keeps_its_folder_to_its_
     drop(node);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A job's lines and its runner's own log, sent to its node as they grow: kept in the job's folder with its steps told;
+/// anything else is refused. Each step of that failing in turn is said, and the node goes on.
+#[test]
+fn a_jobs_steps_lines_are_kept_as_its_vm_sends_them() {
+    let root = std::env::temp_dir().join(format!("superci-host-steps-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
+    std::fs::create_dir_all(&root).unwrap();
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    // (Each answer's status, 0 for none; where the steps are kept; what the node said.)
+    let flow = |name: &str, env: &[(&str, &str)]| -> (Vec<u16>, std::path::PathBuf, String) {
+        let (dir, steps) = (root.join(format!("{name}-cache")), root.join(format!("{name}-steps")));
+        let err = root.join(format!("{name}-err"));
+        let mut node = Node(Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", "--plane=http://127.0.0.1:9", &format!("--dir={}", dir.display()), &format!("--steps={}", steps.display())]).envs(env.iter().copied()).stdout(Stdio::piped()).stderr(std::fs::File::create(&err).unwrap()).spawn().unwrap());
+        let mut at = String::new();
+        BufReader::new(node.0.stdout.take().unwrap()).read_line(&mut at).unwrap();
+        let post = |path: &str, body: &str| agent.post(&format!("http://{}/steps/{path}", at.trim())).send(body.as_bytes()).map_or(0, |r| r.status().as_u16());
+        let said = if at.trim().is_empty() { vec![] } else {
+            vec![post("1.log?at=0", "2026-12-22T16:20:11.1Z hello\n"), post("worker.log?at=0", "[2026-12-22 16:20:10Z INFO StepsRunner] Processing step: DisplayName='Run make'\n"), post("1.log?at=29", "2026-12-22T16:20:12.1Z more\n"), post("other.log", "x")]
+        };
+        drop(node);
+        (said, steps, std::fs::read_to_string(err).unwrap())
+    };
+    let list = root.join("list");
+    let (said, steps, _) = flow("whole", &[("SUPERCI_HOST_FAULTS", list.to_str().unwrap())]);
+    assert_eq!(said, [200, 200, 200, 404]);
+    assert_eq!(std::fs::read_to_string(steps.join("1.log")).unwrap(), "2026-12-22T16:20:11.1Z hello\n2026-12-22T16:20:12.1Z more\n");
+    let told: serde_json::Value = serde_json::from_slice(&std::fs::read(steps.join("steps.json")).unwrap()).unwrap();
+    assert_eq!((told["steps"][1]["name"].as_str(), told["steps"][1]["state"].as_str()), (Some("Run make"), Some("running")));
+    // (More than a page's room: refused by its length, before it is sent.)
+    let mut node = Node(Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["cache-node", "--plane=http://127.0.0.1:9", &format!("--dir={}", root.join("big").display())]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap());
+    let mut at = String::new();
+    BufReader::new(node.0.stdout.take().unwrap()).read_line(&mut at).unwrap();
+    let mut big = std::net::TcpStream::connect(at.trim()).unwrap();
+    std::io::Write::write_all(&mut big, format!("POST /steps/1.log?at=0 HTTP/1.1\r\ncontent-length: {}\r\n\r\n", (128u64 << 20) + 1).as_bytes()).unwrap();
+    let mut said = String::new();
+    BufReader::new(&mut big).read_line(&mut said).unwrap();
+    assert!(said.starts_with("HTTP/1.1 404"), "{said}");
+    drop((big, node));
+    // Each step failing in turn.
+    let mut all: Vec<String> = std::fs::read_to_string(&list).unwrap().lines().map(String::from).collect();
+    all.sort();
+    assert!(all.iter().filter(|s| s.contains("/steps.rs:")).count() >= 5, "{all:?}");
+    for (i, step) in all.iter().enumerate() {
+        let file = root.join(format!("failed-{i}"));
+        let (said, _, err) = flow(&format!("fail-{i}"), &[("SUPERCI_HOST_FAULTS", file.to_str().unwrap()), ("SUPERCI_HOST_FAULT", step)]);
+        assert!(std::fs::read_to_string(&file).unwrap().lines().any(|l| l == format!("failed {step}")), "{step} did not fail");
+        assert!(!err.contains("panicked"), "{step}: {err}");
+        if step.contains("/steps.rs:") { assert!(said.contains(&500) && said.last() == Some(&404), "{step}: {said:?}") }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
