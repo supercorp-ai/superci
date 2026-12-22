@@ -22,7 +22,7 @@ pub struct Spec {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub image: Option<String>,
     /// One GPU: by name (one of `GPUS`), or "any" (each place's least costly).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub gpu: Option<String>,
-    /// Only this provider ("aws", "cloudflare", "modal"): `provider=aws`.
+    /// Only this provider ("aws", "cloudflare", "modal", or a sandbox provider's word): `provider=aws`.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub cloud: Option<String>,
     /// Whether it may run on a spot machine (one its cloud can take back): unset or `true`, it may; `false`, never
     /// (`spot=false`: a deploy, a job that must not be run twice). A label's `spot=true` undoes a default of `false`.
@@ -117,7 +117,7 @@ pub fn disk_speed(cpu: u32, disk_gb: u32, s: &Spec) -> (u32, u32) {
 }
 
 /// The clouds a label may name.
-pub const CLOUDS: [&str; 3] = ["aws", "cloudflare", "modal"];
+pub const CLOUDS: [&str; 6] = ["aws", "cloudflare", "modal", "daytona", "e2b", "freestyle"];
 
 /// The GPUs a label may name, least costly first.
 pub const GPUS: [&str; 8] = ["t4", "l4", "a10g", "l40s", "a100", "h100", "h200", "b200"];
@@ -741,7 +741,7 @@ mod tests {
         let err = |label: &str| Spec::parse(label, "superci").unwrap().unwrap_err();
         for (label, said) in [
             ("superci/ram=0", "ram is GB of memory from 1 to 1536, not “0”"), ("superci/disk=16001", "disk is GB of disk from 1 to 16000, not “16001”"),
-            ("superci/os=bsd", "os is linux or windows or macos, not “bsd”"), ("superci/provider=gcp", "provider is aws or cloudflare or modal, not “gcp”"),
+            ("superci/os=bsd", "os is linux or windows or macos, not “bsd”"), ("superci/provider=gcp", "provider is aws or cloudflare or modal or daytona or e2b or freestyle, not “gcp”"),
             ("superci/gpu=v100", "gpu is any, or one of t4, l4, a10g, l40s, a100, h100, h200, b200, not “v100”"),
         ] {
             assert_eq!(err(label), format!("{said} (runs-on: {label})"));

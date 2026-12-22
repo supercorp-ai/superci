@@ -1894,6 +1894,104 @@ fn a_gpu_on_modal_goes_to_its_sandbox_and_into_the_price() {
     assert!((superci_core::plane::modal_usd_per_hour(2, 8, 0) - (2.0 * 0.00003942 + 8.0 * 0.00000667) * 3600.0).abs() < 1e-9);
 }
 
+/// Daytona's, E2B's and Freestyle's machines: made with the provider's key, which goes nowhere else (no answer of the
+/// control plane's, no record, no machine), deleted when the job is over, and swept when they were not.
+#[test]
+fn a_job_runs_in_a_sandbox_providers_machine_by_its_key_and_the_machine_goes_when_it_is_over() {
+    let (listed, refuses) = (RefCell::new(serde_json::json!({ "vms": [] })), std::cell::Cell::new(false));
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| r.url.starts_with("https://api.freestyle.sh/v5/vms").then(|| {
+        assert_eq!(r.header("authorization"), Some("Bearer fs-key"));
+        let ok = |v: serde_json::Value| Response::new(200, "application/json", v.to_string());
+        match (r.method.as_str(), r.url.trim_start_matches("https://api.freestyle.sh/v5/vms")) {
+            ("POST", "") if refuses.get() => Response::new(402, "application/json", r#"{"message":"no credit left"}"#),
+            ("POST", "") => ok(serde_json::json!({ "id": "vm7", "state": "running" })),
+            ("GET", _) => ok(listed.borrow().clone()),
+            ("DELETE", _) if refuses.get() => Response::new(500, "text/plain", "later"),
+            _ => ok(serde_json::json!({ "statusCode": 0 })),
+        }
+    }));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    // (As its cloud's settings have them; one given nothing, and one of a provider that is none, are no keys.)
+    let settings: Vec<(String, String)> = [("SANDBOX_KEY_FREESTYLE", " fs-key\n"), ("SANDBOX_KEY_E2B", ""), ("SANDBOX_KEY_DAYTONA", " "), ("SANDBOX_KEY_ACME", "x")].map(|(n, v)| (n.to_string(), v.to_string())).to_vec();
+    config.read_settings(&settings);
+    assert_eq!((config.sandbox_keys.len(), config.sandbox_key("freestyle").map(|(_, k)| k), config.sandbox_key("e2b").map(|(_, k)| k)), (1, Some("fs-key"), None));
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let calls = |method: &str| clouds.0.calls.borrow().iter().filter(|c| c.0 == method && c.1.starts_with("https://api.freestyle.sh/v5/vms")).cloned().collect::<Vec<_>>();
+    let at = |config: &Config, ms: u64, r: Option<Request>| {
+        let clock = MovingClock(std::cell::Cell::new(ms));
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None };
+        block_on(async { match r { Some(r) => plane.handle(r).await, None => { let _ = plane.alarm().await; Response::new(200, "", "") } } })
+    };
+    let start = FixedClock.now_ms();
+    at(&config, start, Some(labelled("queued", 1, "acme/app", None, "superci/cpu=4")));
+    let j = job(&store, 1);
+    assert_eq!((j["state"].as_str(), j["cloud"].as_str(), j["machine_id"].as_str(), j["machine_type"].as_str(), j["cpu"].as_u64()), (Some("launched"), Some("freestyle"), Some("vm7"), Some("4cpu-8gb"), Some(4)), "{j}");
+    // Priced as Freestyle prices the machine: 4 vCPUs and 8 GiB.
+    assert!((j["usd_per_hour"].as_f64().unwrap() - (4.0 * 0.04032 + 8.0 * 0.0129)).abs() < 1e-9, "{j}");
+    let made = serde_json::from_str::<serde_json::Value>(&calls("POST")[0].2).unwrap();
+    assert_eq!((made["snapshotId"].as_str(), made["ttlSeconds"].as_u64(), made["displayName"].as_str()), (Some("freestyle/ubuntu"), Some(360 * 60), Some("superci-abc123def456-1")), "{made}");
+    // What it is said to have: its word, never its key; the runner started in it is not told it either.
+    let status = at(&config, start, Some(get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
+    assert_eq!(json(&status)["sandboxes"], serde_json::json!(["freestyle"]));
+    assert!(!status.body_text().contains("fs-key") && store.0.borrow().values().all(|v| !v.contains("fs-key")) && calls("POST").iter().all(|c| !c.2.contains("fs-key")));
+    assert_eq!(json(&at(&config, start, Some(get("/health"))))["runners"], true);
+    // Over: its machine is deleted.
+    at(&config, start + 60_000, Some(job_event("in_progress", 1, "acme/app", Some("superci-abc123def456-1"))));
+    refuses.set(true);
+    at(&config, start + 120_000, Some(job_event("completed", 1, "acme/app", Some("superci-abc123def456-1"))));
+    assert_eq!(calls("DELETE").iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["https://api.freestyle.sh/v5/vms/vm7"]);
+    // Not deleted then: found by the sweep. Another control plane's, one of a job still running, a failing runner's and
+    // one nobody here knows are left alone; not looked for again within ten minutes.
+    refuses.set(false);
+    let vm = |id: &str, name: &str| serde_json::json!({ "id": id, "metadata": { "superci": name } });
+    at(&config, start + 130_000, Some(labelled("queued", 2, "acme/app", None, "superci")));
+    *listed.borrow_mut() = serde_json::json!({ "vms": [vm("vm7", "superci-abc123def456-1"), vm("vm8", "superci-another-1"), vm("vm9", "superci-abc123def456-2"), vm("vm10", "superci-abc123def456-1-x"), vm("vm11", "superci-abc123def456-99")] });
+    store.0.borrow_mut().remove("sandboxes:swept");
+    at(&config, start + 140_000, None);
+    let deleted = || calls("DELETE").iter().map(|c| c.1.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(deleted(), ["vm7", "vm7"]);
+    at(&config, start + 200_000, None);
+    assert_eq!(deleted().len(), 2);
+    // Refused by the provider: said in its words, on the job.
+    refuses.set(true);
+    at(&config, start + 210_000, Some(labelled("queued", 3, "acme/app", None, "superci/provider=freestyle")));
+    assert!(job(&store, 3)["error"].as_str().is_some_and(|e| e.contains("Freestyle: 402 no credit left")), "{}", job(&store, 3));
+    refuses.set(false);
+    // What it has no machine for fails at once, by a small machine of its own that says so.
+    let before = calls("POST").len();
+    at(&config, start + 220_000, Some(labelled("queued", 4, "acme/app", None, "superci/gpu=l4")));
+    assert!(job(&store, 4)["error"].as_str().is_some_and(|e| e.contains("Freestyle runs no GPUs")) && job(&store, 4)["failed_fast"] == true, "{}", job(&store, 4));
+    let made = serde_json::from_str::<serde_json::Value>(&calls("POST")[before].2).unwrap();
+    assert_eq!((made["snapshotId"].as_str(), made["ttlSeconds"].as_u64()), (Some("freestyle/ubuntu-sm"), Some(600)));
+    // Its key taken away: no job goes there, and its label says it is not added.
+    config.sandbox_keys.clear();
+    at(&config, start + 230_000, Some(labelled("queued", 5, "acme/app", None, "superci/provider=freestyle")));
+    assert!(job(&store, 5)["error"].as_str().is_some_and(|e| e.contains("Freestyle")), "{}", job(&store, 5));
+}
+
+/// E2B ends a machine after an hour on its first plan, a day on Pro: a job's time there is what the account's plan says.
+#[test]
+fn a_job_on_e2b_has_the_time_its_accounts_plan_gives() {
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| r.url.contains("e2b").then(|| match r.url.as_str() {
+        "https://api.e2b.app/v2/sandboxes" => Response::new(200, "application/json", r#"{"sandboxID":"i1"}"#),
+        _ => { let m = r#"{"event":{"end":{}}}"#; Response::new(200, "application/connect+json", [&[0u8, 0, 0, 0, m.len() as u8][..], m.as_bytes()].concat()) }
+    }));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.read_settings(&[("SANDBOX_KEY_E2B".to_string(), "e2b-key".to_string())]);
+    config.app = Some(app());
+    for (n, plan, seconds) in [(1, None, 3_600), (2, Some("hobby"), 3_600), (3, Some("pro"), 21_600)] {
+        config.routing.account_plan = plan.map(|p| ("e2b".to_string(), p.to_string())).into_iter().collect();
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        block_on(plane.handle(labelled("queued", n, "acme/app", None, "superci")));
+        assert_eq!(job(&store, n)["state"], "launched", "{}", job(&store, n));
+        let made = clouds.0.calls.borrow().iter().rfind(|c| c.1 == "https://api.e2b.app/v2/sandboxes" && c.0 == "POST").cloned().unwrap();
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&made.2).unwrap()["timeout"], seconds, "{plan:?}");
+    }
+}
+
 #[test]
 fn an_image_of_the_control_planes_own_goes_to_modals_sandbox_by_its_name_and_elsewhere_is_refused() {
     let images = [("rust-ci".to_string(), RunnerImage { reference: "ghcr.io/acme/ci@sha256:0f1e".into(), modal_secret: Some("ghcr-read".into()) }), ("node".to_string(), RunnerImage { reference: "docker.io/acme/node-ci:22".into(), modal_secret: None })];
@@ -12312,6 +12410,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         moving_hands_everything_to_the_new_control_plane_once_and_the_old_one_says_where,
         a_network_or_an_image_aws_says_is_gone_is_looked_up_anew_for_the_next_job,
         a_cloudflare_control_plane_starts_containers_itself,
+        a_job_runs_in_a_sandbox_providers_machine_by_its_key_and_the_machine_goes_when_it_is_over,
+        a_job_on_e2b_has_the_time_its_accounts_plan_gives,
         a_machine_that_never_begins_its_job_is_tried_again_then_the_job_fails,
         a_queued_carrier_keeps_its_registration_until_github_finishes_or_its_configuration_expires,
         a_machine_whose_runner_waits_while_github_keeps_its_job_queued_is_ended_and_the_job_held_then_given_one_again,

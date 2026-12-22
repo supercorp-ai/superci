@@ -2,7 +2,8 @@
 //! provider's HTTP API with a time it ends by whatever happens, GitHub's runner started in it, and the machine deleted
 //! when the job is over. Each provider's part is what it calls a machine and how a command runs there; the rest is one
 //! path. The key is the caller's to hold and give: nothing here keeps it, and no error says it.
-use crate::io::{Http, Request, Response, Result};
+use crate::io::{Http, Request, Response, Result, Timer, Work};
+use crate::spec::{Capacity, Size};
 use base64::Engine;
 use serde_json::{json, Value};
 
@@ -17,8 +18,9 @@ pub struct Ask { pub name: String, pub minutes: u32, pub cpu: u32, pub ram_gb: u
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Machine { pub id: String, pub name: Option<String> }
 
-/// Waits a second (each runtime its own way).
-pub type Wait<'a> = &'a dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>>;
+/// The ones reached with a key of theirs, kept in the control plane. (Tensorlake can trust the control plane's own
+/// signed tokens instead: not one of these.)
+pub const KEYED: [Sandboxes; 3] = [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle];
 
 /// The template E2B's machines start from, made once in the team's account (`e2b_template`).
 pub const E2B_TEMPLATE: &str = "superci-runner";
@@ -37,8 +39,23 @@ fn least(of: &[(&'static str, u32, u32, u32)], a: &Ask) -> Result<&'static str> 
 
 /// What a machine runs for a job: GitHub's runner fetched (its newest release) and started with the job's
 /// configuration, as a user with sudo. It is written to a file only its user reads, which it deletes as it starts.
-pub fn start_script(jit: &str) -> String {
-    format!(r#"#!/bin/bash
+/// A failing runner says why and fails its job before any step; a queue with rules' asks first whether the job it was
+/// given may run there (as on every other machine: see `aws::check_hook`). GitLab's jobs run in none.
+pub fn start_script(of: Sandboxes, work: &Work, size: Size) -> Result<String> {
+    let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+    let (jit, hook) = match work {
+        Work::GitHub { jit, check: None } => (jit, None),
+        Work::GitHub { jit, check: Some(link) } => (jit, Some(crate::aws::check_hook(link)?)),
+        Work::Fail { jit, why } => (jit, Some(b64(&format!("#!/bin/bash\necho {} | base64 -d\nexit 1\n", quoted(why))))),
+        Work::GitLab { .. } => return Err(format!("{} runs no GitLab jobs yet", of.name())),
+    };
+    // (Written where the job's own steps cannot change it: it is root's.)
+    let (write, with) = match hook {
+        Some(h) => (format!("echo {h} | base64 -d | $sudo tee /opt/superci-hook.sh >/dev/null\n$sudo chmod 755 /opt/superci-hook.sh\n"), "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/superci-hook.sh "),
+        None => (String::new(), ""),
+    };
+    let info = b64(&format!("root=/home/runner\nmachine='{}, {} CPU, {} GB'\n{}", of.name(), size.cpu, size.ram_gb, crate::github::SETUP_INFO));
+    Ok(format!(r#"#!/bin/bash
 rm -f "$0"
 set -e
 sudo=$([ "$(id -u)" = 0 ] || echo "sudo -n")
@@ -52,9 +69,9 @@ arch=$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64)
 curl -fsSL "https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-$arch-$v.tar.gz" | $sudo tar -xz -C /home/runner
 $sudo chown -R runner:runner /home/runner
 $sudo /home/runner/bin/installdependencies.sh >/dev/null 2>&1
-export LANG=C.UTF-8
-exec sudo -n -H -u runner --preserve-env=LANG /home/runner/run.sh --jitconfig {}
-"#, quoted(jit))
+{write}echo {info} | base64 -d | sudo -n -u runner bash || :
+exec sudo -n -H -u runner env LANG=C.UTF-8 {with}/home/runner/run.sh --jitconfig {jit}
+"#, jit = quoted(jit)))
 }
 
 /// A shell's word for `s`.
@@ -75,7 +92,36 @@ fn id_of(v: &Value) -> Result<String> {
 }
 
 impl Sandboxes {
-    pub fn of(word: &str) -> Option<Sandboxes> { [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle, Sandboxes::Tensorlake].into_iter().find(|s| s.word() == word) }
+    /// One jobs run at, by its word.
+    pub fn of(word: &str) -> Option<Sandboxes> { KEYED.into_iter().find(|s| s.word() == word) }
+
+    /// The secret its key is kept in.
+    pub fn secret(self) -> String { format!("SANDBOX_KEY_{}", self.word().to_uppercase()) }
+
+    /// What its machines can be, on its largest plan (a smaller plan's account refuses the larger ones, and the job goes
+    /// on down the order): Ubuntu 24.04 with less on it than GitHub's runner image.
+    pub fn capacity(self) -> Capacity {
+        let (max_cpu, max_ram_gb, max_disk_gb, std_disk_gb) = match self {
+            Sandboxes::Daytona => (4, 8, 10, 8),
+            Sandboxes::E2b => (8, 8, 10, 10),
+            Sandboxes::Freestyle => (32, 64, 128, 16),
+            Sandboxes::Tensorlake => (8, 16, 10, 10),
+        };
+        Capacity { max_cpu, max_ram_gb, max_disk_gb, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: false,
+            std_cpu: 2, std_ram_gb: 4, std_disk_gb, ram_per_cpu: 2, min_ram_per_cpu: 0, gpus: vec![], scratch: false, nested_virt: false }
+    }
+
+    /// The machine it starts for a job of `size`: of a provider with machines of set sizes, the least that has it.
+    pub fn sized(self, size: Size) -> Size {
+        let of = match self { Sandboxes::Daytona => DAYTONA, Sandboxes::Freestyle => FREESTYLE, _ => &[] };
+        of.iter().find(|(_, cpu, ram, disk)| *cpu >= size.cpu && *ram >= size.ram_gb && *disk >= size.disk_gb).map_or(size, |(_, cpu, ram, disk)| Size { cpu: *cpu, ram_gb: *ram, disk_gb: *disk, gpu: None })
+    }
+
+    /// The longest it lets a machine live, in minutes, on `plan` (none said: its first): E2B an hour, a day on Pro.
+    pub fn longest_minutes(self, plan: Option<&str>) -> u32 { if self == Sandboxes::E2b && plan != Some("pro") { 60 } else { 24 * 60 } }
+
+    /// How many jobs run there at once unless set otherwise: what its first plan runs (Daytona's 10 vCPU: 5 machines).
+    pub fn at_once(self) -> u32 { if self == Sandboxes::Daytona { 5 } else { 10 } }
 
     pub fn word(self) -> &'static str { match self { Sandboxes::Daytona => "daytona", Sandboxes::E2b => "e2b", Sandboxes::Freestyle => "freestyle", Sandboxes::Tensorlake => "tensorlake" } }
 
@@ -177,7 +223,7 @@ impl Sandboxes {
     }
 
     /// Starts a job's machine and its runner; its id. A machine whose runner could not be started is deleted.
-    pub async fn start(self, http: &dyn Http, key: &str, a: &Ask, wait: Wait<'_>) -> Result<String> {
+    pub async fn start(self, http: &dyn Http, key: &str, a: &Ask, timer: &dyn Timer) -> Result<String> {
         let (url, body) = self.made(a).map_err(|e| format!("{}: {e}", self.name()))?;
         let mut made = self.ask(http, "POST", &url, key, Some(body)).await?;
         let id = self.id(&made)?;
@@ -186,7 +232,7 @@ impl Sandboxes {
             while !self.runs(&made)? {
                 if asked == STARTS_WITHIN { return Err(format!("{}: the machine did not start in {STARTS_WITHIN} seconds", self.name())) }
                 asked += 1;
-                wait().await;
+                timer.pause(1000).await;
                 made = self.ask(http, "GET", &self.at(Some(&id)), key, None).await?;
             }
             self.run(http, key, &made, &id, &detached(&a.script)).await
@@ -301,28 +347,62 @@ mod tests {
         fn header(&self, i: usize, k: &str) -> Option<String> { self.asked.borrow()[i].header(k).map(str::to_string) }
     }
     fn run<T>(f: impl std::future::Future<Output = T>) -> T { futures::executor::block_on(f) }
-    fn at_once() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()>>> { Box::pin(async {}) }
+    struct AtOnce;
+    #[async_trait::async_trait(?Send)]
+    impl Timer for AtOnce { async fn wake_in(&self, _ms: u64) -> Result<()> { Ok(()) } }
     fn ask() -> Ask { Ask { name: "superci-abc-1".into(), minutes: 70, cpu: 2, ram_gb: 4, disk_gb: 8, script: "echo hello".into() } }
-    fn start(s: Sandboxes, p: &Provider, a: &Ask) -> Result<String> { run(s.start(p, "k-secret", a, &at_once)) }
+    fn start(s: Sandboxes, p: &Provider, a: &Ask) -> Result<String> { run(s.start(p, "k-secret", a, &AtOnce)) }
     /// E2B's answer to a command: each message framed, the last one with the flag that ends it.
     fn stream(messages: &[Value]) -> Result<Response> { Ok(Response::new(200, "application/connect+json", messages.iter().flat_map(framed).collect::<Vec<u8>>())) }
 
     #[test]
     fn each_provider_is_known_by_its_word() {
-        for (word, name) in [("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"), ("tensorlake", "Tensorlake")] {
-            let s = Sandboxes::of(word).unwrap();
-            assert_eq!((s.word(), s.name()), (word, name));
+        for (s, word, name, secret) in [(Sandboxes::Daytona, "daytona", "Daytona", "SANDBOX_KEY_DAYTONA"), (Sandboxes::E2b, "e2b", "E2B", "SANDBOX_KEY_E2B"), (Sandboxes::Freestyle, "freestyle", "Freestyle", "SANDBOX_KEY_FREESTYLE")] {
+            assert_eq!((Sandboxes::of(word), s.word(), s.name(), s.secret().as_str()), (Some(s), word, name, secret));
         }
-        assert_eq!(Sandboxes::of("modal"), None);
+        // (Tensorlake's takes no key here, so no job goes there yet.)
+        assert_eq!((Sandboxes::of("modal"), Sandboxes::of("tensorlake"), Sandboxes::Tensorlake.word(), Sandboxes::Tensorlake.name()), (None, None, "tensorlake", "Tensorlake"));
+    }
+
+    /// Every size a provider says it has starts a machine there, and no job is priced below the machine it gets.
+    #[test]
+    fn what_a_provider_can_run_is_what_it_starts() {
+        let size = |cpu, ram_gb, disk_gb| Size { cpu, ram_gb, disk_gb, gpu: None };
+        for s in [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle, Sandboxes::Tensorlake] {
+            let c = s.capacity();
+            for spec in ["superci".to_string(), format!("superci/cpu={}", c.max_cpu), format!("superci/cpu=1/ram={}", c.max_ram_gb), format!("superci/disk={}", c.max_disk_gb)] {
+                let fit = c.fit(&crate::spec::Spec::parse(&spec, "superci").unwrap().unwrap()).unwrap();
+                let got = s.sized(fit);
+                assert!(got.cpu >= fit.cpu && got.ram_gb >= fit.ram_gb && got.disk_gb >= fit.disk_gb, "{spec}: {got:?}");
+                assert!(s.made(&Ask { cpu: got.cpu, ram_gb: got.ram_gb, disk_gb: got.disk_gb, ..ask() }).is_ok(), "{} {spec}", s.name());
+            }
+        }
+        assert_eq!((Sandboxes::Daytona.sized(size(3, 4, 8)), Sandboxes::Freestyle.sized(size(2, 8, 16)), Sandboxes::E2b.sized(size(3, 4, 8))), (size(4, 8, 10), size(4, 8, 32), size(3, 4, 8)));
+        assert_eq!((Sandboxes::E2b.longest_minutes(None), Sandboxes::E2b.longest_minutes(Some("pro")), Sandboxes::Daytona.longest_minutes(None)), (60, 1440, 1440));
+        assert_eq!(KEYED.map(Sandboxes::at_once), [5, 10, 10]);
     }
 
     /// The runner's start is a shell's (checked by one), its configuration one word whatever is in it.
     #[test]
     #[cfg(unix)]
     fn the_start_script_and_its_command_are_a_shells() {
-        let script = start_script("ab'c$(x)");
-        assert!(script.contains(r"--jitconfig 'ab'\''c$(x)'") && script.contains("exec sudo -n -H -u runner"));
-        for text in [script.clone(), detached(&script)] { assert!(std::process::Command::new("bash").args(["-n", "-c", &text]).status().unwrap().success()) }
+        let size = Size { cpu: 2, ram_gb: 4, disk_gb: 8, gpu: None };
+        let of = |work: Work| start_script(Sandboxes::E2b, &work, size);
+        let job = of(Work::GitHub { jit: "ab'c$(x)".into(), check: None }).unwrap();
+        assert!(job.contains(r"--jitconfig 'ab'\''c$(x)'") && job.contains("exec sudo -n -H -u runner env LANG=C.UTF-8 /home/runner/run.sh") && !job.contains("superci-hook"));
+        let decoded = |script: &str, before: &str| { let b = script.lines().find(|l| l.contains(before)).unwrap().split_whitespace().nth(1).unwrap().to_string(); String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b).unwrap()).unwrap() };
+        assert!(decoded(&job, "-u runner bash").contains("machine='E2B, 2 CPU, 4 GB'"));
+        // One that fails its job before any step, saying why; and one that asks first whether it may run the job.
+        let why = base64::engine::general_purpose::STANDARD.encode("::error::no such machine");
+        let fails = of(Work::Fail { jit: "j".into(), why: why.clone() }).unwrap();
+        assert!(fails.contains("env LANG=C.UTF-8 ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/superci-hook.sh /home/runner/run.sh"));
+        let ran = std::process::Command::new("bash").args(["-c", &decoded(&fails, "tee /opt/superci-hook.sh")]).output().unwrap();
+        assert_eq!((ran.status.code(), String::from_utf8(ran.stdout).unwrap().as_str()), (Some(1), "::error::no such machine"));
+        let asks = of(Work::GitHub { jit: "j".into(), check: Some("https://plane.example/check?t=1".into()) }).unwrap();
+        assert!(decoded(&asks, "tee /opt/superci-hook.sh").contains("https://plane.example/check?t=1"));
+        assert_eq!(of(Work::GitHub { jit: "j".into(), check: Some("http://x".into()) }), Err("invalid check address".into()));
+        assert_eq!(of(Work::GitLab { url: "u".into(), token: "t".into() }), Err("E2B runs no GitLab jobs yet".into()));
+        for text in [job.clone(), fails, asks, detached(&job)] { assert!(std::process::Command::new("bash").args(["-n", "-c", &text]).status().unwrap().success()) }
         let sent = detached("echo hello");
         assert!(sent.contains("ZWNobyBoZWxsbw==") && sent.contains("setsid nohup"));
     }

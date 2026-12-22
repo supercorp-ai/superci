@@ -4,10 +4,6 @@
   "name": "Daytona",
   "type": "cloud",
   "website": "https://www.daytona.io",
-  "status": "coming",
-  "coming": {
-    "runners": "Daytona sandboxes (VM class), one per job."
-  },
   "sources": {
     "pricing": {
       "url": "https://www.daytona.io/pricing",

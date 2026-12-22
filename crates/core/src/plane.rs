@@ -40,7 +40,7 @@ pub fn job_minutes(set: Option<u32>, cloud: &str) -> u32 { set.unwrap_or(MAX_JOB
 /// job run on a runner of your own (five days); Cloudflare keeps a container six hours at most; a Modal sandbox
 /// lives a day at most. The longest a job may run (`Routing::max_minutes`, six hours unless set) is never more.
 pub fn max_minutes(cloud: &str) -> u32 {
-    match cloud { "cloudflare" => 6 * 60, "modal" => 24 * 60, _ => 5 * 24 * 60 }
+    match cloud { "cloudflare" => 6 * 60, "modal" => 24 * 60, _ => crate::sandboxes::Sandboxes::of(cloud).map_or(5 * 24 * 60, |s| s.longest_minutes(None)) }
 }
 
 /// Why a job of a public repository not allowed here (Settings) is refused: what its page says, with its Allow button
@@ -97,6 +97,9 @@ pub struct Config {
     pub move_token: Option<String>,
     /// Launchers in other clouds (Cloudflare containers, Modal sandboxes), set from the dashboard.
     pub launchers: Vec<Launcher>,
+    /// The keys of the sandbox providers whose machines jobs run in (SANDBOX_KEY_<PROVIDER>), each its provider's own,
+    /// made for SuperCI: they take nothing else (no signed token of this control plane's). Never said in an answer.
+    pub sandbox_keys: Vec<(crate::sandboxes::Sandboxes, String)>,
     /// Where jobs run, set from the dashboard (workflows only say `runs-on: <label>`).
     pub routing: Routing,
     /// Machines started by this control plane itself: containers (a Cloudflare control plane with its container
@@ -201,6 +204,7 @@ impl Config {
         self.more_apps = named("GITHUB_APP_").filter_map(|(_, v)| serde_json::from_str::<crate::github::App>(v).ok()).filter(|a| app.as_ref().is_none_or(|f| f.id != a.id)).collect();
         self.app = app;
         self.launchers = get("LAUNCHERS").and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
+        self.sandbox_keys = crate::sandboxes::KEYED.into_iter().filter_map(|s| Some((s, get(&s.secret())?.trim().to_string()))).filter(|(_, k)| !k.is_empty()).collect();
         self.routing = get("ROUTING").and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
         self.gitlab = get("GITLAB").and_then(|v| serde_json::from_str(v).ok());
         // One for each further GitLab connection: GITLAB_<its name>.
@@ -255,6 +259,7 @@ impl Config {
             read_keys: Vec::new(),
             move_token: None,
             launchers: Vec::new(),
+            sandbox_keys: Vec::new(),
             routing: Routing::default(),
             containers: false,
             aws_own: None,
@@ -273,6 +278,9 @@ impl Config {
     pub fn apps(&self) -> impl Iterator<Item = &App> { self.app.iter().chain(self.more_apps.iter()) }
 
     /// Every GitLab connection of this control plane: the first, then each further one.
+    /// A sandbox provider's key, by the provider's word.
+    pub fn sandbox_key(&self, provider: &str) -> Option<(crate::sandboxes::Sandboxes, &str)> { self.sandbox_keys.iter().find(|(s, _)| s.word() == provider).map(|(s, k)| (*s, k.as_str())) }
+
     pub fn gitlabs(&self) -> impl Iterator<Item = &GitLab> { self.gitlab.iter().chain(self.more_gitlabs.iter()) }
 }
 
@@ -1056,7 +1064,7 @@ const NO_GPU_QUOTA: &str = "AWS lets this account run no GPU machines yet: ask A
 pub fn cloud_name(cloud: &str) -> &str { CLOUD_NAMES.iter().find(|(id, _)| *id == cloud).map_or(cloud, |(_, name)| *name) }
 
 /// Each cloud a job's machine can be in, as people read it.
-pub const CLOUD_NAMES: [(&str, &str); 5] = [("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions")];
+pub const CLOUD_NAMES: [(&str, &str); 8] = [("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions"), ("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle")];
 
 /// AWS's on-demand machines, as a place of their own in the order (`aws` there is its spot machines): when no region
 /// has a spot machine for a job, the job goes to the next place in the order that can run it, which may be this one.
@@ -1554,7 +1562,8 @@ pub const MAX_CPU: u32 = 32;
 /// CLI show for one left empty. None: as many as the account itself allows (AWS's CPUs at once, Modal's own limits);
 /// when AWS refuses a machine, the job goes to the next runner in the order. Only Cloudflare, whose containers have no
 /// limit of their own, has one of SuperCI's.
-pub fn jobs_at_once(provider: &str) -> Option<u32> { (provider == "cloudflare").then_some(CLOUDFLARE_JOBS_AT_ONCE) }
+/// (And a sandbox provider's: as many as its first plan runs, so a key never starts more than that unasked.)
+pub fn jobs_at_once(provider: &str) -> Option<u32> { if provider == "cloudflare" { Some(CLOUDFLARE_JOBS_AT_ONCE) } else { crate::sandboxes::Sandboxes::of(provider).map(|s| s.at_once()) } }
 
 fn matches_repo(pattern: &str, repo: &str) -> bool {
     pattern == "*" || pattern.eq_ignore_ascii_case(repo)
@@ -1677,7 +1686,7 @@ impl Routing {
 }
 
 /// (A runner service's: its machine, reached by its label through the repository's carrier.)
-enum Runner { Aws(AwsConnection), Launcher(Launcher), Own, Hosts(Vec<crate::hosts::Host>), Carrier(&'static crate::vendors::Vendor, crate::vendors::Machine) }
+enum Runner { Aws(AwsConnection), Launcher(Launcher), Sandbox(crate::sandboxes::Sandboxes, String), Own, Hosts(Vec<crate::hosts::Host>), Carrier(&'static crate::vendors::Vendor, crate::vendors::Machine) }
 
 /// Where a job goes: a place now, later (every place that could run it is full, over its limit or offline), or nowhere
 /// (no connected place can run its machine), each with why. A place comes with the machine it starts for the job.
@@ -1873,7 +1882,13 @@ fn lost_said(provider: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn capacity_of(cloud: &str) -> Capacity { if cloud == "cloudflare" { Capacity::cloudflare() } else { Capacity::modal() } }
+fn capacity_of(cloud: &str) -> Capacity { match crate::sandboxes::Sandboxes::of(cloud) { Some(s) => s.capacity(), None if cloud == "cloudflare" => Capacity::cloudflare(), None => Capacity::modal() } }
+
+/// A sandbox provider's machine for a job of `size`, per hour: the CPUs and memory of the machine it starts.
+pub fn sandbox_usd_per_hour(of: crate::sandboxes::Sandboxes, size: Size, at_ms: u64) -> f64 {
+    let size = of.sized(size);
+    size.cpu as f64 * rate_all(of.word(), Meter::Cpu, Per::Hour, at_ms) + size.ram_gb as f64 * rate_all(of.word(), Meter::MemoryGib, Per::Hour, at_ms)
+}
 
 /// A job's workflow as GitHub's events name it: what its estimates are kept under.
 fn workflow_of(j: &Job) -> &str { j.workflow_name.as_deref().unwrap_or(&j.workflow) }
@@ -2268,7 +2283,7 @@ impl<'a> ControlPlane<'a> {
             ("GET", "/health") => {
                 let aws = self.aws_connection().await?.is_some_and(|a| a.connected);
                 // (Runners: a cloud's, your own computers' or a runner service's row in an order: each can take a job.)
-                let runners = aws || !self.config.launchers.is_empty() || self.own_containers() || !self.computer_runners().is_empty() || self.label_rows_on();
+                let runners = aws || !self.config.launchers.is_empty() || !self.config.sandbox_keys.is_empty() || self.own_containers() || !self.computer_runners().is_empty() || self.label_rows_on();
                 let moved_to = get_json::<String>(self.store, "moved_to").await?;
                 let mut health = serde_json::json!({ "plane": self.config.plane_id, "label": self.config.label, "version": VERSION, "build": BUILD, "github": self.config.app.is_some(), "gitlab": self.config.gitlabs().next().is_some(), "installed": self.installed().await, "aws": aws, "runners": runners });
                 // Moved: another control plane took over (the dashboard shows it as not in use). Standby: taking over,
@@ -2675,7 +2690,7 @@ impl<'a> ControlPlane<'a> {
         if !self.move_token_ok(req).await? { return Ok(Response::text(403, "no move token, or one used already")) }
         let records = |prefix: &'static str| async move { self.store.list(prefix).await };
         Ok(Response::json(&serde_json::json!({
-            "app": self.config.app, "more_apps": self.config.more_apps, "gitlab": self.config.gitlab, "more_gitlabs": self.config.more_gitlabs, "routing": self.config.routing, "machine": self.config.machine,
+            "app": self.config.app, "more_apps": self.config.more_apps, "gitlab": self.config.gitlab, "more_gitlabs": self.config.more_gitlabs, "sandbox_keys": self.config.sandbox_keys.iter().map(|(s, k)| (s.secret(), k.clone())).collect::<BTreeMap<_, _>>(), "routing": self.config.routing, "machine": self.config.machine,
             // The secrets it keeps, as kept (the new control plane keeps them in its own cloud).
             "secrets": self.config.secrets.iter().map(|(n, s)| (n.clone(), serde_json::to_string(s).unwrap_or_default())).collect::<Vec<_>>(),
             // GitLab's project runners, and jobs that have finished (ones still running finish here).
@@ -2803,12 +2818,21 @@ impl<'a> ControlPlane<'a> {
     /// The longest a job of `queue` may run on `runner` (a queue there is none of: the CI's longest).
     fn machine_minutes(&self, runner: &str, queue: &str) -> u32 {
         let set = self.config.queue_for(Some(queue)).ok().and_then(|q| q.max_minutes).or(self.config.routing.max_minutes);
-        job_minutes(set, self.config.records.provider_of(runner))
+        self.minutes_there(set, runner)
+    }
+
+    /// `job_minutes` on `runner`, as its account's plan has it where the plan says how long a machine lives (E2B's).
+    fn minutes_there(&self, set: Option<u32>, runner: &str) -> u32 {
+        let provider = self.config.records.provider_of(runner);
+        match crate::sandboxes::Sandboxes::of(provider) {
+            Some(s) => set.unwrap_or(MAX_JOB_MINUTES).clamp(1, s.longest_minutes(self.config.routing.account_plan.get(self.config.records.account_of(runner)).map(String::as_str))),
+            None => job_minutes(set, provider),
+        }
     }
 
     /// The longest any job may run on `runner`, whatever its queue (what a token for any of them must last).
     fn longest_minutes(&self, runner: &str) -> u32 {
-        self.config.queues().iter().map(|q| self.machine_minutes(runner, &q.name)).chain([job_minutes(self.config.routing.max_minutes, self.config.records.provider_of(runner))]).max().unwrap_or_default()
+        self.config.queues().iter().map(|q| self.machine_minutes(runner, &q.name)).chain([self.minutes_there(self.config.routing.max_minutes, runner)]).max().unwrap_or_default()
     }
 
 
@@ -3279,6 +3303,8 @@ impl<'a> ControlPlane<'a> {
             "cloudflare_location": self.config.cloudflare_location,
             "cloudflare_image": self.config.cloudflare_image,
             "launchers": self.config.launchers,
+            // (The sandbox providers it has a key of: their words, never a key. None said: one from before them.)
+            "sandboxes": self.config.sandbox_keys.iter().map(|(s, _)| s.word()).collect::<Vec<_>>(),
             "accounts": self.config.records.accounts,
             "runners": self.config.records.runners,
             // The CI's queues (`standard` from the order and the machine before any is kept: `queues_kept` false), the
@@ -3722,6 +3748,7 @@ impl<'a> ControlPlane<'a> {
             let mut connected: Vec<String> = if aws { vec!["aws".into(), AWS_ON_DEMAND.into()] } else { vec![] };
             if self.own_containers() { connected.push(self.config.own_cloud.clone()) }
             connected.extend(self.config.launchers.iter().map(|a| a.cloud.clone()));
+            connected.extend(self.config.sandbox_keys.iter().map(|(s, _)| s.word().to_string()));
             connected.extend(self.computer_runners());
             for c in connected { if !order.contains(&c) && !self.config.routing.known.contains(&c) && !self.config.routing.pool(&c).is_some_and(|p| p.off) { order.push(c) } }
         }
@@ -3749,9 +3776,9 @@ impl<'a> ControlPlane<'a> {
                 let Ok(size) = Capacity::aws().fit(&spec) else { continue };
                 Row { place: Place { row: word.clone(), cpu: size.cpu }, name: word.clone(), provider: None, arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::Free, worth: 1.0 }
             } else {
-                // (Cloudflare's containers, or Modal's.)
+                // (Cloudflare's containers, Modal's, or a sandbox provider's machines.)
                 let Ok(size) = capacity_of(provider).fit(&spec) else { continue };
-                let usd = if provider == "cloudflare" { cloudflare_usd_per_hour(size, now) } else { modal_usd_per_hour(size.cpu, size.ram_gb, now) };
+                let usd = match crate::sandboxes::Sandboxes::of(provider) { Some(s) => sandbox_usd_per_hour(s, size, now), None if provider == "cloudflare" => cloudflare_usd_per_hour(size, now), None => modal_usd_per_hour(size.cpu, size.ram_gb, now) };
                 Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(provider).into(), provider: Some(provider.into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::PerHour { usd, increment_ms: 1000, minimum_ms: 0 }, worth: 1.0 }
             };
             rows.push(row);
@@ -4456,6 +4483,7 @@ impl<'a> ControlPlane<'a> {
         for r in self.config.records.runners.iter().filter(|r| !r.gone && further.iter().any(|a| a.name == r.account)) { connected.push(r.name.clone()) }
         if self.own_containers() { connected.push(self.config.own_cloud.clone()) }
         for a in &self.config.launchers { if !connected.contains(&a.cloud) { connected.push(a.cloud.clone()) } }
+        connected.extend(self.config.sandbox_keys.iter().map(|(s, _)| s.word().to_string()));
         connected.extend(self.computer_runners());
         Ok(connected)
     }
@@ -4550,6 +4578,7 @@ impl<'a> ControlPlane<'a> {
                 // (Your own computers': as its computers say their room, below.)
                 c if self.config.records.provider_of(c) == crate::hosts::PROVIDER => self.computer_runners().iter().any(|r| r == c).then_some((None, Runner::Hosts(Vec::new()))),
                 c if self.config.records.launcher_word(c) == self.config.own_cloud && self.own_containers() => Some((Some(capacity_of(self.config.records.provider_of(c))), Runner::Own)),
+                c if crate::sandboxes::Sandboxes::of(c).is_some() => self.config.sandbox_key(c).map(|(s, k)| (Some(s.capacity()), Runner::Sandbox(s, k.to_string()))),
                 c => self.config.launchers.iter().find(|a| a.cloud == self.config.records.launcher_word(c)).map(|a| (Some(capacity_of(self.config.records.provider_of(c))), Runner::Launcher(a.clone()))),
             };
             // Limits from the order: turned off, jobs at once, spend this month.
@@ -4619,6 +4648,7 @@ impl<'a> ControlPlane<'a> {
                 continue
             };
             if gitlab && self.config.records.provider_of(cloud) == "modal" { never.push("Modal runs no Docker (GitLab jobs run in Docker)".into()); continue }
+            if gitlab && crate::sandboxes::Sandboxes::of(cloud).is_some() { never.push(format!("{name} runs no GitLab jobs yet")); continue }
             if gitlab && spec.os() == "windows" { never.push(format!("{name} runs no GitLab jobs on Windows")); continue }
             let size = match capacity {
                 Some(capacity) => match capacity.fit(spec) { Ok(size) => size, Err(why) => { never.push(format!("{name} runs {why}")); continue } },
@@ -4644,7 +4674,7 @@ impl<'a> ControlPlane<'a> {
                 "aws" => aws::on_demand_usd_per_hour(size.cpu, size.ram_gb, self.clock.now_ms()) + modal_gpu_usd_per_hour(size.gpu, self.clock.now_ms()),
                 "cloudflare" => cloudflare_usd_per_hour(size, self.clock.now_ms()),
                 crate::hosts::PROVIDER => 0.0,
-                _ => modal_price(size, self.config.records.modal_function(cloud), self.clock.now_ms()),
+                p => match crate::sandboxes::Sandboxes::of(p) { Some(s) => sandbox_usd_per_hour(s, size, self.clock.now_ms()), None => modal_price(size, self.config.records.modal_function(cloud), self.clock.now_ms()) },
             };
             let minutes = self.machine_minutes(cloud, &queue.name);
             let most = usd_per_hour * minutes as f64 / 60.0;
@@ -4787,7 +4817,29 @@ impl<'a> ControlPlane<'a> {
             let _ = c.stop(id).await;
         } else if let Some(launcher) = self.config.launchers.iter().find(|a| a.cloud == self.config.records.launcher_word(&j.cloud)) {
             let _ = self.launcher_call(plane_url, launcher, "/stop", serde_json::json!({ "id": id })).await;
+        } else if let Some((s, k)) = self.config.sandbox_key(&j.cloud) {
+            // (Not stopped now, it is found by the sweep, or ends by its time: see `sweep_sandboxes`.)
+            let _ = s.stop(self.http, k, id).await;
         }
+    }
+
+    /// Every ten minutes: machines at a sandbox provider whose job is over (stopping one failed, or its start was cut
+    /// off before its id was kept) are deleted, rather than billed until their time. Only this control plane's own, by
+    /// the runner's name they carry; one whose job is not known here is left to its time. Not listed: the next time.
+    async fn sweep_sandboxes(&self, now: u64) -> Result<()> {
+        const SWEPT: &str = "sandboxes:swept";
+        if self.config.sandbox_keys.is_empty() || self.store.get(SWEPT).await?.and_then(|at| at.parse::<u64>().ok()).is_some_and(|at| before(now, at + 10 * 60_000)) { return Ok(()) }
+        self.store.put(SWEPT, now.to_string()).await?;
+        let mine = format!("-{}-", self.config.plane_id);
+        for (s, k) in &self.config.sandbox_keys {
+            for m in s.machines(self.http, k).await.unwrap_or_default() {
+                let Some(name) = m.name.filter(|n| n.contains(&mine)) else { continue };
+                // (A failing runner's job is over from the start: its machine ends in ten minutes by itself.)
+                if failing_runner(&name) { continue }
+                if self.by_runner(Some(&name)).await?.is_some_and(|j| over(&j)) { let _ = s.stop(self.http, k, &m.id).await; }
+            }
+        }
+        Ok(())
     }
 
     /// A queued job: claimed once, then started where the order says (or left waiting for room).
@@ -5876,6 +5928,15 @@ impl<'a> ControlPlane<'a> {
                         }
                         Ok(Tried::Started(id, v["kind"].as_str().unwrap_or_default().to_string()))
                     }.await,
+                    // A machine at a sandbox provider, asked for with its key (which stays here: the machine is told only
+                    // its job). It ends by its own time, whatever becomes of this control plane.
+                    Runner::Sandbox(s, k) => async {
+                        let size = s.sized(size);
+                        job.cpu = Some(size.cpu);
+                        job.usd_per_hour = Some(sandbox_usd_per_hour(s, size, now));
+                        let ask = crate::sandboxes::Ask { name: name.clone(), minutes: self.machine_minutes(&place, &job.queue), cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, script: crate::sandboxes::start_script(s, &work, size)? };
+                        Ok(Tried::Started(s.start(self.http, &k, &ask, self.timer).await?, machine_name(size)))
+                    }.await,
                     // Offered to one of the runner's computers that is on with room for it: taken on its next ask, or
                     // (not taken in time) placed again, the next runner first (see `sweep`). Its machine costs nothing here.
                     Runner::Hosts(hosts) => async {
@@ -6118,13 +6179,14 @@ impl<'a> ControlPlane<'a> {
             return;
         }
         // Where it may run, cheapest and soonest first (no runner is registered at GitHub when there is no place for it).
-        enum Place { Own, Launcher(Launcher), Aws(AwsConnection) }
+        enum Place { Own, Launcher(Launcher), Aws(AwsConnection), Sandbox(crate::sandboxes::Sandboxes, String) }
         let mut places = vec![];
         if self.own_containers() { places.push(Place::Own) }
         places.extend(["cloudflare", "modal"].iter().flat_map(|c| self.config.launchers.iter().filter(move |a| self.config.records.provider_of(&a.cloud) == *c)).map(|a| Place::Launcher(a.clone())));
         if let Ok(Some(a)) = self.aws_connection().await.map(|a| a.filter(|a| a.connected)) { places.push(Place::Aws(a)) }
         // (And each further AWS account's.)
         places.extend(self.further_aws().await.unwrap_or_default().into_iter().filter(|a| a.connected).map(Place::Aws));
+        places.extend(self.config.sandbox_keys.iter().map(|(s, k)| Place::Sandbox(*s, k.clone())));
         if places.is_empty() { return }
         let Some(app) = self.app_of(job) else { return };
         let owner = Self::owner_of(app);
@@ -6155,6 +6217,11 @@ impl<'a> ControlPlane<'a> {
                     Place::Launcher(a) => {
                         let body = serde_json::json!({ "name": name, "job": job.job_id, "repo": job.repo, "max_minutes": 10, "cpu": 1, "ram_gb": 4, "disk_gb": 8, "location": self.config.cloudflare_location });
                         self.launcher_call(plane_url, &a, "/launch", with_work(body, &work)).await.map(|_| ())
+                    }
+                    Place::Sandbox(s, k) => {
+                        let least = s.sized(Size { cpu: 1, ram_gb: 1, disk_gb: 1, gpu: None });
+                        let ask = crate::sandboxes::Ask { name: name.clone(), minutes: 10, cpu: least.cpu, ram_gb: least.ram_gb, disk_gb: least.disk_gb, script: crate::sandboxes::start_script(s, &work, least)? };
+                        s.start(self.http, &k, &ask, self.timer).await.map(|_| ())
                     }
                     Place::Aws(a) => {
                         let creds = self.aws_creds(plane_url, &a).await?;
@@ -7936,6 +8003,7 @@ impl<'a> ControlPlane<'a> {
             self.keep(&key, &j).await?;
         }
         self.sweep_gitlab_runners(now).await?;
+        self.sweep_sandboxes(now).await?;
         // Notes that only matter for a while: spot interruptions (counted for the pause), jobs asked to run again and
         // not arrived.
         let mut notes = [("spot:interrupted:", SPOT_PAUSE.1 + SPOT_PAUSE.2), ("rerun:", 86_400_000), ("rerun-asked:", 7 * 86_400_000), ("gone:", 3_600_000), (PREEMPTED, PREEMPTED_KEPT_MS), (PREEMPTED_RERUN, PREEMPTED_KEPT_MS)].into_iter();

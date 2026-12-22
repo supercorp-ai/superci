@@ -45,7 +45,7 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     // (SECRET_<name>_<scope>), only where they are read (a run made, their list, a move).
     let path = req.path();
     let kept = path == "/runs" || path == "/secrets" || path == "/move/export";
-    for n in js_sys::Object::keys(env.unchecked_ref::<js_sys::Object>()).iter().filter_map(|n| n.as_string()).filter(|n| n.starts_with("GITHUB_APP_") || n.starts_with("GITLAB_") || n.starts_with("READ_KEY_") || (kept && n.starts_with("SECRET_"))) {
+    for n in js_sys::Object::keys(env.unchecked_ref::<js_sys::Object>()).iter().filter_map(|n| n.as_string()).filter(|n| n.starts_with("GITHUB_APP_") || n.starts_with("GITLAB_") || n.starts_with("SANDBOX_KEY_") || n.starts_with("READ_KEY_") || (kept && n.starts_with("SECRET_"))) {
         if let Ok(v) = env.secret(&n) { settings.insert(n, v.to_string().into()); }
     }
     // Read keys as they are now are the Worker's to say: the Durable Object takes them over its own.

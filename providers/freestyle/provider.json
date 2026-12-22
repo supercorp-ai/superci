@@ -4,10 +4,6 @@
   "name": "Freestyle",
   "type": "cloud",
   "website": "https://www.freestyle.sh",
-  "status": "coming",
-  "coming": {
-    "runners": "Freestyle VMs, one per job."
-  },
   "sources": {
     "pricing": {
       "url": "https://www.freestyle.sh/pricing",
