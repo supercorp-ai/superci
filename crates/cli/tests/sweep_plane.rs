@@ -142,7 +142,7 @@ fn index_holds(out: &Outcome, given: &[&str]) {
 /// saved and found; what the dashboard reads and takes out of the cache; a month on, the cache's upkeep.
 fn machine_cache(fault: Fault) -> Outcome {
     let (served, link) = cache_plane();
-    let github = superci_testkit::GitHub::job_token(&json!({ "repository_id": "197814629", "ac": json!([{ "Scope": "refs/heads/main", "Permission": 3 }]).to_string(), "exp": 4_102_444_800u64 }));
+    let github = superci_testkit::GitHub::job_token(&json!({ "repository_id": "197814629", "run_id": "1", "ac": json!([{ "Scope": "refs/heads/main", "Permission": 3 }]).to_string(), "exp": 4_102_444_800u64 }));
     served.arm(fault);
     let version = "c".repeat(64);
     let (call, again) = (|what: &str, body: Value| cache_call(&served, &link, what, body), |what: &str, body: Value| cache_call_again(&served, &link, what, body));
@@ -159,12 +159,12 @@ fn machine_cache(fault: Fault) -> Outcome {
     if found.1["hit"] == true && found.1["pieces"].as_array().map_or(0, |p| p.len()) != 2 { problems.push(format!("found without its two pieces: {found:?}")) }
     // Found by its restore key, from a job of another key.
     let _ = call("lookup", json!({ "token": github, "key": "deps-2", "restore_keys": ["deps-"], "version": version }));
-    // A tool's artifact, asked by the machine with no token.
-    let _ = call("tool-get", json!({ "tool": "turbo", "hash": "0123456789abcdef" }));
-    let _ = again("tool-begin", json!({ "tool": "turbo", "hash": "0123456789abcdef" }));
-    let _ = again("tool-sign", json!({ "tool": "turbo", "hash": "0123456789abcdef", "names": ["p00001"] }));
-    let tool_done = again("tool-finish", json!({ "tool": "turbo", "hash": "0123456789abcdef", "size": 5, "meta": "{\"duration\":7}" }));
-    let tool_get = || call("tool-get", json!({ "tool": "turbo", "hash": "0123456789abcdef" }));
+    // A tool's artifact, asked by the machine with the token its job's actions showed it.
+    let _ = call("tool-get", json!({ "token": github, "tool": "turbo", "hash": "0123456789abcdef" }));
+    let _ = again("tool-begin", json!({ "token": github, "tool": "turbo", "hash": "0123456789abcdef" }));
+    let _ = again("tool-sign", json!({ "token": github, "tool": "turbo", "hash": "0123456789abcdef", "names": ["p00001"] }));
+    let tool_done = again("tool-finish", json!({ "token": github, "tool": "turbo", "hash": "0123456789abcdef", "size": 5, "meta": "{\"duration\":7}" }));
+    let tool_get = || call("tool-get", json!({ "token": github, "tool": "turbo", "hash": "0123456789abcdef" }));
     let tool_found = match tool_get() { f if f.1["hit"] == true => f, _ => tool_get() };
     if tool_done.1["ok"] == true && tool_found.0 == 200 && tool_found.1["hit"] != true { problems.push(format!("a tool's artifact saved ({tool_done:?}), then not found: {tool_found:?}")) }
     // What the dashboard reads and takes out.

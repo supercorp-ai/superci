@@ -140,6 +140,25 @@ pub fn again(exe: &Path) -> std::io::Error {
     }
 }
 
+/// A folder only this user may open (0700 on Unix, from when it is made; one there before is made so).
+pub fn private_dir(dir: &Path) -> std::io::Result<()> {
+    let mut b = std::fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)] std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(dir).step()?;
+    #[cfg(unix)] std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).step()?;
+    Ok(())
+}
+
+/// A file only this user may read (0600 on Unix, from when it is made), written anew.
+pub fn private_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(path);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)] std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(path).and_then(|mut f| std::io::Write::write_all(&mut f, bytes)).step()
+}
+
 /// This program's output and errors written to the end of `log` from now on (a service's, on Windows: Task Scheduler
 /// keeps none). Left as they are when it cannot be opened.
 #[cfg(windows)]

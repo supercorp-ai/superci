@@ -13,6 +13,8 @@ A job's log inside the apps, step by step
 - Depot's, Bitrise's, Freestyle's, RWX's and Scaleway's dark logos sit on white in the dashboard, where they could not be seen in dark mode.
 - **Six more runner services** SuperCI can send jobs to, each through its own GitHub App: BerryBox, Boat, FlameWill, Jog, Ubicloud and WarpBuild. As before, each stays off until its row is in the order. None of them has run a job for us yet: most ask for a card or prepaid credit first, and their sizes, prices and limits are as their own pages say.
 - `superci runs create` says when a job's `runs-on` reads as a SuperCI label with a machine (`NAME/key=value`) but names none of this CI's labels: the job runs on the default machine, as before, and the note names the CI's labels and the label it likely meant (`myci/provider=cloudflare`). Before, such a job's `provider=` and other keys were left unread without a word.
+- Turbo's, Nx's and Bazel's build cache tells a tag, and a fork's pull request in a private repository, from a branch of the same name. Each keeps entries of its own, and reads the default branch's. The default branch's own entries are written only by jobs GitHub's signed token and record of the run show to be the repository's: a job that runs no JavaScript action (`actions/checkout` is one) before its build reads them and writes none.
+- superci-host keeps each job's folder on your computer readable by your user alone, from the moment it is made. Where its folder was one others could open, they could read the job's one-time runner registration.
 
 ## 0.28.0 — 2026-12-22
 

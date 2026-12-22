@@ -57,7 +57,7 @@ impl Drop for Ends { fn drop(&mut self) { let _ = self.0.kill(); } }
 
 fn started() -> (u16, Ends, Arc<Mutex<HashMap<String, Vec<u8>>>>, std::path::PathBuf) {
     let objects: Arc<Mutex<HashMap<String, Vec<u8>>>> = Default::default();
-    let kept = objects.clone();
+    let (kept, said) = (objects.clone(), objects.clone());
     let bucket = server(move |method, path, body| {
         let mut o = kept.lock().unwrap();
         let name = path.split('?').next().unwrap().to_string();
@@ -72,7 +72,8 @@ fn started() -> (u16, Ends, Arc<Mutex<HashMap<String, Vec<u8>>>>, std::path::Pat
         let link = |n: &str| format!("http://127.0.0.1:{bucket}/o/{}/{n}", k.replace(['/', ':'], "_"));
         let reply = match what.as_str() {
             "begin" => serde_json::json!({ "ok": true }),
-            "tool-begin" => serde_json::json!({ "ok": true, "url": link("p00000") }),
+            // (The token a tool's request came with, kept beside the bucket's objects.)
+            "tool-begin" => { said.lock().unwrap().insert("token".into(), b["token"].as_str().unwrap().as_bytes().to_vec()); serde_json::json!({ "ok": true, "url": link("p00000") }) }
             "sign" | "tool-sign" => serde_json::json!({ "ok": true, "urls": b["names"].as_array().unwrap().iter().map(|n| link(n.as_str().unwrap())).collect::<Vec<_>>() }),
             "finish" | "tool-finish" => {
                 let pieces = b.get("pieces").cloned().unwrap_or(serde_json::json!([["p00000", b["size"]]]));
@@ -125,8 +126,14 @@ fn a_save_its_restore_and_gitlabs_cache_each_go_where_they_belong() {
 
 #[test]
 fn turbo_nx_and_bazel_keep_their_outputs_and_a_save_in_blocks_comes_back_whole_or_in_part() {
-    let (port, _ends, _, dir) = started();
+    let (port, _ends, objects, dir) = started();
     let tool = [("authorization", "Bearer superci")];
+    // The job's token, as an action showed it, goes with what the tools ask; none before.
+    for (shown, token) in [(None, ""), (Some("signed.by.github"), "signed.by.github")] {
+        if let Some(t) = shown { assert_eq!(call_with(port, "POST", "/superci/job", &[("authorization", &format!("Bearer {t}"))], b"").0, 204) }
+        assert_eq!(call_with(port, "PUT", &format!("/v8/artifacts/shown{}", token.len()), &tool, b"outputs").0, 202);
+        assert_eq!(objects.lock().unwrap().get("token").map(Vec::as_slice), Some(token.as_bytes()));
+    }
     // Turbo: a task's outputs under its hash, with how long the task took; asked which are kept, and fetched.
     assert_eq!(call_with(port, "GET", "/v8/artifacts/status", &tool, b""), (200, br#"{"status":"enabled"}"#.to_vec()));
     assert_eq!(call_with(port, "GET", "/v8/artifacts/abc123", &tool, b"").0, 404);

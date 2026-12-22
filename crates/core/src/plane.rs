@@ -8147,6 +8147,13 @@ impl<'a> ControlPlane<'a> {
     }
 }
 
+/// A token's header, unchecked (null: it is no token).
+fn token_header(token: &str) -> serde_json::Value {
+    use base64::Engine;
+    token.split('.').next().and_then(|h| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(h.trim_end_matches('=')).ok())
+        .and_then(|h| serde_json::from_slice(&h).ok()).unwrap_or_default()
+}
+
 /// The cache (see `cache`): its routes for machines, its sweep, and `superci-cache` on each machine.
 impl<'a> ControlPlane<'a> {
     /// Whether a region's bucket is set up and has this version's `superci-cache` for an architecture (looked at every
@@ -8223,10 +8230,11 @@ impl<'a> ControlPlane<'a> {
         }
     }
 
-    /// What the job on a machine may do in the cache, asked without a token (see `cache::branch_access`): a GitHub
-    /// job's, by what GitHub said of it; a run from a computer's, as its token would say it. Refused, why (inside); a
+    /// What the job on a machine may do in the cache, asked by its tools or for its layers (see `cache::branch_access`):
+    /// a GitHub job's, by what GitHub said of it (for its tools, `tool` is the token GitHub signed for it, as its
+    /// actions showed it to `superci-cache`, empty when none did: see `cache::tool_access`); a run from a computer's, as its token would say it. Refused, why (inside); a
     /// store or a cloud that failed meanwhile, outside (the machine asks again).
-    pub(crate) async fn machine_access(&self, machine: &cache::Machine) -> Result<std::result::Result<cache::Access, String>> {
+    pub(crate) async fn machine_access(&self, machine: &cache::Machine, tool: Option<&str>) -> Result<std::result::Result<cache::Access, String>> {
         // A GitLab machine: the job its runner took, as GitLab said when it began (none yet: nothing to write).
         if let Some(local) = machine.runner.strip_prefix("gl:") {
             let at = format!("glrunner:{local}");
@@ -8259,7 +8267,39 @@ impl<'a> ControlPlane<'a> {
         }
         if !job.provider.is_empty() { return Ok(Err("not a GitHub job".into())) }
         let (Some(repo), Some(branch)) = (job.repo_id, job.branch.as_deref()) else { return Ok(Err("GitHub did not say the job's repository and branch".into())) };
-        Ok(cache::branch_access(repo, branch, job.default_branch.as_deref().unwrap_or_default()).ok_or_else(|| "a branch SuperCI does not keep".to_string()))
+        let default = job.default_branch.as_deref().unwrap_or_default();
+        let access = match tool {
+            Some(token) => {
+                // (The token of this job's run alone: a machine may be given another job than its own.)
+                let claims = if token.is_empty() { None } else { self.github_claims(token, self.clock.now_ms()).await.ok().and_then(|c| c.ok()) };
+                let claims = claims.filter(|c| c["repository_id"] == repo.to_string() && c["run_id"] == job.run_id.to_string());
+                let signed = claims.and_then(|c| cache::github_access(&c).ok());
+                cache::tool_access(repo, branch, default, signed.as_ref(), self.from_fork(&job, repo).await?)
+            }
+            None => cache::branch_access(repo, branch, default),
+        };
+        Ok(access.ok_or_else(|| "a branch SuperCI does not keep".to_string()))
+    }
+
+    /// Whether a GitHub job's run came from a fork, as GitHub's record of it says (asked once, and kept a week: a run
+    /// does not change). None when GitHub does not say.
+    async fn from_fork(&self, job: &Job, repo: u64) -> Result<Option<bool>> {
+        let at = format!("fromfork:{repo}:{}", job.run_id);
+        if let Some(kept) = self.store.get(&at).await? { return Ok(Some(kept == "yes")) }
+        let Some((app, token)) = self.github_for(job).await else { return Ok(None) };
+        let Ok(facts) = github::run_facts(self.http, &app.api(), &token, &job.repo, job.run_id).await else { return Ok(None) };
+        self.store.put_until(&at, if facts.fork { "yes" } else { "no" }.to_string(), self.clock.now_ms() + 7 * 86_400_000).await?;
+        Ok(Some(facts.fork))
+    }
+
+    /// The claims of a token GitHub signed for a job. Refused, why (inside); its keys not read meanwhile, outside.
+    async fn github_claims(&self, token: &str, now: u64) -> Result<Result<serde_json::Value>> {
+        let header = token_header(token);
+        let keys = self.github_keys(header["kid"].as_str().unwrap_or_default(), now).await?;
+        Ok(crate::crypto::verify_rs256_jwt(token, &keys, now / 1000).and_then(|claims| {
+            if claims["iss"] != "https://token.actions.githubusercontent.com" { return Err("not a GitHub job's token".into()) }
+            Ok(claims)
+        }))
     }
 
     /// GitHub's keys for its jobs' tokens: kept a day, and fetched again for a key not among them (once a minute at most).
@@ -8282,9 +8322,8 @@ impl<'a> ControlPlane<'a> {
     /// plane gave a run from a computer (signed with its own). Refused, why (inside); its keys not read meanwhile,
     /// outside (the machine asks again).
     async fn cache_access(&self, token: &str, plane_url: &str, now: u64) -> Result<std::result::Result<cache::Access, String>> {
-        use base64::Engine;
-        let Some(header) = token.split('.').next().and_then(|h| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(h.trim_end_matches('=')).ok())
-            .and_then(|h| serde_json::from_slice::<serde_json::Value>(&h).ok()) else { return Ok(Err("not a job's token".into())) };
+        let header = token_header(token);
+        if header.is_null() { return Ok(Err("not a job's token".into())) }
         if header["alg"] == "ES256" {
             let jwk = self.identity().await?.signing.public_jwk()?;
             return Ok(crate::crypto::verify_es256_jwt(token, &jwk, now / 1000).and_then(|claims| {
@@ -8292,11 +8331,7 @@ impl<'a> ControlPlane<'a> {
                 cache::local_access(&claims)
             }))
         }
-        let keys = self.github_keys(header["kid"].as_str().unwrap_or_default(), now).await?;
-        Ok(crate::crypto::verify_rs256_jwt(token, &keys, now / 1000).and_then(|claims| {
-            if claims["iss"] != "https://token.actions.githubusercontent.com" { return Err("not a GitHub job's token".into()) }
-            cache::github_access(&claims)
-        }))
+        Ok(self.github_claims(token, now).await?.and_then(|claims| cache::github_access(&claims)))
     }
 
     /// `GET /cache/<machine's link>/program`: on to this version's `superci-cache` for the machine, in its region's
@@ -8324,7 +8359,7 @@ impl<'a> ControlPlane<'a> {
         let refuse = |why: &str| Ok(Response::json(&serde_json::json!({ "ok": false, "why": why })).with_status(403));
         // The tools on the machine with no token of GitHub's (Turbo, Nx, Bazel): what the job on it may (see
         // `machine_access`); everything else, with the job's own token.
-        let access = if what.starts_with("tool-") { self.machine_access(&machine).await } else { self.cache_access(body["token"].as_str().unwrap_or_default(), plane_url, now).await };
+        let access = if what.starts_with("tool-") { self.machine_access(&machine, Some(body["token"].as_str().unwrap_or_default())).await } else { self.cache_access(body["token"].as_str().unwrap_or_default(), plane_url, now).await };
         let mut access = match access? { Ok(a) => a, Err(e) => return refuse(&e) };
         // A transfer of its job's (see `history::Moved`), kept with the job its machine was started for.
         if what == "moved" {
@@ -8396,8 +8431,8 @@ impl<'a> ControlPlane<'a> {
                     "tool-begin" => match cache::begin(self.store, &access, hash, tool, &machine.region, now).await {
                         Ok((_, entry)) => Ok(Response::json(&serde_json::json!({ "ok": true, "url": link("PUT", &entry.region, &format!("{}/p00000", entry.prefix(&access.ns)))? }))),
                         Err(cache::Refused::Bad(e)) => Ok(Response::json(&serde_json::json!({ "ok": false, "why": e })).with_status(400)),
-                        // (Else it exists: a tool writes in its job's own scope, which it may always write, see
-                        // `machine_access`.)
+                        // (Else it exists, or its job may only read, see `cache::tool_access`: said the same, so that a
+                        // tool goes on as with one already kept.)
                         Err(_) => Ok(Response::json(&serde_json::json!({ "ok": false, "why": "exists" })).with_status(409)),
                     },
                     _ => {
