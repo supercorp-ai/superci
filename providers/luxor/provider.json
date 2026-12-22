@@ -28,8 +28,90 @@
       "url": "https://luxor.ai/startups",
       "read_on": "2026-12-18",
       "quote": "Up to $10K in free credits; startups that haven't raised beyond Series B"
+    },
+    "sizes": {
+      "url": "https://luxor.ai/docs/runners/sizes.md",
+      "read_on": "2026-12-22",
+      "quote": "Use one runner label as the complete `runs-on` value."
+    },
+    "runner-limits": {
+      "url": "https://luxor.ai/docs/runners/limits-and-concurrency.md",
+      "read_on": "2026-12-22",
+      "quote": "Usage is billed per second of job runtime; rates are quoted per minute."
     }
   },
+  "offerings": [
+    {
+      "id": "luxor-ubuntu-small-2c-4g",
+      "label": "luxor-ubuntu-small-2c-4g",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 4,
+      "from": "2026-12-22",
+      "source": "sizes",
+      "disk_gb": 86
+    },
+    {
+      "id": "luxor-ubuntu-medium-4c-8g",
+      "label": "luxor-ubuntu-medium-4c-8g",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "sizes",
+      "disk_gb": 150
+    },
+    {
+      "id": "luxor-ubuntu-large-8c-16g",
+      "label": "luxor-ubuntu-large-8c-16g",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "sizes",
+      "disk_gb": 200
+    },
+    {
+      "id": "luxor-ubuntu-large-plus-16c-32g",
+      "label": "luxor-ubuntu-large-plus-16c-32g",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "sizes",
+      "disk_gb": 300
+    },
+    {
+      "id": "luxor-macos-26-half",
+      "label": "luxor-macos-26-half",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 9,
+      "ram_gb": 19,
+      "disk_gb": 140,
+      "from": "2026-12-22",
+      "source": "sizes"
+    },
+    {
+      "id": "luxor-macos-26-full",
+      "label": "luxor-macos-26-full",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 18,
+      "ram_gb": 38,
+      "disk_gb": 140,
+      "from": "2026-12-22",
+      "source": "sizes"
+    }
+  ],
   "plans": [
     {
       "id": "starter",
@@ -51,6 +133,19 @@
       "from": "2026-12-18",
       "source": "pricing",
       "notes": "Custom price and limits, SAML SSO, dedicated nodes."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "0",
+      "per": "month",
+      "where": {
+        "plan": "starter"
+      },
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "No monthly or seat fee; Growth and Enterprise are custom."
     }
   ],
   "prices": [
@@ -261,6 +356,12 @@
   ],
   "limits": [
     {
+      "longest_job_minutes": 360,
+      "from": "2026-12-22",
+      "source": "runner-limits",
+      "notes": "None of its own: GitHub's 6 hours."
+    },
+    {
       "concurrent_cpus": 250,
       "seats": 10,
       "where": {
@@ -296,19 +397,6 @@
           "at_most": 10000
         }
       ]
-    }
-  ],
-  "fees": [
-    {
-      "fee": "plan",
-      "amount": "0",
-      "per": "month",
-      "where": {
-        "plan": "starter"
-      },
-      "from": "2026-12-18",
-      "source": "pricing",
-      "notes": "No monthly or seat fee; Growth and Enterprise are custom."
     }
   ],
   "packs": [

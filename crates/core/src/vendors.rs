@@ -407,7 +407,7 @@ mod tests {
     fn every_vendor_is_whole() {
         assert_eq!(vendor("nobody"), None);
         let words: Vec<&str> = VENDORS.iter().map(|v| v.word).collect();
-        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "flockvm", "getmac", "homemade", "instabox", "latchkey", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling", "vitko"]);
+        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "berrybox", "boat", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "flamewill", "flockvm", "getmac", "homemade", "instabox", "jog", "latchkey", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling", "ubicloud", "vitko", "warpbuild"]);
         // (Each as its rows are once all of them begin: the later providers' rows start after T.)
         let at = T + 5 * 86_400_000;
         for v in VENDORS {

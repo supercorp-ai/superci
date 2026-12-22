@@ -4,10 +4,9 @@
   "name": "FlameWill",
   "type": "runner-service",
   "website": "https://flamewill.com",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "flamewill",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
   "sources": {
     "pricing": {
       "url": "https://flamewill.com/pricing.md",
@@ -18,8 +17,73 @@
       "url": "https://flamewill.com/terms/",
       "read_on": "2026-12-18",
       "quote": "At least one minute for a job whose own steps ran; nothing for an attempt that failed because of our infrastructure; credit at least $10 and at most $1000 at a time, not refundable"
+    },
+    "docs": {
+      "url": "https://flamewill.com/docs/",
+      "read_on": "2026-12-22",
+      "quote": "Every machine is ARM64 … Passwordless sudo"
+    },
+    "pricing-2026-12-22": {
+      "url": "https://flamewill.com/pricing.md",
+      "read_on": "2026-12-22",
+      "quote": "From $0.0009 a minute, billed per minute of your steps. Prepaid from $10; no subscription, and credit never expires."
+    },
+    "get-started": {
+      "url": "https://flamewill.com/docs/",
+      "read_on": "2026-12-22",
+      "quote": "above it, $0.35 a GB a month from 19 December 2026, billed by the hour"
     }
   },
+  "offerings": [
+    {
+      "id": "flamewill-2vcpu-8gb-ubuntu-2404",
+      "label": "flamewill-2vcpu-8gb-ubuntu-2404",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "docs",
+      "disk_gb": 70
+    },
+    {
+      "id": "flamewill-4vcpu-16gb-ubuntu-2404",
+      "label": "flamewill-4vcpu-16gb-ubuntu-2404",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "docs",
+      "disk_gb": 190
+    },
+    {
+      "id": "flamewill-8vcpu-32gb-ubuntu-2404",
+      "label": "flamewill-8vcpu-32gb-ubuntu-2404",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "docs",
+      "disk_gb": 425
+    },
+    {
+      "id": "flamewill-16vcpu-64gb-ubuntu-2404",
+      "label": "flamewill-16vcpu-64gb-ubuntu-2404",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "from": "2026-12-22",
+      "source": "docs",
+      "disk_gb": 900
+    }
+  ],
   "prices": [
     {
       "where": {
@@ -45,6 +109,19 @@
       "amount": "0.0022",
       "from": "2026-12-18",
       "source": "pricing",
+      "notes": "flamewill-4vcpu-16gb-ubuntu-2404, ARM64, 190 GB local NVMe."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0029",
+      "from": "2026-12-22",
+      "source": "pricing-2026-12-22",
       "notes": "flamewill-4vcpu-16gb-ubuntu-2404, ARM64, 190 GB local NVMe."
     },
     {
@@ -84,6 +161,18 @@
       "from": "2026-12-09",
       "source": "pricing",
       "notes": "Caches above each repository's first 25 GB, billed by the hour, an entry counted once wherever kept, deleted 7 days after saved. The same page's storage line puts these caches at the $0.50 storage price."
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "usage": "beyond"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.35",
+      "from": "2026-12-19",
+      "source": "get-started",
+      "notes": "Caches above each repository's first 25 GB, billed by the hour."
     },
     {
       "where": {
@@ -137,7 +226,10 @@
       "kind": "none",
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "No free tier or trial."
+      "notes": "No free tier or trial.",
+      "requires": [
+        "credit-balance"
+      ]
     },
     {
       "kind": "included",
@@ -155,6 +247,14 @@
       "from": "2026-12-09",
       "source": "pricing",
       "notes": "Each repository's first 25 GB of caches; npm, flamewill/checkout and flamewill/setup-docker-builder caches carry no storage charge."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-22",
+      "source": "docs",
+      "notes": "Its pages give no longest job: GitHub's 6 hours. Organizations and private repositories only."
     }
   ],
   "packs": [

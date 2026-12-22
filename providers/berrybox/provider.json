@@ -4,10 +4,9 @@
   "name": "BerryBox",
   "type": "runner-service",
   "website": "https://berrybox.io",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "berrybox-ci",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
   "sources": {
     "runners": {
       "url": "https://docs.berrybox.io/docs/ci-runners",
@@ -23,8 +22,76 @@
       "url": "https://docs.berrybox.io/docs/ci-runners/caching",
       "read_on": "2026-12-18",
       "quote": "Included storage: none (pay as you go), 100 GB (Build); above it $0.10 per GB-month"
+    },
+    "github": {
+      "url": "https://docs.berrybox.io/docs/teams-and-billing/github",
+      "read_on": "2026-12-22",
+      "quote": "Public repositories and fork pull-request jobs are outside the current supported scope."
     }
   },
+  "offerings": [
+    {
+      "id": "berrybox-2vcpu-ubuntu-2404",
+      "label": "berrybox-2vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "runners",
+      "aliases": [
+        "berrybox-ubuntu-latest"
+      ],
+      "notes": "A label is turned on in the team's runner settings before its jobs run."
+    },
+    {
+      "id": "berrybox-4vcpu-ubuntu-2404",
+      "label": "berrybox-4vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "berrybox-8vcpu-ubuntu-2404",
+      "label": "berrybox-8vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "berrybox-16vcpu-ubuntu-2404",
+      "label": "berrybox-16vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "from": "2026-12-22",
+      "source": "runners"
+    },
+    {
+      "id": "berrybox-memory-2vcpu-ubuntu-2404",
+      "label": "berrybox-memory-2vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "runners",
+      "by_label_only": true,
+      "notes": "Memory optimized: 8 GiB a vCPU."
+    }
+  ],
   "plans": [
     {
       "id": "pay-as-you-go",
@@ -109,10 +176,7 @@
     },
     {
       "where": {
-        "os": "linux",
-        "arch": "x64",
-        "cpu": 2,
-        "product": "memory-optimized"
+        "offering": "berrybox-memory-2vcpu-ubuntu-2404"
       },
       "meter": "machine",
       "per": "minute",
@@ -150,6 +214,15 @@
   ],
   "free": [
     {
+      "kind": "none",
+      "requires": [
+        "credit-balance"
+      ],
+      "from": "2026-12-22",
+      "source": "billing",
+      "notes": "Prepaid: at least $20 before jobs run."
+    },
+    {
       "kind": "plan_credit",
       "credit_usd_by_plan": {
         "build": "100"
@@ -179,6 +252,12 @@
     }
   ],
   "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-22",
+      "source": "github",
+      "notes": "Its pages give no longest job: GitHub's 6 hours. Private repositories only."
+    },
     {
       "concurrent_cpus": 16,
       "where": {

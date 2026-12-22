@@ -4,10 +4,9 @@
   "name": "Boat",
   "type": "runner-service",
   "website": "https://boat.dev",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "boat-ci",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
   "sources": {
     "pricing": {
       "url": "https://boat.dev/pricing",
@@ -26,7 +25,7 @@
     },
     "ci": {
       "url": "https://docs.boat.dev/ci.md",
-      "read_on": "2026-12-18",
+      "read_on": "2026-12-22",
       "quote": "CI needs the $20/month plan or higher; a job runs for at most 6 hours; it bills per second at the CI rate, and its start is free"
     },
     "billing": {
@@ -44,6 +43,70 @@
       "read_on": "2026-12-18"
     }
   },
+  "offerings": [
+    {
+      "id": "boat-small",
+      "label": "boat-small",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 4,
+      "from": "2026-12-22",
+      "source": "ci",
+      "notes": "Ubuntu 24.04 by its CI page's examples; its pages name no architecture (jobs run the x86_64 Android emulator).",
+      "capabilities": {
+        "nested_virt": true
+      }
+    },
+    {
+      "id": "boat",
+      "label": "boat",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "ci",
+      "notes": "Ubuntu 24.04 by its CI page's examples; its pages name no architecture (jobs run the x86_64 Android emulator).",
+      "capabilities": {
+        "nested_virt": true
+      }
+    },
+    {
+      "id": "boat-large",
+      "label": "boat-large",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "ci",
+      "by_label_only": true,
+      "notes": "Ubuntu 24.04 by its CI page's examples; its pages name no architecture (jobs run the x86_64 Android emulator). The $100 plan or higher: refused below it.",
+      "capabilities": {
+        "nested_virt": true
+      }
+    },
+    {
+      "id": "boat-xlarge",
+      "label": "boat-xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "ci",
+      "by_label_only": true,
+      "notes": "Ubuntu 24.04 by its CI page's examples; its pages name no architecture (jobs run the x86_64 Android emulator). The $250 plan or higher: refused below it.",
+      "capabilities": {
+        "nested_virt": true
+      }
+    }
+  ],
   "plans": [
     {
       "id": "plan-20",
