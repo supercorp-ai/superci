@@ -3785,3 +3785,40 @@ fn signing_out_of_cloudflare_alone_ends_its_sign_in_and_keeps_aws() {
     assert!(!ok && text.contains("Not signed in to Cloudflare on this machine."), "{text}");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+#[test]
+fn signing_out_of_cloudflare_is_refused_where_the_control_plane_runs_and_said_as_cloudflare_answered() {
+    let served = serve(|c| c.containers = false);
+    let home = common::signed_in(&served);
+    let file = home.join("workspaces/default/sign-ins.json");
+    let kept = || -> serde_json::Value { serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap() };
+    let write = |k: &serde_json::Value| std::fs::write(&file, k.to_string()).unwrap();
+    let session = serde_json::json!({ "access": "example-access_token-1", "expires_at_ms": 4102444800000u64, "refresh": "example-refresh_token-2" });
+    let said = |args: &[&str]| { let o = superci(&home, args); (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))) };
+    // Its control plane in Cloudflare: refused, nothing changed.
+    let mut k = kept();
+    let aws_plane = k["plane"].clone();
+    (k["cloudflare"], k["plane"]) = (session.clone(), serde_json::json!({ "Cloudflare": { "account_id": "1111111111111111111111111111111a", "account_name": "Acme", "script": "superci", "url": served.url, "plane_id": superci_testkit::PLANE, "label": "superci" } }));
+    write(&k);
+    let (ok, text) = said(&["logout", "cloudflare"]);
+    assert!(!ok && text.contains("Cloudflare is still in use here: the control plane (") && text.contains("runs there: move it first"), "{text}");
+    assert!(kept()["cloudflare"]["refresh"] == "example-refresh_token-2", "kept as it was");
+    // With the control plane elsewhere: signed out here, though Cloudflare does not confirm ending it.
+    let mut k = kept();
+    k["plane"] = aws_plane;
+    write(&k);
+    served.aws.fail("oauth2/revoke", 400, r#"{"error":"invalid_request"}"#, None);
+    let (ok, text) = said(&["logout", "cloudflare"]);
+    assert!(ok && text.contains("Signed out of Cloudflare here; Cloudflare did not confirm ending SuperCI's sign-in."), "{text}");
+    assert!(kept()["cloudflare"].is_null());
+    // A sign-in with nothing that renews it: Cloudflare is not asked.
+    served.aws.fail_none();
+    let mut k = kept();
+    k["cloudflare"] = serde_json::json!({ "access": "example-access_token-3", "expires_at_ms": 4102444800000u64 });
+    write(&k);
+    let asked = served.aws.asked.lock().unwrap().len();
+    let (ok, text) = said(&["logout", "cloudflare"]);
+    assert!(ok && text.contains("Signed out of Cloudflare here.") && !text.contains("Cloudflare ended") && !text.contains("did not confirm"), "{text}");
+    assert!(!served.aws.asked.lock().unwrap()[asked..].iter().any(|a| a["url"].as_str().is_some_and(|u| u.contains("oauth2/revoke"))), "Cloudflare not asked");
+    let _ = std::fs::remove_dir_all(&home);
+}
