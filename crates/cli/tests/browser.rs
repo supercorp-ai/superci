@@ -15145,6 +15145,22 @@ mod runs_suite_in_browser {
     }
 
     #[test]
+    fn a_job_whose_runs_on_reads_as_another_cis_label_is_said_to_run_on_the_default_machine() {
+        let served = serve(|_| {});
+        // (Another name with SuperCI's keys; this CI's own; GitHub's; one made at run time: only the first is said.)
+        let dir = checkout_with(&[(".github/workflows/ci.yml", "jobs:\n  cf:\n    runs-on: test/provider=cloudflare\n    steps:\n      - run: echo cf\n  ours:\n    runs-on: superci/cpu=4\n    steps:\n      - run: echo ours\n  hosted:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo hosted\n  made:\n    runs-on: ${{ format('{0}/cpu=2', 'test') }}\n    steps:\n      - run: echo made\n")]);
+        let o = superci(&served, &dir, &["runs", "create", "--workflow=.github/workflows/ci.yml", "--detach"]).output().unwrap();
+        let said = String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr);
+        assert!(o.status.success(), "{said}");
+        let notes: Vec<&str> = said.lines().filter(|l| l.contains("Not this CI's label")).collect();
+        assert_eq!(notes, vec!["Not this CI's label: cf's runs-on test/provider=cloudflare names none of its labels (superci), so it runs on the default machine (`superci/provider=cloudflare`?)."], "{said}");
+        let run = run_of(&served);
+        assert!(ureq::post(&format!("{}/runs/{run}/cancel", served.url)).header("authorization", &format!("Bearer {}", served.run_key)).send_empty().is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+        super::seen_in_browser(&served);
+    }
+
+    #[test]
     fn a_run_with_a_run_key_gets_the_secrets_the_ci_keeps_and_says_which_it_names_that_are_not_set() {
         let served = serve(|_| {});
         served.aws.put(&format!("/superci/{}/SECRET_KEPT_ALL", superci_testkit::PLANE), &serde_json::json!({ "name": "KEPT", "value": "kept-value-0001", "updated_ms": 1 }).to_string());

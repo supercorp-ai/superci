@@ -6768,8 +6768,16 @@ impl<'a> ControlPlane<'a> {
         }
         // (Read again for the jobs it was given names to; as written, when the store does not answer: the run is under way.)
         let run = get_json::<serde_json::Value>(self.store, &format!("run:{run_id}")).await.ok().flatten().unwrap_or(run);
+        // (`not_ours`: jobs whose runs-on reads as some control plane's label with a machine, but none of this one's:
+        // they run on the default machine, and whoever started the run is told, with `labels`, what this CI answers to.)
+        let not_ours: Vec<serde_json::Value> = wanted.iter().filter_map(|name| {
+            let runs_on = wf.get("jobs").and_then(|j| j.get(name)).and_then(|j| j.get("runs-on")).and_then(|r| r.text())?;
+            (!runs_on.contains("${{") && crate::spec::looks_like_a_label(runs_on) && self.config.parse(runs_on.trim()).is_none())
+                .then(|| serde_json::json!({ "job": name, "runs_on": runs_on.trim() }))
+        }).collect();
         // (`cache_own`: its repository is none GitHub knows here, so its cache is apart from what GitHub's jobs saved.)
-        Ok(Response::json(&serde_json::json!({ "run_id": run_id.to_string(), "jobs": run["jobs"].as_array().map(|j| j.iter().map(|j| j["name"].clone()).collect::<Vec<_>>()).unwrap_or_default(), "missing_secrets": missing, "cache_own": ns.starts_with("local-") })))
+        Ok(Response::json(&serde_json::json!({ "run_id": run_id.to_string(), "jobs": run["jobs"].as_array().map(|j| j.iter().map(|j| j["name"].clone()).collect::<Vec<_>>()).unwrap_or_default(), "missing_secrets": missing, "cache_own": ns.starts_with("local-"),
+            "not_ours": not_ours, "labels": self.config.labels() })))
     }
 
     /// Moves a run from a computer on: notes how its started jobs ended, then starts each job whose needs have all

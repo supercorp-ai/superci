@@ -142,6 +142,13 @@ pub fn valid_name(name: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err("A name is 2 to 24 letters, digits, spaces and dashes, starting with a letter (AcmeCI, Build Farm).".into()) }
 }
 
+/// Whether a `runs-on` looks like some control plane's label with a machine (`NAME/key=value/…`, its keys
+/// SuperCI's), whatever its name: one that is not this CI's is left alone, and its run from a computer is told so.
+pub fn looks_like_a_label(runs_on: &str) -> bool {
+    let Some((name, pairs)) = runs_on.trim().split_once('/') else { return false };
+    valid_name(name).is_ok() && pairs.split('/').all(|p| p.split_once('=').is_some_and(|(k, _)| KEYS.contains(&k.to_ascii_lowercase().as_str())))
+}
+
 impl Spec {
     /// What a label asks for among several bases a control plane answers to: the longest that fits (so `ci` does not
     /// take `cibig/cpu=8`).
@@ -764,6 +771,12 @@ mod tests {
         // A family SuperCI does not know, or one without a size with the CPUs asked for, gives no machine type.
         assert!(aws_instance_types(&Spec { families: vec!["z9".into()], ..Default::default() }).is_empty());
         assert!(aws_instance_types(&Spec { cpu: Some(500), families: vec!["m8a".into()], ..Default::default() }).is_empty());
+    }
+
+    #[test]
+    fn a_label_of_some_control_plane_is_told_from_other_runs_on() {
+        for l in ["test/provider=cloudflare", "AcmeCI/cpu=8/arch=arm64", " myci/queue=release "] { assert!(looks_like_a_label(l), "{l}") }
+        for l in ["ubuntu-latest", "superci", "macos-15/xl", "acme/size=big", "acme/cpu", "-x/cpu=2", "acme/cpu=2/os"] { assert!(!looks_like_a_label(l), "{l}") }
     }
 }
 
