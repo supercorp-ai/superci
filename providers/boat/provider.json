@@ -4,46 +4,109 @@
   "name": "Boat",
   "type": "runner-service",
   "website": "https://boat.dev",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "boat-ci",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
   "sources": {
     "pricing": {
       "url": "https://boat.dev/pricing",
-      "read_on": "2026-12-18",
-      "quote": "Plan from $20 /mo, 7-day free trial; $20 /mo per seat, $20 of VM time each month; CI jobs per minute: small $0.00175, default $0.0035, large $0.007 from $100, xlarge $0.01944 from $250"
+      "read_on": "2026-12-22",
+      "quote": "Plan from $20 /mo, 7-day free trial. … billed per second. … $0.03 up to 1.5x, $0.05 up to 2x, $0.07 up to 6x"
     },
     "docs-pricing": {
       "url": "https://docs.boat.dev/pricing.md",
-      "read_on": "2026-12-18",
-      "quote": "A plan is a monthly price that your card pays. It is not a fee. Every dollar comes back as VM time; an organization pays the plan price once per seat"
+      "read_on": "2026-12-22",
+      "quote": "From the \\$100 plan up, you get more VM time than you pay: +5% on \\$100, up to +12.5% on \\$2000."
     },
     "limits": {
       "url": "https://docs.boat.dev/limits.md",
-      "read_on": "2026-12-18",
-      "quote": "Extra starts: up to 1.5 times included $0.03, up to 2 times $0.05, up to 6 times $0.07, above 6 times fails; the maximum per minute is 3 times"
+      "read_on": "2026-12-22",
+      "quote": "A start pays the highest of the three. * The maximum per minute is 3 times, not 6."
     },
     "ci": {
       "url": "https://docs.boat.dev/ci.md",
-      "read_on": "2026-12-18",
-      "quote": "CI needs the $20/month plan or higher; a job runs for at most 6 hours; it bills per second at the CI rate, and its start is free"
+      "read_on": "2026-12-22",
+      "quote": "CI needs the \\$20/month plan or higher. … It bills per second at the [CI rate](#cost), and its start is free."
     },
     "billing": {
       "url": "https://docs.boat.dev/billing.md",
-      "read_on": "2026-12-18",
-      "quote": "Pay: whole dollars, from $15 to $100,000; a payment of $200 or more gets a bonus, from 2% at $200 to 25% at $10,000"
+      "read_on": "2026-12-22",
+      "quote": "The bonus grows evenly on a log scale, from 2% at \\$200 to 25% at \\$10,000."
     },
     "trial": {
       "url": "https://docs.boat.dev/free-trial.md",
-      "read_on": "2026-12-18",
-      "quote": "7 days, card required, 25 hours of compute in total, 2 concurrent sandboxes, small and default only"
+      "read_on": "2026-12-22",
+      "quote": "Your first plan starts with a free 7-day trial. … There is no free tier without a card. … 25 hours in total, all sandboxes together"
     },
     "seats": {
       "url": "https://docs.boat.dev/organizations/seats-and-limits.md",
       "read_on": "2026-12-18"
     }
   },
+  "offerings": [
+    {
+      "id": "boat-small",
+      "label": "boat-small",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 4,
+      "from": "2026-12-22",
+      "source": "ci",
+      "notes": "Ubuntu 24.04 by its CI page's examples; its pages name no architecture (jobs run the x86_64 Android emulator).",
+      "capabilities": {
+        "nested_virt": true
+      }
+    },
+    {
+      "id": "boat",
+      "label": "boat",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "ci",
+      "notes": "Ubuntu 24.04 by its CI page's examples; its pages name no architecture (jobs run the x86_64 Android emulator).",
+      "capabilities": {
+        "nested_virt": true
+      }
+    },
+    {
+      "id": "boat-large",
+      "label": "boat-large",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 16,
+      "from": "2026-12-22",
+      "source": "ci",
+      "by_label_only": true,
+      "notes": "Ubuntu 24.04 by its CI page's examples; its pages name no architecture (jobs run the x86_64 Android emulator). The $100 plan or higher: refused below it.",
+      "capabilities": {
+        "nested_virt": true
+      }
+    },
+    {
+      "id": "boat-xlarge",
+      "label": "boat-xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "ci",
+      "by_label_only": true,
+      "notes": "Ubuntu 24.04 by its CI page's examples; its pages name no architecture (jobs run the x86_64 Android emulator). The $250 plan or higher: refused below it.",
+      "capabilities": {
+        "nested_virt": true
+      }
+    }
+  ],
   "plans": [
     {
       "id": "plan-20",
@@ -489,19 +552,8 @@
       "resets": "billing-cycle",
       "from": "2026-12-18",
       "source": "docs-pricing",
-      "notes": "VM time included each month: the fee, plus 5% on $100 up to 12.5% on $2,000; it expires at the end of the billing period; then the wallet pays.",
+      "notes": "VM time included each month: the fee, plus 5% on $100 up to 12.5% on $2,000; it expires at the end of the billing period; then the wallet pays. The 7-day trial (with a card, not for organizations) refuses CI jobs; CI starts with the $20 plan.",
       "per_seat": true
-    },
-    {
-      "kind": "trial",
-      "trial_days": 7,
-      "requires": [
-        "card"
-      ],
-      "resets": "never",
-      "from": "2026-12-18",
-      "source": "trial",
-      "notes": "A person's first plan; its limits are the trial's limits row. CI jobs are refused during the trial. Organizations get no trial."
     },
     {
       "kind": "included",

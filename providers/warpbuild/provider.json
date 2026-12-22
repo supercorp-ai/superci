@@ -4,15 +4,14 @@
   "name": "WarpBuild",
   "type": "runner-service",
   "website": "https://www.warpbuild.com",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "warpbuildbot",
+  "runs_from_a_computer": false,
+  "spend_cap": "superci-counts",
   "sources": {
     "pricing": {
       "url": "https://www.warpbuild.com/pricing",
-      "read_on": "2026-12-18",
-      "quote": "Cache storage $0.20 per GB-month; cache write / restore $0.0001 per operation; snapshot restore $0.04 per job; Warp Drive and Persistent Runner storage $0.50 per GB-month; SAML SSO $250/month; data residency $250/month; audit logs $400/month; BYOC: cache and snapshots free"
+      "read_on": "2026-12-22",
+      "quote": "CI runners are billed on a per-minute basis"
     },
     "runners": {
       "url": "https://www.warpbuild.com/docs/ci/cloud-runners",
@@ -20,107 +19,311 @@
     },
     "start": {
       "url": "https://www.warpbuild.com/start",
-      "read_on": "2026-12-18",
-      "quote": "Enter promo code START50 under Settings > Billing for $50 in free credits. No credit card is needed."
+      "read_on": "2026-12-22",
+      "quote": "Enter promo code START50 under Settings > Billing for $50 in free credits."
+    },
+    "quick-start": {
+      "url": "https://www.warpbuild.com/docs/ci/quick-start",
+      "read_on": "2026-12-22"
     }
   },
   "offerings": [
     {
-      "id": "warp-ubuntu-latest-x64",
-      "label": "warp-ubuntu-latest-x64-{cpu}x",
+      "id": "warp-ubuntu-latest-x64-2x",
+      "label": "warp-ubuntu-latest-x64-2x",
       "os": "linux",
       "arch": "x64",
       "image": "ubuntu24",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          32
-        ]
-      },
-      "ram_gb_per_cpu": 4,
+      "cpu": 2,
+      "ram_gb": 8,
       "disk_gb": 150,
       "source": "runners",
       "from": "2026-12-18"
     },
     {
-      "id": "warp-ubuntu-2604-x64",
-      "label": "warp-ubuntu-2604-x64-{cpu}x",
+      "id": "warp-ubuntu-latest-x64-4x",
+      "label": "warp-ubuntu-latest-x64-4x",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-latest-x64-8x",
+      "label": "warp-ubuntu-latest-x64-8x",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-latest-x64-16x",
+      "label": "warp-ubuntu-latest-x64-16x",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-latest-x64-32x",
+      "label": "warp-ubuntu-latest-x64-32x",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 128,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-2604-x64-2x",
+      "label": "warp-ubuntu-2604-x64-2x",
       "os": "linux",
       "arch": "x64",
       "image": "ubuntu26",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          32
-        ]
-      },
-      "ram_gb_per_cpu": 4,
+      "cpu": 2,
+      "ram_gb": 8,
       "disk_gb": 150,
       "source": "runners",
       "from": "2026-12-18"
     },
     {
-      "id": "warp-ubuntu-2204-x64",
-      "label": "warp-ubuntu-2204-x64-{cpu}x",
+      "id": "warp-ubuntu-2604-x64-4x",
+      "label": "warp-ubuntu-2604-x64-4x",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-2604-x64-8x",
+      "label": "warp-ubuntu-2604-x64-8x",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 32,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-2604-x64-16x",
+      "label": "warp-ubuntu-2604-x64-16x",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 64,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-2604-x64-32x",
+      "label": "warp-ubuntu-2604-x64-32x",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 32,
+      "ram_gb": 128,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-2204-x64-2x",
+      "label": "warp-ubuntu-2204-x64-2x",
       "os": "linux",
       "arch": "x64",
       "image": "ubuntu22",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          32
-        ]
-      },
-      "ram_gb_per_cpu": 4,
+      "cpu": 2,
+      "ram_gb": 8,
       "disk_gb": 150,
       "source": "runners",
       "from": "2026-12-18"
     },
     {
-      "id": "warp-ubuntu-latest-arm64",
-      "label": "warp-ubuntu-latest-arm64-{cpu}x",
+      "id": "warp-ubuntu-2204-x64-4x",
+      "label": "warp-ubuntu-2204-x64-4x",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 16,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-2204-x64-8x",
+      "label": "warp-ubuntu-2204-x64-8x",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 32,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-2204-x64-16x",
+      "label": "warp-ubuntu-2204-x64-16x",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 64,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-2204-x64-32x",
+      "label": "warp-ubuntu-2204-x64-32x",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 32,
+      "ram_gb": 128,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-latest-arm64-2x",
+      "label": "warp-ubuntu-latest-arm64-2x",
       "os": "linux",
       "arch": "arm64",
       "image": "ubuntu24",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          32
-        ]
-      },
-      "ram_gb_per_cpu": 4,
+      "cpu": 2,
+      "ram_gb": 8,
       "disk_gb": 150,
       "source": "runners",
       "from": "2026-12-18"
     },
     {
-      "id": "warp-ubuntu-2604-arm64",
-      "label": "warp-ubuntu-2604-arm64-{cpu}x",
+      "id": "warp-ubuntu-latest-arm64-4x",
+      "label": "warp-ubuntu-latest-arm64-4x",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-latest-arm64-8x",
+      "label": "warp-ubuntu-latest-arm64-8x",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-latest-arm64-16x",
+      "label": "warp-ubuntu-latest-arm64-16x",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-latest-arm64-32x",
+      "label": "warp-ubuntu-latest-arm64-32x",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 128,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-2604-arm64-2x",
+      "label": "warp-ubuntu-2604-arm64-2x",
       "os": "linux",
       "arch": "arm64",
       "image": "ubuntu26",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          32
-        ]
-      },
-      "ram_gb_per_cpu": 4,
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-2604-arm64-4x",
+      "label": "warp-ubuntu-2604-arm64-4x",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-2604-arm64-8x",
+      "label": "warp-ubuntu-2604-arm64-8x",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 32,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-2604-arm64-16x",
+      "label": "warp-ubuntu-2604-arm64-16x",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 64,
+      "disk_gb": 150,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-ubuntu-2604-arm64-32x",
+      "label": "warp-ubuntu-2604-arm64-32x",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 32,
+      "ram_gb": 128,
       "disk_gb": 150,
       "source": "runners",
       "from": "2026-12-18"
@@ -139,7 +342,8 @@
       ],
       "notes": "xfast: bare metal, more CPUs than its label's size.",
       "source": "runners",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "by_label_only": true
     },
     {
       "id": "warp-ubuntu-latest-x64-4x-xfast",
@@ -155,7 +359,8 @@
       ],
       "notes": "xfast: bare metal, more CPUs than its label's size.",
       "source": "runners",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "by_label_only": true
     },
     {
       "id": "warp-ubuntu-latest-x64-8x-xfast",
@@ -171,7 +376,8 @@
       ],
       "notes": "xfast: bare metal, more CPUs than its label's size.",
       "source": "runners",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "by_label_only": true
     },
     {
       "id": "warp-ubuntu-latest-x64-16x-xfast",
@@ -187,7 +393,8 @@
       ],
       "notes": "xfast: bare metal, more CPUs than its label's size.",
       "source": "runners",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "by_label_only": true
     },
     {
       "id": "warp-ubuntu-2604-x64-2x-xfast",
@@ -200,7 +407,8 @@
       "disk_gb": 256,
       "notes": "xfast: bare metal, more CPUs than its label's size.",
       "source": "runners",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "by_label_only": true
     },
     {
       "id": "warp-ubuntu-2604-x64-4x-xfast",
@@ -213,7 +421,8 @@
       "disk_gb": 256,
       "notes": "xfast: bare metal, more CPUs than its label's size.",
       "source": "runners",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "by_label_only": true
     },
     {
       "id": "warp-ubuntu-2604-x64-8x-xfast",
@@ -226,7 +435,8 @@
       "disk_gb": 256,
       "notes": "xfast: bare metal, more CPUs than its label's size.",
       "source": "runners",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "by_label_only": true
     },
     {
       "id": "warp-ubuntu-2604-x64-16x-xfast",
@@ -239,7 +449,8 @@
       "disk_gb": 256,
       "notes": "xfast: bare metal, more CPUs than its label's size.",
       "source": "runners",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "by_label_only": true
     },
     {
       "id": "warp-ubuntu-2204-x64-2x-xfast",
@@ -252,7 +463,8 @@
       "disk_gb": 256,
       "notes": "xfast: bare metal, more CPUs than its label's size.",
       "source": "runners",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "by_label_only": true
     },
     {
       "id": "warp-ubuntu-2204-x64-4x-xfast",
@@ -265,7 +477,8 @@
       "disk_gb": 256,
       "notes": "xfast: bare metal, more CPUs than its label's size.",
       "source": "runners",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "by_label_only": true
     },
     {
       "id": "warp-ubuntu-2204-x64-8x-xfast",
@@ -278,7 +491,8 @@
       "disk_gb": 256,
       "notes": "xfast: bare metal, more CPUs than its label's size.",
       "source": "runners",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "by_label_only": true
     },
     {
       "id": "warp-ubuntu-2204-x64-16x-xfast",
@@ -291,7 +505,8 @@
       "disk_gb": 256,
       "notes": "xfast: bare metal, more CPUs than its label's size.",
       "source": "runners",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "by_label_only": true
     },
     {
       "id": "warp-ubuntu-2604-arm64-6x-xfast",
@@ -304,7 +519,8 @@
       "disk_gb": 150,
       "notes": "Linux on Apple silicon.",
       "source": "runners",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "by_label_only": true
     },
     {
       "id": "warp-ubuntu-2604-arm64-12x-xfast",
@@ -317,59 +533,141 @@
       "disk_gb": 300,
       "notes": "Linux on Apple silicon.",
       "source": "runners",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "by_label_only": true
     },
     {
-      "id": "warp-windows-latest-x64",
-      "label": "warp-windows-latest-x64-{cpu}x",
+      "id": "warp-windows-latest-x64-4x",
+      "label": "warp-windows-latest-x64-4x",
       "os": "windows",
       "arch": "x64",
-      "cpu": {
-        "choices": [
-          4,
-          8,
-          16,
-          32
-        ]
-      },
-      "ram_gb_per_cpu": 4,
+      "cpu": 4,
+      "ram_gb": 16,
       "disk_gb": 256,
       "notes": "Windows Server 2022.",
       "source": "runners",
       "from": "2026-12-18"
     },
     {
-      "id": "warp-windows-2025-x64",
-      "label": "warp-windows-2025-x64-{cpu}x",
+      "id": "warp-windows-latest-x64-8x",
+      "label": "warp-windows-latest-x64-8x",
       "os": "windows",
       "arch": "x64",
-      "cpu": {
-        "choices": [
-          4,
-          8,
-          16,
-          32
-        ]
-      },
-      "ram_gb_per_cpu": 4,
+      "cpu": 8,
+      "ram_gb": 32,
+      "disk_gb": 256,
+      "notes": "Windows Server 2022.",
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-windows-latest-x64-16x",
+      "label": "warp-windows-latest-x64-16x",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 16,
+      "ram_gb": 64,
+      "disk_gb": 256,
+      "notes": "Windows Server 2022.",
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-windows-latest-x64-32x",
+      "label": "warp-windows-latest-x64-32x",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 32,
+      "ram_gb": 128,
+      "disk_gb": 256,
+      "notes": "Windows Server 2022.",
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-windows-2025-x64-4x",
+      "label": "warp-windows-2025-x64-4x",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 16,
       "disk_gb": 256,
       "source": "runners",
       "from": "2026-12-18"
     },
     {
-      "id": "warp-windows-2025-vs2026-x64",
-      "label": "warp-windows-2025-vs2026-x64-{cpu}x",
+      "id": "warp-windows-2025-x64-8x",
+      "label": "warp-windows-2025-x64-8x",
       "os": "windows",
       "arch": "x64",
-      "cpu": {
-        "choices": [
-          4,
-          8,
-          16,
-          32
-        ]
-      },
-      "ram_gb_per_cpu": 4,
+      "cpu": 8,
+      "ram_gb": 32,
+      "disk_gb": 256,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-windows-2025-x64-16x",
+      "label": "warp-windows-2025-x64-16x",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 16,
+      "ram_gb": 64,
+      "disk_gb": 256,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-windows-2025-x64-32x",
+      "label": "warp-windows-2025-x64-32x",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 32,
+      "ram_gb": 128,
+      "disk_gb": 256,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-windows-2025-vs2026-x64-4x",
+      "label": "warp-windows-2025-vs2026-x64-4x",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 4,
+      "ram_gb": 16,
+      "disk_gb": 256,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-windows-2025-vs2026-x64-8x",
+      "label": "warp-windows-2025-vs2026-x64-8x",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 8,
+      "ram_gb": 32,
+      "disk_gb": 256,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-windows-2025-vs2026-x64-16x",
+      "label": "warp-windows-2025-vs2026-x64-16x",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 16,
+      "ram_gb": 64,
+      "disk_gb": 256,
+      "source": "runners",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "warp-windows-2025-vs2026-x64-32x",
+      "label": "warp-windows-2025-vs2026-x64-32x",
+      "os": "windows",
+      "arch": "x64",
+      "cpu": 32,
+      "ram_gb": 128,
       "disk_gb": 256,
       "source": "runners",
       "from": "2026-12-18"
@@ -464,6 +762,32 @@
       },
       "source": "runners",
       "from": "2026-12-18"
+    }
+  ],
+  "fees": [
+    {
+      "fee": "addon",
+      "name": "SAML SSO",
+      "amount": "250",
+      "per": "month",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "addon",
+      "name": "Data residency",
+      "amount": "250",
+      "per": "month",
+      "from": "2026-12-18",
+      "source": "pricing"
+    },
+    {
+      "fee": "addon",
+      "name": "Audit logs",
+      "amount": "400",
+      "per": "month",
+      "from": "2026-12-18",
+      "source": "pricing"
     }
   ],
   "prices": [
@@ -1020,30 +1344,12 @@
       "notes": "With a promotion code (START50 on its start page; others on campaign pages), entered under Settings > Billing; not with AWS Marketplace billing. No credit card needed to sign up."
     }
   ],
-  "fees": [
+  "limits": [
     {
-      "fee": "addon",
-      "name": "SAML SSO",
-      "amount": "250",
-      "per": "month",
-      "from": "2026-12-18",
-      "source": "pricing"
-    },
-    {
-      "fee": "addon",
-      "name": "Data residency",
-      "amount": "250",
-      "per": "month",
-      "from": "2026-12-18",
-      "source": "pricing"
-    },
-    {
-      "fee": "addon",
-      "name": "Audit logs",
-      "amount": "400",
-      "per": "month",
-      "from": "2026-12-18",
-      "source": "pricing"
+      "longest_job_minutes": 360,
+      "from": "2026-12-22",
+      "source": "quick-start",
+      "notes": "Its pages give no longest job: GitHub's 6 hours. Organizations only; a new workspace may be reviewed before its first job."
     }
   ]
 }

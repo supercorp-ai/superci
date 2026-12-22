@@ -4,15 +4,14 @@
   "name": "Ubicloud",
   "type": "runner-service",
   "website": "https://www.ubicloud.com",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "ubicloud-managed-runners",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-budget",
   "sources": {
     "pricing": {
       "url": "https://www.ubicloud.com/docs/about/pricing",
-      "read_on": "2026-12-18",
-      "quote": "Every account gets a $2.5/month credit that's equivalent to 1,250 minutes of Ubicloud runner time; 30 GB of free cache storage per repository, rising to 100 GB per repository when premium runners are enabled; $1.00 per 25 GB/month per repository"
+      "read_on": "2026-12-22",
+      "quote": "Every account gets a $2.5/month credit that's equivalent to 1,250 minutes of Ubicloud runner time. … We calculate resource consumption at per minute granularity and bill monthly."
     },
     "runner-types": {
       "url": "https://www.ubicloud.com/docs/github-actions-integration/runner-types",
@@ -21,180 +20,536 @@
     "labels": {
       "url": "https://github.com/ubicloud/ubicloud/blob/main/config/github_runner_labels.yml",
       "read_on": "2026-12-18"
+    },
+    "quickstart": {
+      "url": "https://www.ubicloud.com/docs/github-actions-integration/quickstart.md",
+      "read_on": "2026-12-22",
+      "quote": "Ubicloud requires an active, valid credit card on file before you can create resources."
     }
   },
   "offerings": [
     {
-      "id": "ubicloud-standard",
-      "label": "ubicloud-standard-{cpu}",
+      "id": "ubicloud-standard-2",
+      "label": "ubicloud-standard-2",
       "os": "linux",
       "arch": "x64",
       "image": "ubuntu24",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          30
-        ]
-      },
-      "ram_gb_per_cpu": 4,
+      "cpu": 2,
+      "ram_gb": 8,
       "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
       "source": "runner-types",
       "from": "2026-12-18"
     },
     {
-      "id": "ubicloud-standard-ubuntu-2604",
-      "label": "ubicloud-standard-{cpu}-ubuntu-2604",
-      "os": "linux",
-      "arch": "x64",
-      "image": "ubuntu26",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          30
-        ]
-      },
-      "ram_gb_per_cpu": 4,
-      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
-      "source": "labels",
-      "from": "2026-12-18"
-    },
-    {
-      "id": "ubicloud-standard-ubuntu-2204",
-      "label": "ubicloud-standard-{cpu}-ubuntu-2204",
-      "os": "linux",
-      "arch": "x64",
-      "image": "ubuntu22",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          30
-        ]
-      },
-      "ram_gb_per_cpu": 4,
-      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
-      "source": "labels",
-      "from": "2026-12-18"
-    },
-    {
-      "id": "ubicloud-premium",
-      "label": "ubicloud-premium-{cpu}",
+      "id": "ubicloud-standard-4",
+      "label": "ubicloud-standard-4",
       "os": "linux",
       "arch": "x64",
       "image": "ubuntu24",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          30
-        ]
-      },
-      "ram_gb_per_cpu": 4,
-      "source": "labels",
-      "from": "2026-12-18"
-    },
-    {
-      "id": "ubicloud-premium-ubuntu-2604",
-      "label": "ubicloud-premium-{cpu}-ubuntu-2604",
-      "os": "linux",
-      "arch": "x64",
-      "image": "ubuntu26",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          30
-        ]
-      },
-      "ram_gb_per_cpu": 4,
-      "source": "labels",
-      "from": "2026-12-18"
-    },
-    {
-      "id": "ubicloud-premium-ubuntu-2204",
-      "label": "ubicloud-premium-{cpu}-ubuntu-2204",
-      "os": "linux",
-      "arch": "x64",
-      "image": "ubuntu22",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          30
-        ]
-      },
-      "ram_gb_per_cpu": 4,
-      "source": "labels",
-      "from": "2026-12-18"
-    },
-    {
-      "id": "ubicloud-standard-arm",
-      "label": "ubicloud-standard-{cpu}-arm",
-      "os": "linux",
-      "arch": "arm64",
-      "image": "ubuntu24",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          30
-        ]
-      },
-      "ram_gb_per_cpu": 3,
+      "cpu": 4,
+      "ram_gb": 16,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
       "source": "runner-types",
       "from": "2026-12-18"
     },
     {
-      "id": "ubicloud-standard-arm-ubuntu-2604",
-      "label": "ubicloud-standard-{cpu}-arm-ubuntu-2604",
+      "id": "ubicloud-standard-8",
+      "label": "ubicloud-standard-8",
       "os": "linux",
-      "arch": "arm64",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-16",
+      "label": "ubicloud-standard-16",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-30",
+      "label": "ubicloud-standard-30",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 30,
+      "ram_gb": 120,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-2-ubuntu-2604",
+      "label": "ubicloud-standard-2-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
       "image": "ubuntu26",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          30
-        ]
-      },
-      "ram_gb_per_cpu": 3,
+      "cpu": 2,
+      "ram_gb": 8,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
       "source": "labels",
       "from": "2026-12-18"
     },
     {
-      "id": "ubicloud-standard-arm-ubuntu-2204",
-      "label": "ubicloud-standard-{cpu}-arm-ubuntu-2204",
+      "id": "ubicloud-standard-4-ubuntu-2604",
+      "label": "ubicloud-standard-4-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-8-ubuntu-2604",
+      "label": "ubicloud-standard-8-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 32,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-16-ubuntu-2604",
+      "label": "ubicloud-standard-16-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 64,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-30-ubuntu-2604",
+      "label": "ubicloud-standard-30-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 30,
+      "ram_gb": 120,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-2-ubuntu-2204",
+      "label": "ubicloud-standard-2-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 2,
+      "ram_gb": 8,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-4-ubuntu-2204",
+      "label": "ubicloud-standard-4-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 16,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-8-ubuntu-2204",
+      "label": "ubicloud-standard-8-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 32,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-16-ubuntu-2204",
+      "label": "ubicloud-standard-16-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 64,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-30-ubuntu-2204",
+      "label": "ubicloud-standard-30-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 30,
+      "ram_gb": 120,
+      "notes": "Premium runners are on by default (account settings turn them off), so a job may run, and be billed, as premium; it falls back to standard when premium is full.",
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-premium-2",
+      "label": "ubicloud-premium-2",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-premium-4",
+      "label": "ubicloud-premium-4",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-premium-8",
+      "label": "ubicloud-premium-8",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-premium-16",
+      "label": "ubicloud-premium-16",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-premium-30",
+      "label": "ubicloud-premium-30",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 30,
+      "ram_gb": 120,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-premium-2-ubuntu-2604",
+      "label": "ubicloud-premium-2-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-premium-4-ubuntu-2604",
+      "label": "ubicloud-premium-4-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-premium-8-ubuntu-2604",
+      "label": "ubicloud-premium-8-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-premium-16-ubuntu-2604",
+      "label": "ubicloud-premium-16-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 64,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-premium-30-ubuntu-2604",
+      "label": "ubicloud-premium-30-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 30,
+      "ram_gb": 120,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-premium-2-ubuntu-2204",
+      "label": "ubicloud-premium-2-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 2,
+      "ram_gb": 8,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-premium-4-ubuntu-2204",
+      "label": "ubicloud-premium-4-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 16,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-premium-8-ubuntu-2204",
+      "label": "ubicloud-premium-8-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 32,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-premium-16-ubuntu-2204",
+      "label": "ubicloud-premium-16-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 64,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-premium-30-ubuntu-2204",
+      "label": "ubicloud-premium-30-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 30,
+      "ram_gb": 120,
+      "source": "labels",
+      "from": "2026-12-18",
+      "by_label_only": true
+    },
+    {
+      "id": "ubicloud-standard-2-arm",
+      "label": "ubicloud-standard-2-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 6,
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-4-arm",
+      "label": "ubicloud-standard-4-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 12,
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-8-arm",
+      "label": "ubicloud-standard-8-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 24,
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-16-arm",
+      "label": "ubicloud-standard-16-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 48,
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-30-arm",
+      "label": "ubicloud-standard-30-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 30,
+      "ram_gb": 90,
+      "source": "runner-types",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-2-arm-ubuntu-2604",
+      "label": "ubicloud-standard-2-arm-ubuntu-2604",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 6,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-4-arm-ubuntu-2604",
+      "label": "ubicloud-standard-4-arm-ubuntu-2604",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 12,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-8-arm-ubuntu-2604",
+      "label": "ubicloud-standard-8-arm-ubuntu-2604",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 24,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-16-arm-ubuntu-2604",
+      "label": "ubicloud-standard-16-arm-ubuntu-2604",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 48,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-30-arm-ubuntu-2604",
+      "label": "ubicloud-standard-30-arm-ubuntu-2604",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 30,
+      "ram_gb": 90,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-2-arm-ubuntu-2204",
+      "label": "ubicloud-standard-2-arm-ubuntu-2204",
       "os": "linux",
       "arch": "arm64",
       "image": "ubuntu22",
-      "cpu": {
-        "choices": [
-          2,
-          4,
-          8,
-          16,
-          30
-        ]
-      },
-      "ram_gb_per_cpu": 3,
+      "cpu": 2,
+      "ram_gb": 6,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-4-arm-ubuntu-2204",
+      "label": "ubicloud-standard-4-arm-ubuntu-2204",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 12,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-8-arm-ubuntu-2204",
+      "label": "ubicloud-standard-8-arm-ubuntu-2204",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 24,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-16-arm-ubuntu-2204",
+      "label": "ubicloud-standard-16-arm-ubuntu-2204",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 48,
+      "source": "labels",
+      "from": "2026-12-18"
+    },
+    {
+      "id": "ubicloud-standard-30-arm-ubuntu-2204",
+      "label": "ubicloud-standard-30-arm-ubuntu-2204",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu22",
+      "cpu": 30,
+      "ram_gb": 90,
       "source": "labels",
       "from": "2026-12-18"
     }
@@ -262,8 +617,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium",
-        "cpu": 2
+        "offering": "ubicloud-premium-2"
       },
       "meter": "machine",
       "per": "minute",
@@ -273,8 +627,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium",
-        "cpu": 4
+        "offering": "ubicloud-premium-4"
       },
       "meter": "machine",
       "per": "minute",
@@ -284,8 +637,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium",
-        "cpu": 8
+        "offering": "ubicloud-premium-8"
       },
       "meter": "machine",
       "per": "minute",
@@ -295,8 +647,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium",
-        "cpu": 16
+        "offering": "ubicloud-premium-16"
       },
       "meter": "machine",
       "per": "minute",
@@ -306,8 +657,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium",
-        "cpu": 30
+        "offering": "ubicloud-premium-30"
       },
       "meter": "machine",
       "per": "minute",
@@ -317,8 +667,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium-ubuntu-2604",
-        "cpu": 2
+        "offering": "ubicloud-premium-2-ubuntu-2604"
       },
       "meter": "machine",
       "per": "minute",
@@ -328,8 +677,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium-ubuntu-2604",
-        "cpu": 4
+        "offering": "ubicloud-premium-4-ubuntu-2604"
       },
       "meter": "machine",
       "per": "minute",
@@ -339,8 +687,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium-ubuntu-2604",
-        "cpu": 8
+        "offering": "ubicloud-premium-8-ubuntu-2604"
       },
       "meter": "machine",
       "per": "minute",
@@ -350,8 +697,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium-ubuntu-2604",
-        "cpu": 16
+        "offering": "ubicloud-premium-16-ubuntu-2604"
       },
       "meter": "machine",
       "per": "minute",
@@ -361,8 +707,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium-ubuntu-2604",
-        "cpu": 30
+        "offering": "ubicloud-premium-30-ubuntu-2604"
       },
       "meter": "machine",
       "per": "minute",
@@ -372,8 +717,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium-ubuntu-2204",
-        "cpu": 2
+        "offering": "ubicloud-premium-2-ubuntu-2204"
       },
       "meter": "machine",
       "per": "minute",
@@ -383,8 +727,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium-ubuntu-2204",
-        "cpu": 4
+        "offering": "ubicloud-premium-4-ubuntu-2204"
       },
       "meter": "machine",
       "per": "minute",
@@ -394,8 +737,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium-ubuntu-2204",
-        "cpu": 8
+        "offering": "ubicloud-premium-8-ubuntu-2204"
       },
       "meter": "machine",
       "per": "minute",
@@ -405,8 +747,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium-ubuntu-2204",
-        "cpu": 16
+        "offering": "ubicloud-premium-16-ubuntu-2204"
       },
       "meter": "machine",
       "per": "minute",
@@ -416,8 +757,7 @@
     },
     {
       "where": {
-        "offering": "ubicloud-premium-ubuntu-2204",
-        "cpu": 30
+        "offering": "ubicloud-premium-30-ubuntu-2204"
       },
       "meter": "machine",
       "per": "minute",
@@ -515,7 +855,10 @@
       "per": "account",
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Its page says both: a $2.5/month credit, \"equivalent to 1,250 minutes of Ubicloud runner time\", and \"1,250 free runner minutes each month\"."
+      "notes": "Its page says both: a $2.5/month credit, \"equivalent to 1,250 minutes of Ubicloud runner time\", and \"1,250 free runner minutes each month\".",
+      "requires": [
+        "card"
+      ]
     },
     {
       "kind": "included",
@@ -549,9 +892,21 @@
         "storage": "cache"
       },
       "offerings": [
-        "ubicloud-premium",
-        "ubicloud-premium-ubuntu-2604",
-        "ubicloud-premium-ubuntu-2204"
+        "ubicloud-premium-2",
+        "ubicloud-premium-4",
+        "ubicloud-premium-8",
+        "ubicloud-premium-16",
+        "ubicloud-premium-30",
+        "ubicloud-premium-2-ubuntu-2604",
+        "ubicloud-premium-4-ubuntu-2604",
+        "ubicloud-premium-8-ubuntu-2604",
+        "ubicloud-premium-16-ubuntu-2604",
+        "ubicloud-premium-30-ubuntu-2604",
+        "ubicloud-premium-2-ubuntu-2204",
+        "ubicloud-premium-4-ubuntu-2204",
+        "ubicloud-premium-8-ubuntu-2204",
+        "ubicloud-premium-16-ubuntu-2204",
+        "ubicloud-premium-30-ubuntu-2204"
       ],
       "from": "2026-12-18",
       "source": "pricing",
@@ -559,6 +914,12 @@
     }
   ],
   "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-22",
+      "source": "quickstart",
+      "notes": "Its pages give no longest job: GitHub's 6 hours."
+    },
     {
       "where": {
         "accounts_from": "2026-11-25"

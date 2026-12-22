@@ -4,15 +4,19 @@
   "name": "Jog",
   "type": "runner-service",
   "website": "https://usejog.com",
-  "status": "coming",
-  "coming": {
-    "runners": "Jobs sent to it by its labels."
-  },
+  "github_app": "jog-ci",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
   "sources": {
     "pricing": {
       "url": "https://usejog.com/docs/pricing/",
-      "read_on": "2026-12-18",
-      "quote": "jog 2 vCPU 8 GB $0.0012 a minute up to jog-32vcpu $0.0176; Jog Max at twice Jog's price; 5,000 free minutes a month while you have credits; billed by the second; cache $0.04 per GB-month above 100 GB"
+      "read_on": "2026-12-22",
+      "quote": "5,000 free minutes a month while you have credits, used first (2 vCPU; 4 vCPU 2×, 8 4×, 16 8×, 32 16×). … $0.04 per GB-month above 100 GB"
+    },
+    "runners": {
+      "url": "https://usejog.com/docs/runners/",
+      "read_on": "2026-12-22",
+      "quote": "Jog runs Ubuntu 24.04 … We bill by the second, with no minimum per job."
     }
   },
   "offerings": [
@@ -26,7 +30,10 @@
       "ram_gb": 8,
       "units_per_minute": 1.0,
       "source": "pricing",
-      "from": "2026-12-18"
+      "from": "2026-12-18",
+      "aliases": [
+        "jog-2vcpu"
+      ]
     },
     {
       "id": "jog-max",
@@ -39,7 +46,11 @@
       "units_per_minute": 2.0,
       "source": "pricing",
       "from": "2026-12-18",
-      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes."
+      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes.",
+      "by_label_only": true,
+      "aliases": [
+        "jog-max-2vcpu"
+      ]
     },
     {
       "id": "jog-4vcpu",
@@ -64,7 +75,8 @@
       "units_per_minute": 4.0,
       "source": "pricing",
       "from": "2026-12-18",
-      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes."
+      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes.",
+      "by_label_only": true
     },
     {
       "id": "jog-8vcpu",
@@ -89,7 +101,8 @@
       "units_per_minute": 8.0,
       "source": "pricing",
       "from": "2026-12-18",
-      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes."
+      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes.",
+      "by_label_only": true
     },
     {
       "id": "jog-16vcpu",
@@ -114,7 +127,8 @@
       "units_per_minute": 16.0,
       "source": "pricing",
       "from": "2026-12-18",
-      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes."
+      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes.",
+      "by_label_only": true
     },
     {
       "id": "jog-32vcpu",
@@ -139,7 +153,8 @@
       "units_per_minute": 32.0,
       "source": "pricing",
       "from": "2026-12-18",
-      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes."
+      "notes": "Jog Max: AMD Zen 5; twice Jog's price and twice its size's free minutes.",
+      "by_label_only": true
     }
   ],
   "prices": [
@@ -313,6 +328,14 @@
       "from": "2026-12-18",
       "source": "pricing",
       "notes": "100 GB of cache per organization, shared across repositories."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-22",
+      "source": "runners",
+      "notes": "Its pages give no longest job: GitHub's 6 hours. A new account may wait on a list; public repositories have rules of their own."
     }
   ],
   "packs": [

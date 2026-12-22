@@ -16,10 +16,36 @@
     },
     "ci": {
       "url": "https://lizard.build/ci",
-      "read_on": "2026-12-18",
+      "read_on": "2026-12-22",
       "quote": "Linux x64 on Ubuntu 24.04, in four sizes: 2, 4, 8 and 16 vCPU; billed by the second, at Sandbox prices; up to 10 GB per repository of cache"
     }
   },
+  "offerings": [
+    {
+      "id": "lizard-medium-ubuntu-2404",
+      "label": "lizard-medium-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 8,
+      "from": "2026-12-22",
+      "source": "ci"
+    },
+    {
+      "id": "lizard-big-ubuntu-2404",
+      "label": "lizard-big-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 32,
+      "from": "2026-12-22",
+      "source": "ci",
+      "by_label_only": true,
+      "notes": "Paid plans only."
+    }
+  ],
   "plans": [
     {
       "id": "pro",
