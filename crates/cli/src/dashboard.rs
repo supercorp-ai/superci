@@ -5474,7 +5474,7 @@ mark();load()})();</script>"#;
         let then = |n: u8, title: &str, text: &str| format!(r#"<div class="then-step"><div class="num">{n}</div><div><h3>{title}</h3><p>{text}</p></div></div>"#);
         let steps = format!(r#"{}<div class="then">{}{}{}</div>"#, setup_step(1, "", String::new(), first),
             then(2, "Connect GitHub or GitLab", "Where your jobs come from."),
-            then(3, "Add runners", "Where they run: AWS, Cloudflare, Modal."),
+            then(3, "Add runners", "Where they run: one or more providers."),
             then(4, "Change one line", "<code>runs-on: superci</code> in a workflow."));
         format!(r#"<section class="card" id="setup"><div class="card-head"><h2>Set up</h2>{}</div><div class="steps">{steps}</div></section>"#, pill("open", "4 steps"))
     }
@@ -5529,17 +5529,19 @@ mark();load()})();</script>"#;
         };
 
         // 3. Runners.
-        let logos = format!(r#"<span class="logos">{}{}{}</span>"#, logo("cloudflare", 22), logo("aws", 22), logo("modal", 22));
         let runners = if v.runners {
             step(3, "done", format!("<h3>Runners {}</h3>", pill("good", "added")), format!("<p>{}</p>", esc(&v.order().iter().filter(|p| !p.off).map(|p| pool_text(v, p).1).collect::<Vec<_>>().join(", "))))
         } else {
-            step(3, "", format!("<h3>Add runners {logos}</h3>"), r#"<p>Where jobs run: containers in Cloudflare, spot machines in AWS, sandboxes in Modal. Add one or more; the control plane decides per job.</p><div class="do"><a class="button primary" href="/?p=providers">Add runners</a></div>"#.to_string())
+            step(3, "", "<h3>Add runners</h3>".into(), format!(r#"<p>Where jobs run. Add one or more providers; the control plane picks per job.</p>{}<div class="do"><a class="button primary" href="/?p=providers">Add runners</a></div>"#, runner_kinds()))
         };
         // 4. The one line a workflow needs, on Workflows.
         let label = esc(&v.label());
         // (Locked: once the steps before it are done the card is gone, and Overview's jobs card says the line.)
-        let line = if default_route_services(v).is_empty() { format!("Set <code>runs-on: {label}</code> in a workflow; nothing else changes.") } else { format!(r#"Add a route job to a workflow ({}): <a href="/?p=workflows">Workflows</a> has it."#, route_why(v)) };
-        let workflow = step(4, "locked", "<h3>Use it in a workflow</h3>".into(), format!("<p>{line}</p>{}", locked("GitHub or GitLab, and runners")));
+        let line = if default_route_services(v).is_empty() {
+            format!(r#"<p>One line in each job; its steps stay as they are.</p><pre class="snippet diff"><span class="del">- runs-on: ubuntu-latest</span>
+<span class="add">+ runs-on: {label}</span></pre>"#)
+        } else { format!(r#"<p>Add a route job to a workflow ({}): <a href="/?p=workflows">Workflows</a> has it.</p>"#, route_why(v)) };
+        let workflow = step(4, "locked", "<h3>Use it in a workflow</h3>".into(), format!("{line}{}", locked("GitHub or GitLab, and runners")));
         let waiting = v.github && !v.installed;
         (format!(r#"<section class="card" id="setup"><div class="card-head"><h2>Set up</h2>{}</div><div class="steps">{plane}{github}{runners}{workflow}</div></section>"#, pill("open", "4 steps")), waiting)
     }
@@ -5551,8 +5553,8 @@ mark();load()})();</script>"#;
                 empty_state(&icon("runners"), "No runners yet", "Runners connect to a control plane. Set one up first, then add runners here.", r#"<a class="button primary" href="/?p=plane">Set up a control plane</a>"#))
         };
         let body = if v.order().is_empty() {
-            format!(r#"<section class="card">{}</section>"#, empty_state(&icon("runners"), "No runners yet", "Add containers in Cloudflare, spot machines in AWS or sandboxes in Modal. The control plane picks where each job runs.",
-                &format!(r#"<span class="logos">{}{}{}</span><a class="button primary" href="/?p=providers">Add runners</a>"#, logo("cloudflare", 30), logo("aws", 30), logo("modal", 30))))
+            format!(r#"<section class="card">{}</section>"#, empty_state(&icon("runners"), "No runners yet", "Add one or more providers. The control plane picks where each job runs.",
+                &format!(r#"{}<a class="button primary" href="/?p=providers">Add runners</a>"#, runner_kinds())))
         } else {
             let pools = |as_queue| pools_card(v, &self.quotas, self.aws_look(), as_queue);
             queue_cards(v, pools)
@@ -8124,6 +8126,16 @@ fn setup_step(n: u8, state: &str, title: String, body: String) -> String {
 
 /// What a step of Set up waits for.
 fn setup_locked(what: &str) -> String { format!(r#"<div class="locked-note">{}Needs {what} first</div>"#, icon("lock")) }
+
+/// A few providers' logos in a row, and how many more there are: every provider a job can run on, one kind.
+fn runner_kinds() -> String {
+    const SHOWN: [&str; 7] = ["aws", "cloudflare", "modal", "github", "blacksmith", "namespace", "computers"];
+    // (AWS, Cloudflare and Modal, the runner services, your own computers.)
+    let all = 3 + superci_core::vendors::VENDORS.len() + 1;
+    let more = all.saturating_sub(SHOWN.len());
+    let more = if more > 0 { format!(r#"<span class="more">+{more} more</span>"#) } else { String::new() };
+    format!(r#"<div class="kinds"><span class="logos">{}</span>{more}</div>"#, SHOWN.iter().map(|p| logo(p, 24)).collect::<String>())
+}
 
 /// What is said of an image name the control plane does not have (`superci runner_images update`).
 pub fn no_image(name: &str) -> String { format!("There is no image {name} here (`superci runner_images list`). `superci runner_images create {name} --reference=REGISTRY/IMAGE:TAG` adds it.") }
