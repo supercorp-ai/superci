@@ -3774,9 +3774,11 @@ fn signing_out_of_cloudflare_alone_ends_its_sign_in_and_keeps_aws() {
     let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     kept["cloudflare"] = serde_json::json!({ "access": "example-access_token-1", "expires_at_ms": 4102444800000u64, "refresh": "example-refresh_token-2" });
     std::fs::write(&file, kept.to_string()).unwrap();
+    // (Cloudflare ends it, as its revoke answers: 200 with no body.)
+    served.aws.fail("oauth2/revoke", 200, "", Some(1));
     let said = |args: &[&str]| { let o = superci(&home, args); (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))) };
     let (ok, text) = said(&["logout", "cloudflare"]);
-    assert!(ok && text.contains("Signed out of Cloudflare here") && text.contains("Still signed in: AWS account 111111111111."), "{text}");
+    assert!(ok && text.contains("Signed out of Cloudflare here, and Cloudflare ended SuperCI's sign-in.") && text.contains("Still signed in: AWS account 111111111111."), "{text}");
     let now: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert!(now["cloudflare"].is_null() && now["aws"]["account_id"] == "111111111111", "{now}");
     assert!(served.aws.asked.lock().unwrap().iter().any(|a| a["url"].as_str().is_some_and(|u| u.contains("dash.cloudflare.com/oauth2/revoke"))), "Cloudflare asked to end it");
