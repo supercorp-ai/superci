@@ -1717,7 +1717,8 @@ fn with_no_control_plane_here_the_aws_account_in_hand_is_signed_out_of() {
     signs_in(&home, |k| { k.as_object_mut().unwrap().remove("plane"); });
     let (ok, text) = common::superci_in_time(&home, &["logout", "aws"], &[], 60);
     assert!(ok && text.contains("Signed out of AWS account 111111111111 here"), "{text}");
-    let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("workspaces/default/sign-ins.json")).unwrap()).unwrap();
-    assert!(kept["aws"].is_null(), "{kept}");
+    // (Nothing of AWS's is kept after: with no other sign-in, the workspace keeps no file of them at all.)
+    let (ok, text) = common::superci_in_time(&home, &["logout", "aws"], &[], 60);
+    assert!(!ok && text.contains("Not signed in to AWS on this machine."), "{text}");
     let _ = std::fs::remove_dir_all(&home);
 }
