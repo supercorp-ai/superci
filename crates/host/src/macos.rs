@@ -306,7 +306,8 @@ mkdir /Volumes/superci-setup
 mount_virtiofs -r superci-setup /Volumes/superci-setup
 (cd /Volumes/superci-setup && /bin/bash -e ./setup.sh </dev/null) >"$log" 2>&1
 umount /Volumes/superci-setup
-if [ -d /Volumes/superci-setup ]; then rmdir /Volumes/superci-setup; fi
+# macOS may remove the mount point asynchronously after umount.
+rmdir /Volumes/superci-setup 2>/dev/null || [ ! -e /Volumes/superci-setup ]
 rm -f "$log"
 trap - EXIT
 echo "Image setup complete"
@@ -887,7 +888,7 @@ mod tests {
             std::fs::write(dir.path().join("setup.sh"), body).unwrap();
             std::fs::write(dir.path().join("asset"), "installed\n").unwrap();
             // macOS can remove the mount point itself during unmount.
-            let stubs = "mkdir() { :; }; mount_virtiofs() { :; }; umount() { SETUP_DIR=$SETUP_DIR/gone; }; rmdir() { return 1; }";
+            let stubs = "mkdir() { :; }; mount_virtiofs() { :; }; umount() { :; }; rmdir() { SETUP_DIR=$SETUP_DIR/gone; return 1; }";
             let out = std::process::Command::new("/bin/bash").env("SETUP_DIR", dir.path()).env("TMPDIR", dir.path())
                 .args(["-euc", &format!("{stubs}; {{ {script} }} <<< ''")]).output().unwrap();
             assert_eq!(out.status.success(), ok, "{out:?}");
