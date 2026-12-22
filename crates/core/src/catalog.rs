@@ -584,6 +584,13 @@ mod tests {
         static UNITS: Provider = Provider { word: "units", prices: &[Price { meter: Meter::Unit, per: Per::Each, ..price(W, 10, 0, None) }], ..BARE };
         assert_eq!(UNITS.machine_usd(&ANY, 4, 0), 20);
         static NOTHING: Provider = Provider { word: "nothing", machines: &[Machine { sizes: Sizes::One, ..ANY }], ..BARE };
+        // (No machine named: a free amount for Linux x64 alone is still the provider's, whatever else it has; one with
+        // no Linux x64 machine has none.)
+        static MIXED: Provider = Provider { word: "mixed", machines: &[Machine { id: "mac", os: "macos", arch: "arm64", cpu: 1, ..M }, Machine { id: "arm", arch: "arm64", cpu: 1, ..M }, M],
+            free: &[FreeRow { free: Free::Minutes(3000), resets: Resets::Month, per: Holder::Account, offerings: &[], at: Where { os: Some("linux"), arch: Some("x64"), ..W }, from_ms: 0, until_ms: None, source: "s" }], ..BARE };
+        static MACS: Provider = Provider { word: "macs", machines: &[Machine { id: "mac", os: "macos", arch: "arm64", ..M }], ..MIXED };
+        assert_eq!((MIXED.free(&Ctx::default(), 0), MIXED.free_row(&Ctx::default(), 0).map(|r| r.free)), (Free::Minutes(3000), Some(Free::Minutes(3000))));
+        assert_eq!((MACS.free(&Ctx::default(), 0), MACS.free_row(&Ctx::default(), 0)), (Free::None, None));
         assert_eq!(NOTHING.sized_usd("linux", "x64", 2, 0), 0);
     }
 

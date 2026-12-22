@@ -8131,10 +8131,8 @@ fn setup_locked(what: &str) -> String { format!(r#"<div class="locked-note">{}Ne
 fn runner_kinds() -> String {
     const SHOWN: [&str; 7] = ["aws", "cloudflare", "modal", "github", "blacksmith", "namespace", "computers"];
     // (AWS, Cloudflare and Modal, the runner services, your own computers.)
-    let all = 3 + superci_core::vendors::VENDORS.len() + 1;
-    let more = all.saturating_sub(SHOWN.len());
-    let more = if more > 0 { format!(r#"<span class="more">+{more} more</span>"#) } else { String::new() };
-    format!(r#"<div class="kinds"><span class="logos">{}</span>{more}</div>"#, SHOWN.iter().map(|p| logo(p, 24)).collect::<String>())
+    let more = 3 + superci_core::vendors::VENDORS.len() + 1 - SHOWN.len();
+    format!(r#"<div class="kinds"><span class="logos">{}</span><span class="more">+{more} more</span></div>"#, SHOWN.iter().map(|p| logo(p, 24)).collect::<String>())
 }
 
 /// What is said of an image name the control plane does not have (`superci runner_images update`).
