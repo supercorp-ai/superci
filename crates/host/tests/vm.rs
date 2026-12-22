@@ -679,14 +679,16 @@ fn a_macs_x64_jobs_get_a_disk_of_their_own_with_its_twins_and_run_by_rosetta() {
     let disks: Vec<String> = std::fs::read_dir(folder.join("x64/disks")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.ends_with(".ext4")).collect();
     assert!(disks.len() == 1 && disks[0].ends_with(".systemd.ext4"), "{disks:?}");
     assert_eq!(line_with(&rx, "Job x", Duration::from_secs(30)), "Job x started.");
-    let console = || std::fs::read_to_string(folder.join("jobs/habc-x/console.log")).unwrap_or_default();
-    // (Not said in time: what the computer said since, and what its job left (its folder's files, or its kept log once
-    // it ended), so a VM that never started or ended at once says why.)
+    // (Its console in its folder while it runs; once it ended, as the computer kept it: a job of a few seconds may end,
+    // its folder taken away, between two looks.)
+    let console = || std::fs::read_to_string(folder.join("jobs/habc-x/console.log")).or_else(|_| std::fs::read_to_string(kept_log(&folder, "x"))).unwrap_or_default();
+    // (Not said in time: what the computer said since, and what its job's process and VM said, so a VM that never
+    // started or ended at once says why.)
     let left = || {
         let said: Vec<String> = rx.try_iter().collect();
         let job = folder.join("jobs/habc-x");
         let files = ["job.log", "cloud-hypervisor.log"].map(|f| format!("{f}: {}", std::fs::read_to_string(job.join(f)).unwrap_or_default()));
-        format!("console: {}\nthe computer said: {said:?}\n{}\nkept: {}", console(), files.join("\n"), std::fs::read_to_string(kept_log(&folder, "x")).unwrap_or_default())
+        format!("console: {}\nthe computer said: {said:?}\n{}", console(), files.join("\n"))
     };
     until(Duration::from_secs(180), "the x64 job did not say", || console().contains("natively="), left);
     assert!(["rosetta: registered", "rosetta in the root: registered", "twins: registered"].iter().all(|l| console().contains(l)), "{}", console());
