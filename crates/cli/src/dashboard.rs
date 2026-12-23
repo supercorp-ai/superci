@@ -9988,7 +9988,7 @@ fn list_tools(list: &str, filter: &str, fields: &[superci_core::filter::Field], 
     // (The period is its own switch: the box holds the rest, and keeps the period when applied or cleared.)
     let period = filter.split_whitespace().filter(|p| p.starts_with("created:")).collect::<Vec<_>>().join(" ");
     let typed = filter.split_whitespace().filter(|p| !p.starts_with("created:")).collect::<Vec<_>>().join(" ");
-    let period_kept = if period.is_empty() { String::new() } else { format!(r#" onsubmit="this.filter.value=(this.filter.value+' {}').trim()""#, esc(&period)) };
+    let period_kept = if period.is_empty() { String::new() } else { format!(r#" data-kept="{}" onsubmit="this.filter.value=(this.filter.value+' '+this.dataset.kept).trim()""#, esc(&period)) };
     let keys = fields.iter().map(|f| format!(r#"<span class="key-row"><code>{}</code><small>{}</small></span>"#, esc(&f.key()), esc(f.about))).collect::<String>();
     let syntax = format!(r#"<details class="menu lt-menu syntax"><summary class="button secondary sm{}">Filter syntax</summary><div class="menu-pop"><form method="get" action="/" class="lt-filter"{}><input type="hidden" name="p" value="{list}"><input name="filter" value="{}" placeholder="status:failed repo:acme/app" aria-label="Filter" spellcheck="false"><button class="button primary sm">Apply</button>{}</form><div class="keys">{keys}</div><small class="faint">Terms hold together; -key:value leaves out; a..b is a range.</small></div></details>"#,
         if typed.is_empty() { "" } else { " on" }, period_kept, esc(&typed), if typed.is_empty() { String::new() } else { format!(r#"<a class="button secondary sm" href="/?p={list}{}">Clear</a>"#, if period.is_empty() { String::new() } else { format!("&filter={}", enc(&period)) }) });
@@ -15893,6 +15893,9 @@ mod rest_tests {
     fn a_lists_tools_swap_one_term_and_keep_the_rest() {
         let mut v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "routing": { "default_queue": "standard", "order": [{ "cloud": "aws" }, { "cloud": "modal", "off": true }, { "cloud": "aws-on-demand" }] } }));
         v.aws = true;
+        // (The period comes from the address: beside the form's script as data, never in it.)
+        let t = list_tools("jobs", "created:x'+y()+'", superci_core::records::JOB_FIELDS, Some(&v));
+        assert!(t.contains(r#" data-kept="created:x&#39;+y()+&#39;" onsubmit="this.filter.value=(this.filter.value+' '+this.dataset.kept).trim()""#), "{t}");
         let t = list_tools("jobs", "created:>=-7d -status:failed runner:aws", superci_core::records::JOB_FIELDS, Some(&v));
         let links: Vec<&str> = t.split("<a ").skip(1).map(|a| a.split("</a>").next().unwrap()).collect();
         let f = |terms: &str| format!("/?p=jobs&filter=created%3A%3E%3D-7d+{terms}");
