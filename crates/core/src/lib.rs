@@ -31,6 +31,7 @@ pub mod page;
 pub mod permissions;
 pub mod spec;
 pub mod workflow;
+pub mod xcodes;
 pub mod expression;
 pub mod filter;
 pub mod records;

@@ -61,6 +61,9 @@ pub struct Spec {
     /// The queue a job goes to (`queue=release`): its rows, its machine, who may use it. Unset (or `queue=default`): the CI's default
     /// queue. A label's only: never a machine's, nor a default's.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub queue: Option<String>,
+    /// GitHub's label for a job with an image of a repository's folder where GitHub's runners take it (a route job's
+    /// `or: macos-26`): not a label's to say.
+    #[serde(skip)] pub on_github: Option<&'static str>,
 }
 
 /// What a label can say: its keys, in the order they are written when a label is made from a machine.
@@ -289,7 +292,7 @@ impl Spec {
     /// This, with unset parts taken from `default`.
     pub fn or(&self, default: &Spec) -> Spec {
         Spec {
-            folder: false, gitlab: self.gitlab,
+            folder: false, gitlab: self.gitlab, on_github: self.on_github,
             // CPU asked for without memory: memory follows the CPU (4 GB each), not the default's.
             cpu: self.cpu.or(default.cpu), ram_gb: self.ram_gb.or(if self.cpu.is_some() { None } else { default.ram_gb }), disk_gb: self.disk_gb.or(default.disk_gb),
             // A label that names another kind of machine (Windows, a GPU, arm64) does not take the default's

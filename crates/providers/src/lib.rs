@@ -225,6 +225,7 @@ pub struct Capabilities {
     #[serde(default)] pub ipv6: Option<bool>,
     #[serde(default)] pub fixed_outbound_address: Option<bool>,
     #[serde(default)] pub macos: Option<String>,
+    /// The Xcodes on it by version, the one its jobs start with first.
     #[serde(default)] pub xcode: Vec<String>,
 }
 

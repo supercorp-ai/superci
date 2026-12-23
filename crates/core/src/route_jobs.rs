@@ -69,15 +69,17 @@ pub struct Routed {
 
 fn is_zero(n: &u32) -> bool { *n == 0 }
 
-/// One job of a route's `jobs` list: its key, its label, and how many legs, when it lists a matrix's.
+/// One job of a route's `jobs` list: its key, its label, how many legs, when it lists a matrix's, and GitHub's label
+/// (`or`) for one with an image of its repository's, which GitHub's runners make in the job's first step.
 #[derive(Debug, PartialEq)]
-pub struct Listed { pub job: String, pub label: String, pub count: Option<u32> }
+pub struct Listed { pub job: String, pub label: String, pub count: Option<u32>, pub or: Option<&'static str> }
 
 /// The most legs a matrix has (GitHub's limit).
 const MOST_LEGS: u32 = 256;
 
 /// A route's `jobs` list, as written: YAML, a line per job, its label (`build: superci`), or for a matrix's legs
-/// `e2e: { runs-on: superci/cpu=4, count: 3 }`.
+/// `e2e: { runs-on: superci/cpu=4, count: 3 }`; and where GitHub's runners may take one with an image of its own,
+/// `ios: { runs-on: superci/os=macos/image=ios, or: macos-26 }`.
 pub fn listed(text: &str) -> std::result::Result<Vec<Listed>, String> {
     let none = "the route job lists no job: give it `jobs:`, a line per job, such as `build: superci`".to_string();
     if text.trim().is_empty() { return Err(none) }
@@ -89,26 +91,45 @@ pub fn listed(text: &str) -> std::result::Result<Vec<Listed>, String> {
         if job.is_empty() { return Err(none) }
         if out.iter().any(|l| l.job == job) { return Err(format!("{job} is listed twice")) }
         let shape = || format!("{job}: a label (`{job}: superci`), or a matrix's legs (`{job}: {{ runs-on: superci, count: 3 }}`)");
-        let (label, count) = match v {
-            crate::workflow::Node::Scalar { text, .. } => (text.clone(), None),
+        let (label, count, or) = match v {
+            crate::workflow::Node::Scalar { text, .. } => (text.clone(), None, None),
             crate::workflow::Node::Map { pairs, .. } => {
-                if let Some(other) = pairs.iter().filter_map(|(k, _)| k.text()).find(|k| !["runs-on", "count"].contains(k)) { return Err(format!("{job}: {other} is not one of runs-on and count")) }
+                if let Some(other) = pairs.iter().filter_map(|(k, _)| k.text()).find(|k| !["runs-on", "count", "or"].contains(k)) { return Err(format!("{job}: {other} is not one of runs-on, count and or")) }
                 let label = v.get("runs-on").and_then(|l| l.text()).ok_or_else(shape)?.to_string();
                 let count = match v.get("count") {
                     None => None,
                     Some(c) => Some(c.text().and_then(|c| c.trim().parse::<u32>().ok()).filter(|c| (1..=MOST_LEGS).contains(c))
                         .ok_or_else(|| format!("{job}: count is how many legs its matrix has, from 1 to {MOST_LEGS}"))?),
                 };
-                (label, count)
+                let or = match v.get("or") {
+                    None => None,
+                    Some(l) => Some(github_has(l.text().unwrap_or_default()).ok_or_else(|| format!("{job}: `or` is a label of GitHub's own runners, such as macos-26 or ubuntu-26.04"))?),
+                };
+                (label, count, or)
             }
             _ => return Err(shape()),
         };
         let label = label.trim().to_ascii_lowercase();
         if label.is_empty() { return Err(shape()) }
-        out.push(Listed { job, label, count });
+        out.push(Listed { job, label, count, or });
     }
     if out.is_empty() { return Err(none) }
     Ok(out)
+}
+
+/// One of GitHub's own labels, for one of its standard machines, as the registry has it.
+fn github_has(label: &str) -> Option<&'static str> { crate::vendors::of_label(&label.trim().to_ascii_lowercase()).filter(|(v, _)| v.word == "github").map(|(_, m)| m.label) }
+
+/// What GitHub's page of the run says of a job that went to a runner service's machine: why not to a Mac of one's own
+/// (`lacks`: the Xcode it has not, and that in words), and which Xcode it starts with there, where that is another than
+/// the one it names. None: nothing to say.
+fn said_there(job: &str, spec: &Spec, v: &crate::vendors::Vendor, m: &crate::vendors::Machine, lacks: Option<&(String, String)>) -> Option<String> {
+    let other = crate::vendors::other_xcode(spec, m).and_then(|x| Some((x, crate::xcodes::of(spec)?)));
+    if lacks.is_none() && other.is_none() { return None }
+    let mut said = format!("{job} runs on {} ({}){}.", v.name, m.label, lacks.map(|(_, said)| format!(", as {said}")).unwrap_or_default());
+    if let Some((starts, wants)) = other { said.push_str(&format!(" Jobs there start with Xcode {starts}: choose {wants} in a step, with xcode-select.")) }
+    if let Some((version, _)) = lacks { said.push_str(&format!(" To run it on your own Mac: {}", crate::xcodes::page(version))) }
+    Some(said)
 }
 
 /// How long the route job's runner waits for GitHub to hand it a job, and how many times it asks at most.
@@ -363,11 +384,11 @@ impl<'a> ControlPlane<'a> {
             let workflow = github["workflow"].as_str().unwrap_or_default().to_string();
             let run = Job { repo, run_id, public, workflow, installation_id: r.installation_id, app_id: r.app_id, ..Default::default() };
             let inputs = route::plain(&job["contextData"]["inputs"]);
-            let (routes, out, fails) = match listed(inputs["jobs"].as_str().unwrap_or_default()) {
+            let (routes, out, fails, notices) = match listed(inputs["jobs"].as_str().unwrap_or_default()) {
                 Ok(list) => self.route_placed(&list, &run, app, gh).await,
-                Err(e) => (vec![], serde_json::json!({}), Some(e)),
+                Err(e) => (vec![], serde_json::json!({}), Some(e), vec![]),
             };
-            route::complete(self.http, &req, &job, &[("runs-on", &out.to_string())], fails.as_deref()).await?;
+            route::complete(self.http, &req, &job, &[("runs-on", &out.to_string())], fails.as_deref(), &notices).await?;
             self.route_step(r, "completed");
             r.state = if fails.is_some() { "refused" } else { "routed" }.into();
             r.routes = routes;
@@ -380,25 +401,26 @@ impl<'a> ControlPlane<'a> {
 
     /// Where each job of a route's list goes, leg by leg (see the module's note); the `runs-on` output, each job's
     /// label (a list of them, one per leg, for a matrix's); and why the route fails, when a job's label can never run.
-    async fn route_placed(&self, list: &[Listed], run: &Job, app: &App, gh: &str) -> (Vec<Routed>, Value, Option<String>) {
+    async fn route_placed(&self, list: &[Listed], run: &Job, app: &App, gh: &str) -> (Vec<Routed>, Value, Option<String>, Vec<String>) {
         let (repo, public) = (run.repo.as_str(), run.public);
         // A public repository's run from outside it (a fork's pull request, pull_request_target): never your own
         // machines, GitHub's own, as the fork check in a plain `runs-on` line gives it. In doubt, GitHub's too.
         let outside = if !public { None } else {
             github::run_from_outside(self.http, &app.api(), gh, repo, run.run_id).await.unwrap_or_else(|e| Some(format!("not known to be from the repository itself ({e})")))
         };
-        let (mut bases, mut room) = (std::collections::BTreeMap::<String, Base>::new(), Room::default());
-        let (mut routes, mut out, mut fails) = (vec![], serde_json::Map::new(), vec![]);
+        let (mut bases, mut room) = (std::collections::BTreeMap::<(String, Option<&'static str>), Base>::new(), Room::default());
+        let (mut routes, mut out, mut fails, mut notices) = (vec![], serde_json::Map::new(), vec![], vec![]);
         // (A list is never empty, a job's legs never none, nor a label's rows: each loop ends through its own path.)
         let mut each = list.iter();
         loop {
             let Some(l) = each.next() else { break };
-            if !bases.contains_key(&l.label) { let b = self.route_base(&l.label, run, outside.as_deref()).await; bases.insert(l.label.clone(), b); }
-            let base = &bases[&l.label];
+            let at = (l.label.clone(), l.or);
+            if !bases.contains_key(&at) { let b = self.route_base(&l.label, l.or, run, outside.as_deref()).await; bases.insert(at.clone(), b); }
+            let base = &bases[&at];
             // (Auto, in its queue: its rows ranked for this job, by its key as its name.)
             let (auto, said) = match base {
                 // (Its queue read as `route_base` read it: there is one.)
-                Base::Places(spec, places) => {
+                Base::Places(spec, places, _) => {
                     // (By the name GitHub gave it in an earlier run, where its key told it apart: see `keep_record`.)
                     let name = self.store.get(&format!("{ROUTE_NAME}{}", crate::estimate::job_key(&run.repo, &run.workflow, &l.job))).await.ok().flatten().unwrap_or_else(|| l.job.clone());
                     let (queue, job) = (self.config.queue_for(spec.queue.as_deref()).unwrap_or_default(), Job { label: l.label.clone(), name, ..run.clone() });
@@ -407,15 +429,22 @@ impl<'a> ControlPlane<'a> {
                 }
                 _ => (vec![], None),
             };
-            let (mut legs, mut why) = (vec![], None);
+            let (mut legs, mut why, mut notice) = (vec![], None, None);
             let mut legs_left = 0..l.count.unwrap_or(1);
             loop {
                 let Some(leg) = legs_left.next() else { break };
                 let to = match base {
                     Base::Fails(w) => { why.get_or_insert_with(|| w.clone()); (l.label.clone(), None, None) }
                     Base::Given(label, place, note) => (label.clone(), place.clone(), note.clone()),
-                    Base::Places(spec, _) => match self.route_pick(&l.label, spec, &auto, run, &mut room).await {
-                        Ok((label, place, note)) => (label, Some(place), Some([said.clone(), note].into_iter().flatten().collect::<Vec<_>>().join("; ")).filter(|n| !n.is_empty())),
+                    Base::Places(spec, places, lacks) => match self.route_pick(&l.label, spec, &auto, run, &mut room).await {
+                        Ok((label, place, note)) => {
+                            // (Gone to a runner service's machine: a job SuperCI starts a machine for says so itself.)
+                            let there = places.iter().find_map(|(row, r)| match r { Runner::Carrier(v, m) if *row == place => Some((*v, m)), _ => None });
+                            let lacks = lacks.as_ref().filter(|_| there.is_some());
+                            if let Some((version, _)) = lacks { let _ = crate::xcodes::went(self.store, version, self.clock.now_ms()).await; }
+                            if let Some((v, m)) = there { notice = notice.or_else(|| said_there(&l.job, spec, v, m, lacks)) }
+                            (label, Some(place), Some([said.clone(), lacks.map(|(_, said)| said.clone()), note].into_iter().flatten().collect::<Vec<_>>().join("; ")).filter(|n| !n.is_empty()))
+                        }
                         Err(w) => { why.get_or_insert(w); (l.label.clone(), None, None) }
                     },
                 };
@@ -427,18 +456,19 @@ impl<'a> ControlPlane<'a> {
             }
             // (Why a job's label can never run: said once for the job, whatever its legs.)
             fails.extend(why.map(|w| format!("{}: {w}", l.job)));
+            notices.extend(notice);
             out.insert(l.job.clone(), if l.count.is_some() { Value::Array(legs) } else { legs.pop().unwrap_or_default() });
         }
-        (routes, Value::Object(out), (!fails.is_empty()).then(|| fails.join("; ")))
+        (routes, Value::Object(out), (!fails.is_empty()).then(|| fails.join("; ")), notices)
     }
 
     /// What a label of a route's list comes to before its jobs are placed one by one: the rows that may run it, or a
     /// label given as it is (GitHub's own for a run from outside; the label asked for, when a queue's rule refuses the
     /// run, SuperCI's own path then saying why), or why it can never run.
-    async fn route_base(&self, asked: &str, run: &Job, outside: Option<&str>) -> Base {
+    async fn route_base(&self, asked: &str, or: Option<&'static str>, run: &Job, outside: Option<&str>) -> Base {
         let (repo, public) = (run.repo.as_str(), run.public);
         let spec = match self.config.parse(asked) {
-            Some(Ok(s)) => self.config.machine_for(&s),
+            Some(Ok(s)) => Spec { on_github: or, ..self.config.machine_for(&s) },
             Some(Err(e)) => return Base::Fails(e),
             None => return Base::Fails(format!("{asked} is not this control plane's label")),
         };
@@ -446,7 +476,8 @@ impl<'a> ControlPlane<'a> {
             let (github, now) = (crate::vendors::vendor("github").expect("GitHub is a row"), self.clock.now_ms());
             // (One GitHub has not: for Linux its `ubuntu-latest`; for another system its standard machine of that system,
             // never one of another.)
-            let given = github.carrier_machine(&spec, true, now).map(|m| (m.label, "GitHub's own runner"))
+            let given = or.map(|l| (l, "GitHub's own runner, as the route job names it"))
+                .or_else(|| github.carrier_machine(&spec, true, now).map(|m| (m.label, "GitHub's own runner")))
                 .or_else(|| (spec.os() == "linux").then_some(("ubuntu-latest", "GitHub's own runner")))
                 .or_else(|| github.machine(&Spec { os: spec.os.clone(), arch: spec.arch.clone(), ..Default::default() }, false, now).map(|m| (m.label, "GitHub's own runner of its system, as GitHub has none of its size")));
             let Some((label, which)) = given else { return Base::Fails(format!("{why}: not run on your own machines, and GitHub has no {} runner on {} here", crate::spec::OS_NAMES.iter().find(|(o, _)| *o == spec.os()).map_or("such", |o| o.1), spec.arch())) };
@@ -457,7 +488,7 @@ impl<'a> ControlPlane<'a> {
         if let Some(why) = self.config.pinned_elsewhere(&queue.name, repo) { return same(why) }
         if let Some(why) = self.queue_refuses(&queue, run).await { return same(why) }
         match self.place(&queue, &spec, false, false, &SpotOut::default(), false, &[], Some((repo, public)), Some(public), true).await {
-            Ok(Placement::Run(p, _)) => Base::Places(Box::new(spec), p.into_iter().map(|(row, runner, _)| (row, runner)).collect()),
+            Ok(Placement::Run(p, passed)) => Base::Places(Box::new(spec), p.into_iter().map(|(row, runner, _)| (row, runner)).collect(), passed.xcode),
             Ok(Placement::Wait(w)) => same(w),
             Ok(Placement::Fail(f)) => Base::Fails(f),
             Err(e) => same(e),
@@ -482,7 +513,8 @@ impl<'a> ControlPlane<'a> {
                 // (Your computers: the room the jobs before it took is not there for it.)
                 Runner::Hosts(_) => {
                     if !room.hosts.contains_key(row) { room.hosts.insert(row.clone(), crate::hosts::of_runner(self.store, row).await.unwrap_or_default()); }
-                    if !crate::hosts::promise(room.hosts.get_mut(row).expect("just read"), spec, now, Some(public)) { full.push(format!("{row} had no room")); continue }
+                    let asked = crate::hosts::asked(self.store, spec).await.unwrap_or_default();
+                    if !crate::hosts::promise(room.hosts.get_mut(row).expect("just read"), spec, now, Some(public), &asked) { full.push(format!("{row} had no room")); continue }
                 }
                 // (A runner service: the jobs it runs at once, as GitHub tells of them, and those the route gave it.)
                 Runner::Carrier(v, _) => {
@@ -509,7 +541,8 @@ pub const ROUTED: &str = "routed:";
 pub const ROUTE_NAME: &str = "routename:";
 
 /// What a label of a route's list comes to (see `route_base`).
-enum Base { Places(Box<Spec>, Vec<(String, Runner)>), Given(String, Option<String>, Option<String>), Fails(String) }
+/// (`Places`: with the Xcode the Macs of the first row have not, and that in words.)
+enum Base { Places(Box<Spec>, Vec<(String, Runner)>, Option<(String, String)>), Given(String, Option<String>, Option<String>), Fails(String) }
 
 /// What a route gave the jobs before the one it routes: room on your computers, by row, and jobs at runner services.
 #[derive(Default)]

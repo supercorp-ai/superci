@@ -225,12 +225,14 @@ pub struct Stop {
     pub file: Option<(String, usize)>,
     /// It is its machine's doing, not the job's: another try may go well.
     #[serde(default)] pub machine: bool,
+    /// The Xcode that is all it lacks here.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub xcode: Option<String>,
 }
 
 impl Stop {
-    pub fn new(why: impl Into<String>) -> Stop { Stop { title: "The job's image".into(), why: why.into(), file: None, machine: false } }
+    pub fn new(why: impl Into<String>) -> Stop { Stop { title: "The job's image".into(), why: why.into(), file: None, machine: false, xcode: None } }
     /// The machine's own trouble, by who says it.
-    pub fn machine(title: &str, why: impl Into<String>) -> Stop { Stop { title: title.into(), why: why.into(), file: None, machine: true } }
+    pub fn machine(title: &str, why: impl Into<String>) -> Stop { Stop { title: title.into(), why: why.into(), file: None, machine: true, xcode: None } }
 }
 
 /// A folder of a repository at a commit: where an image's file is.
@@ -455,7 +457,7 @@ mod tests {
     #[test]
     fn a_job_is_ended_on_its_image_s_line() {
         let http = site(&[("/completejob", 200, json!({}))]);
-        run(taken(json!({})).stop(&http, &Stop { machine: false, title: "The image ios".into(), why: "no formula".into(), file: Some((".github/images/ios/Dockerfile".into(), 2)) })).unwrap();
+        run(taken(json!({})).stop(&http, &Stop { machine: false, xcode: None, title: "The image ios".into(), why: "no formula".into(), file: Some((".github/images/ios/Dockerfile".into(), 2)) })).unwrap();
         let said: Value = serde_json::from_str(&http.asked.borrow()[0].1).unwrap();
         assert_eq!((&said["conclusion"], &said["annotations"][0]), (&json!("failed"), &json!({ "level": "failure", "title": "The image ios", "message": "no formula", "path": ".github/images/ios/Dockerfile", "startLine": 2, "endLine": 2 })));
         assert!(run(taken(json!({})).stop(&site(&[("/completejob", 500, json!("down"))]), &Stop::new("x"))).unwrap_err().contains("did not end the job: 500"));

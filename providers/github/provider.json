@@ -140,7 +140,19 @@
       "cpu": 3,
       "ram_gb": 7,
       "units_per_minute": 10.3333,
+      "capabilities": {
+        "xcode": [
+          "26.6",
+          "26.5",
+          "26.4.1",
+          "26.3",
+          "26.2",
+          "26.1.1",
+          "26.0.1"
+        ]
+      },
       "source": "sizes",
+      "notes": "Its Xcodes as github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md has them on 2026-12-24, the one its jobs start with first.",
       "from": "2026-01-01"
     },
     {
@@ -152,7 +164,16 @@
       "cpu": 3,
       "ram_gb": 7,
       "units_per_minute": 10.3333,
+      "capabilities": {
+        "xcode": [
+          "27.1",
+          "27.3",
+          "27.2",
+          "27.0"
+        ]
+      },
       "source": "sizes",
+      "notes": "Its Xcodes as github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md has them on 2026-12-24, the one its jobs start with first.",
       "from": "2026-10-15"
     },
     {

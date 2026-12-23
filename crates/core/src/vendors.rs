@@ -40,6 +40,20 @@ fn plan_minutes(v: &'static Vendor, free: Free, plan: &str, at_ms: u64) -> u32 {
     }
 }
 
+/// Whether a Mac of a service's has the Xcode a job names by its number (`image=xcode-26.3`): GitHub's `macos-26` has
+/// several. One newer than any it is known to have may be there by now: it is not held to be missing.
+fn has_xcode(s: &Spec, m: &Machine) -> bool {
+    let Some(crate::job_image::Ready { os: "macos", version, xcode: crate::job_image::Xcode::Exact(v), .. }) = s.ready_image() else { return false };
+    let of = |x: &str| x.split('.').next() == Some(version);
+    m.caps.xcode.iter().any(|x| of(x)) && (m.caps.xcode.contains(&v.as_str()) || m.caps.xcode.iter().all(|x| crate::ours::newer(&v, x).is_gt()))
+}
+
+/// Which Xcode a job starts with on a service's Mac, where that is another than the one it names by its number.
+pub fn other_xcode(s: &Spec, m: &Machine) -> Option<&'static str> {
+    if !has_xcode(s, m) { return None }
+    m.caps.xcode.first().copied().filter(|x| s.ready_image().is_some_and(|r| r.xcode != crate::job_image::Xcode::Exact(x.to_string())))
+}
+
 /// Why a machine can only run on SuperCI's own clouds, if it can: what it names is theirs alone (one of them, a region,
 /// machine family, GPU, an image of the control plane's own, disk speed, scratch space, Docker's image cache).
 pub fn pinned(s: &Spec) -> Option<&'static str> {
@@ -65,7 +79,7 @@ impl Vendor {
         let nested = |m: &&Machine| !s.nested_virt || m.nested_virt();
         // (A machine no longer offered is not chosen.)
         let offered = |m: &&Machine| m.until_ms.is_none_or(|u| u > at_ms);
-        let fits = |m: &&Machine| m.os == s.os() && m.arch == s.arch() && s.machine_image().is_none_or(|u| u == m.ubuntu) && s.ram_gb.is_none_or(|r| m.ram_gb >= r) && nested(m) && offered(m);
+        let fits = |m: &&Machine| m.os == s.os() && m.arch == s.arch() && s.machine_image().is_none_or(|u| u == m.ubuntu || has_xcode(s, m)) && s.ram_gb.is_none_or(|r| m.ram_gb >= r) && nested(m) && offered(m);
         let size = |m: &&Machine| s.cpu.is_none_or(|c| m.cpu == c || (bigger && m.cpu > c));
         let mut found: Vec<&'static Machine> = self.picked().filter(fits).filter(size).collect();
         // (No size named: as GitHub's own. On Arm, whose `-arm` labels each name an Ubuntu, the service's first.)
@@ -305,6 +319,10 @@ mod tests {
         assert_eq!(gh.machine(&spec("superci/os=macos"), true, T).map(|m| m.label), Some("macos-15"));
         // One of its macOS images by name: that one, and none in its place.
         assert_eq!([gh.machine(&spec("superci/image=macos-26"), true, T).map(|m| m.label), gh.machine(&spec("superci/image=xcode-27"), true, T).map(|m| m.label), gh.machine(&spec("superci/image=macos-26-base"), true, T).map(|m| m.label)], [Some("macos-26"), Some("xcode-27"), None]);
+        // One by its Xcode's number: the image that has it (one newer than all it is known to have may be there by now),
+        // and which its jobs start with, when that is another.
+        let by = |x: &str| gh.machine(&spec(&format!("superci/image=xcode-{x}")), true, T).map(|m| (m.label, other_xcode(&spec(&format!("superci/image=xcode-{x}")), m)));
+        assert_eq!([by("26.3"), by("26.6"), by("26.4"), by("26.7"), by("27.3"), by("27.4")], [Some(("macos-26", Some("26.6"))), Some(("macos-26", None)), None, Some(("macos-26", Some("26.6"))), Some(("xcode-27", Some("27.1"))), Some(("xcode-27", Some("27.1")))]);
         assert_eq!(gh.machine(&spec("superci/os=windows"), false, T).map(|m| m.label), Some("windows-2025"));
         // GitHub's Ubuntu: `ubuntu-latest`'s 26.04 when none is named, 24.04 when that is (and on Arm, 24.04 by default).
         assert_eq!([gh.machine(&spec("superci"), false, T), gh.machine(&spec("superci/image=ubuntu24"), false, T), gh.machine(&spec("superci/arch=arm64"), false, T), gh.machine(&spec("superci/arch=arm64/image=ubuntu26"), false, T)].map(|m| m.map(|m| m.label)), [Some("ubuntu-26.04"), Some("ubuntu-24.04"), Some("ubuntu-24.04-arm"), Some("ubuntu-26.04-arm")]);

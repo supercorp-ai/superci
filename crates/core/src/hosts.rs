@@ -216,14 +216,21 @@ pub fn common_xcodes(hosts: &[Host], now: u64) -> std::collections::BTreeMap<Str
 }
 
 /// The Xcodes a Mac must have for an image of a repository's folder: which one that names is known only where the job
-/// runs, so it is all that images here are made with and any of these Macs has. None where no Mac has them all.
-fn needs(hosts: &[Host], spec: &Spec, now: u64) -> Vec<String> {
-    if !spec.folder || spec.os() != "macos" { return vec![] }
-    let mut used: Vec<String> = hosts.iter().flat_map(|h| &h.images).flat_map(|i| i.xcodes.clone()).filter(|x| hosts.iter().any(|h| h.on(now) && h.room.xcodes.contains(x))).collect();
+/// runs, so it is all that images here are made with, or were to be (`asked`), and any of these Macs has. None where no
+/// Mac has them all.
+fn needs(hosts: &[Host], spec: &Spec, now: u64, asked: &[String]) -> Vec<String> {
+    if !by_file(spec) { return vec![] }
+    let mut used: Vec<String> = hosts.iter().flat_map(|h| &h.images).flat_map(|i| i.xcodes.clone()).chain(asked.iter().cloned()).filter(|x| hosts.iter().any(|h| h.on(now) && h.room.xcodes.contains(x))).collect();
     used.sort();
     used.dedup();
     if hosts.iter().any(|h| h.on(now) && used.iter().all(|x| h.room.xcodes.contains(x))) { used } else { vec![] }
 }
+
+/// Whether only its image's own file says which Xcode a job needs.
+fn by_file(spec: &Spec) -> bool { spec.folder && spec.os() == "macos" }
+
+/// The Xcodes files of images here ask for that a Mac was found not to have (see `xcodes`), for such a job.
+pub async fn asked(store: &dyn Store, spec: &Spec) -> Result<Vec<String>> { if by_file(spec) { Ok(crate::xcodes::needed(&crate::xcodes::all(store).await?)) } else { Ok(vec![]) } }
 
 impl Image {
     /// What a computer says of its images, as far as it can be.
@@ -499,6 +506,12 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
         // (A peak not kept loses only that line of the job's record: the computer's ask goes on.)
         let _ = crate::history::peak(store, o.job.trim_start_matches("job:"), mb, now).await;
     }
+    // How far its jobs' images are, for each job's own page; and what a Mac stopped for want of an Xcode.
+    for said in v["said"].as_array().into_iter().flatten().take(20) {
+        let Some((_, _, o)) = mine.iter().find(|(_, _, o)| said["name"] == o.name.as_str()) else { continue };
+        crate::plane::image_said(store, &o.job, said, now).await?;
+        if let Some(x) = said["xcode"].as_str() { crate::xcodes::stopped(store, x, &o.job, &host.id, now).await? }
+    }
     for (key, kept, offer) in &mine {
         let mut offer = offer.clone();
         let runs = running.contains(&offer.name.as_str());
@@ -579,9 +592,9 @@ const OLDER: &str = "a superci-host from before GitLab jobs that name an image; 
 
 /// Whether one of the computers that are on has room for `spec` now (as each last said its room): if so, that room is
 /// taken out of it, as promised to a job a route job sends there ahead of its start.
-pub fn promise(hosts: &mut [Host], spec: &Spec, now: u64, public: Option<bool>) -> bool {
+pub fn promise(hosts: &mut [Host], spec: &Spec, now: u64, public: Option<bool>, asked: &[String]) -> bool {
     let macos = spec.os() == "macos";
-    let needs = needs(hosts, spec, now);
+    let needs = needs(hosts, spec, now, asked);
     for h in hosts.iter_mut().filter(|h| h.on(now) && needs.iter().all(|x| h.room.xcodes.contains(x))) {
         if let Ok(size) = h.fit_job(spec, public) {
             // (Counted as an offer counts a job whose runs never said: see `Room::counted_mb`.)
@@ -659,9 +672,10 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
     let macos = spec.os() == "macos";
     // (Room taken by another job at the same moment, as a run's jobs all come at once: its computers read again and
     // tried again, a few times, before the job goes on to the next row.)
+    let asked = asked(store, spec).await?;
     for _ in 0..OFFER_TRIES {
         let all = of_runner(store, runner).await?;
-        let needs = needs(&all, spec, now);
+        let needs = needs(&all, spec, now, &asked);
         let mut hosts: Vec<(Host, Size)> = all.into_iter().filter(|h| h.on(now) && needs.iter().all(|x| h.room.xcodes.contains(x))).filter_map(|h| h.fit_job(spec, public).ok().filter(|s| h.room.takes_mb(*s, macos, h.room.counted_mb(*s, macos, peak_mb))).map(|s| (h, s))).collect();
         hosts.sort_by_key(|(h, _)| std::cmp::Reverse((h.room.jobs, h.room.cpus, h.room.memory_mb)));
         // Compare only like-for-like observations. With cold hosts use free capacity as before.
@@ -833,19 +847,21 @@ mod tests {
         let gitlab = crate::spec::Spec { gitlab: true, ..spec("superci/image=xcode-27", false) };
         assert_eq!(super::fit(&hosts, &gitlab, 5, None), Err((true, format!("runs {}", super::OLDER))));
         hosts[1].room.on_machine = true;
-        assert!(super::fit(&hosts, &gitlab, 5, None).is_ok() && super::promise(&mut hosts, &gitlab, 5, None) && (hosts[0].room.jobs, hosts[1].room.jobs) == (2, 1));
+        assert!(super::fit(&hosts, &gitlab, 5, None).is_ok() && super::promise(&mut hosts, &gitlab, 5, None, &[]) && (hosts[0].room.jobs, hosts[1].room.jobs) == (2, 1));
         hosts[1].room.jobs = 2;
         // A folder's image: which Xcode it needs is not known here. One that images here have, and only one Mac still: that Mac.
         let ios = spec("superci/os=macos/image=ios", true);
-        assert_eq!(super::needs(&hosts, &ios, 5), Vec::<String>::new());
+        assert_eq!(super::needs(&hosts, &ios, 5, &[]), Vec::<String>::new());
+        // (Or one that a file here asked another Mac for.)
+        assert_eq!(super::needs(&hosts, &ios, 5, &["26.3".into(), "26.9".into()]), ["26.3"]);
         hosts[1].images = super::Image::all(&serde_json::json!([{ "name": "ios", "id": "aa", "xcodes": ["26.3", "no; such"] }]));
-        assert_eq!((hosts[1].images[0].xcodes.clone(), super::needs(&hosts, &ios, 5)), (vec!["26.3".to_string()], vec!["26.3".to_string()]));
-        assert!(super::promise(&mut hosts, &ios, 5, None));
+        assert_eq!((hosts[1].images[0].xcodes.clone(), super::needs(&hosts, &ios, 5, &[])), (vec!["26.3".to_string()], vec!["26.3".to_string()]));
+        assert!(super::promise(&mut hosts, &ios, 5, None, &[]));
         assert_eq!((hosts[0].room.jobs, hosts[1].room.jobs), (2, 1), "the one that can make it");
         // No Mac has all of them: none is left out for that.
         hosts[0].images = super::Image::all(&serde_json::json!([{ "name": "tv", "id": "bb", "xcodes": ["27.1"] }]));
         hosts[0].room.xcodes = vec!["27.1".into()];
-        assert_eq!(super::needs(&hosts, &ios, 5), Vec::<String>::new());
+        assert_eq!(super::needs(&hosts, &ios, 5, &[]), Vec::<String>::new());
     }
 
     #[test]

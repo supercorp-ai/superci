@@ -610,7 +610,8 @@
               "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "description": "The Xcodes on it by version, the one its jobs start with first."
             }
           }
         },

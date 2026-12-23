@@ -1,0 +1,187 @@
+//! An Xcode jobs asked for that a Mac of this CI's does not have. Nobody can put it there but a person (Apple gives it
+//! to those who sign in), so what it holds up is kept until then: the jobs that wait for it, how many went to another
+//! place, and those a Mac stopped, which are run again when somebody says so.
+//!
+//! A job says which Xcode it needs by its label (`image=xcode-26.3`), or its image's own file does, which only the
+//! computer that makes the image reads: that one says it here.
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+use crate::hosts::Host;
+use crate::io::{get_json, json as written, Result, Store};
+use crate::job_image::Xcode;
+use crate::plane::Job;
+use crate::spec::Spec;
+
+/// `xcode:<version>`: what is kept of one, two weeks after a job last asked for it.
+const KEY: &str = "xcode:";
+const KEPT_MS: u64 = 14 * 86_400_000;
+const DAY_MS: u64 = 86_400_000;
+/// The most stopped jobs kept of one, the newest.
+const STOPPED: usize = 50;
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Wanted {
+    pub version: String,
+    /// How many jobs went to another place in their order for want of it, by the day (days since 1970).
+    #[serde(default)] pub went: BTreeMap<u64, u32>,
+    /// The jobs a Mac stopped for want of it.
+    #[serde(default)] pub stopped: Vec<Stopped>,
+    pub last_ms: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Stopped {
+    /// The job's record (`job:7`).
+    pub job: String,
+    pub repo: String,
+    pub name: String,
+    /// The Mac that stopped it.
+    pub host: String,
+    pub at_ms: u64,
+    /// When it was run again from here, and why not, where that was refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub again_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub refused: Option<String>,
+}
+
+impl Wanted {
+    /// The jobs that went elsewhere in the last seven days.
+    pub fn went_week(&self, now: u64) -> u32 { self.went.range((now / DAY_MS).saturating_sub(6)..).map(|(_, n)| n).sum() }
+}
+
+/// The page of one: how to get it.
+pub fn page(version: &str) -> String { format!("https://superci.dev/xcode/{version}") }
+
+/// A version as it can be asked for: "26.3", "27.4_beta_2", or a major version alone.
+pub fn valid(v: &str) -> bool { (1..=20).contains(&v.len()) && v.as_bytes()[0].is_ascii_digit() && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._".contains(&b)) }
+
+/// Which Xcode a job's label asks for, if it does.
+pub fn of(spec: &Spec) -> Option<String> {
+    let r = spec.ready_image().filter(|r| r.os == "macos")?;
+    match r.xcode { Xcode::None => None, Xcode::Exact(v) => Some(v), Xcode::Newest(_) => Some(r.version.to_string()) }
+}
+
+/// Whether one of these is what is asked for.
+fn there(version: &str, has: &[String]) -> bool { has.iter().any(|x| x == version || (!version.contains('.') && !x.contains('_') && x.split('.').next() == Some(version))) }
+
+/// Whether a Mac makes images on the macOS an Xcode is used on, so that the Xcode is all it lacks.
+fn could(h: &Host, version: &str) -> bool {
+    let major = version.split('.').next().unwrap_or_default();
+    h.room.own_images.iter().any(|o| o.strip_prefix("macos-") == Some(major))
+}
+
+/// Names in a sentence: three at most.
+fn names(all: &[String]) -> String {
+    match all { [] => String::new(), [one] => one.clone(), [a, b] => format!("{a} and {b}"), [a, b, c] => format!("{a}, {b} and {c}"), more => format!("{} Macs", more.len()) }
+}
+
+/// Of the Macs that are on: that none has the Xcode a job asks for, though it is all they lack, in words.
+/// ("Mac studio has no Xcode 26.3")
+pub fn lacking(hosts: &[Host], spec: &Spec, now: u64) -> Option<(String, String)> {
+    let version = of(spec)?;
+    let on: Vec<&Host> = hosts.iter().filter(|h| h.on(now) && could(h, &version)).collect();
+    if on.is_empty() || on.iter().any(|h| there(&version, &h.room.xcodes)) { return None }
+    let of: Vec<String> = on.iter().map(|h| h.machine.name.clone()).collect();
+    let said = match of.len() { 1 => format!("{} has no Xcode {version}", of[0]), 2 | 3 => format!("{} have no Xcode {version}", names(&of)), n => format!("None of {n} Macs has Xcode {version}") };
+    Some((version, said))
+}
+
+/// Changes what is kept of one: read, changed and written over what was read, a few times where others do too.
+async fn change(store: &dyn Store, version: &str, now: u64, what: &dyn Fn(&mut Wanted)) -> Result<()> {
+    if !valid(version) { return Ok(()) }
+    let key = format!("{KEY}{version}");
+    for _ in 0..5 {
+        let was = store.get(&key).await?;
+        let mut w: Wanted = was.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or_else(|| Wanted { version: version.into(), ..Default::default() });
+        what(&mut w);
+        w.last_ms = w.last_ms.max(now);
+        w.went.retain(|day, _| *day + KEPT_MS / DAY_MS > now / DAY_MS);
+        if store.swap_until(&key, was.as_deref(), written(&w), Some(w.last_ms + KEPT_MS)).await? { return Ok(()) }
+    }
+    Ok(())
+}
+
+/// A job went to another place, as no Mac before that in its order has this Xcode.
+pub async fn went(store: &dyn Store, version: &str, now: u64) -> Result<()> { change(store, version, now, &|w| *w.went.entry(now / DAY_MS).or_insert(0) += 1).await }
+
+/// A Mac stopped a job, as the job's image needs this Xcode and the Mac has it not.
+pub async fn stopped(store: &dyn Store, version: &str, job: &str, host: &str, now: u64) -> Result<()> {
+    let Some(j) = get_json::<Job>(store, job).await? else { return Ok(()) };
+    let new = Stopped { job: job.into(), repo: j.repo, name: j.name, host: host.into(), at_ms: now, ..Default::default() };
+    change(store, version, now, &|w| {
+        // (Said twice, where the answer to the first was lost.)
+        if w.stopped.iter().any(|s| s.job == new.job) { return }
+        w.stopped.insert(0, new.clone());
+        w.stopped.truncate(STOPPED);
+    }).await
+}
+
+/// A stopped job was run again, or could not be.
+pub async fn again(store: &dyn Store, version: &str, jobs: &[(String, Option<String>)], now: u64) -> Result<()> {
+    change(store, version, now, &|w| for (job, refused) in jobs {
+        let Some(s) = w.stopped.iter_mut().find(|s| s.job == *job) else { continue };
+        s.refused = refused.clone();
+        if refused.is_none() { s.again_ms = Some(now) }
+    }).await
+}
+
+pub async fn one(store: &dyn Store, version: &str) -> Result<Option<Wanted>> { if valid(version) { get_json(store, &format!("{KEY}{version}")).await } else { Ok(None) } }
+
+/// All that is kept, the newest version first.
+pub async fn all(store: &dyn Store) -> Result<Vec<Wanted>> {
+    let mut all: Vec<Wanted> = store.list(KEY).await?.into_iter().filter_map(|(_, v)| serde_json::from_str(&v).ok()).collect();
+    all.sort_by(|a, b| crate::ours::newer(&b.version, &a.version));
+    Ok(all)
+}
+
+/// The Xcodes images here need, as their own files said it (a job of theirs was stopped for want of one): a job with
+/// such an image goes where they are.
+pub fn needed(all: &[Wanted]) -> Vec<String> { all.iter().filter(|w| !w.stopped.is_empty()).map(|w| w.version.clone()).collect() }
+
+/// Each Xcode a Mac here lacks that jobs ask for, as it is shown: which Macs have it, which could use it, and what it
+/// holds up. `waiting`: the jobs that wait for one. For one Mac alone (`host`): what that one lacks.
+pub fn shown(all: &[Wanted], hosts: &[Host], waiting: &[(String, String, &Job)], host: Option<&str>, now: u64) -> Vec<Value> {
+    let mut versions: Vec<&str> = all.iter().map(|w| w.version.as_str()).chain(waiting.iter().map(|w| w.0.as_str())).collect();
+    versions.sort_by(|a, b| crate::ours::newer(b, a));
+    versions.dedup();
+    versions.into_iter().filter_map(|version| {
+        let kept = all.iter().find(|w| w.version == version);
+        let of = |has: bool| hosts.iter().filter(|h| could(h, version) && there(version, &h.room.xcodes) == has).collect::<Vec<_>>();
+        let (have, lack) = (of(true), of(false));
+        let mut stopped: Vec<&Stopped> = kept.into_iter().flat_map(|w| &w.stopped).filter(|s| s.again_ms.is_none()).collect();
+        if let Some(h) = host {
+            // (One that another Mac lacks is no matter of this one's; one it has now is, while there is something to run again.)
+            stopped.retain(|s| s.host == h || have.is_empty());
+            if !lack.iter().any(|l| l.id == h) && !(have.iter().any(|x| x.id == h) && !stopped.is_empty()) { return None }
+        }
+        let waiting: Vec<Value> = waiting.iter().filter(|w| w.0 == version).map(|(_, key, j)| json!({ "job": key, "repo": j.repo, "name": j.name })).collect();
+        let mac = |h: &&Host| json!({ "id": h.id, "name": h.machine.name, "on": h.on(now), "xcodes": h.room.xcodes });
+        Some(json!({ "version": version, "page": page(version), "have": have.iter().map(mac).collect::<Vec<_>>(), "lack": lack.iter().map(mac).collect::<Vec<_>>(),
+            "went_week": kept.map_or(0, |w| w.went_week(now)), "waiting": waiting, "stopped": stopped }))
+    }).filter(|v| v["went_week"] != 0 || [&v["waiting"], &v["stopped"]].iter().any(|l| l.as_array().is_some_and(|l| !l.is_empty()))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_label_asks_for_and_which_macs_lack_it_in_words() {
+        let spec = |l: &str| Spec::parse(l, "superci").unwrap().unwrap();
+        assert_eq!([of(&spec("superci/image=xcode-26.3")), of(&spec("superci/image=xcode-27")), of(&spec("superci/image=macos-26")), of(&spec("superci/image=macos-26-base")), of(&spec("superci/image=ubuntu-24.04"))],
+            [Some("26.3".into()), Some("27".into()), Some("26".into()), None, None]);
+        let has = ["27.3".to_string(), "27.4_beta".into(), "26.6".into()];
+        assert_eq!(["27.3", "27", "26", "26.3", "27.4", "27.4_beta"].map(|v| there(v, &has)), [true, true, true, false, false, true]);
+        assert!(!there("27", &["27.4_beta".into()]), "a beta is asked for by its name");
+        assert_eq!(["26.3", "27.4_beta_2", "", "x", "26.3/..", "26.3 "].map(valid), [true, true, false, false, false, false]);
+        assert_eq!([1, 2, 3, 4].map(|n| names(&["a", "b", "c", "d"][..n].iter().map(|s| s.to_string()).collect::<Vec<_>>())), ["a", "a and b", "a, b and c", "4 Macs"].map(String::from));
+    }
+
+    #[test]
+    fn the_jobs_of_a_week_are_counted_by_their_day() {
+        let day = 86_400_000;
+        let w = Wanted { went: [(93, 9), (94, 1), (100, 2)].into(), ..Default::default() };
+        assert_eq!((w.went_week(100 * day + 5), w.went_week(103 * day)), (3, 2));
+    }
+}

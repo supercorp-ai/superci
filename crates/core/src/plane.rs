@@ -396,6 +396,8 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub computer: Option<String>,
     /// Why the first computer row could not run the job. Kept separately from errors on its actual runner.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub computer_note: Option<String>,
+    /// The Xcode it asks for and no Mac before its place in the order has: it waits for it, or went on without.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub no_xcode: Option<String>,
     /// The runner services before the row it ran on, passed over as the job names SuperCI's label itself, not
     /// through a route job ("Blacksmith passed over: …").
     #[serde(default, skip_serializing_if = "Option::is_none")] pub route_note: Option<String>,
@@ -1732,8 +1734,9 @@ enum Placement { Run(Vec<(String, Runner, Size)>, Passed), Wait(String), Fail(St
 
 /// What a placed job passed over first: why the first computer row could not run it, and the runner services in its
 /// order it skipped as it names SuperCI's label itself (they take a job through a route job).
+/// `xcode`: the one the first row's Macs have not, and that in words.
 #[derive(Default)]
-struct Passed { computer: Option<String>, route: Option<String> }
+struct Passed { computer: Option<String>, route: Option<String>, xcode: Option<(String, String)> }
 
 /// When a job was queued and its id, from its key in the `recent:` index (`recent:<when>:<id>`).
 fn recent_of(key: &str) -> Option<(u64, String)> {
@@ -2350,7 +2353,20 @@ impl<'a> ControlPlane<'a> {
                 crate::hosts::approve(self.store, self.clock.now_ms(), &req.body, &by, &self.computer_runners()).await
             }
             ("POST", "/hosts/leave") => crate::hosts::leave(self.store, self.clock.now_ms(), req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default()).await,
-            ("POST", "/hosts/hello") => crate::hosts::hello(self.store, self.clock.now_ms(), req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default(), &req.body).await,
+            ("POST", "/hosts/hello") => self.host_hello(&req).await,
+            // Its own stopped jobs, run again from the Mac that has their Xcode now.
+            ("POST", "/hosts/xcodes/again") => match crate::hosts::of_key(self.store, req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default()).await? {
+                Some(h) => self.xcode_again(&req, Some(&h.id)).await,
+                None => Ok(Response::json(&serde_json::json!({ "error": "This key is not one of this CI's computers" })).with_status(401)),
+            },
+            // The Xcodes jobs ask for that a Mac here lacks: what each holds up, and its stopped jobs run again.
+            ("GET", "/xcodes") if self.reader(&req) => {
+                let hosts = crate::hosts::all(self.store).await?;
+                let macs: Vec<serde_json::Value> = hosts.iter().filter(|h| h.room.own_images.iter().any(|o| o.starts_with("macos-")))
+                    .map(|h| serde_json::json!({ "id": h.id, "name": h.machine.name, "runner": h.runner, "on": h.on(self.clock.now_ms()), "xcodes": h.room.xcodes })).collect();
+                Ok(Response::json(&serde_json::json!({ "macs": macs, "wanted": self.xcodes_wanted(&hosts, None).await?, "now_ms": self.clock.now_ms() })))
+            }
+            ("POST", "/xcodes/again") if self.dashboard(&req) => self.xcode_again(&req, None).await,
             ("GET", "/hosts") if self.reader(&req) => {
                 let waits = crate::hosts::waiting_for_off(self.live_jobs().await?.into_iter().filter_map(|(_, j)| j.error));
                 crate::hosts::list(self.store, self.clock.now_ms(), waits).await
@@ -3934,8 +3950,8 @@ impl<'a> ControlPlane<'a> {
             if coming.is_empty() { return }
             let (Some(ends), Ok(mut hosts)) = (crate::estimate::ends_ms(e), crate::hosts::of_runner(self.store, &e.row).await) else { continue };
             // (Its own room first: a computer with none for it is not weighed for this.)
-            if !crate::hosts::promise(&mut hosts, &spec, now, Some(j.public)) { continue }
-            e.busy_usd = minute_usd * crate::estimate::busy_minutes(ends, &coming, || crate::hosts::promise(&mut hosts, &spec, now, Some(j.public)));
+            if !crate::hosts::promise(&mut hosts, &spec, now, Some(j.public), &[]) { continue }
+            e.busy_usd = minute_usd * crate::estimate::busy_minutes(ends, &coming, || crate::hosts::promise(&mut hosts, &spec, now, Some(j.public), &[]));
         }
     }
 
@@ -4673,7 +4689,7 @@ impl<'a> ControlPlane<'a> {
             if jobs.iter().filter(|j| (j.queue == queue.name || queue.was.contains(&j.queue)) && active(j)).count() as u32 >= max { return Ok(Placement::Wait(format!("waiting: the queue {} runs {max} at once", queue.name))) }
         }
         let (mut later, mut never, mut places) = (vec![], vec![], vec![]);
-        let mut computer_note = None;
+        let (mut computer_note, mut no_xcode) = (None, None);
         let mut route_passed: Vec<&str> = vec![];
         let mut each = candidates.iter();
         loop {
@@ -4702,7 +4718,8 @@ impl<'a> ControlPlane<'a> {
                 // (A service that ties each machine to the job GitHub gave it takes no carried job, a run from a computer's; a
                 // route job's jobs it takes, as GitHub gives them.)
                 if !route && !v.carrier { never.push(format!("{} takes no runs from a computer: it ties each machine to the job GitHub gave it", v.name)); continue }
-                let Some(m) = v.carrier_machine(spec, public, self.clock.now_ms()) else { never.push(format!("{} has no machine for {}", v.name, spec.describe())); continue };
+                let own = spec.on_github.filter(|_| v.word == "github" && spec.folder).and_then(crate::vendors::of_label).map(|(_, m)| *m);
+                let Some(m) = own.or_else(|| v.carrier_machine(spec, public, self.clock.now_ms())) else { never.push(format!("{} has no machine for {}", v.name, spec.describe())); continue };
                 if !route && !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier (`superci repositories update` in its checkout, then commit the workflow)", v.name)); continue }
                 // (Its jobs at once: those carried here, or for a route, those GitHub says it has.)
                 if let Some(max) = pool.and_then(|p| p.max_jobs) {
@@ -4775,8 +4792,13 @@ impl<'a> ControlPlane<'a> {
                     match crate::hosts::fit(&hosts, spec, self.clock.now_ms(), public) {
                         Ok(size) => { runner = Runner::Hosts(hosts); size }
                         Err((temporary, why)) => {
-                            let reason = format!("{name} {why}");
-                            if places.is_empty() { computer_note.get_or_insert_with(|| reason.clone()); }
+                            // (An Xcode somebody can install is all its Macs lack: which Mac, and where to get it.)
+                            let lacks = why.contains(crate::spec::NO_XCODE).then(|| crate::xcodes::lacking(&hosts, spec, self.clock.now_ms())).flatten();
+                            let reason = lacks.as_ref().map_or_else(|| format!("{name} {why}"), |(version, said)| format!("{said} ({})", crate::xcodes::page(version)));
+                            if places.is_empty() {
+                                computer_note.get_or_insert_with(|| if lacks.is_some() { format!("Not the first choice: {reason}") } else { reason.clone() });
+                                if no_xcode.is_none() { no_xcode = lacks }
+                            }
                             if temporary { later.push(reason) } else { never.push(reason) }
                             continue
                         }
@@ -4830,7 +4852,7 @@ impl<'a> ControlPlane<'a> {
         places.sort_by_key(|(c, _, _)| failed_at.contains(c));
         let route = (!route_passed.is_empty()).then(|| format!("{} passed over: {} a job through a route job (`uses: {}`), and this one names {} itself",
             route_passed.join(" and "), if route_passed.len() == 1 { "it takes" } else { "they take" }, crate::route::USES, self.config.name()));
-        Ok(if !places.is_empty() { Placement::Run(places, Passed { computer: computer_note, route }) }
+        Ok(if !places.is_empty() { Placement::Run(places, Passed { computer: computer_note, route, xcode: no_xcode }) }
             else if !later.is_empty() { Placement::Wait(format!("waiting: {}", later.join("; "))) }
             else {
                 // (A name that may be a registry's image, which this control plane was not told of.)
@@ -5677,13 +5699,14 @@ impl<'a> ControlPlane<'a> {
             let public = (!gitlab && job.provider != "local").then_some(job.public);
             let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
                 Placement::Run(p, passed) => {
-                    (job.computer_note, job.route_note) = (passed.computer, passed.route);
+                    (job.computer_note, job.route_note, job.no_xcode) = (passed.computer, passed.route, passed.xcode.map(|(v, _)| v));
                     let (p, why, predicted) = self.auto_order(&queue, job, &spec, p, |(c, _, _)| c.as_str()).await;
                     (job.auto_note, job.auto_predicted) = (why, predicted);
                     p
                 }
                 Placement::Wait(why) => {
                     job.state = "waiting".into();
+                    job.no_xcode = crate::xcodes::of(&spec).filter(|v| why.contains(&crate::xcodes::page(v)));
                     job.error = Some(why);
                     self.keep(&key, &*job).await?;
                     return self.timer.wake_in(20_000).await;
@@ -6254,6 +6277,8 @@ impl<'a> ControlPlane<'a> {
             job.state = "launched".into();
             if let Some(since) = job.spot_limit_wait.take().or(job.spot_throttle_wait.take()) { job.spot_waited_ms = Some(began.saturating_sub(since)) }
             job.spot_throttle_wait = None;
+            // (Counted once, whatever tries it takes.)
+            if job.launched_ms.is_none() { if let Some(v) = &job.no_xcode { let _ = crate::xcodes::went(self.store, v, self.clock.now_ms()).await; } }
             job.launched_ms = Some(self.clock.now_ms());
             job.machine_id = Some(machine_id);
             // Its CPUs are the machine's (AWS may give a larger size than asked when the family has no such size).
@@ -8423,6 +8448,14 @@ fn ref_wanted_at(repo: u64) -> String { format!("refwanted:{repo}") }
 /// How far a job's image is, said by the machine that makes it (`image-said`).
 fn image_said_at(job: &str) -> String { format!("imagesaid:{job}") }
 
+/// Keeps what a job's machine, or its computer, says of the making of its image: a week, as where an image could not be
+/// made GitHub has no log of the job.
+pub(crate) async fn image_said(store: &dyn Store, job: &str, body: &serde_json::Value, now: u64) -> Result<()> {
+    let text = |k: &str, most: usize| body[k].as_str().unwrap_or_default().chars().take(most).collect::<String>();
+    let about = serde_json::json!({ "image": text("image", 200), "line": body["line"].as_u64(), "of": body["of"].as_u64(), "said": text("said", 300), "log": text("log", 8_000), "over": body["over"] == true, "at": now });
+    store.put_until(&image_said_at(job), about.to_string(), now + 7 * 86_400_000).await
+}
+
 /// A token's header, unchecked (null: it is no token).
 fn token_header(token: &str) -> serde_json::Value {
     use base64::Engine;
@@ -8503,10 +8536,7 @@ impl<'a> ControlPlane<'a> {
         let said = |v: serde_json::Value| Ok(Response::json(&v));
         match what {
             "image-said" => {
-                let about = serde_json::json!({ "image": body["image"], "line": body["line"], "of": body["of"], "said": body["said"].as_str().unwrap_or_default().chars().take(300).collect::<String>(),
-                    "log": body["log"].as_str().unwrap_or_default().chars().take(8_000).collect::<String>(), "over": body["over"] == true, "at": now });
-                // (Kept a week: where an image could not be made, GitHub has no log of the job.)
-                self.store.put_until(&image_said_at(&machine.job), about.to_string(), now + 7 * 86_400_000).await?;
+                image_said(self.store, &machine.job, &body, now).await?;
                 return said(serde_json::json!({ "ok": true }))
             }
             // (A control plane whose own runtime starts containers has the program with it.)
@@ -9141,6 +9171,57 @@ impl<'a> ControlPlane<'a> {
         let (removed, gone) = cache::remove(self.store, &ns, body["key"].as_str(), body["scope"].as_str()).await?;
         self.delete_objects(plane_url, gone).await?;
         Ok(Response::json(&serde_json::json!({ "removed": removed, "repo": ns })))
+    }
+
+    /// A computer asks for work (see `hosts::hello`). A Mac asks now and then which Xcodes it lacks, too.
+    async fn host_hello(&self, req: &Request) -> Result<Response> {
+        let key = req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default();
+        let r = crate::hosts::hello(self.store, self.clock.now_ms(), key, &req.body).await?;
+        if r.status != 200 || !serde_json::from_slice::<serde_json::Value>(&req.body).is_ok_and(|v| v["xcodes"] == true) { return Ok(r) }
+        let mut said: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
+        let id = said["host"].as_str().unwrap_or_default().to_string();
+        said["xcodes"] = self.xcodes_wanted(&crate::hosts::all(self.store).await?, Some(&id)).await?.into();
+        Ok(Response::json(&said))
+    }
+
+    /// The Xcodes jobs ask for that a Mac lacks (one Mac: that it lacks), each with what it holds up (see `xcodes`).
+    async fn xcodes_wanted(&self, hosts: &[crate::hosts::Host], host: Option<&str>) -> Result<Vec<serde_json::Value>> {
+        let live = self.live_jobs().await?;
+        let waiting: Vec<(String, String, &Job)> = live.iter().filter(|(_, j)| j.state == "waiting").filter_map(|(k, j)| Some((j.no_xcode.clone()?, k.clone(), j))).collect();
+        Ok(crate::xcodes::shown(&crate::xcodes::all(self.store).await?, hosts, &waiting, host, self.clock.now_ms()))
+    }
+
+    /// The jobs stopped for want of an Xcode, run again: all, or those one Mac stopped. Never by itself: a job that
+    /// stopped two days ago should not start because somebody installed an Xcode. GitHub takes one request for a run at a
+    /// time, so several of one run are asked for as its failed jobs.
+    async fn xcode_again(&self, req: &Request, host: Option<&str>) -> Result<Response> {
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let version = body["version"].as_str().unwrap_or_default();
+        let kept = crate::xcodes::one(self.store, version).await?.unwrap_or_default();
+        let mut runs: BTreeMap<(String, u64), Vec<(String, Job)>> = BTreeMap::new();
+        let mut done: Vec<(String, Option<String>)> = vec![];
+        for s in kept.stopped.iter().filter(|s| s.again_ms.is_none() && host.is_none_or(|h| h == s.host)) {
+            match get_json::<Job>(self.store, &s.job).await? {
+                Some(j) => runs.entry((format!("{}{}", j.gitlab, j.repo), if j.on_gitlab() { j.job_id } else { j.run_id })).or_default().push((s.job.clone(), j)),
+                None => done.push((s.job.clone(), Some("its record is gone".into()))),
+            }
+        }
+        for ((_, run), jobs) in runs {
+            let j = &jobs[0].1;
+            let asked = if j.on_gitlab() {
+                match (self.gitlab_of(j), j.project_id) { (Some(gl), Some(project)) => gitlab::retry_job(self.http, gl, project, j.job_id).await, _ => Err("its GitLab is no longer connected".into()) }
+            } else {
+                match self.github_for(j).await {
+                    Some((app, token)) if jobs.len() == 1 => github::rerun_job(self.http, &app.api(), &token, &j.repo, j.job_id).await,
+                    Some((app, token)) => github::rerun_failed_jobs(self.http, &app.api(), &token, &j.repo, run).await,
+                    None => Err("GitHub is not connected".into()),
+                }
+            };
+            done.extend(jobs.iter().map(|(key, _)| (key.clone(), asked.as_ref().err().map(|e| e.chars().take(300).collect()))));
+        }
+        crate::xcodes::again(self.store, version, &done, self.clock.now_ms()).await?;
+        let refused: Vec<serde_json::Value> = done.iter().filter_map(|(k, e)| e.as_ref().map(|e| serde_json::json!({ "job": k, "why": e }))).collect();
+        Ok(Response::json(&serde_json::json!({ "ok": refused.is_empty(), "again": done.len() - refused.len(), "refused": refused })))
     }
 
     /// `POST /images/forget` (the dashboard's): what is kept of an image, everywhere, is not used again: the next job

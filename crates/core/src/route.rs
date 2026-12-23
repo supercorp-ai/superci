@@ -236,13 +236,15 @@ pub fn job_connection(job: &Value) -> Option<(String, String)> {
     Some((e["url"].as_str()?.to_string(), token.to_string()))
 }
 
-/// Ends the job: succeeded with `outputs` (each a text), or failed with `failure` said as its error (GitHub shows it
-/// on the run's page). An error GitHub would not take is left out, and the job ended without it.
-pub async fn complete(http: &dyn Http, req: &JobRequest, job: &Value, outputs: &[(&str, &str)], failure: Option<&str>) -> Result<()> {
-    if let Some(why) = failure {
-        let said = json!([{ "level": "failure", "title": "SuperCI could not route this job", "message": why }]);
-        if send_complete(http, "the route job", req, job, outputs, "failed", Some(said)).await.is_ok() { return Ok(()) }
-    }
+/// The most notices of one job: GitHub shows ten of a step's.
+const NOTICES: usize = 10;
+
+/// Ends the job: succeeded with `outputs` (each a text), or failed with `failure` said as its error, and `notices` as
+/// such (GitHub shows both on the run's page). What GitHub would not take is left out, and the job ended without it.
+pub async fn complete(http: &dyn Http, req: &JobRequest, job: &Value, outputs: &[(&str, &str)], failure: Option<&str>, notices: &[String]) -> Result<()> {
+    let said: Vec<Value> = failure.map(|why| json!({ "level": "failure", "title": "SuperCI could not route this job", "message": why })).into_iter()
+        .chain(notices.iter().take(NOTICES).map(|n| json!({ "level": "notice", "title": "SuperCI", "message": n }))).collect();
+    if !said.is_empty() && send_complete(http, "the route job", req, job, outputs, if failure.is_none() { "succeeded" } else { "failed" }, Some(said.into())).await.is_ok() { return Ok(()) }
     send_complete(http, "the route job", req, job, outputs, if failure.is_none() { "succeeded" } else { "failed" }, None).await
 }
 

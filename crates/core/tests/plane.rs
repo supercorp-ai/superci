@@ -2804,6 +2804,107 @@ impl Http for Runs {
     }
 }
 
+/// An Xcode no Mac here has: a job that names it waits and says which Mac lacks it; one whose image's own file needs it is
+/// stopped by the Mac that makes it, and run again when somebody at that Mac says so. Whoever looks sees both.
+#[test]
+fn what_a_missing_xcode_holds_up_is_kept_said_and_run_again_when_asked() {
+    let (store, clouds, wakes, cache) = (Mem::default(), Runs { clouds: FakeClouds::default(), done: std::cell::Cell::new(false), may_rerun: true, passed: Default::default() }, Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    config.records.accounts = vec![superci_core::plane::Account { name: "office".into(), provider: "machine".into(), cloud_id: None }];
+    config.records.runners = vec![superci_core::plane::RunnerRecord { name: "office".into(), account: "office".into(), gone: false, on_demand: false, function: false }];
+    config.routing.order = vec![Pool::of("office")];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let run = |r: Request| block_on(plane.handle(r));
+    let ask = |method: &str, path: &str, key: &str, body: serde_json::Value| {
+        let r = run(Request::new(method, &format!("{PLANE_URL}{path}")).with_header("authorization", &format!("Bearer {key}")).with_body(body.to_string()));
+        (r.status, serde_json::from_slice::<serde_json::Value>(&r.body).unwrap_or_default())
+    };
+    let room = |xcodes: &[&str]| serde_json::json!({ "jobs": 4, "cpus": 32, "memory_mb": 131072, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "macos_jobs": 2, "own_images": ["macos-26", "macos-27"], "xcodes": xcodes });
+    for (id, name) in [("h1", "studio"), ("h2", "mini")] {
+        let host: superci_core::hosts::Host = serde_json::from_value(serde_json::json!({ "id": id, "runner": "office", "machine": { "name": name, "os": "macos", "arch": "arm64", "cpus": 32, "memory_mb": 131072, "version": "0.29.0" },
+            "key_hash": superci_core::crypto::sha256_hex(format!("superci_host_key-of-{id}").as_bytes()), "by": "octocat", "joined_ms": 1_789_000_000_000u64, "last_ms": 1_790_000_000_000u64, "room": room(&["27.3"]) })).unwrap();
+        store.0.borrow_mut().insert(format!("host:{id}"), serde_json::to_string(&host).unwrap());
+        store.0.borrow_mut().insert(format!("hkey:{}", superci_core::crypto::sha256_hex(format!("superci_host_key-of-{id}").as_bytes())), id.into());
+    }
+    let macs = || store.0.borrow().keys().filter(|k| k.starts_with("hwork:")).cloned().collect::<Vec<_>>();
+    // Nothing asks for one that is not there: nothing to say.
+    let (status, all) = ask("GET", "/xcodes", "dashboard-session-key-1", serde_json::json!({}));
+    assert_eq!((status, &all["wanted"], all["macs"].as_array().map(Vec::len), all["macs"][0]["xcodes"][0].as_str()), (200, &serde_json::json!([]), Some(2), Some("27.3")), "{all}");
+    assert_eq!((ask("GET", "/xcodes", "nobody-nobody-nobody", serde_json::json!({})).0, ask("POST", "/xcodes/again", "nobody-nobody-nobody", serde_json::json!({})).0, ask("POST", "/hosts/xcodes/again", "nobody", serde_json::json!({})).0), (401, 401, 401));
+
+    // Named by a label: it waits, untaken, and says which Macs lack it and where to get it.
+    run(labelled("queued", 31, "acme/app", None, "superci/image=xcode-26.3"));
+    let j = job(&store, 31);
+    assert_eq!((j["state"].as_str(), j["no_xcode"].as_str(), macs().len()), (Some("waiting"), Some("26.3"), 0), "{j}");
+    assert!(j["error"].as_str().is_some_and(|e| e.contains("studio and mini have no Xcode 26.3 (https://superci.dev/xcode/26.3)")), "{j}");
+    let wanted = ask("GET", "/xcodes", "dashboard-session-key-1", serde_json::json!({})).1["wanted"].clone();
+    assert_eq!((wanted[0]["version"].as_str(), wanted[0]["waiting"][0]["repo"].as_str(), wanted[0]["lack"].as_array().map(Vec::len), wanted[0]["have"].as_array().map(Vec::len), wanted[0]["page"].as_str()),
+        (Some("26.3"), Some("acme/app"), Some(2), Some(0), Some("https://superci.dev/xcode/26.3")), "{wanted}");
+
+    // Named by an image's own file, which only the Mac that makes it reads: that Mac says so, with how far it was.
+    let hello = |id: &str, more: serde_json::Value| {
+        let mut body = serde_json::json!({ "room": room(&["27.3"]), "running": [], "macos_running": 0 });
+        for (k, v) in more.as_object().unwrap() { body[k] = v.clone() }
+        ask("POST", "/hosts/hello", &format!("superci_host_key-of-{id}"), body)
+    };
+    for id in [41, 42] { run(labelled("queued", id, "acme/app", None, "superci/os=macos/image=ios")); }
+    let at: Vec<String> = [41, 42].iter().map(|id| macs().iter().find(|k| k.ends_with(&format!("-{id}"))).unwrap_or_else(|| panic!("{:?}", macs())).split(':').nth(1).unwrap().to_string()).collect();
+    for (id, mac) in [41, 42].iter().zip(&at) {
+        let said = serde_json::json!({ "name": format!("superci-{PLANE_ID}-{id}"), "image": "ios", "line": 2, "of": 4, "said": "This Mac has no Xcode 26.3", "log": "", "over": true, "xcode": "26.3" });
+        // (Said twice, as when an answer is lost; and of a job that is none of this Mac's: not taken.)
+        for _ in 0..2 { assert_eq!(hello(mac, serde_json::json!({ "said": [said, { "name": "someone-elses", "xcode": "26.9", "over": true }] })).0, 200); }
+    }
+    let kept: superci_core::xcodes::Wanted = serde_json::from_str(&store.0.borrow()["xcode:26.3"]).unwrap();
+    assert_eq!((kept.stopped.len(), kept.stopped[0].repo.as_str(), store.0.borrow().contains_key("xcode:26.9")), (2, "acme/app", false), "{kept:?}");
+    let said: serde_json::Value = serde_json::from_str(&store.0.borrow()["imagesaid:job:41"]).unwrap();
+    assert_eq!((said["image"].as_str(), said["line"].as_u64(), said["over"].as_bool()), (Some("ios"), Some(2), Some(true)), "{said}");
+    // What the Mac is told when it asks, now and then: what it lacks, and what waits for that.
+    let told = hello(&at[0], serde_json::json!({ "xcodes": true })).1["xcodes"].clone();
+    assert!(told[0]["version"] == "26.3" && told[0]["stopped"].as_array().is_some_and(|s| !s.is_empty()) && told[0]["waiting"].as_array().map(Vec::len) == Some(1), "{told}");
+    assert!(hello(&at[0], serde_json::json!({})).1.get("xcodes").is_none());
+
+    // Put there: such jobs go to the Mac that has it, and the stopped ones are run again when somebody says so. GitHub takes
+    // one request for a run at a time: two of one run are asked for as its failed ones.
+    hello("h1", serde_json::json!({ "room": room(&["27.3", "26.3"]) }));
+    run(labelled("queued", 43, "acme/app", None, "superci/os=macos/image=ios"));
+    assert!(macs().iter().any(|k| k.starts_with("hwork:h1:") && k.ends_with("-43")), "{:?}", macs());
+    assert!(!clouds.clouds.calls.borrow().iter().any(|c| c.1.contains("/rerun")));
+    let (_, said) = ask("POST", "/xcodes/again", "dashboard-session-key-1", serde_json::json!({ "version": "26.3" }));
+    assert_eq!((said["ok"].as_bool(), said["again"].as_u64()), (Some(true), Some(2)), "{said}");
+    let reruns = || clouds.clouds.calls.borrow().iter().filter(|c| c.1.contains("/rerun")).map(|c| c.1.clone()).collect::<Vec<_>>();
+    assert_eq!(reruns(), ["https://api.github.com/repos/acme/app/actions/runs/3/rerun-failed-jobs"]);
+    // Once: nothing left to run again, and nothing more to say of it once no job waits.
+    assert_eq!((ask("POST", "/xcodes/again", "dashboard-session-key-1", serde_json::json!({ "version": "26.3" })).1["again"].as_u64(), reruns().len()), (Some(0), 1));
+    assert_eq!(ask("POST", "/xcodes/again", "dashboard-session-key-1", serde_json::json!({ "version": "../x" })).1["again"], 0);
+    let wanted = ask("GET", "/xcodes", "dashboard-session-key-1", serde_json::json!({})).1["wanted"].clone();
+    assert!(wanted[0]["stopped"] == serde_json::json!([]) && wanted[0]["have"][0]["name"] == "studio", "{wanted}");
+}
+
+/// One stopped alone, run again from its Mac; one GitHub refuses to run again says so.
+#[test]
+fn a_job_stopped_for_an_xcode_is_run_again_from_its_own_mac_or_says_why_not() {
+    for may in [true, false] {
+        let (store, clouds, wakes, cache) = (Mem::default(), Runs { clouds: FakeClouds::default(), done: std::cell::Cell::new(false), may_rerun: may, passed: Default::default() }, Wakes::default(), Cache::default());
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        run_label(&store, &clouds, &wakes, &cache, &config, webhook("queued", None));
+        let host: superci_core::hosts::Host = serde_json::from_value(serde_json::json!({ "id": "h1", "runner": "office", "machine": { "name": "studio", "os": "macos", "arch": "arm64", "cpus": 32, "memory_mb": 131072, "version": "0.29.0" },
+            "key_hash": superci_core::crypto::sha256_hex(b"superci_host_key-of-h1"), "by": "octocat", "joined_ms": 1_789_000_000_000u64, "last_ms": 1_790_000_000_000u64 })).unwrap();
+        store.0.borrow_mut().insert("host:h1".into(), serde_json::to_string(&host).unwrap());
+        store.0.borrow_mut().insert(format!("hkey:{}", superci_core::crypto::sha256_hex(b"superci_host_key-of-h1")), "h1".into());
+        for (job, mac) in [("job:7", "h1"), ("job:7777", "h1"), ("job:7", "h2")] { block_on(superci_core::xcodes::stopped(&store, "26.3", job, mac, FixedClock.now_ms())).unwrap() }
+        let r = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/hosts/xcodes/again")).with_header("authorization", "Bearer superci_host_key-of-h1").with_body(r#"{"version":"26.3"}"#)));
+        let said: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+        assert_eq!((said["ok"].as_bool(), said["again"].as_u64(), said["refused"].as_array().map(Vec::len)), if may { (Some(true), Some(1), Some(0)) } else { (Some(false), Some(0), Some(1)) }, "{said}");
+        assert!(clouds.clouds.calls.borrow().iter().any(|c| c.1 == "https://api.github.com/repos/acme/app/actions/jobs/7/rerun"));
+        let kept: superci_core::xcodes::Wanted = serde_json::from_str(&store.0.borrow()["xcode:26.3"]).unwrap();
+        assert_eq!((kept.stopped.len(), kept.stopped[0].again_ms.is_some(), kept.stopped[0].refused.is_some()), (1, may, !may), "{kept:?}");
+    }
+}
+
 #[test]
 fn a_spot_machine_taken_back_fails_its_job_at_once_and_the_job_is_run_again_on_demand() {
     let (store, clouds, wakes, cache) = (Mem::default(), Runs { clouds: FakeClouds::default(), done: std::cell::Cell::new(false), may_rerun: true, passed: Default::default() }, Wakes::default(), Cache::default());
@@ -11344,7 +11445,7 @@ fn a_further_modal_runner_takes_jobs_under_its_own_word_limits_and_account() {
 /// what is no figure or no account's word left out; last month's said no more; refused without a device's key.
 #[test]
 fn bills_are_kept_as_a_computer_read_them_and_said_for_this_month() {
-    let p = Settled::new(|c| { c.device_key_names = vec![("DEVICE_KEY_X".into(), "dashboard-session-key-1".into())]; c.device_keys.push((u64::MAX, "a-key-of-no-name-given-0001".into())) });
+    let p = Settled::new(|c| { c.device_key_names = vec![("DEVICE_KEY_X".into(), "dashboard-session-key-1".into())]; c.device_keys.push((u64::MAX, "a-superci_host_key-of-no-name-given-0001".into())) });
     let post = |body: serde_json::Value, key: Option<&str>| {
         let r = Request::new("POST", &format!("{PLANE_URL}/bills")).with_body(body.to_string());
         block_on(p.plane().handle(match key { Some(k) => r.with_header("authorization", &format!("Bearer {k}")), None => r }))
@@ -11366,7 +11467,7 @@ fn bills_are_kept_as_a_computer_read_them_and_said_for_this_month() {
     // A key that is no device's, and nothing at all to keep.
     assert_eq!(post(serde_json::json!({}), Some("dashboard-session-key-1")).status, 200);
     // A key with no name: kept with no device.
-    assert_eq!(post(serde_json::json!({ "bills": { "modal-two": { "metered": 5.0, "billed": 0.0 } } }), Some("a-key-of-no-name-given-0001")).status, 200);
+    assert_eq!(post(serde_json::json!({ "bills": { "modal-two": { "metered": 5.0, "billed": 0.0 } } }), Some("a-superci_host_key-of-no-name-given-0001")).status, 200);
     assert_eq!(p.status()["bills"]["modal-two"]["device"], "");
     p.later(40 * 86_400_000);
     assert_eq!(p.status()["bills"], serde_json::json!({}), "last month's");
@@ -12719,10 +12820,10 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     queue_run(&config, 6, "acme/app", "build: ubuntu-latest");
     assert!(route(6)["note"].as_str().is_some_and(|n| n.contains("ubuntu-latest is not this control plane's label")), "{}", route(6));
     // A list that is not one: the route fails, saying how it is written.
-    for (id, jobs, why) in [(30, "", "lists no job"), (31, "- a\n- b", "lists no job"), (32, "a: [superci]", "a: a label (`a: superci`)"), (33, "a: { runs-on: superci, cpus: 4 }", "a: cpus is not one of runs-on and count"),
+    for (id, jobs, why) in [(30, "", "lists no job"), (31, "- a\n- b", "lists no job"), (32, "a: [superci]", "a: a label (`a: superci`)"), (33, "a: { runs-on: superci, cpus: 4 }", "a: cpus is not one of runs-on, count and or"),
         (34, "a: { count: 2 }", "a: a label"), (35, "a: { runs-on: superci, count: 0 }", "from 1 to 256"), (36, "a: { runs-on: superci, count: x }", "from 1 to 256"), (37, "a: { runs-on: superci, count: 257 }", "from 1 to 256"),
         (38, "a: \"\"", "a: a label"), (39, "a: superci\na: superci", "a is listed twice"), (40, "\"\": superci", "lists no job"), (41, "a: b: c", "its jobs are not YAML"), (42, "{}", "lists no job"),
-        (43, "a: superci/queue=nope", "a: queue=nope is no queue")] {
+        (43, "a: superci/queue=nope", "a: queue=nope is no queue"), (985, "a: { runs-on: superci/image=api, or: blacksmith-4vcpu-ubuntu-2404 }", "a: `or` is a label of GitHub's own runners"), (986, "a: { runs-on: superci/image=api, or: [macos-26] }", "a: `or` is a label")] {
         queue_run(&config, id, "acme/app", jobs);
         assert!(route(id)["state"] == "refused" && route(id)["note"].as_str().is_some_and(|n| n.contains(why)), "{jobs:?}: {}", route(id));
     }
@@ -12733,6 +12834,37 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     let held = Config { records: superci_core::plane::Records { queues: vec![superci_core::plane::Queue { name: "standard".into(), max_jobs: Some(0), allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }], ..config.records.clone() }, ..config.clone() };
     queue_run(&held, 45, "acme/app", "a: superci");
     assert!(out() == serde_json::json!({ "a": "superci" }) && route(45)["routes"][0]["note"].as_str().is_some_and(|n| n.contains("runs 0 at once")), "{}", route(45));
+    // A Mac of one's own first and GitHub's runners after it: a job whose Xcode the Mac has not goes to GitHub's, which
+    // has it, and GitHub's page of the run says which Mac was passed over, why, and where to get it.
+    let mut macs = Config { launchers: vec![], ..config.clone() };
+    macs.records.accounts = vec![superci_core::plane::Account { name: "office".into(), provider: "machine".into(), cloud_id: None }];
+    macs.records.runners = vec![superci_core::plane::RunnerRecord { name: "office".into(), account: "office".into(), gone: false, on_demand: false, function: false }];
+    macs.routing.order = vec![Pool::of("office"), Pool::of("github")];
+    let mac = |id: &str, name: &str, xcodes: &[&str]| store.0.borrow_mut().insert(format!("host:{id}"), serde_json::to_string(&serde_json::from_value::<superci_core::hosts::Host>(serde_json::json!({ "id": id, "runner": "office",
+        "machine": { "name": name, "os": "macos", "arch": "arm64", "cpus": 32, "memory_mb": 131072, "version": "0.29.0" }, "key_hash": id, "by": "octocat", "joined_ms": 1_789_000_000_000u64, "last_ms": 1_790_000_000_000u64,
+        "room": { "jobs": 8, "cpus": 32, "memory_mb": 131072, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "macos_jobs": 8, "own_images": ["macos-26", "macos-27"], "xcodes": xcodes } })).unwrap()).unwrap());
+    mac("h1", "studio", &["27.3"]);
+    queue_run(&macs, 980, "acme/app", "ios: superci/image=xcode-26.3\nnew: superci/image=xcode-27.3\nold: superci/image=xcode-26.6");
+    assert_eq!(out(), serde_json::json!({ "ios": "macos-26", "new": "superci/image=xcode-27.3", "old": "macos-26" }), "{}", route(980));
+    let said: Vec<(String, String)> = ended()["annotations"].as_array().unwrap().iter().map(|a| (a["level"].as_str().unwrap().into(), a["message"].as_str().unwrap().into())).collect();
+    assert_eq!(said, [("notice".to_string(), "ios runs on GitHub (macos-26), as studio has no Xcode 26.3. Jobs there start with Xcode 26.6: choose 26.3 in a step, with xcode-select. To run it on your own Mac: https://superci.dev/xcode/26.3".to_string()),
+        ("notice".into(), "old runs on GitHub (macos-26), as studio has no Xcode 26.6. To run it on your own Mac: https://superci.dev/xcode/26.6".into())]);
+    assert!(ended()["conclusion"] == "succeeded" && route(980)["routes"][0]["note"].as_str().is_some_and(|n| n.contains("studio has no Xcode 26.3")), "{}", route(980));
+    // (Counted, for whoever is at that Mac.)
+    let went: serde_json::Value = serde_json::from_str(&store.0.borrow()["xcode:26.3"]).unwrap();
+    assert_eq!(went["went"].as_object().map(|d| d.values().map(|v| v.as_u64().unwrap()).sum::<u64>()), Some(1), "{went}");
+    // One nobody has, GitHub neither: the job keeps its label and waits for a Mac.
+    queue_run(&macs, 981, "acme/app", "ios: superci/image=xcode-26.4");
+    assert_eq!((out(), ended().get("annotations").is_none()), (serde_json::json!({ "ios": "superci/image=xcode-26.4" }), true), "{}", route(981));
+    // An image of the repository's own goes to GitHub's runners where the list says on which: here, no Mac being on.
+    store.0.borrow_mut().remove("host:h1");
+    queue_run(&macs, 982, "acme/app", "ios: { runs-on: superci/os=macos/image=ios, or: macos-26 }\nkept: superci/os=macos/image=ios\napi: { runs-on: superci/image=api, or: ubuntu-26.04, count: 2 }");
+    assert!(out()["ios"] == "macos-26" && out()["api"] == serde_json::json!(["ubuntu-26.04", "ubuntu-26.04"]) && out()["kept"] == "superci/os=macos/image=ios", "{}", route(982));
+    // (A Mac that is on takes it first, as the order says.)
+    mac("h1", "studio", &["27.3"]);
+    queue_run(&macs, 983, "acme/app", "ios: { runs-on: superci/os=macos/image=ios, or: macos-26 }");
+    assert_eq!(out(), serde_json::json!({ "ios": "superci/os=macos/image=ios" }), "{}", route(983));
+    store.0.borrow_mut().remove("host:h1");
     // GitHub's other news of a route job (in progress), or of one never queued here: nothing to do.
     run(&config, labelled("in_progress", 46, "acme/app", Some("x"), "superci/route"));
     run(&config, labelled("completed", 47, "acme/app", Some("x"), "superci/route"));
@@ -12765,6 +12897,9 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     queue_run(&config, 18, "acme/docs-public", "docs: superci\nwide: { runs-on: superci/cpu=8, count: 2 }");
     assert_eq!(out(), serde_json::json!({ "docs": "ubuntu-26.04", "wide": ["ubuntu-latest", "ubuntu-latest"] }));
     assert!(route(18)["routes"].as_array().unwrap().iter().all(|l| l["place"] == "github" && l["note"].as_str().is_some_and(|n| n.contains("fork"))), "{}", route(18));
+    // (One with an image of its own: on the runner its list says.)
+    queue_run(&config, 984, "acme/docs-public", "ios: { runs-on: superci/os=macos/image=ios, or: macos-26 }");
+    assert_eq!(out(), serde_json::json!({ "ios": "macos-26" }), "{}", route(984));
     // (Never another system: a macOS or Windows machine GitHub has not is its standard one of that system; none of its
     // architecture, the route fails saying so.)
     queue_run(&config, 19, "acme/docs-public", "mac: superci/os=macos/cpu=8\nwin: superci/os=windows/cpu=16\nplain: superci/os=macos");
