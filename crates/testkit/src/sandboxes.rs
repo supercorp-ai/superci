@@ -1,0 +1,98 @@
+//! Daytona, E2B and Freestyle as the control plane and the dashboard find them: machines made, listed and deleted with
+//! a key, a command run in one, and E2B's template. The answers' shapes are each provider's own API description's (read
+//! 2026-12-22; not yet recorded from a real account).
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use superci_core::io::{Request, Response};
+
+/// The key each of them takes.
+pub const KEY: &str = "sandbox-key-for-tests";
+
+#[derive(Default)]
+struct Kept {
+    /// Each machine: its id to its provider's word, and the runner's name on it.
+    machines: BTreeMap<String, (&'static str, String)>,
+    next: u32,
+    /// How many times E2B says its template is still being made.
+    building: u32,
+    /// It says making it failed.
+    broken: bool,
+    failing: Vec<(String, String, u16)>,
+}
+
+#[derive(Clone, Default)]
+pub struct Sandboxes { kept: Arc<Mutex<Kept>>, pub asked: Arc<Mutex<Vec<String>>> }
+
+impl Sandboxes {
+    /// The machines there are at a provider: each one's id and the runner's name it carries.
+    pub fn machines(&self, word: &str) -> Vec<(String, String)> { self.kept.lock().unwrap().machines.iter().filter(|(_, (w, _))| *w == word).map(|(id, (_, n))| (id.clone(), n.clone())).collect() }
+
+    /// A machine that is there already (another control plane's, or one whose job is over).
+    pub fn put(&self, word: &'static str, id: &str, name: &str) { self.kept.lock().unwrap().machines.insert(id.into(), (word, name.into())); }
+
+    /// E2B's template is still being made the next `times` it is asked for.
+    pub fn template_takes(&self, times: u32) { let mut k = self.kept.lock().unwrap(); (k.building, k.broken) = (times, false) }
+
+    /// E2B says it could not make its template.
+    pub fn template_fails(&self) { self.kept.lock().unwrap().broken = true }
+
+    /// A call (its method, and a part of its address) answered with this status from now on; `fail_none` clears them.
+    pub fn fail(&self, method: &str, part: &str, status: u16) { self.kept.lock().unwrap().failing.push((method.into(), part.into(), status)) }
+
+    pub fn fail_none(&self) { self.kept.lock().unwrap().failing.clear() }
+
+    pub(crate) fn answer(&self, r: &Request) -> Option<Response> {
+        let url = url::Url::parse(&r.url).ok()?;
+        let host = url.host_str()?;
+        let word = match host {
+            "app.daytona.io" | "proxy.app.daytona.io" => "daytona",
+            "api.freestyle.sh" => "freestyle",
+            h if h.ends_with(".e2b.app") => "e2b",
+            _ => return None,
+        };
+        self.asked.lock().unwrap().push(format!("{} {}", r.method, r.url));
+        let ok = |status: u16, v: Value| Some(Response::new(status, "application/json", v.to_string()));
+        let header = |name: &str| r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str()).unwrap_or_default();
+        let mut kept = self.kept.lock().unwrap();
+        if let Some((_, _, status)) = kept.failing.iter().find(|(m, part, _)| *m == r.method && r.url.contains(part.as_str())) { return ok(*status, json!({ "message": "refused" })) }
+        // (A command in an E2B machine is asked of the machine itself, with its own token.)
+        if word == "e2b" && host != "api.e2b.app" {
+            let end = json!({ "event": { "end": { "exited": true } } }).to_string();
+            let frame = |flags: u8, s: &str| [&[flags][..], &(s.len() as u32).to_be_bytes(), s.as_bytes()].concat();
+            return Some(Response::new(200, "application/connect+json", [frame(0, &end), frame(2, "{}")].concat()))
+        }
+        if header("authorization") != format!("Bearer {KEY}") && header("x-api-key") != KEY { return ok(401, json!({ "message": "Invalid credentials" })) }
+        let path = url.path().to_string();
+        let id = path.rsplit('/').next().unwrap_or_default().to_string();
+        match r.method.as_str() {
+            "GET" if path.ends_with("/status") => {
+                if kept.broken { return ok(200, json!({ "status": "error", "reason": { "message": "no room" } })) }
+                let ready = kept.building == 0;
+                kept.building = kept.building.saturating_sub(1);
+                ok(200, json!({ "status": if ready { "ready" } else { "building" } }))
+            }
+            "POST" if path == "/v3/templates" => ok(202, json!({ "templateID": "tpl1", "buildID": "bld1" })),
+            "POST" if path.starts_with("/v2/templates/") => ok(202, json!({})),
+            "POST" if path.ends_with("/process/execute") => ok(200, json!({ "exitCode": 0, "result": "" })),
+            "POST" if path.ends_with("/exec-await") => ok(200, json!({ "statusCode": 0, "stdout": "", "stderr": "" })),
+            "POST" => {
+                let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
+                let name = body["labels"]["superci"].as_str().or(body["metadata"]["superci"].as_str()).unwrap_or_default().to_string();
+                kept.next += 1;
+                let id = format!("{word}{}", kept.next);
+                kept.machines.insert(id.clone(), (word, name));
+                ok(200, match word { "e2b" => json!({ "sandboxID": id, "domain": "e2b.app", "envdAccessToken": "in-it" }), "daytona" => json!({ "id": id, "state": "started" }), _ => json!({ "id": id, "state": "running" }) })
+            }
+            "DELETE" => { kept.machines.remove(&id); ok(200, json!({})) }
+            _ => {
+                let rows: Vec<Value> = kept.machines.iter().filter(|(_, (w, _))| *w == word).map(|(id, (_, name))| match word {
+                    "daytona" => json!({ "id": id, "state": "started", "labels": { "superci": name } }),
+                    "e2b" => json!({ "sandboxID": id, "metadata": { "superci": name } }),
+                    _ => json!({ "id": id, "metadata": { "superci": name } }),
+                }).collect();
+                ok(200, match word { "daytona" => json!({ "items": rows }), "e2b" => json!(rows), _ => json!({ "vms": rows }) })
+            }
+        }
+    }
+}

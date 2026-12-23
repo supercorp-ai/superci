@@ -91,6 +91,7 @@ fn the_keys_and_secrets_kept_in_the_workers_secrets_are_listed() {
     let mut settings = deployed();
     let secret = json!({ "name": "NPM_TOKEN", "value": "npm_0123456789", "repo": "acme/app", "updated_ms": 1_760_000_000_000u64 });
     settings.push(("SECRET_NPM_TOKEN_REPO_ACME_APP".into(), secret.to_string()));
+    settings.push(("SANDBOX_KEY_FREESTYLE".into(), "a-freestyle-key".into()));
     let Some(w) = start(&settings) else { return };
     let (status, keys) = w.dashboard("GET", "/keys", "");
     let keys: Value = serde_json::from_str(&keys).unwrap_or_default();
@@ -98,6 +99,9 @@ fn the_keys_and_secrets_kept_in_the_workers_secrets_are_listed() {
     let (status, secrets) = w.dashboard("GET", "/secrets", "");
     let secrets: Value = serde_json::from_str(&secrets).unwrap_or_default();
     assert!(status == 200 && secrets["secrets"].as_array().is_some_and(|s| s.iter().any(|s| s["name"] == "NPM_TOKEN" && s.get("value").is_none())), "{status} {secrets}");
+    // (A provider's key: said by the provider's word alone.)
+    let (status, said) = w.dashboard("GET", "/status", "");
+    assert!(status == 200 && serde_json::from_str::<Value>(&said).unwrap_or_default()["sandboxes"] == json!(["freestyle"]) && !said.contains("a-freestyle-key"), "{status} {said}");
 }
 
 /// What only the Worker may say is not taken from outside: settings handed in a request, a key it would vouch for. Its

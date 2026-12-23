@@ -426,7 +426,8 @@ fn moving_with(front: Option<fn(&str, &str, u16, Vec<u8>) -> (u16, Vec<u8>)>, be
     gitlab["id"] = "gnew01".into();
     let (npm, npm_kept) = secret("NPM_TOKEN");
     for (k, v) in [("CONTAINERS", "off".to_string()), ("GITHUB_APP_2002", app.to_string()), ("GITLAB_gnew01", gitlab.to_string()), (npm.as_str(), npm_kept), ("LABELS", r#"["big","superci"]"#.into()), ("NAME", "Acme CI".into()),
-        ("AWS_NETWORKS", r#"{"us-east-1":{"subnets":["subnet-0123456789abcdef0"],"security_groups":["sg-0123456789abcdef0"],"private":false}}"#.into()), ("CF_IMAGE", "https://images.example.com/full".into()), ("CF_LOCATION", "weur".into())] {
+        ("AWS_NETWORKS", r#"{"us-east-1":{"subnets":["subnet-0123456789abcdef0"],"security_groups":["sg-0123456789abcdef0"],"private":false}}"#.into()), ("CF_IMAGE", "https://images.example.com/full".into()), ("CF_LOCATION", "weur".into()),
+        ("SANDBOX_KEY_E2B", superci_testkit::sandboxes::KEY.into())] {
         served.aws.put(&at(superci_testkit::PLANE, k), &v);
     }
     // The new one, standing by, with what the one in use no longer has.
@@ -477,7 +478,7 @@ impl Moving {
 fn a_move_stops_where_a_write_to_the_new_control_plane_fails_and_says_so() {
     for (action, setting) in [("PutParameter", "GITHUB_APP_2002"), ("DeleteParameter", "GITHUB_APP_9"), ("PutParameter", "GITLAB_gnew01"), ("DeleteParameter", "GITLAB_gold"),
         ("PutParameter", "SECRET_NPM_TOKEN"), ("DeleteParameter", "SECRET_OLD_TOKEN"), ("PutParameter", "AWS_NETWORKS"), ("PutParameter", "CF_IMAGE"), ("PutParameter", "LABELS"),
-        ("PutParameter", "NAME"), ("PutParameter", "CF_LOCATION")] {
+        ("PutParameter", "NAME"), ("PutParameter", "CF_LOCATION"), ("PutParameter", "SANDBOX_KEY_E2B")] {
         let m = moving(None);
         m.served.aws.fail(&format!("AmazonSSM.{action}|/superci/testplane0002/{setting}"), 500, &superci_testkit::json_error("InternalServerError", "An internal error occurred. Try again."), None);
         let page = m.moved();

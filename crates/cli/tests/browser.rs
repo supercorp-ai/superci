@@ -1164,7 +1164,7 @@ fn runners_of_a_control_plane_from_before_regions_networks_and_locations_show_on
     served.answer_as("", &["aws_regions", "aws_networks", "cloudflare_location", "active"]);
     // (Its runners' settings on Routing; the account's own, and removing it, on its page.)
     let account = |word: &str| common::part(&link, &format!("/?p=provider&id={word}&fragment=1")).1;
-    until("the runners of one from before", || { let p = runners(); let aws = account("aws"); aws.contains("1 job is running there") && !p.contains("data-region=") && !p.contains(r#"name="location""#) && !aws.contains(r#"name="networks""#) && !account("cloudflare").contains(r#"name="image""#) });
+    until("the runners of one from before", || { let p = runners(); let aws = account("aws"); aws.contains("1 job running there") && !p.contains("data-region=") && !p.contains(r#"name="location""#) && !aws.contains(r#"name="networks""#) && !account("cloudflare").contains(r#"name="image""#) });
     // None given, to one that keeps none: nothing written.
     let (status, _, said) = common::post(&link, "/routing", &[("action", "account"), ("cloud", "aws"), ("networks", "")]);
     assert!(status < 400 && setting("AWS_NETWORKS") == Some(kept), "{status} {}", common::words(&said));
@@ -2625,6 +2625,7 @@ fn a_cloudflare_control_plane_given_its_containers_is_waited_for_until_it_has_th
 fn a_move_from_a_control_plane_whose_export_is_not_one_it_makes_carries_only_what_can_be_its_own() {
     let served = serve(|_| {});
     served.aws.put(&format!("/superci/{PLANE}/CONTAINERS"), "off");
+    served.aws.put(&format!("/superci/{PLANE}/SANDBOX_KEY_E2B"), superci_testkit::sandboxes::KEY);
     let mut other = superci_testkit::GitHub::app();
     other["id"] = 7.into();
     other["owner"] = "other-org".into();
@@ -2636,6 +2637,7 @@ fn a_move_from_a_control_plane_whose_export_is_not_one_it_makes_carries_only_wha
         v["more_apps"] = serde_json::json!([given, { "slug": "an-app-without-an-id" }]);
         v["more_gitlabs"] = serde_json::json!([{ "id": "Not An Id!", "url": "https://gitlab.example.com" }]);
         v["secrets"] = serde_json::json!([["NOT_A_SECRET", "{\"value\":\"v\"}"]]);
+        v["sandbox_keys"] = serde_json::json!({ "SANDBOX_KEY_E2B": 7, "NOT_A_KEY": "x" });
         (status, v.to_string().into_bytes())
     });
     *served.aws.plane_url.lock().unwrap() = old.clone();
@@ -2658,7 +2660,7 @@ fn a_move_from_a_control_plane_whose_export_is_not_one_it_makes_carries_only_wha
     assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
     until("the move over", || common::words(&common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1).contains("Moved"));
     let names: Vec<String> = served.aws.settings("testplane0002").into_iter().map(|(k, _)| k).collect();
-    assert!(names.iter().any(|k| k == "GITHUB_APP_7") && !names.iter().any(|k| k.starts_with("GITLAB_") || k == "NOT_A_SECRET") && new.answers_to_come() == 0, "{names:?}");
+    assert!(names.iter().any(|k| k == "GITHUB_APP_7") && !names.iter().any(|k| k.starts_with("GITLAB_") || k.starts_with("SANDBOX_KEY_") || k == "NOT_A_SECRET" || k == "NOT_A_KEY") && new.answers_to_come() == 0, "{names:?}");
     let page = common::words(&plane_pages(&link, "/?p=planes&c=testplane0001&fragment=1").1);
     assert!(page.contains(&new.url), "{page}");
     let _ = child.kill();
@@ -3291,7 +3293,7 @@ fn a_runner_providers_limits_and_location_are_set_in_its_dialog_and_it_is_remove
     b.click(".qsec.flat button.danger", "Disconnect");
     b.wait("document.getElementById('pool-remove-100').open");
     // (A job running there finishes on its own: the containers are the control plane's.)
-    assert!(b.eval("document.getElementById('pool-remove-100').innerText").as_str().unwrap().replace('\n', " ").contains("1 job is running there finish on their own"));
+    assert!(b.eval("document.getElementById('pool-remove-100').innerText").as_str().unwrap().replace('\n', " ").contains("1 job running there finishes on its own"));
     b.click("#pool-remove-100 button.danger", "");
     until("its containers off", || setting("CONTAINERS").as_deref() == Some("off"));
     b.wait(&shows("Removed Cloudflare"));
@@ -3306,7 +3308,7 @@ fn a_runner_providers_limits_and_location_are_set_in_its_dialog_and_it_is_remove
     b.click(".qsec.flat button.danger", "Disconnect");
     b.wait("document.getElementById('pool-remove-100').open");
     let dialog = b.eval("document.getElementById('pool-remove-100').innerText").as_str().unwrap().replace('\n', " ");
-    assert!(dialog.contains("1 job is running there stop, and fail on GitHub") && dialog.contains("Sign in with Cloudflare to delete these") && dialog.contains("superci-runners-"), "{dialog}");
+    assert!(dialog.contains("1 job running there stops, and fails on GitHub") && dialog.contains("Sign in with Cloudflare to delete these") && dialog.contains("superci-runners-"), "{dialog}");
     // (Not signed in with Cloudflare here: taken out of SuperCI only.)
     b.click("#pool-remove-100 button[name=only]", "");
     b.wait(&shows("Removed Cloudflare"));
@@ -4526,7 +4528,9 @@ fn everything_a_ci_has_comes_along_when_it_moves_to_another_control_plane_from_t
     for (k, v) in [("NAME", "AcmeCI"), ("LABELS", r#"["acmeci","acmeci-big"]"#), ("CF_LOCATION", "weur"), ("CF_IMAGE", "https://images.example.com/full:1"),
         ("AWS_NETWORKS", r#"{"us-east-1":{"subnets":["subnet-0123456789abcdef0"],"security_groups":["sg-0123456789abcdef0"]}}"#), ("CONTAINERS", "off"),
         // (A second GitLab, under its own id.)
-        ("GITLAB_gsecond", r#"{"url":"https://gitlab.com","token":"gitlab-token-for-tests","hook_secret":"a-hook-secret-for-tests","id":"gsecond"}"#)] {
+        ("GITLAB_gsecond", r#"{"url":"https://gitlab.com","token":"gitlab-token-for-tests","hook_secret":"a-hook-secret-for-tests","id":"gsecond"}"#),
+        // (And a provider's API key.)
+        ("SANDBOX_KEY_E2B", superci_testkit::sandboxes::KEY)] {
         served.aws.put(&format!("/superci/{plane}/{k}"), v);
     }
     // (And a second organization's App.)
@@ -4568,7 +4572,7 @@ fn everything_a_ci_has_comes_along_when_it_moves_to_another_control_plane_from_t
     let has = |k: &str| served.aws.settings("testplane0002").into_iter().find(|(n, _)| n == k).map(|(_, v)| v);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(90);
     while served.store.under("moved_to").is_empty() { assert!(std::time::Instant::now() < end, "moved: {:?}; page {}", served.aws.settings("testplane0002").iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), b.eval("document.querySelector('main').innerText.slice(0, 600)")); std::thread::sleep(std::time::Duration::from_millis(300)) }
-    for k in ["GITHUB_APP", "GITHUB_APP_2002", "GITLAB", "GITLAB_gsecond", "NAME", "LABELS", "CF_LOCATION", "CF_IMAGE", "AWS_NETWORKS"] { assert!(has(k).is_some(), "{k}: {:?}", served.aws.settings("testplane0002")) }
+    for k in ["GITHUB_APP", "GITHUB_APP_2002", "GITLAB", "GITLAB_gsecond", "NAME", "LABELS", "CF_LOCATION", "CF_IMAGE", "AWS_NETWORKS", "SANDBOX_KEY_E2B"] { assert!(has(k).is_some(), "{k}: {:?}", served.aws.settings("testplane0002")) }
     assert_eq!(has("NAME").as_deref(), Some("AcmeCI"));
     assert!(new.store.0.lock().unwrap().contains_key("glrunner:999"), "its GitLab runner's record came along");
     assert!(served.aws.settings("testplane0002").iter().any(|(k, _)| k.starts_with("SECRET_")), "the secret came along");
@@ -10919,7 +10923,7 @@ fn a_ci_of_github_alone_with_two_jobs_on_cloudflare_an_app_short_of_a_read_permi
     assert!(html.contains(" data-gh=\"") && !html.contains(" data-gl=\""));
     // Removing Cloudflare (on its page) says both jobs finish on their own; AWS is said not to be added, on Routing.
     let page = common::words(&common::part(&link, "/?p=provider&id=cloudflare&fragment=1").1);
-    assert!(page.contains("2 jobs are running there finish on their own"), "{page}");
+    assert!(page.contains("2 jobs running there finish on their own"), "{page}");
     let page = common::words(&common::part(&link, "/?p=routing&fragment=1").1);
     assert!(page.contains("Not added AWS is not added to this control plane yet") && !page.contains("laptop is not added"), "{page}");
     let status: serde_json::Value = ureq::get(&format!("{}/status?light=1", served.url)).header("authorization", &format!("Bearer {}", served.key)).call().unwrap().body_mut().read_json().unwrap();
@@ -19292,7 +19296,7 @@ fn each_address_a_machine_or_computer_calls_without_its_link_or_key_finds_nothin
     // dashboard's is needed: nothing.
     for (method, path) in [("GET", "/caches"), ("GET", "/github/deliveries"), ("GET", "/github/public-repos"), ("GET", "/gitlab/projects"), ("GET", "/job/log?id=1"), ("GET", "/keys"), ("GET", "/secrets"),
         ("POST", "/aws/forget"), ("POST", "/caches/delete"), ("POST", "/costs"), ("POST", "/github/uninstall"), ("POST", "/gitlab/projects"), ("POST", "/keys/hello"), ("POST", "/leave"), ("POST", "/move/away"),
-        ("POST", "/move/claim"), ("POST", "/move/export"), ("POST", "/move/import"), ("POST", "/permissions/given"), ("POST", "/runs"), ("POST", "/runs/tree"), ("POST", "/gitlab/webhook")] {
+        ("POST", "/move/claim"), ("POST", "/move/export"), ("POST", "/move/import"), ("POST", "/permissions/given"), ("POST", "/runs"), ("POST", "/runs/tree"), ("POST", "/sandboxes/stop"), ("POST", "/gitlab/webhook")] {
         let url = format!("{}{path}", served.url);
         for key in ["", served.run_key.as_str()] {
             let auth = format!("Bearer {key}");

@@ -4,15 +4,11 @@
   "name": "Freestyle",
   "type": "cloud",
   "website": "https://www.freestyle.sh",
-  "status": "coming",
-  "coming": {
-    "runners": "Freestyle VMs, one per job."
-  },
   "sources": {
     "pricing": {
       "url": "https://www.freestyle.sh/pricing",
       "read_on": "2026-12-22",
-      "quote": "Free $0 forever, up to 10 concurrent VMs, 4 vCPUs and 8 GiB each; Hour of vCPU $0.04032, 200 per month; Hour of GiB Memory $0.0129, 400 per month; Hobby $50/month, Pro $500/month. Included amounts reset monthly."
+      "quote": "Free $0 forever … Hour of vCPU $0.04032 200 per month … Hour of GiB Memory $0.0129 400 per month … Included amounts reset monthly. … Concurrent VMs 10 40 400 … Max vCPUs per VM 4 vCPUs 8 vCPUs 32 vCPUs … Max Memory per VM 8 GiB 16 GiB 64 GiB"
     }
   },
   "plans": [

@@ -225,3 +225,14 @@ fn secrets_named_tokens_timed_and_artifacts_numbered_hold() {
     assert!(id != 0 && id == superci_core::cache::artifact_id(&entry.clone()), "{id}");
     assert_eq!(id, u64::from_str_radix(&superci_core::crypto::sha256_hex(b"entry-0123")[..12], 16).unwrap());
 }
+
+/// What tests run reaches a stand-in in place of each cloud, a provider's machines (hosts of their own) too; any other
+/// address is left as it is.
+#[test]
+fn a_clouds_address_is_its_stand_ins_and_any_other_is_left() {
+    let at = |url: &str| superci_core::io::stand_in_at(url, "http://127.0.0.1:9/");
+    for host in ["app.daytona.io/api/sandbox", "proxy.app.daytona.io/toolbox/sb-1/process/execute", "api.e2b.app/v2/sandboxes", "49983-i1.e2b.app/process.Process/Start", "api.freestyle.sh/v5/vms"] {
+        assert_eq!(at(&format!("https://{host}")), format!("http://127.0.0.1:9/{host}"));
+    }
+    for url in ["https://daytona.io/", "https://notapp.daytona.io/", "http://app.daytona.io/"] { assert_eq!(at(url), url) }
+}
