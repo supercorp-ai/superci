@@ -12199,8 +12199,8 @@ mod tests {
         assert_eq!(words[0], "blacksmith for acme: 2900 free minutes left of 3000 minutes a month; free only");
         assert!(words[1].contains("its App is not installed: https://github.com/apps/groundbox-app;") && words[2].contains("(it stops by itself); its jobs wait without starting"), "{words:?}");
         assert!(crate::commands::free_minutes_words(&serde_json::json!({})).is_empty());
-        assert_eq!(crate::commands::free_minutes_words(&serde_json::json!({ "label_rows": { "owners": [{ "owner": "beta", "vendors": [] }, { "owner": "gamma", "vendors": [{ "vendor": "celesto", "name": "celesto", "free": "$5 once" }] }] } })),
-            ["celesto for gamma: $5 once (it stops by itself); free only"]);
+        assert_eq!(crate::commands::free_minutes_words(&serde_json::json!({ "label_rows": { "owners": [{ "owner": "beta", "vendors": [] }, { "owner": "gamma", "vendors": [{ "vendor": "celesto", "name": "celesto", "free": "$5 once" }, { "vendor": "xenobox", "name": "XenoBox", "free": "none" }] }] } })),
+            ["celesto for gamma: $5 once (it stops by itself); free only", "XenoBox for gamma: nothing free (it stops by itself); free only"]);
         // On Providers, a row each: one that something keeps from jobs (its jobs waiting), Not ready; one taken out, so;
         // AWS's spot and on-demand runners, one account's row.
         let rows = Dashboard::new().providers_page(Some(&view));
@@ -15121,7 +15121,7 @@ mod rest_tests {
         let of = |plane: Plane, keys: serde_json::Value| seen_as(plane, serde_json::json!({ "sandboxes": keys }));
         let modal = of(modal_plane("p1", NOWHERE), serde_json::json!([]));
         assert!(page(&modal).contains("Not on a Modal control plane") && page(&modal).contains("can read what a control plane there keeps"), "{}", page(&modal));
-        assert!(page(&of(cf_plane("p2", NOWHERE), serde_json::json!([]))).contains("Paste it here"));
+        assert!(page(&of(cf_plane("p2", NOWHERE), serde_json::json!([]))).contains("Paste the key"));
         let from = of(aws_plane("p0", NOWHERE), serde_json::json!(["e2b", "nothing-known"]));
         assert_eq!(d.carry_plan(&from, &modal), vec![Carry::Cannot("e2b", "a Modal control plane takes no API keys")]);
         assert_eq!(d.carry_plan(&from, &of(cf_plane("p2", NOWHERE), serde_json::json!([]))), vec![Carry::Comes("e2b")]);

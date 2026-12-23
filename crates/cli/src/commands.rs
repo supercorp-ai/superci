@@ -2488,7 +2488,7 @@ pub fn free_minutes_words(st: &Value) -> Vec<String> {
     let mut said = vec![];
     for o in st["label_rows"]["owners"].as_array().into_iter().flatten() {
         for v in o["vendors"].as_array().into_iter().flatten() {
-            let left = match v["left"].as_f64() { Some(l) => format!("{:.0} free minutes left of {}", l.max(0.0), v["free"].as_str().unwrap_or_default()), None => format!("{} (it stops by itself)", v["free"].as_str().unwrap_or_default()) };
+            let left = match v["left"].as_f64() { Some(l) => format!("{:.0} free minutes left of {}", l.max(0.0), v["free"].as_str().unwrap_or_default()), None => format!("{} (it stops by itself)", match v["free"].as_str() { Some("none") => "nothing free", f => f.unwrap_or_default() }) };
             let mut line = format!("{} for {}: {left}", v["name"].as_str().unwrap_or_default(), o["owner"].as_str().unwrap_or_default());
             if v["installed"] == false { line.push_str(&format!("; its App is not installed: {}", v["app"].as_str().unwrap_or_default())) }
             if v["stalled"] == true { line.push_str("; its jobs wait without starting, so it is passed over") }
