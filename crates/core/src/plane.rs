@@ -353,6 +353,9 @@ pub struct Cache {
     /// Per organization: whether its default runner group lets public repositories' jobs reach SuperCI's runners,
     /// and until when that is taken as current.
     runner_groups: RefCell<HashMap<String, (bool, u64)>>,
+    /// Whether an organization's default runner group leaves a repository out, by repository, and until when that is
+    /// good (see `left_out`).
+    left_out: RefCell<HashMap<String, (bool, u64)>>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -492,6 +495,9 @@ pub struct Job {
     /// required reviewers or wait timer, say): the machine was ended, and none is started for it until GitHub queues
     /// the job.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub held_by_github: bool,
+    /// It waits with no machine because its organization's default runner group leaves its repository out (GitHub
+    /// would give it to none of the runners): GitHub's page to change that.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub runner_group: Option<String>,
     /// The GitHub App its event came through (one per organization); none: the first.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub app_id: Option<u64>,
     /// Its AWS machine is an on-demand one (the place `AWS_ON_DEMAND`): as its label asks, or as the order has it.
@@ -1334,13 +1340,17 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
         // Its machine: within its largest, and one at least of its runners can run it (else every job of it would fail).
         if let (Some(max), Some(cpu)) = (q.max_cpu, q.machine.cpu) { if cpu > max { return Some(format!("{}: its machine has {cpu} CPUs, more than its largest machine ({max})", q.name)) } }
         // (A vendor's row runs what it has a machine for: never its whole queue's reason to refuse.)
-        let ours = |w: &&String| known(w) && crate::vendors::vendor(w).is_none();
+        // (Nor your own computers': which they are, and what each runs, is not in the settings.)
+        let computers = |w: &str| records.provider_of(w) == crate::hosts::PROVIDER;
+        let ours = |w: &&String| known(w) && crate::vendors::vendor(w).is_none() && !computers(w);
+        // (A row of theirs beside clouds that cannot: the vendor's machine as asked, or a larger one.)
+        let elsewhere = q.order.iter().any(|w| computers(w) || crate::vendors::vendor(w).is_some_and(|v| v.machine(&q.machine, true, 0).is_some()));
         let cannot: Vec<String> = q.order.iter().filter(ours).filter_map(|w| {
             let provider = records.provider_of(w);
             let capacity = if provider == "aws" { Capacity::aws() } else { capacity_of(provider) };
             capacity.fit(&q.machine).err().map(|e| format!("{} runs {e}", cloud_name(w)))
         }).collect();
-        if !cannot.is_empty() && cannot.len() == q.order.iter().filter(ours).count() { return Some(format!("{}: none of its runners runs its machine ({})", q.name, cannot.join("; "))) }
+        if !elsewhere && !cannot.is_empty() && cannot.len() == q.order.iter().filter(ours).count() { return Some(format!("{}: none of its runners runs its machine ({})", q.name, cannot.join("; "))) }
         None
     }) { return Some(why) }
     if !names.contains(default.as_str()) { return Some(format!("no queue is called {default}: the default is one of the queues")) }
@@ -3392,6 +3402,8 @@ impl<'a> ControlPlane<'a> {
             "label_rows": self.label_rows_status().await,
             // Organizations with a public repository allowed whose runner group refuses public repositories.
             "public_blocked": self.public_blocked().await,
+            // Route jobs GitHub gave to no runner, still queued there: their runs wait, and no job of theirs is known here.
+            "routes_waiting": self.routes_waiting().await?,
             "jobs": with_machines,
             "usage": usage,
             // Where spot machines are passed over now, for those AWS took back lately (see `spot_out`).
@@ -3555,6 +3567,26 @@ impl<'a> ControlPlane<'a> {
         let ok = github::default_group_public(self.http, &app.api(), token, &app.owner).await?;
         self.cache.runner_groups.borrow_mut().insert(app.owner.clone(), (ok, now + 300_000));
         Ok(ok)
+    }
+
+    /// GitHub's page of the organization's default runner group, when that group leaves a GitHub job's repository out:
+    /// GitHub then gives the job to none of SuperCI's runners. Asked of GitHub once for a repository's jobs, and good
+    /// for five minutes (one left out, for one: its jobs start soon after it is let in). Not known: as the job was
+    /// until now (a new one: not left out), for a minute.
+    async fn left_out(&self, job: &Job) -> Option<String> {
+        let app = self.app_of(job).filter(|a| a.owner_is_org && job.provider.is_empty())?;
+        let now = self.clock.now_ms();
+        let known = self.cache.left_out.borrow().get(&job.repo).copied().filter(|(_, until)| before(now, *until)).map(|(out, _)| out);
+        let out = match known {
+            Some(out) => out,
+            None => {
+                let group: Result<_> = async { github::default_group_of(self.http, &app.api(), &self.installation_token(app, job.installation_id).await?, &app.owner, &job.repo).await }.await;
+                let (out, good_ms) = match group { Ok(Some(_)) => (false, 300_000), Ok(None) => (true, 60_000), Err(_) => (job.runner_group.is_some(), 60_000) };
+                self.cache.left_out.borrow_mut().insert(job.repo.clone(), (out, now + good_ms));
+                out
+            }
+        };
+        out.then(|| github::default_group_page_of(app))
     }
 
     /// Why a job may not use its queue, if so: a fork's run in a queue that takes none, or a run its rules do not take
@@ -5519,6 +5551,15 @@ impl<'a> ControlPlane<'a> {
         // Where it goes is decided again each time.
         job.carrier_run_id = None;
         job.cloud = String::new();
+        // A repository the organization's runner group leaves out: no machine, which GitHub would give no job, until it
+        // is let in (looked at again by the sweep).
+        job.runner_group = self.left_out(job).await;
+        if job.runner_group.is_some() {
+            job.state = "waiting".into();
+            job.error = Some(format!("waiting: {}", github::left_out_said(job.repo.split('/').next().unwrap_or_default())));
+            self.keep(&key, &*job).await?;
+            return self.timer.wake_in(60_000).await
+        }
         // Whether it failed for what its label asks (not for its repository, nor for a cloud's hiccup): then any job with
         // that label fails here alike, and a failing runner can take it (see `fail_fast`).
         let mut intrinsic = false;
@@ -7696,7 +7737,7 @@ impl<'a> ControlPlane<'a> {
                 match get_json::<Job>(self.store, &key).await? { Some(fresh) if fresh.state == "waiting" => j = fresh, _ => continue }
                 if now.saturating_sub(j.at_ms) > 24 * 3_600_000 {
                     j.state = "failed".into();
-                    j.error = Some(if j.held_by_github { "waited a day for GitHub to queue it" } else { "waited a day for room" }.into());
+                    j.error = Some(if j.held_by_github { "waited a day for GitHub to queue it" } else if j.runner_group.is_some() { "waited a day for the runner group to include its repository" } else { "waited a day for room" }.into());
                     self.keep(&key, &j).await?;
                     continue
                 }
@@ -8908,6 +8949,16 @@ mod price_tests {
         assert_eq!(check(sized(&["aws"], 16, Some(8))).as_deref(), Some("gpu: its machine has 16 CPUs, more than its largest machine (8)"));
         assert_eq!((check(sized(&["aws"], 8, Some(8))), check(sized(&["cloudflare", "aws"], 8, None))), (None, None));
         assert_eq!(check(sized(&["cloudflare"], 8, None)).as_deref(), Some("gpu: none of its runners runs its machine (Cloudflare runs at most 4 CPU)"));
+        // macOS: on your own computers, or on GitHub's, alone or beside a cloud that has none; on clouds alone, refused.
+        let mac = |order: &[&str]| {
+            let queue = Queue { machine: crate::spec::Spec { os: Some("macos".into()), ..Default::default() }, ..q("mac", order) };
+            let routing = Routing { order: ["aws", "github", "office"].map(Pool::of).to_vec(), ..Default::default() };
+            let (mut r, mut rec) = (routing.clone(), Records { queues: vec![q("standard", &["aws"]), queue], runners: vec![RunnerRecord { name: "office".into(), account: "office".into(), ..there_record() }],
+                accounts: vec![Account { name: "office".into(), provider: crate::hosts::PROVIDER.into(), cloud_id: None }], ..Default::default() });
+            queues_refused((&routing, &Records::default()), &mut r, &mut rec, q("standard", &["aws"]))
+        };
+        assert_eq!([&["office"][..], &["aws", "office"], &["github"], &["aws", "github"]].map(mac), [None, None, None, None]);
+        assert!(mac(&["aws"]).is_some_and(|w| w.starts_with("mac: none of its runners runs its machine (AWS runs")), "{:?}", mac(&["aws"]));
         let at_most = Queue { allow: Allow { branches: vec!["x".repeat(200)], ..Default::default() }, ..q("gpu", &["aws"]) };
         assert_eq!(refused(vec![q("standard", &["aws"]), at_most], vec![]), None);
         let long = Queue { allow: Allow { branches: vec!["x".repeat(201)], ..Default::default() }, ..q("gpu", &["aws"]) };

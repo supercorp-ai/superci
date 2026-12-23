@@ -117,6 +117,15 @@ fn a_second_modal_workspace_gets_a_runner_of_its_own_word_kept_through_deleting_
     let (ok, said) = run(&["runners", "create", "modal", "--account=acme-two"]);
     assert!(ok, "{said}");
     assert_eq!(stored(&served)["runners"], serde_json::json!([{ "name": "modal-acme-two", "account": "modal-acme-two" }, { "name": "modal-acme-two-functions", "account": "modal-acme-two", "function": true }]));
+    // Back in the order, at its end (its Functions stay out); taken out of it while connected, it stays out when its
+    // launcher is deployed again.
+    let order = || stored(&served)["routing"]["order"].as_array().unwrap().iter().filter(|p| p["off"] != true).map(|p| p["cloud"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(order(), ["modal", "modal-acme-two"]);
+    let (ok, said) = run(&["runners", "order", "modal"]);
+    assert!(ok, "{said}");
+    deploy_answers(&served);
+    let (ok, said) = run(&["runners", "create", "modal", "--account=acme-two"]);
+    assert!(ok && order() == ["modal"], "{:?} {said}", order());
     let _ = std::fs::remove_dir_all(&home);
 }
 

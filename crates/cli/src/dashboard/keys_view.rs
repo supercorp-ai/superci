@@ -65,27 +65,20 @@ fn checked(s: Sandboxes, key: &str) -> Result<()> {
 }
 
 impl Dashboard {
-    /// A provider's key, given or replaced: taken by the provider first, then kept in the control plane's secrets, and
-    /// the provider put in the order (one that was there before and removed too).
+    /// A provider's key, given or replaced: taken by the provider first, then kept in the control plane's secrets
+    /// (and the provider put in the order: see `back_in_order`).
     pub(super) fn keep_key(&mut self, word: &str, key: &str) -> Result<Response> {
         let plane = self.plane()?;
         let Some(s) = Sandboxes::of(word) else { return Ok(message(400, "Unknown provider", "")) };
         let key = key.trim();
         let v = view::plane_view(&plane, Some(&self.status_key));
-        let Some(status) = v.status.clone() else { return Ok(message(503, "The control plane did not answer yet", "It is starting with a new setting. Try again in a few seconds.")) };
+        if v.status.is_none() { return Ok(message(503, "The control plane did not answer yet", "It is starting with a new setting. Try again in a few seconds.")) }
         if let Some((title, why, _)) = keys_refused(&v) { return Ok(message(409, title, why)) }
         if key.is_empty() || key.len() > 500 || !key.bytes().all(|b| b.is_ascii_graphic()) { return Ok(message(400, "That is not an API key", &format!("Copy it again from {}.", s.name()))) }
         if let Err(e) = checked(s, key) { return Ok(message(400, &format!("{} did not accept the key", s.name()), &esc(&e))) }
         self.put_secret(&plane, &s.secret(), key)?;
         let w = word.to_string();
         self.shown(&plane, move |st| provider_connected(st, &w))?;
-        let was: Routing = serde_json::from_value(status["routing"].clone()).unwrap_or_default();
-        // (Connected before: known to the order, which then leaves it out unless it is put in.)
-        if !provider_connected(&status, word) && was.known.iter().any(|k| k == word) && was.pool(word).is_none() {
-            let mut routing = was.clone();
-            routing.order.push(Pool::of(word));
-            self.put_as_said(&plane, &status, settings_doc(Some(&was), None), settings_doc(Some(&routing), None))?;
-        }
         self.views = None;
         Ok(Response::redirect(&format!("/?p=provider&id={word}")))
     }

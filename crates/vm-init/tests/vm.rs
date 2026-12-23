@@ -1177,13 +1177,19 @@ fn an_x64_jobs_steps_on_an_image_without_what_they_change_each_failing_is_said()
     assert!(said(&lines, "rosetta: registered") && said(&lines, "rosetta in the root: registered") && !said(&lines, "twins:") && said(&lines, "systemd from here on"), "{lines:#?}");
     // (Rosetta's own: the steps said with it and not without.)
     let (without, with) = (steps(&plain), steps(&lines));
-    let own: Vec<String> = with.into_iter().filter(|s| !without.contains(s)).collect();
+    let mut own: Vec<String> = with.into_iter().filter(|s| !without.contains(s)).collect();
     assert!(own.len() >= 3, "{own:?}");
+    // (Its share mounted in the root, named here too: a step's line on the console may be one another line broke.)
+    let source = include_str!("../src/main.rs");
+    let in_root = source.lines().enumerate().find_map(|(n, l)| Some(format!("crates/vm-init/src/main.rs:{}:{}", n + 1, l.find("mount(\"rosetta\", \"/run/rosetta\"")? + 1))).unwrap();
+    if !own.contains(&in_root) { own.push(in_root.clone()) }
     let run = std::sync::Arc::new(run);
     by_four(own, move |step| {
         let lines = run(&format!("rosetta-{}", step.replace(['/', ':'], "-")), vec![format!("SUPERCI_INIT_FAULT={step}")], Some(rosetta.clone()), false);
         // (Said where it is passed on; a mount left out by choice (`let _`) says nothing: the boot goes on all the same.)
         assert!(said(&lines, "systemd from here on") || said(&lines, &format!("{step} failed, as the test asked")), "{step}: {lines:#?}");
+        // (Its share not in the root: Rosetta is not registered again from it.)
+        assert!(step != in_root || !said(&lines, "rosetta in the root:"), "{step}: {lines:#?}");
     });
 }
 
