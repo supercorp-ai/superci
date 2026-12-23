@@ -2830,16 +2830,16 @@ fn what_a_missing_xcode_holds_up_is_kept_said_and_run_again_when_asked() {
     }
     let macs = || store.0.borrow().keys().filter(|k| k.starts_with("hwork:")).cloned().collect::<Vec<_>>();
     // Nothing asks for one that is not there: nothing to say.
-    let (status, all) = ask("GET", "/xcodes", "dashboard-session-key-1", serde_json::json!({}));
+    let (status, all) = ask("GET", "/images", "dashboard-session-key-1", serde_json::json!({}));
     assert_eq!((status, &all["wanted"], all["macs"].as_array().map(Vec::len), all["macs"][0]["xcodes"][0].as_str()), (200, &serde_json::json!([]), Some(2), Some("27.3")), "{all}");
-    assert_eq!((ask("GET", "/xcodes", "nobody-nobody-nobody", serde_json::json!({})).0, ask("POST", "/xcodes/again", "nobody-nobody-nobody", serde_json::json!({})).0, ask("POST", "/hosts/xcodes/again", "nobody", serde_json::json!({})).0), (401, 401, 401));
+    assert_eq!((ask("GET", "/images", "nobody-nobody-nobody", serde_json::json!({})).0, ask("POST", "/xcodes/again", "nobody-nobody-nobody", serde_json::json!({})).0, ask("POST", "/hosts/xcodes/again", "nobody", serde_json::json!({})).0), (401, 401, 401));
 
     // Named by a label: it waits, untaken, and says which Macs lack it and where to get it.
     run(labelled("queued", 31, "acme/app", None, "superci/image=xcode-26.3"));
     let j = job(&store, 31);
     assert_eq!((j["state"].as_str(), j["no_xcode"].as_str(), macs().len()), (Some("waiting"), Some("26.3"), 0), "{j}");
     assert!(j["error"].as_str().is_some_and(|e| e.contains("studio and mini have no Xcode 26.3 (https://superci.dev/xcode/26.3)")), "{j}");
-    let wanted = ask("GET", "/xcodes", "dashboard-session-key-1", serde_json::json!({})).1["wanted"].clone();
+    let wanted = ask("GET", "/images", "dashboard-session-key-1", serde_json::json!({})).1["wanted"].clone();
     assert_eq!((wanted[0]["version"].as_str(), wanted[0]["waiting"][0]["repo"].as_str(), wanted[0]["lack"].as_array().map(Vec::len), wanted[0]["have"].as_array().map(Vec::len), wanted[0]["page"].as_str()),
         (Some("26.3"), Some("acme/app"), Some(2), Some(0), Some("https://superci.dev/xcode/26.3")), "{wanted}");
 
@@ -2878,7 +2878,7 @@ fn what_a_missing_xcode_holds_up_is_kept_said_and_run_again_when_asked() {
     // Once: nothing left to run again, and nothing more to say of it once no job waits.
     assert_eq!((ask("POST", "/xcodes/again", "dashboard-session-key-1", serde_json::json!({ "version": "26.3" })).1["again"].as_u64(), reruns().len()), (Some(0), 1));
     assert_eq!(ask("POST", "/xcodes/again", "dashboard-session-key-1", serde_json::json!({ "version": "../x" })).1["again"], 0);
-    let wanted = ask("GET", "/xcodes", "dashboard-session-key-1", serde_json::json!({})).1["wanted"].clone();
+    let wanted = ask("GET", "/images", "dashboard-session-key-1", serde_json::json!({})).1["wanted"].clone();
     assert!(wanted[0]["stopped"] == serde_json::json!([]) && wanted[0]["have"][0]["name"] == "studio", "{wanted}");
 }
 

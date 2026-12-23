@@ -149,16 +149,8 @@ fn list(folder: &Path) {
     // (As its service heard it a minute ago at most.)
     for w in status["xcodes"]["wanted"].as_array().into_iter().flatten() {
         let Some(v) = w["version"].as_str().filter(|v| superci_core::xcodes::valid(v) && !there.iter().any(|a| a.version == *v)) else { continue };
-        println!("{v:<12} missing: {}. Get it: {}", held_up(w), page(v));
+        println!("{v:<12} missing: {}. Get it: {}", superci_core::xcodes::held_up(w), page(v));
     }
-}
-
-/// What a missing Xcode holds up, in words: "2 jobs wait, 3 stopped, 8 ran elsewhere this week".
-fn held_up(w: &Value) -> String {
-    let n = |k: &str| w[k].as_array().map_or(0, Vec::len) as u64;
-    let jobs = |n: u64| format!("{n} job{}", if n == 1 { "" } else { "s" });
-    let all: Vec<String> = [(n("waiting"), "waiting"), (n("stopped"), "stopped"), (w["went_week"].as_u64().unwrap_or(0), "ran elsewhere this week")].into_iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{} {what}", jobs(n))).collect();
-    if all.is_empty() { "asked for".into() } else { all.join(", ") }
 }
 
 /// The number of an Xcode a file of Apple's says it is: "Xcode_27.4_beta_2.xip" → "27.4_beta_2". (Its app is called
@@ -323,7 +315,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("superci-xcodes-status-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         let wanted = json!([{ "version": "26.3", "waiting": [{}, {}], "stopped": [{}], "went_week": 8 }, { "version": "26.1", "waiting": [], "stopped": [], "went_week": 1 }]);
-        assert_eq!(wanted.as_array().unwrap().iter().map(held_up).collect::<Vec<_>>(), ["2 jobs waiting, 1 job stopped, 8 jobs ran elsewhere this week", "1 job ran elsewhere this week"]);
+        assert_eq!(wanted.as_array().unwrap().iter().map(superci_core::xcodes::held_up).collect::<Vec<_>>(), ["2 jobs waiting, 1 job stopped, 8 jobs ran elsewhere this week", "1 job ran elsewhere this week"]);
         let of = || status(&folder, &[("macs".into(), "https://plane".into(), wanted.clone()), ("other".into(), "https://else".into(), Value::Null)]);
         assert_eq!((of()["wanted"].as_array().unwrap().len(), of()["wanted"][0]["runner"].as_str(), of()["wanted"][0]["plane"].as_str()), (2, Some("macs"), Some("https://plane")));
         std::fs::write(folder.join(SKIPPED), "26.3\n../x\n").unwrap();

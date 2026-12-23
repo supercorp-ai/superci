@@ -97,6 +97,28 @@ pub fn found<'a>(all: &'a [Value], word: &str) -> Result<&'a Value, String> {
 /// What to say of a folder's image that is made anew at its next job.
 pub fn forgotten(image: &Value, versions: u64) -> Value { json!({ "ok": true, "name": image["name"], "repo": image["repo"], "versions": versions }) }
 
+/// The Macs' Xcodes, a line each: those one lacks that jobs ask for first, with what each holds up and where to get it.
+pub fn xcodes(got: &Value) -> Vec<String> {
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let names = |all: &[Value]| all.iter().filter_map(|m| m["name"].as_str().map(str::to_string)).collect::<Vec<_>>().join(", ");
+    let macs = list(&got["macs"]);
+    if macs.is_empty() { return vec!["No Mac here makes images: `superci-host serve --plane=URL` on one joins it.".into()] }
+    let wanted = list(&got["wanted"]);
+    let mut all: Vec<String> = wanted.iter().map(|w| {
+        let (lack, have, held) = (list(&w["lack"]), list(&w["have"]), superci_core::xcodes::held_up(w));
+        let at = if lack.is_empty() { format!("on {}", names(&have)) } else { format!("missing on {}{}", names(&lack), if have.is_empty() { String::new() } else { format!(", on {}", names(&have)) }) };
+        let version = w["version"].as_str().unwrap_or_default();
+        let next = if !have.is_empty() && !list(&w["stopped"]).is_empty() { format!(". `superci xcodes retry {version}` runs the stopped ones again") } else if lack.is_empty() { String::new() } else { format!(". Get it: {}", w["page"].as_str().unwrap_or_default()) };
+        format!("{version:<12} {at}{}{next}", if held.is_empty() { String::new() } else { format!(": {held}") })
+    }).collect();
+    let mut have: Vec<String> = macs.iter().flat_map(|m| list(&m["xcodes"])).filter_map(|x| x.as_str().map(str::to_string)).filter(|x| !wanted.iter().any(|w| w["version"] == x.as_str())).collect();
+    have.sort_by(|a, b| superci_core::ours::newer(b, a));
+    have.dedup();
+    all.extend(have.iter().map(|x| format!("{x:<12} on {}", names(&macs.iter().filter(|m| list(&m["xcodes"]).iter().any(|v| v == x.as_str())).cloned().collect::<Vec<_>>()))));
+    if all.is_empty() { all.push(format!("No Xcode on {}. Jobs that need none run there.", names(&macs))) }
+    all
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,5 +153,14 @@ mod tests {
         let line = |name: &str, has: &[&str]| file(name, &has.iter().map(|x| x.to_string()).collect::<Vec<_>>()).and_then(|t| t.lines().find(|l| l.starts_with("COPY --from=mac")).and_then(|l| l.split_whitespace().nth(2)).map(str::to_string));
         assert!(file("ubuntu-26.04", &[]).is_none() && file("macos-27-base", &[]).is_some());
         assert_eq!((line("xcode-27.3", &[]).as_deref(), line("xcode-27", &["27.2", "27.4"]).as_deref(), line("xcode-27", &[]).as_deref()), (Some("Xcode_27.3.app"), Some("Xcode_27.4.app"), Some("Xcode_27.x.app")));
+    }
+
+    #[test]
+    fn the_macs_xcodes_are_said_with_what_a_missing_one_holds_up() {
+        let macs = json!([{ "name": "studio", "xcodes": ["27.3", "26.6"] }, { "name": "mini", "xcodes": ["27.3"] }]);
+        let got = json!({ "macs": macs, "wanted": [{ "version": "26.6", "page": "p6", "have": [macs[0]], "lack": [macs[1]], "stopped": [{}], "waiting": [], "went_week": 0 }, { "version": "26.3", "page": "p3", "have": [], "lack": macs, "stopped": [], "waiting": [{}, {}], "went_week": 1 }] });
+        assert_eq!(super::xcodes(&got), ["26.6         missing on mini, on studio: 1 job stopped. `superci xcodes retry 26.6` runs the stopped ones again", "26.3         missing on studio, mini: 2 jobs waiting, 1 job ran elsewhere this week. Get it: p3", "27.3         on studio, mini"]);
+        assert_eq!(super::xcodes(&json!({ "macs": [{ "name": "mini", "xcodes": [] }] })), ["No Xcode on mini. Jobs that need none run there."]);
+        assert!(super::xcodes(&json!({}))[0].starts_with("No Mac here makes images"));
     }
 }

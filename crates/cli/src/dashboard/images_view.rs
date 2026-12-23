@@ -66,9 +66,35 @@ pub(super) fn page(v: &PlaneView, got: &Result<serde_json::Value>, aws: &[(Strin
         rows.push_str(&line("/?p=provider&id=aws#aws-account", "ubuntu-26.04", "GitHub's runner image", &format!("AWS {at}"), false, "", ""));
     }
     let theirs = if rows.is_empty() { String::new() } else { format!(r#"<h2 class="list-title im-ours">SuperCI's own</h2><div class="wf-table">{}{rows}</div>"#, head("Image")) };
+    let macs = xcodes(got);
     // (Something being made: the page looks again by itself.)
     let live = if own.iter().chain(&ours).any(|i| places(i).any(|a| a["making"].is_object())) { r#"<div data-refresh="5"></div>"# } else { "" };
-    format!(r#"{live}{bar}{mine}{theirs}"#)
+    format!(r#"{live}{bar}{mine}{theirs}{macs}"#)
+}
+
+/// The Xcodes the CI's Macs have, and those its jobs ask for that one lacks: what waits for each, and where to get it.
+fn xcodes(got: &serde_json::Value) -> String {
+    let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+    let macs = list(&got["macs"]);
+    if macs.is_empty() { return String::new() }
+    let names = |all: &[serde_json::Value]| all.iter().map(|m| text(m, "name").to_string()).collect::<Vec<_>>().join(", ");
+    let row = |version: &str, said: String, end: String| format!(r#"<div class="limit"><span class="limit-text"><strong>Xcode {}</strong><small>{}</small></span><span class="limit-do">{end}</span></div>"#, esc(version), esc(&said));
+    let wanted = list(&got["wanted"]);
+    let mut rows: String = wanted.iter().map(|w| {
+        let (version, lack, have, stopped) = (text(w, "version"), list(&w["lack"]), list(&w["have"]), list(&w["stopped"]).len());
+        let mut said = if lack.is_empty() { format!("On {}", names(&have)) } else { format!("Missing on {}", names(&lack)) };
+        let held = superci_core::xcodes::held_up(w);
+        if !held.is_empty() { said.push_str(" · "); said.push_str(&held) }
+        let again = if stopped > 0 && !have.is_empty() { format!(r#"<form method="post" action="/xcodes/again"><input type="hidden" name="version" value="{}"><button class="button primary sm">Run {} again</button></form>"#, esc(version), if stopped == 1 { "it".into() } else { format!("{stopped} jobs") }) } else { String::new() };
+        let get = if lack.is_empty() { String::new() } else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Get it</a>"#, esc(text(w, "page"))) };
+        row(version, said, format!("{again}{get}"))
+    }).collect();
+    let mut have: Vec<String> = macs.iter().flat_map(|m| list(&m["xcodes"])).filter_map(|x| x.as_str().map(str::to_string)).filter(|x| !wanted.iter().any(|w| text(w, "version") == x)).collect();
+    have.sort_by(|a, b| superci_core::ours::newer(b, a));
+    have.dedup();
+    rows.extend(have.iter().map(|x| { let at: Vec<_> = macs.iter().filter(|m| list(&m["xcodes"]).iter().any(|v| v == x.as_str())).cloned().collect(); row(x, format!("On {}", names(&at)), String::new()) }));
+    if rows.is_empty() { rows = row("", format!("None on {}. Jobs that need none run there", names(&macs)), String::new()).replace("<strong>Xcode </strong>", "<strong>No Xcode</strong>") }
+    format!(r#"<h2 class="list-title im-ours" id="xcodes">Xcodes on your Macs</h2><div class="limits">{rows}</div>"#)
 }
 
 /// One image: each place it is kept, a line each; made again or deleted everywhere at once.

@@ -4907,6 +4907,13 @@ impl Dashboard {
                 cloudflare::plane_post(plane.url(), self.key(), "/images/forget", &serde_json::json!({ "name": field("name"), "repo": field("repo") }))?;
                 Ok(Response::redirect(&if field("then") == "list" { "/?p=images".to_string() } else { format!("/?p=images&image={}&repo={}", url_part(field("name").as_ref()), url_part(field("repo").as_ref())) }))
             }
+            // The jobs a Mac stopped for want of an Xcode it has now: run again.
+            ("POST", "/xcodes/again") => {
+                let plane = self.plane()?;
+                let got = cloudflare::plane_post(plane.url(), self.key(), "/xcodes/again", &serde_json::json!({ "version": field("version") }))?;
+                if let Some(why) = got["refused"][0]["why"].as_str() { return Err(format!("{} of these jobs could not be run again: {why}", got["refused"].as_array().map_or(1, Vec::len))) }
+                Ok(Response::redirect("/?p=images"))
+            }
             // A repository's cache entries taken out (all of them, or one key's).
             ("POST", "/caches/delete") => {
                 let plane = self.plane()?;
@@ -11710,12 +11717,18 @@ mod tests {
     #[test]
     fn the_images_page_lists_each_image_and_shows_one() {
         let view = PlaneView { github: true, ..rest_tests::seen_as(rest_tests::aws_plane("p0", rest_tests::NOWHERE), serde_json::json!({ "label": "superci", "jobs": [] })) };
-        let got = |images: serde_json::Value| Ok(serde_json::json!({ "images": images, "xcodes": ["27.3"], "now_ms": 100 * 86_400_000u64 }));
+        let macs = serde_json::json!([{ "id": "h1", "name": "Mac studio", "runner": "macs", "on": true, "xcodes": ["27.3", "26.6"] }, { "id": "h2", "name": "Mac mini", "runner": "macs", "on": true, "xcodes": ["27.3"] }]);
+        let wanted = serde_json::json!([
+            { "version": "26.6", "page": "https://superci.dev/xcode/26.6", "have": [macs[0]], "lack": [macs[1]], "went_week": 0, "waiting": [], "stopped": [{}, {}, {}] },
+            { "version": "26.3", "page": "https://superci.dev/xcode/26.3", "have": [], "lack": [macs[0], macs[1]], "went_week": 8, "waiting": [{}], "stopped": [] }]);
+        let got = |images: serde_json::Value| Ok(serde_json::json!({ "images": images, "xcodes": ["27.3"], "macs": macs, "wanted": wanted, "now_ms": 100 * 86_400_000u64 }));
         let show = |name: &str, repo: &str, got: &Result<serde_json::Value>, aws: &[(String, bool)]| { *lock(&images_view::SHOWN) = (name.into(), repo.into()); images_view::page(&view, got, aws) };
         let day = 86_400_000u64;
         let none = show("", "", &got(serde_json::json!([])), &[]);
         preview("images-none", &none);
         assert!(none.contains("No images of your own yet") && none.contains("FROM superci/xcode-27") && !none.contains("SuperCI's own"));
+        let bare = |macs: serde_json::Value| show("", "", &Ok(serde_json::json!({ "images": [], "macs": macs })), &[]);
+        assert!(!bare(serde_json::json!([])).contains("Xcodes on your Macs") && bare(serde_json::json!([{ "name": "mini", "xcodes": [] }])).contains("None on mini. Jobs that need none run there"));
         let all = got(serde_json::json!([
             { "name": "api", "repo": "acme/app", "ours": false, "bytes": 1_840_000_000u64, "used_ms": 100 * day - 240_000, "at": [
                 { "place": "aws", "whereabouts": "us-east-1", "versions": 2, "bytes": 700_000_000u64, "made_ms": 98 * day, "used_ms": 100 * day - 240_000 },
@@ -11728,6 +11741,10 @@ mod tests {
         preview("images", &list);
         assert!(list.contains(r#"href="/?p=images&amp;image=api&amp;repo=acme%2Fapp""#) && list.contains("AWS N. Virginia, Cloudflare, Mac studio") && list.contains("Being made · line 2 of 3") && list.contains(r#"data-refresh="5""#), "{list}");
         assert!(list.contains("AWS N. Virginia, Stockholm (your copy)") && list.find("xcode-27").unwrap() > list.find("SuperCI's own").unwrap());
+        // The Macs' Xcodes: what one lacks, what that holds up, and where to get it.
+        let part = &list[list.find(r#"id="xcodes""#).unwrap()..];
+        assert!(part.contains("Missing on Mac mini · 3 jobs stopped") && part.contains("Run 3 jobs again") && part.contains("Missing on Mac studio, Mac mini · 1 job waiting, 8 jobs ran elsewhere this week") && part.matches("Run ").count() == 1, "{part}");
+        assert!(part.contains(r#"href="https://superci.dev/xcode/26.3""#) && part.contains("On Mac studio, Mac mini"), "{part}");
         let api = show("api", "acme/app", &all, &[]);
         preview("image", &api);
         assert!(api.contains("From acme/app") && api.contains("2 versions · made 2 days ago · used 4 min ago") && api.contains("Made 2 days ago in 11.0 s · from 0123456") && api.contains(r#"action="/images/forget""#) && api.contains("superci images shell api"), "{api}");

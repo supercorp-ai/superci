@@ -75,6 +75,8 @@ const HELP: &[(&str, &str, &str)] = &[
         "Read keys and run keys, for a coding agent or a script. (Each device that looks after the CI has a key of its own,\nits device key, listed here too.)\n\ncreate    Makes a read key and shows it once. With it and the control plane's address, anything that looks works with no\n          sign-in on that machine, and nothing can be changed:\n            SUPERCI_PLANE=https://… SUPERCI_KEY=superci_read_… superci jobs list\n          Only the key's SHA-256 is kept, in your control plane. It ends by itself (30 days unless --days says\n          otherwise, 366 at most).\n          With --runs, a run key: it also starts runs from a computer (`superci runs create`), and nothing else. Its jobs keep\n          to this control plane's limits, as every job does (`superci limits`). For a coding agent that should run the\n          tests without pushing and without your sign-in.\ndelete    Ends one at once: a read or run key by its name, a computer key by its DEVICE_KEY_… name."),
     ("images", "  superci images list [--account=ID]\n  superci images retrieve NAME\n  superci images build NAME\n  superci images shell NAME\n  superci images update NAME\n  superci images delete NAME --confirm\n  superci images create REGION [--kind=KIND] [--from=REGION:IMAGE] [--account=ID]\n  superci images update REGION [--kind=KIND] [--account=ID]\n  superci images delete REGION [--kind=KIND] --confirm [--account=ID]",
         "The images jobs run in: those made of your repositories' folders, and the one AWS machines start from.\n\nAn image of your own is a folder in git with a Dockerfile, .github/images/ios/ (GitLab: .gitlab/images/ios/), whose\nfirst line is one of SuperCI's: FROM superci/ubuntu-26.04, superci/xcode-27.3, superci/windows-2025. A job names it:\n  runs-on: superci/os=macos/image=ios\nIt gets the image of its own commit, made by the first job that needs it and kept for the others.\n\nlist      Each image, whose it is, where it is kept, its size and when it was last used; then each region the AWS\n          account can use: whether AWS's image is published there, or your own copy is.\nretrieve  One image: each place it is kept, how many versions, how long it took. For one of SuperCI's own\n          (xcode-27.3): its Dockerfile.\nbuild     Builds the folder as it is on this computer, before any push, with superci-host (`superci hosts`). A line\n          that fails is said with its error; the lines before it are kept for the next try. Linux on Linux or a Mac,\n          macOS on a Mac; for Windows `superci runs create` runs the workflow with your files.\nshell     A shell in the image, or in the build that failed. What you do there is thrown away.\nupdate    NAME: the next job that names it makes it again.\ndelete    NAME: deletes what is kept of it everywhere. A job that names it makes it again.\n\nAn image several repositories have a folder for is said with its repository: acme/app:ios.\n\nThe image AWS machines start from (GitHub's own runner image, published for AWS by RunsOn in most regions), by\nregion:\n\ncreate    Copies the image into a region it is not published in, so that jobs can start there. Where to copy\n          from is read from its maker's public list; --from names a region and an image instead. AWS takes about\n          ten minutes. The copy is kept in your account's storage there (about $1.50 a month).\nupdate    Copies the newest build in, where your copy is of an older one (its maker builds the image anew every\n          week or two; `list` says when one is out). Jobs start from the older copy until the new one is\n          there; the older one is then removed.\ndelete    Removes your copies from a region, with their storage.\n\nThe image is one of several kinds: an Ubuntu for x64 or arm64, one with a GPU's drivers, Windows. These work on\nthe kind jobs run on unless they ask for another (`runs-on: superci`), or on the one --kind names\n(ubuntu26-full-arm64). Adding a region that lacks the image (Runners, `superci runners update --regions`) copies\nit in, and an update of the control plane copies the build it uses of each kind you have copies of. A job that asks\nfor a kind a region lacks runs elsewhere, or waits when it names the region, saying the command that copies it in.\nThe control plane itself makes and removes no copies."),
+    ("xcodes", "  superci xcodes list\n  superci xcodes retry VERSION",
+        "The Xcodes your own Macs have, and those jobs ask for that one lacks. An Xcode comes from Apple, to somebody who\nsigns in there: SuperCI says which is missing, where, what waits for it and where to get it, and takes it from the\nMac's Applications (on the Mac: `superci-host xcodes add FILE`, or SuperCI for Mac).\n\nlist      Each, with the Macs that have it or lack it, and the jobs that wait for it, were stopped for want of it, or\n          ran elsewhere this week.\nretry     Runs the jobs again that a Mac stopped for want of VERSION, once one has it."),
     ("workspaces", "  superci workspaces list\n  superci workspaces create NAME\n  superci workspaces update ID --id=NEW\n  superci workspaces update ID --plane=PLANE\n  superci workspaces delete ID --confirm",
         "A workspace has its own sign-ins to its clouds, and through them its own control plane, runners and repositories.\nNothing of one is seen from another. There is one (`default`) until you make more. With several, a command says\nwhich, by its id: --workspace=ID, or SUPERCI_WORKSPACE=ID for a whole terminal. A command that names none stops\nand lists them.\n\ncreate    Makes an empty one called NAME (AcmeCI, Build Farm), which its CI is called too. Its id is made from the\n          name (acmeci, build-farm). Then `superci login --workspace=ID`.\nupdate    Gives one another id. What it is called is `superci name update`.\ndelete    Signs it out and forgets it on this machine. Nothing in its clouds is deleted: its control plane and\n          runners keep working (`superci leave --workspace=ID --confirm` stops them first)."),
     ("leave", "  superci leave --confirm           Stops using SuperCI: what it made in your clouds is deleted.",
@@ -131,7 +133,7 @@ Workspaces:
 {FLAGS}
 SuperCI keeps its own sign-ins in ~/.superci (SUPERCI_HOME to put it elsewhere), by workspace, and reads no other
 tool's. On a machine with no browser, a sign-in can be given by name: SUPERCI_CLOUDFLARE_TOKEN, SUPERCI_MODAL_TOKEN_ID and
-SUPERCI_MODAL_TOKEN_SECRET.", group(&["dashboard", "login", "logout", "status"]), group(&["jobs", "runs", "secrets", "artifacts", "usage"]), group(&["planes"]), group(&["runners", "queues", "accounts", "hosts", "images", "runner_images", "labels", "name", "machine", "limits", "caches"]),
+SUPERCI_MODAL_TOKEN_SECRET.", group(&["dashboard", "login", "logout", "status"]), group(&["jobs", "runs", "secrets", "artifacts", "usage"]), group(&["planes"]), group(&["runners", "queues", "accounts", "hosts", "images", "xcodes", "runner_images", "labels", "name", "machine", "limits", "caches"]),
                 group(&["connections", "deliveries", "projects", "public_repos", "workflows", "repositories"]), group(&["keys"]), group(&["workspaces"]), group(&["leave"]))
         }
     }
@@ -484,10 +486,15 @@ fn own_images(d: &Dashboard) -> Result<(Vec<Value>, u64)> { images_said(d).map(|
 
 /// The same, with the Xcodes its Macs have.
 fn images_said(d: &Dashboard) -> Result<(Vec<Value>, u64, Vec<String>)> {
-    let (url, key) = plane_asked(d)?;
-    let got = crate::cloudflare::plane_get(&url, &key, "/images").map_err(|e| if e.contains(" 404") { "This control plane is from before images of repositories' folders: `superci planes update`.".to_string() } else { e })?;
+    let got = images_answer(d)?;
     let xcodes = got["xcodes"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
     Ok((got["images"].as_array().cloned().unwrap_or_default(), got["now_ms"].as_u64().unwrap_or(0), xcodes))
+}
+
+/// What the control plane says of them, and of its Macs' Xcodes.
+fn images_answer(d: &Dashboard) -> Result<Value> {
+    let (url, key) = plane_asked(d)?;
+    Ok(crate::cloudflare::plane_get(&url, &key, "/images").map_err(|e| if e.contains(" 404") { "This control plane is from before images of repositories' folders: `superci planes update`.".to_string() } else { e })?)
 }
 
 /// The control plane to read: the one a read key is for, else the one in use here, with this computer's key.
@@ -1239,6 +1246,24 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let (all, now, _) = got?;
             let i = crate::images::found(&all, name)?;
             Ok(Done { said: crate::images::whole(i, now), data: i.clone() })
+        }
+        ("xcodes", "list") => {
+            let d = signed_in();
+            let got = images_answer(&d)?;
+            Ok(Done { said: crate::images::xcodes(&got), data: json!({ "macs": got["macs"], "wanted": got["wanted"] }) })
+        }
+        ("xcodes", "retry") => {
+            let version = w(2);
+            if !superci_core::xcodes::valid(version) { return usage("Say which: `superci xcodes retry 26.3` (`superci xcodes list` says what was stopped).") }
+            let mut d = signed_in();
+            if d.signed_in_as().is_none() && given_key().is_some() { return Err(ONLY_READS.into()) }
+            if let Some(done) = dry(args, &format!("run the jobs again that were stopped for want of Xcode {version}"), "xcodes", &[]) { return Ok(done) }
+            let (v, kept) = look(&mut d)?;
+            let got = crate::cloudflare::plane_post(v.plane.url(), &crate::cloudflare::plane_key(&kept, v.plane.url()), "/xcodes/again", &json!({ "version": version }))?;
+            let (n, refused) = (got["again"].as_u64().unwrap_or(0), got["refused"].as_array().cloned().unwrap_or_default());
+            let mut said = vec![match n { 0 if refused.is_empty() => format!("No job was stopped for want of Xcode {version}, or each was run again."), 1 => "1 job runs again.".into(), n => format!("{n} jobs run again.") }];
+            said.extend(refused.iter().map(|r| format!("{} not: {}", r["job"].as_str().unwrap_or_default().trim_start_matches("job:"), r["why"].as_str().unwrap_or_default())));
+            if refused.is_empty() { Ok(Done { said, data: got }) } else { Err(Fail::Ended(said.join("\n"), got)) }
         }
         ("images", operation @ ("build" | "shell")) => {
             let name = w(2);

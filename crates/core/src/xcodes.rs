@@ -135,6 +135,14 @@ pub async fn all(store: &dyn Store) -> Result<Vec<Wanted>> {
     Ok(all)
 }
 
+/// What a missing one holds up, in words: "2 jobs waiting, 1 job stopped, 8 jobs ran elsewhere this week" (`w`: one of
+/// `shown`'s).
+pub fn held_up(w: &Value) -> String {
+    let n = |k: &str| w[k].as_array().map_or(0, Vec::len) as u64;
+    [(n("waiting"), "waiting"), (n("stopped"), "stopped"), (w["went_week"].as_u64().unwrap_or(0), "ran elsewhere this week")].into_iter().filter(|(n, _)| *n > 0)
+        .map(|(n, what)| format!("{n} job{} {what}", if n == 1 { "" } else { "s" })).collect::<Vec<_>>().join(", ")
+}
+
 /// The Xcodes images here need, as their own files said it (a job of theirs was stopped for want of one): a job with
 /// such an image goes where they are.
 pub fn needed(all: &[Wanted]) -> Vec<String> { all.iter().filter(|w| !w.stopped.is_empty()).map(|w| w.version.clone()).collect() }

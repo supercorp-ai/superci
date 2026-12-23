@@ -2359,13 +2359,7 @@ impl<'a> ControlPlane<'a> {
                 Some(h) => self.xcode_again(&req, Some(&h.id)).await,
                 None => Ok(Response::json(&serde_json::json!({ "error": "This key is not one of this CI's computers" })).with_status(401)),
             },
-            // The Xcodes jobs ask for that a Mac here lacks: what each holds up, and its stopped jobs run again.
-            ("GET", "/xcodes") if self.reader(&req) => {
-                let hosts = crate::hosts::all(self.store).await?;
-                let macs: Vec<serde_json::Value> = hosts.iter().filter(|h| h.room.own_images.iter().any(|o| o.starts_with("macos-")))
-                    .map(|h| serde_json::json!({ "id": h.id, "name": h.machine.name, "runner": h.runner, "on": h.on(self.clock.now_ms()), "xcodes": h.room.xcodes })).collect();
-                Ok(Response::json(&serde_json::json!({ "macs": macs, "wanted": self.xcodes_wanted(&hosts, None).await?, "now_ms": self.clock.now_ms() })))
-            }
+            // The jobs stopped for want of an Xcode, run again (which those are: `/images`).
             ("POST", "/xcodes/again") if self.dashboard(&req) => self.xcode_again(&req, None).await,
             ("GET", "/hosts") if self.reader(&req) => {
                 let waits = crate::hosts::waiting_for_off(self.live_jobs().await?.into_iter().filter_map(|(_, j)| j.error));
@@ -2691,7 +2685,10 @@ impl<'a> ControlPlane<'a> {
                 let hosts = crate::hosts::all(self.store).await?;
                 let all = crate::all_images::all(self.store, &hosts).await?;
                 let xcodes: std::collections::BTreeSet<&String> = hosts.iter().flat_map(|h| &h.room.xcodes).collect();
-                Ok(Response::json(&serde_json::json!({ "images": crate::all_images::shown(&all), "xcodes": xcodes, "now_ms": self.clock.now_ms() })))
+                // (The Macs that make images, each with its Xcodes; and those jobs ask for that one lacks, with what each holds up.)
+                let macs: Vec<serde_json::Value> = hosts.iter().filter(|h| h.room.own_images.iter().any(|o| o.starts_with("macos-")))
+                    .map(|h| serde_json::json!({ "id": h.id, "name": h.machine.name, "runner": h.runner, "on": h.on(self.clock.now_ms()), "xcodes": h.room.xcodes })).collect();
+                Ok(Response::json(&serde_json::json!({ "images": crate::all_images::shown(&all), "xcodes": xcodes, "macs": macs, "wanted": self.xcodes_wanted(&hosts, None).await?, "now_ms": self.clock.now_ms() })))
             }
             ("POST", "/images/forget") if self.dashboard(&req) => self.images_forget(&req, &plane_url).await,
             ("POST", "/caches/delete") if self.dashboard(&req) => self.caches_delete(&req, &plane_url).await,
