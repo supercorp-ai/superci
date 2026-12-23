@@ -334,22 +334,23 @@ impl<'a> ControlPlane<'a> {
         let api = api.as_str();
         let jit = route::decode(encoded)?;
         let version = self.runner_version(api).await;
-        let token = route::token(self.http, &jit, self.clock.now_ms() / 1000).await?;
+        let me = route::Me::route(&version);
+        let token = route::token(self.http, &jit, &me, self.clock.now_ms() / 1000).await?;
         self.route_step(r, "token");
         let mut broker = jit.broker.clone();
-        let session = route::session(self.http, &jit, &token, &version).await?;
+        let session = route::session(self.http, &jit, &token, &me).await?;
         self.route_step(r, "session");
         let done: Result<()> = async {
             let until = self.clock.now_ms() + ROUTE_WAIT_MS;
             let mut asks = 0;
             let req = loop {
-                if let Some(req) = route::message(self.http, &mut broker, &token, &session, &version).await? { break req }
+                if let Some(req) = route::message(self.http, &mut broker, &token, &session, &me).await? { break req }
                 asks += 1;
                 if self.clock.now_ms() >= until || asks >= ROUTE_ASKS { return Err(none_handed()) }
             };
             self.route_step(r, "message");
-            if let Err(e) = route::acknowledge(self.http, &broker, &token, &session, &version, &req).await { r.note = Some(format!("acknowledge: {e}")) }
-            let job = route::acquire(self.http, &token, &req).await?;
+            if let Err(e) = route::acknowledge(self.http, &broker, &token, &session, &me, &req).await { r.note = Some(format!("acknowledge: {e}")) }
+            let job = route::acquire(self.http, &token, &me, &req).await?;
             self.route_step(r, "acquired");
             // (GitHub may hand the runner another route job with the same label: the one it got is routed, by its own
             // repository and env.)

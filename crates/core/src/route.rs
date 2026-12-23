@@ -19,6 +19,16 @@ pub const USES: &str = "supercorp-ai/superci/.github/workflows/route.yml@v0";
 /// (see `latest_version`), this when that cannot be read.
 pub const RUNNER_VERSION: &str = "2.339.0";
 
+/// What takes a job here says of itself to GitHub: its runner's version and machine, in GitHub's words for them
+/// ("Linux", "X64"), a line about it, and what the job is called in an error ("the route job").
+#[derive(Debug, Clone, PartialEq)]
+pub struct Me { pub version: String, pub os: String, pub arch: String, pub about: String, pub what: String }
+
+impl Me {
+    /// The control plane, for a route job: no machine at all, so any will do.
+    pub fn route(version: &str) -> Me { Me { version: version.into(), os: "Linux".into(), arch: "X64".into(), about: "SuperCI route".into(), what: "the route job".into() } }
+}
+
 /// What a just-in-time runner's configuration (`encoded_jit_config`) holds of what the route needs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Jit {
@@ -90,84 +100,121 @@ fn form(pairs: &[(&str, &str)]) -> String {
     pairs.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&")
 }
 
-fn said(r: &crate::io::Response) -> String { r.body_text().chars().take(300).collect() }
+pub(crate) fn said(r: &crate::io::Response) -> String { r.body_text().chars().take(300).collect() }
 
-async fn send_json(http: &dyn Http, method: &str, url: &str, token: &str, body: Option<&Value>) -> Result<crate::io::Response> {
+pub(crate) async fn send_json(http: &dyn Http, method: &str, url: &str, token: &str, body: Option<&Value>) -> Result<crate::io::Response> {
     let mut req = Request::new(method, url).with_header("authorization", &format!("Bearer {token}")).with_header("accept", "application/json").with_header("user-agent", "SuperCI-route");
     if let Some(b) = body { req = req.with_header("content-type", "application/json; charset=utf-8").with_body(b.to_string()) }
     http.send(req).await
 }
 
 /// The runner's token, for the broker and the run service.
-pub async fn token(http: &dyn Http, jit: &Jit, now_secs: u64) -> Result<String> {
+pub async fn token(http: &dyn Http, jit: &Jit, me: &Me, now_secs: u64) -> Result<String> {
     let body = form(&[("grant_type", "client_credentials"), ("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"), ("client_assertion", &assertion(jit, now_secs))]);
     let r = http.send(Request::new("POST", &jit.authorization_url).with_header("content-type", "application/x-www-form-urlencoded").with_header("accept", "application/json").with_body(body)).await?;
-    if r.status != 200 { return Err(format!("GitHub gave the route job's runner no token: {} {}", r.status, said(&r))) }
+    if r.status != 200 { return Err(format!("GitHub gave {}'s runner no token: {} {}", me.what, r.status, said(&r))) }
     let v: Value = serde_json::from_slice(&r.body).map_err(|e| format!("runner token: {e}"))?;
     v["access_token"].as_str().map(str::to_string).ok_or_else(|| "runner token: none in GitHub's answer".into())
 }
 
 /// A session at the broker, as the runner opens one (its id).
-pub async fn session(http: &dyn Http, jit: &Jit, token: &str, version: &str) -> Result<String> {
+pub async fn session(http: &dyn Http, jit: &Jit, token: &str, me: &Me) -> Result<String> {
     let body = json!({
         "sessionId": "00000000-0000-0000-0000-000000000000",
         "ownerName": jit.name,
-        "agent": { "id": jit.agent_id, "name": jit.name, "version": version, "osDescription": "SuperCI route", "ephemeral": true, "status": "online", "provisioningState": "Provisioned" },
+        "agent": { "id": jit.agent_id, "name": jit.name, "version": me.version, "osDescription": me.about, "ephemeral": true, "status": "online", "provisioningState": "Provisioned" },
         "useFipsEncryption": false,
     });
     let r = send_json(http, "POST", &join(&jit.broker, "session"), token, Some(&body)).await?;
-    if r.status / 100 != 2 { return Err(format!("GitHub's broker opened no session for the route job: {} {}", r.status, said(&r))) }
+    if r.status / 100 != 2 { return Err(format!("GitHub's broker opened no session for {}: {} {}", me.what, r.status, said(&r))) }
     let v: Value = serde_json::from_slice(&r.body).map_err(|e| format!("broker session: {e}"))?;
     // (An encrypted session would send each message so: the runner reads them with a key only it has. Asked for none.)
-    if v["encryptionKey"]["value"].as_str().is_some_and(|k| !k.is_empty()) { return Err("GitHub's broker would encrypt the route job's messages, which it cannot read yet".into()) }
+    if v["encryptionKey"]["value"].as_str().is_some_and(|k| !k.is_empty()) { return Err(format!("GitHub's broker would encrypt {}'s messages, which it cannot read yet", me.what)) }
     v["sessionId"].as_str().map(str::to_string).ok_or_else(|| "broker session: no id".into())
 }
 
-fn query(session: &str, status: &str, version: &str) -> String {
-    format!("sessionId={session}&status={status}&runnerVersion={version}&os=Linux&architecture=X64&disableUpdate=true")
+fn query(session: &str, status: &str, me: &Me) -> String {
+    format!("sessionId={session}&status={status}&runnerVersion={}&os={}&architecture={}&disableUpdate=true", me.version, me.os, me.arch)
 }
 
 /// A job GitHub handed the route job's runner: where to take it from.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobRequest { pub runner_request_id: String, pub run_service_url: String, pub billing_owner_id: Option<String> }
+
+/// What the broker says next.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Heard {
+    /// Nothing yet (it answered so, after waiting), or that the runner moved to another broker.
+    Nothing,
+    Job(JobRequest),
+    /// The job taken is cancelled, and has so many seconds to end.
+    Cancelled(u64),
+    /// The token ran out: another is asked for (`token`).
+    SignedOut,
+    /// Something else, by its name (that a newer runner is out, say).
+    Other(String),
+}
 
 /// The next message for the runner: a job (`Some`), or none yet (the broker answered with nothing, after waiting).
 /// A message moving the runner to another broker is followed (`broker` is changed).
-pub async fn message(http: &dyn Http, broker: &mut String, token: &str, session: &str, version: &str) -> Result<Option<JobRequest>> {
-    let r = send_json(http, "GET", &format!("{}?{}", join(broker, "message"), query(session, "Online", version)), token, None).await?;
-    if r.status == 202 || r.status == 204 || (r.status == 200 && r.body.iter().all(u8::is_ascii_whitespace)) { return Ok(None) }
-    if r.status != 200 { return Err(format!("GitHub's broker gave the route job no message: {} {}", r.status, said(&r))) }
+pub async fn message(http: &dyn Http, broker: &mut String, token: &str, session: &str, me: &Me) -> Result<Option<JobRequest>> {
+    match hear(http, broker, token, session, me, false).await? {
+        Heard::Nothing => Ok(None),
+        Heard::Job(j) => Ok(Some(j)),
+        Heard::Cancelled(_) => Err(format!("GitHub's broker sent {} a JobCancellation message, not a job", me.what)),
+        Heard::SignedOut => Err(format!("GitHub's broker gave {} no message: its token ran out", me.what)),
+        Heard::Other(kind) => Err(format!("GitHub's broker sent {} a {kind} message, not a job", me.what)),
+    }
+}
+
+/// The seconds of a time as .NET writes one: `0.00:05:00.0000`, `00:05:00`.
+fn seconds(text: &str) -> Option<u64> {
+    let parts: Vec<&str> = text.split(':').collect();
+    let [hours, minutes, seconds] = parts[..] else { return None };
+    let (days, hours) = hours.split_once('.').unwrap_or(("0", hours));
+    let n = |s: &str| s.parse::<u64>().ok();
+    Some(n(days)? * 86_400 + n(hours)? * 3600 + n(minutes)? * 60 + n(seconds.split('.').next()?)?)
+}
+
+/// What the broker says next; `busy`: a job was taken, so a cancel is what may come.
+pub async fn hear(http: &dyn Http, broker: &mut String, token: &str, session: &str, me: &Me, busy: bool) -> Result<Heard> {
+    let r = send_json(http, "GET", &format!("{}?{}", join(broker, "message"), query(session, if busy { "Busy" } else { "Online" }, me)), token, None).await?;
+    if r.status == 202 || r.status == 204 || (r.status == 200 && r.body.iter().all(u8::is_ascii_whitespace)) { return Ok(Heard::Nothing) }
+    if r.status == 401 && busy { return Ok(Heard::SignedOut) }
+    if r.status != 200 { return Err(format!("GitHub's broker gave {} no message: {} {}", me.what, r.status, said(&r))) }
     let m: Value = serde_json::from_slice(&r.body).map_err(|e| format!("broker message: {e}"))?;
-    if m["iv"].as_str().is_some_and(|s| !s.is_empty()) { return Err("GitHub's broker sent the route job an encrypted message".into()) }
+    if m["iv"].as_str().is_some_and(|s| !s.is_empty()) { return Err(format!("GitHub's broker sent {} an encrypted message", me.what)) }
     let body: Value = m["body"].as_str().and_then(|b| serde_json::from_str(b).ok()).unwrap_or(Value::Null);
     match m["messageType"].as_str().unwrap_or_default() {
-        "RunnerJobRequest" => Ok(Some(JobRequest {
+        // (Five minutes, when it does not say: as long as GitHub gives.)
+        "JobCancellation" => Ok(Heard::Cancelled(body["timeout"].as_str().and_then(seconds).unwrap_or(300))),
+        "RunnerJobRequest" => Ok(Heard::Job(JobRequest {
             runner_request_id: body["runner_request_id"].as_str().ok_or("job request: no runner_request_id")?.to_string(),
             run_service_url: body["run_service_url"].as_str().ok_or("job request: no run_service_url")?.to_string(),
             billing_owner_id: body["billing_owner_id"].as_str().map(str::to_string),
         })),
         "BrokerMigration" => {
             *broker = body["brokerBaseUrl"].as_str().ok_or("broker migration: no address")?.to_string();
-            Ok(None)
+            Ok(Heard::Nothing)
         }
-        other => Err(format!("GitHub's broker sent the route job a {other} message, not a job")),
+        other => Ok(Heard::Other(other.into())),
     }
 }
 
 /// Tells the broker the job request was seen (as the runner does before it takes the job). Not needed by every
 /// broker: an error here is the caller's to weigh.
-pub async fn acknowledge(http: &dyn Http, broker: &str, token: &str, session: &str, version: &str, req: &JobRequest) -> Result<()> {
-    let r = send_json(http, "POST", &format!("{}?{}", join(broker, "acknowledge"), query(session, "Busy", version)), token, Some(&json!({ "runnerRequestId": req.runner_request_id }))).await?;
+pub async fn acknowledge(http: &dyn Http, broker: &str, token: &str, session: &str, me: &Me, req: &JobRequest) -> Result<()> {
+    let r = send_json(http, "POST", &format!("{}?{}", join(broker, "acknowledge"), query(session, "Busy", me)), token, Some(&json!({ "runnerRequestId": req.runner_request_id }))).await?;
     if r.status / 100 != 2 { return Err(format!("{} {}", r.status, said(&r))) }
     Ok(())
 }
 
 /// The job's message from the run service.
-pub async fn acquire(http: &dyn Http, token: &str, req: &JobRequest) -> Result<Value> {
-    let mut body = json!({ "jobMessageId": req.runner_request_id, "runnerOS": "Linux" });
+pub async fn acquire(http: &dyn Http, token: &str, me: &Me, req: &JobRequest) -> Result<Value> {
+    let mut body = json!({ "jobMessageId": req.runner_request_id, "runnerOS": me.os });
     if let Some(b) = &req.billing_owner_id { body["billingOwnerId"] = json!(b) }
     let r = send_json(http, "POST", &join(&req.run_service_url, "acquirejob"), token, Some(&body)).await?;
-    if r.status / 100 != 2 { return Err(format!("GitHub's run service did not hand over the route job: {} {}", r.status, said(&r))) }
+    if r.status / 100 != 2 { return Err(format!("GitHub's run service did not hand over {}: {} {}", me.what, r.status, said(&r))) }
     serde_json::from_slice(&r.body).map_err(|e| format!("job message: {e}"))
 }
 
@@ -185,12 +232,21 @@ pub fn job_connection(job: &Value) -> Option<(String, String)> {
 pub async fn complete(http: &dyn Http, req: &JobRequest, job: &Value, outputs: &[(&str, &str)], failure: Option<&str>) -> Result<()> {
     if let Some(why) = failure {
         let said = json!([{ "level": "failure", "title": "SuperCI could not route this job", "message": why }]);
-        if send_complete(http, req, job, outputs, false, Some(said)).await.is_ok() { return Ok(()) }
+        if send_complete(http, "the route job", req, job, outputs, false, Some(said)).await.is_ok() { return Ok(()) }
     }
-    send_complete(http, req, job, outputs, failure.is_none(), None).await
+    send_complete(http, "the route job", req, job, outputs, failure.is_none(), None).await
 }
 
-async fn send_complete(http: &dyn Http, req: &JobRequest, job: &Value, outputs: &[(&str, &str)], succeeded: bool, annotations: Option<Value>) -> Result<()> {
+/// Ends the job as failed before any of its steps: `why` is shown on the run's page, at a line of a file of the
+/// job's own repository when it is about one (`file`), as a compiler's error is.
+pub async fn fail(http: &dyn Http, req: &JobRequest, job: &Value, title: &str, why: &str, file: Option<(&str, usize)>) -> Result<()> {
+    let mut said = json!({ "level": "failure", "title": title, "message": why });
+    if let Some((path, line)) = file { for (k, v) in [("path", json!(path)), ("startLine", json!(line)), ("endLine", json!(line))] { said[k] = v } }
+    if send_complete(http, "the job", req, job, &[], false, Some(json!([said]))).await.is_ok() { return Ok(()) }
+    send_complete(http, "the job", req, job, &[], false, None).await
+}
+
+async fn send_complete(http: &dyn Http, what: &str, req: &JobRequest, job: &Value, outputs: &[(&str, &str)], succeeded: bool, annotations: Option<Value>) -> Result<()> {
     let plan = job["plan"]["planId"].as_str().ok_or("job message: no plan id")?;
     let id = job["jobId"].as_str().ok_or("job message: no job id")?;
     let (url, token) = job_connection(job).ok_or("job message: no SystemVssConnection")?;
@@ -199,7 +255,7 @@ async fn send_complete(http: &dyn Http, req: &JobRequest, job: &Value, outputs: 
     if let Some(b) = &req.billing_owner_id { body["billingOwnerId"] = json!(b) }
     if let Some(a) = annotations { body["annotations"] = a }
     let r = send_json(http, "POST", &join(&url, "completejob"), &token, Some(&body)).await?;
-    if r.status / 100 != 2 { return Err(format!("GitHub's run service did not end the route job: {} {}", r.status, said(&r))) }
+    if r.status / 100 != 2 { return Err(format!("GitHub's run service did not end {what}: {} {}", r.status, said(&r))) }
     Ok(())
 }
 
@@ -238,6 +294,11 @@ mod tests {
     fn context_data_reads_as_plain_json() {
         let c = json!({ "t": 2, "d": [{ "k": "repository", "v": "o/r" }, { "k": "event", "v": { "t": 2, "d": [{ "k": "private", "v": { "t": 3, "b": true } }] } }, { "k": "list", "v": { "t": 1, "a": [1.0] } }, { "k": "n", "v": { "t": 4, "n": 2.0 } }, { "k": "s", "v": { "t": 0, "s": "x" } }] });
         assert_eq!(plain(&c), json!({ "repository": "o/r", "event": { "private": true }, "list": [1.0], "n": 2.0, "s": "x" }));
+    }
+
+    #[test]
+    fn a_time_is_read_as_dotnet_writes_it() {
+        assert_eq!([seconds("0.00:05:00.0000"), seconds("00:05:00"), seconds("1.02:03:04"), seconds("5"), seconds("a:b:c"), seconds("x.1:2:3")], [Some(300), Some(300), Some(93_784), None, None, None]);
     }
 
     #[test]
