@@ -89,7 +89,7 @@ pub fn estimates(got: &Value) -> Vec<Value> {
 }
 
 /// A time in words: tenths of seconds under a minute, else minutes and seconds.
-fn time_words(ms: u64) -> String { if ms < 60_000 { format!("{:.1} s", ms as f64 / 1000.0) } else { format!("{}m {:02}s", ms / 60_000, ms % 60_000 / 1000) } }
+pub fn time_words(ms: u64) -> String { if ms < 60_000 { format!("{:.1} s", ms as f64 / 1000.0) } else { format!("{}m {:02}s", ms / 60_000, ms % 60_000 / 1000) } }
 
 /// The steps with their shape (`bg`: runs in the background; `child`: a step of the parallel group just before it;
 /// `group`: a parallel group's own row, with how many steps it has; `control`: `wait`, `wait-all` or `cancel`, with

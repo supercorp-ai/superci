@@ -2302,7 +2302,7 @@ impl Dashboard {
     }
 
     /// Every AWS account signed in to, in one order (by account) whichever is in hand.
-    fn aws_accounts(&self) -> Vec<aws::Session> {
+    pub fn aws_accounts(&self) -> Vec<aws::Session> {
         let mut all: Vec<aws::Session> = self.aws.iter().chain(&self.aws_others).cloned().collect();
         all.sort_by(|a, b| a.account_id.cmp(&b.account_id));
         all

@@ -1115,6 +1115,8 @@ fn serve(args: &Args) -> Result<()> {
     old_kits(&folder);
     // (By each CI's id here: not reached, its last answer said.)
     let mut down: std::collections::BTreeMap<String, bool> = Default::default();
+    // Images a CI wants deleted (made anew by its next job): each once no job runs on it.
+    let mut dropped: Vec<PathBuf> = Vec::new();
     let exe = std::env::current_exe().ok();
     // (Versions that could not be moved to, and when.)
     let mut tried: std::collections::BTreeMap<String, std::time::Instant> = Default::default();
@@ -1219,6 +1221,7 @@ fn serve(args: &Args) -> Result<()> {
                         println!("The caches of {} are cleared, as asked.", k.runner);
                         measured = None;
                     }
+                    for id in said["drop_images"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_alphanumeric())) { dropped.push(own(&folder, "images", &k.host).join(format!("{id}.img"))) }
                     for name in said["stop"].as_array().into_iter().flatten().filter_map(Value::as_str) { if vms.stop(&job_key(&k.host, name)) { println!("Job {name} stopped.") } }
                     for job in said["work"].as_array().into_iter().flatten() {
                         match vms.start(job, k, give.disk_left(&vms), give.cache_gb) { Ok(name) => println!("Job {name} started."), Err(e) => println!("Job {} not started: {e}.", job["name"].as_str().unwrap_or_default()) }
@@ -1236,6 +1239,7 @@ fn serve(args: &Args) -> Result<()> {
                 Err(e) => { if !was_down { println!("The control plane at {} did not answer ({e}); asking again.", k.plane) } down.insert(k.host.clone(), true); }
             }
         }
+        dropped.retain(|i| i.exists() && !images::delete(i));
         if joined.is_empty() {
             write_status(&folder, json!({ "state": "removed" }));
             break Fail::Failed("This computer was removed from its CIs: no key is kept here. `superci-host serve --plane=…` joins one again.".into())

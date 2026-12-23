@@ -1,0 +1,135 @@
+//! `superci images`: every image a CI's jobs run in. Those made of its repositories' folders, wherever each is kept, are
+//! read from the control plane; one is built or looked into on this computer by `superci-host`, which runs jobs here too.
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+fn size(b: u64) -> String { if b >= 1_000_000_000 { format!("{:.1} GB", b as f64 / 1e9) } else { format!("{} MB", b.div_ceil(1_000_000)) } }
+
+/// Where an image is kept, in a few words: "AWS us-east-1", "Modal", "Mac studio".
+pub fn whereabouts(at: &Value) -> String {
+    let (place, there) = (at["place"].as_str().unwrap_or_default(), at["whereabouts"].as_str().unwrap_or_default());
+    if at["host"].is_string() { return there.to_string() }
+    let place = superci_core::plane::cloud_name(place);
+    if there.is_empty() { place.to_string() } else { format!("{place} {there}") }
+}
+
+/// What it is called where several repositories have one of that name, and whose it is.
+fn whose(i: &Value) -> String {
+    match (i["ours"] == true, i["repo"].as_str().unwrap_or_default()) { (true, _) => "SuperCI's".into(), (_, "") => String::new(), (_, repo) => repo.to_string() }
+}
+
+/// The control plane's list, a line each.
+pub fn lines(images: &[Value], now: u64) -> Vec<String> {
+    let of = |i: &Value| [i["name"].as_str().unwrap_or_default().to_string(), whose(i), i["at"].as_array().into_iter().flatten().map(whereabouts).collect::<Vec<_>>().join(", ")];
+    let widest = |n: usize| images.iter().map(|i| of(i)[n].chars().count()).max().unwrap_or(0);
+    let (a, b, c) = (widest(0), widest(1), widest(2));
+    images.iter().map(|i| {
+        let [name, repo, places] = of(i);
+        let making = i["at"].as_array().into_iter().flatten().find(|a| a["making"].is_object());
+        let state = match making { Some(m) => format!("being made on {}, line {} of {}", whereabouts(m), m["making"]["line"], m["making"]["of"]), None => match i["used_ms"].as_u64() { Some(ms) => format!("used {}", crate::commands::ago(now, ms)), None => String::new() } };
+        format!("{name:<a$}  {repo:<b$}  {places:<c$}  {:>8}  {state}", size(i["bytes"].as_u64().unwrap_or(0))).trim_end().to_string()
+    }).collect()
+}
+
+/// One image, whole: a line for each place it is kept.
+pub fn whole(i: &Value, now: u64) -> Vec<String> {
+    let mut said = vec![format!("{}{}", i["name"].as_str().unwrap_or_default(), match whose(i) { w if w.is_empty() => w, w => format!("  ({w})") })];
+    for a in i["at"].as_array().into_iter().flatten() {
+        let mut facts = vec![];
+        if let Some(m) = a["making"].as_object() { facts.push(format!("being made now, line {} of {}: {}", m["line"], m["of"], m["said"].as_str().unwrap_or_default())) }
+        if let Some(n) = a["versions"].as_u64().filter(|n| *n > 0) {
+            facts.push(if n == 1 { size(a["bytes"].as_u64().unwrap_or(0)) } else { format!("{n} versions, {}", size(a["bytes"].as_u64().unwrap_or(0))) });
+            if let Some(ms) = a["made_ms"].as_u64() { facts.push(format!("made {}{}", crate::commands::ago(now, ms), a["seconds"].as_u64().map(|s| format!(" in {}", crate::log_view::time_words(s * 1000))).unwrap_or_default())) }
+            if let Some(c) = a["commit"].as_str() { facts.push(format!("of {}", c.chars().take(7).collect::<String>())) }
+            if let Some(ms) = a["used_ms"].as_u64() { facts.push(format!("used {}", crate::commands::ago(now, ms))) }
+        }
+        said.push(format!("  {}: {}", whereabouts(a), facts.join(", ")));
+    }
+    said
+}
+
+/// The file of one of SuperCI's own images, as it would be written, if `name` is one that has any.
+/// (`xcodes`: those the CI's Macs have, for a name that says no number.)
+pub fn file(name: &str, xcodes: &[String]) -> Option<String> {
+    let image = superci_core::job_image::ready(name)?;
+    let xcode = match &image.xcode {
+        superci_core::job_image::Xcode::Exact(v) => v.clone(),
+        superci_core::job_image::Xcode::Newest(major) => superci_core::ours::xcode(&image, xcodes).unwrap_or_else(|| format!("{major}.x")),
+        superci_core::job_image::Xcode::None => String::new(),
+    };
+    superci_core::ours::file(&image, Some(&xcode))
+}
+
+/// `superci-host` on this computer, where its installers put it.
+fn program() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "superci-host.exe" } else { "superci-host" };
+    let home = std::env::home_dir()?;
+    let known = [home.join(".superci").join("bin").join(name), home.join(".local").join("bin").join(name)];
+    let on_path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).map(|d| d.join(name)).collect::<Vec<_>>()).unwrap_or_default();
+    std::env::var_os("SUPERCI_HOST").map(PathBuf::from).into_iter().chain(known).chain(on_path).find(|p| p.is_file())
+}
+
+/// Builds an image of a folder here, or opens a shell in it: as `superci-host` does it, its output as it comes. `plane`:
+/// the CI in use; the image is made for it where this computer is one of its own.
+pub fn by_hand(what: &str, name: &str, plane: Option<&str>) -> Result<(), String> {
+    let get = "`curl -fsSL https://superci.dev/install-host.sh | sh` gets it (this computer need not join your CI for it)";
+    let program = program().ok_or_else(|| format!("An image is built by superci-host, SuperCI's program for your own computer, which is not on this one: {get}, then run this again."))?;
+    let quiet = |args: &[&str]| std::process::Command::new(&program).args(args).stdin(std::process::Stdio::null()).output().map_err(|e| format!("{}: {e}", program.display()));
+    if !String::from_utf8_lossy(&quiet(&["help"])?.stdout).contains("images build") { return Err(format!("The superci-host on this computer is from before images: {get}, then run this again.")) }
+    let of = plane.map(|p| format!("--plane={p}"));
+    let joined = match &of { Some(p) => quiet(&["images", "list", p])?.status.success(), None => false };
+    let status = std::process::Command::new(&program).args(["images", what, name]).args(of.filter(|_| joined)).status().map_err(|e| format!("{}: {e}", program.display()))?;
+    // (It said why itself.)
+    if status.success() { Ok(()) } else { Err(format!("{name} is not built.")) }
+}
+
+/// Those a word names, or why none.
+pub fn found<'a>(all: &'a [Value], word: &str) -> Result<&'a Value, String> {
+    let (repo, name) = match word.split_once(':') { Some((r, n)) if !r.contains('@') => (Some(r), n), _ => (None, word) };
+    let of: Vec<&Value> = all.iter().filter(|i| i["name"] == name && repo.is_none_or(|r| i["repo"].as_str().is_some_and(|x| x.eq_ignore_ascii_case(r)))).collect();
+    match of.as_slice() {
+        [one] => Ok(one),
+        [] => Err(format!("No image {word} is kept anywhere: a job that names it makes it (`superci images list`).")),
+        several => Err(format!("Several repositories have an image {name}. Say whose: {}.", several.iter().map(|i| format!("{}:{name}", i["repo"].as_str().unwrap_or_default())).collect::<Vec<_>>().join(", "))),
+    }
+}
+
+/// What to say of a folder's image that is made anew at its next job.
+pub fn forgotten(image: &Value, versions: u64) -> Value { json!({ "ok": true, "name": image["name"], "repo": image["repo"], "versions": versions }) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn some() -> Vec<Value> {
+        vec![json!({ "name": "api", "repo": "acme/app", "ours": false, "bytes": 1_300_000_000u64, "used_ms": 1_000_000, "at": [
+                { "place": "aws", "whereabouts": "us-east-1", "versions": 2, "bytes": 250_000_000, "made_ms": 900_000, "used_ms": 1_000_000 },
+                { "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 1_000_000_000, "made_ms": 800_000, "seconds": 75, "commit": "0123456789", "used_ms": 900_000 }] }),
+            json!({ "name": "ios", "repo": "acme/app", "ours": false, "bytes": 0, "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 0, "bytes": 0, "making": { "line": 2, "of": 3, "said": "RUN brew install swiftlint" } }] }),
+            json!({ "name": "xcode-27", "repo": "", "ours": true, "bytes": 30_000_000_000u64, "used_ms": 1_000_000, "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 30_000_000_000u64 }] })]
+    }
+
+    #[test]
+    fn images_are_said_a_line_each_and_one_whole() {
+        let all = some();
+        let said = lines(&all, 1_060_000);
+        assert!(said[0].starts_with("api       acme/app   AWS us-east-1, Mac studio") && said[0].contains("1.3 GB") && said[0].contains("used "), "{said:?}");
+        assert!(said[1].ends_with("being made on Mac studio, line 2 of 3") && said[2].contains("SuperCI's"), "{said:?}");
+        let one = whole(&all[0], 1_060_000);
+        assert!(one[0] == "api  (acme/app)" && one[1].starts_with("  AWS us-east-1: 2 versions, 250 MB, made ") && one[2].contains("in 1m 15s, of 0123456"), "{one:?}");
+        assert!(whole(&all[1], 1_060_000)[1].ends_with("being made now, line 2 of 3: RUN brew install swiftlint"));
+    }
+
+    #[test]
+    fn one_is_found_by_its_name_or_with_its_repository() {
+        let mut all = some();
+        assert_eq!(found(&all, "api").unwrap()["repo"], "acme/app");
+        assert!(found(&all, "none").unwrap_err().contains("No image none"));
+        all.push(json!({ "name": "api", "repo": "acme/other", "at": [] }));
+        assert_eq!(found(&all, "api").unwrap_err(), "Several repositories have an image api. Say whose: acme/app:api, acme/other:api.");
+        assert_eq!(found(&all, "acme/other:api").unwrap()["repo"], "acme/other");
+        let line = |name: &str, has: &[&str]| file(name, &has.iter().map(|x| x.to_string()).collect::<Vec<_>>()).and_then(|t| t.lines().find(|l| l.starts_with("COPY --from=mac")).and_then(|l| l.split_whitespace().nth(2)).map(str::to_string));
+        assert!(file("ubuntu-26.04", &[]).is_none() && file("macos-27-base", &[]).is_some());
+        assert_eq!((line("xcode-27.3", &[]).as_deref(), line("xcode-27", &["27.2", "27.4"]).as_deref(), line("xcode-27", &[]).as_deref()), (Some("Xcode_27.3.app"), Some("Xcode_27.4.app"), Some("Xcode_27.x.app")));
+    }
+}

@@ -2661,6 +2661,13 @@ impl<'a> ControlPlane<'a> {
             ("GET", p) if p.starts_with("/cache/") && (p.ends_with("/layers") || p.ends_with("/layers-program") || p.ends_with("/layers.json")) => self.layers_route(&plane_url, p, None).await,
             // The cache's entries (by repository, or one repository's), and taking some out.
             ("GET", "/caches") if self.reader(&req) => self.caches(&url).await,
+            ("GET", "/images") if self.reader(&req) => {
+                let hosts = crate::hosts::all(self.store).await?;
+                let all = crate::all_images::all(self.store, &hosts).await?;
+                let xcodes: std::collections::BTreeSet<&String> = hosts.iter().flat_map(|h| &h.room.xcodes).collect();
+                Ok(Response::json(&serde_json::json!({ "images": crate::all_images::shown(&all), "xcodes": xcodes, "now_ms": self.clock.now_ms() })))
+            }
+            ("POST", "/images/forget") if self.dashboard(&req) => self.images_forget(&req, &plane_url).await,
             ("POST", "/caches/delete") if self.dashboard(&req) => self.caches_delete(&req, &plane_url).await,
             _ => Ok(self.not_taken(&req)),
         }
@@ -9115,14 +9122,31 @@ impl<'a> ControlPlane<'a> {
             match found { Some(n) => n, None => return Ok(Response::json(&serde_json::json!({ "removed": 0 }))) }
         };
         let (removed, gone) = cache::remove(self.store, &ns, body["key"].as_str(), body["scope"].as_str()).await?;
-        if let (false, Some(a)) = (gone.is_empty(), self.aws_connection().await?.filter(|a| a.connected)) {
-            let creds = self.aws_creds(plane_url, &a).await?;
-            let now = self.clock.now_ms();
-            for (region, object) in gone.iter().flat_map(|(r, o)| o.iter().map(move |o| (r, o))).take(2000) {
-                let _ = aws::s3(self.http, "DELETE", &aws::s3_url(&cache::bucket(&self.config.plane_id, region), region, object), region, &creds, vec![], &[], now).await;
-            }
-        }
+        self.delete_objects(plane_url, gone).await?;
         Ok(Response::json(&serde_json::json!({ "removed": removed, "repo": ns })))
+    }
+
+    /// `POST /images/forget` (the dashboard's): what is kept of an image, everywhere, is not used again: the next job
+    /// that names it makes it.
+    async fn images_forget(&self, req: &Request, plane_url: &str) -> Result<Response> {
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let (name, repo) = (body["name"].as_str().unwrap_or_default(), body["repo"].as_str().unwrap_or_default());
+        let all = crate::all_images::all(self.store, &crate::hosts::all(self.store).await?).await?;
+        let Some(image) = all.iter().find(|i| i.name == name && i.repo == repo && !i.ours) else { return Ok(Response::json(&serde_json::json!({ "error": format!("Nothing is kept of an image {name} here") })).with_status(404)) };
+        let (gone, versions) = crate::all_images::forget(self.store, image).await?;
+        self.delete_objects(plane_url, gone).await?;
+        Ok(Response::json(&serde_json::json!({ "ok": true, "versions": versions })))
+    }
+
+    /// The pieces of entries that are no more, deleted from their regions' buckets.
+    async fn delete_objects(&self, plane_url: &str, gone: Vec<(String, Vec<String>)>) -> Result<()> {
+        if gone.is_empty() { return Ok(()) }
+        let Some(a) = self.aws_connection().await?.filter(|a| a.connected) else { return Ok(()) };
+        let (creds, now) = (self.aws_creds(plane_url, &a).await?, self.clock.now_ms());
+        for (region, object) in gone.iter().flat_map(|(r, o)| o.iter().map(move |o| (r, o))).take(2000) {
+            let _ = aws::s3(self.http, "DELETE", &aws::s3_url(&cache::bucket(&self.config.plane_id, region), region, object), region, &creds, vec![], &[], now).await;
+        }
+        Ok(())
     }
 
     /// Once an hour: entries that go (see `cache::evict`) taken out, their pieces deleted from the bucket (what is not,

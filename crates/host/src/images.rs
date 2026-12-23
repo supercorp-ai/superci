@@ -749,7 +749,7 @@ pub fn said(store: &Path) -> Vec<Value> {
         match p.extension().and_then(|e| e.to_str()) {
             Some("img") => {
                 let (Some(k), Ok(m)) = (read::<Kept>(&p.with_extension("json")), p.metadata()) else { continue };
-                all.push((m.modified().unwrap_or(std::time::UNIX_EPOCH), json!({ "name": k.name, "repo": k.repo, "commit": k.commit, "id": id, "xcodes": k.xcodes, "made_ms": k.made_ms, "seconds": k.seconds, "bytes": size(&p, &k.base) })));
+                all.push((m.modified().unwrap_or(std::time::UNIX_EPOCH), json!({ "name": k.name, "repo": k.repo, "commit": k.commit, "id": id, "xcodes": k.xcodes, "made_ms": k.made_ms, "used_ms": m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64), "seconds": k.seconds, "bytes": size(&p, &k.base) })));
             }
             Some("make") if crate::held(&p) => {
                 let Some(o) = read::<Order>(&p.join("order.json")) else { continue };

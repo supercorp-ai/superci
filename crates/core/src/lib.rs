@@ -18,6 +18,7 @@ pub mod history;
 pub mod hosts;
 pub mod images;
 pub mod job_image;
+pub mod all_images;
 pub mod kept_images;
 pub mod snapshots;
 pub mod listener;

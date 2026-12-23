@@ -131,6 +131,18 @@ pub async fn list(store: &dyn Store) -> Result<Vec<(String, Snapshot)>> {
     Ok(store.list("snap:").await?.into_iter().filter_map(|(k, v)| Some((k.split(':').nth(1)?.to_string(), serde_json::from_str(&v).ok()?))).collect())
 }
 
+/// Every version of those `which` says (by name and repository) counted on no more; how many there were. (Their clouds
+/// let the disks go by themselves.)
+pub async fn forget(store: &dyn Store, which: &dyn Fn(&str, &str) -> bool) -> Result<usize> {
+    let mut gone = 0;
+    for (key, value) in store.list("snap:").await? {
+        if !serde_json::from_str::<Snapshot>(&value).is_ok_and(|s| which(&s.name, &s.repo)) { continue }
+        store.delete(&key).await?;
+        gone += 1;
+    }
+    Ok(gone)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -177,6 +177,8 @@ pub struct Image {
     pub id: String,
     /// When it was made, how long that took, and what it takes on the computer's disk.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub made_ms: Option<u64>,
+    /// When a job last ran in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub used_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub bytes: Option<u64>,
     /// The Xcodes in it, by version.
@@ -303,6 +305,8 @@ pub struct Host {
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub images: Vec<Image>,
     /// Its caches to be cleared, as a person asked: said on its next ask.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub clear: bool,
+    /// Images of its own to be deleted there, by their ids: on its next ask.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub drop_images: Vec<String>,
 }
 
 impl Host {
@@ -394,7 +398,7 @@ pub async fn poll(store: &dyn Store, now: u64, body: &[u8]) -> Result<Response> 
     if !store.swap(&at, Some(&kept), "{}".into()).await? { return Ok(error(404, "This code was used: ask for another")) }
     store.delete(&at).await?;
     let key = format!("{KEY_PREFIX}{}", hex(&random_bytes(32)));
-    let host = Host { id: format!("h{}", random_id(11)), runner: approval.runner, machine: join.machine, key_hash: sha256_hex(key.as_bytes()), by: approval.by.clone(), joined_ms: now, last_ms: now, room: Room::default(), running: vec![], stored: Default::default(), making: Default::default(), images: vec![], clear: false };
+    let host = Host { id: format!("h{}", random_id(11)), runner: approval.runner, machine: join.machine, key_hash: sha256_hex(key.as_bytes()), by: approval.by.clone(), joined_ms: now, last_ms: now, room: Room::default(), running: vec![], stored: Default::default(), making: Default::default(), images: vec![], clear: false, drop_images: vec![] };
     store.put(&format!("host:{}", host.id), serde_json::to_string(&host).unwrap_or_default()).await?;
     store.put(&format!("hkey:{}", host.key_hash), host.id.clone()).await?;
     change(store, now, &approval.by, &format!("host {} joined {}", host.id, host.runner), Value::Null, host.shown()).await?;
@@ -517,14 +521,15 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
         .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.chars().take(200).collect()))).collect()).unwrap_or_default();
     let images = Image::all(&v["images"]);
     let clear = std::mem::take(&mut host.clear);
+    let drop = std::mem::take(&mut host.drop_images);
     // (Its version as it runs now, once superci-host has updated itself; one from before it said so keeps its join's.)
     let version = v["version"].as_str().filter(|v| version_ok(v)).map_or_else(|| host.machine.version.clone(), str::to_string);
     // (Within half of `ON_MS`: it stays on while it asks.)
-    if now >= host.last_ms + ON_MS / 2 || !host.room.stands(&room) || said != host.running || stored != host.stored || making != host.making || images != host.images || clear || version != host.machine.version {
+    if now >= host.last_ms + ON_MS / 2 || !host.room.stands(&room) || said != host.running || stored != host.stored || making != host.making || images != host.images || clear || !drop.is_empty() || version != host.machine.version {
         (host.last_ms, host.room, host.running, host.stored, host.making, host.images, host.machine.version) = (now, room, said, stored, making, images, version);
         store.put(&format!("host:{}", host.id), crate::io::json(&host)).await?;
     }
-    Ok(Response::json(&json!({ "host": host.id, "runner": host.runner, "work": work, "stop": stop, "ask_s": ASK_S, "version": env!("CARGO_PKG_VERSION"), "clear": clear })))
+    Ok(Response::json(&json!({ "host": host.id, "runner": host.runner, "work": work, "stop": stop, "ask_s": ASK_S, "version": env!("CARGO_PKG_VERSION"), "clear": clear, "drop_images": drop })))
 }
 
 /// Why a job waits for a runner's computers, all of them off: after the runner's name.

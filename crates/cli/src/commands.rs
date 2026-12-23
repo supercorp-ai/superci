@@ -73,8 +73,8 @@ const HELP: &[(&str, &str, &str)] = &[
         "Your own computers as runners: each job in a fresh VM of its own. On the computer, `superci-host serve\n--plane=URL` (a small program of its own) shows a code; approve it here.\n\napprove   Lets a computer showing CODE join --runner (the CI's only runner of computers unless several; made, as\n          `computers`, when there is none).\nlist      The computers joined, and those waiting with a code.\nupdate    --clear-caches: empties its jobs' caches and Docker Hub's layers kept on it.\ndelete    Takes one out: its key ends at once."),
     ("keys", "  superci keys list\n  superci keys create NAME [--days=30] [--runs]\n  superci keys delete NAME",
         "Read keys and run keys, for a coding agent or a script. (Each device that looks after the CI has a key of its own,\nits device key, listed here too.)\n\ncreate    Makes a read key and shows it once. With it and the control plane's address, anything that looks works with no\n          sign-in on that machine, and nothing can be changed:\n            SUPERCI_PLANE=https://… SUPERCI_KEY=superci_read_… superci jobs list\n          Only the key's SHA-256 is kept, in your control plane. It ends by itself (30 days unless --days says\n          otherwise, 366 at most).\n          With --runs, a run key: it also starts runs from a computer (`superci runs create`), and nothing else. Its jobs keep\n          to this control plane's limits, as every job does (`superci limits`). For a coding agent that should run the\n          tests without pushing and without your sign-in.\ndelete    Ends one at once: a read or run key by its name, a computer key by its DEVICE_KEY_… name."),
-    ("images", "  superci images list [--account=ID]\n  superci images create REGION [--kind=KIND] [--from=REGION:IMAGE] [--account=ID]\n  superci images update REGION [--kind=KIND] [--account=ID]\n  superci images delete REGION [--kind=KIND] --confirm [--account=ID]",
-        "The image AWS machines start from (GitHub's own runner image, published for AWS by RunsOn in most regions).\n\nlist      Each region the AWS account can use: whether the image is published there, or your own copy is.\ncreate    Copies the image into a region it is not published in, so that jobs can start there. Where to copy\n          from is read from its maker's public list; --from names a region and an image instead. AWS takes about\n          ten minutes. The copy is kept in your account's storage there (about $1.50 a month).\nupdate    Copies the newest build in, where your copy is of an older one (its maker builds the image anew every\n          week or two; `list` says when one is out). Jobs start from the older copy until the new one is\n          there; the older one is then removed.\ndelete    Removes your copies from a region, with their storage.\n\nThe image is one of several kinds: an Ubuntu for x64 or arm64, one with a GPU's drivers, Windows. These work on\nthe kind jobs run on unless they ask for another (`runs-on: superci`), or on the one --kind names\n(ubuntu26-full-arm64). Adding a region that lacks the image (Runners, `superci runners update --regions`) copies\nit in, and an update of the control plane copies the build it uses of each kind you have copies of. A job that asks\nfor a kind a region lacks runs elsewhere, or waits when it names the region, saying the command that copies it in.\nThe control plane itself makes and removes no copies."),
+    ("images", "  superci images list [--account=ID]\n  superci images retrieve NAME\n  superci images build NAME\n  superci images shell NAME\n  superci images update NAME\n  superci images delete NAME --confirm\n  superci images create REGION [--kind=KIND] [--from=REGION:IMAGE] [--account=ID]\n  superci images update REGION [--kind=KIND] [--account=ID]\n  superci images delete REGION [--kind=KIND] --confirm [--account=ID]",
+        "The images jobs run in: those made of your repositories' folders, and the one AWS machines start from.\n\nAn image of your own is a folder in git with a Dockerfile, .github/images/ios/ (GitLab: .gitlab/images/ios/), whose\nfirst line is one of SuperCI's: FROM superci/ubuntu-26.04, superci/xcode-27.3, superci/windows-2025. A job names it:\n  runs-on: superci/os=macos/image=ios\nIt gets the image of its own commit, made by the first job that needs it and kept for the others.\n\nlist      Each image, whose it is, where it is kept, its size and when it was last used; then each region the AWS\n          account can use: whether AWS's image is published there, or your own copy is.\nretrieve  One image: each place it is kept, how many versions, how long it took. For one of SuperCI's own\n          (xcode-27.3): its Dockerfile.\nbuild     Builds the folder as it is on this computer, before any push, with superci-host (`superci hosts`). A line\n          that fails is said with its error; the lines before it are kept for the next try. Linux on Linux or a Mac,\n          macOS on a Mac; for Windows `superci runs create` runs the workflow with your files.\nshell     A shell in the image, or in the build that failed. What you do there is thrown away.\nupdate    NAME: the next job that names it makes it again.\ndelete    NAME: deletes what is kept of it everywhere. A job that names it makes it again.\n\nAn image several repositories have a folder for is said with its repository: acme/app:ios.\n\nThe image AWS machines start from (GitHub's own runner image, published for AWS by RunsOn in most regions), by\nregion:\n\ncreate    Copies the image into a region it is not published in, so that jobs can start there. Where to copy\n          from is read from its maker's public list; --from names a region and an image instead. AWS takes about\n          ten minutes. The copy is kept in your account's storage there (about $1.50 a month).\nupdate    Copies the newest build in, where your copy is of an older one (its maker builds the image anew every\n          week or two; `list` says when one is out). Jobs start from the older copy until the new one is\n          there; the older one is then removed.\ndelete    Removes your copies from a region, with their storage.\n\nThe image is one of several kinds: an Ubuntu for x64 or arm64, one with a GPU's drivers, Windows. These work on\nthe kind jobs run on unless they ask for another (`runs-on: superci`), or on the one --kind names\n(ubuntu26-full-arm64). Adding a region that lacks the image (Runners, `superci runners update --regions`) copies\nit in, and an update of the control plane copies the build it uses of each kind you have copies of. A job that asks\nfor a kind a region lacks runs elsewhere, or waits when it names the region, saying the command that copies it in.\nThe control plane itself makes and removes no copies."),
     ("workspaces", "  superci workspaces list\n  superci workspaces create NAME\n  superci workspaces update ID --id=NEW\n  superci workspaces update ID --plane=PLANE\n  superci workspaces delete ID --confirm",
         "A workspace has its own sign-ins to its clouds, and through them its own control plane, runners and repositories.\nNothing of one is seen from another. There is one (`default`) until you make more. With several, a command says\nwhich, by its id: --workspace=ID, or SUPERCI_WORKSPACE=ID for a whole terminal. A command that names none stops\nand lists them.\n\ncreate    Makes an empty one called NAME (AcmeCI, Build Farm), which its CI is called too. Its id is made from the\n          name (acmeci, build-farm). Then `superci login --workspace=ID`.\nupdate    Gives one another id. What it is called is `superci name update`.\ndelete    Signs it out and forgets it on this machine. Nothing in its clouds is deleted: its control plane and\n          runners keep working (`superci leave --workspace=ID --confirm` stops them first)."),
     ("leave", "  superci leave --confirm           Stops using SuperCI: what it made in your clouds is deleted.",
@@ -432,7 +432,7 @@ pub fn process_lines(t: &Value, indent: &str) -> Vec<String> {
 /// The tests that failed as they were marked to (`test.fail()`), each named where the list of what ran does not show
 /// them, and what that means: their runner prints no error for them, and passes one that failed for another reason.
 /// How long ago a moment was, from now (ms), in words: "just now", "5 min ago", "3 h ago", "2 days ago".
-fn ago(now: u64, ms: u64) -> String {
+pub fn ago(now: u64, ms: u64) -> String {
     let m = now.saturating_sub(ms) / 60_000;
     match m { 0 => "just now".to_string(), 1..=59 => format!("{m} min ago"), 60..=2879 => format!("{} h ago", m / 60), _ => format!("{} days ago", m / 1440) }
 }
@@ -478,6 +478,20 @@ fn look(d: &mut Dashboard) -> Result<(PlaneView, String)> {
 }
 
 fn view(d: &mut Dashboard) -> Result<PlaneView> { Ok(look(d)?.0) }
+
+/// The images made of the CI's repositories' folders, wherever each is kept, and the control plane's time.
+fn own_images(d: &Dashboard) -> Result<(Vec<Value>, u64)> { images_said(d).map(|(all, now, _)| (all, now)) }
+
+/// The same, with the Xcodes its Macs have.
+fn images_said(d: &Dashboard) -> Result<(Vec<Value>, u64, Vec<String>)> {
+    let (url, key) = plane_asked(d)?;
+    let got = crate::cloudflare::plane_get(&url, &key, "/images").map_err(|e| if e.contains(" 404") { "This control plane is from before images of repositories' folders: `superci planes update`.".to_string() } else { e })?;
+    let xcodes = got["xcodes"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_string)).collect();
+    Ok((got["images"].as_array().cloned().unwrap_or_default(), got["now_ms"].as_u64().unwrap_or(0), xcodes))
+}
+
+/// The control plane to read: the one a read key is for, else the one in use here, with this computer's key.
+fn plane_asked(d: &Dashboard) -> Result<(String, String)> { Ok(match given_key() { Some(k) => k, None => { let p = in_use(d)?; (p.url().to_string(), d.key().to_string()) } }) }
 
 /// Whether an account named goes to the CI's own AWS runners (it has none yet), from whether its control plane
 /// answered and says it has AWS runners. One that did not answer, or was not read, stops the command: never taken as
@@ -751,7 +765,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             Ok(Done { said, data: json!({ "runs": data }) })
         }
         ("caches", operation @ ("retrieve" | "list" | "update" | "delete")) => {
-            let pick = |d: &Dashboard| -> Result<(String, String)> { Ok(match given_key() { Some(k) => k, None => { let p = in_use(d)?; (p.url().to_string(), d.key().to_string()) } }) };
+            let pick = plane_asked;
             if operation == "update" {
                 if !args.has("enabled") && !args.has("size-gb") && !args.has("days") && !args.has("images") { return usage("Say what to change: `superci caches update --size-gb=50` (see `superci help caches`).") }
                 let mut d = signed_in();
@@ -1209,9 +1223,63 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             }
             Ok(Done { said, data: json!({ "cloud": "aws", "id": account, "signed_in_as": who, "kind": look.kind(), "allowed_regions": look.allowed_regions(), "organization": look.organization().map(|r| json!({ "management_account": r.management_account(), "policy": r.policy_id() })), "allows": look, "limits": limits }) })
         }
+        ("images", "retrieve") => {
+            let name = w(2);
+            if name.is_empty() { return usage("Say which: `superci images retrieve NAME` (names are in `superci images list`; one of SuperCI's own, as xcode-27.3, prints its Dockerfile).") }
+            let d = signed_in();
+            let got = images_said(&d);
+            // (One of SuperCI's own is known without a control plane.)
+            if let Ok(superci_core::job_image::Named::Ready(r)) = superci_core::job_image::named(name) {
+                let text = crate::images::file(name, got.as_ref().map_or(&[], |g| &g.2));
+                let kept = got.as_ref().ok().and_then(|(all, now, _)| crate::images::found(all, name).ok().map(|i| crate::images::whole(i, *now))).unwrap_or_default();
+                let mut said = match &text { Some(t) => vec![t.trim_end().to_string()], None => vec![format!("{name} is {}: what {} jobs run in, with no file of its own.", if r.version == "slim" { "GitHub's own small image" } else { "GitHub's own runner image" }, if r.os == "windows" { "Windows" } else { "Linux" })] };
+                if !kept.is_empty() { said.push(String::new()); said.extend(kept) }
+                return Ok(Done { said, data: json!({ "name": name, "ours": true, "file": text }) })
+            }
+            let (all, now, _) = got?;
+            let i = crate::images::found(&all, name)?;
+            Ok(Done { said: crate::images::whole(i, now), data: i.clone() })
+        }
+        ("images", operation @ ("build" | "shell")) => {
+            let name = w(2);
+            if name.is_empty() { return usage(format!("Say which: `superci images {operation} NAME`, a folder in .github/images (.gitlab/images) here, or one of SuperCI's own.")) }
+            let d = signed_in();
+            let plane = plane_asked(&d).ok().map(|(url, _)| url);
+            crate::images::by_hand(operation, name, plane.as_deref())?;
+            Ok(Done { said: vec![], data: json!({ "ok": true, "name": name }) })
+        }
+        // One made of a repository's folder, by its name: AWS's own image is by its region (below).
+        ("images", operation @ ("update" | "delete")) if !w(2).is_empty() && !superci_core::spec::aws_region(w(2)) => {
+            let name = w(2);
+            if let Ok(superci_core::job_image::Named::Ready(_)) = superci_core::job_image::named(name) {
+                return Err(format!("{name} is one of SuperCI's own: a newer one comes with a newer SuperCI (`superci planes update`), and a computer with no room deletes one by itself.").into())
+            }
+            let would = if operation == "update" { format!("have {name} made again by the next job that names it") } else { format!("delete what is kept of {name}: the next job that names it makes it again") };
+            if operation == "delete" { confirmed(args, &would)? }
+            let mut d = signed_in();
+            if d.signed_in_as().is_none() && given_key().is_some() { return Err(ONLY_READS.into()) }
+            let (all, _) = own_images(&d)?;
+            let i = crate::images::found(&all, name)?.clone();
+            if let Some(done) = dry(args, &would, "images", &[]) { return Ok(done) }
+            let (v, kept) = look(&mut d)?;
+            let got = crate::cloudflare::plane_post(v.plane.url(), &crate::cloudflare::plane_key(&kept, v.plane.url()), "/images/forget", &json!({ "name": i["name"], "repo": i["repo"] }))?;
+            let said = if operation == "update" { format!("The next job that names {name} makes it again.") } else { format!("What was kept of {name} is deleted. A job that names it makes it again.") };
+            Ok(Done { said: vec![said], data: crate::images::forgotten(&i, got["versions"].as_u64().unwrap_or(0)) })
+        }
         ("images", "list") => {
             let mut d = signed_in();
-            let (account, _, look, creds) = d.look_at_aws(args.get("account").unwrap_or_default())?;
+            // Those of repositories' folders, and what the image AWS's machines start from is in each region.
+            let mine = own_images(&d);
+            let (all, mut first) = match &mine { Ok((all, now)) => (all.clone(), crate::images::lines(all, *now)), Err(_) => (vec![], vec![]) };
+            let looked = match d.look_at_aws(args.get("account").unwrap_or_default()) {
+                Err(_) if mine.is_ok() && (!all.is_empty() || d.aws_accounts().is_empty()) => {
+                    if first.is_empty() { first.push("No images yet. A job makes its own: a folder in .github/images with a Dockerfile, named by the job's label (`runs-on: superci/image=NAME`).".into()) }
+                    return Ok(Done { said: first, data: json!({ "account": null, "images": [], "own": all }) })
+                }
+                l => l?,
+            };
+            let (account, _, look, creds) = looked;
+            if !first.is_empty() { first.push(String::new()); first.push("What AWS machines start from:".into()) }
             let default = crate::aws::default_kind();
             let mut rows = vec![];
             for (region, there) in &look.images {
@@ -1239,8 +1307,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                         "said": if kind == default { state } else { format!("{kind}: {state}") } })
                 }));
             }
-            let said = if rows.is_empty() { vec!["This account can use none of the regions SuperCI works in.".to_string()] } else { rows.iter().map(|r| format!("{:<15} {}", r["region"].as_str().unwrap_or_default(), r["said"].as_str().unwrap_or_default())).collect() };
-            Ok(Done { said, data: json!({ "account": account, "images": rows }) })
+            let regions = if rows.is_empty() { vec!["This account can use none of the regions SuperCI works in.".to_string()] } else { rows.iter().map(|r| format!("{:<15} {}", r["region"].as_str().unwrap_or_default(), r["said"].as_str().unwrap_or_default())).collect() };
+            Ok(Done { said: first.into_iter().chain(regions).collect(), data: json!({ "account": account, "images": rows, "own": all }) })
         }
         ("images", operation @ ("create" | "update" | "delete")) => {
             let region = w(2);

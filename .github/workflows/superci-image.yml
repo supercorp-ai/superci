@@ -216,6 +216,9 @@ jobs:
         run: |
           docker build --build-arg GITHUB=github-slim --build-arg "SETUP=$SLIM" -t slim .github/superci-image/slim
           docker run --rm --user runner slim bash -c 'sudo id && id && /home/runner/bin/Runner.Listener --version && git --version && docker --version; du -shx / 2> /dev/null || :'
+          # (Sent, the image is written out twice, 5 GB each time: room is made of what this job has no use for.)
+          docker rmi github-slim > /dev/null; docker builder prune -af > /dev/null
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup; df -h / | tail -1
           skopeo copy --retry-times 5 --format oci --dest-creds "x:$GH_TOKEN" docker-daemon:slim:latest "docker://$REPO:$TAG"
           docker system prune -af > /dev/null
       - if: steps.build.outputs.have != '1'
