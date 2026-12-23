@@ -159,6 +159,9 @@ pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus
     /// Its Linux jobs of its own architecture can start VMs of their own (`/dev/kvm` in the job): a Linux computer
     /// whose KVM allows nesting, a Mac with nested virtualisation (M3 and later). Unsaid (an earlier version): no.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub nested_virt: bool,
+    /// A GitLab job can run on its VM itself, not in Docker there (one whose tag names an image, or that runs on
+    /// macOS). Unsaid (an earlier version, which runs GitLab's jobs in Docker only): no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub on_machine: bool,
     /// What it makes images of one's own on, by SuperCI's names ("ubuntu-26.04", "macos-27"), while it has the space
     /// for one: jobs that name an image of a repository's folder come here. Unsaid (an earlier version): none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub own_images: Vec<String>,
@@ -329,6 +332,7 @@ impl Host {
         }
         // (A Mac's x64 jobs run by Rosetta in an arm64 VM: no x86 VMs of their own.)
         if spec.nested_virt && spec.arch() != self.machine.arch { return Err(format!("no nested virtualization for {} jobs", spec.arch())) }
+        if spec.on_machine() && !self.room.on_machine { return Err(OLDER.into()) }
         c.fit(spec)
     }
     /// What one job may be on it: a Linux VM of its architecture, at most its room for one job; as standard, 4 CPUs
@@ -567,8 +571,11 @@ pub fn fit(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> std::
     if tried.is_empty() { return Err((true, if hosts.is_empty() { "has no computers yet".into() } else { NONE_ON.into() })) }
     if tried.iter().all(|t| t.1.is_err()) && hosts.iter().any(|h| !h.on(now) && h.fit_job(spec, public).is_ok()) { return Err((true, "has no computer on that could run it".into())) }
     let why = || tried.iter().filter(|t| t.1.is_err()).min_by_key(|t| t.0).and_then(|t| t.1.as_ref().err()).cloned().unwrap_or_default();
-    tried.iter().find_map(|t| t.1.as_ref().ok().copied()).ok_or_else(|| { let why = why(); (why.starts_with(crate::spec::NO_XCODE), format!("runs {why}")) })
+    tried.iter().find_map(|t| t.1.as_ref().ok().copied()).ok_or_else(|| { let why = why(); (why.starts_with(crate::spec::NO_XCODE) || why == OLDER, format!("runs {why}")) })
 }
+
+/// Why a computer cannot take a GitLab job that runs on the machine itself, for now: it updates by itself.
+const OLDER: &str = "a superci-host from before GitLab jobs that name an image; it updates by itself once its jobs end";
 
 /// Whether one of the computers that are on has room for `spec` now (as each last said its room): if so, that room is
 /// taken out of it, as promised to a job a route job sends there ahead of its start.
@@ -821,8 +828,14 @@ mod tests {
         assert_eq!(fit(&[mac("c", &["macos-27", "macos-26"], &[], 5)], "superci/image=macos-26"), Err((true, "runs no image with Xcode 26 (https://superci.dev/xcode/26)".into())));
         // A Mac whose macOS is too old for the image: for good.
         assert_eq!(fit(&[mac("d", &["macos-26"], &["26.3"], 5)], "superci/image=xcode-27"), Err((false, "runs no images made on macOS 27 (image=xcode-27)".into())));
-        // A folder's image: which Xcode it needs is not known here. One that images here have, and only one Mac still: that Mac.
+        // A GitLab job on the machine itself: not to a computer that knows only GitLab's jobs in Docker, till it is newer.
         let mut hosts = hosts.to_vec();
+        let gitlab = crate::spec::Spec { gitlab: true, ..spec("superci/image=xcode-27", false) };
+        assert_eq!(super::fit(&hosts, &gitlab, 5, None), Err((true, format!("runs {}", super::OLDER))));
+        hosts[1].room.on_machine = true;
+        assert!(super::fit(&hosts, &gitlab, 5, None).is_ok() && super::promise(&mut hosts, &gitlab, 5, None) && (hosts[0].room.jobs, hosts[1].room.jobs) == (2, 1));
+        hosts[1].room.jobs = 2;
+        // A folder's image: which Xcode it needs is not known here. One that images here have, and only one Mac still: that Mac.
         let ios = spec("superci/os=macos/image=ios", true);
         assert_eq!(super::needs(&hosts, &ios, 5), Vec::<String>::new());
         hosts[1].images = super::Image::all(&serde_json::json!([{ "name": "ios", "id": "aa", "xcodes": ["26.3", "no; such"] }]));

@@ -7524,6 +7524,7 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     (config.containers, config.own_cloud) = (true, "modal".into());
+    config.device_keys = vec![(1_800_000_000_000, "dashboard-session-key-1".into())];
     config.routing.order = vec![Pool::of("modal")];
     let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&disks) };
     let run = |r: Request| block_on(plane.handle(r));
@@ -7596,6 +7597,16 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     assert_eq!(call(&link, "image", asks(&[&one, &two], None)).1["go"], "next");
     assert_eq!(last().1.as_deref(), Some("disk-of-box-1"));
     assert!(disks.image.borrow().starts_with("ghcr.io/supercorp-ai/superci-image:ubuntu-slim-"), "{}", disks.image.borrow());
+    // The CI's images are listed for its people, and one is made anew when they ask.
+    let ask = |method: &str, path: &str, key: &str, body: &str| run(Request::new(method, &format!("{PLANE_URL}{path}")).with_header("authorization", &format!("Bearer {key}")).with_body(body));
+    assert_eq!(ask("GET", "/images", "nobody-nobody-nobody", "").status, 401);
+    let all: serde_json::Value = serde_json::from_slice(&ask("GET", "/images", "dashboard-session-key-1", "").body).unwrap();
+    assert_eq!((all["images"][0]["name"].as_str(), all["images"][0]["repo"].as_str(), all["images"][0]["at"][0]["place"].as_str(), all["xcodes"].as_array().map(Vec::len)), (Some("api"), Some("acme/app"), Some("modal"), Some(0)), "{all}");
+    assert_eq!(ask("POST", "/images/forget", "dashboard-session-key-1", r#"{"name":"none","repo":"acme/app"}"#).status, 404);
+    let said: serde_json::Value = serde_json::from_slice(&ask("POST", "/images/forget", "dashboard-session-key-1", r#"{"name":"api","repo":"acme/app"}"#).body).unwrap();
+    assert_eq!((said["ok"].as_bool(), said["versions"] == all["images"][0]["at"][0]["versions"]), (Some(true), true), "{said}");
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&ask("GET", "/images", "dashboard-session-key-1", "").body).unwrap()["images"], serde_json::json!([]));
+    assert_eq!(starts(13, "main").1, None, "made anew");
     // A disk its cloud has no more: from nothing, and it is not counted on again.
     disks.kept.borrow_mut().clear();
     assert_eq!(starts(12, "main").1, None);

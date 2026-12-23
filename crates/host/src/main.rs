@@ -307,6 +307,7 @@ impl Give {
             on.extend(macs);
         }
         if !on.is_empty() { room["own_images"] = on.into() }
+        if images::able(false) && (!macos || images::able(true)) { room["on_machine"] = true.into() }
         // (x64 Linux jobs once their disk is made, by Rosetta.)
         if self.x64_jobs && vms.x64_ready() { room["x64"] = true.into() }
         // (Its own architecture's Linux jobs can start VMs: a job that asks for nested-virt=true can come here.)
