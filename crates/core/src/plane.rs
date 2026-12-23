@@ -1094,6 +1094,8 @@ pub const SETTINGS: &str = "settings";
 /// How much of a GitHub job's pages its log reads from the end: about a megabyte, in whole base64 groups (a page kept
 /// in the store counts three bytes for each four it is written in).
 const LIVE_LOG_BYTES: usize = 999_999;
+/// How long a running job's log counts as read by someone after each time it is asked for (a page asks every few seconds).
+const WATCHED_MS: u64 = 60_000;
 
 /// What a job's start says before why its runner cannot be handed it (see `advance_run`).
 const JOB_REFUSED: &str = "refused: ";
@@ -2395,8 +2397,10 @@ impl<'a> ControlPlane<'a> {
                 // What its runner wrote of a step so far (a page of its log, from `at` on), kept for its page here.
                 if let Some(file) = q.get("live").filter(|f| f.len() <= 120 && f.ends_with(".log") && f.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))) {
                     let at = q.get("at").and_then(|a| a.parse::<u64>().ok()).unwrap_or(0);
-                    if !req.body.is_empty() && req.body.len() <= 4_000_000 { self.keep_live(job_key(&j).trim_start_matches("job:"), file, at, &req.body, &plane_url, now).await? }
-                    return Ok(Response::text(200, "ok"))
+                    let id = job_key(&j).trim_start_matches("job:").to_string();
+                    if !req.body.is_empty() && req.body.len() <= 4_000_000 { self.keep_live(&id, file, at, &req.body, &plane_url, now).await? }
+                    // (Its machine sends every two seconds while someone reads it, else every ten: see `aws::with_hello`.)
+                    return Ok(Response::text(200, if self.is_watched(&j, &id, now).await { "watched" } else { "ok" }))
                 }
                 // The job message its runner was handed (the start of the runner's own log has it): its steps' shape.
                 if q.get("worker").is_some() {
@@ -3220,6 +3224,7 @@ impl<'a> ControlPlane<'a> {
             let from_github = match self.github_for(&j).await { Some((app, token)) => github::job_log(self.http, &app.api(), &token, &j.repo, j.job_id).await, _ => Err("GitHub gave no token for its repository (is the App still installed there?)".into()) };
             // A job still running: GitHub has its log only as far as its runner has sent it in blocks (minutes behind,
             // at times), then what its machine sent after that. Not yet from GitHub: what its machine sent alone.
+            if active(&j) && j.hello.is_some() { self.watch(key.trim_start_matches("job:")).await }
             let live = if active(&j) || !matches!(&from_github, Ok(l) if !l.is_empty()) { self.live_log(key.trim_start_matches("job:"), LIVE_LOG_BYTES).await.unwrap_or_default() } else { vec![] };
             match from_github {
                 Ok(l) if !l.is_empty() => {
@@ -6651,6 +6656,20 @@ impl<'a> ControlPlane<'a> {
             let Some((i, piece)) = pieces.next() else { return Ok(()) };
             self.store.put_until(&format!("{mark}:{i:03}"), crate::crypto::b64(piece), until).await?;
         }
+    }
+
+    /// Notes that someone reads a running job's log (`watch:<job>`, until when), for its machine to send it sooner. Read
+    /// again meanwhile, it is written again once half its time is over. Not noted, the log is read all the same.
+    async fn watch(&self, id: &str) {
+        let (key, now) = (format!("watch:{id}"), self.clock.now_ms());
+        if get_json::<u64>(self.store, &key).await.ok().flatten().is_some_and(|until| until > now + WATCHED_MS / 2) { return }
+        let _ = self.store.put_until(&key, crate::io::json(&(now + WATCHED_MS)), now + WATCHED_MS).await;
+    }
+
+    /// Whether someone reads a job's log as it runs: said by its last reading (`watch`), and always of a run from a
+    /// computer, whose lines are printed there as they come.
+    async fn is_watched(&self, j: &Job, id: &str, now: u64) -> bool {
+        j.provider == "local" || get_json::<u64>(self.store, &format!("watch:{id}")).await.ok().flatten().is_some_and(|until| until > now)
     }
 
     /// What a job's runner has written so far of one step (its pages: `<timeline>_<step>_<n>.log`), as the step's log

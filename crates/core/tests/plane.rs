@@ -5528,6 +5528,15 @@ fn a_jobs_start_is_kept_what_aws_was_asked_and_what_its_machine_said_of_itself()
     assert_eq!(page(&token, "aaaa_0000_1.log", 0, "2026-10-15T10:00:01.0000010Z Current runner version: '2.337.0'\n2026-10-15T10:00:05.0000010Z ##[group]Run npm test\n2026-10-15T10:00:06.0000010Z ok 1 - adds\n"), 200, "the job's own page: every step's lines again, a moment later");
     let got = json(&run(Request::new("GET", &format!("{PLANE_URL}/job/log?id=7")).with_header("authorization", "Bearer dashboard-session-key-1")));
     assert_eq!(got["log"].as_str().unwrap_or_else(|| panic!("{got}")), "2026-10-15T10:00:01.0000000Z Current runner version: '2.337.0'\n2026-10-15T10:00:05.0000000Z ##[group]Run npm test\n2026-10-15T10:00:06.0000000Z ok 1 - adds\n");
+    // Someone reads it, so its machine is told to send it sooner: for a minute from its last reading, a reading again
+    // counted once half of that is over.
+    let told = |now: u64| { clock.0.set(now); run(Request::new("POST", &format!("{PLANE_URL}/hello?runner=superci-{PLANE_ID}-7&t={token}&live={tests}&at=95")).with_body("2026-10-15T10:00:07.0000000Z ok 2\n")).body_text() };
+    let read = |now: u64| { clock.0.set(now); run(Request::new("GET", &format!("{PLANE_URL}/job/log?id=7")).with_header("authorization", "Bearer dashboard-session-key-1")).status };
+    let at = 1_790_000_012_000;
+    assert_eq!([told(at + 59_999), told(at + 60_000)], ["watched", "ok"]);
+    assert_eq!((read(at + 60_000), read(at + 89_000), told(at + 120_000)), (200, 200, "ok".into()), "read again too soon to be written again");
+    assert_eq!((read(at + 120_000), read(at + 150_000), told(at + 209_999), told(at + 210_000)), (200, 200, "watched".into(), "ok".into()));
+    clock.0.set(at);
     // The start of its runner's own log, once its job began: the job message in it gives its steps' shape (only with
     // its link), as the job's log says it.
     let message = include_str!("fixtures/runner/parallel.github.json");
@@ -10159,7 +10168,7 @@ fn a_runs_working_tree_logs_and_pages_go_through_the_bucket_and_go_from_it_after
     let j = job(&store, job_id.parse().unwrap());
     let (runner, hello) = (j["runner"].as_str().unwrap().to_string(), j["hello"].as_str().unwrap().to_string());
     let step = "0a1b2c3d-0000-0000-0000-000000000000";
-    assert_eq!(run(Request::new("POST", &format!("{PLANE_URL}/hello?runner={runner}&t={hello}&live=tl_{step}_1.log&at=0")).with_body("2026-10-16T21:18:46.0000000Z a line\npart of")).status, 200);
+    assert_eq!(run(Request::new("POST", &format!("{PLANE_URL}/hello?runner={runner}&t={hello}&live=tl_{step}_1.log&at=0")).with_body("2026-10-16T21:18:46.0000000Z a line\npart of")).body_text(), "watched", "its lines are printed where it was started, as they come");
     assert_eq!(run(key(get(&format!("/runs/{id}/log?job=0&step={step}")))).body_text(), "2026-10-16T21:18:46.0000000Z a line\n");
     // Its steps' whole logs, linked in the bucket.
     let steps = |s: serde_json::Value| { store.0.borrow_mut().entry(format!("rjob:{token}")).and_modify(|v| { let mut h: serde_json::Value = serde_json::from_str(v).unwrap(); h["steps"] = s; *v = h.to_string() }); };
