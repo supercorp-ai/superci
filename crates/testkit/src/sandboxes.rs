@@ -84,7 +84,7 @@ impl Sandboxes {
                 kept.machines.insert(id.clone(), (word, name));
                 ok(200, match word { "e2b" => json!({ "sandboxID": id, "domain": "e2b.app", "envdAccessToken": "in-it" }), "daytona" => json!({ "id": id, "state": "started" }), _ => json!({ "id": id, "state": "running" }) })
             }
-            "DELETE" => if kept.machines.remove(&id).is_some() { ok(200, json!({})) } else { ok(404, json!({ "message": "not found" })) },
+            "DELETE" => { kept.machines.remove(&id); ok(200, json!({})) }
             _ => {
                 let rows: Vec<Value> = kept.machines.iter().filter(|(_, (w, _))| *w == word).map(|(id, (_, name))| match word {
                     "daytona" => json!({ "id": id, "state": "started", "labels": { "superci": name } }),
