@@ -6032,9 +6032,10 @@ impl<'a> ControlPlane<'a> {
                         // `hosts::CACHE_NODE`): the entries' records here, scoped as every machine's.
                         let cache = (!self.config.routing.cache.off && !gitlab && (plane_url.starts_with("https://") || crate::io::local_test_address(&plane_url))).then(|| crate::crypto::random_token(18));
                         let with = if macos { aws::with_cache_macos } else { aws::with_cache };
-                        // (Its hook shows as a step of the job's: only where a job of its repository needed it.)
+                        // (Its hook shows as a step of the job's: only where a job of its repository needed it, as far as
+                        // can be read: the job starts without it all the same.)
                         let ref_too = macos && cache::maybe_default(job.branch.as_deref().unwrap_or_default(), job.default_branch.as_deref().unwrap_or_default())
-                            && self.store.get(&ref_wanted_at(job.repo_id.unwrap_or_default())).await?.is_some();
+                            && self.store.get(&ref_wanted_at(job.repo_id.unwrap_or_default())).await.is_ok_and(|v| v.is_some());
                         told["script"] = match &cache {
                             Some(t) => with(script.clone(), &format!("{}/cache/{t}", crate::hosts::CACHE_NODE)).map(|s| if ref_too { aws::with_ref_macos(s) } else { s }).unwrap_or(script),
                             None => script,

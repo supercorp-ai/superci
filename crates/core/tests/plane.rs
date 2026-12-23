@@ -7493,6 +7493,12 @@ fn a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows(
     assert_eq!((listed["repos"][0]["name"].as_str(), listed["repos"][0]["entries"].as_u64(), listed["repos"][0]["bytes"].as_u64()), (Some("acme/app"), Some(1), Some(120)));
     assert_eq!(json(&dash(get("/caches?repo=acme/app")))["entries"][0]["key"], "deps-1");
     assert_eq!(run(get("/caches")).status, 404, "a key is needed");
+    // (GitHub giving no token to ask the name with: listed all the same, without it.)
+    store.0.borrow_mut().remove("cachename:gh77");
+    let (refusing, fresh) = (With(FakeClouds::default(), |r: &Request, _: &str| r.url.ends_with("/access_tokens").then(|| Response::new(500, "application/json", "{}"))), Cache::default());
+    let unnamed = json(&block_on(ControlPlane { store: &store, http: &refusing, clock: &FixedClock, timer: &wakes, config: &config, cache: &fresh, containers: None }
+        .handle(get("/caches").with_header("authorization", "Bearer dashboard-session-key-1"))));
+    assert_eq!((unnamed["repos"][0]["id"].as_str(), unnamed["repos"][0]["name"].as_str()), (Some("gh77"), None), "{unnamed}");
     let removed = dash(Request::new("POST", &format!("{PLANE_URL}/caches/delete")).with_body(serde_json::json!({ "repo": "acme/app", "key": "deps-1" }).to_string()));
     assert_eq!(json(&removed)["removed"], 2, "main's, and the one the pull request began");
     assert!(http.clouds.calls.borrow().iter().any(|c| c.0 == "DELETE" && c.1.contains("/c/gh77/") && c.1.ends_with("/b1")), "its pieces deleted from the bucket");
@@ -8511,6 +8517,9 @@ fn a_gitlab_jobs_cache_is_its_projects_by_the_branch_gitlab_said_once_the_job_be
     assert!(store.0.borrow().contains_key(&format!("cache:{ns}:refs/heads/feature:gitlab:{key}")), "the feature branch's, in its project's");
     assert_eq!(call("tool-get", serde_json::json!({ "tool": "gitlab", "hash": key })).1["pieces"].as_array().unwrap().len(), 2);
     assert_eq!(store.0.borrow().get(&format!("cachename:{ns}")).map(String::as_str), Some("acme/app"), "listed by the project's path");
+    // (GitHub's runner's hook is not for its machine.)
+    let hook = run(get(&format!("/cache/{link}/hook")));
+    assert_eq!((hook.status, hook.body_text().as_str()), (200, ""));
     let _ = &mut began;
 }
 
@@ -12610,6 +12619,11 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     *group.borrow_mut() = (500, serde_json::json!({ "message": "down" }));
     sweep_after(&config, 120_000);
     assert_eq!((calls("/generate-jitconfig"), waiting(&config)), (made, said("Once changed, SuperCI takes the job within five minutes.")));
+    // (Nor when it gives no token to ask it with: looked at, and left waiting.)
+    clock.0.set(clock.0.get() + 120_000);
+    let (refusing, fresh) = (With(FakeClouds::default(), |r: &Request, _: &str| r.url.ends_with("/access_tokens").then(|| Response::new(500, "application/json", "{}"))), Cache::default());
+    let _ = block_on(ControlPlane { store: &store, http: &refusing, clock: &clock, timer: &wakes, config: &config, cache: &fresh, containers: None }.alarm());
+    assert_eq!((route(1)["waits"]["at_ms"].as_u64(), route(1)["waits"]["why"].as_str(), live()), (Some(clock.0.get()), Some(shut), vec![1, 2, 3]));
     // (Its App no longer here: left as it is.)
     sweep_after(&Config { app: None, ..config.clone() }, 120_000);
     assert_eq!((calls("/generate-jitconfig"), live()), (made, vec![1, 2, 3]));

@@ -2592,8 +2592,9 @@ fn a_cloudflare_control_plane_given_its_containers_is_waited_for_until_it_has_th
         if method != "GET" || target != "/status?light=1" { return (status, body) }
         let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(&body) else { return (status, body) };
         match n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
-            0 => v["containers"] = false.into(),
-            1 => v["launchers"] = serde_json::json!([{ "cloud": "cloudflare", "url": "https://superci-runners-cfplane00003.acme.workers.dev" }]),
+            // (The first two: what it was before, and what the request reads.)
+            0..=2 => v["containers"] = false.into(),
+            3 => v["launchers"] = serde_json::json!([{ "cloud": "cloudflare", "url": "https://superci-runners-cfplane00003.acme.workers.dev" }]),
             _ => {}
         }
         (status, v.to_string().into_bytes())
@@ -2610,9 +2611,10 @@ fn a_cloudflare_control_plane_given_its_containers_is_waited_for_until_it_has_th
     }).to_string()).unwrap();
     let (mut child, link) = common::dashboard(&home);
     until("its runners", || common::words(&common::part(&link, "/?p=providers&fragment=1").1).contains("Cloudflare"));
+    looks.store(0, std::sync::atomic::Ordering::SeqCst);
     let (status, to, said) = common::post(&link, "/runners/cloudflare", &[]);
     assert!(status == 303, "{status} {to} {}", common::words(&said));
-    assert!(looks.load(std::sync::atomic::Ordering::SeqCst) >= 3, "{}", looks.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(looks.load(std::sync::atomic::Ordering::SeqCst) >= 5, "{}", looks.load(std::sync::atomic::Ordering::SeqCst));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -16740,6 +16742,13 @@ mod commands_dashboard_in_browser {
         assert_eq!(status, 303);
         assert_eq!(setting("AWS_RUNNERS").as_deref(), Some("off"));
         assert!(page().contains("Removed AWS. Left: in AWS account 111111111111: the role superci-plane-testplane0001's machines policy"), "{}", page());
+        // (Modal was in the order once too, and is not connected: it stays out.)
+        {
+            let mut store = served.store.0.lock().unwrap();
+            let mut settings: serde_json::Value = serde_json::from_str(&store["settings"]).unwrap();
+            settings["routing"]["known"].as_array_mut().unwrap().push("modal".into());
+            store.insert("settings".into(), settings.to_string());
+        }
         // Added again: its role given the machines' policy again (as AWS answered a real deploy), and on.
         served.aws.replaying(include_str!("../fixtures/aws/planes/deploy.jsonl"), &[("testplane0002", superci_testkit::PLANE), ("http://new-plane.test", &served.url)]);
         let (status, to, said) = common::post(&link, "/runners/aws-own", &[]);

@@ -2128,7 +2128,7 @@ fn status_lines(v: &Value) -> Vec<String> {
         out.push(format!("Public jobs   would wait: {}'s runner group does not allow public repositories ({}); allow them at {}", s(&b["owner"]), repos.join(", "), s(&b["page"])));
     }
     // (Runs held up by a route job GitHub gave to no runner.)
-    for (said, w) in crate::dashboard::routes_waiting(st) { out.push(format!("Route jobs    {said} ({})", s(if w["page"].is_string() { &w["page"] } else { &w["link"] }))) }
+    for (said, w) in crate::dashboard::routes_waiting(st) { out.push(format!("Route jobs    {said} ({})", w["page"].as_str().or(w["link"].as_str()).unwrap_or_default())) }
     let jobs = st["jobs"].as_array().cloned().unwrap_or_default();
     let count = |states: &[&str]| jobs.iter().filter(|j| states.contains(&j["state"].as_str().unwrap_or_default())).count();
     out.push(format!("Jobs          {} listed · {} running · {} starting · {} waiting", jobs.len(), count(&["running"]), count(&["launching", "launched"]), count(&["waiting"])));
