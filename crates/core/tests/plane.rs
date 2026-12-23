@@ -8357,32 +8357,6 @@ fn turbo_nx_and_bazel_keep_their_artifacts_by_the_branch_github_said_the_job_is_
     assert_eq!(call(&feature, "tool-get", serde_json::json!({ "tool": "make", "hash": "x" })).0, 400);
 }
 
-/// What `aws::ref_hook` leaves on a machine, run as GitHub's runner runs it: `install` as the machine does (its folders
-/// under `root`), then the hook with the job's run and ref. What was posted (its form), and what the hook after it said.
-#[cfg(unix)]
-fn ref_hook_run(root: &std::path::Path, install: &str, dir: &str, run: u64, git_ref: &str) -> (Option<String>, String) {
-    use std::os::unix::fs::PermissionsExt;
-    let (home, bin) = (root.join(dir.trim_start_matches('/')), root.join("bin"));
-    for d in [&home, &bin, &root.join("tmp")] { std::fs::create_dir_all(d).unwrap() }
-    // (curl's stand-in keeps what it was given to send.)
-    let posted = root.join("posted");
-    std::fs::write(bin.join("curl"), format!("#!/bin/bash\nwhile [ $# -gt 0 ];do [ \"$1\" = --data-urlencode ]&&echo \"$2\">>'{}';shift;done\nexit 7\n", posted.display())).unwrap();
-    std::fs::set_permissions(bin.join("curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = format!("{}:/usr/bin:/bin", bin.display());
-    let here = install.replace("/tmp/", &format!("{}/tmp/", root.display())).replace(dir, &home.display().to_string()).replace("chown runner ", "ls ");
-    let bash = |args: &[&str]| std::process::Command::new("bash").args(args).env("PATH", &path).env("GITHUB_RUN_ID", run.to_string()).env("GITHUB_REF", git_ref).output().unwrap();
-    assert!(bash(&["-c", &here]).status.success(), "{here}");
-    let env = std::fs::read_to_string(home.join(".env")).unwrap();
-    let hook = env.lines().rev().find_map(|l| l.strip_prefix("ACTIONS_RUNNER_HOOK_JOB_STARTED=")).unwrap().to_string();
-    let out = bash(&["--noprofile", "--norc", "-e", "-o", "pipefail", &hook]);
-    // (Gone before the job's first step, its code with it; and curl's own failure is not the job's.)
-    assert!(out.status.success() && !std::path::Path::new(&hook).exists(), "{out:?}");
-    let form = std::fs::read_to_string(&posted).ok().map(|p| { let mut f = url::form_urlencoded::Serializer::new(String::new()); for l in p.lines() { let (k, v) = l.split_once('=').unwrap(); f.append_pair(k, v); } f.finish() });
-    let _ = std::fs::remove_file(&posted);
-    (form, String::from_utf8(out.stdout).unwrap())
-}
-
-#[cfg(unix)]
 #[test]
 fn a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_what_its_runner_said_first() {
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
@@ -8391,7 +8365,6 @@ fn a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
     let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
-    let root = std::env::temp_dir().join(format!("superci-ref-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
     let run = |r: Request| block_on(plane.handle(r));
     let link_of = |r: Request| {
         run(r);
@@ -8400,6 +8373,9 @@ fn a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_
     };
     let start = |link: &str, what: &str| run(get(&format!("/cache/{link}/{what}"))).body_text();
     let hook = |script: &str| script.find("r=/tmp/superci-ref.sh").map(|at| script[at..].to_string());
+    // (What the hook posts when the job of a run and ref starts: `aws::ref_hook`'s own test runs it.)
+    let form = |hook: &str, run: u64, git_ref: &str| url::form_urlencoded::Serializer::new(String::new()).append_pair("code", hook.split("code=").nth(1).unwrap().split('"').next().unwrap())
+        .append_pair("run", &run.to_string()).append_pair("ref", git_ref).finish();
     let say = |link: &str, form: &str| run(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/ref")).with_body(form.to_string())).status;
     let kept = |link: &str, hash: &str| {
         let r = run(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/tool-begin")).with_body(serde_json::json!({ "tool": "turbo", "hash": hash, "token": "" }).to_string()));
@@ -8414,31 +8390,30 @@ fn a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_
     // The next one's runner says it before any of its steps: main's are written, with no action.
     let next = link_of(on_run(32, 3, "main"));
     let install = hook(&start(&next, "cache")).unwrap();
-    let (form, _) = ref_hook_run(&root, &install, "/home/runner", 3, "refs/heads/main");
+    let said = form(&install, 3, "refs/heads/main");
     assert_eq!(kept(&next, "b0"), None, "not said yet");
-    assert_eq!(say(&next, form.as_deref().unwrap()), 200);
+    assert_eq!(say(&next, &said), 200);
     assert_eq!(kept(&next, "b1").as_deref(), Some("refs/heads/main"));
     // Its code is given once and taken once: the job cannot ask for another, nor say another ref with it or with what is kept.
     assert_eq!(hook(&start(&next, "cache")), None);
     let tag = link_of(on_run(33, 5, "main"));
-    let (form, _) = ref_hook_run(&root, &hook(&start(&tag, "cache")).unwrap(), "/home/runner", 5, "refs/tags/main");
-    let form = form.unwrap();
+    let said = form(&hook(&start(&tag, "cache")).unwrap(), 5, "refs/tags/main");
     assert_eq!(say(&tag, "code=a-guess&run=5&ref=refs/heads/main"), 404);
-    assert_eq!(say(&tag, &form), 200);
+    assert_eq!(say(&tag, &said), 200);
     let word = store.0.borrow()[&format!("cacheref:{tag}")].clone();
-    assert_eq!(word, r#"{"ref":"refs/tags/main","run":"5"}"#);
-    for code in [form.split('&').next().unwrap().trim_start_matches("code="), word.as_str()] {
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&word).unwrap(), serde_json::json!({ "run": "5", "ref": "refs/tags/main" }));
+    for code in [said.split('&').next().unwrap().trim_start_matches("code="), word.as_str()] {
         let other = url::form_urlencoded::Serializer::new(String::new()).append_pair("code", code).append_pair("run", "5").append_pair("ref", "refs/heads/main").finish();
         assert_eq!(say(&tag, &other), 404);
     }
     assert_eq!(kept(&tag, "c1").as_deref(), Some("refs/tags/main"));
     // A fork's pull request from its own main: its pull request's. Another run's word: none.
     let fork = link_of(on_run(34, 4, "main"));
-    let (form, _) = ref_hook_run(&root, &hook(&start(&fork, "cache")).unwrap(), "/home/runner", 4, "refs/pull/8/merge");
-    assert_eq!((say(&fork, &form.unwrap()), kept(&fork, "d1").as_deref()), (200, Some("refs/pull/8/merge")));
+    let said = form(&hook(&start(&fork, "cache")).unwrap(), 4, "refs/pull/8/merge");
+    assert_eq!((say(&fork, &said), kept(&fork, "d1").as_deref()), (200, Some("refs/pull/8/merge")));
     let given_another = link_of(on_run(35, 3, "main"));
-    let (form, _) = ref_hook_run(&root, &hook(&start(&given_another, "cache")).unwrap(), "/home/runner", 12, "refs/heads/main");
-    assert_eq!((say(&given_another, &form.unwrap()), kept(&given_another, "e1")), (200, None));
+    let said = form(&hook(&start(&given_another, "cache")).unwrap(), 12, "refs/heads/main");
+    assert_eq!((say(&given_another, &said), kept(&given_another, "e1")), (200, None));
     // A feature branch's start is as it was.
     let feature = link_of(on_run(36, 3, "feature"));
     assert_eq!((hook(&start(&feature, "cache")), kept(&feature, "f1").as_deref()), (None, Some("refs/heads/feature")));
@@ -8451,18 +8426,6 @@ fn a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_
     assert!(linux.starts_with("c='http://169.254.169.254:82/cache/own-computers-link-1'") && hook(&linux).unwrap().contains("'http://169.254.169.254:82/cache/own-computers-link-1/ref'"), "{linux}");
     let mac = start("own-computers-link-2", "hook");
     assert!(mac.starts_with("r=/tmp/superci-ref.sh\n") && mac.contains("/Users/runner/actions-runner/.env"), "{mac}");
-    // The hook that was there runs after it: a failing runner's, a VM's before the check it runs itself, the image's own.
-    std::fs::write(root.join("own.sh"), "echo the image\n").unwrap();
-    std::fs::create_dir_all(root.join("Users/runner/actions-runner")).unwrap();
-    std::fs::write(root.join("Users/runner/actions-runner/.env"), format!("ACTIONS_RUNNER_HOOK_JOB_STARTED={}", root.join("own.sh").display())).unwrap();
-    for (name, says) in [("own.sh", "the image"), ("tmp/superci-check.sh", "check"), ("tmp/superci-history.sh", "history"), ("tmp/superci-fail.sh", "fail")] {
-        let at = root.join(name);
-        std::fs::write(&at, format!("#!/bin/bash\necho {says}\n")).unwrap();
-        std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let (form, said) = ref_hook_run(&root, &mac, "/Users/runner/actions-runner", 3, "refs/heads/main");
-        assert_eq!((form.is_some(), said.trim()), (true, says));
-    }
-    std::fs::remove_dir_all(&root).unwrap();
 }
 
 #[test]
@@ -12835,7 +12798,9 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         an_older_days_listed_waits_are_kept_as_steps_when_it_is_next_written,
         a_control_plane_put_back_reads_an_hours_median_fastest_and_slowest_as_this_one_says_them,
         a_cost_the_days_totals_do_not_take_when_its_job_is_written_is_kept_and_added_by_the_next_sweep_once,
-        a_count_whose_day_is_written_and_its_queue_is_not_adds_only_the_queues_part_later
+        a_count_whose_day_is_written_and_its_queue_is_not_adds_only_the_queues_part_later,
+        a_tag_or_a_forks_branch_named_as_the_default_branch_writes_none_of_the_default_branchs_artifacts,
+        a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_what_its_runner_said_first
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",

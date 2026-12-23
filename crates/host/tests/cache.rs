@@ -74,7 +74,7 @@ fn a_jobs_cache_is_kept_on_its_computer_as_its_control_plane_allows_and_only_tha
         let mut m = served.store.0.lock().unwrap();
         m.insert(format!("cachem:{link}"), serde_json::json!({ "region": "host-habc", "arch": "x86_64", "until": u64::MAX / 4, "runner": "a-runner", "job": format!("job:{id}") }).to_string());
         m.insert("runner:a-runner".into(), id.to_string());
-        m.insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": "acme/app", "repo_id": 197814629, "branch": "main", "default_branch": "main", "state": "running", "at_ms": served.now_ms(), "installation_id": 42, "name": "build" }).to_string());
+        m.insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": "acme/app", "repo_id": 197814629, "branch": "main", "default_branch": "main", "state": "running", "at_ms": served.now_ms(), "installation_id": 42, "cloud": "computers", "seen_in_progress": true, "name": "build" }).to_string());
     }
     let begin = |hash: &str| post("tool-begin", serde_json::json!({ "tool": "turbo", "hash": hash })).0;
     assert_eq!(begin("aaaaaaaaaaaaaaaa"), 409, "nothing says yet that it is on main");

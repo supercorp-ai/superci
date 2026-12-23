@@ -1860,6 +1860,40 @@ mod tests {
 
     /// A family's speed from the threads per core providers/aws lists is what its name said before (nothing moves):
     /// Intel's at three quarters, AMD's and Graviton's whole; one not listed (Graviton 9, `r8id`) still by its name.
+    /// `ref_hook` as a machine runs it (its folders under a folder here), then the hook as GitHub's runner runs it: it
+    /// says the job's run and ref with its code, is gone by then, and goes on to the hook that was there.
+    #[cfg(unix)]
+    #[test]
+    fn a_runner_says_its_jobs_ref_once_then_runs_the_hook_that_was_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("superci-ref-{}-{}", std::process::id(), crate::crypto::random_id(8)));
+        let (home, bin, posted) = (root.join("home"), root.join("bin"), root.join("posted"));
+        for d in [&home, &bin, &root.join("tmp")] { std::fs::create_dir_all(d).unwrap() }
+        let program = |at: &std::path::Path, script: String| { std::fs::write(at, script).unwrap(); std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap() };
+        // (curl's stand-in keeps what it was given to send, then fails: that is not the job's to fail with.)
+        program(&bin.join("curl"), format!("#!/bin/bash\nwhile [ $# -gt 0 ];do [ \"$1\" = --data-urlencode ]&&echo \"$2\">>'{}';shift;done\nexit 7\n", posted.display()));
+        let install = ref_hook("https://p.example/cache/t", "/home/runner", "a-code").replace("/tmp/", &format!("{}/tmp/", root.display())).replace("/home/runner", &home.display().to_string()).replace("chown runner ", "ls ");
+        let bash = |args: &[&str]| std::process::Command::new("bash").args(args).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).env("GITHUB_RUN_ID", "3").env("GITHUB_REF", "refs/tags/a'b").output().unwrap();
+        // None there; the image's own; a queue's check; a VM's, which runs that check itself; a failing runner's.
+        for (name, says) in [("", ""), ("own.sh", "own"), ("tmp/superci-check.sh", "check"), ("tmp/superci-history.sh", "history"), ("tmp/superci-fail.sh", "fail")] {
+            let _ = std::fs::remove_file(home.join(".env"));
+            if !name.is_empty() { program(&root.join(name), format!("#!/bin/bash\necho {says}\n")) }
+            if name == "own.sh" { std::fs::write(home.join(".env"), format!("A=b\nACTIONS_RUNNER_HOOK_JOB_STARTED={}", root.join(name).display())).unwrap() }
+            assert!(bash(&["-c", &install]).status.success(), "{install}");
+            let env = std::fs::read_to_string(home.join(".env")).unwrap();
+            let hook = env.lines().last().unwrap().strip_prefix("ACTIONS_RUNNER_HOOK_JOB_STARTED=").unwrap();
+            let out = bash(&["--noprofile", "--norc", "-e", "-o", "pipefail", hook]);
+            assert!(out.status.success() && !std::path::Path::new(hook).exists(), "{out:?}");
+            assert_eq!((String::from_utf8(out.stdout).unwrap().trim(), std::fs::read_to_string(&posted).unwrap().as_str()), (says, "code=a-code\nrun=3\nref=refs/tags/a'b\n"));
+            std::fs::remove_file(&posted).unwrap();
+        }
+        // A queue's check that is gone when its turn comes fails the job, as one that says no.
+        assert!(bash(&["-c", &install]).status.success());
+        std::fs::remove_file(root.join("tmp/superci-fail.sh")).unwrap();
+        assert!(!bash(&["-e", &root.join("tmp/superci-ref.sh").display().to_string()]).status.success());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn families_threads_per_core_come_from_the_provider_file_and_keep_their_speeds() {
         let by_name = |family: &str| {
