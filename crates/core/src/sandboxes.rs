@@ -253,6 +253,13 @@ impl Sandboxes {
         }
     }
 
+    /// Starts the machine for `work` (a job's runner, or one that fails its job), named `name`, for `minutes`; its id.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_work(self, http: &dyn Http, key: &str, name: &str, minutes: u32, size: Size, work: &Work, timer: &dyn Timer) -> Result<String> {
+        let script = start_script(self, work, size)?;
+        self.start(http, key, &Ask { name: name.into(), minutes, cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, script }, timer).await
+    }
+
     /// Deletes a machine; one already gone is as asked.
     pub async fn stop(self, http: &dyn Http, key: &str, id: &str) -> Result<()> {
         let id = id_of(&id.into())?;
@@ -415,6 +422,10 @@ mod tests {
         assert!(decoded(&asks, "tee /opt/superci-hook.sh").contains("https://plane.example/check?t=1"));
         assert_eq!(of(Work::GitHub { jit: "j".into(), check: Some("http://x".into()) }), Err("invalid check address".into()));
         assert_eq!(of(Work::GitLab { url: "u".into(), token: "t".into() }), Err("E2B runs no GitLab jobs yet".into()));
+        // (Work it cannot start a runner for: no machine is made.)
+        let p = provider(vec![]);
+        assert_eq!(run(Sandboxes::E2b.start_work(&p, "k", "n", 10, size, &Work::GitHub { jit: "j".into(), check: Some("http://x".into()) }, &AtOnce)), Err("invalid check address".into()));
+        assert!(p.asked().is_empty());
         for text in [job.clone(), fails, asks, detached(&job)] { assert!(std::process::Command::new("bash").args(["-n", "-c", &text]).status().unwrap().success()) }
         let sent = detached("echo hello");
         assert!(sent.contains("ZWNobyBoZWxsbw==") && sent.contains("setsid nohup"));
@@ -503,6 +514,11 @@ mod tests {
         assert_eq!(start(Sandboxes::Daytona, &p, &ask()).unwrap_err(), "Daytona: the machine did not start (error: no room)");
         let p = provider(vec![ok(json!({ "sandbox_id": "t1", "status": "terminated" })), refused(500, r#"{"error":"try later"}"#)]);
         assert_eq!(start(Sandboxes::Tensorlake, &p, &ask()).unwrap_err(), "Tensorlake: the machine did not start (terminated); and it is still there: Tensorlake: 500 try later");
+        // Running, but its runner not started: the command refused, or over with an error of its own.
+        let p = provider(vec![ok(json!({ "id": "sb_1" })), refused(500, r#"{"message":"busy"}"#), ok(json!({}))]);
+        assert_eq!((start(Sandboxes::Daytona, &p, &ask()).unwrap_err().as_str(), p.asked()[2].as_str()), ("Daytona: 500 busy", "DELETE https://app.daytona.io/api/sandbox/sb_1"));
+        let p = provider(vec![ok(json!({ "id": "sb-1" })), ok(json!({ "exitCode": 127, "result": "no setsid\n" })), ok(json!({}))]);
+        assert_eq!(start(Sandboxes::Daytona, &p, &ask()).unwrap_err(), "Daytona: the runner did not start (exit 127) no setsid");
         // Never running: given up after a minute of asking.
         let p = provider((0..=STARTS_WITHIN).map(|_| ok(json!({ "id": "sb-1", "state": "creating" }))).chain([ok(json!({}))]).collect());
         assert_eq!(start(Sandboxes::Daytona, &p, &ask()).unwrap_err(), "Daytona: the machine did not start in 60 seconds");

@@ -48,7 +48,7 @@ impl Sandboxes {
         let word = match host {
             "app.daytona.io" | "proxy.app.daytona.io" => "daytona",
             "api.freestyle.sh" => "freestyle",
-            h if h == "e2b.app" || h.ends_with(".e2b.app") => "e2b",
+            h if h.ends_with(".e2b.app") => "e2b",
             _ => return None,
         };
         self.asked.lock().unwrap().push(format!("{} {}", r.method, r.url));
@@ -84,7 +84,7 @@ impl Sandboxes {
                 kept.machines.insert(id.clone(), (word, name));
                 ok(200, match word { "e2b" => json!({ "sandboxID": id, "domain": "e2b.app", "envdAccessToken": "in-it" }), "daytona" => json!({ "id": id, "state": "started" }), _ => json!({ "id": id, "state": "running" }) })
             }
-            "DELETE" => match kept.machines.remove(&id) { Some(_) => ok(200, json!({})), None => ok(404, json!({ "message": "not found" })) },
+            "DELETE" => if kept.machines.remove(&id).is_some() { ok(200, json!({})) } else { ok(404, json!({ "message": "not found" })) },
             _ => {
                 let rows: Vec<Value> = kept.machines.iter().filter(|(_, (w, _))| *w == word).map(|(id, (_, name))| match word {
                     "daytona" => json!({ "id": id, "state": "started", "labels": { "superci": name } }),

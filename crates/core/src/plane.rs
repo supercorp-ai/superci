@@ -38,9 +38,10 @@ pub fn job_minutes(set: Option<u32>, cloud: &str) -> u32 { set.unwrap_or(MAX_JOB
 
 /// The longest a cloud lets a machine live, in minutes. AWS sets no limit, so there it is the longest GitHub lets a
 /// job run on a runner of your own (five days); Cloudflare keeps a container six hours at most; a Modal sandbox
-/// lives a day at most. The longest a job may run (`Routing::max_minutes`, six hours unless set) is never more.
+/// lives a day at most. The longest a job may run (`Routing::max_minutes`, six hours unless set) is never more. (A
+/// sandbox provider's is its account's plan's: see `minutes_there`.)
 pub fn max_minutes(cloud: &str) -> u32 {
-    match cloud { "cloudflare" => 6 * 60, "modal" => 24 * 60, _ => crate::sandboxes::Sandboxes::of(cloud).map_or(5 * 24 * 60, |s| s.longest_minutes(None)) }
+    match cloud { "cloudflare" => 6 * 60, "modal" => 24 * 60, _ => 5 * 24 * 60 }
 }
 
 /// Why a job of a public repository not allowed here (Settings) is refused: what its page says, with its Allow button
@@ -4848,27 +4849,25 @@ impl<'a> ControlPlane<'a> {
     /// Every ten minutes: machines at a sandbox provider whose job is over (stopping one failed, or its start was cut
     /// off before its id was kept) are deleted, rather than billed until their time. Only this control plane's own, by
     /// the runner's name they carry; one whose job is not known here is left to its time. Not listed: the next time.
-    async fn sweep_sandboxes(&self, now: u64) -> Result<()> {
-        const SWEPT: &str = "sandboxes:swept";
-        if self.config.sandbox_keys.is_empty() || self.store.get(SWEPT).await?.and_then(|at| at.parse::<u64>().ok()).is_some_and(|at| before(now, at + 10 * 60_000)) { return Ok(()) }
-        self.store.put(SWEPT, now.to_string()).await?;
+    async fn sweep_sandboxes(&self, now: u64, s: crate::sandboxes::Sandboxes, k: &str) -> Result<()> {
+        let swept = format!("sandboxes:swept:{}", s.word());
+        if self.store.get(&swept).await?.and_then(|at| at.parse::<u64>().ok()).is_some_and(|at| before(now, at + 10 * 60_000)) { return Ok(()) }
+        self.store.put(&swept, now.to_string()).await?;
         let mine = format!("-{}-", self.config.plane_id);
-        for (s, k) in &self.config.sandbox_keys {
-            for m in s.machines(self.http, k).await.unwrap_or_default() {
-                let Some(name) = m.name.filter(|n| n.contains(&mine)) else { continue };
-                // (A failing runner's job is over from the start: its machine ends in ten minutes by itself.)
-                if failing_runner(&name) { continue }
-                // (A job's runner is forgotten once its end is kept: found then by the job the name was made for, when
-                // that job still says the runner was its own.)
-                let job = match self.by_runner(Some(&name)).await? {
-                    Some(j) => Some(j),
-                    None => {
-                        let id: String = name.rsplit(&mine).next().unwrap_or_default().chars().take_while(char::is_ascii_digit).collect();
-                        get_json::<Job>(self.store, &format!("job:{id}")).await?.filter(|j| j.runner.as_deref() == Some(&name))
-                    }
-                };
-                if job.is_some_and(|j| over(&j)) { let _ = s.stop(self.http, k, &m.id).await; }
-            }
+        for m in s.machines(self.http, k).await.unwrap_or_default() {
+            let Some(name) = m.name.filter(|n| n.contains(&mine)) else { continue };
+            // (A failing runner's job is over from the start: its machine ends in ten minutes by itself.)
+            if failing_runner(&name) { continue }
+            // (A job's runner is forgotten once its end is kept: found then by the job the name was made for, when
+            // that job still says the runner was its own.)
+            let job = match self.by_runner(Some(&name)).await? {
+                Some(j) => Some(j),
+                None => {
+                    let id: String = name.rsplit(&mine).next().unwrap_or_default().chars().take_while(char::is_ascii_digit).collect();
+                    get_json::<Job>(self.store, &format!("job:{id}")).await?.filter(|j| j.runner.as_deref() == Some(&name))
+                }
+            };
+            if job.is_some_and(|j| over(&j)) { let _ = s.stop(self.http, k, &m.id).await; }
         }
         Ok(())
     }
@@ -5965,8 +5964,7 @@ impl<'a> ControlPlane<'a> {
                         let size = s.sized(size);
                         job.cpu = Some(size.cpu);
                         job.usd_per_hour = Some(sandbox_usd_per_hour(s, size, now));
-                        let ask = crate::sandboxes::Ask { name: name.clone(), minutes: self.machine_minutes(&place, &job.queue), cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, script: crate::sandboxes::start_script(s, &work, size)? };
-                        Ok(Tried::Started(s.start(self.http, &k, &ask, self.timer).await?, machine_name(size)))
+                        Ok(Tried::Started(s.start_work(self.http, &k, &name, self.machine_minutes(&place, &job.queue), size, &work, self.timer).await?, machine_name(size)))
                     }.await,
                     // Offered to one of the runner's computers that is on with room for it: taken on its next ask, or
                     // (not taken in time) placed again, the next runner first (see `sweep`). Its machine costs nothing here.
@@ -6251,8 +6249,7 @@ impl<'a> ControlPlane<'a> {
                     }
                     Place::Sandbox(s, k) => {
                         let least = s.sized(Size { cpu: 1, ram_gb: 1, disk_gb: 1, gpu: None });
-                        let ask = crate::sandboxes::Ask { name: name.clone(), minutes: 10, cpu: least.cpu, ram_gb: least.ram_gb, disk_gb: least.disk_gb, script: crate::sandboxes::start_script(s, &work, least)? };
-                        s.start(self.http, &k, &ask, self.timer).await.map(|_| ())
+                        s.start_work(self.http, &k, &name, 10, least, &work, self.timer).await.map(|_| ())
                     }
                     Place::Aws(a) => {
                         let creds = self.aws_creds(plane_url, &a).await?;
@@ -8034,7 +8031,7 @@ impl<'a> ControlPlane<'a> {
             self.keep(&key, &j).await?;
         }
         self.sweep_gitlab_runners(now).await?;
-        self.sweep_sandboxes(now).await?;
+        for (s, k) in &self.config.sandbox_keys { self.sweep_sandboxes(now, *s, k).await? }
         // Notes that only matter for a while: spot interruptions (counted for the pause), jobs asked to run again and
         // not arrived.
         let mut notes = [("spot:interrupted:", SPOT_PAUSE.1 + SPOT_PAUSE.2), ("rerun:", 86_400_000), ("rerun-asked:", 7 * 86_400_000), ("gone:", 3_600_000), (PREEMPTED, PREEMPTED_KEPT_MS), (PREEMPTED_RERUN, PREEMPTED_KEPT_MS)].into_iter();

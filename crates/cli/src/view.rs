@@ -135,7 +135,7 @@ impl PlaneView {
     pub fn own_containers(&self) -> bool { self.status.as_ref().is_some_and(|s| s["containers"] == true) }
     /// The sandbox providers whose keys the control plane keeps.
     pub fn sandboxes(&self) -> Vec<superci_core::sandboxes::Sandboxes> {
-        self.status.as_ref().and_then(|s| s["sandboxes"].as_array()).into_iter().flatten().filter_map(|w| superci_core::sandboxes::Sandboxes::of(w.as_str()?)).collect()
+        self.status.as_ref().and_then(|s| s["sandboxes"].as_array()).into_iter().flatten().filter_map(|w| superci_core::sandboxes::Sandboxes::of(w.as_str().unwrap_or_default())).collect()
     }
     /// Whether the control plane can keep a sandbox provider's key (an older one does not say).
     pub fn takes_keys(&self) -> bool { self.status.as_ref().is_some_and(|s| s["sandboxes"].is_array()) }

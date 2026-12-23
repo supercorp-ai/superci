@@ -7502,7 +7502,7 @@ fn remove_dialog(v: &PlaneView, cloud: &str, i: usize, signed_in: &[&str]) -> St
         else { format!(r#"<p class="note">Deleted in {name}:</p><ul class="needs">{}</ul>"#, deleted.iter().map(|d| format!("<li><span>{}</span></li>", esc(d))).collect::<String>()) };
     let running = running_on(&st, cloud);
     let (stop, warn) = if running == 0 { (String::new(), String::new()) } else {
-        (r#"<input type="hidden" name="stop" value="on">"#.to_string(), format!(r#"<p class="note bad-text">{running} job{} running there {}.</p>"#, if running == 1 { "" } else { "s" }, match (own, running) { (true, 1) => "finishes on its own", (true, _) => "finish on their own", (_, 1) => "stops, and fails on GitHub", _ => "stop, and fail on GitHub" }))
+        (r#"<input type="hidden" name="stop" value="on">"#.to_string(), format!(r#"<p class="note bad-text">{running} job{} running there {}.</p>"#, if running == 1 { "" } else { "s" }, if own { if running == 1 { "finishes on its own" } else { "finish on their own" } } else if running == 1 { "stops, and fails on GitHub" } else { "stop, and fail on GitHub" }))
     };
     let can = own || keyed || signed_in.contains(&cloud);
     let main = if can { format!(r#"<button class="button danger sm">{}</button>"#, if running > 0 && !own { format!("Stop {running} and disconnect") } else { "Disconnect".into() }) } else { String::new() };
@@ -10757,8 +10757,8 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
         w.drop(to, &format!("GITLAB_{}", safe_id(stale)))?;
     }
     // The keys of sandbox providers that come along (never onto a Modal control plane: `carry_plan`).
-    for s in superci_core::sandboxes::KEYED {
-        if let Some(k) = out["sandbox_keys"][s.secret()].as_str().filter(|_| plan.contains(&Carry::Comes(s.word()))) { w.put(to, &s.secret(), k)? }
+    for s in plan.iter().filter_map(|c| match c { Carry::Comes(word) => Sandboxes::of(word), _ => None }) {
+        if let Some(k) = out["sandbox_keys"][s.secret()].as_str() { w.put(to, &s.secret(), k)? }
     }
     // The secrets it keeps for runs from a computer, each a setting of its own; one the new control plane has from
     // before and the old one does not goes.
