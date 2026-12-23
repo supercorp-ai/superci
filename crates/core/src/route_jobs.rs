@@ -144,7 +144,7 @@ fn group_waits(app: &App, r: &Route, group: Option<&Result<Option<Value>>>, at_m
         Some(Ok(Some(_))) => (format!("{none}, though {owner}'s Default runner group includes the repository."), false, false),
         Some(Err(_)) => (format!("{none}. Likely {owner}'s Default runner group does not include the repository."), true, false),
     };
-    Waits { why, page: page.then(|| github::default_group_page(owner).replacen("https://github.com", &github::web_base(app.host.as_deref()), 1)), shut, at_ms }
+    Waits { why, page: page.then(|| github::default_group_page_of(app)), shut, at_ms }
 }
 
 impl<'a> ControlPlane<'a> {

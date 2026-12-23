@@ -352,6 +352,9 @@ pub struct Cache {
     /// Per organization: whether its default runner group lets public repositories' jobs reach SuperCI's runners,
     /// and until when that is taken as current.
     runner_groups: RefCell<HashMap<String, (bool, u64)>>,
+    /// Whether an organization's default runner group leaves a repository out, by repository, and until when that is
+    /// good (see `left_out`).
+    left_out: RefCell<HashMap<String, (bool, u64)>>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -491,6 +494,9 @@ pub struct Job {
     /// required reviewers or wait timer, say): the machine was ended, and none is started for it until GitHub queues
     /// the job.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub held_by_github: bool,
+    /// It waits with no machine because its organization's default runner group leaves its repository out (GitHub
+    /// would give it to none of the runners): GitHub's page to change that.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub runner_group: Option<String>,
     /// The GitHub App its event came through (one per organization); none: the first.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub app_id: Option<u64>,
     /// Its AWS machine is an on-demand one (the place `AWS_ON_DEMAND`): as its label asks, or as the order has it.
@@ -3558,6 +3564,25 @@ impl<'a> ControlPlane<'a> {
         Ok(ok)
     }
 
+    /// GitHub's page of the organization's default runner group, when that group leaves a GitHub job's repository out:
+    /// GitHub then gives the job to none of SuperCI's runners. Asked of GitHub once for a repository's jobs, and good
+    /// for five minutes (one left out, for one: its jobs start soon after it is let in). Not known: not left out.
+    async fn left_out(&self, job: &Job) -> Option<String> {
+        let app = self.app_of(job).filter(|a| a.owner_is_org && job.provider.is_empty())?;
+        let now = self.clock.now_ms();
+        let known = self.cache.left_out.borrow().get(&job.repo).copied().filter(|(_, until)| before(now, *until)).map(|(out, _)| out);
+        let out = match known {
+            Some(out) => out,
+            None => {
+                let token = self.installation_token(app, job.installation_id).await.ok()?;
+                let out = github::default_group_of(self.http, &app.api(), &token, &app.owner, &job.repo).await.ok()?.is_none();
+                self.cache.left_out.borrow_mut().insert(job.repo.clone(), (out, now + if out { 60_000 } else { 300_000 }));
+                out
+            }
+        };
+        out.then(|| github::default_group_page_of(app))
+    }
+
     /// Why a job may not use its queue, if so: a fork's run in a queue that takes none, or a run its rules do not take
     /// (GitHub's record of the run read once per run; one that cannot be read refuses, in doubt). GitLab's jobs: its
     /// runners for a queue with rules take protected refs only (see `start_gitlab`).
@@ -5522,6 +5547,15 @@ impl<'a> ControlPlane<'a> {
         // Where it goes is decided again each time.
         job.carrier_run_id = None;
         job.cloud = String::new();
+        // A repository the organization's runner group leaves out: no machine, which GitHub would give no job, until it
+        // is let in (looked at again by the sweep).
+        job.runner_group = self.left_out(job).await;
+        if job.runner_group.is_some() {
+            job.state = "waiting".into();
+            job.error = Some(format!("waiting: {}", github::left_out_said(job.repo.split('/').next().unwrap_or_default())));
+            self.keep(&key, &*job).await?;
+            return self.timer.wake_in(60_000).await
+        }
         // Whether it failed for what its label asks (not for its repository, nor for a cloud's hiccup): then any job with
         // that label fails here alike, and a failing runner can take it (see `fail_fast`).
         let mut intrinsic = false;
@@ -7701,7 +7735,7 @@ impl<'a> ControlPlane<'a> {
                 match get_json::<Job>(self.store, &key).await? { Some(fresh) if fresh.state == "waiting" => j = fresh, _ => continue }
                 if now.saturating_sub(j.at_ms) > 24 * 3_600_000 {
                     j.state = "failed".into();
-                    j.error = Some(if j.held_by_github { "waited a day for GitHub to queue it" } else { "waited a day for room" }.into());
+                    j.error = Some(if j.held_by_github { "waited a day for GitHub to queue it" } else if j.runner_group.is_some() { "waited a day for the runner group to include its repository" } else { "waited a day for room" }.into());
                     self.keep(&key, &j).await?;
                     continue
                 }

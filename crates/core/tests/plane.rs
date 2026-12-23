@@ -12530,6 +12530,62 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     assert_eq!(why(&config, 37, "acme/app"), ("SuperCI could not take it: GitHub's broker opened no session for the route job: 500 down.".to_string(), false, false));
 }
 
+/// A job of a repository the organization's default runner group leaves out waits with no machine, which GitHub would
+/// give no job; it starts once the group takes it, or at once when GitHub does not say.
+#[test]
+fn a_job_the_runner_group_leaves_out_waits_with_no_machine_until_it_is_let_in() {
+    let (store, wakes, cache, own) = (Mem::default(), Wakes::default(), Cache::default(), OwnContainers::default());
+    let group = RefCell::new((200u16, serde_json::json!([{ "id": 3 }])));
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| r.url.contains("/runner-groups?visible_to_repository=").then(|| {
+        let (status, groups) = group.borrow().clone();
+        Response::new(status, "application/json", serde_json::json!({ "runner_groups": groups }).to_string())
+    }));
+    let clock = MovingClock(std::cell::Cell::new(FixedClock.now_ms()));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.containers = true;
+    let plane = |config: &Config, act: &dyn Fn(&ControlPlane)| act(&ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: Some(&own) });
+    let queue = |config: &Config, id: u64, repo: &str| plane(config, &|p| { block_on(p.handle(job_event("queued", id, repo, None))); });
+    let sweep_after = |ms: u64| { clock.0.set(clock.0.get() + ms); plane(&config, &|p| { let _ = block_on(p.alarm()); }) };
+    let started = || own.0.borrow().iter().filter(|c| c.starts_with("start")).count();
+    let read = || clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/runner-groups?")).count();
+    let state = |id: u64| job(&store, id)["state"].as_str().unwrap().to_string();
+
+    // Two jobs of one repository: the group is read once, and neither has a machine or a runner.
+    queue(&config, 1, "acme/app");
+    queue(&config, 2, "acme/app");
+    let left = job(&store, 1);
+    assert_eq!((left["state"].as_str(), left["error"].as_str()), (Some("waiting"), Some("waiting: the Default runner group of acme does not include this repository")));
+    assert_eq!(left["runner_group"], "https://github.com/organizations/acme/settings/actions/runner-groups/1");
+    assert_eq!((state(2).as_str(), started(), read()), ("waiting", 0, 1));
+    assert!(!clouds.0.calls.borrow().iter().any(|c| c.1.ends_with("/generate-jitconfig")));
+    // Asked again a minute later, once for both.
+    sweep_after(59_999);
+    assert_eq!((started(), read()), (0, 1));
+    sweep_after(1);
+    assert_eq!((started(), read()), (0, 2));
+    // Let in: both start, and a later one starts on what was read, for five minutes.
+    *group.borrow_mut() = (200, serde_json::json!([{ "id": 3 }, { "id": 1 }]));
+    sweep_after(60_000);
+    assert_eq!((state(1).as_str(), state(2).as_str(), started(), read()), ("launched", "launched", 2, 3));
+    assert!(job(&store, 1)["runner_group"].is_null() && job(&store, 1)["error"].is_null(), "{}", job(&store, 1));
+    clock.0.set(clock.0.get() + 299_999);
+    queue(&config, 3, "acme/app");
+    assert_eq!((state(3).as_str(), read()), ("launched", 3));
+    // Not said by GitHub: started, as before. A personal account has no groups: none asked for.
+    *group.borrow_mut() = (500, serde_json::json!([]));
+    clock.0.set(clock.0.get() + 1);
+    queue(&config, 4, "acme/app");
+    assert_eq!((state(4).as_str(), read()), ("launched", 4));
+    queue(&Config { app: Some(App { owner_is_org: false, ..app() }), ..config.clone() }, 5, "acme/other");
+    assert_eq!(read(), 4);
+    // Never let in: over after a day, saying so.
+    *group.borrow_mut() = (200, serde_json::json!([]));
+    queue(&config, 6, "acme/site");
+    sweep_after(86_400_001);
+    assert_eq!((state(6).as_str(), job(&store, 6)["error"].as_str()), ("failed", Some("waited a day for the runner group to include its repository")));
+}
+
 macro_rules! tests { ($($t:ident),* $(,)?) => { &[$((stringify!($t), $t as fn())),*] } }
 
 /// Every other test of this file, as written, run again for each call to a fake cloud and each store operation it
@@ -12544,6 +12600,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         online_only_public_documents_and_a_yes_no_health,
         a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_through_its_carrier,
         a_route_placed_each_job_its_list_names_by_the_order_one_after_another,
+        a_job_the_runner_group_leaves_out_waits_with_no_machine_until_it_is_let_in,
         a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be,
         a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_its_repositorys_carrier,
         a_queue_may_list_a_connected_runner_service_beside_superci_s_own_runners,

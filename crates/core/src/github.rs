@@ -297,6 +297,12 @@ pub async fn default_group_of(http: &dyn Http, api: &str, token: &str, org: &str
 /// GitHub's page of an organization's default runner group: the repositories it includes, and whether public ones may use it.
 pub fn default_group_page(org: &str) -> String { format!("https://github.com/organizations/{org}/settings/actions/runner-groups/1") }
 
+/// The same, at an App's own GitHub (GitHub Enterprise Server's too).
+pub fn default_group_page_of(app: &App) -> String { default_group_page(&app.owner).replacen("https://github.com", &web_base(app.host.as_deref()), 1) }
+
+/// Why no runner gets the jobs of a repository the default runner group leaves out.
+pub fn left_out_said(org: &str) -> String { format!("the Default runner group of {org} does not include this repository") }
+
 /// A just-in-time runner for exactly one job: org-level for organizations (runner group 1 is the default group),
 /// repository level for personal accounts. `work_folder`: where it checks out code (/home/runner/work, as on GitHub's
 /// hosted runners).
