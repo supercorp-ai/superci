@@ -1526,7 +1526,7 @@ pub fn cache_script(plane: &str) -> String { compact_lines(&CACHE.replace("PLANE
 pub fn ref_hook(link: &str, dir: &str, code: &str) -> String {
     format!(r#"r=/tmp/superci-ref.sh
 for w in /tmp/superci-fail.sh /tmp/superci-history.sh /tmp/superci-check.sh '';do [ -e "$w" ]&&break;done
-[ -n "$w" ]||w=$(sed -n 's/^ACTIONS_RUNNER_HOOK_JOB_STARTED=//p' {dir}/.env 2>/dev/null|tail -1)
+[ -n "$w" ]||w=$(sed -n 's/^ACTIONS_RUNNER_HOOK_JOB_STARTED=//p' {dir}/.env 2>/dev/null|grep -vxF $r|tail -1)
 cat >$r <<'SUPERCI_REF'
 #!/bin/bash
 rm -f "$0"&&curl -sm5 -o /dev/null --data-urlencode "code={code}" --data-urlencode "run=$GITHUB_RUN_ID" --data-urlencode "ref=$GITHUB_REF" '{link}/ref'||:
@@ -1887,6 +1887,11 @@ mod tests {
             assert_eq!((String::from_utf8(out.stdout).unwrap().trim(), std::fs::read_to_string(&posted).unwrap().as_str()), (says, "code=a-code\nrun=3\nref=refs/tags/a'b\n"));
             std::fs::remove_file(&posted).unwrap();
         }
+        // Set up again where it was set up before: it does not run itself after.
+        for name in ["check", "history", "fail"] { std::fs::remove_file(root.join(format!("tmp/superci-{name}.sh"))).unwrap() }
+        assert!(bash(&["-c", &install]).status.success());
+        assert!(bash(&["-e", &root.join("tmp/superci-ref.sh").display().to_string()]).status.success());
+        program(&root.join("tmp/superci-fail.sh"), "#!/bin/bash\necho fail\n".into());
         // A queue's check that is gone when its turn comes fails the job, as one that says no.
         assert!(bash(&["-c", &install]).status.success());
         std::fs::remove_file(root.join("tmp/superci-fail.sh")).unwrap();
