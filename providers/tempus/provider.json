@@ -80,7 +80,7 @@
       "kind": "credit",
       "credit_usd": "5",
       "resets": "never",
-      "per": "user",
+      "per": "account",
       "from": "2026-12-23",
       "source": "llms",
       "notes": "Once a GitHub user, when their first organization is connected; no card. The balance does not expire."
