@@ -41,6 +41,9 @@ struct Hub {
     /// The organization's default runner group refuses public repositories (GitHub's default for an organization; here
     /// it allows them unless set).
     group_private_only: bool,
+    /// The organization's default runner group takes chosen repositories, `acme/app` not among them: GitHub gives its
+    /// jobs to none of the runners in it.
+    group_without_repo: bool,
     /// The App is installed on chosen repositories only (not all of the organization's), or nowhere yet.
     selected: bool,
     nowhere: bool,
@@ -94,6 +97,37 @@ impl GitHub {
 
     /// The organization's default runner group refuses public repositories' jobs, or allows them.
     pub fn set_group_private_only(&self, only: bool) { self.hub.lock().unwrap().group_private_only = only }
+
+    /// The organization's default runner group leaves `acme/app` out (its jobs get none of the group's runners), or
+    /// takes it.
+    pub fn set_group_without_repo(&self, without: bool) { self.hub.lock().unwrap().group_without_repo = without }
+
+    /// What GitHub answers a route job's runner (recorded on Test's route, 2026-12-13): its token, its session at the
+    /// broker, the route job handed over (its list `build: superci`), acknowledged and ended; no job for a repository
+    /// the runner group leaves out.
+    fn route_runner(&self, r: &Request) -> Option<Response> {
+        let recorded: Value = serde_json::from_str(include_str!("../../core/tests/fixtures/runner/route.json")).unwrap();
+        let x = recorded.as_array().unwrap().iter().find(|x| x["method"] == r.method.as_str() && x["url"] == r.url.split('?').next().unwrap_or_default())?;
+        if r.url.contains("/message?") && self.hub.lock().unwrap().group_without_repo { return Some(Response::new(202, "application/json", "")) }
+        let mut said = x["answer"].clone();
+        if r.url.ends_with("/acquirejob") {
+            said["contextData"]["github"]["d"].as_array_mut()?.iter_mut().filter(|e| e["k"] == "repository").for_each(|e| e["v"] = json!(REPO));
+            said["contextData"]["inputs"] = json!({ "t": 2, "d": [{ "k": "jobs", "v": "build: superci" }, { "k": "label", "v": "superci" }] });
+        }
+        Some(Response::new(x["status"].as_u64()? as u16, "application/json", if said == json!("") { String::new() } else { said.to_string() }))
+    }
+
+    /// A route job's runner configuration as GitHub gives one: its broker's address and where its token is asked for.
+    fn route_config() -> String {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let part = |v: &Value| -> Value { serde_json::from_slice(&STANDARD.decode(v.as_str().unwrap()).unwrap()).unwrap() };
+        let mut all = part(&json!(superci_core::runner_service::jit_config("https://pipelinesghubeus25.actions.githubusercontent.com/abc", "route")));
+        let (mut runner, mut creds) = (part(&all[".runner"]), part(&all[".credentials"]));
+        runner["ServerUrlV2"] = json!("https://broker.actions.githubusercontent.com/");
+        creds["Data"]["AuthorizationUrl"] = json!("https://pipelinesghubeus25.actions.githubusercontent.com/abc/_apis/oauth2/token");
+        (all[".runner"], all[".credentials"]) = (json!(STANDARD.encode(runner.to_string())), json!(STANDARD.encode(creds.to_string())));
+        STANDARD.encode(all.to_string())
+    }
 
     /// The App installed on chosen repositories only, or (`nowhere`) not installed anywhere yet.
     pub fn set_installed(&self, selected: bool, nowhere: bool) { let mut h = self.hub.lock().unwrap(); (h.selected, h.nowhere) = (selected, nowhere) }
@@ -418,7 +452,7 @@ impl GitHub {
             for (k, v) in headers { res = res.with_header(&k, &v) }
             return Some(res)
         }
-        if url.host_str() != Some("api.github.com") { return None }
+        if url.host_str() != Some("api.github.com") { return self.route_runner(r) }
         let permissions = if self.hub.lock().unwrap().older_app { json!({ "metadata": "read", "organization_self_hosted_runners": "write" }) } else { json!({ "actions": "write", "metadata": "read", "organization_self_hosted_runners": "write" }) };
         let installed = if self.hub.lock().unwrap().older_install { json!({ "metadata": "read", "organization_self_hosted_runners": "write" }) } else { permissions.clone() };
         let account = json!({ "login": OWNER, "id": 9_919, "type": "Organization", "avatar_url": "https://avatars.githubusercontent.com/u/9919?v=4", "html_url": format!("https://github.com/{OWNER}") });
@@ -466,6 +500,20 @@ impl GitHub {
             // The default runner group (docs.github.com/rest/actions/self-hosted-runner-groups#get-a-self-hosted-runner-group-for-an-organization).
             ("GET", ["orgs", OWNER, "actions", "runner-groups", "1"]) => ok(200, json!({ "id": 1, "name": "Default", "visibility": "all", "default": true, "inherited": false,
                 "allows_public_repositories": !h.group_private_only, "restricted_to_workflows": false, "selected_workflows": [] })),
+            // The groups a repository may use (docs.github.com/rest/actions/self-hosted-runner-groups#list-self-hosted-runner-groups-for-an-organization):
+            // another App's group too, as in an organization with a runner service's.
+            ("GET", ["orgs", OWNER, "actions", "runner-groups"]) => {
+                let group = |id: u64, name: &str| json!({ "id": id, "name": name, "visibility": "selected", "default": id == 1, "inherited": false, "allows_public_repositories": !h.group_private_only, "restricted_to_workflows": false, "selected_workflows": [] });
+                let groups: Vec<Value> = [group(1, "Default"), group(3, "Blacksmith runners")].into_iter().filter(|g| g["id"] != 1 || !h.group_without_repo).collect();
+                ok(200, json!({ "total_count": groups.len(), "runner_groups": groups }))
+            }
+            // A route job's runner, which the control plane is itself.
+            ("POST", ["orgs", OWNER, "actions", "runners", "generate-jitconfig"]) if String::from_utf8_lossy(&r.body).contains("/route\"]") => {
+                h.next += 1;
+                let id = 20 + h.next;
+                h.runners.insert(id, "route".into());
+                ok(201, json!({ "runner": { "id": id, "name": "route", "os": "unknown", "status": "offline", "busy": false, "labels": [] }, "encoded_jit_config": Self::route_config() }))
+            }
             // A runner for one job (docs.github.com/rest/actions/self-hosted-runners).
             // (A personal account's App registers its runners in each repository: the same, there.)
             ("POST", ["orgs", OWNER, "actions", "runners", "generate-jitconfig"] | ["repos", OWNER, "app", "actions", "runners", "generate-jitconfig"]) => {

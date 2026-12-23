@@ -11986,6 +11986,43 @@ mod github_in_browser {
         super::seen_in_browser(&served);
     }
 
+    /// A route job in a repository the organization's runner group leaves out: GitHub gives it to no runner, and its
+    /// run is in no list. The pages and the CLI say so, with GitHub's page; once the group takes it, it is routed.
+    #[test]
+    fn a_route_job_the_runner_group_leaves_out_says_so_and_is_routed_once_it_is_let_in() {
+        let served = serve(|_| {});
+        served.connect_github();
+        let home = signed_in(&served);
+        served.github.set_group_without_repo(true);
+        let (id, queued) = served.github.queue("superci", "superci/route", served.now_ms());
+        assert_eq!(served.webhook(queued), 202);
+        let said = "acme/app: 1 run waits for a route job. acme's Default runner group does not include acme/app, so GitHub gives its route job to none of your runners. Once it does, SuperCI takes the job within five minutes.";
+        let page = "https://github.com/organizations/acme/settings/actions/runner-groups/1";
+        for of in ["status", "runs list"] {
+            let o = common::superci(&home, &of.split(' ').collect::<Vec<_>>());
+            let out = String::from_utf8_lossy(&o.stdout).into_owned();
+            assert!(out.contains(&format!("{said} ({page})")), "{of}: {out}");
+        }
+        assert_eq!(json(&home, &["runs", "list"]).1["waiting"][0]["repo"], "acme/app");
+        let notices = |b: &mut Browser| b.eval("[...document.querySelectorAll('.notice.warn')].map(n => [n.querySelector('span').innerText, n.querySelector('a').innerText, n.querySelector('a').href])");
+        if let Some(mut b) = Browser::open(1300, 900) {
+            let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+            b.goto(&format!("{link}&p=runs"));
+            b.wait("document.querySelector('.notice.warn')");
+            assert_eq!(notices(&mut b), serde_json::json!([[said, "Open runner group ↗", page]]));
+            let _ = child.kill();
+        }
+        // Let in: taken by the upkeep, and nothing waits.
+        served.github.set_group_without_repo(false);
+        served.later(5 * 60_000);
+        served.upkeep();
+        assert_eq!(served.store.under(&format!("route:{id}"))[0].1["state"], "routed", "{:?}", served.store.under("route:"));
+        assert_eq!(json(&home, &["runs", "list"]).1["waiting"], serde_json::json!([]));
+        assert!(!String::from_utf8_lossy(&common::superci(&home, &["status"]).stdout).contains("Route jobs"));
+        assert!(unanswered(&served).is_empty(), "{:?}", unanswered(&served));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn a_public_repositorys_jobs_wait_until_it_is_allowed_then_run() {
         let served = serve(|_| {});
