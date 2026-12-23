@@ -15128,6 +15128,10 @@ mod rest_tests {
         assert!(page(&modal).contains("Paste the key") && page(&modal).contains(who), "{}", page(&modal));
         let elsewhere = page(&of(cf_plane("p2", NOWHERE), serde_json::json!([])));
         assert!(elsewhere.contains("Paste the key") && !elsewhere.contains(who), "{elsewhere}");
+        // (Daytona's says what its first tiers keep a job from.)
+        assert!(!elsewhere.contains("the sites Daytona allows"), "{elsewhere}");
+        let daytona = { let mut d = Dashboard::new(); d.provider_shown = "daytona".into(); plain(&d.provider_page(Some(&of(cf_plane("p2", NOWHERE), serde_json::json!([]))))) };
+        assert!(daytona.contains("Below its Tier 3, a job there reaches only the sites Daytona allows."), "{daytona}");
         let from = of(aws_plane("p0", NOWHERE), serde_json::json!(["e2b", "nothing-known"]));
         for to in [modal, of(cf_plane("p2", NOWHERE), serde_json::json!([]))] {
             assert_eq!(d.carry_plan(&from, &to), vec![Carry::Comes("e2b")]);
