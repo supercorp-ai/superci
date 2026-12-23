@@ -271,7 +271,7 @@ impl GitHub {
     }
 
     /// The webhook GitHub sends of a job's change (`action`), as it sends it.
-    fn event(&self, action: &str, id: u64) -> (Vec<u8>, String) {
+    pub fn event(&self, action: &str, id: u64) -> (Vec<u8>, String) {
         let payload = json!({ "action": action, "workflow_job": self.job(id), "repository": self.repo(), "organization": { "login": OWNER, "id": 9_919 },
             "installation": { "id": INSTALLATION, "node_id": "MDIzOkludGVncmF0aW9uSW5zdGFsbGF0aW9uNDI=" }, "sender": { "login": "octocat", "id": 1, "type": "User" } });
         let body = payload.to_string().into_bytes();

@@ -2620,17 +2620,20 @@ impl<'a> ControlPlane<'a> {
             (_, p) if p.starts_with("/runner/") => self.for_runner(&req, &plane_url, &url).await,
             // A machine's `superci-cache` (with the link only it has), for a job's cache.
             ("POST", p) if p.starts_with("/cache/") && (p.ends_with("/layers-links") || p.ends_with("/layers-propose") || p.ends_with("/layers-uploaded") || p.ends_with("/layers-kept")) => self.layers_route(&plane_url, p, Some(&req)).await,
+            ("POST", p) if p.starts_with("/cache/") && p.ends_with("/ref") => self.ref_said(&req, p).await,
             ("POST", p) if p.starts_with("/cache/") => self.cache_route(&req, &plane_url, p).await,
             ("GET", p) if p.starts_with("/cache/") && p.ends_with("/program") => self.cache_program(&plane_url, p).await,
-            // The cache's part of a Linux machine's start (its start-up script fetches it: AWS takes 16 KB of that).
-            ("GET", p) if p.starts_with("/cache/") && p.ends_with("/cache") => {
-                let token = p.trim_start_matches("/cache/").trim_end_matches("/cache");
-                match cache::machine(self.store, token, self.clock.now_ms()).await? {
-                    // (A computer's job reaches its control plane through the computer's cache node.)
-                    Some(m) if crate::hosts::is_cache_region(&m.region) => Ok(Response::new(200, "text/x-shellscript", aws::cache_script(&format!("{}/cache/{token}", crate::hosts::CACHE_NODE)))),
-                    Some(_) => Ok(Response::new(200, "text/x-shellscript", aws::cache_script(&format!("{plane_url}/cache/{token}")))),
-                    None => Ok(nothing_here()),
-                }
+            // The cache's part of a Linux machine's start (its start-up script fetches it: AWS takes 16 KB of that); of a
+            // macOS job's, its `hook` alone (see `aws::ref_hook`).
+            ("GET", p) if p.starts_with("/cache/") && (p.ends_with("/cache") || p.ends_with("/hook")) => {
+                let (token, what) = p.trim_start_matches("/cache/").split_once('/').unwrap_or_default();
+                let Some(m) = cache::machine(self.store, token, self.clock.now_ms()).await? else { return Ok(nothing_here()) };
+                // (A computer's job reaches its control plane through the computer's cache node.)
+                let link = format!("{}/cache/{token}", if crate::hosts::is_cache_region(&m.region) { crate::hosts::CACHE_NODE } else { plane_url.as_str() });
+                let (start, dir) = if what == "cache" { (aws::cache_script(&link), "/home/runner") } else { (String::new(), "/Users/runner/actions-runner") };
+                // (The cache goes without it when it cannot be made.)
+                let hook = self.ref_hook(&m, token, &link, dir).await.unwrap_or_default();
+                Ok(Response::new(200, "text/x-shellscript", start + &hook))
             }
             // Its `superci-layers`: the script that switches Docker to it, the program, the index (and its links again).
             ("GET", p) if p.starts_with("/cache/") && (p.ends_with("/layers") || p.ends_with("/layers-program") || p.ends_with("/layers.json")) => self.layers_route(&plane_url, p, None).await,
@@ -6029,7 +6032,13 @@ impl<'a> ControlPlane<'a> {
                         // `hosts::CACHE_NODE`): the entries' records here, scoped as every machine's.
                         let cache = (!self.config.routing.cache.off && !gitlab && (plane_url.starts_with("https://") || crate::io::local_test_address(&plane_url))).then(|| crate::crypto::random_token(18));
                         let with = if macos { aws::with_cache_macos } else { aws::with_cache };
-                        told["script"] = match &cache { Some(t) => with(script.clone(), &format!("{}/cache/{t}", crate::hosts::CACHE_NODE)).unwrap_or(script), None => script }.into();
+                        // (Its hook shows as a step of the job's: only where a job of its repository needed it.)
+                        let ref_too = macos && cache::maybe_default(job.branch.as_deref().unwrap_or_default(), job.default_branch.as_deref().unwrap_or_default())
+                            && self.store.get(&ref_wanted_at(job.repo_id.unwrap_or_default())).await?.is_some();
+                        told["script"] = match &cache {
+                            Some(t) => with(script.clone(), &format!("{}/cache/{t}", crate::hosts::CACHE_NODE)).map(|s| if ref_too { aws::with_ref_macos(s) } else { s }).unwrap_or(script),
+                            None => script,
+                        }.into();
                         let recent = if hosts.len() > 1 { self.newest_jobs(32).await.unwrap_or_default() } else { Vec::new() };
                         let times = crate::hosts::durations(job, &recent);
                         // (What its last runs used of their memory: on a computer whose VMs give memory back, it is
@@ -8284,6 +8293,18 @@ impl<'a> ControlPlane<'a> {
     }
 }
 
+/// Where the ref a machine's runner said is kept (before that, the code to say it with), and that a repository's jobs are
+/// to say theirs: see `ControlPlane::ref_hook`.
+fn ref_at(link: &str) -> String { format!("cacheref:{link}") }
+fn ref_wanted_at(repo: u64) -> String { format!("refwanted:{repo}") }
+
+/// A token's header, unchecked (null: it is no token).
+fn token_header(token: &str) -> serde_json::Value {
+    use base64::Engine;
+    token.split('.').next().and_then(|h| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(h.trim_end_matches('=')).ok())
+        .and_then(|h| serde_json::from_slice(&h).ok()).unwrap_or_default()
+}
+
 /// The cache (see `cache`): its routes for machines, its sweep, and `superci-cache` on each machine.
 impl<'a> ControlPlane<'a> {
     /// Whether a region's bucket is set up and has this version's `superci-cache` for an architecture (looked at every
@@ -8360,10 +8381,12 @@ impl<'a> ControlPlane<'a> {
         }
     }
 
-    /// What the job on a machine may do in the cache, asked without a token (see `cache::branch_access`): a GitHub
-    /// job's, by what GitHub said of it; a run from a computer's, as its token would say it. Refused, why (inside); a
-    /// store or a cloud that failed meanwhile, outside (the machine asks again).
-    pub(crate) async fn machine_access(&self, machine: &cache::Machine) -> Result<std::result::Result<cache::Access, String>> {
+    /// What the job on a machine may do in the cache, asked by its tools or for its layers (see `cache::branch_access`):
+    /// a GitHub job's, by what GitHub said of it (for its tools, `tool` is the machine's link and the token GitHub
+    /// signed for the job, as its actions showed it to `superci-cache`, empty when none did: see `cache::tool_access`);
+    /// a run from a computer's, as its token would say it. Refused, why (inside); a store or a cloud that failed
+    /// meanwhile, outside (the machine asks again).
+    pub(crate) async fn machine_access(&self, machine: &cache::Machine, tool: Option<(&str, &str)>) -> Result<std::result::Result<cache::Access, String>> {
         // A GitLab machine: the job its runner took, as GitLab said when it began (none yet: nothing to write).
         if let Some(local) = machine.runner.strip_prefix("gl:") {
             let at = format!("glrunner:{local}");
@@ -8396,7 +8419,71 @@ impl<'a> ControlPlane<'a> {
         }
         if !job.provider.is_empty() { return Ok(Err("not a GitHub job".into())) }
         let (Some(repo), Some(branch)) = (job.repo_id, job.branch.as_deref()) else { return Ok(Err("GitHub did not say the job's repository and branch".into())) };
-        Ok(cache::branch_access(repo, branch, job.default_branch.as_deref().unwrap_or_default()).ok_or_else(|| "a branch SuperCI does not keep".to_string()))
+        let default = job.default_branch.as_deref().unwrap_or_default();
+        let access = match tool {
+            Some((link, token)) => {
+                // (The token of this job's run alone: a machine may be given another job than its own.)
+                let claims = if token.is_empty() { None } else { self.github_claims(token, self.clock.now_ms()).await.ok().and_then(|c| c.ok()) };
+                let claims = claims.filter(|c| c["repository_id"] == repo.to_string() && c["run_id"] == job.run_id.to_string());
+                let mut own = claims.and_then(|c| cache::github_access(&c).ok()).and_then(|a| a.writes_to().map(|s| s.name.clone()));
+                let fork = self.from_fork(&job, repo).await?;
+                // No action has shown it: what its runner said before the job's steps, if it was asked to. It is asked
+                // from the repository's next job on (a Linux job on a computer always was).
+                if own.is_none() && cache::maybe_default(branch, default) {
+                    let said = self.store.get(&ref_at(link)).await?.and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok()).filter(|v| v["run"] == job.run_id.to_string());
+                    own = said.and_then(|v| v["ref"].as_str().map(str::to_string));
+                    if own.is_none() && self.store.get(&ref_wanted_at(repo)).await?.is_none() { self.store.put_until(&ref_wanted_at(repo), "yes".into(), self.clock.now_ms() + 90 * 86_400_000).await? }
+                }
+                cache::tool_access(repo, branch, default, own.as_deref(), fork)
+            }
+            None => cache::branch_access(repo, branch, default),
+        };
+        Ok(access.ok_or_else(|| "a branch SuperCI does not keep".to_string()))
+    }
+
+    /// A machine's part of `aws::ref_hook`, given once: for a job that may be on its default branch (another's ref
+    /// changes nothing, see `cache::tool_access`), in a repository where a job had no token to show; on a computer, any
+    /// that asks (a Linux job's start does, its runner has a hook there anyway; a macOS job's only in such a repository,
+    /// see `start`). Else empty.
+    async fn ref_hook(&self, machine: &cache::Machine, token: &str, link: &str, dir: &str) -> Result<String> {
+        let Some(job) = get_json::<Job>(self.store, &machine.job).await?.filter(|j| j.provider.is_empty() && cache::maybe_default(j.branch.as_deref().unwrap_or_default(), j.default_branch.as_deref().unwrap_or_default())) else { return Ok(String::new()) };
+        if !crate::hosts::is_cache_region(&machine.region) && self.store.get(&ref_wanted_at(job.repo_id.unwrap_or_default())).await?.is_none() { return Ok(String::new()) }
+        let code = crate::crypto::random_token(18);
+        let given = self.store.swap_until(&ref_at(token), None, format!("code {code}"), Some(machine.until + 86_400_000)).await?;
+        Ok(if given { aws::ref_hook(link, dir, &code) } else { String::new() })
+    }
+
+    /// `POST /cache/<machine's link>/ref`: the run and ref of the job a machine's runner was given, said by its
+    /// `aws::ref_hook` with the code it was given; the first word is kept, and no other is taken.
+    async fn ref_said(&self, req: &Request, path: &str) -> Result<Response> {
+        let token = path.trim_start_matches("/cache/").trim_end_matches("/ref");
+        let Some(machine) = cache::machine(self.store, token, self.clock.now_ms()).await? else { return Ok(nothing_here()) };
+        let said: HashMap<String, String> = url::form_urlencoded::parse(&req.body).into_owned().collect();
+        let of = |k: &str| said.get(k).map(String::as_str).unwrap_or_default();
+        let word = serde_json::json!({ "run": of("run"), "ref": of("ref") }).to_string();
+        let kept = self.store.swap_until(&ref_at(token), Some(&format!("code {}", of("code"))), word, Some(machine.until + 86_400_000)).await?;
+        Ok(if kept { Response::text(200, "ok") } else { nothing_here() })
+    }
+
+    /// Whether a GitHub job's run came from a fork, as GitHub's record of it says (asked once, and kept a week: a run
+    /// does not change). None when GitHub does not say.
+    async fn from_fork(&self, job: &Job, repo: u64) -> Result<Option<bool>> {
+        let at = format!("fromfork:{repo}:{}", job.run_id);
+        if let Some(kept) = self.store.get(&at).await? { return Ok(Some(kept == "yes")) }
+        let Some((app, token)) = self.github_for(job).await else { return Ok(None) };
+        let Ok(facts) = github::run_facts(self.http, &app.api(), &token, &job.repo, job.run_id).await else { return Ok(None) };
+        self.store.put_until(&at, if facts.fork { "yes" } else { "no" }.to_string(), self.clock.now_ms() + 7 * 86_400_000).await?;
+        Ok(Some(facts.fork))
+    }
+
+    /// The claims of a token GitHub signed for a job. Refused, why (inside); its keys not read meanwhile, outside.
+    async fn github_claims(&self, token: &str, now: u64) -> Result<Result<serde_json::Value>> {
+        let header = token_header(token);
+        let keys = self.github_keys(header["kid"].as_str().unwrap_or_default(), now).await?;
+        Ok(crate::crypto::verify_rs256_jwt(token, &keys, now / 1000).and_then(|claims| {
+            if claims["iss"] != "https://token.actions.githubusercontent.com" { return Err("not a GitHub job's token".into()) }
+            Ok(claims)
+        }))
     }
 
     /// GitHub's keys for its jobs' tokens: kept a day, and fetched again for a key not among them (once a minute at most).
@@ -8419,9 +8506,8 @@ impl<'a> ControlPlane<'a> {
     /// plane gave a run from a computer (signed with its own). Refused, why (inside); its keys not read meanwhile,
     /// outside (the machine asks again).
     async fn cache_access(&self, token: &str, plane_url: &str, now: u64) -> Result<std::result::Result<cache::Access, String>> {
-        use base64::Engine;
-        let Some(header) = token.split('.').next().and_then(|h| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(h.trim_end_matches('=')).ok())
-            .and_then(|h| serde_json::from_slice::<serde_json::Value>(&h).ok()) else { return Ok(Err("not a job's token".into())) };
+        let header = token_header(token);
+        if header.is_null() { return Ok(Err("not a job's token".into())) }
         if header["alg"] == "ES256" {
             let jwk = self.identity().await?.signing.public_jwk()?;
             return Ok(crate::crypto::verify_es256_jwt(token, &jwk, now / 1000).and_then(|claims| {
@@ -8429,11 +8515,7 @@ impl<'a> ControlPlane<'a> {
                 cache::local_access(&claims)
             }))
         }
-        let keys = self.github_keys(header["kid"].as_str().unwrap_or_default(), now).await?;
-        Ok(crate::crypto::verify_rs256_jwt(token, &keys, now / 1000).and_then(|claims| {
-            if claims["iss"] != "https://token.actions.githubusercontent.com" { return Err("not a GitHub job's token".into()) }
-            cache::github_access(&claims)
-        }))
+        Ok(self.github_claims(token, now).await?.and_then(|claims| cache::github_access(&claims)))
     }
 
     /// `GET /cache/<machine's link>/program`: on to this version's `superci-cache` for the machine, in its region's
@@ -8461,7 +8543,7 @@ impl<'a> ControlPlane<'a> {
         let refuse = |why: &str| Ok(Response::json(&serde_json::json!({ "ok": false, "why": why })).with_status(403));
         // The tools on the machine with no token of GitHub's (Turbo, Nx, Bazel): what the job on it may (see
         // `machine_access`); everything else, with the job's own token.
-        let access = if what.starts_with("tool-") { self.machine_access(&machine).await } else { self.cache_access(body["token"].as_str().unwrap_or_default(), plane_url, now).await };
+        let access = if what.starts_with("tool-") { self.machine_access(&machine, Some((token, body["token"].as_str().unwrap_or_default()))).await } else { self.cache_access(body["token"].as_str().unwrap_or_default(), plane_url, now).await };
         let mut access = match access? { Ok(a) => a, Err(e) => return refuse(&e) };
         // A transfer of its job's (see `history::Moved`), kept with the job its machine was started for.
         if what == "moved" {
@@ -8533,8 +8615,8 @@ impl<'a> ControlPlane<'a> {
                     "tool-begin" => match cache::begin(self.store, &access, hash, tool, &machine.region, now).await {
                         Ok((_, entry)) => Ok(Response::json(&serde_json::json!({ "ok": true, "url": link("PUT", &entry.region, &format!("{}/p00000", entry.prefix(&access.ns)))? }))),
                         Err(cache::Refused::Bad(e)) => Ok(Response::json(&serde_json::json!({ "ok": false, "why": e })).with_status(400)),
-                        // (Else it exists: a tool writes in its job's own scope, which it may always write, see
-                        // `machine_access`.)
+                        // (Else it exists, or its job may only read, see `cache::tool_access`: said the same, so that a
+                        // tool goes on as with one already kept.)
                         Err(_) => Ok(Response::json(&serde_json::json!({ "ok": false, "why": "exists" })).with_status(409)),
                     },
                     _ => {

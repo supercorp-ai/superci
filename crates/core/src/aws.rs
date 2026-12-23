@@ -1518,6 +1518,32 @@ pub fn with_cache(script: String, plane: &str) -> Result<String> {
 /// What a Linux machine's link answers at `cache` (see `with_cache`): the cache's part of its start, `CACHE`.
 pub fn cache_script(plane: &str) -> String { compact_lines(&CACHE.replace("PLANE_LINK", plane)) }
 
+/// What a machine runs, as root and before its runner (in `dir`), so that the job's own ref is known whatever its steps
+/// are: a job-started hook that says it to the control plane (`link`, the machine's own), as GitHub's runner sets it
+/// (a branch's, a tag's or a pull request's, which a workflow cannot change), before any of the job's steps. `code` is
+/// taken once, and gone from the machine before it is used: nothing the job runs can say another. The hook that was
+/// there (a failing runner's, a VM's, a queue's check, the image's own) runs after it; 5 s at most, and nothing it meets fails the job.
+pub fn ref_hook(link: &str, dir: &str, code: &str) -> String {
+    format!(r#"r=/tmp/superci-ref.sh
+for w in /tmp/superci-fail.sh /tmp/superci-history.sh /tmp/superci-check.sh '';do [ -e "$w" ]&&break;done
+[ -n "$w" ]||w=$(sed -n 's/^ACTIONS_RUNNER_HOOK_JOB_STARTED=//p' {dir}/.env 2>/dev/null|grep -vxF $r|tail -1)
+cat >$r <<'SUPERCI_REF'
+#!/bin/bash
+rm -f "$0"&&curl -sm5 -o /dev/null --data-urlencode "code={code}" --data-urlencode "run=$GITHUB_RUN_ID" --data-urlencode "ref=$GITHUB_REF" '{link}/ref'||:
+SUPERCI_REF
+[ -n "$w" ]&&printf 'exec "%s"\n' "$w">>$r||echo 'exit 0'>>$r
+chown runner $r&&chmod 700 $r&&printf '\nACTIONS_RUNNER_HOOK_JOB_STARTED=%s\n' $r>>{dir}/.env
+"#)
+}
+
+/// A macOS job's script with the cache's link already (`with_cache_macos`: `$c`), with `ref_hook` from the link's `hook`.
+pub fn with_ref_macos(script: String) -> String {
+    script.replacen(MAC_RUNNER, &format!("curl -fsSm10 \"$c/hook\"|bash >/dev/null 2>&1\n{MAC_RUNNER}"), 1)
+}
+
+/// Where a macOS job's script starts its runner.
+const MAC_RUNNER: &str = "cd /Users/runner/actions-runner && ";
+
 fn compact_lines(s: &str) -> String { s.lines().filter(|l| !l.trim_start().starts_with("# ")).map(|l| format!("{}\n", l.trim_start())).collect() }
 
 /// What `with_layers` puts in place of the start script's restart of Docker (beside the runner): the control
@@ -1784,10 +1810,9 @@ pub fn mac_vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String>
 /// containers there to reach it).
 pub fn with_cache_macos(script: String, plane: &str) -> Result<String> {
     if !plane.bytes().all(|b| b.is_ascii_alphanumeric() || b":/._-".contains(&b)) { return Err("invalid cache link".into()) }
-    const RUNNER: &str = "cd /Users/runner/actions-runner && ";
-    let (before, after) = script.split_once(RUNNER).ok_or("no runner in the script")?;
+    let (before, after) = script.split_once(MAC_RUNNER).ok_or("no runner in the script")?;
     Ok(format!(concat!("{before}c='{plane}';e=/Users/runner/actions-runner/externals;(f=/usr/local/bin/superci-cache;mkdir -p /usr/local/bin&&curl -fsSL --retry 2 -m 30 -o $f \"$c/program\"&&chmod 755 $f&&$f wrap $e",
-        "&&SUPERCI_CACHE_PLANE=\"$c\" SUPERCI_CACHE_LISTEN=127.0.0.1 $f serve $e>/var/log/superci-cache.log 2>&1</dev/null&)>/dev/null 2>&1\n{RUNNER}{after}"), before = before, plane = plane, RUNNER = RUNNER, after = after))
+        "&&SUPERCI_CACHE_PLANE=\"$c\" SUPERCI_CACHE_LISTEN=127.0.0.1 $f serve $e>/var/log/superci-cache.log 2>&1</dev/null&)>/dev/null 2>&1\n{RUNNER}{after}"), before = before, plane = plane, RUNNER = MAC_RUNNER, after = after))
 }
 
 pub fn runner_user_data(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
@@ -1837,6 +1862,45 @@ mod tests {
 
     /// A family's speed from the threads per core providers/aws lists is what its name said before (nothing moves):
     /// Intel's at three quarters, AMD's and Graviton's whole; one not listed (Graviton 9, `r8id`) still by its name.
+    /// `ref_hook` as a machine runs it (its folders under a folder here), then the hook as GitHub's runner runs it: it
+    /// says the job's run and ref with its code, is gone by then, and goes on to the hook that was there.
+    #[cfg(unix)]
+    #[test]
+    fn a_runner_says_its_jobs_ref_once_then_runs_the_hook_that_was_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("superci-ref-{}-{}", std::process::id(), crate::crypto::random_id(8)));
+        let (home, bin, posted) = (root.join("home"), root.join("bin"), root.join("posted"));
+        for d in [&home, &bin, &root.join("tmp")] { std::fs::create_dir_all(d).unwrap() }
+        let program = |at: &std::path::Path, script: String| { std::fs::write(at, script).unwrap(); std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap() };
+        // (curl's stand-in keeps what it was given to send, then fails: that is not the job's to fail with.)
+        program(&bin.join("curl"), format!("#!/bin/bash\nwhile [ $# -gt 0 ];do [ \"$1\" = --data-urlencode ]&&echo \"$2\">>'{}';shift;done\nexit 7\n", posted.display()));
+        let install = ref_hook("https://p.example/cache/t", "/home/runner", "a-code").replace("/tmp/", &format!("{}/tmp/", root.display())).replace("/home/runner", &home.display().to_string()).replace("chown runner ", "ls ");
+        let bash = |args: &[&str]| std::process::Command::new("bash").args(args).env("PATH", format!("{}:/usr/bin:/bin", bin.display())).env("GITHUB_RUN_ID", "3").env("GITHUB_REF", "refs/tags/a'b").output().unwrap();
+        // None there; the image's own; a queue's check; a VM's, which runs that check itself; a failing runner's.
+        for (name, says) in [("", ""), ("own.sh", "own"), ("tmp/superci-check.sh", "check"), ("tmp/superci-history.sh", "history"), ("tmp/superci-fail.sh", "fail")] {
+            let _ = std::fs::remove_file(home.join(".env"));
+            if !name.is_empty() { program(&root.join(name), format!("#!/bin/bash\necho {says}\n")) }
+            if name == "own.sh" { std::fs::write(home.join(".env"), format!("A=b\nACTIONS_RUNNER_HOOK_JOB_STARTED={}", root.join(name).display())).unwrap() }
+            assert!(bash(&["-c", &install]).status.success(), "{install}");
+            let env = std::fs::read_to_string(home.join(".env")).unwrap();
+            let hook = env.lines().last().unwrap().strip_prefix("ACTIONS_RUNNER_HOOK_JOB_STARTED=").unwrap();
+            let out = bash(&["--noprofile", "--norc", "-e", "-o", "pipefail", hook]);
+            assert!(out.status.success() && !std::path::Path::new(hook).exists(), "{out:?}");
+            assert_eq!((String::from_utf8(out.stdout).unwrap().trim(), std::fs::read_to_string(&posted).unwrap().as_str()), (says, "code=a-code\nrun=3\nref=refs/tags/a'b\n"));
+            std::fs::remove_file(&posted).unwrap();
+        }
+        // Set up again where it was set up before: it does not run itself after.
+        for name in ["check", "history", "fail"] { std::fs::remove_file(root.join(format!("tmp/superci-{name}.sh"))).unwrap() }
+        assert!(bash(&["-c", &install]).status.success());
+        assert!(bash(&["-e", &root.join("tmp/superci-ref.sh").display().to_string()]).status.success());
+        program(&root.join("tmp/superci-fail.sh"), "#!/bin/bash\necho fail\n".into());
+        // A queue's check that is gone when its turn comes fails the job, as one that says no.
+        assert!(bash(&["-c", &install]).status.success());
+        std::fs::remove_file(root.join("tmp/superci-fail.sh")).unwrap();
+        assert!(!bash(&["-e", &root.join("tmp/superci-ref.sh").display().to_string()]).status.success());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn families_threads_per_core_come_from_the_provider_file_and_keep_their_speeds() {
         let by_name = |family: &str| {

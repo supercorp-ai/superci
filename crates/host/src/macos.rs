@@ -452,8 +452,7 @@ fn setup(mtm: MainThreadMarker, dir: &Path) -> Result<(), String> {
     wait_for(&started, Duration::from_secs(60)).ok_or("its VM did not start")?.map_err(|e| format!("its VM did not start: {e}"))?;
     let screen = Screen::new(mtm, &vm);
     let secret = password();
-    std::fs::write(dir.join("password"), &secret).map_err(|e| e.to_string())?;
-    let _ = std::fs::set_permissions(dir.join("password"), std::os::unix::fs::PermissionsExt::from_mode(0o600));
+    crate::os::private_file(&dir.join("password"), secret.as_bytes()).map_err(|e| e.to_string())?;
     let went = assistant(&screen, &vm, &secret);
     let went = went.and_then(|()| terminal(&screen, &vm, &secret));
     if let Err(e) = &went {

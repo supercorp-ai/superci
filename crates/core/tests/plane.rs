@@ -301,8 +301,11 @@ fn labelled_on(action: &str, job: u64, repo: &str, runner: Option<&str>, label: 
 fn json(r: &Response) -> serde_json::Value { serde_json::from_slice(&r.body).unwrap() }
 
 /// A queued job of `branch` in acme/app (GitHub's id 77, default branch main), as GitHub sends it.
-fn on_branch(job: u64, branch: &str) -> Request {
-    let payload = serde_json::json!({ "action": "queued", "workflow_job": { "id": job, "run_id": 3, "labels": ["superci"], "head_branch": branch }, "repository": { "id": 77, "full_name": "acme/app", "private": true, "default_branch": "main" }, "installation": { "id": 42 } }).to_string();
+fn on_branch(job: u64, branch: &str) -> Request { on_run(job, 3, branch) }
+
+/// The same, of a run.
+fn on_run(job: u64, run: u64, branch: &str) -> Request {
+    let payload = serde_json::json!({ "action": "queued", "workflow_job": { "id": job, "run_id": run, "labels": ["superci"], "head_branch": branch }, "repository": { "id": 77, "full_name": "acme/app", "private": true, "default_branch": "main" }, "installation": { "id": 42 } }).to_string();
     let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
     Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-hub-signature-256", &sig).with_body(payload)
 }
@@ -7365,6 +7368,11 @@ impl Http for WithCache {
             return Ok(Response::new(200, "application/octet-stream", ""));
         }
         if r.url == "https://token.actions.githubusercontent.com/.well-known/jwks" { return Ok(Response::new(200, "application/json", self.keys.to_string())) }
+        // (Its runs, as GitHub's record of each says: run 4 is a fork's pull request; run 6's is not to be had.)
+        if let Some(run) = r.url.strip_prefix("https://api.github.com/repos/acme/app/actions/runs/").and_then(|n| n.parse::<u64>().ok()) {
+            if run == 6 { return Ok(Response::new(503, "application/json", "{}")) }
+            return Ok(Response::new(200, "application/json", serde_json::json!({ "id": run, "event": if run == 4 { "pull_request" } else { "push" }, "repository": { "id": 77 }, "head_repository": { "id": if run == 4 { 99 } else { 77 } } }).to_string()))
+        }
         if r.url == "https://api.github.com/repositories/77" { return Ok(Response::new(200, "application/json", serde_json::json!({ "id": 77, "full_name": "acme/app" }).to_string())) }
         if r.url == "https://api.github.com/repos/acme/app" { return Ok(Response::new(200, "application/json", serde_json::json!({ "id": 77, "default_branch": "main" }).to_string())) }
         self.clouds.send(r).await
@@ -7384,10 +7392,15 @@ fn github_jobs_key() -> (&'static rsa::RsaPrivateKey, serde_json::Value) {
 fn github_job_token(ac: &str, repo: &str) -> String { github_job_token_scp(ac, repo, "") }
 
 /// The same, with its other scopes (`scp`: its run, as GitHub's results service knows it, among them).
-fn github_job_token_scp(ac: &str, repo: &str, scp: &str) -> String {
+fn github_job_token_scp(ac: &str, repo: &str, scp: &str) -> String { github_job_token_of(ac, repo, scp, 9) }
+
+/// A job's token in a run of acme/app (77), whose own scope is `scope`.
+fn github_run_token(run: u64, scope: &str) -> String { github_job_token_of(&serde_json::json!([{ "Scope": scope, "Permission": 3 }]).to_string(), "77", "", run) }
+
+fn github_job_token_of(ac: &str, repo: &str, scp: &str, run: u64) -> String {
     use rsa::signature::{SignatureEncoding, Signer};
     let b = |v: &[u8]| URL_SAFE_NO_PAD.encode(v);
-    let claims = serde_json::json!({ "iss": "https://token.actions.githubusercontent.com", "ac": ac, "acsl": "10", "repository_id": repo, "run_id": "9", "scp": scp, "nbf": 1_789_999_000, "exp": 1_790_020_000 });
+    let claims = serde_json::json!({ "iss": "https://token.actions.githubusercontent.com", "ac": ac, "acsl": "10", "repository_id": repo, "run_id": run.to_string(), "scp": scp, "nbf": 1_789_999_000, "exp": 1_790_020_000 });
     let unsigned = format!("{}.{}", b(br#"{"alg":"RS256","kid":"gh1","typ":"JWT"}"#), b(claims.to_string().as_bytes()));
     format!("{unsigned}.{}", b(&rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new(github_jobs_key().0.clone()).sign(unsigned.as_bytes()).to_vec()))
 }
@@ -8307,7 +8320,7 @@ fn a_cache_turned_off_leaves_jobs_to_githubs() {
 #[test]
 fn turbo_nx_and_bazel_keep_their_artifacts_by_the_branch_github_said_the_job_is_for() {
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
-    let http = WithCache { clouds: FakeClouds::default(), keys: serde_json::json!({ "keys": [] }) };
+    let http = WithCache { clouds: FakeClouds::default(), keys: github_jobs_key().1 };
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
@@ -8323,7 +8336,8 @@ fn turbo_nx_and_bazel_keep_their_artifacts_by_the_branch_github_said_the_job_is_
         link
     };
     let (main, feature) = (link_of(on_branch(7, "main")), link_of(on_branch(8, "feature")));
-    let call = |link: &str, what: &str, body: serde_json::Value| { let r = run(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/{what}")).with_body(body.to_string())); (r.status, json(&r)) };
+    let (on_main, on_feature) = (github_run_token(3, "refs/heads/main"), github_run_token(3, "refs/heads/feature"));
+    let call = |link: &str, what: &str, mut body: serde_json::Value| { body["token"] = if link == main { on_main.as_str() } else { on_feature.as_str() }.into(); let r = run(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/{what}")).with_body(body.to_string())); (r.status, json(&r)) };
     // main keeps turbo's artifact for a hash, with what turbo keeps beside it.
     let (status, begun) = call(&main, "tool-begin", serde_json::json!({ "tool": "turbo", "hash": "8eccf22c040ebab6" }));
     assert_eq!(status, 200);
@@ -8341,6 +8355,128 @@ fn turbo_nx_and_bazel_keep_their_artifacts_by_the_branch_github_said_the_job_is_
     // Each tool's own: Nx does not find Turbo's; an unknown tool is refused.
     assert_eq!(call(&feature, "tool-get", serde_json::json!({ "tool": "nx", "hash": "8eccf22c040ebab6" })).1["hit"], false);
     assert_eq!(call(&feature, "tool-get", serde_json::json!({ "tool": "make", "hash": "x" })).0, 400);
+}
+
+#[test]
+fn a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_what_its_runner_said_first() {
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let http = WithCache { clouds: FakeClouds::default(), keys: github_jobs_key().1 };
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let run = |r: Request| block_on(plane.handle(r));
+    let link_of = |r: Request| {
+        run(r);
+        let script = String::from_utf8(STANDARD.decode(field(&launches(&http.clouds).pop().unwrap(), "UserData")).unwrap()).unwrap();
+        script.split(&format!("c='{PLANE_URL}/cache/")).nth(1).unwrap().split('\'').next().unwrap().to_string()
+    };
+    let start = |link: &str, what: &str| run(get(&format!("/cache/{link}/{what}"))).body_text();
+    let hook = |script: &str| script.find("r=/tmp/superci-ref.sh").map(|at| script[at..].to_string());
+    // (What the hook posts when the job of a run and ref starts: `aws::ref_hook`'s own test runs it.)
+    let form = |hook: &str, run: u64, git_ref: &str| url::form_urlencoded::Serializer::new(String::new()).append_pair("code", hook.split("code=").nth(1).unwrap().split('"').next().unwrap())
+        .append_pair("run", &run.to_string()).append_pair("ref", git_ref).finish();
+    let say = |link: &str, form: &str| run(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/ref")).with_body(form.to_string())).status;
+    let kept = |link: &str, hash: &str| {
+        let r = run(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/tool-begin")).with_body(serde_json::json!({ "tool": "turbo", "hash": hash, "token": "" }).to_string()));
+        let at = store.0.borrow().keys().find(|k| k.starts_with("cache:gh77:") && k.ends_with(&format!(":turbo:{hash}"))).cloned();
+        assert_eq!(r.status, if at.is_some() { 200 } else { 409 }, "{}", r.body_text());
+        at.map(|k| k["cache:gh77:".len()..].split(':').next().unwrap().to_string())
+    };
+    // On AWS, a job's start is as it was until a job of its repository had nothing to show who it is.
+    let first = link_of(on_run(31, 3, "main"));
+    assert_eq!(hook(&start(&first, "cache")), None);
+    assert_eq!((kept(&first, "a1"), kept(&first, "a2")), (None, None));
+    // The next one's runner says it before any of its steps: main's are written, with no action.
+    let next = link_of(on_run(32, 3, "main"));
+    let install = hook(&start(&next, "cache")).unwrap();
+    let said = form(&install, 3, "refs/heads/main");
+    assert_eq!(kept(&next, "b0"), None, "not said yet");
+    assert_eq!(say(&next, &said), 200);
+    assert_eq!(kept(&next, "b1").as_deref(), Some("refs/heads/main"));
+    // Its code is given once and taken once: the job cannot ask for another, nor say another ref with it or with what is kept.
+    assert_eq!(hook(&start(&next, "cache")), None);
+    let tag = link_of(on_run(33, 5, "main"));
+    let said = form(&hook(&start(&tag, "cache")).unwrap(), 5, "refs/tags/main");
+    assert_eq!(say(&tag, "code=a-guess&run=5&ref=refs/heads/main"), 404);
+    assert_eq!(say(&tag, &said), 200);
+    let word = store.0.borrow()[&format!("cacheref:{tag}")].clone();
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&word).unwrap(), serde_json::json!({ "run": "5", "ref": "refs/tags/main" }));
+    for code in [said.split('&').next().unwrap().trim_start_matches("code="), word.as_str()] {
+        let other = url::form_urlencoded::Serializer::new(String::new()).append_pair("code", code).append_pair("run", "5").append_pair("ref", "refs/heads/main").finish();
+        assert_eq!(say(&tag, &other), 404);
+    }
+    assert_eq!(kept(&tag, "c1").as_deref(), Some("refs/tags/main"));
+    // A fork's pull request from its own main: its pull request's. Another run's word: none.
+    let fork = link_of(on_run(34, 4, "main"));
+    let said = form(&hook(&start(&fork, "cache")).unwrap(), 4, "refs/pull/8/merge");
+    assert_eq!((say(&fork, &said), kept(&fork, "d1").as_deref()), (200, Some("refs/pull/8/merge")));
+    let given_another = link_of(on_run(35, 3, "main"));
+    let said = form(&hook(&start(&given_another, "cache")).unwrap(), 12, "refs/heads/main");
+    assert_eq!((say(&given_another, &said), kept(&given_another, "e1")), (200, None));
+    // A feature branch's start is as it was.
+    let feature = link_of(on_run(36, 3, "feature"));
+    assert_eq!((hook(&start(&feature, "cache")), kept(&feature, "f1").as_deref()), (None, Some("refs/heads/feature")));
+    // On your own computer its runner is always asked, through the computer (an older superci-host's `superci-cache`
+    // shows no token), a Mac's macOS jobs' by the hook alone.
+    store.0.borrow_mut().remove("refwanted:77");
+    let machine = |link: &str| { let m = serde_json::json!({ "region": superci_core::hosts::cache_region("h1"), "arch": "aarch64", "until": FixedClock.now_ms() + 60_000, "runner": "r", "job": "job:32" }); store.0.borrow_mut().insert(format!("cachem:{link}"), m.to_string()); };
+    machine("own-computers-link-1"); machine("own-computers-link-2");
+    let linux = start("own-computers-link-1", "cache");
+    assert!(linux.starts_with("c='http://169.254.169.254:82/cache/own-computers-link-1'") && hook(&linux).unwrap().contains("'http://169.254.169.254:82/cache/own-computers-link-1/ref'"), "{linux}");
+    let mac = start("own-computers-link-2", "hook");
+    assert!(mac.starts_with("r=/tmp/superci-ref.sh\n") && mac.contains("/Users/runner/actions-runner/.env"), "{mac}");
+}
+
+#[test]
+fn a_tag_or_a_forks_branch_named_as_the_default_branch_writes_none_of_the_default_branchs_artifacts() {
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let http = WithCache { clouds: FakeClouds::default(), keys: github_jobs_key().1 };
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let link_of = |r: Request| {
+        block_on(plane.handle(r));
+        let script = String::from_utf8(STANDARD.decode(field(&launches(&http.clouds).pop().unwrap(), "UserData")).unwrap()).unwrap();
+        script.split(&format!("c='{PLANE_URL}/cache/")).nth(1).unwrap().split('\'').next().unwrap().to_string()
+    };
+    // Where a job's Turbo keeps an artifact: the entry's scope (none: only read).
+    let kept = |link: &str, token: &str, hash: &str| {
+        let r = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/tool-begin")).with_body(serde_json::json!({ "tool": "turbo", "hash": hash, "token": token }).to_string())));
+        let at = store.0.borrow().keys().find(|k| k.starts_with("cache:gh77:") && k.ends_with(&format!(":turbo:{hash}"))).cloned();
+        assert_eq!(r.status, if at.is_some() { 200 } else { 409 }, "{}", r.body_text());
+        at.map(|k| k["cache:gh77:".len()..].split(':').next().unwrap().to_string())
+    };
+    // GitHub names a tag's run by the tag alone, as a branch's: the token it signed for the job says which.
+    let tag = link_of(on_run(21, 5, "main"));
+    assert_eq!(kept(&tag, &github_run_token(5, "refs/tags/main"), "a1").as_deref(), Some("refs/tags/main"));
+    // Not said, or said by another run's token or one GitHub did not sign: the default branch's are only read.
+    assert_eq!(kept(&tag, "", "a2"), None);
+    assert_eq!(kept(&tag, &github_run_token(3, "refs/heads/main"), "a3"), None);
+    assert_eq!(kept(&tag, &github_job_token_of(r#"[{"Scope":"refs/heads/main","Permission":3}]"#, "78", "", 5), "a4"), None);
+    assert_eq!(kept(&tag, "not a token", "a5"), None);
+    // A fork's pull request from its own main, in a private repository: its pull request's entries.
+    let fork = link_of(on_run(22, 4, "main"));
+    assert_eq!(kept(&fork, &github_run_token(4, "refs/pull/8/merge"), "b1").as_deref(), Some("refs/pull/8/merge"));
+    assert_eq!(kept(&fork, "", "b2"), None);
+    // GitHub's record of the run not to be had: only read, until it is.
+    let unknown = link_of(on_run(23, 6, "main"));
+    assert_eq!(kept(&unknown, &github_run_token(6, "refs/heads/main"), "c1"), None);
+    // A push to main writes main's, as ever; GitHub is asked of a run once.
+    let main = link_of(on_run(24, 3, "main"));
+    for hash in ["d1", "d2"] { assert_eq!(kept(&main, &github_run_token(3, "refs/heads/main"), hash).as_deref(), Some("refs/heads/main")) }
+    assert_eq!(store.0.borrow().get("fromfork:77:3").map(String::as_str), Some("no"));
+    // A machine started before any of that was given no code: it has none to say a ref with, and none is taken.
+    let forged = |link: &str, body: &str| block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/ref")).with_body(body.to_string()))).status;
+    for link in [tag.as_str(), "someone-elses-link-here"] { assert_eq!(forged(link, "code=&run=5&ref=refs%2Fheads%2Fmain"), 404) }
+    // With no App any more, GitHub cannot be asked: only read.
+    let mut without = config.clone();
+    without.app = None;
+    store.0.borrow_mut().remove("fromfork:77:3");
+    let plane = ControlPlane { config: &without, ..plane };
+    let r = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/cache/{main}/tool-begin")).with_body(serde_json::json!({ "tool": "turbo", "hash": "e1", "token": github_run_token(3, "refs/heads/main") }).to_string())));
+    assert_eq!(r.status, 409);
 }
 
 #[test]
@@ -9775,6 +9911,7 @@ fn a_machine_whose_region_makes_no_address_is_said_so_at_each_link_and_what_it_s
     let call = |link: &str, what: &str, body: serde_json::Value| { let r = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/{what}")).with_body(body.to_string()))); (r.status, r.body_text()) };
     let main = github_job_token(r#"[{"Scope":"refs/heads/main","Permission":3}]"#, "77");
     let v = "a1b2c3";
+    let tool = |link: &str, what: &str, mut body: serde_json::Value| { body["token"] = github_run_token(1, "refs/heads/main").into(); call(link, what, body) };
     // Each link to its region's bucket cannot be made: the program, an entry's pieces to write and to read, a tool's.
     assert_eq!(block_on(plane.handle(get(&format!("/cache/{bad}/program")))).status, 500);
     assert_eq!(block_on(plane.handle(get(&format!("/cache/{bad}/layers-program")))).status, 500);
@@ -9784,10 +9921,10 @@ fn a_machine_whose_region_makes_no_address_is_said_so_at_each_link_and_what_it_s
     let (status, said) = call(bad, "finish", serde_json::json!({ "token": main, "key": "deps-1", "version": v, "pieces": [["b0", "ten"], [1, 2], ["b1", 5]] }));
     assert_eq!((status, said.contains("\"size\":5")), (200, true), "{said}");
     assert_eq!(call(bad, "lookup", serde_json::json!({ "token": main, "key": "deps-1", "version": v })).0, 500);
-    assert_eq!(call(bad, "tool-begin", serde_json::json!({ "tool": "turbo", "hash": "0123456789abcdef" })).0, 500);
-    assert_eq!(call(bad, "tool-sign", serde_json::json!({ "tool": "turbo", "hash": "0123456789abcdef", "names": ["p00001"] })).0, 500);
-    assert_eq!(call(bad, "tool-finish", serde_json::json!({ "tool": "turbo", "hash": "0123456789abcdef", "pieces": [["p00000", 5], [1, 2]] })).0, 200);
-    assert_eq!(call(bad, "tool-get", serde_json::json!({ "tool": "turbo", "hash": "0123456789abcdef" })).0, 500);
+    assert_eq!(tool(bad, "tool-begin", serde_json::json!({ "tool": "turbo", "hash": "0123456789abcdef" })).0, 500);
+    assert_eq!(tool(bad, "tool-sign", serde_json::json!({ "tool": "turbo", "hash": "0123456789abcdef", "names": ["p00001"] })).0, 500);
+    assert_eq!(tool(bad, "tool-finish", serde_json::json!({ "tool": "turbo", "hash": "0123456789abcdef", "pieces": [["p00000", 5], [1, 2]] })).0, 200);
+    assert_eq!(tool(bad, "tool-get", serde_json::json!({ "tool": "turbo", "hash": "0123456789abcdef" })).0, 500);
     // A job that may only read the cache saves nothing; a body that is no JSON is said.
     let reader = github_job_token(r#"[{"Scope":"refs/heads/main","Permission":1}]"#, "77");
     assert_eq!(call(good, "begin", serde_json::json!({ "token": reader, "key": "deps-2", "version": v })).0, 403);
@@ -12874,7 +13011,9 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         an_older_days_listed_waits_are_kept_as_steps_when_it_is_next_written,
         a_control_plane_put_back_reads_an_hours_median_fastest_and_slowest_as_this_one_says_them,
         a_cost_the_days_totals_do_not_take_when_its_job_is_written_is_kept_and_added_by_the_next_sweep_once,
-        a_count_whose_day_is_written_and_its_queue_is_not_adds_only_the_queues_part_later
+        a_count_whose_day_is_written_and_its_queue_is_not_adds_only_the_queues_part_later,
+        a_tag_or_a_forks_branch_named_as_the_default_branch_writes_none_of_the_default_branchs_artifacts,
+        a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_what_its_runner_said_first
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",

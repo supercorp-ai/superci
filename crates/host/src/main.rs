@@ -468,7 +468,7 @@ impl Vms {
             Some(program) => {
                 // (A folder of its own, as a VM's: what it says there is read as a VM's is.)
                 let dir = self.jobs.join(job_key(&k.host, &name));
-                std::fs::create_dir_all(&dir).step().map_err(|e| e.to_string())?;
+                os::private_dir(&dir).map_err(|e| e.to_string())?;
                 let mut child = os::spawn_apart(std::process::Command::new(program).arg(&name).arg(&dir).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null())).step()
                     .map_err(|e| { let _ = std::fs::remove_dir_all(&dir); e.to_string() })?;
                 let _ = std::io::Write::write_all(&mut child.stdin.take().expect("piped"), job["work"].to_string().as_bytes());

@@ -96,7 +96,7 @@ pub struct Access { pub ns: String, pub scopes: Vec<Scope>, pub run: Option<Stri
     pub results: Option<String> }
 
 impl Access {
-    fn writes_to(&self) -> Option<&Scope> { self.scopes.iter().find(|s| s.write) }
+    pub(crate) fn writes_to(&self) -> Option<&Scope> { self.scopes.iter().find(|s| s.write) }
 }
 
 /// GitHub's `ac` claim (a JSON list in a string: `[{"Scope":"refs/heads/main","Permission":3}]`, 1 read, 2 write).
@@ -412,6 +412,27 @@ pub fn branch_access(repo_id: u64, branch: &str, default_branch: &str) -> Option
     ref_access(&format!("gh{repo_id}"), &format!("refs/heads/{branch}"), default_branch)
 }
 
+/// The same for a GitHub job's tools, by what is certain of it. GitHub names a run's branch alone, and a tag or a fork's
+/// branch may have the same name: `own` is the job's full ref, a branch's, a tag's or a pull request's (the scope of the
+/// token GitHub signed for it, or what its runner said before any of its steps: see `aws::ref_hook`; none: neither),
+/// `fork` whether GitHub's record of the run says a fork's (none: not known). A tag's job writes the tag's entries, a
+/// fork's its pull request's alone. The default branch's are written only when both say the job is not one of those;
+/// else it reads them.
+pub fn tool_access(repo_id: u64, branch: &str, default_branch: &str, own: Option<&str>, fork: Option<bool>) -> Option<Access> {
+    let ns = format!("gh{repo_id}");
+    let apart = if fork == Some(true) { "refs/pull/" } else { "refs/tags/" };
+    if let Some(own) = own.filter(|s| s.starts_with(apart)) { return ref_access(&ns, own, default_branch) }
+    if fork == Some(true) || (maybe_default(branch, default_branch) && (own.is_none() || fork.is_none())) {
+        let mut access = branch_access(repo_id, default_branch, default_branch)?;
+        for s in &mut access.scopes { s.write = false }
+        return Some(access)
+    }
+    branch_access(repo_id, branch, default_branch)
+}
+
+/// Whether a job on `branch`, as GitHub names it, may be on the default branch (its name not known: any may be).
+pub fn maybe_default(branch: &str, default_branch: &str) -> bool { default_branch.is_empty() || branch == default_branch }
+
 /// The same for any repository's entries: `git_ref` (a full ref) to write and read, then the default branch's to read.
 pub fn ref_access(ns: &str, git_ref: &str, default_branch: &str) -> Option<Access> {
     if !plain(git_ref) || git_ref.ends_with('/') { return None }
@@ -531,6 +552,28 @@ mod tests {
         assert_eq!(github_access(&recorded).unwrap(), Access { ns: "gh1000001".into(), scopes: vec![Scope { name: "refs/heads/main".into(), write: true }], run: None, job: None, results: None });
         assert!(github_access(&serde_json::json!({ "ac": "[]" })).is_err());
         assert!(github_access(&serde_json::json!({ "repository_id": "1", "ac": r#"[{"Scope":"a:b","Permission":3}]"# })).is_err());
+    }
+
+    #[test]
+    fn a_tools_entries_are_the_default_branchs_only_for_a_job_known_to_be_on_it() {
+        let access = |branch: &str, default: &str, own: Option<&str>, fork: Option<bool>| tool_access(77, branch, default, own, fork)
+            .map(|a| a.scopes.into_iter().map(|s| format!("{}{}", s.name, if s.write { " write" } else { "" })).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+        // As ever: a push to main, a branch's, a pull request of the repository's own (from main too).
+        assert_eq!(access("main", "main", Some("refs/heads/main"), Some(false)), "refs/heads/main write");
+        assert_eq!(access("feature", "main", Some("refs/heads/feature"), Some(false)), "refs/heads/feature write, refs/heads/main");
+        assert_eq!(access("feature", "main", Some("refs/pull/5/merge"), Some(false)), "refs/heads/feature write, refs/heads/main");
+        assert_eq!(access("main", "main", Some("refs/pull/5/merge"), Some(false)), "refs/heads/main write");
+        assert_eq!(access("feature", "main", None, None), "refs/heads/feature write, refs/heads/main");
+        // A tag, named as a branch or not: its own entries.
+        for name in ["main", "v1"] { assert_eq!(access(name, "main", Some(&format!("refs/tags/{name}")), Some(false)), format!("refs/tags/{name} write, refs/heads/main")) }
+        // A fork's: its pull request's, or none to write; never a branch's of the repository.
+        for branch in ["main", "feature"] {
+            assert_eq!(access(branch, "main", Some("refs/pull/5/merge"), Some(true)), "refs/pull/5/merge write, refs/heads/main");
+            for scope in [None, Some("refs/heads/main")] { assert_eq!(access(branch, "main", scope, Some(true)), "refs/heads/main") }
+        }
+        // Not known which: the default branch's are read only, and with its name not known, nothing is kept.
+        for (scope, fork) in [(None, Some(false)), (Some("refs/heads/main"), None), (None, None)] { assert_eq!(access("main", "main", scope, fork), "refs/heads/main") }
+        assert_eq!((access("feature", "", None, Some(false)), access("feature", "", Some("refs/heads/feature"), Some(false))), (String::new(), "refs/heads/feature write".to_string()));
     }
 
     #[test]

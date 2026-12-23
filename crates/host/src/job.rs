@@ -6,10 +6,11 @@ use crate::faults::Step;
 use serde_json::Value;
 use std::path::Path;
 
-/// What a job's VM is given, kept in its folder by the service.
+/// What a job's VM is given, kept in its folder by the service: this user's alone, as it has the runner's one-time
+/// registration in it (and the folder, the job's own disk).
 pub fn write(dir: &Path, job: &Value) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir).step()?;
-    std::fs::write(dir.join("job.json"), job.to_string())
+    crate::os::private_dir(dir)?;
+    crate::os::private_file(&dir.join("job.json"), job.to_string().as_bytes())
 }
 
 /// Runs the job in `dir` to its end: the image's disk read-only under a disk of its own (sparse, its size), its
@@ -63,4 +64,25 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     let _ = std::fs::remove_file(&own);
     let ended = ended.step()?;
     Ok(if ended.over { "its longest time passed".to_string() } else { ended.status })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_jobs_folder_and_what_it_is_given_are_its_users_alone() {
+        let jobs = std::env::temp_dir().join(format!("superci-host-job-{}", std::process::id()));
+        let dir = jobs.join("a-job");
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        super::write(&dir, &serde_json::json!({ "script": "one" })).unwrap();
+        assert_eq!((mode(&dir), mode(&dir.join("job.json"))), (0o700, 0o600));
+        // A folder an older version made: made so too, and its file written anew.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(dir.join("job.json"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        super::write(&dir, &serde_json::json!({ "script": "two" })).unwrap();
+        assert_eq!((mode(&dir), mode(&dir.join("job.json"))), (0o700, 0o600));
+        assert_eq!(std::fs::read_to_string(dir.join("job.json")).unwrap(), r#"{"script":"two"}"#);
+        std::fs::remove_dir_all(&jobs).unwrap();
+    }
 }

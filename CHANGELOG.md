@@ -23,6 +23,8 @@ A job's log inside the apps, step by step
 - A job that only a computer that is off could run (a macOS job, with the Mac asleep and another computer on) waits for it, or goes to the next place in the order. Before, it was refused for good.
 - In a route job, a fork's macOS or Windows job whose size GitHub does not have runs on GitHub's standard macOS or Windows runner. Before, it ran on `ubuntu-latest`. Where GitHub has none of its architecture, the route job says so.
 - A macOS job on your own Mac finds what it installs with Homebrew, or in `/usr/local/bin`, without adding it to the PATH itself.
+- Turbo's, Nx's and Bazel's build cache tells a tag, and a fork's pull request in a private repository, from a branch of the same name. Each keeps entries of its own, and reads the default branch's. The default branch's own are written only by jobs GitHub's signed token, or their runner before their first step, and GitHub's record of the run show to be the repository's. Nothing needs updating or changing for it. Where a job's token is not seen (it runs no JavaScript action, `actions/checkout` is one, before its build, or a Mac's superci-host is an older one), that first job writes none; from the repository's next one its runner is asked instead, in a "Set up runner" step, and they are written as before.
+- superci-host keeps each job's folder on your computer readable by your user alone, from the moment it is made. Where its folder was one others could open, they could read the job's one-time runner registration.
 
 ## 0.28.0 — 2026-12-22
 
