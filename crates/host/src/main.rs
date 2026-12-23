@@ -40,6 +40,9 @@ const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, 
   superci-host service create [serve's flags] [--by-app]
   superci-host service retrieve [--folder=DIR]
   superci-host service delete [--end-jobs] [--folder=DIR]
+  superci-host images build NAME [--plane=URL] [--folder=DIR]
+  superci-host images shell NAME [--plane=URL] [--folder=DIR]
+  superci-host images list|delete ID [--plane=URL] [--folder=DIR]
   superci-host delete [--plane=URL] --confirm [--folder=DIR]
 
 serve   Shows a code, waits for its approval (on the dashboard: Providers → Your own computer, or
@@ -66,6 +69,9 @@ service Once joined: serve started with this computer and kept running (a system
         Linux, a LaunchAgent on a Mac), with serve's flags; delete stops it. Jobs running go on,
         unless --end-jobs. --by-app makes it the app's: the app stops it when it quits (after its
         jobs). One made without it is left running. retrieve says whether there is one, and whose.
+images  Images jobs run in, by hand, here (`superci images build` runs it): build makes the one of the folder
+        .github/images/NAME (.gitlab/images/NAME) as it is on the disk, before any push; shell opens a
+        terminal in it. What is made is kept as a job's is, so the next job that names it starts from it.
 delete  Takes this computer out of its CI and leaves nothing of superci-host but this program: the
         service stopped, its jobs' VMs ended, its folder (key, images, caches) removed. Joined to
         several: out of the one --plane names, its jobs ended and its caches removed.
