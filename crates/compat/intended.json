@@ -242,5 +242,6 @@
     "now": "changed",
     "why": "The Worker hands its Durable Object the secrets named SANDBOX_KEY_* too: the API keys of Daytona, E2B and Freestyle, for the machines jobs there run on.",
     "users": "none: until such a provider is connected, a control plane without those secrets is handed what it was"
-  }
+  },
+  "plane · * · calls to POST https://ec2.*.amazonaws.com/ · * · boot script": {"was": "*", "now": "*", "why": "A Linux machine on AWS sends what its runner writes in fewer pieces (at once after ten quiet seconds, else each ten seconds; every two while someone reads it, for a run from a computer, and once AWS takes the machine back), holds each page by a second name until it is sent whole, and names its own link once (superci_h). Four lines of its script; the rest as it was.", "users": "none: every line is still sent, to the same address in the same form, and a control plane put back takes it as before"}
 }
