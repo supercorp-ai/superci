@@ -707,7 +707,9 @@ fn made_at_random(seen: &Seen) -> Vec<String> {
     fn walk(v: &Value, out: &mut Vec<String>) {
         match v {
             Value::Object(m) => for (k, v) in m {
-                if let Some(t) = v.as_str().filter(|t| t.len() >= 8 && RANDOM_FIELDS.contains(&k.as_str())) { out.push(t.to_string()) }
+                // (A job's `check`: its token alone, where the same word elsewhere is a link or a sentence.)
+                let token = |t: &str| k == "check" && t.len() == 24 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+                if let Some(t) = v.as_str().filter(|t| (t.len() >= 8 && RANDOM_FIELDS.contains(&k.as_str())) || token(t)) { out.push(t.to_string()) }
                 walk(v, out)
             },
             Value::Array(a) => for v in a { walk(v, out) },
