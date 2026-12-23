@@ -19,21 +19,21 @@
   },
   "plane · github down · calls to POST https://api.github.<random>": {
     "was": 18,
-    "now": 19,
-    "why": "With GitHub not answering, the run number read first asks for the App's token for the run's repository, once: it fails, and no run number is asked for a minute (runnum-wait).",
-    "users": "none: one more token request while GitHub is down, then a minute's pause"
+    "now": 22,
+    "why": "With GitHub not answering, the run number read first asks for the App's token for the run's repository, once: it fails, and no run number is asked for a minute (runnum-wait). The runner group read (see plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups) asks for the token too, at most once a minute for a repository.",
+    "users": "none: four more token requests while GitHub is down, a minute's pause after each"
   },
-  "plane · github down · calls to POST https://api.github.<random> · 18 · aws": {
+  "plane · github down · calls to POST https://api.github.<random> · * · aws": {
     "was": null,
     "now": null,
-    "why": "The token request for the run number read (see plane · github down · calls to POST https://api.github.<random>): sent to GitHub, not AWS.",
-    "users": "none: one more token request while GitHub is down"
+    "why": "The token requests for the run number and runner group reads (see plane · github down · calls to POST https://api.github.<random>): sent to GitHub, not AWS.",
+    "users": "none: four more token requests while GitHub is down"
   },
-  "plane · github down · calls to POST https://api.github.<random> · 18 · body": {
+  "plane · github down · calls to POST https://api.github.<random> · * · body": {
     "was": null,
     "now": {},
-    "why": "The token request for the run number read (see plane · github down · calls to POST https://api.github.<random>): an empty body, as each token request has.",
-    "users": "none: one more token request while GitHub is down"
+    "why": "The token requests for the run number and runner group reads (see plane · github down · calls to POST https://api.github.<random>): an empty body, as each token request has.",
+    "users": "none: four more token requests while GitHub is down"
   },
   "program · crates/vm-init/src": {
     "was": "v0.26.0",
@@ -242,5 +242,23 @@
     "now": "changed",
     "why": "The Worker hands its Durable Object the secrets named SANDBOX_KEY_* too: the API keys of Daytona, E2B and Freestyle, for the machines jobs there run on.",
     "users": "none: until such a provider is connected, a control plane without those secrets is handed what it was"
+  },
+  "plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups": {
+    "was": null,
+    "now": "*",
+    "why": "Before a GitHub job's machine is started, GitHub is asked whether the organization's default runner group includes the job's repository: left out, GitHub would give the job to none of the runners. Once a repository for five minutes (a minute while it is left out, or GitHub does not answer).",
+    "users": "none: a read, with the self-hosted runners permission the App has; a job starts as before unless its repository is left out, when it could not have run"
+  },
+  "plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups · * · aws": {
+    "was": null,
+    "now": null,
+    "why": "The runner group read (see plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups): sent to GitHub, not AWS.",
+    "users": "none: a read of GitHub's own runner groups"
+  },
+  "plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups · * · body": {
+    "was": null,
+    "now": "",
+    "why": "The runner group read (see plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups): a GET, with no body.",
+    "users": "none: a read of GitHub's own runner groups"
   }
 }
