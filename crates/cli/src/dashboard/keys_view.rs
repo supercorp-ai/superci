@@ -9,7 +9,7 @@ fn makes_keys(s: Sandboxes) -> (&'static str, &'static str) {
     match s {
         Sandboxes::Daytona => ("https://app.daytona.io/dashboard/keys", " It needs two permissions: write:sandboxes and delete:sandboxes."),
         Sandboxes::E2b => ("https://console.e2b.dev/?tab=keys", ""),
-        Sandboxes::Blaxel => ("https://app.blaxel.ai/profile/security", " Make a workspace API key."),
+        Sandboxes::Blaxel => ("https://app.blaxel.ai/profile/security", " Make a personal API key: a workspace's may be refused inside its sandboxes."),
         _ => ("https://dash.freestyle.sh", ""),
     }
 }
