@@ -113,6 +113,20 @@ impl Taken {
         }
     }
 
+    /// Asks the control plane, before anything of the job's runs, whether it may run where it was sent (`link`: a queue
+    /// with rules, see `aws::check_hook`): why not, if so.
+    pub async fn refused(&self, http: &dyn Http, link: &str) -> Option<String> {
+        let f = self.facts();
+        let r = http.send(crate::io::Request::new("POST", link).with_header("content-type", "application/x-www-form-urlencoded").with_body(route::form(&[("repo", &f.repo), ("run", &f.run), ("ref_type", &f.ref_type), ("job", &f.job)]))).await;
+        match r {
+            Ok(r) if r.status == 200 => Some(r.body_text()).filter(|t| t != "ok"),
+            _ => Some("SuperCI could not ask its control plane whether this job may use its queue, so it does not run it".into()),
+        }
+    }
+
+    /// Ends the job as cancelled, before its steps.
+    pub async fn cancel(&self, http: &dyn Http) -> Result<()> { route::cancel(http, &self.request, &self.job).await }
+
     /// Tells GitHub the job is still being done; asked for each minute (GitHub gives it ten).
     pub async fn renew(&self, http: &dyn Http) -> Alive {
         let Some((url, token)) = route::job_connection(&self.job) else { return Alive::Unknown("the job says no address".into()) };
@@ -278,7 +292,7 @@ async fn part(http: &dyn Http, f: &Folder, facts: &Facts) -> std::result::Result
     let entries = f.repo.all_in(http, top).await.map_err(trouble)?;
     let Some(file) = entries.iter().find(|e| e.path == "Dockerfile" && e.kind != git::Kind::Link) else { return Err(Stop::new(format!("There is no Dockerfile in {place} ({commit})"))) };
     let text = f.repo.files(http, std::slice::from_ref(&file.id)).await.map_err(trouble)?.remove(&file.id).unwrap_or_default();
-    let mut part = Part { name: f.whole.clone(), repo: f.repo.clone(), commit: f.commit.clone(), path: f.path.clone(), own: f.own, tree, entries, file: File { from: Base::Folder(String::new()), from_at: 0, lines: vec![] } };
+    let mut part = Part { name: f.whole.clone(), repo: f.repo.clone(), commit: f.commit.clone(), path: f.path.clone(), own: f.own, tree, entries, file: File { from: Base::Folder(String::new()), from_at: 0, lines: vec![], escape: '\\' } };
     part.file = String::from_utf8(text).map_err(|_| part.stop(1, "it is not a text in UTF-8")).and_then(|t| dockerfile::read(&t).map_err(|w| part.stop(w.at, &w.why)))?;
     Ok(part)
 }

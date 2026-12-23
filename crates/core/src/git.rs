@@ -31,11 +31,12 @@ impl std::fmt::Display for Trouble {
 type Read<T> = Result<T, Trouble>;
 
 /// What a folder's entry is.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind { File, Program, Link, Folder }
 
 /// An entry of a folder: its name (`tools/setup.sh`, from the folder read), what it is, and its hash.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Entry { pub path: String, pub kind: Kind, pub id: String }
 
 /// The most one answer may hold, and all of a folder's files together (a larger one goes in with Git LFS).

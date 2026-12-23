@@ -75,6 +75,15 @@ pub fn decode(encoded: &str) -> Result<Jit> {
     })
 }
 
+/// The files of a just-in-time configuration, as GitHub's runner puts them beside itself (`.runner`, `.credentials`).
+pub fn files(encoded: &str) -> Result<Vec<(String, Vec<u8>)>> {
+    use base64::Engine;
+    b64_json(encoded)?.as_object().into_iter().flatten().map(|(k, v)| {
+        if !k.starts_with('.') || k.contains(['/', '\\']) { return Err(format!("runner configuration: {k} is no file of a runner's")) }
+        base64::engine::general_purpose::STANDARD.decode(v.as_str().unwrap_or_default()).map(|b| (k.clone(), b)).map_err(|e| format!("runner configuration: {k}: {e}"))
+    }).collect()
+}
+
 /// `relative` against `base` as .NET's `new Uri(base, relative)`: after the base's last `/` (a base without a trailing
 /// slash loses its last segment, as the runner's does).
 pub fn join(base: &str, relative: &str) -> String {
@@ -95,7 +104,7 @@ pub fn assertion(jit: &Jit, now_secs: u64) -> String {
     format!("{unsigned}.{}", crate::crypto::b64url(&sig))
 }
 
-fn form(pairs: &[(&str, &str)]) -> String {
+pub(crate) fn form(pairs: &[(&str, &str)]) -> String {
     let enc = |s: &str| s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect::<String>();
     pairs.iter().map(|(k, v)| format!("{}={}", enc(k), enc(v))).collect::<Vec<_>>().join("&")
 }
@@ -232,9 +241,9 @@ pub fn job_connection(job: &Value) -> Option<(String, String)> {
 pub async fn complete(http: &dyn Http, req: &JobRequest, job: &Value, outputs: &[(&str, &str)], failure: Option<&str>) -> Result<()> {
     if let Some(why) = failure {
         let said = json!([{ "level": "failure", "title": "SuperCI could not route this job", "message": why }]);
-        if send_complete(http, "the route job", req, job, outputs, false, Some(said)).await.is_ok() { return Ok(()) }
+        if send_complete(http, "the route job", req, job, outputs, "failed", Some(said)).await.is_ok() { return Ok(()) }
     }
-    send_complete(http, "the route job", req, job, outputs, failure.is_none(), None).await
+    send_complete(http, "the route job", req, job, outputs, if failure.is_none() { "succeeded" } else { "failed" }, None).await
 }
 
 /// Ends the job as failed before any of its steps: `why` is shown on the run's page, at a line of a file of the
@@ -242,16 +251,19 @@ pub async fn complete(http: &dyn Http, req: &JobRequest, job: &Value, outputs: &
 pub async fn fail(http: &dyn Http, req: &JobRequest, job: &Value, title: &str, why: &str, file: Option<(&str, usize)>) -> Result<()> {
     let mut said = json!({ "level": "failure", "title": title, "message": why });
     if let Some((path, line)) = file { for (k, v) in [("path", json!(path)), ("startLine", json!(line)), ("endLine", json!(line))] { said[k] = v } }
-    if send_complete(http, "the job", req, job, &[], false, Some(json!([said]))).await.is_ok() { return Ok(()) }
-    send_complete(http, "the job", req, job, &[], false, None).await
+    if send_complete(http, "the job", req, job, &[], "failed", Some(json!([said]))).await.is_ok() { return Ok(()) }
+    send_complete(http, "the job", req, job, &[], "failed", None).await
 }
 
-async fn send_complete(http: &dyn Http, what: &str, req: &JobRequest, job: &Value, outputs: &[(&str, &str)], succeeded: bool, annotations: Option<Value>) -> Result<()> {
+/// Ends the job as cancelled, before any of its steps.
+pub async fn cancel(http: &dyn Http, req: &JobRequest, job: &Value) -> Result<()> { send_complete(http, "the job", req, job, &[], "canceled", None).await }
+
+async fn send_complete(http: &dyn Http, what: &str, req: &JobRequest, job: &Value, outputs: &[(&str, &str)], conclusion: &str, annotations: Option<Value>) -> Result<()> {
     let plan = job["plan"]["planId"].as_str().ok_or("job message: no plan id")?;
     let id = job["jobId"].as_str().ok_or("job message: no job id")?;
     let (url, token) = job_connection(job).ok_or("job message: no SystemVssConnection")?;
     let outs: serde_json::Map<String, Value> = outputs.iter().map(|(k, v)| (k.to_string(), json!({ "value": v, "isSecret": false }))).collect();
-    let mut body = json!({ "planId": plan, "jobId": id, "conclusion": if succeeded { "succeeded" } else { "failed" }, "outputs": outs, "stepResults": [] });
+    let mut body = json!({ "planId": plan, "jobId": id, "conclusion": conclusion, "outputs": outs, "stepResults": [] });
     if let Some(b) = &req.billing_owner_id { body["billingOwnerId"] = json!(b) }
     if let Some(a) = annotations { body["annotations"] = a }
     let r = send_json(http, "POST", &join(&url, "completejob"), &token, Some(&body)).await?;

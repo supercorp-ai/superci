@@ -1,0 +1,268 @@
+//! An image made: its file's lines, one after the other, on this machine, as the user jobs run as. Not in a container:
+//! what a line does to the machine is the image. Each line that ended well is written down in the image and kept by
+//! whoever asked for it (a copy of the disk, on a person's own computer), so the next try begins after it.
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use superci_core::dockerfile::{self, Does, Line, What};
+use superci_core::git::{Entry, Kind};
+
+use crate::image::{Image, Made, Ran};
+use crate::machine::{self, User};
+
+/// One folder of what an image is made of, as the machine that makes it is told of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Folder {
+    pub name: String,
+    pub commit: String,
+    /// What it makes: a build that stopped goes on only with the same.
+    pub fingerprint: String,
+    pub entries: Vec<Entry>,
+}
+
+/// Whoever has an image made: where its files come from, and who hears how it goes.
+pub trait Place {
+    /// What a file of the folder holds, by its hash.
+    fn file(&self, id: &str) -> Result<Box<dyn Read>, String>;
+    /// An Xcode of the Mac the image is made on, as a tar of what is in the app.
+    fn xcode(&self, version: &str) -> Result<Box<dyn Read>, String> { Err(format!("Xcode {version} is copied from a Mac, and this is none")) }
+    /// A line begins: the which of how many, and how it reads.
+    fn begins(&self, line: usize, of: usize, said: &str);
+    fn output(&self, text: &str);
+    /// A line ended well, and is written down in the image.
+    fn done(&self, line: usize) -> Result<(), String> { let _ = line; Ok(()) }
+    /// Whether to go no further (the job was cancelled, or this took too long).
+    fn stopped(&self) -> bool { false }
+}
+
+/// Why an image could not be made, at which line of its file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Broken { pub at: usize, pub why: String }
+
+/// The most kept of what a line said, to find its error in.
+const TAIL: usize = 32 << 10;
+
+/// Does the lines of `folder` that are not done yet. `kept`: where the image says what it is (`image::FILE`).
+pub fn make(folder: &Folder, place: &dyn Place, user: &User, kept: &Path) -> Result<(), Broken> {
+    let broken = |at: usize| move |why: String| Broken { at, why };
+    let own = folder.entries.iter().find(|e| e.path == "Dockerfile").ok_or_else(|| broken(1)("it has no Dockerfile".into()))?;
+    let mut text = String::new();
+    place.file(&own.id).map_err(broken(1))?.read_to_string(&mut text).map_err(|e| broken(1)(e.to_string()))?;
+    let file = dockerfile::read(&text).map_err(|w| Broken { at: w.at, why: w.why })?;
+    let mut image = Image::read(kept);
+    if image.parts.last().is_none_or(|p| p.fingerprint != folder.fingerprint) {
+        let from = text.lines().nth(file.from_at - 1).unwrap_or_default().split_whitespace().nth(1).unwrap_or_default().to_string();
+        image.parts.push(Made { name: folder.name.clone(), commit: folder.commit.clone(), fingerprint: folder.fingerprint.clone(), from, lines: vec![] });
+        // (A folder that sets nothing on what it is made on: `WORKDIR` goes on from there, as in Docker.)
+        image.write(kept).map_err(|e| broken(file.from_at)(format!("{}: {e}", kept.display())))?;
+    }
+    let ran = image.parts.last().map_or(0, |p| p.lines.len());
+    for (n, line) in file.lines.iter().enumerate().skip(ran) {
+        place.begins(n + 1, file.lines.len(), &line.said);
+        let began = Instant::now();
+        one(line, file.escape, folder, place, user, &mut image).map_err(broken(line.at))?;
+        if let Some(p) = image.parts.last_mut() { p.lines.push(Ran { said: line.said.clone(), seconds: began.elapsed().as_secs_f32() }) }
+        image.write(kept).map_err(|e| broken(line.at)(format!("{}: {e}", kept.display())))?;
+        place.done(n + 1).map_err(broken(line.at))?;
+    }
+    Ok(())
+}
+
+fn one(line: &Line, escape: char, folder: &Folder, place: &dyn Place, user: &User, image: &mut Image) -> Result<(), String> {
+    let env = machine::with(machine::environment(user), &image.env);
+    let value = |name: &str| env.iter().find(|(k, _)| crate::image::same(k, name)).map(|(_, v)| v.clone());
+    let dir = image.dir.clone().unwrap_or_else(|| user.home.clone());
+    let at = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+    match &line.does {
+        Does::Env(pairs) => {
+            // (All of one line are known by what was before it, as in Docker.)
+            let set = pairs.iter().map(|(k, v)| dockerfile::expand(v, escape, &value).map(|v| (k, v))).collect::<Result<Vec<_>, _>>()?;
+            for (k, v) in set { image.set(k, v) }
+            Ok(())
+        }
+        Does::Workdir(to) => {
+            let to = dir.join(dockerfile::expand(to, escape, &value)?);
+            crate::copy::folder(&to, user).map_err(|e| at(&to, e))?;
+            image.dir = Some(to);
+            Ok(())
+        }
+        Does::Copy { what, to } => {
+            let to = dockerfile::expand(to, escape, &value)?;
+            let (to, is_folder) = crate::copy::into(&to, &dir);
+            for w in what {
+                if place.stopped() { return Err("stopped".into()) }
+                match w {
+                    What::Text { name, text, expand } => {
+                        let text = if *expand { dockerfile::expand_text(text, escape, &value)? } else { text.clone() };
+                        let to = if is_folder { to.join(name) } else { to.clone() };
+                        crate::copy::put(Kind::File, text.as_bytes(), &to, user).map_err(|e| at(&to, e))?;
+                    }
+                    What::Path(p) => {
+                        let p = dockerfile::expand(p, escape, &value)?;
+                        let found = crate::copy::named(&folder.entries, &p);
+                        if found.is_empty() { return Err(format!("there is no {p} in the image's folder")) }
+                        if !is_folder && found.iter().filter(|(_, under)| under.is_none()).count() > 1 { return Err(format!("{p} is several files: a folder to put them in ends with a slash")) }
+                        for (e, under) in found {
+                            let to = match under { Some(u) => to.join(u), None if is_folder => to.join(e.path.rsplit('/').next().unwrap_or(&e.path)), None => to.clone() };
+                            crate::copy::put(e.kind, place.file(&e.id)?, &to, user).map_err(|e| at(&to, e))?;
+                        }
+                    }
+                    What::Xcode(version) => {
+                        crate::copy::folder(&to, user).map_err(|e| at(&to, e))?;
+                        unpack(place.xcode(version)?, &to, user)?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        Does::Run(script) => run(script, &env, &dir, user, place),
+    }
+}
+
+/// An app's insides, as the system's own `tar` puts them down (its links, rights and attributes as they were).
+fn unpack(mut from: Box<dyn Read>, to: &Path, user: &User) -> Result<(), String> {
+    let mut c = std::process::Command::new("/usr/bin/tar");
+    c.args(["-x", "-p", "-f", "-", "-C"]).arg(to).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null());
+    user.runs(&mut c);
+    let mut child = c.spawn().map_err(|e| format!("tar: {e}"))?;
+    let copied = child.stdin.take().map(|mut i| std::io::copy(&mut from, &mut i));
+    let ended = child.wait().map_err(|e| format!("tar: {e}"))?;
+    if let Some(Err(e)) = copied { return Err(format!("the app came only in part: {e}")) }
+    if ended.success() { Ok(()) } else { Err(format!("tar ended with {ended}")) }
+}
+
+/// The program that reads a script, and how: `bash -e`, as GitHub's own steps; PowerShell on Windows, as there too. A
+/// script that begins with `#!` is run by what it names.
+fn shell(script: &str, at: &Path) -> (std::process::Command, String) {
+    if cfg!(windows) {
+        let shell = if std::process::Command::new("pwsh").arg("-Version").output().is_ok() { "pwsh" } else { "powershell" };
+        let mut c = std::process::Command::new(shell);
+        c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &format!(". '{}'", at.display())]);
+        return (c, format!("$ErrorActionPreference = 'stop'\r\n{script}\r\nif ((Test-Path -LiteralPath variable:\\LASTEXITCODE)) {{ exit $LASTEXITCODE }}\r\n"))
+    }
+    if script.starts_with("#!") { return (std::process::Command::new(at), script.into()) }
+    let mut c = std::process::Command::new("/bin/bash");
+    c.arg("-e").arg(at);
+    (c, script.into())
+}
+
+fn run(script: &str, env: &BTreeMap<String, String>, dir: &Path, user: &User, place: &dyn Place) -> Result<(), String> {
+    let at = temp(if cfg!(windows) { "ps1" } else { "sh" });
+    let (mut c, text) = shell(script, &at);
+    crate::copy::put(Kind::Program, text.as_bytes(), &at, user).map_err(|e| format!("{}: {e}", at.display()))?;
+    let ended = watch(&mut c, env, dir, user, place);
+    let _ = std::fs::remove_file(&at);
+    let (code, tail) = ended?;
+    match code {
+        Some(0) => Ok(()),
+        // (Windows' word for "done, once the machine starts again": GitHub's runners cannot do that in a job either.)
+        Some(3010) if cfg!(windows) => { place.output("It asks for a restart, which a job's machine does not have: gone on without.\n"); Ok(()) }
+        code => {
+            let how = code.map_or_else(|| "was ended".to_string(), |c| format!("ended with code {c}"));
+            let hint = if tail.contains("Cannot connect to the Docker daemon") { ". Docker does not run while an image is made: a job pulls its Docker images itself, and SuperCI keeps them for the next" } else { "" };
+            Err(match error(&tail) { Some(e) => format!("{e} (it {how}){hint}"), None => format!("it {how}, and said nothing{hint}") })
+        }
+    }
+}
+
+fn temp(end: &str) -> PathBuf {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    std::env::temp_dir().join(format!("superci-line-{}-{}.{end}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+}
+
+/// Runs a program to its end, passing on what it says; how it ended, and the last of what it said. What it leaves
+/// running is ended: an image holds files, not programs.
+fn watch(c: &mut std::process::Command, env: &BTreeMap<String, String>, dir: &Path, user: &User, place: &dyn Place) -> Result<(Option<i32>, String), String> {
+    let (mut said, says) = std::io::pipe().map_err(|e| e.to_string())?;
+    c.env_clear().envs(env).current_dir(dir).stdin(std::process::Stdio::null()).stdout(says.try_clone().map_err(|e| e.to_string())?).stderr(says);
+    user.runs(c);
+    let mut child = c.spawn().map_err(|e| format!("{}: {e}", c.get_program().to_string_lossy()))?;
+    // (This side's ends of the pipe go with the command, so the reading ends when the program's do.)
+    *c = std::process::Command::new("");
+    let (send, hear) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut b = vec![0; 16 << 10];
+        while let Ok(n) = said.read(&mut b) { if n == 0 || send.send(b[..n].to_vec()).is_err() { break } }
+    });
+    let mut tail: Vec<u8> = vec![];
+    let mut hears = |wait: Duration| match hear.recv_timeout(wait) {
+        Ok(b) => {
+            place.output(&String::from_utf8_lossy(&b));
+            tail.extend(&b);
+            if tail.len() > 2 * TAIL { tail.drain(..tail.len() - TAIL); }
+            true
+        }
+        Err(e) => { if e == std::sync::mpsc::RecvTimeoutError::Disconnected { std::thread::sleep(wait) } false }
+    };
+    let ended = loop {
+        hears(Duration::from_millis(50));
+        if place.stopped() { end(&mut child); let _ = child.wait(); return Err("stopped".into()) }
+        if let Some(e) = child.try_wait().map_err(|e| e.to_string())? { break e }
+    };
+    end(&mut child);
+    // (What it said last; a program that got away with the pipe is not waited for.)
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until && hears(Duration::from_millis(20)) {}
+    Ok((ended.code(), String::from_utf8_lossy(&tail).into_owned()))
+}
+
+/// Ends a line's program and all it started.
+fn end(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
+    #[cfg(target_os = "linux")]
+    if REAPER.load(std::sync::atomic::Ordering::Relaxed) { orphans() }
+    #[cfg(windows)]
+    { let _ = std::process::Command::new("taskkill").args(["/F", "/T", "/PID", &child.id().to_string()]).output(); }
+    #[cfg(not(any(unix, windows)))]
+    let _ = child;
+}
+
+/// Whether programs whose parent ended are given to this one (see `reaper`).
+#[cfg(target_os = "linux")]
+static REAPER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Has what a line leaves behind, in a session of its own too, come to this program: so it is found and ended.
+pub fn reaper() {
+    #[cfg(target_os = "linux")]
+    REAPER.store(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } == 0, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(target_os = "linux")]
+fn orphans() {
+    let me = std::process::id().to_string();
+    // (Those ended may have had others: until there are none, or a second is over.)
+    for _ in 0..50 {
+        let mine: Vec<i32> = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|d| {
+            let pid = d.file_name().to_str()?.parse::<i32>().ok()?;
+            let stat = std::fs::read_to_string(d.path().join("stat")).ok()?;
+            let mut after = stat.rsplit_once(") ")?.1.split(' ');
+            (after.next() != Some("Z") && after.next() == Some(&me)).then_some(pid)
+        }).collect();
+        if mine.is_empty() { return }
+        for pid in mine { unsafe { libc::kill(pid, libc::SIGKILL); libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG); } }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// The error in what a line said: its last line that says it is one, else its last.
+fn error(tail: &str) -> Option<String> {
+    let plain = colourless(tail);
+    let lines: Vec<&str> = plain.split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty()).collect();
+    let says = |l: &&&str| { let l = l.to_ascii_lowercase(); ["error", "fatal", "e: ", "failed", "not found", "no such", "denied"].iter().any(|w| l.contains(w)) };
+    let found = lines.iter().rev().take(40).find(|l| l.to_ascii_lowercase().starts_with("error") || l.starts_with("E: ") || l.starts_with("fatal")).or_else(|| lines.iter().rev().take(40).find(says)).or(lines.last())?;
+    Some(if found.chars().count() > 300 { format!("{}…", found.chars().take(300).collect::<String>()) } else { found.to_string() })
+}
+
+/// A text without a terminal's colours.
+fn colourless(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' { out.push(c); continue }
+        if chars.next() == Some('[') { for c in chars.by_ref() { if ('@'..='~').contains(&c) { break } } }
+    }
+    out
+}

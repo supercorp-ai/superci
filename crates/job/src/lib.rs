@@ -1,0 +1,21 @@
+//! A job in an image of its own, on the machine that does it. GitHub's runner is two programs, a listener that takes
+//! the job and a worker that does it; for such a job SuperCI is the listener (see `superci_core::listener`), so the
+//! image can be made between the two:
+//!
+//! 1. the job is taken, and asked of its control plane (`take`);
+//! 2. its image's file is read and the image is there, or its lines are run (`lines`, `copy`);
+//! 3. GitHub's worker is given the job over its pipe (`worker`), kept alive and told of a cancel (`keep`).
+//!
+//! On a person's own computer superci-host does the first in the job's own process, has the lines run in a VM that no
+//! job runs in, and hands the taken job to a VM started from what they made. In a cloud all of it is on the job's one
+//! machine.
+pub mod copy;
+pub mod image;
+pub mod keep;
+pub mod lines;
+pub mod machine;
+pub mod net;
+pub mod serve;
+pub mod take;
+pub mod vm;
+pub mod worker;

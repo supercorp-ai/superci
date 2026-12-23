@@ -1,0 +1,132 @@
+//! What a VM on a person's own computer is asked to do for a job with an image, and what it says of it: served by the
+//! job's own process on that computer, reached from the VM at the metadata address (`vm` is the other side). Only who
+//! was given the address's own word is answered: a VM's script has it, and nothing else on the computer does.
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::keep::Keep;
+use crate::lines::{Broken, Folder};
+
+/// What a VM is started for.
+pub enum Work {
+    /// An image's lines, from folders whose files are kept under their hashes.
+    Make { folders: Vec<Folder>, files: PathBuf },
+    /// A taken job: its message, and its runner's configuration. Given once.
+    Do { job: Value, jit: String },
+}
+
+/// What a VM says as it goes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Said {
+    /// It has what it was started for.
+    Began,
+    Line { folder: usize, line: usize, of: usize, said: String },
+    Output(String),
+    /// A line ended well, and all it wrote is on the disk: answered once a copy of the disk is kept.
+    Done { folder: usize, line: usize },
+    Made,
+    Broken { folder: usize, broken: Broken },
+    /// The job's worker ended so.
+    Ended(i32),
+}
+
+type Xcode = dyn Fn(&str) -> Result<Box<dyn Read + Send>, String> + Send + Sync;
+
+struct Room { word: String, work: Mutex<Option<Work>>, files: Option<PathBuf>, keep: Keep, xcode: Box<Xcode>, says: Mutex<Sender<(Said, Sender<Result<(), String>>)>> }
+
+pub struct Served {
+    pub at: SocketAddr,
+    /// What comes after the address (`http://169.254.169.254:84/WORD`).
+    pub word: String,
+    /// What the VM says, each with where its answer goes.
+    pub hears: Receiver<(Said, Sender<Result<(), String>>)>,
+}
+
+/// Serves a VM. `keep`: what is known of the job (a cancel is passed on); `xcode`: this Mac's Xcodes, each as a tar of
+/// what is in the app.
+pub fn serve(work: Work, keep: Keep, xcode: Box<Xcode>) -> std::io::Result<Served> {
+    let l = TcpListener::bind("127.0.0.1:0")?;
+    let at = l.local_addr()?;
+    let word = superci_core::crypto::random_token(24);
+    let files = match &work { Work::Make { files, .. } => Some(files.clone()), Work::Do { .. } => None };
+    let (says, hears) = channel();
+    let room = Arc::new(Room { word: word.clone(), work: Mutex::new(Some(work)), files, keep, xcode, says: Mutex::new(says) });
+    std::thread::spawn(move || l.incoming().flatten().for_each(|c| {
+        let room = room.clone();
+        std::thread::spawn(move || { let _ = room.answer(c); });
+    }));
+    Ok(Served { at, word, hears })
+}
+
+fn reply(c: &mut TcpStream, status: u16, body: &[u8]) -> std::io::Result<()> {
+    write!(c, "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len())?;
+    c.write_all(body)
+}
+
+/// As it comes, its length not known before: in pieces, so one cut short is known for that.
+fn stream(c: &mut TcpStream, mut from: Box<dyn Read + Send>) -> std::io::Result<()> {
+    c.write_all(b"HTTP/1.1 200 X\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n")?;
+    let mut b = vec![0; 256 << 10];
+    loop {
+        let n = from.read(&mut b)?;
+        write!(c, "{n:x}\r\n")?;
+        c.write_all(&b[..n])?;
+        c.write_all(b"\r\n")?;
+        if n == 0 { return Ok(()) }
+    }
+}
+
+impl Room {
+    fn answer(&self, mut c: TcpStream) -> std::io::Result<()> {
+        c.set_read_timeout(Some(Duration::from_secs(60)))?;
+        let mut r = BufReader::new(c.try_clone()?);
+        let mut line = String::new();
+        r.read_line(&mut line)?;
+        let (method, path) = { let mut w = line.split_whitespace(); (w.next().unwrap_or_default().to_string(), w.next().unwrap_or_default().to_string()) };
+        let mut length = 0u64;
+        loop {
+            let mut h = String::new();
+            if r.read_line(&mut h)? == 0 || h.trim().is_empty() { break }
+            if let Some((k, v)) = h.split_once(':') { if k.trim().eq_ignore_ascii_case("content-length") { length = v.trim().parse().unwrap_or(0) } }
+        }
+        let mut body = vec![];
+        r.take(length.min(4 << 20)).read_to_end(&mut body)?;
+        // (Compared in the same time whatever it is.)
+        let (word, what) = path.trim_start_matches('/').split_once('/').unwrap_or_default();
+        if word.len() != self.word.len() || word.bytes().zip(self.word.bytes()).fold(0, |a, (x, y)| a | (x ^ y)) != 0 { return reply(&mut c, 404, b"") }
+        match (method.as_str(), what) {
+            ("GET", "work") => {
+                let work = self.work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                match work {
+                    Some(Work::Make { folders, .. }) => reply(&mut c, 200, json!({ "make": folders }).to_string().as_bytes()),
+                    Some(Work::Do { job, jit }) => reply(&mut c, 200, json!({ "do": { "job": job, "jit": jit } }).to_string().as_bytes()),
+                    None => reply(&mut c, 410, b"it was given already"),
+                }
+            }
+            ("GET", w) if w.starts_with("file/") => match self.files.as_ref().filter(|_| superci_core::git::is_id(&w[5..])).map(|d| std::fs::File::open(d.join(&w[5..]))) {
+                Some(Ok(mut f)) => {
+                    write!(c, "HTTP/1.1 200 X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", f.metadata()?.len())?;
+                    std::io::copy(&mut f, &mut c).map(|_| ())
+                }
+                _ => reply(&mut c, 404, b"no such file"),
+            },
+            ("GET", w) if w.starts_with("xcode/") => match (self.xcode)(&w[6..]) { Ok(from) => stream(&mut c, from), Err(e) => reply(&mut c, 404, e.as_bytes()) },
+            // (Asked again and again while the job is there: answered when it is cancelled, or after a while.)
+            ("GET", "word") => reply(&mut c, 200, json!({ "cancelled": self.keep.cancelled_within(Duration::from_secs(25)).map(|d| d.as_secs()) }).to_string().as_bytes()),
+            ("POST", "said") => {
+                let Ok(said) = serde_json::from_slice::<Said>(&body) else { return reply(&mut c, 400, b"not understood") };
+                let (answer, answered) = channel();
+                let sent = self.says.lock().unwrap_or_else(std::sync::PoisonError::into_inner).send((said, answer));
+                match sent.ok().and_then(|()| answered.recv().ok()) { Some(Ok(())) => reply(&mut c, 200, b""), Some(Err(e)) => reply(&mut c, 409, e.as_bytes()), None => reply(&mut c, 410, b"nobody listens any more") }
+            }
+            _ => reply(&mut c, 404, b""),
+        }
+    }
+}

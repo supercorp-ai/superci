@@ -1,0 +1,68 @@
+//! What an image says of itself, in a file in it: its `ENV` lines (a machine has no other place for them than the
+//! programs started on it), the folder its next line runs in, and what was done to make it, for the job's log. Written
+//! after each line, so a build that stopped goes on from the line after the last good one.
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const FILE: &str = if cfg!(windows) { r"C:\ProgramData\SuperCI\image.json" } else if cfg!(target_os = "macos") { "/var/db/superci/image.json" } else { "/var/lib/superci/image.json" };
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Image {
+    /// Each `ENV`, in the order first set.
+    #[serde(default)]
+    pub env: Vec<(String, String)>,
+    /// `WORKDIR`; none: the user's own folder.
+    #[serde(default)]
+    pub dir: Option<PathBuf>,
+    /// What it is made of, the lowest first.
+    #[serde(default)]
+    pub parts: Vec<Made>,
+}
+
+/// A folder of what an image is made of, and how far it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Made {
+    pub name: String,
+    pub commit: String,
+    pub fingerprint: String,
+    pub from: String,
+    pub lines: Vec<Ran>,
+}
+
+/// A line that was done, and in how many seconds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Ran { pub said: String, pub seconds: f32 }
+
+impl Image {
+    /// The image this machine started from (nothing kept: one of SuperCI's own).
+    pub fn read(file: &Path) -> Image { std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default() }
+
+    /// Written whole or not at all: a machine that stops meanwhile has the one before.
+    pub fn write(&self, file: &Path) -> std::io::Result<()> {
+        if let Some(d) = file.parent() { std::fs::create_dir_all(d)? }
+        let new = file.with_extension("new");
+        let mut f = std::fs::File::create(&new)?;
+        std::io::Write::write_all(&mut f, serde_json::to_string(self).expect("plain JSON").as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&new, file)
+    }
+
+    pub fn set(&mut self, name: &str, value: String) {
+        match self.env.iter_mut().find(|(n, _)| same(n, name)) { Some((_, v)) => *v = value, None => self.env.push((name.into(), value)) }
+    }
+
+    /// What was done to make it, as the job's "Set up job" shows it (GitHub's runner reads such groups of lines from
+    /// a file beside it).
+    pub fn setup_info(&self) -> serde_json::Value {
+        let detail = |p: &Made| std::iter::once(format!("FROM {}", p.from)).chain(p.lines.iter().map(|l| format!("{}  ({})", l.said, took(l.seconds)))).enumerate().map(|(n, l)| format!("{:>3}  {l}", n + 1)).collect::<Vec<_>>().join("\n");
+        self.parts.iter().map(|p| serde_json::json!({ "group": format!("SuperCI image {} ({})", p.name, &p.commit[..p.commit.len().min(7)]), "detail": detail(p) })).collect()
+    }
+}
+
+/// Whether two names are of one variable: Windows has them in any case.
+pub fn same(a: &str, b: &str) -> bool { if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b } }
+
+/// A time as a person says it.
+pub fn took(seconds: f32) -> String {
+    match seconds { s if s < 10.0 => format!("{s:.1} s"), s if s < 60.0 => format!("{s:.0} s"), s => format!("{} min {} s", s as u32 / 60, s as u32 % 60) }
+}

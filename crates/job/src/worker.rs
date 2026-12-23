@@ -1,0 +1,120 @@
+//! GitHub's worker, given its job as GitHub's listener gives it: the program `Runner.Worker` of the runner's folder,
+//! started with the names of two pipes, and on the first a number (what this is), a length and a text in UTF-16
+//! (actions/runner: `ProcessChannel.cs`, `StreamString.cs`).
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+const JOB: i32 = 1;
+const CANCEL: i32 = 2;
+const MACHINE_ENDS: i32 = 4;
+
+/// What the worker ends with when it did the job, whatever came of that (succeeded, with issues, failed, cancelled,
+/// skipped, abandoned); anything else: it broke down, and nobody told GitHub.
+pub const DID: std::ops::RangeInclusive<i32> = 100..=105;
+
+pub struct Worker { child: std::process::Child, to: std::io::PipeWriter, _from: std::io::PipeReader }
+
+/// Whoever knows whether the job goes on.
+pub trait Boss {
+    /// By when it must have ended, once it was cancelled.
+    fn cancelled(&self) -> Option<Instant>;
+    /// Whether the machine is going away.
+    fn leaving(&self) -> bool { false }
+}
+
+/// The settings beside the runner (`.env`), which its listener puts in its own environment and so in its worker's.
+fn settings(text: &str) -> impl Iterator<Item = (&str, &str)> { text.lines().filter_map(|l| l.split_once('=').filter(|(k, _)| !k.is_empty())) }
+
+impl Worker {
+    /// Started in the runner's folder, as who runs this, with this program's environment and `more` over it.
+    /// `encoded`: the runner's just-in-time configuration, whose files it finds beside it as it would after GitHub's
+    /// own listener. `info`: what "Set up job" shows of the image.
+    pub fn start(runner: &Path, job: &Value, encoded: &str, more: &[(String, String)], info: &Value) -> Result<Worker, String> {
+        let at = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
+        for (name, what) in superci_core::route::files(encoded)? {
+            let p = runner.join(name);
+            private(&p, &what).map_err(|e| at(&p, e))?;
+        }
+        if info.as_array().is_some_and(|i| !i.is_empty()) {
+            let p = runner.join(".setup_info");
+            // (The image's own groups stay: GitHub's say which image it is.)
+            let mut all: Vec<Value> = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()).unwrap_or_default();
+            all.extend(info.as_array().into_iter().flatten().cloned());
+            let _ = std::fs::write(&p, Value::from(all).to_string());
+        }
+        let mut env: BTreeMap<String, String> = std::env::vars().collect();
+        let text = std::fs::read_to_string(runner.join(".env")).unwrap_or_default();
+        env = crate::machine::with(env, &settings(&text).map(|(k, v)| (k.into(), v.into())).collect::<Vec<_>>());
+        env = crate::machine::with(env, more);
+        let program = runner.join("bin").join(if cfg!(windows) { "Runner.Worker.exe" } else { "Runner.Worker" });
+        let ((its_in, to), (from, its_out)) = (std::io::pipe().map_err(|e| e.to_string())?, std::io::pipe().map_err(|e| e.to_string())?);
+        let mut c = std::process::Command::new(&program);
+        c.arg("spawnclient").args(names(&its_in, &its_out)?).current_dir(runner).env_clear().envs(&env).stdin(std::process::Stdio::null());
+        inherit(&mut c, &its_in, &its_out);
+        let child = c.spawn().map_err(|e| at(&program, e))?;
+        drop((its_in, its_out));
+        let mut w = Worker { child, to, _from: from };
+        w.tell(JOB, &job.to_string()).map_err(|e| format!("GitHub's worker did not take the job: {e}"))?;
+        Ok(w)
+    }
+
+    fn tell(&mut self, what: i32, text: &str) -> std::io::Result<()> {
+        let text: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        self.to.write_all(&[&what.to_le_bytes()[..], &(text.len() as i32).to_le_bytes(), &text].concat())
+    }
+
+    /// Waits for the job's end, passing on a cancel; what the worker ended with. One that does not end in the time a
+    /// cancelled job has is ended.
+    pub fn finish(mut self, boss: &dyn Boss) -> i32 {
+        let (mut cancelled, mut leaving) = (None, false);
+        loop {
+            match self.child.try_wait() { Ok(Some(e)) => return e.code().unwrap_or(-1), Ok(None) => {} Err(_) => return -1 }
+            if cancelled.is_none() { if let Some(by) = boss.cancelled() { cancelled = Some(by); let _ = self.tell(CANCEL, ""); } }
+            if !leaving && boss.leaving() { leaving = true; let _ = self.tell(MACHINE_ENDS, ""); }
+            if cancelled.is_some_and(|by| Instant::now() > by) { let _ = self.child.kill(); }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+}
+
+/// Writes a file that is its owner's alone.
+fn private(at: &Path, what: &[u8]) -> std::io::Result<()> {
+    let _ = std::fs::remove_file(at);
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+    o.open(at)?.write_all(what)
+}
+
+/// The two pipes' names, as .NET's own pipes are named to a program: the number of each end.
+#[cfg(unix)]
+fn names(a: &std::io::PipeReader, b: &std::io::PipeWriter) -> Result<[String; 2], String> {
+    use std::os::fd::AsRawFd;
+    Ok([a.as_raw_fd().to_string(), b.as_raw_fd().to_string()])
+}
+#[cfg(windows)]
+fn names(a: &std::io::PipeReader, b: &std::io::PipeWriter) -> Result<[String; 2], String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    let of = |h: std::os::windows::io::RawHandle| {
+        if unsafe { SetHandleInformation(h as _, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 { return Err(std::io::Error::last_os_error().to_string()) }
+        Ok((h as usize).to_string())
+    };
+    Ok([of(a.as_raw_handle())?, of(b.as_raw_handle())?])
+}
+
+/// Leaves the two ends open in the program started (a pipe's are closed there otherwise).
+fn inherit(c: &mut std::process::Command, a: &std::io::PipeReader, b: &std::io::PipeWriter) {
+    #[cfg(unix)]
+    {
+        use std::os::{fd::AsRawFd, unix::process::CommandExt};
+        let ends = [a.as_raw_fd(), b.as_raw_fd()];
+        unsafe { c.pre_exec(move || { for e in ends { if libc::fcntl(e, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()) } } Ok(()) }); }
+    }
+    #[cfg(windows)]
+    let _ = (c, a, b);
+}

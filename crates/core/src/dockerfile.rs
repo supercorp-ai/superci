@@ -7,7 +7,7 @@ use crate::job_image::{self, Named, Ready, Shared};
 
 /// A file, read: what it is made on, then its lines in order.
 #[derive(Clone, Debug, PartialEq)]
-pub struct File { pub from: Base, pub from_at: usize, pub lines: Vec<Line> }
+pub struct File { pub from: Base, pub from_at: usize, pub lines: Vec<Line>, /** What carries a line on, and takes a mark for itself (`\`, or what `# escape=` says). */ pub escape: char }
 
 /// What an image is made on.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,7 +80,7 @@ pub fn read(file: &str) -> Result<File, Wrong> {
         lines.push(Line { at: s.at, said: one_line(&format!("{} {}", s.word, s.rest)), does });
     }
     let Some((from, from_at)) = from else { return Err(Wrong { at: 1, why: "There is no FROM: say what the image is made on (FROM superci/xcode-27)".into() }) };
-    Ok(File { from, from_at, lines })
+    Ok(File { from, from_at, lines, escape })
 }
 
 /// What an instruction Docker has, or none has, is told.

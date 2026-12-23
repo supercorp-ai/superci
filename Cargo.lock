@@ -2535,6 +2535,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "superci-job"
+version = "0.28.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2",
+ "superci-core 0.28.0",
+ "ureq",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "superci-layers"
 version = "0.28.0"
 dependencies = [
