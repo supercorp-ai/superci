@@ -258,3 +258,19 @@ fn a_control_plane_too_old_for_a_providers_key_is_updated_first() {
     assert!(status == 503 && said.contains("did not answer yet"), "{status} {}", words(&said));
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Two tabs opened at once each show the provider their own address names, not the one asked for last.
+#[test]
+fn two_pages_asked_for_at_once_each_show_their_own() {
+    let (_served, home) = alone();
+    let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0"), ("SUPERCI_PAUSE_MS", "1")]);
+    std::thread::scope(|all| {
+        for (word, says) in [("daytona", "https://app.daytona.io/dashboard/keys"), ("e2b", "https://console.e2b.dev/?tab=keys"), ("freestyle", "https://dash.freestyle.sh")] {
+            let link = &link;
+            all.spawn(move || for _ in 0..8 {
+                let page = part(link, &format!("/?p=provider&id={word}&fragment=1")).1;
+                assert!(page.contains(says) && page.contains(&format!(r#"name="provider" value="{word}""#)), "{word}: {}", words(&page));
+            });
+        }
+    });
+}

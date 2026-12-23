@@ -22,12 +22,16 @@ pub struct Machine { pub id: String, pub name: Option<String> }
 /// signed tokens instead: not one of these.)
 pub const KEYED: [Sandboxes; 3] = [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle];
 
-/// The template E2B's machines start from, made once in the team's account (`e2b_template`).
-pub const E2B_TEMPLATE: &str = "superci-runner";
+/// The templates E2B's machines start from, made once in the team's account (`e2b_templates`), as Daytona's below: one
+/// a size, as a template's size is its machines'. (E2B's resizable templates are a private beta, 2026-12-23: a team
+/// without it is refused them.)
+const E2B: &[(&str, u32, u32, u32)] = &[("superci-runner-2cpu", 2, 4, 10), ("superci-runner-4cpu", 4, 8, 10), ("superci-runner-8cpu", 8, 8, 10)];
 /// How long a machine may take to run before it is given up (seconds, asked once each).
 const STARTS_WITHIN: u32 = 60;
 /// Daytona's own Linux VMs (their size is the snapshot's), least first: CPUs, GiB of memory, GiB of disk.
 const DAYTONA: &[(&str, u32, u32, u32)] = &[("daytona-vm-medium", 2, 4, 8), ("daytona-vm-large", 4, 8, 10)];
+/// Its containers of the same sizes, at the same price: what an account without its VMs has (a new one, 2026-12-23).
+const DAYTONA_CONTAINERS: &[(&str, u32, u32, u32)] = &[("daytona-medium", 2, 4, 8), ("daytona-large", 4, 8, 10)];
 /// Freestyle's own Ubuntu 24.04 machines, as Daytona's.
 const FREESTYLE: &[(&str, u32, u32, u32)] = &[("freestyle/ubuntu-sm", 2, 4, 16), ("freestyle/ubuntu", 4, 8, 32), ("freestyle/ubuntu-lg", 8, 16, 64), ("freestyle/ubuntu-xl", 16, 32, 128), ("freestyle/ubuntu-2xl", 32, 64, 128)];
 
@@ -41,6 +45,8 @@ fn least(of: &[(&'static str, u32, u32, u32)], a: &Ask) -> Result<&'static str> 
 /// configuration, as a user with sudo. It is written to a file only its user reads, which it deletes as it starts.
 /// A failing runner says why and fails its job before any step; a queue with rules' asks first whether the job it was
 /// given may run there (as on every other machine: see `aws::check_hook`). GitLab's jobs run in none.
+/// A container sees its host's CPUs, not its own share: its job is kept on as many of them as it has, so what counts
+/// them (`nproc`) says the machine's.
 pub fn start_script(of: Sandboxes, work: &Work, size: Size) -> Result<String> {
     let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
     let (jit, hook) = match work {
@@ -54,6 +60,8 @@ pub fn start_script(of: Sandboxes, work: &Work, size: Size) -> Result<String> {
         Some(h) => (format!("echo {h} | base64 -d | $sudo tee /opt/superci-hook.sh >/dev/null\n$sudo chmod 755 /opt/superci-hook.sh\n"), "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/superci-hook.sh "),
         None => (String::new(), ""),
     };
+    // (Daytona's machines come without Docker, and nothing there would start its daemon.)
+    let docker = if of == Sandboxes::Daytona { DOCKER } else { "" };
     let info = b64(&format!("root=/home/runner\nmachine='{}, {} CPU, {} GB'\n{}", of.name(), size.cpu, size.ram_gb, crate::github::SETUP_INFO));
     Ok(format!(r#"#!/bin/bash
 rm -f "$0"
@@ -63,16 +71,27 @@ command -v sudo >/dev/null && command -v curl >/dev/null || {{ $sudo apt-get upd
 [ ! -c /dev/kvm ] || $sudo chmod 666 /dev/kvm || :
 id runner >/dev/null 2>&1 || $sudo useradd -m -s /bin/bash runner
 echo 'runner ALL=(ALL) NOPASSWD:ALL' | $sudo tee /etc/sudoers.d/superci-runner >/dev/null
-! getent group docker >/dev/null || $sudo usermod -aG docker runner
+{docker}! getent group docker >/dev/null || $sudo usermod -aG docker runner
 v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p')
 arch=$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64)
 curl -fsSL "https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-$arch-$v.tar.gz" | $sudo tar -xz -C /home/runner
 $sudo chown -R runner:runner /home/runner
 $sudo /home/runner/bin/installdependencies.sh >/dev/null 2>&1
 {write}echo {info} | base64 -d | sudo -n -u runner bash || :
-exec sudo -n -H -u runner env LANG=C.UTF-8 {with}/home/runner/run.sh --jitconfig {jit}
+on=
+read -r quota period 2>/dev/null </sys/fs/cgroup/cpu.max || quota=max
+[ "$quota" = max ] || {{ n=$(( (quota + period - 1) / period )); [ "$n" -ge "$(nproc)" ] || on="taskset -c $(seq 0 $(( $(nproc) - 1 )) | shuf -n "$n" | paste -sd,)"; }}
+exec $on sudo -n -H -u runner env LANG=C.UTF-8 {with}/home/runner/run.sh --jitconfig {jit}
 "#, jit = quoted(jit)))
 }
+
+/// Docker installed and its daemon started, where a machine has none.
+const DOCKER: &str = r#"command -v dockerd >/dev/null || curl -fsSL https://get.docker.com | $sudo sh >/dev/null 2>&1 || :
+! command -v dockerd >/dev/null || $sudo docker info >/dev/null 2>&1 || {
+$sudo sh -c 'setsid nohup dockerd >/var/log/dockerd.log 2>&1 </dev/null &'
+for i in 1 2 3 4 5 6 7 8 9 10; do $sudo docker info >/dev/null 2>&1 && break; sleep 1; done
+}
+"#;
 
 /// A shell's word for `s`.
 fn quoted(s: &str) -> String { format!("'{}'", s.replace('\'', r"'\''")) }
@@ -123,7 +142,7 @@ impl Sandboxes {
 
     /// The machine it starts for a job of `size`: of a provider with machines of set sizes, the least that has it.
     pub fn sized(self, size: Size) -> Size {
-        let of = match self { Sandboxes::Daytona => DAYTONA, Sandboxes::Freestyle => FREESTYLE, _ => &[] };
+        let of = match self { Sandboxes::Daytona => DAYTONA, Sandboxes::E2b => E2B, Sandboxes::Freestyle => FREESTYLE, Sandboxes::Tensorlake => &[] };
         of.iter().find(|(_, cpu, ram, disk)| *cpu >= size.cpu && *ram >= size.ram_gb && *disk >= size.disk_gb).map_or(size, |(_, cpu, ram, disk)| Size { cpu: *cpu, ram_gb: *ram, disk_gb: *disk, gpu: None })
     }
 
@@ -176,7 +195,7 @@ impl Sandboxes {
         Ok(match self {
             // (Never stopped for being idle, as a job is quiet to Daytona; deleted when stopped, and by its time.)
             Sandboxes::Daytona => (self.at(None), json!({ "name": a.name, "snapshot": least(DAYTONA, a)?, "labels": { "superci": a.name }, "autoStopInterval": 0, "autoDeleteInterval": 0, "ttlMinutes": a.minutes })),
-            Sandboxes::E2b => ("https://api.e2b.app/v2/sandboxes".into(), json!({ "templateID": E2B_TEMPLATE, "timeout": seconds, "cpuCount": a.cpu, "memoryMB": a.ram_gb * 1024, "metadata": { "superci": a.name } })),
+            Sandboxes::E2b => ("https://api.e2b.app/v2/sandboxes".into(), json!({ "templateID": least(E2B, a)?, "timeout": seconds, "metadata": { "superci": a.name } })),
             // (A machine there reaches nothing it is not allowed to: here the internet, as a job's elsewhere.)
             Sandboxes::Freestyle => (self.at(None), json!({ "displayName": a.name, "snapshotId": least(FREESTYLE, a)?, "metadata": { "superci": a.name }, "ttlSeconds": seconds, "idleTimeoutSeconds": -1, "autoDeleteSeconds": 0,
                 "firewall": { "rules": [{ "action": "allow", "source": {}, "destination": { "public": true } }] } })),
@@ -235,7 +254,14 @@ impl Sandboxes {
     /// Starts a job's machine and its runner; its id. A machine whose runner could not be started is deleted.
     pub async fn start(self, http: &dyn Http, key: &str, a: &Ask, timer: &dyn Timer) -> Result<String> {
         let (url, body) = self.made(a).map_err(|e| format!("{}: {e}", self.name()))?;
-        let mut made = self.ask(http, "POST", &url, key, Some(body)).await?;
+        let mut made = match self.ask(http, "POST", &url, key, Some(body.clone())).await {
+            Err(e) if self == Sandboxes::Daytona && e.contains("is not available in region") => {
+                let mut body = body;
+                body["snapshot"] = least(DAYTONA_CONTAINERS, a)?.into();
+                self.ask(http, "POST", &url, key, Some(body)).await?
+            }
+            asked => asked?,
+        };
         let id = self.id(&made)?;
         let started = async {
             let mut asked = 0;
@@ -320,17 +346,21 @@ fn ended(body: &[u8]) -> Result<(i64, String)> {
     code.map(|c| (c, said)).ok_or_else(|| "E2B: the command's end was not said".into())
 }
 
-/// Makes the template E2B's machines start from in the team's account (Ubuntu 24.04 with what the runner's start
-/// needs, sizes up to `cpu` and `ram_gb`): asked once, and again to make it anew. Its build goes on there; the ids to ask
-/// about it with (`e2b_template_ready`).
-pub async fn e2b_template(http: &dyn Http, key: &str, cpu: u32, ram_gb: u32) -> Result<(String, String)> {
+/// Makes the templates E2B's machines start from in the team's account (Ubuntu 24.04 with what the runner's start
+/// needs, one a size): asked once, and again to make them anew. Their builds go on there; each one's ids to ask about it
+/// with (`e2b_template_ready`).
+pub async fn e2b_templates(http: &dyn Http, key: &str) -> Result<Vec<(String, String)>> {
     let e2b = Sandboxes::E2b;
-    let v = e2b.ask(http, "POST", "https://api.e2b.app/v3/templates", key, Some(json!({ "name": E2B_TEMPLATE, "cpuCount": 2, "maxCpuCount": cpu, "memoryMB": 4096, "maxMemoryMB": ram_gb * 1024 }))).await?;
-    let (template, build) = (id_of(&v["templateID"])?, id_of(&v["buildID"])?);
     let install = "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl sudo git jq xz-utils zstd zip unzip wget build-essential pkg-config docker.io docker-buildx";
-    let r = e2b.request("POST", &format!("https://api.e2b.app/v2/templates/{template}/builds/{build}"), key, Some(json!({ "fromImage": "ubuntu:24.04", "steps": [{ "type": "RUN", "args": [install, "root"] }] })));
-    e2b.call(http, r, key).await?;
-    Ok((template, build))
+    let mut made = vec![];
+    for (name, cpu, ram_gb, _) in E2B {
+        let v = e2b.ask(http, "POST", "https://api.e2b.app/v3/templates", key, Some(json!({ "name": name, "cpuCount": cpu, "memoryMB": ram_gb * 1024 }))).await?;
+        let (template, build) = (id_of(&v["templateID"])?, id_of(&v["buildID"])?);
+        let r = e2b.request("POST", &format!("https://api.e2b.app/v2/templates/{template}/builds/{build}"), key, Some(json!({ "fromImage": "ubuntu:24.04", "steps": [{ "type": "RUN", "args": [install, "root"] }] })));
+        e2b.call(http, r, key).await?;
+        made.push((template, build));
+    }
+    Ok(made)
 }
 
 /// Whether the template's build is done: not yet, or why it failed.
@@ -394,7 +424,7 @@ mod tests {
                 assert!(s.made(&Ask { cpu: got.cpu, ram_gb: got.ram_gb, disk_gb: got.disk_gb, ..ask() }).is_ok(), "{} {spec}", s.name());
             }
         }
-        assert_eq!((Sandboxes::Daytona.sized(size(3, 4, 8)), Sandboxes::Freestyle.sized(size(2, 8, 16)), Sandboxes::E2b.sized(size(3, 4, 8))), (size(4, 8, 10), size(4, 8, 32), size(3, 4, 8)));
+        assert_eq!((Sandboxes::Daytona.sized(size(3, 4, 8)), Sandboxes::Freestyle.sized(size(2, 8, 16)), Sandboxes::E2b.sized(size(3, 4, 8))), (size(4, 8, 10), size(4, 8, 32), size(4, 8, 10)));
         assert_eq!((Sandboxes::E2b.longest_minutes(None), Sandboxes::E2b.longest_minutes(Some("pro")), Sandboxes::Daytona.longest_minutes(None)), (60, 1440, 1440));
         assert_eq!(KEYED.map(Sandboxes::at_once), [5, 10, 10]);
         let most = |s: Sandboxes, plan| { let c = s.capacity_on(plan); (c.max_cpu, c.max_ram_gb, c.max_disk_gb) };
@@ -409,7 +439,7 @@ mod tests {
         let size = Size { cpu: 2, ram_gb: 4, disk_gb: 8, gpu: None };
         let of = |work: Work| start_script(Sandboxes::E2b, &work, size);
         let job = of(Work::GitHub { jit: "ab'c$(x)".into(), check: None }).unwrap();
-        assert!(job.contains(r"--jitconfig 'ab'\''c$(x)'") && job.contains("exec sudo -n -H -u runner env LANG=C.UTF-8 /home/runner/run.sh") && !job.contains("superci-hook"));
+        assert!(job.contains(r"--jitconfig 'ab'\''c$(x)'") && job.contains("exec $on sudo -n -H -u runner env LANG=C.UTF-8 /home/runner/run.sh") && !job.contains("superci-hook") && !job.contains("dockerd"));
         let decoded = |script: &str, before: &str| { let b = script.lines().find(|l| l.contains(before)).unwrap().split_whitespace().nth(1).unwrap().to_string(); String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b).unwrap()).unwrap() };
         assert!(decoded(&job, "-u runner bash").contains("machine='E2B, 2 CPU, 4 GB'"));
         // One that fails its job before any step, saying why; and one that asks first whether it may run the job.
@@ -426,7 +456,10 @@ mod tests {
         let p = provider(vec![]);
         assert_eq!(run(Sandboxes::E2b.start_work(&p, "k", "n", 10, size, &Work::GitHub { jit: "j".into(), check: Some("http://x".into()) }, &AtOnce)), Err("invalid check address".into()));
         assert!(p.asked().is_empty());
-        for text in [job.clone(), fails, asks, detached(&job)] { assert!(std::process::Command::new("bash").args(["-n", "-c", &text]).status().unwrap().success()) }
+        // Daytona's: Docker too, before the runner's user is put in its group.
+        let daytona = start_script(Sandboxes::Daytona, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
+        assert!(daytona.find("get.docker.com").unwrap() < daytona.find("usermod -aG docker").unwrap());
+        for text in [job.clone(), daytona, fails, asks, detached(&job)] { assert!(std::process::Command::new("bash").args(["-n", "-c", &text]).status().unwrap().success()) }
         let sent = detached("echo hello");
         assert!(sent.contains("ZWNobyBoZWxsbw==") && sent.contains("setsid nohup"));
     }
@@ -439,6 +472,15 @@ mod tests {
         assert_eq!(p.body(0), json!({ "name": "superci-abc-1", "snapshot": "daytona-vm-medium", "labels": { "superci": "superci-abc-1" }, "autoStopInterval": 0, "autoDeleteInterval": 0, "ttlMinutes": 70 }));
         assert_eq!((p.header(0, "authorization").as_deref(), p.body(2)["timeout"].as_u64()), (Some("Bearer k-secret"), Some(60)));
         assert!(p.body(2)["command"].as_str().unwrap().starts_with("bash -c '"));
+        // An account without its VMs: its container of the same size, asked for otherwise the same; any other refusal is the answer.
+        let p = provider(vec![refused(400, r#"{"message":"Snapshot daytona-vm-large is not available in region us"}"#), ok(json!({ "id": "sb-3" })), ok(json!({}))]);
+        assert_eq!(start(Sandboxes::Daytona, &p, &Ask { cpu: 4, ..ask() }).unwrap(), "sb-3");
+        let (mut vm, container) = (p.body(0), p.body(1));
+        assert_eq!((vm["snapshot"].as_str(), container["snapshot"].as_str()), (Some("daytona-vm-large"), Some("daytona-large")));
+        vm["snapshot"] = container["snapshot"].clone();
+        assert_eq!(vm, container);
+        let p = provider(vec![refused(403, r#"{"message":"Total CPU limit exceeded"}"#)]);
+        assert_eq!((start(Sandboxes::Daytona, &p, &ask()), p.asked().len()), (Err("Daytona: 403 Total CPU limit exceeded".into()), 1));
         // More than its smallest: the next; more than its largest: refused before anything is asked.
         let p = provider(vec![ok(json!({ "id": "sb-2" })), ok(json!({}))]);
         assert_eq!(start(Sandboxes::Daytona, &p, &Ask { ram_gb: 8, ..ask() }).unwrap(), "sb-2");
@@ -483,7 +525,7 @@ mod tests {
         let p = provider(vec![ok(json!({ "sandboxID": "i1", "envdAccessToken": "tok", "domain": "e2b.dev" })), stream(&[json!({ "event": { "start": { "pid": 5 } } }), end.clone(), json!({})])]);
         assert_eq!(start(Sandboxes::E2b, &p, &ask()).unwrap(), "i1");
         assert_eq!(p.asked(), ["POST https://api.e2b.app/v2/sandboxes", "POST https://49983-i1.e2b.dev/process.Process/Start"]);
-        assert_eq!(p.body(0), json!({ "templateID": "superci-runner", "timeout": 4200, "cpuCount": 2, "memoryMB": 4096, "metadata": { "superci": "superci-abc-1" } }));
+        assert_eq!(p.body(0), json!({ "templateID": "superci-runner-2cpu", "timeout": 4200, "metadata": { "superci": "superci-abc-1" } }));
         assert_eq!((p.header(0, "x-api-key").as_deref(), p.header(0, "authorization")), (Some("k-secret"), None));
         // (The account's key never goes to the machine: its own token does.)
         assert_eq!((p.header(1, "x-access-token").as_deref(), p.header(1, "x-api-key"), p.header(1, "authorization").as_deref()), (Some("tok"), None, Some("Basic cm9vdDo=")));
@@ -573,13 +615,15 @@ mod tests {
     }
 
     #[test]
-    fn e2bs_template_is_made_and_waited_for() {
-        let p = provider(vec![ok(json!({ "templateID": "tpl", "buildID": "b-1" })), refused(202, "")]);
-        assert_eq!(run(e2b_template(&p, "k", 8, 16)).unwrap(), ("tpl".into(), "b-1".into()));
-        assert_eq!(p.asked(), ["POST https://api.e2b.app/v3/templates", "POST https://api.e2b.app/v2/templates/tpl/builds/b-1"]);
-        assert_eq!(p.body(0), json!({ "name": "superci-runner", "cpuCount": 2, "maxCpuCount": 8, "memoryMB": 4096, "maxMemoryMB": 16384 }));
+    fn e2bs_templates_are_made_one_a_size_and_waited_for() {
+        let made = |n: u32| [ok(json!({ "templateID": format!("tpl{n}"), "buildID": format!("b-{n}") })), refused(202, "")];
+        let p = provider((1..4).flat_map(made).collect());
+        assert_eq!(run(e2b_templates(&p, "k")).unwrap(), [1, 2, 3].map(|n| (format!("tpl{n}"), format!("b-{n}"))));
+        assert_eq!(p.asked()[..2], ["POST https://api.e2b.app/v3/templates", "POST https://api.e2b.app/v2/templates/tpl1/builds/b-1"]);
+        // (Each of a set size: a team is refused a template whose machines choose theirs.)
+        assert_eq!([p.body(0), p.body(2), p.body(4)], [("superci-runner-2cpu", 2, 4096), ("superci-runner-4cpu", 4, 8192), ("superci-runner-8cpu", 8, 8192)].map(|(n, c, m)| json!({ "name": n, "cpuCount": c, "memoryMB": m })));
         assert_eq!((p.body(1)["fromImage"].as_str(), p.body(1)["steps"][0]["args"][1].as_str()), (Some("ubuntu:24.04"), Some("root")));
-        for answers in [vec![refused(403, "{}")], vec![ok(json!({ "buildID": "b" }))], vec![ok(json!({ "templateID": "t" }))], vec![ok(json!({ "templateID": "t", "buildID": "b" })), refused(500, "{}")]] { assert!(run(e2b_template(&provider(answers), "k", 8, 16)).is_err()) }
+        for answers in [vec![refused(403, "{}")], vec![ok(json!({ "buildID": "b" }))], vec![ok(json!({ "templateID": "t" }))], vec![ok(json!({ "templateID": "t", "buildID": "b" })), refused(500, "{}")]] { assert!(run(e2b_templates(&provider(answers), "k")).is_err()) }
         let ready = |a: Result<Response>| run(e2b_template_ready(&provider(vec![a]), "k", "tpl", "b-1"));
         assert_eq!((ready(ok(json!({ "status": "ready" }))), ready(ok(json!({ "status": "building" })))), (Ok(true), Ok(false)));
         assert_eq!(ready(ok(json!({ "status": "error", "reason": { "message": "apt failed" } }))), Err("E2B: the template was not made: apt failed".into()));
