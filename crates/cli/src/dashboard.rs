@@ -4223,7 +4223,7 @@ impl Dashboard {
                 Ok(Response::redirect("/?p=routing"))
             }
             // `account`: which Modal workspace signed in to (none: the one in hand); `name`: its word, chosen once for good.
-            ("POST", "/runners/key") => self.keep_key(&field("provider"), &field("token")),
+            ("POST", "/runners/key") => self.keep_key(&field("provider"), &field("token"), &field("address")),
             ("POST", "/runners/modal") => {
                 let plane = self.plane()?;
                 let asked = field("account");
@@ -5930,7 +5930,7 @@ impl Dashboard {
         let account_dialogs = dialogs_in(&clouds_card(v, &signed_in), &format!(r#"id="pool-remove-{n}""#));
         // Its one setting (AWS's own network, Cloudflare's runner image), a line opened in place; removing it, last.
         let (_, what, field) = account_parts(v, &word);
-        let setting = if let Some(s) = Sandboxes::of(&word) { keys_view::key_setting(s) } else if field.is_empty() { String::new() } else {
+        let setting = if let Some(s) = Sandboxes::of(&word) { keys_view::key_setting(v, s) } else if field.is_empty() { String::new() } else {
             let (label, said) = if provider == "aws" { ("Network", what.rsplit(" · ").next().unwrap_or_default().to_string()) } else { ("Runner image", what.clone()) };
             let said = { let mut c = said.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default() };
             format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>{label}</strong><small>{}</small></span><span class="qsec-open">Change</span></summary><form method="post" action="/routing" class="qsec-body"><input type="hidden" name="action" value="account"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="provider" value="{1}">{field}<div class="qsec-foot"><button type="button" class="button secondary sm" onclick="this.closest('details').open=false">Cancel</button><button class="button primary sm">Save</button></div></form></details>"#, esc(&said), esc(&word))

@@ -3340,6 +3340,8 @@ impl<'a> ControlPlane<'a> {
             "launchers": self.config.launchers,
             // (The sandbox providers it has a key of: their words, never a key. None said: one from before them.)
             "sandboxes": self.config.sandbox_keys.iter().map(|(s, _)| s.word()).collect::<Vec<_>>(),
+            // (Where a key's API is, for one with an address of its own.)
+            "sandbox_addresses": self.config.sandbox_keys.iter().filter_map(|(s, k)| Some((s.word(), s.address(k)?))).collect::<BTreeMap<_, _>>(),
             "accounts": self.config.records.accounts,
             "runners": self.config.records.runners,
             // The CI's queues (`standard` from the order and the machine before any is kept: `queues_kept` false), the

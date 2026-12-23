@@ -35,6 +35,13 @@ const DAYTONA: &[(&str, u32, u32, u32)] = &[("daytona-vm-medium", 2, 4, 8), ("da
 /// Freestyle's own Ubuntu 24.04 machines, as Daytona's.
 const FREESTYLE: &[(&str, u32, u32, u32)] = &[("freestyle/ubuntu-sm", 2, 4, 16), ("freestyle/ubuntu", 4, 8, 32), ("freestyle/ubuntu-lg", 8, 16, 64), ("freestyle/ubuntu-xl", 16, 32, 128), ("freestyle/ubuntu-2xl", 32, 64, 128)];
 
+/// Daytona's API, unless its key came with another address: Daytona shows one with each key.
+pub const DAYTONA_API: &str = "https://app.daytona.io/api";
+
+/// A key as it is kept, taken apart: the key, and its API's address (Daytona's alone may have one of its own, after a
+/// space, which no key has: see `Sandboxes::kept`).
+fn parts(kept: &str) -> (&str, &str) { kept.split_once(' ').unwrap_or((kept, DAYTONA_API)) }
+
 /// The least of a provider's own machines that is what a job asks for.
 fn least(of: &[(&'static str, u32, u32, u32)], a: &Ask) -> Result<&'static str> {
     of.iter().find(|(_, cpu, ram, disk)| *cpu >= a.cpu && *ram >= a.ram_gb && *disk >= a.disk_gb).map(|m| m.0)
@@ -117,6 +124,18 @@ impl Sandboxes {
     /// The secret its key is kept in.
     pub fn secret(self) -> String { format!("SANDBOX_KEY_{}", self.word().to_uppercase()) }
 
+    /// A key and its API's address as the control plane keeps them, in one secret: so neither is ever without the other,
+    /// and a key goes nowhere but to the address it was given with. None: not an address a key may go to.
+    pub fn kept(self, key: &str, address: &str) -> Option<String> {
+        let address = address.trim().trim_end_matches('/');
+        if address.is_empty() || (self == Sandboxes::Daytona && address == DAYTONA_API) { return Some(key.to_string()) }
+        let plain = url::Url::parse(address).is_ok_and(|u| u.scheme() == "https" && u.username().is_empty() && u.password().is_none() && u.query().is_none() && u.fragment().is_none());
+        (self == Sandboxes::Daytona && plain && address.len() <= 200 && address.bytes().all(|b| b.is_ascii_graphic())).then(|| format!("{key} {address}"))
+    }
+
+    /// The address a kept key's API is at, where it is not the usual one.
+    pub fn address(self, kept: &str) -> Option<&str> { kept.split_once(' ').map(|(_, at)| at) }
+
     /// What its machines can be, on its largest plan (a smaller plan's account refuses the larger ones, and the job goes
     /// on down the order): Ubuntu 24.04 with less on it than GitHub's runner image.
     /// On its largest plan: see `capacity_on`.
@@ -157,18 +176,18 @@ impl Sandboxes {
     pub fn name(self) -> &'static str { match self { Sandboxes::Daytona => "Daytona", Sandboxes::E2b => "E2B", Sandboxes::Freestyle => "Freestyle", Sandboxes::Tensorlake => "Tensorlake" } }
 
     /// Where its machines are: all of them, or one.
-    fn at(self, id: Option<&str>) -> String {
+    fn at(self, key: &str, id: Option<&str>) -> String {
         let all = match self {
-            Sandboxes::Daytona => "https://app.daytona.io/api/sandbox",
-            Sandboxes::E2b => "https://api.e2b.app/sandboxes",
-            Sandboxes::Freestyle => "https://api.freestyle.sh/v5/vms",
-            Sandboxes::Tensorlake => "https://api.tensorlake.ai/sandboxes",
+            Sandboxes::Daytona => format!("{}/sandbox", parts(key).1),
+            Sandboxes::E2b => "https://api.e2b.app/sandboxes".into(),
+            Sandboxes::Freestyle => "https://api.freestyle.sh/v5/vms".into(),
+            Sandboxes::Tensorlake => "https://api.tensorlake.ai/sandboxes".into(),
         };
-        id.map_or(all.to_string(), |i| format!("{all}/{i}"))
+        match id { Some(i) => format!("{all}/{i}"), None => all }
     }
 
     fn request(self, method: &str, url: &str, key: &str, body: Option<Value>) -> Request {
-        let r = Request::new(method, url);
+        let (r, key) = (Request::new(method, url), parts(key).0);
         let r = if self == Sandboxes::E2b { r.with_header("x-api-key", key) } else { r.with_header("authorization", &format!("Bearer {key}")) };
         match body { Some(b) => r.with_header("content-type", "application/json").with_body(b.to_string()), None => r }
     }
@@ -177,6 +196,7 @@ impl Sandboxes {
     async fn call(self, http: &dyn Http, r: Request, key: &str) -> Result<Response> { self.answered(http.send(r).await, key) }
 
     fn answered(self, a: Result<Response>, key: &str) -> Result<Response> {
+        let key = parts(key).0;
         let a = a.map_err(|e| format!("{}: {}", self.name(), e.replace(key, "…")))?;
         if a.status < 300 { return Ok(a) }
         let said = serde_json::from_slice::<Value>(&a.body).ok().and_then(|v| ["message", "error", "detail"].iter().find_map(|k| v[k].as_str().or_else(|| v[k]["message"].as_str()).map(str::to_string)))
@@ -190,18 +210,18 @@ impl Sandboxes {
     }
 
     /// The machine a job asks for, as the provider is asked for it: where, and with what.
-    fn made(self, a: &Ask) -> Result<(String, Value)> {
+    fn made(self, key: &str, a: &Ask) -> Result<(String, Value)> {
         let seconds = a.minutes * 60;
         Ok(match self {
             // (Never stopped for being idle, as a job is quiet to Daytona; deleted when stopped, and by its time.)
-            Sandboxes::Daytona => (self.at(None), json!({ "name": a.name, "snapshot": least(DAYTONA, a)?, "labels": { "superci": a.name }, "autoStopInterval": 0, "autoDeleteInterval": 0, "ttlMinutes": a.minutes })),
+            Sandboxes::Daytona => (self.at(key, None), json!({ "name": a.name, "snapshot": least(DAYTONA, a)?, "labels": { "superci": a.name }, "autoStopInterval": 0, "autoDeleteInterval": 0, "ttlMinutes": a.minutes })),
             Sandboxes::E2b => ("https://api.e2b.app/v2/sandboxes".into(), json!({ "templateID": least(E2B, a)?, "timeout": seconds, "metadata": { "superci": a.name } })),
             // (A machine there reaches nothing it is not allowed to: here the internet, as a job's elsewhere.)
-            Sandboxes::Freestyle => (self.at(None), json!({ "displayName": a.name, "snapshotId": least(FREESTYLE, a)?, "metadata": { "superci": a.name }, "ttlSeconds": seconds, "idleTimeoutSeconds": -1, "autoDeleteSeconds": 0,
+            Sandboxes::Freestyle => (self.at(key, None), json!({ "displayName": a.name, "snapshotId": least(FREESTYLE, a)?, "metadata": { "superci": a.name }, "ttlSeconds": seconds, "idleTimeoutSeconds": -1, "autoDeleteSeconds": 0,
                 "firewall": { "rules": [{ "action": "allow", "source": {}, "destination": { "public": true } }] } })),
             // (Without a name it ends at its time; one with a name would be kept, asleep. The time counts from the
             // last call to it, which is the one that starts the runner.)
-            Sandboxes::Tensorlake => (self.at(None), json!({ "image": "tensorlake/ubuntu-systemd:24.04", "resources": { "cpus": a.cpu, "memory_mb": a.ram_gb * 1024, "disk_mb": a.disk_gb * 1024 }, "timeout_secs": seconds })),
+            Sandboxes::Tensorlake => (self.at(key, None), json!({ "image": "tensorlake/ubuntu-systemd:24.04", "resources": { "cpus": a.cpu, "memory_mb": a.ram_gb * 1024, "disk_mb": a.disk_gb * 1024 }, "timeout_secs": seconds })),
         })
     }
 
@@ -225,13 +245,15 @@ impl Sandboxes {
         let failed = |code: i64, said: &str| Err(format!("{}: the runner did not start (exit {code}) {}", self.name(), said.chars().take(300).collect::<String>().trim()));
         match self {
             Sandboxes::Daytona => {
-                let base = made["toolboxProxyUrl"].as_str().filter(|u| u.starts_with("https://")).unwrap_or("https://proxy.app.daytona.io/toolbox").trim_end_matches('/');
+                // (The usual one is for the usual address alone: another's key goes only where its own answers say.)
+                let usual = (parts(key).1 == DAYTONA_API).then_some("https://proxy.app.daytona.io/toolbox");
+                let base = made["toolboxProxyUrl"].as_str().filter(|u| u.starts_with("https://")).or(usual).ok_or("Daytona: its answer does not say where to start the runner")?.trim_end_matches('/');
                 // (Without a shell of its own around it, as its commands have none.)
                 let v = self.ask(http, "POST", &format!("{base}/{id}/process/execute"), key, Some(json!({ "command": format!("bash -c {}", quoted(command)), "timeout": 60 }))).await?;
                 match v["exitCode"].as_i64().unwrap_or(0) { 0 => Ok(()), c => failed(c, v["result"].as_str().unwrap_or_default()) }
             }
             Sandboxes::Freestyle => {
-                let v = self.ask(http, "POST", &format!("{}/exec-await", self.at(Some(id))), key, Some(json!({ "command": command, "timeoutMs": 60_000 }))).await?;
+                let v = self.ask(http, "POST", &format!("{}/exec-await", self.at(key, Some(id))), key, Some(json!({ "command": command, "timeoutMs": 60_000 }))).await?;
                 match v["statusCode"].as_i64().unwrap_or(0) { 0 => Ok(()), c => failed(c, v["stderr"].as_str().unwrap_or_default()) }
             }
             // (Tensorlake answers once the command has begun; it is not waited for.)
@@ -253,7 +275,7 @@ impl Sandboxes {
 
     /// Starts a job's machine and its runner; its id. A machine whose runner could not be started is deleted.
     pub async fn start(self, http: &dyn Http, key: &str, a: &Ask, timer: &dyn Timer) -> Result<String> {
-        let (url, body) = self.made(a).map_err(|e| format!("{}: {e}", self.name()))?;
+        let (url, body) = self.made(key, a).map_err(|e| format!("{}: {e}", self.name()))?;
         let mut made = match self.ask(http, "POST", &url, key, Some(body.clone())).await {
             Err(e) if self == Sandboxes::Daytona && e.contains("is not available in region") => {
                 let mut body = body;
@@ -269,7 +291,7 @@ impl Sandboxes {
                 if asked == STARTS_WITHIN { return Err(format!("{}: the machine did not start in {STARTS_WITHIN} seconds", self.name())) }
                 asked += 1;
                 timer.pause(1000).await;
-                made = self.ask(http, "GET", &self.at(Some(&id)), key, None).await?;
+                made = self.ask(http, "GET", &self.at(key, Some(&id)), key, None).await?;
             }
             self.run(http, key, &made, &id, &detached(&a.script)).await
         }.await;
@@ -289,7 +311,7 @@ impl Sandboxes {
     /// Deletes a machine; one already gone is as asked.
     pub async fn stop(self, http: &dyn Http, key: &str, id: &str) -> Result<()> {
         let id = id_of(&id.into())?;
-        let a = http.send(self.request("DELETE", &self.at(Some(&id)), key, None)).await;
+        let a = http.send(self.request("DELETE", &self.at(key, Some(&id)), key, None)).await;
         if a.as_ref().is_ok_and(|a| a.status == 404) { return Ok(()) }
         self.answered(a, key).map(|_| ())
     }
@@ -301,7 +323,7 @@ impl Sandboxes {
         // (A hundred pages: more than any account's machines at once, and an end if a provider's pages have none.)
         for _ in 0..100 {
             let at = |base: &str, q: &str| format!("{base}?{q}{}", next.as_ref().map(|n| format!("&{}={}", match self { Sandboxes::E2b => "nextToken", Sandboxes::Freestyle => "offset", _ => "cursor" }, encoded(n))).unwrap_or_default());
-            let url = match self { Sandboxes::E2b => at("https://api.e2b.app/v2/sandboxes", "limit=100"), _ => at(&self.at(None), "limit=100") };
+            let url = match self { Sandboxes::E2b => at("https://api.e2b.app/v2/sandboxes", "limit=100"), _ => at(&self.at(key, None), "limit=100") };
             let a = self.call(http, self.request("GET", &url, key, None), key).await?;
             let v: Value = serde_json::from_slice(&a.body).map_err(|e| format!("{}: {e}", self.name()))?;
             let rows = match self { Sandboxes::Daytona => &v["items"], Sandboxes::E2b => &v, Sandboxes::Freestyle => &v["vms"], Sandboxes::Tensorlake => &v["sandboxes"] }.as_array().cloned().unwrap_or_default();
@@ -421,7 +443,7 @@ mod tests {
                 let fit = c.fit(&crate::spec::Spec::parse(&spec, "superci").unwrap().unwrap()).unwrap();
                 let got = s.sized(fit);
                 assert!(got.cpu >= fit.cpu && got.ram_gb >= fit.ram_gb && got.disk_gb >= fit.disk_gb, "{spec}: {got:?}");
-                assert!(s.made(&Ask { cpu: got.cpu, ram_gb: got.ram_gb, disk_gb: got.disk_gb, ..ask() }).is_ok(), "{} {spec}", s.name());
+                assert!(s.made("k-secret", &Ask { cpu: got.cpu, ram_gb: got.ram_gb, disk_gb: got.disk_gb, ..ask() }).is_ok(), "{} {spec}", s.name());
             }
         }
         assert_eq!((Sandboxes::Daytona.sized(size(3, 4, 8)), Sandboxes::Freestyle.sized(size(2, 8, 16)), Sandboxes::E2b.sized(size(3, 4, 8))), (size(4, 8, 10), size(4, 8, 32), size(4, 8, 10)));
@@ -491,6 +513,31 @@ mod tests {
             let p = provider(vec![]);
             assert!(start(Sandboxes::Daytona, &p, &a).unwrap_err().starts_with("Daytona: no machine of ") && p.asked().is_empty());
         }
+    }
+
+    /// A key from another address of Daytona's: every call goes there, the key alone in its header, and nowhere else.
+    #[test]
+    fn a_daytona_key_goes_only_to_the_address_it_came_with() {
+        let of = |address: &str| Sandboxes::Daytona.kept("k-secret", address);
+        for usual in ["", " ", DAYTONA_API, "https://app.daytona.io/api/"] { assert_eq!(of(usual).as_deref(), Some("k-secret"), "{usual}") }
+        let own = of(" https://daytona.acme.dev/api/ ").unwrap();
+        assert_eq!((own.as_str(), Sandboxes::Daytona.address(&own), Sandboxes::Daytona.address("k-secret")), ("k-secret https://daytona.acme.dev/api", Some("https://daytona.acme.dev/api"), None));
+        let long = format!("https://daytona.acme.dev/{}", "a".repeat(200));
+        for no in ["http://daytona.acme.dev/api", "daytona.acme.dev", "https://me@daytona.acme.dev", "https://:pw@daytona.acme.dev", "https://daytona.acme.dev/api?a=1", "https://daytona.acme.dev/#a", "https://daytona.acme.dev/a b", &long] { assert_eq!(of(no), None, "{no}") }
+        assert_eq!((Sandboxes::E2b.kept("k", ""), Sandboxes::E2b.kept("k", DAYTONA_API)), (Some("k".into()), None));
+        let from = |p: &Provider| run(Sandboxes::Daytona.start(p, &own, &ask(), &AtOnce));
+        let p = provider(vec![ok(json!({ "id": "sb-1", "state": "starting" })), ok(json!({ "id": "sb-1", "state": "started", "toolboxProxyUrl": "https://proxy.acme.dev/toolbox" })), ok(json!({}))]);
+        assert_eq!(from(&p).unwrap(), "sb-1");
+        assert_eq!(p.asked(), ["POST https://daytona.acme.dev/api/sandbox", "GET https://daytona.acme.dev/api/sandbox/sb-1", "POST https://proxy.acme.dev/toolbox/sb-1/process/execute"]);
+        assert_eq!([0, 1, 2].map(|i| p.header(i, "authorization")), [(); 3].map(|_| Some("Bearer k-secret".to_string())));
+        // Not said where a command goes there: not sent to the usual one, and the machine deleted.
+        let p = provider(vec![ok(json!({ "id": "sb-2" })), ok(json!({}))]);
+        assert_eq!(from(&p).unwrap_err(), "Daytona: its answer does not say where to start the runner");
+        assert_eq!(p.asked()[1], "DELETE https://daytona.acme.dev/api/sandbox/sb-2");
+        // Refused: the key not in what is said.
+        let p = provider(vec![refused(401, r#"{"message":"no such key k-secret"}"#)]);
+        assert_eq!(run(Sandboxes::Daytona.machines(&p, &own)).err().as_deref(), Some("Daytona: 401 no such key …"));
+        assert_eq!(p.asked(), ["GET https://daytona.acme.dev/api/sandbox?limit=100"]);
     }
 
     #[test]
