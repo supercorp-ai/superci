@@ -12028,6 +12028,45 @@ mod github_in_browser {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// A job in a repository the organization's runner group leaves out: GitHub would give it to no runner, so no machine
+    /// is started for it. Its page and the CLI say so, with GitHub's page; once the group takes it, it runs.
+    #[test]
+    fn a_job_the_runner_group_leaves_out_gets_no_machine_until_it_is_let_in() {
+        let served = serve(|_| {});
+        served.connect_github();
+        let home = signed_in(&served);
+        served.github.set_group_without_repo(true);
+        let (id, queued) = served.github.queue("test", "superci", served.now_ms());
+        assert_eq!(served.webhook(queued), 202);
+        let job = || served.store.under(&format!("job:{id}"))[0].1.clone();
+        // None now, nor as the upkeep looks again.
+        for _ in 0..5 {
+            assert_eq!((job()["state"].as_str().unwrap().to_string(), served.machines.0.lock().unwrap().len()), ("waiting".to_string(), 0), "{}", job());
+            served.later(3 * 60_000);
+            served.upkeep();
+        }
+        let why = "The Default runner group of acme does not include this repository";
+        let page = "https://github.com/organizations/acme/settings/actions/runner-groups/1";
+        assert_eq!(json(&home, &["jobs", "list"]).1["jobs"][0]["why"], format!("{why}: change it at {page}"));
+        assert!(String::from_utf8_lossy(&common::superci(&home, &["jobs", "list"]).stdout).contains(&format!("{why}: change it at {page}")));
+        if let Some(mut b) = Browser::open(1300, 900) {
+            let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+            b.goto(&format!("{link}&p=job&id={id}"));
+            b.wait("document.querySelector('.wait-state a')");
+            assert_eq!(b.eval("[document.querySelector('.wait-state').innerText.split(/\\n+/).filter(Boolean), document.querySelector('.wait-state a').href]"),
+                serde_json::json!([["Waiting for a runner", format!("{why}. Once changed, it starts within five minutes."), "Open runner group ↗"], page]));
+            let _ = child.kill();
+        }
+        // Let in: its machine is started by the upkeep, and nothing is said any more.
+        served.github.set_group_without_repo(false);
+        served.later(60_000);
+        served.upkeep();
+        assert_eq!((job()["state"].as_str(), job()["runner_group"].as_str(), served.machines.0.lock().unwrap().len()), (Some("launched"), None, 1), "{}", job());
+        assert!(json(&home, &["jobs", "list"]).1["jobs"][0]["why"].is_null());
+        assert!(unanswered(&served).is_empty(), "{:?}", unanswered(&served));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn a_public_repositorys_jobs_wait_until_it_is_allowed_then_run() {
         let served = serve(|_| {});

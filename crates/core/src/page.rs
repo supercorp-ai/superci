@@ -811,7 +811,7 @@ a.jl-row:hover{background:var(--card)}.jl-head{color:var(--muted);font-size:12px
 .wait-art{position:relative;display:flex;align-items:center;margin-bottom:18px}.wait-art .plane-mark{transform:rotate(-8deg);z-index:1}
 .wait-prov{position:relative;width:52px;height:52px;margin-left:-8px;border-radius:14px;display:grid;place-items:center;background:var(--card);border:1px solid var(--rule);transform:rotate(6deg);z-index:2;box-shadow:var(--shadow)}.wait-prov svg.ph{width:26px;height:26px;fill:currentColor;color:var(--muted)}
 .wait-prov i{position:absolute;right:-6px;bottom:-6px;width:20px;height:20px;border-radius:50%;display:grid;place-items:center;background:var(--bg);color:var(--open)}.wait-prov i svg{width:18px;height:18px;fill:currentColor}
-.wait-state h2{margin:0 0 6px;font-size:20px}.wait-state p{margin:0;color:var(--muted);font-size:13.5px;max-width:460px}
+.wait-state h2{margin:0 0 6px;font-size:20px}.wait-state p{margin:0;color:var(--muted);font-size:13.5px;max-width:460px}.wait-state .button{margin-top:16px}
 /* Tablet and phone: the rail becomes icons only; tables keep their key columns */
 @media (max-width:980px){
 .layout{display:grid!important;grid-template-columns:60px minmax(0,1fr)!important}

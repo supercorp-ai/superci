@@ -549,6 +549,8 @@ fn job_ended(j: &serde_json::Value) -> (&'static str, &'static str) {
 pub fn job_words(j: &serde_json::Value) -> serde_json::Value {
     let mut r = superci_core::records::job(j, now_ms());
     let why = if ["failed", "waiting"].contains(&r["status"].as_str().unwrap_or_default()) && j["state"] != "done" { plain_reason(j) } else { off_spot(j).map(|(why, _)| why).unwrap_or_default() };
+    // (Waiting for the organization's runner group to include its repository: where that is changed.)
+    let why = match (j["state"].as_str(), j["runner_group"].as_str()) { (Some("waiting"), Some(page)) => format!("{why}: change it at {page}"), _ => why };
     let said = [("machine_words", runner_text(j).1), ("why", why), ("link", job_link(j))];
     said.into_iter().filter(|(_, v)| !v.is_empty()).for_each(|(k, v)| r[k] = v.into());
     for (k, v) in [("choice", choice_said(j)), ("images", images_said(j))] { if let Some(v) = v { r[k] = v.into() } }
@@ -6597,11 +6599,13 @@ jobs:
         let waiting = j["state"] == "waiting" && j["started_ms"].is_null();
         let log = if !waiting { log } else {
             let (cloud, prov) = runs_view::ran_on(&j);
-            let reason = plain_reason(&j);
-            format!(r#"<section class="wait-state"><div class="wait-art"><span class="plane-mark">{MARK}</span><span class="wait-prov">{}<i>{}</i></span></div><h2>Waiting for {}</h2><p>{}</p></section>"#,
+            let reason = plain_reason(&j) + if j["runner_group"].is_string() { ". Once changed, it starts within five minutes." } else { "" };
+            format!(r#"<section class="wait-state"><div class="wait-art"><span class="plane-mark">{MARK}</span><span class="wait-prov">{}<i>{}</i></span></div><h2>Waiting for {}</h2><p>{}</p>{}</section>"#,
                 if cloud.is_empty() { superci_core::icons::icon("Cpu", false) } else { logo(&runs_view::logo_key(&j), 30) }, ico("Clock", true),
                 if prov.is_empty() { "a runner".to_string() } else { format!("{} runner", esc(&prov)) },
-                if reason.is_empty() { "Every runner in its queue is busy. It starts when one has room.".to_string() } else { esc(&reason) })
+                if reason.is_empty() { "Every runner in its queue is busy. It starts when one has room.".to_string() } else { esc(&reason) },
+                // (Its repository left out of the organization's runner group: GitHub's page to change that.)
+                j["runner_group"].as_str().map(|page| format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Open runner group ↗</a>"#, esc(page))).unwrap_or_default())
         };
         let why = if why.is_empty() || waiting { String::new() } else { format!(r#"<div class="job-why">{why}</div>"#) };
         // Its run's other jobs, a menu away (Switch job); and its id, for `superci jobs retrieve`.
