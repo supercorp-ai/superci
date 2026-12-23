@@ -137,6 +137,8 @@ impl PlaneView {
     pub fn sandboxes(&self) -> Vec<superci_core::sandboxes::Sandboxes> {
         self.status.as_ref().and_then(|s| s["sandboxes"].as_array()).into_iter().flatten().filter_map(|w| superci_core::sandboxes::Sandboxes::of(w.as_str().unwrap_or_default())).collect()
     }
+    /// The address a sandbox provider's key was given with, where it is not the usual one.
+    pub fn sandbox_address(&self, of: superci_core::sandboxes::Sandboxes) -> Option<&str> { self.status.as_ref().and_then(|s| s["sandbox_addresses"][of.word()].as_str()) }
     /// Whether the control plane can keep a sandbox provider's key (an older one does not say).
     pub fn takes_keys(&self) -> bool { self.status.as_ref().is_some_and(|s| s["sandboxes"].is_array()) }
     /// The clouds connected for jobs, AWS first.

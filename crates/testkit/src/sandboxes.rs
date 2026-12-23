@@ -86,7 +86,7 @@ impl Sandboxes {
                 kept.next += 1;
                 let id = format!("{word}{}", kept.next);
                 kept.machines.insert(id.clone(), (word, name));
-                ok(200, match word { "e2b" => json!({ "sandboxID": id, "domain": "e2b.app", "envdAccessToken": "in-it" }), "daytona" => json!({ "id": id, "state": "started" }), _ => json!({ "id": id, "state": "running" }) })
+                ok(200, match word { "e2b" => json!({ "sandboxID": id, "domain": "e2b.app", "envdAccessToken": "in-it" }), "daytona" => json!({ "id": id, "state": "started", "toolboxProxyUrl": "https://proxy.app.daytona.io/toolbox" }), _ => json!({ "id": id, "state": "running" }) })
             }
             "DELETE" => { kept.machines.remove(&id); ok(200, json!({})) }
             _ => {
