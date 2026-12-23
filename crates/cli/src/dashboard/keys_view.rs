@@ -31,10 +31,10 @@ fn key_form(s: Sandboxes, again: bool, at_api: Option<&str>) -> String {
     let name = s.name();
     let more = if s == Sandboxes::E2b && !again { " The first time makes its templates there: about two minutes." } else { "" };
     let address = if s == Sandboxes::Daytona { format!(r#"
-<div class="set-row"><span><strong>API address</strong><small>Daytona shows it with the key. Change it if yours differs.</small></span><span class="pick-end"><input type="url" name="address" required value="{}" autocomplete="off" spellcheck="false" aria-label="Daytona API address"></span></div>"#, esc(at_api.unwrap_or(DAYTONA_API))) } else { String::new() };
+<div class="set-row"><span><strong>API address</strong><small>Daytona shows it with the key. Usually this one.</small></span><span class="pick-end"><input type="text" inputmode="url" style="width:260px" name="address" required value="{}" autocomplete="off" spellcheck="false" aria-label="Daytona API address"></span></div>"#, esc(at_api.unwrap_or(DAYTONA_API))) } else { String::new() };
     format!(r#"<form method="post" action="/runners/key" class="key-steps"><input type="hidden" name="provider" value="{}">
 <div class="set-row"><span><strong>Make an API key</strong><small>Best in an account for SuperCI alone: a key reaches everything in its account.{picks}</small></span><span class="pick-end"><a class="button secondary sm" href="{at}" target="_blank" rel="noopener">Open {name}</a></span></div>{address}
-<div class="set-row"><span><strong>Paste it here</strong><small>Kept in your control plane's secrets. Never shown again, never given to a job.{more}</small></span><span class="pick-end"><input type="password" name="token" required placeholder="{name} API key" autocomplete="off" spellcheck="false" aria-label="{name} API key"><button class="button primary sm">{}</button></span></div></form>"#,
+<div class="set-row"><span><strong>Paste the key</strong><small>Kept in your control plane's secrets. Never shown again, never given to a job.{more}</small></span><span class="pick-end"><input type="password" name="token" required placeholder="{name} API key" autocomplete="off" spellcheck="false" aria-label="{name} API key"><button class="button primary sm">{}</button></span></div></form>"#,
         s.word(), if again { "Replace" } else { "Connect" })
 }
 
