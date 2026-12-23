@@ -246,8 +246,8 @@
   "plane · computers · POST /hosts/hello #* · answer · body.work[0].work.script": {
     "was": "sha256:3f8ef257e8b4",
     "now": "sha256:cb2fc86fcb6e",
-    "why": "A macOS job's runner is started with Homebrew's folders and /usr/local/bin after the PATH launchd gives it, so what a job installs there is found.",
-    "users": "none: the system's folders stay first, so what a job finds today it finds as before; what it did not find, it does"
+    "why": "A macOS job's runner is started with Homebrew's folders and /usr/local/bin after the PATH launchd gives it, so what a job installs there is found. And Turbo, Nx and Bazel are told where their computer's cache is (Turbo and Nx in the runner's environment, Bazel in its system-wide settings), as in a Linux job.",
+    "users": "none: the system's folders stay first, so what a job finds today it finds as before; what it did not find, it does. A workflow's own Turbo, Nx or Bazel settings still come first, and a Vercel token still goes to Vercel; with none, builds are kept between jobs"
   },
   "plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups": {
     "was": null,

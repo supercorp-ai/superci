@@ -1813,11 +1813,13 @@ pub fn mac_vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String>
 
 /// A macOS job's script (`mac_vm_script`) with GitHub's cache on its computer: `superci-cache`, macOS's, from its
 /// computer's cache node (`plane`, its link there), in front of the runner's Node, serving on the VM itself (no
-/// containers there to reach it).
+/// containers there to reach it), and the tools' remote caches pointed at it, as `CACHE` does on Linux.
 pub fn with_cache_macos(script: String, plane: &str) -> Result<String> {
     if !plane.bytes().all(|b| b.is_ascii_alphanumeric() || b":/._-".contains(&b)) { return Err("invalid cache link".into()) }
     let (before, after) = script.split_once(MAC_RUNNER).ok_or("no runner in the script")?;
-    Ok(format!(concat!("{before}c='{plane}';e=/Users/runner/actions-runner/externals;(f=/usr/local/bin/superci-cache;mkdir -p /usr/local/bin&&curl -fsSL --retry 2 -m 30 -o $f \"$c/program\"&&chmod 755 $f&&$f wrap $e",
+    Ok(format!(concat!("{before}c='{plane}';e=/Users/runner/actions-runner/externals;u=http://127.0.0.1:8257\n",
+        "printf '\\nTURBO_API=%s\\nTURBO_TOKEN=superci\\nTURBO_TEAM=superci\\nNX_SELF_HOSTED_REMOTE_CACHE_SERVER=%s\\nNX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN=superci\\n' $u $u>>${{e%/*}}/.env;echo \"build --remote_cache=$u/bazel\">>/etc/bazel.bazelrc\n",
+        "(f=/usr/local/bin/superci-cache;mkdir -p /usr/local/bin&&curl -fsSL --retry 2 -m 30 -o $f \"$c/program\"&&chmod 755 $f&&$f wrap $e",
         "&&SUPERCI_CACHE_PLANE=\"$c\" SUPERCI_CACHE_LISTEN=127.0.0.1 $f serve $e>/var/log/superci-cache.log 2>&1</dev/null&)>/dev/null 2>&1\n{RUNNER}{after}"), before = before, plane = plane, RUNNER = MAC_RUNNER, after = after))
 }
 
@@ -2448,6 +2450,18 @@ dd if=piece of=got/$n bs=1M seek=$at oflag=seek_bytes conv=notrunc status=none; 
         assert!(with_cache_macos(mac.clone(), "http://x/c'").unwrap_err().to_string().contains("invalid cache link"));
         assert!(with_cache_macos("#!/bin/bash\n".into(), "http://x/c").unwrap_err().to_string().contains("no runner"));
         assert!(mac.contains("/tmp/superci-fail.sh") && mac.contains("--jitconfig abc") && mac.contains("sleep 600"), "{mac}");
+        // Turbo, Nx and Bazel told of the cache, after what the runner's settings had, before the runner starts.
+        let at = std::env::temp_dir().join(format!("superci-mac-tools-{}-{}", std::process::id(), crate::crypto::random_id(6)));
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join(".env"), "LANG=en_US.UTF-8").unwrap();
+        let cached = with_cache_macos(mac.clone(), "http://x/c").unwrap();
+        let (told, _) = cached[cached.find("c='http://x/c'").unwrap()..].split_once("(f=").expect("told before the program is fetched");
+        let told = told.replace("/Users/runner/actions-runner", &at.display().to_string()).replace("/etc/", &format!("{}/", at.display()));
+        assert!(std::process::Command::new("/bin/bash").args(["-ec", &told]).status().unwrap().success());
+        assert_eq!(std::fs::read_to_string(at.join(".env")).unwrap(), "LANG=en_US.UTF-8\nTURBO_API=http://127.0.0.1:8257\nTURBO_TOKEN=superci\nTURBO_TEAM=superci\nNX_SELF_HOSTED_REMOTE_CACHE_SERVER=http://127.0.0.1:8257\nNX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN=superci\n");
+        assert_eq!(std::fs::read_to_string(at.join("bazel.bazelrc")).unwrap(), "build --remote_cache=http://127.0.0.1:8257/bazel\n");
+        assert!(cached.find("bazel.bazelrc").unwrap() < cached.find("./run.sh").unwrap());
+        let _ = std::fs::remove_dir_all(&at);
         // What a job installs with Homebrew is found, after the system's own.
         let line = mac_vm_script(&Work::GitHub { jit: "abc".into(), check: None }, 10).unwrap().lines().find(|l| l.contains("run.sh")).unwrap().replace("cd /Users/runner/actions-runner && sudo -u runner -H ", "").replace("./run.sh --jitconfig abc", "/usr/bin/printenv PATH");
         let o = std::process::Command::new("/bin/bash").args(["-c", &line]).env_clear().env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin").output().unwrap();
