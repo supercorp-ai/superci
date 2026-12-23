@@ -111,11 +111,13 @@ impl GitHub {
         if r.url.contains("/message?") && self.hub.lock().unwrap().group_without_repo { return Some(Response::new(202, "application/json", "")) }
         let mut said = x["answer"].clone();
         if r.url.ends_with("/acquirejob") {
-            // (The job queued with the route's label, in its own run.)
-            let run = self.hub.lock().unwrap().jobs.values().filter(|j| j["labels"][0] == "superci/route").map(|j| j["run_id"].to_string()).next_back();
+            // (The job queued with the route's label, in its own run, its repository as it is: public or not.)
+            let h = self.hub.lock().unwrap();
+            let run = h.jobs.values().filter(|j| j["labels"][0] == "superci/route").map(|j| j["run_id"].to_string()).next_back();
             for e in said["contextData"]["github"]["d"].as_array_mut().unwrap() {
                 if e["k"] == "repository" { e["v"] = json!(REPO) }
                 if e["k"] == "run_id" { e["v"] = json!(run) }
+                if e["k"] == "event" { e["v"] = json!({ "t": 2, "d": [{ "k": "repository", "v": { "t": 2, "d": [{ "k": "private", "v": !h.public }] } }] }) }
             }
             said["contextData"]["inputs"] = json!({ "t": 2, "d": [{ "k": "jobs", "v": "build: superci" }, { "k": "label", "v": "superci" }] });
         }

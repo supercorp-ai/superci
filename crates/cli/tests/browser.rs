@@ -12016,7 +12016,8 @@ mod github_in_browser {
         served.github.set_group_without_repo(false);
         served.later(5 * 60_000);
         served.upkeep();
-        assert_eq!(served.store.under(&format!("route:{id}"))[0].1["state"], "routed", "{:?}", served.store.under("route:"));
+        let route = served.store.under(&format!("route:{id}"))[0].1.clone();
+        assert_eq!((route["state"].as_str(), route["routes"][0]["routed"].as_str()), (Some("routed"), Some("superci")), "{route}");
         assert_eq!(json(&home, &["runs", "list"]).1["waiting"], serde_json::json!([]));
         assert!(!String::from_utf8_lossy(&common::superci(&home, &["status"]).stdout).contains("Route jobs"));
         assert!(unanswered(&served).is_empty(), "{:?}", unanswered(&served));
