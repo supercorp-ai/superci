@@ -4901,6 +4901,12 @@ impl Dashboard {
                 let attempt: u64 = field("attempt").parse().unwrap_or(0);
                 Ok(Response::redirect(&format!("/?p=run&repo={repo}&id={id}&attempt={attempt}")))
             }
+            // An image's kept versions forgotten everywhere: the next job that names it makes it again.
+            ("POST", "/images/forget") => {
+                let plane = self.plane()?;
+                cloudflare::plane_post(plane.url(), self.key(), "/images/forget", &serde_json::json!({ "name": field("name"), "repo": field("repo") }))?;
+                Ok(Response::redirect(&if field("then") == "list" { "/?p=images".to_string() } else { format!("/?p=images&image={}&repo={}", url_part(field("name").as_ref()), url_part(field("repo").as_ref())) }))
+            }
             // A repository's cache entries taken out (all of them, or one key's).
             ("POST", "/caches/delete") => {
                 let plane = self.plane()?;
@@ -5332,6 +5338,7 @@ mark();load()})();</script>"#;
             "move" => (self.move_page(views), false),
             "changes" => (changes_page(views, &views.get(view::in_use(views)).map(|v| self.aws_lacks(v)).unwrap_or_default()), false),
             "workflows" => (self.workflows_page(current), false),
+            "images" => (match current { Some(v) => images_view::page(v, &cloudflare::plane_get(v.plane.url(), &self.status_key, "/images"), &self.aws_image_regions(v)), None => self.overview_page(current).0 }, false),
             "settings" => (self.settings_page(current), false),
             "repos" => (self.repos_page(current), false),
             "gitlab" => (self.gitlab_page(current), false),
@@ -5361,8 +5368,8 @@ mark();load()})();</script>"#;
         // (Named also as a label: in the narrow rail only the mark shows, its name on hover.)
         let link = |id: &str, label: &str, glyph: &str, after: &str| format!(r#"<a href="/?p={id}" aria-current="{}" aria-label="{label}">{}<span>{label}</span>{after}</a>"#, current == id, icon(glyph, current == id));
         // (Routing next to Overview: where jobs go is what is changed most.)
-        let nav = format!(r#"<nav class="nav">{}{}{}{}</nav><nav class="nav second">{}{}{}</nav>"#, link("overview", "Overview", "SquaresFour", ""), link("routing", "Routing", "SlidersHorizontal", ""), link("runs", "Runs", "PlayCircle", ""),
-            link("usage", "Usage", "ChartBar", ""), link("repos", "Repositories", "BookBookmark", ""), link("workflows", "Workflows", "TreeStructure", ""), link("providers", "Providers", "Cloud", ""));
+        let nav = format!(r#"<nav class="nav">{}{}{}{}</nav><nav class="nav second">{}{}{}{}</nav>"#, link("overview", "Overview", "SquaresFour", ""), link("routing", "Routing", "SlidersHorizontal", ""), link("runs", "Runs", "PlayCircle", ""),
+            link("usage", "Usage", "ChartBar", ""), link("repos", "Repositories", "BookBookmark", ""), link("workflows", "Workflows", "TreeStructure", ""), link("images", "Images", "Package", ""), link("providers", "Providers", "Cloud", ""));
         // At the bottom: an update for the control plane, when it needs one (filled in by the page's live part), the
         // control plane itself, its settings (and signing SuperCI out on this computer), and what is new, with the
         // version of SuperCI on this computer.
@@ -6431,6 +6438,17 @@ jobs:
         let secrets = if view::older(v.version.as_deref(), "0.19.13") { None } else { cloudflare::plane_get(v.plane.url(), &self.status_key, "/secrets").ok() };
         // Access: who reaches it, and the secrets runs from a computer get.
         format!(r#"{bar}{tabs}<div class="cards set-page">{}{}</div>"#, self.keys_card(keys.as_ref()), secrets_card(secrets.as_ref()))
+    }
+
+    /// The regions AWS's machines have the runner image in, of those the account this CI runs in may use, each with
+    /// whether it is the account's own copy: as the last look at the account said. None where it was not looked at.
+    fn aws_image_regions(&self, v: &PlaneView) -> Vec<(String, bool)> {
+        if !v.aws { return vec![] }
+        let Some(account) = aws_account(v) else { return vec![] };
+        let Some((_, look)) = self.aws_looks.get(&account) else { return vec![] };
+        // (An older copy is known as one: SuperCI looked for the newer build of it.)
+        let copies: Vec<&str> = self.aws_behind.get(&account).into_iter().flatten().map(|b| b.0.as_str()).collect();
+        look.usable_regions().into_iter().map(|r| (r.to_string(), copies.contains(&r))).collect()
     }
 
     /// The keys this CI takes: each computer's that looks after it (which one, when it was made and last used) and
@@ -7693,6 +7711,7 @@ const PROVIDER_NAMES: [(&str, &str); 9] = [
 /// A name from a table of (id, name), or the id itself when the table has none for it.
 mod keys_view;
 mod runs_view;
+mod images_view;
 mod usage_view;
 mod search_view;
 
@@ -7928,6 +7947,7 @@ fn skeleton(section: &str, title: &str) -> String {
         "settings" => format!("{}{}{}", tools("seg"), sec(rows(3, 2)), sec(rows(3, 2))),
         "planes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}{}"#, sec(rows(4, 2)), sec(rows(3, 2))),
         "workflows" => format!("{}{}", tools("wide"), rows(6, 4)),
+        "images" => format!("{LOADING}{}{}", rows(4, 5), sec(rows(2, 5))),
         "repos" | "gitlab" => format!("{LOADING}{}{}", sec(rows(2, 2)), sec(rows(4, 2))),
         "changes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}"#, rows(8, 3)),
         "providers" | "plane" => format!("{LOADING}{}", rows(5, 4)),
@@ -7949,7 +7969,7 @@ const DEPLOYMENTS: &str = "/?p=planes&inspect=deployments";
 
 fn section_name(section: &str) -> &str {
     match section {
-        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "settings", "jobs", "job", "runs", "run", "usage", "repos", "gitlab"].contains(&s) => s,
+        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "images", "settings", "jobs", "job", "runs", "run", "usage", "repos", "gitlab"].contains(&s) => s,
         _ => "overview",
     }
 }
@@ -7977,8 +7997,8 @@ fn last_good_ms() -> u64 {
 }
 
 /// Each section's title (any other: the overview).
-const SECTION_TITLES: [(&str, &str); 18] = [
-    ("queue", "Queue"), ("move", "Move the control plane"),
+const SECTION_TITLES: [(&str, &str); 19] = [
+    ("images", "Images"), ("queue", "Queue"), ("move", "Move the control plane"),
     ("plane", "Set up a control plane"), ("planes", "Control plane"), ("changes", "Changelog"), ("usage", "Usage"), ("providers", "Providers"), ("provider", "Provider"), ("routing", "Routing"),
     ("workflows", "Workflows"), ("settings", "Settings"), ("all", "Control planes"), ("jobs", "Runs"), ("runs", "Runs"), ("job", "Job"), ("run", "Run"), ("repos", "Repositories"), ("gitlab", "GitLab"),
 ];
@@ -10642,6 +10662,7 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
             // Overview's period, from its link (the page itself, its live part, and the shapes drawn while it loads).
             if ["", "overview", "usage"].contains(&q("p")) { *lock(&USAGE_SHOWN) = match q("usage") { u @ ("week" | "month") => u.to_string(), _ => "day".to_string() } }
             if q("p") == "usage" { *lock(&USAGE_BY) = q("by").to_string() }
+            if q("p") == "images" { *lock(&images_view::SHOWN) = (q("image").chars().take(300).collect(), q("repo").chars().take(200).collect()) }
             // (Routing shows one queue at a time: the one picked stays picked across its forms' round trips.)
             if q("p") == "settings" && !q("tab").is_empty() { *lock(settings_tab()) = q("tab").chars().filter(|c| c.is_ascii_lowercase()).take(12).collect() }
             if q("p") == "move" { *lock(move_to()) = q("to").chars().filter(|c| c.is_ascii_alphanumeric() || "-_.:".contains(*c)).take(120).collect() }
@@ -11684,6 +11705,41 @@ mod tests {
         let gated = if fragment.contains("data-gated") { r#"<script>document.body.classList.add('gated')</script>"# } else { "" };
         let gated = format!(r#"{gated}<script>var c=document.querySelector('[data-called]');if(c){{document.querySelector('.brand span').textContent=document.title=c.getAttribute('data-called')}}var u=document.querySelector('[data-side]');if(u){{document.getElementById('side-update').innerHTML=u.innerHTML;u.remove()}}document.querySelectorAll('form.picker').forEach(superciPick)</script>"#);
         std::fs::write(format!("{dir}/{name}.html"), format!(r#"{a}data-static>{fragment}{rest}{gated}"#)).unwrap();
+    }
+
+    #[test]
+    fn the_images_page_lists_each_image_and_shows_one() {
+        let view = PlaneView { github: true, ..rest_tests::seen_as(rest_tests::aws_plane("p0", rest_tests::NOWHERE), serde_json::json!({ "label": "superci", "jobs": [] })) };
+        let got = |images: serde_json::Value| Ok(serde_json::json!({ "images": images, "xcodes": ["27.3"], "now_ms": 100 * 86_400_000u64 }));
+        let show = |name: &str, repo: &str, got: &Result<serde_json::Value>, aws: &[(String, bool)]| { *lock(&images_view::SHOWN) = (name.into(), repo.into()); images_view::page(&view, got, aws) };
+        let day = 86_400_000u64;
+        let none = show("", "", &got(serde_json::json!([])), &[]);
+        preview("images-none", &none);
+        assert!(none.contains("No images of your own yet") && none.contains("FROM superci/xcode-27") && !none.contains("SuperCI's own"));
+        let all = got(serde_json::json!([
+            { "name": "api", "repo": "acme/app", "ours": false, "bytes": 1_840_000_000u64, "used_ms": 100 * day - 240_000, "at": [
+                { "place": "aws", "whereabouts": "us-east-1", "versions": 2, "bytes": 700_000_000u64, "made_ms": 98 * day, "used_ms": 100 * day - 240_000 },
+                { "place": "cloudflare", "whereabouts": "", "versions": 1, "bytes": 540_000_000u64, "made_ms": 97 * day, "used_ms": 99 * day },
+                { "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 600_000_000u64, "made_ms": 98 * day, "seconds": 11, "commit": "0123456789", "used_ms": 99 * day }] },
+            { "name": "ios", "repo": "acme/app", "ours": false, "bytes": 0, "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 0, "bytes": 0, "making": { "line": 2, "of": 3, "said": "RUN brew install <swiftlint>" } }] },
+            { "name": "acme/images/ios@v2", "repo": "", "ours": false, "bytes": 21_000_000_000u64, "used_ms": 96 * day, "at": [{ "place": "computers", "whereabouts": "Mac mini", "host": "h2", "versions": 1, "bytes": 21_000_000_000u64, "made_ms": 90 * day }] },
+            { "name": "xcode-27", "repo": "", "ours": true, "bytes": 20_000_000_000u64, "used_ms": 100 * day, "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 20_000_000_000u64, "made_ms": 90 * day }] }]));
+        let list = show("", "", &all, &[("us-east-1".into(), false), ("eu-north-1".into(), true)]);
+        preview("images", &list);
+        assert!(list.contains(r#"href="/?p=images&amp;image=api&amp;repo=acme%2Fapp""#) && list.contains("AWS N. Virginia, Cloudflare, Mac studio") && list.contains("Being made · line 2 of 3") && list.contains(r#"data-refresh="5""#), "{list}");
+        assert!(list.contains("AWS N. Virginia, Stockholm (your copy)") && list.find("xcode-27").unwrap() > list.find("SuperCI's own").unwrap());
+        let api = show("api", "acme/app", &all, &[]);
+        preview("image", &api);
+        assert!(api.contains("From acme/app") && api.contains("2 versions · made 2 days ago · used 4 min ago") && api.contains("Made 2 days ago in 11.0 s · from 0123456") && api.contains(r#"action="/images/forget""#) && api.contains("superci images shell api"), "{api}");
+        let ios = show("ios", "acme/app", &all, &[]);
+        preview("image-made", &ios);
+        assert!(ios.contains("RUN brew install &lt;swiftlint&gt;") && ios.contains(r#"data-refresh="3""#));
+        let ours = show("xcode-27", "", &all, &[]);
+        preview("image-ours", &ours);
+        assert!(ours.contains("COPY --from=mac Xcode_27.3.app") && !ours.contains("/images/forget"));
+        assert!(show("gone", "acme/app", &all, &[]).contains("Nothing of it is kept now"));
+        assert!(show("", "", &Err("HTTP 404".into()), &[]).contains("Update your control plane first") && show("", "", &Err("it did not answer".into()), &[]).contains("it did not answer"));
+        show("", "", &all, &[]);
     }
 
     #[test]
@@ -13986,7 +14042,7 @@ mod rest_tests {
     }
 
     /// Where nothing answers (the discard port: refused at once).
-    const NOWHERE: &str = "http://127.0.0.1:9";
+    pub(super) const NOWHERE: &str = "http://127.0.0.1:9";
 
     /// Each small saying at its edges: seconds and waits in words, a request for pools of none, a price of nothing,
     /// a start's steps from times of nothing or a day long, a first choice as dear as what was got, the jobs an
@@ -14080,7 +14136,7 @@ mod rest_tests {
     /// The same job, as another one that ran.
     fn both_ran(j: &serde_json::Value) -> serde_json::Value { let mut o = j.clone(); o["job_id"] = (j["job_id"].as_u64().unwrap() + 100).into(); o }
 
-    fn aws_plane(id: &str, url: &str) -> Plane { Plane::Aws { account_id: "123456789012".into(), region: "us-east-1".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
+    pub(super) fn aws_plane(id: &str, url: &str) -> Plane { Plane::Aws { account_id: "123456789012".into(), region: "us-east-1".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
     fn cf_plane(id: &str, url: &str) -> Plane { Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme".into(), script: "superci".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
     fn modal_plane(id: &str, url: &str) -> Plane { Plane::Modal { workspace: "acme".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
     fn seen_plane(id: &str, url: &str) -> Plane { Plane::Seen { url: url.into(), plane_id: id.into() } }
@@ -14463,7 +14519,7 @@ mod rest_tests {
     }
 
     /// A control plane's view as a page has it: online at this version, answering with `status`.
-    fn seen_as(plane: Plane, status: serde_json::Value) -> PlaneView {
+    pub(super) fn seen_as(plane: Plane, status: serde_json::Value) -> PlaneView {
         PlaneView { plane, online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, moved_to: None, standby: false, version: Some(DASHBOARD_VERSION.into()), status: Some(status) }
     }
 
