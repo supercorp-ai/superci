@@ -1,0 +1,152 @@
+{
+  "$schema": "../schema.json",
+  "id": "bead",
+  "name": "bead",
+  "type": "runner-service",
+  "website": "https://bead.run",
+  "github_app": "bead-run-ci",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "ci": {
+      "url": "https://bead.run/references/ci.md",
+      "read_on": "2026-12-23",
+      "quote": "`bead-small` | small, 2 vCPU, 4 GiB … Runner time is billed per vCPU-minute (RAM and disk included), per second from when bead accepts the machine until it is deleted, with no per-job minimum … A job runs at most 6 hours … Linux x64 only."
+    },
+    "llms": {
+      "url": "https://bead.run/llms.txt",
+      "read_on": "2026-12-23",
+      "quote": "$100 of credit for 30 days on `xs` and `small` machines, up to 2 running at once"
+    },
+    "pricing": {
+      "url": "https://bead.run/pricing.json",
+      "read_on": "2026-12-23",
+      "quote": "\"label\":\"bead-small\",\"size\":\"small\",\"vcpus\":2,\"memory_mib\":4096,\"usd_per_minute\":\"0.001\""
+    }
+  },
+  "offerings": [
+    {
+      "id": "bead-small",
+      "label": "bead-small",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 4,
+      "disk_gb": 40,
+      "from": "2026-12-23",
+      "source": "ci"
+    },
+    {
+      "id": "bead",
+      "label": "bead",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 8,
+      "disk_gb": 40,
+      "from": "2026-12-23",
+      "source": "ci"
+    },
+    {
+      "id": "bead-large",
+      "label": "bead-large",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 16,
+      "disk_gb": 80,
+      "from": "2026-12-23",
+      "source": "ci"
+    },
+    {
+      "id": "bead-xlarge",
+      "label": "bead-xlarge",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 32,
+      "disk_gb": 160,
+      "from": "2026-12-23",
+      "source": "ci"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "bead-small"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.001",
+      "from": "2026-12-23",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "bead"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-23",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "bead-large"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-23",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "offering": "bead-xlarge"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-23",
+      "source": "pricing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "scope": "job",
+      "boot_billed": true,
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-23",
+      "source": "ci",
+      "notes": "From when it accepts the machine until the machine is deleted. A runner whose job was cancelled, or taken by another runner, is billed for 10 idle minutes."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "100",
+      "resets": "never",
+      "per": "organization",
+      "valid_days": 30,
+      "from": "2026-12-23",
+      "source": "llms",
+      "notes": "Asked for once, with no card, from a GitHub account at least 30 days old; on bead-small alone among the runners, 2 at once."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "on_exceed": "queue",
+      "from": "2026-12-23",
+      "source": "ci",
+      "notes": "A job starts once the credit covers 6 h 15 min of its size, and what it does not use comes back; without it, it waits. A fork's pull request to a public repository never runs there."
+    }
+  ]
+}

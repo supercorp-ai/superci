@@ -1,6 +1,9 @@
 {
   "$schema": "./currencies.schema.json",
   "currencies": {
+    "CAD": [
+      { "usd": "0.6954", "from": "2026-12-23", "source": "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml" }
+    ],
     "EUR": [
       { "usd": "1.0711", "from": "2026-12-17", "source": "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml" }
     ]
