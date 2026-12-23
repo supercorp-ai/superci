@@ -197,12 +197,13 @@ jobs:
           echo "build=$build" >> "$GITHUB_OUTPUT"
           had=$(skopeo inspect --retry-times 5 --creds "x:$GH_TOKEN" "docker://$REPO:ubuntu-slim-$build" 2> /dev/null | jq -r '.Labels["dev.superci.slim"] // ""')
           full=$(skopeo inspect --raw --retry-times 5 --creds "x:$GH_TOKEN" "docker://$REPO:full-ubuntu-slim-$build" 2> /dev/null | jq -r '.annotations["dev.superci.setup"] // ""')
-          if [ "$had" = "$SLIM" ] && [ "$full" = "$SLIM" ]; then echo "have=1" >> "$GITHUB_OUTPUT"; echo "ubuntu-slim-$build made already"; fi
+          if [ "$had" = "$SLIM" ]; then echo "image=1" >> "$GITHUB_OUTPUT"; echo "ubuntu-slim-$build made already"; fi
+          if [ "$had" = "$SLIM" ] && [ "$full" = "$SLIM" ]; then echo "have=1" >> "$GITHUB_OUTPUT"; echo "and in pieces"; fi
       - if: steps.build.outputs.have != '1'
         uses: actions/checkout@v6
         with: { persist-credentials: false }
       # (With GitHub's own test of it, which its files bring.)
-      - if: steps.build.outputs.have != '1'
+      - if: steps.build.outputs.image != '1'
         name: GitHub's image, from its files
         env: { BUILD: "${{ steps.build.outputs.build }}", GITHUB_TOKEN: "${{ github.token }}" }
         run: |
@@ -210,7 +211,7 @@ jobs:
           cd /tmp/slim
           docker build -q --secret id=api_pat,env=GITHUB_TOKEN --build-arg "IMAGE_VERSION=$BUILD" -t github-slim .
           bash test.sh github-slim
-      - if: steps.build.outputs.have != '1'
+      - if: steps.build.outputs.image != '1'
         name: With its runner, to ghcr.io
         env: { TAG: "ubuntu-slim-${{ steps.build.outputs.build }}", GH_TOKEN: "${{ github.token }}" }
         run: |

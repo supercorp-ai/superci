@@ -10,7 +10,7 @@ kept back and written last, after a marker: with the file system's tables, which
 one run of pieces, the hot list (the first piece, with the superblock, too). Folders the copy leaves out that a
 machine mounts on (/proc, /tmp, …) are made, empty.
 """
-import hashlib, http.client, io, json, os, shutil, struct, subprocess, sys, tarfile, tempfile, threading, time, urllib.request
+import base64, hashlib, http.client, io, json, os, shutil, struct, subprocess, sys, tarfile, tempfile, threading, time, urllib.request
 
 repo, tag, hot_file, out, hot_out = sys.argv[1:6]
 piece = int(sys.argv[6]) if len(sys.argv) > 6 else 4 << 20
@@ -18,7 +18,10 @@ host, name = repo.split("/", 1)
 
 
 def get(url, accept=None, rng=0):
-    token = json.load(urllib.request.urlopen(f"https://{host}/token?scope=repository:{name}:pull&service={host}", timeout=60))["token"]
+    # (Signed in where there is a token: a private package's too.)
+    own = os.environ.get("GH_TOKEN")
+    basic = {"Authorization": "Basic " + base64.b64encode(f"x:{own}".encode()).decode()} if own else {}
+    token = json.load(urllib.request.urlopen(urllib.request.Request(f"https://{host}/token?scope=repository:{name}:pull&service={host}", headers=basic), timeout=60))["token"]
     headers = {"Authorization": f"Bearer {token}", **({"Accept": accept} if accept else {}), **({"Range": f"bytes={rng}-"} if rng else {})}
     r = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120)
     if rng and r.status != 206: raise OSError(f"asked from byte {rng}, given {r.status}")
