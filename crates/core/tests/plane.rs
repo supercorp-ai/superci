@@ -2042,10 +2042,11 @@ fn an_image_of_the_control_planes_own_goes_to_modals_sandbox_by_its_name_and_els
     assert_eq!((launched(1)["image"].as_str(), launched(1).get("image_secret")), (Some("docker.io/acme/node-ci:22"), None));
     block_on(plane.handle(labelled("queued", 3, "acme/app", None, "superci")));
     assert_eq!(launched(2).get("image"), None, "GitHub's runner image, as before");
-    // A name the control plane does not have: failed at once, saying how to add it, with no machine started.
+    // A name the control plane does not have is a folder of the job's repository. Modal makes no image from one: failed
+    // at once, saying how to add an image by that name, with no machine started.
     block_on(plane.handle(labelled("queued", 4, "acme/app", None, "superci/image=gone")));
     let j = job(&store, 4);
-    assert_eq!((j["state"].as_str(), j["error"].as_str()), (Some("failed"), Some("image=gone is no image of this control plane's: give it one with `superci runner_images create gone --reference=REGISTRY/IMAGE:TAG`")));
+    assert_eq!((j["state"].as_str(), j["error"].as_str()), (Some("failed"), Some("nowhere to run image gone: Modal runs no images made from a repository's folder (image=gone). If gone is a container image, give it to this control plane: `superci runner_images create gone --reference=REGISTRY/IMAGE:TAG`")));
     // (Its one machine is the runner that fails it on GitHub, saying why: GitHub's runner image.)
     assert_eq!((clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/launch")).count(), launched(3)["fail"].is_string(), launched(3).get("image")), (4, true, None));
     // A launcher from before images of one's own: its sandbox (of GitHub's runner image) is stopped, and the job says to update it.

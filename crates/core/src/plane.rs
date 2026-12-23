@@ -180,7 +180,11 @@ impl Config {
 
     /// A label's machine with what its queue's machine says where the label says nothing (a queue there is none of:
     /// the CI's machine, and the job fails at its placement, saying so).
-    pub fn machine_for(&self, label: &Spec) -> Spec { label.or(&self.queue_for(label.queue.as_deref()).map(|q| q.machine).unwrap_or_else(|_| self.machine.clone())) }
+    pub fn machine_for(&self, label: &Spec) -> Spec {
+        let mut s = label.or(&self.queue_for(label.queue.as_deref()).map(|q| q.machine).unwrap_or_else(|_| self.machine.clone()));
+        s.folder = s.own_image().is_some_and(|i| !self.routing.images.contains_key(i));
+        s
+    }
 
     /// Every label it answers to, its own first.
     pub fn labels(&self) -> Vec<String> { std::iter::once(self.label.clone()).chain(self.more_labels.iter().filter(|l| **l != self.label).cloned()).collect() }
@@ -1691,13 +1695,14 @@ impl Routing {
     /// The limits for a cloud, from its place in the order.
     pub fn pool(&self, cloud: &str) -> Option<&Pool> { self.order.iter().find(|p| p.cloud == cloud) }
 
-    /// The image of this control plane's own a machine names (`image=NAME`), or why there is none by that name.
+    /// The image of this control plane's own a machine names (`image=NAME`). None: it names none, or a folder of a
+    /// repository's (`Spec::folder`), which its machine reads. Or why there can be none by that name.
     pub fn image_of(&self, spec: &Spec) -> std::result::Result<Option<&RunnerImage>, String> {
         let Some(name) = spec.own_image() else { return Ok(None) };
-        self.images.get(name).map(Some).ok_or_else(|| match crate::job_image::meant(name) {
-            Some(say) => format!("image={name} is no image: {say}"),
-            None => format!("image={name} is no image of this control plane's: give it one with `superci runner_images create {name} --reference=REGISTRY/IMAGE:TAG`"),
-        })
+        match (self.images.get(name), crate::job_image::meant(name)) {
+            (None, Some(say)) => Err(format!("image={name} is no image: {say}")),
+            (found, _) => Ok(found),
+        }
     }
 }
 
@@ -4710,6 +4715,7 @@ impl<'a> ControlPlane<'a> {
             };
             if gitlab && self.config.records.provider_of(cloud) == "modal" { never.push("Modal runs no Docker (GitLab jobs run in Docker)".into()); continue }
             if gitlab && crate::sandboxes::Sandboxes::of(cloud).is_some() { never.push(format!("{name} runs no GitLab jobs yet")); continue }
+            if gitlab && spec.folder { never.push(format!("{name} runs no GitLab jobs with an image of their own yet")); continue }
             if gitlab && spec.os() == "windows" { never.push(format!("{name} runs no GitLab jobs on Windows")); continue }
             let size = match capacity {
                 Some(capacity) => match capacity.fit(spec) { Ok(size) => size, Err(why) => {
@@ -4781,7 +4787,11 @@ impl<'a> ControlPlane<'a> {
             route_passed.join(" and "), if route_passed.len() == 1 { "it takes" } else { "they take" }, crate::route::USES, self.config.name()));
         Ok(if !places.is_empty() { Placement::Run(places, Passed { computer: computer_note, route }) }
             else if !later.is_empty() { Placement::Wait(format!("waiting: {}", later.join("; "))) }
-            else { Placement::Fail(format!("nowhere to run {}: {}", spec.describe(), never.join("; "))) })
+            else {
+                // (A name that may be a registry's image, which this control plane was not told of.)
+                let given = spec.own_image().filter(|i| spec.folder && !i.contains('/') && spec.os() == "linux").map(|i| format!(". If {i} is a container image, give it to this control plane: `superci runner_images create {i} --reference=REGISTRY/IMAGE:TAG`"));
+                Placement::Fail(format!("nowhere to run {}: {}{}", spec.describe(), never.join("; "), given.unwrap_or_default()))
+            })
     }
 
     /// One call to a launcher, with a token this control plane signs for it alone.
@@ -6024,8 +6034,14 @@ impl<'a> ControlPlane<'a> {
                         job.usd_per_hour = Some(0.0);
                         // (With the longest it may run: its computer ends its VM then.)
                         let minutes = self.machine_minutes(&place, &job.queue);
+                        // (A job with an image of a repository's folder: taken by the computer itself, which asks before
+                        // anything else whether it may run there, then reads the folder.)
+                        let own = spec.own_image().filter(|_| spec.folder);
+                        let (work, asked) = match (&work, own) { (Work::GitHub { jit, check }, Some(_)) => (Work::GitHub { jit: jit.clone(), check: None }, check.clone()), _ => (work.clone(), None) };
                         let mut told = work.json();
                         told["max_minutes"] = minutes.into();
+                        if let Some(i) = own { told["image"] = i.into() }
+                        if let Some(link) = asked { told["check"] = link.into() }
                         // (What the computer's own app shows of it: its repository and job.)
                         told["repo"] = job.repo.clone().into();
                         told["title"] = job.name.clone().into();
@@ -6036,6 +6052,7 @@ impl<'a> ControlPlane<'a> {
                         // (A macOS job: in a macOS VM, its runner the image's.)
                         let macos = spec.os() == "macos";
                         let script = if macos { told["os"] = "macos".into(); crate::aws::mac_vm_script(&work, minutes)? } else { crate::aws::vm_script(&work, minutes)? };
+                        let script = match (&work, own) { (Work::GitHub { jit, .. }, Some(_)) => crate::aws::in_image(&script, jit)?, _ => script };
                         // GitHub's cache (and the tools') on the computer itself, through its cache node (see
                         // `hosts::CACHE_NODE`): the entries' records here, scoped as every machine's.
                         let cache = (!self.config.routing.cache.off && !gitlab && (plane_url.starts_with("https://") || crate::io::local_test_address(&plane_url))).then(|| crate::crypto::random_token(18));

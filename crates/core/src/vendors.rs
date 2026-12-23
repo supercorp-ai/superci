@@ -47,7 +47,7 @@ pub fn pinned(s: &Spec) -> Option<&'static str> {
     if s.region.is_some() { return Some("it names a region") }
     if !s.families.is_empty() { return Some("it names machine families") }
     if s.gpu.is_some() { return Some("it asks for a GPU") }
-    if s.own_image().is_some() { return Some("it runs an image of the control plane's own") }
+    if s.own_image().is_some() { return Some(if s.folder { "its image is made from a repository's folder" } else { "it runs an image of the control plane's own" }) }
     if s.disk_mibs.is_some() || s.disk_iops.is_some() { return Some("it sets its disk's speed") }
     if s.scratch.is_some() { return Some("it asks for scratch space") }
     if s.docker_cache.is_some() { return Some("it sets Docker's image cache") }

@@ -1824,6 +1824,17 @@ pub fn with_cache_macos(script: String, plane: &str) -> Result<String> {
         "&&SUPERCI_CACHE_PLANE=\"$c\" SUPERCI_CACHE_LISTEN=127.0.0.1 $f serve $e>/var/log/superci-cache.log 2>&1</dev/null&)>/dev/null 2>&1\n{RUNNER}{after}"), before = before, plane = plane, RUNNER = MAC_RUNNER, after = after))
 }
 
+/// A computer's VM's script (`vm_script`, `mac_vm_script`) for a job with an image of its own: its computer took the
+/// job already, so in place of GitHub's runner that would take one, `superci-job` asks the computer for it (at
+/// `$SUPERCI_JOB`, which the computer says in the script's first line) and has GitHub's worker do it. The runner's
+/// configuration (`jit`) is not in the script: the computer gives it with the job.
+pub fn in_image(script: &str, jit: &str) -> Result<String> {
+    let (before, after) = script.split_once(&format!("./run.sh --jitconfig {jit}")).ok_or("no runner in the script")?;
+    let at = ["cd /home/runner && ", MAC_RUNNER].iter().find_map(|r| before.rfind(r)).ok_or("no runner's folder in the script")?;
+    let (first, start) = before.split_at(at);
+    Ok(format!("{first}j=/opt/superci/superci-job;mkdir -p /opt/superci&&curl -fsS --retry 3 -m 60 -o $j \"${{SUPERCI_JOB%/*}}/program\"&&chmod 755 $j\n{start}$j vm \"$SUPERCI_JOB\"{after}"))
+}
+
 pub fn runner_user_data(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
     let (jit_config, fail, check) = match work {
         crate::io::Work::GitHub { jit, check } => (jit.as_str(), None, check.as_deref()),
@@ -2468,6 +2479,17 @@ dd if=piece of=got/$n bs=1M seek=$at oflag=seek_bytes conv=notrunc status=none; 
         let o = std::process::Command::new("/bin/bash").args(["-c", &line]).env_clear().env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin").output().unwrap();
         assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin");
         assert!(line.contains(" LANG=en_US.UTF-8 ") && mac.contains(" LANG=en_US.UTF-8 env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh ./run.sh "), "{line}");
+        // A job with an image of its own: the same start, with superci-job in place of the runner that would take the
+        // job, and no runner's config in it. What the cache's script goes by stays.
+        for (script, user) in [(vm_script(&Work::GitHub { jit: "abc".into(), check: None }, 10).unwrap(), "cd /home/runner && runuser -u runner -- "), (mac_vm_script(&Work::GitHub { jit: "abc".into(), check: None }, 10).unwrap(), MAC_RUNNER)] {
+            let own = in_image(&script, "abc").unwrap();
+            let line = own.lines().find(|l| l.contains("$j vm")).unwrap();
+            assert!(line.starts_with(user) && line.ends_with("$j vm \"$SUPERCI_JOB\"") && !own.contains("jitconfig") && own.contains("${SUPERCI_JOB%/*}/program"), "{own}");
+            assert_eq!(own.lines().last(), script.lines().last());
+            let checked = std::process::Command::new("/bin/bash").args(["-n", "-c", &own]).status().unwrap();
+            assert!(checked.success(), "{own}");
+        }
+        assert!(in_image("echo", "abc").is_err() && in_image("./run.sh --jitconfig abc", "abc").is_err());
         assert!(mac_vm_script(&Work::GitLab { url: "https://gitlab.com".into(), token: "t".into() }, 10).unwrap_err().to_string().contains("GitHub's jobs only"));
         assert!(mac_vm_script(&Work::GitHub { jit: "a b".into(), check: None }, 10).unwrap_err().to_string().contains("invalid runner config"));
         assert!(mac_vm_script(&Work::GitHub { jit: "abc".into(), check: Some("http://no".into()) }, 10).unwrap_err().to_string().contains("invalid check address"));

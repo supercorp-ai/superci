@@ -417,6 +417,52 @@ fn a_job_not_taken_in_time_goes_to_the_next_runner_and_one_on_a_computer_lost_ru
     assert_eq!(job(&served, id)["cloud"], "cloudflare");
 }
 
+/// `image=ios` names a folder of the job's repository, which the computer reads and makes itself: the job goes to one
+/// that makes images on what the job runs on, first to one that has this image, and is told as such: the runner's
+/// config beside the script and not in it, and the queue's check asked by the computer before anything runs.
+#[test]
+fn a_job_with_an_image_of_its_repository_goes_to_a_computer_that_makes_images() {
+    let served = with_order(&["computers"]);
+    let (old, _) = joined(&served, "x64");
+    let makes = |on: &[&str]| { let mut r = room(2); r["own_images"] = json!(on); r };
+    let said = |key: &str, room: Value, images: Value| { let (status, v) = ask(&served, "/hosts/hello", Some(key), json!({ "room": room, "running": [], "images": images })); assert_eq!(status, 200, "{v}"); v };
+    // A computer whose superci-host makes none (an earlier version, or no space for one): the job has nowhere to run.
+    hello(&served, &old, room(2), &[]);
+    let none = queued(&served, "superci/image=ios");
+    let j = job(&served, none);
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap().contains("no images made from a repository's folder (image=ios)"), "{j}");
+    // (What this control plane knows no such base by is left out of its room.)
+    let (new, host) = joined(&served, "x64");
+    said(&new, makes(&["ubuntu-26.04", "ubuntu-99.04"]), json!([]));
+    let kept = served.store.under(&format!("host:{host}"))[0].1.clone();
+    assert_eq!(kept["room"]["own_images"], json!(["ubuntu-26.04"]));
+    // On another Ubuntu than the computer's: not there.
+    let other = queued(&served, "superci/image=ios/os=ubuntu-24.04");
+    assert!(job(&served, other)["error"].as_str().unwrap().contains("no images made on ubuntu"), "{}", job(&served, other));
+    // The computer that makes them is given it.
+    let id = queued(&served, "superci/image=ios");
+    let name = job(&served, id)["runner"].as_str().unwrap().to_string();
+    assert_eq!(said(&old, room(2), json!([]))["work"], json!([]));
+    let work = said(&new, makes(&["ubuntu-26.04"]), json!([]))["work"][0].clone();
+    let (told, script) = (&work["work"], work["work"]["script"].as_str().unwrap());
+    let jit = told["jit"].as_str().unwrap();
+    assert!(work["name"] == name.as_str() && told["image"] == "ios" && told["repo"].is_string() && told.get("check").is_none(), "{work}");
+    assert!(script.contains("superci-job") && script.contains("$SUPERCI_JOB") && !script.contains("run.sh --jitconfig") && !script.contains(jit), "{script}");
+
+    // Two that make images, one of which has this one already, of this repository: that one, though the other joined first.
+    let (third, there) = joined(&served, "x64");
+    let ios = json!([{ "name": "ios", "repo": told["repo"], "commit": "0f1e", "id": "aa11", "made_ms": 5, "seconds": 90, "bytes": 1024 }]);
+    said(&third, makes(&["ubuntu-26.04"]), ios.clone());
+    let id = queued(&served, "superci/image=ios");
+    assert!(job(&served, id)["machine_id"].as_str().unwrap().starts_with(&format!("{there}/")), "{}", job(&served, id));
+    let list = common_list(&served).1;
+    assert_eq!(list["hosts"].as_array().unwrap().iter().filter_map(|h| h.get("images")).collect::<Vec<_>>(), [&ios]);
+    // Another repository's image by the same name is not this one: placed as with none.
+    said(&third, makes(&["ubuntu-26.04"]), json!([{ "name": "ios", "repo": "acme/other", "id": "bb22", "making": { "line": 2, "of": 5, "said": "RUN brew install xcodegen" } }]));
+    let kept = served.store.under(&format!("host:{there}"))[0].1.clone();
+    assert_eq!((kept["images"][0]["making"]["line"].as_u64(), kept["images"][0]["repo"].as_str()), (Some(2), Some("acme/other")));
+}
+
 #[test]
 fn a_computer_says_its_room_or_is_refused() {
     let served = with_order(&["computers"]);

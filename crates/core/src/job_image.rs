@@ -60,6 +60,9 @@ const OURS: [&str; 4] = ["ubuntu", "macos", "xcode", "windows"];
 /// The macOS versions there are images of, each with its Xcode's major version: Apple numbers them alike since 26.
 const MACS: [(u32, &str); 2] = [(26, "26"), (27, "27")];
 
+/// What images of one's own are made on where jobs run, by SuperCI's names: a system, whatever else its images have.
+pub const BASES: [&str; 5] = ["ubuntu-26.04", "ubuntu-24.04", "macos-26", "macos-27", "windows-2025"];
+
 /// How an image can be named, for one that is not understood.
 pub const HOW: &str = "An image is one of SuperCI's (ubuntu-26.04, macos-26, xcode-27, xcode-26.3), a folder of your repository's images (ios), or one another repository shares, with its version (acme/images/ios@v2)";
 

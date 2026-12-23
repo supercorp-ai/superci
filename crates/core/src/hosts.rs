@@ -158,7 +158,43 @@ pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub x64: bool,
     /// Its Linux jobs of its own architecture can start VMs of their own (`/dev/kvm` in the job): a Linux computer
     /// whose KVM allows nesting, a Mac with nested virtualisation (M3 and later). Unsaid (an earlier version): no.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub nested_virt: bool }
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub nested_virt: bool,
+    /// What it makes images of one's own on, by SuperCI's names ("ubuntu-26.04", "macos-27"), while it has the space
+    /// for one: jobs that name an image of a repository's folder come here. Unsaid (an earlier version): none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub own_images: Vec<String> }
+
+/// An image of one's own a computer keeps, or makes now, as it says it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Image {
+    /// As a label or a file names it (`ios`, `acme/images/ios@v2`).
+    pub name: String,
+    /// Whose folder it is, where the name does not say.
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub repo: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub commit: String,
+    /// What it is of: the same for the same files on the same base.
+    pub id: String,
+    /// When it was made, how long that took, and what it takes on the computer's disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub made_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub bytes: Option<u64>,
+    /// Being made: the line it is at, of how many, and what the line says.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub making: Option<Making>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Making { pub line: u32, pub of: u32, pub said: String }
+
+/// How many of its images a computer's record holds, the last used first.
+const IMAGES_KEPT: usize = 40;
+
+impl Image {
+    /// What a computer says of its images, as far as it can be.
+    fn all(v: &Value) -> Vec<Image> {
+        let short = |s: &str, most: usize| s.chars().filter(|c| !c.is_control()).take(most).collect::<String>();
+        v.as_array().into_iter().flatten().filter_map(|i| serde_json::from_value::<Image>(i.clone()).ok()).take(IMAGES_KEPT)
+            .map(|i| Image { name: short(&i.name, 200), repo: short(&i.repo, 200), commit: short(&i.commit, 64), id: short(&i.id, 64), making: i.making.map(|m| Making { said: short(&m.said, 200), ..m }), ..i }).collect()
+    }
+}
 
 /// What a VM whose job used at most `peak_mb` keeps, as a computer whose VMs give memory back keeps it: that, half again
 /// and 2 GB (as superci-host's balloon does).
@@ -167,7 +203,10 @@ pub fn grown_mb(peak_mb: u64) -> u64 { peak_mb.saturating_add(peak_mb / 2).satur
 impl Room {
     /// What it said, if it can be (within what a computer has).
     pub fn of(v: &Value) -> Option<Room> {
-        let r: Room = serde_json::from_value(v.clone()).ok()?;
+        let mut r: Room = serde_json::from_value(v.clone()).ok()?;
+        // (A newer superci-host's may be on what this control plane knows nothing of: those are left out.)
+        r.own_images.retain(|i| crate::job_image::BASES.contains(&i.as_str()));
+        let r = r;
         (r.jobs <= 64 && r.cpus <= 1024 && r.memory_mb <= 16 << 20 && (1..=1024).contains(&r.job_cpus) && (1024..=16 << 20).contains(&r.job_memory_mb) && (1..=16_000).contains(&r.job_disk_gb) && r.macos_jobs.is_none_or(|m| m <= MACOS_AT_ONCE) && r.linux_jobs.is_none_or(|l| l <= r.jobs)
             && r.notes.len() <= 4 && r.notes.iter().all(|n| (1..=400).contains(&n.chars().count()) && !n.chars().any(char::is_control))
             && r.images.as_ref().is_none_or(|i| (1..=2).contains(&i.len()) && i.iter().all(|i| i == "ubuntu24" || i == "ubuntu26"))).then_some(r)
@@ -226,6 +265,8 @@ pub struct Host {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")] pub stored: std::collections::BTreeMap<String, u64>,
     /// The step of each image it is making, as it last said (`image`, `macos_image`, `x64_image`).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")] pub making: std::collections::BTreeMap<String, String>,
+    /// The images of one's own it keeps or makes, as it last said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub images: Vec<Image>,
     /// Its caches to be cleared, as a person asked: said on its next ask.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub clear: bool,
 }
@@ -233,8 +274,10 @@ pub struct Host {
 impl Host {
     /// As it is shown: never its key's hash.
     pub fn shown(&self) -> Value {
-        json!({ "id": self.id, "runner": self.runner, "name": self.machine.name, "os": self.machine.os, "arch": self.machine.arch, "cpus": self.machine.cpus,
-            "memory_mb": self.machine.memory_mb, "version": self.machine.version, "by": self.by, "joined_ms": self.joined_ms, "last_ms": self.last_ms, "room": self.room, "running": self.running, "stored": self.stored, "making": self.making, "clearing": self.clear })
+        let mut v = json!({ "id": self.id, "runner": self.runner, "name": self.machine.name, "os": self.machine.os, "arch": self.machine.arch, "cpus": self.machine.cpus,
+            "memory_mb": self.machine.memory_mb, "version": self.machine.version, "by": self.by, "joined_ms": self.joined_ms, "last_ms": self.last_ms, "room": self.room, "running": self.running, "stored": self.stored, "making": self.making, "clearing": self.clear });
+        if !self.images.is_empty() { v["images"] = json!(self.images) }
+        v
     }
     /// Whether it is on now (heard from lately).
     pub fn on(&self, now: u64) -> bool { now < self.last_ms + ON_MS }
@@ -257,7 +300,7 @@ impl Host {
         // (Its own architecture; x64 too on a Mac that runs x64 jobs by Rosetta.)
         let arch = if self.room.x64 && self.machine.arch != "x64" { vec![self.machine.arch.clone(), "x64".into()] } else { vec![self.machine.arch.clone()] };
         Capacity { max_cpu: self.room.job_cpus, max_ram_gb: ram, max_disk_gb: self.room.job_disk_gb, arch, os: if self.machine.os == "macos" && self.room.macos_jobs.is_some() { vec!["linux".into(), "macos".into()] } else { vec!["linux".into()] }, on_demand: true,
-            images: self.room.images.clone().unwrap_or_else(|| vec!["ubuntu24".into()]), own_images: false, std_cpu: self.room.job_cpus.min(4), std_ram_gb: ram.min(16), std_disk_gb: self.room.job_disk_gb.min(60),
+            images: self.room.images.clone().unwrap_or_else(|| vec!["ubuntu24".into()]), own_images: false, folders: self.room.own_images.clone(), std_cpu: self.room.job_cpus.min(4), std_ram_gb: ram.min(16), std_disk_gb: self.room.job_disk_gb.min(60),
             ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: vec![], scratch: false, nested_virt: self.room.nested_virt }
     }
 }
@@ -317,7 +360,7 @@ pub async fn poll(store: &dyn Store, now: u64, body: &[u8]) -> Result<Response> 
     if !store.swap(&at, Some(&kept), "{}".into()).await? { return Ok(error(404, "This code was used: ask for another")) }
     store.delete(&at).await?;
     let key = format!("{KEY_PREFIX}{}", hex(&random_bytes(32)));
-    let host = Host { id: format!("h{}", random_id(11)), runner: approval.runner, machine: join.machine, key_hash: sha256_hex(key.as_bytes()), by: approval.by.clone(), joined_ms: now, last_ms: now, room: Room::default(), running: vec![], stored: Default::default(), making: Default::default(), clear: false };
+    let host = Host { id: format!("h{}", random_id(11)), runner: approval.runner, machine: join.machine, key_hash: sha256_hex(key.as_bytes()), by: approval.by.clone(), joined_ms: now, last_ms: now, room: Room::default(), running: vec![], stored: Default::default(), making: Default::default(), images: vec![], clear: false };
     store.put(&format!("host:{}", host.id), serde_json::to_string(&host).unwrap_or_default()).await?;
     store.put(&format!("hkey:{}", host.key_hash), host.id.clone()).await?;
     change(store, now, &approval.by, &format!("host {} joined {}", host.id, host.runner), Value::Null, host.shown()).await?;
@@ -435,15 +478,16 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
     // What it runs that is none of its own (run again elsewhere while it was not heard from, or taken out): stopped.
     for name in running { if !mine.iter().any(|(_, _, o)| o.name == name) { stop.push(name.to_string()) } }
     let said: Vec<String> = v["running"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
-    let stored: std::collections::BTreeMap<String, u64> = v["stored"].as_object().map(|o| o.iter().filter(|(k, _)| ["images", "caches", "layers"].contains(&k.as_str())).filter_map(|(k, v)| Some((k.clone(), v.as_u64()?))).collect()).unwrap_or_else(|| host.stored.clone());
+    let stored: std::collections::BTreeMap<String, u64> = v["stored"].as_object().map(|o| o.iter().filter(|(k, _)| ["images", "own_images", "caches", "layers"].contains(&k.as_str())).filter_map(|(k, v)| Some((k.clone(), v.as_u64()?))).collect()).unwrap_or_else(|| host.stored.clone());
     let making: std::collections::BTreeMap<String, String> = v["making"].as_object().map(|o| o.iter().filter(|(k, _)| ["image", "macos_image", "x64_image"].contains(&k.as_str()))
         .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.chars().take(200).collect()))).collect()).unwrap_or_default();
+    let images = Image::all(&v["images"]);
     let clear = std::mem::take(&mut host.clear);
     // (Its version as it runs now, once superci-host has updated itself; one from before it said so keeps its join's.)
     let version = v["version"].as_str().filter(|v| version_ok(v)).map_or_else(|| host.machine.version.clone(), str::to_string);
     // (Within half of `ON_MS`: it stays on while it asks.)
-    if now >= host.last_ms + ON_MS / 2 || !host.room.stands(&room) || said != host.running || stored != host.stored || making != host.making || clear || version != host.machine.version {
-        (host.last_ms, host.room, host.running, host.stored, host.making, host.machine.version) = (now, room, said, stored, making, version);
+    if now >= host.last_ms + ON_MS / 2 || !host.room.stands(&room) || said != host.running || stored != host.stored || making != host.making || images != host.images || clear || version != host.machine.version {
+        (host.last_ms, host.room, host.running, host.stored, host.making, host.images, host.machine.version) = (now, room, said, stored, making, images, version);
         store.put(&format!("host:{}", host.id), crate::io::json(&host)).await?;
     }
     Ok(Response::json(&json!({ "host": host.id, "runner": host.runner, "work": work, "stop": stop, "ask_s": ASK_S, "version": env!("CARGO_PKG_VERSION"), "clear": clear })))
@@ -475,10 +519,12 @@ pub async fn of_runner(store: &dyn Store, runner: &str) -> Result<Vec<Host>> {
 pub fn fit(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> std::result::Result<Size, (bool, String)> {
     // (Each with whether it is of the job's architecture and system: why one of those cannot run it is said first, not
     // that another computer is of another architecture.)
-    let tried: Vec<(bool, std::result::Result<Size, String>)> = hosts.iter().filter(|h| h.on(now)).map(|h| { let c = h.capacity(); (c.arch.iter().any(|a| a == spec.arch()) && c.os.iter().any(|o| o == spec.os()), h.fit_job(spec, public)) }).collect();
+    // (And of those, for a job with an image of its repository's folder, one that makes images.)
+    let near = |c: &Capacity| if !c.arch.iter().any(|a| a == spec.arch()) || !c.os.iter().any(|o| o == spec.os()) { 2 } else { u8::from(spec.folder && c.folders.is_empty()) };
+    let tried: Vec<(u8, std::result::Result<Size, String>)> = hosts.iter().filter(|h| h.on(now)).map(|h| (near(&h.capacity()), h.fit_job(spec, public))).collect();
     if tried.is_empty() { return Err((true, if hosts.is_empty() { "has no computers yet".into() } else { NONE_ON.into() })) }
     if tried.iter().all(|t| t.1.is_err()) && hosts.iter().any(|h| !h.on(now) && h.fit_job(spec, public).is_ok()) { return Err((true, "has no computer on that could run it".into())) }
-    let why = || tried.iter().filter(|t| t.0).chain(tried.iter()).find_map(|t| t.1.as_ref().err()).cloned().unwrap_or_default();
+    let why = || tried.iter().filter(|t| t.1.is_err()).min_by_key(|t| t.0).and_then(|t| t.1.as_ref().err()).cloned().unwrap_or_default();
     tried.iter().find_map(|t| t.1.as_ref().ok().copied()).ok_or_else(|| (false, format!("runs {}", why())))
 }
 
@@ -569,6 +615,11 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
         // Compare only like-for-like observations. With cold hosts use free capacity as before.
         if hosts.iter().all(|(h, _)| times.contains_key(&h.id)) {
             hosts.sort_by_key(|(h, _)| times[&h.id]);
+        }
+        // (One that has the job's image, or makes it already, before one that would have to make it.)
+        if let Some(name) = work["image"].as_str() {
+            let has = |h: &Host| h.images.iter().any(|i| i.name == name && (i.repo.is_empty() || work["repo"] == i.repo.as_str()));
+            hosts.sort_by_key(|(h, _)| !has(h));
         }
         // (None with room: none; one whose room another took meanwhile: all read again.)
         let mut lost = false;

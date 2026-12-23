@@ -22,6 +22,10 @@ pub struct Spec {
     /// Or any other image a job can name (see `job_image`): one of SuperCI's (`macos-26`), a folder of the job's
     /// repository (`ios`), one another repository shares (`acme/images/ios@v2`).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub image: Option<String>,
+    /// Its image is a folder of a repository (`.github/images/ios`), read and made where the job runs; else, one the
+    /// control plane was given a registry's address for. Known once its name was looked up there
+    /// (`plane::Config::machine_for`), and kept nowhere.
+    #[serde(skip)] pub folder: bool,
     /// The Ubuntu an image of one's own is made on, by GitHub's name for it (`os=ubuntu-24.04/image=api`).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub base: Option<String>,
     /// One GPU: by name (one of `GPUS`), or "any" (each place's least costly).
@@ -276,6 +280,7 @@ impl Spec {
     /// This, with unset parts taken from `default`.
     pub fn or(&self, default: &Spec) -> Spec {
         Spec {
+            folder: false,
             // CPU asked for without memory: memory follows the CPU (4 GB each), not the default's.
             cpu: self.cpu.or(default.cpu), ram_gb: self.ram_gb.or(if self.cpu.is_some() { None } else { default.ram_gb }), disk_gb: self.disk_gb.or(default.disk_gb),
             // A label that names another kind of machine (Windows, a GPU, arm64) does not take the default's
@@ -354,6 +359,9 @@ pub struct Capacity {
     /// Whether it can start a job from an image of the control plane's own, from a container registry (Modal's
     /// sandboxes, see `plane::RunnerImage`).
     #[serde(default)] pub own_images: bool,
+    /// What it can make images of one's own on, from a repository's folder (`Spec::folder`), by SuperCI's names:
+    /// "ubuntu-26.04", "macos-27". None: it makes none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub folders: Vec<String>,
     pub std_cpu: u32, pub std_ram_gb: u32, pub std_disk_gb: u32,
     /// Memory for each CPU asked for when the label names no memory (up to the most it has); 0: none promised.
     pub ram_per_cpu: u32,
@@ -389,7 +397,13 @@ impl Capacity {
         if disk > self.max_disk_gb { return Err(format!("at most {} GB disk", self.max_disk_gb)) }
         if !self.arch.iter().any(|a| a == s.arch()) { return Err(format!("{} only", self.arch.join(", "))) }
         if !self.os.iter().any(|o| o == s.os()) { return Err(format!("{} only", self.os.iter().map(|o| os_name(o)).collect::<Vec<_>>().join(", "))) }
-        if let Some(i) = s.own_image().filter(|i| !self.own_images || i.contains('/')) { return Err(format!("no images of your own (image={i}: Modal only)")) }
+        if let Some(i) = s.own_image().filter(|_| s.folder) {
+            // (Its label says what it is made on, or its system alone; its file has the last word, where the job runs.)
+            let on = |f: &&String| f.starts_with(if s.os() == "linux" { "ubuntu" } else { s.os() }) && s.base.as_deref().and_then(ubuntu_named).is_none_or(|b| ubuntu_named(f) == Some(b));
+            if self.folders.is_empty() { return Err(format!("no images made from a repository's folder (image={i})")) }
+            if !self.folders.iter().any(|f| on(&f)) { return Err(format!("no images made on {} (image={i})", s.base.as_deref().unwrap_or(os_name(s.os())))) }
+        }
+        if let Some(i) = s.own_image().filter(|i| !s.folder && (!self.own_images || i.contains('/'))) { return Err(format!("no images of your own (image={i}: Modal only)")) }
         // (Either way an Ubuntu is written; what an image of one's own is made on counts as well.)
         let has = |i: &str| self.images.iter().any(|x| x == i || Some(x.as_str()) == ubuntu_named(i));
         if let Some(i) = s.image.as_deref().filter(|_| s.own_image().is_none()).into_iter().chain(s.base.as_deref()).find(|i| !has(i)) { return Err(format!("no {i} image (only {})", self.images.join(", "))) }
@@ -417,15 +431,15 @@ impl Capacity {
 
     /// AWS: any size EC2 has, x64 and arm64, Linux and Windows, spot or on-demand; standard 4 CPU, 8 GB, 60 GB disk.
     /// GPUs: NVIDIA T4 (g4dn), L4 (g6), A10G (g5), L40S (g6e), one per machine.
-    pub fn aws() -> Self { Capacity { max_cpu: 192, max_ram_gb: 1536, max_disk_gb: 16_000, arch: vec!["x64".into(), "arm64".into()], os: vec!["linux".into(), "windows".into()], on_demand: true, images: vec!["ubuntu26".into(), "ubuntu24".into()], own_images: false,
+    pub fn aws() -> Self { Capacity { max_cpu: 192, max_ram_gb: 1536, max_disk_gb: 16_000, arch: vec!["x64".into(), "arm64".into()], os: vec!["linux".into(), "windows".into()], on_demand: true, images: vec!["ubuntu26".into(), "ubuntu24".into()], own_images: false, folders: vec![],
         std_cpu: 4, std_ram_gb: 8, std_disk_gb: 60, ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: ["t4", "l4", "a10g", "l40s"].map(String::from).to_vec(), scratch: true, nested_virt: false } }
     /// Cloudflare containers, sized per job: 1 to 4 CPU, at least 3 GB per CPU, up to 12 GB and 20 GB disk, x64. CPU is
     /// billed only while used, so the standard machine is the largest: 4 CPU, 12 GB, 20 GB.
-    pub fn cloudflare() -> Self { Capacity { max_cpu: 4, max_ram_gb: 12, max_disk_gb: 20, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: false,
+    pub fn cloudflare() -> Self { Capacity { max_cpu: 4, max_ram_gb: 12, max_disk_gb: 20, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: false, folders: vec![],
         std_cpu: 4, std_ram_gb: 12, std_disk_gb: 20, ram_per_cpu: 4, min_ram_per_cpu: 3, gpus: vec![], scratch: false, nested_virt: true } }
     /// Modal sandboxes (non-preemptible, x64); standard 2 CPU, 8 GB; any of Modal's GPUs, one per sandbox; GitHub's
     /// runner image, or one of the control plane's own.
-    pub fn modal() -> Self { Capacity { max_cpu: 64, max_ram_gb: 336, max_disk_gb: 512, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: true,
+    pub fn modal() -> Self { Capacity { max_cpu: 64, max_ram_gb: 336, max_disk_gb: 512, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: true, folders: vec![],
         std_cpu: 2, std_ram_gb: 8, std_disk_gb: 64, ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: GPUS.map(String::from).to_vec(), scratch: false, nested_virt: false } }
 }
 
