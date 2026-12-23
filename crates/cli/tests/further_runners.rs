@@ -439,10 +439,10 @@ fn the_first_modal_workspaces_ended_sign_in_leaves_a_control_plane_in_the_second
     assert!(ok && said.contains("mdplane00002") && said.contains("Modal no longer accepts SuperCI's sign-in to the workspace acmeorg"), "{said}");
     // It keeps a sandbox provider's key as one elsewhere does, saying who reads it there, and forgets it.
     let key = || served.aws.modal_plane_settings_in("acme-two").into_iter().find(|(k, _)| k == "SANDBOX_KEY_FREESTYLE").map(|(_, v)| v);
-    let (ok, said) = run(&["runners", "create", "freestyle"]);
+    let (ok, said) = run(&["runners", "create", "freestyle", "--plane=mdplane00002"]);
     assert!(ok && said.contains("freestyle runs jobs now. Everyone in your Modal workspace can read its key.") && !said.contains(superci_testkit::sandboxes::KEY), "{said}");
     assert_eq!(key().as_deref(), Some(superci_testkit::sandboxes::KEY));
-    let (ok, said) = run(&["runners", "delete", "freestyle", "--confirm"]);
+    let (ok, said) = run(&["runners", "delete", "freestyle", "--plane=mdplane00002", "--confirm"]);
     assert!(ok && key().is_none(), "{said}");
     replay("11-delete-md");
     let (ok, said) = run(&["planes", "delete", "mdplane00002", "--confirm"]);
