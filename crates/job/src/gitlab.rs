@@ -71,6 +71,18 @@ fn placed(what: &[u8], at: &Path) -> Result<PathBuf, String> {
 /// What the runner said of the job's end, once GitLab has it.
 type End = Arc<Mutex<Option<String>>>;
 
+/// Apple's git keeps each sign-in in the keychain, which a job has none open of: it says so in the log at each fetch
+/// GitLab's runner makes. So it keeps none, unless the image says how; a job that sets a helper of its own still can.
+fn no_keychain(user: &User) {
+    let git = |args: &[&str]| {
+        let mut c = std::process::Command::new("git");
+        c.args(["config", "--global"]).args(args).env("HOME", &user.home).current_dir(&user.home).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        if user.ids.is_some() { user.runs(&mut c); }
+        c.status().is_ok_and(|s| s.success())
+    };
+    if !git(&["--get-all", "credential.helper"]) { git(&["credential.helper", ""]); }
+}
+
 pub struct Worker { child: std::process::Child, end: End }
 
 impl Worker {
@@ -94,6 +106,7 @@ impl Worker {
             // fails where there is none, and a job with it.)
             .env("SHLVL", "1").stdin(std::process::Stdio::null());
         if user.ids.is_some() { user.runs(&mut c); }
+        if cfg!(target_os = "macos") { no_keychain(user) }
         let child = c.spawn().map_err(|e| format!("{}: {e}", program.display()))?;
         Ok(Worker { child, end })
     }

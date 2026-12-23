@@ -5,7 +5,7 @@ use crate::images::{self, Here};
 use crate::{Args, Fail, Result};
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::io::{Read, Seek, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use superci_core::job_image::{named, Named};
@@ -93,16 +93,6 @@ fn heard() {
     }
 }
 
-/// The end of a file that grows, printed as it does.
-struct Tail { file: PathBuf, at: u64 }
-impl Tail {
-    fn print(&mut self) {
-        let Ok(mut f) = std::fs::File::open(&self.file) else { return };
-        let mut more = vec![];
-        if f.seek(std::io::SeekFrom::Start(self.at)).is_ok() && f.read_to_end(&mut more).is_ok() { self.at += more.len() as u64; let mut o = std::io::stdout(); let _ = o.write_all(&more).and_then(|()| o.flush()); }
-    }
-}
-
 /// Makes an image from its folder as it is now, its lines and what they say printed as they run; where it is, and a
 /// hold on it.
 fn build(args: &Args, folder: &Path, name: &str) -> Result<(PathBuf, std::fs::File)> {
@@ -112,14 +102,14 @@ fn build(args: &Args, folder: &Path, name: &str) -> Result<(PathBuf, std::fs::Fi
     let recipe = here.recipe(recipe, &name).map_err(stop)?;
     heard();
     let began = std::time::Instant::now();
-    let (tail, making) = (RefCell::new(None::<Tail>), RefCell::new(None::<PathBuf>));
-    let print = || if let Some(t) = tail.borrow_mut().as_mut() { t.print() };
+    let (tail, making) = (RefCell::new(None::<images::Tail>), RefCell::new(None::<PathBuf>));
+    let print = || if let Some(t) = tail.borrow_mut().as_mut() { let mut o = std::io::stdout(); let _ = o.write_all(&t.more()).and_then(|()| o.flush()); };
     let mut say = |p: &images::Progress, made: &Path| {
         if making.borrow().as_deref() != Some(made) {
             print();
             *making.borrow_mut() = Some(made.into());
             // (An older macOS has no lines: what its making says.)
-            *tail.borrow_mut() = Some(Tail { file: made.join(if p.of == 0 { "make.log" } else { "log.txt" }), at: 0 });
+            *tail.borrow_mut() = Some(images::Tail::of(&made.join(if p.of == 0 { "make.log" } else { "log.txt" })));
         }
     };
     let made = here.made(&recipe, &mut say, &|| { std::thread::sleep(Duration::from_millis(200)); print(); STOPPED.load(std::sync::atomic::Ordering::Relaxed) });

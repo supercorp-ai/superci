@@ -166,25 +166,33 @@ pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
         cpu: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096), kit: job["kit"].as_str().map(str::to_string),
         most_gb: job["own"]["most_gb"].as_u64().unwrap_or(MOST_GB), places: job["own"]["places"].as_u64().unwrap_or(1) as u32, job: dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
     };
-    let mut last = Progress::default();
+    let last = std::cell::RefCell::new(Progress::default());
+    // What its making says goes to the job's log as it comes: each line of the file with its output.
+    let output = std::cell::RefCell::new(None::<(PathBuf, Tail)>);
+    let follow = || if let Some((_, t)) = output.borrow_mut().as_mut() { let more = t.lines(); if !more.is_empty() { keep.say(&more) } };
     // (A GitLab job whose tag names no image, or a system alone: the computer's own disk for that.)
     let plain = recipe.as_ref().map(|r| r.base.system()).filter(|_| !macos);
     let found = match recipe.filter(|_| plain.as_ref().is_none_or(|p| p != word)) {
         None => here.base(plain.as_deref()).map(Some),
-        Some(recipe) => here.recipe(recipe, word).and_then(|recipe| here.made(&recipe, &mut |p, _| {
+        Some(recipe) => here.recipe(recipe, word).and_then(|recipe| here.made(&recipe, &mut |p, made| {
             say("making", p);
-            if p.line > last.line || p.image != last.image { keep.say(&if p.of > 0 { format!("{} {}/{}  {}\n", p.image, p.line, p.of, p.said) } else { format!("{} is being made first\n", p.image) }) }
-            last = p.clone();
-        }, &|| keep.cancelled_within(Duration::from_millis(500)).is_some())),
+            if p.of > 0 && output.borrow().as_ref().is_none_or(|(of, _)| of != made) {
+                follow();
+                *output.borrow_mut() = Some((made.into(), Tail::of(&made.join("log.txt"))));
+            }
+            // (An older macOS has no lines: that it is made first is said once.)
+            if p.of == 0 && p.image != last.borrow().image { keep.say(&format!("{} is being made first\n", p.image)) }
+            *last.borrow_mut() = p.clone();
+        }, &|| { follow(); keep.cancelled_within(Duration::from_millis(500)).is_some() })),
     };
+    follow();
     let (image, held) = match found {
         Ok(Some(there)) => there,
         // (It goes on being made, for the next.)
         Ok(None) => return Ok(Err(take::cancelled(&taken, &keep, word))),
         Err(s) => return Ok(Err(take::over(&taken, &keep, s))),
     };
-    let said = last;
-    say("running", &said);
+    say("running", &last.borrow());
     if !word.is_empty() { println!("{word} is there."); keep.say(&format!("{word} is there.\n")) }
     Ok(Ok(Ready { taken, keep, image, _held: held, code: Default::default(), why: Default::default() }))
 }
@@ -413,6 +421,32 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Takes away a kept image, or what is left of one.
 fn remove(p: &Path) -> std::io::Result<()> { if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) } }
+
+/// The end of a file that grows: what came since it was last asked.
+pub struct Tail { file: PathBuf, at: u64 }
+
+impl Tail {
+    pub fn of(file: &Path) -> Tail { Tail { file: file.into(), at: 0 } }
+    pub fn more(&mut self) -> Vec<u8> {
+        use std::io::{Read, Seek};
+        // (Made, its folder is gone, and its log is beside the image, by the same name.)
+        let kept = || self.file.parent().map(|made| made.with_extension("log"));
+        let Some(mut f) = std::fs::File::open(&self.file).ok().or_else(|| std::fs::File::open(kept()?).ok()) else { return vec![] };
+        // (Shorter than it was: written anew, as one that is tried again is.)
+        if f.metadata().is_ok_and(|m| m.len() < self.at) { self.at = 0 }
+        let mut more = vec![];
+        if f.seek(std::io::SeekFrom::Start(self.at)).is_ok() { let _ = f.read_to_end(&mut more); }
+        self.at += more.len() as u64;
+        more
+    }
+    /// The same, up to the end of its last whole line; what is begun of the next comes with it later.
+    fn lines(&mut self) -> String {
+        let more = self.more();
+        let whole = more.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1);
+        self.at -= (more.len() - whole) as u64;
+        String::from_utf8_lossy(&more[..whole]).into_owned()
+    }
+}
 
 /// The last a build said before it stopped without a word of its own.
 fn last_words(made: &Path) -> String {
@@ -884,6 +918,27 @@ mod tests {
     use super::*;
 
     /// What two files share on the disk is counted once, whichever way their parts lie.
+    #[test]
+    fn what_a_making_says_is_followed_in_whole_lines_to_its_end() {
+        let dir = std::env::temp_dir().join(format!("superci-tail-{}", std::process::id()));
+        let made = dir.join("aa.make");
+        std::fs::create_dir_all(&made).unwrap();
+        let file = made.join("log.txt");
+        let mut t = Tail::of(&file);
+        assert_eq!(t.lines(), "");
+        std::fs::write(&file, "api 1/2  RUN one\none\nhal").unwrap();
+        assert_eq!((t.lines().as_str(), t.lines().as_str()), ("api 1/2  RUN one\none\n", ""));
+        std::fs::write(&file, "api 1/2  RUN one\none\nhalf\n").unwrap();
+        assert_eq!(t.lines(), "half\n");
+        // Tried again, it is written anew; made, it is beside the image.
+        std::fs::write(&file, "again\n").unwrap();
+        assert_eq!(t.lines(), "again\n");
+        std::fs::remove_dir_all(&made).unwrap();
+        std::fs::write(dir.join("aa.log"), "again\nand done\n").unwrap();
+        assert_eq!((t.lines().as_str(), t.lines().as_str()), ("and done\n", ""));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn what_copies_share_is_counted_once() {
         let mut t = Together::default();
