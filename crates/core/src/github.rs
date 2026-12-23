@@ -286,8 +286,22 @@ pub async fn default_group_public(http: &dyn Http, api: &str, token: &str, org: 
     Ok(gh(http, api, "GET", &format!("/orgs/{org}/actions/runner-groups/1"), token, None).await?["allows_public_repositories"] == true)
 }
 
-/// GitHub's page where an organization's default runner group allows public repositories.
+/// An organization's default runner group as a repository of its may use it: none when the group does not include the
+/// repository (GitHub then gives the repository's jobs to none of the runners in it). Needs self-hosted runners (read).
+pub async fn default_group_of(http: &dyn Http, api: &str, token: &str, org: &str, repo: &str) -> Result<Option<serde_json::Value>> {
+    let name = repo.rsplit('/').next().unwrap_or(repo);
+    let r = gh(http, api, "GET", &format!("/orgs/{org}/actions/runner-groups?visible_to_repository={name}&per_page=100"), token, None).await?;
+    Ok(r["runner_groups"].as_array().ok_or("GitHub did not list its runner groups")?.iter().find(|g| g["id"] == 1).cloned())
+}
+
+/// GitHub's page of an organization's default runner group: the repositories it includes, and whether public ones may use it.
 pub fn default_group_page(org: &str) -> String { format!("https://github.com/organizations/{org}/settings/actions/runner-groups/1") }
+
+/// The same, at an App's own GitHub (GitHub Enterprise Server's too).
+pub fn default_group_page_of(app: &App) -> String { default_group_page(&app.owner).replacen("https://github.com", &web_base(app.host.as_deref()), 1) }
+
+/// Why no runner gets the jobs of a repository the default runner group leaves out.
+pub fn left_out_said(org: &str) -> String { format!("the Default runner group of {org} does not include this repository") }
 
 /// A just-in-time runner for exactly one job: org-level for organizations (runner group 1 is the default group),
 /// repository level for personal accounts. `work_folder`: where it checks out code (/home/runner/work, as on GitHub's

@@ -549,6 +549,8 @@ fn job_ended(j: &serde_json::Value) -> (&'static str, &'static str) {
 pub fn job_words(j: &serde_json::Value) -> serde_json::Value {
     let mut r = superci_core::records::job(j, now_ms());
     let why = if ["failed", "waiting"].contains(&r["status"].as_str().unwrap_or_default()) && j["state"] != "done" { plain_reason(j) } else { off_spot(j).map(|(why, _)| why).unwrap_or_default() };
+    // (Waiting for the organization's runner group to include its repository: where that is changed.)
+    let why = match (j["state"].as_str(), j["runner_group"].as_str()) { (Some("waiting"), Some(page)) => format!("{why}: change it at {page}"), _ => why };
     let said = [("machine_words", runner_text(j).1), ("why", why), ("link", job_link(j))];
     said.into_iter().filter(|(_, v)| !v.is_empty()).for_each(|(k, v)| r[k] = v.into());
     for (k, v) in [("choice", choice_said(j)), ("images", images_said(j))] { if let Some(v) = v { r[k] = v.into() } }
@@ -1211,6 +1213,25 @@ fn public_blocked_notice(views: &[PlaneView]) -> String {
         let repos: Vec<&str> = b["repos"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).collect();
         format!(r#"<div class="notice warn"><span>Jobs from {} would wait: {}'s runner group does not allow public repositories, so GitHub gives them to none of your runners. Forks' pull requests stay on GitHub's own runners either way.</span><a class="button secondary sm" href="{}" target="_blank" rel="noopener">Allow on GitHub ↗</a></div>"#,
             esc(&repos.join(", ")), esc(b["owner"].as_str().unwrap_or_default()), esc(b["page"].as_str().unwrap_or_default()))
+    }).collect()
+}
+
+/// The route jobs GitHub gave to no runner, which hold their runs up, as a control plane's status has them (one from
+/// before it said so: none): each repository's in a sentence, and the page to go to.
+pub fn routes_waiting(status: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
+    status["routes_waiting"].as_array().into_iter().flatten().map(|w| {
+        let runs = w["runs"].as_array().map_or(0, Vec::len);
+        (format!("{}: {} for a route job. {}", w["repo"].as_str().unwrap_or_default(), if runs == 1 { "1 run waits".to_string() } else { format!("{runs} runs wait") }, w["why"].as_str().unwrap_or_default()), w.clone())
+    }).collect()
+}
+
+/// On every page, while a run waits for a route job GitHub gave to no runner: why, with GitHub's page to change it (else
+/// the run's own). The run is in no list here: none of its other jobs is known until the route has ended.
+fn routes_waiting_notice(views: &[PlaneView]) -> String {
+    let Some(status) = views.get(view::in_use(views)).and_then(|v| v.status.as_ref()) else { return String::new() };
+    routes_waiting(status).iter().map(|(said, w)| {
+        let (at, open) = match w["page"].as_str() { Some(page) => (page, "Open runner group ↗"), None => (w["link"].as_str().unwrap_or_default(), "Open run ↗") };
+        format!(r#"<div class="notice warn"><span>{}</span><a class="button secondary sm" href="{}" target="_blank" rel="noopener">{open}</a></div>"#, esc(said), esc(at))
     }).collect()
 }
 
@@ -3115,7 +3136,36 @@ impl Dashboard {
         });
     }
 
+    /// What was asked, done; and what it connected put (back) in the order: see `back_in_order`.
     fn handle(&mut self, req: &Req) -> Result<Response> {
+        const ADDS: [&str; 7] = ["/aws/connect", "/runners/aws", "/runners/aws-own", "/runners/cloudflare", "/runners/key", "/runners/modal", "/runners/modal-own"];
+        let adds = req.method == "POST" && ADDS.contains(&req.path.as_str());
+        let before = self.plane().ok().filter(|_| adds).and_then(|p| cloudflare::status_light(p.url(), &self.status_key));
+        let answer = self.handled(req)?;
+        if let Some(before) = before.filter(|_| answer.status == 303) { self.back_in_order(&before)? }
+        Ok(answer)
+    }
+
+    /// A provider connected since `before` that the order had once, put at its end, as one never there is: removed and
+    /// added again, it would stay out as one taken out of the order does. (Modal's Functions stay out until put in.)
+    fn back_in_order(&mut self, before: &serde_json::Value) -> Result<()> {
+        let plane = self.plane()?;
+        let now = status_soon(plane.url(), &self.status_key).unwrap_or_default();
+        let was: Routing = serde_json::from_value(now["routing"].clone()).unwrap_or_default();
+        let mut back: Vec<String> = was.known.iter().filter(|w| {
+            let first = w.strip_suffix("-on-demand").unwrap_or(w);
+            !w.ends_with("-functions") && !provider_connected(before, first) && provider_connected(&now, first)
+        }).cloned().collect();
+        // (AWS's on-demand machines after its spot ones.)
+        back.sort_by_key(|w| w.ends_with("-on-demand"));
+        let mut routing = was.clone();
+        routing.known.retain(|w| !back.contains(w));
+        let Some(order) = routing.with_connected(&back) else { return Ok(()) };
+        self.views = None;
+        self.put_as_said(&plane, &now, settings_doc(Some(&was), None), settings_doc(Some(&Routing { order, ..was.clone() }), None))
+    }
+
+    fn handled(&mut self, req: &Req) -> Result<Response> {
         // (What a page or an action does with AWS uses credentials renewed one SuperCI at a time.)
         self.aws_renewed();
         let q = |n: &str| req.query.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str()).unwrap_or("");
@@ -5073,7 +5123,7 @@ mark();load()})();</script>"#;
         // The App is installed (or the wait is over): nothing more to wait for.
         if d.github_expected.is_some_and(|until| now_ms() >= until) || views.get(view::in_use(&views)).is_some_and(|v| v.github && v.installed) { d.github_expected = None }
         let said_once = d.notice.take().map(|n| format!(r#"<div class="notice"><span>{}</span></div>"#, esc(&n))).unwrap_or_default();
-        let html = format!("{said_once}{}{}{}{}{}{}", d.aws_stuck(), d.aws_ended_notice(), d.others_ended_notice(), Dashboard::cloud_says_notice(&views), public_blocked_notice(&views), d.render(section, &views, last));
+        let html = format!("{said_once}{}{}{}{}{}{}{}", d.aws_stuck(), d.aws_ended_notice(), d.others_ended_notice(), Dashboard::cloud_says_notice(&views), public_blocked_notice(&views), routes_waiting_notice(&views), d.render(section, &views, last));
         // (Each routing form with what the page shows of it: see `with_seen`.)
         let html = match views.get(view::in_use(&views)) { Some(v) => with_seen(&html, v.plane.plane_id(), v.status.as_ref().map(|s| &s["routing"])), None => html };
         let html = if look_again && !html.contains("data-refresh=") { format!(r#"<div data-refresh="2"></div>{html}"#) } else { html };
@@ -5652,7 +5702,7 @@ fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> Stri
     let kept_as_is = m.pairs().iter().filter(|(key, _)| ["disk-speed", "disk-iops", "family", "scratch", "provider", "docker-cache", "nested-virt"].contains(key)).map(|(key, value)| format!(r#"<input type="hidden" name="{key}" value="{}">"#, esc(value))).collect::<String>();
     let machine_fields = format!(r#"<div class="picker-fields">{}{}{}{}{}{}{}{region}</div>{kept_as_is}<label class="check"><input type="checkbox" name="nospot"{}> No spot machines</label>"#,
         sizes("cpu", "CPU", "Provider's standard", &CPUS, m.cpu), sizes("ram", "Memory", "4 GB per CPU", &RAMS, m.ram_gb), sizes("disk", "Disk", "Provider's standard", &DISKS, m.disk_gb),
-        choice("arch", "Architecture", "x64", &[("arm64", "arm64")], m.arch.as_deref().filter(|a| *a != "x64")), choice("os", "System", "Linux", &[("windows", "Windows")], m.os.as_deref().filter(|o| *o != "linux")),
+        choice("arch", "Architecture", "x64 (macOS: arm64)", &[("arm64", "arm64")], m.arch.as_deref().filter(|a| *a != "x64")), choice("os", "System", "Linux", &[("windows", "Windows"), ("macos", "macOS")], m.os.as_deref().filter(|o| *o != "linux")),
         choice("image", "Ubuntu", "As ubuntu-latest", &UBUNTU_CHOICES, m.image.as_deref()), choice("gpu", "GPU", "None", &GPU_CHOICES, m.gpu.as_deref()), if m.on_demand() { " checked" } else { "" });
     let words = crate::commands::machine_words(&json_value(m));
     let words = { let mut c = words.chars(); c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default() };
@@ -6549,11 +6599,13 @@ jobs:
         let waiting = j["state"] == "waiting" && j["started_ms"].is_null();
         let log = if !waiting { log } else {
             let (cloud, prov) = runs_view::ran_on(&j);
-            let reason = plain_reason(&j);
-            format!(r#"<section class="wait-state"><div class="wait-art"><span class="plane-mark">{MARK}</span><span class="wait-prov">{}<i>{}</i></span></div><h2>Waiting for {}</h2><p>{}</p></section>"#,
+            let reason = plain_reason(&j) + if j["runner_group"].is_string() { ". Once changed, it starts within five minutes." } else { "" };
+            format!(r#"<section class="wait-state"><div class="wait-art"><span class="plane-mark">{MARK}</span><span class="wait-prov">{}<i>{}</i></span></div><h2>Waiting for {}</h2><p>{}</p>{}</section>"#,
                 if cloud.is_empty() { superci_core::icons::icon("Cpu", false) } else { logo(&runs_view::logo_key(&j), 30) }, ico("Clock", true),
                 if prov.is_empty() { "a runner".to_string() } else { format!("{} runner", esc(&prov)) },
-                if reason.is_empty() { "Every runner in its queue is busy. It starts when one has room.".to_string() } else { esc(&reason) })
+                if reason.is_empty() { "Every runner in its queue is busy. It starts when one has room.".to_string() } else { esc(&reason) },
+                // (Its repository left out of the organization's runner group: GitHub's page to change that.)
+                j["runner_group"].as_str().map(|page| format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Open runner group ↗</a>"#, esc(page))).unwrap_or_default())
         };
         let why = if why.is_empty() || waiting { String::new() } else { format!(r#"<div class="job-why">{why}</div>"#) };
         // Its run's other jobs, a menu away (Switch job); and its id, for `superci jobs retrieve`.
@@ -11712,6 +11764,20 @@ mod tests {
         assert_eq!(public_blocked_notice(&[]), "");
     }
 
+    /// Runs held up by a route job no runner got, above every page: how many, why, and the page to go to (the runner
+    /// group's, else the run's); nothing without a control plane or its status, or from one that does not say.
+    #[test]
+    fn runs_held_up_by_a_route_job_no_runner_got_are_said_above_the_pages() {
+        let plane = Plane::Modal { workspace: "acme".into(), url: "https://acme--superci-plane-p1.modal.run".into(), plane_id: "p1".into(), label: "superci".into() };
+        let view = |status: Option<serde_json::Value>| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false,
+            version: Some(superci_core::plane::VERSION.into()), status };
+        let waits = |runs: serde_json::Value, page: serde_json::Value| view(Some(serde_json::json!({ "routes_waiting": [{ "repo": "acme/app", "runs": runs, "why": "Why.", "page": page, "link": "https://github.com/acme/app/actions/runs/2" }] })));
+        let notice = |said: &str, at: &str, open: &str| format!(r#"<div class="notice warn"><span>acme/app: {said} for a route job. Why.</span><a class="button secondary sm" href="{at}" target="_blank" rel="noopener">{open} ↗</a></div>"#);
+        assert_eq!(routes_waiting_notice(&[waits(serde_json::json!([1, 2]), "https://github.com/group".into())]), notice("2 runs wait", "https://github.com/group", "Open runner group"));
+        assert_eq!(routes_waiting_notice(&[waits(serde_json::json!([2]), serde_json::Value::Null)]), notice("1 run waits", "https://github.com/acme/app/actions/runs/2", "Open run"));
+        for none in [vec![], vec![view(None)], vec![view(Some(serde_json::json!({})))]] { assert_eq!(routes_waiting_notice(&none), "") }
+    }
+
     #[test]
     fn runners_and_control_planes_are_added_from_the_same_list() {
         let mut d = with_cloudflare(&[("a1", "Acme Inc.")]);
@@ -14852,7 +14918,7 @@ mod rest_tests {
         // Renamed: by a name it had too, those said; its jobs under them its own; a job of no workflow said so.
         let deploy = page("ship");
         assert!(deploy.starts_with("Routingdeploy") && deploy.contains("Jobs with this label · formerly ship, outruns-on") && deploy.contains("Who may use itrepositories acme/app · forks' pull requests refused") && deploy.contains("acme/web · a workflow") && deploy.contains("No runners yet"), "{deploy}");
-        assert!(html("deploy", None).contains(r#"href="/?p=jobs&filter=queue%3Adeploy,ship,out""#) && html("deploy", None).contains(r#"<option value="windows" selected>Windows</option>"#) && !html("deploy", None).contains("notice\">"), "{deploy}");
+        assert!(html("deploy", None).contains(r#"href="/?p=jobs&filter=queue%3Adeploy,ship,out""#) && html("deploy", None).contains(r#"<option value="windows" selected>Windows</option><option value="macos">macOS</option>"#) && !html("deploy", None).contains("notice\">"), "{deploy}");
         assert!(page("nope").contains("nope is no queue of this CI"), "{}", page("nope"));
         assert!(plain(&queue_page_of(None, "release", None)).contains("Queue"));
         // (No AWS region to hold it to: no region picker; the default with no runners, said.)
