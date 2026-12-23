@@ -12341,13 +12341,13 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     // saying what the queue has; so too with nothing in the order.
     let mut named = config.clone();
     named.routing.order.reverse();
-    queue_run(&named, 60, "acme/app", "any: superci/cpu=4\napp: superci/provider=blacksmith/cpu=4\nown: superci/provider=cloudflare/cpu=4");
-    assert_eq!(out(), serde_json::json!({ "any": "superci/cpu=4", "app": "blacksmith-4vcpu-ubuntu-2404", "own": "superci/provider=cloudflare/cpu=4" }), "{}", route(60));
-    queue_run(&named, 61, "acme/app", "app: superci/provider=ubicloud");
-    assert!(route(61)["state"] == "refused" && route(61).to_string().contains("provider=ubicloud: the queue standard has no Ubicloud runner (it has cloudflare, blacksmith)"), "{}", route(61));
+    queue_run(&named, 960, "acme/app", "any: superci/cpu=4\napp: superci/provider=blacksmith/cpu=4\nown: superci/provider=cloudflare/cpu=4");
+    assert_eq!(out(), serde_json::json!({ "any": "superci/cpu=4", "app": "blacksmith-4vcpu-ubuntu-2404", "own": "superci/provider=cloudflare/cpu=4" }), "{}", route(960));
+    queue_run(&named, 961, "acme/app", "app: superci/provider=ubicloud");
+    assert!(route(961)["state"] == "refused" && route(961).to_string().contains("provider=ubicloud: the queue standard has no Ubicloud runner (it has cloudflare, blacksmith)"), "{}", route(961));
     (named.routing.order, named.launchers) = (vec![], vec![]);
-    queue_run(&named, 62, "acme/app", "app: superci/provider=ubicloud");
-    assert!(route(62).to_string().contains("has no Ubicloud runner (it has none)"), "{}", route(62));
+    queue_run(&named, 962, "acme/app", "app: superci/provider=ubicloud");
+    assert!(route(962).to_string().contains("has no Ubicloud runner (it has none)"), "{}", route(962));
     // Several jobs, a matrix's legs among them, placed one after another: Blacksmith runs 3 at once and GitHub tells of
     // one of its jobs, so it takes lint and e2e's first leg, and the other legs go to the next row.
     config.routing.order[0].max_jobs = Some(3);
