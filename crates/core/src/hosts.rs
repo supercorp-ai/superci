@@ -39,6 +39,9 @@ pub const ASK_S: u64 = 3;
 pub const OFFER_MS: u64 = 15_000;
 /// A computer heard from this recently is on: jobs are offered to it.
 pub const ON_MS: u64 = 60_000;
+/// How much more memory than its record says a Mac has before its record is written for that alone (MB): what a VM gives
+/// back in a second.
+const GAIN_MB: u64 = 1024;
 
 /// Where a job's VM reaches its computer's cache node (the stack's metadata address; see superci-host's `cache`): it
 /// keeps the job's cache entries on the computer and asks the control plane, with the job's own token, what the job
@@ -193,6 +196,17 @@ impl Room {
     fn less_mb(&self, size: Size, macos: bool, mb: u64) -> Room { Room { jobs: self.jobs - 1, cpus: self.cpus - size.cpu, memory_mb: self.memory_mb - mb, macos_jobs: self.macos_jobs.map(|m| m - macos as u32),
         disk_budget: self.disk_budget.and_then(|d| d.after(size, macos)),
         linux_jobs: self.linux_jobs.map(|l| l - !macos as u32), ..self.clone() } }
+    /// Whether this room, as kept, may stand for the one its computer says `now` till the next regular write. On a Mac
+    /// the memory its VMs keep moves at nearly every ask while a job runs, and each write costs its control plane: it is
+    /// written at once when there is less than kept (a job is never offered memory that was said to be gone) or a good
+    /// deal more, and its free disk (only shown) waits. Memory counts as far as its free job slots could use it, each
+    /// job at most `job_memory_mb`: more than that decides nothing. Anything else that changed is written at once.
+    fn stands(&self, now: &Room) -> bool {
+        if !now.grows { return self == now }
+        let usable = |r: &Room| r.memory_mb.min(u64::from(r.jobs) * r.job_memory_mb);
+        usable(now).checked_sub(usable(self)).is_some_and(|more| more < GAIN_MB)
+            && Room { memory_mb: now.memory_mb, free_disk_gb: now.free_disk_gb, ..self.clone() } == *now
+    }
 }
 
 /// A computer joined: the runner it is in, who approved it and when, when it was last heard from, its room.
@@ -382,7 +396,7 @@ pub async fn of_key(store: &dyn Store, given: &str) -> Result<Option<Host>> {
 
 /// A computer asks: it says the room it has and the jobs it runs, and is given the jobs offered to it (each once,
 /// with its runner's config) and the ones to stop (told to, or none of its own any more). When it was last heard
-/// from is kept half a minute apart at most, and at once when its room or what it runs changed.
+/// from is kept half a minute apart at most, and at once when its room (see `Room::stands`) or what it runs changed.
 pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Result<Response> {
     // (Said as removed in so many words: a computer forgets its key only on this, never on another 401, as an older
     // control plane put back, which has no computers, or a proxy answers.)
@@ -428,7 +442,7 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
     // (Its version as it runs now, once superci-host has updated itself; one from before it said so keeps its join's.)
     let version = v["version"].as_str().filter(|v| version_ok(v)).map_or_else(|| host.machine.version.clone(), str::to_string);
     // (Within half of `ON_MS`: it stays on while it asks.)
-    if now >= host.last_ms + ON_MS / 2 || room != host.room || said != host.running || stored != host.stored || making != host.making || clear || version != host.machine.version {
+    if now >= host.last_ms + ON_MS / 2 || !host.room.stands(&room) || said != host.running || stored != host.stored || making != host.making || clear || version != host.machine.version {
         (host.last_ms, host.room, host.running, host.stored, host.making, host.machine.version) = (now, room, said, stored, making, version);
         store.put(&format!("host:{}", host.id), crate::io::json(&host)).await?;
     }
@@ -512,7 +526,10 @@ pub async fn finishing(store: &dyn Store, hosts: &[Host], spec: &Spec, now: u64,
         let Ok(size) = h.fit_job(spec, public) else { continue };
         let macos = spec.os() == "macos";
         if h.room.takes_mb(size, macos, h.room.counted_mb(size, macos, None)) { return Ok(false) }
-        if spec.os() == "linux" && h.making.is_empty() && now.saturating_sub(h.last_ms) <= 2 * ASK_S * 1000 {
+        // (Asking still: heard from two asks ago at most. A Mac's record may be half of `ON_MS` older while it asks: its
+        // memory alone no longer has it written at each.)
+        let heard = 2 * ASK_S * 1000 + if h.room.grows { ON_MS / 2 } else { 0 };
+        if spec.os() == "linux" && h.making.is_empty() && now.saturating_sub(h.last_ms) <= heard {
             pending.extend(h.running.iter().map(|name| work_key(&h.id, name)));
         }
     }
@@ -842,6 +859,13 @@ mod tests {
         assert!(finishing(&host));
         host.last_ms -= 1;
         assert!(!finishing(&host));
+        // (A Mac whose VMs give memory back: its record is half a minute older at most while it asks.)
+        host.room.grows = true;
+        host.last_ms = now - 36_000;
+        assert!(finishing(&host));
+        host.last_ms -= 1;
+        assert!(!finishing(&host));
+        host.room.grows = false;
         host.last_ms = now;
         host.room.jobs = 1;
         assert!(!finishing(&host));
@@ -887,6 +911,96 @@ mod tests {
         store.1.set(99);
         assert_eq!(offer(&store, "r3"), None);
         assert_eq!(store.1.get(), 99 - super::OFFER_TRIES as u32);
+    }
+
+    /// A Mac's memory moves at nearly every ask while a job runs: its record is written at once when it has less than
+    /// kept, or a GB more, where a further job could use it, else twice a minute; never kept with more than it said.
+    #[test]
+    fn a_macs_memory_moving_while_a_job_runs_is_written_only_where_it_could_decide_a_job() {
+        use futures::executor::block_on;
+        const T: u64 = 1_790_000_000_000;
+        let key = format!("{}x", super::KEY_PREFIX);
+        let hash = crate::crypto::sha256_hex(key.as_bytes());
+        let room = |jobs: u32, memory_mb: u64, grows: bool| serde_json::json!({ "jobs": jobs, "cpus": 8, "memory_mb": memory_mb, "job_cpus": 4, "job_memory_mb": 8192, "job_disk_gb": 20, "free_disk_gb": 90, "grows": grows });
+        // A computer whose record holds `kept`, written at `T`; then it asks, saying `said`, `after` ms later: whether its
+        // record was written, and the memory kept then.
+        let joined = |kept: &serde_json::Value| {
+            let store = Mem::default();
+            store.0.borrow_mut().insert(format!("hkey:{hash}"), "h1".into());
+            store.0.borrow_mut().insert("host:h1".into(), serde_json::json!({ "id": "h1", "runner": "computers", "machine": { "name": "Mac", "os": "macos", "arch": "arm64", "cpus": 12, "memory_mb": 32768, "version": "0.28.0" },
+                "key_hash": hash, "by": "", "joined_ms": 1, "last_ms": T, "room": kept, "running": ["r1"] }).to_string());
+            store.0.borrow_mut().insert("hwork:h1:r1".into(), serde_json::json!({ "name": "r1", "job": "job:1", "work": {}, "cpu": 4, "ram_gb": 8, "disk_gb": 20, "at_ms": 1, "taken_ms": 2, "counted_mb": 4096 }).to_string());
+            store
+        };
+        let ask = |store: &Mem, after: u64, said: &serde_json::Value| {
+            let body = serde_json::json!({ "room": said, "running": ["r1"] }).to_string();
+            assert_eq!(block_on(super::hello(store, T + after, &key, body.as_bytes())).unwrap().status, 200);
+            let h: super::Host = serde_json::from_str(&store.0.borrow()["host:h1"]).unwrap();
+            (h.last_ms == T + after, h.room.memory_mb)
+        };
+        let once = |kept: serde_json::Value, after: u64, said: serde_json::Value| ask(&joined(&kept), after, &said);
+        // A slot free, and less memory than a job may ask for: less is written at once, a little more is not, a GB is.
+        assert_eq!(once(room(1, 6000, true), 3000, room(1, 5999, true)), (true, 5999));
+        assert_eq!(once(room(1, 6000, true), 3000, room(1, 6000, true)), (false, 6000));
+        assert_eq!(once(room(1, 6000, true), 3000, room(1, 7023, true)), (false, 6000));
+        assert_eq!(once(room(1, 6000, true), 3000, room(1, 7024, true)), (true, 7024));
+        // (The little more, at the regular write.)
+        assert_eq!(once(room(1, 6000, true), 29_999, room(1, 6001, true)), (false, 6000));
+        assert_eq!(once(room(1, 6000, true), 30_000, room(1, 6001, true)), (true, 6001));
+        // More than its free slots could use, before and after: it decides nothing. Less than that now: written.
+        assert_eq!(once(room(1, 20_000, true), 3000, room(1, 8192, true)), (false, 20_000));
+        assert_eq!(once(room(1, 20_000, true), 3000, room(1, 8191, true)), (true, 8191));
+        assert_eq!(once(room(2, 20_000, true), 3000, room(2, 16_383, true)), (true, 16_383));
+        // No slot free: no job is offered whatever its memory; once one is free, all of its room is written.
+        assert_eq!(once(room(0, 9000, true), 3000, room(0, 100, true)), (false, 9000));
+        assert_eq!(once(room(0, 9000, true), 3000, room(1, 100, true)), (true, 100));
+        // Its free disk is only shown: it waits. Anything else said of its room is written at once.
+        let with = |k: &str, v: serde_json::Value| { let mut r = room(1, 6000, true); r[k] = v; r };
+        assert_eq!(once(room(1, 6000, true), 3000, with("free_disk_gb", 89.into())), (false, 6000));
+        for (k, v) in [("cpus", serde_json::json!(4)), ("notes", serde_json::json!(["Paused on this computer: no further jobs."])), ("disk_budget", serde_json::json!({ "left_gb": 60, "macos_gb": 100 })), ("x64", serde_json::json!(true))] {
+            assert!(once(room(1, 6000, true), 3000, with(k, v)).0, "{k}");
+        }
+        // A computer whose VMs keep all they are given: any change of its room, as before.
+        assert_eq!(once(room(1, 6000, false), 3000, room(1, 6000, false)), (false, 6000));
+        assert_eq!(once(room(1, 6000, false), 3000, room(1, 6001, false)), (true, 6001));
+
+        // Five minutes of a job, asking every 3 s, its VM's memory up and down each time: with no slot free, or with more
+        // than a job may ask for, its record is written twice a minute; before, at each of the 100 asks.
+        let writes = |jobs: u32, least: u64, swing: u64| {
+            let store = joined(&room(jobs, least, true));
+            (1..=100u64).filter(|i| {
+                let said = least + i * 1777 % swing;
+                let (written, kept) = ask(&store, i * 3000, &room(jobs, said, true));
+                assert!(jobs == 0 || kept <= said || said >= 8192, "kept {kept}, said {said}");
+                written
+            }).count()
+        };
+        assert_eq!((writes(0, 1000, 5000), writes(1, 8192, 5000)), (10, 10));
+        // (With less than that, more often: at each new low too.)
+        assert_eq!(writes(1, 1000, 500), 12);
+    }
+
+    /// A job offered on a Mac's kept room is taken only if it fits the room the Mac says as it asks.
+    #[test]
+    fn a_job_is_taken_by_the_room_said_with_the_ask_not_the_room_kept() {
+        use futures::executor::block_on;
+        const T: u64 = 1_790_000_000_000;
+        let key = format!("{}x", super::KEY_PREFIX);
+        let hash = crate::crypto::sha256_hex(key.as_bytes());
+        let spec = crate::spec::Spec::parse("superci/arch=arm64", "superci").unwrap().unwrap();
+        for (memory_mb, taken) in [(4096u64, 1), (4095, 0)] {
+            let store = Mem::default();
+            let room = |memory_mb: u64| serde_json::json!({ "jobs": 1, "cpus": 8, "memory_mb": memory_mb, "job_cpus": 4, "job_memory_mb": 8192, "job_disk_gb": 20, "grows": true });
+            let host: super::Host = serde_json::from_value(serde_json::json!({ "id": "h1", "runner": "computers", "machine": { "name": "Mac", "os": "macos", "arch": "arm64", "cpus": 12, "memory_mb": 32768, "version": "0.28.0" },
+                "key_hash": hash, "by": "", "joined_ms": 1, "last_ms": T, "room": room(6000) })).unwrap();
+            store.0.borrow_mut().insert(format!("hkey:{hash}"), "h1".into());
+            store.0.borrow_mut().insert("host:h1".into(), crate::io::json(&host));
+            // (Its runs never said: counted at half its 8 GB.)
+            assert!(block_on(super::offer(&store, T, "computers", &spec, "r1", "job:1", serde_json::json!({}), None, &BTreeMap::new(), None)).unwrap().is_some());
+            let said = block_on(super::hello(&store, T + 3000, &key, serde_json::json!({ "room": room(memory_mb), "running": [] }).to_string().as_bytes())).unwrap();
+            let said: serde_json::Value = serde_json::from_slice(&said.body).unwrap();
+            assert_eq!(said["work"].as_array().map(Vec::len), Some(taken), "{memory_mb}: {said}");
+        }
     }
 
     #[test]
