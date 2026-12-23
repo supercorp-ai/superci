@@ -290,6 +290,10 @@ impl Give {
         if let Some(free) = free.filter(|f| *f < u64::from(self.job_disk_gb) + DISK_KEPT_GB) {
             notes.push(format!("No further jobs: a job's disk is {} GB, with {DISK_KEPT_GB} GB kept free; {free} GB is free here. Free some room, or lower --disk-gb.", self.job_disk_gb));
         }
+        // (A macOS job's needs more: a Mac with room for the others alone says why it takes none of those.)
+        else if let Some(free) = free.filter(|f| macos && *f < MACOS_DISK_GB + DISK_KEPT_GB) {
+            notes.push(format!("No macOS jobs: the disk of one can grow to {MACOS_DISK_GB} GB, with {DISK_KEPT_GB} GB kept free; {free} GB is free here."));
+        }
         #[cfg(target_os = "macos")]
         if short_of_memory() {
             room["jobs"] = 0.into();
