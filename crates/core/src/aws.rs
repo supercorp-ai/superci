@@ -1832,7 +1832,13 @@ pub fn in_image(script: &str, jit: &str) -> Result<String> {
     let (before, after) = script.split_once(&format!("./run.sh --jitconfig {jit}")).ok_or("no runner in the script")?;
     let at = ["cd /home/runner && ", MAC_RUNNER].iter().find_map(|r| before.rfind(r)).ok_or("no runner's folder in the script")?;
     let (first, start) = before.split_at(at);
-    Ok(format!("{first}j=/opt/superci/superci-job;mkdir -p /opt/superci&&curl -fsS --retry 3 -m 60 -o $j \"${{SUPERCI_JOB%/*}}/program\"&&chmod 755 $j\n{start}$j vm \"$SUPERCI_JOB\"{after}"))
+    // (On a Mac in the session of the user signed in there, where there is one: a job that opens an app finds its
+    // screen, as on GitHub's Macs. Waited for: a machine just started signs in by itself in about 20 s.)
+    let (session, start) = match start.strip_prefix(MAC_RUNNER) {
+        Some(run) => ("g=;u=$(id -u runner)\nif defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser &>/dev/null;then for i in $(seq 90);do launchctl print gui/$u &>/dev/null&&g=\"launchctl asuser $u\"&&break;sleep .5;done;fi\n", format!("{MAC_RUNNER}$g {run}")),
+        None => ("", start.to_string()),
+    };
+    Ok(format!("{first}{session}j=/opt/superci/superci-job;mkdir -p /opt/superci&&curl -fsS --retry 3 -m 60 -o $j \"${{SUPERCI_JOB%/*}}/program\"&&chmod 755 $j\n{start}$j vm \"$SUPERCI_JOB\"{after}"))
 }
 
 pub fn runner_user_data(work: &crate::io::Work, max_minutes: u32) -> Result<String> {

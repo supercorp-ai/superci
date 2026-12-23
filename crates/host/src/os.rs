@@ -111,6 +111,38 @@ pub fn on_disk(path: &Path, meta: &std::fs::Metadata) -> u64 {
     }
 }
 
+/// Where a file's bytes are on its disk, each part with its length: a Mac's copies share what both hold, so what they
+/// take together is what these cover together. None elsewhere, where all of a file is taken for its own.
+pub fn parts(path: &Path) -> Option<Vec<(u64, u64)>> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::fd::AsRawFd;
+        /// `struct log2phys` (sys/fcntl.h), packed as there.
+        #[repr(C, packed(4))]
+        struct Place { flags: u32, long: i64, at: i64 }
+        let f = std::fs::File::open(path).ok()?;
+        let len = f.metadata().ok()?.len() as i64;
+        let (mut all, mut at) = (vec![], 0i64);
+        while at < len {
+            // SAFETY: an open file's descriptor, and room for what is answered.
+            let (from, to) = unsafe { let from = libc::lseek(f.as_raw_fd(), at, libc::SEEK_DATA); (from, if from < 0 { -1 } else { libc::lseek(f.as_raw_fd(), from, libc::SEEK_HOLE) }) };
+            // (Nothing written from here on.)
+            if from < 0 { break }
+            let to = if to < 0 { len } else { to };
+            at = from;
+            while at < to {
+                let mut p = Place { flags: 0, long: to - at, at };
+                if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_LOG2PHYS_EXT, &raw mut p) } < 0 || p.long <= 0 { return None }
+                all.push((p.at as u64, p.long as u64));
+                at += p.long;
+            }
+        }
+        return Some(all)
+    }
+    #[cfg(not(target_os = "macos"))]
+    { let _ = path; None }
+}
+
 /// A new file this long, sparse (what is not written takes no room: so on Linux and a Mac already; on Windows, marked so
 /// before its length is set).
 pub fn sparse(path: &Path, len: u64) -> std::io::Result<std::fs::File> {

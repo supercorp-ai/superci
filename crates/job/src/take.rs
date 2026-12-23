@@ -47,6 +47,10 @@ pub fn folders(recipe: &Recipe, base: &str, arch: &str, to: &Path) -> Result<Vec
     std::fs::create_dir_all(to).map_err(|e| Stop::new(format!("{}: {e}", to.display())))?;
     recipe.parts.iter().zip(recipe.fingerprints(base, arch)).map(|(p, fingerprint)| {
         let no = |e: String| Stop::new(format!("The files of the image {} cannot be read: {e}", p.name));
+        if let (Some(text), Some(e)) = (&p.given, p.entries.first()) {
+            write(&to.join(&e.id), &mut text.as_bytes()).map_err(|e| no(e.to_string()))?;
+            return Ok(Folder { name: p.name.clone(), commit: p.commit.clone(), fingerprint, entries: p.entries.clone() })
+        }
         let mut ids: Vec<String> = p.entries.iter().map(|e| e.id.clone()).filter(|i| !to.join(i).exists()).collect();
         ids.sort();
         ids.dedup();

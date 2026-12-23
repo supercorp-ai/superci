@@ -217,6 +217,8 @@ pub struct Part {
     pub tree: String,
     pub entries: Vec<Entry>,
     pub file: File,
+    /// Its file as this program carries it, for SuperCI's own: no repository is asked for it (see `ours`).
+    pub given: Option<String>,
 }
 
 impl Part {
@@ -225,7 +227,8 @@ impl Part {
     /// An error of one of its lines.
     pub fn stop(&self, at: usize, why: &str) -> Stop {
         if self.own { return Stop { title: format!("The image {}", self.name), why: why.into(), file: Some((self.file_path(), at)) } }
-        Stop { title: format!("The image {}", self.name), why: format!("{} line {at}: {why}", self.file_path()), file: None }
+        // (SuperCI's own has no place of its own to point to: `superci images show` says it.)
+        Stop { title: format!("The image {}", self.name), why: format!("{} line {at}: {why}", if self.given.is_some() { "Its file,".to_string() } else { self.file_path() }), file: None }
     }
 }
 
@@ -292,7 +295,7 @@ async fn part(http: &dyn Http, f: &Folder, facts: &Facts) -> std::result::Result
     let entries = f.repo.all_in(http, top).await.map_err(trouble)?;
     let Some(file) = entries.iter().find(|e| e.path == "Dockerfile" && e.kind != git::Kind::Link) else { return Err(Stop::new(format!("There is no Dockerfile in {place} ({commit})"))) };
     let text = f.repo.files(http, std::slice::from_ref(&file.id)).await.map_err(trouble)?.remove(&file.id).unwrap_or_default();
-    let mut part = Part { name: f.whole.clone(), repo: f.repo.clone(), commit: f.commit.clone(), path: f.path.clone(), own: f.own, tree, entries, file: File { from: Base::Folder(String::new()), from_at: 0, lines: vec![], escape: '\\' } };
+    let mut part = Part { name: f.whole.clone(), repo: f.repo.clone(), commit: f.commit.clone(), path: f.path.clone(), own: f.own, tree, entries, given: None, file: File { from: Base::Folder(String::new()), from_at: 0, lines: vec![], escape: '\\' } };
     part.file = String::from_utf8(text).map_err(|_| part.stop(1, "it is not a text in UTF-8")).and_then(|t| dockerfile::read(&t).map_err(|w| part.stop(w.at, &w.why)))?;
     Ok(part)
 }

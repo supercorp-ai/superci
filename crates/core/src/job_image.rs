@@ -26,6 +26,11 @@ pub struct Ready {
     pub xcode: Xcode,
 }
 
+impl Ready {
+    /// The system it is, by the name computers say theirs by (`BASES`): "macos-27" for `xcode-27` and `macos-27-base`.
+    pub fn system(&self) -> String { if self.os == "macos" { format!("macos-{}", self.version) } else { self.name.clone() } }
+}
+
 /// The Xcode in one of SuperCI's macOS images.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Xcode {

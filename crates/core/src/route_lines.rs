@@ -50,6 +50,10 @@ pub fn from_github(label: &str, base: &str) -> Option<String> {
         else if l == "ubuntu-26.04-arm" { "/arch=arm64/image=ubuntu26" }
         else if l == "ubuntu-24.04-arm" || l == "ubuntu-22.04-arm" { "/arch=arm64/image=ubuntu24" }
         else if l.starts_with("windows-") { "/os=windows" }
+        // (These two say which Xcode they have, so what runs on them needs it: SuperCI's image by the same name. The
+        // others are any Mac.)
+        else if l == "macos-26" { "/image=macos-26" }
+        else if l == "xcode-27" { "/image=xcode-27" }
         else if l.starts_with("macos-") { "/os=macos" }
         else { return None };
     Some(format!("{base}{keys}"))
@@ -205,6 +209,7 @@ mod tests {
         assert_eq!([github_label(&s("superci/image=macos-26")), github_label(&s("superci/image=xcode-26.3")), github_label(&s("superci/image=xcode-27.3")), github_label(&s("superci/os=ubuntu-slim")), github_label(&s("superci/image=ubuntu-24.04")), github_label(&s("superci/image=windows-2025"))],
             ["macos-26", "macos-26", "xcode-27", "ubuntu-slim", "ubuntu-24.04", "windows-2025"]);
         let from = |l: &str| from_github(l, "superci");
+        assert_eq!([from("macos-26"), from("xcode-27"), from("macos-latest"), from("macos-26-large")], [Some("superci/image=macos-26".into()), Some("superci/image=xcode-27".into()), Some("superci/os=macos".into()), Some("superci/os=macos".into())]);
         // (`ubuntu-latest` is SuperCI's plain label: GitHub's standard machine for the repository, with no size said.)
         assert_eq!([from("ubuntu-latest"), from("ubuntu-26.04"), from("Ubuntu-24.04"), from("ubuntu-22.04"), from("ubuntu-26.04-arm"), from("ubuntu-24.04-arm"), from("ubuntu-22.04-arm"), from("windows-2025"), from("macos-15"), from("self-hosted")],
             [Some("superci".into()), Some("superci/image=ubuntu26".into()), Some("superci/image=ubuntu24".into()), Some("superci/image=ubuntu24".into()), Some("superci/arch=arm64/image=ubuntu26".into()), Some("superci/arch=arm64/image=ubuntu24".into()), Some("superci/arch=arm64/image=ubuntu24".into()), Some("superci/os=windows".into()), Some("superci/os=macos".into()), None]);

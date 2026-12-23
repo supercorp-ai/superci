@@ -161,7 +161,9 @@ pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub nested_virt: bool,
     /// What it makes images of one's own on, by SuperCI's names ("ubuntu-26.04", "macos-27"), while it has the space
     /// for one: jobs that name an image of a repository's folder come here. Unsaid (an earlier version): none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub own_images: Vec<String> }
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub own_images: Vec<String>,
+    /// On a Mac that makes images: the Xcodes installed on it, by version ("27.3", "27.4_beta_2"), the newest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub xcodes: Vec<String> }
 
 /// An image of one's own a computer keeps, or makes now, as it says it.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -177,6 +179,8 @@ pub struct Image {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub made_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub seconds: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub bytes: Option<u64>,
+    /// The Xcodes in it, by version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub xcodes: Vec<String>,
     /// Being made: the line it is at, of how many, and what the line says.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub making: Option<Making>,
 }
@@ -187,12 +191,41 @@ pub struct Making { pub line: u32, pub of: u32, pub said: String }
 /// How many of its images a computer's record holds, the last used first.
 const IMAGES_KEPT: usize = 40;
 
+/// Versions of Xcode as a computer says them: those that can be one, twenty at most.
+fn xcodes(all: Vec<String>) -> Vec<String> { all.into_iter().filter(|v| (1..=20).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._".contains(&b)) && v.as_bytes()[0].is_ascii_digit()).take(20).collect() }
+
+/// How long a Mac that is off counts still, as to which Xcode all have.
+const AWAY_MS: u64 = 7 * 86_400_000;
+
+/// What a name without a number means on every Mac, by its major version ("27": "27.3"): the newest Xcode of it that all
+/// the Macs have (those on in the last week, that make images on that macOS and have one of it), so a job never passes
+/// on one and fails on another. None for a version: no Mac has one, or no one is had by all.
+pub fn common_xcodes(hosts: &[Host], now: u64) -> std::collections::BTreeMap<String, String> {
+    use crate::job_image::BASES;
+    BASES.iter().filter_map(|b| b.strip_prefix("macos-")).filter_map(|major| {
+        let of = |h: &Host| h.room.xcodes.iter().filter(|x| !x.contains('_') && x.split('.').next() == Some(major)).cloned().collect::<Vec<_>>();
+        let each: Vec<Vec<String>> = hosts.iter().filter(|h| now < h.last_ms + AWAY_MS && h.room.own_images.iter().any(|o| o.strip_prefix("macos-") == Some(major))).map(of).filter(|x| !x.is_empty()).collect();
+        let newest = each.first()?.iter().filter(|x| each.iter().all(|e| e.contains(x))).max_by(|a, b| crate::ours::newer(a, b))?;
+        Some((major.to_string(), newest.clone()))
+    }).collect()
+}
+
+/// The Xcodes a Mac must have for an image of a repository's folder: which one that names is known only where the job
+/// runs, so it is all that images here are made with and any of these Macs has. None where no Mac has them all.
+fn needs(hosts: &[Host], spec: &Spec, now: u64) -> Vec<String> {
+    if !spec.folder || spec.os() != "macos" { return vec![] }
+    let mut used: Vec<String> = hosts.iter().flat_map(|h| &h.images).flat_map(|i| i.xcodes.clone()).filter(|x| hosts.iter().any(|h| h.on(now) && h.room.xcodes.contains(x))).collect();
+    used.sort();
+    used.dedup();
+    if hosts.iter().any(|h| h.on(now) && used.iter().all(|x| h.room.xcodes.contains(x))) { used } else { vec![] }
+}
+
 impl Image {
     /// What a computer says of its images, as far as it can be.
     fn all(v: &Value) -> Vec<Image> {
         let short = |s: &str, most: usize| s.chars().filter(|c| !c.is_control()).take(most).collect::<String>();
         v.as_array().into_iter().flatten().filter_map(|i| serde_json::from_value::<Image>(i.clone()).ok()).take(IMAGES_KEPT)
-            .map(|i| Image { name: short(&i.name, 200), repo: short(&i.repo, 200), commit: short(&i.commit, 64), id: short(&i.id, 64), making: i.making.map(|m| Making { said: short(&m.said, 200), ..m }), ..i }).collect()
+            .map(|i| Image { name: short(&i.name, 200), repo: short(&i.repo, 200), commit: short(&i.commit, 64), id: short(&i.id, 64), xcodes: xcodes(i.xcodes), making: i.making.map(|m| Making { said: short(&m.said, 200), ..m }), ..i }).collect()
     }
 }
 
@@ -206,6 +239,7 @@ impl Room {
         let mut r: Room = serde_json::from_value(v.clone()).ok()?;
         // (A newer superci-host's may be on what this control plane knows nothing of: those are left out.)
         r.own_images.retain(|i| crate::job_image::BASES.contains(&i.as_str()));
+        r.xcodes = xcodes(r.xcodes);
         let r = r;
         (r.jobs <= 64 && r.cpus <= 1024 && r.memory_mb <= 16 << 20 && (1..=1024).contains(&r.job_cpus) && (1024..=16 << 20).contains(&r.job_memory_mb) && (1..=16_000).contains(&r.job_disk_gb) && r.macos_jobs.is_none_or(|m| m <= MACOS_AT_ONCE) && r.linux_jobs.is_none_or(|l| l <= r.jobs)
             && r.notes.len() <= 4 && r.notes.iter().all(|n| (1..=400).contains(&n.chars().count()) && !n.chars().any(char::is_control))
@@ -300,7 +334,7 @@ impl Host {
         // (Its own architecture; x64 too on a Mac that runs x64 jobs by Rosetta.)
         let arch = if self.room.x64 && self.machine.arch != "x64" { vec![self.machine.arch.clone(), "x64".into()] } else { vec![self.machine.arch.clone()] };
         Capacity { max_cpu: self.room.job_cpus, max_ram_gb: ram, max_disk_gb: self.room.job_disk_gb, arch, os: if self.machine.os == "macos" && self.room.macos_jobs.is_some() { vec!["linux".into(), "macos".into()] } else { vec!["linux".into()] }, on_demand: true,
-            images: self.room.images.clone().unwrap_or_else(|| vec!["ubuntu24".into()]), own_images: false, folders: self.room.own_images.clone(), std_cpu: self.room.job_cpus.min(4), std_ram_gb: ram.min(16), std_disk_gb: self.room.job_disk_gb.min(60),
+            images: self.room.images.clone().unwrap_or_else(|| vec!["ubuntu24".into()]), own_images: false, folders: self.room.own_images.clone(), xcodes: self.room.xcodes.clone(), std_cpu: self.room.job_cpus.min(4), std_ram_gb: ram.min(16), std_disk_gb: self.room.job_disk_gb.min(60),
             ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: vec![], scratch: false, nested_virt: self.room.nested_virt }
     }
 }
@@ -512,6 +546,9 @@ pub async fn of_runner(store: &dyn Store, runner: &str) -> Result<Vec<Host>> {
     Ok(store.list("host:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Host>(&v).ok()).filter(|h| h.runner == runner).collect())
 }
 
+/// Every computer of this control plane's, whatever runner it is in.
+pub async fn all(store: &dyn Store) -> Result<Vec<Host>> { Ok(store.list("host:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Host>(&v).ok()).collect()) }
+
 /// What machine a runner of computers can give `spec`: its size on the first of its computers that are on and could
 /// run it (whether one has room now is for `offer`), or why not, and whether that is for now only (none of its
 /// computers is on, or only ones that are off could run it) or for good (too large for each, or of another
@@ -525,14 +562,15 @@ pub fn fit(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> std::
     if tried.is_empty() { return Err((true, if hosts.is_empty() { "has no computers yet".into() } else { NONE_ON.into() })) }
     if tried.iter().all(|t| t.1.is_err()) && hosts.iter().any(|h| !h.on(now) && h.fit_job(spec, public).is_ok()) { return Err((true, "has no computer on that could run it".into())) }
     let why = || tried.iter().filter(|t| t.1.is_err()).min_by_key(|t| t.0).and_then(|t| t.1.as_ref().err()).cloned().unwrap_or_default();
-    tried.iter().find_map(|t| t.1.as_ref().ok().copied()).ok_or_else(|| (false, format!("runs {}", why())))
+    tried.iter().find_map(|t| t.1.as_ref().ok().copied()).ok_or_else(|| { let why = why(); (why.starts_with(crate::spec::NO_XCODE), format!("runs {why}")) })
 }
 
 /// Whether one of the computers that are on has room for `spec` now (as each last said its room): if so, that room is
 /// taken out of it, as promised to a job a route job sends there ahead of its start.
 pub fn promise(hosts: &mut [Host], spec: &Spec, now: u64, public: Option<bool>) -> bool {
     let macos = spec.os() == "macos";
-    for h in hosts.iter_mut().filter(|h| h.on(now)) {
+    let needs = needs(hosts, spec, now);
+    for h in hosts.iter_mut().filter(|h| h.on(now) && needs.iter().all(|x| h.room.xcodes.contains(x))) {
         if let Ok(size) = h.fit_job(spec, public) {
             // (Counted as an offer counts a job whose runs never said: see `Room::counted_mb`.)
             let mb = h.room.counted_mb(size, macos, None);
@@ -610,7 +648,9 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
     // (Room taken by another job at the same moment, as a run's jobs all come at once: its computers read again and
     // tried again, a few times, before the job goes on to the next row.)
     for _ in 0..OFFER_TRIES {
-        let mut hosts: Vec<(Host, Size)> = of_runner(store, runner).await?.into_iter().filter(|h| h.on(now)).filter_map(|h| h.fit_job(spec, public).ok().filter(|s| h.room.takes_mb(*s, macos, h.room.counted_mb(*s, macos, peak_mb))).map(|s| (h, s))).collect();
+        let all = of_runner(store, runner).await?;
+        let needs = needs(&all, spec, now);
+        let mut hosts: Vec<(Host, Size)> = all.into_iter().filter(|h| h.on(now) && needs.iter().all(|x| h.room.xcodes.contains(x))).filter_map(|h| h.fit_job(spec, public).ok().filter(|s| h.room.takes_mb(*s, macos, h.room.counted_mb(*s, macos, peak_mb))).map(|s| (h, s))).collect();
         hosts.sort_by_key(|(h, _)| std::cmp::Reverse((h.room.jobs, h.room.cpus, h.room.memory_mb)));
         // Compare only like-for-like observations. With cold hosts use free capacity as before.
         if hosts.iter().all(|(h, _)| times.contains_key(&h.id)) {
@@ -618,7 +658,9 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
         }
         // (One that has the job's image, or makes it already, before one that would have to make it.)
         if let Some(name) = work["image"].as_str() {
-            let has = |h: &Host| h.images.iter().any(|i| i.name == name && (i.repo.is_empty() || work["repo"] == i.repo.as_str()));
+            // (One of SuperCI's own is the same by whichever of its names it was made: its Xcode says which.)
+            let ready = crate::job_image::ready(name).map(|r| match r.xcode { crate::job_image::Xcode::Exact(v) => v, _ => work["xcodes"][r.version].as_str().unwrap_or_default().to_string() });
+            let has = |h: &Host| h.images.iter().any(|i| match &ready { Some(x) => i.name.starts_with("superci/") && i.xcodes.contains(x), None => i.name == name && (i.repo.is_empty() || work["repo"] == i.repo.as_str()) });
             hosts.sort_by_key(|(h, _)| !has(h));
         }
         // (None with room: none; one whose room another took meanwhile: all read again.)
@@ -738,6 +780,54 @@ mod tests {
         assert_eq!((room.counted_mb(size, true, Some(1000)), room.counted_mb(size, false, Some(1000))), (4096, 3548));
         // (Its runs never said: half; they used more than it asks for: all.)
         assert_eq!((room.counted_mb(size, false, None), room.counted_mb(size, false, Some(9000))), (2048, 4096));
+    }
+
+    /// A Mac that makes images on these macOS, with these Xcodes, last heard from then.
+    fn mac(id: &str, on: &[&str], xcodes: &[&str], last_ms: u64) -> super::Host {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "runner": "computers", "machine": { "name": id, "os": "macos", "arch": "arm64", "cpus": 12, "memory_mb": 65536, "version": "0.29.0" }, "key_hash": "", "by": "", "joined_ms": 1, "last_ms": last_ms,
+            "room": { "jobs": 2, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "macos_jobs": 2, "own_images": on, "xcodes": xcodes }
+        })).unwrap()
+    }
+
+    #[test]
+    fn the_xcode_a_name_without_a_number_means_is_one_all_the_macs_have() {
+        let day = 86_400_000;
+        let now = 100 * day;
+        let of = |hosts: &[super::Host]| super::common_xcodes(hosts, now).into_iter().collect::<Vec<_>>();
+        let two = ["macos-26", "macos-27"];
+        let mut all = vec![mac("a", &two, &["27.4_beta", "27.3", "27.2", "26.6"], now), mac("b", &two, &["27.2", "26.6", "26.3"], now - day)];
+        assert_eq!(of(&all), [("26".to_string(), "26.6".to_string()), ("27".into(), "27.2".into())]);
+        // One with no Xcode 27 holds nobody back, nor one that was off for a week, nor one that makes no images.
+        all.extend([mac("none", &two, &["26.6"], now), mac("off", &two, &["27.1"], now - 8 * day), mac("plain", &["macos-26"], &["27.1", "26.6"], now)]);
+        assert_eq!(of(&all), [("26".to_string(), "26.6".to_string()), ("27".into(), "27.2".into())]);
+        // None is had by all: each takes its own newest.
+        assert_eq!(of(&[mac("a", &two, &["27.3"], now), mac("b", &two, &["27.2"], now)]), []);
+    }
+
+    #[test]
+    fn a_job_that_needs_an_xcode_goes_where_it_is_and_waits_where_it_is_not() {
+        let spec = |l: &str, folder| crate::spec::Spec { folder, ..crate::spec::Spec::parse(l, "superci").unwrap().unwrap() };
+        let hosts = [mac("a", &["macos-27", "macos-26"], &["27.3"], 5), mac("b", &["macos-27", "macos-26"], &["27.3", "26.3"], 5)];
+        let fit = |hosts: &[super::Host], l: &str| super::fit(hosts, &spec(l, false), 5, None).map(|_| ());
+        assert_eq!((fit(&hosts, "superci/image=xcode-26.3"), fit(&hosts, "superci/image=xcode-27"), fit(&hosts, "superci/image=macos-26-base")), (Ok(()), Ok(()), Ok(())));
+        // Somebody can install it at any time: the job waits for that, and is told where to get it.
+        assert_eq!(fit(&hosts, "superci/image=xcode-26.4"), Err((true, "runs no image with Xcode 26.4, only 27.3 (https://superci.dev/xcode/26.4)".into())));
+        assert_eq!(fit(&[mac("c", &["macos-27", "macos-26"], &[], 5)], "superci/image=macos-26"), Err((true, "runs no image with Xcode 26 (https://superci.dev/xcode/26)".into())));
+        // A Mac whose macOS is too old for the image: for good.
+        assert_eq!(fit(&[mac("d", &["macos-26"], &["26.3"], 5)], "superci/image=xcode-27"), Err((false, "runs no images made on macOS 27 (image=xcode-27)".into())));
+        // A folder's image: which Xcode it needs is not known here. One that images here have, and only one Mac still: that Mac.
+        let mut hosts = hosts.to_vec();
+        let ios = spec("superci/os=macos/image=ios", true);
+        assert_eq!(super::needs(&hosts, &ios, 5), Vec::<String>::new());
+        hosts[1].images = super::Image::all(&serde_json::json!([{ "name": "ios", "id": "aa", "xcodes": ["26.3", "no; such"] }]));
+        assert_eq!((hosts[1].images[0].xcodes.clone(), super::needs(&hosts, &ios, 5)), (vec!["26.3".to_string()], vec!["26.3".to_string()]));
+        assert!(super::promise(&mut hosts, &ios, 5, None));
+        assert_eq!((hosts[0].room.jobs, hosts[1].room.jobs), (2, 1), "the one that can make it");
+        // No Mac has all of them: none is left out for that.
+        hosts[0].images = super::Image::all(&serde_json::json!([{ "name": "tv", "id": "bb", "xcodes": ["27.1"] }]));
+        hosts[0].room.xcodes = vec!["27.1".into()];
+        assert_eq!(super::needs(&hosts, &ios, 5), Vec::<String>::new());
     }
 
     #[test]

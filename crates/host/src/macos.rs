@@ -48,24 +48,33 @@ pub fn dir(folder: &Path, build: &str) -> PathBuf { folder.join("macos").join(fo
 /// The image the newest supported macOS makes, made in the folder where it is not yet (or found made); its folder.
 /// What it does is said on stderr, line by line (as `disk` does).
 pub fn image(folder: &Path) -> Result<PathBuf, String> {
-    let mtm = MainThreadMarker::new().ok_or("not on the program's first thread")?;
     let (url, build) = latest()?;
     let at = dir(folder, &build);
-    if at.join("ready").is_file() { return Ok(at) }
+    base(&url, &at)?;
+    Ok(at)
+}
+
+/// The image of the macOS at `url`, made at `at` (`<folder>/<build>-<setup>`) where it is not yet; the others beside it
+/// go then.
+pub fn base(url: &str, at: &Path) -> Result<(), String> {
+    let mtm = MainThreadMarker::new().ok_or("not on the program's first thread")?;
+    if at.join("ready").is_file() { return Ok(()) }
+    let (all, name) = (at.parent().unwrap_or(at), at.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let build = name.split('-').next().unwrap_or_default();
     // (A half-made image is made again from its start, or from its setup once installed; the restore image is kept
     // until the install is done.)
-    let making = folder.join("macos").join(format!("{build}-{SETUP}.making"));
+    let making = all.join(format!("{name}.making"));
     if !making.join("installed").is_file() {
         let _ = std::fs::remove_dir_all(&making);
         std::fs::create_dir_all(&making).map_err(|e| format!("{}: {e}", making.display()))?;
-        let restore = folder.join("macos").join(format!("{build}.ipsw"));
+        let restore = all.join(format!("{build}.ipsw"));
         // (Room for Apple's download and the disk beside it, besides what is kept free: else none is started.)
         let free = crate::free_gb(&making).unwrap_or(u64::MAX);
         if free < MAKING_GB + crate::DISK_KEPT_GB && !restore.exists() {
             let _ = std::fs::remove_dir_all(&making);
             return Err(format!("their image needs about {MAKING_GB} GB here while it is made, with {} GB kept free, and {free} GB is free. Free some room, or --macos-jobs=0", crate::DISK_KEPT_GB))
         }
-        download(&url, &restore)?;
+        download(url, &restore)?;
         install(&restore, &making)?;
         std::fs::write(making.join("installed"), "").map_err(|e| e.to_string())?;
         // (Its disk as installed, for a setup tried again: an APFS clone, no room taken until they differ.)
@@ -80,13 +89,13 @@ pub fn image(folder: &Path) -> Result<PathBuf, String> {
     setup(mtm, &making)?;
     for f in ["installed", "installed.img", "installed-aux.img"] { let _ = std::fs::remove_file(making.join(f)); }
     std::fs::write(making.join("ready"), "").map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_dir_all(&at);
-    std::fs::rename(&making, &at).map_err(|e| e.to_string())?;
-    // (Images of older builds go once no job uses them: a job's clones are its own.)
-    for e in std::fs::read_dir(folder.join("macos")).into_iter().flatten().flatten() {
-        if e.path() != at { let _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) }; }
+    let _ = std::fs::remove_dir_all(at);
+    std::fs::rename(&making, at).map_err(|e| e.to_string())?;
+    // (Images of older builds go once no job uses them: a job's clones are its own. What makes this one stays: `images`.)
+    for e in std::fs::read_dir(all).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p != at && !p.extension().is_some_and(|e| e == "make" || e == "lock")) {
+        let _ = if e.is_dir() { std::fs::remove_dir_all(&e) } else { std::fs::remove_file(&e) };
     }
-    Ok(at)
+    Ok(())
 }
 
 /// The newest restore image Apple's framework supports on this Mac: its address and build.
@@ -599,16 +608,56 @@ pub struct Boot { pub image: PathBuf, pub dir: PathBuf, pub cpus: u32, pub memor
 /// macOS job this Mac runs at once (each a machine of its own: two VMs of one machine identifier do not run at once).
 fn saved_dir(image: &Path, cpus: u32, memory_mb: u64) -> PathBuf { image.join("saved").join(format!("{cpus}x{memory_mb}")) }
 
-/// Saved states for jobs of a size, one per place, made (or found made) in the image's folder.
-pub fn save(image: &Path, cpus: u32, memory_mb: u64, places: u32) -> Result<(), String> {
-    (0..places.min(crate::MACOS_AT_ONCE)).try_for_each(|place| save_one(image, cpus, memory_mb, place).map(|_| ()))
+/// Saved states for jobs of a size, one per place, made (or found made) in the image's folder. `first`: whether the
+/// machine does what a job would wait for before it is saved (`FIRST`: an image of one's own).
+pub fn save(image: &Path, cpus: u32, memory_mb: u64, places: u32, first: bool) -> Result<(), Unsaved> {
+    (0..places.min(crate::MACOS_AT_ONCE)).try_for_each(|place| save_one(image, cpus, memory_mb, place, first).map(|_| ()))
 }
 
+/// Why a machine was not saved: it did not come up at all, or something about the saving (jobs boot it then).
+#[derive(Debug)]
+pub enum Unsaved { Silent, Other(String) }
+impl From<String> for Unsaved { fn from(e: String) -> Self { Unsaved::Other(e) } }
+impl From<&str> for Unsaved { fn from(e: &str) -> Self { Unsaved::Other(e.into()) } }
+impl std::fmt::Display for Unsaved { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(match self { Unsaved::Silent => "it did not start again once it was made", Unsaved::Other(e) => e }) } }
+
+/// The first thing a machine of an image of one's own does before it is saved, in place of a job's script: `runner` is
+/// signed in, and Xcode's simulators are looked up once (the first look takes a minute or two, whoever takes it, and a
+/// machine saved before it takes it in each job). Then it says so, and asks for a job's script as its LaunchDaemon does.
+const FIRST: &str = r#"#!/bin/bash
+u=$(id -u runner)
+if defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser >/dev/null 2>&1; then
+  for i in $(seq 120); do launchctl print gui/$u >/dev/null 2>&1 && break; sleep 0.5; done
+fi
+sudo -u runner -H xcrun simctl list runtimes </dev/null >/dev/null 2>&1
+curl -s --max-time 10 http://169.254.169.254:PORT/ready >/dev/null
+for i in $(seq 600); do
+  if curl -sf --max-time 1 -o /var/root/superci-next.sh http://169.254.169.254/superci/config; then exec /bin/bash /var/root/superci-next.sh; fi
+  sleep 0.2
+done
+shutdown -h now
+"#;
+/// How long that may take.
+const FIRST_MOST: Duration = Duration::from_secs(8 * 60);
+
+/// Where a machine says that it is ready: heard once.
+fn hears() -> Result<(std::net::SocketAddr, std::sync::Arc<std::sync::atomic::AtomicBool>), String> {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let (at, heard) = (l.local_addr().map_err(|e| e.to_string())?, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let h = heard.clone();
+    std::thread::spawn(move || if let Ok((mut c, _)) = l.accept() {
+        let _ = c.read(&mut [0; 1024]);
+        let _ = c.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        h.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    Ok((at, heard))
+}
 
 /// A saved state for jobs of a size: the image booted once at that size on a machine of its own, until its
 /// LaunchDaemon asks for a job's script (none given), then paused and saved with clones of its disk and auxiliary
 /// storage as they were. A job of that size resumes from it in about 4 s, where a boot takes about 10; its folder.
-fn save_one(image: &Path, cpus: u32, memory_mb: u64, place: u32) -> Result<PathBuf, String> {
+fn save_one(image: &Path, cpus: u32, memory_mb: u64, place: u32, first: bool) -> Result<PathBuf, Unsaved> {
     use superci_net::{pair, Settings, Stack};
     let at = saved_dir(image, cpus, memory_mb).join(place.to_string());
     if at.join("ready").is_file() { return Ok(at) }
@@ -624,13 +673,26 @@ fn save_one(image: &Path, cpus: u32, memory_mb: u64, place: u32) -> Result<PathB
     let machine = Machine::kept(&making)?;
     let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
     // (No script at the metadata address: its LaunchDaemon goes on asking, and asks again once resumed.)
-    let stack = Stack::start(stack_end, Settings::new(vec![]));
+    let ready = if first { Some(hears()?) } else { None };
+    let stack = match &ready {
+        Some((at, _)) => Stack::start(stack_end, Settings { forward: vec![(crate::images::PORT, *at)], ..Settings::new(fresh(FIRST.replace("PORT", &crate::images::PORT.to_string()).as_bytes())) }),
+        None => Stack::start(stack_end, Settings::new(vec![])),
+    };
     let went = (|| {
         let config = machine.config(cpus as usize, memory_mb, Some(&vm_end))?;
         let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
         finished(Duration::from_secs(60), |b| unsafe { vm.startWithCompletionHandler(b) }).map_err(|e| format!("its VM did not start: {e}"))?;
-        pump(SAVED_AFTER);
-        if unsafe { vm.state() } != VZVirtualMachineState::Running { return Err("its VM stopped before it was saved".to_string()) }
+        let running = || unsafe { vm.state() } == VZVirtualMachineState::Running;
+        match &ready {
+            None => pump(SAVED_AFTER),
+            Some((_, heard)) => {
+                let until = Instant::now() + FIRST_MOST;
+                while !heard.load(std::sync::atomic::Ordering::Relaxed) && running() && Instant::now() < until { pump(Duration::from_millis(200)) }
+                if !heard.load(std::sync::atomic::Ordering::Relaxed) { let _ = finished(Duration::from_secs(10), |b| unsafe { vm.stopWithCompletionHandler(b) }); return Err(Unsaved::Silent) }
+                pump(Duration::from_secs(3));
+            }
+        }
+        if !running() { return Err("its VM stopped before it was saved".into()) }
         finished(Duration::from_secs(30), |b| unsafe { vm.pauseWithCompletionHandler(b) }).map_err(|e| format!("its VM was not paused: {e}"))?;
         let state = NSURL::fileURLWithPath(&NSString::from_str(&making.join("state.vzvmsave").to_string_lossy()));
         finished(Duration::from_secs(120), |b| unsafe { vm.saveMachineStateToURL_completionHandler(&state, b) }).map_err(|e| format!("its state was not saved: {e}"))?;
@@ -665,10 +727,9 @@ fn fresh(script: &[u8]) -> Vec<u8> {
 }
 
 /// Runs a macOS job's VM to its end, from clones of the image's disk and auxiliary storage (removed after): resumed
-/// from its size's saved state where there is one, else booted. Its console: the script's own log is in the VM;
-/// here, what the VM did.
+/// from its size's saved state where there is one, else booted, as also when macOS here resumes that state no more (one
+/// saved before the Mac's own update). Its console: the script's own log is in the VM; here, what the VM did.
 pub fn run(boot: Boot) -> Result<crate::vm::Ended, String> {
-    use superci_net::{pair, Settings, Stack};
     // A saved state of its size no other job is resumed from now (held while it runs), else a boot.
     let held = (0..crate::MACOS_AT_ONCE).map(|p| saved_dir(&boot.image, boot.cpus, boot.memory_mb).join(p.to_string())).filter(|d| d.join("ready").is_file()).find_map(|d| {
         let lock = std::fs::File::open(d.join("ready")).ok()?;
@@ -677,29 +738,51 @@ pub fn run(boot: Boot) -> Result<crate::vm::Ended, String> {
     });
     let resume = held.is_some();
     let saved = held.as_ref().map_or_else(PathBuf::new, |(d, _)| d.clone());
-    let from = Machine::kept(if resume { &saved } else { &boot.image })?;
     std::fs::create_dir_all(&boot.dir).map_err(|e| e.to_string())?;
     let (disk, aux, state) = (boot.dir.join("disk.img"), boot.dir.join("aux.img"), boot.dir.join("state.vzvmsave"));
-    clone(&from.disk, &disk)?;
-    clone(&from.aux, &aux)?;
-    if resume { clone(&saved.join("state.vzvmsave"), &state)? }
-    let machine = Machine { hardware: from.hardware, aux: aux.clone(), disk: disk.clone(), identity: from.identity };
-    let script = if resume { fresh(&boot.script) } else { boot.script.clone() };
+    let own = |from: &Path| -> Result<Machine, String> {
+        let from = Machine::kept(from)?;
+        clone(&from.disk, &disk)?;
+        clone(&from.aux, &aux)?;
+        Ok(Machine { hardware: from.hardware, aux: aux.clone(), disk: disk.clone(), identity: from.identity })
+    };
+    let went = (|| {
+        if resume {
+            let machine = own(&saved)?;
+            clone(&saved.join("state.vzvmsave"), &state)?;
+            match turn(&machine, &boot, fresh(&boot.script), Some(&state))? { Turn::Ended(e) => return Ok(e), Turn::NotStarted(e) => println!("Its saved state is not resumed ({e}): it boots.") }
+        }
+        turn(&own(&boot.image)?, &boot, boot.script.clone(), None).map(Turn::over)
+    })();
+    for f in [&disk, &aux, &state] { let _ = std::fs::remove_file(f); }
+    went
+}
+
+/// Runs a VM on an image's folder itself, which keeps what it writes: what an image is made in.
+pub fn make(boot: Boot) -> Result<crate::vm::Ended, String> { turn(&Machine::kept(&boot.image)?, &boot, fresh(&boot.script), None).map(Turn::over) }
+
+/// How a VM's run went: whether it began at all.
+enum Turn { Ended(crate::vm::Ended), NotStarted(String) }
+impl Turn { fn over(self) -> crate::vm::Ended { match self { Turn::Ended(e) => e, Turn::NotStarted(e) => crate::vm::Ended { status: format!("did not start ({e})"), over: false, console: String::new() } } } }
+
+/// A VM on a machine as it is, from its start (or from the saved `state`, which goes then) to its end.
+fn turn(machine: &Machine, boot: &Boot, script: Vec<u8>, state: Option<&Path>) -> Result<Turn, String> {
+    use superci_net::{pair, Settings, Stack};
     let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
     let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), ..Settings::new(script) });
     let ended = (|| {
         let config = machine.config(boot.cpus as usize, boot.memory_mb, Some(&vm_end))?;
         let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
-        let went = match resume {
-            true => {
+        let went = match state {
+            Some(state) => {
                 let url = NSURL::fileURLWithPath(&NSString::from_str(&state.to_string_lossy()));
                 finished(Duration::from_secs(120), |b| unsafe { vm.restoreMachineStateFromURL_completionHandler(&url, b) })
                     .and_then(|()| finished(Duration::from_secs(30), |b| unsafe { vm.resumeWithCompletionHandler(b) }))
             }
-            false => finished(Duration::from_secs(60), |b| unsafe { vm.startWithCompletionHandler(b) }),
+            None => finished(Duration::from_secs(60), |b| unsafe { vm.startWithCompletionHandler(b) }),
         };
-        let _ = std::fs::remove_file(&state);
-        if let Err(e) = went { return Ok(crate::vm::Ended { status: format!("did not start ({e})"), over: false, console: String::new() }) }
+        if let Some(s) = state { let _ = std::fs::remove_file(s); }
+        if let Err(e) = went { return Ok(Turn::NotStarted(e)) }
         let started = Instant::now();
         let mut over = false;
         let status = loop {
@@ -712,11 +795,10 @@ pub fn run(boot: Boot) -> Result<crate::vm::Ended, String> {
                 unsafe { vm.stopWithCompletionHandler(&block2::RcBlock::new(|_: *mut NSError| {})) };
             }
         };
-        Ok::<_, String>(crate::vm::Ended { status, over, console: String::new() })
+        Ok::<_, String>(Turn::Ended(crate::vm::Ended { status, over, console: String::new() }))
     })();
     stack.stop();
     drop(vm_end);
-    for f in [&disk, &aux, &state] { let _ = std::fs::remove_file(f); }
     ended
 }
 

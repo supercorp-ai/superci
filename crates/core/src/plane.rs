@@ -6036,7 +6036,9 @@ impl<'a> ControlPlane<'a> {
                         let minutes = self.machine_minutes(&place, &job.queue);
                         // (A job with an image of a repository's folder: taken by the computer itself, which asks before
                         // anything else whether it may run there, then reads the folder.)
-                        let own = spec.own_image().filter(|_| spec.folder);
+                        // (One of SuperCI's on macOS the same: its Mac makes it, with its Xcode.)
+                        let ready = spec.ready_image().filter(|r| r.os == "macos").map(|r| r.name);
+                        let own = spec.own_image().filter(|_| spec.folder).or(ready.as_deref());
                         let (work, asked) = match (&work, own) { (Work::GitHub { jit, check }, Some(_)) => (Work::GitHub { jit: jit.clone(), check: None }, check.clone()), _ => (work.clone(), None) };
                         let mut told = work.json();
                         told["max_minutes"] = minutes.into();
@@ -6051,6 +6053,7 @@ impl<'a> ControlPlane<'a> {
                         // started by it, as a VM has no systemd.)
                         // (A macOS job: in a macOS VM, its runner the image's.)
                         let macos = spec.os() == "macos";
+                        if macos && own.is_some() { told["xcodes"] = serde_json::json!(crate::hosts::common_xcodes(&crate::hosts::all(self.store).await?, now)) }
                         let script = if macos { told["os"] = "macos".into(); crate::aws::mac_vm_script(&work, minutes)? } else { crate::aws::vm_script(&work, minutes)? };
                         let script = match (&work, own) { (Work::GitHub { jit, .. }, Some(_)) => crate::aws::in_image(&script, jit)?, _ => script };
                         // GitHub's cache (and the tools') on the computer itself, through its cache node (see

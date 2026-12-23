@@ -349,6 +349,10 @@ impl Spec {
     }
 }
 
+/// How a place's reason begins where it is an Xcode that is missing: a job waits for that one, as somebody can put it
+/// there at any time.
+pub const NO_XCODE: &str = "no image with Xcode ";
+
 /// What a place can run: the largest machine, which systems, its standard machine (for what a label leaves out), and
 /// its memory: per CPU when only CPUs are asked for, and the least it gives per CPU.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -362,6 +366,8 @@ pub struct Capacity {
     /// What it can make images of one's own on, from a repository's folder (`Spec::folder`), by SuperCI's names:
     /// "ubuntu-26.04", "macos-27". None: it makes none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub folders: Vec<String>,
+    /// The Xcodes it can make them with, by version (a Mac's own): "26.3".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")] pub xcodes: Vec<String>,
     pub std_cpu: u32, pub std_ram_gb: u32, pub std_disk_gb: u32,
     /// Memory for each CPU asked for when the label names no memory (up to the most it has); 0: none promised.
     pub ram_per_cpu: u32,
@@ -404,9 +410,18 @@ impl Capacity {
             if !self.folders.iter().any(|f| on(&f)) { return Err(format!("no images made on {} (image={i})", s.base.as_deref().unwrap_or(os_name(s.os())))) }
         }
         if let Some(i) = s.own_image().filter(|i| !s.folder && (!self.own_images || i.contains('/'))) { return Err(format!("no images of your own (image={i}: Modal only)")) }
+        // (One of SuperCI's on macOS: made where it runs, with the Xcode of that Mac.)
+        let mac = s.ready_image().filter(|r| r.os == "macos");
+        if let Some(r) = &mac {
+            if !self.folders.contains(&r.system()) { return Err(format!("no images made on macOS {} (image={})", r.version, r.name)) }
+            if r.xcode != crate::job_image::Xcode::None && crate::ours::xcode(r, &self.xcodes).is_none() {
+                let which = match &r.xcode { crate::job_image::Xcode::Exact(v) => v.as_str(), _ => r.version };
+                return Err(format!("{NO_XCODE}{which}{} (https://superci.dev/xcode/{which})", if self.xcodes.is_empty() { String::new() } else { format!(", only {}", self.xcodes.join(", ")) }))
+            }
+        }
         // (Either way an Ubuntu is written; what an image of one's own is made on counts as well.)
         let has = |i: &str| self.images.iter().any(|x| x == i || Some(x.as_str()) == ubuntu_named(i));
-        if let Some(i) = s.image.as_deref().filter(|_| s.own_image().is_none()).into_iter().chain(s.base.as_deref()).find(|i| !has(i)) { return Err(format!("no {i} image (only {})", self.images.join(", "))) }
+        if let Some(i) = s.image.as_deref().filter(|_| s.own_image().is_none() && mac.is_none()).into_iter().chain(s.base.as_deref()).find(|i| !has(i)) { return Err(format!("no {i} image (only {})", self.images.join(", "))) }
         if !s.families.is_empty() && !self.scratch { return Err("no AWS machine families".into()) }
         if s.scratch.is_some() && !self.scratch { return Err(format!("no {}", if s.ramdisk() { "RAM disk" } else { "machines with a local disk to ask for" })) }
         if s.scratch.is_some() && s.os() != "linux" { return Err("a RAM disk or a local disk on Linux only".into()) }
@@ -431,15 +446,15 @@ impl Capacity {
 
     /// AWS: any size EC2 has, x64 and arm64, Linux and Windows, spot or on-demand; standard 4 CPU, 8 GB, 60 GB disk.
     /// GPUs: NVIDIA T4 (g4dn), L4 (g6), A10G (g5), L40S (g6e), one per machine.
-    pub fn aws() -> Self { Capacity { max_cpu: 192, max_ram_gb: 1536, max_disk_gb: 16_000, arch: vec!["x64".into(), "arm64".into()], os: vec!["linux".into(), "windows".into()], on_demand: true, images: vec!["ubuntu26".into(), "ubuntu24".into()], own_images: false, folders: vec![],
+    pub fn aws() -> Self { Capacity { max_cpu: 192, max_ram_gb: 1536, max_disk_gb: 16_000, arch: vec!["x64".into(), "arm64".into()], os: vec!["linux".into(), "windows".into()], on_demand: true, images: vec!["ubuntu26".into(), "ubuntu24".into()], own_images: false, folders: vec![], xcodes: vec![],
         std_cpu: 4, std_ram_gb: 8, std_disk_gb: 60, ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: ["t4", "l4", "a10g", "l40s"].map(String::from).to_vec(), scratch: true, nested_virt: false } }
     /// Cloudflare containers, sized per job: 1 to 4 CPU, at least 3 GB per CPU, up to 12 GB and 20 GB disk, x64. CPU is
     /// billed only while used, so the standard machine is the largest: 4 CPU, 12 GB, 20 GB.
-    pub fn cloudflare() -> Self { Capacity { max_cpu: 4, max_ram_gb: 12, max_disk_gb: 20, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: false, folders: vec![],
+    pub fn cloudflare() -> Self { Capacity { max_cpu: 4, max_ram_gb: 12, max_disk_gb: 20, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: false, folders: vec![], xcodes: vec![],
         std_cpu: 4, std_ram_gb: 12, std_disk_gb: 20, ram_per_cpu: 4, min_ram_per_cpu: 3, gpus: vec![], scratch: false, nested_virt: true } }
     /// Modal sandboxes (non-preemptible, x64); standard 2 CPU, 8 GB; any of Modal's GPUs, one per sandbox; GitHub's
     /// runner image, or one of the control plane's own.
-    pub fn modal() -> Self { Capacity { max_cpu: 64, max_ram_gb: 336, max_disk_gb: 512, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: true, folders: vec![],
+    pub fn modal() -> Self { Capacity { max_cpu: 64, max_ram_gb: 336, max_disk_gb: 512, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: true, folders: vec![], xcodes: vec![],
         std_cpu: 2, std_ram_gb: 8, std_disk_gb: 64, ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: GPUS.map(String::from).to_vec(), scratch: false, nested_virt: false } }
 }
 
