@@ -1579,7 +1579,11 @@ fn a_jobs_tests_are_read_by_process_from_lines_that_only_look_like_a_runners_and
     served.webhook(served.github.finish(lint, "success", "2026-10-15T10:00:01.0000000Z lint ok", served.now_ms()));
     let (again, q) = served.github.queue("again", "superci", served.now_ms());
     served.webhook(q);
-    edit(lint, &|j| { j["run_id"] = run.clone(); j["machine_id"] = serde_json::Value::Null; });
+    // (Both over within 200 ms of the first asked for: a second passing between the two here is not the run's.)
+    let from = served.store.under(&format!("job:{job_id}"))[0].1["at_ms"].as_u64().unwrap();
+    let times = |j: &mut serde_json::Value, asked: u64, ended: u64| for (k, ms) in [("at_ms", asked), ("started_ms", asked + 10), ("ended_ms", ended)] { j[k] = (from + ms).into() };
+    edit(job_id, &|j| times(j, 0, 100));
+    edit(lint, &|j| { j["run_id"] = run.clone(); j["machine_id"] = serde_json::Value::Null; times(j, 20, 200); });
     edit(again, &|j| { j["run_id"] = run.clone(); j["attempt"] = 2.into(); for k in ["cpu", "machine_type", "usd_per_hour", "waiting_usd_per_hour", "machine_id"] { j[k] = serde_json::Value::Null; } j["cloud"] = "".into(); j["state"] = "queued".into(); });
     let said = String::from_utf8_lossy(&superci(&home, &["runs", "retrieve", &run.to_string(), "--tests"]).stdout).into_owned();
     let lines: Vec<&str> = said.lines().collect();
