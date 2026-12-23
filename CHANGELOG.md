@@ -19,6 +19,10 @@ A job's log inside the apps, step by step
 - **A job GitHub would give to none of your runners gets no machine.** In a private repository your organization's Default runner group leaves out, a job had machines started for it that could never take it, and it stayed queued at GitHub. It now waits with no machine, and its page and `superci jobs list` say why, with a link to the group on GitHub. Once the group includes the repository, the job starts within five minutes.
 - `superci runs create` says when a job's `runs-on` reads as a SuperCI label with a machine (`NAME/key=value`) but names none of this CI's labels: the job runs on the default machine, as before, and the note names the CI's labels and the label it likely meant (`myci/provider=cloudflare`). Before, such a job's `provider=` and other keys were left unread without a word.
 - **A plugin for coding agents.** In Claude Code: `/plugin marketplace add supercorp-ai/superci`, then `/plugin install superci@superci`. In Codex: `codex plugin marketplace add supercorp-ai/superci`, then `codex plugin add superci@superci`. It carries the `superci` skill, which now also moves macOS jobs to your own Mac, adds the route job for runner services, and runs a repository's workflows before a push. The skill moved to `plugins/superci/skills/superci`; `npx skills add supercorp-ai/superci` works as before.
+- A queue can have a macOS machine when your own Macs, or GitHub's runners, are in it. Before, it was refused, as your computers were taken for Linux. The queue's **System** offers macOS too.
+- A job that only a computer that is off could run (a macOS job, with the Mac asleep and another computer on) waits for it, or goes to the next place in the order. Before, it was refused for good.
+- In a route job, a fork's macOS or Windows job whose size GitHub does not have runs on GitHub's standard macOS or Windows runner. Before, it ran on `ubuntu-latest`. Where GitHub has none of its architecture, the route job says so.
+- A macOS job on your own Mac finds what it installs with Homebrew, or in `/usr/local/bin`, without adding it to the PATH itself.
 
 ## 0.28.0 — 2026-12-22
 

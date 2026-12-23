@@ -1340,13 +1340,17 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
         // Its machine: within its largest, and one at least of its runners can run it (else every job of it would fail).
         if let (Some(max), Some(cpu)) = (q.max_cpu, q.machine.cpu) { if cpu > max { return Some(format!("{}: its machine has {cpu} CPUs, more than its largest machine ({max})", q.name)) } }
         // (A vendor's row runs what it has a machine for: never its whole queue's reason to refuse.)
-        let ours = |w: &&String| known(w) && crate::vendors::vendor(w).is_none();
+        // (Nor your own computers': which they are, and what each runs, is not in the settings.)
+        let computers = |w: &str| records.provider_of(w) == crate::hosts::PROVIDER;
+        let ours = |w: &&String| known(w) && crate::vendors::vendor(w).is_none() && !computers(w);
+        // (A row of theirs beside clouds that cannot: the vendor's machine as asked, or a larger one.)
+        let elsewhere = q.order.iter().any(|w| computers(w) || crate::vendors::vendor(w).is_some_and(|v| v.machine(&q.machine, true, 0).is_some()));
         let cannot: Vec<String> = q.order.iter().filter(ours).filter_map(|w| {
             let provider = records.provider_of(w);
             let capacity = if provider == "aws" { Capacity::aws() } else { capacity_of(provider) };
             capacity.fit(&q.machine).err().map(|e| format!("{} runs {e}", cloud_name(w)))
         }).collect();
-        if !cannot.is_empty() && cannot.len() == q.order.iter().filter(ours).count() { return Some(format!("{}: none of its runners runs its machine ({})", q.name, cannot.join("; "))) }
+        if !elsewhere && !cannot.is_empty() && cannot.len() == q.order.iter().filter(ours).count() { return Some(format!("{}: none of its runners runs its machine ({})", q.name, cannot.join("; "))) }
         None
     }) { return Some(why) }
     if !names.contains(default.as_str()) { return Some(format!("no queue is called {default}: the default is one of the queues")) }
@@ -8945,6 +8949,16 @@ mod price_tests {
         assert_eq!(check(sized(&["aws"], 16, Some(8))).as_deref(), Some("gpu: its machine has 16 CPUs, more than its largest machine (8)"));
         assert_eq!((check(sized(&["aws"], 8, Some(8))), check(sized(&["cloudflare", "aws"], 8, None))), (None, None));
         assert_eq!(check(sized(&["cloudflare"], 8, None)).as_deref(), Some("gpu: none of its runners runs its machine (Cloudflare runs at most 4 CPU)"));
+        // macOS: on your own computers, or on GitHub's, alone or beside a cloud that has none; on clouds alone, refused.
+        let mac = |order: &[&str]| {
+            let queue = Queue { machine: crate::spec::Spec { os: Some("macos".into()), ..Default::default() }, ..q("mac", order) };
+            let routing = Routing { order: ["aws", "github", "office"].map(Pool::of).to_vec(), ..Default::default() };
+            let (mut r, mut rec) = (routing.clone(), Records { queues: vec![q("standard", &["aws"]), queue], runners: vec![RunnerRecord { name: "office".into(), account: "office".into(), ..there_record() }],
+                accounts: vec![Account { name: "office".into(), provider: crate::hosts::PROVIDER.into(), cloud_id: None }], ..Default::default() });
+            queues_refused((&routing, &Records::default()), &mut r, &mut rec, q("standard", &["aws"]))
+        };
+        assert_eq!([&["office"][..], &["aws", "office"], &["github"], &["aws", "github"]].map(mac), [None, None, None, None]);
+        assert!(mac(&["aws"]).is_some_and(|w| w.starts_with("mac: none of its runners runs its machine (AWS runs")), "{:?}", mac(&["aws"]));
         let at_most = Queue { allow: Allow { branches: vec!["x".repeat(200)], ..Default::default() }, ..q("gpu", &["aws"]) };
         assert_eq!(refused(vec![q("standard", &["aws"]), at_most], vec![]), None);
         let long = Queue { allow: Allow { branches: vec!["x".repeat(201)], ..Default::default() }, ..q("gpu", &["aws"]) };
