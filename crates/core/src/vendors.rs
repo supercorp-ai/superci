@@ -64,7 +64,7 @@ impl Vendor {
         let nested = |m: &&Machine| !s.nested_virt || m.nested_virt();
         // (A machine no longer offered is not chosen.)
         let offered = |m: &&Machine| m.until_ms.is_none_or(|u| u > at_ms);
-        let fits = |m: &&Machine| m.os == s.os() && m.arch == s.arch() && s.image.as_deref().is_none_or(|u| u == m.ubuntu) && s.ram_gb.is_none_or(|r| m.ram_gb >= r) && nested(m) && offered(m);
+        let fits = |m: &&Machine| m.os == s.os() && m.arch == s.arch() && s.machine_image().is_none_or(|u| u == m.ubuntu) && s.ram_gb.is_none_or(|r| m.ram_gb >= r) && nested(m) && offered(m);
         // (No CPUs named: its smallest of the kind.)
         let size = |m: &&Machine| s.cpu.is_none_or(|c| m.cpu == c || (bigger && m.cpu > c));
         let mut found: Vec<&'static Machine> = self.picked().filter(fits).filter(size).collect();

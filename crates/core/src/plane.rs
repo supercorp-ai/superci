@@ -1694,7 +1694,10 @@ impl Routing {
     /// The image of this control plane's own a machine names (`image=NAME`), or why there is none by that name.
     pub fn image_of(&self, spec: &Spec) -> std::result::Result<Option<&RunnerImage>, String> {
         let Some(name) = spec.own_image() else { return Ok(None) };
-        self.images.get(name).map(Some).ok_or_else(|| format!("image={name} is no image of this control plane's: give it one with `superci runner_images create {name} --reference=REGISTRY/IMAGE:TAG`"))
+        self.images.get(name).map(Some).ok_or_else(|| match crate::job_image::meant(name) {
+            Some(say) => format!("image={name} is no image: {say}"),
+            None => format!("image={name} is no image of this control plane's: give it one with `superci runner_images create {name} --reference=REGISTRY/IMAGE:TAG`"),
+        })
     }
 }
 

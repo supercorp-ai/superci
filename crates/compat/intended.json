@@ -286,5 +286,13 @@
     "now": "*",
     "why": "A Linux machine on AWS sends what its runner writes in fewer pieces (at once after ten quiet seconds, else each ten seconds; every two while someone reads it, for a run from a computer, and once AWS takes the machine back), holds each page by a second name until it is sent whole, and names its own link once (superci_h). Four lines of its script; the rest as it was.",
     "users": "none: every line is still sent, to the same address in the same form, and a control plane put back takes it as before"
+  },
+  "superci/image=ghcr.io/acme/ci:1 · parsed": {
+    "was": "*",
+    "now": {
+      "refused": "ghcr.io/acme/ci:1 is a registry's address, which a label does not take: run the job in it with container:, or give it a name (`superci runner_images create NAME --reference=ghcr.io/acme/ci:1`) (runs-on: superci/image=ghcr.io/acme/ci:1)"
+    },
+    "why": "A registry's address in a label was refused and is still; the words say what to do instead, now that a label can hold an image's name with slashes (another repository's, acme/images/ios@v2).",
+    "users": "none: the job was refused before, too"
   }
 }

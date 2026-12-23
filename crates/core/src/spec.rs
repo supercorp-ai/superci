@@ -19,7 +19,11 @@ pub struct Spec {
     /// Which Ubuntu a Linux machine runs, as GitHub's runners: "ubuntu26" (26.04, Docker 29) or "ubuntu24" (24.04,
     /// Docker 28). Unset: as `ubuntu-latest` is (see `ubuntu`). Or an image of the control plane's own, by the name it
     /// was given there (see `valid_image_name`, `plane::RunnerImage`): a container image a job's sandbox starts from.
+    /// Or any other image a job can name (see `job_image`): one of SuperCI's (`macos-26`), a folder of the job's
+    /// repository (`ios`), one another repository shares (`acme/images/ios@v2`).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub image: Option<String>,
+    /// The Ubuntu an image of one's own is made on, by GitHub's name for it (`os=ubuntu-24.04/image=api`).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub base: Option<String>,
     /// One GPU: by name (one of `GPUS`), or "any" (each place's least costly).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub gpu: Option<String>,
     /// Only this provider ("aws", "cloudflare", "modal", or a sandbox provider's word): `provider=aws`.
@@ -71,16 +75,28 @@ pub fn aws_region(name: &str) -> bool {
 /// The Ubuntu images a Linux machine can run.
 pub const UBUNTUS: [&str; 2] = ["ubuntu26", "ubuntu24"];
 
-/// Whether a word can name an image of a control plane's own (`image=NAME` in a label): two to thirty-two lowercase
-/// letters, digits and dashes, a letter first, no dash last. Not a registry's address: a label is lowercased and split at
-/// each `/`, and an address has slashes and may have capitals, so a label names the image and the control plane keeps
-/// its address. A name beginning with `ubuntu` is SuperCI's (`UBUNTUS`), for the Ubuntus to come.
-pub fn valid_image_name(name: &str) -> Result<(), String> {
-    let ok = (2..=32).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        && name.as_bytes()[0].is_ascii_lowercase() && !name.ends_with('-');
-    if !ok { return Err("An image's name is 2 to 32 lowercase letters, digits and dashes, starting with a letter (rust-ci, node22).".into()) }
-    if name.starts_with("ubuntu") { return Err(format!("{name} begins with ubuntu, which SuperCI keeps for the Ubuntus its machines run: choose another.")) }
-    Ok(())
+/// GitHub's names for the Ubuntus a job can be on, as `os=` takes them, each with the machine that runs it.
+const UBUNTU_NAMES: [(&str, &str); 3] = [("ubuntu-26.04", "ubuntu26"), ("ubuntu-24.04", "ubuntu24"), ("ubuntu-slim", "ubuntu-slim")];
+
+/// The Ubuntu machine a name means, by either way to write it (`ubuntu-24.04`, `ubuntu24`).
+fn ubuntu_named(name: &str) -> Option<&'static str> {
+    UBUNTUS.iter().copied().find(|u| *u == name).or_else(|| UBUNTU_NAMES.iter().find(|(n, _)| *n == name).map(|(_, u)| *u))
+}
+
+/// Whether a word can name an image of a control plane's own (`image=NAME` in a label): see `job_image::own_name`.
+/// Not a registry's address: a label names the image and the control plane keeps its address. A name beginning as
+/// SuperCI's own images do (`ubuntu`, `macos`, `xcode`, `windows`) is kept for those; one given before they were stays.
+pub fn valid_image_name(name: &str) -> Result<(), String> { crate::job_image::own_name_refused(name).map_or(Ok(()), Err) }
+
+/// A label's `key=value` pairs, after its name: split at each `/`, but for those within an image's name, which has
+/// slashes of its own when another repository shares it (`image=acme/images/ios@v2/cpu=8`: up to the next `key=`).
+fn pairs_of(text: &str) -> Vec<String> {
+    let begins = |p: &str| p.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-'));
+    let mut out: Vec<String> = vec![];
+    for part in text.split('/') {
+        match out.last_mut().filter(|l| !begins(part) && l.len() > 6 && l[..6].eq_ignore_ascii_case("image=")) { Some(image) => { image.push('/'); image.push_str(part) } None => out.push(part.into()) }
+    }
+    out
 }
 
 /// When a machine that says no image runs Ubuntu 26.04: as GitHub's `ubuntu-latest` does once its move is done
@@ -146,7 +162,7 @@ pub fn valid_name(name: &str) -> Result<(), String> {
 /// SuperCI's), whatever its name: one that is not this CI's is left alone, and its run from a computer is told so.
 pub fn looks_like_a_label(runs_on: &str) -> bool {
     let Some((name, pairs)) = runs_on.trim().split_once('/') else { return false };
-    valid_name(name).is_ok() && pairs.split('/').all(|p| p.split_once('=').is_some_and(|(k, _)| KEYS.contains(&k.to_ascii_lowercase().as_str())))
+    valid_name(name).is_ok() && pairs_of(pairs).iter().all(|p| p.split_once('=').is_some_and(|(k, _)| KEYS.contains(&k.to_ascii_lowercase().as_str())))
 }
 
 impl Spec {
@@ -161,19 +177,25 @@ impl Spec {
     /// What a label asks for: `base` alone is the default machine; `base/key=value/…` says one. `None`: not ours;
     /// `Some(Err)`: ours, but not understood (the job is told why instead of waiting forever).
     pub fn parse(label: &str, base: &str) -> Option<Result<Spec, String>> {
+        let written = label;
         let label = label.to_ascii_lowercase();
         let base = base.to_ascii_lowercase();
         if label == base { return Some(Ok(Spec::default())) }
         let pairs = label.strip_prefix(&base)?.strip_prefix('/')?;
         let mut s = Spec::default();
-        let mut said: Vec<&str> = vec![];
-        // (A label has at least one pair after its slash, if an empty one.)
-        let set = pairs.split('/').try_for_each(|pair| {
-            let Some((key, value)) = pair.split_once('=') else { return Err(format!("“{pair}” in runs-on: {label} is not a key=value. {HOW}")) };
+        let mut said: Vec<String> = vec![];
+        // (A label has at least one pair after its slash, if an empty one. Lowercased, but for another repository's
+        // image: its tag and its folder may have capitals.)
+        let set = pairs_of(&written[written.len() - pairs.len()..]).into_iter().try_for_each(|pair| {
+            let Some((key, value)) = pair.split_once('=') else { return Err(format!("“{}” in runs-on: {label} is not a key=value. {HOW}", pair.to_ascii_lowercase())) };
+            let key = key.to_ascii_lowercase();
+            let value = if key == "image" && value.contains('/') { value.to_string() } else { value.to_ascii_lowercase() };
             if said.contains(&key) { return Err(format!("{key} is said twice in runs-on: {label}")) }
-            said.push(key);
-            s.set(key, value).map_err(|e| format!("{e} (runs-on: {label})"))
+            said.push(key.clone());
+            s.set(&key, &value).map_err(|e| format!("{e} (runs-on: {label})"))
         });
+        // (One of SuperCI's images brings its system with it: `image=macos-26` needs no `os=`.)
+        if s.os.is_none() { s.os = s.ready_image().map(|r| r.os).filter(|o| *o != "linux").map(String::from) }
         Some(set.and_then(|_| s.check().map_err(|e| format!("{e} (runs-on: {label})"))).map(|_| s))
     }
 
@@ -188,9 +210,15 @@ impl Spec {
             "disk-speed" => self.disk_mibs = Some(number("MiB a second", DISK_MIBS_INCLUDED, 2000)?),
             "disk-iops" => self.disk_iops = Some(number("IOPS", DISK_IOPS_INCLUDED, 80_000)?),
             "arch" => self.arch = Some(one_of(&["x64", "arm64"])?),
-            "os" => self.os = Some(one_of(&["linux", "windows", "macos"])?),
-            "image" => self.image = Some(if UBUNTUS.contains(&value) || valid_image_name(value).is_ok() { value.to_string() }
-                else { return Err(format!("image is ubuntu26 or ubuntu24, or the name of an image of your own (`superci runner_images`), not “{value}”")) }),
+            // (A Linux machine's Ubuntu by GitHub's name: what an image of one's own is made on, see `base`.)
+            "os" => {
+                self.base = UBUNTU_NAMES.iter().find(|(n, _)| *n == value).map(|(n, _)| n.to_string());
+                self.os = Some(if self.base.is_some() { "linux".into() } else { one_of(&["linux", "windows", "macos"])? });
+            }
+            "image" => {
+                if !UBUNTUS.contains(&value) { crate::job_image::named(value)?; }
+                self.image = Some(value.to_string());
+            }
             "gpu" => self.gpu = Some(if value == "any" { value.to_string() } else { one_of(&GPUS).map_err(|_| format!("gpu is any, or one of {}, not “{value}”", GPUS.join(", ")))? }),
             "family" => {
                 let named: Vec<String> = value.split('+').map(str::to_string).collect();
@@ -218,8 +246,11 @@ impl Spec {
         let (arm, local) = (|f: &String| f.contains('g'), |f: &String| f.ends_with('d'));
         if let (Some(a), Some(b)) = (self.families.iter().find(|f| arm(f)), self.families.iter().find(|f| !arm(f))) { return Err(format!("{a} machines are arm64 and {b} machines are x64: a job runs on one or the other")) }
         if let (Some(f), Some(arch)) = (self.families.first(), self.arch.as_deref()) { if arm(f) != (arch == "arm64") { return Err(format!("{f} machines are {}, and the label says arch={arch}", if arm(f) { "arm64" } else { "x64" })) } }
-        if let (Some(i), true) = (&self.image, self.os() != "linux") { return Err(format!("image={i} is {} for Linux machines, and the label says os={}", if self.own_image().is_some() { "an image" } else { "an Ubuntu" }, self.os())) }
-        if let (true, Some(i)) = (self.docker_cache.is_some(), self.image.as_deref().filter(|i| *i != "ubuntu26").filter(|_| self.os() == "linux")) { return Err(format!("the Docker image cache is on Ubuntu 26.04 machines (image=ubuntu26), and the label says image={i}")) }
+        // (An image of one's own is made on whatever system the label says; one of SuperCI's is its own system's.)
+        if let (Some(i), true) = (self.image.as_deref().filter(|i| ubuntu_named(i).is_some()), self.os() != "linux") { return Err(format!("image={i} is an Ubuntu for Linux machines, and the label says os={}", self.os())) }
+        if let Some(r) = self.ready_image().filter(|r| r.os != self.os()) { return Err(format!("image={} is {}, and the label says os={}", r.name, os_name(r.os), self.os())) }
+        if let (Some(b), Some(i)) = (&self.base, self.image.as_deref().filter(|i| ubuntu_named(i).is_some_and(|u| Some(u) != self.base.as_deref().and_then(ubuntu_named)))) { return Err(format!("the label says os={b} and image={i}, two Ubuntus: say one")) }
+        if let (true, Some(i)) = (self.docker_cache.is_some(), self.image.as_deref().filter(|i| ubuntu_named(i) != Some("ubuntu26")).filter(|_| self.os() == "linux")) { return Err(format!("the Docker image cache is on Ubuntu 26.04 machines (image=ubuntu26), and the label says image={i}")) }
         if self.docker_cache.is_some() && self.os() != "linux" { return Err(format!("the Docker image cache is on Ubuntu 26.04 machines (image=ubuntu26), and the label says os={}", self.os())) }
         if let (Some(r), Some(c)) = (&self.region, self.cloud.as_deref().filter(|c| *c != "aws")) { return Err(format!("region={r} is an AWS region, and the label says provider={c}")) }
         if !self.families.is_empty() && self.gpu.is_some() { return Err("a GPU's machine family follows the GPU: say gpu or family, not both".into()) }
@@ -237,7 +268,7 @@ impl Spec {
     /// Each key that is set, with its value as a label writes it.
     pub fn pairs(&self) -> Vec<(&'static str, String)> {
         let n = |v: Option<u32>| v.map(|n| n.to_string());
-        [("cpu", n(self.cpu)), ("ram", n(self.ram_gb)), ("disk", n(self.disk_gb)), ("disk-speed", n(self.disk_mibs)), ("disk-iops", n(self.disk_iops)), ("arch", self.arch.clone()), ("os", self.os.clone()),
+        [("cpu", n(self.cpu)), ("ram", n(self.ram_gb)), ("disk", n(self.disk_gb)), ("disk-speed", n(self.disk_mibs)), ("disk-iops", n(self.disk_iops)), ("arch", self.arch.clone()), ("os", self.base.clone().or_else(|| self.os.clone())),
             ("image", self.image.clone()), ("gpu", self.gpu.clone()), ("family", Some(self.families.join("+")).filter(|f| !f.is_empty())), ("scratch", self.scratch.clone()), ("provider", self.cloud.clone()), ("region", self.region.clone()), ("spot", self.spot.map(|s| s.to_string())), ("docker-cache", self.docker_cache.map(|s| s.to_string())), ("nested-virt", self.nested_virt.then(|| "true".to_string()))]
             .into_iter().filter_map(|(k, v)| Some((k, v?))).collect()
     }
@@ -252,7 +283,9 @@ impl Spec {
             arch: self.arch.clone().or_else(|| default.arch.clone().filter(|_| self.os.is_none() && self.gpu.is_none())),
             os: self.os.clone().or_else(|| default.os.clone().filter(|_| self.arch.is_none() && self.gpu.is_none())),
             // (Not the default's Ubuntu for a label that names another system.)
-            image: self.image.clone().or_else(|| default.image.clone().filter(|_| self.os.as_deref().is_none_or(|o| o == "linux"))),
+            // (Nor over the Ubuntu it names as its system.)
+            image: self.image.clone().or_else(|| default.image.clone().filter(|i| self.os.as_deref().is_none_or(|o| o == "linux") && (self.base.is_none() || ubuntu_named(i).is_none()))),
+            base: self.base.clone().or_else(|| default.base.clone().filter(|_| self.os.is_none() && self.image.as_deref().is_none_or(|i| ubuntu_named(i).is_none() && self.ready_image().is_none()))),
             gpu: self.gpu.clone().or_else(|| default.gpu.clone()),
             cloud: self.cloud.clone().or_else(|| default.cloud.clone()), spot: self.spot.or(default.spot), docker_cache: self.docker_cache.or(default.docker_cache),
             nested_virt: self.nested_virt || default.nested_virt,
@@ -276,9 +309,14 @@ impl Spec {
     pub fn localdisk(&self) -> bool { self.scratch.as_deref() == Some("localdisk") }
     pub fn os(&self) -> &str { self.os.as_deref().unwrap_or("linux") }
     /// The Ubuntu a Linux machine runs: as asked, else as `ubuntu-latest` is at `now_ms` (see `UBUNTU_26_FROM_MS`).
-    pub fn ubuntu(&self, now_ms: u64) -> &str { self.image.as_deref().filter(|i| UBUNTUS.contains(i)).unwrap_or(if now_ms >= UBUNTU_26_FROM_MS { "ubuntu26" } else { "ubuntu24" }) }
-    /// The name of an image of the control plane's own it asks for (`image=NAME`), when it names no Ubuntu.
-    pub fn own_image(&self) -> Option<&str> { self.image.as_deref().filter(|i| !UBUNTUS.contains(i)) }
+    pub fn ubuntu(&self, now_ms: u64) -> &str { self.image.as_deref().and_then(ubuntu_named).or_else(|| self.base.as_deref().and_then(ubuntu_named)).unwrap_or(if now_ms >= UBUNTU_26_FROM_MS { "ubuntu26" } else { "ubuntu24" }) }
+    /// The image of one's own it asks for: a folder's name, one given to the control plane, or another repository's
+    /// (`acme/images/ios@v2`). None: it names none, or one of SuperCI's.
+    pub fn own_image(&self) -> Option<&str> { self.image.as_deref().filter(|i| ubuntu_named(i).is_none() && self.ready_image().is_none()) }
+    /// The machine's image it asks for, however its label writes it: `ubuntu24` for `ubuntu-24.04`, else its name.
+    pub fn machine_image(&self) -> Option<&str> { self.image.as_deref().map(|i| ubuntu_named(i).unwrap_or(i)).or_else(|| self.base.as_deref().and_then(ubuntu_named)) }
+    /// The image of SuperCI's it asks for by one of its names (`macos-26`, `ubuntu-24.04`; not `ubuntu24`, a machine's).
+    pub fn ready_image(&self) -> Option<crate::job_image::Ready> { self.image.as_deref().and_then(crate::job_image::ready) }
     /// Memory: as asked, else 4 GB per CPU.
     pub fn ram(&self) -> Option<u32> { self.ram_gb.or(self.cpu.map(|c| c * 4)) }
 
@@ -289,8 +327,9 @@ impl Spec {
         if let Some(r) = self.ram_gb { parts.push(format!("{r} GB")) }
         if let Some(d) = self.disk_gb { parts.push(format!("{d} GB disk")) }
         if self.arch.is_some() { parts.push(self.arch().to_string()) }
-        if self.os.is_some() { parts.push(os_name(self.os()).to_string()) }
-        match self.image.as_deref() { Some("ubuntu26") => parts.push("Ubuntu 26.04".into()), Some("ubuntu24") => parts.push("Ubuntu 24.04".into()), Some(i) => parts.push(format!("image {i}")), None => {} }
+        let ubuntu = |name: &str| match ubuntu_named(name) { Some("ubuntu26") => "Ubuntu 26.04", Some("ubuntu24") => "Ubuntu 24.04", _ => "Ubuntu slim" }.to_string();
+        if let Some(b) = &self.base { parts.push(ubuntu(b)) } else if self.os.is_some() { parts.push(os_name(self.os()).to_string()) }
+        match self.image.as_deref() { Some(i) if ubuntu_named(i).is_some() => if self.base.is_none() { parts.push(ubuntu(i)) }, Some(i) => parts.push(format!("image {i}")), None => {} }
         match self.gpu.as_deref() { Some("any") => parts.push("a GPU".into()), Some(g) => parts.push(format!("{} GPU", g.to_uppercase())), None => {} }
         if self.on_demand() { parts.push("no spot machines".into()) }
         match self.docker_cache { Some(false) => parts.push("no Docker image cache".into()), Some(true) => parts.push("Docker image cache from the start".into()), None => {} }
@@ -350,8 +389,10 @@ impl Capacity {
         if disk > self.max_disk_gb { return Err(format!("at most {} GB disk", self.max_disk_gb)) }
         if !self.arch.iter().any(|a| a == s.arch()) { return Err(format!("{} only", self.arch.join(", "))) }
         if !self.os.iter().any(|o| o == s.os()) { return Err(format!("{} only", self.os.iter().map(|o| os_name(o)).collect::<Vec<_>>().join(", "))) }
-        if let (Some(i), false) = (s.own_image(), self.own_images) { return Err(format!("no images of your own (image={i}: Modal only)")) }
-        if let Some(i) = s.image.as_deref().filter(|i| !self.images.iter().any(|x| x == i) && s.own_image().is_none()) { return Err(format!("no {i} image (only {})", self.images.join(", "))) }
+        if let Some(i) = s.own_image().filter(|i| !self.own_images || i.contains('/')) { return Err(format!("no images of your own (image={i}: Modal only)")) }
+        // (Either way an Ubuntu is written; what an image of one's own is made on counts as well.)
+        let has = |i: &str| self.images.iter().any(|x| x == i || Some(x.as_str()) == ubuntu_named(i));
+        if let Some(i) = s.image.as_deref().filter(|_| s.own_image().is_none()).into_iter().chain(s.base.as_deref()).find(|i| !has(i)) { return Err(format!("no {i} image (only {})", self.images.join(", "))) }
         if !s.families.is_empty() && !self.scratch { return Err("no AWS machine families".into()) }
         if s.scratch.is_some() && !self.scratch { return Err(format!("no {}", if s.ramdisk() { "RAM disk" } else { "machines with a local disk to ask for" })) }
         if s.scratch.is_some() && s.os() != "linux" { return Err("a RAM disk or a local disk on Linux only".into()) }
@@ -495,7 +536,7 @@ mod tests {
         assert_eq!((parse("superci").unwrap().ubuntu(before), parse("superci").unwrap().ubuntu(after)), ("ubuntu24", "ubuntu26"));
         assert_eq!((parse("superci/image=ubuntu24").unwrap().ubuntu(after), parse("superci/image=ubuntu26").unwrap().ubuntu(before)), ("ubuntu24", "ubuntu26"));
         assert_eq!(parse("superci/image=ubuntu26/cpu=8").unwrap().label("superci"), "superci/cpu=8/image=ubuntu26");
-        assert_eq!(parse("superci/image=ubuntu22").unwrap_err(), "image is ubuntu26 or ubuntu24, or the name of an image of your own (`superci runner_images`), not “ubuntu22” (runs-on: superci/image=ubuntu22)");
+        assert!(parse("superci/image=ubuntu-22.04").unwrap_err().starts_with("SuperCI has no image ubuntu-22.04."));
         assert!(parse("superci/os=windows/image=ubuntu26").unwrap_err().contains("an Ubuntu for Linux machines"));
         // The Docker image cache: off, or on from the start, for a job; Ubuntu 26.04 only.
         let s = parse("superci/docker-cache=false/image=ubuntu26").unwrap();
@@ -522,14 +563,12 @@ mod tests {
         let s = parse("superci/image=rust-ci/cpu=8").unwrap();
         assert_eq!((s.own_image(), s.ubuntu(UBUNTU_26_FROM_MS), s.label("superci"), s.describe()), (Some("rust-ci"), "ubuntu26", "superci/cpu=8/image=rust-ci".to_string(), "8 CPU, image rust-ci".to_string()));
         assert_eq!((parse("superci/image=ubuntu24").unwrap().own_image(), parse("superci").unwrap().own_image()), (None, None), "an Ubuntu is no image of one's own");
-        // A label is lowercased and split at each slash: a registry's address is not a value it can hold.
-        assert_eq!(parse("superci/image=ghcr.io/acme/ci:1").unwrap_err(), "image is ubuntu26 or ubuntu24, or the name of an image of your own (`superci runner_images`), not “ghcr.io” (runs-on: superci/image=ghcr.io/acme/ci:1)");
-        for bad in ["ghcr.io", "ci:1", "-ci", "ci-", "x", "rust_ci", "ubuntu-rust", &"a".repeat(33)] {
-            assert!(parse(&format!("superci/image={bad}")).unwrap_err().contains("or the name of an image of your own"), "{bad}");
-        }
+        // A registry's address is not a value it can hold.
+        assert!(parse("superci/image=ghcr.io/acme/ci:1").unwrap_err().starts_with("ghcr.io/acme/ci:1 is a registry's address, which a label does not take"));
+        for bad in ["ghcr.io", "ci:1", "-ci", "ci-", "x", "rust_ci", "ubuntu-rust", &"a".repeat(33)] { assert!(parse(&format!("superci/image={bad}")).is_err(), "{bad}") }
         assert!(valid_image_name("rust-ci").is_ok() && valid_image_name("node22").is_ok() && valid_image_name("ubuntu-ci").unwrap_err().contains("begins with ubuntu"));
         // A Linux image, with no Docker image cache (that is Ubuntu 26.04's on AWS).
-        assert_eq!(parse("superci/image=rust-ci/os=windows").unwrap_err(), "image=rust-ci is an image for Linux machines, and the label says os=windows (runs-on: superci/image=rust-ci/os=windows)");
+        assert!(Capacity::modal().refuses(&parse("superci/image=rust-ci/os=windows").unwrap()).is_some_and(|why| why.contains("Linux only")), "Modal's are");
         assert!(parse("superci/image=rust-ci/docker-cache=false").unwrap_err().contains("and the label says image=rust-ci"));
         // Modal's sandboxes start from one; AWS's machines and Cloudflare's containers say they cannot.
         assert_eq!(Capacity::modal().fit(&s), Ok(Size { cpu: 8, ram_gb: 32, disk_gb: 64, gpu: None }));
@@ -538,6 +577,41 @@ mod tests {
         assert!(Capacity::modal().fit(&parse("superci/image=ubuntu26").unwrap()).is_err(), "nor does Modal have 26.04 for it");
         // The default machine's image comes along, as an Ubuntu does.
         assert_eq!(parse("superci/cpu=4").unwrap().or(&Spec { image: Some("rust-ci".into()), ..Default::default() }).own_image(), Some("rust-ci"));
+    }
+
+    #[test]
+    fn a_label_names_any_image_a_job_can_run_in_and_the_system_it_is_made_on() {
+        let parse = |l: &str| Spec::parse(l, "superci").unwrap();
+        // One of SuperCI's brings its system along.
+        let s = parse("superci/image=macos-26/cpu=4").unwrap();
+        assert_eq!((s.os(), s.arch(), s.own_image(), s.cpu), ("macos", "arm64", None, Some(4)));
+        assert_eq!(parse("superci/image=xcode-26.3").unwrap().ready_image().unwrap().xcode, crate::job_image::Xcode::Exact("26.3".into()));
+        assert!(parse("superci/image=macos-26/os=windows").unwrap_err().starts_with("image=macos-26 is macOS, and the label says os=windows"));
+        assert_eq!(Capacity::aws().refuses(&parse("superci/image=windows-2025").unwrap()), Some("no windows-2025 image (only ubuntu26, ubuntu24)".into()), "until its machines say they have it");
+        // A folder's, on each system; on Linux, on another Ubuntu by GitHub's name for it.
+        assert_eq!((parse("superci/os=macos/image=ios").unwrap().own_image(), parse("superci/os=windows/image=desktop").unwrap().os()), (Some("ios"), "windows"));
+        let s = parse("superci/os=ubuntu-24.04/image=api").unwrap();
+        assert_eq!((s.os(), s.ubuntu(UBUNTU_26_FROM_MS), s.own_image(), s.label("superci"), s.describe()), ("linux", "ubuntu24", Some("api"), "superci/os=ubuntu-24.04/image=api".to_string(), "Ubuntu 24.04, image api".to_string()));
+        assert!(parse("superci/os=ubuntu-24.04/image=ubuntu26").unwrap_err().starts_with("the label says os=ubuntu-24.04 and image=ubuntu26, two Ubuntus"));
+        // Another repository's: its slashes are its own, and its tag's and folder's capitals are kept.
+        let s = parse("SuperCI/image=Acme/images/iOS@V2/OS=macOS/cpu=8").unwrap();
+        assert_eq!((s.own_image(), s.os(), s.cpu), (Some("Acme/images/iOS@V2"), "macos", Some(8)));
+        assert_eq!(parse(&s.label("superci")).unwrap(), s, "and written as it was read");
+        assert!(parse("superci/image=acme/images/ios@v2/cores=8").unwrap_err().starts_with("“cores” is not a key a label has"));
+        assert!(looks_like_a_label("acmeci/image=acme/images/ios@v2/cpu=8") && !looks_like_a_label("acmeci/images/ios@v2"));
+        assert_eq!(Capacity::modal().refuses(&parse("superci/image=acme/images/api@v2").unwrap()), Some("no images of your own (image=acme/images/api@v2: Modal only)".into()));
+        // An Ubuntu by either way to write it is the same machine.
+        for ubuntu in ["superci/image=ubuntu-24.04", "superci/os=ubuntu-24.04", "superci/image=ubuntu24"] {
+            let s = parse(ubuntu).unwrap();
+            assert_eq!((s.ubuntu(UBUNTU_26_FROM_MS), s.machine_image(), Capacity::modal().fit(&s).is_ok(), s.describe()), ("ubuntu24", Some("ubuntu24"), true, "Ubuntu 24.04".to_string()), "{ubuntu}");
+        }
+        // The default machine's Ubuntu does not come along under one the label names, whichever way either is said.
+        let (by_image, by_os) = (Spec { image: Some("ubuntu26".into()), ..Default::default() }, parse("superci/os=ubuntu-26.04").unwrap());
+        for default in [by_image, by_os] {
+            assert_eq!(parse("superci/os=ubuntu-24.04").unwrap().or(&default).ubuntu(0), "ubuntu24");
+            assert_eq!(parse("superci/image=ubuntu24").unwrap().or(&default).ubuntu(0), "ubuntu24");
+            assert_eq!(parse("superci/cpu=4").unwrap().or(&default).ubuntu(0), "ubuntu26");
+        }
     }
 
     #[test]

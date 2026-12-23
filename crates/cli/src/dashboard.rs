@@ -9441,7 +9441,7 @@ fn machines_card(v: &PlaneView) -> (String, String) {
     if let Some(d) = m.disk_gb { parts.push(format!("{d} GB disk")) }
     match m.disk_mibs { Some(superci_core::spec::DISK_MIBS_INCLUDED) => parts.push("standard disk speed".into()), Some(s) => parts.push(format!("{s} MiB/s disk")), None => {} }
     parts.push(m.arch().into());
-    parts.push(match (m.os(), m.image.as_deref()) { ("windows", _) => "Windows".into(), ("macos", _) => "macOS".into(), (_, Some("ubuntu26")) => "Ubuntu 26.04".into(), (_, Some("ubuntu24")) => "Ubuntu 24.04".into(), _ => "Linux".into() });
+    parts.push(match (m.os(), m.machine_image()) { ("windows", _) => "Windows".into(), ("macos", _) => "macOS".into(), (_, Some("ubuntu26")) => "Ubuntu 26.04".into(), (_, Some("ubuntu24")) => "Ubuntu 24.04".into(), _ => "Linux".into() });
     parts.push(if m.on_demand() { "no spot machines".into() } else { "spot".into() });
     // (What only a command sets for every job: where its files are kept, its machine families, its provider.)
     if let Some(scratch) = m.scratch.as_deref() { parts.push(if scratch == "ramdisk" { "RAM disk".into() } else { "local disk".into() }) }
