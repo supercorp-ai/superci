@@ -11589,7 +11589,7 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     block_on(plane.handle(labelled("queued", 40, "acme/app", None, "superci/cpu=4")));
     block_on(plane.handle(vendor_job("completed", 505, "acme/app", "blacksmith-4vcpu-ubuntu-2404", 10)));
     let _ = block_on(plane.alarm());
-    assert!(!quiet.calls.borrow().iter().any(|c| c.1.contains("/orgs/acme") && !c.1.contains("/runners")) && !store2.0.borrow().keys().any(|k| k.starts_with("label-") || k.starts_with("vendor-")));
+    assert!(!quiet.calls.borrow().iter().any(|c| c.1.contains("/orgs/acme") && !c.1.contains("/actions/runner")) && !store2.0.borrow().keys().any(|k| k.starts_with("label-") || k.starts_with("vendor-")));
     assert_eq!(json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))))["label_rows"], serde_json::Value::Null);
     // What 0.22.0 kept of the variables it wrote: deleted at the next sweep (where the installation sees them), with
     // what it kept beside them, label rows or not. A personal account's App: no plan read.
