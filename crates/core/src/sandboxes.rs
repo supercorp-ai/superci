@@ -73,8 +73,9 @@ pub fn start_script(of: Sandboxes, work: &Work, size: Size) -> Result<String> {
         None => (String::new(), ""),
     };
     // (Daytona's machines come without Docker, and nothing there would start its daemon.)
-    // (Blaxel's: the runner and its work on the disk, as all else there is written to memory.)
-    let first = match of { Sandboxes::Daytona => DOCKER, Sandboxes::Blaxel => "$sudo mkdir -p /runner/home && $sudo mount --bind /runner/home /home/runner\n", _ => "" };
+    // (Blaxel's: the runner and its work on the disk, as all else there is written to memory; and a name for the
+    // machine, which has none.)
+    let first = match of { Sandboxes::Daytona => DOCKER, Sandboxes::Blaxel => "$sudo mkdir -p /runner/home && $sudo mount --bind /runner/home /home/runner\n$sudo hostname superci && echo '127.0.1.1 superci' | $sudo tee -a /etc/hosts >/dev/null\n", _ => "" };
     let info = b64(&format!("root=/home/runner\nmachine='{}, {} CPU, {} GB'\n{}", of.name(), size.cpu, size.ram_gb, crate::github::SETUP_INFO));
     Ok(format!(r#"#!/bin/bash
 rm -f "$0"
@@ -518,7 +519,7 @@ mod tests {
         assert!(daytona.find("get.docker.com").unwrap() < daytona.find("usermod -aG docker").unwrap());
         // Blaxel's: the runner's folder on its disk before anything is put there; its image has Docker.
         let blaxel = start_script(Sandboxes::Blaxel, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
-        assert!(blaxel.find("mount --bind /runner/home /home/runner").unwrap() < blaxel.find("run.sh").unwrap() && !blaxel.contains("get.docker.com"));
+        assert!(blaxel.find("mount --bind /runner/home /home/runner").unwrap() < blaxel.find("run.sh").unwrap() && blaxel.contains("$sudo hostname superci && ") && !blaxel.contains("get.docker.com"));
         for text in [job.clone(), daytona, blaxel, fails, asks, detached(&job)] { assert!(std::process::Command::new("bash").args(["-n", "-c", &text]).status().unwrap().success()) }
         let sent = detached("echo hello");
         assert!(sent.contains("ZWNobyBoZWxsbw==") && sent.contains("setsid nohup"));
