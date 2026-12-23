@@ -466,6 +466,8 @@ fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
     let script = work["script"].as_str().unwrap();
     assert!(work["os"] == "macos" && script.contains("cd /Users/runner/actions-runner && sudo -u runner -H ./run.sh --jitconfig ") && script.contains("shutdown -h now")
         && script.contains("c='http://169.254.169.254:82/cache/") && script.contains("SUPERCI_CACHE_LISTEN=127.0.0.1 $f serve $e"), "{said}");
+    // On main: its runner says its ref before its steps (see `aws::ref_hook`), whatever superci-host's version.
+    assert!(script.find("c='http").unwrap() < script.find("\"$c/hook\"|bash").unwrap() && script.find("\"$c/hook\"|bash").unwrap() < script.find("./run.sh").unwrap(), "{script}");
     // Its runner works where GitHub's Macs do (a Linux path is no folder the runner can make there).
     let jit = script.split("--jitconfig ").nth(1).unwrap().split_whitespace().next().unwrap();
     let files: serde_json::Value = serde_json::from_slice(&base64::Engine::decode(&base64::engine::general_purpose::STANDARD, jit).unwrap()).unwrap();
@@ -502,10 +504,14 @@ fn a_mac_without_room_for_linux_jobs_takes_macos_jobs_still() {
     hello(&served, &mac, r.clone(), &[]);
     let linux_job = queued(&served, "superci/arch=arm64");
     assert_eq!(job(&served, linux_job)["error"], "waiting: computers has no computer with room for it now");
-    let mac_job = queued(&served, "superci/os=macos");
+    let (mac_job, _) = served.github.queue("build", "superci/os=macos", served.now_ms());
+    served.github.set_commit(mac_job, "feature", "9fceb02d0ae598e95dc970b74767f19372d61af8");
+    assert_eq!(served.webhook(served.github.event("queued", mac_job)), 202);
     served.upkeep();
     let said = hello(&served, &mac, r.clone(), &[]);
     let work = said["work"].as_array().unwrap();
+    // (On a branch of its own: its start asks nothing of who it is.)
+    assert!(!work[0]["work"]["script"].as_str().unwrap().contains("$c/hook"), "{said}");
     assert!(work.len() == 1 && work[0]["work"]["os"] == "macos" && job(&served, mac_job)["cloud"] == "computers", "{said}");
     // More Linux jobs than jobs is no room a computer has.
     r["linux_jobs"] = 3.into();

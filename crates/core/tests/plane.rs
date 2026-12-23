@@ -8357,6 +8357,114 @@ fn turbo_nx_and_bazel_keep_their_artifacts_by_the_branch_github_said_the_job_is_
     assert_eq!(call(&feature, "tool-get", serde_json::json!({ "tool": "make", "hash": "x" })).0, 400);
 }
 
+/// What `aws::ref_hook` leaves on a machine, run as GitHub's runner runs it: `install` as the machine does (its folders
+/// under `root`), then the hook with the job's run and ref. What was posted (its form), and what the hook after it said.
+#[cfg(unix)]
+fn ref_hook_run(root: &std::path::Path, install: &str, dir: &str, run: u64, git_ref: &str) -> (Option<String>, String) {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, bin) = (root.join(dir.trim_start_matches('/')), root.join("bin"));
+    for d in [&home, &bin, &root.join("tmp")] { std::fs::create_dir_all(d).unwrap() }
+    // (curl's stand-in keeps what it was given to send.)
+    let posted = root.join("posted");
+    std::fs::write(bin.join("curl"), format!("#!/bin/bash\nwhile [ $# -gt 0 ];do [ \"$1\" = --data-urlencode ]&&echo \"$2\">>'{}';shift;done\nexit 7\n", posted.display())).unwrap();
+    std::fs::set_permissions(bin.join("curl"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let here = install.replace("/tmp/", &format!("{}/tmp/", root.display())).replace(dir, &home.display().to_string()).replace("chown runner ", "ls ");
+    let bash = |args: &[&str]| std::process::Command::new("bash").args(args).env("PATH", &path).env("GITHUB_RUN_ID", run.to_string()).env("GITHUB_REF", git_ref).output().unwrap();
+    assert!(bash(&["-c", &here]).status.success(), "{here}");
+    let env = std::fs::read_to_string(home.join(".env")).unwrap();
+    let hook = env.lines().rev().find_map(|l| l.strip_prefix("ACTIONS_RUNNER_HOOK_JOB_STARTED=")).unwrap().to_string();
+    let out = bash(&["--noprofile", "--norc", "-e", "-o", "pipefail", &hook]);
+    // (Gone before the job's first step, its code with it; and curl's own failure is not the job's.)
+    assert!(out.status.success() && !std::path::Path::new(&hook).exists(), "{out:?}");
+    let form = std::fs::read_to_string(&posted).ok().map(|p| { let mut f = url::form_urlencoded::Serializer::new(String::new()); for l in p.lines() { let (k, v) = l.split_once('=').unwrap(); f.append_pair(k, v); } f.finish() });
+    let _ = std::fs::remove_file(&posted);
+    (form, String::from_utf8(out.stdout).unwrap())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_what_its_runner_said_first() {
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let http = WithCache { clouds: FakeClouds::default(), keys: github_jobs_key().1 };
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let root = std::env::temp_dir().join(format!("superci-ref-{}-{}", std::process::id(), superci_core::crypto::random_id(8)));
+    let run = |r: Request| block_on(plane.handle(r));
+    let link_of = |r: Request| {
+        run(r);
+        let script = String::from_utf8(STANDARD.decode(field(&launches(&http.clouds).pop().unwrap(), "UserData")).unwrap()).unwrap();
+        script.split(&format!("c='{PLANE_URL}/cache/")).nth(1).unwrap().split('\'').next().unwrap().to_string()
+    };
+    let start = |link: &str, what: &str| run(get(&format!("/cache/{link}/{what}"))).body_text();
+    let hook = |script: &str| script.find("r=/tmp/superci-ref.sh").map(|at| script[at..].to_string());
+    let say = |link: &str, form: &str| run(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/ref")).with_body(form.to_string())).status;
+    let kept = |link: &str, hash: &str| {
+        let r = run(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/tool-begin")).with_body(serde_json::json!({ "tool": "turbo", "hash": hash, "token": "" }).to_string()));
+        let at = store.0.borrow().keys().find(|k| k.starts_with("cache:gh77:") && k.ends_with(&format!(":turbo:{hash}"))).cloned();
+        assert_eq!(r.status, if at.is_some() { 200 } else { 409 }, "{}", r.body_text());
+        at.map(|k| k["cache:gh77:".len()..].split(':').next().unwrap().to_string())
+    };
+    // On AWS, a job's start is as it was until a job of its repository had nothing to show who it is.
+    let first = link_of(on_run(31, 3, "main"));
+    assert_eq!(hook(&start(&first, "cache")), None);
+    assert_eq!((kept(&first, "a1"), kept(&first, "a2")), (None, None));
+    // The next one's runner says it before any of its steps: main's are written, with no action.
+    let next = link_of(on_run(32, 3, "main"));
+    let install = hook(&start(&next, "cache")).unwrap();
+    let (form, _) = ref_hook_run(&root, &install, "/home/runner", 3, "refs/heads/main");
+    assert_eq!(kept(&next, "b0"), None, "not said yet");
+    assert_eq!(say(&next, form.as_deref().unwrap()), 200);
+    assert_eq!(kept(&next, "b1").as_deref(), Some("refs/heads/main"));
+    // Its code is given once and taken once: the job cannot ask for another, nor say another ref with it or with what is kept.
+    assert_eq!(hook(&start(&next, "cache")), None);
+    let tag = link_of(on_run(33, 5, "main"));
+    let (form, _) = ref_hook_run(&root, &hook(&start(&tag, "cache")).unwrap(), "/home/runner", 5, "refs/tags/main");
+    let form = form.unwrap();
+    assert_eq!(say(&tag, "code=a-guess&run=5&ref=refs/heads/main"), 404);
+    assert_eq!(say(&tag, &form), 200);
+    let word = store.0.borrow()[&format!("cacheref:{tag}")].clone();
+    assert_eq!(word, r#"{"ref":"refs/tags/main","run":"5"}"#);
+    for code in [form.split('&').next().unwrap().trim_start_matches("code="), word.as_str()] {
+        let other = url::form_urlencoded::Serializer::new(String::new()).append_pair("code", code).append_pair("run", "5").append_pair("ref", "refs/heads/main").finish();
+        assert_eq!(say(&tag, &other), 404);
+    }
+    assert_eq!(kept(&tag, "c1").as_deref(), Some("refs/tags/main"));
+    // A fork's pull request from its own main: its pull request's. Another run's word: none.
+    let fork = link_of(on_run(34, 4, "main"));
+    let (form, _) = ref_hook_run(&root, &hook(&start(&fork, "cache")).unwrap(), "/home/runner", 4, "refs/pull/8/merge");
+    assert_eq!((say(&fork, &form.unwrap()), kept(&fork, "d1").as_deref()), (200, Some("refs/pull/8/merge")));
+    let given_another = link_of(on_run(35, 3, "main"));
+    let (form, _) = ref_hook_run(&root, &hook(&start(&given_another, "cache")).unwrap(), "/home/runner", 12, "refs/heads/main");
+    assert_eq!((say(&given_another, &form.unwrap()), kept(&given_another, "e1")), (200, None));
+    // A feature branch's start is as it was.
+    let feature = link_of(on_run(36, 3, "feature"));
+    assert_eq!((hook(&start(&feature, "cache")), kept(&feature, "f1").as_deref()), (None, Some("refs/heads/feature")));
+    // On your own computer its runner is always asked, through the computer (an older superci-host's `superci-cache`
+    // shows no token), a Mac's macOS jobs' by the hook alone.
+    store.0.borrow_mut().remove("refwanted:77");
+    let machine = |link: &str| { let m = serde_json::json!({ "region": superci_core::hosts::cache_region("h1"), "arch": "aarch64", "until": FixedClock.now_ms() + 60_000, "runner": "r", "job": "job:32" }); store.0.borrow_mut().insert(format!("cachem:{link}"), m.to_string()); };
+    machine("own-computers-link-1"); machine("own-computers-link-2");
+    let linux = start("own-computers-link-1", "cache");
+    assert!(linux.starts_with("c='http://169.254.169.254:82/cache/own-computers-link-1'") && hook(&linux).unwrap().contains("'http://169.254.169.254:82/cache/own-computers-link-1/ref'"), "{linux}");
+    let mac = start("own-computers-link-2", "hook");
+    assert!(mac.starts_with("r=/tmp/superci-ref.sh\n") && mac.contains("/Users/runner/actions-runner/.env"), "{mac}");
+    // The hook that was there runs after it: a failing runner's, a VM's before the check it runs itself, the image's own.
+    std::fs::write(root.join("own.sh"), "echo the image\n").unwrap();
+    std::fs::create_dir_all(root.join("Users/runner/actions-runner")).unwrap();
+    std::fs::write(root.join("Users/runner/actions-runner/.env"), format!("ACTIONS_RUNNER_HOOK_JOB_STARTED={}", root.join("own.sh").display())).unwrap();
+    for (name, says) in [("own.sh", "the image"), ("tmp/superci-check.sh", "check"), ("tmp/superci-history.sh", "history"), ("tmp/superci-fail.sh", "fail")] {
+        let at = root.join(name);
+        std::fs::write(&at, format!("#!/bin/bash\necho {says}\n")).unwrap();
+        std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let (form, said) = ref_hook_run(&root, &mac, "/Users/runner/actions-runner", 3, "refs/heads/main");
+        assert_eq!((form.is_some(), said.trim()), (true, says));
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn a_tag_or_a_forks_branch_named_as_the_default_branch_writes_none_of_the_default_branchs_artifacts() {
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
@@ -8396,6 +8504,9 @@ fn a_tag_or_a_forks_branch_named_as_the_default_branch_writes_none_of_the_defaul
     let main = link_of(on_run(24, 3, "main"));
     for hash in ["d1", "d2"] { assert_eq!(kept(&main, &github_run_token(3, "refs/heads/main"), hash).as_deref(), Some("refs/heads/main")) }
     assert_eq!(store.0.borrow().get("fromfork:77:3").map(String::as_str), Some("no"));
+    // A machine started before any of that was given no code: it has none to say a ref with, and none is taken.
+    let forged = |link: &str, body: &str| block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/ref")).with_body(body.to_string()))).status;
+    for link in [tag.as_str(), "someone-elses-link-here"] { assert_eq!(forged(link, "code=&run=5&ref=refs%2Fheads%2Fmain"), 404) }
     // With no App any more, GitHub cannot be asked: only read.
     let mut without = config.clone();
     without.app = None;
