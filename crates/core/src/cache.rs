@@ -424,7 +424,7 @@ pub fn tool_access(repo_id: u64, branch: &str, default_branch: &str, own: Option
     if let Some(own) = own.filter(|s| s.starts_with(apart)) { return ref_access(&ns, own, default_branch) }
     if fork == Some(true) || (maybe_default(branch, default_branch) && (own.is_none() || fork.is_none())) {
         let mut access = branch_access(repo_id, default_branch, default_branch)?;
-        for s in &mut access.scopes { s.write = false }
+        access.scopes.iter_mut().for_each(|s| s.write = false);
         return Some(access)
     }
     branch_access(repo_id, branch, default_branch)
