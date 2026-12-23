@@ -4965,8 +4965,8 @@ mark();load()})();</script>"#;
     }
 
     /// The live part of a page: control planes (and a pending Modal sign-in) asked now, in parallel, without holding
-    /// the dashboard's state meanwhile.
-    fn live(shared: &Arc<Mutex<Dashboard>>, section: &str, plane: Option<usize>, new_here: Option<bool>, last: Option<&str>) -> String {
+    /// the dashboard's state meanwhile. `shown` notes which one the page is of (a job, a provider) as it is drawn.
+    fn live(shared: &Arc<Mutex<Dashboard>>, section: &str, plane: Option<usize>, new_here: Option<bool>, last: Option<&str>, shown: &dyn Fn(&mut Dashboard)) -> String {
         let board = || lock(shared);
         let (planes, key, pending, quota_creds, quota_regions, look_creds) = {
             let mut d = board();
@@ -5121,6 +5121,7 @@ mark();load()})();</script>"#;
         if let Some(Ok(Some(session))) = modal { d.came_modal(session) }
         // The App is installed (or the wait is over): nothing more to wait for.
         if d.github_expected.is_some_and(|until| now_ms() >= until) || views.get(view::in_use(&views)).is_some_and(|v| v.github && v.installed) { d.github_expected = None }
+        shown(&mut d);
         let said_once = d.notice.take().map(|n| format!(r#"<div class="notice"><span>{}</span></div>"#, esc(&n))).unwrap_or_default();
         let html = format!("{said_once}{}{}{}{}{}{}{}", d.aws_stuck(), d.aws_ended_notice(), d.others_ended_notice(), Dashboard::cloud_says_notice(&views), public_blocked_notice(&views), routes_waiting_notice(&views), d.render(section, &views, last));
         // (Each routing form with what the page shows of it: see `with_seen`.)
@@ -10635,32 +10636,41 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
         else if d.task_done().is_some() { return Response::new(200, "text/html; charset=utf-8", r#"<div class="empty">Done. Back to your terminal: you can close this tab.</div>"#.to_string()) }
     }
     if req.method == "GET" && req.path == "/" {
-        // Overview's period, from its link (the page itself, its live part, and the shapes drawn while it loads).
-        if ["", "overview", "usage"].contains(&q("p")) { *lock(&USAGE_SHOWN) = match q("usage") { u @ ("week" | "month") => u.to_string(), _ => "day".to_string() } }
-        if q("p") == "usage" { *lock(&USAGE_BY) = q("by").to_string() }
-        // (Routing shows one queue at a time: the one picked stays picked across its forms' round trips.)
-        if q("p") == "settings" && !q("tab").is_empty() { *lock(settings_tab()) = q("tab").chars().filter(|c| c.is_ascii_lowercase()).take(12).collect() }
-        if q("p") == "move" { *lock(move_to()) = q("to").chars().filter(|c| c.is_ascii_alphanumeric() || "-_.:".contains(*c)).take(120).collect() }
-        if q("p") == "routing" { *lock(routing_job()) = q("job").chars().filter(|c| c.is_ascii_digit()).take(24).collect() }
-        if q("p") == "repos" { *lock(repos_manage()) = !q("manage").is_empty() }
-        if q("p") == "planes" { *lock(planes_inspect()) = q("inspect").chars().filter(|c| c.is_ascii_lowercase()).take(16).collect() }
-        if q("p") == "workflows" {
-            *lock(wf_setup()) = Some(q("setup")).filter(|x| !x.is_empty()).map(|x| x.chars().take(64).collect());
-            *lock(wf_repo()) = q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "._/-".contains(*c)).take(140).collect();
-            *lock(wf_job()) = job_key(q("job"));
-            *lock(wf_check()) = q("check") == "1";
-            *lock(wf_check_edit()) = q("edit") == "1";
-        }
-        if q("p") == "routing" && !q("q").is_empty() { *lock(routing_q()) = q("q").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect() }
+        // What this page's address picks. (Noted again as its live part is drawn: reading the control planes takes
+        // seconds, and another tab's page asked for meanwhile notes its own.)
+        let picked = || {
+            // Overview's period, from its link (the page itself, its live part, and the shapes drawn while it loads).
+            if ["", "overview", "usage"].contains(&q("p")) { *lock(&USAGE_SHOWN) = match q("usage") { u @ ("week" | "month") => u.to_string(), _ => "day".to_string() } }
+            if q("p") == "usage" { *lock(&USAGE_BY) = q("by").to_string() }
+            // (Routing shows one queue at a time: the one picked stays picked across its forms' round trips.)
+            if q("p") == "settings" && !q("tab").is_empty() { *lock(settings_tab()) = q("tab").chars().filter(|c| c.is_ascii_lowercase()).take(12).collect() }
+            if q("p") == "move" { *lock(move_to()) = q("to").chars().filter(|c| c.is_ascii_alphanumeric() || "-_.:".contains(*c)).take(120).collect() }
+            if q("p") == "routing" { *lock(routing_job()) = q("job").chars().filter(|c| c.is_ascii_digit()).take(24).collect() }
+            if q("p") == "repos" { *lock(repos_manage()) = !q("manage").is_empty() }
+            if q("p") == "planes" { *lock(planes_inspect()) = q("inspect").chars().filter(|c| c.is_ascii_lowercase()).take(16).collect() }
+            if q("p") == "workflows" {
+                *lock(wf_setup()) = Some(q("setup")).filter(|x| !x.is_empty()).map(|x| x.chars().take(64).collect());
+                *lock(wf_repo()) = q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "._/-".contains(*c)).take(140).collect();
+                *lock(wf_job()) = job_key(q("job"));
+                *lock(wf_check()) = q("check") == "1";
+                *lock(wf_check_edit()) = q("edit") == "1";
+            }
+            if q("p") == "routing" && !q("q").is_empty() { *lock(routing_q()) = q("q").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect() }
+        };
+        picked();
         let new_here = match q("new") { "1" => Some(true), "0" => Some(false), _ => None };
         if q("fragment") == "1" {
-            lock(&shared).gitlab_shown = q("g").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).take(12).collect();
-            if ["runs", "jobs"].contains(&q("p")) { lock(&shared).list_shown = (if req.query.iter().any(|(k, _)| k == "filter") { q("filter").chars().take(500).collect() } else { "created:>=-1d".to_string() }, Some(q("after")).filter(|a| superci_core::plane::after_valid(a, q("p") == "runs")).unwrap_or_default().to_string()) }
-            if q("p") == "run" { lock(&shared).run_shown = (q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "-_./".contains(*c)).take(200).collect(), q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("attempt").chars().filter(|c| c.is_ascii_digit()).take(4).collect()) }
-            if q("p") == "provider" { lock(&shared).provider_shown = q("id").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(40).collect() }
-            if q("p") == "queue" { lock(&shared).queue_shown = q("name").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect() }
-            if q("p") == "job" { lock(&shared).job_shown = (q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("gl").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(24).collect()) }
-            return Response::new(200, "text/html; charset=utf-8", Dashboard::live(shared, q("p"), q("plane").parse().ok(), new_here, req.last.as_deref()))
+            let shown = |d: &mut Dashboard| {
+                picked();
+                d.gitlab_shown = q("g").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit()).take(12).collect();
+                if ["runs", "jobs"].contains(&q("p")) { d.list_shown = (if req.query.iter().any(|(k, _)| k == "filter") { q("filter").chars().take(500).collect() } else { "created:>=-1d".to_string() }, Some(q("after")).filter(|a| superci_core::plane::after_valid(a, q("p") == "runs")).unwrap_or_default().to_string()) }
+                if q("p") == "run" { d.run_shown = (q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "-_./".contains(*c)).take(200).collect(), q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("attempt").chars().filter(|c| c.is_ascii_digit()).take(4).collect()) }
+                if q("p") == "provider" { d.provider_shown = q("id").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(40).collect() }
+                if q("p") == "queue" { d.queue_shown = q("name").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(32).collect() }
+                if q("p") == "job" { d.job_shown = (q("id").chars().filter(|c| c.is_ascii_digit()).take(20).collect(), q("gl").chars().filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '-').take(24).collect()) }
+            };
+            shown(&mut lock(shared));
+            return Response::new(200, "text/html; charset=utf-8", Dashboard::live(shared, q("p"), q("plane").parse().ok(), new_here, req.last.as_deref(), &shown))
         }
         return Dashboard::page(q("p"));
     }

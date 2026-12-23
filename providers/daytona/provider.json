@@ -58,7 +58,7 @@
       "concurrent_memory_gib": 10,
       "from": "2026-12-22",
       "source": "limits",
-      "notes": "Tier 1, the first tier: the whole organization's sandboxes together; its limits page also says 20 GiB."
+      "notes": "Tier 1, the first tier: the whole organization's sandboxes together; its limits page also says 20 GiB. A new account has its containers alone, no Linux VMs (2026-12-23): SuperCI asks for a VM and takes the container of the same size and price."
     }
   ]
 }

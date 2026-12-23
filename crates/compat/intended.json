@@ -78,6 +78,7 @@
       "instabox",
       "jog",
       "latchkey",
+      "luxor",
       "macci",
       "machinedev",
       "monkci",
@@ -238,6 +239,12 @@
     "now": "*",
     "why": "warpbuild added to the registry: its machine for each label, none before.",
     "users": "none: warpbuild runs a job only once its row is put in a queue's order"
+  },
+  "* · luxor machine*": {
+    "was": null,
+    "now": "*",
+    "why": "luxor added to the registry: its machine for each label, none before.",
+    "users": "none: luxor runs a job only once its row is put in a queue's order"
   },
   "* · tempus machine*": {
     "was": null,
