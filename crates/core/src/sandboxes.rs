@@ -513,12 +513,12 @@ mod tests {
         let p = provider(vec![]);
         assert_eq!(run(Sandboxes::E2b.start_work(&p, "k", "n", 10, size, &Work::GitHub { jit: "j".into(), check: Some("http://x".into()) }, &AtOnce)), Err("invalid check address".into()));
         assert!(p.asked().is_empty());
-        // Daytona's: Docker too, before the runner's user is put in its group.
+        // Daytona's: Docker's daemon started, before the runner's user is put in its group.
         let daytona = start_script(Sandboxes::Daytona, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
-        assert!(daytona.find("get.docker.com").unwrap() < daytona.find("usermod -aG docker").unwrap());
+        assert!(daytona.find("nohup dockerd").unwrap() < daytona.find("usermod -aG docker").unwrap());
         // Blaxel's: the runner's folder on its disk before anything is put there; its image has Docker.
         let blaxel = start_script(Sandboxes::Blaxel, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
-        assert!(blaxel.find("mount --bind /runner/home /home/runner").unwrap() < blaxel.find("run.sh").unwrap() && blaxel.contains("$sudo hostname superci && ") && !blaxel.contains("get.docker.com"));
+        assert!(blaxel.find("mount --bind /runner/home /home/runner").unwrap() < blaxel.find("run.sh").unwrap() && blaxel.contains("$sudo hostname superci && ") && !blaxel.contains("dockerd"));
         for text in [job.clone(), daytona, blaxel, fails, asks, detached(&job)] { assert!(std::process::Command::new("bash").args(["-n", "-c", &text]).status().unwrap().success()) }
         let sent = detached("echo hello");
         assert!(sent.contains("ZWNobyBoZWxsbw==") && sent.contains("setsid nohup"));
@@ -601,10 +601,10 @@ mod tests {
         // Its least time is five minutes.
         let p = provider(vec![refused(400, r#"{"message":"Ephemeral volume 'work' is too large"}"#)]);
         assert_eq!(start(Sandboxes::Blaxel, &p, &Ask { minutes: 1, cpu: 4, ..ask() }).unwrap_err(), "Blaxel: 400 Ephemeral volume 'work' is too large");
+        assert_eq!((p.body(0)["spec"]["runtime"]["ttl"].as_str(), p.body(0)["spec"]["runtime"]["memory"].as_u64()), (Some("5m"), Some(8192)));
         // More than its largest: refused before anything is asked.
         let p = provider(vec![]);
         assert!(start(Sandboxes::Blaxel, &p, &Ask { cpu: 8, ..ask() }).unwrap_err().starts_with("Blaxel: no machine of 8 CPU") && p.asked().is_empty());
-        assert_eq!((p.body(0)["spec"]["runtime"]["ttl"].as_str(), p.body(0)["spec"]["runtime"]["memory"].as_u64()), (Some("5m"), Some(8192)));
         // A machine said to be anywhere but at Blaxel's is not sent the key, and is deleted.
         for url in [json!(null), json!("not an address"), json!("data:x"), json!("http://a.bl.run"), json!("https://a.bl.run.elsewhere.dev")] {
             let p = provider(vec![made(url), ok(json!({}))]);
