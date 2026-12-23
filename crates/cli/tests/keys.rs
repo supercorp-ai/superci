@@ -32,7 +32,7 @@ fn a_provider_is_connected_by_its_key_runs_a_job_and_is_removed_with_its_machine
     let page = |at: &str| part(&link, &format!("{at}&fragment=1")).1;
     // (Set up: GitHub is connected, runners are what is left, and the page has nothing to wait for.)
     let set_up = page("/?p=overview");
-    assert!(words(&set_up).contains("GitHub or GitLab connected GitHub · acme") && words(&set_up).contains("Add runners"), "{}", words(&set_up));
+    assert!(words(&set_up).contains("GitHub or GitLab Connected GitHub · acme") && words(&set_up).contains("Add runners"), "{}", words(&set_up));
     // Offered beside every other provider, a step to its page; the page asks for the key.
     let offered = page("/?p=providers");
     for word in ["daytona", "e2b", "freestyle"] { assert!(offered.contains(&format!(r#"href="/?p=provider&id={word}">Connect"#)), "{word}: {}", words(&offered)) }
