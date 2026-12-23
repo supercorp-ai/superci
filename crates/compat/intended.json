@@ -259,7 +259,7 @@
   },
   "plane · computers · POST /hosts/hello #* · answer · body.work[0].work.script": {
     "was": "sha256:3f8ef257e8b4",
-    "now": "sha256:40c981f4904f",
+    "now": "sha256:979fe22a2297",
     "why": "A macOS job's runner is started with Homebrew's folders and /usr/local/bin after the PATH launchd gives it, so what a job installs there is found. And Turbo, Nx and Bazel are told where their computer's cache is (Turbo and Nx in the runner's environment, Bazel in its system-wide settings), as in a Linux job. And its programs are told that text is UTF-8 (LANG), as on GitHub's Macs.",
     "users": "none: the system's folders stay first, so what a job finds today it finds as before; what it did not find, it does. A workflow's own Turbo, Nx or Bazel settings still come first, and a Vercel token still goes to Vercel; with none, builds are kept between jobs"
   },
@@ -293,6 +293,18 @@
       "refused": "ghcr.io/acme/ci:1 is a registry's address, which a label does not take: run the job in it with container:, or give it a name (`superci runner_images create NAME --reference=ghcr.io/acme/ci:1`) (runs-on: superci/image=ghcr.io/acme/ci:1)"
     },
     "why": "A registry's address in a label was refused and is still; the words say what to do instead, now that a label can hold an image's name with slashes (another repository's, acme/images/ios@v2).",
+    "users": "none: the job was refused before, too"
+  },
+  "plane · every label*error": {
+    "was": "image is ubuntu26 or ubuntu24, or the name of an image of your own (`superci runner_images`), not “ubuntu22” (runs-on: superci/image=ubuntu22)",
+    "now": "SuperCI has no image ubuntu22. An image is one of SuperCI's (ubuntu-26.04, macos-26, xcode-27, xcode-26.3), a folder of your repository's images (ios), or one another repository shares, with its version (acme/images/ios@v2) (runs-on: superci/image=ubuntu22)",
+    "why": "An image that is none was refused and is still; the words name what an image can be now: one of SuperCI's by GitHub's name, a folder of the repository, or another repository's.",
+    "users": "none: the job was refused before, too"
+  },
+  "plane · every label* · *error": {
+    "was": "image is ubuntu26 or ubuntu24, or the name of an image of your own (`superci runner_images`), not “docker.io” (runs-on: superci/image=docker.io/library/ubuntu:24.04)",
+    "now": "docker.io/library/ubuntu:24.04 is a registry's address, which a label does not take: run the job in it with container:, or give it a name (`superci runner_images create NAME --reference=docker.io/library/ubuntu:24.04`) (runs-on: superci/image=docker.io/library/ubuntu:24.04)",
+    "why": "As above, for a registry's address in a label: refused as before, and told what to do instead.",
     "users": "none: the job was refused before, too"
   }
 }

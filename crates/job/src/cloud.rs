@@ -345,6 +345,8 @@ mod layered {
         let text = std::fs::read(state()).map_err(|e| format!("{}: {e}", state().display()))?;
         let s: State = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
         let report = Report::new(s.order.link.as_deref(), &s.order.image);
+        // (One of these may have been at work when the machine started anew: a failure to nobody.)
+        let _ = run("systemctl", &["reset-failed"].into_iter().chain(SET_UP).collect::<Vec<_>>());
         if s.have < s.folders.len() {
             let keep = Keep::start(&s.taken, &me());
             if let Err(e) = rest(&s, &keep, &report) {
@@ -491,6 +493,8 @@ mod layered {
         let _ = std::fs::write(state(), "{}");
         let s: State = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
         let keep = Keep::start(&s.taken, &me());
+        // (Docker starts beside what comes before this: up for the job's first step, as on any machine.)
+        crate::services::settled(&DOCKER);
         // (The words GitHub's own listener says: what the machine's start record goes by.)
         told("Listening for Jobs");
         does(&s.taken, &keep, runner, leaving)

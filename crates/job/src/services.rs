@@ -33,6 +33,13 @@ pub fn up(units: &[String]) -> Option<String> {
     (!down.is_empty()).then(|| format!("{} did not start on this machine", down.join(", ")))
 }
 
+/// Waits, a quarter of a minute at most, till none of these is on its way up any more.
+pub fn settled(units: &[&str]) {
+    let began = std::time::Instant::now();
+    let on_its_way = || Command::new("systemctl").arg("is-active").args(units).stdin(Stdio::null()).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l == "activating"));
+    while cfg!(target_os = "linux") && began.elapsed().as_secs() < 15 && on_its_way() { std::thread::sleep(std::time::Duration::from_millis(100)) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,5 +57,6 @@ mod tests {
         // (Turned off by a later line.)
         since(&mut starts, &now, &before);
         assert!(starts.is_empty() && up(&starts).is_none());
+        settled(&[]);
     }
 }
