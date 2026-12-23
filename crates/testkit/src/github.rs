@@ -111,10 +111,15 @@ impl GitHub {
         if r.url.contains("/message?") && self.hub.lock().unwrap().group_without_repo { return Some(Response::new(202, "application/json", "")) }
         let mut said = x["answer"].clone();
         if r.url.ends_with("/acquirejob") {
-            said["contextData"]["github"]["d"].as_array_mut()?.iter_mut().filter(|e| e["k"] == "repository").for_each(|e| e["v"] = json!(REPO));
+            // (The job queued with the route's label, in its own run.)
+            let run = self.hub.lock().unwrap().jobs.values().filter(|j| j["labels"][0] == "superci/route").map(|j| j["run_id"].to_string()).next_back();
+            for e in said["contextData"]["github"]["d"].as_array_mut().unwrap() {
+                if e["k"] == "repository" { e["v"] = json!(REPO) }
+                if e["k"] == "run_id" { e["v"] = json!(run) }
+            }
             said["contextData"]["inputs"] = json!({ "t": 2, "d": [{ "k": "jobs", "v": "build: superci" }, { "k": "label", "v": "superci" }] });
         }
-        Some(Response::new(x["status"].as_u64()? as u16, "application/json", if said == json!("") { String::new() } else { said.to_string() }))
+        Some(Response::new(x["status"].as_u64().unwrap() as u16, "application/json", if said == json!("") { String::new() } else { said.to_string() }))
     }
 
     /// A route job's runner configuration as GitHub gives one: its broker's address and where its token is asked for.
@@ -459,6 +464,8 @@ impl GitHub {
         let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
         let mut h = self.hub.lock().unwrap();
         match (r.method.as_str(), segs.as_slice()) {
+            // The runner's own releases (docs.github.com/rest/releases/releases#get-the-latest-release).
+            ("GET", ["repos", "actions", "runner", "releases", "latest"]) => ok(200, json!({ "tag_name": "v2.335.0", "name": "v2.335.0", "draft": false, "prerelease": false, "html_url": "https://github.com/actions/runner/releases/tag/v2.335.0" })),
             // The App's own (docs.github.com/rest/apps).
             ("GET", ["app"]) => ok(200, json!({ "id": APP_ID, "slug": "superci-acme", "node_id": "A_kwDOAAAA", "owner": account, "name": "SuperCI acme", "description": "",
                 "external_url": "https://superci.dev", "html_url": "https://github.com/apps/superci-acme", "created_at": "2026-10-01T10:00:00Z", "updated_at": "2026-10-01T10:00:00Z",
