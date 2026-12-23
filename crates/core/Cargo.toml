@@ -23,6 +23,9 @@ getrandom.workspace = true
 yaml-rust2.workspace = true
 async-trait.workspace = true
 url.workspace = true
+# What git speaks (`git`): its objects are named by SHA-1 and packed with zlib.
+sha1 = "0.10"
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 [build-dependencies]
 superci-providers = { path = "../providers", version = "=0.28.0" }

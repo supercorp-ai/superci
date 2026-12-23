@@ -10,6 +10,7 @@ pub use superci_providers as providers_file;
 pub mod crypto;
 pub mod docker;
 pub mod dockerfile;
+pub mod git;
 pub mod github;
 pub mod gitlab;
 pub mod history;
