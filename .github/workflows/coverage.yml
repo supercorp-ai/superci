@@ -63,6 +63,9 @@ env:
     target/aarch64-unknown-linux-musl/release/superci-cache
     target/aarch64-unknown-linux-musl/release/superci-layers
     target/x86_64-pc-windows-gnu/release/superci-cache.exe
+    target/x86_64-unknown-linux-musl/release/superci-job
+    target/aarch64-unknown-linux-musl/release/superci-job
+    target/x86_64-pc-windows-gnu/release/superci-job.exe
     target/vm
   # How many parts every test is measured in, side by side. Each part spends about
   # 7 minutes on its own setup (the instrumented workspace, its build) whatever its share, so more parts cut a round
