@@ -12433,7 +12433,7 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     let groups = |v: serde_json::Value| *group.borrow_mut() = (200, serde_json::json!({ "runner_groups": v }));
     let default = |public: bool, chosen: bool| serde_json::json!([{ "id": 3, "name": "Other" }, { "id": 1, "name": "Default", "allows_public_repositories": public, "restricted_to_workflows": chosen }]);
     let page = "https://github.com/organizations/acme/settings/actions/runner-groups/1";
-    let shut = "acme's Default runner group does not include acme/app, so GitHub gives its route job to none of your runners.";
+    let shut = "acme's Default runner group does not include the repository.";
 
     // The group leaves the repository out: said for certain, once for the repository's runs (a run with two route jobs
     // one run), and the runner that got nothing taken out. Kept a week at most.
@@ -12449,7 +12449,7 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     store.0.borrow_mut().insert("route:9".into(), serde_json::json!({ "job_id": 9, "repo": "acme/app", "installation_id": 42, "label": "superci/route", "state": "taking", "at_ms": 1_790_000_000_000u64 }).to_string());
     for id in [8, 9] { store.0.borrow_mut().insert(format!("route-live:{id}"), String::new()); }
     let said = |next: &str| serde_json::json!([{ "repo": "acme/app", "runs": [11, 12], "why": format!("{shut} {next}"), "page": page, "link": "https://github.com/acme/app/actions/runs/12" }]);
-    assert_eq!(waiting(&config), said("Once it does, SuperCI takes the job within five minutes."));
+    assert_eq!(waiting(&config), said("Once changed, SuperCI takes the job within five minutes."));
     for id in [8, 9] { store.0.borrow_mut().remove(&format!("route-live:{id}")); }
 
     // Looked at again after two minutes, the group read once for the repository; no runner made while it is left out,
@@ -12461,7 +12461,7 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     assert_eq!((calls("/runner-groups?"), calls("/generate-jitconfig"), live()), (read + 1, made, vec![1, 2, 3]));
     *group.borrow_mut() = (500, serde_json::json!({ "message": "down" }));
     sweep_after(&config, 120_000);
-    assert_eq!((calls("/generate-jitconfig"), waiting(&config)), (made, said("Once it does, SuperCI takes the job within five minutes.")));
+    assert_eq!((calls("/generate-jitconfig"), waiting(&config)), (made, said("Once changed, SuperCI takes the job within five minutes.")));
     // (Its App no longer here: left as it is.)
     sweep_after(&Config { app: None, ..config.clone() }, 120_000);
     assert_eq!((calls("/generate-jitconfig"), live()), (made, vec![1, 2, 3]));
@@ -12470,7 +12470,7 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     groups(default(false, false));
     sweep_after(&config, 1);
     assert_eq!((calls("/generate-jitconfig"), route(1)["tries"].as_u64(), route(2)["waits"]["shut"].as_bool()), (made + 1, Some(1), Some(true)));
-    assert_eq!(waiting(&config)[0], serde_json::json!({ "repo": "acme/app", "runs": [11], "why": "GitHub gave its route job to no runner in 20 s, though acme's Default runner group includes acme/app. SuperCI tries again within five minutes.",
+    assert_eq!(waiting(&config)[0], serde_json::json!({ "repo": "acme/app", "runs": [11], "why": "GitHub gave it to no runner in 20 s, though acme's Default runner group includes the repository. SuperCI tries again within five minutes.",
         "page": null, "link": "https://github.com/acme/app/actions/runs/11" }));
     // GitHub gives them out: each is routed, and none waits.
     never.set(false);
@@ -12484,7 +12484,7 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     let made = calls("/generate-jitconfig");
     for _ in 0..4 { sweep_after(&config, 120_000); }
     assert_eq!((calls("/generate-jitconfig"), route(4)["tries"].as_u64()), (made + 2, Some(2)));
-    assert!(waiting(&config)[0]["why"].as_str().unwrap().ends_with("includes acme/app. Cancel the run and start it again."), "{}", waiting(&config));
+    assert!(waiting(&config)[0]["why"].as_str().unwrap().ends_with("includes the repository. Cancel the run and start it again."), "{}", waiting(&config));
     sweep_after(&config, 86_400_000 - 240_000 - 1);
     assert_eq!(live(), [4]);
     sweep_after(&config, 1);
@@ -12507,15 +12507,15 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
 
     // What else keeps it from a runner, each as far as GitHub says it.
     let why = |config: &Config, id: u64, repo: &str| { queue(config, id, 20, repo); let w = route(id)["waits"].clone(); (w["why"].as_str().unwrap().to_string(), w["page"].is_string(), w["shut"].as_bool().unwrap()) };
-    let none = "GitHub gave its route job to no runner in 20 s";
-    assert_eq!(why(&config, 30, "acme/site-public"), ("acme's Default runner group does not allow public repositories, so GitHub gives its route job to none of your runners.".to_string(), true, true));
+    let none = "GitHub gave it to no runner in 20 s";
+    assert_eq!(why(&config, 30, "acme/site-public"), ("acme's Default runner group does not allow public repositories.".to_string(), true, true));
     groups(default(true, false));
-    assert_eq!(why(&config, 31, "acme/site-public"), (format!("{none}, though acme's Default runner group includes acme/site-public."), false, false));
+    assert_eq!(why(&config, 31, "acme/site-public"), (format!("{none}, though acme's Default runner group includes the repository."), false, false));
     groups(default(true, true));
-    assert_eq!(why(&config, 32, "acme/app"), (format!("{none}. Likely acme's Default runner group, which takes chosen workflows only, does not take this one."), true, false));
+    assert_eq!(why(&config, 32, "acme/app"), (format!("{none}. Likely acme's Default runner group takes chosen workflows only."), true, false));
     for (id, answer) in [(33, (500, serde_json::json!({ "message": "down" }))), (34, (200, serde_json::json!({})))] {
         *group.borrow_mut() = answer;
-        assert_eq!(why(&config, id, "acme/app"), (format!("{none}. Likely acme's Default runner group does not include acme/app."), true, false));
+        assert_eq!(why(&config, id, "acme/app"), (format!("{none}. Likely acme's Default runner group does not include the repository."), true, false));
     }
     // A personal account has no runner groups: none asked for.
     let read = calls("/runner-groups?");
@@ -12527,7 +12527,7 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     assert!(why(&enterprise, 36, "acme/app").2 && route(36)["waits"]["page"] == "https://github.acme.example/organizations/acme/settings/actions/runner-groups/1", "{}", route(36));
     // A runner GitHub would not take on: what it said, and tried again.
     session.set(false);
-    assert_eq!(why(&config, 37, "acme/app"), ("SuperCI could not take its route job: GitHub's broker opened no session for the route job: 500 down.".to_string(), false, false));
+    assert_eq!(why(&config, 37, "acme/app"), ("SuperCI could not take it: GitHub's broker opened no session for the route job: 500 down.".to_string(), false, false));
 }
 
 macro_rules! tests { ($($t:ident),* $(,)?) => { &[$((stringify!($t), $t as fn())),*] } }

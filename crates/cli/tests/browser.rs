@@ -11996,7 +11996,7 @@ mod github_in_browser {
         served.github.set_group_without_repo(true);
         let (id, queued) = served.github.queue("superci", "superci/route", served.now_ms());
         assert_eq!(served.webhook(queued), 202);
-        let said = "acme/app: 1 run waits for a route job. acme's Default runner group does not include acme/app, so GitHub gives its route job to none of your runners. Once it does, SuperCI takes the job within five minutes.";
+        let said = "acme/app: 1 run waits for a route job. acme's Default runner group does not include the repository. Once changed, SuperCI takes the job within five minutes.";
         let page = "https://github.com/organizations/acme/settings/actions/runner-groups/1";
         for of in ["status", "runs list"] {
             let o = common::superci(&home, &of.split(' ').collect::<Vec<_>>());

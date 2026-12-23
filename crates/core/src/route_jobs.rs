@@ -134,15 +134,15 @@ fn none_handed() -> String { format!("GitHub handed the route job's runner no jo
 /// has it for the repository (see `github::default_group_of`; none: a personal account, which has no groups).
 fn group_waits(app: &App, r: &Route, group: Option<&Result<Option<Value>>>, at_ms: u64) -> Waits {
     let owner = &app.owner;
-    let none = format!("GitHub gave its route job to no runner in {} s", ROUTE_WAIT_MS / 1000);
-    let shut = |what: &str| (format!("{owner}'s Default runner group does not {what}, so GitHub gives its route job to none of your runners."), true, true);
+    let none = format!("GitHub gave it to no runner in {} s", ROUTE_WAIT_MS / 1000);
+    let shut = |what: &str| (format!("{owner}'s Default runner group does not {what}."), true, true);
     let (why, page, shut) = match group {
         None => (format!("{none}."), false, false),
-        Some(Ok(None)) => shut(&format!("include {}", r.repo)),
+        Some(Ok(None)) => shut("include the repository"),
         Some(Ok(Some(g))) if r.public && g["allows_public_repositories"] == false => shut("allow public repositories"),
-        Some(Ok(Some(g))) if g["restricted_to_workflows"] == true => (format!("{none}. Likely {owner}'s Default runner group, which takes chosen workflows only, does not take this one."), true, false),
-        Some(Ok(Some(_))) => (format!("{none}, though {owner}'s Default runner group includes {}.", r.repo), false, false),
-        Some(Err(_)) => (format!("{none}. Likely {owner}'s Default runner group does not include {}.", r.repo), true, false),
+        Some(Ok(Some(g))) if g["restricted_to_workflows"] == true => (format!("{none}. Likely {owner}'s Default runner group takes chosen workflows only."), true, false),
+        Some(Ok(Some(_))) => (format!("{none}, though {owner}'s Default runner group includes the repository."), false, false),
+        Some(Err(_)) => (format!("{none}. Likely {owner}'s Default runner group does not include the repository."), true, false),
     };
     Waits { why, page: page.then(|| github::default_group_page(owner).replacen("https://github.com", &github::web_base(app.host.as_deref()), 1)), shut, at_ms }
 }
@@ -263,7 +263,7 @@ impl<'a> ControlPlane<'a> {
         for (live, _) in self.store.list("route-live:").await? {
             let Some(r) = get_json::<Route>(self.store, &format!("route:{}", live.trim_start_matches("route-live:"))).await? else { continue };
             let Some(w) = r.waits else { continue };
-            let next = if w.shut { "Once it does, SuperCI takes the job within five minutes." } else if r.tries + 1 < ROUTE_TRIES { "SuperCI tries again within five minutes." } else { "Cancel the run and start it again." };
+            let next = if w.shut { "Once changed, SuperCI takes the job within five minutes." } else if r.tries + 1 < ROUTE_TRIES { "SuperCI tries again within five minutes." } else { "Cancel the run and start it again." };
             let why = format!("{} {next}", w.why);
             match out.iter_mut().find(|o| (&o.0, &o.1) == (&r.repo, &why)) { Some(o) => o.3.push(r.run_id), None => out.push((r.repo, why, w.page, vec![r.run_id], github::web_base(self.app_by_id(r.app_id).and_then(|a| a.host.as_deref())))) }
         }
@@ -309,7 +309,7 @@ impl<'a> ControlPlane<'a> {
             let over = get_json::<Route>(self.store, key).await?.is_some_and(|k| k.ended_ms.is_some());
             if !handed && !over {
                 let now = self.clock.now_ms();
-                r.waits = Some(if e != none_handed() { Waits { why: format!("SuperCI could not take its route job: {}.", e.trim_end_matches('.')), at_ms: now, ..Default::default() } }
+                r.waits = Some(if e != none_handed() { Waits { why: format!("SuperCI could not take it: {}.", e.trim_end_matches('.')), at_ms: now, ..Default::default() } }
                     else {
                     let group = if app.owner_is_org { Some(self.route_group(app, &r).await) } else { None };
                     group_waits(app, &r, group.as_ref(), now)
