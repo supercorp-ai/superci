@@ -43,6 +43,9 @@ const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, 
   superci-host images build NAME [--plane=URL] [--folder=DIR]
   superci-host images shell NAME [--plane=URL] [--folder=DIR]
   superci-host images list|delete ID [--plane=URL] [--folder=DIR]
+  superci-host xcodes list [--folder=DIR]
+  superci-host xcodes add FILE [--folder=DIR]
+  superci-host xcodes skip|unskip VERSION [--folder=DIR]
   superci-host delete [--plane=URL] --confirm [--folder=DIR]
 
 serve   Shows a code, waits for its approval (on the dashboard: Providers → Your own computer, or
@@ -72,6 +75,10 @@ service Once joined: serve started with this computer and kept running (a system
 images  Images jobs run in, by hand, here (`superci images build` runs it): build makes the one of the folder
         .github/images/NAME (.gitlab/images/NAME) as it is on the disk, before any push; shell opens a
         terminal in it. What is made is kept as a job's is, so the next job that names it starts from it.
+xcodes  On a Mac, the Xcodes jobs' images can have: those in Applications. list shows them, and the ones jobs ask
+        for that this Mac lacks, with where to get each. add takes the file Apple gives (Xcode_26.3.xip, or an
+        Xcode.app), checks that Apple signed it and puts it in Applications as Xcode_26.3.app. skip says that this
+        Mac is to do without one: it is no longer asked for here.
 delete  Takes this computer out of its CI and leaves nothing of superci-host but this program: the
         service stopped, its jobs' VMs ended, its folder (key, images, caches) removed. Joined to
         several: out of the one --plane names, its jobs ended and its caches removed.
@@ -435,9 +442,10 @@ type Said = std::sync::Arc<std::sync::Mutex<String>>;
 
 /// The jobs' VMs running here, by their runner's name; the folder their folders are in; the disk they boot from, and
 /// the macOS jobs' image's folder.
+/// (`said`: what became of an ended job's image, likewise, till it has been told.)
 /// (`peaks`: the most memory each ended job used (by its CI, its runner's name: MB), as its VM's init said it, till its
 /// CI is told.)
-struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String>, macos: Disk, disk_said: Said, macos_said: Said, peaks: std::collections::BTreeMap<String, serde_json::Map<String, Value>>,
+struct Vms { running: std::collections::BTreeMap<String, Vm>, jobs: PathBuf, disk: Disk, kit: Option<String>, macos: Disk, disk_said: Said, macos_said: Said, said: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Value>>, peaks: std::collections::BTreeMap<String, serde_json::Map<String, Value>>,
     /// The x64 jobs' disk, on a Mac that takes them (none made: it takes none).
     x64: Disk, x64_said: Said,
     /// What its Linux jobs' image is, by SuperCI's name for it: what images of one's own are made on here. None: an image
@@ -460,7 +468,7 @@ struct State { name: String, pid: i32, cpu: u32, memory_mb: u64, until_ms: u64, 
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 
 impl Vms {
-    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string), macos: Default::default(), disk_said: Default::default(), macos_said: Default::default(), peaks: Default::default(), x64: Default::default(), x64_said: Default::default(), on: None, places: 0 } }
+    fn new(jobs: PathBuf, disk: Disk, kit: Option<&str>) -> Vms { Vms { running: Default::default(), jobs, disk, kit: kit.map(str::to_string), macos: Default::default(), disk_said: Default::default(), macos_said: Default::default(), said: Default::default(), peaks: Default::default(), x64: Default::default(), x64_said: Default::default(), on: None, places: 0 } }
 
     /// Every CI's images of its own (`images/<computer's id there>/`).
     fn images(&self) -> PathBuf { self.jobs.with_file_name("images") }
@@ -616,6 +624,7 @@ impl Vms {
             }
         }
         keep_console(&self.jobs.with_file_name("logs"), key, &vm.dir, (vm.cpu, vm.memory_mb, vm.disk_gb));
+        if let Some(s) = images::told_of(&vm.dir, &vm.name) { self.said.entry(vm.host.clone()).or_default().insert(vm.name.clone(), s); }
         if let Some(mb) = peak_of(&vm.dir) { self.peaks.entry(vm.host.clone()).or_default().insert(vm.name.clone(), mb.into()); }
         let _ = std::fs::remove_dir_all(&vm.dir);
         true
@@ -1126,6 +1135,9 @@ fn serve(args: &Args) -> Result<()> {
     old_kits(&folder);
     // (By each CI's id here: not reached, its last answer said.)
     let mut down: std::collections::BTreeMap<String, bool> = Default::default();
+    // What each CI was told last of its jobs' images; what it said of the Xcodes this Mac lacks, and when it was asked.
+    let mut told: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Value>> = Default::default();
+    let (mut wanted, mut wanted_at): (std::collections::BTreeMap<String, Value>, std::collections::BTreeMap<String, std::time::Instant>) = Default::default();
     // Images a CI wants deleted (made anew by its next job): each once no job runs on it.
     let mut dropped: Vec<PathBuf> = Vec::new();
     let exe = std::env::current_exe().ok();
@@ -1213,6 +1225,7 @@ fn serve(args: &Args) -> Result<()> {
         // Each CI in turn (another first each round, so none takes the room first always), told only of its own: its
         // jobs, its caches; its stops and clears reach only its own.
         let mut versions = Vec::new();
+        let asked_again = folder.join(xcodes::CHANGED).exists();
         round = round.wrapping_add(1);
         for k in joined.iter().cycle().skip(round % joined.len().max(1)).take(joined.len()) {
             let running: Vec<&String> = vms.running.values().filter(|v| v.host == k.host).map(|v| &v.name).collect();
@@ -1222,11 +1235,22 @@ fn serve(args: &Args) -> Result<()> {
             // (Its images of its own, once it has any.)
             let images: Vec<Value> = images::said(&own(&folder, "images", &k.host)).into_iter().chain(images::said(&folder.join("images").join(images::SHARED))).collect();
             if !images.is_empty() { hello["images"] = images.into() }
+            // (How far its jobs' images are, when that is another than it was told.)
+            let words: std::collections::BTreeMap<String, Value> = vms.running.values().filter(|v| v.host == k.host).filter_map(|v| Some((v.name.clone(), images::told_of(&v.dir, &v.name)?)))
+                .chain(vms.said.get(&k.host).cloned().unwrap_or_default()).collect();
+            let news: Vec<&Value> = words.iter().filter(|(n, w)| told.get(&k.host).and_then(|t| t.get(*n)) != Some(w)).map(|(_, w)| w).collect();
+            if !news.is_empty() { hello["said"] = json!(news) }
+            // (The Xcodes this Mac lacks that jobs wait for: once a minute, and as soon as one was stopped for one.)
+            let asks_xcodes = os() == "macos" && (wanted_at.get(&k.host).is_none_or(|t: &std::time::Instant| t.elapsed() > Duration::from_secs(60)) || news.iter().any(|w| w["xcode"].is_string()) || folder.join(xcodes::CHANGED).exists());
+            if asks_xcodes { hello["xcodes"] = true.into() }
             let was_down = down.get(&k.host).copied().unwrap_or(false);
             match ask(&k.plane, "/hosts/hello", Some(&k.key), &hello) {
                 Ok((200, said)) => {
                     down.insert(k.host.clone(), false);
                     vms.peaks.remove(&k.host);
+                    vms.said.remove(&k.host);
+                    told.insert(k.host.clone(), words);
+                    if asks_xcodes { wanted_at.insert(k.host.clone(), std::time::Instant::now()); wanted.insert(k.host.clone(), said["xcodes"].clone()); }
                     if said["clear"] == true {
                         for d in ["cache", "registry"] { let _ = std::fs::remove_dir_all(own(&folder, d, &k.host)); }
                         println!("The caches of {} are cleared, as asked.", k.runner);
@@ -1250,6 +1274,7 @@ fn serve(args: &Args) -> Result<()> {
                 Err(e) => { if !was_down { println!("The control plane at {} did not answer ({e}); asking again.", k.plane) } down.insert(k.host.clone(), true); }
             }
         }
+        if asked_again { let _ = std::fs::remove_file(folder.join(xcodes::CHANGED)); }
         dropped.retain(|i| i.exists() && !images::delete(i));
         if joined.is_empty() {
             write_status(&folder, json!({ "state": "removed" }));
@@ -1308,6 +1333,7 @@ fn serve(args: &Args) -> Result<()> {
         let cis: Vec<Value> = joined.iter().map(|k| json!({ "plane": k.plane, "host": k.host, "runner": k.runner, "state": if down.get(&k.host).copied().unwrap_or(false) { "off" } else { "on" } })).collect();
         let all_down = !joined.is_empty() && joined.iter().all(|k| down.get(&k.host).copied().unwrap_or(false));
         write_status(&folder, json!({ "state": if joined.is_empty() { "removed" } else if all_down { "off" } else if paused { "paused" } else { "on" }, "joins": cis, "room": room_now(&vms), "running": jobs,
+            "xcodes": if os() == "macos" { xcodes::status(&folder, &joined.iter().map(|k| (k.runner.clone(), k.plane.clone(), wanted.get(&k.host).cloned().unwrap_or_default())).collect::<Vec<_>>()) } else { Value::Null },
             "makes": makes(&vms), "image": making(&vms.disk, &vms.disk_said), "macos_image": if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null }, "x64_image": if give.x64_jobs { making(&vms.x64, &vms.x64_said) } else { Value::Null } }));
         std::thread::sleep(every(ASK_S));
     };
@@ -1485,6 +1511,7 @@ fn run(args: &Args) -> Result<()> {
             Ok(())
         }
         Some("images") => by_hand::run(args),
+        Some("xcodes") => xcodes::run(args),
         Some("service") => service(args),
         Some("delete") => delete(args),
         // (A job's cache node alone, for its tests: its address, then serving till ended.)

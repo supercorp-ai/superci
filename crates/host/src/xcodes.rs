@@ -3,6 +3,7 @@
 //! Store puts a new one in the old one's place. Named by version as GitHub names its own ("26.3", "27.4_beta_2").
 //! Nothing here is asked of Apple.
 use crate::faults::Step;
+use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -60,10 +61,12 @@ pub fn here(folder: &Path) -> Vec<App> {
     all
 }
 
-/// Their versions, looked up anew every half a minute at most.
+static KNOWN: std::sync::Mutex<Option<(Instant, Vec<String>)>> = std::sync::Mutex::new(None);
+
+/// Their versions, looked up anew every half a minute at most, and at once where one was put there by `xcodes add`.
 pub fn versions(folder: &Path) -> Vec<String> {
-    static KNOWN: std::sync::Mutex<Option<(Instant, Vec<String>)>> = std::sync::Mutex::new(None);
     let mut known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if folder.join(CHANGED).exists() { *known = None }
     if let Some((at, v)) = known.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(30)) { let _ = at; return v.clone() }
     let v: Vec<String> = here(folder).into_iter().map(|a| a.version).collect();
     *known = Some((Instant::now(), v.clone()));
@@ -81,8 +84,7 @@ pub fn kept(folder: &Path, version: &str) -> Result<PathBuf, String> {
     let app = here(folder).into_iter().find(|a| a.version == version).ok_or_else(|| missing(version, &here(folder).into_iter().map(|a| a.version).collect::<Vec<_>>()))?;
     let to = copies(folder).join(format!("Xcode_{version}.app"));
     if app.at == to { return Ok(to) }
-    let signed = std::process::Command::new("/usr/bin/codesign").arg("--verify").arg(format!("-R={APPLES}")).arg(&app.at).output().map_err(|e| format!("codesign: {e}"))?;
-    if !signed.status.success() { return Err(format!("{} is not as Apple signed it ({}): install it again", app.at.display(), String::from_utf8_lossy(&signed.stderr).trim().lines().next().unwrap_or("no word from codesign"))) }
+    signed(&app.at)?;
     let part = copies(folder).join(format!("{version}.copy"));
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(copies(folder)).step().map_err(|e| e.to_string())?;
@@ -91,6 +93,140 @@ pub fn kept(folder: &Path, version: &str) -> Result<PathBuf, String> {
     // (Another image's making may have put one there meanwhile: the same.)
     if std::fs::rename(&part, &to).is_err() { let _ = std::fs::remove_dir_all(&part); }
     Ok(to)
+}
+
+/// In this computer's folder: that its Xcodes, or those it does without, were changed by hand just now.
+pub const CHANGED: &str = "xcodes-changed";
+/// Those this Mac is to do without (`xcodes skip`), a version a line.
+const SKIPPED: &str = "xcodes-skipped";
+
+/// The page of one: how to get it.
+fn page(version: &str) -> String { superci_core::xcodes::page(version) }
+
+fn skipped(folder: &Path) -> Vec<String> { std::fs::read_to_string(folder.join(SKIPPED)).unwrap_or_default().lines().map(str::to_string).filter(|v| superci_core::xcodes::valid(v)).collect() }
+
+/// The Xcodes of this Mac for its app and `xcodes list`: those it has, and those it lacks that jobs wait for (`wanted`:
+/// each CI's runner here, its control plane, and what that said), without the ones it is to do without.
+pub fn status(folder: &Path, wanted: &[(String, String, Value)]) -> Value {
+    let skipped = skipped(folder);
+    let lacks: Vec<Value> = wanted.iter().flat_map(|(runner, plane, w)| w.as_array().into_iter().flatten().map(move |x| (runner, plane, x)))
+        .filter(|(_, _, x)| !skipped.iter().any(|s| x["version"] == s.as_str()))
+        .map(|(runner, plane, x)| { let mut x = x.clone(); (x["runner"], x["plane"]) = (json!(runner), json!(plane)); x }).collect();
+    json!({ "here": here(folder).iter().map(|a| json!({ "version": a.version, "at": a.at })).collect::<Vec<_>>(), "wanted": lacks, "skipped": skipped })
+}
+
+/// `superci-host xcodes …`.
+pub fn run(args: &crate::Args) -> crate::Result<()> {
+    use crate::Fail;
+    let folder = crate::folder(args).ok_or_else(|| Fail::Failed("Say the folder: --folder=…".into()))?;
+    let word = |n: usize| args.words.get(n).map(String::as_str);
+    let usage = || Fail::Usage("xcodes list | add FILE | skip VERSION | unskip VERSION".into());
+    if crate::os() != "macos" { return Err(Fail::Failed("Xcodes are for Macs: this computer runs no macOS jobs.".into())) }
+    match (word(1), word(2)) {
+        (Some("list"), None) => { list(&folder); Ok(()) }
+        (Some("add"), Some(file)) => {
+            let v = add(&folder, &applications(), Path::new(file), &mut |s| println!("{s}")).map_err(Fail::Failed)?;
+            println!("Xcode {v} is in Applications. This Mac takes the jobs that need it from now on.");
+            Ok(())
+        }
+        (Some(w @ ("skip" | "unskip")), Some(v)) if superci_core::xcodes::valid(v) => {
+            let mut all = skipped(&folder);
+            all.retain(|s| s != v);
+            if w == "skip" { all.push(v.to_string()) }
+            std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(folder.join(SKIPPED), all.iter().map(|v| format!("{v}\n")).collect::<String>())).and_then(|()| std::fs::write(folder.join(CHANGED), "")).map_err(|e| Fail::Failed(format!("{}: {e}", folder.display())))?;
+            println!("{}", if w == "skip" { format!("This Mac does without Xcode {v}: it is asked for here no more. Its jobs go to a Mac that has it.") } else { format!("Xcode {v} is asked for on this Mac again, where jobs need it.") });
+            Ok(())
+        }
+        _ => Err(usage()),
+    }
+}
+
+fn list(folder: &Path) {
+    let there = here(folder);
+    if there.is_empty() { println!("No Xcode in Applications. macOS jobs run without one; those that need one go elsewhere, or wait.") }
+    for a in &there { println!("{:<12} {}", a.version, a.at.display()) }
+    let status: Value = std::fs::read(folder.join("status.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    // (As its service heard it a minute ago at most.)
+    for w in status["xcodes"]["wanted"].as_array().into_iter().flatten() {
+        let Some(v) = w["version"].as_str().filter(|v| superci_core::xcodes::valid(v) && !there.iter().any(|a| a.version == *v)) else { continue };
+        println!("{v:<12} missing: {}. Get it: {}", held_up(w), page(v));
+    }
+}
+
+/// What a missing Xcode holds up, in words: "2 jobs wait, 3 stopped, 8 ran elsewhere this week".
+fn held_up(w: &Value) -> String {
+    let n = |k: &str| w[k].as_array().map_or(0, Vec::len) as u64;
+    let jobs = |n: u64| format!("{n} job{}", if n == 1 { "" } else { "s" });
+    let all: Vec<String> = [(n("waiting"), "waiting"), (n("stopped"), "stopped"), (w["went_week"].as_u64().unwrap_or(0), "ran elsewhere this week")].into_iter().filter(|(n, _)| *n > 0).map(|(n, what)| format!("{} {what}", jobs(n))).collect();
+    if all.is_empty() { "asked for".into() } else { all.join(", ") }
+}
+
+/// The number of an Xcode a file of Apple's says it is: "Xcode_27.4_beta_2.xip" → "27.4_beta_2". (Its app is called
+/// Xcode.app or Xcode-beta.app, whichever it is.)
+fn named(file: &Path) -> String { file.file_stem().map(|n| n.to_string_lossy().trim_start_matches("Xcode_").to_string()).unwrap_or_default() }
+
+/// The major and minor numbers of a version, to compare.
+fn numbers(v: &str) -> Vec<u32> { v.split('.').map(|p| p.parse().unwrap_or(0)).collect() }
+
+/// Puts an Xcode where jobs' images find it: from the file Apple gives (unpacked by the system's own `xip`, which
+/// refuses one that is not as Apple signed it) or an app; Apple's signature on the app itself checked. `say`: how far it is.
+fn add(folder: &Path, apps: &Path, file: &Path, say: &mut dyn FnMut(&str)) -> Result<String, String> {
+    let file = file.canonicalize().map_err(|_| format!("{} is not there", file.display()))?;
+    let kind = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if kind == "xip" && file.is_file() { }
+    else if kind == "app" && file.is_dir() { }
+    else { return Err(format!("{} is no Xcode: it is the file from Apple, such as Xcode_26.3.xip, or an Xcode.app", file.display())) }
+    let work = copies(folder).join(format!("adding-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&work);
+    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let done = (|| {
+        let app = if kind == "xip" {
+            // (An Xcode is some four times its file, unpacked beside it.)
+            let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+            let needs = (size * 5) >> 30;
+            if let Some(free) = crate::free_gb(&work).filter(|f| *f < needs) { return Err(format!("this Mac has {free} GB free, and unpacking it takes {needs}. Make room first")) }
+            say("Checking that it is Apple's, and unpacking it. This takes some minutes…");
+            let out = std::process::Command::new("/usr/bin/xip").arg("--expand").arg(&file).current_dir(&work).stdin(std::process::Stdio::null()).output().map_err(|e| format!("xip: {e}"))?;
+            if !out.status.success() { return Err(format!("{} could not be unpacked: {}. Download it again", file.display(), String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("no word from xip").trim_start_matches("xip: error: ").trim_end_matches('.'))) }
+            self::apps(&work).into_iter().next().ok_or_else(|| format!("{} holds no Xcode", file.display()))?
+        } else { file.clone() };
+        // (A beta's number is in no file of it: the name says it.)
+        let v = version(&app).map(|v| match v.split_once("_beta") { Some((n, _)) if kind == "xip" && named(&file).starts_with(&format!("{n}_beta")) => named(&file).to_ascii_lowercase(), _ => v }).ok_or_else(|| format!("{} is not a whole Xcode", app.display()))?;
+        if !superci_core::xcodes::valid(&v) { return Err(format!("{} is not a whole Xcode", app.display())) }
+        if here(folder).iter().any(|a| a.version == v) { return Err(format!("Xcode {v} is on this Mac already")) }
+        // (A Mac makes images on no macOS newer than its own.)
+        if let (Some(min), Some(own)) = (said(&app.join("Contents/Info.plist"), "LSMinimumSystemVersion"), own_macos()) {
+            if numbers(&min) > numbers(&own) { return Err(format!("Xcode {v} needs macOS {min} or newer, and this Mac has {own}. Update it first")) }
+        }
+        say("Checking Apple's signature on the app…");
+        signed(&app)?;
+        say("Putting it in Applications…");
+        let to = apps.join(format!("Xcode_{v}.app"));
+        if to.exists() { return Err(format!("{} is there already, and is no whole Xcode {v}: move it away first", to.display())) }
+        if kind == "xip" { std::fs::rename(&app, &to).map_err(|e| format!("{}: {e}", to.display()))? }
+        else {
+            let copied = std::process::Command::new("/bin/cp").args(["-c", "-R", "-p"]).arg(&app).arg(&to).output().map_err(|e| format!("cp: {e}"))?;
+            if !copied.status.success() { let _ = std::fs::remove_dir_all(&to); return Err(format!("{}: {}", to.display(), String::from_utf8_lossy(&copied.stderr).trim().lines().next().unwrap_or("not copied"))) }
+        }
+        Ok(v)
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    if let Ok(v) = &done {
+        let left: Vec<String> = skipped(folder).into_iter().filter(|s| s != v).collect();
+        let _ = std::fs::write(folder.join(SKIPPED), left.iter().map(|v| format!("{v}\n")).collect::<String>());
+        let _ = std::fs::write(folder.join(CHANGED), "");
+    }
+    done
+}
+
+/// This Mac's own macOS.
+fn own_macos() -> Option<String> { said(Path::new("/System/Library/CoreServices/SystemVersion.plist"), "ProductVersion") }
+
+/// That an app is Apple's Xcode, as Apple signed it.
+fn signed(app: &Path) -> Result<(), String> {
+    let signed = std::process::Command::new("/usr/bin/codesign").arg("--verify").arg(format!("-R={APPLES}")).arg(app).output().map_err(|e| format!("codesign: {e}"))?;
+    if signed.status.success() { return Ok(()) }
+    Err(format!("{} is not as Apple signed it ({}): install it again", app.display(), String::from_utf8_lossy(&signed.stderr).trim().lines().next().unwrap_or("no word from codesign")))
 }
 
 /// Takes away the copies no image here was made with (`used`), once they are a day old.
@@ -147,5 +283,51 @@ mod tests {
         std::fs::remove_file(top.join("Xcode.app/Contents/Developer/usr/bin/xcodebuild")).unwrap();
         assert_eq!(super::version(&top.join("Xcode.app")), None);
         std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn what_is_no_xcode_of_apples_is_not_put_there_and_says_why() {
+        let top = std::env::temp_dir().join(format!("superci-xcodes-add-{}", std::process::id()));
+        let (folder, apps) = (top.join("host"), top.join("Applications"));
+        for d in [&folder, &apps, &top.join("in")] { std::fs::create_dir_all(d).unwrap() }
+        let add = |file: &Path| { let mut said = vec![]; let r = super::add(&folder, &apps, file, &mut |s| said.push(s.to_string())); (r.unwrap_err(), said.len()) };
+        assert!(add(&top.join("in/none.xip")).0.ends_with("in/none.xip is not there"));
+        std::fs::write(top.join("in/notes.txt"), "x").unwrap();
+        assert!(add(&top.join("in/notes.txt")).0.contains("is no Xcode: it is the file from Apple, such as Xcode_26.3.xip"));
+        std::fs::create_dir_all(top.join("in/Empty.app")).unwrap();
+        assert!(add(&top.join("in/Empty.app")).0.ends_with("is not a whole Xcode"));
+        // One whose macOS this Mac has not yet, and one that Apple did not sign.
+        app(&top.join("in/Xcode-new.app"), "99.1", "GM");
+        std::fs::write(top.join("in/Xcode-new.app/Contents/Info.plist"), "<plist><dict><key>LSMinimumSystemVersion</key>\n<string>99.0</string></dict></plist>").unwrap();
+        if cfg!(target_os = "macos") {
+            assert!(add(&top.join("in/Xcode-new.app")).0.starts_with("Xcode 99.1 needs macOS 99.0 or newer, and this Mac has "));
+            app(&top.join("in/Xcode.app"), "98.1", "GM");
+            assert!(add(&top.join("in/Xcode.app")).0.contains("is not as Apple signed it"));
+            std::fs::write(top.join("in/Xcode_26.3.xip"), "not an archive").unwrap();
+            let (why, said) = add(&top.join("in/Xcode_26.3.xip"));
+            assert!(why.contains("Xcode_26.3.xip could not be unpacked: ") && why.ends_with(". Download it again") && said == 1, "{why}");
+        }
+        // Nothing left behind of any of them, and nothing said to have changed.
+        assert_eq!((std::fs::read_dir(&apps).unwrap().count(), std::fs::read_dir(folder.join("xcodes")).unwrap().count(), folder.join(CHANGED).exists()), (0, 0, false));
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn a_betas_file_says_its_number_and_versions_compare_by_their_numbers() {
+        assert_eq!([named(Path::new("/d/Xcode_27.4_beta_2.xip")), named(Path::new("Xcode_26.3.xip"))], ["27.4_beta_2", "26.3"]);
+        assert!(numbers("27.2.1") > numbers("27.2") && numbers("26.6") < numbers("27.0") && numbers("26.10") > numbers("26.9"));
+    }
+
+    #[test]
+    fn what_a_mac_lacks_is_said_with_what_it_holds_up_but_for_what_it_does_without() {
+        let folder = std::env::temp_dir().join(format!("superci-xcodes-status-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let wanted = json!([{ "version": "26.3", "waiting": [{}, {}], "stopped": [{}], "went_week": 8 }, { "version": "26.1", "waiting": [], "stopped": [], "went_week": 1 }]);
+        assert_eq!(wanted.as_array().unwrap().iter().map(held_up).collect::<Vec<_>>(), ["2 jobs waiting, 1 job stopped, 8 jobs ran elsewhere this week", "1 job ran elsewhere this week"]);
+        let of = || status(&folder, &[("macs".into(), "https://plane".into(), wanted.clone()), ("other".into(), "https://else".into(), Value::Null)]);
+        assert_eq!((of()["wanted"].as_array().unwrap().len(), of()["wanted"][0]["runner"].as_str(), of()["wanted"][0]["plane"].as_str()), (2, Some("macs"), Some("https://plane")));
+        std::fs::write(folder.join(SKIPPED), "26.3\n../x\n").unwrap();
+        assert_eq!((of()["wanted"][0]["version"].as_str(), of()["wanted"].as_array().unwrap().len(), &of()["skipped"]), (Some("26.1"), 1, &json!(["26.3"])));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

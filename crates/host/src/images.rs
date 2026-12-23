@@ -150,12 +150,15 @@ pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
     let word = text("word");
     let me = take::me(Some(text("runner")).filter(|v| !v.is_empty()).unwrap_or(superci_core::route::RUNNER_VERSION), if macos { "macos" } else { "linux" }, arch);
     let (began, most) = (Instant::now(), Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60));
-    let say = |title: &str, state: &str, p: &Progress| write(&dir.join("image.json"), &json!({ "title": title, "state": state, "image": word, "progress": p }));
+    // (`log`: the file its making writes to.)
+    let log = std::cell::RefCell::new(None::<PathBuf>);
+    let say = |title: &str, state: &str, p: &Progress| write(&dir.join("image.json"), &json!({ "title": title, "state": state, "image": word, "progress": p, "log": *log.borrow() }));
     let begun = take::begin(text("jit"), &me, Some(text("check")), word, &|| began.elapsed() > most, &mut |facts| {
         println!("Job {} of {} is taken{}.", facts.name, facts.repo, if word.is_empty() { String::new() } else { format!("; its image is {word}") });
         say(&facts.name, "reading", &Progress::default());
     })?;
-    let take::Begun { taken, keep, recipe } = match begun { Ok(b) => b, Err(why) => return Ok(Err(why)) };
+    let stopped = |title: &str, p: &Progress, why: &str, xcode: Option<&str>| write(&dir.join("image.json"), &json!({ "title": title, "state": "stopped", "image": word, "progress": p, "log": *log.borrow(), "why": why, "xcode": xcode }));
+    let take::Begun { taken, keep, recipe } = match begun { Ok(b) => b, Err(why) => { if !word.is_empty() { stopped("", &Progress::default(), &why, None) } return Ok(Err(why)) } };
     let facts = taken.facts();
     let say = |state: &str, p: &Progress| say(&facts.name, state, p);
     let store = PathBuf::from(text("store"));
@@ -175,6 +178,7 @@ pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
     let found = match recipe.filter(|_| plain.as_ref().is_none_or(|p| p != word)) {
         None => here.base(plain.as_deref()).map(Some),
         Some(recipe) => here.recipe(recipe, word).and_then(|recipe| here.made(&recipe, &mut |p, made| {
+            *log.borrow_mut() = Some(made.join("log.txt"));
             say("making", p);
             if p.of > 0 && output.borrow().as_ref().is_none_or(|(of, _)| of != made) {
                 follow();
@@ -190,11 +194,19 @@ pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
         Ok(Some(there)) => there,
         // (It goes on being made, for the next.)
         Ok(None) => return Ok(Err(take::cancelled(&taken, &keep, word))),
-        Err(s) => return Ok(Err(take::over(&taken, &keep, s))),
+        Err(s) => {
+            stopped(&facts.name, &last.borrow(), &s.why, s.xcode.as_deref());
+            return Ok(Err(take::over(&taken, &keep, s)))
+        }
     };
     say("running", &last.borrow());
     if !word.is_empty() { println!("{word} is there."); keep.say(&format!("{word} is there.\n")) }
     Ok(Ok(Ready { taken, keep, image, _held: held, code: Default::default(), why: Default::default() }))
+}
+
+/// Why it cannot be made here: this Mac has not that Xcode.
+fn lacks(recipe: &superci_core::listener::Recipe, version: &str, has: &[String]) -> superci_core::listener::Stop {
+    superci_core::listener::Stop { xcode: Some(version.to_string()), ..recipe.stop(&crate::xcodes::missing(version, has)) }
 }
 
 /// Where an image is made and found on this computer, and for whom.
@@ -244,11 +256,11 @@ impl Here<'_> {
                 let said = self.xcodes[recipe.base.version].as_str().filter(|_| matches!(wants, Xcode::Newest(_))).filter(|x| has.iter().any(|h| h == x)).map(str::to_string);
                 match said.or_else(|| superci_core::ours::xcode(&recipe.base, &has)) {
                     Some(x) => recipe.whole(Some(&x)),
-                    None => return Err(recipe.stop(&crate::xcodes::missing(&match wants { Xcode::Exact(v) => v.clone(), _ => recipe.base.version.to_string() }, &has))),
+                    None => return Err(lacks(&recipe, match wants { Xcode::Exact(v) => v, _ => recipe.base.version }, &has)),
                 }
             }
         };
-        if let Some(x) = recipe.xcodes().into_iter().find(|x| macos && !has.contains(x)) { return Err(recipe.stop(&crate::xcodes::missing(&x, &has))) }
+        if let Some(x) = recipe.xcodes().into_iter().find(|x| macos && !has.contains(x)) { return Err(lacks(&recipe, &x, &has)) }
         if recipe.parts.is_empty() { return Err(Stop::new(format!("{word} is no image of one's own"))) }
         Ok(recipe)
     }
@@ -382,6 +394,26 @@ fn gitlab_runner(tools: &Path, os: &str, arch: &str) -> Result<Box<dyn std::io::
 /// What becomes of a job's image here, for the computer's own app: its name, whether it is read, made or there
 /// (`reading`, `making`, `running`), and the line it is at. None: a job without one.
 pub fn state(dir: &Path) -> Option<Value> { read(&dir.join("image.json")) }
+
+/// The most of what a making wrote that the control plane is told: its end (as on a cloud's machine: `superci-job`).
+const TOLD: u64 = 6_000;
+
+/// The same as the control plane keeps it for the job's own page (`name`: the job's runner), once there is something to
+/// say: an image being made, one just made, or why there is none.
+pub fn told_of(dir: &Path, name: &str) -> Option<Value> {
+    use std::io::{Read, Seek};
+    let s = state(dir)?;
+    let (p, stopped) = (&s["progress"], s["state"] == "stopped");
+    if !stopped && p["image"].as_str().unwrap_or_default().is_empty() { return None }
+    let mut log = vec![];
+    if let Some(mut f) = s["log"].as_str().and_then(|p| std::fs::File::open(p).ok()) {
+        let long = f.metadata().map(|m| m.len()).unwrap_or(0);
+        let _ = f.seek(std::io::SeekFrom::Start(long.saturating_sub(TOLD))).and_then(|_| f.read_to_end(&mut log));
+    }
+    let mut log = String::from_utf8_lossy(&log).into_owned();
+    if let Some(why) = s["why"].as_str() { log.push_str(why); log.push('\n') }
+    Some(json!({ "name": name, "image": p["image"].as_str().filter(|i| !i.is_empty()).or(s["image"].as_str()), "line": p["line"], "of": p["of"], "said": p["said"], "log": log, "over": stopped || s["state"] == "running", "xcode": s["xcode"] }))
+}
 
 /// A job's script told where its VM asks: first thing, in the variable the control plane's script goes by.
 pub fn told(script: &str, word: &str) -> String {
