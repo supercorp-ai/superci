@@ -3140,7 +3140,7 @@ impl Dashboard {
     fn handle(&mut self, req: &Req) -> Result<Response> {
         const ADDS: [&str; 7] = ["/aws/connect", "/runners/aws", "/runners/aws-own", "/runners/cloudflare", "/runners/key", "/runners/modal", "/runners/modal-own"];
         let adds = req.method == "POST" && ADDS.contains(&req.path.as_str());
-        let before = self.plane().ok().filter(|_| adds).and_then(|p| Some((cloudflare::status_light(p.url(), &self.status_key)?, p)));
+        let before = self.plane().ok().filter(|_| adds).and_then(|p| cloudflare::status_light(p.url(), &self.status_key).map(|s| (s, p)));
         let answer = self.handled(req)?;
         if let Some((before, plane)) = before.filter(|_| answer.status == 303) { self.back_in_order(&plane, &before)? }
         Ok(answer)
