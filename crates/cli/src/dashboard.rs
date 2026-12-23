@@ -6875,8 +6875,8 @@ jobs:
             let signed = match modal_runs_in(from) { Some(w) => self.modal_for(&w).is_some(), None => self.modal.is_some() };
             plan.push(if signed { Carry::Comes("modal") } else { Carry::NeedsSignIn("modal") })
         }
-        // (Their keys go along, but not where everyone in a workspace could read them: see `keys_view::keys_refused`.)
-        for s in from.sandboxes() { plan.push(if matches!(to.plane, Plane::Modal { .. }) { Carry::Cannot(s.word(), "a Modal control plane takes no API keys") } else { Carry::Comes(s.word()) }) }
+        // (Their keys go along: the control plane moved from hands them over.)
+        plan.extend(from.sandboxes().into_iter().map(|s| Carry::Comes(s.word())));
         if from.aws {
             let account = st["aws"]["account_id"].as_str().unwrap_or_default().to_string();
             plan.push(match &to.plane {
@@ -7258,7 +7258,10 @@ jobs:
         let mut needs = vec![];
         for c in &plan {
             match c {
-                Carry::Comes(p) => rows.push(row(&format!("{} runners", cloud_name(p)), "Reconnected to the new control plane, their queues kept", ok("Compatible"))),
+                Carry::Comes(p) => {
+                    let read_by = Sandboxes::of(p).and_then(|_| keys_view::read_by(&to.plane)).map(|who| format!(". {who} can read its key")).unwrap_or_default();
+                    rows.push(row(&format!("{} runners", cloud_name(p)), &format!("Reconnected to the new control plane, their queues kept{read_by}"), ok("Compatible")))
+                }
                 Carry::NeedsSignIn(p) => { needs.push(*p); rows.push(row(&format!("{} runners", cloud_name(p)), &format!("Sign in with {} to bring them along", provider_name(p)), connect_action(p))) }
                 Carry::Cannot(p, why) => rows.push(row(&format!("{} runners", cloud_name(p)), why, format!(r#"<span class="mv-warn">{}Stays behind</span>"#, superci_core::icons::icon("WarningCircle", true)))),
             }
@@ -7692,6 +7695,7 @@ const PROVIDER_NAMES: [(&str, &str); 10] = [
 
 /// A name from a table of (id, name), or the id itself when the table has none for it.
 mod keys_view;
+pub(crate) use keys_view::read_by as key_read_by;
 mod runs_view;
 mod usage_view;
 mod search_view;
@@ -10817,7 +10821,7 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
     for stale in cloudflare::status(to.url(), key).unwrap_or_default()["gitlabs"].as_array().into_iter().flatten().filter_map(|g| g["id"].as_str()).filter(|id| !id.is_empty() && !gitlabs.iter().any(|g| g == id)) {
         w.drop(to, &format!("GITLAB_{}", safe_id(stale)))?;
     }
-    // The keys of sandbox providers that come along (never onto a Modal control plane: `carry_plan`).
+    // The keys of sandbox providers that come along.
     for s in plan.iter().filter_map(|c| match c { Carry::Comes(word) => Sandboxes::of(word), _ => None }) {
         if let Some(k) = out["sandbox_keys"][s.secret()].as_str() { w.put(to, &s.secret(), k)? }
     }
@@ -15112,19 +15116,26 @@ mod rest_tests {
     }
 
     /// Repositories: a GitLab whose token GitLab refuses, and one whose token was not looked at, each said on its card;
-    /// A control plane in Modal takes no provider's key, and says why; a move there leaves them behind, one elsewhere
-    /// carries them.
+    /// A control plane in Modal takes a provider's key as one elsewhere does, and says who else reads it there; a move
+    /// carries them, and says it too.
     #[test]
-    fn a_modal_control_plane_takes_no_providers_key() {
+    fn a_modal_control_plane_takes_a_providers_key_and_says_who_reads_it() {
         let mut d = Dashboard::new();
         let mut page = |v: &PlaneView| { d.provider_shown = "e2b".into(); plain(&d.provider_page(Some(v))) };
         let of = |plane: Plane, keys: serde_json::Value| seen_as(plane, serde_json::json!({ "sandboxes": keys }));
         let modal = of(modal_plane("p1", NOWHERE), serde_json::json!([]));
-        assert!(page(&modal).contains("Not on a Modal control plane") && page(&modal).contains("can read what a control plane there keeps"), "{}", page(&modal));
-        assert!(page(&of(cf_plane("p2", NOWHERE), serde_json::json!([]))).contains("Paste the key"));
+        let who = "never given to a job. Everyone in your Modal workspace can read it.";
+        assert!(page(&modal).contains("Paste the key") && page(&modal).contains(who), "{}", page(&modal));
+        let elsewhere = page(&of(cf_plane("p2", NOWHERE), serde_json::json!([])));
+        assert!(elsewhere.contains("Paste the key") && !elsewhere.contains(who), "{elsewhere}");
         let from = of(aws_plane("p0", NOWHERE), serde_json::json!(["e2b", "nothing-known"]));
-        assert_eq!(d.carry_plan(&from, &modal), vec![Carry::Cannot("e2b", "a Modal control plane takes no API keys")]);
-        assert_eq!(d.carry_plan(&from, &of(cf_plane("p2", NOWHERE), serde_json::json!([]))), vec![Carry::Comes("e2b")]);
+        for to in [modal, of(cf_plane("p2", NOWHERE), serde_json::json!([]))] {
+            assert_eq!(d.carry_plan(&from, &to), vec![Carry::Comes("e2b")]);
+            *lock(move_to()) = to.plane.plane_id().to_string();
+            let modal = matches!(to.plane, Plane::Modal { .. });
+            let said = plain(&d.move_page(&[from.clone(), to]));
+            assert_eq!(said.contains("their queues kept. Everyone in your Modal workspace can read its key"), modal, "{said}");
+        }
     }
 
     /// GitHub just connected, on its way.

@@ -28,7 +28,7 @@ On Modal, a job can start from an image of your own with its tools in it already
 
 Modal Functions are a row of their own in the order, as AWS's spot and on-demand are: preemptible, at a third of a sandbox's price, and taken out until you put them in: `superci runners order modal-functions modal`. Modal may preempt a Function; SuperCI then runs its job again by itself further down the order once its run has finished, and `superci status` counts the preemptions of the month.
 
-Daytona, E2B, Freestyle and Blaxel run jobs in sandboxes of theirs, with an API key of yours kept in your control plane (in AWS or Cloudflare): connect one under Providers, or `SUPERCI_FREESTYLE_KEY=… superci runners create freestyle`.
+Daytona, E2B, Freestyle and Blaxel run jobs in sandboxes of theirs, with an API key of yours kept in your control plane: connect one under Providers, or `SUPERCI_FREESTYLE_KEY=… superci runners create freestyle`.
 
 One CI can run jobs in several AWS accounts, Cloudflare accounts or Modal workspaces, each its own runner with its own limits and spend: `superci login modal --add`, then `superci runners create modal --account=WORKSPACE`. Workflows do not change: `provider=modal` means every Modal runner, in the order's order.
 

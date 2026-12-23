@@ -420,7 +420,7 @@ fn the_first_modal_workspaces_ended_sign_in_leaves_a_control_plane_in_the_second
     let md = superci_testkit::serve_as("mdplane00002", move |c| { c.read_settings(&aws.modal_plane_settings_in("acme-two")); c.own_cloud = "modal".into(); });
     served.aws.workers.lock().unwrap().insert("acme-two--superci-plane-mdplane00002.modal.run".into(), md.url.clone());
     let run = |args: &[&str]| {
-        let o = common::command(&home).args(args).env("SUPERCI_NEW_PLANE_ID", "mdplane00002").env("SUPERCI_PAUSE_MS", "1").output().unwrap();
+        let o = common::command(&home).args(args).env("SUPERCI_NEW_PLANE_ID", "mdplane00002").env("SUPERCI_PAUSE_MS", "1").env("SUPERCI_FREESTYLE_KEY", superci_testkit::sandboxes::KEY).output().unwrap();
         (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
     };
     let replay = |name: &str| served.aws.replaying_for("modal:ak-acme-two", &std::fs::read_to_string(format!("{}/fixtures/move/{name}.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap().replace("acmeorg--", "acme-two--"), &[]);
@@ -437,6 +437,13 @@ fn the_first_modal_workspaces_ended_sign_in_leaves_a_control_plane_in_the_second
     assert!(ok, "updated with acme-two's sign-in: {said}");
     let (ok, said) = run(&["planes", "list"]);
     assert!(ok && said.contains("mdplane00002") && said.contains("Modal no longer accepts SuperCI's sign-in to the workspace acmeorg"), "{said}");
+    // It keeps a sandbox provider's key as one elsewhere does, saying who reads it there, and forgets it.
+    let key = || served.aws.modal_plane_settings_in("acme-two").into_iter().find(|(k, _)| k == "SANDBOX_KEY_FREESTYLE").map(|(_, v)| v);
+    let (ok, said) = run(&["runners", "create", "freestyle"]);
+    assert!(ok && said.contains("freestyle runs jobs now. Everyone in your Modal workspace can read its key.") && !said.contains(superci_testkit::sandboxes::KEY), "{said}");
+    assert_eq!(key().as_deref(), Some(superci_testkit::sandboxes::KEY));
+    let (ok, said) = run(&["runners", "delete", "freestyle", "--confirm"]);
+    assert!(ok && key().is_none(), "{said}");
     replay("11-delete-md");
     let (ok, said) = run(&["planes", "delete", "mdplane00002", "--confirm"]);
     assert!(ok && said.contains("Deleted Modal · acme-two"), "{said}");

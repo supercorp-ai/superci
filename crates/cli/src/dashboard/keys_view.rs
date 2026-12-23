@@ -19,15 +19,16 @@ pub(super) fn machines_said(s: Sandboxes) -> String { format!("With your API key
 
 /// Why this control plane takes no provider's key, with its one step; None: it does.
 pub(super) fn keys_refused(v: &PlaneView) -> Option<(&'static str, &'static str, &'static str)> {
-    if matches!(v.plane, Plane::Modal { .. }) {
-        // (Its settings are a Dict in the workspace: every member reads it.)
-        return Some(("Not on a Modal control plane", "Everyone in your Modal workspace can read what a control plane there keeps, so it takes no API keys. One in AWS or Cloudflare does.", r#"<a class="button secondary sm" href="/?p=planes">Control plane</a>"#))
-    }
     (!v.takes_keys()).then_some(("Update the control plane first", "Keeping a provider's API key needs a newer control plane.", r#"<a class="button primary sm" href="/?p=planes">Control plane</a>"#))
 }
 
+/// Who else can read a key kept in this control plane, where its cloud has no place for secrets alone: a Modal one's
+/// settings are a Dict in its workspace, the GitHub App's key among them, and every member reads it.
+pub(crate) fn read_by(plane: &Plane) -> Option<&'static str> { matches!(plane, Plane::Modal { .. }).then_some("Everyone in your Modal workspace") }
+
 /// The form a key is given in: made there, pasted here (Daytona's with the address shown beside it: `at`, or the usual).
-fn key_form(s: Sandboxes, again: bool, at_api: Option<&str>) -> String {
+fn key_form(plane: &Plane, s: Sandboxes, again: bool, at_api: Option<&str>) -> String {
+    let read_by = read_by(plane).map(|who| format!(" {who} can read it.")).unwrap_or_default();
     let (at, picks) = makes_keys(s);
     let name = s.name();
     let more = if s == Sandboxes::E2b && !again { " The first time makes its templates there: about two minutes." } else { "" };
@@ -35,7 +36,7 @@ fn key_form(s: Sandboxes, again: bool, at_api: Option<&str>) -> String {
 <div class="set-row"><span><strong>API address</strong><small>Daytona shows it with the key. Usually this one.</small></span><span class="pick-end"><input type="text" inputmode="url" style="width:260px" name="address" required value="{}" autocomplete="off" spellcheck="false" aria-label="Daytona API address"></span></div>"#, esc(at_api.unwrap_or(DAYTONA_API))) } else { String::new() };
     format!(r#"<form method="post" action="/runners/key" class="key-steps"><input type="hidden" name="provider" value="{}">
 <div class="set-row"><span><strong>Make an API key</strong><small>Best in an account for SuperCI alone: a key reaches everything in its account.{picks}</small></span><span class="pick-end"><a class="button secondary sm" href="{at}" target="_blank" rel="noopener">Open {name}</a></span></div>{address}
-<div class="set-row"><span><strong>Paste the key</strong><small>Kept in your control plane's secrets. Never shown again, never given to a job.{more}</small></span><span class="pick-end"><input type="password" name="token" required placeholder="{name} API key" autocomplete="off" spellcheck="false" aria-label="{name} API key"><button class="button primary sm">{}</button></span></div></form>"#,
+<div class="set-row"><span><strong>Paste the key</strong><small>Kept in your control plane's secrets. Never shown again, never given to a job.{read_by}{more}</small></span><span class="pick-end"><input type="password" name="token" required placeholder="{name} API key" autocomplete="off" spellcheck="false" aria-label="{name} API key"><button class="button primary sm">{}</button></span></div></form>"#,
         s.word(), if again { "Replace" } else { "Connect" })
 }
 
@@ -43,7 +44,7 @@ fn key_form(s: Sandboxes, again: bool, at_api: Option<&str>) -> String {
 pub(super) fn connect_page(v: &PlaneView, s: Sandboxes, back: &str) -> String {
     let body = match keys_refused(v) {
         Some((title, why, step)) => format!(r#"<div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("lock"), title, why, step)),
-        None => format!(r#"<section class="prov-acct"><div class="set-rows">{}</div></section>"#, key_form(s, false, None)),
+        None => format!(r#"<section class="prov-acct"><div class="set-rows">{}</div></section>"#, key_form(&v.plane, s, false, None)),
     };
     format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1></div><p class="note" style="margin-bottom:22px">A fresh sandbox for every job, up to {} CPU and {} GB{}. Ubuntu 24.04, with fewer tools on it than GitHub's runners have.</p>{body}"#,
         logo(s.word(), 28), esc(s.name()), s.capacity_on(None).max_cpu, s.capacity_on(None).max_ram_gb, match s { Sandboxes::Freestyle => " (32 and 64 on its Pro plan)", Sandboxes::Blaxel => " (4 and 8 from its Tier 1)", _ => "" })
@@ -51,7 +52,7 @@ pub(super) fn connect_page(v: &PlaneView, s: Sandboxes, back: &str) -> String {
 
 /// A connected one's key, a line opened in place: replaced, never shown.
 pub(super) fn key_setting(v: &PlaneView, s: Sandboxes) -> String {
-    format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>API key</strong><small>Kept in your control plane's secrets</small></span><span class="qsec-open">Replace</span></summary><div class="qsec-body">{}</div></details>"#, key_form(s, true, v.sandbox_address(s)))
+    format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>API key</strong><small>Kept in your control plane's secrets</small></span><span class="qsec-open">Replace</span></summary><div class="qsec-body">{}</div></details>"#, key_form(&v.plane, s, true, v.sandbox_address(s)))
 }
 
 /// Makes E2B's templates (or makes them anew) in the key's account: its machines start from them.
