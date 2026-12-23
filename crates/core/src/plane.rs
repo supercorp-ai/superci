@@ -38,9 +38,10 @@ pub fn job_minutes(set: Option<u32>, cloud: &str) -> u32 { set.unwrap_or(MAX_JOB
 
 /// The longest a cloud lets a machine live, in minutes. AWS sets no limit, so there it is the longest GitHub lets a
 /// job run on a runner of your own (five days); Cloudflare keeps a container six hours at most; a Modal sandbox
-/// lives a day at most. The longest a job may run (`Routing::max_minutes`, six hours unless set) is never more.
+/// lives a day at most. The longest a job may run (`Routing::max_minutes`, six hours unless set) is never more. (A
+/// sandbox provider's is its account's plan's: see `minutes_there`.)
 pub fn max_minutes(cloud: &str) -> u32 {
-    match cloud { "cloudflare" => 6 * 60, "modal" => 24 * 60, _ => crate::sandboxes::Sandboxes::of(cloud).map_or(5 * 24 * 60, |s| s.longest_minutes(None)) }
+    match cloud { "cloudflare" => 6 * 60, "modal" => 24 * 60, _ => 5 * 24 * 60 }
 }
 
 /// Why a job of a public repository not allowed here (Settings) is refused: what its page says, with its Allow button
@@ -352,6 +353,9 @@ pub struct Cache {
     /// Per organization: whether its default runner group lets public repositories' jobs reach SuperCI's runners,
     /// and until when that is taken as current.
     runner_groups: RefCell<HashMap<String, (bool, u64)>>,
+    /// Whether an organization's default runner group leaves a repository out, by repository, and until when that is
+    /// good (see `left_out`).
+    left_out: RefCell<HashMap<String, (bool, u64)>>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -491,6 +495,9 @@ pub struct Job {
     /// required reviewers or wait timer, say): the machine was ended, and none is started for it until GitHub queues
     /// the job.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub held_by_github: bool,
+    /// It waits with no machine because its organization's default runner group leaves its repository out (GitHub
+    /// would give it to none of the runners): GitHub's page to change that.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub runner_group: Option<String>,
     /// The GitHub App its event came through (one per organization); none: the first.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub app_id: Option<u64>,
     /// Its AWS machine is an on-demand one (the place `AWS_ON_DEMAND`): as its label asks, or as the order has it.
@@ -3395,6 +3402,8 @@ impl<'a> ControlPlane<'a> {
             "label_rows": self.label_rows_status().await,
             // Organizations with a public repository allowed whose runner group refuses public repositories.
             "public_blocked": self.public_blocked().await,
+            // Route jobs GitHub gave to no runner, still queued there: their runs wait, and no job of theirs is known here.
+            "routes_waiting": self.routes_waiting().await?,
             "jobs": with_machines,
             "usage": usage,
             // Where spot machines are passed over now, for those AWS took back lately (see `spot_out`).
@@ -3558,6 +3567,26 @@ impl<'a> ControlPlane<'a> {
         let ok = github::default_group_public(self.http, &app.api(), token, &app.owner).await?;
         self.cache.runner_groups.borrow_mut().insert(app.owner.clone(), (ok, now + 300_000));
         Ok(ok)
+    }
+
+    /// GitHub's page of the organization's default runner group, when that group leaves a GitHub job's repository out:
+    /// GitHub then gives the job to none of SuperCI's runners. Asked of GitHub once for a repository's jobs, and good
+    /// for five minutes (one left out, for one: its jobs start soon after it is let in). Not known: as the job was
+    /// until now (a new one: not left out), for a minute.
+    async fn left_out(&self, job: &Job) -> Option<String> {
+        let app = self.app_of(job).filter(|a| a.owner_is_org && job.provider.is_empty())?;
+        let now = self.clock.now_ms();
+        let known = self.cache.left_out.borrow().get(&job.repo).copied().filter(|(_, until)| before(now, *until)).map(|(out, _)| out);
+        let out = match known {
+            Some(out) => out,
+            None => {
+                let group: Result<_> = async { github::default_group_of(self.http, &app.api(), &self.installation_token(app, job.installation_id).await?, &app.owner, &job.repo).await }.await;
+                let (out, good_ms) = match group { Ok(Some(_)) => (false, 300_000), Ok(None) => (true, 60_000), Err(_) => (job.runner_group.is_some(), 60_000) };
+                self.cache.left_out.borrow_mut().insert(job.repo.clone(), (out, now + good_ms));
+                out
+            }
+        };
+        out.then(|| github::default_group_page_of(app))
     }
 
     /// Why a job may not use its queue, if so: a fork's run in a queue that takes none, or a run its rules do not take
@@ -4852,27 +4881,25 @@ impl<'a> ControlPlane<'a> {
     /// Every ten minutes: machines at a sandbox provider whose job is over (stopping one failed, or its start was cut
     /// off before its id was kept) are deleted, rather than billed until their time. Only this control plane's own, by
     /// the runner's name they carry; one whose job is not known here is left to its time. Not listed: the next time.
-    async fn sweep_sandboxes(&self, now: u64) -> Result<()> {
-        const SWEPT: &str = "sandboxes:swept";
-        if self.config.sandbox_keys.is_empty() || self.store.get(SWEPT).await?.and_then(|at| at.parse::<u64>().ok()).is_some_and(|at| before(now, at + 10 * 60_000)) { return Ok(()) }
-        self.store.put(SWEPT, now.to_string()).await?;
+    async fn sweep_sandboxes(&self, now: u64, s: crate::sandboxes::Sandboxes, k: &str) -> Result<()> {
+        let swept = format!("sandboxes:swept:{}", s.word());
+        if self.store.get(&swept).await?.and_then(|at| at.parse::<u64>().ok()).is_some_and(|at| before(now, at + 10 * 60_000)) { return Ok(()) }
+        self.store.put(&swept, now.to_string()).await?;
         let mine = format!("-{}-", self.config.plane_id);
-        for (s, k) in &self.config.sandbox_keys {
-            for m in s.machines(self.http, k).await.unwrap_or_default() {
-                let Some(name) = m.name.filter(|n| n.contains(&mine)) else { continue };
-                // (A failing runner's job is over from the start: its machine ends in ten minutes by itself.)
-                if failing_runner(&name) { continue }
-                // (A job's runner is forgotten once its end is kept: found then by the job the name was made for, when
-                // that job still says the runner was its own.)
-                let job = match self.by_runner(Some(&name)).await? {
-                    Some(j) => Some(j),
-                    None => {
-                        let id: String = name.rsplit(&mine).next().unwrap_or_default().chars().take_while(char::is_ascii_digit).collect();
-                        get_json::<Job>(self.store, &format!("job:{id}")).await?.filter(|j| j.runner.as_deref() == Some(&name))
-                    }
-                };
-                if job.is_some_and(|j| over(&j)) { let _ = s.stop(self.http, k, &m.id).await; }
-            }
+        for m in s.machines(self.http, k).await.unwrap_or_default() {
+            let Some(name) = m.name.filter(|n| n.contains(&mine)) else { continue };
+            // (A failing runner's job is over from the start: its machine ends in ten minutes by itself.)
+            if failing_runner(&name) { continue }
+            // (A job's runner is forgotten once its end is kept: found then by the job the name was made for, when
+            // that job still says the runner was its own.)
+            let job = match self.by_runner(Some(&name)).await? {
+                Some(j) => Some(j),
+                None => {
+                    let id: String = name.rsplit(&mine).next().unwrap_or_default().chars().take_while(char::is_ascii_digit).collect();
+                    get_json::<Job>(self.store, &format!("job:{id}")).await?.filter(|j| j.runner.as_deref() == Some(&name))
+                }
+            };
+            if job.is_some_and(|j| over(&j)) { let _ = s.stop(self.http, k, &m.id).await; }
         }
         Ok(())
     }
@@ -5524,6 +5551,15 @@ impl<'a> ControlPlane<'a> {
         // Where it goes is decided again each time.
         job.carrier_run_id = None;
         job.cloud = String::new();
+        // A repository the organization's runner group leaves out: no machine, which GitHub would give no job, until it
+        // is let in (looked at again by the sweep).
+        job.runner_group = self.left_out(job).await;
+        if job.runner_group.is_some() {
+            job.state = "waiting".into();
+            job.error = Some(format!("waiting: {}", github::left_out_said(job.repo.split('/').next().unwrap_or_default())));
+            self.keep(&key, &*job).await?;
+            return self.timer.wake_in(60_000).await
+        }
         // Whether it failed for what its label asks (not for its repository, nor for a cloud's hiccup): then any job with
         // that label fails here alike, and a failing runner can take it (see `fail_fast`).
         let mut intrinsic = false;
@@ -5969,8 +6005,7 @@ impl<'a> ControlPlane<'a> {
                         let size = s.sized(size);
                         job.cpu = Some(size.cpu);
                         job.usd_per_hour = Some(sandbox_usd_per_hour(s, size, now));
-                        let ask = crate::sandboxes::Ask { name: name.clone(), minutes: self.machine_minutes(&place, &job.queue), cpu: size.cpu, ram_gb: size.ram_gb, disk_gb: size.disk_gb, script: crate::sandboxes::start_script(s, &work, size)? };
-                        Ok(Tried::Started(s.start(self.http, &k, &ask, self.timer).await?, machine_name(size)))
+                        Ok(Tried::Started(s.start_work(self.http, &k, &name, self.machine_minutes(&place, &job.queue), size, &work, self.timer).await?, machine_name(size)))
                     }.await,
                     // Offered to one of the runner's computers that is on with room for it: taken on its next ask, or
                     // (not taken in time) placed again, the next runner first (see `sweep`). Its machine costs nothing here.
@@ -6255,8 +6290,7 @@ impl<'a> ControlPlane<'a> {
                     }
                     Place::Sandbox(s, k) => {
                         let least = s.sized(Size { cpu: 1, ram_gb: 1, disk_gb: 1, gpu: None });
-                        let ask = crate::sandboxes::Ask { name: name.clone(), minutes: 10, cpu: least.cpu, ram_gb: least.ram_gb, disk_gb: least.disk_gb, script: crate::sandboxes::start_script(s, &work, least)? };
-                        s.start(self.http, &k, &ask, self.timer).await.map(|_| ())
+                        s.start_work(self.http, &k, &name, 10, least, &work, self.timer).await.map(|_| ())
                     }
                     Place::Aws(a) => {
                         let creds = self.aws_creds(plane_url, &a).await?;
@@ -7703,7 +7737,7 @@ impl<'a> ControlPlane<'a> {
                 match get_json::<Job>(self.store, &key).await? { Some(fresh) if fresh.state == "waiting" => j = fresh, _ => continue }
                 if now.saturating_sub(j.at_ms) > 24 * 3_600_000 {
                     j.state = "failed".into();
-                    j.error = Some(if j.held_by_github { "waited a day for GitHub to queue it" } else { "waited a day for room" }.into());
+                    j.error = Some(if j.held_by_github { "waited a day for GitHub to queue it" } else if j.runner_group.is_some() { "waited a day for the runner group to include its repository" } else { "waited a day for room" }.into());
                     self.keep(&key, &j).await?;
                     continue
                 }
@@ -8038,7 +8072,7 @@ impl<'a> ControlPlane<'a> {
             self.keep(&key, &j).await?;
         }
         self.sweep_gitlab_runners(now).await?;
-        self.sweep_sandboxes(now).await?;
+        for (s, k) in &self.config.sandbox_keys { self.sweep_sandboxes(now, *s, k).await? }
         // Notes that only matter for a while: spot interruptions (counted for the pause), jobs asked to run again and
         // not arrived.
         let mut notes = [("spot:interrupted:", SPOT_PAUSE.1 + SPOT_PAUSE.2), ("rerun:", 86_400_000), ("rerun-asked:", 7 * 86_400_000), ("gone:", 3_600_000), (PREEMPTED, PREEMPTED_KEPT_MS), (PREEMPTED_RERUN, PREEMPTED_KEPT_MS)].into_iter();

@@ -2625,6 +2625,7 @@ fn a_cloudflare_control_plane_given_its_containers_is_waited_for_until_it_has_th
 fn a_move_from_a_control_plane_whose_export_is_not_one_it_makes_carries_only_what_can_be_its_own() {
     let served = serve(|_| {});
     served.aws.put(&format!("/superci/{PLANE}/CONTAINERS"), "off");
+    served.aws.put(&format!("/superci/{PLANE}/SANDBOX_KEY_E2B"), superci_testkit::sandboxes::KEY);
     let mut other = superci_testkit::GitHub::app();
     other["id"] = 7.into();
     other["owner"] = "other-org".into();
@@ -2636,6 +2637,7 @@ fn a_move_from_a_control_plane_whose_export_is_not_one_it_makes_carries_only_wha
         v["more_apps"] = serde_json::json!([given, { "slug": "an-app-without-an-id" }]);
         v["more_gitlabs"] = serde_json::json!([{ "id": "Not An Id!", "url": "https://gitlab.example.com" }]);
         v["secrets"] = serde_json::json!([["NOT_A_SECRET", "{\"value\":\"v\"}"]]);
+        v["sandbox_keys"] = serde_json::json!({ "SANDBOX_KEY_E2B": 7, "NOT_A_KEY": "x" });
         (status, v.to_string().into_bytes())
     });
     *served.aws.plane_url.lock().unwrap() = old.clone();
@@ -2658,7 +2660,7 @@ fn a_move_from_a_control_plane_whose_export_is_not_one_it_makes_carries_only_wha
     assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
     until("the move over", || common::words(&common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1).contains("Moved"));
     let names: Vec<String> = served.aws.settings("testplane0002").into_iter().map(|(k, _)| k).collect();
-    assert!(names.iter().any(|k| k == "GITHUB_APP_7") && !names.iter().any(|k| k.starts_with("GITLAB_") || k == "NOT_A_SECRET") && new.answers_to_come() == 0, "{names:?}");
+    assert!(names.iter().any(|k| k == "GITHUB_APP_7") && !names.iter().any(|k| k.starts_with("GITLAB_") || k.starts_with("SANDBOX_KEY_") || k == "NOT_A_SECRET" || k == "NOT_A_KEY") && new.answers_to_come() == 0, "{names:?}");
     let page = common::words(&plane_pages(&link, "/?p=planes&c=testplane0001&fragment=1").1);
     assert!(page.contains(&new.url), "{page}");
     let _ = child.kill();
@@ -4526,7 +4528,9 @@ fn everything_a_ci_has_comes_along_when_it_moves_to_another_control_plane_from_t
     for (k, v) in [("NAME", "AcmeCI"), ("LABELS", r#"["acmeci","acmeci-big"]"#), ("CF_LOCATION", "weur"), ("CF_IMAGE", "https://images.example.com/full:1"),
         ("AWS_NETWORKS", r#"{"us-east-1":{"subnets":["subnet-0123456789abcdef0"],"security_groups":["sg-0123456789abcdef0"]}}"#), ("CONTAINERS", "off"),
         // (A second GitLab, under its own id.)
-        ("GITLAB_gsecond", r#"{"url":"https://gitlab.com","token":"gitlab-token-for-tests","hook_secret":"a-hook-secret-for-tests","id":"gsecond"}"#)] {
+        ("GITLAB_gsecond", r#"{"url":"https://gitlab.com","token":"gitlab-token-for-tests","hook_secret":"a-hook-secret-for-tests","id":"gsecond"}"#),
+        // (And a provider's API key.)
+        ("SANDBOX_KEY_E2B", superci_testkit::sandboxes::KEY)] {
         served.aws.put(&format!("/superci/{plane}/{k}"), v);
     }
     // (And a second organization's App.)
@@ -4568,7 +4572,7 @@ fn everything_a_ci_has_comes_along_when_it_moves_to_another_control_plane_from_t
     let has = |k: &str| served.aws.settings("testplane0002").into_iter().find(|(n, _)| n == k).map(|(_, v)| v);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(90);
     while served.store.under("moved_to").is_empty() { assert!(std::time::Instant::now() < end, "moved: {:?}; page {}", served.aws.settings("testplane0002").iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(), b.eval("document.querySelector('main').innerText.slice(0, 600)")); std::thread::sleep(std::time::Duration::from_millis(300)) }
-    for k in ["GITHUB_APP", "GITHUB_APP_2002", "GITLAB", "GITLAB_gsecond", "NAME", "LABELS", "CF_LOCATION", "CF_IMAGE", "AWS_NETWORKS"] { assert!(has(k).is_some(), "{k}: {:?}", served.aws.settings("testplane0002")) }
+    for k in ["GITHUB_APP", "GITHUB_APP_2002", "GITLAB", "GITLAB_gsecond", "NAME", "LABELS", "CF_LOCATION", "CF_IMAGE", "AWS_NETWORKS", "SANDBOX_KEY_E2B"] { assert!(has(k).is_some(), "{k}: {:?}", served.aws.settings("testplane0002")) }
     assert_eq!(has("NAME").as_deref(), Some("AcmeCI"));
     assert!(new.store.0.lock().unwrap().contains_key("glrunner:999"), "its GitLab runner's record came along");
     assert!(served.aws.settings("testplane0002").iter().any(|(k, _)| k.starts_with("SECRET_")), "the secret came along");
@@ -11986,6 +11990,83 @@ mod github_in_browser {
         super::seen_in_browser(&served);
     }
 
+    /// A route job in a repository the organization's runner group leaves out: GitHub gives it to no runner, and its
+    /// run is in no list. The pages and the CLI say so, with GitHub's page; once the group takes it, it is routed.
+    #[test]
+    fn a_route_job_the_runner_group_leaves_out_says_so_and_is_routed_once_it_is_let_in() {
+        let served = serve(|_| {});
+        served.connect_github();
+        let home = signed_in(&served);
+        served.github.set_group_without_repo(true);
+        let (id, queued) = served.github.queue("superci", "superci/route", served.now_ms());
+        assert_eq!(served.webhook(queued), 202);
+        let said = "acme/app: 1 run waits for a route job. acme's Default runner group does not include the repository. Once changed, SuperCI takes the job within five minutes.";
+        let page = "https://github.com/organizations/acme/settings/actions/runner-groups/1";
+        for of in ["status", "runs list"] {
+            let o = common::superci(&home, &of.split(' ').collect::<Vec<_>>());
+            let out = String::from_utf8_lossy(&o.stdout).into_owned();
+            assert!(out.contains(&format!("{said} ({page})")), "{of}: {out}");
+        }
+        assert_eq!(json(&home, &["runs", "list"]).1["waiting"][0]["repo"], "acme/app");
+        let notices = |b: &mut Browser| b.eval("[...document.querySelectorAll('.notice.warn')].map(n => [n.querySelector('span').innerText, n.querySelector('a').innerText, n.querySelector('a').href])");
+        if let Some(mut b) = Browser::open(1300, 900) {
+            let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+            b.goto(&format!("{link}&p=runs"));
+            b.wait("document.querySelector('.notice.warn')");
+            assert_eq!(notices(&mut b), serde_json::json!([[said, "Open runner group ↗", page]]));
+            let _ = child.kill();
+        }
+        // Let in: taken by the upkeep, and nothing waits.
+        served.github.set_group_without_repo(false);
+        served.later(5 * 60_000);
+        served.upkeep();
+        let route = served.store.under(&format!("route:{id}"))[0].1.clone();
+        assert_eq!((route["state"].as_str(), route["routes"][0]["routed"].as_str()), (Some("routed"), Some("superci")), "{route}");
+        assert_eq!(json(&home, &["runs", "list"]).1["waiting"], serde_json::json!([]));
+        assert!(!String::from_utf8_lossy(&common::superci(&home, &["status"]).stdout).contains("Route jobs"));
+        assert!(unanswered(&served).is_empty(), "{:?}", unanswered(&served));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A job in a repository the organization's runner group leaves out: GitHub would give it to no runner, so no machine
+    /// is started for it. Its page and the CLI say so, with GitHub's page; once the group takes it, it runs.
+    #[test]
+    fn a_job_the_runner_group_leaves_out_gets_no_machine_until_it_is_let_in() {
+        let served = serve(|_| {});
+        served.connect_github();
+        let home = signed_in(&served);
+        served.github.set_group_without_repo(true);
+        let (id, queued) = served.github.queue("test", "superci", served.now_ms());
+        assert_eq!(served.webhook(queued), 202);
+        let job = || served.store.under(&format!("job:{id}"))[0].1.clone();
+        // None now, nor as the upkeep looks again.
+        for _ in 0..5 {
+            assert_eq!((job()["state"].as_str().unwrap().to_string(), served.machines.0.lock().unwrap().len()), ("waiting".to_string(), 0), "{}", job());
+            served.later(3 * 60_000);
+            served.upkeep();
+        }
+        let why = "The Default runner group of acme does not include this repository";
+        let page = "https://github.com/organizations/acme/settings/actions/runner-groups/1";
+        assert_eq!(json(&home, &["jobs", "list"]).1["jobs"][0]["why"], format!("{why}: change it at {page}"));
+        assert!(String::from_utf8_lossy(&common::superci(&home, &["jobs", "list"]).stdout).contains(&format!("{why}: change it at {page}")));
+        if let Some(mut b) = Browser::open(1300, 900) {
+            let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+            b.goto(&format!("{link}&p=job&id={id}"));
+            b.wait("document.querySelector('.wait-state a')");
+            assert_eq!(b.eval("[document.querySelector('.wait-state').innerText.split(/\\n+/).filter(Boolean), document.querySelector('.wait-state a').href]"),
+                serde_json::json!([["Waiting for a runner", format!("{why}. Once changed, it starts within five minutes."), "Open runner group ↗"], page]));
+            let _ = child.kill();
+        }
+        // Let in: its machine is started by the upkeep, and nothing is said any more.
+        served.github.set_group_without_repo(false);
+        served.later(60_000);
+        served.upkeep();
+        assert_eq!((job()["state"].as_str(), job()["runner_group"].as_str(), served.machines.0.lock().unwrap().len()), (Some("launched"), None, 1), "{}", job());
+        assert!(json(&home, &["jobs", "list"]).1["jobs"][0]["why"].is_null());
+        assert!(unanswered(&served).is_empty(), "{:?}", unanswered(&served));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn a_public_repositorys_jobs_wait_until_it_is_allowed_then_run() {
         let served = serve(|_| {});
@@ -16643,6 +16724,9 @@ mod commands_dashboard_in_browser {
             (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX }));
         });
         let home = common::signed_in(&served);
+        // (Its order saved, as any CI's is once it is changed: one never saved takes in whatever is connected.)
+        let (code, order) = json(&home, &["runners", "order", "aws", "aws-on-demand", "cloudflare"]);
+        assert_eq!((code, order["order"].clone()), (0, serde_json::json!(["aws", "aws-on-demand", "cloudflare"])), "{order}");
         let (mut child, link) = common::dashboard(&home);
         let setting = |n: &str| served.aws.settings(superci_testkit::PLANE).into_iter().find(|(k, _)| k == n).map(|(_, v)| v);
         let page = || common::words(&common::part(&link, "/?p=routing&fragment=1").1);
@@ -16661,6 +16745,9 @@ mod commands_dashboard_in_browser {
         let (status, to, said) = common::post(&link, "/runners/aws-own", &[]);
         assert!(status == 303 && to.contains("p=routing"), "{status} {}", common::words(&said));
         assert_eq!(setting("AWS_RUNNERS").as_deref(), Some("on"));
+        // Back in the order, at its end, its on-demand machines after its spot ones.
+        let order = serde_json::from_str::<serde_json::Value>(&served.store.0.lock().unwrap()["settings"]).unwrap()["routing"]["order"].as_array().unwrap().iter().map(|p| p["cloud"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(order, ["cloudflare", "aws", "aws-on-demand"]);
         // Its role given the permissions it lacks (a newer version's), and told so; a control plane not known here refused.
         let puts = || served.aws.asked.lock().unwrap().iter().filter(|a| a["asked"].as_str().unwrap_or_default().starts_with("Action=PutRolePolicy")).count();
         let before = puts();

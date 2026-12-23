@@ -1618,10 +1618,10 @@ fn a_key_given_by_name_only_reads_and_what_the_control_plane_refuses_or_has_not_
     served.connect_github();
     let home = home(&served);
     let with = |plane: &str, key: &str, args: &[&str]| {
-        let o = common::command(&home).env("SUPERCI_PLANE", plane).env("SUPERCI_KEY", key).args(args).arg("--json").output().unwrap();
+        let o = common::command(&home).env("SUPERCI_PLANE", plane).env("SUPERCI_KEY", key).env("SUPERCI_FREESTYLE_KEY", "x").args(args).arg("--json").output().unwrap();
         (o.status.code().unwrap_or(-1), serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap_or_else(|_| panic!("{args:?}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))))
     };
-    for change in [&["planes", "allow"][..], &["planes", "move", "testplane0002"]] {
+    for change in [&["planes", "allow"][..], &["planes", "move", "testplane0002"], &["runners", "create", "freestyle"]] {
         let (code, v) = with(&served.url, &served.run_key, change);
         assert!(code != 0 && v["error"].as_str().is_some_and(|e| e.starts_with("SUPERCI_KEY only reads.")), "{change:?}: {v}");
     }
@@ -3572,7 +3572,7 @@ fn a_layer_larger_than_a_chunk_is_copied_into_cloudflares_registry_a_chunk_at_a_
 fn every_command_with_no_control_plane_yet_says_to_set_one_up() {
     let account = superci_testkit::Aws::serve();
     let home = common::aws_only(&account);
-    let lines: [&[&str]; 42] = [&["runner_images", "create", "own-ci", "--reference=ghcr.io/acme/ci:1"], &["runner_images", "update", "own-ci", "--reference=ghcr.io/acme/ci:2"], &["runner_images", "delete", "own-ci"], &["jobs", "list"], &["jobs", "retrieve", "7"], &["runs", "list"], &["runs", "retrieve", "7"], &["runs", "cancel", "7"], &["runs", "wait", "7"], &["usage", "retrieve"],
+    let lines: [&[&str]; 43] = [&["runners", "create", "freestyle"], &["runner_images", "create", "own-ci", "--reference=ghcr.io/acme/ci:1"], &["runner_images", "update", "own-ci", "--reference=ghcr.io/acme/ci:2"], &["runner_images", "delete", "own-ci"], &["jobs", "list"], &["jobs", "retrieve", "7"], &["runs", "list"], &["runs", "retrieve", "7"], &["runs", "cancel", "7"], &["runs", "wait", "7"], &["usage", "retrieve"],
             &["artifacts", "list", "--run=7"], &["caches", "retrieve"], &["caches", "update", "--days=3"], &["caches", "delete", "--repo=acme/app", "--confirm"], &["secrets", "list"],
             &["secrets", "delete", "NPM_TOKEN", "--confirm"], &["keys", "list"], &["keys", "create", "agent"], &["keys", "delete", "agent"], &["accounts", "update", "aws", "--monthly-usd=5"],
             &["deliveries", "list"], &["planes", "allow"], &["planes", "update"], &["runners", "create", "aws"], &["runners", "delete", "aws", "--confirm"], &["runners", "order", "aws"],
@@ -3581,7 +3581,7 @@ fn every_command_with_no_control_plane_yet_says_to_set_one_up() {
             &["connections", "create", "gitlab"], &["projects", "list"], &["projects", "update", "7", "--enabled=true"], &["leave", "--confirm"]];
     std::thread::scope(|s| {
         let home = &home;
-        let ran: Vec<_> = lines.iter().map(|args| s.spawn(move || (args, common::command(&home).env("SUPERCI_GITLAB_TOKEN", "glpat-x").env("NPM_VALUE", "x").args(*args).arg("--json").output().unwrap()))).collect();
+        let ran: Vec<_> = lines.iter().map(|args| s.spawn(move || (args, common::command(&home).env("SUPERCI_GITLAB_TOKEN", "glpat-x").env("NPM_VALUE", "x").env("SUPERCI_FREESTYLE_KEY", "x").args(*args).arg("--json").output().unwrap()))).collect();
         for r in ran {
             let (args, o) = r.join().unwrap();
             let v: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_default();
