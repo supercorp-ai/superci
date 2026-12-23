@@ -1258,6 +1258,12 @@ impl Records {
         self.accounts.iter().find(|a| a.name == account).map_or(account, |a| a.provider.as_str())
     }
 
+    /// Whether a runner is of the provider a label names (`provider=`).
+    pub fn is_of(&self, runner: &str, provider: &str) -> bool {
+        let of = self.provider_of(runner);
+        of == provider || (of == crate::hosts::PROVIDER && provider == crate::spec::COMPUTERS)
+    }
+
     /// Whether a runner is AWS's spot machines (its account's other runner being its on-demand ones).
     pub fn aws_spot(&self, runner: &str) -> bool { self.provider_of(runner) == "aws" && !self.aws_on_demand(runner) }
 
@@ -1403,7 +1409,7 @@ const SETTINGS_TAKEN_MS: u64 = 60_000;
 /// How many writes lost to others at the same moment a write is made again over (each loss is another's success).
 const SETTINGS_TRIES: usize = 8;
 
-/// Where jobs run. A job naming a provider in its label (`superci/provider=aws`) runs only on that provider's runners;
+/// Where jobs run. A job naming a provider in its label (`superci/provider=aws`, a runner service's or a cloud's) runs only on that provider's runners;
 /// the places in `order` are tried top to bottom: the first that can run the job's machine and is within its limits takes
 /// it. Places connected and not in the order come after it (see `ControlPlane::place`).
 ///
@@ -3813,7 +3819,7 @@ impl<'a> ControlPlane<'a> {
         }
         let mut rows = vec![];
         for word in &order {
-            if spec.cloud.as_deref().is_some_and(|c| records.provider_of(word) != c) { continue }
+            if spec.cloud.as_deref().is_some_and(|c| !records.is_of(word, c)) { continue }
             let provider = records.provider_of(word);
             let row = if let Some(v) = crate::vendors::vendor(word) {
                 // (GitHub's own in a public repository: free, at the size it has there.)
@@ -4594,8 +4600,13 @@ impl<'a> ControlPlane<'a> {
         // A label naming a provider means all of its runners, as the order has them.
         let candidates: Vec<String> = match &spec.cloud {
             Some(c) => {
-                let v: Vec<String> = order.iter().filter(|o| self.config.records.provider_of(o) == c).cloned().collect();
-                if v.is_empty() && kept { return Ok(Placement::Fail(format!("provider={c}: the queue {} has no {} runner (it has {})", queue.name, cloud_name(c), order.join(", ")))) }
+                let v: Vec<String> = order.iter().filter(|o| self.config.records.is_of(o, c)).cloned().collect();
+                // (A runner service not in the order is not yours to use; a cloud's own word says below what it lacks.)
+                let service = crate::vendors::vendor(c);
+                if v.is_empty() && (kept || service.is_some()) {
+                    let has = Some(order.join(", ")).filter(|o| !o.is_empty()).unwrap_or_else(|| "none".into());
+                    return Ok(Placement::Fail(format!("provider={c}: the queue {} has no {} runner (it has {has})", queue.name, service.map_or(cloud_name(c), |s| s.name))))
+                }
                 if v.is_empty() { vec![c.clone()] } else { v }
             }
             None => order,
