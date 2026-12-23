@@ -105,6 +105,12 @@
     "why": "buildpulse added to the registry: its machine for each label, none before.",
     "users": "none: buildpulse runs a job only once its row is put in a queue's order"
   },
+  "* · celesto machine*": {
+    "was": "celesto-micro",
+    "now": "celesto-standard",
+    "why": "A label that names no size gets 2 CPUs, as GitHub's ubuntu-latest has: Celesto's smallest has 1.",
+    "users": "a job with a plain label on Celesto runs on 2 CPUs and uses its credit as that machine does; superci/cpu=1 keeps the smaller"
+  },
   "* · checklane machine*": {
     "was": null,
     "now": "*",

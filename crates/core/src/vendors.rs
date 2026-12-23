@@ -57,7 +57,8 @@ pub fn pinned(s: &Spec) -> Option<&'static str> {
 impl Vendor {
     /// The machine of this vendor's for a machine as asked (its unset parts taken from the default already): the same
     /// system, architecture and Ubuntu (when it names one), at least the memory it names, and its CPUs, or with
-    /// `bigger` the fewest above them (none named: the smallest). None: no such machine here, or it is pinned to SuperCI's own clouds.
+    /// `bigger` the fewest above them. No size named: what GitHub's `ubuntu-latest` is, 2 CPUs or the fewest above (1 only
+    /// where that is all it has), on its Ubuntu where the service has it. None: no such machine here, or it is pinned to SuperCI's own clouds.
     pub fn machine(&'static self, s: &Spec, bigger: bool, at_ms: u64) -> Option<&'static Machine> {
         if pinned(s).is_some() || s.cloud.as_deref().is_some_and(|c| c != self.word) { return None }
         // (Nested virtualisation, as each machine says: GitHub's x64 Linux runners have it.)
@@ -65,10 +66,11 @@ impl Vendor {
         // (A machine no longer offered is not chosen.)
         let offered = |m: &&Machine| m.until_ms.is_none_or(|u| u > at_ms);
         let fits = |m: &&Machine| m.os == s.os() && m.arch == s.arch() && s.image.as_deref().is_none_or(|u| u == m.ubuntu) && s.ram_gb.is_none_or(|r| m.ram_gb >= r) && nested(m) && offered(m);
-        // (No CPUs named: its smallest of the kind.)
         let size = |m: &&Machine| s.cpu.is_none_or(|c| m.cpu == c || (bigger && m.cpu > c));
         let mut found: Vec<&'static Machine> = self.picked().filter(fits).filter(size).collect();
-        found.sort_by_key(|m| m.cpu);
+        // (No size named: as GitHub's own. On Arm, whose `-arm` labels each name an Ubuntu, the service's first.)
+        let plain = s.cpu.is_none() && s.ram_gb.is_none();
+        found.sort_by_key(|m| (plain && m.cpu < 2, m.cpu, plain && m.arch == "x64" && m.ubuntu != crate::spec::UBUNTUS[0]));
         found.first().copied()
     }
 
@@ -279,10 +281,15 @@ mod tests {
 
     #[test]
     fn a_machine_is_the_vendors_of_the_same_kind_and_size() {
-        let bs = vendor("blacksmith").unwrap();
+        let (bs, at) = (vendor("blacksmith").unwrap(), T + 60 * 86_400_000);
         assert_eq!(bs.machine(&spec("superci/cpu=4"), false, T).map(|m| m.label), Some("blacksmith-4vcpu-ubuntu-2404"));
         assert_eq!(bs.machine(&spec("superci/cpu=2/arch=arm64"), false, T).map(|m| m.label), Some("blacksmith-2vcpu-ubuntu-2404-arm"));
-        // No CPUs named: the smallest of the kind.
+        // No CPUs named: 2, as GitHub's, or the fewest above; on GitHub's Ubuntu where the service has it, else its own.
+        let given = |v: &str, label: &str| vendor(v).unwrap().machine(&spec(label), false, at).map(|m| (m.cpu, m.ubuntu));
+        assert_eq!(["celesto", "homemade", "buildpulse", "runnersio", "ubicloud", "machinedev", "starsling"].map(|v| given(v, "superci").unwrap()),
+            [(2, "ubuntu24"), (2, "ubuntu24"), (2, "ubuntu26"), (2, "ubuntu26"), (2, "ubuntu26"), (2, "ubuntu22"), (4, "ubuntu26")]);
+        // (A size or an Ubuntu named, or Arm: as before.)
+        assert_eq!([given("celesto", "superci/cpu=1"), given("buildpulse", "superci/cpu=2"), given("buildpulse", "superci/image=ubuntu24"), given("buildpulse", "superci/arch=arm64")], [Some((1, "ubuntu24")), Some((2, "ubuntu24")), Some((2, "ubuntu24")), Some((2, "ubuntu24"))]);
         assert_eq!(bs.machine(&spec("superci"), false, T).map(|m| m.label), Some("blacksmith-2vcpu-ubuntu-2404"));
         // No 6-CPU machine: none, or the next size up when a bigger one is allowed.
         assert_eq!(bs.machine(&spec("superci/cpu=6"), false, T), None);
