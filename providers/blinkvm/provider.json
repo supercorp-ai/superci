@@ -141,12 +141,9 @@
       "longest_job_minutes": 60,
       "concurrent_cpus": 8,
       "on_exceed": "queue",
-      "where": {
-        "plan": "free"
-      },
       "from": "2026-12-23",
       "source": "labels",
-      "notes": "Private repositories only."
+      "notes": "The free plan's. Private repositories only."
     },
     {
       "longest_job_minutes": 360,
