@@ -64,7 +64,7 @@ fn here(args: &Args, folder: &Path, os: &str) -> Result<Here<'static>> {
     Ok(Here {
         macos, arch: crate::arch(), folder: folder.into(), stores: vec![store(args, folder)?], bases: says["bases"].as_object().cloned().unwrap_or_default(), xcodes: Value::Null, repo: String::new(),
         cpu: number("cpu", u64::from(cpus / 2).clamp(1, 8)) as u32, memory_mb: number("memory_mb", (memory_mb / 2).clamp(2048, 16 << 10)), kit: says["kit"].as_str().map(str::to_string),
-        most_gb: free, places: number("places", 1) as u32, job: "by-hand".into(),
+        most_gb: free, places: number("places", 1) as u32, job: images::BY_HAND.into(),
     })
 }
 
@@ -149,4 +149,22 @@ fn delete(args: &Args, folder: &Path, id: &str) -> Result<()> {
     Ok(())
 }
 
-fn shell(_: &Args, _: &Path, name: &str) -> Result<()> { Err(Fail::Failed(format!("no shell in {name} yet"))) }
+/// A shell in an image, made first unless it is there; in the build that broke, as its line left it, where it did. What
+/// is done there is gone after.
+fn shell(args: &Args, folder: &Path, name: &str) -> Result<()> {
+    let (recipe, name, _) = recipe(args, name)?;
+    let here = here(args, folder, recipe.base.os)?;
+    let recipe = here.recipe(recipe, &name).map_err(stop)?;
+    let broken = || here.making(&recipe).filter(|m| !crate::held(m)).and_then(|m| images::broken(&m));
+    // (Tried before and broken: looked into, not tried again.)
+    let (disk, _held) = match broken() {
+        Some((disk, at)) => { eprintln!("{name} as line {at} left it when it failed. What you do here is thrown away; exit ends it."); (disk, None) }
+        None => { let (disk, held) = build(args, folder, &name)?; eprintln!("What you do here is thrown away; exit ends it."); (disk, Some(held)) }
+    };
+    let dir = folder.join(format!("shell-{}", std::process::id()));
+    let ended = here.shell(&recipe.base.system(), &disk, &std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".into()), crate::os::screen().unwrap_or((80, 24)), &dir, |c| { let _ = crate::terminal::on(c); });
+    let _ = std::fs::remove_dir_all(&dir);
+    let ended = ended.map_err(Fail::Failed)?;
+    if ended.status.contains("not start") || ended.status == "failed" { return Err(Fail::Failed(format!("Its machine {}: {}", ended.status, ended.console.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" · ")))) }
+    Ok(())
+}

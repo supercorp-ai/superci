@@ -750,29 +750,31 @@ pub fn run(boot: Boot) -> Result<crate::vm::Ended, String> {
         if resume {
             let machine = own(&saved)?;
             clone(&saved.join("state.vzvmsave"), &state)?;
-            match turn(&machine, &boot, fresh(&boot.script), Some(&state))? { Turn::Ended(e) => return Ok(e), Turn::NotStarted(e) => println!("Its saved state is not resumed ({e}): it boots.") }
+            match turn(&machine, &boot, true, Some(&state))? { Turn::Ended(e) => return Ok(e), Turn::NotStarted(e) => println!("Its saved state is not resumed ({e}): it boots.") }
         }
-        turn(&own(&boot.image)?, &boot, boot.script.clone(), None).map(Turn::over)
+        turn(&own(&boot.image)?, &boot, false, None).map(Turn::over)
     })();
     for f in [&disk, &aux, &state] { let _ = std::fs::remove_file(f); }
     went
 }
 
 /// Runs a VM on an image's folder itself, which keeps what it writes: what an image is made in.
-pub fn make(boot: Boot) -> Result<crate::vm::Ended, String> { turn(&Machine::kept(&boot.image)?, &boot, fresh(&boot.script), None).map(Turn::over) }
+pub fn make(boot: Boot) -> Result<crate::vm::Ended, String> { turn(&Machine::kept(&boot.image)?, &boot, true, None).map(Turn::over) }
 
 /// How a VM's run went: whether it began at all.
 enum Turn { Ended(crate::vm::Ended), NotStarted(String) }
 impl Turn { fn over(self) -> crate::vm::Ended { match self { Turn::Ended(e) => e, Turn::NotStarted(e) => crate::vm::Ended { status: format!("did not start ({e})"), over: false, console: String::new() } } } }
 
-/// A VM on a machine as it is, from its start (or from the saved `state`, which goes then) to its end.
-fn turn(machine: &Machine, boot: &Boot, script: Vec<u8>, state: Option<&Path>) -> Result<Turn, String> {
+/// A VM on a machine as it is, from its start (or from the saved `state`, which goes then) to its end. `clock`: its
+/// script sets the time it is when the VM reads it (`fresh`).
+fn turn(machine: &Machine, boot: &Boot, clock: bool, state: Option<&Path>) -> Result<Turn, String> {
     use superci_net::{pair, Settings, Stack};
     let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
-    let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), ..Settings::new(script) });
+    let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), as_read: clock.then_some(fresh as fn(&[u8]) -> Vec<u8>), ..Settings::new(boot.script.clone()) });
     let ended = (|| {
         let config = machine.config(boot.cpus as usize, boot.memory_mb, Some(&vm_end))?;
         let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
+        let asked = Instant::now();
         let went = match state {
             Some(state) => {
                 let url = NSURL::fileURLWithPath(&NSString::from_str(&state.to_string_lossy()));
@@ -783,6 +785,7 @@ fn turn(machine: &Machine, boot: &Boot, script: Vec<u8>, state: Option<&Path>) -
         };
         if let Some(s) = state { let _ = std::fs::remove_file(s); }
         if let Err(e) = went { return Ok(Turn::NotStarted(e)) }
+        println!("Its machine {} in {:.1} s.", if state.is_some() { "came back as it was saved" } else { "began" }, asked.elapsed().as_secs_f64());
         let started = Instant::now();
         let mut over = false;
         let status = loop {

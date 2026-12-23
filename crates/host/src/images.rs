@@ -282,6 +282,8 @@ impl Here<'_> {
 
 /// The folder of SuperCI's own images among the CIs' (`images/superci/`): one for all of them.
 pub const SHARED: &str = "superci";
+/// Who an image is made for, where that is no job.
+pub const BY_HAND: &str = "by-hand";
 /// And of those made by hand on a computer that is in no CI.
 pub const HERE: &str = "here";
 
@@ -534,7 +536,8 @@ pub fn make(dir: &Path) -> Result<String, String> {
         write(&dir.join("progress.json"), &p);
     } }
     if !p.made {
-        let _ = remove(&own);
+        // (One tried by hand is looked into as the line left it: `shell`.)
+        if order.job != BY_HAND || p.broken.is_none() { let _ = remove(&own); }
         let ended = ended.map_err(|e| format!("its VM: {e}"))?;
         if p.broken.is_none() && p.line > 0 {
             // (No word of its own: the line itself ended the machine, or its time is over.)
@@ -589,10 +592,12 @@ fn up(order: &Order, own: &Path) -> Result<(), String> {
 
 /// What a macOS VM an image is made in runs, as root: as on Linux, and then it is shut down, its disk whole. `secret`:
 /// on the base itself, `runner` is signed in at each start from then on, as on GitHub's Macs, and its screen
-/// goes never off (its password is this Mac's own making, kept beside the base; root cannot change it).
-fn mac_script(address: &str, secret: Option<&str>) -> String {
+/// goes never off (its password is this Mac's own making, kept beside the base; root cannot change it). `seen`: in
+/// that user's own session, as a job runs.
+fn mac_script(address: &str, secret: Option<&str>, seen: bool) -> String {
     let sign_in = secret.map(|s| format!("defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser runner\nprintf '{}' > /etc/kcpassword && chown root:wheel /etc/kcpassword && chmod 600 /etc/kcpassword\nsudo -u runner -H defaults -currentHost write com.apple.screensaver idleTime -int 0\n", kept_password(s))).unwrap_or_default();
-    format!("exec 2>&1\n{sign_in}mkdir -p /opt/superci\ncurl -fsS --retry 3 -m 60 -o /opt/superci/superci-job http://169.254.169.254:{PORT}/program && chmod 755 /opt/superci/superci-job && /opt/superci/superci-job vm {address}\nrm -rf /opt/superci /var/root/superci-job.sh\nsync\nshutdown -h now\n")
+    let session = if seen { "launchctl asuser $(id -u runner) " } else { "" };
+    format!("exec 2>&1\n{sign_in}mkdir -p /opt/superci\ncurl -fsS --retry 3 -m 60 -o /opt/superci/superci-job http://169.254.169.254:{PORT}/program && chmod 755 /opt/superci/superci-job && {session}/opt/superci/superci-job vm {address}\nrm -rf /opt/superci /var/root/superci-job.sh\nsync\nshutdown -h now\n")
 }
 
 /// What macOS reads at its start to sign its user in, as `printf` writes it: the password, turned as macOS turns it (no
@@ -609,11 +614,53 @@ fn script(address: &str) -> String {
     format!("exec 2>&1\nmkdir -p /run/superci\ncurl -fsS --retry 3 -m 60 -o /run/superci/superci-job http://169.254.169.254:{PORT}/program && chmod 755 /run/superci/superci-job && /run/superci/superci-job vm {address}\n")
 }
 
+/// What a build by hand left where it broke, and at which line of which file: its disk as that line left it.
+pub fn broken(made: &Path) -> Option<(PathBuf, usize)> {
+    let (_, broken) = read::<Progress>(&made.join("progress.json"))?.broken?;
+    ["own", "own.raw"].iter().map(|n| made.join(n)).find(|p| p.exists()).map(|p| (p, broken.at))
+}
+
+impl Here<'_> {
+    /// Where this one's own build is, whether it runs or broke.
+    pub fn making(&self, recipe: &superci_core::listener::Recipe) -> Option<PathBuf> { self.needs(recipe).1.pop().map(|n| n.made) }
+
+    /// A VM started from an image's disk, only read (what is done there is gone after), for a shell on `terminal`: what
+    /// becomes of the shell's connection is `then`'s. `dir`: a folder for this alone.
+    pub fn shell(&self, system: &str, disk: &Path, term: &str, size: (u16, u16), dir: &Path, then: impl FnOnce(std::net::TcpStream) + Send + 'static) -> Result<crate::vm::Ended, String> {
+        let base = PathBuf::from(self.bases.get(system).and_then(Value::as_str).unwrap_or_default());
+        let served = superci_job::serve::serve(Work::Shell { term: term.into(), size }, Keep::default(), Box::new(|_| Err("only where an image is made".into())), program(self.macos)).step().map_err(|e| e.to_string())?;
+        let address = format!("http://169.254.169.254:{PORT}/{}", served.word);
+        let hears = served.hears;
+        std::thread::spawn(move || for (_, answer) in hears.iter() { let _ = answer.send(Ok(())); });
+        std::thread::spawn(move || if let Ok(c) = served.shell.recv() { then(c) });
+        crate::os::private_dir(dir).step().map_err(|e| e.to_string())?;
+        if self.macos {
+            let script = mac_script(&address, None, true).into_bytes();
+            #[cfg(target_os = "macos")]
+            return crate::macos::run(crate::macos::Boot { image: disk.to_path_buf(), dir: dir.to_path_buf(), cpus: self.cpu, memory_mb: self.memory_mb, script, forward: vec![(PORT, served.at)], most: LONGEST * 6 });
+            #[cfg(not(target_os = "macos"))]
+            return Err(format!("macOS images are looked into on a Mac ({} bytes for it)", script.len()))
+        }
+        let own = dir.join("own.raw");
+        crate::os::sparse(&own, self.most_gb.clamp(1, MOST_GB) << 30).step().map_err(|e| format!("its disk: {e}"))?;
+        let mut config = json!({
+            "root": { "base": crate::vm::disk_device(0), "own": crate::vm::disk_device(1), "layer": crate::vm::disk_device(2) },
+            "run": ["/bin/bash", "-c", script(&address)],
+            "env": { "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root" },
+        });
+        if crate::image::boots_systemd(&base.to_string_lossy()) { config["boot"] = "systemd".into() }
+        crate::vm::run(&crate::vm::Kit::find(self.kit.as_deref()).step()?, crate::vm::Boot {
+            cpus: self.cpu, memory_mb: self.memory_mb, kernel: crate::kernel::beside(&base), disks: vec![(base, true), (own, false), (disk.to_path_buf(), true)],
+            config: config.to_string().into_bytes(), forward: vec![(PORT, served.at)], dir: dir.to_path_buf(), most: LONGEST * 6, rosetta: self.arch == "x64" && crate::arch() == "arm64",
+        })
+    }
+}
+
 fn vm(order: &Order, own: &Path, more: bool, address: &str, at: std::net::SocketAddr, dir: &Path) -> Result<crate::vm::Ended, String> {
     if order.macos {
         // (Where it goes on from another image or a line, that was done there.)
         let secret = (!more).then(|| std::fs::read_to_string(order.base.join("password")).ok()).flatten().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()));
-        let script = mac_script(address, secret.as_deref()).into_bytes();
+        let script = mac_script(address, secret.as_deref(), false).into_bytes();
         #[cfg(target_os = "macos")]
         return crate::macos::make(crate::macos::Boot { image: own.to_path_buf(), dir: dir.to_path_buf(), cpus: order.cpu, memory_mb: order.memory_mb, script, forward: vec![(PORT, at)], most: LONGEST });
         #[cfg(not(target_os = "macos"))]

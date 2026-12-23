@@ -68,6 +68,9 @@ const REFUSED: [(Ipv4Addr, u32); 11] = [
 pub struct Settings {
     /// What the VM reads from the metadata address, once (none: never, its asks answered as already taken).
     pub config: Vec<u8>,
+    /// What is made of it as the VM reads it (the time it is then, say: a VM resumed from a saved state asks some
+    /// seconds after it was given).
+    pub as_read: Option<fn(&[u8]) -> Vec<u8>>,
     /// Where the VM's DNS questions go: the computer's own resolvers (the first).
     pub resolvers: Vec<SocketAddr>,
     /// The computer's own addresses, refused as the private ranges are.
@@ -82,7 +85,7 @@ pub struct Settings {
 impl Settings {
     /// A job's network with this config, the computer's resolvers and its own addresses.
     pub fn new(config: Vec<u8>) -> Settings {
-        Settings { config, resolvers: computer_resolvers(), own: own_addresses(), allow: vec![], forward: vec![] }
+        Settings { config, as_read: None, resolvers: computer_resolvers(), own: own_addresses(), allow: vec![], forward: vec![] }
     }
 }
 
@@ -456,7 +459,7 @@ impl Net {
             let n = s.recv_slice(&mut b).unwrap_or(0);
             a.said.extend_from_slice(&b[..n]);
             if a.left.is_none() && s.may_send() && a.said.windows(4).any(|w| w == b"\r\n\r\n") {
-                a.left = Some(answer(&a.said, &mut self.config));
+                a.left = Some(answer(&a.said, &mut self.config, self.settings.as_read));
             }
             // (Given as the socket takes it: a config bigger than its buffer arrives whole, then the socket closes.)
             if let Some(left) = a.left.as_mut().filter(|l| !l.is_empty()) {
@@ -670,9 +673,9 @@ fn udp_flow(key: Key, far: SocketAddr, events: Sender<Event>) -> Option<Udp> {
 }
 
 /// The answer at the metadata address: the config once, then that it was taken.
-fn answer(said: &[u8], config: &mut Option<Vec<u8>>) -> Vec<u8> {
+fn answer(said: &[u8], config: &mut Option<Vec<u8>>, as_read: Option<fn(&[u8]) -> Vec<u8>>) -> Vec<u8> {
     let (status, body) = match said.starts_with(format!("GET {CONFIG_PATH} ").as_bytes()) {
-        true => config.take().map_or(("410 Gone", b"Already taken.\n".to_vec()), |c| ("200 OK", c)),
+        true => config.take().map_or(("410 Gone", b"Already taken.\n".to_vec()), |c| ("200 OK", as_read.map_or_else(|| c.clone(), |f| f(&c)))),
         false => ("404 Not Found", b"Not here.\n".to_vec()),
     };
     [format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).into_bytes(), body].concat()

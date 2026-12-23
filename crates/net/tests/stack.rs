@@ -490,7 +490,8 @@ fn a_config_bigger_than_the_sockets_buffer_arrives_whole() {
     each(|| {
         // (A job's script of a few hundred KB: once cut at the socket's buffer, the VM got no job.)
         let big: Vec<u8> = (0..1 << 20).map(|i| b'a' + (i % 26) as u8).collect();
-        let (mut vm, _) = Vm::up(Settings { config: big.clone(), ..allowing(&[]) });
+        // (And made up as it is read, where that is asked for.)
+        let (mut vm, _) = Vm::up(Settings { config: big[1..].to_vec(), as_read: Some(|c| [b"a", c].concat()), ..allowing(&[]) });
         let c = vm.connect(METADATA);
         assert!(vm.opened(c));
         vm.send(c, format!("GET {CONFIG_PATH} HTTP/1.1\r\n\r\n").as_bytes());

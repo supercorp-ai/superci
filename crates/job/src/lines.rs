@@ -200,7 +200,9 @@ fn run(script: &str, env: &BTreeMap<String, String>, dir: &Path, user: &User, pl
         code => {
             let how = code.map_or_else(|| "was ended".to_string(), |c| format!("ended with code {c}"));
             let hint = if tail.contains("Cannot connect to the Docker daemon") { ". Docker does not run while an image is made: a job pulls its Docker images itself, and SuperCI keeps them for the next" } else { "" };
-            Err(match error(&tail) { Some(e) => format!("{e} (it {how}){hint}"), None => format!("it {how}, and said nothing{hint}") })
+            // (bash names the script it was given: none of the person's.)
+            let named = |e: String| { let e = e.replace(&format!("{}: ", at.display()), ""); if script.trim_end().contains('\n') { e } else { e.replacen("line 1: ", "", 1) } };
+            Err(match error(&tail).map(|e| named(e.to_string())) { Some(e) => format!("{e} (it {how}){hint}"), None => format!("it {how}, and said nothing{hint}") })
         }
     }
 }

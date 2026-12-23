@@ -21,6 +21,68 @@ pub fn executable(p: &Path) -> std::io::Result<()> {
     { let _ = p; Ok(()) }
 }
 
+/// The columns and rows of this process's terminal, where it has one.
+pub fn screen() -> Option<(u16, u16)> {
+    #[cfg(unix)]
+    {
+        let mut s: libc::winsize = unsafe { std::mem::zeroed() };
+        // SAFETY: a size of this function's own.
+        (unsafe { libc::ioctl(1, libc::TIOCGWINSZ as _, &mut s) } == 0 && s.ws_col > 0).then_some((s.ws_col, s.ws_row))
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{GetConsoleScreenBufferInfo, GetStdHandle, CONSOLE_SCREEN_BUFFER_INFO, STD_OUTPUT_HANDLE};
+        let mut s: CONSOLE_SCREEN_BUFFER_INFO = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        (unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut s) } != 0).then(|| ((s.srWindow.Right - s.srWindow.Left + 1) as u16, (s.srWindow.Bottom - s.srWindow.Top + 1) as u16))
+    }
+}
+
+/// This process's terminal as it was, put back when this goes.
+pub struct Raw {
+    #[cfg(unix)]
+    was: Option<libc::termios>,
+    #[cfg(windows)]
+    was: [Option<u32>; 2],
+}
+
+/// Has each key come here as it is pressed, and nothing of it shown by the terminal itself.
+pub fn raw() -> Raw {
+    #[cfg(unix)]
+    {
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: settings of this function's own, read from and given to its own terminal.
+        if unsafe { libc::tcgetattr(0, &mut t) } != 0 { return Raw { was: None } }
+        let was = t;
+        unsafe { libc::cfmakeraw(&mut t); libc::tcsetattr(0, libc::TCSANOW, &t); }
+        Raw { was: Some(was) }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::*;
+        let set = |which, to: &dyn Fn(u32) -> u32| {
+            let (h, mut was) = (unsafe { GetStdHandle(which) }, 0);
+            // SAFETY: this process's own console.
+            (unsafe { GetConsoleMode(h, &mut was) } != 0).then(|| { unsafe { SetConsoleMode(h, to(was)); } was })
+        };
+        Raw { was: [
+            set(STD_INPUT_HANDLE, &|m| (m & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT)) | ENABLE_VIRTUAL_TERMINAL_INPUT),
+            set(STD_OUTPUT_HANDLE, &|m| m | ENABLE_VIRTUAL_TERMINAL_PROCESSING | ENABLE_PROCESSED_OUTPUT),
+        ] }
+    }
+}
+
+impl Drop for Raw {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(t) = &self.was { unsafe { libc::tcsetattr(0, libc::TCSANOW, t); } }
+        #[cfg(windows)]
+        for (which, was) in [windows_sys::Win32::System::Console::STD_INPUT_HANDLE, windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE].into_iter().zip(self.was) {
+            if let Some(m) = was { unsafe { windows_sys::Win32::System::Console::SetConsoleMode(windows_sys::Win32::System::Console::GetStdHandle(which), m); } }
+        }
+    }
+}
+
 /// Started apart from this process, so it outlives it (an update, a restart) and is ended whole: in a process group of
 /// its own; on Windows, out of any job object this one is in (the Task Scheduler's), where that is allowed, with no
 /// window of its own.

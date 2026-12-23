@@ -20,6 +20,8 @@ pub mod net;
 pub mod packages;
 pub mod report;
 pub mod services;
+#[cfg(unix)]
+pub mod shell;
 pub mod serve;
 pub mod take;
 pub mod time;

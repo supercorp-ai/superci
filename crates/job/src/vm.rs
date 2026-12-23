@@ -15,7 +15,7 @@ use crate::worker::{Boss, Worker};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Work { Make { folders: Vec<Folder>, done: (usize, usize) }, Do { job: Value, jit: String } }
+enum Work { Make { folders: Vec<Folder>, done: (usize, usize) }, Do { job: Value, jit: String }, Shell { term: String, size: (u16, u16) } }
 
 struct Home { at: String, agent: ureq::Agent, folder: Mutex<usize>, stopped: Arc<AtomicBool> }
 
@@ -121,6 +121,9 @@ pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result
     match serde_json::from_str::<Work>(&text).map_err(|e| format!("what this VM is for is not understood: {e}"))? {
         Work::Make { folders, done } => {
             crate::lines::reaper();
+            // (The day this computer's system is of, as GitHub's image says it: `20261213.214.1`.)
+            let day = crate::machine::environment(&user).remove("ImageVersion").and_then(|v| v.split('.').next().map(str::to_string)).unwrap_or_default();
+            let day = crate::packages::AsOf::day(&day);
             let stopped = home.stopped.clone();
             home.listen(move |_| stopped.store(true, Ordering::Relaxed));
             for (n, f) in folders.iter().enumerate().skip(done.0) {
@@ -129,6 +132,7 @@ pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result
                 if let Err(broken) = crate::lines::make(f, lines, &home, &user, Path::new(image::FILE)) { return home.say(Said::Broken { folder: n, broken }) }
                 tidied();
             }
+            drop(day);
             let still = Still::hold();
             home.say(Said::Made)?;
             // (The machine goes off with its disk still, so nothing is half written on it: only the kernel is asked.)
@@ -137,6 +141,10 @@ pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result
             drop(still);
             Ok(())
         }
+        #[cfg(unix)]
+        Work::Shell { term, size } => crate::shell::open(at, &user, &term, size),
+        #[cfg(not(unix))]
+        Work::Shell { term, size } => Err(format!("no shell of {term} {size:?} here")),
         Work::Do { job, jit } => {
             let image = Image::read(Path::new(image::FILE));
             let by = Arc::new(Mutex::new(None));

@@ -20,6 +20,8 @@ pub enum Work {
     Make { folders: Vec<Folder>, done: (usize, usize), files: PathBuf },
     /// A taken job: its message, and its runner's configuration. Given once.
     Do { job: Value, jit: String },
+    /// A person's look inside: a shell on their terminal (what it is, its columns and rows).
+    Shell { term: String, size: (u16, u16) },
 }
 
 /// What a VM says as it goes.
@@ -40,7 +42,7 @@ pub enum Said {
 
 type Xcode = dyn Fn(&str) -> Result<Box<dyn Read + Send>, String> + Send + Sync;
 
-struct Room { word: String, program: &'static [u8], work: Mutex<Option<Work>>, files: Option<PathBuf>, keep: Keep, xcode: Box<Xcode>, says: Mutex<Sender<(Said, Sender<Result<(), String>>)>> }
+struct Room { word: String, program: &'static [u8], work: Mutex<Option<Work>>, files: Option<PathBuf>, keep: Keep, xcode: Box<Xcode>, says: Mutex<Sender<(Said, Sender<Result<(), String>>)>>, shells: Mutex<Sender<TcpStream>> }
 
 pub struct Served {
     pub at: SocketAddr,
@@ -48,7 +50,16 @@ pub struct Served {
     pub word: String,
     /// What the VM says, each with where its answer goes.
     pub hears: Receiver<(Said, Sender<Result<(), String>>)>,
+    /// The connection of the shell it was started for: what the shell says comes on it as it is, and what it is told
+    /// goes on it in pieces (`typed`, `sized`).
+    pub shell: Receiver<TcpStream>,
 }
+
+/// What was typed, for a VM's shell: a 0, its length, itself.
+pub fn typed(what: &[u8]) -> Vec<u8> { what.chunks(u16::MAX as usize).flat_map(|c| [&[0][..], &(c.len() as u16).to_be_bytes(), c].concat()).collect() }
+
+/// A terminal's columns and rows, for a VM's shell: a 1, and the two.
+pub fn sized((columns, rows): (u16, u16)) -> Vec<u8> { [&[1][..], &columns.to_be_bytes(), &rows.to_be_bytes()].concat() }
 
 /// Serves a VM. `keep`: what is known of the job (a cancel is passed on); `xcode`: this Mac's Xcodes, each as a tar of
 /// what is in the app.
@@ -57,14 +68,14 @@ pub fn serve(work: Work, keep: Keep, xcode: Box<Xcode>, program: &'static [u8]) 
     let l = TcpListener::bind("127.0.0.1:0")?;
     let at = l.local_addr()?;
     let word = superci_core::crypto::random_token(24);
-    let files = match &work { Work::Make { files, .. } => Some(files.clone()), Work::Do { .. } => None };
-    let (says, hears) = channel();
-    let room = Arc::new(Room { word: word.clone(), program, work: Mutex::new(Some(work)), files, keep, xcode, says: Mutex::new(says) });
+    let files = match &work { Work::Make { files, .. } => Some(files.clone()), Work::Do { .. } | Work::Shell { .. } => None };
+    let ((says, hears), (shells, shell)) = (channel(), channel());
+    let room = Arc::new(Room { word: word.clone(), program, work: Mutex::new(Some(work)), files, keep, xcode, says: Mutex::new(says), shells: Mutex::new(shells) });
     std::thread::spawn(move || l.incoming().flatten().for_each(|c| {
         let room = room.clone();
         std::thread::spawn(move || { let _ = room.answer(c); });
     }));
-    Ok(Served { at, word, hears })
+    Ok(Served { at, word, hears, shell })
 }
 
 fn reply(c: &mut TcpStream, status: u16, body: &[u8]) -> std::io::Result<()> {
@@ -110,6 +121,7 @@ impl Room {
                 match work {
                     Some(Work::Make { folders, done, .. }) => reply(&mut c, 200, json!({ "make": { "folders": folders, "done": done } }).to_string().as_bytes()),
                     Some(Work::Do { job, jit }) => reply(&mut c, 200, json!({ "do": { "job": job, "jit": jit } }).to_string().as_bytes()),
+                    Some(Work::Shell { term, size }) => reply(&mut c, 200, json!({ "shell": { "term": term, "size": size } }).to_string().as_bytes()),
                     None => reply(&mut c, 410, b"it was given already"),
                 }
             }
@@ -128,6 +140,11 @@ impl Room {
                 let (answer, answered) = channel();
                 let sent = self.says.lock().unwrap_or_else(std::sync::PoisonError::into_inner).send((said, answer));
                 match sent.ok().and_then(|()| answered.recv().ok()) { Some(Ok(())) => reply(&mut c, 200, b""), Some(Err(e)) => reply(&mut c, 409, e.as_bytes()), None => reply(&mut c, 410, b"nobody listens any more") }
+            }
+            ("POST", "shell") => {
+                c.set_read_timeout(None)?;
+                let _ = self.shells.lock().unwrap_or_else(std::sync::PoisonError::into_inner).send(c);
+                Ok(())
             }
             // (The end of its log, where this program did not come so far as to say anything there.)
             ("POST", "why") => {

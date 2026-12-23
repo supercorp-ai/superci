@@ -25,6 +25,7 @@ mod app_update;
 mod app_update_windows;
 mod service;
 mod steps;
+mod terminal;
 mod vm;
 mod xcodes;
 #[cfg(target_os = "macos")]
