@@ -59,8 +59,10 @@
     ],
     "now": [
       "avrea",
+      "bead",
       "berrybox",
       "blacksmith",
+      "blinkvm",
       "boat",
       "buildpulse",
       "celesto",
@@ -69,6 +71,7 @@
       "coreload",
       "craci",
       "depot",
+      "ffxf",
       "flamewill",
       "flockvm",
       "getmac",
@@ -245,6 +248,24 @@
     "now": "*",
     "why": "luxor added to the registry: its machine for each label, none before.",
     "users": "none: luxor runs a job only once its row is put in a queue's order"
+  },
+  "* · bead machine*": {
+    "was": null,
+    "now": "*",
+    "why": "bead added to the registry: its machine for each label, none before.",
+    "users": "none: bead runs a job only once its row is put in a queue's order"
+  },
+  "* · blinkvm machine*": {
+    "was": null,
+    "now": "*",
+    "why": "blinkvm added to the registry: its machine for each label, none before.",
+    "users": "none: blinkvm runs a job only once its row is put in a queue's order"
+  },
+  "* · ffxf machine*": {
+    "was": null,
+    "now": "*",
+    "why": "ffxf added to the registry: its machine for each label, none before.",
+    "users": "none: ffxf runs a job only once its row is put in a queue's order"
   },
   "* · tempus machine*": {
     "was": null,
