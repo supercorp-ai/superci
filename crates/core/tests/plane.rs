@@ -7921,6 +7921,10 @@ fn each_kind_of_row_says_its_machine_and_price() {
     assert_eq!(rows(&e).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["modal", "blacksmith", "office"], "{e:?}");
     // A provider named: its rows alone. A queue that is not there: none.
     assert_eq!(rows(&queued(&config, 32, "superci/provider=modal", true)).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["modal"]);
+    // (A runner service's as a cloud's; your computers', whatever their runner is called.)
+    for (id, provider, row) in [(340, "blacksmith", "blacksmith"), (350, "computers", "office")] {
+        assert_eq!(rows(&queued(&config, id, &format!("superci/provider={provider}/cpu=2"), true)).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), [row]);
+    }
     assert!(queued(&config, 33, "superci/queue=nope", true).is_empty());
     // Another queue: its own runners alone, none added; a further AWS account's runner there whatever this one's AWS.
     let mut queues = config.clone();
@@ -12333,6 +12337,17 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     // (Another CI's route label: not this one's.)
     run(&config, labelled("queued", 28, "acme/app", None, "elsewhere/route"));
     assert!(!store.0.borrow().contains_key("route:28"));
+    // A provider named, of any kind: its row, wherever the order has it. A runner service not in the order: refused,
+    // saying what the queue has; so too with nothing in the order.
+    let mut named = config.clone();
+    named.routing.order.reverse();
+    queue_run(&named, 960, "acme/app", "any: superci/cpu=4\napp: superci/provider=blacksmith/cpu=4\nown: superci/provider=cloudflare/cpu=4");
+    assert_eq!(out(), serde_json::json!({ "any": "superci/cpu=4", "app": "blacksmith-4vcpu-ubuntu-2404", "own": "superci/provider=cloudflare/cpu=4" }), "{}", route(960));
+    queue_run(&named, 961, "acme/app", "app: superci/provider=ubicloud");
+    assert!(route(961)["state"] == "refused" && route(961).to_string().contains("provider=ubicloud: the queue standard has no Ubicloud runner (it has cloudflare, blacksmith)"), "{}", route(961));
+    (named.routing.order, named.launchers) = (vec![], vec![]);
+    queue_run(&named, 962, "acme/app", "app: superci/provider=ubicloud");
+    assert!(route(962).to_string().contains("has no Ubicloud runner (it has none)"), "{}", route(962));
     // Several jobs, a matrix's legs among them, placed one after another: Blacksmith runs 3 at once and GitHub tells of
     // one of its jobs, so it takes lint and e2e's first leg, and the other legs go to the next row.
     config.routing.order[0].max_jobs = Some(3);
