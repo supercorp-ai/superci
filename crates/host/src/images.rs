@@ -141,124 +141,156 @@ pub struct Ready {
 /// without a number means, by its major version, as the control plane says it; `store`, where the CI's own images are kept;
 /// `folder`, this computer's own.
 pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
-    use superci_core::listener::Stop;
-    use superci_job::{net, take};
+    use superci_job::take;
     let text = |k: &str| job["own"][k].as_str().unwrap_or_default();
     let macos = job["os"] == "macos";
     let arch = if job["x64"] == true { "x64" } else { crate::arch() };
     let word = text("word");
     let me = take::me(Some(text("runner")).filter(|v| !v.is_empty()).unwrap_or(superci_core::route::RUNNER_VERSION), if macos { "macos" } else { "linux" }, arch);
     let (began, most) = (Instant::now(), Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60));
-    let Some(taken) = take::job(text("jit"), &me, &|| began.elapsed() > most)? else { return Ok(Err("GitHub had no job for it".into())) };
-    let keep = Keep::start(&taken, &me);
-    let http = net::Net::default();
+    let say = |title: &str, state: &str, p: &Progress| write(&dir.join("image.json"), &json!({ "title": title, "state": state, "image": word, "progress": p }));
+    let begun = take::begin(text("jit"), &me, Some(text("check")), word, &|| began.elapsed() > most, &mut |facts| {
+        println!("Job {} of {} is taken; its image is {word}.", facts.name, facts.repo);
+        say(&facts.name, "reading", &Progress::default());
+    })?;
+    let take::Begun { taken, keep, recipe } = match begun { Ok(b) => b, Err(why) => return Ok(Err(why)) };
     let facts = taken.facts();
-    let say = |state: &str, p: &Progress| write(&dir.join("image.json"), &json!({ "title": facts.name, "state": state, "image": word, "progress": p }));
-    println!("Job {} of {} is taken; its image is {word}.", facts.name, facts.repo);
-    say("reading", &Progress::default());
-    // (Told to GitHub, whatever becomes of that: with the job's own machine gone, GitHub ends it by itself, later.)
-    let over = |stop: Stop| {
-        let told = net::again(4, || net::done(taken.stop(&http, &stop)));
-        keep.over();
-        Ok(Err(format!("{}: {}{}", stop.title, stop.why, told.map_or_else(|e| format!(" (GitHub was not told: {e})"), |()| String::new()))))
-    };
-    if let Some(link) = Some(text("check")).filter(|c| !c.is_empty()) {
-        if let Some(why) = net::done(taken.refused(&http, link)) { return over(Stop { title: "SuperCI did not run this job".into(), why, file: None }) }
-    }
-    let named = match superci_core::job_image::named(word) { Ok(n) => n, Err(e) => return over(Stop::new(e)) };
-    let recipe = match take::recipe(&taken, &named) { Ok(r) => r, Err(s) => return over(s) };
-    // (What this computer's jobs are made on: another one is another machine, which only the label can ask for.)
-    let bases = job["own"]["bases"].as_object().cloned().unwrap_or_default();
-    let on = bases.keys().map(String::as_str).collect::<Vec<_>>().join(" or ");
-    let stop = |r: &superci_core::listener::Recipe, why: String| r.parts.first().map_or_else(|| Stop::new(why.clone()), |p| p.stop(p.file.from_at, &why));
-    let Some(base) = bases.get(&recipe.base.system()).and_then(Value::as_str).map(PathBuf::from) else {
-        let label = if recipe.base.os != "linux" { format!("os={}", recipe.base.os) } else { format!("os={}", recipe.base.name) };
-        // (A Mac's system is the image's to say, not the label's: this one's own macOS is too old for it.)
-        let what = if macos && recipe.base.os == "macos" { "This Mac is to be updated for it: a Mac runs no macOS newer than its own".to_string() } else { format!("Write {label}/image={word} in the job's label") };
-        return over(stop(&recipe, format!("This is made on {}, and the job's machine is {on}. {what}", recipe.base.name)))
-    };
-    if let Some(day) = &recipe.day { return over(stop(&recipe, format!("This computer has the newest {} only, not the one of {day}. Leave :{day} out{}", recipe.base.name, if macos { "" } else { ", or run the job on AWS" }))) }
-    // (An image of SuperCI's that is made here too: a Mac's, with the Xcode it has for it.)
-    let folder = PathBuf::from(text("folder"));
-    let recipe = match &recipe.base.xcode {
-        superci_core::job_image::Xcode::None => recipe,
-        wants => {
-            let has = if macos { crate::xcodes::versions(&folder) } else { vec![] };
-            // (A name with a number means that one.)
-            let said = job["own"]["xcodes"][recipe.base.version].as_str().filter(|_| matches!(wants, superci_core::job_image::Xcode::Newest(_))).filter(|x| has.iter().any(|h| h == x)).map(str::to_string);
-            match said.or_else(|| superci_core::ours::xcode(&recipe.base, &has)) {
-                Some(x) => recipe.whole(&x),
-                None => return over(stop(&recipe, crate::xcodes::missing(&match wants { superci_core::job_image::Xcode::Exact(v) => v.clone(), _ => recipe.base.version.to_string() }, &has))),
-            }
-        }
-    };
-    if macos {
-        let has = crate::xcodes::versions(&folder);
-        if let Some(x) = recipe.xcodes().into_iter().find(|x| !has.contains(x)) { return over(stop(&recipe, crate::xcodes::missing(&x, &has))) }
-    }
-    let version = base.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let prints = recipe.fingerprints(&version, arch);
-    // (One of SuperCI's systems alone, as `macos-27-base`: the base itself.)
-    let alone = prints.is_empty();
-    if alone && !macos { return over(Stop::new(format!("{word} is no image of one's own"))) }
-    // (A pull request from a fork has a room of its own: what it makes is for its own jobs, and goes with it. SuperCI's
-    // own is of nothing but SuperCI's file: every CI here has the same one.)
+    let say = |state: &str, p: &Progress| say(&facts.name, state, p);
     let store = PathBuf::from(text("store"));
-    let shared = folder.join("images").join(SHARED);
+    // (A pull request from a fork has a room of its own: what it makes is for its own jobs, and goes with it.)
     let fork = facts.fork.map(|n| store.join("forks").join(superci_core::crypto::sha256_hex(format!("{} {n}", facts.repo).as_bytes())));
-    let ours = recipe.parts.first().is_some_and(|p| p.given.is_some());
-    // What there must be, the lowest first: an older macOS, SuperCI's own image on it, and then this one.
-    let mut steps: Vec<Need> = vec![];
-    if macos { steps.push(Need { image: recipe.base.system(), made: base.with_extension("make"), at: vec![base.clone()], recipe: None }) }
-    for n in 0..prints.len() {
-        let its = ours && n == 0;
-        if n + 1 < prints.len() && !its { continue }
-        let stores: Vec<&PathBuf> = if its { vec![&shared] } else { fork.iter().chain([&store]).collect() };
-        steps.push(Need {
-            image: recipe.parts[n].name.clone(), made: stores[0].join(format!("{}.make", prints[n])), at: stores.iter().map(|s| s.join(format!("{}.img", prints[n]))).collect(),
-            recipe: Some(superci_core::listener::Recipe { base: recipe.base.clone(), day: None, parts: recipe.parts[..=n].to_vec() }),
-        });
-    }
-    let find = || match alone {
-        true => std::fs::File::open(base.join("ready")).ok().map(|f| (base.clone(), f)),
-        false => steps.last()?.at.iter().find_map(|p| hold(p)),
+    let here = Here {
+        macos, arch, folder: PathBuf::from(text("folder")), stores: fork.into_iter().chain([store]).collect(), bases: job["own"]["bases"].as_object().cloned().unwrap_or_default(), xcodes: job["own"]["xcodes"].clone(), repo: facts.repo.clone(),
+        cpu: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096), kit: job["kit"].as_str().map(str::to_string),
+        most_gb: job["own"]["most_gb"].as_u64().unwrap_or(MOST_GB), places: job["own"]["places"].as_u64().unwrap_or(1) as u32, job: dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
     };
-    let mut said = Progress::default();
-    let (mut on_step, mut tries) = (usize::MAX, 0);
-    let (image, held) = loop {
-        if let Some(found) = find() { break found }
-        let Some((n, step)) = steps.iter().enumerate().find(|(_, s)| !s.there()) else { std::thread::sleep(Duration::from_millis(200)); continue };
-        if n != on_step { (on_step, tries) = (n, 0) }
-        // (One is made at a time: whoever has its lock makes it, and all wait.)
-        if !crate::held(&step.made) {
-            if let Some(broken) = read::<Progress>(&step.made.join("progress.json")).filter(|_| tries > 0).and_then(|p| p.broken) {
-                let _ = std::fs::remove_dir_all(&step.made);
-                let (folder, b) = broken;
-                return over(recipe.parts.get(folder).map_or_else(|| Stop::new(b.why.clone()), |p| p.stop(b.at, &b.why)))
-            }
-            if tries == 3 { return over(Stop::new(format!("This computer could not make {}: {}", step.image, last_words(&step.made)))) }
-            tries += 1;
-            let begun = match &step.recipe {
-                None => begin_base(&step.made, &base, dir),
-                Some(r) => begin(&step.made, &step.at[0], r, if r.parts.last().is_some_and(|p| p.own) { facts.repo.clone() } else { String::new() }, &base, arch, job, dir),
-            };
-            if let Err(s) = begun { return over(s) }
-        }
-        let now = if step.recipe.is_none() { Some(Progress { image: step.image.clone(), said: last_words(&step.made), ..Progress::default() }) } else { read::<Progress>(&step.made.join("progress.json")) };
-        if let Some(p) = now.filter(|p| *p != said) { say("making", &p); said = p }
-        if keep.cancelled_within(Duration::from_millis(500)).is_some() {
-            let told = net::again(4, || net::done(taken.cancel(&http)));
-            keep.over();
-            return Ok(Err(format!("cancelled while {word} was being made, which goes on{}", told.map_or_else(|e| format!(" (GitHub was not told: {e})"), |()| String::new()))))
-        }
+    let mut last = Progress::default();
+    let found = here.recipe(recipe, word).and_then(|recipe| here.made(&recipe, &mut |p, _| { say("making", p); last = p.clone() }, &|| keep.cancelled_within(Duration::from_millis(500)).is_some()));
+    let (image, held) = match found {
+        Ok(Some(there)) => there,
+        // (It goes on being made, for the next.)
+        Ok(None) => return Ok(Err(take::cancelled(&taken, &keep, word))),
+        Err(s) => return Ok(Err(take::over(&taken, &keep, s))),
     };
+    let said = last;
     say("running", &said);
     println!("{word} is there.");
     Ok(Ok(Ready { taken, keep, image, _held: held, code: Default::default() }))
 }
 
+/// Where an image is made and found on this computer, and for whom.
+pub struct Here<'a> {
+    pub macos: bool, pub arch: &'a str,
+    /// This computer's own folder.
+    pub folder: PathBuf,
+    /// Where these people's images are kept, the one a new one goes to first.
+    pub stores: Vec<PathBuf>,
+    /// What images are made on here, by SuperCI's names for their systems: a disk, or a Mac's image.
+    pub bases: serde_json::Map<String, Value>,
+    /// Which Xcode a name without a number means, by its major version, as the control plane says it.
+    pub xcodes: Value,
+    pub repo: String, pub cpu: u32, pub memory_mb: u64, pub kit: Option<String>, pub most_gb: u64, pub places: u32,
+    /// The job it is for, by its key here; else a word that is none's.
+    pub job: String,
+}
+
+impl Here<'_> {
+    /// What the image is made of here: SuperCI's own part put in, with the Xcode this Mac has for it. Why it cannot be
+    /// made on this computer, if so.
+    pub fn recipe(&self, recipe: superci_core::listener::Recipe, word: &str) -> Result<superci_core::listener::Recipe, superci_core::listener::Stop> {
+        use superci_core::{job_image::Xcode, listener::{Recipe, Stop}};
+        let macos = self.macos;
+        // (What this computer's jobs are made on: another one is another machine, which only the label can ask for.)
+        let on = self.bases.keys().map(String::as_str).collect::<Vec<_>>().join(" or ");
+        if !self.bases.contains_key(&recipe.base.system()) {
+            // (A Mac's system is the image's to say, not the label's: this one's own macOS is too old for it.)
+            if macos && recipe.base.os == "macos" { return Err(recipe.stop(&format!("This is made on {}, and the job's machine is {on}. This Mac is to be updated for it: a Mac runs no macOS newer than its own", recipe.base.name))) }
+            return Err(recipe.elsewhere(&on, word))
+        }
+        if let Some(day) = &recipe.day { return Err(recipe.stop(&format!("This computer has the newest {} only, not the one of {day}. Leave :{day} out{}", recipe.base.name, if macos { "" } else { ", or run the job on AWS" }))) }
+        // (An image of SuperCI's that is made here too: a Mac's, with the Xcode it has for it.)
+        let has = if macos { crate::xcodes::versions(&self.folder) } else { vec![] };
+        let recipe = match &recipe.base.xcode {
+            Xcode::None => recipe.whole(None),
+            wants => {
+                // (A name with a number means that one.)
+                let said = self.xcodes[recipe.base.version].as_str().filter(|_| matches!(wants, Xcode::Newest(_))).filter(|x| has.iter().any(|h| h == x)).map(str::to_string);
+                match said.or_else(|| superci_core::ours::xcode(&recipe.base, &has)) {
+                    Some(x) => recipe.whole(Some(&x)),
+                    None => return Err(recipe.stop(&crate::xcodes::missing(&match wants { Xcode::Exact(v) => v.clone(), _ => recipe.base.version.to_string() }, &has))),
+                }
+            }
+        };
+        if let Some(x) = recipe.xcodes().into_iter().find(|x| macos && !has.contains(x)) { return Err(recipe.stop(&crate::xcodes::missing(&x, &has))) }
+        if recipe.parts.is_empty() { return Err(Stop::new(format!("{word} is no image of one's own"))) }
+        Ok(recipe)
+    }
+
+    /// What there must be for it, the lowest first: an older macOS, SuperCI's own images on it, and then the image itself.
+    fn needs(&self, recipe: &superci_core::listener::Recipe) -> (PathBuf, Vec<Need>) {
+        let base = PathBuf::from(self.bases.get(&recipe.base.system()).and_then(Value::as_str).unwrap_or_default());
+        let prints = recipe.fingerprints(&base.file_name().unwrap_or_default().to_string_lossy(), self.arch);
+        let shared = self.folder.join("images").join(SHARED);
+        let mut needs = vec![];
+        if self.macos { needs.push(Need { image: recipe.base.system(), made: base.with_extension("make"), at: vec![base.clone()], recipe: None }) }
+        for n in 0..prints.len() {
+            // (SuperCI's own is of nothing but SuperCI's file: every CI here has the same one.)
+            let its = matches!(recipe.parts[n].given, Some(superci_core::listener::Given::Text(_)));
+            if n + 1 < prints.len() && !its { continue }
+            let stores: Vec<&PathBuf> = if its { vec![&shared] } else { self.stores.iter().collect() };
+            needs.push(Need {
+                image: recipe.parts[n].name.clone(), made: stores[0].join(format!("{}.make", prints[n])), at: stores.iter().map(|s| s.join(format!("{}.img", prints[n]))).collect(),
+                recipe: Some(superci_core::listener::Recipe { base: recipe.base.clone(), day: None, parts: recipe.parts[..=n].to_vec() }),
+            });
+        }
+        (base, needs)
+    }
+
+    /// Has the image made, unless it is there, and waits for it: where it is, and a hold on it. `say`: how far it is, and
+    /// the folder it is made in; `stopped`: asked again and again, whether nobody waits any more (it goes on being made;
+    /// none then).
+    pub fn made(&self, recipe: &superci_core::listener::Recipe, say: &mut dyn FnMut(&Progress, &Path), stopped: &dyn Fn() -> bool) -> Result<Option<(PathBuf, std::fs::File)>, superci_core::listener::Stop> {
+        use superci_core::listener::Stop;
+        let (base, needs) = self.needs(recipe);
+        let find = || needs.last()?.at.iter().find_map(|p| hold(p));
+        let mut said = Progress::default();
+        let (mut on, mut tries) = (usize::MAX, 0);
+        loop {
+            if let Some(found) = find() { return Ok(Some(found)) }
+            let Some((n, need)) = needs.iter().enumerate().find(|(_, s)| !s.there()) else { std::thread::sleep(Duration::from_millis(200)); continue };
+            if n != on { (on, tries) = (n, 0) }
+            // (One is made at a time: whoever has its lock makes it, and all wait.)
+            if !crate::held(&need.made) {
+                if let Some(broken) = read::<Progress>(&need.made.join("progress.json")).filter(|_| tries > 0).and_then(|p| p.broken) {
+                    let (folder, b) = broken;
+                    return Err(recipe.parts.get(folder).map_or_else(|| Stop::new(b.why.clone()), |p| p.stop(b.at, &b.why)))
+                }
+                if tries == 3 { return Err(Stop::new(format!("This computer could not make {}: {}", need.image, last_words(&need.made)))) }
+                tries += 1;
+                match &need.recipe { None => begin_base(&need.made, &base, &self.job), Some(r) => begin(&need.made, &need.at[0], r, &base, self) }?;
+            }
+            // (Another's: how it ends counts for this one as well, so ten jobs do not try the same broken line in turn.)
+            tries = tries.max(1);
+            let now = if need.recipe.is_none() { Some(Progress { image: need.image.clone(), said: last_words(&need.made), ..Progress::default() }) } else { read::<Progress>(&need.made.join("progress.json")) };
+            if let Some(p) = now.filter(|p| *p != said) { say(&p, &need.made); said = p }
+            if stopped() { return Ok(None) }
+        }
+    }
+}
+
 /// The folder of SuperCI's own images among the CIs' (`images/superci/`): one for all of them.
 pub const SHARED: &str = "superci";
+/// And of those made by hand on a computer that is in no CI.
+pub const HERE: &str = "here";
+
+/// Takes a kept image away; not one a job runs on.
+pub fn delete(image: &Path) -> bool {
+    let about = image.with_extension("json");
+    if std::fs::File::open(&about).is_ok_and(|f| f.try_lock().is_err()) { return false }
+    let gone = remove(image).is_ok();
+    for e in ["json", "log"] { let _ = std::fs::remove_file(image.with_extension(e)); }
+    gone
+}
 
 /// One thing an image needs made: where it is made, and where it is once it is (in one of these). `recipe`: none for
 /// one of the older macOS.
@@ -286,19 +318,7 @@ impl Ready {
     pub fn done(&self, ended: Result<String, String>) -> Result<String, String> {
         // (What the VM said last is heard before this: it goes off only once it was answered.)
         let code = *self.code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let did = code.is_some_and(|c| superci_job::worker::DID.contains(&c));
-        if !did {
-            let http = superci_job::net::Net::default();
-            let why = match (&ended, code) {
-                (_, Some(c)) => format!("GitHub's runner stopped by itself in the job's machine (code {c})"),
-                (Ok(how), None) => format!("The job's machine went off before the job was done ({how})"),
-                (Err(e), None) => format!("The job's machine did not start: {e}"),
-            };
-            let stop = superci_core::listener::Stop { title: "The job's machine".into(), why, file: None };
-            // (A job GitHub ended meanwhile, as one cancelled, takes no such word: no matter.)
-            if let Err(e) = superci_job::net::again(4, || superci_job::net::done(self.taken.stop(&http, &stop))) { println!("GitHub was not told how the job ended: {e}") }
-        }
-        self.keep.over();
+        superci_job::take::ended(&self.taken, &self.keep, code, &match &ended { Ok(how) => format!("The job's machine went off before the job was done ({how})"), Err(e) => format!("The job's machine did not start: {e}") });
         ended
     }
 }
@@ -354,19 +374,18 @@ fn last_words(made: &Path) -> String {
 
 /// Begins making an image: its files fetched here (with the job's own sign-in, which the making is not given), then a
 /// process of its own.
-#[allow(clippy::too_many_arguments)]
-fn begin(made: &Path, to: &Path, recipe: &superci_core::listener::Recipe, repo: String, base: &Path, arch: &str, job: &Value, dir: &Path) -> Result<(), superci_core::listener::Stop> {
+fn begin(made: &Path, to: &Path, recipe: &superci_core::listener::Recipe, base: &Path, here: &Here) -> Result<(), superci_core::listener::Stop> {
     let Some(_lock) = first(made, to)? else { return Ok(()) };
     let files = made.join("files");
     let version = base.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let folders = superci_job::take::folders(recipe, &version, arch, &files)?;
+    let folders = superci_job::take::folders(recipe, &version, here.arch, &files)?;
     let below: Vec<&str> = std::iter::once(version.as_str()).chain(folders.iter().map(|f| f.fingerprint.as_str())).collect();
     let keys = folders.iter().zip(&recipe.parts).zip(below).map(|((f, p), below)| superci_job::lines::keys(f, &p.file, below)).collect();
+    // (Whose it is: SuperCI's own is nobody's.)
+    let repo = if recipe.parts.last().is_some_and(|p| p.own) { here.repo.clone() } else { String::new() };
     let order = Order {
-        folders, keys, base: base.to_path_buf(), to: to.to_path_buf(), repo,
-        cpu: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096), kit: job["kit"].as_str().map(str::to_string), x64: job["x64"] == true, macos: job["os"] == "macos",
-        most_gb: job["own"]["most_gb"].as_u64().unwrap_or(MOST_GB), places: job["own"]["places"].as_u64().unwrap_or(1) as u32, folder: job["own"]["folder"].as_str().unwrap_or_default().into(),
-        job: dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        folders, keys, base: base.to_path_buf(), to: to.to_path_buf(), repo, cpu: here.cpu, memory_mb: here.memory_mb, kit: here.kit.clone(), x64: here.arch == "x64" && crate::arch() == "arm64", macos: here.macos,
+        most_gb: here.most_gb, places: here.places, folder: here.folder.clone(), job: here.job.clone(),
     };
     write(&made.join("order.json"), &order);
     spawn(made).map_err(failed)
@@ -387,11 +406,11 @@ fn first(made: &Path, to: &Path) -> Result<Option<std::fs::File>, superci_core::
 }
 
 /// Begins making one of the older macOS that images are on (`macs`).
-fn begin_base(made: &Path, base: &Path, dir: &Path) -> Result<(), superci_core::listener::Stop> {
+fn begin_base(made: &Path, base: &Path, job: &str) -> Result<(), superci_core::listener::Stop> {
     let Some(_lock) = first(made, base)? else { return Ok(()) };
     write(&made.join("order.json"), &Order {
         folders: vec![], keys: vec![], base: base.to_path_buf(), to: base.to_path_buf(), repo: String::new(), cpu: 4, memory_mb: 8192, kit: None, x64: false, macos: true, most_gb: 0, places: 0, folder: PathBuf::new(),
-        job: dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        job: job.into(),
     });
     spawn(made).map_err(failed)
 }
@@ -560,11 +579,20 @@ fn up(order: &Order, own: &Path) -> Result<(), String> {
 }
 
 /// What a macOS VM an image is made in runs, as root: as on Linux, and then it is shut down, its disk whole. `secret`:
-/// on the base itself, `runner` is signed in at each start from then on, as on GitHub's Macs, and its screen is never
-/// locked (its password is this Mac's own making, kept beside the base; root cannot change it).
+/// on the base itself, `runner` is signed in at each start from then on, as on GitHub's Macs, and its screen
+/// goes never off (its password is this Mac's own making, kept beside the base; root cannot change it).
 fn mac_script(address: &str, secret: Option<&str>) -> String {
-    let sign_in = secret.map(|s| format!("sysadminctl -autologin set -userName runner -password {s} 2>&1 | grep -v assword\nsudo -u runner -H sysadminctl -screenLock off -password {s} 2>&1 | grep -v assword\nsudo -u runner -H defaults -currentHost write com.apple.screensaver idleTime -int 0\n")).unwrap_or_default();
+    let sign_in = secret.map(|s| format!("defaults write /Library/Preferences/com.apple.loginwindow autoLoginUser runner\nprintf '{}' > /etc/kcpassword && chown root:wheel /etc/kcpassword && chmod 600 /etc/kcpassword\nsudo -u runner -H defaults -currentHost write com.apple.screensaver idleTime -int 0\n", kept_password(s))).unwrap_or_default();
     format!("exec 2>&1\n{sign_in}mkdir -p /opt/superci\ncurl -fsS --retry 3 -m 60 -o /opt/superci/superci-job http://169.254.169.254:{PORT}/program && chmod 755 /opt/superci/superci-job && /opt/superci/superci-job vm {address}\nrm -rf /opt/superci /var/root/superci-job.sh\nsync\nshutdown -h now\n")
+}
+
+/// What macOS reads at its start to sign its user in, as `printf` writes it: the password, turned as macOS turns it (no
+/// secret, just not plain), to a whole number of twelves. (`sysadminctl -autologin` writes none on macOS 27.)
+fn kept_password(secret: &str) -> String {
+    const TURN: [u8; 11] = [0x7d, 0x89, 0x52, 0x23, 0xd2, 0xbc, 0xdd, 0xea, 0xa3, 0xb9, 0x1f];
+    let mut all = secret.as_bytes().to_vec();
+    all.resize((all.len() / 12 + 1) * 12, 0);
+    all.iter().zip(TURN.iter().cycle()).map(|(b, t)| format!("\\{:03o}", b ^ t)).collect()
 }
 
 /// What a VM an image is made in runs, as root: this program's other half, fetched from this computer.
@@ -788,7 +816,7 @@ mod tests {
     #[test]
     fn a_macs_script_signs_runner_in_on_the_base_alone() {
         let (first, more) = (mac_script("http://x/w", Some("aB3")), mac_script("http://x/w", None));
-        assert!(first.contains("sysadminctl -autologin set -userName runner -password aB3 ") && !more.contains("sysadminctl"), "{first}");
+        assert!(first.contains(r"printf '\034\313\141\043\322\274\335\352\243\271\037\175' > /etc/kcpassword") && !more.contains("kcpassword"), "{first}");
         for s in [first, more] {
             assert!(s.contains("/opt/superci/superci-job vm http://x/w\n") && s.ends_with("sync\nshutdown -h now\n"), "{s}");
             assert!(std::process::Command::new("bash").args(["-n", "-c", &s]).status().is_ok_and(|s| s.success()), "{s}");

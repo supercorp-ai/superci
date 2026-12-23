@@ -282,8 +282,8 @@ pub fn pick_image<'a>(images: &'a [Listed], pinned: Option<&str>) -> Option<(&'a
 }
 
 /// The image of an owner (or the account's own) matching a name pattern that jobs boot (see `pick_image`), the size
-/// of its disk (a machine's may not be smaller), and the build taken in the pinned one's place, when it was.
-pub async fn image_for(http: &dyn Http, region: &str, creds: &Credentials, owner: &str, name: &str, pinned: Option<&str>, now_ms: u64) -> Result<(String, u32, Option<String>)> {
+/// of its disk (a machine's may not be smaller), the build taken in the pinned one's place, when it was, and its name.
+pub async fn image_for(http: &dyn Http, region: &str, creds: &Credentials, owner: &str, name: &str, pinned: Option<&str>, now_ms: u64) -> Result<(String, u32, Option<String>, String)> {
     // (Its owner's, or the account's own copy of it under the same name: a region the image is not published in
     // has it once it is copied there.)
     let xml = ec2(http, region, creds, "DescribeImages", serde_json::json!({ "Owner": [owner, "self"], "Filter": [{ "Name": "name", "Value": [name] }, { "Name": "state", "Value": ["available"] }] }), now_ms).await?;
@@ -291,7 +291,7 @@ pub async fn image_for(http: &dyn Http, region: &str, creds: &Credentials, owner
         created: xml_tag(chunk, "creationDate")?.to_string(), id: upto_tag(chunk).to_string(),
         gb: xml_tag(chunk, "volumeSize").and_then(|v| v.parse().ok()).unwrap_or(0), name: xml_tag(chunk, "name").unwrap_or_default().to_string(),
     })).collect();
-    pick_image(&images, pinned).map(|(i, instead)| (i.id.clone(), i.gb, instead.map(str::to_string))).ok_or_else(|| format!("no image {owner}/{name} in {region}"))
+    pick_image(&images, pinned).map(|(i, instead)| (i.id.clone(), i.gb, instead.map(str::to_string), i.name.clone())).ok_or_else(|| format!("no image {owner}/{name} in {region}"))
 }
 
 /// What AWS's spot prices call an operating system.
@@ -1651,7 +1651,7 @@ fn launch_script(script: &str, region: &str) -> String {
     let script = compact(script);
     if !region.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') { return script }
     let (before, setup) = if script.starts_with("<powershell>") {
-        (r"& .\run.cmd --jitconfig", format!(r#"try {{
+        (if script.contains(JOB_HERE) { JOB_HERE } else { r"& .\run.cmd --jitconfig" }, format!(r#"try {{
   if (!(Test-Path .setup_info)) {{
     $kind = (Get-CimInstance Win32_ComputerSystem).Model
     $cpu = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
@@ -1839,6 +1839,51 @@ pub fn in_image(script: &str, jit: &str) -> Result<String> {
         None => ("", start.to_string()),
     };
     Ok(format!("{first}{session}j=/opt/superci/superci-job;mkdir -p /opt/superci&&curl -fsS --retry 3 -m 60 -o $j \"${{SUPERCI_JOB%/*}}/program\"&&chmod 755 $j\n{start}$j vm \"$SUPERCI_JOB\"{after}"))
+}
+
+/// Where a cloud's machine keeps what makes its job's image (`superci-job`'s own `cloud::RUN`), and where Windows' does.
+const JOB_AT: &str = "/run/superci";
+const JOB_AT_WINDOWS: &str = r"C:\ProgramData\SuperCI";
+/// What stands in a Windows machine's script in place of GitHub's runner.
+const JOB_HERE: &str = "& $j here";
+
+/// A machine's start-up script, all else added, for a job with an image of its own: in place of GitHub's runner,
+/// `superci-job` takes the job (`order`: what it is told, `superci_job::cloud::Order`; `link`: the machine's own to the
+/// control plane, for that alone). On Linux the machine starts anew in the image, all but its kernel, before the script as
+/// it was runs: what is not kept of the image is made first thing in it, before anything else changes the machine. On
+/// Windows the image's lines are run for each job.
+pub fn with_image(script: &str, order: &serde_json::Value, link: &str) -> Result<String> {
+    if !link.bytes().all(|b| b.is_ascii_alphanumeric() || b":/._-".contains(&b)) { return Err("invalid image link".into()) }
+    let jit = order["jit"].as_str().unwrap_or_default();
+    let told = order.to_string();
+    if script.starts_with("<powershell>") {
+        let (before, after) = script.split_once(&format!("& .\\run.cmd --jitconfig {jit}")).ok_or("no runner in the start-up script")?;
+        let told = told.replace('\'', "''");
+        // (What looks for GitHub's own listener finds this.)
+        let before = before.replace("Get-Process Runner.Listener ", "Get-Process superci-job ");
+        return Ok(format!(r#"{before}New-Item -ItemType Directory -Force '{JOB_AT_WINDOWS}' | Out-Null; $j = '{JOB_AT_WINDOWS}\superci-job.exe'
+foreach ($i in 1..4) {{ try {{ Invoke-WebRequest -UseBasicParsing '{link}/image-program' -OutFile $j; break }} catch {{ Start-Sleep 2 }} }}
+[IO.File]::WriteAllText('{JOB_AT_WINDOWS}\order.json', '{told}')
+{JOB_HERE} "--runner=$dir"{after}"#))
+    }
+    let (before, after) = script.split_once(&format!("./run.sh --jitconfig {jit}")).ok_or("no runner in the start-up script")?;
+    // (Its last word: what looks for GitHub's own listener finds it, see `SPOT_WATCH` and `HELLO`.)
+    let start = format!("{before}{JOB_AT}/superci-job work Runner.Listener{after}");
+    let (head, rest) = start.split_once(GROW_ROOT).ok_or("no disk in the start-up script")?;
+    let end = rest.trim_end().rfind("\npoweroff").ok_or("no end in the start-up script")?;
+    let (rest, end) = rest.split_at(end);
+    // (`/run` takes no programs on some systems.)
+    Ok(format!(r#"{head}{GROW_ROOT}r={JOB_AT};mkdir -pm755 $r;mount -o remount,exec /run
+cat >$r/start.sh <<'SUPERCI_START'
+{head}{JOB_AT}/superci-job make||{{ poweroff;exit;}}
+{rest}
+{JOB_AT}/superci-job sent{end}SUPERCI_START
+(umask 077;cat >$r/order.json <<'SUPERCI_ORDER'
+{told}
+SUPERCI_ORDER
+)
+curl -fsSL --retry 3 -m 60 -o $r/superci-job {link}/image-program&&chmod 755 $r/superci-job&&$r/superci-job begin||poweroff
+"#))
 }
 
 pub fn runner_user_data(work: &crate::io::Work, max_minutes: u32) -> Result<String> {
@@ -2128,6 +2173,42 @@ mod tests {
         assert_eq!(parse_iso_ms("1970-01-01T00:00:00Z"), Some(0));
         assert_eq!(parse_iso_ms("2026-09-30T16:11:43Z"), Some(1_790_784_703_000));
         assert_eq!(parse_iso_ms("2024-02-29T12:00:00.123Z"), Some(1_709_208_000_000));
+    }
+
+    #[test]
+    fn a_machine_starts_anew_in_its_jobs_own_image() {
+        use base64::Engine;
+        let b64 = |v: serde_json::Value| base64::engine::general_purpose::STANDARD.encode(v.to_string());
+        let plane = "https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.ap-southeast-2.on.aws";
+        let runner = b64(serde_json::json!({ "ServerUrl": "https://pipelinesghubeus5.actions.githubusercontent.com/AbC123/", "ServerUrlV2": "https://broker.actions.githubusercontent.com/" }));
+        let jit = b64(serde_json::json!({ ".runner": runner, ".credentials": "A".repeat(3_600) }));
+        let (notice, hello, cache) = (format!("{plane}/interrupted?runner=acmeci-abc123def456-123456789012&t=tokentokentokentokentoken"), format!("{plane}/hello?runner=acmeci-abc123def456-123456789012&t=tokentokentokentokentoken"), format!("{plane}/cache/tokentokentokentokentoken"));
+        let order = serde_json::json!({ "jit": jit, "image": "acme/images/api@v2", "check": format!("{plane}/runner-check?runner=acmeci-abc123def456-123456789012&t=tokentokentokentokentoken"), "notice": notice, "base": "ubuntu-26.04", "build": "ubuntu26-full-x64-20261217142936", "day": "20261217", "link": cache });
+        let work = crate::io::Work::GitHub { jit: jit.clone(), check: None };
+        let script = with_hello(with_scratch(runner_user_data_for(&work, 360, "linux", Some(&notice)).unwrap(), false), &hello).unwrap();
+        let script = with_layers(with_keep(with_cache(script, &cache).unwrap()).unwrap()).unwrap();
+        let own = launch_script(&with_image(&script, &order, &cache).unwrap(), "ap-southeast-2");
+        assert!(own.len() < 16_384, "{} bytes", own.len());
+        assert_eq!(own.matches(&jit).count(), 1, "the runner's configuration once: AWS takes 16 KB");
+        let at = |s: &str| own.find(s).unwrap_or_else(|| panic!("no {s} in {own}"));
+        // First the job is taken; in the image, what is not kept of it is made before the machine is changed for the job.
+        assert!(own.starts_with("#!/bin/bash\n") && at("cat >$r/start.sh") < at("superci-job make") && at("superci-job make") < at("/mnt/superci") && at("/mnt/superci") < at("superci-job work Runner.Listener") && at("superci-job work") < at("superci-job sent") && at("superci-job sent") < at("SUPERCI_ORDER") && at("SUPERCI_ORDER") < at("superci-job begin"));
+        let (_, rest) = own.split_once("<<'SUPERCI_START'\n").unwrap();
+        let (start, rest) = rest.split_once("SUPERCI_START\n").unwrap();
+        assert!(start.starts_with("#!/bin/bash\n") && start.ends_with("superci-job sent\npoweroff\n") && !start.contains("jitconfig") && start.contains("poweroff ) >") && start.contains(", ap-southeast-2"), "{start}");
+        let told: serde_json::Value = serde_json::from_str(rest.split_once("<<'SUPERCI_ORDER'\n").unwrap().1.split_once("\nSUPERCI_ORDER").unwrap().0).unwrap();
+        assert_eq!(told, order);
+        for script in [own.as_str(), start] { assert!(std::process::Command::new("/bin/bash").args(["-n", "-c", script]).status().unwrap().success(), "{script}") }
+        for (script, why) in [("echo", "no runner"), ("./run.sh --jitconfig abc", "no disk"), ("a ./run.sh --jitconfig abc", "no disk")] { assert!(with_image(script, &serde_json::json!({ "jit": "abc" }), &cache).unwrap_err().contains(why), "{script}") }
+        assert!(with_image(&format!("{GROW_ROOT}./run.sh --jitconfig abc"), &serde_json::json!({ "jit": "abc" }), &cache).unwrap_err().contains("no end"));
+        assert!(with_image(&script, &order, "https://p.example/'x").unwrap_err().contains("invalid image link"));
+        // Windows runs the lines for each job, on the machine as it started.
+        let windows = with_cache_windows(with_hello_windows(runner_user_data_for(&work, 360, "windows", Some(&notice)).unwrap(), &hello).unwrap(), &cache).unwrap();
+        let order = serde_json::json!({ "jit": jit, "image": "it's", "base": "windows-2025" });
+        let own = launch_script(&with_image(&windows, &order, &cache).unwrap(), "ap-southeast-2");
+        assert!(own.len() < 16_384 && own.contains("it''s") && !own.contains("run.cmd --jitconfig") && own.contains("Get-Process superci-job ") && !own.contains("Get-Process Runner.Listener "), "{own}");
+        assert!(own.find("image-program").unwrap() < own.find("AWS $kind").unwrap() && own.find("AWS $kind").unwrap() < own.find("& $j here \"--runner=$dir\"").unwrap() && own.trim_end().ends_with("</powershell>"));
+        assert!(with_image("<powershell>", &order, &cache).unwrap_err().contains("no runner"));
     }
 
     #[test]

@@ -5,9 +5,10 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use superci_core::git::{self, Repo};
 use superci_core::job_image::Named;
-use superci_core::listener::{Recipe, Session, Stop, Taken};
+use superci_core::listener::{Facts, Given, Recipe, Session, Stop, Taken};
 use superci_core::route::Me;
 
+use crate::keep::Keep;
 use crate::lines::Folder;
 use crate::net::{again, done, Net};
 
@@ -37,6 +38,48 @@ pub fn job(encoded: &str, me: &Me, given_up: &dyn Fn() -> bool) -> Result<Option
     }
 }
 
+/// A job taken and kept, and what its image is made of.
+pub struct Begun { pub taken: Taken, pub keep: Keep, pub recipe: Recipe }
+
+/// Takes the job, has the control plane say whether it may run here (`check`), and reads its image's file (`word`, as
+/// the label names it). `heard`: which job it is, once it is known. `Err` within: there is no more to do, and GitHub
+/// was told so; why, for this machine's log.
+pub fn begin(jit: &str, me: &Me, check: Option<&str>, word: &str, given_up: &dyn Fn() -> bool, heard: &mut dyn FnMut(&Facts)) -> Result<Result<Begun, String>, String> {
+    let Some(taken) = job(jit, me, given_up)? else { return Ok(Err("GitHub had no job for it".into())) };
+    let keep = Keep::start(&taken, me);
+    heard(&taken.facts());
+    if let Some(why) = check.filter(|c| !c.is_empty()).and_then(|link| done(taken.refused(&Net::default(), link))) {
+        return Ok(Err(over(&taken, &keep, Stop { title: "SuperCI did not run this job".into(), why, file: None })))
+    }
+    Ok(match superci_core::job_image::named(word).map_err(Stop::new).and_then(|n| recipe(&taken, &n)) {
+        Ok(recipe) => Ok(Begun { taken, keep, recipe }),
+        Err(stop) => Err(over(&taken, &keep, stop)),
+    })
+}
+
+/// Tells GitHub what became of a job that no worker ends; how that went, for this machine's log. (With the job's machine
+/// gone GitHub ends it by itself, later.)
+fn told(keep: &Keep, tell: impl FnMut() -> Result<(), String>) -> String {
+    let told = again(4, tell);
+    keep.over();
+    told.map_or_else(|e| format!(" (GitHub was not told: {e})"), |()| String::new())
+}
+
+/// Ends the job as failed, before its steps; the same for this machine's log.
+pub fn over(taken: &Taken, keep: &Keep, stop: Stop) -> String { format!("{}: {}{}", stop.title, stop.why, told(keep, || done(taken.stop(&Net::default(), &stop)))) }
+
+/// Ends the job as cancelled, before its steps.
+pub fn cancelled(taken: &Taken, keep: &Keep, image: &str) -> String { format!("cancelled while {image} was being made{}", told(keep, || done(taken.cancel(&Net::default())))) }
+
+/// GitHub's worker is done (`code`: how it ended): where it did not end the job itself, GitHub is told that it failed.
+/// `how`: what is known when there is no such code.
+pub fn ended(taken: &Taken, keep: &Keep, code: Option<i32>, how: &str) {
+    if code.is_some_and(|c| crate::worker::DID.contains(&c)) { return keep.over() }
+    let why = code.map_or_else(|| how.to_string(), |c| format!("GitHub's runner stopped by itself in the job's machine (code {c})"));
+    // (A job GitHub ended meanwhile, as one cancelled, takes no such word: no matter.)
+    println!("{}", over(taken, keep, Stop { title: "The job's machine".into(), why, file: None }));
+}
+
 /// What the job's image is made of, read with the job's own sign-in.
 pub fn recipe(taken: &Taken, image: &Named) -> Result<Recipe, Stop> { done(superci_core::listener::recipe(&Net::default(), taken, image)) }
 
@@ -47,9 +90,12 @@ pub fn folders(recipe: &Recipe, base: &str, arch: &str, to: &Path) -> Result<Vec
     std::fs::create_dir_all(to).map_err(|e| Stop::new(format!("{}: {e}", to.display())))?;
     recipe.parts.iter().zip(recipe.fingerprints(base, arch)).map(|(p, fingerprint)| {
         let no = |e: String| Stop::new(format!("The files of the image {} cannot be read: {e}", p.name));
-        if let (Some(text), Some(e)) = (&p.given, p.entries.first()) {
-            write(&to.join(&e.id), &mut text.as_bytes()).map_err(|e| no(e.to_string()))?;
-            return Ok(Folder { name: p.name.clone(), commit: p.commit.clone(), fingerprint, entries: p.entries.clone() })
+        if let Some(given) = &p.given {
+            match given {
+                Given::Text(text) => for e in &p.entries { write(&to.join(&e.id), &mut text.as_bytes()).map_err(|e| no(e.to_string()))?; },
+                Given::Disk(folder) => crate::local::put(folder, &p.entries, to).map_err(no)?,
+            }
+            return Ok(Folder { name: p.name.clone(), commit: p.commit.clone(), fingerprint, entries: p.entries.clone(), file: p.place(), own: p.own })
         }
         let mut ids: Vec<String> = p.entries.iter().map(|e| e.id.clone()).filter(|i| !to.join(i).exists()).collect();
         ids.sort();
@@ -59,7 +105,7 @@ pub fn folders(recipe: &Recipe, base: &str, arch: &str, to: &Path) -> Result<Vec
             match git::large(&data) { Some(l) => large.push((id, l)), None => write(&to.join(&id), &mut &data[..]).map(|_| ()).map_err(|e| no(e.to_string()))? }
         }
         fetch_large(&p.repo, large, to).map_err(no)?;
-        Ok(Folder { name: p.name.clone(), commit: p.commit.clone(), fingerprint, entries: p.entries.clone() })
+        Ok(Folder { name: p.name.clone(), commit: p.commit.clone(), fingerprint, entries: p.entries.clone(), file: p.place(), own: p.own })
     }).collect()
 }
 

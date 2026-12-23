@@ -12,6 +12,4 @@ RUN xcodebuild -downloadComponent MetalToolchain
 RUN xcodebuild -downloadPlatform iOS
 
 # As GitHub's Macs have them.
-RUN curl -fsSL --retry 5 https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh | NONINTERACTIVE=1 bash
-ENV HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
 RUN brew install xcodegen swiftlint

@@ -195,14 +195,14 @@ impl Stop {
 
 /// A folder of a repository at a commit: where an image's file is.
 #[derive(Clone, Debug, PartialEq)]
-struct Folder {
+pub struct Folder {
     /// As it is named (`ios`, `acme/images/ios@v2`).
-    whole: String,
-    repo: Repo, commit: String, path: String,
+    pub whole: String,
+    pub repo: Repo, pub commit: String, pub path: String,
     /// The repository's name.
-    name: String,
+    pub name: String,
     /// Whether it is the job's own repository: what GitHub shows a line of.
-    own: bool,
+    pub own: bool,
 }
 
 /// One folder of what an image is made of.
@@ -217,19 +217,33 @@ pub struct Part {
     pub tree: String,
     pub entries: Vec<Entry>,
     pub file: File,
-    /// Its file as this program carries it, for SuperCI's own: no repository is asked for it (see `ours`).
-    pub given: Option<String>,
+    /// Where its files are without asking a repository for them.
+    pub given: Option<Given>,
+}
+
+/// A folder's files that are at hand.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Given {
+    /// Its file alone, as this program carries it: SuperCI's own (see `ours`).
+    Text(String),
+    /// A folder on this computer's disk, for an image tried before it is in git.
+    Disk(std::path::PathBuf),
 }
 
 impl Part {
     /// Its file, from the repository's top.
     pub fn file_path(&self) -> String { format!("{}/Dockerfile", self.path).trim_start_matches('/').to_string() }
     /// An error of one of its lines.
-    pub fn stop(&self, at: usize, why: &str) -> Stop {
-        if self.own { return Stop { title: format!("The image {}", self.name), why: why.into(), file: Some((self.file_path(), at)) } }
-        // (SuperCI's own has no place of its own to point to: `superci images show` says it.)
-        Stop { title: format!("The image {}", self.name), why: format!("{} line {at}: {why}", if self.given.is_some() { "Its file,".to_string() } else { self.file_path() }), file: None }
-    }
+    pub fn stop(&self, at: usize, why: &str) -> Stop { broken(&self.name, &self.place(), self.own, at, why) }
+    /// Where its file is, as an error says it. (SuperCI's own has no place of its own to point to: `superci images show`
+    /// says it.)
+    pub fn place(&self) -> String { if matches!(self.given, Some(Given::Text(_))) { "Its file,".to_string() } else { self.file_path() } }
+}
+
+/// An error of a line of an image's file: on that line, where GitHub shows it (`own`: a file of the job's repository).
+pub fn broken(name: &str, file: &str, own: bool, at: usize, why: &str) -> Stop {
+    if own { return Stop { title: format!("The image {name}"), why: why.into(), file: Some((file.into(), at)) } }
+    Stop { title: format!("The image {name}"), why: format!("{file} line {at}: {why}"), file: None }
 }
 
 /// What an image is made of: one of SuperCI's own, then folders on it, the lowest first.
@@ -240,40 +254,80 @@ pub struct Recipe { pub base: Ready, pub day: Option<String>, pub parts: Vec<Par
 const DEEPEST: usize = 5;
 
 impl Recipe {
+    /// An error of what it is made on, at the line that says so.
+    pub fn stop(&self, why: &str) -> Stop { self.parts.first().map_or_else(|| Stop::new(why), |p| p.stop(p.file.from_at, why)) }
+    /// It is made on another machine than the job's (`on`), which only the label (`word`, its image) can ask for.
+    pub fn elsewhere(&self, on: &str, word: &str) -> Stop {
+        let label = if self.base.os == "linux" { self.base.name.as_str() } else { self.base.os };
+        self.stop(&format!("This is made on {}, and the job's machine is {on}. Write os={label}/image={word} in the job's label", self.base.name))
+    }
     /// What each of its folders makes, from the lowest: the last is the image itself. `base`: SuperCI's image as this
-    /// place has it, with its version (and its Xcode's build).
+    /// place has it, with its version. (An Xcode's is in the text of the file that copies it.)
     pub fn fingerprints(&self, base: &str, arch: &str) -> Vec<String> {
         self.parts.iter().scan(base.to_string(), |on, p| { *on = dockerfile::fingerprint(on, &p.tree, arch); Some(on.clone()) }).collect()
     }
 }
 
+/// Where what an image is made of is read: a job's own repository and others beside it, or a folder on a disk. Each
+/// gives a folder, read, or why it cannot be.
+#[async_trait::async_trait(?Send)]
+pub trait Source {
+    /// One of the repository's own images.
+    async fn own(&self, name: &str) -> std::result::Result<Part, Stop>;
+    /// The folder beside that one.
+    async fn beside(&self, last: &Part, name: &str) -> std::result::Result<Part, Stop>;
+    /// Another repository's.
+    async fn shared(&self, image: &Shared) -> std::result::Result<Part, Stop>;
+}
+
+/// A job's image, as its label names it, read with the job's own sign-in.
+struct Github<'a> { http: &'a dyn Http, taken: &'a Taken, facts: Facts }
+
+#[async_trait::async_trait(?Send)]
+impl Source for Github<'_> {
+    async fn own(&self, name: &str) -> std::result::Result<Part, Stop> {
+        let f = &self.facts;
+        part(self.http, &Folder { whole: name.into(), repo: Repo { url: format!("{}/{}", f.site, f.repo), auth: Some(("x-access-token".into(), f.token.clone())) }, commit: f.sha.clone(), path: format!(".github/images/{name}"), name: f.repo.clone(), own: true }).await
+    }
+    async fn beside(&self, last: &Part, name: &str) -> std::result::Result<Part, Stop> { part(self.http, &Folder::beside(last, name)?).await }
+    async fn shared(&self, image: &Shared) -> std::result::Result<Part, Stop> { part(self.http, &self.taken.shared(self.http, &self.facts, image).await?).await }
+}
+
 /// Reads what a job's image is made of. The label's own word (`image=ios`) is a folder of the job's repository;
 /// what it is made on is a folder beside it, another repository's, or one of SuperCI's.
-pub async fn recipe(http: &dyn Http, taken: &Taken, image: &Named) -> std::result::Result<Recipe, Stop> {
-    let facts = taken.facts();
-    let mine = |name: &str| Folder { whole: name.into(), repo: Repo { url: format!("{}/{}", facts.site, facts.repo), auth: Some(("x-access-token".into(), facts.token.clone())) }, commit: facts.sha.clone(), path: format!(".github/images/{name}"), name: facts.repo.clone(), own: true };
+pub async fn recipe(http: &dyn Http, taken: &Taken, image: &Named) -> std::result::Result<Recipe, Stop> { read(&Github { http, taken, facts: taken.facts() }, image).await }
+
+/// Reads what an image is made of, from the folder that is named down to one of SuperCI's.
+pub async fn read(from_: &dyn Source, image: &Named) -> std::result::Result<Recipe, Stop> {
     let mut next = match image {
         Named::Ready(r) => return Ok(Recipe { base: r.clone(), day: None, parts: vec![] }),
-        Named::Own(name) => mine(name),
-        Named::Shared(s) => taken.shared(http, &facts, s).await?,
+        Named::Own(name) => from_.own(name).await?,
+        Named::Shared(s) => from_.shared(s).await?,
     };
     let mut parts: Vec<Part> = vec![];
     loop {
-        let part = part(http, &next, &facts).await.map_err(|s| from(&parts, s))?;
-        if parts.iter().any(|p| (&p.repo.url, &p.commit, &p.path) == (&part.repo.url, &part.commit, &part.path)) { return Err(from(&parts, Stop::new(format!("{} is made on itself", part.name)))) }
-        let base = part.file.from.clone();
-        parts.push(part);
+        if parts.iter().any(|p| (&p.repo.url, &p.commit, &p.path) == (&next.repo.url, &next.commit, &next.path)) { return Err(from(&parts, Stop::new(format!("{} is made on itself", next.name)))) }
+        let base = next.file.from.clone();
+        parts.push(next);
         let last = parts.last().expect("just put there");
         if parts.len() > DEEPEST { return Err(last.stop(last.file.from_at, &format!("an image is made on at most {DEEPEST} others: put some of them together"))) }
         next = match base {
             Base::Ready(base, day) => { parts.reverse(); return Ok(Recipe { base, day, parts }) }
-            Base::Folder(name) => match last.path.rsplit_once('/') {
-                Some((up, _)) => Folder { whole: name.clone(), path: format!("{up}/{name}"), repo: last.repo.clone(), commit: last.commit.clone(), name: String::new(), own: last.own },
-                None if !last.path.is_empty() => Folder { whole: name.clone(), path: name.clone(), repo: last.repo.clone(), commit: last.commit.clone(), name: String::new(), own: last.own },
-                None => return Err(last.stop(last.file.from_at, &format!("there is no folder beside this one to make it on ({name}): its file is at the top of its repository"))),
-            },
-            Base::Shared(s) => taken.shared(http, &facts, &s).await.map_err(|s| from(&parts, s))?,
+            Base::Folder(name) => from_.beside(last, &name).await,
+            Base::Shared(s) => from_.shared(&s).await,
+        }.map_err(|s| from(&parts, s))?;
+    }
+}
+
+impl Folder {
+    /// The folder beside one that was read.
+    pub fn beside(last: &Part, name: &str) -> std::result::Result<Folder, Stop> {
+        let path = match last.path.rsplit_once('/') {
+            Some((up, _)) => format!("{up}/{name}"),
+            None if !last.path.is_empty() => name.to_string(),
+            None => return Err(last.stop(last.file.from_at, &format!("there is no folder beside this one to make it on ({name}): its file is at the top of its repository"))),
         };
+        Ok(Folder { whole: name.into(), path, repo: last.repo.clone(), commit: last.commit.clone(), name: String::new(), own: last.own })
     }
 }
 
@@ -283,8 +337,9 @@ fn from(parts: &[Part], stop: Stop) -> Stop {
 }
 
 /// A folder and its file.
-async fn part(http: &dyn Http, f: &Folder, facts: &Facts) -> std::result::Result<Part, Stop> {
-    let place = if f.own { f.path.clone() } else if f.path.is_empty() { f.name.clone() } else { format!("{} in {}", f.path, f.repo.url.trim_start_matches(facts.site.as_str()).trim_start_matches('/')) };
+pub async fn part(http: &dyn Http, f: &Folder) -> std::result::Result<Part, Stop> {
+    // (Its repository by its address, without the site's own.)
+    let place = if f.own { f.path.clone() } else if f.path.is_empty() { f.name.clone() } else { format!("{} in {}", f.path, f.repo.url.splitn(4, '/').nth(3).unwrap_or(&f.repo.url)) };
     let trouble = |t: Trouble| Stop::new(match t {
         // (The commit is there, as the job is of it: what may be missing is the right to read it.)
         Trouble::NotReadable(_) if f.own => format!("{place} cannot be read: this job's sign-in may not read its own repository. Give the job `permissions: contents: read`"),

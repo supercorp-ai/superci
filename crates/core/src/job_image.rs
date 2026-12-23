@@ -57,6 +57,13 @@ impl Shared {
         let (repo, folder) = rest.split_once('/').unwrap_or((rest, ""));
         (owner, repo, folder)
     }
+
+    /// The repositories it may be in, each with the folder in it: one at GitHub, where a name is always two words; at
+    /// GitLab, whose projects can be in groups of groups, each length there is, the shortest first.
+    pub fn places(&self, github: bool) -> Vec<(String, String)> {
+        let words: Vec<&str> = self.path.split('/').collect();
+        (2..=if github { 2 } else { words.len() }).map(|n| (words[..n.min(words.len())].join("/"), words.get(n..).unwrap_or_default().join("/"))).collect()
+    }
 }
 
 /// The words SuperCI's own images begin with, now and to come: no image of one's own is given such a name.

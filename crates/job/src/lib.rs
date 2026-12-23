@@ -9,10 +9,12 @@
 //! On a person's own computer superci-host does the first in the job's own process, has the lines run in a VM that no
 //! job runs in, and hands the taken job to a VM started from what they made. In a cloud all of it is on the job's one
 //! machine.
+pub mod cloud;
 pub mod copy;
 pub mod image;
 pub mod keep;
 pub mod lines;
+pub mod local;
 pub mod machine;
 pub mod net;
 pub mod serve;

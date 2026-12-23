@@ -70,6 +70,9 @@ pub fn program_key(arch: &str) -> String { format!("superci/cache-{}-{arch}", cr
 /// Where `superci-layers` for an architecture (`x86_64`, `aarch64`) of this version is in each bucket.
 pub fn layers_key(arch: &str) -> String { format!("superci/layers-{}-{arch}", crate::plane::VERSION) }
 
+/// Where `superci-job` for an architecture (as `superci-cache`'s) of this version is in each bucket.
+pub fn job_key(arch: &str) -> String { format!("superci/job-{}-{arch}", crate::plane::VERSION) }
+
 /// The disk a machine keeps the layer store's files on (GB, MiB a second): beside its own, only when the store is on.
 pub const STORE_DISK: (u32, u32) = (20, 500);
 
@@ -401,7 +404,10 @@ pub fn artifact_id(e: &Entry) -> u64 { u64::from_str_radix(&crate::crypto::sha25
 pub struct Machine { pub region: String, pub arch: String, pub until: u64, #[serde(default)] pub runner: String,
     /// The record of the job it was started for (`job:…`): what it says after the job goes there (the runner's own
     /// record goes when the job ends).
-    #[serde(default, skip_serializing_if = "String::is_empty")] pub job: String }
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub job: String,
+    /// The link of what makes its job's image (`superci-job`), and nothing else's: it asks for images with it (see
+    /// `kept_images`), which the cache's own link, known to the job's tools, may not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub image: bool }
 
 /// What a job may do in the cache when it asks without a token of GitHub's (the tools on its machine: Turbo, Nx,
 /// Bazel), from what GitHub said of the job: its repository's entries, its branch's to write and read, then the

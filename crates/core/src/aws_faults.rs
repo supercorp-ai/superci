@@ -265,7 +265,7 @@ fn prices_images_and_quotas_read_hold_with_each_call_failing() {
     assert_eq!(swept(prices, |aws| futures::executor::block_on(cpu_quota(aws, "us-east-1", &creds(), SPOT_CPU_QUOTA, 0))), 5);
     let types = vec!["m7a.large".to_string(), "c7a.large".to_string()];
     assert_eq!(swept(prices, |aws| futures::executor::block_on(offered_types(aws, "us-east-1", &creds(), &types, 0))), ["m7a.large"]);
-    assert_eq!(swept(prices, |aws| futures::executor::block_on(image_for(aws, "us-east-1", &creds(), "1", "n-*", None, 0))), ("ami-2".to_string(), 0, None));
+    assert_eq!(swept(prices, |aws| futures::executor::block_on(image_for(aws, "us-east-1", &creds(), "1", "n-*", None, 0))), ("ami-2".to_string(), 0, None, String::new()));
     // A copy of an image: asked for where none of its name is, found where one is, and removed.
     use crate::images::{copies, remove, want, Wanted};
     assert_eq!(swept(prices, |aws| futures::executor::block_on(want(aws, "eu-north-1", &creds(), ("us-east-1", "ami-1"), "m", 0))), Wanted::Asked(Some("ami-copy".into())));

@@ -446,7 +446,7 @@ impl Capacity {
 
     /// AWS: any size EC2 has, x64 and arm64, Linux and Windows, spot or on-demand; standard 4 CPU, 8 GB, 60 GB disk.
     /// GPUs: NVIDIA T4 (g4dn), L4 (g6), A10G (g5), L40S (g6e), one per machine.
-    pub fn aws() -> Self { Capacity { max_cpu: 192, max_ram_gb: 1536, max_disk_gb: 16_000, arch: vec!["x64".into(), "arm64".into()], os: vec!["linux".into(), "windows".into()], on_demand: true, images: vec!["ubuntu26".into(), "ubuntu24".into()], own_images: false, folders: vec![], xcodes: vec![],
+    pub fn aws() -> Self { Capacity { max_cpu: 192, max_ram_gb: 1536, max_disk_gb: 16_000, arch: vec!["x64".into(), "arm64".into()], os: vec!["linux".into(), "windows".into()], on_demand: true, images: vec!["ubuntu26".into(), "ubuntu24".into(), "windows-2025".into()], own_images: false, folders: ["ubuntu-26.04", "ubuntu-24.04", "windows-2025"].map(String::from).to_vec(), xcodes: vec![],
         std_cpu: 4, std_ram_gb: 8, std_disk_gb: 60, ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: ["t4", "l4", "a10g", "l40s"].map(String::from).to_vec(), scratch: true, nested_virt: false } }
     /// Cloudflare containers, sized per job: 1 to 4 CPU, at least 3 GB per CPU, up to 12 GB and 20 GB disk, x64. CPU is
     /// billed only while used, so the standard machine is the largest: 4 CPU, 12 GB, 20 GB.
@@ -616,7 +616,8 @@ mod tests {
         assert_eq!((s.os(), s.arch(), s.own_image(), s.cpu), ("macos", "arm64", None, Some(4)));
         assert_eq!(parse("superci/image=xcode-26.3").unwrap().ready_image().unwrap().xcode, crate::job_image::Xcode::Exact("26.3".into()));
         assert!(parse("superci/image=macos-26/os=windows").unwrap_err().starts_with("image=macos-26 is macOS, and the label says os=windows"));
-        assert_eq!(Capacity::aws().refuses(&parse("superci/image=windows-2025").unwrap()), Some("no windows-2025 image (only ubuntu26, ubuntu24)".into()), "until its machines say they have it");
+        assert_eq!(Capacity::aws().refuses(&parse("superci/image=windows-2025").unwrap()), None);
+        assert_eq!(Capacity::modal().refuses(&parse("superci/image=windows-2025").unwrap()), Some("Linux only".into()));
         // A folder's, on each system; on Linux, on another Ubuntu by GitHub's name for it.
         assert_eq!((parse("superci/os=macos/image=ios").unwrap().own_image(), parse("superci/os=windows/image=desktop").unwrap().os()), (Some("ios"), "windows"));
         let s = parse("superci/os=ubuntu-24.04/image=api").unwrap();

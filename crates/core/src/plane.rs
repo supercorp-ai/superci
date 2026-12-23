@@ -18,6 +18,7 @@ use crate::catalog::{Ctx, Meter, Per};
 use crate::crypto::{safe_eq, sha256_hex, verify_hub_signature, SigningKeyStore};
 use crate::github::{self, App, Owner};
 use crate::gitlab::{self, GitLab};
+use crate::kept_images;
 use crate::io::{before, done, Containers, get_json, put_json, Clock, Http, Request, Response, Result, Store, Timer, Work};
 use crate::spec::{aws_instance_types, disk_speed, Capacity, Size, Spec, DISK_IOPS_INCLUDED, DISK_MIBS_INCLUDED};
 
@@ -335,7 +336,7 @@ pub struct Cache {
     creds: RefCell<HashMap<String, Credentials>>,
     tokens: RefCell<HashMap<u64, (String, u64)>>,
     /// The machine image per region and architecture (its id and its disk's size), and until when it is taken as current.
-    image: RefCell<HashMap<String, ((String, u32), u64)>>,
+    image: RefCell<HashMap<String, ((String, u32, String), u64)>>,
     /// Which of a set of machine types a region has, and until when that is taken as current.
     types: RefCell<HashMap<String, (Vec<String>, u64)>>,
     /// A region's spot prices for a set of types, by (type, zone) (see `spot_steps`), and until when.
@@ -2632,6 +2633,9 @@ impl<'a> ControlPlane<'a> {
             (_, p) if p.starts_with("/runner/") => self.for_runner(&req, &plane_url, &url).await,
             // A machine's `superci-cache` (with the link only it has), for a job's cache.
             ("POST", p) if p.starts_with("/cache/") && (p.ends_with("/layers-links") || p.ends_with("/layers-propose") || p.ends_with("/layers-uploaded") || p.ends_with("/layers-kept")) => self.layers_route(&plane_url, p, Some(&req)).await,
+            // Its `superci-job`, for a job with an image of its own (see `image_route`).
+            ("POST", p) if p.starts_with("/cache/") && p.rsplit('/').next().is_some_and(|w| w == "image" || w.starts_with("image-")) => self.image_route(&plane_url, p, Some(&req)).await,
+            ("GET", p) if p.starts_with("/cache/") && p.ends_with("/image-program") => self.image_route(&plane_url, p, None).await,
             ("POST", p) if p.starts_with("/cache/") && p.ends_with("/ref") => self.ref_said(&req, p).await,
             ("POST", p) if p.starts_with("/cache/") => self.cache_route(&req, &plane_url, p).await,
             ("GET", p) if p.starts_with("/cache/") && p.ends_with("/program") => self.cache_program(&plane_url, p).await,
@@ -4316,7 +4320,7 @@ impl<'a> ControlPlane<'a> {
     /// Windows), with its disk's size (looked up at most every six hours). Where its maker does not publish it, the
     /// account's own copy of it (see `images`). A region with neither is passed by (or waited for, when a job's label
     /// names it), and the kind asked for is noted for a person to copy in (`ImageAsked`).
-    async fn image(&self, account: &str, region: &str, spec: &Spec, creds: &Credentials, now: u64) -> Result<(String, u32)> {
+    async fn image(&self, account: &str, region: &str, spec: &Spec, creds: &Credentials, now: u64) -> Result<(String, u32, String)> {
         let pattern = image_pattern(&self.config.image_name, spec, now);
         let key = format!("{region}/{pattern}");
         if let Some((image, _)) = self.cache.image.borrow().get(&key).filter(|(_, until)| before(now, *until)) { return Ok(image.clone()) }
@@ -4324,7 +4328,7 @@ impl<'a> ControlPlane<'a> {
         let kind = aws::image_flavor(&pattern);
         let pinned = aws::pinned_build(kind);
         let asked = format!("{IMAGE_ASKED}{account}:{region}:{kind}");
-        let (id, gb, instead) = match aws::image_for(self.http, region, creds, &self.config.image_owner, &pattern, pinned, now).await {
+        let (id, gb, instead, name) = match aws::image_for(self.http, region, creds, &self.config.image_owner, &pattern, pinned, now).await {
             Err(e) if e.starts_with("no image ") => {
                 self.image_asked(&asked, account, region, kind, now).await;
                 return Err(format!("no {kind} runner image in {region}: `superci images create {region} --kind={kind}` copies it in"))
@@ -4337,8 +4341,10 @@ impl<'a> ControlPlane<'a> {
             (Some(used), Some(pinned)) => self.store.put(&note, serde_json::json!({ "kind": kind, "pinned": pinned, "used": used, "version": VERSION }).to_string()).await,
             _ => self.store.delete(&note).await,
         };
-        self.cache.image.borrow_mut().insert(key, ((id.clone(), gb), now + 6 * 3_600_000));
-        Ok((id, gb))
+        // (Which one it is, for what is made on it: its kind and build.)
+        let which = format!("{kind}-{}", aws::build_of(&name));
+        self.cache.image.borrow_mut().insert(key, ((id.clone(), gb, which.clone()), now + 6 * 3_600_000));
+        Ok((id, gb, which))
     }
 
     /// Notes that jobs asked for a kind of image where a region has none (see `ImageAsked`): once a minute at most,
@@ -5789,6 +5795,10 @@ impl<'a> ControlPlane<'a> {
                         // A spot machine says when AWS takes it back, with a link only it has.
                         job.notice = (!on_demand).then(|| crate::crypto::random_token(18));
                         let notice = job.notice.as_ref().map(|t| if gitlab { format!("{plane_url}/interrupted?gl={}&t={t}", gitlab::local(&job.gitlab, job.job_id)) } else { format!("{plane_url}/interrupted?runner={name}&t={t}") });
+                        // (With an image of a repository's folder: taken by the machine's own `superci-job`, which asks
+                        // before anything else whether the job may run there, then reads the folder.)
+                        let own = spec.own_image().filter(|_| spec.folder);
+                        let (work, asked) = match (&work, own) { (Work::GitHub { jit, check }, Some(_)) => (Work::GitHub { jit: jit.clone(), check: None }, check.clone()), _ => (work.clone(), None) };
                         let user_data = aws::runner_user_data_for(&work, self.machine_minutes(&place, &job.queue), spec.os(), notice.as_deref())?;
                         // What a job writes most goes on the machine's own NVMe disk when it has one, or in memory
                         // when its label asks (`scratch=ramdisk`).
@@ -5814,7 +5824,7 @@ impl<'a> ControlPlane<'a> {
                             let Some((region, kinds, out)) = each.next() else { break };
                             if self.clock.now_ms().saturating_sub(began) > LAUNCH_BUDGET_MS { return Ok(Tried::OutOfTime) }
                             let said = |what: &str| format!("{region}{}: {what}", if on_demand { " on-demand" } else { "" });
-                            let (image, image_gb) = match self.image(a.account(), region, &spec, &creds, now).await { Ok(i) => i, Err(e) => { last = said(&e); continue } };
+                            let (image, image_gb, build) = match self.image(a.account(), region, &spec, &creds, now).await { Ok(i) => i, Err(e) => { last = said(&e); continue } };
                             // Never smaller than its image's disk (Windows' is 100 GB).
                             disk_gb = disk_gb.max(image_gb);
                             let network = self.network(&a, region, &creds, now).await?;
@@ -5858,6 +5868,13 @@ impl<'a> ControlPlane<'a> {
                             };
                             job.layers = set_up;
                             job.keeps = keeps;
+                            let user_data = match (&work, own, &cache_creds) {
+                                (Work::GitHub { jit, .. }, Some(image), Some(c)) => {
+                                    let order = serde_json::json!({ "jit": jit, "image": image, "check": asked, "notice": notice, "base": if spec.os() == "windows" { "windows-2025" } else if spec.ubuntu(now) == "ubuntu24" { "ubuntu-24.04" } else { "ubuntu-26.04" }, "build": build });
+                                    match self.with_image(user_data, order, region, &spec, c, plane_url, &cache_runner, &key, now).await { Ok(u) => u, Err(e) => { last = said(&e); continue } }
+                                }
+                                _ => user_data,
+                            };
                             let launch = Launch { region, network: network.as_ref(), image: &image, types: &types, user_data: &user_data, disk_gb, disk_mibs, disk_iops, tags: &tags, spot: !on_demand, os: spec.os(),
                                 clock: Some(self.clock), skip: &skip, avoid: &avoid, timer: Some(self.timer), jitter_ms: (job.job_id % 8) * 120, fleet, store_disk: (job.layers && !on_scratch).then_some(cache::STORE_DISK) };
                             let mut told = aws::Told::default();
@@ -6078,7 +6095,7 @@ impl<'a> ControlPlane<'a> {
                                 if let Some(t) = &cache {
                                     let until = self.clock.now_ms() + (minutes as u64 + 30) * 60_000;
                                     let arch = if spec.arch() == "arm64" { "aarch64" } else { "x86_64" };
-                                    let _ = cache::add_machine(self.store, t, &cache::Machine { region: crate::hosts::cache_region(&host), arch: arch.into(), until, runner: name.clone(), job: key.clone() }).await;
+                                    let _ = cache::add_machine(self.store, t, &cache::Machine { region: crate::hosts::cache_region(&host), arch: arch.into(), until, runner: name.clone(), job: key.clone(), image: false }).await;
                                 }
                                 job.computer_note = None;
                                 (job.cpu, job.computer) = (Some(size.cpu), Some(computer));
@@ -6342,7 +6359,7 @@ impl<'a> ControlPlane<'a> {
                         let (mut started, mut regions): (Result<()>, _) = (Err("no AWS region".into()), self.aws_regions(&a).into_iter());
                         loop {
                             let Some(region) = regions.next() else { break };
-                            let (image, image_gb) = match self.image(a.account(), &region, &Spec::default(), &creds, self.clock.now_ms()).await { Ok(i) => i, Err(e) => { started = Err(e); continue } };
+                            let (image, image_gb, _) = match self.image(a.account(), &region, &Spec::default(), &creds, self.clock.now_ms()).await { Ok(i) => i, Err(e) => { started = Err(e); continue } };
                             let network = match self.network(&a, &region, &creds, self.clock.now_ms()).await { Ok(n) => n, Err(e) => { started = Err(e); continue } };
                             let start = async |spot: bool| aws::run_instance(self.http, &creds, &aws::Launch { region: &region, network: network.as_ref(), image: &image, types: &types, user_data: &user_data, disk_gb: image_gb.max(30), disk_mibs: DISK_MIBS_INCLUDED, disk_iops: DISK_IOPS_INCLUDED, clock: None, skip: &[], tags: &tags, spot, os: "linux",
                                 avoid: &[], timer: Some(self.timer), jitter_ms: (job.job_id % 8) * 120, fleet: false, store_disk: None }, self.clock.now_ms(), &mut aws::Told::default()).await.map(|_| ());
@@ -8340,6 +8357,8 @@ impl<'a> ControlPlane<'a> {
 /// to say theirs: see `ControlPlane::ref_hook`.
 fn ref_at(link: &str) -> String { format!("cacheref:{link}") }
 fn ref_wanted_at(repo: u64) -> String { format!("refwanted:{repo}") }
+/// How far a job's image is, said by the machine that makes it (`image-said`).
+fn image_said_at(job: &str) -> String { format!("imagesaid:{job}") }
 
 /// A token's header, unchecked (null: it is no token).
 fn token_header(token: &str) -> serde_json::Value {
@@ -8375,13 +8394,79 @@ impl<'a> ControlPlane<'a> {
         if self.config.routing.cache.off || !plane_url.starts_with("https://") || !self.cache_ready(region, arch, creds, now).await { return (user_data, false, false) }
         let token = crate::crypto::random_token(18);
         let until = now + (self.longest_minutes("aws") as u64 + 30) * 60_000;
-        if cache::add_machine(self.store, &token, &cache::Machine { region: region.to_string(), arch: arch.to_string(), until, runner: runner.to_string(), job: job.to_string() }).await.is_err() { return (user_data, false, false) }
+        if cache::add_machine(self.store, &token, &cache::Machine { region: region.to_string(), arch: arch.to_string(), until, runner: runner.to_string(), job: job.to_string(), image: false }).await.is_err() { return (user_data, false, false) }
         let link = format!("{plane_url}/cache/{token}");
         let with = if os == "windows" { aws::with_cache_windows(user_data.clone(), &link) } else if runner.starts_with("gl:") { aws::with_cache_gitlab(user_data.clone(), &link) } else { aws::with_cache(user_data.clone(), &link) }.unwrap_or(user_data);
         // (GitHub's jobs only: GitLab's machines start Docker otherwise. `images` is a Linux machine's only: see `start`.)
         let images = images && !runner.starts_with("gl:") && !self.config.routing.cache.images_off && self.layers_ready(region, arch, creds, now).await;
         let Some(Ok(kept)) = images.then(|| aws::with_keep(with.clone())) else { return (with, false, false) };
         match setup.then(|| aws::with_layers(kept.clone())) { Some(Ok(w)) => (w, true, true), _ => (kept, false, true) }
+    }
+
+    /// A machine's start-up script for a job with an image of its own (see `aws::with_image`), with a link of its own for
+    /// that. Not where the region's bucket has no `superci-job`: nothing else can make the image.
+    #[allow(clippy::too_many_arguments)]
+    async fn with_image(&self, user_data: String, mut order: serde_json::Value, region: &str, spec: &Spec, creds: &Credentials, plane_url: &str, runner: &str, job: &str, now: u64) -> Result<String> {
+        let arch = match (spec.os(), spec.arch()) { ("windows", _) => "x86_64-windows", (_, "arm64") => "aarch64", _ => "x86_64" };
+        if !plane_url.starts_with("https://") || !self.in_bucket(region, cache::job_key(arch), creds, now).await { return Err("this region has no program for jobs with an image of their own yet: `superci planes update` puts it there".into()) }
+        let token = crate::crypto::random_token(18);
+        let until = now + (self.longest_minutes("aws") as u64 + 30) * 60_000;
+        cache::add_machine(self.store, &token, &cache::Machine { region: region.to_string(), arch: arch.to_string(), until, runner: runner.to_string(), job: job.to_string(), image: true }).await?;
+        let link = format!("{plane_url}/cache/{token}");
+        order["day"] = aws::build_of(order["build"].as_str().unwrap_or_default()).get(..8).unwrap_or_default().into();
+        order["link"] = link.clone().into();
+        aws::with_image(&user_data, &order, &link)
+    }
+
+    /// Whether a region's bucket has a program of this version (looked at as `cache_ready`).
+    async fn in_bucket(&self, region: &str, key: String, creds: &Credentials, now: u64) -> bool {
+        let at = format!("{region} {key}");
+        if let Some((ready, _)) = self.cache.cache_ready.borrow().get(&at).filter(|(_, until)| before(now, *until)) { return *ready }
+        let url = aws::s3_url(&cache::bucket(&self.config.plane_id, region), region, &key);
+        let ready = matches!(aws::s3(self.http, "HEAD", &url, region, creds, vec![], &[], now).await, Ok(r) if r.status == 200);
+        self.cache.cache_ready.borrow_mut().insert(at, (ready, now + 600_000));
+        ready
+    }
+
+    /// A machine's `superci-job`, with its own link: `image-program` on to this version's program in its region's bucket;
+    /// `image` what is kept of its job's image, asked once; `image-keep` what it made of it, by its checksums, and where
+    /// that goes; `image-kept` that it is there; `image-lost` that what it was given did not come whole; `image-said` how
+    /// far it is (see `kept_images`).
+    async fn image_route(&self, plane_url: &str, path: &str, req: Option<&Request>) -> Result<Response> {
+        let now = self.clock.now_ms();
+        let (token, what) = path.trim_start_matches("/cache/").split_once('/').unwrap_or_default();
+        let Some(machine) = cache::machine(self.store, token, now).await?.filter(|m| m.image) else { return Ok(nothing_here()) };
+        let body: serde_json::Value = match req { Some(r) => serde_json::from_slice(&r.body).map_err(|e| format!("not JSON: {e}"))?, None => serde_json::Value::Null };
+        let said = |v: serde_json::Value| Ok(Response::json(&v));
+        match what {
+            "image-said" => {
+                let about = serde_json::json!({ "image": body["image"], "line": body["line"], "of": body["of"], "said": body["said"].as_str().unwrap_or_default().chars().take(300).collect::<String>(), "at": now });
+                self.store.put_until(&image_said_at(&machine.job), about.to_string(), machine.until).await?;
+                return said(serde_json::json!({ "ok": true }))
+            }
+            "image-kept" => return said(serde_json::json!({ "ok": kept_images::kept(self.store, token, &body).await? })),
+            "image-lost" => return said(serde_json::json!({ "ok": kept_images::lost(self.store, token, &body, now).await? })),
+            _ => {}
+        }
+        let Some(a) = self.aws_connection().await?.filter(|a| a.connected) else { return Ok(nothing_here()) };
+        let creds = self.aws_creds(plane_url, &a).await?;
+        let link = |method: &str, region: &str, object: &str| aws::presign(method, &aws::s3_url(&cache::bucket(&self.config.plane_id, region), region, object), &creds, region, cache::LINK_SECONDS, now);
+        match what {
+            "image-program" => Ok(Response::redirect(&link("GET", &machine.region, &cache::job_key(&machine.arch))?).with_status(302)),
+            "image" => match kept_images::ask(self.store, token, &machine, &body, now).await? {
+                Some((ask, layers)) => said(kept_images::answer(&ask, &layers, &|region, object| link("GET", region, object))?),
+                None => Ok(Response::json(&serde_json::json!({ "ok": false, "why": "this machine asked already" })).with_status(409)),
+            },
+            "image-keep" => match kept_images::keep(self.store, token, &machine, &body, now).await? {
+                Ok((ask, entry)) => {
+                    let prefix = entry.prefix(&ask.ns);
+                    let urls = ask.pieces.iter().map(|(sum, _)| link("PUT", &entry.region, &format!("{prefix}/{sum}"))).collect::<Result<Vec<_>>>()?;
+                    said(serde_json::json!({ "ok": true, "urls": urls }))
+                }
+                Err(why) => said(serde_json::json!({ "ok": false, "why": why })),
+            },
+            _ => Ok(nothing_here()),
+        }
     }
 
     /// Whether a region's bucket has this version's `superci-layers` for an architecture (looked at as `cache_ready`).
@@ -8771,7 +8856,8 @@ impl<'a> ControlPlane<'a> {
     /// once), and with `?repo=` (`owner/name`, or its id `gh…`) that repository's entries.
     async fn caches(&self, url: &url::Url) -> Result<Response> {
         let now = self.clock.now_ms();
-        let all = cache::list(self.store, None).await?;
+        // (The images made of repositories' folders are kept as entries too, and are no repository's.)
+        let (made, all): (Vec<_>, Vec<_>) = cache::list(self.store, None).await?.into_iter().partition(|l| kept_images::is_set(&l.ns));
         let mut repos: std::collections::BTreeMap<String, (usize, u64, u64)> = Default::default();
         for l in &all { let r = repos.entry(l.ns.clone()).or_default(); r.0 += 1; r.1 += l.entry.size; r.2 = r.2.max(l.entry.used.max(l.entry.made)) }
         let mut named = vec![];
@@ -8783,6 +8869,7 @@ impl<'a> ControlPlane<'a> {
         for (_, v) in self.store.list("layer:").await? { if let Ok(l) = serde_json::from_str::<crate::layers::Layer>(&v) { layers += 1; layer_bytes += l.bytes() } }
         let mut out = serde_json::json!({ "on": !settings.off, "size_gb": settings.size_gb(), "days": settings.days(), "max_age_days": cache::MAX_AGE_DAYS, "repos": named, "now_ms": now,
             "images": { "on": !settings.images_off, "layers": layers, "bytes": layer_bytes } });
+        if !made.is_empty() { out["own_images"] = serde_json::json!({ "images": made.len(), "bytes": made.iter().map(|l| l.entry.size).sum::<u64>() }) }
         if let Some(want) = url.query_pairs().find(|(k, _)| k == "repo").map(|(_, v)| v.to_string()) {
             let ns = named.iter().find(|r| r["id"] == want.as_str() || r["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(&want))).and_then(|r| r["id"].as_str().map(str::to_string));
             let entries: Vec<serde_json::Value> = all.iter().filter(|l| Some(&l.ns) == ns.as_ref()).map(|l| serde_json::json!({ "key": l.key, "scope": l.scope, "version": l.version,

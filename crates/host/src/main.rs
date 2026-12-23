@@ -12,6 +12,7 @@ use faults::Step;
 mod faults;
 mod image;
 mod images;
+mod by_hand;
 mod cache;
 mod job;
 mod kernel;
@@ -173,7 +174,7 @@ fn tidy(folder: &Path, joined: &[Kept], vms: &mut Vms) {
         }
     }
     for e in std::fs::read_dir(folder.join("images")).into_iter().flatten().flatten() {
-        if e.file_name() != images::SHARED && !joined.iter().any(|k| e.file_name() == k.host.as_str()) { images::forget(&e.path()) }
+        if e.file_name() != images::SHARED && e.file_name() != images::HERE && !joined.iter().any(|k| e.file_name() == k.host.as_str()) { images::forget(&e.path()) }
     }
     let gone: Vec<String> = vms.running.iter().filter(|(_, v)| !joined.iter().any(|k| k.host == v.host)).map(|(key, _)| key.clone()).collect();
     for key in gone { vms.stop(&key); }
@@ -1176,6 +1177,14 @@ fn serve(args: &Args) -> Result<()> {
             }
             room
         };
+        // (How images of one's own are made here: what `images build` goes by.)
+        let makes = |vms: &Vms| {
+            let there = |d: &Disk| d.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().and_then(std::result::Result::ok);
+            let mut all = serde_json::Map::new();
+            if let Some(d) = there(&vms.disk).filter(|_| images::able(false)) { all.insert("linux".into(), by_hand::makes(false, Path::new(&d), vms.on, give.job_cpus, give.job_memory_mb, vms.kit.as_deref())); }
+            if let Some(m) = vms.mac_image().filter(|_| images::able(true)) { let mut v = by_hand::makes(true, &m, None, give.job_cpus, give.job_memory_mb, None); v["places"] = give.macos_jobs.into(); all.insert("macos".into(), v); }
+            Value::Object(all)
+        };
         let short = give.short_of_disk(&room_now(&vms));
         if let Some(s) = short.as_ref().filter(|_| short != said_short) { println!("{s}") }
         said_short = short;
@@ -1283,7 +1292,7 @@ fn serve(args: &Args) -> Result<()> {
         let cis: Vec<Value> = joined.iter().map(|k| json!({ "plane": k.plane, "host": k.host, "runner": k.runner, "state": if down.get(&k.host).copied().unwrap_or(false) { "off" } else { "on" } })).collect();
         let all_down = !joined.is_empty() && joined.iter().all(|k| down.get(&k.host).copied().unwrap_or(false));
         write_status(&folder, json!({ "state": if joined.is_empty() { "removed" } else if all_down { "off" } else if paused { "paused" } else { "on" }, "joins": cis, "room": room_now(&vms), "running": jobs,
-            "image": making(&vms.disk, &vms.disk_said), "macos_image": if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null }, "x64_image": if give.x64_jobs { making(&vms.x64, &vms.x64_said) } else { Value::Null } }));
+            "makes": makes(&vms), "image": making(&vms.disk, &vms.disk_said), "macos_image": if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null }, "x64_image": if give.x64_jobs { making(&vms.x64, &vms.x64_said) } else { Value::Null } }));
         std::thread::sleep(every(ASK_S));
     };
     // (Its jobs' VMs ended with the last CI it served.)
@@ -1459,6 +1468,7 @@ fn run(args: &Args) -> Result<()> {
             println!("{}.", images::make(&dir).map_err(Fail::Failed)?);
             Ok(())
         }
+        Some("images") => by_hand::run(args),
         Some("service") => service(args),
         Some("delete") => delete(args),
         // (A job's cache node alone, for its tests: its address, then serving till ended.)

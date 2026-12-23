@@ -20,6 +20,11 @@ pub struct Folder {
     /// What it makes: a build that stopped goes on only with the same.
     pub fingerprint: String,
     pub entries: Vec<Entry>,
+    /// Where its file is, as an error of it says it, and whether that is in the job's own repository.
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub own: bool,
 }
 
 /// Whoever has an image made: where its files come from, and who hears how it goes.
@@ -196,7 +201,9 @@ fn run(script: &str, env: &BTreeMap<String, String>, dir: &Path, user: &User, pl
 
 fn temp(end: &str) -> PathBuf {
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    std::env::temp_dir().join(format!("superci-line-{}-{}.{end}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+    // (Not root's own on a Mac, which the image's user may not enter.)
+    let dir = if cfg!(unix) { PathBuf::from("/tmp") } else { std::env::temp_dir() };
+    dir.join(format!("superci-line-{}-{}.{end}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
 }
 
 /// Runs a program to its end, passing on what it says; how it ended, and the last of what it said. What it leaves

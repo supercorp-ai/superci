@@ -1031,7 +1031,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let image_name = args.get("image").unwrap_or(&config.image_name).to_string();
             let script = match args.get("user-data") { Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?, None => "#!/bin/bash\npoweroff\n".to_string() };
             let keep = args.has("user-data");
-            let (image, image_gb, _) = block_on(aws::image_for(&http, region, &creds, &config.image_owner, &image_name, aws::pinned_build(aws::image_flavor(&image_name)), now()))?;
+            let (image, image_gb, ..) = block_on(aws::image_for(&http, region, &creds, &config.image_owner, &image_name, aws::pinned_build(aws::image_flavor(&image_name)), now()))?;
             let network = block_on(aws::find_network(&http, region, &creds, &plane_id, now()))?;
             let types = block_on(aws::offered_types(&http, region, &creds, &types, now())).unwrap_or(types);
             let tags = vec![("Name".to_string(), "superci-probe".to_string()), ("superci-plane".to_string(), plane_id.clone()), ("superci-job".to_string(), "1".to_string()), ("superci-repo".to_string(), "acme/app".to_string())];

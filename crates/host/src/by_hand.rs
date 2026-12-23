@@ -1,0 +1,152 @@
+//! Images made and looked into by hand, on the computer they are for (`superci-host images …`, what `superci images`
+//! runs there): a folder tried as it is on the disk, before it is pushed. What is made is kept as a job's is, so the
+//! job that asks for it after the push finds it.
+use crate::images::{self, Here};
+use crate::{Args, Fail, Result};
+use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use superci_core::job_image::{named, Named};
+use superci_core::listener::{Recipe, Stop};
+use superci_job::local::Disk;
+
+fn stop(s: Stop) -> Fail { Fail::Failed(match &s.file { Some((f, at)) => format!("{f}, line {at}: {}", s.why), None => if s.title == "The job's image" { s.why } else { format!("{}: {}", s.title, s.why) } }) }
+
+pub fn run(args: &Args) -> Result<()> {
+    let folder = crate::folder(args).ok_or_else(|| Fail::Failed("Say the folder: --folder=…".into()))?;
+    let word = |n: usize| args.words.get(n).map(String::as_str);
+    match (word(1), word(2)) {
+        (Some("build"), Some(name)) => build(args, &folder, name).map(|_| ()),
+        (Some("shell"), Some(name)) => shell(args, &folder, name),
+        (Some("list"), None) => { println!("{}", serde_json::to_string_pretty(&list(args, &folder)?).unwrap_or_default()); Ok(()) }
+        (Some("delete"), Some(id)) => delete(args, &folder, id),
+        _ => Err(Fail::Usage("images build NAME | shell NAME | list | delete ID".into())),
+    }
+}
+
+/// Whose images: the CI's that `--plane` names, or the only one this computer is in; its own people's where it is in
+/// none.
+fn store(args: &Args, folder: &Path) -> Result<PathBuf> {
+    let joined = crate::joins(folder);
+    let of = |host: &str| crate::own(folder, "images", host);
+    match (args.get("plane").map(|p| p.trim_end_matches('/')), joined.as_slice()) {
+        (Some(p), all) => all.iter().find(|k| k.plane.trim_end_matches('/') == p).map(|k| of(&k.host)).ok_or_else(|| Fail::Failed(format!("This computer is not in the CI at {p}."))),
+        (None, []) => Ok(of(images::HERE)),
+        (None, [one]) => Ok(of(&one.host)),
+        (None, all) => Err(Fail::Usage(format!("This computer is in several CIs, each with images of its own. Say which: {}", all.iter().map(|k| format!("--plane={}", k.plane)).collect::<Vec<_>>().join(" or ")))),
+    }
+}
+
+/// How images of a system are made here, as this computer's service says it (`status.json`): on its jobs' own image,
+/// with their size. Where none runs, the image is made first, as the service would.
+fn here(args: &Args, folder: &Path, os: &str) -> Result<Here<'static>> {
+    let macos = os == "macos";
+    let status: Value = std::fs::read(folder.join("status.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut says = status["makes"][os].clone();
+    let there = |v: &Value| v["bases"].as_object().is_some_and(|b| b.values().any(|p| p.as_str().is_some_and(|p| Path::new(p).exists())));
+    if !there(&says) {
+        if macos && !cfg!(target_os = "macos") { return Err(Fail::Failed("macOS images are made on a Mac. `superci runs create` runs the workflow on one of your CI's, with the files as they are here.".into())) }
+        if os == "windows" { return Err(Fail::Failed("Windows images are made where their jobs run. `superci runs create` runs the workflow there, with the files as they are here.".into())) }
+        eprintln!("What images are made on is not on this computer yet: made first, once.");
+        let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| Fail::Failed(e.to_string()))?);
+        c.arg(if macos { "macos" } else { "disk" }).arg(format!("--folder={}", folder.display()));
+        for f in ["image", "kit"] { if let Some(v) = args.get(f) { c.arg(format!("--{f}={v}")); } }
+        let o = c.stderr(std::process::Stdio::inherit()).output().map_err(|e| Fail::Failed(e.to_string()))?;
+        let at = String::from_utf8_lossy(&o.stdout).lines().last().unwrap_or_default().trim().to_string();
+        if !o.status.success() || at.is_empty() { return Err(Fail::Failed("It could not be made.".into())) }
+        says = makes(macos, Path::new(&at), crate::github_name(crate::image_of(args)), 0, 0, args.get("kit"));
+    }
+    let (cpus, memory_mb) = (std::thread::available_parallelism().map_or(2, |n| n.get()) as u32, crate::memory_mb());
+    let free = crate::free_gb(folder).unwrap_or(0).saturating_sub(crate::DISK_KEPT_GB);
+    let number = |k: &str, else_: u64| says[k].as_u64().filter(|n| *n > 0).unwrap_or(else_);
+    Ok(Here {
+        macos, arch: crate::arch(), folder: folder.into(), stores: vec![store(args, folder)?], bases: says["bases"].as_object().cloned().unwrap_or_default(), xcodes: Value::Null, repo: String::new(),
+        cpu: number("cpu", u64::from(cpus / 2).clamp(1, 8)) as u32, memory_mb: number("memory_mb", (memory_mb / 2).clamp(2048, 16 << 10)), kit: says["kit"].as_str().map(str::to_string),
+        most_gb: free, places: number("places", 1) as u32, job: "by-hand".into(),
+    })
+}
+
+/// What a service says of how it makes images of a system (see `here`): `image`, its jobs' disk or Mac's image.
+pub fn makes(macos: bool, image: &Path, on: Option<&str>, cpu: u32, memory_mb: u64, kit: Option<&str>) -> Value {
+    let bases: serde_json::Map<String, Value> = if macos { images::macs(image).into_iter().map(|(n, p)| (n, p.display().to_string().into())).collect() } else { on.map(|n| (n.to_string(), image.display().to_string().into())).into_iter().collect() };
+    json!({ "bases": bases, "cpu": cpu, "memory_mb": memory_mb, "kit": kit })
+}
+
+/// Reads what an image is: a folder's here, or one of SuperCI's own.
+fn recipe(args: &Args, name: &str) -> Result<(Recipe, String, String)> {
+    let from = args.get("path").map(PathBuf::from).or_else(|| std::env::current_dir().ok()).ok_or_else(|| Fail::Failed("this folder is gone".into()))?;
+    if let Ok(n @ Named::Ready(_)) = named(name) { return Ok((superci_job::net::done(superci_core::listener::read(&Disk::none(), &n)).map_err(stop)?, name.into(), String::new())) }
+    let (disk, name) = Disk::find(&from, name).map_err(Fail::Failed)?;
+    if let Some(why) = superci_core::job_image::own_name_refused(&name) { return Err(Fail::Failed(why)) }
+    Ok((superci_job::net::done(superci_core::listener::read(&disk, &Named::Own(name.clone()))).map_err(stop)?, name, disk.repo))
+}
+
+/// Whether the person asked it to stop (Ctrl-C).
+static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn heard() {
+    #[cfg(unix)]
+    {
+        extern "C" fn told(_: libc::c_int) { STOPPED.store(true, std::sync::atomic::Ordering::Relaxed) }
+        unsafe { libc::signal(libc::SIGINT, told as *const () as libc::sighandler_t); }
+    }
+}
+
+/// The end of a file that grows, printed as it does.
+struct Tail { file: PathBuf, at: u64 }
+impl Tail {
+    fn print(&mut self) {
+        let Ok(mut f) = std::fs::File::open(&self.file) else { return };
+        let mut more = vec![];
+        if f.seek(std::io::SeekFrom::Start(self.at)).is_ok() && f.read_to_end(&mut more).is_ok() { self.at += more.len() as u64; let mut o = std::io::stdout(); let _ = o.write_all(&more).and_then(|()| o.flush()); }
+    }
+}
+
+/// Makes an image from its folder as it is now, its lines and what they say printed as they run; where it is, and a
+/// hold on it.
+fn build(args: &Args, folder: &Path, name: &str) -> Result<(PathBuf, std::fs::File)> {
+    let (recipe, name, repo) = recipe(args, name)?;
+    let mut here = here(args, folder, recipe.base.os)?;
+    here.repo = repo;
+    let recipe = here.recipe(recipe, &name).map_err(stop)?;
+    heard();
+    let began = std::time::Instant::now();
+    let (tail, making) = (RefCell::new(None::<Tail>), RefCell::new(None::<PathBuf>));
+    let print = || if let Some(t) = tail.borrow_mut().as_mut() { t.print() };
+    let mut say = |p: &images::Progress, made: &Path| {
+        if making.borrow().as_deref() != Some(made) {
+            print();
+            *making.borrow_mut() = Some(made.into());
+            // (An older macOS has no lines: what its making says.)
+            *tail.borrow_mut() = Some(Tail { file: made.join(if p.of == 0 { "make.log" } else { "log.txt" }), at: 0 });
+        }
+    };
+    let made = here.made(&recipe, &mut say, &|| { std::thread::sleep(Duration::from_millis(200)); print(); STOPPED.load(std::sync::atomic::Ordering::Relaxed) });
+    print();
+    match made {
+        Ok(Some(there)) => { println!("{name} is there ({}).", if making.borrow().is_some() { format!("made in {} s", began.elapsed().as_secs()) } else { "made before, nothing in it changed".into() }); Ok(there) }
+        Ok(None) => {
+            if let Some(pid) = making.borrow().as_ref().and_then(|m| std::fs::read_to_string(m.join("pid")).ok()).and_then(|p| p.parse().ok()) { crate::os::end(pid) }
+            Err(Fail::Failed(format!("Stopped. The lines of {name} done so far are kept.")))
+        }
+        Err(s) => { let lined = s.file.is_some(); let (Fail::Failed(why) | Fail::Usage(why)) = stop(s); Err(Fail::Failed(if lined { format!("{why}\nMend that line and run it again: the lines before it are kept. To look inside: superci images shell {name}") } else { why })) }
+    }
+}
+
+/// What this computer keeps of a CI's images, and SuperCI's own, as it says them to the CI.
+fn list(args: &Args, folder: &Path) -> Result<Vec<Value>> { Ok(images::said(&store(args, folder)?).into_iter().chain(images::said(&folder.join("images").join(images::SHARED))).collect()) }
+
+fn delete(args: &Args, folder: &Path, id: &str) -> Result<()> {
+    let all = list(args, folder)?;
+    let found: Vec<&Value> = all.iter().filter(|i| i["id"].as_str().is_some_and(|x| x == id || (id.len() >= 6 && x.starts_with(id))) || i["name"] == id).collect();
+    if found.is_empty() { return Err(Fail::Failed(format!("No image {id} here."))) }
+    for i in found {
+        let file = format!("{}.img", i["id"].as_str().unwrap_or_default());
+        let at = [store(args, folder)?, folder.join("images").join(images::SHARED)].into_iter().map(|s| s.join(&file)).find(|p| p.exists());
+        match at.map(|p| images::delete(&p)) { Some(true) => println!("{} is deleted. A job that asks for it makes it again.", i["name"].as_str().unwrap_or_default()), Some(false) => return Err(Fail::Failed(format!("{} is in use by a job.", i["name"].as_str().unwrap_or_default()))), None => {} }
+    }
+    Ok(())
+}
+
+fn shell(_: &Args, _: &Path, name: &str) -> Result<()> { Err(Fail::Failed(format!("no shell in {name} yet"))) }

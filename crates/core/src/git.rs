@@ -50,6 +50,36 @@ struct Object { what: What, data: Vec<u8> }
 
 fn other(e: impl std::fmt::Display) -> Trouble { Trouble::Other(e.to_string()) }
 
+/// Git's own hash of what a file or a folder holds.
+fn hash(word: &str, data: &[u8]) -> [u8; 20] {
+    use sha1::{Digest, Sha1};
+    Sha1::new().chain_update(format!("{word} {}\0", data.len())).chain_update(data).finalize().into()
+}
+
+/// The hash of a file with this in it.
+pub fn blob(data: &[u8]) -> String { crate::crypto::hex(&hash("blob", data)) }
+
+/// The hash of the folder these entries make, each by its whole name in it (`tools/setup.sh`).
+pub fn tree(entries: &[Entry]) -> String { crate::crypto::hex(&folder_hash(entries.iter().map(|e| (e.path.as_str(), e)).collect())) }
+
+fn folder_hash(entries: Vec<(&str, &Entry)>) -> [u8; 20] {
+    let mut inside: std::collections::BTreeMap<&str, Vec<(&str, &Entry)>> = Default::default();
+    // (Git's order: by name, a folder's as if a slash ended it.)
+    let mut all: std::collections::BTreeMap<String, (&str, &str, [u8; 20])> = Default::default();
+    for (path, e) in entries {
+        match path.split_once('/') {
+            Some((folder, rest)) => inside.entry(folder).or_default().push((rest, e)),
+            None => {
+                let mut id = [0; 20];
+                for (n, b) in id.iter_mut().enumerate() { *b = e.id.get(n * 2..n * 2 + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0) }
+                all.insert(path.to_string(), (match e.kind { Kind::File => "100644", Kind::Program => "100755", Kind::Link => "120000", Kind::Folder => "40000" }, path, id));
+            }
+        }
+    }
+    for (name, there) in inside { all.insert(format!("{name}/"), ("40000", name, folder_hash(there))); }
+    hash("tree", &all.values().flat_map(|(mode, name, id)| [format!("{mode} {name}\0").as_bytes(), id].concat()).collect::<Vec<u8>>())
+}
+
 /// Whether this is a commit's (or any object's) whole name.
 pub fn is_id(s: &str) -> bool { s.len() == 40 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) }
 

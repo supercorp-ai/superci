@@ -21,7 +21,9 @@ cp target/x86_64-unknown-linux-musl/release/superci-plane crates/plane-modal/bui
 cargo zigbuild --release --target x86_64-unknown-linux-musl -p superci-cache
 cargo zigbuild --release --target aarch64-unknown-linux-musl -p superci-cache
 cargo zigbuild --release --target x86_64-pc-windows-gnu -p superci-cache
-# The program for jobs with an image of their own (the same machines, and job VMs below).
+# The program for jobs with an image of their own (the same machines, and job VMs below), with mkfs.erofs in it.
+for arch in x86_64 aarch64; do scripts/mkfs-erofs/build.sh target/mkfs-erofs/$arch $arch; done
+export SUPERCI_NEEDS_EROFS=1
 cargo zigbuild --release --target x86_64-unknown-linux-musl -p superci-job
 cargo zigbuild --release --target aarch64-unknown-linux-musl -p superci-job
 cargo zigbuild --release --target x86_64-pc-windows-gnu -p superci-job

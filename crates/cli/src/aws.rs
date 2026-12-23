@@ -362,6 +362,7 @@ fn make_cache(http: &Blocking, region: &str, creds: &Credentials, plane_id: &str
     futures::executor::block_on(aws::make_bucket(http, region, creds, plane_id, now_ms()))?;
     let put = |key: String, program: &[u8]| futures::executor::block_on(aws::put_once(http, region, creds, plane_id, &key, program, now_ms()));
     CACHE_PROGRAMS.iter().try_for_each(|(arch, program)| put(superci_core::cache::program_key(arch), program))?;
+    superci_programs_cache::JOB.iter().try_for_each(|(arch, program)| put(superci_core::cache::job_key(arch), program))?;
     superci_programs_layers::LAYERS.iter().try_for_each(|(arch, program)| put(superci_core::cache::layers_key(arch), program))
 }
 
