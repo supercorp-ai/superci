@@ -1948,7 +1948,7 @@ fn a_job_runs_in_a_sandbox_providers_machine_by_its_key_and_the_machine_goes_whe
     let vm = |id: &str, name: &str| serde_json::json!({ "id": id, "metadata": { "superci": name } });
     at(&config, start + 130_000, Some(labelled("queued", 2, "acme/app", None, "superci")));
     *listed.borrow_mut() = serde_json::json!({ "vms": [vm("vm7", "superci-abc123def456-1"), vm("vm8", "superci-another-1"), vm("vm9", "superci-abc123def456-2"), vm("vm10", "superci-abc123def456-1-x"), vm("vm11", "superci-abc123def456-99"), vm("vm12", "superci-abc123def456-1-r7")] });
-    store.0.borrow_mut().remove("sandboxes:swept");
+    store.0.borrow_mut().remove("sandboxes:swept:freestyle");
     at(&config, start + 140_000, None);
     let deleted = || calls("DELETE").iter().map(|c| c.1.rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>();
     assert_eq!(deleted(), ["vm7", "vm7"]);
@@ -1957,7 +1957,7 @@ fn a_job_runs_in_a_sandbox_providers_machine_by_its_key_and_the_machine_goes_whe
     // A runner given a name of its own (its first was taken at GitHub): found by its whole name.
     let kept = store.0.borrow()["job:1"].clone();
     store.0.borrow_mut().insert("job:1".into(), kept.replace("\"superci-abc123def456-1\"", "\"superci-abc123def456-1-r7\""));
-    store.0.borrow_mut().remove("sandboxes:swept");
+    store.0.borrow_mut().remove("sandboxes:swept:freestyle");
     at(&config, start + 202_000, None);
     assert_eq!(deleted()[2..], ["vm12"]);
     store.0.borrow_mut().insert("job:1".into(), kept);
@@ -1968,6 +1968,10 @@ fn a_job_runs_in_a_sandbox_providers_machine_by_its_key_and_the_machine_goes_whe
     assert_eq!((stop("e2b").status, stop("acme").status), (404, 404));
     refuses.set(true);
     assert_eq!(json(&stop("freestyle")), serde_json::json!({ "stopped": 0, "left": 5 }));
+    // (None there: none to delete.)
+    let had = listed.replace(serde_json::json!({ "vms": [] }));
+    assert_eq!(json(&stop("freestyle")), serde_json::json!({ "stopped": 0, "left": 0 }));
+    listed.replace(had);
     // Refused by the provider: said in its words, on the job.
     at(&config, start + 210_000, Some(labelled("queued", 3, "acme/app", None, "superci/provider=freestyle")));
     assert!(job(&store, 3)["error"].as_str().is_some_and(|e| e.contains("Freestyle: 402 no credit left")), "{}", job(&store, 3));
