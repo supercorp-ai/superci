@@ -296,6 +296,8 @@ fn answer(method: &str, url: &str, body: &str, launches: usize) -> (u16, &'stati
     if path == "https://api.github.com/orgs/acme/installations" { return (200, "application/json", json!({ "total_count": 1, "installations": [{ "id": 1, "app_slug": "blacksmith-sh" }] }).to_string()) }
     if path.contains("/settings/billing/usage") { return (200, "application/json", json!({ "usageItems": [] }).to_string()) }
     if path == "https://api.github.com/orgs/acme/repos" { return (200, "application/json", "[]".into()) }
+    // (The runner groups its repositories may use: the default one, which takes every repository.)
+    if path == "https://api.github.com/orgs/acme/actions/runner-groups" { return (200, "application/json", json!({ "total_count": 1, "runner_groups": [{ "id": 1, "name": "Default", "visibility": "all", "default": true, "allows_public_repositories": false }] }).to_string()) }
     if method == "DELETE" && path.contains("/actions/runners/") { return (204, "application/json", String::new()) }
     // (A runner's state: gone, unless GitHub is slow to hand jobs out, when it is online and waits for its job.)
     if method == "GET" && path.starts_with("https://api.github.com/orgs/acme/actions/runners/") {
@@ -705,7 +707,9 @@ fn made_at_random(seen: &Seen) -> Vec<String> {
     fn walk(v: &Value, out: &mut Vec<String>) {
         match v {
             Value::Object(m) => for (k, v) in m {
-                if let Some(t) = v.as_str().filter(|t| t.len() >= 8 && RANDOM_FIELDS.contains(&k.as_str())) { out.push(t.to_string()) }
+                // (A job's `check`: its token alone, where the same word elsewhere is a link or a sentence.)
+                let token = |t: &str| k == "check" && t.len() == 24 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+                if let Some(t) = v.as_str().filter(|t| (t.len() >= 8 && RANDOM_FIELDS.contains(&k.as_str())) || token(t)) { out.push(t.to_string()) }
                 walk(v, out)
             },
             Value::Array(a) => for v in a { walk(v, out) },

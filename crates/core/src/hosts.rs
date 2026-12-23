@@ -456,12 +456,14 @@ pub async fn of_runner(store: &dyn Store, runner: &str) -> Result<Vec<Host>> {
 
 /// What machine a runner of computers can give `spec`: its size on the first of its computers that are on and could
 /// run it (whether one has room now is for `offer`), or why not, and whether that is for now only (none of its
-/// computers is on) or for good (too large for each, or of another architecture).
+/// computers is on, or only ones that are off could run it) or for good (too large for each, or of another
+/// architecture).
 pub fn fit(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> std::result::Result<Size, (bool, String)> {
     // (Each with whether it is of the job's architecture and system: why one of those cannot run it is said first, not
     // that another computer is of another architecture.)
     let tried: Vec<(bool, std::result::Result<Size, String>)> = hosts.iter().filter(|h| h.on(now)).map(|h| { let c = h.capacity(); (c.arch.iter().any(|a| a == spec.arch()) && c.os.iter().any(|o| o == spec.os()), h.fit_job(spec, public)) }).collect();
     if tried.is_empty() { return Err((true, if hosts.is_empty() { "has no computers yet".into() } else { NONE_ON.into() })) }
+    if tried.iter().all(|t| t.1.is_err()) && hosts.iter().any(|h| !h.on(now) && h.fit_job(spec, public).is_ok()) { return Err((true, "has no computer on that could run it".into())) }
     let why = || tried.iter().filter(|t| t.0).chain(tried.iter()).find_map(|t| t.1.as_ref().err()).cloned().unwrap_or_default();
     tried.iter().find_map(|t| t.1.as_ref().ok().copied()).ok_or_else(|| (false, format!("runs {}", why())))
 }
@@ -725,8 +727,17 @@ mod tests {
         let mut intel = h.clone();
         intel.machine.arch = "x64".into();
         intel.room.job_cpus = 4;
-        assert_eq!(super::fit(&[linux, intel, h], &mac, 2, Some(true)).unwrap_err(),
+        assert_eq!(super::fit(&[linux.clone(), intel, h.clone()], &mac, 2, Some(true)).unwrap_err(),
             (false, "runs at most 1 CPU".into()));
+        // A Mac that could run it is off, and another computer is on: it waits for the Mac. On again, it is given it; one
+        // off that could not run it either, never.
+        let small = h.clone();
+        h.room.job_cpus = 4;
+        let on_at = |h: &super::Host, ms: u64| super::Host { last_ms: ms, ..h.clone() };
+        let now = 10 * super::ON_MS;
+        assert_eq!(super::fit(&[on_at(&linux, now), on_at(&h, 0)], &mac, now, Some(true)).unwrap_err(), (true, "has no computer on that could run it".into()));
+        assert!(super::fit(&[on_at(&linux, now), on_at(&h, now)], &mac, now, Some(true)).is_ok());
+        assert!(!super::fit(&[on_at(&linux, now), on_at(&small, 0)], &mac, now, Some(true)).unwrap_err().0);
     }
 
     /// Each time limit ends where it says: a computer on for a minute after it was heard from, a join's code ten

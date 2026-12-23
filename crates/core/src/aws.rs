@@ -1780,7 +1780,9 @@ pub fn mac_vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String>
     };
     if !jit.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) { return Err("invalid runner config".into()); }
     let (hook, run) = runner_hook(fail, check)?;
-    Ok(format!("#!/bin/bash\nexec >>/var/log/superci.log 2>&1\n( sleep {secs}; shutdown -h now ) >/dev/null 2>&1 &\n{hook}cd /Users/runner/actions-runner && sudo -u runner -H {run} --jitconfig {jit}\nshutdown -h now\n", secs = max_minutes * 60))
+    // (Started by launchd, whose PATH is the system's four folders: Homebrew's and /usr/local's after them, so what a job
+    // installs there is found, as on GitHub's Macs, and nothing found before is another program now.)
+    Ok(format!("#!/bin/bash\nexec >>/var/log/superci.log 2>&1\n( sleep {secs}; shutdown -h now ) >/dev/null 2>&1 &\n{hook}cd /Users/runner/actions-runner && sudo -u runner -H env \"PATH=$PATH:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin\" {run} --jitconfig {jit}\nshutdown -h now\n", secs = max_minutes * 60))
 }
 
 /// A macOS job's script (`mac_vm_script`) with GitHub's cache on its computer: `superci-cache`, macOS's, from its
@@ -2382,6 +2384,10 @@ dd if=piece of=got/$n bs=1M seek=$at oflag=seek_bytes conv=notrunc status=none; 
         assert!(with_cache_macos(mac.clone(), "http://x/c'").unwrap_err().to_string().contains("invalid cache link"));
         assert!(with_cache_macos("#!/bin/bash\n".into(), "http://x/c").unwrap_err().to_string().contains("no runner"));
         assert!(mac.contains("/tmp/superci-fail.sh") && mac.contains("--jitconfig abc") && mac.contains("sleep 600"), "{mac}");
+        // What a job installs with Homebrew is found, after the system's own.
+        let line = mac_vm_script(&Work::GitHub { jit: "abc".into(), check: None }, 10).unwrap().lines().find(|l| l.contains("run.sh")).unwrap().replace("cd /Users/runner/actions-runner && sudo -u runner -H ", "").replace("./run.sh --jitconfig abc", "/usr/bin/printenv PATH");
+        let o = std::process::Command::new("/bin/bash").args(["-c", &line]).env_clear().env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin").output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin");
         assert!(mac_vm_script(&Work::GitLab { url: "https://gitlab.com".into(), token: "t".into() }, 10).unwrap_err().to_string().contains("GitHub's jobs only"));
         assert!(mac_vm_script(&Work::GitHub { jit: "a b".into(), check: None }, 10).unwrap_err().to_string().contains("invalid runner config"));
         assert!(mac_vm_script(&Work::GitHub { jit: "abc".into(), check: Some("http://no".into()) }, 10).unwrap_err().to_string().contains("invalid check address"));

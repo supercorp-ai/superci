@@ -695,9 +695,12 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let mut runs: Vec<Value> = runs_of(&jobs).into_iter().filter(|r| filter.matches(r)).map(|r| run_words(&r)).collect();
             if older { runs.truncate(page.1) }
             let mut said = runs.iter().map(run_line).collect::<Vec<_>>();
+            // (Runs held up by a route job GitHub gave to no runner: in no list, for none of their jobs is known yet.)
+            let held = crate::dashboard::routes_waiting(&v.status.clone().unwrap_or_default());
             if said.is_empty() { said.push(if page.0.is_empty() { "No runs yet.".into() } else { "No runs hold to that filter.".into() }) }
             said.extend(page_end("runs", &page, more, &next, older));
-            Ok(Done { said, data: json!({ "runs": runs, "has_more": more, "next": next }) })
+            said.extend(held.iter().map(|(said, w)| format!("{said} ({})", w["page"].as_str().or(w["link"].as_str()).unwrap_or_default())));
+            Ok(Done { said, data: json!({ "runs": runs, "has_more": more, "next": next, "waiting": held.iter().map(|(_, w)| w).collect::<Vec<_>>() }) })
         }
         ("runs", "retrieve") => {
             let id = w(2);
@@ -2124,6 +2127,8 @@ fn status_lines(v: &Value) -> Vec<String> {
         let repos: Vec<&str> = b["repos"].as_array().into_iter().flatten().filter_map(|r| r.as_str()).collect();
         out.push(format!("Public jobs   would wait: {}'s runner group does not allow public repositories ({}); allow them at {}", s(&b["owner"]), repos.join(", "), s(&b["page"])));
     }
+    // (Runs held up by a route job GitHub gave to no runner.)
+    for (said, w) in crate::dashboard::routes_waiting(st) { out.push(format!("Route jobs    {said} ({})", s(if w["page"].is_string() { &w["page"] } else { &w["link"] }))) }
     let jobs = st["jobs"].as_array().cloned().unwrap_or_default();
     let count = |states: &[&str]| jobs.iter().filter(|j| states.contains(&j["state"].as_str().unwrap_or_default())).count();
     out.push(format!("Jobs          {} listed · {} running · {} starting · {} waiting", jobs.len(), count(&["running"]), count(&["launching", "launched"]), count(&["waiting"])));

@@ -456,6 +456,12 @@ fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
     hello(&served, &mac, mac_room(2, 0), &[]);
     let id = queued(&served, "superci/os=macos");
     assert_eq!(job(&served, id)["error"], "waiting: computers has no computer with room for it now");
+    // The Mac asleep, the Linux computer on: a job waits for the Mac, never refused for good.
+    served.later(61_000);
+    hello(&served, &linux, room(2), &[]);
+    let asleep = queued(&served, "superci/os=macos/cpu=2");
+    assert_eq!(job(&served, asleep)["error"], "waiting: computers has no computer on that could run it");
+    assert_eq!(served.webhook(served.github.cancel(asleep, served.now_ms())), 202);
     // Made: the job goes to the Mac, with the script its macOS VM runs (the runner its image carries, GitHub's cache
     // through the Mac's cache node), not to Linux.
     hello(&served, &mac, mac_room(2, 2), &[]);
@@ -464,7 +470,7 @@ fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
     let said = hello(&served, &mac, mac_room(2, 2), &[]);
     let work = &said["work"][0]["work"];
     let script = work["script"].as_str().unwrap();
-    assert!(work["os"] == "macos" && script.contains("cd /Users/runner/actions-runner && sudo -u runner -H ./run.sh --jitconfig ") && script.contains("shutdown -h now")
+    assert!(work["os"] == "macos" && script.contains("cd /Users/runner/actions-runner && sudo -u runner -H env \"PATH=$PATH:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin\" ./run.sh --jitconfig ") && script.contains("shutdown -h now")
         && script.contains("c='http://169.254.169.254:82/cache/") && script.contains("SUPERCI_CACHE_LISTEN=127.0.0.1 $f serve $e"), "{said}");
     // Its runner works where GitHub's Macs do (a Linux path is no folder the runner can make there).
     let jit = script.split("--jitconfig ").nth(1).unwrap().split_whitespace().next().unwrap();
