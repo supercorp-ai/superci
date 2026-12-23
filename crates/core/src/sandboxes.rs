@@ -28,10 +28,10 @@ pub const KEYED: [Sandboxes; 3] = [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes
 const E2B: &[(&str, u32, u32, u32)] = &[("superci-runner-2cpu", 2, 4, 10), ("superci-runner-4cpu", 4, 8, 10), ("superci-runner-8cpu", 8, 8, 10)];
 /// How long a machine may take to run before it is given up (seconds, asked once each).
 const STARTS_WITHIN: u32 = 60;
-/// Daytona's own Linux VMs (their size is the snapshot's), least first: CPUs, GiB of memory, GiB of disk.
+/// Daytona's own Linux VMs (their size is the snapshot's), least first: CPUs, GiB of memory, GiB of disk. Its containers
+/// are of the same sizes at the same price, named without `vm-`: what an account without its VMs has (a new one,
+/// 2026-12-23).
 const DAYTONA: &[(&str, u32, u32, u32)] = &[("daytona-vm-medium", 2, 4, 8), ("daytona-vm-large", 4, 8, 10)];
-/// Its containers of the same sizes, at the same price: what an account without its VMs has (a new one, 2026-12-23).
-const DAYTONA_CONTAINERS: &[(&str, u32, u32, u32)] = &[("daytona-medium", 2, 4, 8), ("daytona-large", 4, 8, 10)];
 /// Freestyle's own Ubuntu 24.04 machines, as Daytona's.
 const FREESTYLE: &[(&str, u32, u32, u32)] = &[("freestyle/ubuntu-sm", 2, 4, 16), ("freestyle/ubuntu", 4, 8, 32), ("freestyle/ubuntu-lg", 8, 16, 64), ("freestyle/ubuntu-xl", 16, 32, 128), ("freestyle/ubuntu-2xl", 32, 64, 128)];
 
@@ -257,11 +257,11 @@ impl Sandboxes {
         let mut made = match self.ask(http, "POST", &url, key, Some(body.clone())).await {
             Err(e) if self == Sandboxes::Daytona && e.contains("is not available in region") => {
                 let mut body = body;
-                body["snapshot"] = least(DAYTONA_CONTAINERS, a)?.into();
-                self.ask(http, "POST", &url, key, Some(body)).await?
+                body["snapshot"] = body["snapshot"].as_str().unwrap_or_default().replace("-vm-", "-").into();
+                self.ask(http, "POST", &url, key, Some(body)).await
             }
-            asked => asked?,
-        };
+            asked => asked,
+        }?;
         let id = self.id(&made)?;
         let started = async {
             let mut asked = 0;
@@ -479,6 +479,8 @@ mod tests {
         assert_eq!((vm["snapshot"].as_str(), container["snapshot"].as_str()), (Some("daytona-vm-large"), Some("daytona-large")));
         vm["snapshot"] = container["snapshot"].clone();
         assert_eq!(vm, container);
+        let p = provider(vec![refused(400, r#"{"message":"Snapshot daytona-vm-medium is not available in region us"}"#), refused(403, r#"{"message":"Total CPU limit exceeded"}"#)]);
+        assert_eq!((start(Sandboxes::Daytona, &p, &ask()), p.body(1)["snapshot"].as_str()), (Err("Daytona: 403 Total CPU limit exceeded".into()), Some("daytona-medium")));
         let p = provider(vec![refused(403, r#"{"message":"Total CPU limit exceeded"}"#)]);
         assert_eq!((start(Sandboxes::Daytona, &p, &ask()), p.asked().len()), (Err("Daytona: 403 Total CPU limit exceeded".into()), 1));
         // More than its smallest: the next; more than its largest: refused before anything is asked.

@@ -100,3 +100,23 @@ impl Sandboxes {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What E2B refuses of a team without its private beta, so a request it would refuse fails its test here too.
+    #[test]
+    fn e2b_makes_machines_of_its_templates_sizes_alone() {
+        let at = |path: &str, asks: Value| {
+            let r = Request::new("POST", &format!("https://api.e2b.app{path}")).with_header("x-api-key", KEY).with_body(asks.to_string().into_bytes());
+            Sandboxes::default().answer(&r).unwrap().status
+        };
+        assert_eq!([at("/v3/templates", json!({ "maxCpuCount": 8 })), at("/v3/templates", json!({ "cpuCount": 8 }))], [400, 202]);
+        let machine = |asks: Value| at("/v2/sandboxes", asks);
+        assert_eq!([
+            machine(json!({ "templateID": "superci-runner-2cpu" })), machine(json!({ "templateID": "superci-runner-2cpu", "cpuCount": 2 })),
+            machine(json!({ "templateID": "base" })), machine(json!({})),
+        ], [200, 404, 404, 404]);
+    }
+}
