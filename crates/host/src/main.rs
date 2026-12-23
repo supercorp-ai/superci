@@ -45,7 +45,7 @@ const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, 
   superci-host images list|delete ID [--plane=URL] [--folder=DIR]
   superci-host xcodes list [--folder=DIR]
   superci-host xcodes add FILE [--folder=DIR]
-  superci-host xcodes skip|unskip VERSION [--folder=DIR]
+  superci-host xcodes retry|skip|unskip VERSION [--folder=DIR]
   superci-host delete [--plane=URL] --confirm [--folder=DIR]
 
 serve   Shows a code, waits for its approval (on the dashboard: Providers → Your own computer, or
@@ -77,8 +77,9 @@ images  Images jobs run in, by hand, here (`superci images build` runs it): buil
         terminal in it. What is made is kept as a job's is, so the next job that names it starts from it.
 xcodes  On a Mac, the Xcodes jobs' images can have: those in Applications. list shows them, and the ones jobs ask
         for that this Mac lacks, with where to get each. add takes the file Apple gives (Xcode_26.3.xip, or an
-        Xcode.app), checks that Apple signed it and puts it in Applications as Xcode_26.3.app. skip says that this
-        Mac is to do without one: it is no longer asked for here.
+        Xcode.app), checks that Apple signed it and puts it in Applications as Xcode_26.3.app. retry runs the jobs
+        again that this Mac stopped for want of one. skip says that this Mac is to do without one: it is no
+        longer asked for here.
 delete  Takes this computer out of its CI and leaves nothing of superci-host but this program: the
         service stopped, its jobs' VMs ended, its folder (key, images, caches) removed. Joined to
         several: out of the one --plane names, its jobs ended and its caches removed.

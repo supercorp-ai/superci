@@ -120,7 +120,7 @@ pub fn run(args: &crate::Args) -> crate::Result<()> {
     use crate::Fail;
     let folder = crate::folder(args).ok_or_else(|| Fail::Failed("Say the folder: --folder=…".into()))?;
     let word = |n: usize| args.words.get(n).map(String::as_str);
-    let usage = || Fail::Usage("xcodes list | add FILE | skip VERSION | unskip VERSION".into());
+    let usage = || Fail::Usage("xcodes list | add FILE | retry VERSION | skip VERSION | unskip VERSION".into());
     if crate::os() != "macos" { return Err(Fail::Failed("Xcodes are for Macs: this computer runs no macOS jobs.".into())) }
     match (word(1), word(2)) {
         (Some("list"), None) => { list(&folder); Ok(()) }
@@ -135,6 +135,25 @@ pub fn run(args: &crate::Args) -> crate::Result<()> {
             if w == "skip" { all.push(v.to_string()) }
             std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(folder.join(SKIPPED), all.iter().map(|v| format!("{v}\n")).collect::<String>())).and_then(|()| std::fs::write(folder.join(CHANGED), "")).map_err(|e| Fail::Failed(format!("{}: {e}", folder.display())))?;
             println!("{}", if w == "skip" { format!("This Mac does without Xcode {v}: it is asked for here no more. Its jobs go to a Mac that has it.") } else { format!("Xcode {v} is asked for on this Mac again, where jobs need it.") });
+            Ok(())
+        }
+        (Some("retry"), Some(v)) if superci_core::xcodes::valid(v) => {
+            let joined = crate::joins(&folder);
+            if joined.is_empty() { return Err(Fail::Failed("This Mac is in no CI.".into())) }
+            let (mut again, mut refused) = (0, vec![]);
+            for k in &joined {
+                match crate::ask(&k.plane, "/hosts/xcodes/again", Some(&k.key), &json!({ "version": v })) {
+                    Ok((200, got)) => {
+                        again += got["again"].as_u64().unwrap_or(0);
+                        refused.extend(got["refused"].as_array().into_iter().flatten().map(|r| r["why"].as_str().unwrap_or_default().to_string()));
+                    }
+                    Ok((status, got)) => refused.push(format!("the control plane at {} answered {status}{}", k.plane, got["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default())),
+                    Err(e) => refused.push(format!("the control plane at {} did not answer: {e}", k.plane)),
+                }
+            }
+            let _ = std::fs::write(folder.join(CHANGED), "");
+            if !refused.is_empty() { return Err(Fail::Failed(format!("{}: {}", if again > 0 { format!("{again} run again; {} not", refused.len()) } else { "Not run again".into() }, refused.join("; ")))) }
+            println!("{}", match again { 0 => format!("No job this Mac stopped for want of Xcode {v} is left to run."), 1 => "1 job runs again.".into(), n => format!("{n} jobs run again.") });
             Ok(())
         }
         _ => Err(usage()),

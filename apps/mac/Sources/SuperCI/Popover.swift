@@ -30,6 +30,8 @@ struct MenuActions {
     var thisMac: () -> Void = {}
     /// Waiting to quit no more.
     var keepRunning: () -> Void = {}
+    /// The window that helps to get an Xcode.
+    var getXcode: (String) -> Void = { _ in }
 }
 
 
@@ -61,6 +63,19 @@ struct MenuPopover: View {
                             }.buttonStyle(.plain)
                         }
                     }.padding(.bottom, 12)
+                }
+                if let x = (s.xcodes?.missing ?? []).first(where: \.pressing) {
+                    Button { act.getXcode(x.version) } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "hammer.fill").foregroundStyle(Color.warn).font(.system(size: 11))
+                            Text("Xcode \(x.version) is missing").fontWeight(.medium).fixedSize()
+                            Text(x.held).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
+                        }.font(.inter(11.5)).padding(.horizontal, 9).frame(height: 28)
+                        .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.warn.opacity(0.1)))
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain).padding(.bottom, 12)
                 }
                 let cis = s.joins ?? []
                 if !cis.isEmpty { Divider(); workspaces(cis, all: s.state).padding(.vertical, 10) }
@@ -153,7 +168,7 @@ struct MenuPopover: View {
                     Spinner(size: 12).padding(.top, 2)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(j.title?.isEmpty == false ? j.title! : j.name).fontWeight(.semibold).lineLimit(1)
-                        Text([j.repo, j.os == "macos" ? "macOS" : "Linux", "\(j.cpu) CPU", "\(j.memory_mb / 1024) GB"].compactMap { $0 }.joined(separator: " · "))
+                        Text(j.making ?? [j.repo, j.os == "macos" ? "macOS" : "Linux", "\(j.cpu) CPU", "\(j.memory_mb / 1024) GB"].compactMap { $0 }.joined(separator: " · "))
                             .font(.inter(11.5)).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer()

@@ -71,6 +71,23 @@ struct Job: Decodable {
     let started_ms: Int?
     /// The folder its steps' lines come to as it runs (a host that keeps them).
     var steps: String? = nil
+    var own_image: OwnImage? = nil
+
+    /// Its image, while that is being made: "Making ios · line 2 of 4".
+    var making: String? {
+        guard let i = own_image, i.state == "making" else { return nil }
+        let name = i.progress?.image.flatMap { $0.isEmpty ? nil : $0 } ?? i.image ?? "its image"
+        guard let p = i.progress, let of = p.of, of > 0, let line = p.line else { return "Making \(name)" }
+        return "Making \(name) · line \(line) of \(of)"
+    }
+}
+
+/// How a job's image stands here: the image its label names, and the one being made for it (itself, or one it is on).
+struct OwnImage: Decodable {
+    struct Making: Decodable { let image: String?; let line: Int?; let of: Int? }
+    let state: String
+    let image: String?
+    let progress: Making?
 }
 
 /// An image being made, made, or not made (why).
@@ -160,6 +177,7 @@ struct Status: Decodable {
     let image: Making?
     let macos_image: Making?
     let x64_image: Making?
+    var xcodes: Xcodes? = nil
 }
 
 extension Status {
