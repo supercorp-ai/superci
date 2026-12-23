@@ -212,7 +212,7 @@ pub struct Provider {
     /// Whether a job of a run from a computer can be carried there.
     pub carrier: bool,
     pub cap: Cap,
-    /// Its logo (its type and bytes), from its folder (every provider has one).
+    /// Its logo (its type and bytes), from its folder (every provider has one): with the `logos` feature alone.
     pub logo: Option<(&'static str, &'static [u8])>,
     pub regions: &'static [Region],
     pub plans: &'static [PlanRow],
@@ -474,9 +474,9 @@ mod tests {
         // (Its Linux x64 machines of one size alone: more CPUs than any, its biggest, not a Mac's.)
         assert_eq!((named("github").by_cpu_usd(2, day(2026, 12, 21)), named("github").by_cpu_usd(3, day(2026, 12, 21))), (6_000_000, 6_000_000));
         assert_eq!((named("blacksmith").included(Meter::Machine, day(2026, 12, 21)), named("aws").included(Meter::Gpu, day(2026, 12, 21))), (None, None));
-        assert!(COMING.len() >= 30 && COMING.iter().all(|c| c.logo.is_some() && c.website.starts_with("https://") && (c.runners.is_some() || c.control_plane.is_some() || c.code_host.is_some())));
-        assert!(COMING.iter().all(|c| provider(c.word).is_none() && crate::vendors::vendor(c.word).is_none() && logo(c.word).is_some()));
-        assert_eq!((COMING.iter().find(|c| c.word == "googlecloud").map(|c| (c.name, c.kind)), logo("aws").map(|l| l.0)), (Some(("Google Cloud", Kind::Cloud)), Some("image/svg+xml")));
+        assert!(COMING.len() >= 30 && COMING.iter().all(|c| c.website.starts_with("https://") && (c.runners.is_some() || c.control_plane.is_some() || c.code_host.is_some())));
+        assert!(COMING.iter().all(|c| provider(c.word).is_none() && crate::vendors::vendor(c.word).is_none()));
+        assert_eq!(COMING.iter().find(|c| c.word == "googlecloud").map(|c| (c.name, c.kind)), Some(("Google Cloud", Kind::Cloud)));
         // The benchmarks: GitHub's runner the baseline; a provider's machine nearest a size, fewer CPUs first.
         assert_eq!((BENCHMARKS.baseline, BENCHMARKS.commit.len()), ("github", 40));
         assert_eq!(speed_of("github", "x64", 4).map(|s| (s.label, s.speed)), Some(("ubuntu-24.04", 1.0)));
@@ -496,8 +496,13 @@ mod tests {
         assert_eq!((m8a.model, m8a.threads_per_core), (Some("AMD EPYC 9R45"), Some(1)));
         // The benchmarks say the processors a row's runs had: AWS's spot row, more than one family.
         assert!(speed_of("aws", "x64", 4).is_some_and(|s| s.cpu_models.len() > 1 && s.threads_per_core.is_none()));
-        // Each has its logo, and names its sources.
-        for p in RUNNER_SERVICES.iter().chain(OTHERS.iter()) { assert!(p.logo.is_some() && !p.sources.is_empty() && p.website.starts_with("https://"), "{}", p.word) }
+        // Each has its logo, where they are built in, and names its sources.
+        #[cfg(feature = "logos")]
+        {
+            assert!(RUNNER_SERVICES.iter().chain(OTHERS.iter()).all(|p| p.logo.is_some()) && COMING.iter().all(|c| logo(c.word).is_some()));
+            assert_eq!(logo("aws").map(|l| l.0), Some("image/svg+xml"));
+        }
+        for p in RUNNER_SERVICES.iter().chain(OTHERS.iter()) { assert!(!p.sources.is_empty() && p.website.starts_with("https://"), "{}", p.word) }
         assert_eq!((named("aws").kind, named("gitlab").kind, named("github").app, named("aws").regions.len()), (Kind::Cloud, Kind::CodeHost, None, 13));
     }
 

@@ -10,6 +10,10 @@ readme = "README.md"
 include = ["src/**", "embedded/**", "build.rs", "Cargo.toml", "README.md"]
 keywords = ["ci", "github-actions", "gitlab", "runners"]
 
+[features]
+# The providers' logos, for what shows them (the superci program): a control plane is packed without.
+logos = []
+
 [dependencies]
 superci-providers = { path = "../providers", version = "=0.28.0" }
 serde.workspace = true

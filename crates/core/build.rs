@@ -21,7 +21,9 @@ fn main() {
     let (folders, currencies) = providers_file::folders(&dir);
     for f in &folders { println!("cargo:rerun-if-changed={}", dir.join(&f.name).display()); println!("cargo:rerun-if-changed={}", dir.join(&f.name).join("provider.json").display()) }
     println!("cargo:rerun-if-changed={}", dir.join("currencies.json").display());
-    let (all, currencies) = providers_file::check_all(&folders, &currencies).unwrap_or_else(|e| panic!("providers/{e}"));
+    let (mut all, currencies) = providers_file::check_all(&folders, &currencies).unwrap_or_else(|e| panic!("providers/{e}"));
+    // (Checked all the same; built in only for what shows them.)
+    if std::env::var_os("CARGO_FEATURE_LOGOS").is_none() { for (_, logo) in &mut all { *logo = None } }
     println!("cargo:rerun-if-changed={}", dir.join("benchmarks.json").display());
     let ids: Vec<&str> = all.iter().map(|(f, _)| f.id.as_str()).collect();
     let speeds = providers_file::benchmarks_rust(&std::fs::read_to_string(dir.join("benchmarks.json")).unwrap_or_default(), &ids).unwrap_or_else(|e| panic!("providers/{e}"));
