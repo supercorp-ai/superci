@@ -3392,6 +3392,8 @@ impl<'a> ControlPlane<'a> {
             "label_rows": self.label_rows_status().await,
             // Organizations with a public repository allowed whose runner group refuses public repositories.
             "public_blocked": self.public_blocked().await,
+            // Route jobs GitHub gave to no runner, still queued there: their runs wait, and no job of theirs is known here.
+            "routes_waiting": self.routes_waiting().await?,
             "jobs": with_machines,
             "usage": usage,
             // Where spot machines are passed over now, for those AWS took back lately (see `spot_out`).
