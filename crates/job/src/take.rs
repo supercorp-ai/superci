@@ -84,11 +84,13 @@ pub fn ended(taken: &Taken, keep: &Keep, code: Option<i32>, how: &str) {
 pub fn recipe(taken: &Taken, image: &Named) -> Result<Recipe, Stop> { done(superci_core::listener::recipe(&Net::default(), taken, image)) }
 
 /// Fetches the files of an image's folders into `to`, each under its hash; the folders, as the machine that makes the
-/// image is told of them. `base` and `arch`: what the fingerprints begin with (see `Recipe::fingerprints`).
-pub fn folders(recipe: &Recipe, base: &str, arch: &str, to: &Path) -> Result<Vec<Folder>, Stop> {
+/// image is told of them. `base` and `arch`: what the fingerprints begin with (see `Recipe::fingerprints`). `have`: how
+/// many of them are there, so that their files are not fetched.
+pub fn folders(recipe: &Recipe, base: &str, arch: &str, to: &Path, have: usize) -> Result<Vec<Folder>, Stop> {
     let net = Net::default();
     std::fs::create_dir_all(to).map_err(|e| Stop::new(format!("{}: {e}", to.display())))?;
-    recipe.parts.iter().zip(recipe.fingerprints(base, arch)).map(|(p, fingerprint)| {
+    recipe.parts.iter().zip(recipe.fingerprints(base, arch)).enumerate().map(|(n, (p, fingerprint))| {
+        if n < have { return Ok(Folder { name: p.name.clone(), commit: p.commit.clone(), fingerprint, entries: p.entries.clone(), file: p.place(), own: p.own }) }
         let no = |e: String| Stop::new(format!("The files of the image {} cannot be read: {e}", p.name));
         if let Some(given) = &p.given {
             match given {

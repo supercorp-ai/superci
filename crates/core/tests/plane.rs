@@ -762,7 +762,8 @@ impl Containers for OwnContainers {
     async fn start(&self, name: &str, work: &superci_core::io::Work, _max: u32, size: superci_core::spec::Size) -> io::Result<String> {
         faults::container(name)?;
         let what = match work { superci_core::io::Work::GitHub { jit, .. } => jit.clone(), superci_core::io::Work::GitLab { url, token } => format!("gitlab {url} {token}"),
-            superci_core::io::Work::Fail { jit, why } => format!("fail {jit} {why}") };
+            superci_core::io::Work::Fail { jit, why } => format!("fail {jit} {why}"),
+            superci_core::io::Work::Image { order, from, .. } => format!("image {} {order}", from.as_deref().unwrap_or("new")) };
         self.0.borrow_mut().push(format!("start {name} {what} {}cpu {}gb {}disk", size.cpu, size.ram_gb, size.disk_gb));
         Ok(name.to_string())
     }
@@ -7486,6 +7487,114 @@ fn an_image_of_a_repositorys_folder_is_made_on_an_aws_machine_and_given_to_the_n
     assert!(script.contains("& $j here") && order["base"] == "windows-2025" && run(get(&format!("/cache/{link}/image-program"))).header("location").unwrap().contains("-x86_64-windows?"), "{script}");
     // Another word with the link is nothing here.
     assert_eq!(call(&link, "image-else", serde_json::json!({})).0, 404);
+}
+
+/// Modal's or Cloudflare's containers, as jobs with an image of their own need them: what each was started with, which
+/// were ended, and the disks that are there to start from.
+#[derive(Default)]
+struct Disks { started: RefCell<Vec<(String, Option<String>, serde_json::Value)>>, ended: RefCell<Vec<String>>, kept: RefCell<Vec<String>>, slow: std::cell::Cell<usize> }
+#[async_trait(?Send)]
+impl Containers for Disks {
+    async fn start(&self, name: &str, work: &superci_core::io::Work, _max: u32, _size: superci_core::spec::Size) -> io::Result<String> {
+        let superci_core::io::Work::Image { order, start, from } = work else { return Err("not such a job".into()) };
+        assert!(start.contains("superci-job") && start.contains("/image-program"), "{start}");
+        if from.as_ref().is_some_and(|f| !self.kept.borrow().contains(f)) { return Err("no such snapshot".into()) }
+        self.started.borrow_mut().push((name.to_string(), from.clone(), serde_json::from_str(order).unwrap()));
+        Ok(format!("box-{}", self.started.borrow().len()))
+    }
+    async fn stop(&self, id: &str) -> io::Result<()> { self.ended.borrow_mut().push(id.into()); Ok(()) }
+    async fn snapshot(&self, id: &str) -> io::Result<Option<(String, u64)>> {
+        if self.slow.get() > 0 { self.slow.set(self.slow.get() - 1); return Ok(None) }
+        if id == "box-9" { return Err("the disk is too large".into()) }
+        self.kept.borrow_mut().push(format!("disk-of-{id}"));
+        Ok(Some((format!("disk-of-{id}"), 42)))
+    }
+    async fn program(&self) -> Option<Vec<u8>> { Some(b"ELF".to_vec()) }
+}
+
+/// A job with an image of its repository's own in a container: it starts from the disk kept last for that image, has
+/// what it makes kept before its job, and gives the job to another when it has something else.
+#[test]
+fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_on_in_one_that_has_it() {
+    let (store, http, wakes, cache, disks) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), Disks::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.containers, config.own_cloud) = (true, "modal".into());
+    config.routing.order = vec![Pool::of("modal")];
+    let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&disks) };
+    let run = |r: Request| block_on(plane.handle(r));
+    let call = |link: &str, what: &str, body: serde_json::Value| { let r = run(Request::new("POST", &format!("{link}/{what}")).with_body(body.to_string())); (r.status, if r.status == 404 { serde_json::Value::Null } else { json(&r) }) };
+    let last = || { let (name, from, order) = disks.started.borrow().last().cloned().expect("a container"); let link = order["link"].as_str().unwrap().to_string(); (name, from, order, link) };
+    let starts = |id: u64, branch: &str| {
+        let payload = serde_json::json!({ "action": "queued", "workflow_job": { "id": id, "head_branch": branch, "run_id": 3, "labels": ["superci/os=ubuntu-slim/image=api"], "runner_name": null },
+            "repository": { "full_name": "acme/app", "private": true, "default_branch": "main" }, "installation": { "id": 42 } }).to_string();
+        let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
+        run(Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-hub-signature-256", &sig).with_body(payload));
+        last()
+    };
+    let (one, two) = ("a".repeat(64), "b".repeat(64));
+    let asks = |prints: &[&String], has: Option<usize>| serde_json::json!({ "fingerprints": prints, "name": "api", "repo": "acme/app", "fork": null, "has": has });
+
+    // Nothing is kept: it starts from the runner image, and makes the image itself.
+    let (name, from, order, link) = starts(7, "main");
+    assert_eq!((name.as_str(), from, order["image"].as_str(), order["base"].as_str(), order["next"].as_bool()), (format!("superci-{PLANE_ID}-7").as_str(), None, Some("api"), Some("ubuntu-slim"), Some(false)), "{order}");
+    assert!(!order["jit"].as_str().unwrap().is_empty());
+    let program = run(get(&format!("{}/image-program", &link[PLANE_URL.len()..])));
+    assert_eq!((program.status, program.body.as_slice()), (200, &b"ELF"[..]));
+    let (status, said) = call(&link, "image", asks(&[&one], Some(0)));
+    assert_eq!((status, said["go"].as_str(), said["have"].as_u64()), (200, Some("here"), Some(0)), "{said}");
+    assert_eq!(call(&link, "image", asks(&[&one], Some(0))).0, 409, "asked once");
+    // Its disk is kept by the word it was given alone, once; asked again while that goes on.
+    assert_eq!(call(&link, "image-snap", serde_json::json!({ "key": "guess" })).1["ok"], false);
+    disks.slow.set(1);
+    let snap = || call(&link, "image-snap", serde_json::json!({ "key": said["key"] })).1;
+    assert_eq!([snap()["done"].as_bool(), snap()["done"].as_bool(), snap()["ok"].as_bool()], [Some(false), Some(true), Some(false)]);
+
+    // The next one starts from it, and has all. Another branch's too, as it is the default branch's.
+    let (_, from, _, link) = starts(8, "feature");
+    assert_eq!(from.as_deref(), Some("disk-of-box-1"));
+    let (_, said) = call(&link, "image", asks(&[&one], Some(1)));
+    assert_eq!((said["go"].as_str(), said["have"].as_u64(), said["key"].is_null()), (Some("here"), Some(1), true), "{said}");
+    assert_eq!(call(&link, "image-snap", serde_json::json!({ "key": null })).1["ok"], false, "nothing of it is kept again");
+    // Only one that was handed its job is told of it, and only one that hands it over may.
+    for what in ["image-door", "image-take", "image-taken", "image-next", "image-give", "image-else"] { assert_eq!(call(&link, what, serde_json::json!({ "n": 0 })).0, 404, "{what}") }
+
+    // The file changed on the branch: this disk has something else, so the job goes on in a container from nothing.
+    let (_, from, _, link) = starts(9, "feature");
+    assert_eq!(from.as_deref(), Some("disk-of-box-1"));
+    assert_eq!(call(&link, "image", asks(&[&two], None)).1["go"], "next");
+    let (name, from, order, next) = last();
+    assert_eq!((name.as_str(), from, order["next"].as_bool(), order["jit"].as_str()), (format!("superci-{PLANE_ID}-9-next").as_str(), None, Some(true), Some("")), "{order}");
+    assert_eq!(call(&link, "image-next", serde_json::json!({})).1, serde_json::json!({ "ok": true, "key": null, "taken": false }));
+    call(&next, "image-door", serde_json::json!({ "key": "public" }));
+    assert_eq!(call(&link, "image-next", serde_json::json!({})).1["key"], "public");
+    assert!(call(&next, "image-take", serde_json::json!({ "n": 0 })).1["piece"].is_null());
+    call(&link, "image-give", serde_json::json!({ "n": 0, "of": 1, "from": "k", "data": "sealed" }));
+    assert_eq!(run(Request::new("POST", &format!("{link}/image-give")).with_body(r#"{"n":64}"#)).status, 500);
+    assert_eq!(call(&next, "image-take", serde_json::json!({ "n": 0 })).1["piece"]["data"], "sealed");
+    // It has it: the first is ended, and the job's container is this one.
+    assert_eq!(call(&next, "image-taken", serde_json::json!({ "of": 1 })).1["ok"], true);
+    assert_eq!((disks.ended.borrow().as_slice(), job(&store, 9)["machine_id"].as_str()), (&["box-3".to_string()][..], Some("box-4")));
+    assert_eq!((call(&next, "image-taken", serde_json::json!({ "of": 1 })).1["ok"].as_bool(), disks.ended.borrow().len()), (Some(true), 1));
+    assert!(call(&next, "image-take", serde_json::json!({ "n": 0 })).1["piece"].is_null());
+    assert_eq!(call(&link, "image-next", serde_json::json!({})).1["taken"], true);
+    // It makes the image; a cloud that does not keep it is said, and nothing of it is written down.
+    let (_, said) = call(&next, "image", asks(&[&two], Some(0)));
+    assert_eq!((said["go"].as_str(), said["have"].as_u64()), (Some("here"), Some(0)));
+    assert_eq!(call(&next, "image-lost", serde_json::json!({ "key": said["key"] })).1["ok"], true);
+    assert_eq!(call(&next, "image-snap", serde_json::json!({ "key": said["key"] })).1["ok"], false);
+
+    // An image on another of the folder's: the disk that has the first of them is what the job goes on with, when its
+    // own has something else.
+    let (_, _, _, link) = starts(10, "main");
+    assert_eq!(call(&link, "image", asks(&[&one, &two], Some(1))).1["have"], 1);
+    let (_, _, _, link) = starts(11, "main");
+    assert_eq!(call(&link, "image", asks(&[&one, &two], None)).1["go"], "next");
+    assert_eq!(last().1.as_deref(), Some("disk-of-box-1"));
+    // A disk its cloud has no more: from nothing, and it is not counted on again.
+    disks.kept.borrow_mut().clear();
+    assert_eq!(starts(12, "main").1, None);
+    assert!(!store.0.borrow().keys().any(|k| k.starts_with("snap:")));
 }
 
 #[test]

@@ -1342,7 +1342,7 @@ pub fn runner_user_data_for(work: &crate::io::Work, max_minutes: u32, os: &str, 
         let (at, stop, process) = match work {
             crate::io::Work::GitHub { .. } => ("cd /home/runner && ", "pkill -INT -f Runner.Listener", "Runner.Listener"),
             crate::io::Work::GitLab { .. } => ("export GL_URL=", "pkill -TERM -f /tmp/gitlab-runner", "/tmp/gitlab-runner"),
-            crate::io::Work::Fail { .. } => return Ok(script),
+            crate::io::Work::Fail { .. } | crate::io::Work::Image { .. } => return Ok(script),
         };
         let Some(url) = notice else { return Ok(script) };
         // (Before where its runner starts: the script always has that, see `runner_user_data`.)
@@ -1803,6 +1803,7 @@ pub fn mac_vm_script(work: &crate::io::Work, max_minutes: u32) -> Result<String>
         crate::io::Work::GitHub { jit, check } => (jit.as_str(), None, check.as_deref()),
         crate::io::Work::Fail { jit, why } => (jit.as_str(), Some(why.as_str()), None),
         crate::io::Work::GitLab { .. } => return Err("macOS machines run GitHub's jobs only".into()),
+        crate::io::Work::Image { .. } => return Err("this is told to containers alone".into()),
     };
     if !jit.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)) { return Err("invalid runner config".into()); }
     let (hook, run) = runner_hook(fail, check)?;
@@ -1894,6 +1895,7 @@ pub fn runner_user_data(work: &crate::io::Work, max_minutes: u32) -> Result<Stri
     let (jit_config, fail, check) = match work {
         crate::io::Work::GitHub { jit, check } => (jit.as_str(), None, check.as_deref()),
         crate::io::Work::Fail { jit, why } => (jit.as_str(), Some(why.as_str()), None),
+        crate::io::Work::Image { .. } => return Err("this is told to containers alone".into()),
         crate::io::Work::GitLab { url, token } => {
             let safe = |s: &str| s.bytes().all(|b| b.is_ascii_alphanumeric() || b":/._-".contains(&b));
             if !safe(url) || !safe(token) { return Err("invalid GitLab runner settings".into()) }

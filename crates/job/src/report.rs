@@ -64,6 +64,12 @@ impl Report {
         self.say(&format!("{image} {line}/{of}  {said}"));
     }
 
+    /// What another machine said of this job goes before what this one says.
+    pub fn goes_on(&self, said: &str) { self.change(|t| { t.log.insert_str(0, said); t.new = true }) }
+
+    /// What was said so far, as it is told.
+    pub fn so_far(&self) -> String { lock(&self.told.0).log.clone() }
+
     /// The image is there or cannot be: said at once, and waited for a moment.
     pub fn over(&self) { self.change(|t| t.over = true); self.now() }
 

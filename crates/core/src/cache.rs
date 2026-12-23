@@ -400,14 +400,18 @@ pub fn artifact_id(e: &Entry) -> u64 { u64::from_str_radix(&crate::crypto::sha25
 
 /// A machine's link to the cache: the region it runs in, its runner's name (which job it is on, as the control plane
 /// knows it), and until when the link works (its longest job).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Machine { pub region: String, pub arch: String, pub until: u64, #[serde(default)] pub runner: String,
     /// The record of the job it was started for (`job:…`): what it says after the job goes there (the runner's own
     /// record goes when the job ends).
     #[serde(default, skip_serializing_if = "String::is_empty")] pub job: String,
     /// The link of what makes its job's image (`superci-job`), and nothing else's: it asks for images with it (see
     /// `kept_images`), which the cache's own link, known to the job's tools, may not.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub image: bool }
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub image: bool,
+    /// Such a link of a container's (see `snapshots`): the runner it was started on, by its word. `next`: it goes on with
+    /// a job that another took.
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub place: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub next: bool }
 
 /// What a job may do in the cache when it asks without a token of GitHub's (the tools on its machine: Turbo, Nx,
 /// Bazel), from what GitHub said of the job: its repository's entries, its branch's to write and read, then the

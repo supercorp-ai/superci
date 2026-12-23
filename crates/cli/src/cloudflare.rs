@@ -214,7 +214,7 @@ impl Cloudflare {
         if let Some(m) = migration(existing.is_ok(), tag.as_deref(), &["PlaneObject"]) { metadata["migrations"] = m }
         // Containers of one size from before: their application goes (its class stays, empty).
         if tag.as_deref() == Some("v2") { self.delete_app(a, &format!("{name}-runners"))? }
-        let (content_type, body) = script_upload(&metadata);
+        let (content_type, body) = script_upload(&metadata, image.is_some());
         self.call("PUT", &format!("/accounts/{a}/workers/scripts/{name}"), Some((&content_type, body)))?;
         if image.is_some() { self.jobs_application(a, &jobs_app(name), name)? }
         step(1);
@@ -302,7 +302,7 @@ impl Cloudflare {
         if let Some(m) = migration(existing, tag.as_deref(), &[]) { metadata["migrations"] = m }
         // Its containers of one size from before (an application named like the Worker) go.
         if tag.as_deref() == Some("v2") { self.delete_app(a, &name)? }
-        let (content_type, body) = upload_parts(&metadata, RUNNERS_JS, RUNNERS_WASM);
+        let (content_type, body) = upload_parts(&metadata, RUNNERS_JS, RUNNERS_WASM, None);
         self.call("PUT", &format!("/accounts/{a}/workers/scripts/{name}"), Some((&content_type, body)))?;
         let url = self.workers_dev(a, &name)?;
         self.jobs_application(a, &jobs_app(&name), &name)?;
@@ -368,9 +368,12 @@ impl Cloudflare {
 }
 
 /// multipart/form-data with the script's metadata and its two modules.
-fn script_upload(metadata: &Value) -> (String, Vec<u8>) { upload_parts(metadata, WORKER_JS, WORKER_WASM) }
+/// (`job`: one that starts containers itself has their program with it.)
+fn script_upload(metadata: &Value, job: bool) -> (String, Vec<u8>) {
+    if job { upload_parts(metadata, &with_job(WORKER_JS), WORKER_WASM, Some(job_program())) } else { upload_parts(metadata, WORKER_JS, WORKER_WASM, None) }
+}
 
-fn upload_parts(metadata: &Value, js: &[u8], wasm: &[u8]) -> (String, Vec<u8>) {
+fn upload_parts(metadata: &Value, js: &[u8], wasm: &[u8], job: Option<&[u8]>) -> (String, Vec<u8>) {
     let mut seed = [0u8; 12];
     getrandom::getrandom(&mut seed).expect("randomness");
     let boundary = format!("superci{}", URL_SAFE_NO_PAD.encode(seed));
@@ -384,9 +387,16 @@ fn upload_parts(metadata: &Value, js: &[u8], wasm: &[u8]) -> (String, Vec<u8>) {
     part("metadata", None, "application/json", metadata.to_string().as_bytes());
     part("index.js", Some("index.js"), "application/javascript+module", js);
     part("index_bg.wasm", Some("index_bg.wasm"), "application/wasm", wasm);
+    if let Some(job) = job { part(JOB_FILE, Some(JOB_FILE), "application/octet-stream", job) }
     body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
     (format!("multipart/form-data; boundary={boundary}"), body)
 }
+
+/// The control plane's script with what does a job with an image of its own beside it (`superci-job`), which it gives
+/// its containers: a file of the Worker's own, that the script's first line has there under a name.
+fn with_job(js: &[u8]) -> Vec<u8> { [format!("import j from\"./{JOB_FILE}\";globalThis.SUPERCI_JOB=j;").as_bytes(), js].concat() }
+const JOB_FILE: &str = "superci-job.bin";
+fn job_program() -> &'static [u8] { superci_programs_cache::JOB.iter().find(|(arch, _)| *arch == "x86_64").map_or(&[], |(_, p)| p) }
 
 /// Cloudflare's browser sign-in. Cloudflare has no OAuth apps for other tools, so this is the public client `wrangler
 /// login` uses (its consent screen says Wrangler), with the one redirect it allows: http://localhost:8976/oauth/callback.

@@ -405,7 +405,8 @@ impl Capacity {
         if !self.os.iter().any(|o| o == s.os()) { return Err(format!("{} only", self.os.iter().map(|o| os_name(o)).collect::<Vec<_>>().join(", "))) }
         if let Some(i) = s.own_image().filter(|_| s.folder) {
             // (Its label says what it is made on, or its system alone; its file has the last word, where the job runs.)
-            let on = |f: &&String| f.starts_with(if s.os() == "linux" { "ubuntu" } else { s.os() }) && s.base.as_deref().and_then(ubuntu_named).is_none_or(|b| ubuntu_named(f) == Some(b));
+            // (GitHub's small Ubuntu only by its name: a label without one means the whole machine.)
+            let on = |f: &&String| f.starts_with(if s.os() == "linux" { "ubuntu" } else { s.os() }) && s.base.as_deref().and_then(ubuntu_named).map_or(f.as_str() != "ubuntu-slim", |b| ubuntu_named(f) == Some(b));
             if self.folders.is_empty() { return Err(format!("no images made from a repository's folder (image={i})")) }
             if !self.folders.iter().any(|f| on(&f)) { return Err(format!("no images made on {} (image={i})", s.base.as_deref().unwrap_or(os_name(s.os())))) }
         }
@@ -450,11 +451,11 @@ impl Capacity {
         std_cpu: 4, std_ram_gb: 8, std_disk_gb: 60, ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: ["t4", "l4", "a10g", "l40s"].map(String::from).to_vec(), scratch: true, nested_virt: false } }
     /// Cloudflare containers, sized per job: 1 to 4 CPU, at least 3 GB per CPU, up to 12 GB and 20 GB disk, x64. CPU is
     /// billed only while used, so the standard machine is the largest: 4 CPU, 12 GB, 20 GB.
-    pub fn cloudflare() -> Self { Capacity { max_cpu: 4, max_ram_gb: 12, max_disk_gb: 20, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: false, folders: vec![], xcodes: vec![],
+    pub fn cloudflare() -> Self { Capacity { max_cpu: 4, max_ram_gb: 12, max_disk_gb: 20, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into(), "ubuntu-slim".into()], own_images: false, folders: vec!["ubuntu-slim".into()], xcodes: vec![],
         std_cpu: 4, std_ram_gb: 12, std_disk_gb: 20, ram_per_cpu: 4, min_ram_per_cpu: 3, gpus: vec![], scratch: false, nested_virt: true } }
     /// Modal sandboxes (non-preemptible, x64); standard 2 CPU, 8 GB; any of Modal's GPUs, one per sandbox; GitHub's
     /// runner image, or one of the control plane's own.
-    pub fn modal() -> Self { Capacity { max_cpu: 64, max_ram_gb: 336, max_disk_gb: 512, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: true, folders: vec![], xcodes: vec![],
+    pub fn modal() -> Self { Capacity { max_cpu: 64, max_ram_gb: 336, max_disk_gb: 512, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into(), "ubuntu-slim".into()], own_images: true, folders: vec!["ubuntu-slim".into()], xcodes: vec![],
         std_cpu: 2, std_ram_gb: 8, std_disk_gb: 64, ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: GPUS.map(String::from).to_vec(), scratch: false, nested_virt: false } }
 }
 
@@ -582,7 +583,7 @@ mod tests {
         // Only AWS has 26.04 yet; Cloudflare's and Modal's containers say so.
         let s = parse("superci/image=ubuntu26").unwrap();
         assert!(Capacity::aws().fit(&s).is_ok());
-        assert_eq!(Capacity::cloudflare().fit(&s).unwrap_err(), "no ubuntu26 image (only ubuntu24)");
+        assert_eq!(Capacity::cloudflare().fit(&s).unwrap_err(), "no ubuntu26 image (only ubuntu24, ubuntu-slim)");
         assert!(Capacity::modal().fit(&parse("superci/image=ubuntu24").unwrap()).is_ok());
     }
 

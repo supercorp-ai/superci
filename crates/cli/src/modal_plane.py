@@ -60,6 +60,7 @@ image = (
     modal.Image.debian_slim(python_version="3.12")
     .pip_install("fastapi[standard]==0.118.0")
     .add_local_file("/tmp/superci-plane", "/opt/superci/plane", copy=True)
+    .add_local_file("/tmp/superci-job", "/opt/superci/superci-job", copy=True)
     .run_commands("chmod +x /opt/superci/plane")
 )
 # GitHub's runner image; the runner refuses root unless told it may (sandboxes start as root). With what GitHub's own
@@ -100,6 +101,8 @@ def image_refused(reference, e):
                 f"see `superci help runner_images`), and it must be made FROM ghcr.io/actions/actions-runner. Modal: {said}")
     return None
 
+
+# __OWN_IMAGES__
 
 # Jobs as Modal Functions (`superci runners update modal --mode=function`): deployed apart, as `superci-jobs-<id>` (see
 # modal_jobs.py), one Function per image, named by its address.
@@ -343,25 +346,35 @@ class Plane:
             if q.get("function"):
                 id, error = await start_function(FUNCTIONS, q, float(q["cores"]), int(q["ram_gb"]), int(q["max_minutes"]), q.get("gpu"))
                 return {"error": error} if error else {"id": id}
+            size = dict(cpu=(float(q["cores"]),) * 2, memory=(int(q["ram_gb"]) * 1024,) * 2, timeout=int(q["max_minutes"]) * 60, gpu=q.get("gpu"))
             try:
+                if q.get("order"):
+                    return {"id": (await own_sandbox(await jobs(), q, **size)).object_id}
                 sandbox = await modal.Sandbox.create.aio(
                     *runner_command(q["jit"], q.get("fail"), q.get("check"), q),
                     app=await jobs(), image=job_image(q.get("image"), q.get("image_secret")), workdir="/home/runner",
                     # The cores the control plane sends: as many as the CPUs the job asks for, as a job sees them (one
                     # a core, see providers/modal). Held to what it asks for, so it is billed exactly that (Modal bills
                     # the higher of reserved and used).
-                    cpu=(float(q["cores"]),) * 2, memory=(int(q["ram_gb"]) * 1024,) * 2, timeout=int(q["max_minutes"]) * 60,
-                    gpu=q.get("gpu"),  # one of Modal's ("T4", "L4", …), or none
+                    # Its GPU: one of Modal's ("T4", "L4", …), or none.
+                    **size,
                 )
             except modal.exception.InvalidError as e:
                 # What was asked cannot be had (no GPUs without a payment method): said as it is, not tried again.
                 return {"error": f"Modal refused: {e}"}
             except (modal.exception.NotFoundError, modal.exception.RemoteError) as e:
+                if q.get("order"):
+                    return {"error": f"Modal refused: {e}"}
                 refused = q.get("image") and image_refused(q["image"], e)
                 if not refused:
                     raise
                 return {"error": refused}
             return {"id": sandbox.object_id}
+        if op == "sandbox_snapshot":
+            return {"id": await keep_disk(q["id"])}
+        if op == "job_program":
+            with open("/opt/superci/superci-job", "rb") as f:
+                return {"program": base64.b64encode(f.read()).decode()}
         if op == "sandbox_stop":
             await stop_machine(q["id"])
             return {}

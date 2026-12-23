@@ -10,7 +10,9 @@
 //! job runs in, and hands the taken job to a VM started from what they made. In a cloud all of it is on the job's one
 //! machine.
 pub mod cloud;
+pub mod container;
 pub mod copy;
+pub mod hand;
 pub mod image;
 pub mod keep;
 pub mod lines;

@@ -48,6 +48,7 @@ pub fn start_script(of: Sandboxes, work: &Work, size: Size) -> Result<String> {
         Work::GitHub { jit, check: Some(link) } => (jit, Some(crate::aws::check_hook(link)?)),
         Work::Fail { jit, why } => (jit, Some(b64(&format!("#!/bin/bash\necho {} | base64 -d\nexit 1\n", quoted(why))))),
         Work::GitLab { .. } => return Err(format!("{} runs no GitLab jobs yet", of.name())),
+        Work::Image { .. } => return Err(format!("{} runs no images made from a repository's folder", of.name())),
     };
     // (Written where the job's own steps cannot change it: it is root's.)
     let (write, with) = match hook {

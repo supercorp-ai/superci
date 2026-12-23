@@ -33,7 +33,7 @@ use crate::worker::Worker;
 /// Where the machine's start script leaves what this is told, and this what its next go needs.
 pub const RUN: &str = if cfg!(windows) { r"C:\ProgramData\SuperCI" } else { "/run/superci" };
 /// The machine's disk's own place for an image's files: no part of the image.
-const DISK: &str = if cfg!(windows) { r"C:\ProgramData\SuperCI\image" } else { "/var/lib/superci-image" };
+pub(crate) const DISK: &str = if cfg!(windows) { r"C:\ProgramData\SuperCI\image" } else { "/var/lib/superci-image" };
 
 /// What the machine is for, as its control plane says it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -53,6 +53,8 @@ pub struct Order {
     #[serde(default)] pub link: Option<String>,
     /// A spot machine's: where it says that AWS takes it back.
     #[serde(default)] pub notice: Option<String>,
+    /// It goes on with a job that another took (see `container`).
+    #[serde(default)] pub next: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -65,7 +67,7 @@ struct State {
 
 #[cfg(target_os = "linux")]
 fn state() -> PathBuf { Path::new(RUN).join("job.json") }
-fn files() -> PathBuf { Path::new(DISK).join("files") }
+pub(crate) fn files() -> PathBuf { Path::new(DISK).join("files") }
 
 pub fn order(at: &Path) -> Result<Order, String> {
     let text = std::fs::read(at).map_err(|e| format!("{}: {e}", at.display()))?;
@@ -73,21 +75,36 @@ pub fn order(at: &Path) -> Result<Order, String> {
     serde_json::from_slice(&text).map_err(|e| format!("what this machine is for is not understood: {e}"))
 }
 
-fn me() -> superci_core::route::Me { take::me(superci_core::route::RUNNER_VERSION, std::env::consts::OS, arch()) }
-fn arch() -> &'static str { if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" } }
+pub(crate) fn me() -> superci_core::route::Me { take::me(superci_core::route::RUNNER_VERSION, std::env::consts::OS, arch()) }
+pub(crate) fn arch() -> &'static str { if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" } }
+
+/// Takes the job and has its image's file read (see `take::begin`).
+pub(crate) fn begun(order: &Order, report: &Report) -> Result<Result<Begun, String>, String> {
+    take::begin(&order.jit, &me(), order.check.as_deref(), &order.image, &|| false, &mut |f| report.say(&format!("Job {} of {} is taken; its image is {}.", f.name, f.repo, order.image)))
+}
+
+/// The user jobs run as here. In a container that lets no program become another user (Modal's: `sudo` cannot), the one
+/// it starts as, root, as its jobs without an image of their own do.
+fn user() -> Result<User, String> {
+    #[cfg(target_os = "linux")]
+    if std::fs::read_to_string("/proc/self/status").is_ok_and(|s| s.lines().any(|l| l.starts_with("NoNewPrivs:") && l.ends_with('1'))) {
+        return Ok(User { name: std::env::var("USER").unwrap_or_else(|_| "root".into()), home: std::env::var_os("HOME").map_or_else(|| "/root".into(), PathBuf::from), ids: None })
+    }
+    User::find("runner")
+}
 
 /// Takes the job and reads what its image is made of. None: there is no more to do, and GitHub was told so.
 fn taken(order: &Order, report: &Report) -> Result<Option<(Begun, Vec<Folder>)>, String> {
-    let begun = match take::begin(&order.jit, &me(), order.check.as_deref(), &order.image, &|| false, &mut |f| report.say(&format!("Job {} of {} is taken; its image is {}.", f.name, f.repo, order.image)))? {
+    let begun = match begun(order, report)? {
         Ok(b) => b,
         Err(why) => { report.say(&why); return Ok(None) }
     };
-    let folders = fits(order, begun.recipe.clone()).and_then(|r| take::folders(&r, &format!("{} {}", order.base, order.build), arch(), &files()));
+    let folders = fits(order, begun.recipe.clone()).and_then(|r| take::folders(&r, &format!("{} {}", order.base, order.build), arch(), &files(), 0));
     Ok(match folders { Ok(f) => Some((begun, f)), Err(stop) => { report.say(&take::over(&begun.taken, &begun.keep, stop)); None } })
 }
 
 /// The image's file is for a machine like this one.
-fn fits(order: &Order, recipe: Recipe) -> Result<Recipe, Stop> {
+pub(crate) fn fits(order: &Order, recipe: Recipe) -> Result<Recipe, Stop> {
     if recipe.parts.is_empty() { return Err(Stop::new(format!("{} is no image of one's own", order.image))) }
     if recipe.base.name != order.base { return Err(recipe.elsewhere(&order.base, &order.image)) }
     if let Some(day) = recipe.day.as_ref().filter(|d| **d != order.day) {
@@ -131,9 +148,9 @@ fn back(notice: &Option<String>) -> Arc<AtomicBool> {
 const FILE_BACK: &str = "/tmp/superci-interrupted";
 
 /// Runs the lines of the folders this machine has not. False: there is no more to do, and GitHub was told so.
-fn lines(taken: &Taken, keep: &Keep, order: &Order, folders: &[Folder], have: usize, report: &Report) -> bool {
+pub(crate) fn lines(taken: &Taken, keep: &Keep, order: &Order, folders: &[Folder], have: usize, report: &Report) -> bool {
     let place = Here { keep, report, name: Default::default(), back: back(&order.notice) };
-    let user = match User::find("runner") { Ok(u) => u, Err(e) => { report.say(&take::over(taken, keep, Stop::new(e))); return false } };
+    let user = match user() { Ok(u) => u, Err(e) => { report.say(&take::over(taken, keep, Stop::new(e))); return false } };
     crate::lines::reaper();
     let _day = crate::packages::AsOf::day(&order.day);
     for f in &folders[have..] {
@@ -157,13 +174,13 @@ fn tidied() {
 }
 
 /// GitHub's worker does the job, as whoever runs this.
-fn does(taken: &Taken, keep: &Keep, runner: &Path, leaving: fn() -> bool) -> Result<(), String> {
+pub(crate) fn does(taken: &Taken, keep: &Keep, runner: &Path, leaving: fn() -> bool) -> Result<(), String> {
     struct Boss<'a>(&'a Keep, fn() -> bool);
     impl crate::worker::Boss for Boss<'_> { fn cancelled(&self) -> Option<Instant> { crate::worker::Boss::cancelled(self.0) } fn leaving(&self) -> bool { (self.1)() } }
     let image = Image::read(Path::new(image::FILE));
     let name = taken.facts().name.replace(['\n', '\r'], " ");
     told(&format!("Running job: {name}"));
-    let ended = User::find("runner").and_then(|user| Worker::start(&user, runner, &taken.job, &taken.jit, &image.env, &image.setup_info())).map(|w| w.finish(&Boss(keep, leaving)));
+    let ended = user().and_then(|user| Worker::start(&user, runner, &taken.job, &taken.jit, &image.env, &image.setup_info())).map(|w| w.finish(&Boss(keep, leaving)));
     let code = ended.unwrap_or_else(|e| { eprintln!("superci-job: {e}"); -1 });
     told(&format!("Job {name} completed with result: {}", crate::worker::result(code)));
     take::ended(taken, keep, Some(code), "");

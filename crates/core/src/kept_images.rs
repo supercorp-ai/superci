@@ -69,13 +69,19 @@ async fn found(store: &dyn Store, sets: &[&str], prints: &[String], now: u64) ->
     Ok((0, vec![]))
 }
 
-/// The machine's one question. None: it asked before (or something of its job's did).
-pub async fn ask(store: &dyn Store, token: &str, machine: &Machine, body: &Value, now: u64) -> Result<Option<(Ask, Vec<Layer>)>> {
+/// What a machine asks for: its image's fingerprints, the lowest first, its name, whose it is, and the set it writes to.
+pub fn asked(body: &Value) -> Result<(Vec<String>, String, String, String)> {
     let prints: Vec<String> = body["fingerprints"].as_array().into_iter().flatten().filter_map(|p| p.as_str().filter(|p| print_ok(p)).map(str::to_string)).collect();
     if prints.is_empty() || prints.len() > MOST { return Err("no image is asked for".into()) }
     let repo = short(&body["repo"]);
     let ns = match body["fork"].as_u64() { Some(n) => format!("{NS}-{}", &crate::crypto::sha256_hex(format!("{repo} {n}").as_bytes())[..20]), None => NS.into() };
-    let mut ask = Ask { prints, name: short(&body["name"]), repo, ns, have: 0, key: crate::crypto::random_token(18), pieces: vec![] };
+    Ok((prints, short(&body["name"]), repo, ns))
+}
+
+/// The machine's one question. None: it asked before (or something of its job's did).
+pub async fn ask(store: &dyn Store, token: &str, machine: &Machine, body: &Value, now: u64) -> Result<Option<(Ask, Vec<Layer>)>> {
+    let (prints, name, repo, ns) = asked(body)?;
+    let mut ask = Ask { prints, name, repo, ns, have: 0, key: crate::crypto::random_token(18), pieces: vec![] };
     let sets: Vec<&str> = if ask.ns == NS { vec![NS] } else { vec![NS, &ask.ns] };
     let (have, layers) = found(store, &sets, &ask.prints, now).await?;
     ask.have = have;
@@ -164,7 +170,7 @@ mod tests {
         async fn list(&self, prefix: &str) -> Result<Vec<(String, String)>> { Ok(self.0.borrow().iter().filter(|(k, _)| k.starts_with(prefix)).map(|(k, v)| (k.clone(), v.clone())).collect()) }
     }
     fn run<T>(f: impl std::future::Future<Output = T>) -> T { futures::executor::block_on(f) }
-    fn machine() -> Machine { Machine { region: "eu-west-1".into(), arch: "x86_64".into(), until: 9_000_000, runner: "r".into(), job: "job:1".into(), image: true } }
+    fn machine() -> Machine { Machine { region: "eu-west-1".into(), arch: "x86_64".into(), until: 9_000_000, runner: "r".into(), job: "job:1".into(), image: true, ..Default::default() } }
     fn print(c: char) -> String { c.to_string().repeat(64) }
     fn question(prints: &[char], fork: Option<u64>) -> Value { json!({ "fingerprints": prints.iter().map(|c| print(*c)).collect::<Vec<_>>(), "name": "api", "repo": "acme/app", "fork": fork }) }
     const NOW: u64 = 1_000_000;

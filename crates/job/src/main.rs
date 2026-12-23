@@ -10,6 +10,8 @@ const HELP: &str = "superci-job: a job in an image of its own, on a SuperCI mach
                                                           its image; makes what is not kept of it; does the job; waits until
                                                           the image is sent to be kept
   superci-job here [--runner=DIR]                         the same without starting anew: the image's lines run for each job
+  superci-job here --container                            in a container of Modal's or Cloudflare's: takes the job, makes what
+                                                          its image lacks there and has the disk kept, does the job
   superci-job licenses                                    of what this program carries";
 
 fn main() -> ExitCode {
@@ -20,6 +22,7 @@ fn main() -> ExitCode {
     let order = std::path::Path::new(cloud::RUN).join("order.json");
     let done = match words[..] {
         ["vm", at] => { told_to_go(); superci_job::vm::run(at, &flag("user").unwrap_or_else(|| "runner".into()), &runner, leaving) }
+        ["here"] if args.iter().any(|a| a == "--container") => superci_job::container::order().and_then(|o| { told_to_go(); superci_job::container::run(o, &runner, leaving) }),
         ["here"] => { told_to_go(); cloud::order(&order).and_then(|o| cloud::here(o, &runner, leaving)) }
         #[cfg(target_os = "linux")]
         ["begin"] => cloud::order(&order).and_then(cloud::begin),

@@ -2,6 +2,7 @@
 # for that job), started when your control plane asks. It trusts that control plane the way AWS does: a token it signed
 # (ES256, its public keys pinned here when the dashboard set this agent up), for this agent's URL, from its subject.
 # Deployed by the SuperCI dashboard with Modal's own `modal deploy`; the sandboxes are Modal's official SDK.
+import asyncio
 import base64
 import hashlib
 import json
@@ -78,6 +79,8 @@ def image_refused(reference, e):
     return None
 
 
+
+# __OWN_IMAGES__
 
 # Jobs as Modal Functions (`superci runners update modal --mode=function`): deployed apart, as `superci-jobs-<id>` (see
 # modal_jobs.py), one Function per image, named by its address.
@@ -175,6 +178,13 @@ def web():
     @api.post("/launch")
     async def launch(request: Request):
         body = await check(request)
+        size = dict(cpu=(cores_of(body),) * 2, memory=(int(body.get("ram_gb") or 8) * 1024,) * 2, timeout=int(body.get("max_minutes", 70)) * 60, gpu=body.get("gpu"))
+        if "order" in body:
+            try:
+                sandbox = await own_sandbox(app, body, **size)
+            except (modal.exception.InvalidError, modal.exception.NotFoundError, modal.exception.RemoteError) as e:
+                raise HTTPException(status_code=400, detail=f"Modal: {e}")
+            return {"id": sandbox.object_id, "kind": "sandbox"}
         if "jit" not in body:  # GitLab's jobs run in Docker, which Modal's sandboxes do not have
             raise HTTPException(status_code=400, detail="Modal runs no Docker for GitLab jobs")
         if body.get("function"):
@@ -190,8 +200,8 @@ def web():
                 # The cores the control plane sends: as many as the CPUs the job asks for, as a job sees them (one a
                 # core, see providers/modal). Held to what it asks for, so it is billed exactly that (Modal bills the
                 # higher of reserved and used).
-                cpu=(cores_of(body),) * 2, memory=(int(body.get("ram_gb") or 8) * 1024,) * 2, timeout=int(body.get("max_minutes", 70)) * 60,
-                gpu=body.get("gpu"),  # one of Modal's ("T4", "L4", …), or none
+                # Its GPU: one of Modal's ("T4", "L4", …), or none.
+                **size,
             )
         except modal.exception.InvalidError as e:
             # Modal refuses what was asked (a GPU without a payment method on the workspace): said as it says it.
@@ -204,6 +214,14 @@ def web():
         # (The image it started from, said back: a control plane knows a launcher from before images of one's own by
         # its saying none.)
         return {"id": sandbox.object_id, "kind": "sandbox", "image": body.get("image")}
+
+    @api.post("/snapshot")
+    async def snapshot(request: Request):
+        body = await check(request)
+        try:
+            return {"snapshot": await keep_disk(body["id"])}
+        except modal.exception.Error as e:
+            raise HTTPException(status_code=400, detail=f"Modal: {e}")
 
     @api.post("/stop")
     async def stop(request: Request):

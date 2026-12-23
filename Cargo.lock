@@ -2540,8 +2540,11 @@ name = "superci-job"
 version = "0.28.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "futures",
  "libc",
+ "miniz_oxide",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

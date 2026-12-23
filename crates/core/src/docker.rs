@@ -188,6 +188,22 @@ pub fn start() -> String {
     format!("(root=\"${{SUPERCI_RUNNER_DIR:-/home/runner}}\"; machine=\"Cloudflare, ${{SUPERCI_SIZE:-4 CPU, 12 GB}}\"\n{})\nunset SUPERCI_SIZE\n{KVM}{FULL_IMAGE}{PLAIN}", crate::github::SETUP_INFO)
 }
 
+/// What starts a job with an image of its own in a container of `cloud`'s (see `container.sh`): `machine` is what the
+/// job's log says it runs on, `program` where the container fetches its `superci-job`.
+pub fn start_image(cloud: &str, machine: &str, program: &str) -> String {
+    let plain = |s: &str| s.chars().filter(|c| *c != '\'').collect::<String>();
+    let (setup, own) = (crate::github::SETUP_INFO, include_str!("container.sh"));
+    let (first, r) = own.split_once("export ").expect("the script's two parts");
+    let its = if cloud == "cloudflare" {
+        // (As a job without one has them: Docker that works here, a / that is root's.)
+        format!("{KVM}r tee /usr/local/bin/docker >/dev/null <<'SUPERCI_DOCKER'\n{WRAPPER}SUPERCI_DOCKER\nr chmod 755 /usr/local/bin/docker\nr chown 0:0 / >/dev/null 2>&1; r chmod go-w / /home/runner >/dev/null 2>&1 || :\n")
+    } else {
+        // (The job is root there, whom this image lets use no sudo.)
+        "docker='none in Modal'\nsudo -n true 2>/dev/null || echo 'root ALL=(ALL:ALL) NOPASSWD:ALL' >> /etc/sudoers\n".to_string()
+    };
+    format!("root=/home/runner machine='{}' program='{}'\n{first}{its}{setup}export {r}", plain(machine), plain(program))
+}
+
 /// A container's `/dev/kvm` is root's alone; GitHub's runner opens it to every user (its udev rule, mode 0666), so a
 /// job's VMs (an Android emulator, Firecracker) start as the runner user. Where there is none, nothing.
 const KVM: &str = "[ ! -c /dev/kvm ] || sudo chmod 666 /dev/kvm >/dev/null 2>&1 || :\n";
@@ -240,5 +256,16 @@ mod tests {
         assert!(run().success());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "existing");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_container_for_an_image_of_ones_own_starts_superci_job() {
+        for (cloud, its, other) in [("cloudflare", "/usr/local/bin/docker", "none in Modal"), ("modal", "none in Modal", "/usr/local/bin/docker")] {
+            let s = super::start_image(cloud, "Its 4 CPU, 8 GB", "https://plane.example/cache/x/image-program");
+            assert!(s.starts_with("root=/home/runner machine='Its 4 CPU, 8 GB' program='https://plane.example/cache/x/image-program'\n") && s.contains(its) && !s.contains(other) && s.trim_end().ends_with("here --container; fi"), "{s}");
+            let bash = std::process::Command::new("bash").args(["-n", "-c", &s]).output().unwrap();
+            assert!(bash.status.success(), "{}", String::from_utf8_lossy(&bash.stderr));
+        }
+        assert!(super::start_image("modal", "a'b", "c").contains("machine='ab'"));
     }
 }
