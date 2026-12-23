@@ -24,9 +24,12 @@ const KEEPING: Duration = Duration::from_secs(300);
 /// What this container is for: from its environment, which nothing it starts then has.
 pub fn order() -> Result<Order, String> {
     let of = |n: &str| { let v = std::env::var(n).unwrap_or_default(); unsafe { std::env::remove_var(n) }; v };
-    let (text, build) = (of("SUPERCI_ORDER"), of("SUPERCI_BUILD"));
+    let (text, build, why) = (of("SUPERCI_ORDER"), of("SUPERCI_BUILD"), of("SUPERCI_WHY"));
+    // (Nor who `sudo` started this for: tools look at that.)
+    for n in std::env::vars_os().filter_map(|(n, _)| n.into_string().ok()).filter(|n| n.starts_with("SUDO_") || n.starts_with("SUPERCI_")) { of(&n); }
     let mut order: Order = serde_json::from_str(&text).map_err(|e| format!("what this container is for is not understood: {e}"))?;
     if order.build.is_empty() { order.build = build }
+    if !why.is_empty() { order.why = Some(why) }
     Ok(order)
 }
 
@@ -56,6 +59,7 @@ fn goes(order: &Order, runner: &Path, leaving: fn() -> bool, report: &Report) ->
         match cloud::begun(order, report)? { Ok(b) => (b.taken, b.keep, Ok(b.recipe)), Err(why) => { report.say(&why); return Ok(()) } }
     };
     let ends = |stop: Stop| { report.say(&take::over(&taken, &keep, stop)); Ok(()) };
+    if let Some(why) = &order.why { return ends(Stop::new(why.clone())) }
     let recipe = match recipe.and_then(|r| cloud::fits(order, r)) { Ok(r) => r, Err(stop) => return ends(stop) };
     let base = format!("{} {}", order.base, order.build);
     let prints = recipe.fingerprints(&base, cloud::arch());
@@ -86,6 +90,8 @@ fn goes(order: &Order, runner: &Path, leaving: fn() -> bool, report: &Report) ->
         if let Some(key) = said["key"].as_str() { kept(link, key, &order.image, &taken, &keep, report) }
     }
     if keep.cancelled_within(Duration::ZERO).is_some() { report.say(&take::cancelled(&taken, &keep, &order.image)); return Ok(()) }
+    // (After the disk is kept: a database's files are kept as it was installed, not as it runs.)
+    if let Some(down) = crate::services::up(&Image::read(Path::new(image::FILE)).starts) { report.say(&down) }
     report.over();
     println!("{}: Listening for Jobs", crate::time::now());
     cloud::does(&taken, &keep, runner, leaving)

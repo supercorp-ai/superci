@@ -99,7 +99,8 @@ async fn start_runner(container: &Container, jit: &str, body: &serde_json::Value
         set(&options, "entrypoint", &Array::of3(&"bash".into(), &"-c".into(), &body["start"].as_str().unwrap_or_default().into()));
         let env = Object::new();
         set(&env, "SUPERCI_ORDER", &order.into());
-        set(&env, "SUPERCI_BUILD", &image.as_string().and_then(|i| i.rsplit(':').next().map(|d| d.chars().take(12).collect::<String>())).unwrap_or_default().into());
+        set(&env, "SUPERCI_DOCKER", &superci_core::docker::WRAPPER.into());
+        if let Some(i) = body["image_url"].as_str().and_then(superci_core::plane::image_address) { set(&env, "SUPERCI_IMAGE", &i.into()); }
         set(&options, "env", &env);
     }
     else {

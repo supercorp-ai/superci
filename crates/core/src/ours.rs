@@ -6,6 +6,23 @@ use crate::git::{self, Entry, Kind, Repo};
 use crate::job_image::{ready, Ready, Xcode};
 use crate::listener::{Given, Part, Recipe};
 
+/// The build of GitHub's small image (its `ubuntu-slim`) jobs in containers start from, the same for each until a
+/// release moves it: as SuperCI's workflow builds it from GitHub's files, with GitHub's runner in it.
+pub const SLIM_BUILD: &str = "20261213.83";
+const LINUX_IMAGES: &str = "supercorp-ai/superci-image";
+
+/// It in a registry, as Modal's sandboxes start from it.
+pub fn slim() -> String { format!("ghcr.io/{LINUX_IMAGES}:ubuntu-slim-{SLIM_BUILD}") }
+/// It as Cloudflare's containers read it, a piece at a time (see `docker`).
+pub fn slim_in_pieces() -> String { format!("https://ghcr.io/v2/{LINUX_IMAGES}/manifests/full-ubuntu-slim-{SLIM_BUILD}") }
+
+/// The Ubuntu of the full image at an address Cloudflare's containers read it from, by the name SuperCI publishes it
+/// under. None: one of somebody else's, which says nothing of what it is.
+pub fn full_at(address: &str) -> Option<&'static str> {
+    let tag = address.rsplit_once("/manifests/full-").map(|(_, t)| t)?;
+    ["ubuntu26", "ubuntu24"].into_iter().find(|u| tag == *u || tag.strip_prefix(u).is_some_and(|rest| rest.starts_with('-')))
+}
+
 const MACOS: &str = include_str!("ours/macos/Dockerfile");
 const XCODE: &str = include_str!("ours/xcode/Dockerfile");
 

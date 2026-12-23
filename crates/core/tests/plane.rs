@@ -2047,7 +2047,7 @@ fn an_image_of_the_control_planes_own_goes_to_modals_sandbox_by_its_name_and_els
     // at once, saying how to add an image by that name, with no machine started.
     block_on(plane.handle(labelled("queued", 4, "acme/app", None, "superci/image=gone")));
     let j = job(&store, 4);
-    assert_eq!((j["state"].as_str(), j["error"].as_str()), (Some("failed"), Some("nowhere to run image gone: Modal runs no images made from a repository's folder (image=gone). If gone is a container image, give it to this control plane: `superci runner_images create gone --reference=REGISTRY/IMAGE:TAG`")));
+    assert_eq!((j["state"].as_str(), j["error"].as_str()), (Some("failed"), Some("nowhere to run image gone: Modal runs no images made on Linux, only on ubuntu-slim (image=gone). If gone is a container image, give it to this control plane: `superci runner_images create gone --reference=REGISTRY/IMAGE:TAG`")));
     // (Its one machine is the runner that fails it on GitHub, saying why: GitHub's runner image.)
     assert_eq!((clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/launch")).count(), launched(3)["fail"].is_string(), launched(3).get("image")), (4, true, None));
     // A launcher from before images of one's own: its sandbox (of GitHub's runner image) is stopped, and the job says to update it.
@@ -7492,7 +7492,7 @@ fn an_image_of_a_repositorys_folder_is_made_on_an_aws_machine_and_given_to_the_n
 /// Modal's or Cloudflare's containers, as jobs with an image of their own need them: what each was started with, which
 /// were ended, and the disks that are there to start from.
 #[derive(Default)]
-struct Disks { started: RefCell<Vec<(String, Option<String>, serde_json::Value)>>, ended: RefCell<Vec<String>>, kept: RefCell<Vec<String>>, slow: std::cell::Cell<usize> }
+struct Disks { started: RefCell<Vec<(String, Option<String>, serde_json::Value)>>, ended: RefCell<Vec<String>>, kept: RefCell<Vec<String>>, slow: std::cell::Cell<usize>, image: RefCell<String> }
 #[async_trait(?Send)]
 impl Containers for Disks {
     async fn start(&self, name: &str, work: &superci_core::io::Work, _max: u32, _size: superci_core::spec::Size) -> io::Result<String> {
@@ -7501,6 +7501,10 @@ impl Containers for Disks {
         if from.as_ref().is_some_and(|f| !self.kept.borrow().contains(f)) { return Err("no such snapshot".into()) }
         self.started.borrow_mut().push((name.to_string(), from.clone(), serde_json::from_str(order).unwrap()));
         Ok(format!("box-{}", self.started.borrow().len()))
+    }
+    async fn start_from(&self, name: &str, work: &superci_core::io::Work, max: u32, size: superci_core::spec::Size, image: &str, _secret: Option<&str>) -> io::Result<String> {
+        *self.image.borrow_mut() = image.into();
+        self.start(name, work, max, size).await
     }
     async fn stop(&self, id: &str) -> io::Result<()> { self.ended.borrow_mut().push(id.into()); Ok(()) }
     async fn snapshot(&self, id: &str) -> io::Result<Option<(String, u64)>> {
@@ -7591,10 +7595,47 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     let (_, _, _, link) = starts(11, "main");
     assert_eq!(call(&link, "image", asks(&[&one, &two], None)).1["go"], "next");
     assert_eq!(last().1.as_deref(), Some("disk-of-box-1"));
+    assert!(disks.image.borrow().starts_with("ghcr.io/supercorp-ai/superci-image:ubuntu-slim-"), "{}", disks.image.borrow());
     // A disk its cloud has no more: from nothing, and it is not counted on again.
     disks.kept.borrow_mut().clear();
     assert_eq!(starts(12, "main").1, None);
     assert!(!store.0.borrow().keys().any(|k| k.starts_with("snap:")));
+}
+
+/// GitHub's small image by its name, itself or with a folder's on it: from a registry on Modal, a piece at a time on
+/// Cloudflare, whose jobs in the full image take a folder's on that Ubuntu too.
+#[test]
+fn githubs_small_image_is_what_containers_start_from_when_its_name_is_asked_for() {
+    for (cloud, full, label, found) in [
+        ("modal", None, "superci/image=ubuntu-slim", Ok(("ghcr.io/supercorp-ai/superci-image:ubuntu-slim-", ""))),
+        ("cloudflare", None, "superci/os=ubuntu-slim", Ok(("https://ghcr.io/v2/supercorp-ai/superci-image/manifests/full-ubuntu-slim-", ""))),
+        ("cloudflare", None, "superci/os=ubuntu-slim/image=api", Ok(("https://ghcr.io/v2/supercorp-ai/superci-image/manifests/full-ubuntu-slim-", "ubuntu-slim"))),
+        ("cloudflare", Some("ubuntu26"), "superci/image=api", Ok(("https://ghcr.io/v2/acme/image/manifests/full-ubuntu26", "ubuntu-26.04"))),
+        ("cloudflare", Some("ubuntu26"), "superci/os=ubuntu-slim/image=api", Ok(("https://ghcr.io/v2/supercorp-ai/superci-image/manifests/full-ubuntu-slim-", "ubuntu-slim"))),
+        ("cloudflare", Some("ubuntu24-20261220.1-amd64"), "superci/os=ubuntu-24.04/image=api", Ok(("https://ghcr.io/v2/acme/image/manifests/full-ubuntu24-20261220.1-amd64", "ubuntu-24.04"))),
+        ("cloudflare", Some("ubuntu26"), "superci/os=ubuntu-24.04/image=api", Err("no images made on ubuntu-24.04")),
+        ("cloudflare", Some("else"), "superci/image=api", Err("no images made on Linux")),
+        ("modal", None, "superci/image=api", Err("no images made on Linux")),
+    ] {
+        let (store, http, wakes, cache, own) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), (OwnContainers::default(), Disks::default()));
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        (config.containers, config.own_cloud) = (true, cloud.into());
+        config.routing.order = vec![Pool::of(cloud)];
+        config.cloudflare_image = full.map(|f| format!("https://ghcr.io/v2/acme/image/manifests/full-{f}"));
+        let folder = label.ends_with("image=api");
+        let containers: &dyn Containers = if folder { &own.1 } else { &own.0 };
+        let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(containers) };
+        block_on(plane.handle(labelled("queued", 7, "acme/app", None, label)));
+        let said = match found {
+            Err(why) => { assert!(job(&store, 7)["error"].as_str().is_some_and(|e| e.contains(why)), "{label} on {cloud}: {}", job(&store, 7)); continue }
+            Ok(s) => s,
+        };
+        if folder {
+            assert!(own.1.image.borrow().starts_with(said.0), "{label} on {cloud}: {}", own.1.image.borrow());
+            assert_eq!(own.1.started.borrow()[0].2["base"], said.1, "{label} on {cloud}");
+        } else { assert!(own.0 .0.borrow().iter().any(|c| c.starts_with(&format!("from {}", said.0)) && c.ends_with(" public")), "{label} on {cloud}: {:?}", own.0 .0.borrow()) }
+    }
 }
 
 #[test]
@@ -13087,6 +13128,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         the_secrets_a_ci_keeps_go_to_the_runs_from_a_computer_that_name_them_the_narrowest_under_each_name,
         a_run_from_a_computer_of_several_jobs_starts_each_once_what_it_needs_has_ended,
         an_image_of_a_repositorys_folder_is_made_on_an_aws_machine_and_given_to_the_next,
+        an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_on_in_one_that_has_it,
+        githubs_small_image_is_what_containers_start_from_when_its_name_is_asked_for,
         a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows,
         a_label_asking_for_more_than_allowed_is_said_so,
         ubuntu_26_machines_keep_their_jobs_images_and_a_repository_that_used_some_has_them_from_the_start,

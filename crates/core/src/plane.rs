@@ -4654,9 +4654,9 @@ impl<'a> ControlPlane<'a> {
                 c if self.config.records.provider_of(c) == "aws" => further.iter().find(|a| a.name == self.config.records.account_of(c)).filter(|_| self.config.records.runners.iter().any(|r| r.name == c && !r.gone)).map(|a| (Some(Capacity::aws()), Runner::Aws(a.clone()))),
                 // (Your own computers': as its computers say their room, below.)
                 c if self.config.records.provider_of(c) == crate::hosts::PROVIDER => self.computer_runners().iter().any(|r| r == c).then_some((None, Runner::Hosts(Vec::new()))),
-                c if self.config.records.launcher_word(c) == self.config.own_cloud && self.own_containers() => Some((Some(capacity_of(self.config.records.provider_of(c))), Runner::Own)),
+                c if self.config.records.launcher_word(c) == self.config.own_cloud && self.own_containers() => Some((Some(self.capacity_at(c)), Runner::Own)),
                 c if crate::sandboxes::Sandboxes::of(c).is_some() => self.config.sandbox_key(c).map(|(s, k)| (Some(s.capacity_on(self.plan_of(c))), Runner::Sandbox(s, k.to_string()))),
-                c => self.config.launchers.iter().find(|a| a.cloud == self.config.records.launcher_word(c)).map(|a| (Some(capacity_of(self.config.records.provider_of(c))), Runner::Launcher(a.clone()))),
+                c => self.config.launchers.iter().find(|a| a.cloud == self.config.records.launcher_word(c)).map(|a| (Some(self.capacity_at(c)), Runner::Launcher(a.clone()))),
             };
             // Limits from the order: turned off, jobs at once, spend this month.
             let pool = routing.pool(cloud);
@@ -4785,6 +4785,7 @@ impl<'a> ControlPlane<'a> {
             // Its label asks for an on-demand machine: not AWS's spot ones.
             if self.config.records.aws_spot(cloud) && spec.on_demand() { never.push("AWS spot machines are not asked for (spot=false)".into()); continue }
             // (Nor preemptible Functions.)
+            if self.config.records.modal_function(cloud) && small(spec) { never.push("Modal's Functions run in one image, not in ubuntu-slim".into()); continue }
             if self.config.records.modal_function(cloud) && spec.on_demand() { never.push("Modal's Functions are not asked for (spot=false)".into()); continue }
             places.push((cloud.clone(), runner, size));
         }
@@ -5997,7 +5998,8 @@ impl<'a> ControlPlane<'a> {
                         let containers = self.containers.ok_or("no containers here")?;
                         let minutes = self.machine_minutes(&self.config.own_cloud, &job.queue);
                         if let (Some(own), Work::GitHub { jit, check }) = (spec.own_image().filter(|_| spec.folder), &work) {
-                            let launch = ContainerStart { place: place.clone(), name: name.clone(), job: key.clone(), minutes, size, gpu: size.gpu.map(String::from), body: serde_json::Value::Null, order: container_order(own, check.as_deref()) };
+                            let (order, from) = self.container_order(&self.config.own_cloud, &spec, own, check.as_deref());
+                            let launch = ContainerStart { place: place.clone(), name: name.clone(), job: key.clone(), minutes, size, gpu: size.gpu.map(String::from), body: serde_json::Value::Null, order, image: Some(from) };
                             return self.first_container(plane_url, &launch, jit, job, own, now).await.map(|id| Tried::Started(id, machine_name(size)))
                         }
                         job.notice = function.then(|| crate::crypto::random_token(18));
@@ -6005,7 +6007,8 @@ impl<'a> ControlPlane<'a> {
                             let id = containers.start_function(&name, &work, minutes, size, image.map(|i| (i.reference.as_str(), i.modal_secret.as_deref())), &format!("{plane_url}/interrupted?runner={name}&t={t}")).await?;
                             return Ok(Tried::Started(id, format!("{}-function", machine_name(size))))
                         }
-                        Ok(Tried::Started(match image { Some(i) => containers.start_from(&name, &work, minutes, size, &i.reference, i.modal_secret.as_deref()).await?, None => containers.start(&name, &work, minutes, size).await? }, machine_name(size)))
+                        let slim = small(&spec).then(|| small_at(&self.config.own_cloud));
+                        Ok(Tried::Started(match image.map(|i| (i.reference.as_str(), i.modal_secret.as_deref())).or(slim.as_deref().map(|s| (s, None))) { Some((i, secret)) => containers.start_from(&name, &work, minutes, size, i, secret).await?, None => containers.start(&name, &work, minutes, size).await? }, machine_name(size)))
                     }.await,
                     Runner::Launcher(a) => async {
                         job.cpu = Some(size.cpu);
@@ -6027,10 +6030,15 @@ impl<'a> ControlPlane<'a> {
                         if provider == "cloudflare" { if let Some(i) = &self.config.cloudflare_image { body["image_url"] = i.clone().into() } }
                         if let Some(g) = size.gpu { body["gpu"] = g.to_uppercase().into() }
                         if let (Some(own), Work::GitHub { jit, check }) = (spec.own_image().filter(|_| spec.folder), &work) {
-                            let launch = ContainerStart { place: place.clone(), name: name.clone(), job: key.clone(), minutes: self.machine_minutes(&a.cloud, &job.queue), size, gpu: None, body, order: container_order(own, check.as_deref()) };
+                            let (order, from) = self.container_order(provider, &spec, own, check.as_deref());
+                            body[if provider == "cloudflare" { "image_url" } else { "image" }] = from.into();
+                            let launch = ContainerStart { place: place.clone(), name: name.clone(), job: key.clone(), minutes: self.machine_minutes(&a.cloud, &job.queue), size, gpu: None, body, order, image: None };
                             return self.first_container(plane_url, &launch, jit, job, own, now).await.map(|id| Tried::Started(id, "sandbox".into()))
                         }
                         // (An image of its own: where it is, and the Modal Secret that reaches a private registry.)
+                        let slim = small(&spec).then(|| RunnerImage { reference: small_at(provider), modal_secret: None });
+                        if provider == "cloudflare" { if let Some(i) = &slim { body["image_url"] = i.reference.clone().into() } }
+                        let image = image.or(slim.as_ref().filter(|_| provider != "cloudflare"));
                         if let Some(i) = image { body["image"] = i.reference.clone().into(); if let Some(s) = &i.modal_secret { body["image_secret"] = s.clone().into() } }
                         let v = self.launcher_call(plane_url, &a, "/launch", with_work(body, &work)).await?;
                         let id = v["id"].as_str().ok_or("launcher answered without an id")?.to_string();
@@ -8494,6 +8502,22 @@ impl<'a> ControlPlane<'a> {
         }
     }
 
+    /// What a job's containers at a provider are told, but for what each is told of its own, and where the image they
+    /// start from is: GitHub's small one, or the full one this control plane has its Cloudflare jobs run in.
+    fn container_order(&self, provider: &str, spec: &Spec, image: &str, check: Option<&str>) -> (serde_json::Value, String) {
+        let full = self.config.cloudflare_image.as_ref().filter(|_| provider == "cloudflare" && !small(spec)).and_then(|at| Some((at.clone(), crate::ours::full_at(at)?)));
+        let (from, base) = match full { Some((at, ubuntu)) => (at, if ubuntu == "ubuntu26" { "ubuntu-26.04" } else { "ubuntu-24.04" }), None => (small_at(provider), "ubuntu-slim") };
+        (serde_json::json!({ "image": image, "check": check, "base": base, "build": "" }), from)
+    }
+
+    /// What a place's containers can run: Cloudflare's, an image on the full Ubuntu too, where that is what they are in.
+    fn capacity_at(&self, place: &str) -> Capacity {
+        let provider = self.config.records.provider_of(place);
+        let mut c = capacity_of(provider);
+        if provider == "cloudflare" { c.folders.extend(self.config.cloudflare_image.as_deref().and_then(crate::ours::full_at).map(String::from)) }
+        c
+    }
+
     /// Starts a job's first container (see `snapshots`): from the disk kept last for its image on its branch, or from
     /// nothing. The container's id.
     async fn first_container(&self, plane_url: &str, launch: &ContainerStart, jit: &str, job: &Job, image: &str, now: u64) -> Result<String> {
@@ -8538,7 +8562,8 @@ impl<'a> ControlPlane<'a> {
         let name = if next { format!("{}-next", launch.name) } else { launch.name.clone() };
         if launch.body.is_null() {
             let size = Size { gpu: launch.gpu.as_deref().and_then(|g| crate::spec::GPUS.iter().copied().find(|k| *k == g)), ..launch.size };
-            return self.containers.ok_or("no containers here")?.start(&name, work, launch.minutes, size).await
+            let containers = self.containers.ok_or("no containers here")?;
+            return match &launch.image { Some(i) => containers.start_from(&name, work, launch.minutes, size, i, None).await, None => containers.start(&name, work, launch.minutes, size).await }
         }
         let word = self.config.records.launcher_word(&launch.place);
         let launcher = self.config.launchers.iter().find(|a| a.cloud == word).ok_or_else(|| format!("{} is not connected any more", cloud_name(&launch.place)))?;
@@ -9109,7 +9134,12 @@ fn local_id() -> u64 {
 /// started in its place. (`body`: what its launcher is asked for; none: the control plane's own runtime starts it.
 /// `gpu`: the size's, which reads back without one.)
 #[derive(Serialize, Deserialize, Clone)]
-struct ContainerStart { place: String, name: String, job: String, minutes: u32, size: Size, #[serde(default)] gpu: Option<String>, body: serde_json::Value, order: serde_json::Value }
+struct ContainerStart { place: String, name: String, job: String, minutes: u32, size: Size, #[serde(default)] gpu: Option<String>, body: serde_json::Value, order: serde_json::Value, #[serde(default)] image: Option<String> }
+
+/// Whether a job asks for GitHub's small image, itself or with one of a folder on it.
+fn small(spec: &Spec) -> bool { spec.machine_image() == Some("ubuntu-slim") || spec.base.as_deref() == Some("ubuntu-slim") }
+/// Where a provider's containers have it from.
+fn small_at(provider: &str) -> String { if provider == "cloudflare" { crate::ours::slim_in_pieces() } else { crate::ours::slim() } }
 
 /// How long a job on its way from one container to another is kept (sealed).
 const HANDED_MS: u64 = 10 * 60_000;
@@ -9118,9 +9148,6 @@ const TAKEN: &str = "taken";
 fn launch_at(token: &str) -> String { format!("snaplaunch:{token}") }
 fn container_at(token: &str) -> String { format!("snapbox:{token}") }
 fn next_at(token: &str) -> String { format!("snapnext:{token}") }
-
-/// What a container's `superci-job` is told, but for what each container is told of its own.
-fn container_order(image: &str, check: Option<&str>) -> serde_json::Value { serde_json::json!({ "image": image, "check": check, "base": "ubuntu-slim", "build": "" }) }
 
 fn with_work(body: serde_json::Value, work: &Work) -> serde_json::Value {
     work.json().as_object().into_iter().flatten().fold(body, |mut body, (k, v)| { body[k] = v.clone(); body })

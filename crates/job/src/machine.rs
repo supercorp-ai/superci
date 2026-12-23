@@ -80,7 +80,8 @@ pub fn environment(user: &User) -> BTreeMap<String, String> {
     } else {
         env.insert("PATH".into(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into());
         env.insert("LANG".into(), "C.UTF-8".into());
-        env.extend(etc_environment(&std::fs::read_to_string("/etc/environment").unwrap_or_default()));
+        // (GitHub's small image names the user's folder there as a shell would.)
+        env.extend(etc_environment(&std::fs::read_to_string("/etc/environment").unwrap_or_default()).into_iter().map(|(k, v)| (k, v.replace("$HOME", &home))));
     }
     env
 }

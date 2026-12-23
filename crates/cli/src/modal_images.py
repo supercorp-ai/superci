@@ -1,19 +1,21 @@
-# Jobs with an image of their own (SuperCI's `snapshots`): a sandbox starts from GitHub's runner image, or from the disk
+# Jobs with an image of their own (SuperCI's `snapshots`): a sandbox starts from GitHub's small image, or from the disk
 # kept of a sandbox that made such an image on it; its start script, which the control plane writes, has the rest.
 builds = {}
 keeping = {}
 
 
 async def own_sandbox(app, q, **machine):
-    """A sandbox for a job with an image of its own, told which build of the runner image this is (an image is made
+    """A sandbox for a job with an image of its own, told which build of the image it is made on this is (it is made
     again on a newer one). One from a kept disk that Modal has no more, or cannot start, is refused: the control plane
     then asks for one from nothing."""
-    if "id" not in builds:
+    at = q.get("image")
+    base = job_image(at, q.get("image_secret"))
+    if at not in builds:
         # (Modal builds, that is looks up, an image for an app looked up by its name alone, not for the one this is in.)
-        await runner_image.build.aio(await modal.App.lookup.aio(app.name))
-        builds["id"] = runner_image.object_id
-    image = modal.Image.from_id(q["from"]) if q.get("from") else runner_image
-    return await modal.Sandbox.create.aio("bash", "-c", q["start"], "superci", q["order"], app=app, image=image, workdir="/home/runner", env={"SUPERCI_BUILD": builds["id"]}, **machine)
+        await base.build.aio(await modal.App.lookup.aio(app.name))
+        builds[at] = base.object_id
+    image = modal.Image.from_id(q["from"]) if q.get("from") else base
+    return await modal.Sandbox.create.aio("bash", "-c", q["start"], "superci", q["order"], app=app, image=image, workdir="/home/runner", env={"SUPERCI_BUILD": builds[at]}, **machine)
 
 
 async def keep_disk(id):

@@ -408,7 +408,7 @@ impl Capacity {
             // (GitHub's small Ubuntu only by its name: a label without one means the whole machine.)
             let on = |f: &&String| f.starts_with(if s.os() == "linux" { "ubuntu" } else { s.os() }) && s.base.as_deref().and_then(ubuntu_named).map_or(f.as_str() != "ubuntu-slim", |b| ubuntu_named(f) == Some(b));
             if self.folders.is_empty() { return Err(format!("no images made from a repository's folder (image={i})")) }
-            if !self.folders.iter().any(|f| on(&f)) { return Err(format!("no images made on {} (image={i})", s.base.as_deref().unwrap_or(os_name(s.os())))) }
+            if !self.folders.iter().any(|f| on(&f)) { return Err(format!("no images made on {}, only on {} (image={i})", s.base.as_deref().unwrap_or(os_name(s.os())), self.folders.join(", "))) }
         }
         if let Some(i) = s.own_image().filter(|i| !s.folder && (!self.own_images || i.contains('/'))) { return Err(format!("no images of your own (image={i}: Modal only)")) }
         // (One of SuperCI's on macOS: made where it runs, with the Xcode of that Mac.)

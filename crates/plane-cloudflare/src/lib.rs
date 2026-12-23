@@ -94,15 +94,21 @@ struct DoTimer<'a>(&'a State);
 /// The Worker's bindings, where containers start, and where GitHub's full image is published (if set).
 struct Runners<'a>(&'a Env, String, Option<String>);
 
-#[async_trait(?Send)]
-impl Containers for Runners<'_> {
-    async fn start(&self, name: &str, work: &Work, max_minutes: u32, size: Size) -> io::Result<String> {
+impl Runners<'_> {
+    async fn begin(&self, name: &str, work: &Work, max_minutes: u32, size: Size, image: Option<&str>) -> io::Result<String> {
         let mut body = serde_json::json!({ "max_minutes": max_minutes, "cpu": size.cpu, "ram_gb": size.ram_gb, "disk_gb": size.disk_gb });
         body.as_object_mut().expect("an object, just made").extend(work.json().as_object().cloned().unwrap_or_default());
-        if let Some(i) = &self.2 { body["image_url"] = i.clone().into() }
+        if let Some(i) = image.or(self.2.as_deref()) { body["image_url"] = i.into() }
         // Its id is its Durable Object's: Cloudflare's usage analytics count each container by it (`instanceId`).
         self.call(name, "start", body).await
     }
+}
+
+#[async_trait(?Send)]
+impl Containers for Runners<'_> {
+    async fn start(&self, name: &str, work: &Work, max_minutes: u32, size: Size) -> io::Result<String> { self.begin(name, work, max_minutes, size, None).await }
+    /// (Cloudflare's own registry has only the runner image: any other is read a piece at a time from its address.)
+    async fn start_from(&self, name: &str, work: &Work, max_minutes: u32, size: Size, image: &str, _secret: Option<&str>) -> io::Result<String> { self.begin(name, work, max_minutes, size, Some(image)).await }
     async fn stop(&self, id: &str) -> io::Result<()> { self.call(id, "stop", serde_json::json!({})).await.map(|_| ()) }
     async fn snapshot(&self, id: &str) -> io::Result<Option<(String, u64)>> {
         let (_, v) = self.ask(id, "snapshot", serde_json::json!({})).await?;

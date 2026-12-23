@@ -55,6 +55,8 @@ pub struct Order {
     #[serde(default)] pub notice: Option<String>,
     /// It goes on with a job that another took (see `container`).
     #[serde(default)] pub next: bool,
+    /// Why no job can be done here: it is taken to say so.
+    #[serde(default)] pub why: Option<String>,
 }
 
 #[cfg(target_os = "linux")]
