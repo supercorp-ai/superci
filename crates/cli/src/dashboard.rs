@@ -3134,7 +3134,36 @@ impl Dashboard {
         });
     }
 
+    /// What was asked, done; and what it connected put (back) in the order: see `back_in_order`.
     fn handle(&mut self, req: &Req) -> Result<Response> {
+        const ADDS: [&str; 7] = ["/aws/connect", "/runners/aws", "/runners/aws-own", "/runners/cloudflare", "/runners/key", "/runners/modal", "/runners/modal-own"];
+        let adds = req.method == "POST" && ADDS.contains(&req.path.as_str());
+        let before = self.plane().ok().filter(|_| adds).and_then(|p| cloudflare::status_light(p.url(), &self.status_key));
+        let answer = self.handled(req)?;
+        if let Some(before) = before.filter(|_| answer.status == 303) { self.back_in_order(&before)? }
+        Ok(answer)
+    }
+
+    /// A provider connected since `before` that the order had once, put at its end, as one never there is: removed and
+    /// added again, it would stay out as one taken out of the order does. (Modal's Functions stay out until put in.)
+    fn back_in_order(&mut self, before: &serde_json::Value) -> Result<()> {
+        let plane = self.plane()?;
+        let now = status_soon(plane.url(), &self.status_key).unwrap_or_default();
+        let was: Routing = serde_json::from_value(now["routing"].clone()).unwrap_or_default();
+        let mut back: Vec<String> = was.known.iter().filter(|w| {
+            let first = w.strip_suffix("-on-demand").unwrap_or(w);
+            !w.ends_with("-functions") && !provider_connected(before, first) && provider_connected(&now, first)
+        }).cloned().collect();
+        // (AWS's on-demand machines after its spot ones.)
+        back.sort_by_key(|w| w.ends_with("-on-demand"));
+        let mut routing = was.clone();
+        routing.known.retain(|w| !back.contains(w));
+        let Some(order) = routing.with_connected(&back) else { return Ok(()) };
+        self.views = None;
+        self.put_as_said(&plane, &now, settings_doc(Some(&was), None), settings_doc(Some(&Routing { order, ..was.clone() }), None))
+    }
+
+    fn handled(&mut self, req: &Req) -> Result<Response> {
         // (What a page or an action does with AWS uses credentials renewed one SuperCI at a time.)
         self.aws_renewed();
         let q = |n: &str| req.query.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str()).unwrap_or("");
