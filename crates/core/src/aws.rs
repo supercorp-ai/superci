@@ -2270,7 +2270,8 @@ mod tests {
     #[test]
     fn a_machine_sends_every_line_of_its_job_sooner_while_someone_reads_it() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("superci-live-{}-{}", std::process::id(), crate::crypto::random_id(6)));
+        // (Not named as the machine's own mark, /tmp/superci-live, which is put here instead below.)
+        let dir = std::env::temp_dir().join(format!("superci-lines-{}-{}", std::process::id(), crate::crypto::random_id(6)));
         let (bin, pages) = (dir.join("bin"), dir.join("diag/pages"));
         for d in [&bin, &pages, &dir.join("got"), &dir.join("then")] { std::fs::create_dir_all(d).unwrap() }
         let tool = |name: &str, body: &str| {
