@@ -12,7 +12,8 @@
 //! What one leaves the next is in the machine's memory alone (`RUN`), as are the job's keys. Elsewhere (Windows, a
 //! container) `here` does all of it, the lines run for each job.
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+#[cfg(target_os = "linux")]
+use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -25,6 +26,7 @@ use crate::keep::Keep;
 use crate::lines::{Folder, Place};
 use crate::machine::User;
 use crate::net::again;
+use crate::report::Report;
 use crate::take::{self, Begun};
 use crate::worker::Worker;
 
@@ -53,6 +55,7 @@ pub struct Order {
     #[serde(default)] pub notice: Option<String>,
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Serialize, Deserialize)]
 struct State {
     order: Order, taken: Taken, folders: Vec<Folder>,
@@ -60,6 +63,7 @@ struct State {
     have: usize,
 }
 
+#[cfg(target_os = "linux")]
 fn state() -> PathBuf { Path::new(RUN).join("job.json") }
 fn files() -> PathBuf { Path::new(DISK).join("files") }
 
@@ -73,13 +77,13 @@ fn me() -> superci_core::route::Me { take::me(superci_core::route::RUNNER_VERSIO
 fn arch() -> &'static str { if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" } }
 
 /// Takes the job and reads what its image is made of. None: there is no more to do, and GitHub was told so.
-fn taken(order: &Order) -> Result<Option<(Begun, Vec<Folder>)>, String> {
-    let begun = match take::begin(&order.jit, &me(), order.check.as_deref(), &order.image, &|| false, &mut |f| println!("Job {} of {} is taken; its image is {}.", f.name, f.repo, order.image))? {
+fn taken(order: &Order, report: &Report) -> Result<Option<(Begun, Vec<Folder>)>, String> {
+    let begun = match take::begin(&order.jit, &me(), order.check.as_deref(), &order.image, &|| false, &mut |f| report.say(&format!("Job {} of {} is taken; its image is {}.", f.name, f.repo, order.image)))? {
         Ok(b) => b,
-        Err(why) => { println!("{why}"); return Ok(None) }
+        Err(why) => { report.say(&why); return Ok(None) }
     };
     let folders = fits(order, begun.recipe.clone()).and_then(|r| take::folders(&r, &format!("{} {}", order.base, order.build), arch(), &files()));
-    Ok(match folders { Ok(f) => Some((begun, f)), Err(stop) => { println!("{}", take::over(&begun.taken, &begun.keep, stop)); None } })
+    Ok(match folders { Ok(f) => Some((begun, f)), Err(stop) => { report.say(&take::over(&begun.taken, &begun.keep, stop)); None } })
 }
 
 /// The image's file is for a machine like this one.
@@ -96,21 +100,12 @@ fn fits(order: &Order, recipe: Recipe) -> Result<Recipe, Stop> {
 fn told(what: &str) { println!("{}: {what}", crate::time::now()); }
 
 /// The image's lines run on this very machine, for one job: its files from the disk, what it says to the log.
-struct Here<'a> { keep: &'a Keep, link: Option<String>, name: std::cell::RefCell<String>, last: std::cell::Cell<Option<Instant>>, back: Arc<AtomicBool> }
+struct Here<'a> { keep: &'a Keep, report: &'a Report, name: std::cell::RefCell<String>, back: Arc<AtomicBool> }
 
 impl Place for Here<'_> {
     fn file(&self, id: &str) -> Result<Box<dyn Read>, String> { std::fs::File::open(files().join(id)).map(|f| Box::new(f) as Box<dyn Read>).map_err(|e| e.to_string()) }
-    fn begins(&self, line: usize, of: usize, said: &str) {
-        println!("{} {line}/{of}  {said}", self.name.borrow());
-        // (For the job's page; nothing waits for it.)
-        if self.last.get().is_some_and(|l| l.elapsed() < Duration::from_secs(2)) { return }
-        self.last.set(Some(Instant::now()));
-        if let Some(link) = &self.link {
-            let (link, body) = (link.clone(), json!({ "image": *self.name.borrow(), "line": line, "of": of, "said": said }));
-            std::thread::spawn(move || { let _ = post(&link, "image-said", &body); });
-        }
-    }
-    fn output(&self, text: &str) { print!("{text}"); let _ = std::io::Write::flush(&mut std::io::stdout()); }
+    fn begins(&self, line: usize, of: usize, said: &str) { self.report.begins(&self.name.borrow(), line, of, said) }
+    fn output(&self, text: &str) { self.report.output(text) }
     fn stopped(&self) -> bool { self.back.load(Relaxed) || crate::worker::Boss::cancelled(self.keep).is_some() }
 }
 
@@ -136,15 +131,16 @@ fn back(notice: &Option<String>) -> Arc<AtomicBool> {
 const FILE_BACK: &str = "/tmp/superci-interrupted";
 
 /// Runs the lines of the folders this machine has not. False: there is no more to do, and GitHub was told so.
-fn lines(taken: &Taken, keep: &Keep, order: &Order, folders: &[Folder], have: usize) -> bool {
-    let place = Here { keep, link: order.link.clone(), name: Default::default(), last: Default::default(), back: back(&order.notice) };
-    let user = match User::find("runner") { Ok(u) => u, Err(e) => { println!("{}", take::over(taken, keep, Stop::new(e))); return false } };
+fn lines(taken: &Taken, keep: &Keep, order: &Order, folders: &[Folder], have: usize, report: &Report) -> bool {
+    let place = Here { keep, report, name: Default::default(), back: back(&order.notice) };
+    let user = match User::find("runner") { Ok(u) => u, Err(e) => { report.say(&take::over(taken, keep, Stop::new(e))); return false } };
     crate::lines::reaper();
+    let _day = crate::packages::AsOf::day(&order.day);
     for f in &folders[have..] {
         *place.name.borrow_mut() = f.name.clone();
         let Err(broken) = crate::lines::make(f, 0, &place, &user, Path::new(image::FILE)) else { tidied(); continue };
-        if place.back.load(Relaxed) { println!("{}", take::over(taken, keep, Stop { title: "SuperCI".into(), why: format!("AWS took this spot machine back while {} was being made", order.image), file: None })) } else if place.stopped() { println!("{}", take::cancelled(taken, keep, &order.image)) } else {
-            println!("{}", take::over(taken, keep, superci_core::listener::broken(&f.name, &f.file, f.own, broken.at, &broken.why)));
+        if place.back.load(Relaxed) { report.say(&take::over(taken, keep, Stop { title: "SuperCI".into(), why: format!("AWS took this spot machine back while {} was being made", order.image), file: None })) } else if place.stopped() { report.say(&take::cancelled(taken, keep, &order.image)) } else {
+            report.say(&take::over(taken, keep, superci_core::listener::broken(&f.name, &f.file, f.own, broken.at, &broken.why)));
         }
         return false
     }
@@ -176,17 +172,13 @@ fn does(taken: &Taken, keep: &Keep, runner: &Path, leaving: fn() -> bool) -> Res
 
 /// All of it in one go: the job taken, its image's lines run on the machine as it is, and the job done.
 pub fn here(order: Order, runner: &Path, leaving: fn() -> bool) -> Result<(), String> {
-    let Some((begun, folders)) = taken(&order)? else { return Ok(()) };
-    if !lines(&begun.taken, &begun.keep, &order, &folders, 0) { return Ok(()) }
+    let report = Report::new(order.link.as_deref(), &order.image);
+    let Some((begun, folders)) = taken(&order, &report).inspect_err(|e| report.say(e)).inspect(|t| if t.is_none() { report.over() })? else { report.over(); return Ok(()) };
+    let made = lines(&begun.taken, &begun.keep, &order, &folders, 0, &report);
+    report.over();
+    if !made { return Ok(()) }
     told("Listening for Jobs");
     does(&begun.taken, &begun.keep, runner, leaving)
-}
-
-fn post(link: &str, what: &str, body: &Value) -> Result<Value, String> {
-    let mut r = crate::net::agent(Duration::from_secs(20)).post(format!("{link}/{what}")).header("content-type", "application/json").send(&serde_json::to_vec(body).expect("plain JSON")[..]).map_err(|e| e.to_string())?;
-    let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
-    if r.status() != 200 { return Err(format!("the control plane answered {}: {}", r.status().as_u16(), text.chars().take(200).collect::<String>())) }
-    serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
 #[cfg(target_os = "linux")]
@@ -196,6 +188,7 @@ pub use layered::{begin, make, send, sent, work, LICENSES};
 #[cfg(target_os = "linux")]
 mod layered {
     use super::*;
+    use serde_json::json;
     use sha2::Digest;
     use std::io::{Seek, Write};
     use std::os::unix::fs::{symlink, FileExt, OpenOptionsExt};
@@ -203,6 +196,8 @@ mod layered {
     /// How large a piece of a layer's file is: each is sent and fetched by itself, several at once.
     const PIECE: u64 = 32 << 20;
     const AT_ONCE: usize = 8;
+
+    fn post(link: &str, what: &str, body: &Value) -> Result<Value, String> { crate::report::post(link, what, body, Duration::from_secs(20)) }
 
     #[derive(Clone, Debug, Serialize, Deserialize)]
     struct Piece { #[serde(default)] url: String, size: u64, sha256: String }
@@ -225,10 +220,28 @@ mod layered {
         Err(format!("{what}: {}", String::from_utf8_lossy(&o.stderr).trim().lines().last().unwrap_or("it failed")))
     }
 
-    /// Takes the job, has the machine's new root made and starts the machine anew in it; `then`: the script that is run
-    /// there first, by a unit of this one's.
+    /// Takes the job, has the machine's new root made and starts the machine anew in it; there `UNIT` runs the script
+    /// that the machine's start left.
     pub fn begin(order: Order) -> Result<(), String> {
-        let Some((begun, folders)) = taken(&order)? else { return over() };
+        let report = Report::new(order.link.as_deref(), &order.image);
+        match anew(order, &report) {
+            Ok(true) => {
+                report.say("The machine starts anew in it.");
+                report.now();
+                run("systemctl", &["soft-reboot"])?;
+                // (Ended with the rest; the job is kept alive till then.)
+                std::thread::sleep(Duration::from_secs(60));
+                Err("the machine did not start anew".into())
+            }
+            Ok(false) => { report.over(); poweroff() }
+            Err(e) => { report.say(&format!("superci-job: {e}")); report.over(); Err(e) }
+        }
+    }
+
+    /// Whether the machine is ready to start anew. False: there is no more to do, and GitHub was told so.
+    fn anew(order: Order, report: &Report) -> Result<bool, String> {
+        let Some((begun, folders)) = taken(&order, report)? else { return Ok(false) };
+        let ends = |why: String| { report.say(&take::over(&begun.taken, &begun.keep, Stop::new(why))); Ok(false) };
         let prints: Vec<&str> = folders.iter().map(|f| f.fingerprint.as_str()).collect();
         let facts = begun.taken.facts();
         let asked = json!({ "fingerprints": prints, "name": order.image, "repo": facts.repo, "fork": facts.fork, "private": facts.private });
@@ -238,37 +251,38 @@ mod layered {
         match kept {
             Some(Ok(v)) => {
                 have = v["have"].as_u64().unwrap_or(0) as usize;
-                private(&key(), &v["key"])?;
+                if let Err(e) = private(&key(), &v["key"]) { return ends(e) }
                 let began = Instant::now();
                 for (n, l) in v["layers"].as_array().into_iter().flatten().enumerate() {
                     let pieces: Vec<Piece> = serde_json::from_value(l["pieces"].clone()).unwrap_or_default();
                     let to = Path::new(DISK).join(format!("{n}.erofs"));
-                    match fetch(&pieces, &to) { Ok(()) => layers.push(to), Err(e) => { println!("What is kept of {} did not come whole ({e}): it is made here.", order.image); let _ = post(order.link.as_deref().unwrap_or_default(), "image-lost", &json!({ "key": v["key"] })); (have, layers) = (0, vec![]); break } }
+                    match fetch(&pieces, &to) {
+                        Ok(()) => layers.push(to),
+                        Err(e) => {
+                            report.say(&format!("What is kept of {} did not come whole ({e}): it is made here.", order.image));
+                            let _ = post(order.link.as_deref().unwrap_or_default(), "image-lost", &json!({ "key": v["key"] }));
+                            (have, layers) = (0, vec![]);
+                            break
+                        }
+                    }
                 }
-                if have > 0 { println!("{} is kept: fetched in {:.1} s.", order.image, began.elapsed().as_secs_f32()) }
+                if have > 0 { report.say(&format!("{} is kept: fetched in {:.1} s.", order.image, began.elapsed().as_secs_f32())) }
             }
-            Some(Err(e)) => println!("Whether {} is kept is not known ({e}): it is made here.", order.image),
+            Some(Err(e)) => report.say(&format!("Whether {} is kept is not known ({e}): it is made here.", order.image)),
             None => {}
         }
-        if begun.keep.cancelled_within(Duration::ZERO).is_some() { println!("{}", take::cancelled(&begun.taken, &begun.keep, &order.image)); return over() }
+        if begun.keep.cancelled_within(Duration::ZERO).is_some() { report.say(&take::cancelled(&begun.taken, &begun.keep, &order.image)); return Ok(false) }
         let making = have < folders.len();
-        private(&state(), &State { order, taken: begun.taken.clone(), folders, have })?;
         if !making { let _ = std::fs::remove_file(key()); }
-        if let Err(e) = root(&layers).and_then(|()| units(making)) {
-            println!("{}", take::over(&begun.taken, &begun.keep, Stop::new(format!("The machine could not be started in it: {e}"))));
-            return over()
-        }
+        let state = State { order, taken: begun.taken.clone(), folders, have };
+        if let Err(e) = private(&super::state(), &state).and_then(|()| root(&layers)).and_then(|()| units(making)) { return ends(format!("The machine could not be started in it: {e}")) }
         // (Amazon's own agent takes six seconds to stop when asked: ended, it starts again with the rest.)
         for u in ["amazon-ssm-agent.service", "snap.amazon-ssm-agent.amazon-ssm-agent.service"] { let _ = run("systemctl", &["kill", "-s", "KILL", u]); }
-        println!("The machine starts anew in it.");
-        run("systemctl", &["soft-reboot"])?;
-        // (Ended with the rest; the job is kept alive till then.)
-        std::thread::sleep(Duration::from_secs(60));
-        Err("the machine did not start anew".into())
+        Ok(true)
     }
 
     /// This machine is of no use any more.
-    fn over() -> Result<(), String> { run("systemctl", &["poweroff", "--no-block"]).map(|_| ()) }
+    fn poweroff() -> Result<(), String> { run("systemctl", &["poweroff", "--no-block"]).map(|_| ()) }
 
     /// The machine's new root, for systemd to start in: its disk, the layers over it, and an empty one on top for what is
     /// written from now on. Docker's own folders stay on the disk (its own layers cannot be on these).
@@ -330,25 +344,44 @@ mod layered {
     pub fn make() -> Result<(), String> {
         let text = std::fs::read(state()).map_err(|e| format!("{}: {e}", state().display()))?;
         let s: State = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
+        let report = Report::new(s.order.link.as_deref(), &s.order.image);
         if s.have < s.folders.len() {
             let keep = Keep::start(&s.taken, &me());
-            let before = running();
-            if !lines(&s.taken, &keep, &s.order, &s.folders, s.have) { return Err("no job any more".into()) }
-            // (A service a line installed is running, a database perhaps: ended as it would be, so that what is kept of it is
-            // whole, and started again below.)
-            let new: Vec<String> = running().into_iter().filter(|u| !before.contains(u) && !u.starts_with("user@") && !u.starts_with("systemd-")).collect();
-            if !new.is_empty() { let _ = run("systemctl", &["stop"].into_iter().chain(new.iter().map(String::as_str)).collect::<Vec<_>>()); }
-            if let Some(link) = &s.order.link { if let Err(e) = pack(link, &s.order.image) { println!("{} is not kept: {e}", s.order.image) } }
-            let _ = std::fs::remove_file(key());
-            for u in DOCKER { let _ = std::fs::remove_file(Path::new(UNITS).join(u)); }
-            // (What a line set to run at a start of the machine is started, as it is where the image is kept.)
-            run("systemctl", &["daemon-reload"])?;
-            run("systemctl", &["start", "--no-block", "default.target"])?;
-            // (One that only a line started is not: it is not there on a machine that is given the image either.)
+            if let Err(e) = rest(&s, &keep, &report) {
+                if let Some(e) = e { report.say(&take::over(&s.taken, &keep, Stop::new(e))) }
+                report.over();
+                return Err("no job any more".into())
+            }
             keep.over();
         }
+        // (What a line set to run at a start of the machine is there from the job's first step, also where the image was
+        // kept. One that only a line started is not, on neither.)
+        if let Some(down) = crate::services::up(&Image::read(Path::new(image::FILE)).starts) { report.say(&down) }
+        report.say(&format!("{} is there.", s.order.image));
+        report.over();
         // (Its next go is the runner's user.)
         User::find("runner")?.owns(&state()).map_err(|e| e.to_string())
+    }
+
+    /// What is not there of the image, made. An error: what GitHub is still to be told, if anything.
+    fn rest(s: &State, keep: &Keep, report: &Report) -> Result<(), Option<String>> {
+        let before = running();
+        if !lines(&s.taken, keep, &s.order, &s.folders, s.have, report) { return Err(None) }
+        // (A service a line installed is running, a database perhaps: ended as it would be, so that what is kept of it is
+        // whole, and started again below.)
+        let new: Vec<String> = running().into_iter().filter(|u| !before.contains(u) && !u.starts_with("user@") && !u.starts_with("systemd-")).collect();
+        if !new.is_empty() { let _ = run("systemctl", &["stop"].into_iter().chain(new.iter().map(String::as_str)).collect::<Vec<_>>()); }
+        if let Some(link) = &s.order.link { match pack(link, &s.order.image) { Ok(said) => report.say(&said), Err(e) => report.say(&format!("{} is not kept: {e}", s.order.image)) } }
+        let _ = std::fs::remove_file(key());
+        for u in DOCKER { let _ = std::fs::remove_file(Path::new(UNITS).join(u)); }
+        run("systemctl", &["daemon-reload"]).map_err(Some)?;
+        // (The machine's own that a line had started; and Docker, which nothing before the runner waits for.)
+        let wanted = crate::services::wanted();
+        let there = |u: &String| wanted.contains(u);
+        let docker: Vec<String> = DOCKER.map(String::from).into_iter().filter(there).collect();
+        if !docker.is_empty() { let _ = run("systemctl", &["start", "--no-block"].into_iter().chain(docker.iter().map(String::as_str)).collect::<Vec<_>>()); }
+        let _ = crate::services::up(&new.into_iter().filter(there).collect::<Vec<_>>());
+        Ok(())
     }
 
     /// What is the machine's own, and no part of an image: its name, keys and random seed, what its cloud set up on it,
@@ -357,7 +390,7 @@ mod layered {
 
     /// What the lines changed as one file, and word of what is in it to the control plane, which says where it is sent:
     /// before the first of the job's own steps, so nothing of the job's can be in it or say another.
-    fn pack(link: &str, name: &str) -> Result<(), String> {
+    fn pack(link: &str, name: &str) -> Result<String, String> {
         let began = Instant::now();
         unsafe { libc::sync() }
         let tool = Path::new(RUN).join("mkfs.erofs");
@@ -385,15 +418,15 @@ mod layered {
             pieces.push(Piece { url: String::new(), size: n, sha256: superci_core::crypto::hex(&sum.finalize()) });
         }
         let v = again(3, || post(link, "image-keep", &json!({ "key": secret, "pieces": pieces.iter().map(|p| json!([p.size, p.sha256])).collect::<Vec<_>>() })))?;
-        if v["ok"] != true { println!("{name}: {} MB; {}", size / 1_000_000, v["why"].as_str().unwrap_or("not kept")); return Ok(()) }
+        if v["ok"] != true { return Ok(format!("{name}: {} MB; {}", size / 1_000_000, v["why"].as_str().unwrap_or("not kept"))) }
         for (p, u) in pieces.iter_mut().zip(v["urls"].as_array().into_iter().flatten()) { p.url = u.as_str().unwrap_or_default().into() }
-        println!("{name}: {} MB, packed in {:.1} s; sent to be kept beside the job.", size / 1_000_000, began.elapsed().as_secs_f32());
+        let said = format!("{name}: {} MB, packed in {:.1} s; sent to be kept beside the job.", size / 1_000_000, began.elapsed().as_secs_f32());
         private(&sending(), &Sending { file, pieces, link: link.into(), key: secret.as_str().unwrap_or_default().into() })?;
         // (A program of its own: this one's go ends here.)
         let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         c.args(["send"]).stdin(std::process::Stdio::null());
         unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::setsid(); libc::nice(10); Ok(()) }) };
-        c.spawn().map(|_| ()).map_err(|e| e.to_string())
+        c.spawn().map(|_| said).map_err(|e| e.to_string())
     }
 
     /// Several of a list's done at once, each tried three times; the first that will not go ends it.

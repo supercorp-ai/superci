@@ -7415,6 +7415,79 @@ fn github_job_token_of(ac: &str, repo: &str, scp: &str, run: u64) -> String {
     format!("{unsigned}.{}", b(&rsa::pkcs1v15::SigningKey::<sha2::Sha256>::new(github_jobs_key().0.clone()).sign(unsigned.as_bytes()).to_vec()))
 }
 
+/// A job with an image of its repository's own on AWS: its machine takes the job with `superci-job`, asks once what is
+/// kept of the image, makes the rest and gives it to be kept; the next machine is given it.
+#[test]
+fn an_image_of_a_repositorys_folder_is_made_on_an_aws_machine_and_given_to_the_next() {
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let there = std::cell::Cell::new(false);
+    let http = With(FakeClouds::default(), |r: &Request, _: &str| (r.method == "HEAD" && r.url.contains(".amazonaws.com/superci/")).then(|| Response::text(if r.url.contains("/superci/job-") && !there.get() { 404 } else { 200 }, "")));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let queued = |id: u64, label: &str| labelled("queued", id, "acme/app", None, label);
+    // No program for it in the region: no machine is started that could do nothing.
+    { let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+      block_on(plane.handle(queued(6, "superci/image=api"))); }
+    assert!(launches(&http.0).is_empty() && job(&store, 6)["error"].as_str().unwrap().contains("no program for jobs with an image of their own yet"), "{}", job(&store, 6));
+    there.set(true);
+    let cache = Cache::default();
+    let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let run = |r: Request| block_on(plane.handle(r));
+    let machine = |id: u64, label: &str| {
+        run(queued(id, label));
+        let launch = launches(&http.0).pop().expect("a machine");
+        let script = String::from_utf8(STANDARD.decode(field(&launch, "UserData")).unwrap()).unwrap();
+        let told = if label.contains("windows") { script.split_once("order.json', '").unwrap().1.split_once("')").unwrap().0 } else { script.split_once("<<'SUPERCI_ORDER'\n").unwrap().1.split_once('\n').unwrap().0 };
+        let order: serde_json::Value = serde_json::from_str(told).unwrap();
+        let link = order["link"].as_str().unwrap().rsplit('/').next().unwrap().to_string();
+        (script, order, link)
+    };
+    let (script, order, link) = machine(7, "superci/image=api");
+    assert!(script.contains("superci-job begin") && !script.contains("--jitconfig") && script.len() < 16_384, "{script}");
+    assert_eq!((order["image"].as_str(), order["base"].as_str(), order["check"].is_null()), (Some("api"), Some("ubuntu-24.04"), true), "{order}");
+    assert!(order["build"].as_str().unwrap().starts_with("ubuntu24-full-x64-") && order["notice"].as_str().unwrap().contains("/interrupted?runner="), "{order}");
+    let call = |link: &str, what: &str, body: serde_json::Value| { let r = run(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/{what}")).with_body(body.to_string())); (r.status, if r.status == 404 { serde_json::Value::Null } else { json(&r) }) };
+    let program = run(get(&format!("/cache/{link}/image-program")));
+    assert!(program.status == 302 && program.header("location").unwrap().contains("/superci/job-") && program.header("location").unwrap().contains("-x86_64?"), "{:?}", program.header("location"));
+    // The cache's own link, which the job's tools know, asks for no image.
+    let tools = script.split(&format!("c='{PLANE_URL}/cache/")).nth(1).unwrap().split('\'').next().unwrap();
+    let asked = serde_json::json!({ "fingerprints": ["a".repeat(64)], "name": "api", "repo": "acme/app", "fork": null });
+    assert_eq!((call(tools, "image", asked.clone()).0, call("someone-elses-link-here", "image", asked.clone()).0), (404, 404));
+    // Asked once: nothing is kept, and what is made goes where it is told.
+    let (status, said) = call(&link, "image", asked.clone());
+    assert_eq!((status, said["have"].as_u64(), said["layers"].as_array().unwrap().len()), (200, Some(0), 0));
+    assert_eq!(call(&link, "image", asked.clone()).0, 409);
+    assert_eq!(call(&link, "image-said", serde_json::json!({ "image": "api", "line": 2, "of": 3, "said": "RUN x" })).0, 200);
+    let at: serde_json::Value = serde_json::from_str(&block_on(store.get("imagesaid:job:7")).unwrap().unwrap()).unwrap();
+    assert_eq!((at["line"].as_u64(), at["said"].as_str()), (Some(2), Some("RUN x")));
+    let sum = "1".repeat(64);
+    assert_eq!(call(&link, "image-keep", serde_json::json!({ "key": "guess", "pieces": [[9, sum]] })).1["ok"], false);
+    let (_, keep) = call(&link, "image-keep", serde_json::json!({ "key": said["key"], "pieces": [[9, sum]] }));
+    let to = keep["urls"][0].as_str().unwrap();
+    assert!(to.starts_with(&format!("https://superci-plane-{PLANE_ID}-us-east-1.s3.us-east-1.amazonaws.com/c/images/")) && to.contains(&format!("/{sum}?X-Amz-Algorithm")), "{to}");
+    assert_eq!(call(&link, "image-kept", serde_json::json!({ "key": said["key"] })).1["ok"], true);
+    // The next machine is given it; what does not come whole is made anew.
+    let (_, _, next) = machine(8, "superci/image=api/spot=false");
+    let (_, said) = call(&next, "image", asked.clone());
+    let piece = &said["layers"][0]["pieces"][0];
+    assert_eq!((said["have"].as_u64(), piece["sha256"].as_str(), piece["size"].as_u64(), piece["url"].as_str().map(|u| u.split('?').next() == to.split('?').next())), (Some(1), Some(sum.as_str()), Some(9), Some(true)));
+    assert_eq!(call(&next, "image-lost", serde_json::json!({ "key": said["key"] })).1["ok"], true);
+    // They are listed apart from the repositories' own caches.
+    let (_, _, third) = machine(9, "superci/image=api");
+    let (_, said) = call(&third, "image", asked);
+    call(&third, "image-keep", serde_json::json!({ "key": said["key"], "pieces": [[9, sum]] }));
+    call(&third, "image-kept", serde_json::json!({ "key": said["key"] }));
+    let listed = json(&run(get("/caches").with_header("authorization", "Bearer dashboard-session-key-1")));
+    assert_eq!((listed["repos"].as_array().unwrap().len(), &listed["own_images"]), (0, &serde_json::json!({ "images": 1, "bytes": 9 })), "{listed}");
+    // On Windows the machine runs the lines for its job.
+    let (script, order, link) = machine(10, "superci/os=windows/image=desktop");
+    assert!(script.contains("& $j here") && order["base"] == "windows-2025" && run(get(&format!("/cache/{link}/image-program"))).header("location").unwrap().contains("-x86_64-windows?"), "{script}");
+    // Another word with the link is nothing here.
+    assert_eq!(call(&link, "image-else", serde_json::json!({})).0, 404);
+}
+
 #[test]
 fn a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows() {
     let (_, keys) = github_jobs_key();
@@ -12904,6 +12977,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_key_for_coding_agents_starts_runs_within_the_control_planes_own_limits,
         the_secrets_a_ci_keeps_go_to_the_runs_from_a_computer_that_name_them_the_narrowest_under_each_name,
         a_run_from_a_computer_of_several_jobs_starts_each_once_what_it_needs_has_ended,
+        an_image_of_a_repositorys_folder_is_made_on_an_aws_machine_and_given_to_the_next,
         a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows,
         a_label_asking_for_more_than_allowed_is_said_so,
         ubuntu_26_machines_keep_their_jobs_images_and_a_repository_that_used_some_has_them_from_the_start,

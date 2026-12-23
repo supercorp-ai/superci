@@ -1872,8 +1872,10 @@ foreach ($i in 1..4) {{ try {{ Invoke-WebRequest -UseBasicParsing '{link}/image-
     let (head, rest) = start.split_once(GROW_ROOT).ok_or("no disk in the start-up script")?;
     let end = rest.trim_end().rfind("\npoweroff").ok_or("no end in the start-up script")?;
     let (rest, end) = rest.split_at(end);
-    // (`/run` takes no programs on some systems.)
-    Ok(format!(r#"{head}{GROW_ROOT}r={JOB_AT};mkdir -pm755 $r;mount -o remount,exec /run
+    // (`/run` takes no programs on some systems. Its images have a service of their own that runs this script at each
+    // start, the soft one too: it is done then.)
+    let first = head.replacen("#!/bin/bash\n", &format!("#!/bin/bash\n[ -e {JOB_AT}/start.sh ]&&exit\n"), 1);
+    Ok(format!(r#"{first}{GROW_ROOT}r={JOB_AT};mkdir -pm755 $r;mount -o remount,exec /run
 cat >$r/start.sh <<'SUPERCI_START'
 {head}{JOB_AT}/superci-job make||{{ poweroff;exit;}}
 {rest}
@@ -2192,10 +2194,10 @@ mod tests {
         assert_eq!(own.matches(&jit).count(), 1, "the runner's configuration once: AWS takes 16 KB");
         let at = |s: &str| own.find(s).unwrap_or_else(|| panic!("no {s} in {own}"));
         // First the job is taken; in the image, what is not kept of it is made before the machine is changed for the job.
-        assert!(own.starts_with("#!/bin/bash\n") && at("cat >$r/start.sh") < at("superci-job make") && at("superci-job make") < at("/mnt/superci") && at("/mnt/superci") < at("superci-job work Runner.Listener") && at("superci-job work") < at("superci-job sent") && at("superci-job sent") < at("SUPERCI_ORDER") && at("SUPERCI_ORDER") < at("superci-job begin"));
+        assert!(own.starts_with("#!/bin/bash\n[ -e /run/superci/start.sh ]&&exit\n") && at("cat >$r/start.sh") < at("superci-job make") && at("superci-job make") < at("/mnt/superci") && at("/mnt/superci") < at("superci-job work Runner.Listener") && at("superci-job work") < at("superci-job sent") && at("superci-job sent") < at("SUPERCI_ORDER") && at("SUPERCI_ORDER") < at("superci-job begin"));
         let (_, rest) = own.split_once("<<'SUPERCI_START'\n").unwrap();
         let (start, rest) = rest.split_once("SUPERCI_START\n").unwrap();
-        assert!(start.starts_with("#!/bin/bash\n") && start.ends_with("superci-job sent\npoweroff\n") && !start.contains("jitconfig") && start.contains("poweroff ) >") && start.contains(", ap-southeast-2"), "{start}");
+        assert!(start.starts_with("#!/bin/bash\nexec ") && start.ends_with("superci-job sent\npoweroff\n") && !start.contains("jitconfig") && start.contains("poweroff ) >") && start.contains(", ap-southeast-2"), "{start}");
         let told: serde_json::Value = serde_json::from_str(rest.split_once("<<'SUPERCI_ORDER'\n").unwrap().1.split_once("\nSUPERCI_ORDER").unwrap().0).unwrap();
         assert_eq!(told, order);
         for script in [own.as_str(), start] { assert!(std::process::Command::new("/bin/bash").args(["-n", "-c", script]).status().unwrap().success(), "{script}") }

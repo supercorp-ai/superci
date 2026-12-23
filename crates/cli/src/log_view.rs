@@ -17,6 +17,8 @@ pub fn view(job: &Value, got: &Value, going: bool) -> Value {
     let steps = match job["provider"].as_str().unwrap_or_default() {
         "local" => local(got),
         "gitlab" => gitlab(log, going, job["conclusion"].as_str().unwrap_or_default()),
+        // (An image of the repository's own is made before the job begins: GitHub has no log of that, nor steps.)
+        _ if got["image"].is_object() => image(job, got, log, going).into_iter().chain(github(got, "")).collect(),
         _ => github(got, log),
     };
     let count = |k: &str| steps.iter().map(|s| s.lines.iter().filter(|l| l.1 == k).count()).sum::<usize>();
@@ -28,6 +30,16 @@ pub fn view(job: &Value, got: &Value, going: bool) -> Value {
             if let Some(o) = shape.as_object() { for (k, x) in o { v[k] = x.clone() } }
             v
         }).collect::<Vec<_>>() })
+}
+
+/// The making of a job's image, as its machine says it, before the steps GitHub has: the lines of its file, each with
+/// what it said and the time it took.
+fn image(job: &Value, got: &Value, log: &str, going: bool) -> Vec<Step> {
+    let i = &got["image"];
+    let state = if i["over"] != true && going { "running" } else if !going && job["conclusion"] != "success" { "failure" } else { "success" };
+    let at = |l: &str| l.get(..19).and_then(|t| seconds(&format!("{t}Z")));
+    let ms = match (log.lines().find_map(at), log.lines().rev().find_map(at)) { (Some(a), Some(b)) if state != "running" => Some(b.saturating_sub(a) * 1000), _ => None };
+    vec![Step { name: format!("Image {}", i["image"].as_str().unwrap_or_default()), state: state.into(), ms, lines: log.lines().map(line).collect() }]
 }
 
 /// What a job's record says besides its steps (see the control plane's `history`): how long it waited for its start,
@@ -355,6 +367,20 @@ pub fn ansi_html(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// An image is made before its job's steps: a step of its own, first, until GitHub has the job's log.
+    #[test]
+    fn the_making_of_a_jobs_image_is_its_first_step() {
+        use serde_json::json;
+        let log = "2026-12-23T20:15:40.0000000Z api 1/2  RUN make\n2026-12-23T20:15:47.0000000Z made";
+        let shown = |over: bool, going: bool, conclusion: &str| super::view(&json!({ "conclusion": conclusion }), &json!({ "log": log, "image": { "image": "api", "line": 1, "of": 2, "over": over } }), going);
+        let going = shown(false, true, "");
+        assert_eq!((&going["steps"][0]["name"], &going["steps"][0]["state"], &going["steps"][0]["ms"], going["steps"][0]["lines"].as_array().unwrap().len()), (&json!("Image api"), &json!("running"), &json!(null), 2));
+        assert_eq!(["success", "failure"].map(|c| shown(true, false, c)["steps"][0]["state"].clone()), ["success", "failure"]);
+        assert_eq!((shown(true, true, "")["steps"][0]["state"].clone(), shown(true, false, "failure")["steps"][0]["ms"].clone()), (json!("success"), json!(7000)));
+        let with = super::view(&json!({}), &json!({ "log": log, "image": { "image": "api" }, "steps": [{ "name": "Set up job", "status": "in_progress" }] }), true);
+        assert_eq!(with["steps"].as_array().unwrap().iter().map(|s| s["name"].clone()).collect::<Vec<_>>(), ["Image api", "Set up job"]);
+    }
+
 
     /// Each row's estimate in a few words: a sure one without its range (and one whose range is the same in words), a
     /// free one, a row's price a minute when its time is not known (free there too), and a row too small for it.

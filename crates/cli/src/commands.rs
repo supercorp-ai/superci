@@ -396,6 +396,15 @@ pub fn log_said(got: &Value, now: u64) -> Vec<String> {
     vec![format!("(The log is {source}{age}{running}.)")]
 }
 
+/// How far the making of a job's image is, before the job itself begins.
+pub fn image_said(got: &Value) -> Option<String> {
+    let i = &got["image"];
+    let name = i["image"].as_str()?;
+    if i["over"] == true || got["running"] != true { return None }
+    let line = i["line"].as_u64().filter(|l| *l > 0).map(|l| format!(": line {l} of {}, {}", i["of"], i["said"].as_str().unwrap_or_default())).unwrap_or_default();
+    Some(format!("Its image {name} is being made{line}"))
+}
+
 /// What a job's tests came to, in a line: "Tests: 0 failed, 65 passed, 2 skipped (playwright), of the passed 3 failed
 /// as expected, 1 flaky" (those marked to fail, `test.fail()`, are counted among the passed, as their runner counts them).
 pub fn totals_line(t: &Value) -> String {
@@ -586,6 +595,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if let Some(choice) = words["choice"].as_str() { said.push(format!("{choice}.")) }
             if let Some(images) = words["images"].as_str() { said.push(format!("Docker images: {images}.")) }
             said.extend(job_start_lines(&j));
+            if let Some(i) = image_said(&got) { said.push(i) }
             // Where its time went (see the control plane's `history`).
             said.extend(crate::log_view::facts(&got).into_iter().map(|f| format!("It {f}.")));
             // What it would take on each row of its queue (shown only: where it runs follows the order).
@@ -602,7 +612,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 }
                 None => said.push(format!("No log: {}.", got["error"].as_str().unwrap_or("the control plane gave none").trim_end_matches('.'))),
             }
-            Ok(Done { said, data: json!({ "job": words, "log": got["log"], "truncated": got["truncated"], "log_error": got["error"], "record": got["record"], "moved": got["moved"], "estimates": got["estimates"] }) })
+            Ok(Done { said, data: json!({ "job": words, "log": got["log"], "truncated": got["truncated"], "log_error": got["error"], "record": got["record"], "moved": got["moved"], "estimates": got["estimates"], "image": got["image"] }) })
         }
         ("runs", "create") => {
             let Some(workflow) = args.get("workflow") else { return usage("Say which workflow: `superci runs create --workflow=.github/workflows/ci.yml` (and --job=NAME when it has several jobs).") };

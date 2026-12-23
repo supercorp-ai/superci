@@ -91,10 +91,16 @@ pub fn make(folder: &Folder, done: usize, place: &dyn Place, user: &User, kept: 
     image.parts.push(Made { name: folder.name.clone(), commit: folder.commit.clone(), fingerprint: folder.fingerprint.clone(), from, lines: before });
     // (A folder that sets nothing on what it is made on: `WORKDIR` goes on from there, as in Docker.)
     image.write(kept).map_err(|e| broken(file.from_at)(format!("{}: {e}", kept.display())))?;
+    let mut wanted = crate::services::wanted();
     for (n, line) in file.lines.iter().enumerate().skip(done) {
         place.begins(n + 1, file.lines.len(), &line.said);
         let began = Instant::now();
         one(line, file.escape, folder, place, user, &mut image).map_err(broken(line.at))?;
+        if matches!(line.does, Does::Run(_)) {
+            let now = crate::services::wanted();
+            crate::services::since(&mut image.starts, &wanted, &now);
+            wanted = now;
+        }
         if let Some(p) = image.parts.last_mut() { p.lines.push(Ran { said: line.said.clone(), seconds: began.elapsed().as_secs_f32() }) }
         image.write(kept).map_err(|e| broken(line.at)(format!("{}: {e}", kept.display())))?;
         place.done(n + 1).map_err(broken(line.at))?;
@@ -120,7 +126,7 @@ fn one(line: &Line, escape: char, folder: &Folder, place: &dyn Place, user: &Use
             image.dir = Some(to);
             Ok(())
         }
-        Does::Copy { what, to } => {
+        Does::Copy { what, to, mode } => {
             let to = dockerfile::expand(to, escape, &value)?;
             let (to, is_folder) = crate::copy::into(&to, &dir);
             for w in what {
@@ -129,7 +135,7 @@ fn one(line: &Line, escape: char, folder: &Folder, place: &dyn Place, user: &Use
                     What::Text { name, text, expand } => {
                         let text = if *expand { dockerfile::expand_text(text, escape, &value)? } else { text.clone() };
                         let to = if is_folder { to.join(name) } else { to.clone() };
-                        crate::copy::put(Kind::File, text.as_bytes(), &to, user).map_err(|e| at(&to, e))?;
+                        crate::copy::put(Kind::File, text.as_bytes(), &to, user).and_then(|()| moded(&to, *mode)).map_err(|e| at(&to, e))?;
                     }
                     What::Path(p) => {
                         let p = dockerfile::expand(p, escape, &value)?;
@@ -138,7 +144,7 @@ fn one(line: &Line, escape: char, folder: &Folder, place: &dyn Place, user: &Use
                         if !is_folder && found.iter().filter(|(_, under)| under.is_none()).count() > 1 { return Err(format!("{p} is several files: a folder to put them in ends with a slash")) }
                         for (e, under) in found {
                             let to = match under { Some(u) => to.join(u), None if is_folder => to.join(e.path.rsplit('/').next().unwrap_or(&e.path)), None => to.clone() };
-                            crate::copy::put(e.kind, place.file(&e.id)?, &to, user).map_err(|e| at(&to, e))?;
+                            crate::copy::put(e.kind, place.file(&e.id)?, &to, user).and_then(|()| if e.kind == Kind::Link { Ok(()) } else { moded(&to, *mode) }).map_err(|e| at(&to, e))?;
                         }
                     }
                     What::Xcode(version) => {
@@ -197,6 +203,14 @@ fn run(script: &str, env: &BTreeMap<String, String>, dir: &Path, user: &User, pl
             Err(match error(&tail) { Some(e) => format!("{e} (it {how}){hint}"), None => format!("it {how}, and said nothing{hint}") })
         }
     }
+}
+
+/// What `--chmod` says of a copied file. (Nothing on Windows, which has no such modes.)
+fn moded(at: &Path, mode: Option<u32>) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(m) = mode { return std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(m)) }
+    let _ = (at, mode);
+    Ok(())
 }
 
 fn temp(end: &str) -> PathBuf {

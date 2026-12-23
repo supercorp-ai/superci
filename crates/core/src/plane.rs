@@ -3260,6 +3260,11 @@ impl<'a> ControlPlane<'a> {
                 other => if live.is_empty() { other } else { source = "what its machine sent"; Ok(live) },
             }
         };
+        // A job in an image of its own has no log until its image is there (nor ever, where that could not be made): what
+        // its machine says of the making.
+        let made = match &fetched { Ok(l) if !l.is_empty() => None, _ => get_json::<serde_json::Value>(self.store, &image_said_at(&key)).await? };
+        let fetched = match &made { Some(m) => { source = "the making of its image"; Ok(m["log"].as_str().unwrap_or_default().as_bytes().to_vec()) } None => fetched };
+        let made = made.map(|mut m| { if let Some(o) = m.as_object_mut() { o.remove("log"); } m });
         // Where its time went, once it has ended (a GitHub job's), and what its `superci-cache` moved (see `history`).
         let (record, moved) = if j.on_gitlab() { (None, None) } else { crate::history::of_job(self.store, j.job_id).await? };
         // (What it would take on each row of its queue: shown only.)
@@ -3286,7 +3291,7 @@ impl<'a> ControlPlane<'a> {
                 if at > 0 { cut = true; s["text"] = String::from_utf8_lossy(&text[at..]).into_owned().into() }
             }
             let body = serde_json::json!({ "log": String::from_utf8_lossy(&log[from..]), "bytes": log.len(), "truncated": from > 0 || cut, "steps": steps, "shape": shape,
-                "source": source, "last_line_at": last_time(&log), "running": active(&j), "record": record, "moved": moved, "estimates": estimates }).to_string();
+                "source": source, "last_line_at": last_time(&log), "running": active(&j), "record": record, "moved": moved, "estimates": estimates, "image": made }).to_string();
             if body.len() <= ANSWER_MAX || budget <= 1_000 { return Ok(Response::new(200, "application/json", body)) }
             budget /= 2;
         }
@@ -8440,8 +8445,10 @@ impl<'a> ControlPlane<'a> {
         let said = |v: serde_json::Value| Ok(Response::json(&v));
         match what {
             "image-said" => {
-                let about = serde_json::json!({ "image": body["image"], "line": body["line"], "of": body["of"], "said": body["said"].as_str().unwrap_or_default().chars().take(300).collect::<String>(), "at": now });
-                self.store.put_until(&image_said_at(&machine.job), about.to_string(), machine.until).await?;
+                let about = serde_json::json!({ "image": body["image"], "line": body["line"], "of": body["of"], "said": body["said"].as_str().unwrap_or_default().chars().take(300).collect::<String>(),
+                    "log": body["log"].as_str().unwrap_or_default().chars().take(8_000).collect::<String>(), "over": body["over"] == true, "at": now });
+                // (Kept a week: where an image could not be made, GitHub has no log of the job.)
+                self.store.put_until(&image_said_at(&machine.job), about.to_string(), now + 7 * 86_400_000).await?;
                 return said(serde_json::json!({ "ok": true }))
             }
             "image-kept" => return said(serde_json::json!({ "ok": kept_images::kept(self.store, token, &body).await? })),

@@ -27,7 +27,8 @@ pub struct Line { pub at: usize, pub said: String, pub does: Does }
 pub enum Does {
     /// A script for the machine's shell. One that begins with `#!` is run by the program it names.
     Run(String),
-    Copy { what: Vec<What>, to: String },
+    /// `mode`: what `--chmod` gives each file (755), where it says so.
+    Copy { what: Vec<What>, to: String, mode: Option<u32> },
     /// Names with their values as written: what they hold of other names is known as they are set (see `expand`).
     Env(Vec<(String, String)>),
     Workdir(String),
@@ -68,6 +69,10 @@ pub fn read(file: &str) -> Result<File, Wrong> {
             from = Some((base(&s.rest).map_err(wrong)?, s.at));
             continue;
         }
+        // (Docker's own trap on Windows: `\` is the mark that carries a line on, so `COPY a C:\bin\` takes in the line after it.)
+        if escape == '\\' && ["COPY", "ENV", "WORKDIR"].contains(&s.word.as_str()) && !matches!(&from, Some((Base::Ready(r, _), _)) if !r.name.contains("windows")) {
+            if let Some(folder) = drive(&s.rest) { return Err(wrong(format!("{folder}: a \\ is Docker's own mark in this file. Write Windows' folders with / ({}), or put # escape=` on the file's first line", folder.replace('\\', "/")))) }
+        }
         let does = match s.word.as_str() {
             "RUN" => run(&s),
             "COPY" => copy(&s, escape),
@@ -81,6 +86,14 @@ pub fn read(file: &str) -> Result<File, Wrong> {
     }
     let Some((from, from_at)) = from else { return Err(Wrong { at: 1, why: "There is no FROM: say what the image is made on (FROM superci/xcode-27)".into() }) };
     Ok(File { from, from_at, lines, escape })
+}
+
+/// A folder of Windows' in a line with one `\` where Docker reads two (`C:\bin\x`).
+fn drive(text: &str) -> Option<String> {
+    text.split(|c: char| c.is_whitespace() || "=;\"'[],".contains(c)).find(|w| {
+        let b = w.as_bytes();
+        b.len() > 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' && b[3] != b'\\'
+    }).map(str::to_string)
 }
 
 /// What an instruction Docker has, or none has, is told.
@@ -186,11 +199,12 @@ fn run(s: &Said) -> Result<Does, String> {
 fn list(text: &str) -> Option<Vec<String>> { text.starts_with('[').then(|| serde_json::from_str(text).ok()).flatten() }
 
 fn copy(s: &Said, escape: char) -> Result<Does, String> {
-    let (mut rest, mut mac) = (s.rest.as_str(), false);
+    let (mut rest, mut mac, mut mode) = (s.rest.as_str(), false, None);
     while let Some(after) = rest.strip_prefix("--") {
         let (flag, more) = after.split_once(char::is_whitespace).unwrap_or((after, ""));
         match flag.split_once('=') {
             Some(("from", "mac")) => mac = true,
+            Some(("chmod", m)) => mode = Some(u32::from_str_radix(m, 8).ok().filter(|m| *m <= 0o7777).ok_or_else(|| format!("COPY --chmod={m}: a mode is said in numbers (--chmod=755)"))?),
             Some(("from", from)) => return Err(format!("COPY --from={from}: only --from=mac is taken, the Xcodes of the Mac an image is made on")),
             _ => return Err(format!("COPY --{flag} is not taken here: what it copies belongs to the user jobs run as; a RUN with sudo changes that")),
         }
@@ -217,7 +231,8 @@ fn copy(s: &Said, escape: char) -> Result<Does, String> {
     if let Some(What::Xcode(version)) = what.first().filter(|_| !to.trim_end_matches('/').ends_with(".app")) {
         return Err(format!("COPY copies what is in a folder, so name the app where it goes: COPY --from=mac Xcode_{version}.app /Applications/Xcode_{version}.app"))
     }
-    Ok(Does::Copy { what, to })
+    if mode.is_some() && mac { return Err("COPY --from=mac takes no --chmod: an Xcode is copied as it is".into()) }
+    Ok(Does::Copy { what, to, mode })
 }
 
 /// The version in an Xcode's name as GitHub writes it (`Xcode_26.3.app`, `Xcode_27.4_beta_2.app`).
@@ -340,7 +355,7 @@ mod tests {
             Line { at: 4, said: "ENV LANG=en_US.UTF-8".into(), does: Does::Env(vec![("LANG".into(), "en_US.UTF-8".into())]) },
             Line { at: 5, said: "RUN brew install swiftlint".into(), does: run("brew install swiftlint") },
             Line { at: 6, said: "WORKDIR /opt/app".into(), does: Does::Workdir("/opt/app".into()) },
-            Line { at: 7, said: "COPY tools/ /opt/tools/".into(), does: Does::Copy { what: vec![What::Path("tools/".into())], to: "/opt/tools/".into() } },
+            Line { at: 7, said: "COPY tools/ /opt/tools/".into(), does: Does::Copy { what: vec![What::Path("tools/".into())], to: "/opt/tools/".into(), mode: None } },
         ]);
     }
 
@@ -372,16 +387,22 @@ mod tests {
         assert_eq!(why("FROM superci/xcode-27\nRUN <<EOF\nmake\n"), (2, "The text after <<EOF has no end: a line with EOF alone".into()));
         // Another mark, for Windows' folders; a file from Windows.
         assert_eq!(read("# escape=`\r\nFROM superci/windows-2025\r\nRUN dir C:\\ `\r\n  /b\r\nWORKDIR C:\\app\r\n").unwrap().lines.into_iter().map(|l| l.does).collect::<Vec<_>>(), [run("dir C:\\   /b"), Does::Workdir("C:\\app".into())]);
+        for (line, folder) in [("COPY a.ps1 C:\\mine\\bin\\", "C:/mine/bin/RUN"), ("ENV PATH=C:\\mine\\bin;$PATH", "C:/mine/bin"), ("WORKDIR C:\\app", "C:/app")] {
+            let (at, said) = why(&format!("FROM superci/windows-2025\n{line}\nRUN dir"));
+            assert!(at == 2 && said.contains(&format!("Write Windows' folders with / ({}", &folder[..6])) && said.contains("# escape=`"), "{line}: {said}");
+        }
+        for line in ["COPY a.ps1 C:/mine/bin/", "ENV PATH=C:\\\\mine;$PATH"] { read(&format!("FROM superci/windows-2025\n{line}")).unwrap(); }
     }
 
     #[test]
     fn a_copy_takes_the_folders_own_files_texts_and_the_macs_xcodes() {
-        assert_eq!(does("COPY --from=mac Xcode_26.3.app /Applications/Xcode_26.3.app"), [Does::Copy { what: vec![What::Xcode("26.3".into())], to: "/Applications/Xcode_26.3.app".into() }]);
-        assert_eq!(does("COPY [\"my tools\", \"b\", \"/opt/\"]"), [Does::Copy { what: vec![What::Path("my tools".into()), What::Path("b".into())], to: "/opt/".into() }]);
-        assert_eq!(does("COPY <<EOF /etc/x\nhome $HOME\nEOF"), [Does::Copy { what: vec![What::Text { name: "EOF".into(), text: "home $HOME\n".into(), expand: true }], to: "/etc/x".into() }]);
+        assert_eq!(does("COPY --from=mac Xcode_26.3.app /Applications/Xcode_26.3.app"), [Does::Copy { what: vec![What::Xcode("26.3".into())], to: "/Applications/Xcode_26.3.app".into(), mode: None }]);
+        assert_eq!(does("COPY [\"my tools\", \"b\", \"/opt/\"]"), [Does::Copy { what: vec![What::Path("my tools".into()), What::Path("b".into())], to: "/opt/".into(), mode: None }]);
+        assert_eq!(does("COPY <<EOF /etc/x\nhome $HOME\nEOF"), [Does::Copy { what: vec![What::Text { name: "EOF".into(), text: "home $HOME\n".into(), expand: true }], to: "/etc/x".into(), mode: None }]);
+        assert_eq!(does("COPY --chmod=0755 a.sh /opt/"), [Does::Copy { what: vec![What::Path("a.sh".into())], to: "/opt/".into(), mode: Some(0o755) }]);
         let no = |line: &str| why(&format!("FROM superci/xcode-27\n{line}")).1;
         assert_eq!(no("COPY --from=mac Xcode_26.3.app /Applications/"), "COPY copies what is in a folder, so name the app where it goes: COPY --from=mac Xcode_26.3.app /Applications/Xcode_26.3.app");
-        for (line, said) in [("COPY --from=mac Safari.app /Applications/Safari.app", "gives an Xcode by GitHub's name"), ("COPY --from=build /x /y", "only --from=mac is taken"), ("COPY --chown=root x /y", "a RUN with sudo changes that"),
+        for (line, said) in [("COPY --from=mac Safari.app /Applications/Safari.app", "gives an Xcode by GitHub's name"), ("COPY --from=build /x /y", "only --from=mac is taken"), ("COPY --chown=root x /y", "a RUN with sudo changes that"), ("COPY --chmod=u+x x /y", "a mode is said in numbers"), ("COPY --chmod=70000 x /y", "a mode is said in numbers"), ("COPY --chmod=755 --from=mac Xcode_26.3.app /Applications/Xcode_26.3.app", "copied as it is"),
             ("COPY ../secrets /opt/", "is outside it"), ("COPY x", "needs what to copy and where to"), ("COPY a b /opt", "with a slash at its end")] { assert!(no(line).contains(said), "{line}: {}", no(line)) }
     }
 

@@ -14,6 +14,9 @@ pub struct Image {
     /// `WORKDIR`; none: the user's own folder.
     #[serde(default)]
     pub dir: Option<PathBuf>,
+    /// What it has the machine start by itself, besides what the machine does without it (see `services`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starts: Vec<String>,
     /// What it is made of, the lowest first.
     #[serde(default)]
     pub parts: Vec<Made>,

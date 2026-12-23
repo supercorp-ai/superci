@@ -143,6 +143,7 @@ pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result
             let (told, b) = (Told(by.clone(), leaving), by);
             home.listen(move |left| { b.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(Instant::now() + left); });
             let name = job["jobDisplayName"].as_str().unwrap_or_default().replace(['\n', '\r'], " ");
+            if let Some(down) = crate::services::up(&image.starts) { self::told(&down) }
             self::told(&format!("Running job: {name}"));
             let ended = Worker::start(runner, &job, &jit, &image.env, &image.setup_info()).map(|w| w.finish(&told));
             let code = ended.unwrap_or_else(|e| { eprintln!("superci-job: {e}"); -1 });
