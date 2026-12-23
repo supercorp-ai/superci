@@ -1285,6 +1285,7 @@ const SPOT_WATCH: &str = r#"# AWS takes spot machines back with two minutes' not
       if [ -n "$WHEN" ] && [ -n "$AT" ]; then END=$(( AT - 20 )); else END=$(( END + 95 )); fi
     fi
     echo "superci: AWS is taking this spot machine back; its job has $(( END - $(date +%s) )) seconds to end by itself"
+    >/tmp/superci-live
     curl -s -f -m 5 --retry 4 --retry-all-errors -X POST 'NOTICE_URL' 2>/dev/null|bash &>/dev/null
     SEEN=
     while [ "$(date +%s)" -lt "$END" ]; do
@@ -1463,26 +1464,31 @@ pub fn with_scratch(script: String, ramdisk: bool) -> String {
 }
 
 /// What `with_hello` adds before the runner starts. While GitHub's runner runs, what it writes of each step (pages of
-/// its log under `_diag/pages`, in pieces as it writes them) is sent on every two seconds (`live`, the page's name;
-/// `at`, where in it): GitHub gives a job's log only once it has ended. A runner that took more than ten seconds to listen for a job
+/// its log under `_diag/pages`, in pieces as it writes them) is sent on (`live`, the page's name; `at`, where in it):
+/// GitHub gives a job's log only once it has ended. All of it is sent, looked for every two seconds: at once after ten
+/// quiet seconds, else what ten seconds wrote together (each piece costs the control plane a request and its writes);
+/// every two seconds while the control plane answers that someone reads it (`watched`), and once AWS takes the machine
+/// back (`/tmp/superci-live`, see `SPOT_WATCH`). The runner deletes a step's page a second after the step ends, so each
+/// is held by a second name until it is sent whole. A piece is 3 MB at most: the control plane takes 4. A runner that took more than ten seconds to listen for a job
 /// also says what it logged meanwhile (GitHub's runner keeps a log of its own under `_diag`): when the machine
 /// started it, each wait of two seconds or more with the line before and the line after, and its warnings and
 /// errors. So a slow one says where it waited: for its own start, for a name, for GitHub's answer. Once its job begins,
 /// the start of the runner's own log (`worker`), which has the job message it was handed: its steps' shape (which run
 /// in the background, in a parallel group, wait for which), for the job's page.
 const HELLO: &str = r#"# How the start went, said to the control plane (see where a slow one lost its time).
+superci_h="HELLO_URL"
 ( superci_t2=$(date +%s%3N); curl -s -m 5 -X POST "HELLO_URL&boot=$superci_up&script=$superci_t0&read=${superci_t1:-0}&ready=$superci_t2&gh=$(cat /tmp/superci-gh 2>/dev/null)" > /dev/null 2>&1
   for i in $(seq 360); do grep -qs "Listening for Jobs" /var/log/superci.log && break; sleep 0.5; done
   superci_t3=$(date +%s%3N)
   if grep -qs "Listening for Jobs" /var/log/superci.log; then
-    curl -s -m 5 -X POST "HELLO_URL&listening=$superci_t3" > /dev/null 2>&1
+    curl -s -m 5 -X POST "$superci_h&listening=$superci_t3" > /dev/null 2>&1
     if [ $((superci_t3 - superci_t2)) -gt 10000 ]; then
       { echo "[$(date -u -d "@$((superci_t2 / 1000))" '+%Y-%m-%d %H:%M:%SZ') the machine's script started the runner]"; cat /home/runner/_diag/Runner_*.log 2>/dev/null; } | awk 'function at(s) { return substr(s, 13, 2) * 3600 + substr(s, 16, 2) * 60 + substr(s, 19, 2) }
         /^\[20[0-9][0-9]-/ { t = at($0); if (n && t - p >= 2) { if (last != shown) print last; print "... " (t - p) " s ..."; print; shown = $0 } else if (!n || $0 ~ /^\[[^]]* (WARN|ERR) /) { print; shown = $0 }; p = t; last = $0; n++ }
         END { if (last != shown) print last }' | cut -c1-400 | head -c 20000 | curl -s -m 10 -X POST -H "content-type: text/plain" --data-binary @- "HELLO_URL&log=runner" > /dev/null 2>&1
     fi
   fi ) &
-(for i in $(seq 90);do pgrep -f Runner.Listener>/dev/null&&break;sleep 1;done;declare -A o;while :;do r=$(pgrep -f Runner.Listener);for f in /home/runner/_diag/pages/*.log;do [ -f "$f" ]||continue;n=${f##*/};s=$(stat -c %s "$f");p=${o[$n]:-0};[ "$s" -gt "$p" ]&&tail -c +$((p+1)) "$f"|head -c $((s-p))|curl -sf -m 10 --data-binary @- "HELLO_URL&live=$n&at=$p">/dev/null&&o[$n]=$s;done;if [ "$w" != 1 ];then g=$(ls /home/runner/_diag/Worker_*.log 2>/dev/null|head -1);if [ -n "$w" ];then head -c 2000000 "$g"|curl -sf -m 20 --data-binary @- "HELLO_URL&worker=1">/dev/null&&w=1;elif grep -qs '"steps"' "$g";then w=0;fi;fi;[ -z "$r" ]&&break;sleep 2;done) &
+(for i in $(seq 90);do pgrep -f Runner.Listener>/dev/null&&cd /home/runner/_diag&&break;sleep 1;done;declare -A o;k=5;M=3000000;while :;do r=$(pgrep -f Runner.Listener);for f in pages/*.log;do n=sent/${f##*/};[ ! -f "$f" ]||[ -e "$n" ]||{ mkdir -p sent;ln "$f" "$n";};done;m=5;[ "$v" != watched ]&&[ ! -e /tmp/superci-live ]||m=1;if [ -z "$r" ]||[ $k -ge $m ];then for f in sent/*.log;do [ -f "$f" ]||continue;n=${f##*/};g=;[ -e "pages/$n" ]||g=1;s=$(stat -c %s "$f");p=${o[$n]:-0};while [ $s -gt $p ];do k=0;c=$((s-p>M?M:s-p));a=$(tail -c +$((p+1)) "$f"|head -c $c|curl -sfm10 --data-binary @- "$superci_h&live=$n&at=$p")||break;v=$a;p=$((p+c));o[$n]=$p;done;[ -z "$g" ]||[ $s -gt $p ]||rm "$f";done;fi;k=$((k+1));if [ "$w" != 1 ];then g=$(ls Worker_*.log|head -1);if [ -n "$w" ];then head -c 2000000 "$g"|curl -sf -m 20 --data-binary @- "$superci_h&worker=1">/dev/null&&w=1;elif grep -qs '"steps"' "$g";then w=0;fi;fi;[ -z "$r" ]&&break;sleep 2;done) 2>/dev/null &
 "#;
 
 /// A Linux machine's start-up script that also tells the control plane how its start went (`url`: a link only this
@@ -2293,6 +2299,8 @@ mod tests {
         let name = format!("Runner.Listener-{}", crate::crypto::random_id(8));
         let notice = dir.join("superci-interrupted");
         let watch = script[from..to].replace("/tmp/superci-interrupted", &notice.display().to_string()).replace("Runner.Listener", &name);
+        // (Its job's log is sent as it comes from here on: see `HELLO`.)
+        assert!(watch.find(">/tmp/superci-live\n").unwrap() < watch.find("curl -s -f -m 5 --retry 4").unwrap());
         assert!(watch.contains(&format!("pkill -INT -f {name}")) && !watch.contains("pkill -INT -f Runner.Listener "), "{watch}");
         // GitHub's runner's listener: ends on an interrupt, as it does, after noting it.
         let heard = dir.join("heard");
@@ -2317,6 +2325,51 @@ mod tests {
         // (Interrupted when the job's time was up, not before: five seconds' wait for the notice, then its three, counted
         // in whole seconds.)
         assert!(at(&heard) - at(&told) >= 1_500_000_000 && took < 30.0, "{} {took}", at(&heard) - at(&told));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What a machine sends of its job's log, run as the machine runs it, a look at a time (its `sleep` does what happens
+    /// between two looks): every byte arrives, a page the runner has deleted and one of 5 MB too; at once after a quiet
+    /// while, else every fifth look; at each look while someone reads it, or once AWS takes the machine back; and what
+    /// the control plane did not take is sent again.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_machine_sends_every_line_of_its_job_sooner_while_someone_reads_it() {
+        use std::os::unix::fs::PermissionsExt;
+        // (Not named as the machine's own mark, /tmp/superci-live, which is put here instead below.)
+        let dir = std::env::temp_dir().join(format!("superci-lines-{}-{}", std::process::id(), crate::crypto::random_id(6)));
+        let (bin, pages) = (dir.join("bin"), dir.join("diag/pages"));
+        for d in [&bin, &pages, &dir.join("got"), &dir.join("then")] { std::fs::create_dir_all(d).unwrap() }
+        let tool = |name: &str, body: &str| {
+            let f = bin.join(name);
+            std::fs::write(&f, format!("#!/bin/bash\ncd '{}'\n{body}\n", dir.display())).unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        tool("pgrep", "cat alive 2>/dev/null");
+        tool("sleep", "n=$(($(cat look)+1)); echo $n >look; [ ! -f then/$n ] || . then/$n; [ $n -lt 40 ]");
+        // (The control plane: a piece put where it says it goes, and its answer; nothing taken while it is `down`.)
+        tool("curl", r#"u=${@: -1}; n=${u#*live=}; at=${n#*at=}; n=${n%%&*}; cat >piece
+echo "$(cat look) $n $at $(stat -c %s piece)$([ -e down ] && echo ' refused')" >>posts
+[ ! -e down ] || exit 22
+dd if=piece of=got/$n bs=1M seek=$at oflag=seek_bytes conv=notrunc status=none; cat answer"#);
+        for (file, text) in [("alive", "1"), ("look", "0"), ("answer", "ok"), ("diag/pages/t_a_1.log", "one\n")] { std::fs::write(dir.join(file), text).unwrap() }
+        for (look, does) in [
+            (1, "echo two >>diag/pages/t_a_1.log"), (2, "rm diag/pages/t_a_1.log"),
+            // (Someone reads it from here, until the seventh look.)
+            (5, "echo -n watched >answer"), (6, "echo a >diag/pages/t_b_1.log"), (7, "echo b >>diag/pages/t_b_1.log; echo -n ok >answer"),
+            (8, "echo c >>diag/pages/t_b_1.log"), (9, "touch taken"), (10, "rm taken"),
+            (13, "echo d >>diag/pages/t_b_1.log; touch down"), (16, "rm down"),
+            (20, "head -c 5000000 /dev/zero | tr '\\0' x >diag/pages/t_c_1.log; rm alive"),
+        ] { std::fs::write(dir.join(format!("then/{look}")), does).unwrap() }
+        let from = HELLO.find("(for i in $(seq 90)").unwrap();
+        let script = HELLO[from..].replace("/home/runner/_diag", &dir.join("diag").display().to_string()).replace("/tmp/superci-live", &dir.join("taken").display().to_string());
+        let out = std::process::Command::new("bash").args(["-c", &format!("superci_h='https://plane.example/hello?t=tok'\n{script}wait")]).env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap())).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap_or_default();
+        assert_eq!(read("posts").lines().collect::<Vec<_>>(), ["0 t_a_1.log 0 4", "5 t_a_1.log 4 4", "6 t_b_1.log 0 2", "7 t_b_1.log 2 2", "9 t_b_1.log 4 2",
+            "14 t_b_1.log 6 2 refused", "19 t_b_1.log 6 2", "20 t_c_1.log 0 3000000", "20 t_c_1.log 3000000 2000000"]);
+        assert_eq!((read("got/t_a_1.log").as_str(), read("got/t_b_1.log").as_str(), read("got/t_c_1.log").len()), ("one\ntwo\n", "a\nb\nc\nd\n", 5_000_000));
+        assert!(!dir.join("diag/sent/t_a_1.log").exists(), "a page gone and sent whole is let go of");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
