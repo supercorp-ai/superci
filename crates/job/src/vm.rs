@@ -6,16 +6,17 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use superci_core::listener::Task;
 
 use crate::image::{self, Image};
 use crate::lines::{Folder, Place};
 use crate::machine::User;
 use crate::serve::Said;
-use crate::worker::{Boss, Worker};
+use crate::worker::{Boss, Steps};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Work { Make { folders: Vec<Folder>, done: (usize, usize) }, Do { job: Value, jit: String }, Shell { term: String, size: (u16, u16) } }
+enum Work { Make { folders: Vec<Folder>, done: (usize, usize) }, Do(Task), Shell { term: String, size: (u16, u16) } }
 
 struct Home { at: String, agent: ureq::Agent, folder: Mutex<usize>, stopped: Arc<AtomicBool> }
 
@@ -145,15 +146,20 @@ pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result
         Work::Shell { term, size } => crate::shell::open(at, &user, &term, size),
         #[cfg(not(unix))]
         Work::Shell { term, size } => Err(format!("no shell of {term} {size:?} here")),
-        Work::Do { job, jit } => {
+        Work::Do(task) => {
             let image = Image::read(Path::new(image::FILE));
             let by = Arc::new(Mutex::new(None));
             let (told, b) = (Told(by.clone(), leaving), by);
             home.listen(move |left| { b.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(Instant::now() + left); });
-            let name = job["jobDisplayName"].as_str().unwrap_or_default().replace(['\n', '\r'], " ");
+            let name = task.name();
             if let Some(down) = crate::services::up(&image.starts) { self::told(&down) }
             self::told(&format!("Running job: {name}"));
-            let ended = Worker::start(&user, runner, &job, &jit, &image.env, &image.setup_info()).map(|w| w.finish(&told));
+            let gitlab = || {
+                let mut what = vec![];
+                home.get(crate::serve::RUNNER)?.into_body().into_with_config().limit(1 << 30).reader().read_to_end(&mut what).map_err(|e| e.to_string())?;
+                crate::gitlab::put(&what, Path::new("/opt/superci"))
+            };
+            let ended = Steps::start(&task, &user, runner, &image, gitlab).map(|w| w.finish(&told));
             let code = ended.unwrap_or_else(|e| { eprintln!("superci-job: {e}"); -1 });
             self::told(&format!("Job {name} completed with result: {}", crate::worker::result(code)));
             home.say(Said::Ended(code))

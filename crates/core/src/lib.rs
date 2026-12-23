@@ -13,6 +13,7 @@ pub mod dockerfile;
 pub mod git;
 pub mod github;
 pub mod gitlab;
+pub mod gitlab_job;
 pub mod history;
 pub mod hosts;
 pub mod images;

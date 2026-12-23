@@ -2,13 +2,14 @@
 use sha2::Digest;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use superci_core::git::{self, Repo};
+use superci_core::gitlab_job;
 use superci_core::job_image::Named;
 use superci_core::listener::{Facts, Given, Recipe, Session, Stop, Taken};
 use superci_core::route::Me;
 
-use crate::keep::Keep;
+use crate::keep::{now, Keep};
 use crate::lines::Folder;
 use crate::net::{again, done, Net};
 
@@ -22,13 +23,13 @@ pub fn me(version: &str, os: &str, arch: &str) -> Me {
 /// Takes the runner's one job: waits for it until `given_up`, which is asked between two waits (GitHub may have none
 /// for it any more: the job was cancelled before a runner had it).
 pub fn job(encoded: &str, me: &Me, given_up: &dyn Fn() -> bool) -> Result<Option<Taken>, String> {
+    if let Some((url, token)) = gitlab_job::of_ticket(encoded) { return of_gitlab(&url, &token, me, given_up).map(|t| t.map(|t| Taken::GitLab(Box::new(t)))) }
     let net = Net::default();
-    let now = || SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut session = again(4, || done(Session::open(&net, encoded, me.clone(), now())))?;
     let mut lost = 0;
     loop {
         match done(session.take(&net)) {
-            Ok(Some(t)) => return Ok(Some(t)),
+            Ok(Some(t)) => return Ok(Some(Taken::GitHub(Box::new(t)))),
             Ok(None) => lost = 0,
             // (A question lost on the way is asked again; GitHub that goes on refusing has no job for this runner.)
             Err(e) if lost < 5 => { eprintln!("superci-job: {e}; asked again"); lost += 1; std::thread::sleep(Duration::from_secs(2 << lost)) }
@@ -38,46 +39,79 @@ pub fn job(encoded: &str, me: &Me, given_up: &dyn Fn() -> bool) -> Result<Option
     }
 }
 
-/// A job taken and kept, and what its image is made of.
-pub struct Begun { pub taken: Taken, pub keep: Keep, pub recipe: Recipe }
+/// How long a GitLab runner waits for a job: another one with its tags may have taken this one's.
+const WAITS: Duration = Duration::from_secs(300);
+
+fn of_gitlab(url: &str, token: &str, me: &Me, given_up: &dyn Fn() -> bool) -> Result<Option<gitlab_job::Held>, String> {
+    let (net, began, mut lost) = (Net::default(), Instant::now(), 0);
+    let (os, arch) = (me.os.to_lowercase(), if me.arch == "ARM64" { "arm64" } else { "x64" });
+    loop {
+        match done(gitlab_job::take(&net, url, token, &os, arch, now())) {
+            Ok(Some(t)) => return Ok(Some(t)),
+            Ok(None) => lost = 0,
+            Err(e) if lost < 5 => { eprintln!("superci-job: {e}; asked again"); lost += 1; std::thread::sleep(Duration::from_secs(1 << lost)) }
+            Err(e) => return Err(e),
+        }
+        if given_up() || began.elapsed() > WAITS { return Ok(None) }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// A job taken and kept, and what its image is made of. None: it names none, and runs on the machine as it is.
+pub struct Begun { pub taken: Taken, pub keep: Keep, pub recipe: Option<Recipe> }
 
 /// Takes the job, has the control plane say whether it may run here (`check`), and reads its image's file (`word`, as
-/// the label names it). `heard`: which job it is, once it is known. `Err` within: there is no more to do, and GitHub
+/// the label names it; empty: none). `heard`: which job it is, once it is known. `Err` within: there is no more to do, and GitHub
 /// was told so; why, for this machine's log.
 pub fn begin(jit: &str, me: &Me, check: Option<&str>, word: &str, given_up: &dyn Fn() -> bool, heard: &mut dyn FnMut(&Facts)) -> Result<Result<Begun, String>, String> {
-    let Some(taken) = job(jit, me, given_up)? else { return Ok(Err("GitHub had no job for it".into())) };
+    let Some(taken) = job(jit, me, given_up)? else { return Ok(Err("there was no job for it any more".into())) };
     let keep = Keep::start(&taken, me);
     heard(&taken.facts());
-    if let Some(why) = check.filter(|c| !c.is_empty()).and_then(|link| done(taken.refused(&Net::default(), link))) {
-        return Ok(Err(over(&taken, &keep, Stop { title: "SuperCI did not run this job".into(), why, file: None })))
+    if let Taken::GitLab(t) = &taken {
+        if let Some(docker) = t.image() {
+            // (One of GitLab's own Macs' is an image of a machine, and has its place in the tag here.)
+            if word.is_empty() && superci_core::job_image::ready(docker).is_some_and(|r| r.os == "macos") { return Ok(Err(over(&taken, &keep, Stop::new(format!("Its machine's image belongs in its tag here: write image={docker} there (superci/os=macos/image={docker}), in place of `image: {docker}`"))))) }
+            keep.say(&format!("`image: {docker}` is not used: the steps run on the machine itself{}.\n", if word.is_empty() { String::new() } else { format!(", in {word}, which the job's tag names") }));
+        }
+        if t.services() {
+            let why = if word.is_empty() { "`services:` are Docker containers, which a machine with this system does not start: install what they are in an image (.gitlab/images/NAME/Dockerfile) and name that in the job's tag".to_string() }
+                else { format!("`services:` are Docker containers, and this job's steps run on the machine itself, in {word}, which its tag names. Either install what they are in that image, or name no image in the tag and use `image:`") };
+            return Ok(Err(over(&taken, &keep, Stop::new(why))))
+        }
+        if !word.is_empty() { keep.opens(word) }
     }
+    if let Some(why) = check.filter(|c| !c.is_empty()).and_then(|link| done(taken.refused(&Net::default(), link))) {
+        return Ok(Err(over(&taken, &keep, Stop::machine("SuperCI did not run this job", why))))
+    }
+    if word.is_empty() { return Ok(Ok(Begun { taken, keep, recipe: None })) }
     Ok(match superci_core::job_image::named(word).map_err(Stop::new).and_then(|n| recipe(&taken, &n)) {
-        Ok(recipe) => Ok(Begun { taken, keep, recipe }),
+        Ok(recipe) => Ok(Begun { taken, keep, recipe: Some(recipe) }),
         Err(stop) => Err(over(&taken, &keep, stop)),
     })
 }
 
-/// Tells GitHub what became of a job that no worker ends; how that went, for this machine's log. (With the job's machine
-/// gone GitHub ends it by itself, later.)
-fn told(keep: &Keep, tell: impl FnMut() -> Result<(), String>) -> String {
+/// Tells the job's site what became of a job that no worker ends; how that went, for this machine's log. (With the job's
+/// machine gone the site ends it by itself, later.)
+fn told(taken: &Taken, keep: &Keep, tell: impl FnMut() -> Result<(), String>) -> String {
+    keep.hand();
     let told = again(4, tell);
     keep.over();
-    told.map_or_else(|e| format!(" (GitHub was not told: {e})"), |()| String::new())
+    told.map_or_else(|e| format!(" ({} was not told: {e})", taken.site()), |()| String::new())
 }
 
 /// Ends the job as failed, before its steps; the same for this machine's log.
-pub fn over(taken: &Taken, keep: &Keep, stop: Stop) -> String { format!("{}: {}{}", stop.title, stop.why, told(keep, || done(taken.stop(&Net::default(), &stop)))) }
+pub fn over(taken: &Taken, keep: &Keep, stop: Stop) -> String { format!("{}: {}{}", stop.title, stop.why, told(taken, keep, || done(taken.stop(&Net::default(), &stop)))) }
 
 /// Ends the job as cancelled, before its steps.
-pub fn cancelled(taken: &Taken, keep: &Keep, image: &str) -> String { format!("cancelled while {image} was being made{}", told(keep, || done(taken.cancel(&Net::default())))) }
+pub fn cancelled(taken: &Taken, keep: &Keep, image: &str) -> String { format!("cancelled while {image} was being made{}", told(taken, keep, || done(taken.cancel(&Net::default())))) }
 
-/// GitHub's worker is done (`code`: how it ended): where it did not end the job itself, GitHub is told that it failed.
+/// The job's worker is done (`code`: how it ended): where it did not end the job itself, its site is told that it failed.
 /// `how`: what is known when there is no such code.
 pub fn ended(taken: &Taken, keep: &Keep, code: Option<i32>, how: &str) {
     if code.is_some_and(|c| crate::worker::DID.contains(&c)) { return keep.over() }
-    let why = code.map_or_else(|| how.to_string(), |c| format!("GitHub's runner stopped by itself in the job's machine (code {c})"));
+    let why = code.map_or_else(|| how.to_string(), |c| format!("{}'s runner stopped by itself in the job's machine (code {c})", taken.site()));
     // (A job GitHub ended meanwhile, as one cancelled, takes no such word: no matter.)
-    println!("{}", over(taken, keep, Stop { title: "The job's machine".into(), why, file: None }));
+    println!("{}", over(taken, keep, Stop::machine("The job's machine", why)));
 }
 
 /// What the job's image is made of, read with the job's own sign-in.

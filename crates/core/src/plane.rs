@@ -3811,7 +3811,7 @@ impl<'a> ControlPlane<'a> {
     async fn estimate_rows(&self, j: &Job) -> Result<Vec<crate::estimate::Row>> {
         use crate::estimate::{Cost, Place, Row};
         let Some(Ok(label)) = self.config.parse(&j.label) else { return Ok(vec![]) };
-        let spec = self.config.machine_for(&label);
+        let spec = Spec { gitlab: j.on_gitlab(), ..self.config.machine_for(&label) };
         let Ok(queue) = self.config.queue_for(spec.queue.as_deref()) else { return Ok(vec![]) };
         let aws = self.aws_connection().await?.is_some_and(|a| a.connected);
         let now = self.clock.now_ms();
@@ -4439,7 +4439,7 @@ impl<'a> ControlPlane<'a> {
     async fn again_said(&self, j: &Job) -> &'static str {
         let (_, again) = lost_said(self.config.records.provider_of(&j.cloud));
         if self.config.records.provider_of(&j.cloud) != "aws" { return again }
-        let spec = self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default();
+        let spec = Spec { gitlab: j.on_gitlab(), ..self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default() };
         // (Its queue gone meanwhile: none of its rows, and it is said as any job lost is.)
         let queue = self.config.queue_for(spec.queue.as_deref()).unwrap_or_default();
         match self.place(&queue, &spec, j.on_gitlab(), true, &SpotOut::default(), false, &[], None, (!j.on_gitlab()).then_some(j.public), false).await {
@@ -4724,12 +4724,13 @@ impl<'a> ControlPlane<'a> {
                 never.push(format!("{name} is not connected"));
                 continue
             };
-            if gitlab && self.config.records.provider_of(cloud) == "modal" { never.push("Modal runs no Docker (GitLab jobs run in Docker)".into()); continue }
+            // (A GitLab job's steps run in Docker, unless they run on the machine itself: see `Spec::on_machine`.)
+            let direct = spec.on_machine();
+            if gitlab && !direct && self.config.records.provider_of(cloud) == "modal" { never.push("Modal runs no Docker (GitLab jobs run in Docker, but for one whose tag names an image: image=ubuntu-slim)".into()); continue }
             if gitlab && crate::sandboxes::Sandboxes::of(cloud).is_some() { never.push(format!("{name} runs no GitLab jobs yet")); continue }
             // (Its Functions are deployed ahead, each with its image.)
             if spec.folder && self.config.records.modal_function(cloud) { never.push(format!("{name} runs no images made from a repository's folder (image={}): Modal's sandboxes do", spec.own_image().unwrap_or_default())); continue }
-            if gitlab && spec.folder { never.push(format!("{name} runs no GitLab jobs with an image of their own yet")); continue }
-            if gitlab && spec.os() == "windows" { never.push(format!("{name} runs no GitLab jobs on Windows")); continue }
+            if direct && self.config.records.modal_function(cloud) { never.push(format!("{name} runs no GitLab jobs: Modal's sandboxes do")); continue }
             let size = match capacity {
                 Some(capacity) => match capacity.fit(spec) { Ok(size) => size, Err(why) => {
                     // (A larger plan of its provider's has it: how to say so.)
@@ -5579,7 +5580,7 @@ impl<'a> ControlPlane<'a> {
         let gitlab = job.on_gitlab();
         let label = if job.label.is_empty() { self.config.label.clone() } else { job.label.clone() };
         let spec = match self.config.parse(&label) {
-            Some(Ok(s)) => Ok(self.config.machine_for(&s)),
+            Some(Ok(s)) => Ok(Spec { gitlab, ..self.config.machine_for(&s) }),
             Some(Err(e)) => Err(e),
             None => Err(format!("{label} is not this control plane's label")),
         };
@@ -5690,7 +5691,8 @@ impl<'a> ControlPlane<'a> {
                 let token = self.gitlab_runner(gl, job).await?;
                 job.runner = Some(name.clone());
                 self.keep(&key, &*job).await?;
-                Work::GitLab { url: gl.url.clone(), token }
+                // (On the machine itself: taken there by `superci-job`, as a GitHub job with an image of its own is.)
+                if spec.on_machine() { Work::GitHub { jit: crate::gitlab_job::ticket(&gl.url, &token), check: None } } else { Work::GitLab { url: gl.url.clone(), token } }
             } else {
                 let app = self.app_of(job).ok_or("no GitHub App")?;
                 let owner = Self::owner_of(app);
@@ -5805,7 +5807,7 @@ impl<'a> ControlPlane<'a> {
                         let notice = job.notice.as_ref().map(|t| if gitlab { format!("{plane_url}/interrupted?gl={}&t={t}", gitlab::local(&job.gitlab, job.job_id)) } else { format!("{plane_url}/interrupted?runner={name}&t={t}") });
                         // (With an image of a repository's folder: taken by the machine's own `superci-job`, which asks
                         // before anything else whether the job may run there, then reads the folder.)
-                        let own = spec.own_image().filter(|_| spec.folder);
+                        let own = spec.taken_image();
                         let (work, asked) = match (&work, own) { (Work::GitHub { jit, check }, Some(_)) => (Work::GitHub { jit: jit.clone(), check: None }, check.clone()), _ => (work.clone(), None) };
                         let user_data = aws::runner_user_data_for(&work, self.machine_minutes(&place, &job.queue), spec.os(), notice.as_deref())?;
                         // What a job writes most goes on the machine's own NVMe disk when it has one, or in memory
@@ -5820,7 +5822,8 @@ impl<'a> ControlPlane<'a> {
                         } else if spec.os() == "windows" && plane_url.starts_with("https://") {
                             // (A Windows machine says the same, and sends its runner's lines as they are written.)
                             let token = job.hello.get_or_insert_with(|| crate::crypto::random_token(18)).clone();
-                            aws::with_hello_windows(user_data.clone(), &format!("{plane_url}/hello?runner={name}&t={token}")).unwrap_or(user_data)
+                            let who = if gitlab { format!("gl={}", gitlab::local(&job.gitlab, job.job_id)) } else { format!("runner={name}") };
+                            aws::with_hello_windows(user_data.clone(), &format!("{plane_url}/hello?{who}&t={token}")).unwrap_or(user_data)
                         } else { user_data };
                         let mut launched = None;
                         // Its regions in order: the next when this one has no room (capacity or quota) for any of the types.
@@ -5997,9 +6000,9 @@ impl<'a> ControlPlane<'a> {
                         if self.config.own_cloud == "cloudflare" { job.waiting_usd_per_hour = Some(cloudflare_waiting_usd_per_hour(size, now)) }
                         let containers = self.containers.ok_or("no containers here")?;
                         let minutes = self.machine_minutes(&self.config.own_cloud, &job.queue);
-                        if let (Some(own), Work::GitHub { jit, check }) = (spec.own_image().filter(|_| spec.folder), &work) {
+                        if let (Some(own), Work::GitHub { jit, check }) = (spec.taken_image(), &work) {
                             let (order, from) = self.container_order(&self.config.own_cloud, &spec, own, check.as_deref());
-                            let launch = ContainerStart { place: place.clone(), name: name.clone(), job: key.clone(), minutes, size, gpu: size.gpu.map(String::from), body: serde_json::Value::Null, order, image: Some(from) };
+                            let launch = ContainerStart { place: place.clone(), name: name.clone(), job: key.clone(), minutes, size, gpu: size.gpu.map(String::from), body: serde_json::Value::Null, order, image: from };
                             return self.first_container(plane_url, &launch, jit, job, own, now).await.map(|id| Tried::Started(id, machine_name(size)))
                         }
                         job.notice = function.then(|| crate::crypto::random_token(18));
@@ -6029,9 +6032,9 @@ impl<'a> ControlPlane<'a> {
                         if let Some(t) = &job.notice { body["function"] = true.into(); body["notice"] = format!("{plane_url}/interrupted?runner={name}&t={t}").into() }
                         if provider == "cloudflare" { if let Some(i) = &self.config.cloudflare_image { body["image_url"] = i.clone().into() } }
                         if let Some(g) = size.gpu { body["gpu"] = g.to_uppercase().into() }
-                        if let (Some(own), Work::GitHub { jit, check }) = (spec.own_image().filter(|_| spec.folder), &work) {
+                        if let (Some(own), Work::GitHub { jit, check }) = (spec.taken_image(), &work) {
                             let (order, from) = self.container_order(provider, &spec, own, check.as_deref());
-                            body[if provider == "cloudflare" { "image_url" } else { "image" }] = from.into();
+                            if let Some(from) = from { body[if provider == "cloudflare" { "image_url" } else { "image" }] = from.into() }
                             let launch = ContainerStart { place: place.clone(), name: name.clone(), job: key.clone(), minutes: self.machine_minutes(&a.cloud, &job.queue), size, gpu: None, body, order, image: None };
                             return self.first_container(plane_url, &launch, jit, job, own, now).await.map(|id| Tried::Started(id, "sandbox".into()))
                         }
@@ -6078,7 +6081,7 @@ impl<'a> ControlPlane<'a> {
                         // anything else whether it may run there, then reads the folder.)
                         // (One of SuperCI's on macOS the same: its Mac makes it, with its Xcode.)
                         let ready = spec.ready_image().filter(|r| r.os == "macos").map(|r| r.name);
-                        let own = spec.own_image().filter(|_| spec.folder).or(ready.as_deref());
+                        let own = spec.taken_image().or(ready.as_deref());
                         let (work, asked) = match (&work, own) { (Work::GitHub { jit, check }, Some(_)) => (Work::GitHub { jit: jit.clone(), check: None }, check.clone()), _ => (work.clone(), None) };
                         let mut told = work.json();
                         told["max_minutes"] = minutes.into();
@@ -6098,7 +6101,7 @@ impl<'a> ControlPlane<'a> {
                         let script = match (&work, own) { (Work::GitHub { jit, .. }, Some(_)) => crate::aws::in_image(&script, jit)?, _ => script };
                         // GitHub's cache (and the tools') on the computer itself, through its cache node (see
                         // `hosts::CACHE_NODE`): the entries' records here, scoped as every machine's.
-                        let cache = (!self.config.routing.cache.off && !gitlab && (plane_url.starts_with("https://") || crate::io::local_test_address(&plane_url))).then(|| crate::crypto::random_token(18));
+                        let cache = (!self.config.routing.cache.off && (!gitlab || spec.on_machine()) && (plane_url.starts_with("https://") || crate::io::local_test_address(&plane_url))).then(|| crate::crypto::random_token(18));
                         let with = if macos { aws::with_cache_macos } else { aws::with_cache };
                         // (Its hook shows as a step of the job's: only where a job of its repository needed it, as far as
                         // can be read: the job starts without it all the same.)
@@ -6118,7 +6121,7 @@ impl<'a> ControlPlane<'a> {
                                 if let Some(t) = &cache {
                                     let until = self.clock.now_ms() + (minutes as u64 + 30) * 60_000;
                                     let arch = if spec.arch() == "arm64" { "aarch64" } else { "x86_64" };
-                                    let _ = cache::add_machine(self.store, t, &cache::Machine { region: crate::hosts::cache_region(&host), arch: arch.into(), until, runner: name.clone(), job: key.clone(), image: false, ..Default::default() }).await;
+                                    let _ = cache::add_machine(self.store, t, &cache::Machine { region: crate::hosts::cache_region(&host), arch: arch.into(), until, runner: if gitlab { format!("gl:{}", gitlab::local(&job.gitlab, job.runner_id.unwrap_or_default())) } else { name.clone() }, job: key.clone(), image: false, ..Default::default() }).await;
                                 }
                                 job.computer_note = None;
                                 (job.cpu, job.computer) = (Some(size.cpu), Some(computer));
@@ -8419,7 +8422,7 @@ impl<'a> ControlPlane<'a> {
         let until = now + (self.longest_minutes("aws") as u64 + 30) * 60_000;
         if cache::add_machine(self.store, &token, &cache::Machine { region: region.to_string(), arch: arch.to_string(), until, runner: runner.to_string(), job: job.to_string(), image: false, ..Default::default() }).await.is_err() { return (user_data, false, false) }
         let link = format!("{plane_url}/cache/{token}");
-        let with = if os == "windows" { aws::with_cache_windows(user_data.clone(), &link) } else if runner.starts_with("gl:") { aws::with_cache_gitlab(user_data.clone(), &link) } else { aws::with_cache(user_data.clone(), &link) }.unwrap_or(user_data);
+        let with = if os == "windows" { aws::with_cache_windows(user_data.clone(), &link) } else if runner.starts_with("gl:") && user_data.contains("export GL_URL=") { aws::with_cache_gitlab(user_data.clone(), &link) } else { aws::with_cache(user_data.clone(), &link) }.unwrap_or(user_data);
         // (GitHub's jobs only: GitLab's machines start Docker otherwise. `images` is a Linux machine's only: see `start`.)
         let images = images && !runner.starts_with("gl:") && !self.config.routing.cache.images_off && self.layers_ready(region, arch, creds, now).await;
         let Some(Ok(kept)) = images.then(|| aws::with_keep(with.clone())) else { return (with, false, false) };
@@ -8503,11 +8506,14 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// What a job's containers at a provider are told, but for what each is told of its own, and where the image they
-    /// start from is: GitHub's small one, or the full one this control plane has its Cloudflare jobs run in.
-    fn container_order(&self, provider: &str, spec: &Spec, image: &str, check: Option<&str>) -> (serde_json::Value, String) {
+    /// start from is: GitHub's small one, or the full one this control plane has its Cloudflare jobs run in. None: the
+    /// one every job there is in.
+    fn container_order(&self, provider: &str, spec: &Spec, image: &str, check: Option<&str>) -> (serde_json::Value, Option<String>) {
+        // (A GitLab job on SuperCI's Ubuntu as it is.)
+        if !spec.folder && !small(spec) { return (serde_json::json!({ "image": image, "check": check, "base": if spec.machine_image() == Some("ubuntu26") { "ubuntu-26.04" } else { "ubuntu-24.04" }, "build": "" }), self.config.cloudflare_image.clone().filter(|_| provider == "cloudflare")) }
         let full = self.config.cloudflare_image.as_ref().filter(|_| provider == "cloudflare" && !small(spec)).and_then(|at| Some((at.clone(), crate::ours::full_at(at)?)));
         let (from, base) = match full { Some((at, ubuntu)) => (at, if ubuntu == "ubuntu26" { "ubuntu-26.04" } else { "ubuntu-24.04" }), None => (small_at(provider), "ubuntu-slim") };
-        (serde_json::json!({ "image": image, "check": check, "base": base, "build": "" }), from)
+        (serde_json::json!({ "image": image, "check": check, "base": base, "build": "" }), Some(from))
     }
 
     /// What a place's containers can run: Cloudflare's, an image on the full Ubuntu too, where that is what they are in.

@@ -2,13 +2,14 @@
 //! job's own process on that computer, reached from the VM at the metadata address (`vm` is the other side). Only who
 //! was given the address's own word is answered: a VM's script has it, and nothing else on the computer does.
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use superci_core::listener::Task;
 
 use crate::keep::Keep;
 use crate::lines::{Broken, Folder};
@@ -18,8 +19,8 @@ pub enum Work {
     /// An image's lines, from folders whose files are kept under their hashes.
     /// `done`: how many of the folders the disk has whole, and how many lines of the next.
     Make { folders: Vec<Folder>, done: (usize, usize), files: PathBuf },
-    /// A taken job: its message, and its runner's configuration. Given once.
-    Do { job: Value, jit: String },
+    /// A taken job, as its worker is given it: asked for once.
+    Do(Box<dyn FnOnce() -> Task + Send>),
     /// A person's look inside: a shell on their terminal (what it is, its columns and rows).
     Shell { term: String, size: (u16, u16) },
 }
@@ -39,6 +40,9 @@ pub enum Said {
     /// The job's worker ended so.
     Ended(i32),
 }
+
+/// What GitLab's runner is asked for by.
+pub const RUNNER: &str = "gitlab-runner";
 
 type Xcode = dyn Fn(&str) -> Result<Box<dyn Read + Send>, String> + Send + Sync;
 
@@ -62,13 +66,13 @@ pub fn typed(what: &[u8]) -> Vec<u8> { what.chunks(u16::MAX as usize).flat_map(|
 pub fn sized((columns, rows): (u16, u16)) -> Vec<u8> { [&[1][..], &columns.to_be_bytes(), &rows.to_be_bytes()].concat() }
 
 /// Serves a VM. `keep`: what is known of the job (a cancel is passed on); `xcode`: this Mac's Xcodes, each as a tar of
-/// what is in the app.
+/// what is in the app; `gitlab-runner` in place of a version: GitLab's runner for the VM's system.
 /// `program`: this program for the VM's system, which it fetches first (`/program`, no word asked for it).
 pub fn serve(work: Work, keep: Keep, xcode: Box<Xcode>, program: &'static [u8]) -> std::io::Result<Served> {
     let l = TcpListener::bind("127.0.0.1:0")?;
     let at = l.local_addr()?;
     let word = superci_core::crypto::random_token(24);
-    let files = match &work { Work::Make { files, .. } => Some(files.clone()), Work::Do { .. } | Work::Shell { .. } => None };
+    let files = match &work { Work::Make { files, .. } => Some(files.clone()), Work::Do(_) | Work::Shell { .. } => None };
     let ((says, hears), (shells, shell)) = (channel(), channel());
     let room = Arc::new(Room { word: word.clone(), program, work: Mutex::new(Some(work)), files, keep, xcode, says: Mutex::new(says), shells: Mutex::new(shells) });
     std::thread::spawn(move || l.incoming().flatten().for_each(|c| {
@@ -120,7 +124,7 @@ impl Room {
                 let work = self.work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
                 match work {
                     Some(Work::Make { folders, done, .. }) => reply(&mut c, 200, json!({ "make": { "folders": folders, "done": done } }).to_string().as_bytes()),
-                    Some(Work::Do { job, jit }) => reply(&mut c, 200, json!({ "do": { "job": job, "jit": jit } }).to_string().as_bytes()),
+                    Some(Work::Do(task)) => reply(&mut c, 200, json!({ "do": task() }).to_string().as_bytes()),
                     Some(Work::Shell { term, size }) => reply(&mut c, 200, json!({ "shell": { "term": term, "size": size } }).to_string().as_bytes()),
                     None => reply(&mut c, 410, b"it was given already"),
                 }
@@ -132,6 +136,7 @@ impl Room {
                 }
                 _ => reply(&mut c, 404, b"no such file"),
             },
+            ("GET", RUNNER) => match (self.xcode)(RUNNER) { Ok(from) => stream(&mut c, from), Err(e) => reply(&mut c, 404, e.as_bytes()) },
             ("GET", w) if w.starts_with("xcode/") => match (self.xcode)(&w[6..]) { Ok(from) => stream(&mut c, from), Err(e) => reply(&mut c, 404, e.as_bytes()) },
             // (Asked again and again while the job is there: answered when it is cancelled, or after a while.)
             ("GET", "word") => reply(&mut c, 200, json!({ "cancelled": self.keep.cancelled_within(Duration::from_secs(25)).map(|d| d.as_secs()) }).to_string().as_bytes()),

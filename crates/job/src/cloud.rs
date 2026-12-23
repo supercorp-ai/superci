@@ -28,7 +28,7 @@ use crate::machine::User;
 use crate::net::again;
 use crate::report::Report;
 use crate::take::{self, Begun};
-use crate::worker::Worker;
+use crate::worker::Steps;
 
 /// Where the machine's start script leaves what this is told, and this what its next go needs.
 pub const RUN: &str = if cfg!(windows) { r"C:\ProgramData\SuperCI" } else { "/run/superci" };
@@ -82,7 +82,10 @@ pub(crate) fn arch() -> &'static str { if cfg!(target_arch = "aarch64") { "arm64
 
 /// Takes the job and has its image's file read (see `take::begin`).
 pub(crate) fn begun(order: &Order, report: &Report) -> Result<Result<Begun, String>, String> {
-    take::begin(&order.jit, &me(), order.check.as_deref(), &order.image, &|| false, &mut |f| report.say(&format!("Job {} of {} is taken; its image is {}.", f.name, f.repo, order.image)))
+    let image = if order.image.is_empty() { String::new() } else { format!("; its image is {}", order.image) };
+    let begun = take::begin(&order.jit, &me(), order.check.as_deref(), &order.image, &|| false, &mut |f| report.say(&format!("Job {} of {} is taken{image}.", f.name, f.repo)))?;
+    if let Ok(b) = &begun { report.also(&b.keep) }
+    Ok(begun)
 }
 
 /// The user jobs run as here. In a container that lets no program become another user (Modal's: `sudo` cannot), the one
@@ -101,13 +104,12 @@ fn taken(order: &Order, report: &Report) -> Result<Option<(Begun, Vec<Folder>)>,
         Ok(b) => b,
         Err(why) => { report.say(&why); return Ok(None) }
     };
-    let folders = fits(order, begun.recipe.clone()).and_then(|r| take::folders(&r, &format!("{} {}", order.base, order.build), arch(), &files(), 0));
+    let folders = match begun.recipe.clone() { None => Ok(vec![]), Some(r) => fits(order, r).and_then(|r| take::folders(&r, &format!("{} {}", order.base, order.build), arch(), &files(), 0)) };
     Ok(match folders { Ok(f) => Some((begun, f)), Err(stop) => { report.say(&take::over(&begun.taken, &begun.keep, stop)); None } })
 }
 
 /// The image's file is for a machine like this one.
 pub(crate) fn fits(order: &Order, recipe: Recipe) -> Result<Recipe, Stop> {
-    if recipe.parts.is_empty() { return Err(Stop::new(format!("{} is no image of one's own", order.image))) }
     if recipe.base.name != order.base { return Err(recipe.elsewhere(&order.base, &order.image)) }
     if let Some(day) = recipe.day.as_ref().filter(|d| **d != order.day) {
         let has = if order.day.is_empty() { String::new() } else { format!(": the job's machine has the one of {0}. Write :{0}, or", order.day) };
@@ -158,7 +160,7 @@ pub(crate) fn lines(taken: &Taken, keep: &Keep, order: &Order, folders: &[Folder
     for f in &folders[have..] {
         *place.name.borrow_mut() = f.name.clone();
         let Err(broken) = crate::lines::make(f, 0, &place, &user, Path::new(image::FILE)) else { tidied(); continue };
-        if place.back.load(Relaxed) { report.say(&take::over(taken, keep, Stop { title: "SuperCI".into(), why: format!("AWS took this spot machine back while {} was being made", order.image), file: None })) } else if place.stopped() { report.say(&take::cancelled(taken, keep, &order.image)) } else {
+        if place.back.load(Relaxed) { report.say(&take::over(taken, keep, Stop::machine("SuperCI", format!("AWS took this spot machine back while {} was being made", order.image)))) } else if place.stopped() { report.say(&take::cancelled(taken, keep, &order.image)) } else {
             report.say(&take::over(taken, keep, superci_core::listener::broken(&f.name, &f.file, f.own, broken.at, &broken.why)));
         }
         return false
@@ -175,14 +177,15 @@ fn tidied() {
     }
 }
 
-/// GitHub's worker does the job, as whoever runs this.
-pub(crate) fn does(taken: &Taken, keep: &Keep, runner: &Path, leaving: fn() -> bool) -> Result<(), String> {
+/// The job's worker does it, as whoever runs this. `gitlab`: where GitLab's runner is, for a job of GitLab's.
+pub(crate) fn does(taken: &Taken, keep: &Keep, runner: &Path, leaving: fn() -> bool, gitlab: impl FnOnce() -> Result<PathBuf, String>) -> Result<(), String> {
     struct Boss<'a>(&'a Keep, fn() -> bool);
     impl crate::worker::Boss for Boss<'_> { fn cancelled(&self) -> Option<Instant> { crate::worker::Boss::cancelled(self.0) } fn leaving(&self) -> bool { (self.1)() } }
     let image = Image::read(Path::new(image::FILE));
-    let name = taken.facts().name.replace(['\n', '\r'], " ");
+    let task = taken.task(keep.hand(), crate::keep::now());
+    let name = task.name();
     told(&format!("Running job: {name}"));
-    let ended = user().and_then(|user| Worker::start(&user, runner, &taken.job, &taken.jit, &image.env, &image.setup_info())).map(|w| w.finish(&Boss(keep, leaving)));
+    let ended = user().and_then(|user| Steps::start(&task, &user, runner, &image, gitlab)).map(|w| w.finish(&Boss(keep, leaving)));
     let code = ended.unwrap_or_else(|e| { eprintln!("superci-job: {e}"); -1 });
     told(&format!("Job {name} completed with result: {}", crate::worker::result(code)));
     take::ended(taken, keep, Some(code), "");
@@ -192,12 +195,21 @@ pub(crate) fn does(taken: &Taken, keep: &Keep, runner: &Path, leaving: fn() -> b
 /// All of it in one go: the job taken, its image's lines run on the machine as it is, and the job done.
 pub fn here(order: Order, runner: &Path, leaving: fn() -> bool) -> Result<(), String> {
     let report = Report::new(order.link.as_deref(), &order.image);
+    let gitlab = Fetching::of(&order);
     let Some((begun, folders)) = taken(&order, &report).inspect_err(|e| report.say(e)).inspect(|t| if t.is_none() { report.over() })? else { report.over(); return Ok(()) };
     let made = lines(&begun.taken, &begun.keep, &order, &folders, 0, &report);
     report.over();
     if !made { return Ok(()) }
     told("Listening for Jobs");
-    does(&begun.taken, &begun.keep, runner, leaving)
+    does(&begun.taken, &begun.keep, runner, leaving, || gitlab.put(Path::new(RUN)))
+}
+
+/// GitLab's runner, on its way while the job is taken and its image made; for a job of GitLab's alone.
+pub(crate) struct Fetching(Option<std::thread::JoinHandle<Result<Vec<u8>, String>>>);
+impl Fetching {
+    pub(crate) fn of(order: &Order) -> Fetching { Fetching::when(superci_core::gitlab_job::of_ticket(&order.jit).is_some()) }
+    pub(crate) fn when(gitlab: bool) -> Fetching { Fetching(gitlab.then(crate::gitlab::fetching)) }
+    pub(crate) fn put(self, folder: &Path) -> Result<PathBuf, String> { crate::gitlab::put(&self.0.ok_or("this is no job of GitLab's")?.join().map_err(|_| "GitLab's runner was not fetched".to_string())??, folder) }
 }
 
 #[cfg(target_os = "linux")]
@@ -244,6 +256,12 @@ mod layered {
     pub fn begin(order: Order) -> Result<(), String> {
         let report = Report::new(order.link.as_deref(), &order.image);
         match anew(order, &report) {
+            // (Nothing to start anew for: the machine is as the job wants it.)
+            Ok(true) if !Path::new("/run/nextroot").exists() => {
+                report.now();
+                let e = std::os::unix::process::CommandExt::exec(std::process::Command::new("/bin/bash").arg(Path::new(RUN).join("start.sh")));
+                Err(format!("the machine's start script did not run: {e}"))
+            }
             Ok(true) => {
                 report.say("The machine starts anew in it.");
                 report.now();
@@ -259,8 +277,15 @@ mod layered {
 
     /// Whether the machine is ready to start anew. False: there is no more to do, and GitHub was told so.
     fn anew(order: Order, report: &Report) -> Result<bool, String> {
+        let gitlab = superci_core::gitlab_job::of_ticket(&order.jit).map(|_| Fetching::of(&order));
         let Some((begun, folders)) = taken(&order, report)? else { return Ok(false) };
         let ends = |why: String| { report.say(&take::over(&begun.taken, &begun.keep, Stop::new(why))); Ok(false) };
+        if let Some(Err(e)) = gitlab.map(|g| g.put(Path::new(DISK))) { return ends(e) }
+        if folders.is_empty() {
+            let state = State { order, taken: begun.taken.clone(), folders, have: 0 };
+            begun.keep.flush();
+            return match private(&super::state(), &state) { Ok(()) => Ok(true), Err(e) => ends(e) }
+        }
         let prints: Vec<&str> = folders.iter().map(|f| f.fingerprint.as_str()).collect();
         let facts = begun.taken.facts();
         let asked = json!({ "fingerprints": prints, "name": order.image, "repo": facts.repo, "fork": facts.fork, "private": facts.private });
@@ -295,6 +320,7 @@ mod layered {
         if !making { let _ = std::fs::remove_file(key()); }
         let state = State { order, taken: begun.taken.clone(), folders, have };
         if let Err(e) = private(&super::state(), &state).and_then(|()| root(&layers)).and_then(|()| units(making)) { return ends(format!("The machine could not be started in it: {e}")) }
+        begun.keep.flush();
         // (Amazon's own agent takes six seconds to stop when asked: ended, it starts again with the rest.)
         for u in ["amazon-ssm-agent.service", "snap.amazon-ssm-agent.amazon-ssm-agent.service"] { let _ = run("systemctl", &["kill", "-s", "KILL", u]); }
         Ok(true)
@@ -368,17 +394,19 @@ mod layered {
         let _ = run("systemctl", &["reset-failed"].into_iter().chain(SET_UP).collect::<Vec<_>>());
         if s.have < s.folders.len() {
             let keep = Keep::start(&s.taken, &me());
+            report.also(&keep);
             if let Err(e) = rest(&s, &keep, &report) {
                 if let Some(e) = e { report.say(&take::over(&s.taken, &keep, Stop::new(e))) }
                 report.over();
                 return Err("no job any more".into())
             }
+            keep.flush();
             keep.over();
         }
         // (What a line set to run at a start of the machine is there from the job's first step, also where the image was
         // kept. One that only a line started is not, on neither.)
         if let Some(down) = crate::services::up(&Image::read(Path::new(image::FILE)).starts) { report.say(&down) }
-        report.say(&format!("{} is there.", s.order.image));
+        if !s.folders.is_empty() { report.say(&format!("{} is there.", s.order.image)) }
         report.over();
         // (Its next go is the runner's user.)
         User::find("runner")?.owns(&state()).map_err(|e| e.to_string())
@@ -516,7 +544,7 @@ mod layered {
         crate::services::settled(&DOCKER);
         // (The words GitHub's own listener says: what the machine's start record goes by.)
         told("Listening for Jobs");
-        does(&s.taken, &keep, runner, leaving)
+        does(&s.taken, &keep, runner, leaving, || Ok(Path::new(DISK).join("gitlab-runner")))
     }
 
     /// `mkfs.erofs`, which GitHub's images do not have (see build.rs).

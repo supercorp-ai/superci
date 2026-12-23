@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use crate::keep::Keep;
+
 /// The most of what was written that is told: its end.
 const MOST: usize = 6_000;
 /// How often, at most.
@@ -14,14 +16,14 @@ const EACH: Duration = Duration::from_secs(2);
 struct Told { image: String, line: usize, of: usize, said: String, log: String, over: bool, new: bool, going: bool }
 
 /// What is printed here goes to the machine's own log, and to the control plane at `link`.
-pub struct Report { told: Arc<(Mutex<Told>, Condvar)> }
+pub struct Report { told: Arc<(Mutex<Told>, Condvar)>, log: Mutex<Option<Keep>> }
 
 fn lock(m: &Mutex<Told>) -> std::sync::MutexGuard<'_, Told> { m.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
 
 impl Report {
     pub fn new(link: Option<&str>, image: &str) -> Report {
         let told = Arc::new((Mutex::new(Told { image: image.into(), ..Told::default() }), Condvar::new()));
-        let Some(link) = link.map(str::to_string) else { return Report { told } };
+        let Some(link) = link.map(str::to_string) else { return Report { told, log: Mutex::default() } };
         let own = told.clone();
         std::thread::spawn(move || loop {
             let body = {
@@ -35,8 +37,11 @@ impl Report {
             own.1.notify_all();
             std::thread::sleep(EACH);
         });
-        Report { told }
+        Report { told, log: Mutex::default() }
     }
+
+    /// Also in the job's own log, from now on, where its site shows that before the steps begin.
+    pub fn also(&self, keep: &Keep) { *self.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(keep.clone()); }
 
     fn change(&self, what: impl FnOnce(&mut Told)) { what(&mut lock(&self.told.0)); self.told.1.notify_all(); }
 
@@ -47,6 +52,7 @@ impl Report {
     pub fn output(&self, text: &str) {
         print!("{text}");
         let _ = std::io::Write::flush(&mut std::io::stdout());
+        if let Some(k) = &*self.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner) { k.say(text) }
         self.change(|t| {
             // (Each line with its time, as GitHub writes a log.)
             for l in text.split_inclusive('\n') {

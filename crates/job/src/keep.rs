@@ -1,8 +1,10 @@
 //! A job taken, kept: GitHub is told every minute that it is being done, and heard when it is cancelled, each by a
-//! thread of its own, from when the job is taken until it has ended, whatever is done with it meanwhile.
+//! thread of its own, from when the job is taken until it has ended, whatever is done with it meanwhile. GitLab is told
+//! by what is written in the job's log, and says in its answer when it is cancelled, until GitLab's own runner has it.
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use superci_core::listener::{Alive, Session, Taken};
+use superci_core::gitlab_job;
+use superci_core::listener::{Alive, Held, Session, Taken};
 use superci_core::route::Me;
 
 use crate::net::{done, Net};
@@ -13,8 +15,20 @@ const LOST: Duration = Duration::from_secs(15 * 60);
 /// What a job GitHub no longer has is given to end in.
 const GONE: Duration = Duration::from_secs(60);
 
+/// How often a GitLab job's log is written, and a job with nothing to write said to go on.
+const EACH: Duration = Duration::from_secs(2);
+const ALIVE: Duration = Duration::from_secs(20);
+/// The most that is written there of an image being made.
+const MOST: usize = 4 << 20;
+/// The part of the log that is of the image, which GitLab shows folded.
+const PART: &str = "superci_image";
+
 #[derive(Default)]
-struct Word { cancelled: Option<Instant>, over: bool }
+struct Word { cancelled: Option<Instant>, over: bool, log: Option<Log> }
+
+/// A GitLab job's log, as long as this writes it.
+#[derive(Default)]
+struct Log { new: String, all: usize, said: u64, going: bool, hurry: bool, handed: bool, done: bool }
 
 /// What is known of the job, for all who wait on it.
 #[derive(Clone, Default)]
@@ -23,14 +37,90 @@ pub struct Keep(Arc<(Mutex<Word>, Condvar)>);
 impl Keep {
     pub fn start(taken: &Taken, me: &Me) -> Keep {
         let keep = Keep::default();
-        let (k, t) = (keep.clone(), taken.clone());
-        std::thread::spawn(move || k.renew(&t));
-        let (k, t, me) = (keep.clone(), taken.clone(), me.clone());
-        std::thread::spawn(move || k.hear(&t, me));
+        match taken {
+            Taken::GitHub(taken) => {
+                let (k, t) = (keep.clone(), taken.clone());
+                std::thread::spawn(move || k.renew(&t));
+                let (k, t, me) = (keep.clone(), taken.clone(), me.clone());
+                std::thread::spawn(move || k.hear(&t, me));
+            }
+            Taken::GitLab(taken) => {
+                keep.word().log = Some(Log::default());
+                let (k, t) = (keep.clone(), taken.clone());
+                std::thread::spawn(move || k.write(&t));
+            }
+        }
         keep
     }
 
-    fn renew(&self, taken: &Taken) {
+    /// Writes a GitLab job's log until its runner does, and hears in the answers that the job is cancelled.
+    fn write(&self, taken: &gitlab_job::Held) {
+        let (net, mut last, mut at) = (Net::default(), Instant::now(), 0);
+        loop {
+            let new = self.word().log.as_mut().map(|l| { l.going = true; std::mem::take(&mut l.new) }).unwrap_or_default();
+            let heard = if !new.is_empty() { Some(done(taken.log(&net, &mut at, &new))) } else if last.elapsed() > ALIVE { Some(done(taken.alive(&net))) } else { None };
+            let failed = matches!(heard, Some(Err(_)));
+            match heard {
+                Some(Ok(h)) => {
+                    last = Instant::now();
+                    if h.cancelled || h.gone { self.cancel(GONE) }
+                    if h.gone { self.word().over = true }
+                }
+                Some(Err(e)) => {
+                    eprintln!("superci-job: the job's log at GitLab: {e}");
+                    if let Some(l) = &mut self.word().log { l.new.insert_str(0, &new) }
+                    if last.elapsed() > LOST { self.cancel(GONE); self.word().over = true }
+                }
+                None => {}
+            }
+            let mut w = self.word();
+            let over = w.over;
+            if let Some(l) = &mut w.log {
+                (l.said, l.going) = (at, false);
+                if l.new.is_empty() { l.hurry = false }
+                self.0 .1.notify_all();
+                if over || (l.handed && l.new.is_empty()) { l.done = true; self.0 .1.notify_all(); return }
+            }
+            drop(w);
+            if failed { std::thread::sleep(Duration::from_secs(1)) }
+            self.wait(EACH, |w| w.over || w.log.as_ref().is_some_and(|l| l.handed || l.hurry));
+        }
+    }
+
+    /// Writes in the job's log, where that is shown before its steps begin (GitLab's; GitHub shows none).
+    pub fn say(&self, text: &str) {
+        let mut w = self.word();
+        let Some(l) = w.log.as_mut().filter(|l| !l.handed && l.all < MOST) else { return };
+        l.all += text.len();
+        l.new.push_str(text);
+        if l.all >= MOST { l.new.push_str("\n[…] There is more, which is not shown here.\n") }
+    }
+
+    /// Says that what follows there is of this image.
+    pub fn opens(&self, image: &str) { self.say(&format!("section_start:{}:{PART}[collapsed=true]\r\x1b[0K\x1b[36;1mThe image {image}\x1b[0;m\n", now())) }
+
+    /// Waits until all that was said is in the job's log.
+    pub fn flush(&self) {
+        if let Some(l) = &mut self.word().log { l.hurry = true }
+        self.0 .1.notify_all();
+        self.wait(Duration::from_secs(20), |w| w.over || w.log.as_ref().is_none_or(|l| l.done || (l.new.is_empty() && !l.going)));
+    }
+
+    /// Nothing more is written here: how much there is in the job's log, once all of it is there. (It always is some, so
+    /// that GitLab says how much, whoever wrote before this.)
+    pub fn hand(&self) -> u64 {
+        {
+            let mut w = self.word();
+            let Some(l) = &mut w.log else { return 0 };
+            if !l.handed { l.new.push_str(&format!("section_end:{}:{PART}\r\x1b[0K", now())) }
+            l.handed = true;
+        }
+        self.0 .1.notify_all();
+        self.wait(Duration::from_secs(30), |w| w.log.as_ref().is_none_or(|l| l.done));
+        self.word().log.as_ref().map_or(0, |l| l.said)
+    }
+
+    fn renew(&self, taken: &Held) {
         let (net, mut last) = (Net::default(), Instant::now());
         loop {
             let wait = match done(taken.renew(&net)) {
@@ -42,12 +132,11 @@ impl Keep {
         }
     }
 
-    fn hear(&self, taken: &Taken, me: Me) {
+    fn hear(&self, taken: &Held, me: Me) {
         let net = Net::default();
         let Ok(mut session) = Session::of(taken, me) else { return };
         while !self.wait(Duration::ZERO, |w| w.over) {
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-            match done(session.cancelled(&net, now)) {
+            match done(session.cancelled(&net, now())) {
                 Ok(Some(seconds)) => { self.cancel(Duration::from_secs(seconds)); return }
                 Ok(None) => {}
                 Err(e) => { eprintln!("superci-job: {e}"); if self.wait(Duration::from_secs(5), |w| w.over) { return } }
@@ -72,6 +161,9 @@ impl Keep {
     /// The job has ended: nothing more is told or heard.
     pub fn over(&self) { self.word().over = true; self.0 .1.notify_all() }
 }
+
+/// Seconds since 1970.
+pub fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 
 impl Boss for Keep {
     fn cancelled(&self) -> Option<Instant> { self.word().cancelled }

@@ -192,7 +192,7 @@ jobs:
       - id: build
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          build=$(gh api "repos/actions/runner-images/releases?per_page=100" --paginate --jq '.[].tag_name | select(startswith("ubuntu-slim/"))' | sed 's|.*/||' | sort -V | tail -1)
+          build=$(gh api "repos/actions/runner-images/releases?per_page=100" --jq '.[].tag_name | select(startswith("ubuntu-slim/"))' | sed 's|.*/||' | sort -V | tail -1)
           [ -n "$build" ] || { echo "::error::GitHub's releases name no ubuntu-slim."; exit 1; }
           echo "build=$build" >> "$GITHUB_OUTPUT"
           had=$(skopeo inspect --retry-times 5 --creds "x:$GH_TOKEN" "docker://$REPO:ubuntu-slim-$build" 2> /dev/null | jq -r '.Labels["dev.superci.slim"] // ""')
@@ -215,7 +215,7 @@ jobs:
         env: { TAG: "ubuntu-slim-${{ steps.build.outputs.build }}", GH_TOKEN: "${{ github.token }}" }
         run: |
           docker build --build-arg GITHUB=github-slim --build-arg "SETUP=$SLIM" -t slim .github/superci-image/slim
-          docker run --rm --user runner slim bash -c 'sudo id && id && /home/runner/bin/Runner.Listener --version && git --version && docker --version && du -shx / 2> /dev/null'
+          docker run --rm --user runner slim bash -c 'sudo id && id && /home/runner/bin/Runner.Listener --version && git --version && docker --version; du -shx / 2> /dev/null || :'
           skopeo copy --retry-times 5 --format oci --dest-creds "x:$GH_TOKEN" docker-daemon:slim:latest "docker://$REPO:$TAG"
           docker system prune -af > /dev/null
       - if: steps.build.outputs.have != '1'

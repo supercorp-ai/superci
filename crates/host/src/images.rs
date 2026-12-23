@@ -152,7 +152,7 @@ pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
     let (began, most) = (Instant::now(), Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60));
     let say = |title: &str, state: &str, p: &Progress| write(&dir.join("image.json"), &json!({ "title": title, "state": state, "image": word, "progress": p }));
     let begun = take::begin(text("jit"), &me, Some(text("check")), word, &|| began.elapsed() > most, &mut |facts| {
-        println!("Job {} of {} is taken; its image is {word}.", facts.name, facts.repo);
+        println!("Job {} of {} is taken{}.", facts.name, facts.repo, if word.is_empty() { String::new() } else { format!("; its image is {word}") });
         say(&facts.name, "reading", &Progress::default());
     })?;
     let take::Begun { taken, keep, recipe } = match begun { Ok(b) => b, Err(why) => return Ok(Err(why)) };
@@ -167,7 +167,16 @@ pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
         most_gb: job["own"]["most_gb"].as_u64().unwrap_or(MOST_GB), places: job["own"]["places"].as_u64().unwrap_or(1) as u32, job: dir.file_name().unwrap_or_default().to_string_lossy().into_owned(),
     };
     let mut last = Progress::default();
-    let found = here.recipe(recipe, word).and_then(|recipe| here.made(&recipe, &mut |p, _| { say("making", p); last = p.clone() }, &|| keep.cancelled_within(Duration::from_millis(500)).is_some()));
+    // (A GitLab job whose tag names no image, or a system alone: the computer's own disk for that.)
+    let plain = recipe.as_ref().map(|r| r.base.system()).filter(|_| !macos);
+    let found = match recipe.filter(|_| plain.as_ref().is_none_or(|p| p != word)) {
+        None => here.base(plain.as_deref()).map(Some),
+        Some(recipe) => here.recipe(recipe, word).and_then(|recipe| here.made(&recipe, &mut |p, _| {
+            say("making", p);
+            if p.line > last.line || p.image != last.image { keep.say(&if p.of > 0 { format!("{} {}/{}  {}\n", p.image, p.line, p.of, p.said) } else { format!("{} is being made first\n", p.image) }) }
+            last = p.clone();
+        }, &|| keep.cancelled_within(Duration::from_millis(500)).is_some())),
+    };
     let (image, held) = match found {
         Ok(Some(there)) => there,
         // (It goes on being made, for the next.)
@@ -176,7 +185,7 @@ pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
     };
     let said = last;
     say("running", &said);
-    println!("{word} is there.");
+    if !word.is_empty() { println!("{word} is there."); keep.say(&format!("{word} is there.\n")) }
     Ok(Ok(Ready { taken, keep, image, _held: held, code: Default::default(), why: Default::default() }))
 }
 
@@ -197,6 +206,14 @@ pub struct Here<'a> {
 }
 
 impl Here<'_> {
+    /// The disk of one of the systems here as it is, or of the newest, and a hold on it.
+    fn base(&self, system: Option<&str>) -> Result<(PathBuf, std::fs::File), superci_core::listener::Stop> {
+        let name = system.map(str::to_string).or_else(|| self.bases.keys().max().cloned()).unwrap_or_default();
+        let at = self.bases.get(&name).and_then(Value::as_str).map(PathBuf::from).filter(|p| p.exists()).ok_or_else(|| superci_core::listener::Stop::machine("The job's machine", format!("this computer has no {}", if name.is_empty() { "system for it" } else { &name })))?;
+        let held = std::fs::File::open(if at.is_dir() { at.join("ready") } else { at.clone() }).map_err(|e| failed(e.to_string()))?;
+        Ok((at, held))
+    }
+
     /// What the image is made of here: SuperCI's own part put in, with the Xcode this Mac has for it. Why it cannot be
     /// made on this computer, if so.
     pub fn recipe(&self, recipe: superci_core::listener::Recipe, word: &str) -> Result<superci_core::listener::Recipe, superci_core::listener::Stop> {
@@ -308,8 +325,14 @@ impl Ready {
     /// What the job's VM asks for, served: the job, for GitHub's worker there. Where it is served on this computer, and
     /// its word.
     pub fn serve(&self, job: &Value) -> Result<(std::net::SocketAddr, String), String> {
-        let jit = job["own"]["jit"].as_str().unwrap_or_default().to_string();
-        let served = superci_job::serve::serve(Work::Do { job: self.taken.job.clone(), jit }, self.keep.clone(), Box::new(|_| Err("only where an image is made".into())), program(job["os"] == "macos")).step().map_err(|e| e.to_string())?;
+        // (GitLab's runner has the job from the moment it is asked for: its log is its own then.)
+        let (taken, keep) = (self.taken.clone(), self.keep.clone());
+        let task = move || taken.task(keep.hand(), superci_job::keep::now());
+        let macos = job["os"] == "macos";
+        let (os, arch) = (if macos { "macos" } else { "linux" }, if job["x64"] == true { "x64" } else { crate::arch() });
+        let tools = PathBuf::from(job["own"]["folder"].as_str().unwrap_or_default()).join("tools");
+        let runner = move |what: &str| if what == superci_job::serve::RUNNER { gitlab_runner(&tools, os, arch) } else { Err("only where an image is made".into()) };
+        let served = superci_job::serve::serve(Work::Do(Box::new(task)), self.keep.clone(), Box::new(runner), program(macos)).step().map_err(|e| e.to_string())?;
         let (code, why) = (self.code.clone(), self.why.clone());
         std::thread::spawn(move || for (said, answer) in served.hears.iter() {
             match said {
@@ -322,7 +345,7 @@ impl Ready {
         Ok((served.at, served.word))
     }
 
-    /// The job's VM has ended: where GitHub's worker did not end the job itself, GitHub is told that it failed, and why.
+    /// The job's VM has ended: where its worker did not end the job itself, its site is told that it failed, and why.
     pub fn done(&self, ended: Result<String, String>) -> Result<String, String> {
         // (What the VM said last is heard before this: it goes off only once it was answered.)
         let code = *self.code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -332,6 +355,20 @@ impl Ready {
         superci_job::take::ended(&self.taken, &self.keep, code, &match &ended { Ok(how) => format!("The job's machine went off before the job was done ({how}){last}"), Err(e) => format!("The job's machine did not start: {e}") });
         ended
     }
+}
+
+/// GitLab's runner for a job's VM: fetched once for each version and system, and kept here.
+fn gitlab_runner(tools: &Path, os: &str, arch: &str) -> Result<Box<dyn std::io::Read + Send>, String> {
+    let (name, said) = (format!("gitlab-runner-{os}-{arch}-"), |e: std::io::Error| e.to_string());
+    let at = tools.join(format!("{name}{}", superci_core::gitlab_job::RUNNER));
+    if let Ok(f) = std::fs::File::open(&at) { return Ok(Box::new(f)) }
+    let what = superci_job::gitlab::fetched(os, arch)?;
+    std::fs::create_dir_all(tools).step().map_err(said)?;
+    let part = tools.join(format!("{name}{}.part", std::process::id()));
+    std::fs::write(&part, &what).and_then(|()| std::fs::rename(&part, &at)).step().map_err(said)?;
+    // (The version before it goes.)
+    for e in std::fs::read_dir(tools).into_iter().flatten().flatten().filter(|e| e.path() != at && e.file_name().to_string_lossy().starts_with(&name) && !e.file_name().to_string_lossy().ends_with(".part")) { let _ = std::fs::remove_file(e.path()); }
+    Ok(Box::new(std::io::Cursor::new(what)))
 }
 
 /// What becomes of a job's image here, for the computer's own app: its name, whether it is read, made or there
@@ -871,7 +908,7 @@ mod tests {
     /// The script of a VM a Mac's image is made in ends by shutting it down, whatever became of its lines.
     #[test]
     fn a_macs_script_signs_runner_in_on_the_base_alone() {
-        let (first, more) = (mac_script("http://x/w", Some("aB3")), mac_script("http://x/w", None));
+        let (first, more) = (mac_script("http://x/w", Some("aB3"), false), mac_script("http://x/w", None, false));
         assert!(first.contains(r"printf '\034\313\141\043\322\274\335\352\243\271\037\175' > /etc/kcpassword") && !more.contains("kcpassword"), "{first}");
         for s in [first, more] {
             assert!(s.contains("/opt/superci/superci-job vm http://x/w\n") && s.ends_with("sync\nshutdown -h now\n"), "{s}");

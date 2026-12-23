@@ -1,4 +1,4 @@
-//! A job that runs in an image of its own, taken in place of GitHub's runner. GitHub's runner is two programs: its
+//! A job that runs in an image of its own, taken in place of its site's own runner (GitLab's: see `gitlab_job`). GitHub's runner is two programs: its
 //! *listener* takes the job, says every minute that it lives and passes a cancel on; its *worker* does the job. For
 //! such a job SuperCI is the listener, as the image is only known once the job is (its commit, its own sign-in), and
 //! GitHub's worker is started when the machine has it. How a job is taken is in `route` (a route job is taken the same
@@ -9,13 +9,49 @@ use serde_json::{json, Value};
 
 use crate::dockerfile::{self, Base, File};
 use crate::git::{self, Entry, Repo, Trouble};
+use crate::gitlab_job;
 use crate::io::{Http, Result};
 use crate::job_image::{Named, Ready, Shared};
 use crate::route::{self, Heard, JobRequest, Me};
 
 /// A job taken: all that is needed to go on with it, here or on another machine.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Taken {
+pub enum Taken { GitHub(Box<Held>), GitLab(Box<gitlab_job::Held>) }
+
+/// A job as whatever does its steps is given it: GitHub's worker, or GitLab's runner.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Task {
+    /// Its message, and its runner's configuration.
+    #[serde(rename = "github")] GitHub { job: Value, jit: String },
+    /// Where GitLab is, the job, and how much is in its log already.
+    #[serde(rename = "gitlab")] GitLab { url: String, job: Value, said: u64 },
+}
+
+impl Task {
+    /// Its name as its site shows it, on one line.
+    pub fn name(&self) -> String { match self { Task::GitHub { job, .. } => &job["jobDisplayName"], Task::GitLab { job, .. } => &job["job_info"]["name"] }.as_str().unwrap_or_default().replace(['\n', '\r'], " ") }
+}
+
+impl Taken {
+    pub fn facts(&self) -> Facts { match self { Taken::GitHub(t) => t.facts(), Taken::GitLab(t) => t.facts() } }
+    /// Where it is from, by its name.
+    pub fn site(&self) -> &'static str { match self { Taken::GitHub(_) => "GitHub", Taken::GitLab(_) => "GitLab" } }
+    /// `said`: how much is in its log already; `now_secs`: a job has only so long, its image's making counted.
+    pub fn task(&self, said: u64, now_secs: u64) -> Task {
+        match self { Taken::GitHub(t) => Task::GitHub { job: t.job.clone(), jit: t.jit.clone() }, Taken::GitLab(t) => Task::GitLab { url: t.url.clone(), job: t.left(now_secs), said } }
+    }
+    /// (GitLab's control plane judges a job by GitLab's own record of it, as soon as it runs.)
+    pub async fn refused(&self, http: &dyn Http, link: &str) -> Option<String> { match self { Taken::GitHub(t) => t.refused(http, link).await, Taken::GitLab(_) => None } }
+    /// Ends the job as cancelled, before its steps.
+    pub async fn cancel(&self, http: &dyn Http) -> Result<()> { match self { Taken::GitHub(t) => t.cancel(http).await, Taken::GitLab(t) => t.cancel(http).await } }
+    /// Ends the job before its steps: failed, for this reason.
+    pub async fn stop(&self, http: &dyn Http, stop: &Stop) -> Result<()> { match self { Taken::GitHub(t) => t.stop(http, stop).await, Taken::GitLab(t) => t.stop(http, stop).await } }
+}
+
+/// A job of GitHub's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Held {
     /// The runner's just-in-time configuration (its key: for another token when this one runs out).
     pub jit: String,
     pub broker: String,
@@ -50,17 +86,17 @@ impl Session {
     }
 
     /// The session of a job taken, on another machine or after a restart.
-    pub fn of(taken: &Taken, me: Me) -> Result<Session> {
+    pub fn of(taken: &Held, me: Me) -> Result<Session> {
         Ok(Session { jit: route::decode(&taken.jit)?, encoded: taken.jit.clone(), me, broker: taken.broker.clone(), token: taken.token.clone(), id: taken.session.clone() })
     }
 
     /// The job GitHub has for this runner, once it has one (none yet: it waited, ask again).
-    pub async fn take(&mut self, http: &dyn Http) -> Result<Option<Taken>> {
+    pub async fn take(&mut self, http: &dyn Http) -> Result<Option<Held>> {
         let Some(request) = route::message(http, &mut self.broker, &self.token, &self.id, &self.me).await? else { return Ok(None) };
         // (Not every broker wants to be told; the job is taken either way.)
         let _ = route::acknowledge(http, &self.broker, &self.token, &self.id, &self.me, &request).await;
         let job = route::acquire(http, &self.token, &self.me, &request).await?;
-        Ok(Some(Taken { jit: self.encoded.clone(), broker: self.broker.clone(), token: self.token.clone(), session: self.id.clone(), request, job }))
+        Ok(Some(Held { jit: self.encoded.clone(), broker: self.broker.clone(), token: self.token.clone(), session: self.id.clone(), request, job }))
     }
 
     /// Waits for what GitHub says while the job is here: the seconds the job has to end, when it is cancelled.
@@ -96,7 +132,7 @@ pub struct Facts {
     pub token: String,
 }
 
-impl Taken {
+impl Held {
     pub fn facts(&self) -> Facts {
         let github = route::plain(&self.job["contextData"]["github"]);
         let variable = |k: &str| self.job["variables"][k]["value"].as_str().unwrap_or_default().to_string();
@@ -187,10 +223,14 @@ pub struct Stop {
     pub why: String,
     /// The file in the job's own repository, and its line.
     pub file: Option<(String, usize)>,
+    /// It is its machine's doing, not the job's: another try may go well.
+    #[serde(default)] pub machine: bool,
 }
 
 impl Stop {
-    pub fn new(why: impl Into<String>) -> Stop { Stop { title: "The job's image".into(), why: why.into(), file: None } }
+    pub fn new(why: impl Into<String>) -> Stop { Stop { title: "The job's image".into(), why: why.into(), file: None, machine: false } }
+    /// The machine's own trouble, by who says it.
+    pub fn machine(title: &str, why: impl Into<String>) -> Stop { Stop { title: title.into(), why: why.into(), file: None, machine: true } }
 }
 
 /// A folder of a repository at a commit: where an image's file is.
@@ -242,8 +282,9 @@ impl Part {
 
 /// An error of a line of an image's file: on that line, where GitHub shows it (`own`: a file of the job's repository).
 pub fn broken(name: &str, file: &str, own: bool, at: usize, why: &str) -> Stop {
-    if own { return Stop { title: format!("The image {name}"), why: why.into(), file: Some((file.into(), at)) } }
-    Stop { title: format!("The image {name}"), why: format!("{file} line {at}: {why}"), file: None }
+    let title = format!("The image {name}");
+    if own { return Stop { title, file: Some((file.into(), at)), ..Stop::new(why) } }
+    Stop { title, ..Stop::new(format!("{file} line {at}: {why}")) }
 }
 
 /// What an image is made of: one of SuperCI's own, then folders on it, the lowest first.
@@ -281,7 +322,7 @@ pub trait Source {
 }
 
 /// A job's image, as its label names it, read with the job's own sign-in.
-struct Github<'a> { http: &'a dyn Http, taken: &'a Taken, facts: Facts }
+struct Github<'a> { http: &'a dyn Http, taken: &'a Held, facts: Facts }
 
 #[async_trait::async_trait(?Send)]
 impl Source for Github<'_> {
@@ -295,7 +336,9 @@ impl Source for Github<'_> {
 
 /// Reads what a job's image is made of. The label's own word (`image=ios`) is a folder of the job's repository;
 /// what it is made on is a folder beside it, another repository's, or one of SuperCI's.
-pub async fn recipe(http: &dyn Http, taken: &Taken, image: &Named) -> std::result::Result<Recipe, Stop> { read(&Github { http, taken, facts: taken.facts() }, image).await }
+pub async fn recipe(http: &dyn Http, taken: &Taken, image: &Named) -> std::result::Result<Recipe, Stop> {
+    match taken { Taken::GitHub(t) => read(&Github { http, taken: t, facts: t.facts() }, image).await, Taken::GitLab(t) => read(&gitlab_job::Gitlab { http, facts: t.facts() }, image).await }
+}
 
 /// Reads what an image is made of, from the folder that is named down to one of SuperCI's.
 pub async fn read(from_: &dyn Source, image: &Named) -> std::result::Result<Recipe, Stop> {
@@ -342,6 +385,7 @@ pub async fn part(http: &dyn Http, f: &Folder) -> std::result::Result<Part, Stop
     let place = if f.own { f.path.clone() } else if f.path.is_empty() { f.name.clone() } else { format!("{} in {}", f.path, f.repo.url.splitn(4, '/').nth(3).unwrap_or(&f.repo.url)) };
     let trouble = |t: Trouble| Stop::new(match t {
         // (The commit is there, as the job is of it: what may be missing is the right to read it.)
+        Trouble::NotReadable(_) if f.own && f.repo.auth.as_ref().is_some_and(|a| a.0 == gitlab_job::USER) => format!("{place} cannot be read: whoever started this pipeline may not read the project's code"),
         Trouble::NotReadable(_) if f.own => format!("{place} cannot be read: this job's sign-in may not read its own repository. Give the job `permissions: contents: read`"),
         t => format!("{place} cannot be read: {t}"),
     });
@@ -379,9 +423,9 @@ mod tests {
     fn context(v: &Value) -> Value {
         match v { Value::Object(m) => json!({ "t": 2, "d": m.iter().map(|(k, v)| json!({ "k": k, "v": context(v) })).collect::<Vec<_>>() }), Value::Bool(b) => json!({ "t": 3, "b": b }), Value::Number(n) => json!({ "t": 4, "n": n.as_f64() }), v => v.clone() }
     }
-    fn taken(event: Value) -> Taken {
+    fn taken(event: Value) -> Held {
         let sha = "a".repeat(40);
-        Taken { jit: String::new(), broker: "https://broker.example/".into(), token: "t".into(), session: "s".into(),
+        Held { jit: String::new(), broker: "https://broker.example/".into(), token: "t".into(), session: "s".into(),
             request: JobRequest { runner_request_id: "r".into(), run_service_url: "https://run.example/j/".into(), billing_owner_id: None },
             job: json!({ "jobId": "job-1", "jobDisplayName": "test (1)", "plan": { "planId": "plan-1" },
                 "variables": { "system.github.token": { "value": "ghs_job", "isSecret": true }, "system.github.job": { "value": "test" }, "system.github.launch_endpoint": { "value": "https://launch.example" } },
@@ -405,13 +449,13 @@ mod tests {
         assert_eq!(at(404, json!({})), Alive::Gone);
         assert_eq!(at(500, json!("down")), Alive::Unknown("500 \"down\"".into()));
         assert_eq!(run(taken(json!({})).renew(&site(&[]))), Alive::Unknown("no answer for https://run.example/j/renewjob".into()));
-        assert_eq!(run(Taken { job: json!({}), ..taken(json!({})) }.renew(&site(&[]))), Alive::Unknown("the job says no address".into()));
+        assert_eq!(run(Held { job: json!({}), ..taken(json!({})) }.renew(&site(&[]))), Alive::Unknown("the job says no address".into()));
     }
 
     #[test]
     fn a_job_is_ended_on_its_image_s_line() {
         let http = site(&[("/completejob", 200, json!({}))]);
-        run(taken(json!({})).stop(&http, &Stop { title: "The image ios".into(), why: "no formula".into(), file: Some((".github/images/ios/Dockerfile".into(), 2)) })).unwrap();
+        run(taken(json!({})).stop(&http, &Stop { machine: false, title: "The image ios".into(), why: "no formula".into(), file: Some((".github/images/ios/Dockerfile".into(), 2)) })).unwrap();
         let said: Value = serde_json::from_str(&http.asked.borrow()[0].1).unwrap();
         assert_eq!((&said["conclusion"], &said["annotations"][0]), (&json!("failed"), &json!({ "level": "failure", "title": "The image ios", "message": "no formula", "path": ".github/images/ios/Dockerfile", "startLine": 2, "endLine": 2 })));
         assert!(run(taken(json!({})).stop(&site(&[("/completejob", 500, json!("down"))]), &Stop::new("x"))).unwrap_err().contains("did not end the job: 500"));
@@ -450,7 +494,7 @@ mod tests {
 
     #[test]
     fn one_of_superci_s_own_needs_nothing_read_and_a_folder_that_cannot_be_read_says_why() {
-        let t = taken(json!({}));
+        let t = Taken::GitHub(Box::new(taken(json!({}))));
         let http = site(&[]);
         assert_eq!(run(recipe(&http, &t, &named("xcode-26.3").unwrap())).unwrap().parts, vec![]);
         assert!(http.asked.borrow().is_empty());

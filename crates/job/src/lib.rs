@@ -8,10 +8,11 @@
 //!
 //! On a person's own computer superci-host does the first in the job's own process, has the lines run in a VM that no
 //! job runs in, and hands the taken job to a VM started from what they made. In a cloud all of it is on the job's one
-//! machine.
+//! machine. A job of GitLab's goes the same way, GitLab's own runner in the worker's place (`gitlab`).
 pub mod cloud;
 pub mod container;
 pub mod copy;
+pub mod gitlab;
 pub mod hand;
 pub mod image;
 pub mod keep;

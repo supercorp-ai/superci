@@ -26,6 +26,8 @@ pub struct Spec {
     /// control plane was given a registry's address for. Known once its name was looked up there
     /// (`plane::Config::machine_for`), and kept nowhere.
     #[serde(skip)] pub folder: bool,
+    /// The job is GitLab's (see `on_machine`). Not of the label: said where the job is placed.
+    #[serde(skip)] pub gitlab: bool,
     /// The Ubuntu an image of one's own is made on, by GitHub's name for it (`os=ubuntu-24.04/image=api`).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub base: Option<String>,
     /// One GPU: by name (one of `GPUS`), or "any" (each place's least costly).
@@ -280,7 +282,7 @@ impl Spec {
     /// This, with unset parts taken from `default`.
     pub fn or(&self, default: &Spec) -> Spec {
         Spec {
-            folder: false,
+            folder: false, gitlab: self.gitlab,
             // CPU asked for without memory: memory follows the CPU (4 GB each), not the default's.
             cpu: self.cpu.or(default.cpu), ram_gb: self.ram_gb.or(if self.cpu.is_some() { None } else { default.ram_gb }), disk_gb: self.disk_gb.or(default.disk_gb),
             // A label that names another kind of machine (Windows, a GPU, arm64) does not take the default's
@@ -322,6 +324,13 @@ impl Spec {
     pub fn machine_image(&self) -> Option<&str> { self.image.as_deref().map(|i| ubuntu_named(i).unwrap_or(i)).or_else(|| self.base.as_deref().and_then(ubuntu_named)) }
     /// The image of SuperCI's it asks for by one of its names (`macos-26`, `ubuntu-24.04`; not `ubuntu24`, a machine's).
     pub fn ready_image(&self) -> Option<crate::job_image::Ready> { self.image.as_deref().and_then(crate::job_image::ready) }
+    /// Whether it is a GitLab job whose steps run on the machine itself, not in Docker there: its tag names an image by
+    /// one of the names a job on GitHub's runners would (not `ubuntu24`, a machine whose jobs' steps are in Docker), or
+    /// it runs on macOS or Windows, which have no Docker for it.
+    pub fn on_machine(&self) -> bool { self.gitlab && (self.folder || self.os() != "linux" || self.ready_image().is_some()) }
+    /// The image of a job that SuperCI's own program takes on its machine, before the code host's runner does it: a
+    /// repository's folder, or whatever a GitLab job on the machine itself names (`""`: nothing).
+    pub fn taken_image(&self) -> Option<&str> { self.own_image().filter(|_| self.folder).or_else(|| self.on_machine().then(|| self.image.as_deref().unwrap_or_default())) }
     /// Memory: as asked, else 4 GB per CPU.
     pub fn ram(&self) -> Option<u32> { self.ram_gb.or(self.cpu.map(|c| c * 4)) }
 
@@ -403,6 +412,8 @@ impl Capacity {
         if disk > self.max_disk_gb { return Err(format!("at most {} GB disk", self.max_disk_gb)) }
         if !self.arch.iter().any(|a| a == s.arch()) { return Err(format!("{} only", self.arch.join(", "))) }
         if !self.os.iter().any(|o| o == s.os()) { return Err(format!("{} only", self.os.iter().map(|o| os_name(o)).collect::<Vec<_>>().join(", "))) }
+        // (Where SuperCI's program takes a job, images are made too: a computer with an older one has neither.)
+        if s.on_machine() && !self.folders.iter().any(|f| f.starts_with(if s.os() == "linux" { "ubuntu" } else { s.os() })) { return Err("no GitLab jobs outside Docker (a computer with the newest superci-host does)".into()) }
         if let Some(i) = s.own_image().filter(|_| s.folder) {
             // (Its label says what it is made on, or its system alone; its file has the last word, where the job runs.)
             // (GitHub's small Ubuntu only by its name: a label without one means the whole machine.)

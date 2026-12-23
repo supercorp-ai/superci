@@ -7,6 +7,9 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use superci_core::listener::Task;
+
+use crate::image::Image;
 use crate::machine::User;
 
 const JOB: i32 = 1;
@@ -14,11 +17,35 @@ const CANCEL: i32 = 2;
 const MACHINE_ENDS: i32 = 4;
 
 /// What the worker ends with when it did the job, whatever came of that (succeeded, with issues, failed, cancelled,
-/// skipped, abandoned); anything else: it broke down, and nobody told GitHub.
+/// skipped, abandoned); anything else: it broke down, and nobody told GitHub. (GitLab's runner's end is said in the same.)
 pub const DID: std::ops::RangeInclusive<i32> = 100..=105;
 
 /// The same in GitHub's words.
 pub fn result(code: i32) -> &'static str { match code { 100 => "Succeeded", 101 => "SucceededWithIssues", 102 => "Failed", 103 => "Canceled", 104 => "Skipped", 105 => "Abandoned", _ => "Failed" } }
+
+/// Whoever does a job's steps, at work.
+pub enum Steps { GitHub(Worker), GitLab(crate::gitlab::Worker) }
+
+impl Steps {
+    /// `runner`: the folder of GitHub's runner; `gitlab`: where GitLab's is, asked only for a job of GitLab's.
+    pub fn start(task: &Task, user: &User, runner: &Path, image: &Image, gitlab: impl FnOnce() -> Result<std::path::PathBuf, String>) -> Result<Steps, String> {
+        match task {
+            Task::GitHub { job, jit } => Worker::start(user, runner, job, jit, &image.env, &image.setup_info()).map(Steps::GitHub),
+            Task::GitLab { url, job, said } => crate::gitlab::Worker::start(user, runner, &gitlab()?, url, job.clone(), *said, &image.env).map(Steps::GitLab),
+        }
+    }
+
+    pub fn finish(self, boss: &dyn Boss) -> i32 { match self { Steps::GitHub(w) => w.finish(boss), Steps::GitLab(w) => w.finish(boss) } }
+}
+
+/// What a job's steps find in their environment: this program's own, what the user it goes on as finds, and what its
+/// image sets.
+pub fn environment(user: &User, more: &[(String, String)]) -> BTreeMap<String, String> {
+    let mut env: BTreeMap<String, String> = std::env::vars().collect();
+    // (Where this program is root: what the user it goes on as finds.)
+    if user.ids.is_some() { env.extend(crate::machine::environment(user)); }
+    crate::machine::with(env, more)
+}
 
 pub struct Worker { child: std::process::Child, to: std::io::PipeWriter, _from: std::io::PipeReader }
 
@@ -52,11 +79,8 @@ impl Worker {
             let _ = std::fs::remove_file(&p);
             let _ = std::fs::write(&p, Value::from(all).to_string()).and_then(|()| user.owns(&p));
         }
-        let mut env: BTreeMap<String, String> = std::env::vars().collect();
-        // (Where this program is root: what the user it goes on as finds.)
-        if user.ids.is_some() { env.extend(crate::machine::environment(user)); }
         let text = std::fs::read_to_string(runner.join(".env")).unwrap_or_default();
-        env = crate::machine::with(env, &settings(&text).map(|(k, v)| (k.into(), v.into())).collect::<Vec<_>>());
+        let mut env = crate::machine::with(environment(user, &[]), &settings(&text).map(|(k, v)| (k.into(), v.into())).collect::<Vec<_>>());
         env = crate::machine::with(env, more);
         let program = runner.join("bin").join(if cfg!(windows) { "Runner.Worker.exe" } else { "Runner.Worker" });
         let ((its_in, to), (from, its_out)) = (std::io::pipe().map_err(|e| e.to_string())?, std::io::pipe().map_err(|e| e.to_string())?);

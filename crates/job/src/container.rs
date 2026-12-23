@@ -53,14 +53,17 @@ fn goes(order: &Order, runner: &Path, leaving: fn() -> bool, report: &Report) ->
         let mut keep = None;
         let h = hand::take(link, &mut |h| { report.goes_on(&h.said); keep = Some(Keep::start(&h.taken, &me)) })?;
         let keep = keep.ok_or("no job was handed over")?;
-        let recipe = superci_core::job_image::named(&order.image).map_err(Stop::new).and_then(|n| take::recipe(&h.taken, &n));
+        let recipe = superci_core::job_image::named(&order.image).map_err(Stop::new).and_then(|n| take::recipe(&h.taken, &n)).map(Some);
+        report.also(&keep);
         (h.taken, keep, recipe)
     } else {
         match cloud::begun(order, report)? { Ok(b) => (b.taken, b.keep, Ok(b.recipe)), Err(why) => { report.say(&why); return Ok(()) } }
     };
     let ends = |stop: Stop| { report.say(&take::over(&taken, &keep, stop)); Ok(()) };
     if let Some(why) = &order.why { return ends(Stop::new(why.clone())) }
-    let recipe = match recipe.and_then(|r| cloud::fits(order, r)) { Ok(r) => r, Err(stop) => return ends(stop) };
+    let recipe = match recipe.and_then(|r| r.map(|r| cloud::fits(order, r)).transpose()) { Ok(r) => r, Err(stop) => return ends(stop) };
+    // (One of SuperCI's as it is, or none.)
+    let Some(recipe) = recipe.filter(|r| !r.parts.is_empty()) else { return does(&taken, &keep, runner, leaving, report) };
     let base = format!("{} {}", order.base, order.build);
     let prints = recipe.fingerprints(&base, cloud::arch());
     let has = has(&Image::read(Path::new(image::FILE)), &prints);
@@ -92,9 +95,15 @@ fn goes(order: &Order, runner: &Path, leaving: fn() -> bool, report: &Report) ->
     if keep.cancelled_within(Duration::ZERO).is_some() { report.say(&take::cancelled(&taken, &keep, &order.image)); return Ok(()) }
     // (After the disk is kept: a database's files are kept as it was installed, not as it runs.)
     if let Some(down) = crate::services::up(&Image::read(Path::new(image::FILE)).starts) { report.say(&down) }
+    does(&taken, &keep, runner, leaving, report)
+}
+
+fn does(taken: &Taken, keep: &Keep, runner: &Path, leaving: fn() -> bool, report: &Report) -> Result<(), String> {
     report.over();
     println!("{}: Listening for Jobs", crate::time::now());
-    cloud::does(&taken, &keep, runner, leaving)
+    // (Fetched only now: before, it would be on the disk that is kept.)
+    let gitlab = cloud::Fetching::when(matches!(taken, Taken::GitLab(_)));
+    cloud::does(taken, keep, runner, leaving, || gitlab.put(Path::new("/opt/superci")))
 }
 
 /// Has this container's disk kept, before anything of the job's is on it. Not kept, the next job makes the image again.

@@ -7602,6 +7602,79 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     assert!(!store.0.borrow().keys().any(|k| k.starts_with("snap:")));
 }
 
+/// A GitLab job whose tag names an image as a job on GitHub's runners would, or macOS or Windows: its steps run on the
+/// machine itself, so it is taken there by SuperCI's own program, as a GitHub job with an image of its own is, with
+/// its project runner's registration in place of GitHub's. Any other goes as ever: its steps in Docker.
+#[test]
+fn a_gitlab_job_whose_tag_names_an_image_or_another_system_is_done_on_the_machine_itself() {
+    let tags = RefCell::new(String::new());
+    let http = With(FakeClouds::default(), |r: &Request, _: &str| {
+        if r.method == "HEAD" && r.url.contains(".amazonaws.com/superci/") { return Some(Response::text(200, "")) }
+        let id: u64 = r.url.strip_prefix("https://gitlab.example/api/v4/projects/380/jobs/")?.parse().ok()?;
+        Some(Response::new(200, "application/json", serde_json::json!({ "id": id, "status": "pending", "tag_list": [*tags.borrow()], "ref": "main", "pipeline": { "id": 2366, "source": "push" } }).to_string()))
+    });
+    let (store, wakes, cache, disks) = (Mem::default(), Wakes::default(), Cache::default(), Disks::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.gitlab = Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() });
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let queued = |config: &Config, id: u64, tag: &str| {
+        *tags.borrow_mut() = tag.into();
+        block_on(ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: Some(&disks) }.handle(gitlab_event(id, "pending", "hook-secret-0123456789")));
+        serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("job:gl{id}")]).unwrap()
+    };
+    let ticket = |v: &serde_json::Value| superci_core::gitlab_job::of_ticket(v.as_str().unwrap()).unwrap();
+
+    // On AWS: told as a GitHub job with an image is, and never GitLab's runner in Docker.
+    for (id, tag, image, base) in [(3001, "superci/image=api", "api", "ubuntu-24.04"), (3002, "superci/image=ubuntu-26.04", "ubuntu-26.04", "ubuntu-26.04"), (3003, "superci/os=windows", "", "windows-2025"), (3004, "superci/os=windows/image=desktop", "desktop", "windows-2025")] {
+        let j = queued(&config, id, tag);
+        let script = String::from_utf8(STANDARD.decode(field(&launches(&http.0).pop().unwrap_or_else(|| panic!("a machine for {tag}: {j}")), "UserData")).unwrap()).unwrap();
+        let told = if base.starts_with("windows") { script.split_once("order.json', '").unwrap().1.split_once("')").unwrap().0 } else { script.split_once("<<'SUPERCI_ORDER'\n").unwrap().1.split_once('\n').unwrap().0 };
+        let order: serde_json::Value = serde_json::from_str(told).unwrap();
+        assert_eq!((order["image"].as_str(), order["base"].as_str(), ticket(&order["jit"])), (Some(image), Some(base), ("https://gitlab.example".into(), format!("glrt-runner{}", j["runner_id"]))), "{tag}");
+        assert!(!script.contains("GL_URL") && script.contains(&format!("c{}'{PLANE_URL}/cache/", if base.starts_with("windows") { " = " } else { "=" })) && script.contains(&format!("/hello?gl={id}&t=")) && script.contains(&format!("/interrupted?gl={id}&t=")), "{script}");
+        assert!(script.len() < 16_384, "{}", script.len());
+    }
+    // The name of a machine its steps are in Docker on: as ever.
+    queued(&config, 3005, "superci/image=ubuntu26");
+    let script = String::from_utf8(STANDARD.decode(field(&launches(&http.0).pop().unwrap(), "UserData")).unwrap()).unwrap();
+    assert!(script.contains("export GL_URL=https://gitlab.example") && !script.contains("superci-job"), "{script}");
+
+    // On Modal, which has no Docker: these alone.
+    let mut modal = Config { aws_own: None, aws_own_creds: None, containers: true, own_cloud: "modal".into(), ..config.clone() };
+    modal.routing.order = vec![Pool::of("modal")];
+    for (id, tag, image, base) in [(3011, "superci/image=ubuntu-slim", "ubuntu-slim", "ubuntu-slim"), (3012, "superci/os=ubuntu-slim/image=api", "api", "ubuntu-slim"), (3013, "superci/image=ubuntu-24.04", "ubuntu-24.04", "ubuntu-24.04")] {
+        *disks.image.borrow_mut() = String::new();
+        let j = queued(&modal, id, tag);
+        let (name, _, order) = disks.started.borrow().last().cloned().unwrap_or_else(|| panic!("{j}"));
+        assert_eq!((name, order["image"].as_str(), order["base"].as_str(), ticket(&order["jit"]).0.as_str()), (format!("superci-{PLANE_ID}-gl{id}"), Some(image), Some(base), "https://gitlab.example"), "{tag}");
+        // (GitHub's small image where that is meant; the one every job there is in for the other.)
+        assert_eq!(disks.image.borrow().contains("ubuntu-slim"), base == "ubuntu-slim", "{tag}: {}", disks.image.borrow());
+    }
+    let refused = queued(&modal, 3014, "superci");
+    assert!(refused["error"].as_str().is_some_and(|e| e.contains("Modal runs no Docker") && e.contains("image=ubuntu-slim")), "{refused}");
+    assert_eq!(disks.started.borrow().len(), 3);
+
+    // On people's own Macs: a macOS job, its tag naming an image or none, where the Mac's program makes images.
+    let mut own = Config { aws_own: None, aws_own_creds: None, ..config.clone() };
+    own.records.accounts.push(superci_core::plane::Account { name: "office".into(), provider: "machine".into(), cloud_id: None });
+    own.records.runners.push(superci_core::plane::RunnerRecord { name: "office".into(), account: "office".into(), gone: false, on_demand: false, function: false });
+    own.routing.order = vec![Pool::of("office")];
+    let mac = |images: &[&str]| store.0.borrow_mut().insert("host:h1".into(), serde_json::to_string(&serde_json::from_value::<superci_core::hosts::Host>(serde_json::json!({ "id": "h1", "runner": "office", "machine": { "name": "mac", "os": "macos", "arch": "arm64", "cpus": 15, "memory_mb": 24576, "version": "0.29.0" },
+        "key_hash": "x", "by": "octocat", "joined_ms": 1_789_000_000_000u64, "last_ms": 1_790_000_000_000u64,
+        "room": { "jobs": 8, "cpus": 32, "memory_mb": 131072, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "macos_jobs": 8, "own_images": images, "xcodes": ["27.3"] } })).unwrap()).unwrap());
+    mac(&[]);
+    let old = queued(&own, 3021, "superci/os=macos");
+    assert!(old["error"].as_str().is_some_and(|e| e.contains("the newest superci-host")), "{old}");
+    mac(&["macos-27", "ubuntu-26.04"]);
+    for (id, tag, image) in [(3022, "superci/os=macos", ""), (3023, "superci/os=macos/image=ios", "ios"), (3024, "superci/arch=arm64/image=api", "api")] {
+        let j = queued(&own, id, tag);
+        let work: serde_json::Value = store.0.borrow().iter().find(|(k, _)| k.starts_with("hwork:h1:") && k.ends_with(&format!("-gl{id}"))).map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).unwrap()["work"].clone()).unwrap_or_else(|| panic!("no offer for {tag}: {j}"));
+        assert_eq!((work["image"].as_str(), ticket(&work["jit"]).0.as_str()), (Some(image), "https://gitlab.example"), "{tag}");
+        let script = work["script"].as_str().unwrap();
+        assert!(script.contains("$j vm") && script.contains("/cache/") && !script.contains("GL_URL") && !script.contains("--jitconfig"), "{script}");
+    }
+}
+
 /// GitHub's small image by its name, itself or with a folder's on it: from a registry on Modal, a piece at a time on
 /// Cloudflare, whose jobs in the full image take a folder's on that Ubuntu too.
 #[test]
@@ -13130,6 +13203,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         an_image_of_a_repositorys_folder_is_made_on_an_aws_machine_and_given_to_the_next,
         an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_on_in_one_that_has_it,
         githubs_small_image_is_what_containers_start_from_when_its_name_is_asked_for,
+        a_gitlab_job_whose_tag_names_an_image_or_another_system_is_done_on_the_machine_itself,
         a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows,
         a_label_asking_for_more_than_allowed_is_said_so,
         ubuntu_26_machines_keep_their_jobs_images_and_a_repository_that_used_some_has_them_from_the_start,
