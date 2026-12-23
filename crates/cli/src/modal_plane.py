@@ -349,10 +349,14 @@ class Plane:
             size = dict(cpu=(float(q["cores"]),) * 2, memory=(int(q["ram_gb"]) * 1024,) * 2, timeout=int(q["max_minutes"]) * 60, gpu=q.get("gpu"))
             try:
                 if q.get("order"):
-                    return {"id": (await own_sandbox(await jobs(), q, **size)).object_id}
+                    sandbox = await own_sandbox(await jobs(), q, **size)
+                    return {"id": sandbox.object_id} if sandbox else {"fetching": True}
+                image = job_image(q.get("image"), q.get("image_secret"))
+                if q.get("image") and q.get("waits") and not await fetched(await jobs(), q["image"], image, q["waits"]):
+                    return {"fetching": True}
                 sandbox = await modal.Sandbox.create.aio(
                     *runner_command(q["jit"], q.get("fail"), q.get("check"), q),
-                    app=await jobs(), image=job_image(q.get("image"), q.get("image_secret")), workdir="/home/runner",
+                    app=await jobs(), image=image, workdir="/home/runner",
                     # The cores the control plane sends: as many as the CPUs the job asks for, as a job sees them (one
                     # a core, see providers/modal). Held to what it asks for, so it is billed exactly that (Modal bills
                     # the higher of reserved and used).

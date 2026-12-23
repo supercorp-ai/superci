@@ -106,4 +106,40 @@ try:
     raise AssertionError("not raised")
 except RemoteError:
     pass
+
+# An image Modal fetches the first time takes it longer than a control plane waits: one that asks again (`waits`) is told
+# so, and nothing is started; asked again, the same fetch is waited for. One from before that waits as it did.
+async def fetches():
+    go, asked = asyncio.Event(), []
+    async def build(app):
+        asked.append(app)
+        await go.wait()
+    async def ask(**q):
+        q = {"jit": "J", "cpu": 2, "cores": 2, "ram_gb": 8, "max_minutes": 60, "image": "ghcr.io/acme/large:1", **q}
+        if kind == "launcher":
+            request = mock.Mock(headers={"authorization": "Bearer t"}, url=mock.Mock(hostname="l.example"), json=mock.AsyncMock(return_value=q))
+            return await routes["/launch"](request)
+        return await ns["plane"].answer({"op": "sandbox_start", **q})
+    modal.reset_mock()
+    modal.App.lookup.aio = mock.AsyncMock(return_value="the app")
+    modal.Sandbox.create.aio = mock.AsyncMock(return_value=mock.Mock(object_id="sb-1"))
+    image = modal.Image.from_registry.return_value.dockerfile_commands.return_value.env.return_value
+    image.build.aio, image.object_id = build, "im-1"
+    own = {"order": "{}", "start": "S"}
+    for q in [{}, own, {}]:
+        assert await ask(waits=0.01, **q) == {"fetching": True}
+    assert len(asked) == 1 and not modal.Sandbox.create.aio.called, asked
+    go.set()
+    assert (await ask(waits=5))["id"] == "sb-1" and (await ask(waits=0.01, **own))["id"] == "sb-1" and len(asked) == 1
+    assert modal.Sandbox.create.aio.call_args.kwargs["env"] == {"SUPERCI_BUILD": "im-1"}
+    # One that cannot be fetched is said, and tried again when asked again.
+    async def refused(app): raise NotFoundError("no such image")
+    image.build.aio = refused
+    for _ in range(2):
+        try:
+            said = await ask(waits=5, image="ghcr.io/acme/none:1")
+        except HTTPException as e:
+            said = {"error": e.detail}
+        assert "could not start from the image ghcr.io/acme/none:1" in said["error"], said
+asyncio.run(fetches())
 print("ok", kind)

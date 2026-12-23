@@ -112,7 +112,10 @@ impl Sandboxes<'_> {
         let mut q = json!({ "op": "sandbox_start", "name": name, "jit": told["jit"], "fail": told["fail"], "check": told["check"], "max_minutes": max_minutes, "cpu": size.cpu, "cores": superci_core::plane::modal_cores(if notice.is_some() { "functions" } else { "sandbox" }, size.cpu, now_ms()), "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "gpu": size.gpu.map(str::to_uppercase), "image": image, "image_secret": secret });
         if let Work::Image { order, start, from } = work { (q["order"], q["start"], q["from"]) = (order.as_str().into(), start.as_str().into(), json!(from)) }
         if let Some(n) = notice { q["function"] = true.into(); q["notice"] = n.into() }
+        // (This program answers one request at a time: an image being fetched is asked for again, not waited for.)
+        q["waits"] = 3.into();
         let a = self.0.ask(q)?;
+        if a["fetching"] == true { return Err(format!("{}Modal", superci_core::plane::FETCHING)) }
         a["id"].as_str().map(str::to_string).ok_or_else(|| "no sandbox id".to_string())
     }
 }

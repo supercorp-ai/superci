@@ -4322,6 +4322,42 @@ fn with_on_demand_turned_off_and_nothing_else_in_the_order_the_job_waits_for_a_s
     assert!(job(&store, 9)["state"] == "failed" && e.contains("AWS on-demand is turned off"), "{e}");
 }
 
+/// An image Modal has not fetched yet takes it minutes, longer than an answer is waited for: its launcher says so, and
+/// the job waits with no try of its three used up. With another place in the order that can run it, it goes there.
+#[test]
+fn a_job_waits_while_modal_fetches_the_image_it_starts_from() {
+    let fetching = std::cell::Cell::new(true);
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| r.url.ends_with(".acme.workers.dev/launch").then(|| {
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        if r.url.contains("//cf.") { return Response::json(&serde_json::json!({ "id": "container-7", "kind": "standard-2" })) }
+        assert_eq!(body["waits"], 15, "its launcher is told how long it may wait");
+        Response::json(&if fetching.get() { serde_json::json!({ "fetching": true }) } else { serde_json::json!({ "id": "sb-7", "kind": "sandbox", "image": body["image"] }) })
+    }));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.launchers = vec![Launcher { cloud: "modal".into(), url: "https://runners.acme.workers.dev".into() }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(labelled("queued", 1, "acme/app", None, "superci/image=ubuntu-slim")));
+    for _ in 0..5 {
+        let j = job(&store, 1);
+        assert_eq!((j["state"].as_str(), j["error"].as_str(), j["retries"].as_u64().unwrap_or(0)), (Some("waiting"), Some("waiting: Modal is fetching the image this job starts from, for the first time: that takes a few minutes"), 0), "{j}");
+        block_on(plane.alarm()).unwrap();
+    }
+    fetching.set(false);
+    block_on(plane.alarm()).unwrap();
+    let j = job(&store, 1);
+    assert_eq!((j["state"].as_str(), j.get("error").and_then(|e| e.as_str()), j["cloud"].as_str()), (Some("launched"), None, Some("modal")), "{j}");
+    // Cloudflare can run it too, after Modal in the order: it runs there meanwhile.
+    fetching.set(true);
+    config.launchers.push(Launcher { cloud: "cloudflare".into(), url: "https://cf.acme.workers.dev".into() });
+    config.routing.order = ["modal", "cloudflare"].iter().map(|c| Pool { regions: vec![], off: false, cloud: c.to_string(), max_jobs: None, monthly_usd: None, free: None }).collect();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(labelled("queued", 2, "acme/app", None, "superci/image=ubuntu-slim")));
+    let j = job(&store, 2);
+    assert_eq!((j["state"].as_str(), j["cloud"].as_str()), (Some("launched"), Some("cloudflare")), "{j}");
+}
+
 #[test]
 fn a_provider_that_cannot_start_the_machine_sends_the_job_to_the_next_in_the_order() {
     // Cloudflare's launcher fails every launch (a hiccup of its own). The order: Cloudflare, then AWS.

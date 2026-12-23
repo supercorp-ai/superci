@@ -1016,6 +1016,16 @@ const WAIT_FOR_SPOT: &str = "waiting: AWS has no spot machine for it now, and no
 /// taken by another job a moment before): the job waits, as for any runner that is full.
 const ROOM_TAKEN: &str = "room taken: ";
 
+/// A cloud that is fetching the image a job's container starts from, for the first time (followed by its name): minutes
+/// for a large one. The job waits for that, however long, as nothing is wrong.
+pub const FETCHING: &str = "fetching its image: ";
+
+/// A launcher's answer to a container asked for: its id.
+fn started_id(v: &serde_json::Value, place: &str) -> Result<String> {
+    if v["fetching"] == true { return Err(format!("{FETCHING}{}", cloud_name(place))) }
+    v["id"].as_str().map(String::from).ok_or_else(|| "launcher answered without an id".to_string())
+}
+
 /// How a try ends when every place AWS was asked refused for the account's own limits of running CPUs (followed by
 /// what each said): the job waits while machines of this control plane's own are using them, as it would for a place
 /// that is full; with none of its own running it is tried again and then fails, saying which limits to raise.
@@ -6046,7 +6056,8 @@ impl<'a> ControlPlane<'a> {
                         if provider == "cloudflare" { job.waiting_usd_per_hour = Some(cloudflare_waiting_usd_per_hour(size, now)) }
                         let mut body = serde_json::json!({ "name": name, "job": job.job_id, "repo": job.repo, "max_minutes": self.machine_minutes(&a.cloud, &job.queue), "cpu": size.cpu, "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "location": self.config.cloudflare_location });
                         // (Modal's cores, to Modal's launcher alone: Cloudflare's reads only the CPUs, as it always has.)
-                        if provider == "modal" { body["cores"] = modal_cores(if function { "functions" } else { "sandbox" }, size.cpu, now).into() }
+                        // (How long its launcher may wait for an image Modal fetches the first time, before it says so.)
+                        if provider == "modal" { body["waits"] = 15.into(); body["cores"] = modal_cores(if function { "functions" } else { "sandbox" }, size.cpu, now).into() }
                         // As a Function: with the link it says a preemption with.
                         job.notice = function.then(|| crate::crypto::random_token(18));
                         if let Some(t) = &job.notice { body["function"] = true.into(); body["notice"] = format!("{plane_url}/interrupted?runner={name}&t={t}").into() }
@@ -6064,7 +6075,7 @@ impl<'a> ControlPlane<'a> {
                         let image = image.or(slim.as_ref().filter(|_| provider != "cloudflare"));
                         if let Some(i) = image { body["image"] = i.reference.clone().into(); if let Some(s) = &i.modal_secret { body["image_secret"] = s.clone().into() } }
                         let v = self.launcher_call(plane_url, &a, "/launch", with_work(body, &work)).await?;
-                        let id = v["id"].as_str().ok_or("launcher answered without an id")?.to_string();
+                        let id = started_id(&v, &a.cloud)?;
                         // A launcher from before images of one's own starts GitHub's runner image whatever it is told
                         // (it says back no image): its sandbox is stopped, and the job says to update it.
                         if let Some(i) = image.filter(|i| v["image"].as_str() != Some(&i.reference)) {
@@ -6316,6 +6327,12 @@ impl<'a> ControlPlane<'a> {
                 job.error = Some(match e.strip_prefix(ROOM_TAKEN) { Some(runner) => format!("waiting: {runner} has no computer with room for it now"), None => format!("{})", e.chars().take(280).collect::<String>()) });
                 self.keep(&key, &*job).await?;
                 return self.timer.wake_in(30_000).await;
+            }
+            if let Some(cloud) = e.strip_prefix(FETCHING) {
+                job.state = "waiting".into();
+                job.error = Some(format!("waiting: {cloud} is fetching the image this job starts from, for the first time: that takes a few minutes"));
+                self.keep(&key, &*job).await?;
+                return self.timer.wake_in(10_000).await;
             }
             // A place was picked and starting the machine failed (Cloudflare "temporarily unavailable", a spot shortage):
             // tried again, twice; GitHub would otherwise keep the job queued for a day. No place for it: failed at once.
@@ -8613,7 +8630,7 @@ impl<'a> ControlPlane<'a> {
             // (One from before these jobs looks for the runner's configuration.)
             if e.contains("no runner configuration") || e.contains("no Docker for GitLab") { format!("the {} launcher is from before images of a repository's own: update it (`superci planes update`)", cloud_name(&launch.place)) } else { e }
         })?;
-        v["id"].as_str().map(String::from).ok_or_else(|| "launcher answered without an id".to_string())
+        started_id(&v, &launch.place)
     }
 
     /// What a job's container asks at its own link (see `image_route` and `snapshots`). `image`: what is kept of the

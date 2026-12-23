@@ -39,7 +39,9 @@ fn image(job: &Value, got: &Value, log: &str, going: bool) -> Vec<Step> {
     let state = if i["over"] != true && going { "running" } else if !going && job["conclusion"] != "success" { "failure" } else { "success" };
     let at = |l: &str| l.get(..19).and_then(|t| seconds(&format!("{t}Z")));
     let ms = match (log.lines().find_map(at), log.lines().rev().find_map(at)) { (Some(a), Some(b)) if state != "running" => Some(b.saturating_sub(a) * 1000), _ => None };
-    vec![Step { name: format!("Image {}", i["image"].as_str().unwrap_or_default()), state: state.into(), ms, lines: log.lines().map(line).collect() }]
+    // (Which of its file's lines it is on, while it is made.)
+    let on = match (i["line"].as_u64(), i["of"].as_u64()) { (Some(l), Some(of)) if state == "running" => format!(", line {l} of {of}"), _ => String::new() };
+    vec![Step { name: format!("Image {}{on}", i["image"].as_str().unwrap_or_default()), state: state.into(), ms, lines: log.lines().map(line).collect() }]
 }
 
 /// What a job's record says besides its steps (see the control plane's `history`): how long it waited for its start,
@@ -374,7 +376,7 @@ mod tests {
         let log = "2026-12-23T20:15:40.0000000Z api 1/2  RUN make\n2026-12-23T20:15:47.0000000Z made";
         let shown = |over: bool, going: bool, conclusion: &str| super::view(&json!({ "conclusion": conclusion }), &json!({ "log": log, "image": { "image": "api", "line": 1, "of": 2, "over": over } }), going);
         let going = shown(false, true, "");
-        assert_eq!((&going["steps"][0]["name"], &going["steps"][0]["state"], &going["steps"][0]["ms"], going["steps"][0]["lines"].as_array().unwrap().len()), (&json!("Image api"), &json!("running"), &json!(null), 2));
+        assert_eq!((&going["steps"][0]["name"], &going["steps"][0]["state"], &going["steps"][0]["ms"], going["steps"][0]["lines"].as_array().unwrap().len()), (&json!("Image api, line 1 of 2"), &json!("running"), &json!(null), 2));
         assert_eq!(["success", "failure"].map(|c| shown(true, false, c)["steps"][0]["state"].clone()), ["success", "failure"]);
         assert_eq!((shown(true, true, "")["steps"][0]["state"].clone(), shown(true, false, "failure")["steps"][0]["ms"].clone()), (json!("success"), json!(7000)));
         let with = super::view(&json!({}), &json!({ "log": log, "image": { "image": "api" }, "steps": [{ "name": "Set up job", "status": "in_progress" }] }), true);

@@ -184,7 +184,7 @@ def web():
                 sandbox = await own_sandbox(app, body, **size)
             except (modal.exception.InvalidError, modal.exception.NotFoundError, modal.exception.RemoteError) as e:
                 raise HTTPException(status_code=400, detail=f"Modal: {e}")
-            return {"id": sandbox.object_id, "kind": "sandbox"}
+            return {"id": sandbox.object_id, "kind": "sandbox"} if sandbox else {"fetching": True}
         if "jit" not in body:  # GitLab's jobs run in Docker, which Modal's sandboxes do not have
             raise HTTPException(status_code=400, detail="Modal runs no Docker for GitLab jobs")
         if body.get("function"):
@@ -194,9 +194,12 @@ def web():
             # (A launcher from before Function mode says back a sandbox: the control plane stops it, see `kind`.)
             return {"id": id, "kind": "function", "image": body.get("image")}
         try:
+            image = job_image(body.get("image"), body.get("image_secret"))
+            if body.get("image") and body.get("waits") and not await fetched(app, body["image"], image, body["waits"]):
+                return {"fetching": True}
             sandbox = await modal.Sandbox.create.aio(
                 *runner_command(body["jit"], body.get("fail"), body.get("check"), body),
-                app=app, image=job_image(body.get("image"), body.get("image_secret")), workdir="/home/runner",
+                app=app, image=image, workdir="/home/runner",
                 # The cores the control plane sends: as many as the CPUs the job asks for, as a job sees them (one a
                 # core, see providers/modal). Held to what it asks for, so it is billed exactly that (Modal bills the
                 # higher of reserved and used).
