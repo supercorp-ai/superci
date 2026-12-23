@@ -212,7 +212,7 @@
       "per": "organization",
       "from": "2026-12-18",
       "source": "billing",
-      "notes": "Counted on 2 vCPUs; used before credit. A team made since about December 2026 buys credit first ($50 at least) before any job starts: seen 2026-12-22, a new team's job waited until then."
+      "notes": "Counted on 2 vCPUs; used before credit. No card or credit needed: a new team's job ran 2026-12-23 without either (the day before, one had waited)."
     },
     {
       "kind": "included",

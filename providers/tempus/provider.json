@@ -1,0 +1,108 @@
+{
+  "$schema": "../schema.json",
+  "id": "tempus",
+  "name": "tempus.build",
+  "type": "runner-service",
+  "website": "https://tempus.build",
+  "github_app": "tempus-build",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "llms": {
+      "url": "https://tempus.build/llms.txt",
+      "read_on": "2026-12-23",
+      "quote": "$5 lands on the balance once you connect your first organization — 1,250 minutes of 2-core or 625 minutes of 4-core (once per GitHub user), no card required. … Supported: private repositories in GitHub organizations. … `tempus-ubuntu-24.04-2core`: 2 vCPU, 8 GB RAM, $0.004/min … `tempus-ubuntu-24.04-4core`: 4 vCPU, 16 GB RAM, $0.008/min. 8- and 16-core are on request. … at zero balance running jobs finish (overrun of at most $1) and new ones wait for a top-up."
+    },
+    "site": {
+      "url": "https://tempus.build/en/",
+      "read_on": "2026-12-23",
+      "quote": "The rate is per minute, billing is per second. … Top up in advance, from $1; auto-recharge is optional."
+    }
+  },
+  "offerings": [
+    {
+      "id": "tempus-ubuntu-24.04-2core",
+      "label": "tempus-ubuntu-24.04-2core",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-23",
+      "source": "llms",
+      "notes": "A job ran on it 2026-12-23: AMD Ryzen 7 7700, no KVM. The 8 and 16 core sizes are on request."
+    },
+    {
+      "id": "tempus-ubuntu-24.04-4core",
+      "label": "tempus-ubuntu-24.04-4core",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-23",
+      "source": "llms"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "tempus-ubuntu-24.04-2core"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-23",
+      "source": "llms"
+    },
+    {
+      "where": {
+        "offering": "tempus-ubuntu-24.04-4core"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-23",
+      "source": "llms"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "scope": "job",
+      "basis": "stated",
+      "from": "2026-12-23",
+      "source": "site"
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "5",
+      "resets": "never",
+      "per": "user",
+      "from": "2026-12-23",
+      "source": "llms",
+      "notes": "Once a GitHub user, when their first organization is connected; no card. The balance does not expire."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "on_exceed": "queue",
+      "from": "2026-12-23",
+      "source": "llms",
+      "notes": "Its pages give no longest job: GitHub's 6 hours. Private repositories in GitHub organizations only. An organization has a most jobs at once, not said; jobs past it wait."
+    }
+  ],
+  "packs": [
+    {
+      "unit": "usd",
+      "min_amount": "1",
+      "auto_refill": true,
+      "from": "2026-12-23",
+      "source": "site",
+      "notes": "The balance does not expire."
+    }
+  ]
+}

@@ -86,11 +86,13 @@
       "runnersio",
       "sengi",
       "starsling",
+      "tempus",
       "ubicloud",
       "vitko",
-      "warpbuild"
+      "warpbuild",
+      "xenobox"
     ],
-    "why": "Twenty-four runner services added to the registry (providers/), each a row SuperCI can send jobs to once it is put in a queue's order.",
+    "why": "Twenty-six runner services added to the registry (providers/), each a row SuperCI can send jobs to once it is put in a queue's order.",
     "users": "none: a provider is off until its row is put in the order; an order made before lists none of them, so no job moves"
   },
   "* · buildpulse machine*": {
@@ -236,6 +238,18 @@
     "now": "*",
     "why": "warpbuild added to the registry: its machine for each label, none before.",
     "users": "none: warpbuild runs a job only once its row is put in a queue's order"
+  },
+  "* · tempus machine*": {
+    "was": null,
+    "now": "*",
+    "why": "tempus added to the registry: its machine for each label, none before.",
+    "users": "none: tempus runs a job only once its row is put in a queue's order"
+  },
+  "* · xenobox machine*": {
+    "was": null,
+    "now": "*",
+    "why": "xenobox added to the registry: its machine for each label, none before.",
+    "users": "none: xenobox runs a job only once its row is put in a queue's order"
   },
   "program · crates/plane-cloudflare/src": {
     "was": "v0.26.0",

@@ -1,0 +1,124 @@
+{
+  "$schema": "../schema.json",
+  "id": "xenobox",
+  "name": "XenoBox",
+  "type": "runner-service",
+  "website": "https://xenobox.dev",
+  "github_app": "xenobox-dev",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "notes": "Its pages differ on 2026-12-23: the docs say prepaid credit from $20 with nothing free, its llms.txt and its console $10 of free credit with a card, then pay-as-you-go if turned on. The console gave our organization the $10.",
+  "sources": {
+    "llms": {
+      "url": "https://xenobox.dev/llms.txt",
+      "read_on": "2026-12-23",
+      "quote": "On pay-as-you-go the price is $0.03 per minute, billed per second of run time, with no one-minute minimum: 7 seconds costs 7 seconds. During the free credit, jobs are charged in whole started minutes. Queue time and failures on our side are not billed. … Card on file unlocks the one-time $10 free credit on a GitHub account's first organization, valid for 30 days"
+    },
+    "runner": {
+      "url": "https://docs.xenobox.dev/mac-runner.md",
+      "read_on": "2026-12-23",
+      "quote": "A job can run on any Mac that is online: M5 Pro (7 vCPU, 11 GB) or M4 (10 vCPU, 14–22 GB). … 360 minutes (6 hours) per job."
+    },
+    "pricing": {
+      "url": "https://docs.xenobox.dev/reference/pricing.md",
+      "read_on": "2026-12-23",
+      "quote": "$0.03 per minute, charged by the second ($0.0005 per second). No 1-minute minimum, no monthly base fee … No limit. A job waits only when no Mac is free"
+    }
+  },
+  "offerings": [
+    {
+      "id": "xenobox-macos-latest",
+      "label": "xenobox-macos-latest",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 7,
+      "ram_gb": 11,
+      "from": "2026-12-23",
+      "source": "runner",
+      "notes": "The smaller of the two Macs a job may get: M5 Pro (7 vCPU, 11 GB) or M4 (10 vCPU, 14 to 22 GB), at one price. A job ran 2026-12-23 on an M4: macOS 27.2.1, Xcode 27.2, 10 vCPU, 14 GB.",
+      "capabilities": {
+        "macos": "27",
+        "xcode": [
+          "27.2",
+          "26.6"
+        ]
+      }
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "xenobox-macos-latest"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.03",
+      "from": "2026-12-23",
+      "source": "pricing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "scope": "job",
+      "waiting_billed": false,
+      "provider_failures_billed": false,
+      "basis": "stated",
+      "from": "2026-12-23",
+      "source": "llms",
+      "notes": "Whole started minutes while the free credit lasts."
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "10",
+      "resets": "never",
+      "per": "account",
+      "valid_days": 30,
+      "requires": [
+        "card"
+      ],
+      "from": "2026-12-23",
+      "source": "llms",
+      "notes": "A GitHub account's first organization, once; jobs stop when it is used up or 30 days old."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gb",
+          "per": "month",
+          "amount": "25"
+        }
+      ],
+      "resets": "month",
+      "per": "organization",
+      "where": {
+        "storage": "cache"
+      },
+      "from": "2026-12-23",
+      "source": "llms"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "on_exceed": "queue",
+      "from": "2026-12-23",
+      "source": "runner",
+      "notes": "No most jobs at once; a job no Mac takes within 24 hours is removed. Organizations' repositories only."
+    }
+  ],
+  "packs": [
+    {
+      "unit": "usd",
+      "min_amount": "20",
+      "auto_refill": true,
+      "refundable": true,
+      "from": "2026-12-23",
+      "source": "pricing",
+      "notes": "Never expires; refunded only while none of it is used."
+    }
+  ]
+}
