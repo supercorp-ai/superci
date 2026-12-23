@@ -103,7 +103,12 @@ fn does(taken: &Taken, keep: &Keep, runner: &Path, leaving: fn() -> bool, report
     println!("{}: Listening for Jobs", crate::time::now());
     // (Fetched only now: before, it would be on the disk that is kept.)
     let gitlab = cloud::Fetching::when(matches!(taken, Taken::GitLab(_)));
-    cloud::does(taken, keep, runner, leaving, || gitlab.put(Path::new("/opt/superci")))
+    let folder = Path::new("/opt/superci");
+    let cache = match taken { Taken::GitLab(t) => t.cache.clone(), Taken::GitHub(_) => None };
+    cloud::does(taken, keep, runner, leaving, || {
+        if let Some(Err(e)) = cache.map(|link| crate::gitlab::serve_cache(&link, folder, runner)) { eprintln!("superci-job: without a cache: {e}") }
+        gitlab.put(folder)
+    })
 }
 
 /// Has this container's disk kept, before anything of the job's is on it. Not kept, the next job makes the image again.

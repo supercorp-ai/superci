@@ -8528,7 +8528,21 @@ impl<'a> ControlPlane<'a> {
     /// nothing. The container's id.
     async fn first_container(&self, plane_url: &str, launch: &ContainerStart, jit: &str, job: &Job, image: &str, now: u64) -> Result<String> {
         let from = crate::snapshots::first(self.store, &launch.place, self.config.records.provider_of(&launch.place), &job.repo, image, &[job.branch.as_deref().unwrap_or_default(), job.default_branch.as_deref().unwrap_or_default()], now).await?;
-        self.container(plane_url, launch, Some(jit), from, now).await.map(|(id, _)| id)
+        let jit = self.container_cache(plane_url, launch, jit, job, now).await;
+        self.container(plane_url, launch, Some(&jit), from, now).await.map(|(id, _)| id)
+    }
+
+    /// A GitLab job's word for its container with the link to this control plane's cache (GitHub's jobs there use
+    /// GitHub's), in the first of AWS's regions whose bucket is ready; the word as it is where there is none.
+    async fn container_cache(&self, plane_url: &str, launch: &ContainerStart, jit: &str, job: &Job, now: u64) -> String {
+        if job.provider != "gitlab" || self.config.routing.cache.off || !plane_url.starts_with("https://") { return jit.into() }
+        let Ok(Some((region, _))) = self.tree_bucket(plane_url, now).await else { return jit.into() };
+        let (token, until) = (crate::crypto::random_token(18), now + (launch.minutes as u64 + 30) * 60_000);
+        let runner = format!("gl:{}", gitlab::local(&job.gitlab, job.runner_id.unwrap_or_default()));
+        match cache::add_machine(self.store, &token, &cache::Machine { region, arch: "x86_64".into(), until, runner, job: launch.job.clone(), ..Default::default() }).await {
+            Ok(()) => crate::gitlab_job::with_cache(jit, &format!("{plane_url}/cache/{token}")),
+            Err(_) => jit.into(),
+        }
     }
 
     /// Starts a container for a job with an image of its own, from a kept disk (`from`: where it is written down, and

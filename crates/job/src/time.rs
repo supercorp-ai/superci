@@ -4,6 +4,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Now: `2026-12-23 14:05:09Z`.
 pub fn now() -> String { said(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())) }
 
+/// Now, as GitLab's runner writes it before a line of its own: `2026-12-23T14:05:09.120000Z 00O `.
+pub fn stamp() -> String {
+    let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    format!("{}.{:06}Z 00O ", said(d.as_secs()).trim_end_matches('Z').replace(' ', "T"), d.subsec_micros())
+}
+
 fn said(seconds: u64) -> String {
     let (days, s) = (seconds / 86_400, seconds % 86_400);
     // (The civil date of a day: Howard Hinnant's algorithm.)

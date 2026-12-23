@@ -32,9 +32,22 @@ pub fn program(os: &str, arch: &str) -> Option<(String, &'static str)> {
 /// either the same way.
 pub fn ticket(url: &str, token: &str) -> String { STANDARD.encode(json!({ "gitlab": { "url": url.trim_end_matches('/'), "token": token } }).to_string()) }
 
+/// The same word for a machine that finds no cache beside it: with its link to the control plane's. (Any other word as
+/// it is.)
+pub fn with_cache(ticket: &str, link: &str) -> String {
+    let Some(mut v) = read(ticket) else { return ticket.into() };
+    v["gitlab"]["cache"] = link.into();
+    STANDARD.encode(v.to_string())
+}
+
+/// That link, if the word has one.
+pub fn cache_of(word: &str) -> Option<String> { read(word)?["gitlab"]["cache"].as_str().map(String::from) }
+
+fn read(word: &str) -> Option<Value> { serde_json::from_slice::<Value>(&STANDARD.decode(word.trim()).ok()?).ok().filter(|v| v["gitlab"].is_object()) }
+
 /// GitLab's address and the runner's token, if this is such a word.
 pub fn of_ticket(word: &str) -> Option<(String, String)> {
-    let v: Value = serde_json::from_slice(&STANDARD.decode(word.trim()).ok()?).ok()?;
+    let v = read(word)?;
     Some((v["gitlab"]["url"].as_str()?.into(), v["gitlab"]["token"].as_str()?.into()))
 }
 
@@ -47,6 +60,8 @@ pub struct Held {
     pub at: u64,
     /// The job as GitLab gave it.
     pub job: Value,
+    /// This machine's link to the control plane's cache, where none was started beside it (see `with_cache`).
+    #[serde(default)] pub cache: Option<String>,
 }
 
 /// What GitLab says of a job when it is told something of it.
@@ -77,7 +92,7 @@ pub async fn take(http: &dyn Http, url: &str, token: &str, os: &str, arch: &str,
     let r = http.send(Request::new("POST", &format!("{url}/api/v4/jobs/request")).with_header("content-type", "application/json").with_header("accept", "application/json").with_header("runner-token", token)
         .with_header("user-agent", &format!("gitlab-runner {RUNNER} (superci)")).with_body(body.to_string())).await?;
     match r.status {
-        201 => Ok(Some(Held { url: url.into(), at: now_secs, job: serde_json::from_slice(&r.body).map_err(|e| format!("GitLab's job is not understood: {e}"))? })),
+        201 => Ok(Some(Held { url: url.into(), at: now_secs, job: serde_json::from_slice(&r.body).map_err(|e| format!("GitLab's job is not understood: {e}"))?, cache: None })),
         // (409: another runner took it at that moment.)
         204 | 409 => Ok(None),
         s => Err(format!("GitLab gives this runner no job: {s} {}", r.body_text().chars().take(200).collect::<String>())),
@@ -107,6 +122,10 @@ impl Held {
 
     /// The Docker image its file names (`image:`), which nothing uses here.
     pub fn image(&self) -> Option<&str> { self.job["image"]["name"].as_str().filter(|n| !n.is_empty()) }
+
+    /// Whether GitLab's runner writes the time before each line of its log, which it does unless told not to: then every
+    /// line before has it too, as GitLab goes by the first.
+    pub fn timed(&self) -> bool { !["false", "0"].contains(&self.variable("FF_TIMESTAMPS").to_lowercase().as_str()) }
 
     /// Whether its file has containers started beside it (`services:`), which only Docker can.
     pub fn services(&self) -> bool { self.job["services"].as_array().is_some_and(|s| !s.is_empty()) }
@@ -237,7 +256,7 @@ mod tests {
     fn held() -> Held {
         let vars = [("CI_PROJECT_PATH", "acme/app"), ("CI_PROJECT_ID", "7"), ("CI_PIPELINE_ID", "70"), ("CI_PROJECT_VISIBILITY", "private"), ("CI_SERVER_URL", "https://gitlab.acme.com"), ("CI_JOB_TOKEN", "glcbt-1")];
         Held { url: "https://gitlab.acme.com".into(), at: 1_000, job: json!({ "id": 5, "token": "glcbt-1", "job_info": { "name": "test" }, "git_info": { "sha": "a".repeat(40), "ref_type": "branch" }, "runner_info": { "timeout": 3600 },
-            "variables": vars.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>() }) }
+            "variables": vars.iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>() }), cache: None }
     }
     fn with_variable(k: &str, v: &str) -> Held { let mut h = held(); h.job["variables"].as_array_mut().unwrap().push(json!({ "key": k, "value": v })); h }
 
@@ -247,6 +266,9 @@ mod tests {
         assert!(t.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)), "a word a machine's script takes");
         assert_eq!(of_ticket(&t), Some(("https://gitlab.acme.com".into(), "glrt-x".into())));
         // GitHub's own is none.
+        let with = with_cache(&t, "https://plane.example/cache/abc");
+        assert_eq!((of_ticket(&with), cache_of(&with).as_deref(), cache_of(&t)), (of_ticket(&t), Some("https://plane.example/cache/abc"), None));
+        assert_eq!((with_cache("e30=", "x"), with_cache("no base64!", "x")), ("e30=".into(), "no base64!".into()));
         assert_eq!((of_ticket(&STANDARD.encode(r#"{".runner":"e30="}"#)), of_ticket("no base64!")), (None, None));
     }
 

@@ -15,6 +15,28 @@ use crate::machine::User;
 use crate::net::again;
 use crate::worker::Boss;
 
+/// The control plane's cache on this machine, by its own link: the program that serves it (`superci-cache`), in
+/// `folder`, and in the settings beside GitHub's runner (`github`) where it is, as a machine's start writes it there.
+/// Without it a job does all the same.
+pub fn serve_cache(link: &str, folder: &Path, github: &Path) -> Result<(), String> {
+    const AT: &str = "127.0.0.1:8257";
+    let agent = crate::net::agent(Duration::from_secs(60));
+    let what = again(3, || {
+        let mut r = agent.get(&format!("{link}/program")).call().map_err(|e| e.to_string())?;
+        if r.status() != 200 { return Err(format!("the cache's program could not be fetched: {}", r.status().as_u16())) }
+        r.body_mut().with_config().limit(1 << 28).read_to_vec().map_err(|e| e.to_string())
+    })?;
+    let program = placed(&what, &folder.join("superci-cache"))?;
+    std::process::Command::new(&program).arg("serve").arg(folder).env("SUPERCI_CACHE_PLANE", link).env("SUPERCI_CACHE_LISTEN", "127.0.0.1")
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("{}: {e}", program.display()))?;
+    let up = (0..50).any(|_| TcpStream::connect(AT).is_ok() || { std::thread::sleep(Duration::from_millis(100)); false });
+    if !up { return Err("the cache's program did not start".into()) }
+    let settings = github.join(".env");
+    let text = std::fs::read_to_string(&settings).unwrap_or_default();
+    let more = format!("TURBO_API=http://{AT}\nTURBO_TOKEN=superci\nTURBO_TEAM=superci\nNX_SELF_HOSTED_REMOTE_CACHE_SERVER=http://{AT}\nNX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN=superci\n");
+    std::fs::write(&settings, format!("{text}{}{more}", if text.is_empty() || text.ends_with('\n') { "" } else { "\n" })).map_err(|e| format!("{}: {e}", settings.display()))
+}
+
 /// GitLab's runner for a system, whole and as it should be.
 pub fn fetched(os: &str, arch: &str) -> Result<Vec<u8>, String> {
     let (url, sum) = gitlab_job::program(os, arch).ok_or_else(|| format!("GitLab has no runner for {os} on {arch}"))?;
@@ -33,14 +55,17 @@ pub fn fetching() -> JoinHandle<Result<Vec<u8>, String>> { std::thread::spawn(||
 
 /// Puts that program where a job's user can start it.
 pub fn put(what: &[u8], folder: &Path) -> Result<PathBuf, String> {
-    let at = folder.join(if cfg!(windows) { "gitlab-runner.exe" } else { "gitlab-runner" });
+    placed(what, &folder.join(if cfg!(windows) { "gitlab-runner.exe" } else { "gitlab-runner" }))
+}
+
+fn placed(what: &[u8], at: &Path) -> Result<PathBuf, String> {
     let said = |e: std::io::Error| format!("{}: {e}", at.display());
-    std::fs::create_dir_all(folder).map_err(said)?;
-    let _ = std::fs::remove_file(&at);
-    std::fs::write(&at, what).map_err(said)?;
+    if let Some(folder) = at.parent() { std::fs::create_dir_all(folder).map_err(said)? }
+    let _ = std::fs::remove_file(at);
+    std::fs::write(at, what).map_err(said)?;
     #[cfg(unix)]
-    std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(said)?;
-    Ok(at)
+    std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(said)?;
+    Ok(at.into())
 }
 
 /// What the runner said of the job's end, once GitLab has it.
@@ -64,7 +89,10 @@ impl Worker {
         let mut c = std::process::Command::new(program);
         c.args(["run-single", "-u", &format!("http://{at}"), "-t", "superci", "--name", "superci", "--executor", "shell", "--shell", if cfg!(windows) { "pwsh" } else { "bash" }, "--max-builds", "1"])
             .arg("--builds-dir").arg(home.join("builds")).arg("--cache-dir").arg(home.join("cache"))
-            .current_dir(&home).env_clear().envs(cache(&std::fs::read_to_string(github.join(".env")).unwrap_or_default())).envs(crate::worker::environment(user, more)).stdin(std::process::Stdio::null());
+            .current_dir(&home).env_clear().envs(cache(&std::fs::read_to_string(github.join(".env")).unwrap_or_default())).envs(crate::worker::environment(user, more))
+            // (Its shells are not the first: Ubuntu's `.bash_logout` clears the screen at the end of the first, which
+            // fails where there is none, and a job with it.)
+            .env("SHLVL", "1").stdin(std::process::Stdio::null());
         if user.ids.is_some() { user.runs(&mut c); }
         let child = c.spawn().map_err(|e| format!("{}: {e}", program.display()))?;
         Ok(Worker { child, end })

@@ -28,7 +28,19 @@ struct Word { cancelled: Option<Instant>, over: bool, log: Option<Log> }
 
 /// A GitLab job's log, as long as this writes it.
 #[derive(Default)]
-struct Log { new: String, all: usize, said: u64, going: bool, hurry: bool, handed: bool, done: bool }
+struct Log { new: String, all: usize, said: u64, going: bool, hurry: bool, handed: bool, done: bool,
+    /// Whether each line has its time, and whether the last one goes on.
+    timed: bool, within: bool }
+
+impl Log {
+    fn add(&mut self, text: &str) {
+        for l in text.split_inclusive('\n') {
+            if self.timed && !self.within { self.new.push_str(&crate::time::stamp()) }
+            self.new.push_str(l);
+            self.within = !l.ends_with('\n');
+        }
+    }
+}
 
 /// What is known of the job, for all who wait on it.
 #[derive(Clone, Default)]
@@ -45,7 +57,7 @@ impl Keep {
                 std::thread::spawn(move || k.hear(&t, me));
             }
             Taken::GitLab(taken) => {
-                keep.word().log = Some(Log::default());
+                keep.word().log = Some(Log { timed: taken.timed(), ..Log::default() });
                 let (k, t) = (keep.clone(), taken.clone());
                 std::thread::spawn(move || k.write(&t));
             }
@@ -92,8 +104,8 @@ impl Keep {
         let mut w = self.word();
         let Some(l) = w.log.as_mut().filter(|l| !l.handed && l.all < MOST) else { return };
         l.all += text.len();
-        l.new.push_str(text);
-        if l.all >= MOST { l.new.push_str("\n[…] There is more, which is not shown here.\n") }
+        l.add(text);
+        if l.all >= MOST { l.add("\n[…] There is more, which is not shown here.\n") }
     }
 
     /// Says that what follows there is of this image.
@@ -112,7 +124,10 @@ impl Keep {
         {
             let mut w = self.word();
             let Some(l) = &mut w.log else { return 0 };
-            if !l.handed { l.new.push_str(&format!("section_end:{}:{PART}\r\x1b[0K", now())) }
+            if !l.handed {
+                if l.within { l.add("\n") }
+                l.add(&format!("section_end:{}:{PART}\r\x1b[0K\n", now()));
+            }
             l.handed = true;
         }
         self.0 .1.notify_all();
@@ -167,4 +182,25 @@ pub fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d|
 
 impl Boss for Keep {
     fn cancelled(&self) -> Option<Instant> { self.word().cancelled }
+}
+
+#[test]
+fn each_line_of_the_log_has_its_time_as_gitlabs_runner_writes_them() {
+    let keep = |timed: bool| { let k = Keep::default(); k.word().log = Some(Log { timed, ..Log::default() }); k };
+    let new = |k: &Keep| std::mem::take(&mut k.word().log.as_mut().unwrap().new);
+    let k = keep(true);
+    k.say("one\ntw"); k.say("o\n\n");
+    let said = new(&k);
+    let lines: Vec<(&str, &str)> = said.lines().map(|l| l.split_at(32)).collect();
+    assert_eq!(lines.iter().map(|l| l.1).collect::<Vec<_>>(), ["one", "two", ""]);
+    for (time, _) in lines { assert!(time.len() == 32 && time.ends_with("Z 00O ") && &time[10..11] == "T" && &time[19..20] == ".", "{time}") }
+    // (What is said last begins a line of its own, and ends it: GitLab's runner writes on from there.)
+    k.say("no end");
+    k.word().log.as_mut().unwrap().done = true;
+    k.hand();
+    let said = new(&k);
+    assert!(said.lines().nth(1).is_some_and(|l| l[32..].starts_with("section_end:")) && said.ends_with("\x1b[0K\n"), "{said:?}");
+    let k = keep(false);
+    k.say("one\ntwo\n");
+    assert_eq!(new(&k), "one\ntwo\n");
 }
