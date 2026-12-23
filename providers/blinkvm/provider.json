@@ -1,0 +1,186 @@
+{
+  "$schema": "../schema.json",
+  "id": "blinkvm",
+  "name": "BlinkVM",
+  "type": "runner-service",
+  "website": "https://blinkvm.dev",
+  "notes": "Auto-reload is on once a card is saved: $20 when the balance falls under $5, unless turned off on its Billing page.",
+  "github_app": "blinkvm",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "labels": {
+      "url": "https://blinkvm.dev/docs/runners/labels.md",
+      "read_on": "2026-12-23",
+      "quote": "Jobs are billed per second at the per-minute rate below, with a 60-second minimum per job and no charge for boot or teardown. … Linux x64 runners run Ubuntu 26.04. … `blink`, `blink-8vcpu` and `blink-16vcpu` on m8a or m7a, `blink-4vcpu` on r8a first … Jobs run up to 6 hours (360 minutes) on paid plans and 60 minutes on the free plan. … Pay-as-you-go unlocks 8 and 16 vCPU with a $10 minimum top-up."
+    },
+    "pricing": {
+      "url": "https://blinkvm.dev/pricing.md",
+      "read_on": "2026-12-23",
+      "quote": "A new team adds a card to start, and you pay nothing until you use it. The one-time $10 starter credit comes with a GitHub account or a saved card, once per GitHub account and once per card."
+    }
+  },
+  "offerings": [
+    {
+      "id": "blink",
+      "label": "blink",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 8,
+      "notes": "Its pages give no memory: that of the AWS machines they name, here and below. Its arm64 labels name none, so they are left out.",
+      "from": "2026-12-23",
+      "source": "labels"
+    },
+    {
+      "id": "blink-4vcpu",
+      "label": "blink-4vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "notes": "At least: r8a, its first choice, has 32 GB.",
+      "from": "2026-12-23",
+      "source": "labels"
+    },
+    {
+      "id": "blink-8vcpu",
+      "label": "blink-8vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 32,
+      "from": "2026-12-23",
+      "source": "labels"
+    },
+    {
+      "id": "blink-16vcpu",
+      "label": "blink-16vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 64,
+      "from": "2026-12-23",
+      "source": "labels"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "blink"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-23",
+      "source": "labels"
+    },
+    {
+      "where": {
+        "offering": "blink-4vcpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-23",
+      "source": "labels"
+    },
+    {
+      "where": {
+        "offering": "blink-8vcpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0073",
+      "from": "2026-12-23",
+      "source": "labels"
+    },
+    {
+      "where": {
+        "offering": "blink-16vcpu"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.014",
+      "from": "2026-12-23",
+      "source": "labels"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "minimum_seconds": 60.0,
+      "scope": "job",
+      "boot_billed": false,
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-23",
+      "source": "labels"
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "10",
+      "resets": "never",
+      "per": "account",
+      "requires": [
+        "card"
+      ],
+      "from": "2026-12-23",
+      "source": "pricing",
+      "notes": "Once a GitHub account and once a card, on 2 and 4 vCPU. It does not expire."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 60,
+      "concurrent_cpus": 8,
+      "on_exceed": "queue",
+      "from": "2026-12-23",
+      "source": "labels",
+      "notes": "The free plan's. Private repositories only."
+    },
+    {
+      "longest_job_minutes": 360,
+      "concurrent_cpus": 256,
+      "on_exceed": "queue",
+      "from": "2026-12-23",
+      "source": "labels",
+      "notes": "Pay as you go, after a $10 top-up. Private repositories only.",
+      "where": {
+        "plan": "pay-as-you-go"
+      }
+    }
+  ],
+  "packs": [
+    {
+      "unit": "usd",
+      "min_amount": "10",
+      "auto_refill": true,
+      "from": "2026-12-23",
+      "source": "labels",
+      "notes": "Credit does not expire. At $0 jobs wait."
+    }
+  ],
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "default": true,
+      "from": "2026-12-23",
+      "source": "pricing",
+      "notes": "Runs 2 and 4 vCPU labels alone."
+    },
+    {
+      "id": "pay-as-you-go",
+      "name": "Pay as you go",
+      "from": "2026-12-23",
+      "source": "pricing"
+    }
+  ]
+}

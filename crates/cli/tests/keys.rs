@@ -242,6 +242,40 @@ fn the_command_line_keeps_a_providers_key_and_forgets_it() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Daytona's key with an API address of its own: checked there, kept with it, shown (the address alone) where the key is
+/// replaced, and what every later call there is made to; from the command line too.
+#[test]
+fn a_daytona_key_is_used_at_the_address_it_came_with() {
+    const OWN: &str = "https://app.daytona.io/eu/api";
+    let (served, home) = alone();
+    let boxes = &served.github.sandboxes;
+    let secret = || kept(&served, "SANDBOX_KEY_DAYTONA");
+    let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0"), ("SUPERCI_PAUSE_MS", "1")]);
+    let page = |word: &str| part(&link, &format!("/?p=provider&id={word}&fragment=1")).1;
+    let field = |at: &str| format!(r#"name="address" required value="{at}""#);
+    assert!(page("daytona").contains(&field("https://app.daytona.io/api")) && !page("e2b").contains(r#"name="address""#));
+    let give = |word: &str, address: &str| post(&link, "/runners/key", &[("provider", word), ("token", KEY), ("address", address)]);
+    for (word, address) in [("daytona", "http://app.daytona.io/api"), ("daytona", "app.daytona.io"), ("freestyle", OWN)] {
+        let (status, _, said) = give(word, address);
+        assert!(status == 400 && said.contains("That is not an API address") && secret().is_none(), "{word} {address}: {status} {}", words(&said));
+    }
+    assert!(boxes.asked.lock().unwrap().is_empty());
+    assert_eq!((give("daytona", &format!(" {OWN}/ ")).0, secret()), (303, Some(format!("{KEY} {OWN}"))));
+    let its = page("daytona");
+    assert!(its.contains(&field(OWN)) && !its.contains(KEY), "{}", words(&its));
+    // A job there: every call to that address (the command's, to where its answer says).
+    let (_, queued) = served.github.queue("build", "superci/provider=daytona", served.now_ms());
+    assert_eq!((served.webhook(queued), boxes.machines("daytona").len()), (202, 1));
+    let asked = boxes.asked.lock().unwrap().clone();
+    assert!(asked.contains(&format!("POST {OWN}/sandbox")) && asked.iter().all(|a| a.contains(OWN) || a.contains("https://proxy.app.daytona.io/toolbox/")), "{asked:?}");
+    // The usual one again: the key alone is kept. From the command line, by --url.
+    assert_eq!((give("daytona", "https://app.daytona.io/api").0, secret().as_deref()), (303, Some(KEY)));
+    assert!(page("daytona").contains(&field("https://app.daytona.io/api")));
+    let (ok, said) = superci(&home, &["runners", "create", "daytona", &format!("--url={OWN}")], Some(KEY));
+    assert!(ok && !said.contains(KEY) && secret() == Some(format!("{KEY} {OWN}")), "{said}");
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A control plane that does not answer, or is too old to keep a key: said, the key nowhere.
 #[test]
 fn a_control_plane_too_old_for_a_providers_key_is_updated_first() {
@@ -257,4 +291,20 @@ fn a_control_plane_too_old_for_a_providers_key_is_updated_first() {
     let (status, _, said) = post(&link, "/runners/key", &[("provider", "daytona"), ("token", KEY)]);
     assert!(status == 503 && said.contains("did not answer yet"), "{status} {}", words(&said));
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Two tabs opened at once each show the provider their own address names, not the one asked for last.
+#[test]
+fn two_pages_asked_for_at_once_each_show_their_own() {
+    let (_served, home) = alone();
+    let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0"), ("SUPERCI_PAUSE_MS", "1")]);
+    std::thread::scope(|all| {
+        for (word, says) in [("daytona", "https://app.daytona.io/dashboard/keys"), ("e2b", "https://console.e2b.dev/?tab=keys"), ("freestyle", "https://dash.freestyle.sh")] {
+            let link = &link;
+            all.spawn(move || for _ in 0..8 {
+                let page = part(link, &format!("/?p=provider&id={word}&fragment=1")).1;
+                assert!(page.contains(says) && page.contains(&format!(r#"name="provider" value="{word}""#)), "{word}: {}", words(&page));
+            });
+        }
+    });
 }

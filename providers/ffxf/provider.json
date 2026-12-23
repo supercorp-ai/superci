@@ -1,0 +1,127 @@
+{
+  "$schema": "../schema.json",
+  "id": "ffxf",
+  "name": "FFxF",
+  "type": "runner-service",
+  "website": "https://ffxf.net",
+  "github_app": "ffxf-runners",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "docs": {
+      "url": "https://ffxf.net/docs/github-runners/",
+      "read_on": "2026-12-23",
+      "quote": "built from an image that follows GitHub's ubuntu-24.04 … A job is billed from the moment GitHub reports it started to the moment it reports it finished, per minute started, prorated by vCPU … Private repositories only: a job from a public repository is refused. … Up to 32 vCPU of jobs at a time per account"
+    },
+    "site": {
+      "url": "https://ffxf.net/github-runners",
+      "read_on": "2026-12-23",
+      "quote": "0.004 CAD a minute on 2 vCPU. 500 minutes free every month once your account has made a payment."
+    }
+  },
+  "offerings": [
+    {
+      "id": "ffxf-2vcpu-ubuntu-2404",
+      "label": "ffxf-2vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-23",
+      "source": "docs"
+    },
+    {
+      "id": "ffxf-4vcpu-ubuntu-2404",
+      "label": "ffxf-4vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "from": "2026-12-23",
+      "source": "docs"
+    },
+    {
+      "id": "ffxf-8vcpu-ubuntu-2404",
+      "label": "ffxf-8vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "from": "2026-12-23",
+      "source": "docs"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "offering": "ffxf-2vcpu-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "currency": "CAD",
+      "from": "2026-12-23",
+      "source": "docs"
+    },
+    {
+      "where": {
+        "offering": "ffxf-4vcpu-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "currency": "CAD",
+      "from": "2026-12-23",
+      "source": "docs"
+    },
+    {
+      "where": {
+        "offering": "ffxf-8vcpu-ubuntu-2404"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "currency": "CAD",
+      "from": "2026-12-23",
+      "source": "docs"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "scope": "job",
+      "boot_billed": false,
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-23",
+      "source": "docs"
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 500,
+      "resets": "month",
+      "per": "account",
+      "requires": [
+        "credit-balance"
+      ],
+      "from": "2026-12-23",
+      "source": "site",
+      "notes": "Counted on 2 vCPUs, once the account has made a payment; used before the credit."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "concurrent_cpus": 32,
+      "on_exceed": "queue",
+      "from": "2026-12-23",
+      "source": "docs",
+      "notes": "Its pages give no longest job: GitHub's 6 hours. Private repositories only. A job waits without credit for its first five minutes, and one the credit runs out under is stopped."
+    }
+  ]
+}

@@ -16,7 +16,7 @@ case "${1:-}" in "" | --dry-run | --embed | --embedded) ;; *) echo "$1 is not a 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 crates="superci-providers superci-core superci-programs-planes superci-programs-cache superci-programs-layers superci"
 for dep in core programs-planes programs-cache programs-layers; do
-  grep -q "superci-$dep = { path = \"../$dep\", version = \"=$version\" }" crates/cli/Cargo.toml \
+  grep -q "superci-$dep = { path = \"../$dep\", version = \"=$version\"[ ,]" crates/cli/Cargo.toml \
     || { echo "crates/cli/Cargo.toml does not ask for superci-$dep =$version" >&2; exit 1; }
 done
 

@@ -32,7 +32,8 @@ pub struct Spec {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub base: Option<String>,
     /// One GPU: by name (one of `GPUS`), or "any" (each place's least costly).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub gpu: Option<String>,
-    /// Only this provider ("aws", "cloudflare", "modal", or a sandbox provider's word): `provider=aws`.
+    /// Only this provider: a cloud's, a sandbox provider's or a runner service's word, or your own computers (`COMPUTERS`):
+    /// `provider=aws`, `provider=blacksmith`.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub cloud: Option<String>,
     /// Whether it may run on a spot machine (one its cloud can take back): unset or `true`, it may; `false`, never
     /// (`spot=false`: a deploy, a job that must not be run twice). A label's `spot=true` undoes a default of `false`.
@@ -141,6 +142,12 @@ pub fn disk_speed(cpu: u32, disk_gb: u32, s: &Spec) -> (u32, u32) {
 /// The clouds a label may name.
 pub const CLOUDS: [&str; 6] = ["aws", "cloudflare", "modal", "daytona", "e2b", "freestyle"];
 
+/// Your own computers, as a label names them (`provider=computers`), whatever their runners are called.
+pub const COMPUTERS: &str = "computers";
+
+/// Whether a word names a provider, of any kind.
+pub fn provider(word: &str) -> bool { CLOUDS.contains(&word) || word == COMPUTERS || crate::vendors::vendor(word).is_some() }
+
 /// The GPUs a label may name, least costly first.
 pub const GPUS: [&str; 8] = ["t4", "l4", "a10g", "l40s", "a100", "h100", "h200", "b200"];
 
@@ -233,7 +240,7 @@ impl Spec {
                 self.families = named;
             }
             "scratch" => self.scratch = Some(one_of(&["ramdisk", "localdisk"])?),
-            "provider" => self.cloud = Some(one_of(&CLOUDS)?),
+            "provider" => self.cloud = Some(if provider(value) { value.to_string() } else { return Err(format!("provider is one of yours by its word, as `superci runners list` has it (aws, modal, blacksmith, {COMPUTERS}), not “{value}”")) }),
             "region" => self.region = Some(if aws_region(value) { value.to_string() } else { return Err(format!("region is an AWS region (us-east-1), not “{value}”")) }),
             "spot" => self.spot = Some(one_of(&["true", "false"])? == "true"),
             "docker-cache" => self.docker_cache = Some(one_of(&["true", "false"])? == "true"),
@@ -857,7 +864,7 @@ mod tests {
         let err = |label: &str| Spec::parse(label, "superci").unwrap().unwrap_err();
         for (label, said) in [
             ("superci/ram=0", "ram is GB of memory from 1 to 1536, not “0”"), ("superci/disk=16001", "disk is GB of disk from 1 to 16000, not “16001”"),
-            ("superci/os=bsd", "os is linux or windows or macos, not “bsd”"), ("superci/provider=gcp", "provider is aws or cloudflare or modal or daytona or e2b or freestyle, not “gcp”"),
+            ("superci/os=bsd", "os is linux or windows or macos, not “bsd”"), ("superci/provider=gcp", "provider is one of yours by its word, as `superci runners list` has it (aws, modal, blacksmith, computers), not “gcp”"),
             ("superci/gpu=v100", "gpu is any, or one of t4, l4, a10g, l40s, a100, h100, h200, b200, not “v100”"),
         ] {
             assert_eq!(err(label), format!("{said} (runs-on: {label})"));

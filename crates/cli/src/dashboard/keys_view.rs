@@ -2,7 +2,7 @@
 //! its page says. The key goes from the form to the control plane's secrets, once the provider has taken it, and is
 //! never shown again.
 use super::*;
-use superci_core::sandboxes::{e2b_template, e2b_template_ready};
+use superci_core::sandboxes::{e2b_template_ready, e2b_templates, DAYTONA_API};
 
 /// Where a provider makes its keys, and what to pick there.
 fn makes_keys(s: Sandboxes) -> (&'static str, &'static str) {
@@ -25,14 +25,16 @@ pub(super) fn keys_refused(v: &PlaneView) -> Option<(&'static str, &'static str,
     (!v.takes_keys()).then_some(("Update the control plane first", "Keeping a provider's API key needs a newer control plane.", r#"<a class="button primary sm" href="/?p=planes">Control plane</a>"#))
 }
 
-/// The form a key is given in: made there, pasted here.
-fn key_form(s: Sandboxes, again: bool) -> String {
+/// The form a key is given in: made there, pasted here (Daytona's with the address shown beside it: `at`, or the usual).
+fn key_form(s: Sandboxes, again: bool, at_api: Option<&str>) -> String {
     let (at, picks) = makes_keys(s);
     let name = s.name();
-    let more = if s == Sandboxes::E2b && !again { " The first time makes a template there: about two minutes." } else { "" };
+    let more = if s == Sandboxes::E2b && !again { " The first time makes its templates there: about two minutes." } else { "" };
+    let address = if s == Sandboxes::Daytona { format!(r#"
+<div class="set-row"><span><strong>API address</strong><small>Daytona shows it with the key. Usually this one.</small></span><span class="pick-end"><input type="text" inputmode="url" style="width:260px" name="address" required value="{}" autocomplete="off" spellcheck="false" aria-label="Daytona API address"></span></div>"#, esc(at_api.unwrap_or(DAYTONA_API))) } else { String::new() };
     format!(r#"<form method="post" action="/runners/key" class="key-steps"><input type="hidden" name="provider" value="{}">
-<div class="set-row"><span><strong>Make an API key</strong><small>Best in an account for SuperCI alone: a key reaches everything in its account.{picks}</small></span><span class="pick-end"><a class="button secondary sm" href="{at}" target="_blank" rel="noopener">Open {name}</a></span></div>
-<div class="set-row"><span><strong>Paste it here</strong><small>Kept in your control plane's secrets. Never shown again, never given to a job.{more}</small></span><span class="pick-end"><input type="password" name="token" required placeholder="{name} API key" autocomplete="off" spellcheck="false" aria-label="{name} API key"><button class="button primary sm">{}</button></span></div></form>"#,
+<div class="set-row"><span><strong>Make an API key</strong><small>Best in an account for SuperCI alone: a key reaches everything in its account.{picks}</small></span><span class="pick-end"><a class="button secondary sm" href="{at}" target="_blank" rel="noopener">Open {name}</a></span></div>{address}
+<div class="set-row"><span><strong>Paste the key</strong><small>Kept in your control plane's secrets. Never shown again, never given to a job.{more}</small></span><span class="pick-end"><input type="password" name="token" required placeholder="{name} API key" autocomplete="off" spellcheck="false" aria-label="{name} API key"><button class="button primary sm">{}</button></span></div></form>"#,
         s.word(), if again { "Replace" } else { "Connect" })
 }
 
@@ -40,34 +42,31 @@ fn key_form(s: Sandboxes, again: bool) -> String {
 pub(super) fn connect_page(v: &PlaneView, s: Sandboxes, back: &str) -> String {
     let body = match keys_refused(v) {
         Some((title, why, step)) => format!(r#"<div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("lock"), title, why, step)),
-        None => format!(r#"<section class="prov-acct"><div class="set-rows">{}</div></section>"#, key_form(s, false)),
+        None => format!(r#"<section class="prov-acct"><div class="set-rows">{}</div></section>"#, key_form(s, false, None)),
     };
     format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1></div><p class="note" style="margin-bottom:22px">A fresh sandbox for every job, up to {} CPU and {} GB{}. Ubuntu 24.04, with fewer tools on it than GitHub's runners have.</p>{body}"#,
         logo(s.word(), 28), esc(s.name()), s.capacity_on(None).max_cpu, s.capacity_on(None).max_ram_gb, if s == Sandboxes::Freestyle { " (32 and 64 on its Pro plan)" } else { "" })
 }
 
 /// A connected one's key, a line opened in place: replaced, never shown.
-pub(super) fn key_setting(s: Sandboxes) -> String {
-    format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>API key</strong><small>Kept in your control plane's secrets</small></span><span class="qsec-open">Replace</span></summary><div class="qsec-body">{}</div></details>"#, key_form(s, true))
+pub(super) fn key_setting(v: &PlaneView, s: Sandboxes) -> String {
+    format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>API key</strong><small>Kept in your control plane's secrets</small></span><span class="qsec-open">Replace</span></summary><div class="qsec-body">{}</div></details>"#, key_form(s, true, v.sandbox_address(s)))
 }
 
-/// Whether the provider takes the key: its machines listed with it. E2B's template is made (or made anew) in the key's
-/// account too: its machines start from it.
-fn checked(s: Sandboxes, key: &str) -> Result<()> {
+/// Makes E2B's templates (or makes them anew) in the key's account: its machines start from them.
+fn e2b_templates_made(key: &str) -> Result<()> {
     let http = aws::Blocking::new();
-    futures::executor::block_on(s.machines(&http, key))?;
-    if s != Sandboxes::E2b { return Ok(()) }
-    let c = s.capacity();
-    let (template, build) = futures::executor::block_on(e2b_template(&http, key, c.max_cpu, c.max_ram_gb))?;
-    // (Asked for five minutes: it installs a few packages.)
-    tries(100, 3000, || match futures::executor::block_on(e2b_template_ready(&http, key, &template, &build)) { Ok(false) => None, Ok(true) => Some(Ok(())), Err(e) => Some(Err(e)) })
-        .unwrap_or_else(|| Err("E2B: its template was not ready in five minutes. Try again in a few.".into()))
+    let made = futures::executor::block_on(e2b_templates(&http, key))?;
+    let ready = |(template, build): &(String, String)| futures::executor::block_on(e2b_template_ready(&http, key, template, build));
+    // (Asked for five minutes: each installs a few packages, side by side. The first not ready, or not made, says it.)
+    tries(100, 3000, || made.iter().map(ready).find(|r| *r != Ok(true)).map_or(Some(Ok(())), |r| r.err().map(Err)))
+        .unwrap_or_else(|| Err("E2B: its templates were not ready in five minutes. Try again in a few.".into()))
 }
 
 impl Dashboard {
     /// A provider's key, given or replaced: taken by the provider first, then kept in the control plane's secrets
     /// (and the provider put in the order: see `back_in_order`).
-    pub(super) fn keep_key(&mut self, word: &str, key: &str) -> Result<Response> {
+    pub(super) fn keep_key(&mut self, word: &str, key: &str, address: &str) -> Result<Response> {
         let plane = self.plane()?;
         let Some(s) = Sandboxes::of(word) else { return Ok(message(400, "Unknown provider", "")) };
         let key = key.trim();
@@ -75,7 +74,11 @@ impl Dashboard {
         if v.status.is_none() { return Ok(message(503, "The control plane did not answer yet", "It is starting with a new setting. Try again in a few seconds.")) }
         if let Some((title, why, _)) = keys_refused(&v) { return Ok(message(409, title, why)) }
         if key.is_empty() || key.len() > 500 || !key.bytes().all(|b| b.is_ascii_graphic()) { return Ok(message(400, "That is not an API key", &format!("Copy it again from {}.", s.name()))) }
-        if let Err(e) = checked(s, key) { return Ok(message(400, &format!("{} did not accept the key", s.name()), &esc(&e))) }
+        let Some(kept) = s.kept(key, address) else { return Ok(message(400, "That is not an API address", &format!("Copy it again from {}: it starts with https://.", s.name()))) };
+        let key = kept.as_str();
+        // (Its machines listed with it: whether it takes the key.)
+        if let Err(e) = futures::executor::block_on(s.machines(&aws::Blocking::new(), key)) { return Ok(message(400, &format!("{} did not accept the key", s.name()), &esc(&e))) }
+        if s == Sandboxes::E2b { if let Err(e) = e2b_templates_made(key) { return Ok(message(400, "E2B took the key, but did not make SuperCI's templates", &format!("{}. The key is not kept.", esc(e.trim_end_matches('.'))))) } }
         self.put_secret(&plane, &s.secret(), key)?;
         let w = word.to_string();
         self.shown(&plane, move |st| provider_connected(st, &w))?;

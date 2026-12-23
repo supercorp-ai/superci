@@ -20,7 +20,7 @@ path = "src/main.rs"
 
 [dependencies]
 rpassword = "7.3.1"
-superci-core = { path = "../core", version = "=0.28.0" }
+superci-core = { path = "../core", version = "=0.28.0", features = ["logos"] }
 superci-programs-planes = { path = "../programs-planes", version = "=0.28.0" }
 superci-programs-cache = { path = "../programs-cache", version = "=0.28.0" }
 superci-programs-layers = { path = "../programs-layers", version = "=0.28.0" }

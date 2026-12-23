@@ -65,6 +65,7 @@ impl Sandboxes {
         if header("authorization") != format!("Bearer {KEY}") && header("x-api-key") != KEY { return ok(401, json!({ "message": "Invalid credentials" })) }
         let path = url.path().to_string();
         let id = path.rsplit('/').next().unwrap_or_default().to_string();
+        let asks: Value = serde_json::from_slice(&r.body).unwrap_or_default();
         match r.method.as_str() {
             "GET" if path.ends_with("/status") => {
                 if kept.broken { return ok(200, json!({ "status": "error", "reason": { "message": "no room" } })) }
@@ -72,17 +73,20 @@ impl Sandboxes {
                 kept.building = kept.building.saturating_sub(1);
                 ok(200, json!({ "status": if ready { "ready" } else { "building" } }))
             }
+            // (As a team without E2B's private beta of resizable templates is answered, 2026-12-23.)
+            "POST" if path == "/v3/templates" && asks["maxCpuCount"].is_u64() => ok(400, json!({ "message": "Resizable templates are not enabled for your team" })),
+            // (A template's size is its machines': none is made of another, or from a template that is not there.)
+            "POST" if path == "/v2/sandboxes" && (asks["cpuCount"].is_u64() || !asks["templateID"].as_str().is_some_and(|t| t.starts_with("superci-runner-"))) => ok(404, json!({ "message": "template not found" })),
             "POST" if path == "/v3/templates" => ok(202, json!({ "templateID": "tpl1", "buildID": "bld1" })),
             "POST" if path.starts_with("/v2/templates/") => ok(202, json!({})),
             "POST" if path.ends_with("/process/execute") => ok(200, json!({ "exitCode": 0, "result": "" })),
             "POST" if path.ends_with("/exec-await") => ok(200, json!({ "statusCode": 0, "stdout": "", "stderr": "" })),
             "POST" => {
-                let body: Value = serde_json::from_slice(&r.body).unwrap_or_default();
-                let name = body["labels"]["superci"].as_str().or(body["metadata"]["superci"].as_str()).unwrap_or_default().to_string();
+                let name = asks["labels"]["superci"].as_str().or(asks["metadata"]["superci"].as_str()).unwrap_or_default().to_string();
                 kept.next += 1;
                 let id = format!("{word}{}", kept.next);
                 kept.machines.insert(id.clone(), (word, name));
-                ok(200, match word { "e2b" => json!({ "sandboxID": id, "domain": "e2b.app", "envdAccessToken": "in-it" }), "daytona" => json!({ "id": id, "state": "started" }), _ => json!({ "id": id, "state": "running" }) })
+                ok(200, match word { "e2b" => json!({ "sandboxID": id, "domain": "e2b.app", "envdAccessToken": "in-it" }), "daytona" => json!({ "id": id, "state": "started", "toolboxProxyUrl": "https://proxy.app.daytona.io/toolbox" }), _ => json!({ "id": id, "state": "running" }) })
             }
             "DELETE" => { kept.machines.remove(&id); ok(200, json!({})) }
             _ => {
@@ -94,5 +98,25 @@ impl Sandboxes {
                 ok(200, match word { "daytona" => json!({ "items": rows }), "e2b" => json!(rows), _ => json!({ "vms": rows }) })
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What E2B refuses of a team without its private beta, so a request it would refuse fails its test here too.
+    #[test]
+    fn e2b_makes_machines_of_its_templates_sizes_alone() {
+        let at = |path: &str, asks: Value| {
+            let r = Request::new("POST", &format!("https://api.e2b.app{path}")).with_header("x-api-key", KEY).with_body(asks.to_string().into_bytes());
+            Sandboxes::default().answer(&r).unwrap().status
+        };
+        assert_eq!([at("/v3/templates", json!({ "maxCpuCount": 8 })), at("/v3/templates", json!({ "cpuCount": 8 }))], [400, 202]);
+        let machine = |asks: Value| at("/v2/sandboxes", asks);
+        assert_eq!([
+            machine(json!({ "templateID": "superci-runner-2cpu" })), machine(json!({ "templateID": "superci-runner-2cpu", "cpuCount": 2 })),
+            machine(json!({ "templateID": "base" })), machine(json!({})),
+        ], [200, 404, 404, 404]);
     }
 }

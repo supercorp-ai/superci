@@ -7,7 +7,7 @@
   "github_app": "xenobox-dev",
   "runs_from_a_computer": false,
   "spend_cap": "provider-stops",
-  "notes": "Its pages differ on 2026-12-23: the docs say prepaid credit from $20 with nothing free, its llms.txt and its console $10 of free credit with a card, then pay-as-you-go if turned on. The console gave our organization the $10.",
+  "notes": "Prepaid from $20 with nothing free since 2026-12-23, as its site and docs say; its llms.txt still says $10 of free credit with a card, then pay-as-you-go if turned on.",
   "sources": {
     "llms": {
       "url": "https://xenobox.dev/llms.txt",
@@ -22,7 +22,7 @@
     "pricing": {
       "url": "https://docs.xenobox.dev/reference/pricing.md",
       "read_on": "2026-12-23",
-      "quote": "$0.03 per minute, charged by the second ($0.0005 per second). No 1-minute minimum, no monthly base fee … No limit. A job waits only when no Mac is free"
+      "quote": "$0.03 per minute, charged by the second ($0.0005 per second). No 1-minute minimum, no monthly base fee … Add credit first. No Mac time is included for free … No limit. A job waits only when no Mac is free"
     }
   },
   "offerings": [
@@ -71,17 +71,13 @@
   ],
   "free": [
     {
-      "kind": "credit",
-      "credit_usd": "10",
-      "resets": "never",
-      "per": "account",
-      "valid_days": 30,
+      "kind": "none",
       "requires": [
-        "card"
+        "credit-balance"
       ],
       "from": "2026-12-23",
-      "source": "llms",
-      "notes": "A GitHub account's first organization, once; jobs stop when it is used up or 30 days old."
+      "source": "pricing",
+      "notes": "Prepaid: at least $20 before jobs run, and no trial. Organizations that joined earlier that day got $10 once, for a card on file."
     },
     {
       "kind": "included",

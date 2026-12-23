@@ -59,8 +59,10 @@
     ],
     "now": [
       "avrea",
+      "bead",
       "berrybox",
       "blacksmith",
+      "blinkvm",
       "boat",
       "buildpulse",
       "celesto",
@@ -69,6 +71,7 @@
       "coreload",
       "craci",
       "depot",
+      "ffxf",
       "flamewill",
       "flockvm",
       "getmac",
@@ -78,6 +81,7 @@
       "instabox",
       "jog",
       "latchkey",
+      "luxor",
       "macci",
       "machinedev",
       "monkci",
@@ -100,6 +104,12 @@
     "now": "*",
     "why": "buildpulse added to the registry: its machine for each label, none before.",
     "users": "none: buildpulse runs a job only once its row is put in a queue's order"
+  },
+  "* · celesto machine*": {
+    "was": "celesto-micro",
+    "now": "celesto-standard",
+    "why": "A label that names no size gets 2 CPUs, as GitHub's ubuntu-latest has: Celesto's smallest has 1.",
+    "users": "migration: once the control plane is updated, a job with a plain label on Celesto runs on 2 CPUs and uses its credit as that machine does; superci/cpu=1 keeps the smaller"
   },
   "* · checklane machine*": {
     "was": null,
@@ -238,6 +248,30 @@
     "now": "*",
     "why": "warpbuild added to the registry: its machine for each label, none before.",
     "users": "none: warpbuild runs a job only once its row is put in a queue's order"
+  },
+  "* · luxor machine*": {
+    "was": null,
+    "now": "*",
+    "why": "luxor added to the registry: its machine for each label, none before.",
+    "users": "none: luxor runs a job only once its row is put in a queue's order"
+  },
+  "* · bead machine*": {
+    "was": null,
+    "now": "*",
+    "why": "bead added to the registry: its machine for each label, none before.",
+    "users": "none: bead runs a job only once its row is put in a queue's order"
+  },
+  "* · blinkvm machine*": {
+    "was": null,
+    "now": "*",
+    "why": "blinkvm added to the registry: its machine for each label, none before.",
+    "users": "none: blinkvm runs a job only once its row is put in a queue's order"
+  },
+  "* · ffxf machine*": {
+    "was": null,
+    "now": "*",
+    "why": "ffxf added to the registry: its machine for each label, none before.",
+    "users": "none: ffxf runs a job only once its row is put in a queue's order"
   },
   "* · tempus machine*": {
     "was": null,
