@@ -129,6 +129,13 @@ impl Room {
                 let sent = self.says.lock().unwrap_or_else(std::sync::PoisonError::into_inner).send((said, answer));
                 match sent.ok().and_then(|()| answered.recv().ok()) { Some(Ok(())) => reply(&mut c, 200, b""), Some(Err(e)) => reply(&mut c, 409, e.as_bytes()), None => reply(&mut c, 410, b"nobody listens any more") }
             }
+            // (The end of its log, where this program did not come so far as to say anything there.)
+            ("POST", "why") => {
+                let (answer, answered) = channel();
+                let _ = self.says.lock().unwrap_or_else(std::sync::PoisonError::into_inner).send((Said::Output(String::from_utf8_lossy(&body).into_owned()), answer));
+                let _ = answered.recv();
+                reply(&mut c, 200, b"")
+            }
             _ => reply(&mut c, 404, b""),
         }
     }

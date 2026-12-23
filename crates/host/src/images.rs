@@ -130,6 +130,8 @@ pub struct Ready {
     _held: std::fs::File,
     /// How GitHub's worker ended, once it has.
     code: std::sync::Arc<std::sync::Mutex<Option<i32>>>,
+    /// The end of its machine's log, where the job did not begin there.
+    why: std::sync::Arc<std::sync::Mutex<String>>,
 }
 
 /// Takes the job this process is for and has its image made, unless it is there. `Err` within: there is no more to do
@@ -175,7 +177,7 @@ pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
     let said = last;
     say("running", &said);
     println!("{word} is there.");
-    Ok(Ok(Ready { taken, keep, image, _held: held, code: Default::default() }))
+    Ok(Ok(Ready { taken, keep, image, _held: held, code: Default::default(), why: Default::default() }))
 }
 
 /// Where an image is made and found on this computer, and for whom.
@@ -198,7 +200,7 @@ impl Here<'_> {
     /// What the image is made of here: SuperCI's own part put in, with the Xcode this Mac has for it. Why it cannot be
     /// made on this computer, if so.
     pub fn recipe(&self, recipe: superci_core::listener::Recipe, word: &str) -> Result<superci_core::listener::Recipe, superci_core::listener::Stop> {
-        use superci_core::{job_image::Xcode, listener::{Recipe, Stop}};
+        use superci_core::{job_image::Xcode, listener::Stop};
         let macos = self.macos;
         // (What this computer's jobs are made on: another one is another machine, which only the label can ask for.)
         let on = self.bases.keys().map(String::as_str).collect::<Vec<_>>().join(" or ");
@@ -306,9 +308,13 @@ impl Ready {
     pub fn serve(&self, job: &Value) -> Result<(std::net::SocketAddr, String), String> {
         let jit = job["own"]["jit"].as_str().unwrap_or_default().to_string();
         let served = superci_job::serve::serve(Work::Do { job: self.taken.job.clone(), jit }, self.keep.clone(), Box::new(|_| Err("only where an image is made".into())), program(job["os"] == "macos")).step().map_err(|e| e.to_string())?;
-        let code = self.code.clone();
+        let (code, why) = (self.code.clone(), self.why.clone());
         std::thread::spawn(move || for (said, answer) in served.hears.iter() {
-            if let Said::Ended(c) = said { *code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(c) }
+            match said {
+                Said::Ended(c) => *code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(c),
+                Said::Output(text) => *why.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = text,
+                _ => {}
+            }
             let _ = answer.send(Ok(()));
         });
         Ok((served.at, served.word))
@@ -318,7 +324,10 @@ impl Ready {
     pub fn done(&self, ended: Result<String, String>) -> Result<String, String> {
         // (What the VM said last is heard before this: it goes off only once it was answered.)
         let code = *self.code.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        superci_job::take::ended(&self.taken, &self.keep, code, &match &ended { Ok(how) => format!("The job's machine went off before the job was done ({how})"), Err(e) => format!("The job's machine did not start: {e}") });
+        let why = self.why.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if code.is_none() && !why.is_empty() { println!("What the job's machine said last:\n{}", why.trim_end()) }
+        let last = why.lines().map(str::trim).rfind(|l| !l.is_empty()).map(|l| format!(": {}", l.chars().take(300).collect::<String>())).unwrap_or_default();
+        superci_job::take::ended(&self.taken, &self.keep, code, &match &ended { Ok(how) => format!("The job's machine went off before the job was done ({how}){last}"), Err(e) => format!("The job's machine did not start: {e}") });
         ended
     }
 }

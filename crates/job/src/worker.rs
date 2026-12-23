@@ -7,6 +7,8 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::machine::User;
+
 const JOB: i32 = 1;
 const CANCEL: i32 = 2;
 const MACHINE_ENDS: i32 = 4;
@@ -32,14 +34,14 @@ pub trait Boss {
 fn settings(text: &str) -> impl Iterator<Item = (&str, &str)> { text.lines().filter_map(|l| l.split_once('=').filter(|(k, _)| !k.is_empty())) }
 
 impl Worker {
-    /// Started in the runner's folder, as who runs this, with this program's environment and `more` over it.
+    /// Started in the runner's folder, as `user`, with this program's environment and `more` over it.
     /// `encoded`: the runner's just-in-time configuration, whose files it finds beside it as it would after GitHub's
     /// own listener. `info`: what "Set up job" shows of the image.
-    pub fn start(runner: &Path, job: &Value, encoded: &str, more: &[(String, String)], info: &Value) -> Result<Worker, String> {
+    pub fn start(user: &User, runner: &Path, job: &Value, encoded: &str, more: &[(String, String)], info: &Value) -> Result<Worker, String> {
         let at = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
         for (name, what) in superci_core::route::files(encoded)? {
             let p = runner.join(name);
-            private(&p, &what).map_err(|e| at(&p, e))?;
+            private(&p, &what).and_then(|()| user.owns(&p)).map_err(|e| at(&p, e))?;
         }
         if info.as_array().is_some_and(|i| !i.is_empty()) {
             let p = runner.join(".setup_info");
@@ -48,9 +50,11 @@ impl Worker {
             all.extend(info.as_array().into_iter().flatten().cloned());
             // (The one there may be root's, in a folder that is the runner's.)
             let _ = std::fs::remove_file(&p);
-            let _ = std::fs::write(&p, Value::from(all).to_string());
+            let _ = std::fs::write(&p, Value::from(all).to_string()).and_then(|()| user.owns(&p));
         }
         let mut env: BTreeMap<String, String> = std::env::vars().collect();
+        // (Where this program is root: what the user it goes on as finds.)
+        if user.ids.is_some() { env.extend(crate::machine::environment(user)); }
         let text = std::fs::read_to_string(runner.join(".env")).unwrap_or_default();
         env = crate::machine::with(env, &settings(&text).map(|(k, v)| (k.into(), v.into())).collect::<Vec<_>>());
         env = crate::machine::with(env, more);
@@ -59,6 +63,7 @@ impl Worker {
         let mut c = std::process::Command::new(&program);
         c.arg("spawnclient").args(names(&its_in, &its_out)?).current_dir(runner).env_clear().envs(&env).stdin(std::process::Stdio::null());
         inherit(&mut c, &its_in, &its_out);
+        if user.ids.is_some() { user.runs(&mut c); }
         let child = c.spawn().map_err(|e| at(&program, e))?;
         drop((its_in, its_out));
         let mut w = Worker { child, to, _from: from };

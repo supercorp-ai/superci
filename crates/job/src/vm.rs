@@ -117,9 +117,9 @@ pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result
     let home = Home::new(at);
     let text = home.get("work")?.body_mut().with_config().limit(256 << 20).read_to_string().map_err(|e| e.to_string())?;
     home.say(Said::Began)?;
+    let user = User::find(user)?;
     match serde_json::from_str::<Work>(&text).map_err(|e| format!("what this VM is for is not understood: {e}"))? {
         Work::Make { folders, done } => {
-            let user = User::find(user)?;
             crate::lines::reaper();
             let stopped = home.stopped.clone();
             home.listen(move |_| stopped.store(true, Ordering::Relaxed));
@@ -145,7 +145,7 @@ pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result
             let name = job["jobDisplayName"].as_str().unwrap_or_default().replace(['\n', '\r'], " ");
             if let Some(down) = crate::services::up(&image.starts) { self::told(&down) }
             self::told(&format!("Running job: {name}"));
-            let ended = Worker::start(runner, &job, &jit, &image.env, &image.setup_info()).map(|w| w.finish(&told));
+            let ended = Worker::start(&user, runner, &job, &jit, &image.env, &image.setup_info()).map(|w| w.finish(&told));
             let code = ended.unwrap_or_else(|e| { eprintln!("superci-job: {e}"); -1 });
             self::told(&format!("Job {name} completed with result: {}", crate::worker::result(code)));
             home.say(Said::Ended(code))

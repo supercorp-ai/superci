@@ -1834,11 +1834,13 @@ pub fn in_image(script: &str, jit: &str) -> Result<String> {
     let (first, start) = before.split_at(at);
     // (On a Mac in the session of the user signed in there, where there is one: a job that opens an app finds its
     // screen, as on GitHub's Macs. Waited for: a machine just started signs in by itself in about 20 s.)
+    // As root, which starts GitHub's worker as `runner`: it starts what the image has running, and macOS lets no other
+    // user's program reach an address nearby, its computer's neither, before somebody allowed it on the screen.
     let (session, start) = match start.strip_prefix(MAC_RUNNER) {
-        Some(run) => ("g=;u=$(id -u runner)\nif defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser &>/dev/null;then for i in $(seq 90);do launchctl print gui/$u &>/dev/null&&g=\"launchctl asuser $u\"&&break;sleep .5;done;fi\n", format!("{MAC_RUNNER}$g {run}")),
-        None => ("", start.to_string()),
+        Some(run) => ("g=;u=$(id -u runner)\nif defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser &>/dev/null;then for i in $(seq 90);do launchctl print gui/$u &>/dev/null&&g=\"launchctl asuser $u\"&&break;sleep .5;done;fi\n", format!("{MAC_RUNNER}$g {}", run.replacen(RUN_AS_RUNNER, "", 1))),
+        None => ("", start.replacen("runuser -u runner -- ", "", 1)),
     };
-    Ok(format!("{first}{session}j=/opt/superci/superci-job;mkdir -p /opt/superci&&curl -fsS --retry 3 -m 60 -o $j \"${{SUPERCI_JOB%/*}}/program\"&&chmod 755 $j\n{start}$j vm \"$SUPERCI_JOB\"{after}"))
+    Ok(format!("{first}{session}j=/opt/superci/superci-job;mkdir -p /opt/superci&&curl -fsS --retry 3 -m 60 -o $j \"${{SUPERCI_JOB%/*}}/program\"&&chmod 755 $j\n{start}$j vm \"$SUPERCI_JOB\"||tail -c3000 /var/log/superci.log|curl -sm9 --data-binary @- \"$SUPERCI_JOB/why\"{after}"))
 }
 
 /// Where a cloud's machine keeps what makes its job's image (`superci-job`'s own `cloud::RUN`), and where Windows' does.
@@ -2570,10 +2572,10 @@ dd if=piece of=got/$n bs=1M seek=$at oflag=seek_bytes conv=notrunc status=none; 
         assert!(line.contains(" LANG=en_US.UTF-8 ") && mac.contains(" LANG=en_US.UTF-8 env ACTIONS_RUNNER_HOOK_JOB_STARTED=/tmp/superci-fail.sh ./run.sh "), "{line}");
         // A job with an image of its own: the same start, with superci-job in place of the runner that would take the
         // job, and no runner's config in it. What the cache's script goes by stays.
-        for (script, user) in [(vm_script(&Work::GitHub { jit: "abc".into(), check: None }, 10).unwrap(), "cd /home/runner && runuser -u runner -- "), (mac_vm_script(&Work::GitHub { jit: "abc".into(), check: None }, 10).unwrap(), MAC_RUNNER)] {
+        for (script, user) in [(vm_script(&Work::GitHub { jit: "abc".into(), check: None }, 10).unwrap(), "cd /home/runner && env "), (mac_vm_script(&Work::GitHub { jit: "abc".into(), check: None }, 10).unwrap(), MAC_RUNNER)] {
             let own = in_image(&script, "abc").unwrap();
             let line = own.lines().find(|l| l.contains("$j vm")).unwrap();
-            assert!(line.starts_with(user) && line.ends_with("$j vm \"$SUPERCI_JOB\"") && !own.contains("jitconfig") && own.contains("${SUPERCI_JOB%/*}/program"), "{own}");
+            assert!(line.starts_with(user) && !line.contains("sudo") && !line.contains("runuser") && line.ends_with("$j vm \"$SUPERCI_JOB\"||tail -c3000 /var/log/superci.log|curl -sm9 --data-binary @- \"$SUPERCI_JOB/why\"") && script.contains("/var/log/superci.log") && !own.contains("jitconfig") && own.contains("${SUPERCI_JOB%/*}/program"), "{own}");
             assert_eq!(own.lines().last(), script.lines().last());
             let checked = std::process::Command::new("/bin/bash").args(["-n", "-c", &own]).status().unwrap();
             assert!(checked.success(), "{own}");

@@ -163,7 +163,7 @@ fn does(taken: &Taken, keep: &Keep, runner: &Path, leaving: fn() -> bool) -> Res
     let image = Image::read(Path::new(image::FILE));
     let name = taken.facts().name.replace(['\n', '\r'], " ");
     told(&format!("Running job: {name}"));
-    let ended = Worker::start(runner, &taken.job, &taken.jit, &image.env, &image.setup_info()).map(|w| w.finish(&Boss(keep, leaving)));
+    let ended = User::find("runner").and_then(|user| Worker::start(&user, runner, &taken.job, &taken.jit, &image.env, &image.setup_info())).map(|w| w.finish(&Boss(keep, leaving)));
     let code = ended.unwrap_or_else(|e| { eprintln!("superci-job: {e}"); -1 });
     told(&format!("Job {name} completed with result: {}", crate::worker::result(code)));
     take::ended(taken, keep, Some(code), "");
