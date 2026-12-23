@@ -1507,9 +1507,9 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 return usage(format!("Give its API key by name: {name}. It goes to your control plane's secrets, and is not kept on this machine. Best made in an account for SuperCI alone: a key reaches everything in its account."))
             };
             let mut d = ready()?;
-            in_use(&d)?;
+            let read_by = crate::dashboard::key_read_by(&in_use(&d)?).map(|who| format!(" {who} can read its key.")).unwrap_or_default();
             apply!(d, args, format!("let {word} run jobs for the control plane in use, with the key in {name}"), "/runners/key", &[field("provider", word.clone()), field("token", key), field("address", args.get("url").unwrap_or_default())]);
-            Ok(Done::said(format!("{word} runs jobs now.")))
+            Ok(Done::said(format!("{word} runs jobs now.{read_by}")))
         }
         ("runners", "create") => {
             let cloud = w(2);
