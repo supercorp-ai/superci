@@ -5991,7 +5991,9 @@ impl<'a> ControlPlane<'a> {
                         // `hosts::CACHE_NODE`): the entries' records here, scoped as every machine's.
                         let cache = (!self.config.routing.cache.off && !gitlab && (plane_url.starts_with("https://") || crate::io::local_test_address(&plane_url))).then(|| crate::crypto::random_token(18));
                         let with = if macos { aws::with_cache_macos } else { aws::with_cache };
-                        let ref_too = macos && cache::maybe_default(job.branch.as_deref().unwrap_or_default(), job.default_branch.as_deref().unwrap_or_default());
+                        // (Its hook shows as a step of the job's: only where a job of its repository needed it.)
+                        let ref_too = macos && cache::maybe_default(job.branch.as_deref().unwrap_or_default(), job.default_branch.as_deref().unwrap_or_default())
+                            && self.store.get(&ref_wanted_at(job.repo_id.unwrap_or_default())).await?.is_some();
                         told["script"] = match &cache {
                             Some(t) => with(script.clone(), &format!("{}/cache/{t}", crate::hosts::CACHE_NODE)).map(|s| if ref_too { aws::with_ref_macos(s) } else { s }).unwrap_or(script),
                             None => script,
@@ -8385,7 +8387,7 @@ impl<'a> ControlPlane<'a> {
                 let mut own = claims.and_then(|c| cache::github_access(&c).ok()).and_then(|a| a.writes_to().map(|s| s.name.clone()));
                 let fork = self.from_fork(&job, repo).await?;
                 // No action has shown it: what its runner said before the job's steps, if it was asked to. It is asked
-                // from the repository's next job on (on a computer, it always was).
+                // from the repository's next job on (a Linux job on a computer always was).
                 if own.is_none() && cache::maybe_default(branch, default) {
                     let said = self.store.get(&ref_at(link)).await?.and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok()).filter(|v| v["run"] == job.run_id.to_string());
                     own = said.and_then(|v| v["ref"].as_str().map(str::to_string));
@@ -8399,8 +8401,9 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// A machine's part of `aws::ref_hook`, given once: for a job that may be on its default branch (another's ref
-    /// changes nothing, see `cache::tool_access`), on a computer, whose `superci-cache` may be an older one that shows
-    /// no token, or in a repository where a job had none to show. Else empty.
+    /// changes nothing, see `cache::tool_access`), in a repository where a job had no token to show; on a computer, any
+    /// that asks (a Linux job's start does, its runner has a hook there anyway; a macOS job's only in such a repository,
+    /// see `start`). Else empty.
     async fn ref_hook(&self, machine: &cache::Machine, token: &str, link: &str, dir: &str) -> Result<String> {
         let Some(job) = get_json::<Job>(self.store, &machine.job).await?.filter(|j| j.provider.is_empty() && cache::maybe_default(j.branch.as_deref().unwrap_or_default(), j.default_branch.as_deref().unwrap_or_default())) else { return Ok(String::new()) };
         if !crate::hosts::is_cache_region(&machine.region) && self.store.get(&ref_wanted_at(job.repo_id.unwrap_or_default())).await?.is_none() { return Ok(String::new()) }

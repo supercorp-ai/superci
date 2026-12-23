@@ -242,11 +242,5 @@
     "now": "changed",
     "why": "The Worker hands its Durable Object the secrets named SANDBOX_KEY_* too: the API keys of Daytona, E2B and Freestyle, for the machines jobs there run on.",
     "users": "none: until such a provider is connected, a control plane without those secrets is handed what it was"
-  },
-  "plane · computers · POST /hosts/hello #* · answer · body.work[0].work.script": {
-    "was": "sha256:3f8ef257e8b4",
-    "now": "sha256:dc063524b5d3",
-    "why": "A macOS job that may be on its default branch has its runner say its ref to the control plane before its first step (`curl … \"$c/hook\"|bash`, see aws::ref_hook), so its build cache is main's whatever its superci-host's version.",
-    "users": "none: nothing to do; a macOS job on its default branch shows a \"Set up runner\" step, and starts after one short request (10 s at most, and nothing it meets stops the job)"
   }
 }
