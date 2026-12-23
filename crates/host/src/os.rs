@@ -127,6 +127,88 @@ pub fn sparse(path: &Path, len: u64) -> std::io::Result<std::fs::File> {
     Ok(f)
 }
 
+/// A copy of a sparse file, as sparse as it is, taken at once where the disk can share what both hold (APFS, Btrfs,
+/// XFS); else its written parts are copied. Never half there: put in place whole.
+pub fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    let part = to.with_extension("copy");
+    let _ = std::fs::remove_file(&part);
+    #[cfg(target_os = "macos")]
+    {
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap_or_default();
+        // SAFETY: two NUL-ended paths.
+        if unsafe { libc::clonefile(c(from).as_ptr(), c(&part).as_ptr(), 0) } == 0 { return std::fs::rename(&part, to) }
+    }
+    let source = std::fs::File::open(from).step()?;
+    let len = source.metadata().step()?.len();
+    let target = sparse(&part, len)?;
+    #[cfg(target_os = "linux")]
+    let shared = {
+        use std::os::fd::AsRawFd;
+        // SAFETY: FICLONE (linux/fs.h) with two open files.
+        (unsafe { libc::ioctl(target.as_raw_fd(), 0x4004_9409u32 as _, source.as_raw_fd()) }) == 0
+    };
+    #[cfg(not(target_os = "linux"))]
+    let shared = false;
+    let copied = if shared { Ok(()) } else { written(&source, len).and_then(|parts| parts.into_iter().try_for_each(|(at, n)| copy_part(&source, &target, at, n))) };
+    if let Err(e) = copied { let _ = std::fs::remove_file(&part); return Err(e) }
+    drop(target);
+    std::fs::rename(&part, to)
+}
+
+/// The parts of a sparse file that were written: where each begins, and how long it is.
+fn written(f: &std::fs::File, len: u64) -> std::io::Result<Vec<(u64, u64)>> {
+    let mut parts = vec![];
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: lseek(2) on an open file.
+        let seek = |at: u64, how| match unsafe { libc::lseek(f.as_raw_fd(), at as libc::off_t, how) } { -1 => Err(std::io::Error::last_os_error()), n => Ok(n as u64) };
+        let mut at = 0;
+        while at < len {
+            // (No more of it: "no such device or address".)
+            let begins = match seek(at, libc::SEEK_DATA) { Ok(b) => b, Err(e) if e.raw_os_error() == Some(libc::ENXIO) => break, Err(e) => return Err(e) };
+            let ends = seek(begins, libc::SEEK_HOLE)?;
+            parts.push((begins, ends - begins));
+            at = ends;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Ioctl::{FILE_ALLOCATED_RANGE_BUFFER as Range, FSCTL_QUERY_ALLOCATED_RANGES};
+        let mut at = 0;
+        while at < len {
+            let asked = Range { FileOffset: at as i64, Length: (len - at) as i64 };
+            let mut got = [Range { FileOffset: 0, Length: 0 }; 256];
+            let (mut n, size) = (0u32, std::mem::size_of::<Range>() as u32);
+            // SAFETY: a range asked, and room for 256 to be filled.
+            let ok = unsafe { windows_sys::Win32::System::IO::DeviceIoControl(f.as_raw_handle(), FSCTL_QUERY_ALLOCATED_RANGES, (&raw const asked).cast(), size, got.as_mut_ptr().cast(), size * 256, &mut n, std::ptr::null_mut()) } != 0;
+            let e = std::io::Error::last_os_error();
+            // (More of them than there was room for (ERROR_MORE_DATA): asked again from the last.)
+            if !ok && e.raw_os_error() != Some(234) { return Err(e) }
+            let got = &got[..(n / size) as usize];
+            parts.extend(got.iter().map(|r| (r.FileOffset as u64, (r.Length as u64).min(len - r.FileOffset as u64))));
+            match got.last() { Some(r) if !ok => at = (r.FileOffset + r.Length) as u64, _ => break }
+        }
+    }
+    Ok(parts)
+}
+
+fn copy_part(from: &std::fs::File, to: &std::fs::File, at: u64, len: u64) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let (mut from, mut to, mut left, mut b) = (from, to, len, vec![0; 1 << 20]);
+    from.seek(SeekFrom::Start(at)).step()?;
+    to.seek(SeekFrom::Start(at)).step()?;
+    while left > 0 {
+        let most = left.min(b.len() as u64) as usize;
+        let n = from.read(&mut b[..most]).step()?;
+        if n == 0 { break }
+        to.write_all(&b[..n]).step()?;
+        left -= n as u64;
+    }
+    Ok(())
+}
+
 /// This program started again in this process's place, with the same arguments (an update): on Linux and a Mac in
 /// this very process (exec); on Windows a new process, apart, this one then ending (the new one waits for this one's
 /// hold on its folder: see `serve`). Returns only when it could not be.

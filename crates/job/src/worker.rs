@@ -15,6 +15,9 @@ const MACHINE_ENDS: i32 = 4;
 /// skipped, abandoned); anything else: it broke down, and nobody told GitHub.
 pub const DID: std::ops::RangeInclusive<i32> = 100..=105;
 
+/// The same in GitHub's words.
+pub fn result(code: i32) -> &'static str { match code { 100 => "Succeeded", 101 => "SucceededWithIssues", 102 => "Failed", 103 => "Canceled", 104 => "Skipped", 105 => "Abandoned", _ => "Failed" } }
+
 pub struct Worker { child: std::process::Child, to: std::io::PipeWriter, _from: std::io::PipeReader }
 
 /// Whoever knows whether the job goes on.
@@ -43,6 +46,8 @@ impl Worker {
             // (The image's own groups stay: GitHub's say which image it is.)
             let mut all: Vec<Value> = std::fs::read(&p).ok().and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b)).ok()).unwrap_or_default();
             all.extend(info.as_array().into_iter().flatten().cloned());
+            // (The one there may be root's, in a folder that is the runner's.)
+            let _ = std::fs::remove_file(&p);
             let _ = std::fs::write(&p, Value::from(all).to_string());
         }
         let mut env: BTreeMap<String, String> = std::env::vars().collect();

@@ -17,5 +17,6 @@ pub mod machine;
 pub mod net;
 pub mod serve;
 pub mod take;
+pub mod time;
 pub mod vm;
 pub mod worker;

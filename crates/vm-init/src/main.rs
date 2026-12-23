@@ -5,6 +5,9 @@
 //! The config: `{"run": [program, args...], "env": {"NAME": "value"}}`; the job gets that environment alone. Besides:
 //! - `"root": {"base": "/dev/vda", "own": "/dev/vdb"}`: the job runs in an image: its disk (`base`, read-only) under
 //!   a disk of the job's own (`own`, formatted now), one root through overlayfs, switched to before the job starts.
+//!   `"layer": "/dev/vdb"`: an image made on that one, a disk with what its lines changed (`data/`), between the two.
+//!   `"image": "new"` (or `"more"`, on a disk that has some of it): `own` is such an image's disk, being made: kept as
+//!   it is after the VM, and reached at `/run/superci/disk`.
 //! - `"build": {"disk": "/dev/vda", "layers": [{"url": …, "only": "home/runner/"}]}`: the VM makes an image's disk:
 //!   `disk` formatted, each layer (a tar, gzipped or not, or a Debian package's files, read over HTTP from the
 //!   computer, `only` the files under a folder when said) unpacked on it in order as root, OCI's whiteouts applied.
@@ -441,8 +444,11 @@ mod disks {
     }
 
     #[track_caller]
-    fn format(disk: &str) -> Result<(), String> {
-        let out = std::process::Command::new(MKE2FS).args(["-q", "-F", "-t", "ext4", "-E", "lazy_itable_init=1,lazy_journal_init=1", disk]).output().step().map_err(|e| format!("{MKE2FS}: {e}"))?;
+    fn format(disk: &str) -> Result<(), String> { format_with(disk, &["-E", "lazy_itable_init=1,lazy_journal_init=1"]) }
+
+    #[track_caller]
+    fn format_with(disk: &str, more: &[&str]) -> Result<(), String> {
+        let out = std::process::Command::new(MKE2FS).args(["-q", "-F", "-t", "ext4"]).args(more).arg(disk).output().step().map_err(|e| format!("{MKE2FS}: {e}"))?;
         out.status.success().then_some(()).ok_or_else(|| format!("{disk} not formatted: {}", String::from_utf8_lossy(&out.stderr).trim()))
     }
 
@@ -473,21 +479,25 @@ mod disks {
     /// The job's root: the image's disk read-only, the job's own on it, switched to. What was done.
     pub fn root(said: &Value) -> Option<Result<String, String>> {
         let (base, own) = said["base"].as_str().zip(said["own"].as_str())?;
+        let (layer, image) = (said["layer"].as_str(), said["image"].as_str());
         let done = (|| {
-            for d in [base, own] { appeared(d, std::time::Duration::from_secs(10))? }
+            for d in [base, own].into_iter().chain(layer) { appeared(d, std::time::Duration::from_secs(10))? }
             mount(base, "/lower", "ext4", libc::MS_RDONLY, "")?;
-            format(own)?;
+            // (An image's disk has no journal: it is kept only when it was made to its end, and then it is only read.)
+            match image { None => format(own)?, Some("more") => {} Some(_) => format_with(own, &["-O", "^has_journal", "-E", "lazy_itable_init=1"])? }
             mount(own, "/upper", "ext4", 0, "")?;
             for d in ["/upper/data", "/upper/work"] { std::fs::create_dir_all(d).step().map_err(|e| e.to_string())? }
-            mount("overlay", "/newroot", "overlay", 0, "lowerdir=/lower,upperdir=/upper/data,workdir=/upper/work")?;
+            let lower = match layer { Some(l) => { mount(l, "/layer", "ext4", libc::MS_RDONLY, "")?; "/layer/data:/lower" } None => "/lower" };
+            mount("overlay", "/newroot", "overlay", 0, &format!("lowerdir={lower},upperdir=/upper/data,workdir=/upper/work"))?;
             // The job's temporary files share its disk budget with the checkout.
-            std::fs::create_dir("/upper/tmp").step().map_err(|e| e.to_string())?;
+            std::fs::create_dir_all("/upper/tmp").step().map_err(|e| e.to_string())?;
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions("/upper/tmp", std::fs::Permissions::from_mode(0o1777)).step().map_err(|e| e.to_string())?;
             mount("/upper/tmp", "/newroot/tmp", "", libc::MS_BIND, "")?;
             // Docker's files and containerd's (where Docker keeps images since its containerd store) on the job's own
             // disk itself: their overlay mounts cannot be on an overlay. As on a machine.
-            for (own, at) in [("/upper/docker", "/newroot/var/lib/docker"), ("/upper/containerd", "/newroot/var/lib/containerd")] {
+            // (Not where an image is made: Docker does not run there, and what a line writes is the image's.)
+            for (own, at) in [("/upper/docker", "/newroot/var/lib/docker"), ("/upper/containerd", "/newroot/var/lib/containerd")].into_iter().filter(|_| image.is_none()) {
                 for d in [own, at] { std::fs::create_dir_all(d).step().map_err(|e| e.to_string())? }
                 mount(own, at, "", libc::MS_BIND, "")?;
             }
@@ -495,7 +505,7 @@ mod disks {
             // An image that provides its own workspace keeps its files and layout.
             let home = Path::new("/newroot/home/runner");
             let work = "/newroot/home/runner/work";
-            if let Ok(owner) = home.symlink_metadata() {
+            if let Some(owner) = home.symlink_metadata().ok().filter(|_| image.is_none()) {
                 use std::os::unix::fs::MetadataExt;
                 if owner.is_dir() && Path::new(work).symlink_metadata().is_err() {
                     let source = "/upper/workspace";
@@ -526,7 +536,14 @@ mod disks {
             // SAFETY: chroot(2) into the folder just moved to /.
             sys(unsafe { libc::chroot(c(".").as_ptr()) }, || "chroot".into())?;
             std::env::set_current_dir("/").step().map_err(|e| e.to_string())?;
+            // (The image's own disk, for who makes it to hold still while it is copied: seen at /run once that is
+            // mounted, so kept hold of till then by a folder of its own.)
+            let disk = if image.is_some() { std::fs::File::open("/tmp").ok() } else { None };
             crate::linux::mounts(false);
+            if let Some(d) = disk {
+                use std::os::fd::AsRawFd;
+                mount(&format!("/proc/self/fd/{}", d.as_raw_fd()), "/run/superci/disk", "", libc::MS_BIND, "")?;
+            }
             // (x64 dmidecode, finding no DMI tables, reads /dev/mem at 0xF0000, which no memory backs in an
             // arm64 VM: Apple's framework stops the VM. Without /dev/mem it says it found none.)
             if crate::linux::ROSETTA.load(std::sync::atomic::Ordering::Relaxed) {
@@ -563,13 +580,14 @@ mod disks {
             }
             // The runner starts through runuser. Load the image's /etc/environment for that user session.
             let pam = Path::new("/etc/pam.d/runuser");
-            if pam.is_file() {
+            // (Once: an image made here has it from its own start.)
+            if std::fs::read_to_string(pam).is_ok_and(|t| !t.contains("\nsession optional pam_env.so")) {
                 let mut session = std::fs::OpenOptions::new().append(true).open(pam).step().map_err(|e| e.to_string())?;
                 writeln!(session, "\nsession optional pam_env.so").step().map_err(|e| e.to_string())?;
             }
             Ok::<(), String>(())
         })();
-        Some(done.map(|_| format!("root: {base} under {own}")).map_err(|e| format!("root: {e}")))
+        Some(done.map(|_| match layer { Some(l) => format!("root: {base} and {l} under {own}"), None => format!("root: {base} under {own}") }).map_err(|e| format!("root: {e}")))
     }
 
     /// An image's disk made from its layers. What was done.
@@ -922,6 +940,10 @@ mod boot {
         "ssh.service", "ssh.socket",
     ];
 
+    /// Where an image is made, besides: Docker, as its layers are kept for jobs another way, and the folder for
+    /// temporary files, which stays on the image's disk (a line may need what the one before put there).
+    pub const MASKED_IN_IMAGES: &[&str] = &["docker.service", "docker.socket", "containerd.service", "tmp.mount"];
+
     /// The job's unit: run as soon as the system's own start (its sysctls, its devices) is done, not after the rest
     /// (Docker starts beside it; the runner's started hook waits for it), with the limits GitHub's runner gets.
     pub const JOB_UNIT: &str = "[Unit]
@@ -997,7 +1019,8 @@ ExecStart=/run/superci/superci-init memory
         // (The memory reports too: ending at once where the VM has no second console for them.)
         write(root, "/run/systemd/system/superci-memory.service", &format!("{MEMORY_UNIT}{measured}"))?;
         std::os::unix::fs::symlink("../superci-memory.service", at("/run/systemd/system/multi-user.target.wants/superci-memory.service")).step().map_err(|e| format!("its unit: {e}"))?;
-        for unit in MASKED { std::os::unix::fs::symlink("/dev/null", at(&format!("{MASKS}/{unit}"))).step().map_err(|e| format!("{unit}: {e}"))? }
+        let more = if Path::new("/run/superci/disk").is_dir() && root == Path::new("/") { MASKED_IN_IMAGES } else { &[] };
+        for unit in MASKED.iter().chain(more) { std::os::unix::fs::symlink("/dev/null", at(&format!("{MASKS}/{unit}"))).step().map_err(|e| format!("{unit}: {e}"))? }
         // (Docker's settings merged into the image's own, before docker.service reads them.)
         if let Some(settings) = docker.as_object().filter(|d| !d.is_empty()) {
             let mut own: Map<String, Value> = std::fs::read_to_string(at("/etc/docker/daemon.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();

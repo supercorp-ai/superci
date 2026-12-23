@@ -16,7 +16,8 @@ use crate::lines::{Broken, Folder};
 /// What a VM is started for.
 pub enum Work {
     /// An image's lines, from folders whose files are kept under their hashes.
-    Make { folders: Vec<Folder>, files: PathBuf },
+    /// `done`: how many of the folders the disk has whole, and how many lines of the next.
+    Make { folders: Vec<Folder>, done: (usize, usize), files: PathBuf },
     /// A taken job: its message, and its runner's configuration. Given once.
     Do { job: Value, jit: String },
 }
@@ -39,7 +40,7 @@ pub enum Said {
 
 type Xcode = dyn Fn(&str) -> Result<Box<dyn Read + Send>, String> + Send + Sync;
 
-struct Room { word: String, work: Mutex<Option<Work>>, files: Option<PathBuf>, keep: Keep, xcode: Box<Xcode>, says: Mutex<Sender<(Said, Sender<Result<(), String>>)>> }
+struct Room { word: String, program: &'static [u8], work: Mutex<Option<Work>>, files: Option<PathBuf>, keep: Keep, xcode: Box<Xcode>, says: Mutex<Sender<(Said, Sender<Result<(), String>>)>> }
 
 pub struct Served {
     pub at: SocketAddr,
@@ -51,13 +52,14 @@ pub struct Served {
 
 /// Serves a VM. `keep`: what is known of the job (a cancel is passed on); `xcode`: this Mac's Xcodes, each as a tar of
 /// what is in the app.
-pub fn serve(work: Work, keep: Keep, xcode: Box<Xcode>) -> std::io::Result<Served> {
+/// `program`: this program for the VM's system, which it fetches first (`/program`, no word asked for it).
+pub fn serve(work: Work, keep: Keep, xcode: Box<Xcode>, program: &'static [u8]) -> std::io::Result<Served> {
     let l = TcpListener::bind("127.0.0.1:0")?;
     let at = l.local_addr()?;
     let word = superci_core::crypto::random_token(24);
     let files = match &work { Work::Make { files, .. } => Some(files.clone()), Work::Do { .. } => None };
     let (says, hears) = channel();
-    let room = Arc::new(Room { word: word.clone(), work: Mutex::new(Some(work)), files, keep, xcode, says: Mutex::new(says) });
+    let room = Arc::new(Room { word: word.clone(), program, work: Mutex::new(Some(work)), files, keep, xcode, says: Mutex::new(says) });
     std::thread::spawn(move || l.incoming().flatten().for_each(|c| {
         let room = room.clone();
         std::thread::spawn(move || { let _ = room.answer(c); });
@@ -98,6 +100,7 @@ impl Room {
         }
         let mut body = vec![];
         r.take(length.min(4 << 20)).read_to_end(&mut body)?;
+        if (method.as_str(), path.as_str()) == ("GET", "/program") { return if self.program.is_empty() { reply(&mut c, 404, b"") } else { reply(&mut c, 200, self.program) } }
         // (Compared in the same time whatever it is.)
         let (word, what) = path.trim_start_matches('/').split_once('/').unwrap_or_default();
         if word.len() != self.word.len() || word.bytes().zip(self.word.bytes()).fold(0, |a, (x, y)| a | (x ^ y)) != 0 { return reply(&mut c, 404, b"") }
@@ -105,7 +108,7 @@ impl Room {
             ("GET", "work") => {
                 let work = self.work.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
                 match work {
-                    Some(Work::Make { folders, .. }) => reply(&mut c, 200, json!({ "make": folders }).to_string().as_bytes()),
+                    Some(Work::Make { folders, done, .. }) => reply(&mut c, 200, json!({ "make": { "folders": folders, "done": done } }).to_string().as_bytes()),
                     Some(Work::Do { job, jit }) => reply(&mut c, 200, json!({ "do": { "job": job, "jit": jit } }).to_string().as_bytes()),
                     None => reply(&mut c, 410, b"it was given already"),
                 }

@@ -44,22 +44,49 @@ pub struct Broken { pub at: usize, pub why: String }
 /// The most kept of what a line said, to find its error in.
 const TAIL: usize = 32 << 10;
 
-/// Does the lines of `folder` that are not done yet. `kept`: where the image says what it is (`image::FILE`).
-pub fn make(folder: &Folder, place: &dyn Place, user: &User, kept: &Path) -> Result<(), Broken> {
-    let broken = |at: usize| move |why: String| Broken { at, why };
-    let own = folder.entries.iter().find(|e| e.path == "Dockerfile").ok_or_else(|| broken(1)("it has no Dockerfile".into()))?;
+/// What the disk is after each line of a folder's file, as a name: the same for the same lines on the same image with
+/// the same files, whatever stands after them. So a build goes on from the last line that is as it was, though the
+/// folder is another now. `below`: the fingerprint of what the folder is made on.
+pub fn keys(folder: &Folder, file: &dockerfile::File, below: &str) -> Vec<String> {
+    let all: Vec<&Entry> = folder.entries.iter().collect();
+    file.lines.iter().scan(below.to_string(), |on, line| {
+        let mut said = format!("superci line 1\n{on}\n{:?}\n", line.does);
+        if let Does::Copy { what, .. } = &line.does {
+            for w in what {
+                let What::Path(p) = w else { continue };
+                // (A name with a variable in it is known only where the line is run: then all the folder's files count.)
+                let found: Vec<&Entry> = if p.contains('$') { all.clone() } else { crate::copy::named(&folder.entries, p).into_iter().map(|(e, _)| e).collect() };
+                for e in found { said.push_str(&format!("{:?} {} {}\n", e.kind, e.id, e.path)) }
+            }
+        }
+        *on = superci_core::crypto::sha256_hex(said.as_bytes());
+        Some(on.clone())
+    }).collect()
+}
+
+/// A folder's file, read from where its files are (each under its hash).
+pub fn file(folder: &Folder, place: &dyn Place) -> Result<(dockerfile::File, String), Broken> {
+    let broken = |why: String| Broken { at: 1, why };
+    let own = folder.entries.iter().find(|e| e.path == "Dockerfile").ok_or_else(|| broken("it has no Dockerfile".into()))?;
     let mut text = String::new();
-    place.file(&own.id).map_err(broken(1))?.read_to_string(&mut text).map_err(|e| broken(1)(e.to_string()))?;
+    place.file(&own.id).map_err(broken)?.read_to_string(&mut text).map_err(|e| broken(e.to_string()))?;
     let file = dockerfile::read(&text).map_err(|w| Broken { at: w.at, why: w.why })?;
+    Ok((file, text))
+}
+
+/// Does the lines of `folder` after the first `done`, which the disk has already. `kept`: where the image says what it
+/// is (`image::FILE`).
+pub fn make(folder: &Folder, done: usize, place: &dyn Place, user: &User, kept: &Path) -> Result<(), Broken> {
+    let broken = |at: usize| move |why: String| Broken { at, why };
+    let (file, text) = self::file(folder, place)?;
     let mut image = Image::read(kept);
-    if image.parts.last().is_none_or(|p| p.fingerprint != folder.fingerprint) {
-        let from = text.lines().nth(file.from_at - 1).unwrap_or_default().split_whitespace().nth(1).unwrap_or_default().to_string();
-        image.parts.push(Made { name: folder.name.clone(), commit: folder.commit.clone(), fingerprint: folder.fingerprint.clone(), from, lines: vec![] });
-        // (A folder that sets nothing on what it is made on: `WORKDIR` goes on from there, as in Docker.)
-        image.write(kept).map_err(|e| broken(file.from_at)(format!("{}: {e}", kept.display())))?;
-    }
-    let ran = image.parts.last().map_or(0, |p| p.lines.len());
-    for (n, line) in file.lines.iter().enumerate().skip(ran) {
+    // (Lines the disk has may be from an earlier folder of this name: how long they took stays, whose they are is new.)
+    let before = if done > 0 { image.parts.pop().map(|p| p.lines).unwrap_or_default() } else { vec![] };
+    let from = text.lines().nth(file.from_at - 1).unwrap_or_default().split_whitespace().nth(1).unwrap_or_default().to_string();
+    image.parts.push(Made { name: folder.name.clone(), commit: folder.commit.clone(), fingerprint: folder.fingerprint.clone(), from, lines: before });
+    // (A folder that sets nothing on what it is made on: `WORKDIR` goes on from there, as in Docker.)
+    image.write(kept).map_err(|e| broken(file.from_at)(format!("{}: {e}", kept.display())))?;
+    for (n, line) in file.lines.iter().enumerate().skip(done) {
         place.begins(n + 1, file.lines.len(), &line.said);
         let began = Instant::now();
         one(line, file.escape, folder, place, user, &mut image).map_err(broken(line.at))?;
