@@ -7,13 +7,12 @@
   "sources": {
     "pricing": {
       "url": "https://blaxel.ai/pricing",
-      "read_on": "2026-12-22",
-      "quote": "Up to $200 in free credits. Active CPU $0.0000115 / GB RAM · second, billed by allocated memory. Every agent runs in its own hardware-isolated microVM. Concurrency Tier 0 (Free) 10."
+      "read_on": "2026-12-23",
+      "quote": "Up to $200 in free credits … The runtime auto-suspends when idle: suspended time does not count towards active CPU. $0.0000115 / GB RAM · second … Tier 0 Free 10 Tier 1 $20 / month 50"
     },
     "tiers": {
       "url": "https://app.blaxel.ai/account/quotas",
-      "read_on": "2026-12-23",
-      "quote": "Tier 0: Sandboxes 10 total, 4 GB RAM max. instance size, max 7 days. Tier 1: 20+ credits top-up in the past 30 days, Sandboxes 50 total, 8 GB RAM max. instance size."
+      "read_on": "2026-12-23"
     }
   },
   "plans": [
@@ -69,7 +68,8 @@
         "plan": "tier-0"
       },
       "from": "2026-12-22",
-      "source": "tiers"
+      "source": "tiers",
+      "notes": "The most memory a sandbox may have is on its console's quotas page alone, read signed in."
     },
     {
       "concurrent_jobs": 50,
@@ -79,7 +79,8 @@
         "plan": "tier-1"
       },
       "from": "2026-12-22",
-      "source": "tiers"
+      "source": "tiers",
+      "notes": "The most memory a sandbox may have is on its console's quotas page alone, read signed in."
     }
   ]
 }
