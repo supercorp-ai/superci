@@ -488,7 +488,9 @@ fn assistant(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(),
         // Or the welcome's Get Started answered, its screen gone (the menu bar comes later at times).
         if started && exactly("Get Started").is_none() { pump(Duration::from_secs(5)); return Ok(()) }
         // The language list (chosen by the greeting it was left on): English, then on.
-        if has("English (UK)") && has("Deutsch") {
+        // (macOS 27.3 puts more kinds of English before German, which is then below the list's end: the list's title says
+        // it is the list as well.)
+        if has("English (UK)") && (has("Deutsch") || exactly("Language").is_some()) {
             // English chosen once the list's own title says so; then its arrow, at the window's bottom right
             // (Return would take the greeting's language).
             if exactly("Language").is_some() { screen.click(screen.at(0.754, 0.20)); pump(Duration::from_secs(5)) }

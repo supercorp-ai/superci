@@ -17,6 +17,8 @@ pub const SPEND_CAPS: [&str; 3] = ["provider-stops", "provider-budget", "superci
 pub const OSES: [&str; 3] = ["linux", "windows", "macos"];
 pub const ARCHES: [&str; 2] = ["x64", "arm64"];
 pub const IMAGES: [&str; 3] = ["ubuntu22", "ubuntu24", "ubuntu26"];
+/// GitHub's macOS images by the names jobs ask for them by, for a machine that is one of them.
+pub const MAC_IMAGES: [&str; 2] = ["macos-26", "xcode-27"];
 /// What a price is counted by: a machine's time; the provider's own unit (GitLab's compute minutes, by each machine's
 /// `units_per_minute`); vCPUs, physical cores (Modal's: one CPU a job sees, two vCPUs as Modal bills them; see `CpuUnit`), memory (GB or GiB), disk, GPUs or public IPv4 addresses over time; data sent.
 pub const METERS: [&str; 10] = ["machine", "unit", "cpu", "core", "memory_gb", "memory_gib", "disk_gb", "gpu", "ipv4", "data_sent_gb"];
@@ -751,7 +753,8 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
             (Some(i), true) => one_of("image", i, &IMAGES).map_err(on)?,
             (None, true) if !service => {}
             (None, false) => {}
-            _ => return Err(on("an image for a runner service's Linux machines, none for others".into())),
+            (Some(i), false) if o.os == "macos" => one_of("image", i, &MAC_IMAGES).map_err(on)?,
+            _ => return Err(on("an image for a runner service's Linux machines, or its macOS by GitHub's name, none for others".into())),
         }
         if let Some(s) = &o.source { source(s).map_err(on)?; }
         let fixed = matches!(o.cpu, Amount::One(_));
@@ -1573,6 +1576,8 @@ mod tests {
         for (k, v) in [("cpu", json!({ "choices": [2, 4] })), ("ram_gb_per_cpu", json!(4))] { assert_eq!(spoiled(|f| f["offerings"][1][k] = v.clone()), "", "{k}") }
         assert_eq!(spoiled(|f| f["offerings"][0]["units_per_minute"] = json!(2)), "");
         assert!(spoiled(|f| f["offerings"][0]["os"] = json!("macos")).contains("image"));
+        assert_eq!(spoiled(|f| { f["offerings"][0]["os"] = json!("macos"); f["offerings"][0]["image"] = json!("macos-26"); }), "");
+        assert!(spoiled(|f| f["offerings"][0]["os"] = json!("windows")).contains("none for others"));
         assert_eq!(spoiled(|f| { f["offerings"][0]["os"] = json!("macos"); f["offerings"][0].as_object_mut().unwrap().remove("image"); }), "");
         assert_eq!(spoiled(|f| f["offerings"][0]["in_public_repos"] = json!({ "cpu": 4, "ram_gb": 16 })), "");
         for kind in [json!({ "kind": "none" }), json!({ "kind": "plan_minutes", "minutes_by_plan": { "free": 1 } }), json!({ "kind": "credit", "credit_usd": "5", "resets": "never", "per": "account" }),

@@ -296,6 +296,8 @@ mod tests {
         assert_eq!(bs.machine(&spec("superci/os=windows"), true, T), None);
         let gh = vendor("github").unwrap();
         assert_eq!(gh.machine(&spec("superci/os=macos"), true, T).map(|m| m.label), Some("macos-15"));
+        // One of its macOS images by name: that one, and none in its place.
+        assert_eq!([gh.machine(&spec("superci/image=macos-26"), true, T).map(|m| m.label), gh.machine(&spec("superci/image=xcode-27"), true, T).map(|m| m.label), gh.machine(&spec("superci/image=macos-26-base"), true, T).map(|m| m.label)], [Some("macos-26"), Some("xcode-27"), None]);
         assert_eq!(gh.machine(&spec("superci/os=windows"), false, T).map(|m| m.label), Some("windows-2025"));
         // GitHub's Ubuntu: `ubuntu-latest`'s 26.04 when none is named, 24.04 when that is (and on Arm, 24.04 by default).
         assert_eq!([gh.machine(&spec("superci"), false, T), gh.machine(&spec("superci/image=ubuntu24"), false, T), gh.machine(&spec("superci/arch=arm64"), false, T), gh.machine(&spec("superci/arch=arm64/image=ubuntu26"), false, T)].map(|m| m.map(|m| m.label)), [Some("ubuntu-26.04"), Some("ubuntu-24.04"), Some("ubuntu-24.04-arm"), Some("ubuntu-26.04-arm")]);
@@ -420,7 +422,7 @@ mod tests {
             for m in v.labeled() {
                 assert_eq!(of_label(m.label).map(|(w, _)| w.word), Some(v.word));
                 assert!(["linux", "windows", "macos"].contains(&m.os) && ["x64", "arm64"].contains(&m.arch) && m.factor > 0.0 && v.usd_min(m, at) > 0.0, "{}", m.label);
-                assert_eq!(m.os == "linux", !m.ubuntu.is_empty(), "{}", m.label);
+                assert!(match m.os { "linux" => !m.ubuntu.is_empty(), "macos" => m.ubuntu.is_empty() || m.ubuntu == m.label, _ => m.ubuntu.is_empty() }, "{}", m.label);
             }
             assert_eq!(v.app.is_none(), v.word == "github");
         }

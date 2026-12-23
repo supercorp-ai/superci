@@ -2,6 +2,14 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.29.0
+
+Images of your own, for jobs on Macs, Linux and Windows
+
+- A macOS job on your own Mac reads and writes text as UTF-8, as on GitHub's Macs (`LANG=en_US.UTF-8`; a job's own `env:` comes before it). Ruby and others took it for ASCII. Found by [nathanpalmer](https://github.com/nathanpalmer) in [#206](https://github.com/supercorp-ai/superci/pull/206).
+- Making the macOS image no longer stops at Setup Assistant's list of languages on macOS 27.3, which shows more kinds of English before the others. By [nathanpalmer](https://github.com/nathanpalmer), from [#206](https://github.com/supercorp-ai/superci/pull/206).
+- GitHub's `macos-26` and `xcode-27` runners are known by name, at `macos-15`'s size and price.
+
 ## 0.28.1
 
 A job's log inside the apps, step by step

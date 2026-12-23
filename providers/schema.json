@@ -474,9 +474,11 @@
           "enum": [
             "ubuntu22",
             "ubuntu24",
-            "ubuntu26"
+            "ubuntu26",
+            "macos-26",
+            "xcode-27"
           ],
-          "description": "GitHub's runner image it runs, by its Ubuntu (a runner service's Linux machines)."
+          "description": "GitHub's runner image it runs, by its Ubuntu (a runner service's Linux machines); a Mac's by GitHub's name for it, where it is one."
         },
         "cpu": {
           "oneOf": [
