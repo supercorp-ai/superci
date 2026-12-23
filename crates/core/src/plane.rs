@@ -1071,7 +1071,7 @@ const NO_GPU_QUOTA: &str = "AWS lets this account run no GPU machines yet: ask A
 pub fn cloud_name(cloud: &str) -> &str { CLOUD_NAMES.iter().find(|(id, _)| *id == cloud).map_or(cloud, |(_, name)| *name) }
 
 /// Each cloud a job's machine can be in, as people read it.
-pub const CLOUD_NAMES: [(&str, &str); 8] = [("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions"), ("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle")];
+pub const CLOUD_NAMES: [(&str, &str); 9] = [("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions"), ("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"), ("blaxel", "Blaxel")];
 
 /// AWS's on-demand machines, as a place of their own in the order (`aws` there is its spot machines): when no region
 /// has a spot machine for a job, the job goes to the next place in the order that can run it, which may be this one.
@@ -1903,10 +1903,11 @@ fn lost_said(provider: &str) -> (&'static str, &'static str) {
 
 fn capacity_of(cloud: &str) -> Capacity { match crate::sandboxes::Sandboxes::of(cloud) { Some(s) => s.capacity(), None if cloud == "cloudflare" => Capacity::cloudflare(), None => Capacity::modal() } }
 
-/// A sandbox provider's machine for a job of `size`, per hour: the CPUs and memory of the machine it starts.
+/// A sandbox provider's machine for a job of `size`, per hour: the CPUs and memory of the machine it starts (Blaxel
+/// prices its memory alone, by the GB, its CPUs with it).
 pub fn sandbox_usd_per_hour(of: crate::sandboxes::Sandboxes, size: Size, at_ms: u64) -> f64 {
     let size = of.sized(size);
-    size.cpu as f64 * rate_all(of.word(), Meter::Cpu, Per::Hour, at_ms) + size.ram_gb as f64 * rate_all(of.word(), Meter::MemoryGib, Per::Hour, at_ms)
+    size.cpu as f64 * rate_all(of.word(), Meter::Cpu, Per::Hour, at_ms) + size.ram_gb as f64 * (rate_all(of.word(), Meter::MemoryGib, Per::Hour, at_ms) + rate_all(of.word(), Meter::MemoryGb, Per::Hour, at_ms))
 }
 
 /// A job's workflow as GitHub's events name it: what its estimates are kept under.

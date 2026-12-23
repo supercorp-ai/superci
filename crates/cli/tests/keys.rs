@@ -1,4 +1,4 @@
-//! Providers reached with an API key of theirs (Daytona, E2B, Freestyle), from the dashboard and the command line: the
+//! Providers reached with an API key of theirs (Daytona, E2B, Freestyle, Blaxel), from the dashboard and the command line: the
 //! key checked by the provider, kept in the control plane's secrets and shown nowhere, a job run there, and the key and
 //! the machines gone when it is removed.
 mod common;
@@ -19,7 +19,7 @@ fn kept(served: &Served, name: &str) -> Option<String> { served.aws.settings(PLA
 fn superci(home: &std::path::Path, args: &[&str], key: Option<&str>) -> (bool, String) {
     let mut c = common::command(home);
     c.args(args).env("SUPERCI_PAUSE_MS", "1");
-    for name in ["SUPERCI_FREESTYLE_KEY", "SUPERCI_E2B_KEY", "SUPERCI_DAYTONA_KEY"] { match key { Some(k) => c.env(name, k), None => c.env_remove(name) }; }
+    for name in ["SUPERCI_FREESTYLE_KEY", "SUPERCI_E2B_KEY", "SUPERCI_DAYTONA_KEY", "SUPERCI_BLAXEL_KEY"] { match key { Some(k) => c.env(name, k), None => c.env_remove(name) }; }
     let o = c.output().unwrap();
     (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string() + &String::from_utf8_lossy(&o.stderr))
 }
@@ -35,7 +35,7 @@ fn a_provider_is_connected_by_its_key_runs_a_job_and_is_removed_with_its_machine
     assert!(words(&set_up).contains("GitHub or GitLab Connected GitHub · acme") && words(&set_up).contains("Add runners"), "{}", words(&set_up));
     // Offered beside every other provider, a step to its page; the page asks for the key.
     let offered = page("/?p=providers");
-    for word in ["daytona", "e2b", "freestyle"] { assert!(offered.contains(&format!(r#"href="/?p=provider&id={word}">Connect"#)), "{word}: {}", words(&offered)) }
+    for word in ["daytona", "e2b", "freestyle", "blaxel"] { assert!(offered.contains(&format!(r#"href="/?p=provider&id={word}">Connect"#)), "{word}: {}", words(&offered)) }
     let asks = page("/?p=provider&id=freestyle");
     assert!(asks.contains(r#"action="/runners/key""#) && asks.contains("https://dash.freestyle.sh") && words(&asks).contains("Never shown again, never given to a job."), "{}", words(&asks));
     assert!(words(&page("/?p=provider&id=daytona")).contains("write:sandboxes and delete:sandboxes") && words(&page("/?p=provider&id=e2b")).contains("about two minutes"));
@@ -102,7 +102,7 @@ fn each_provider_runs_a_job_and_is_shown_where_a_runner_is_chosen() {
     let (served, home) = alone();
     served.connect_gitlab();
     let boxes = &served.github.sandboxes;
-    let all = ["daytona", "e2b", "freestyle"];
+    let all = ["daytona", "e2b", "freestyle", "blaxel"];
     for word in all { served.aws.put(&format!("/superci/{PLANE}/SANDBOX_KEY_{}", word.to_uppercase()), KEY) }
     let state = |key: String| served.store.under(&key).into_iter().next().map(|(_, j)| j).unwrap_or_default();
     // (A call refused at one provider's other addresses is no matter to these.)
@@ -146,7 +146,7 @@ fn each_provider_runs_a_job_and_is_shown_where_a_runner_is_chosen() {
     let its = words(&part(&link, "/?p=provider&id=e2b&fragment=1").1);
     assert!(its.contains("Replace") && !its.contains("about two minutes"), "{its}");
     let setup = part(&link, "/?p=workflows&setup=standard&fragment=1").1;
-    for name in ["Daytona", "E2B", "Freestyle"] { assert!(setup.contains(name), "{name}: {}", words(&setup)) }
+    for name in ["Daytona", "E2B", "Freestyle", "Blaxel"] { assert!(setup.contains(name), "{name}: {}", words(&setup)) }
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -299,7 +299,7 @@ fn two_pages_asked_for_at_once_each_show_their_own() {
     let (_served, home) = alone();
     let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0"), ("SUPERCI_PAUSE_MS", "1")]);
     std::thread::scope(|all| {
-        for (word, says) in [("daytona", "https://app.daytona.io/dashboard/keys"), ("e2b", "https://console.e2b.dev/?tab=keys"), ("freestyle", "https://dash.freestyle.sh")] {
+        for (word, says) in [("daytona", "https://app.daytona.io/dashboard/keys"), ("e2b", "https://console.e2b.dev/?tab=keys"), ("freestyle", "https://dash.freestyle.sh"), ("blaxel", "https://app.blaxel.ai/profile/security")] {
             let link = &link;
             all.spawn(move || for _ in 0..8 {
                 let page = part(link, &format!("/?p=provider&id={word}&fragment=1")).1;

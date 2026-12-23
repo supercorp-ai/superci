@@ -1,4 +1,4 @@
-//! Providers reached with an API key of theirs (Daytona, E2B, Freestyle): connecting one, a new key for one, and what
+//! Providers reached with an API key of theirs (Daytona, E2B, Freestyle, Blaxel): connecting one, a new key for one, and what
 //! its page says. The key goes from the form to the control plane's secrets, once the provider has taken it, and is
 //! never shown again.
 use super::*;
@@ -9,6 +9,7 @@ fn makes_keys(s: Sandboxes) -> (&'static str, &'static str) {
     match s {
         Sandboxes::Daytona => ("https://app.daytona.io/dashboard/keys", " It needs two permissions: write:sandboxes and delete:sandboxes."),
         Sandboxes::E2b => ("https://console.e2b.dev/?tab=keys", ""),
+        Sandboxes::Blaxel => ("https://app.blaxel.ai/profile/security", " Make a workspace API key."),
         _ => ("https://dash.freestyle.sh", ""),
     }
 }
@@ -45,7 +46,7 @@ pub(super) fn connect_page(v: &PlaneView, s: Sandboxes, back: &str) -> String {
         None => format!(r#"<section class="prov-acct"><div class="set-rows">{}</div></section>"#, key_form(s, false, None)),
     };
     format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1></div><p class="note" style="margin-bottom:22px">A fresh sandbox for every job, up to {} CPU and {} GB{}. Ubuntu 24.04, with fewer tools on it than GitHub's runners have.</p>{body}"#,
-        logo(s.word(), 28), esc(s.name()), s.capacity_on(None).max_cpu, s.capacity_on(None).max_ram_gb, if s == Sandboxes::Freestyle { " (32 and 64 on its Pro plan)" } else { "" })
+        logo(s.word(), 28), esc(s.name()), s.capacity_on(None).max_cpu, s.capacity_on(None).max_ram_gb, match s { Sandboxes::Freestyle => " (32 and 64 on its Pro plan)", Sandboxes::Blaxel => " (4 and 8 from its Tier 1)", _ => "" })
 }
 
 /// A connected one's key, a line opened in place: replaced, never shown.
