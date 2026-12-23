@@ -309,7 +309,7 @@ pub fn stand_in(url: &str) -> String {
 /// An outside address as the stand-in at `at` has it, or as it is when the stand-in has nothing for its host (the
 /// same in any build: what the CLI's live checks use offline, the stand-in given them rather than in the environment).
 pub fn stand_in_at(url: &str, at: &str) -> String {
-    match url.strip_prefix("https://").filter(|u| u.split('/').next().is_some_and(|h| h.ends_with(".amazonaws.com") || h.ends_with(".signin.aws.amazon.com") || h.ends_with(".blob.core.windows.net") || h == "api.github.com" || h.ends_with(".ghe.com") || h == "gitlab.com" || h == "api.cloudflare.com" || h == "dash.cloudflare.com" || h == "registry.cloudflare.com" || h == "ghcr.io" || h.ends_with(".workers.dev") || h.ends_with(".modal.run") || h == "app.daytona.io" || h.ends_with(".app.daytona.io") || h.ends_with(".e2b.app") || h == "api.freestyle.sh")) {
+    match url.strip_prefix("https://").filter(|u| u.split('/').next().is_some_and(|h| h.ends_with(".amazonaws.com") || h.ends_with(".signin.aws.amazon.com") || h.ends_with(".blob.core.windows.net") || h == "api.github.com" || h.ends_with(".ghe.com") || h == "gitlab.com" || h == "api.cloudflare.com" || h == "dash.cloudflare.com" || h == "registry.cloudflare.com" || h == "ghcr.io" || h.ends_with(".workers.dev") || h.ends_with(".modal.run") || h == "app.daytona.io" || h.ends_with(".app.daytona.io") || h.ends_with(".e2b.app") || h == "api.freestyle.sh" || h == "api.blaxel.ai" || h.ends_with(".bl.run"))) {
         Some(rest) => format!("{}/{rest}", at.trim_end_matches('/')),
         None => url.to_string(),
     }

@@ -231,7 +231,7 @@ fn secrets_named_tokens_timed_and_artifacts_numbered_hold() {
 #[test]
 fn a_clouds_address_is_its_stand_ins_and_any_other_is_left() {
     let at = |url: &str| superci_core::io::stand_in_at(url, "http://127.0.0.1:9/");
-    for host in ["app.daytona.io/api/sandbox", "proxy.app.daytona.io/toolbox/sb-1/process/execute", "api.e2b.app/v2/sandboxes", "49983-i1.e2b.app/process.Process/Start", "api.freestyle.sh/v5/vms"] {
+    for host in ["app.daytona.io/api/sandbox", "proxy.app.daytona.io/toolbox/sb-1/process/execute", "api.e2b.app/v2/sandboxes", "49983-i1.e2b.app/process.Process/Start", "api.freestyle.sh/v5/vms", "api.blaxel.ai/v0/sandboxes", "sbx-a-1.us-pdx-1.bl.run/process"] {
         assert_eq!(at(&format!("https://{host}")), format!("http://127.0.0.1:9/{host}"));
     }
     for url in ["https://daytona.io/", "https://notapp.daytona.io/", "http://app.daytona.io/"] { assert_eq!(at(url), url) }
