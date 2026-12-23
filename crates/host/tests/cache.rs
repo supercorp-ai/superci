@@ -65,6 +65,24 @@ fn a_jobs_cache_is_kept_on_its_computer_as_its_control_plane_allows_and_only_tha
     // Its start's script points at the node; the program comes from the computer (when this build carries it).
     let script = agent.get(&format!("{base}/cache/{link}/cache")).call().unwrap().body_mut().read_to_string().unwrap();
     assert!(script.contains(&format!("c='http://169.254.169.254:82/cache/{link}'")), "{script}");
+    // A job on main with no action before its build: its runner says its ref to the control plane through the node, and
+    // its tools, which show no token (an older `superci-cache`), keep main's artifacts.
+    let (id, _) = served.github.queue("build", "ubuntu-latest", served.now_ms());
+    served.github.cancel(id, served.now_ms());
+    let run = id - 60_000_000_000;
+    {
+        let mut m = served.store.0.lock().unwrap();
+        m.insert(format!("cachem:{link}"), serde_json::json!({ "region": "host-habc", "arch": "x86_64", "until": u64::MAX / 4, "runner": "a-runner", "job": format!("job:{id}") }).to_string());
+        m.insert("runner:a-runner".into(), id.to_string());
+        m.insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": run, "repo": "acme/app", "repo_id": 197814629, "branch": "main", "default_branch": "main", "state": "running", "at_ms": served.now_ms(), "installation_id": 42, "cloud": "computers", "seen_in_progress": true, "name": "build" }).to_string());
+    }
+    let begin = |hash: &str| post("tool-begin", serde_json::json!({ "tool": "turbo", "hash": hash })).0;
+    assert_eq!(begin("aaaaaaaaaaaaaaaa"), 409, "nothing says yet that it is on main");
+    let hook = agent.get(&format!("{base}/cache/{link}/hook")).call().unwrap().body_mut().read_to_string().unwrap();
+    assert!(hook.contains(&format!("'http://169.254.169.254:82/cache/{link}/ref'")), "{hook}");
+    let code = hook.split("code=").nth(1).unwrap().split('"').next().unwrap();
+    let said = agent.post(&format!("{base}/cache/{link}/ref")).send(format!("code={code}&run={run}&ref=refs%2Fheads%2Fmain")).unwrap().status().as_u16();
+    assert_eq!((said, begin("aaaaaaaaaaaaaaaa")), (200, 200));
     let program = agent.get(&format!("{base}/cache/{link}/program")).call().unwrap().status().as_u16();
     let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/vm/x86_64/superci-cache").exists();
     assert!(program == 200 || !built && program == 404, "{program}");

@@ -69,7 +69,7 @@ fn githubs_cache_client_and_turbo_save_and_restore_through_the_control_plane_and
     let _ends = Ends(child);
 
     // GitHub's tokens: a push to main, and a job that only reads.
-    let token = |ac: serde_json::Value| GitHub::job_token(&serde_json::json!({ "repository_id": "197814629", "ac": ac.to_string(), "exp": 4_102_444_800u64 }));
+    let token = |ac: serde_json::Value| GitHub::job_token(&serde_json::json!({ "repository_id": "197814629", "run_id": served.store.under(&format!("job:{id}"))[0].1["run_id"].to_string(), "ac": ac.to_string(), "exp": 4_102_444_800u64 }));
     let (main, reads) = (token(serde_json::json!([{ "Scope": "refs/heads/main", "Permission": 3 }])), token(serde_json::json!([{ "Scope": "refs/heads/main", "Permission": 1 }])));
     let twirp = |t: &str, op: &str, body: serde_json::Value| -> (u16, serde_json::Value) {
         let (status, _, b) = call(port, "POST", &format!("/twirp/github.actions.results.api.v1.CacheService/{op}"), &[("authorization", &format!("Bearer {t}")), ("content-type", "application/json")], body.to_string().as_bytes());
@@ -102,11 +102,16 @@ fn githubs_cache_client_and_turbo_save_and_restore_through_the_control_plane_and
     let sent = forwarded.lock().unwrap().clone();
     assert!(sent.iter().filter(|p| p.ends_with("CreateCacheEntry")).count() == 1 && sent.iter().any(|p| p.ends_with("FinalizeCacheEntryUpload")) && sent.iter().any(|p| p.ends_with("GetCacheEntryDownloadURL")), "{sent:?}");
 
-    // Turbo, with no token of GitHub's: kept for the machine's job (its repository's, its branch's).
+    // Turbo, which sends no token of GitHub's: kept for the machine's job (its repository's, its branch's).
     let tool = [("authorization", "Bearer superci")];
     let hash = "e".repeat(64);
     assert_eq!(call(port, "GET", &format!("/v8/artifacts/{hash}"), &tool, b"").0, 404);
-    assert_eq!(call(port, "PUT", &format!("/v8/artifacts/{hash}"), &[tool[0], ("x-artifact-duration", "4200"), ("x-artifact-tag", "sig")], b"turbo outputs").0, 202);
+    let save = || call(port, "PUT", &format!("/v8/artifacts/{hash}"), &[tool[0], ("x-artifact-duration", "4200"), ("x-artifact-tag", "sig")], b"turbo outputs").0;
+    // (On the default branch, as far as its name says: none is kept until an action has shown the job's token.)
+    save();
+    assert_eq!(call(port, "GET", &format!("/v8/artifacts/{hash}"), &tool, b"").0, 404);
+    assert_eq!(call(port, "POST", "/superci/job", &[("authorization", &format!("Bearer {main}"))], b"").0, 204);
+    assert_eq!(save(), 202);
     let (status, head, got) = call(port, "GET", &format!("/v8/artifacts/{hash}"), &tool, b"");
     assert!(status == 200 && got == b"turbo outputs" && head.contains("x-artifact-duration: 4200") && head.contains("x-artifact-tag: sig"), "{status} {head}");
     assert_eq!(call(port, "HEAD", &format!("/v8/artifacts/{hash}"), &tool, b"").0, 200);

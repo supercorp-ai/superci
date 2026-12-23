@@ -9,6 +9,8 @@
 //! is up, and becomes the real Node (`node.real`) with everything else as it was. (Not a shell script: a shell drops
 //! the variables whose names it cannot take, such as an action's `INPUT_IF-NO-FILES-FOUND`. And it is one static
 //! program, so it runs in a job's containers too, which see the externals at /__e.)
+//! It also shows this program the job's token, which the tools (Turbo, Nx, Bazel) do not send: whose entries they may
+//! write is the control plane's to say, by what GitHub signed.
 //! What is not the cache (artifacts) goes on to GitHub's results service unchanged (GitHub's client keeps only the
 //! address's host, so that is where it goes: GitHub's one address for it).
 //! `superci-cache serve <externals>` listens on the machine's private address (a job's containers reach it too;
@@ -78,12 +80,21 @@ fn node(given: Vec<std::ffi::OsString>) -> ! {
     let here = std::fs::read_to_string(dir.join("../..").join(ADDRESS)).unwrap_or_default();
     let here = here.trim();
     if let Ok(results) = std::env::var("ACTIONS_RESULTS_URL") {
-        if !here.is_empty() && results.starts_with("http") && !results.starts_with(here) { real.env("ACTIONS_RESULTS_URL", format!("{here}/")); }
+        if !here.is_empty() && results.starts_with("http") && !results.starts_with(here) {
+            real.env("ACTIONS_RESULTS_URL", format!("{here}/"));
+            if let Ok(token) = std::env::var("ACTIONS_RUNTIME_TOKEN") { show(here, &token) }
+        }
     }
     #[cfg(unix)] let e = { use std::os::unix::process::CommandExt; real.exec() };
     #[cfg(not(unix))] let e = match real.status() { Ok(s) => std::process::exit(s.code().unwrap_or(1)), Err(e) => e };
     eprintln!("superci-cache: {}: {e}", dir.join(REAL).display());
     std::process::exit(127)
+}
+
+/// The job's token, shown to this program's server on the machine (nothing of the action's waits long for it).
+fn show(here: &str, token: &str) {
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(1))).build().into();
+    let _ = agent.post(&format!("{here}/superci/job")).header("authorization", &format!("Bearer {token}")).send_empty();
 }
 
 /// Puts this program in front of each of the runner's Nodes (again: only this program is put there anew).
@@ -155,7 +166,7 @@ fn serve(externals: &Path) -> Result<(), String> {
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_global(Some(Duration::from_secs(900)))
         .max_idle_connections(256).max_idle_connections_per_host(64).build().into();
     let workers = std::thread::available_parallelism().map(|n| n.get() * 2).unwrap_or(8).clamp(8, 32);
-    let state = Arc::new(State { plane, base: base.clone(), github, agent, workers, uploads: Default::default(), stored: Condvar::new(), downloads: Default::default(), elsewhere: Default::default(), finished: Default::default(), deleted: Default::default(), ids: AtomicU64::new(1) });
+    let state = Arc::new(State { plane, base: base.clone(), github, agent, workers, uploads: Default::default(), stored: Condvar::new(), downloads: Default::default(), elsewhere: Default::default(), finished: Default::default(), deleted: Default::default(), job: Default::default(), ids: AtomicU64::new(1) });
     let (at, next) = (externals.join(ADDRESS), externals.join(format!(".{ADDRESS}")));
     std::fs::write(&next, &base).and_then(|_| std::fs::rename(&next, &at)).map_err(|e| format!("{}: {e}", at.display()))?;
     eprintln!("serving GitHub's cache at {host}:{port}");
@@ -203,6 +214,8 @@ struct State {
     finished: Mutex<Vec<Finished>>,
     /// Names of a GitHub run's artifacts this job deleted at GitHub and has not made again (see `copies`).
     deleted: Mutex<HashSet<(String, String)>>,
+    /// The job's token, as its last action showed it (empty: none yet), sent with what its tools ask.
+    job: Mutex<String>,
     ids: AtomicU64,
 }
 
@@ -250,6 +263,10 @@ impl State {
         let url = req.target.trim_start_matches('/').to_string();
         let (path, query) = url.split_once('?').unwrap_or((&url, ""));
         if let Some(id) = path.strip_prefix("superci/d/") { return self.download(&req, id) }
+        if path == "superci/job" {
+            *self.job.lock().unwrap() = req.header("authorization").map(|v| v.trim_start_matches("Bearer ").to_string()).unwrap_or_default();
+            return empty(204)
+        }
         // The tools' own remote caches.
         if path == "v8/artifacts" || path.starts_with("v8/artifacts/") { return self.turbo(&req, path, query).unwrap_or_else(|e| { eprintln!("turbo: {e}"); empty(500) }) }
         if let Some(hash) = path.strip_prefix("v1/cache/") { return self.nx(&req, hash) }
@@ -294,6 +311,12 @@ impl State {
             if attempt == 3 { return Err(last) }
             std::thread::sleep(Duration::from_millis(300 * attempt));
         }
+    }
+
+    /// The same for a tool's artifact, with the job's token.
+    fn tool(&self, what: &str, mut body: Value) -> Result<(u16, Value), String> {
+        body["token"] = json!(*self.job.lock().unwrap());
+        self.plane(what, body)
     }
 
     /// GitHub's results service, as the job's actions call it: the cache's calls here, the rest on to GitHub's (for a
@@ -579,7 +602,7 @@ impl State {
     /// A tool's artifact by its hash: its pieces' links, its size and what was kept beside it; none when not kept
     /// (or the control plane cannot be reached: a tool then does without).
     fn tool_get(&self, tool: &str, hash: &str) -> Option<(Vec<(String, u64)>, u64, Value)> {
-        let (status, hit) = self.plane("tool-get", json!({ "tool": tool, "hash": hash })).ok()?;
+        let (status, hit) = self.tool("tool-get", json!({ "tool": tool, "hash": hash })).ok()?;
         if status != 200 || hit["hit"] != true { return None }
         let pieces = hit["pieces"].as_array()?.iter().filter_map(|p| Some((p["url"].as_str()?.to_string(), p["size"].as_u64()?))).collect();
         let meta = hit["meta"].as_str().and_then(|m| serde_json::from_str(m).ok()).unwrap_or(Value::Null);
@@ -593,7 +616,7 @@ impl State {
 
     /// The same from a reader of `length` bytes (a large one in pieces of `PIECE`, each to the bucket as it comes).
     fn tool_put_from(&self, tool: &str, hash: &str, body: &mut dyn Read, length: u64, meta: Option<Value>) -> Result<bool, String> {
-        let (status, said) = self.plane("tool-begin", json!({ "tool": tool, "hash": hash }))?;
+        let (status, said) = self.tool("tool-begin", json!({ "tool": tool, "hash": hash }))?;
         if status == 409 { return Ok(false) }
         let mut links: std::collections::VecDeque<(String, String)> = Default::default();
         links.push_back(("p00000".into(), said["url"].as_str().filter(|_| status == 200).ok_or_else(|| format!("{tool} {hash}: not taken ({status} {})", said["why"].as_str().unwrap_or_default()))?.to_string()));
@@ -605,7 +628,7 @@ impl State {
             if links.is_empty() {
                 let names: Vec<String> = (next..next + 32).map(|i| format!("p{i:05}")).collect();
                 next += 32;
-                let (status, said) = self.plane("tool-sign", json!({ "tool": tool, "hash": hash, "names": names }))?;
+                let (status, said) = self.tool("tool-sign", json!({ "tool": tool, "hash": hash, "names": names }))?;
                 let urls: Vec<String> = said["urls"].as_array().into_iter().flatten().filter_map(|u| u.as_str().map(str::to_string)).collect();
                 if status != 200 || urls.len() != names.len() { return Err(format!("{tool} {hash}: no links ({status})")) }
                 links.extend(names.into_iter().zip(urls));
@@ -616,7 +639,7 @@ impl State {
             left -= n;
             if left == 0 { break }
         }
-        let (status, said) = self.plane("tool-finish", json!({ "tool": tool, "hash": hash, "pieces": pieces, "meta": meta.map(|m| m.to_string()) }))?;
+        let (status, said) = self.tool("tool-finish", json!({ "tool": tool, "hash": hash, "pieces": pieces, "meta": meta.map(|m| m.to_string()) }))?;
         if status != 200 { return Err(format!("{tool} {hash}: not finished ({status} {})", said["why"].as_str().unwrap_or_default())) }
         Ok(true)
     }
