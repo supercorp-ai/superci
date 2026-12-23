@@ -242,5 +242,23 @@
     "now": "changed",
     "why": "The Worker hands its Durable Object the secrets named SANDBOX_KEY_* too: the API keys of Daytona, E2B and Freestyle, for the machines jobs there run on.",
     "users": "none: until such a provider is connected, a control plane without those secrets is handed what it was"
+  },
+  "plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups": {
+    "was": null,
+    "now": "*",
+    "why": "Before a GitHub job's machine is started, GitHub is asked whether the organization's default runner group includes the job's repository: left out, GitHub would give the job to none of the runners. Once a repository for five minutes (a minute while it is left out, or GitHub does not answer).",
+    "users": "none: a read, with the self-hosted runners permission the App has; a job starts as before unless its repository is left out, when it could not have run"
+  },
+  "plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups · * · aws": {
+    "was": null,
+    "now": null,
+    "why": "The runner group read (see plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups): sent to GitHub, not AWS.",
+    "users": "none: a read of GitHub's own runner groups"
+  },
+  "plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups · * · body": {
+    "was": null,
+    "now": "",
+    "why": "The runner group read (see plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups): a GET, with no body.",
+    "users": "none: a read of GitHub's own runner groups"
   }
 }

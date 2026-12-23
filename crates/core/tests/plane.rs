@@ -12572,16 +12572,23 @@ fn a_job_the_runner_group_leaves_out_waits_with_no_machine_until_it_is_let_in() 
     clock.0.set(clock.0.get() + 299_999);
     queue(&config, 3, "acme/app");
     assert_eq!((state(3).as_str(), read()), ("launched", 3));
-    // Not said by GitHub: started, as before. A personal account has no groups: none asked for.
+    // Not said by GitHub: started, as before, and not asked again for each job.
     *group.borrow_mut() = (500, serde_json::json!([]));
     clock.0.set(clock.0.get() + 1);
     queue(&config, 4, "acme/app");
-    assert_eq!((state(4).as_str(), read()), ("launched", 4));
+    queue(&config, 7, "acme/app");
+    assert_eq!((state(4).as_str(), state(7).as_str(), read()), ("launched", "launched", 4));
+    // A personal account has no groups: none asked for.
     queue(&Config { app: Some(App { owner_is_org: false, ..app() }), ..config.clone() }, 5, "acme/other");
     assert_eq!(read(), 4);
-    // Never let in: over after a day, saying so.
+    // One left out waits on while GitHub does not say.
     *group.borrow_mut() = (200, serde_json::json!([]));
     queue(&config, 6, "acme/site");
+    *group.borrow_mut() = (500, serde_json::json!([]));
+    let read_before = read();
+    sweep_after(60_000);
+    assert!(state(6) == "waiting" && read() > read_before, "{}", job(&store, 6));
+    // Never let in: over after a day, saying so.
     sweep_after(86_400_001);
     assert_eq!((state(6).as_str(), job(&store, 6)["error"].as_str()), ("failed", Some("waited a day for the runner group to include its repository")));
 }

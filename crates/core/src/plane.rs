@@ -3566,7 +3566,8 @@ impl<'a> ControlPlane<'a> {
 
     /// GitHub's page of the organization's default runner group, when that group leaves a GitHub job's repository out:
     /// GitHub then gives the job to none of SuperCI's runners. Asked of GitHub once for a repository's jobs, and good
-    /// for five minutes (one left out, for one: its jobs start soon after it is let in). Not known: not left out.
+    /// for five minutes (one left out, for one: its jobs start soon after it is let in). Not known: as the job was
+    /// until now (a new one: not left out), for a minute.
     async fn left_out(&self, job: &Job) -> Option<String> {
         let app = self.app_of(job).filter(|a| a.owner_is_org && job.provider.is_empty())?;
         let now = self.clock.now_ms();
@@ -3574,9 +3575,9 @@ impl<'a> ControlPlane<'a> {
         let out = match known {
             Some(out) => out,
             None => {
-                let token = self.installation_token(app, job.installation_id).await.ok()?;
-                let out = github::default_group_of(self.http, &app.api(), &token, &app.owner, &job.repo).await.ok()?.is_none();
-                self.cache.left_out.borrow_mut().insert(job.repo.clone(), (out, now + if out { 60_000 } else { 300_000 }));
+                let group: Result<_> = async { github::default_group_of(self.http, &app.api(), &self.installation_token(app, job.installation_id).await?, &app.owner, &job.repo).await }.await;
+                let (out, good_ms) = match group { Ok(Some(_)) => (false, 300_000), Ok(None) => (true, 60_000), Err(_) => (job.runner_group.is_some(), 60_000) };
+                self.cache.left_out.borrow_mut().insert(job.repo.clone(), (out, now + good_ms));
                 out
             }
         };
