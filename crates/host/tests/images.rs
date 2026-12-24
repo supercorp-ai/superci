@@ -164,6 +164,17 @@ impl World {
     fn list(&self) -> Vec<Value> { serde_json::from_str(&self.says(&["list"]).1).unwrap() }
     /// An Xcode this computer took its own copy of before.
     fn xcode(&self, version: &str) { self.app(&self.folder.join(format!("xcodes/Xcode_{version}.app")), version) }
+    /// macOS's own `xip`, `codesign` and `cp`, stood in for.
+    fn tools(&self) -> PathBuf {
+        let tools = self.top.join("tools");
+        std::fs::create_dir_all(&tools).unwrap();
+        // (Apple's file here: the name of the app that is in it. One not signed says so in its name.)
+        for (name, does) in [("xip", "[ -s \"$2\" ] || { echo 'xip: error: not an archive' >&2; exit 1; }; /bin/cp -R \"$(cat \"$2\")\" ."), ("codesign", "case \"$3\" in *unsigned*) echo 'code object is not signed at all' >&2; exit 1;; esac"), ("cp", "[ -e \"$0.full\" ] && { echo 'no space left' >&2; exit 1; }; shift; exec /bin/cp \"$@\"")] {
+            std::fs::write(tools.join(name), format!("#!/bin/sh\n{does}\n")).unwrap();
+            std::fs::set_permissions(tools.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        tools
+    }
     /// An Xcode's few files that say what it is.
     fn app(&self, at: &Path, version: &str) {
         let app = at.join("Contents");
@@ -682,6 +693,13 @@ fn a_mac_tells_its_ci_what_its_images_can_be_made_on_and_makes_a_macos_jobs() {
     // Room for no macOS job any more: said, while Linux jobs go on.
     std::fs::write(w.at("free"), "100").unwrap();
     waits("the lack of room is not said", || hellos().last().is_some_and(|h| h["room"]["notes"].to_string().contains("No macOS jobs: the disk of one can grow to 100 GB")));
+    // A Mac short of memory takes none until it is not.
+    if cfg!(target_os = "macos") {
+        std::fs::write(w.at("free"), "400 short").unwrap();
+        waits("the lack of memory is not said", || hellos().last().is_some_and(|h| h["room"]["jobs"] == 0 && h["room"]["notes"].to_string().contains("No further jobs while this Mac is short of memory.")));
+        std::fs::write(w.at("free"), "400").unwrap();
+        waits("its room is not said again", || hellos().last().is_some_and(|h| h["room"]["jobs"] == 2));
+    }
     let _ = service.kill();
     let _ = service.wait();
 }
@@ -727,13 +745,7 @@ fn a_gitlab_job_runs_on_its_computers_disk_with_gitlabs_own_runner() {
 #[test]
 fn an_xcode_is_put_in_applications_and_the_jobs_that_waited_for_it_run_again() {
     let w = World::new("xcodes", &api());
-    let tools = w.top.join("tools");
-    std::fs::create_dir_all(&tools).unwrap();
-    // (Apple's file here: the name of the app that is in it. One not signed says so in its name.)
-    for (name, does) in [("xip", "[ -s \"$2\" ] || { echo 'xip: error: not an archive' >&2; exit 1; }; /bin/cp -R \"$(cat \"$2\")\" ."), ("codesign", "case \"$3\" in *unsigned*) echo 'code object is not signed at all' >&2; exit 1;; esac"), ("cp", "[ -e \"$0.full\" ] && { echo 'no space left' >&2; exit 1; }; shift; exec /bin/cp \"$@\"")] {
-        std::fs::write(tools.join(name), format!("#!/bin/sh\n{does}\n")).unwrap();
-        std::fs::set_permissions(tools.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    }
+    let tools = w.tools();
     let apps = w.top.join("Applications");
     std::fs::create_dir_all(&apps).unwrap();
     let xcodes = |args: &[&str]| { let mut c = w.command(&[&["xcodes"], args, &[&format!("--folder={}", w.folder.display())]].concat()); said(c.env("SUPERCI_HOST_TOOLS", &tools).spawn().unwrap()) };
@@ -877,4 +889,64 @@ fn an_image_is_made_by_hand_on_a_computer_whose_service_never_ran() {
     assert!(ok && made.contains("What images are made on is not on this computer yet: made first, once.") && made.contains("api is there"), "{made}");
     let (ok, none) = build(Path::new(""));
     assert!(!ok && none.contains("It could not be made."), "{none}");
+}
+
+/// Every step of an image's making that can fail (see the program's `faults`), failing in turn, each on a computer of its
+/// own: what failed is said, nothing panics, and the
+/// next build has the image whole.
+#[test]
+fn every_step_of_an_images_making_failing_is_said_and_the_next_build_has_it() {
+    type Faults<'a> = &'a [(&'a str, &'a str)];
+    // On Linux, with a shell in it after.
+    let linux = |faults: Faults| {
+        let w = World::new("fails", &api());
+        let mut all = String::new();
+        for args in [&["build", "api"][..], &["shell", "api"], &["build", "api"]] { all += &said(w.images(args).envs(faults.iter().copied()).spawn().unwrap()).1 }
+        let (ok, whole) = w.says(&["build", "api"]);
+        assert!(ok && w.list().iter().any(|i| i["name"] == "api"), "{faults:?}: {whole}\nbefore: {all}");
+        all
+    };
+    // On a Mac, with an Xcode from Apple's file and from an app.
+    let mac = |faults: Faults| {
+        let w = World::new("fails-mac", &[(".github/images/ios/Dockerfile", "FROM superci/macos-27-base\nCOPY --from=mac Xcode_27.3.app /Applications/Xcode_27.3.app\nRUN one\n")]);
+        let tools = w.tools();
+        std::fs::create_dir_all(w.top.join("Applications")).unwrap();
+        for (at, v) in [("in/Xcode.app", "27.3"), ("in/Xcode-26.app", "26.3")] { w.app(&w.top.join(at), v) }
+        std::fs::write(w.top.join("Xcode_27.3.xip"), w.top.join("in/Xcode.app").display().to_string()).unwrap();
+        let run = |mut c: Command, faults: Faults| said(c.env("SUPERCI_HOST_TOOLS", &tools).envs(faults.iter().copied()).spawn().unwrap());
+        let add = |from: &str, faults: Faults| run(w.command(&["xcodes", "add", &w.top.join(from).display().to_string(), &format!("--folder={}", w.folder.display())]), faults);
+        let mut all = String::new();
+        for from in ["Xcode_27.3.xip", "in/Xcode-26.app"] {
+            all += &add(from, faults).1;
+            let (ok, there) = add(from, &[]);
+            assert!(ok || there.contains("is on this Mac already"), "{faults:?}: {there}\nbefore: {all}");
+        }
+        all += &run(w.images(&["build", "ios"]), faults).1;
+        let (ok, whole) = run(w.images(&["build", "ios"]), &[]);
+        assert!(ok && w.list().iter().any(|i| i["name"] == "ios" && i["xcodes"] == json!(["27.3"])), "{faults:?}: {whole}\nbefore: {all}");
+        all
+    };
+    let dir = std::env::temp_dir().join(format!("superci-host-steps-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let flows: [&(dyn Fn(Faults) -> String + Sync); 2] = [&linux, &mac];
+    let mut steps: Vec<(usize, String)> = vec![];
+    for (n, flow) in flows.iter().enumerate() {
+        let list = dir.join(format!("steps-{n}"));
+        flow(&[("SUPERCI_HOST_FAULTS", list.to_str().unwrap())]);
+        for step in std::fs::read_to_string(&list).unwrap().lines() { if !steps.iter().any(|(_, s)| s == step) { steps.push((n, step.to_string())) } }
+    }
+    assert!(["images.rs", "xcodes.rs", "by_hand.rs"].iter().all(|f| steps.iter().any(|(_, s)| s.contains(f))), "{steps:?}");
+    let next = Mutex::new(steps.iter());
+    std::thread::scope(|s| for _ in 0..6 {
+        s.spawn(|| loop {
+            let Some((n, step)) = next.lock().unwrap().next() else { break };
+            let file = dir.join(superci_core::crypto::random_id(8));
+            let said = flows[*n](&[("SUPERCI_HOST_FAULTS", file.to_str().unwrap()), ("SUPERCI_HOST_FAULT", step)]);
+            assert!(std::fs::read_to_string(&file).unwrap().lines().any(|l| l == format!("failed {step}")), "{step} did not fail: {said}");
+            assert!(!said.contains("panicked"), "{step}: {said}");
+            // (Said why; or made all the same; or an Xcode whose bytes ended early, which its VM says, and the one here goes off at.)
+            assert!(said.contains("as the test asked") || said.matches("api is there").count() == 3 || said.contains("went off at this line (COPY --from=mac"), "{step} is not said: {said}");
+        });
+    });
+    std::fs::remove_dir_all(&dir).unwrap();
 }

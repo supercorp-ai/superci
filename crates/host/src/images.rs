@@ -240,7 +240,7 @@ impl Here<'_> {
     fn base(&self, system: Option<&str>) -> Result<(PathBuf, std::fs::File), superci_core::listener::Stop> {
         let name = system.map(str::to_string).or_else(|| self.bases.keys().max().cloned()).unwrap_or_default();
         let at = self.bases.get(&name).and_then(Value::as_str).map(PathBuf::from).filter(|p| p.exists()).ok_or_else(|| superci_core::listener::Stop::machine("The job's machine", format!("this computer has no {}", if name.is_empty() { "system for it" } else { &name })))?;
-        let held = std::fs::File::open(if at.is_dir() { at.join("ready") } else { at.clone() }).map_err(|e| failed(e.to_string()))?;
+        let held = std::fs::File::open(if at.is_dir() { at.join("ready") } else { at.clone() }).step().map_err(|e| failed(e.to_string()))?;
         Ok((at, held))
     }
 
@@ -393,7 +393,7 @@ fn gitlab_runner(tools: &Path, os: &str, arch: &str) -> Result<Box<dyn std::io::
     let (name, said) = (format!("gitlab-runner-{os}-{arch}-"), |e: std::io::Error| e.to_string());
     let at = tools.join(format!("{name}{}", superci_core::gitlab_job::RUNNER));
     if let Ok(f) = std::fs::File::open(&at) { return Ok(Box::new(f)) }
-    let what = superci_job::gitlab::fetched(os, arch)?;
+    let what = superci_job::gitlab::fetched(os, arch).step()?;
     std::fs::create_dir_all(tools).step().map_err(said)?;
     let part = tools.join(format!("{name}{}.part", std::process::id()));
     std::fs::write(&part, &what).and_then(|()| std::fs::rename(&part, &at)).step().map_err(said)?;
@@ -665,7 +665,7 @@ pub fn make(dir: &Path) -> Result<String, String> {
     if !p.made {
         // (One tried by hand is looked into as the line left it: `shell`.)
         if order.job != BY_HAND || p.broken.is_none() { let _ = remove(&own); }
-        let ended = ended.map_err(|e| format!("its VM: {e}"))?;
+        let ended = ended.step().map_err(|e| format!("its VM: {e}"))?;
         if p.broken.is_none() && p.line > 0 {
             // (No word of its own: the line itself ended the machine, or its time is over.)
             let folder = order.folders.iter().position(|f| f.name == p.image).unwrap_or(0);

@@ -1,6 +1,7 @@
 //! Images made and looked into by hand, on the computer they are for (`superci-host images …`, what `superci images`
 //! runs there): a folder tried as it is on the disk, before it is pushed. What is made is kept as a job's is, so the
 //! job that asks for it after the push finds it.
+use crate::faults::Step;
 use crate::images::{self, Here};
 use crate::{Args, Fail, Result};
 use serde_json::{json, Value};
@@ -61,7 +62,7 @@ fn here(args: &Args, folder: &Path, os: &str) -> Result<Here<'static>> {
         let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| Fail::Failed(e.to_string()))?);
         c.arg(if macos { "macos" } else { "disk" }).arg(format!("--folder={}", folder.display()));
         for f in ["image", "kit"] { if let Some(v) = args.get(f) { c.arg(format!("--{f}={v}")); } }
-        let o = c.stderr(std::process::Stdio::inherit()).output().map_err(|e| Fail::Failed(e.to_string()))?;
+        let o = c.stderr(std::process::Stdio::inherit()).output().step().map_err(|e| Fail::Failed(e.to_string()))?;
         let at = String::from_utf8_lossy(&o.stdout).lines().last().unwrap_or_default().trim().to_string();
         if !o.status.success() || at.is_empty() { return Err(Fail::Failed("It could not be made.".into())) }
         says = makes(macos, Path::new(&at), crate::github_name(crate::image_of(args)), 0, 0, args.get("kit"));
@@ -164,10 +165,10 @@ fn shell(args: &Args, folder: &Path, name: &str) -> Result<()> {
     // (Those of shells whose terminal was closed on them, or whose computer went off: gone now.)
     for d in std::fs::read_dir(folder).into_iter().flatten().flatten().filter(|d| d.file_name().to_string_lossy().starts_with("shell-") && !crate::held(&d.path())) { let _ = std::fs::remove_dir_all(d.path()); }
     let dir = folder.join(format!("shell-{}", std::process::id()));
-    let _its = crate::os::private_dir(&dir).and_then(|()| std::fs::File::create(dir.join("lock"))).and_then(|f| f.lock().map(|()| f)).map_err(|e| Fail::Failed(e.to_string()))?;
+    let _its = crate::os::private_dir(&dir).and_then(|()| std::fs::File::create(dir.join("lock"))).and_then(|f| f.lock().map(|()| f)).step().map_err(|e| Fail::Failed(e.to_string()))?;
     let ended = here.shell(&recipe.base.system(), &disk, &std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".into()), crate::os::screen().unwrap_or((80, 24)), &dir, |c| { let _ = crate::terminal::on(c); });
     let _ = std::fs::remove_dir_all(&dir);
-    let ended = ended.map_err(Fail::Failed)?;
+    let ended = ended.step().map_err(Fail::Failed)?;
     if ended.status.contains("not start") || ended.status == "failed" { return Err(Fail::Failed(format!("Its machine {}: {}", ended.status, ended.console.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" · ")))) }
     Ok(())
 }

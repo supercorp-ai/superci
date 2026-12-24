@@ -97,11 +97,11 @@ pub fn kept(folder: &Path, version: &str) -> Result<PathBuf, String> {
     let app = here(folder).into_iter().find(|a| a.version == version).ok_or_else(|| missing(version, &here(folder).into_iter().map(|a| a.version).collect::<Vec<_>>()))?;
     let to = copies(folder).join(format!("Xcode_{version}.app"));
     if app.at == to { return Ok(to) }
-    signed(&app.at)?;
+    signed(&app.at).step()?;
     let part = copies(folder).join(format!("{version}.copy"));
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(copies(folder)).step().map_err(|e| e.to_string())?;
-    let copied = std::process::Command::new(tool("/bin/cp")).args(["-c", "-R", "-p"]).arg(&app.at).arg(&part).output().map_err(|e| format!("cp: {e}"))?;
+    let copied = std::process::Command::new(tool("/bin/cp")).args(["-c", "-R", "-p"]).arg(&app.at).arg(&part).output().step().map_err(|e| format!("cp: {e}"))?;
     if !copied.status.success() || self::version(&part).is_none() { let _ = std::fs::remove_dir_all(&part); return Err(format!("Xcode {version} could not be copied: {}", String::from_utf8_lossy(&copied.stderr).trim().lines().next().unwrap_or("it changed meanwhile"))) }
     // (Another image's making may have put one there meanwhile: the same.)
     if let Err(e) = std::fs::rename(&part, &to) {
@@ -205,7 +205,7 @@ fn add(folder: &Path, apps: &Path, file: &Path, say: &mut dyn FnMut(&str)) -> Re
     else { return Err(format!("{} is no Xcode: it is the file from Apple, such as Xcode_26.3.xip, or an Xcode.app", file.display())) }
     let work = copies(folder).join(format!("adding-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
-    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    std::fs::create_dir_all(&work).step().map_err(|e| format!("{}: {e}", work.display()))?;
     let done = (|| {
         let app = if kind == "xip" {
             // (An Xcode is some four times its file, unpacked beside it.)
@@ -213,7 +213,7 @@ fn add(folder: &Path, apps: &Path, file: &Path, say: &mut dyn FnMut(&str)) -> Re
             let needs = (size * 5) >> 30;
             if let Some(free) = crate::free_gb(&work).filter(|f| *f < needs) { return Err(format!("this Mac has {free} GB free, and unpacking it takes {needs}. Make room first")) }
             say("Checking that it is Apple's, and unpacking it. This takes some minutes…");
-            let out = std::process::Command::new(tool("/usr/bin/xip")).arg("--expand").arg(&file).current_dir(&work).stdin(std::process::Stdio::null()).output().map_err(|e| format!("xip: {e}"))?;
+            let out = std::process::Command::new(tool("/usr/bin/xip")).arg("--expand").arg(&file).current_dir(&work).stdin(std::process::Stdio::null()).output().step().map_err(|e| format!("xip: {e}"))?;
             if !out.status.success() { return Err(format!("{} could not be unpacked: {}. Download it again", file.display(), String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("no word from xip").trim_start_matches("xip: error: ").trim_end_matches('.'))) }
             self::apps(&work).into_iter().next().ok_or_else(|| format!("{} holds no Xcode", file.display()))?
         } else { file.clone() };
@@ -227,13 +227,13 @@ fn add(folder: &Path, apps: &Path, file: &Path, say: &mut dyn FnMut(&str)) -> Re
             if numbers(&min) > numbers(&own) { return Err(format!("Xcode {v} needs macOS {min} or newer, and this Mac has {own}. Update it first")) }
         }
         say("Checking Apple's signature on the app…");
-        signed(&app)?;
+        signed(&app).step()?;
         say("Putting it in Applications…");
         let to = apps.join(format!("Xcode_{v}.app"));
         if to.exists() { return Err(format!("{} is there already, and is no whole Xcode {v}: move it away first", to.display())) }
-        if kind == "xip" { std::fs::rename(&app, &to).map_err(|e| format!("{}: {e}", to.display()))? }
+        if kind == "xip" { std::fs::rename(&app, &to).step().map_err(|e| format!("{}: {e}", to.display()))? }
         else {
-            let copied = std::process::Command::new(tool("/bin/cp")).args(["-c", "-R", "-p"]).arg(&app).arg(&to).output().map_err(|e| format!("cp: {e}"))?;
+            let copied = std::process::Command::new(tool("/bin/cp")).args(["-c", "-R", "-p"]).arg(&app).arg(&to).output().step().map_err(|e| format!("cp: {e}"))?;
             if !copied.status.success() { let _ = std::fs::remove_dir_all(&to); return Err(format!("{}: {}", to.display(), String::from_utf8_lossy(&copied.stderr).trim().lines().next().unwrap_or("not copied"))) }
         }
         Ok(v)
@@ -271,7 +271,7 @@ struct Tar(std::process::Child);
 
 impl Read for Tar {
     fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-        let n = match &mut self.0.stdout { Some(o) => o.read(b)?, None => 0 };
+        let n = match &mut self.0.stdout { Some(o) => o.read(b).step()?, None => 0 };
         if n == 0 && !b.is_empty() && !self.0.wait()?.success() { return Err(std::io::Error::other("the app could not be read whole")) }
         Ok(n)
     }
@@ -282,7 +282,7 @@ impl Drop for Tar { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.w
 /// (Without the marks macOS itself puts on each file of an app that came from Apple's site: no part of the Xcode, and
 /// each a second, hidden file in what `tar` says: twice as many to put down.)
 pub fn tar(app: &Path) -> Result<Box<dyn Read + Send>, String> {
-    let c = std::process::Command::new("/usr/bin/tar").args(["-c", "--no-mac-metadata", "--no-xattrs", "-f", "-", "-C"]).arg(app).arg(".").stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).spawn().map_err(|e| format!("tar: {e}"))?;
+    let c = std::process::Command::new("/usr/bin/tar").args(["-c", "--no-mac-metadata", "--no-xattrs", "-f", "-", "-C"]).arg(app).arg(".").stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).spawn().step().map_err(|e| format!("tar: {e}"))?;
     Ok(Box::new(Tar(c)))
 }
 

@@ -379,6 +379,8 @@ fn kept_of(dir: &Path, given_mb: u64) -> u64 {
 /// Whether this Mac is short of memory now (its memory pressure above normal): it takes no further job until it is not.
 #[cfg(target_os = "macos")]
 fn short_of_memory() -> bool {
+    #[cfg(debug_assertions)]
+    if let Some(said) = std::env::var_os("SUPERCI_HOST_FREE") { return std::fs::read_to_string(said).is_ok_and(|s| s.contains("short")) }
     let (mut level, mut size) = (0i32, std::mem::size_of::<i32>());
     // SAFETY: a known name, and an int's room for its value.
     let read = unsafe { libc::sysctlbyname(c"kern.memorystatus_vm_pressure_level".as_ptr(), (&raw mut level).cast(), &raw mut size, std::ptr::null_mut(), 0) };
@@ -1011,10 +1013,10 @@ fn ubuntu_of(image: &str) -> Vec<&'static str> {
 }
 
 /// The room free on the disk a path is on, in GB (in a debug build, `SUPERCI_HOST_FREE`: a file saying it, as a test
-/// changes it).
+/// changes it; and after it "short", for a Mac short of memory).
 pub(crate) fn free_gb(at: &Path) -> Option<u64> {
     #[cfg(debug_assertions)]
-    if let Some(said) = std::env::var_os("SUPERCI_HOST_FREE") { return std::fs::read_to_string(said).ok().and_then(|s| s.trim().parse().ok()) }
+    if let Some(said) = std::env::var_os("SUPERCI_HOST_FREE") { return std::fs::read_to_string(said).ok().and_then(|s| s.split_whitespace().next()?.parse().ok()) }
     os::free_gb(at)
 }
 /// GitHub's runner image: Ubuntu with the runner in /home/runner, Docker and sudo.
