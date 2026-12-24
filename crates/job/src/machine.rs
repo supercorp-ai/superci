@@ -3,24 +3,25 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// The user jobs run as. (`ids`: none where this program is that user already, or on Windows.)
-#[derive(Clone, Debug, PartialEq)]
-pub struct User { pub name: String, pub home: PathBuf, pub ids: Option<(u32, u32)> }
+/// The user jobs run as. (`ids`: none where this program is that user already, or on Windows. `env`: what their programs
+/// find in the environment, where that is known, as in a job's step; else read from the machine.)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct User { pub name: String, pub home: PathBuf, pub ids: Option<(u32, u32)>, pub env: Option<BTreeMap<String, String>> }
 
 impl User {
     #[cfg(unix)]
     pub fn find(name: &str) -> Result<User, String> {
         // (Not root: a person's own trial, or a test. The lines and the job run as who started it.)
-        if unsafe { libc::geteuid() } != 0 { return Ok(User { name: std::env::var("USER").unwrap_or_default(), home: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into()), ids: None }) }
+        if unsafe { libc::geteuid() } != 0 { return Ok(User { name: std::env::var("USER").unwrap_or_default(), home: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into()), ids: None, env: None }) }
         let c = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
         let p = unsafe { libc::getpwnam(c.as_ptr()) };
         if p.is_null() { return Err(format!("this machine has no user {name}")) }
         let (uid, gid, home) = unsafe { ((*p).pw_uid, (*p).pw_gid, std::ffi::CStr::from_ptr((*p).pw_dir)) };
-        Ok(User { name: name.into(), home: home.to_string_lossy().into_owned().into(), ids: Some((uid, gid)) })
+        Ok(User { name: name.into(), home: home.to_string_lossy().into_owned().into(), ids: Some((uid, gid)), env: None })
     }
     #[cfg(windows)]
     pub fn find(_: &str) -> Result<User, String> {
-        Ok(User { name: std::env::var("USERNAME").unwrap_or_default(), home: std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| r"C:\".into()), ids: None })
+        Ok(User { name: std::env::var("USERNAME").unwrap_or_default(), home: std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| r"C:\".into()), ids: None, env: None })
     }
 
     /// Has a program run as this user, in all their groups, and in a session of its own (so all it leaves can be found).
@@ -67,6 +68,11 @@ pub fn etc_environment(text: &str) -> Vec<(String, String)> {
 /// What a program of a job's finds in its environment on this machine as it is now (a line may have changed it).
 pub fn environment(user: &User) -> BTreeMap<String, String> {
     let home = user.home.to_string_lossy().into_owned();
+    if let Some(known) = &user.env {
+        let mut env = known.clone();
+        for (k, v) in [("HOME", &home), ("USER", &user.name), ("LOGNAME", &user.name)] { if !cfg!(windows) { env.insert(k.into(), v.clone()); } }
+        return env
+    }
     let mut env: BTreeMap<String, String> = BTreeMap::new();
     if cfg!(windows) {
         env.extend(std::env::vars());

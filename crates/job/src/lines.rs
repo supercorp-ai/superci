@@ -33,6 +33,8 @@ pub trait Place {
     fn file(&self, id: &str) -> Result<Box<dyn Read>, String>;
     /// An Xcode of the Mac the image is made on, as a tar of what is in the app.
     fn xcode(&self, version: &str) -> Result<Box<dyn Read>, String> { Err(format!("Xcode {version} is copied from a Mac, and this is none")) }
+    /// Whether that Xcode is where it would be copied to already, on a machine that has several.
+    fn has_xcode(&self, version: &str, to: &Path) -> bool { let _ = (version, to); false }
     /// A line begins: the which of how many, and how it reads.
     fn begins(&self, line: usize, of: usize, said: &str);
     fn output(&self, text: &str);
@@ -147,6 +149,7 @@ fn one(line: &Line, escape: char, folder: &Folder, place: &dyn Place, user: &Use
                             crate::copy::put(e.kind, place.file(&e.id)?, &to, user).and_then(|()| if e.kind == Kind::Link { Ok(()) } else { moded(&to, *mode) }).map_err(|e| at(&to, e))?;
                         }
                     }
+                    What::Xcode(version) if place.has_xcode(version, &to) => {}
                     What::Xcode(version) => {
                         crate::copy::folder(&to, user).map_err(|e| at(&to, e))?;
                         unpack(place.xcode(version)?, &to, user)?;

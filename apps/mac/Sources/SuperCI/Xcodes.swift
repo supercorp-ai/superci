@@ -88,23 +88,24 @@ enum XcodeList {
     }
 
     /// Whether a file's name is Apple's for that version: Xcode_26.3.xip, Xcode_26.3_Apple_silicon.xip, or the same
-    /// downloaded twice (Xcode_26.3 (1).xip).
+    /// downloaded twice (Xcode_26.3 (1).xip). (Apple's file of 27.0 says 27.)
     static func isFile(_ name: String, of version: String) -> Bool {
+        if version.hasSuffix(".0"), isFile(name, of: String(version.dropLast(2))) { return true }
         guard name.hasPrefix("Xcode_\(version)"), name.lowercased().hasSuffix(".xip") else { return false }
         let rest = name.dropFirst("Xcode_\(version)".count).dropLast(4)
         // (26.3 is not 26.31 or 26.3.1, nor a beta of 26.3.)
         return !(rest.first?.isNumber ?? false) && !rest.hasPrefix(".") && !(rest.lowercased().hasPrefix("_beta"))
     }
 
-    /// The download, once it is whole: its size is Apple's (one still coming has another name, or is empty). Safari may
-    /// have unpacked it already: then the app itself.
+    /// The download, once it is whole: its size is Apple's, or it is large and written no more (a browser gives one
+    /// still coming another name, or an empty file). Safari may have unpacked it already: then the app itself.
     static func found(_ version: String, bytes: Int?, in folder: URL) -> URL? {
         let all = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])) ?? []
         for f in all where isFile(f.lastPathComponent, of: version) {
             let v = try? f.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
             let size = v?.fileSize ?? 0
-            if let bytes { if size == bytes { return f } }
-            else if size > 500_000_000, let t = v?.contentModificationDate, Date().timeIntervalSince(t) > 5 { return f }
+            if let bytes, size == bytes { return f }
+            if size > 500_000_000, let t = v?.contentModificationDate, Date().timeIntervalSince(t) > 5 { return f }
         }
         let number = version.split(separator: "_").first.map(String.init) ?? version
         return all.first { f in

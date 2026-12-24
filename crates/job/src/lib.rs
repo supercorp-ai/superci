@@ -26,6 +26,7 @@ pub mod services;
 #[cfg(unix)]
 pub mod shell;
 pub mod serve;
+pub mod step;
 pub mod take;
 pub mod time;
 pub mod vm;

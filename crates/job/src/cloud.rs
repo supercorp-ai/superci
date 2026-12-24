@@ -93,7 +93,7 @@ pub(crate) fn begun(order: &Order, report: &Report) -> Result<Result<Begun, Stri
 fn user() -> Result<User, String> {
     #[cfg(target_os = "linux")]
     if std::fs::read_to_string("/proc/self/status").is_ok_and(|s| s.lines().any(|l| l.starts_with("NoNewPrivs:") && l.ends_with('1'))) {
-        return Ok(User { name: std::env::var("USER").unwrap_or_else(|_| "root".into()), home: std::env::var_os("HOME").map_or_else(|| "/root".into(), PathBuf::from), ids: None })
+        return Ok(User { name: std::env::var("USER").unwrap_or_else(|_| "root".into()), home: std::env::var_os("HOME").map_or_else(|| "/root".into(), PathBuf::from), ids: None, env: None })
     }
     User::find("runner")
 }

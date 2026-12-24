@@ -26,6 +26,7 @@ final class XcodesTests: XCTestCase {
         for name in ["Xcode_26.3.xip", "Xcode_26.3_Apple_silicon.xip", "Xcode_26.3_Universal.xip", "Xcode_26.3 (1).xip", "Xcode_26.3-1.xip", "Xcode_26.3_Release_Candidate.xip"] { XCTAssertTrue(XcodeList.isFile(name, of: "26.3"), name) }
         for name in ["Xcode_26.3.1.xip", "Xcode_26.31.xip", "Xcode_26.3_beta_2.xip", "Xcode_26.3.xip.download", "Xcode_26.3.dmg", "Xcode_27.3.xip", "notes.txt"] { XCTAssertFalse(XcodeList.isFile(name, of: "26.3"), name) }
         XCTAssertTrue(XcodeList.isFile("Xcode_27.4_beta_2.xip", of: "27.4_beta_2"))
+        XCTAssertEqual(["Xcode_27.xip", "Xcode_27_Apple_silicon.xip", "Xcode_27.0.xip", "Xcode_27.1.xip", "Xcode_27_beta_2.xip"].map { XcodeList.isFile($0, of: "27.0") }, [true, true, true, false, false])
     }
 
     func testADownloadIsTakenOnceItIsWhole() throws {

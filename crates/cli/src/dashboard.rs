@@ -876,10 +876,10 @@ fn job_table(jobs: &[serde_json::Value]) -> String {
         let wait = if started.is_some() || state == "waiting" { span(started.unwrap_or(stop).saturating_sub(at)) } else { "—".into() };
         let run = started.map(|s| span(stop.saturating_sub(s))).unwrap_or_else(|| "—".into());
         let cost = job_cost(j).filter(|c| *c > 0.0).map(|c| cost_text(j, c)).unwrap_or_else(|| if started.is_some() { "$0.00".into() } else { "—".into() });
-        let why = if (kind == "bad" || state == "waiting") && !plain_reason(j).is_empty() { format!(r#"<small class="jt-why {kind}" title="{0}">{0}</small>"#, esc(&plain_reason(j))) }
+        let why = if (kind == "bad" || state == "waiting") && !plain_reason(j).is_empty() { format!(r#"<small class="jt-why {kind}" title="{0}">{0}</small>"#, esc(&runs_view::brief(&plain_reason(j)))) }
             else { off_spot(j).map(|(why, _)| format!(r#"<small class="jt-why open">{}</small>"#, esc(&why)))
                 // (Or that its machine was not the first choice: quietly, it is no fault.)
-                .or_else(|| choice_said(j).map(|said| format!(r#"<small class="jt-why held">{}</small>"#, esc(&said)))).unwrap_or_default() };
+                .or_else(|| choice_said(j).map(|said| format!(r#"<small class="jt-why held">{}</small>"#, esc(&runs_view::brief(&said))))).unwrap_or_default() };
         let find = esc(&format!("{} {} {} {}", j["name"].as_str().unwrap_or_default(), j["workflow"].as_str().unwrap_or_default(), j["repo"].as_str().unwrap_or_default(), j["queue"].as_str().unwrap_or_default()).to_lowercase());
         format!(r#"<a class="jl-row" href="{}" data-find="{find}" title="{word}"><span class="jl-job">{}<span><strong>{}</strong>{why}</span></span><span class="jl-wf"><strong>{}</strong><small>{host}{}</small></span><span class="jl-prov">{provider}</span><span class="jl-q">{}</span><span class="fig">{wait}</span><span class="fig">{run}</span><span class="fig">{cost}</span><span class="fig faint">{}</span><span class="j-open"><span class="open-job">Open job{}</span></span></a>"#,
             esc(&job_page_link(j)), runs_view::state_icon(kind), esc(&name), esc(&workflow), esc(repo), esc(j["queue"].as_str().filter(|q| !q.is_empty()).unwrap_or("—")), ago(at), icon("ArrowRight", false))
@@ -6555,7 +6555,7 @@ jobs:
         let link = job_link(&j);
         let at = if link.is_empty() { r#"<small class="faint">Run from a computer: it has no page at GitHub.</small>"#.to_string() }
             else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}{} job</a>"#, esc(&link), crate::logos::bare(if j["provider"] == "gitlab" { "gitlab" } else { "github" }, 15), if j["provider"] == "gitlab" { "GitLab" } else { "GitHub" }) };
-        let why = { let w = plain_reason(&j); if (kind == "bad" || j["state"] == "waiting") && !w.is_empty() { format!(r#"<small class="jt-why {kind}">{}</small>"#, esc(&w)) } else { String::new() } };
+        let why = { let w = plain_reason(&j); if (kind == "bad" || j["state"] == "waiting") && !w.is_empty() { format!(r#"<small class="jt-why {kind}">{}</small>"#, runs_view::linked(&w)) } else { String::new() } };
         // A job refused for being in a public repository not allowed here: allowing it is one press, back to this page.
         let allow = match (j["error"].as_str() == Some(superci_core::plane::PUBLIC_REFUSED), j["repo"].as_str()) {
             (true, Some(repo)) => format!(r#"<form method="post" action="/routing" class="why-do"><input type="hidden" name="action" value="public_add"><input type="hidden" name="repo" value="{r}"><input type="hidden" name="job" value="{id}"><button class="button primary sm">Allow {r}</button><small class="faint">Its next jobs run here. Pull requests from forks never do.</small></form>"#, r = esc(repo), id = j["job_id"].as_u64().unwrap_or_default()),
@@ -6628,7 +6628,7 @@ jobs:
             format!(r#"<section class="wait-state"><div class="wait-art"><span class="plane-mark">{MARK}</span><span class="wait-prov">{}<i>{}</i></span></div><h2>Waiting for {}</h2><p>{}</p>{}</section>"#,
                 if cloud.is_empty() { superci_core::icons::icon("Cpu", false) } else { logo(&runs_view::logo_key(&j), 30) }, ico("Clock", true),
                 if prov.is_empty() { "a runner".to_string() } else { format!("{} runner", esc(&prov)) },
-                if reason.is_empty() { "Every runner in its queue is busy. It starts when one has room.".to_string() } else { esc(&reason) },
+                if reason.is_empty() { "Every runner in its queue is busy. It starts when one has room.".to_string() } else { runs_view::linked(&reason) },
                 // (Its repository left out of the organization's runner group: GitHub's page to change that.)
                 j["runner_group"].as_str().map(|page| format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Open runner group ↗</a>"#, esc(page))).unwrap_or_default())
         };
@@ -14288,6 +14288,14 @@ mod rest_tests {
         assert_eq!(runner_text(&serde_json::json!({ "cloud": "cloudflare", "machine_type": "4cpu-12tb" })).1, "Cloudflare");
         // One of your own computers: which, by its name.
         assert_eq!(choice_said(&serde_json::json!({ "computer_note": "No computer had room" })).as_deref(), Some("No computer had room"));
+        // An Xcode it lacked: the way to get it is a link on the job's page, and left out in a row that is one itself.
+        let link = |v: &str| format!(r#"<a href="https://superci.dev/xcode/{v}" target="_blank" rel="noopener">Get Xcode {v}</a>"#);
+        for (said, page, row) in [
+            ("Not the first choice: studio has no Xcode 26.3 (https://superci.dev/xcode/26.3)", format!("Not the first choice: studio has no Xcode 26.3. {}", link("26.3")), "Not the first choice: studio has no Xcode 26.3"),
+            ("x <b> (https://superci.dev/xcode/27.4_beta_2). Auto: AWS first", format!("x &lt;b&gt;. {}. Auto: AWS first", link("27.4_beta_2")), "x <b>. Auto: AWS first"),
+            ("This Mac has no Xcode 26.3. Get it: https://superci.dev/xcode/26.3", format!("This Mac has no Xcode 26.3. {}", link("26.3")), "This Mac has no Xcode 26.3"),
+            ("No computer had room", "No computer had room".into(), "No computer had room"),
+        ] { assert_eq!((runs_view::linked(said), runs_view::brief(said)), (page, row.to_string())); }
         // (Runner services passed over for want of a route: said first, with what else it passed over.)
         assert_eq!(choice_said(&serde_json::json!({ "route_note": "Blacksmith passed over: it takes a job through a route job", "computer_note": "No computer had room" })).as_deref(), Some("Blacksmith passed over: it takes a job through a route job. No computer had room"));
         assert_eq!(choice_said(&serde_json::json!({ "route_note": "Blacksmith passed over: x" })).as_deref(), Some("Blacksmith passed over: x"));

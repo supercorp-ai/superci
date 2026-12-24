@@ -5,7 +5,7 @@ use crate::images::{self, Here};
 use crate::{Args, Fail, Result};
 use serde_json::{json, Value};
 use std::cell::RefCell;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use superci_core::job_image::{named, Named};
@@ -15,8 +15,9 @@ use superci_job::local::Disk;
 fn stop(s: Stop) -> Fail { Fail::Failed(match &s.file { Some((f, at)) => format!("{f}, line {at}: {}", s.why), None => if s.title == "The job's image" { s.why } else { format!("{}: {}", s.title, s.why) } }) }
 
 pub fn run(args: &Args) -> Result<()> {
-    let folder = crate::folder(args).ok_or_else(|| Fail::Failed("Say the folder: --folder=…".into()))?;
     let word = |n: usize| args.words.get(n).map(String::as_str);
+    if let (Some("here"), Some(name)) = (word(1), word(2)) { return on_this(name) }
+    let folder = crate::folder(args).ok_or_else(|| Fail::Failed("Say the folder: --folder=…".into()))?;
     match (word(1), word(2)) {
         (Some("build"), Some(name)) => build(args, &folder, name).map(|_| ()),
         (Some("shell"), Some(name)) => shell(args, &folder, name),
@@ -24,6 +25,13 @@ pub fn run(args: &Args) -> Result<()> {
         (Some("delete"), Some(id)) => delete(args, &folder, id),
         _ => Err(Fail::Usage("images build NAME | shell NAME | list | delete ID".into())),
     }
+}
+
+/// An image's lines on this very machine, as a step of a job has them (`superci_job::step`): never on a person's own.
+fn on_this(name: &str) -> Result<()> {
+    let job = superci_job::step::Job::of(std::env::vars()).ok_or_else(|| Fail::Usage("images here NAME: only as a step of a job, on its runner (uses: supercorp-ai/superci/image). On your own computer: images build NAME".into()))?;
+    let out = |t: &str| { let mut o = std::io::stdout(); let _ = o.write_all(t.as_bytes()).and_then(|()| o.flush()); };
+    superci_job::step::run(name, job, &superci_job::step::Machine::here(), &out).map_err(Fail::Failed)
 }
 
 /// Whose images: the CI's that `--plane` names, or the only one this computer is in; its own people's where it is in

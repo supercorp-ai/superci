@@ -122,7 +122,7 @@ pub(super) fn timeline(jobs: &[&serde_json::Value], total: usize, open_run: &str
     let head = format!(r#"<div class="tl-row tl-head"><span>Job</span><span>Provider</span><span class="fig"><i class="wait-key"></i>Wait</span><span class="fig">Run</span>{}<span class="fig">Est. cost</span></div>"#, scale(end - start));
     // What the first failed job said, with its log a click away.
     let failed = jobs.iter().find(|j| job_ended(j).0 == "bad");
-    let note = failed.map(|j| { let why = plain_reason(j); format!(r#"<span class="tl-note bad">{}<a class="button secondary xs" href="{}">{}Open job</a></span>"#,
+    let note = failed.map(|j| { let why = brief(&plain_reason(j)); format!(r#"<span class="tl-note bad">{}<a class="button secondary xs" href="{}">{}Open job</a></span>"#,
         if why.is_empty() { String::new() } else { format!("<span>{}</span>", esc(&why)) }, esc(&job_page_link(j)), icon("TerminalWindow", false)) }).unwrap_or_default();
     let more = if total > jobs.len() { format!(r#"<span class="tl-note">{} of {total} jobs: the ones to look at first</span>"#, jobs.len()) } else { String::new() };
     format!(r#"<div class="tl">{head}{rows}</div><div class="tl-foot">{note}{more}<a class="button secondary xs" href="{}">Open run{}</a></div>"#, esc(open_run), icon("ArrowUpRight", false))
@@ -174,6 +174,32 @@ pub(super) fn stats(items: &[(&str, String)]) -> String {
     format!(r#"<div class="stats">{cells}</div>"#)
 }
 
+/// Where a job's words point at getting an Xcode (`superci_core::xcodes::page`): the words before it, the version, and
+/// the words after.
+fn xcode_in(said: &str) -> Option<(&str, &str, &str)> {
+    let page = superci_core::xcodes::page("");
+    let at = said.find(&page)?;
+    let rest = &said[at + page.len()..];
+    let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '_')).unwrap_or(rest.len());
+    let version = rest[..end].trim_end_matches('.');
+    let (before, after) = (&said[..at], &rest[version.len()..]);
+    // (Said in brackets, or after "Get it:": the link says that itself.)
+    Some(match (before.strip_suffix(" ("), after.strip_prefix(')')) { (Some(b), Some(a)) => (b, version, a), _ => (before.trim_end_matches("Get it: ").trim_end().trim_end_matches('.'), version, after) })
+}
+
+/// What is said of a job, for a page: its words, and the way to get an Xcode it lacked as a link.
+pub(super) fn linked(said: &str) -> String {
+    match xcode_in(said) {
+        Some((before, version, after)) if superci_core::xcodes::valid(version) => format!(r#"{}. <a href="{}" target="_blank" rel="noopener">Get Xcode {}</a>{}"#, esc(before), esc(&superci_core::xcodes::page(version)), esc(version), esc(after)),
+        _ => esc(said),
+    }
+}
+
+/// The same for a row that is a link itself: its words alone.
+pub(super) fn brief(said: &str) -> String {
+    match xcode_in(said) { Some((before, _, after)) => format!("{before}{after}"), None => said.to_string() }
+}
+
 /// A job opened in place under its row: where it went and why, then how it ran (its wait and run against each other,
 /// and when it was queued, began and ended). Its page is the button beside the row.
 pub(super) fn preview(j: &serde_json::Value) -> String {
@@ -188,10 +214,10 @@ pub(super) fn preview(j: &serde_json::Value) -> String {
     let run_ms = started.map(|s| stop.saturating_sub(s));
     let mut why: Vec<String> = vec![];
     if let Some(q) = j["queue"].as_str().filter(|q| !q.is_empty()) { why.push(format!(r#"{}<span>Queue <strong>{}</strong></span>"#, icon("Stack", false), esc(q))) }
-    if let Some(said) = choice_said(j) { why.push(format!("<span>{}</span>", esc(&said))) }
+    if let Some(said) = choice_said(j) { why.push(format!("<span>{}</span>", linked(&said))) }
     if let Some((off, _)) = off_spot(j) { why.push(format!("<span>{}</span>", esc(&off))) }
     let reason = plain_reason(j);
-    if !reason.is_empty() && (kind == "bad" || kind == "open") { why.push(format!(r#"<span class="{}">{}</span>"#, if kind == "bad" { "bad-text" } else { "" }, esc(&reason))) }
+    if !reason.is_empty() && (kind == "bad" || kind == "open") { why.push(format!(r#"<span class="{}">{}</span>"#, if kind == "bad" { "bad-text" } else { "" }, linked(&reason))) }
     let machine = runner_text(j).1;
     let machine = if machine == prov || machine == cloud_name(&cloud) { String::new() } else { machine };
     let placed = if cloud.is_empty() { r#"<p class="faint">No machine yet.</p>"#.to_string() } else {
