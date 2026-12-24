@@ -47,6 +47,9 @@ const DNS: SocketAddrV4 = SocketAddrV4::new(GATEWAY, 53);
 const BUFFER: usize = 256 << 10;
 const CONNECT: Duration = Duration::from_secs(10);
 const UDP_IDLE: Duration = Duration::from_secs(60);
+/// How long a VM may say nothing on a connection before it is let go: longer than smoltcp's longest wait between two
+/// asks whether the VM reads again (60 s).
+const QUIET: Duration = Duration::from_secs(150);
 /// Ranges no connection reaches: this network, private, CGNAT, loopback, link-local, IETF, benchmarking, multicast,
 /// reserved and broadcast.
 const REFUSED: [(Ipv4Addr, u32); 11] = [
@@ -80,12 +83,14 @@ pub struct Settings {
     /// Ports of the metadata address that reach a place on the computer: the VM's connections to
     /// 169.254.169.254:PORT go to it (what the computer hands the VM, an image's layers say, at its own pace).
     pub forward: Vec<(u16, SocketAddr)>,
+    /// How long a VM that is gone keeps its connections (none: the usual, `QUIET`).
+    pub quiet: Option<Duration>,
 }
 
 impl Settings {
     /// A job's network with this config, the computer's resolvers and its own addresses.
     pub fn new(config: Vec<u8>) -> Settings {
-        Settings { config, as_read: None, resolvers: computer_resolvers(), own: own_addresses(), allow: vec![], forward: vec![] }
+        Settings { config, as_read: None, resolvers: computer_resolvers(), own: own_addresses(), allow: vec![], forward: vec![], quiet: None }
     }
 }
 
@@ -563,7 +568,11 @@ impl Net {
     fn listen(&mut self, at: SocketAddrV4) -> SocketHandle {
         let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; BUFFER]), tcp::SocketBuffer::new(vec![0; BUFFER]));
         let _ = s.listen(IpListenEndpoint { addr: Some(IpAddress::Ipv4(*at.ip())), port: at.port() });
-        s.set_timeout(Some(Span::from_secs(60)));
+        // (A connection nothing is said on stays, as on any network: the VM's kernel is asked now and then, and answers
+        // for it. Only that of a VM that answers no more ends.)
+        let quiet = Span::from(self.settings.quiet.unwrap_or(QUIET));
+        s.set_timeout(Some(quiet));
+        s.set_keep_alive(Some(quiet / 5));
         s.set_nagle_enabled(false);
         self.sockets.add(s)
     }

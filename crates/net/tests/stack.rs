@@ -469,6 +469,35 @@ fn tcp_goes_both_ways_where_it_is_let_through_and_ends_as_either_end_ends_it() {
 }
 
 #[test]
+fn a_connection_nothing_is_said_on_stays_while_its_vm_is_there_and_ends_once_it_is_gone() {
+    each(|| {
+        // The far end says a word once told to, then waits for the end.
+        let slow = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = slow.local_addr().unwrap();
+        let ((say, now), (over, ended)) = (channel::<()>(), channel::<bool>());
+        thread::spawn(move || {
+            let (mut c, _) = slow.accept().unwrap();
+            now.recv().unwrap();
+            c.write_all(b"at last").unwrap();
+            over.send(!matches!(c.read(&mut [0; 9]), Ok(1..))).unwrap();
+        });
+        let (mut vm, _) = Vm::up(Settings { quiet: Some(Duration::from_secs(2)), ..allowing(&[at]) });
+        let c = vm.connect(match at { SocketAddr::V4(a) => a, SocketAddr::V6(_) => unreachable!() });
+        assert!(vm.opened(c));
+        // Quiet for longer than a VM that is gone would be waited for.
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) { vm.turn(); thread::sleep(Duration::from_millis(5)) }
+        assert_eq!(vm.tcp(c).state(), tcp::State::Established);
+        say.send(()).unwrap();
+        vm.until("the word", |vm| vm.tcp(c).recv(|b| (b.len(), b == b"at last")).unwrap().then_some(()));
+        assert!(ended.try_recv().is_err());
+        // And the VM gone: nothing of it answers any more.
+        assert!(ended.recv_timeout(Duration::from_secs(5)).unwrap());
+        vm.stack.stop();
+    });
+}
+
+#[test]
 fn connections_to_the_computer_its_network_or_nowhere_are_reset() {
     each(|| {
         let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
