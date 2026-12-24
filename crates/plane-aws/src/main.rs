@@ -19,8 +19,15 @@ mod convert;
 
 fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 
+/// How long an answer that says to wait is held here at most (see `Timer::hold`).
+const HELD_MS: u64 = 8_000;
+
+/// How many of the things one answer left for after it are done at once (see `main`).
+const LEFT_AT_ONCE: usize = 4;
+
+/// (Connections kept for the requests made side by side: each new one is a handshake.)
 fn agent(redirects: u32) -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).max_redirects(redirects).timeout_global(Some(Duration::from_secs(25))).build().into()
+    ureq::Agent::config_builder().http_status_as_error(false).max_redirects(redirects).timeout_global(Some(Duration::from_secs(25))).max_idle_connections(64).max_idle_connections_per_host(16).build().into()
 }
 
 /// The client: one that follows redirects, and one that gives them back as they are (asked of a request for where
@@ -29,16 +36,25 @@ struct Blocking(ureq::Agent, ureq::Agent);
 
 #[async_trait(?Send)]
 impl Http for Blocking {
+    /// On a thread of its own, so that requests asked for side by side are made so.
     async fn send(&self, r: Request) -> io::Result<Response> {
-        // (In a test, the clouds' stand-in: see `io::stand_in`.)
-        let url = io::stand_in(&r.url);
-        let mut builder = ureq::http::Request::builder().method(r.method.as_str()).uri(url.as_str());
-        for (k, v) in &r.headers { if url == r.url || !k.eq_ignore_ascii_case("host") { builder = builder.header(k.as_str(), v.as_str()) } }
-        let request = builder.body(r.body.clone()).map_err(|e| e.to_string())?;
-        let mut response = if r.no_follow { &self.1 } else { &self.0 }.run(request).map_err(|e| format!("{} {}: {e}", r.method, r.url))?;
-        let headers = response.headers().iter().filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string()))).collect();
-        Ok(Response { status: response.status().as_u16(), headers, body: response.body_mut().read_to_vec().map_err(|e| e.to_string())? })
+        let agent = if r.no_follow { &self.1 } else { &self.0 }.clone();
+        let (done, answer) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || done.send(sent(&agent, &r)));
+        answer.await.expect("a request's thread answers")
     }
+}
+
+/// A request's answer.
+fn sent(agent: &ureq::Agent, r: &Request) -> io::Result<Response> {
+    // (In a test, the clouds' stand-in: see `io::stand_in`.)
+    let url = io::stand_in(&r.url);
+    let mut builder = ureq::http::Request::builder().method(r.method.as_str()).uri(url.as_str());
+    for (k, v) in &r.headers { if url == r.url || !k.eq_ignore_ascii_case("host") { builder = builder.header(k.as_str(), v.as_str()) } }
+    let request = builder.body(r.body.clone()).map_err(|e| e.to_string())?;
+    let mut response = agent.run(request).map_err(|e| format!("{} {}: {e}", r.method, r.url))?;
+    let headers = response.headers().iter().filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string()))).collect();
+    Ok(Response { status: response.status().as_u16(), headers, body: response.body_mut().read_to_vec().map_err(|e| e.to_string())? })
 }
 
 /// The function's own credentials (from its role, in the environment).
@@ -273,6 +289,8 @@ impl Clock for SystemClock { fn now_ms(&self) -> u64 { now_ms() } }
 
 /// A wake-up asked for within this long is the function's own doing; a later one is left to the schedule.
 const SOON_MS: u64 = 30_000;
+/// How much sooner than the one on its way a sweep is wanted for a call of its own.
+const MUCH_SOONER_MS: u64 = 5_000;
 
 /// The schedule calls the sweep every minute, which is late for what is asked for sooner: a start that failed and
 /// is tried again, jobs waiting for room (twenty seconds). For those the function calls itself, not waiting for the
@@ -303,7 +321,8 @@ impl Timer for Scheduled<'_> {
         // (Nothing here fails what asked: the schedule's sweep comes within the minute whatever happens.)
         if !self.store.put_if_absent(WAKING, at.to_string()).await.unwrap_or(false) {
             let coming = self.store.get(WAKING).await.ok().flatten().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-            if now_ms() < coming + SOON_MS { return Ok(()) }
+            // (One on its way does for both, unless this is wanted well before it.)
+            if now_ms() < coming + SOON_MS && coming < at + MUCH_SOONER_MS { return Ok(()) }
             let _ = self.store.put(WAKING, at.to_string()).await;
         }
         let body = json!({ "superci": "wake", "at": at }).to_string();
@@ -316,8 +335,16 @@ impl Timer for Scheduled<'_> {
         if !sent { let _ = self.store.delete(WAKING).await; }
         Ok(())
     }
-    /// A Lambda answers one request at a time: it simply waits.
-    async fn pause(&self, ms: u64) { std::thread::sleep(Duration::from_millis(ms)) }
+    /// On a thread of its own: what is done beside it goes on (see `LEFT_AT_ONCE`).
+    async fn pause(&self, ms: u64) {
+        let (done, waited) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(ms)); done.send(()) });
+        waited.await.expect("a wait ends")
+    }
+    /// Shorter than asked: each answer held keeps a function of its own busy to its end, also once the runner it is for
+    /// is gone, and a new AWS account runs ten at once (nine jobs of a run from a computer left none for the tenth's
+    /// runner, nor for GitHub's events). The runner asks again.
+    async fn hold(&self, ms: u64) { self.pause(ms.min(HELD_MS)).await }
     /// Done by `main` once the answer is given: the function goes on running until it asks for its next request.
     fn later(&self, what: &str) -> bool { self.later.borrow_mut().push(what.to_string()); true }
 }
@@ -489,11 +516,12 @@ fn main() {
         // What was left for after the answer (a queued job's machine: GitHub has its answer, and AWS is asked now).
         // The function runs on until it asks for its next request, and takes no other meanwhile.
         let url = request(&event).url;
-        // (One thing done may leave another: each in its turn, until none is left.)
+        // (Some at once: a run from a computer leaves a start for each of its jobs, and each asks AWS for seconds. One
+        // thing done may leave another: until none is left.)
         loop {
-            let next = { let mut left = later.borrow_mut(); if left.is_empty() { None } else { Some(left.remove(0)) } };
-            let Some(what) = next else { break };
-            if let Err(e) = block_on(plane.later(&url, &what)) { eprintln!("superci: {what}: {e}") }
+            let some: Vec<String> = { let mut left = later.borrow_mut(); let n = left.len().min(LEFT_AT_ONCE); left.drain(..n).collect() };
+            if some.is_empty() { break }
+            block_on(futures::future::join_all(some.iter().map(async |what| if let Err(e) = plane.later(&url, what).await { eprintln!("superci: {what}: {e}") })));
         }
     }
 }
@@ -621,13 +649,17 @@ mod tests {
         assert!(called.header("authorization").is_some_and(|a| a.contains("/us-east-1/lambda/aws4_request")));
         let at = serde_json::from_slice::<Value>(&called.body).unwrap()["at"].as_u64().unwrap();
         assert!(at >= now_ms() + 19_000 && at <= now_ms() + 20_000);
-        // Another asked for meanwhile: the one on its way does for both.
-        block_on(timer.wake_in(1_000)).unwrap();
+        // Another asked for meanwhile: the one on its way does for both; wanted well before it, a call of its own.
+        block_on(timer.wake_in(18_000)).unwrap();
         assert_eq!(lambda.called.borrow().len(), 1);
+        block_on(timer.wake_in(1_000)).unwrap();
+        assert_eq!(lambda.called.borrow().len(), 2);
+        block_on(timer.wake_in(1_000)).unwrap();
+        assert_eq!(lambda.called.borrow().len(), 2);
         // One noted long ago never came: a call again.
         block_on(s.put(WAKING, (now_ms() - 120_000).to_string())).unwrap();
         block_on(timer.wake_in(1_000)).unwrap();
-        assert_eq!(lambda.called.borrow().len(), 2);
+        assert_eq!(lambda.called.borrow().len(), 3);
         // Refused (a role from before, which may not call itself): its note taken away, the schedule does it.
         block_on(s.delete(WAKING)).unwrap();
         lambda.refuse.set(true);
@@ -636,7 +668,7 @@ mod tests {
         // A function with no name (not on Lambda) calls nothing; what is left for later is kept for after the answer.
         let none = Scheduled { http: &lambda, store: &s, region: "us-east-1", function: "", later: &later };
         block_on(none.wake_in(1_000)).unwrap();
-        assert_eq!(lambda.called.borrow().len(), 3);
+        assert_eq!(lambda.called.borrow().len(), 4);
         assert!(timer.later("start job:1"));
         assert_eq!(*later.borrow(), ["start job:1"]);
         let began = Instant::now();

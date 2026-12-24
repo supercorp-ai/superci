@@ -64,6 +64,8 @@ fn least(of: &[(&'static str, u32, u32, u32)], a: &Ask) -> Result<(&'static str,
 /// configuration, as a user with sudo. It is written to a file only its user reads, which it deletes as it starts.
 /// A failing runner says why and fails its job before any step; a queue with rules' asks first whether the job it was
 /// given may run there (as on every other machine: see `aws::check_hook`). GitLab's jobs run in none.
+/// What the runner needs is installed only where some of it is not there: GitHub's script for it asks Ubuntu's archive
+/// each time, 6 to 11 seconds of a start on Freestyle and Blaxel, whose images have it all (2026-12-24).
 /// A container sees its host's CPUs, not its own share: its job is kept on as many of them as it has, so what counts
 /// them (`nproc`) says the machine's.
 pub fn start_script(of: Sandboxes, work: &Work, size: Size) -> Result<String> {
@@ -99,8 +101,9 @@ has=$(cat /opt/superci-runner 2>/dev/null || :)
 arch=$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64)
 curl -fsSL "https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-$arch-$v.tar.gz" | $sudo tar -xz -C /home/runner
 $sudo chown -R runner:runner /home/runner
-[ -n "$has" ] || $sudo /home/runner/bin/installdependencies.sh >/dev/null 2>&1
 }}
+needs() {{ for l in libicuuc libssl libkrb5 libz; do "$(command -v ldconfig || echo /sbin/ldconfig)" -p | grep "$l\.so" >/dev/null || return 0; done; return 1; }}
+! needs || $sudo /home/runner/bin/installdependencies.sh >/dev/null 2>&1
 {write}echo {info} | base64 -d | sudo -n -u runner bash || :
 on=
 read -r quota period 2>/dev/null </sys/fs/cgroup/cpu.max || quota=max
@@ -531,15 +534,16 @@ mod tests {
         assert!(sent.contains("ZWNobyBoZWxsbw==") && sent.contains("setsid nohup"));
     }
 
-    /// A machine fetches GitHub's runner only when its image has none, or an older one than GitHub's newest (then without
-    /// installing what it needs again); GitHub not saying which is newest, the image's is used.
+    /// A machine fetches GitHub's runner only when its image has none, or an older one than GitHub's newest (what it needs
+    /// installed only where some of it is missing); GitHub not saying which is newest, the image's is used.
     #[test]
     #[cfg(unix)]
     fn a_machine_whose_image_has_the_newest_runner_fetches_none() {
         let size = Size { cpu: 2, ram_gb: 4, disk_gb: 8, gpu: None };
         let script = start_script(Sandboxes::E2b, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
         let part = &script[script.find("v=$(curl").unwrap()..script.find("echo cm9vd").unwrap()];
-        let did = |newest: &str, has: Option<&str>| {
+        let all = "libicuuc.so.74 libssl.so.3 libkrb5.so.3 libz.so.1";
+        let did = |newest: &str, has: Option<&str>, libraries: &str| {
             let dir = std::env::temp_dir().join(format!("superci-runner-ready-{}-{newest}-{}", std::process::id(), has.unwrap_or("none")));
             std::fs::create_dir_all(&dir).unwrap();
             let at = dir.join("superci-runner");
@@ -549,6 +553,8 @@ mod tests {
             std::fs::write(&log, "").unwrap();
             let calls = format!(r#"set -e; log={}; sudo=said; said() {{ case "$1" in *installdependencies.sh) echo installs >>"$log" ;; *) echo "$1" >>"$log" ;; esac; cat >/dev/null; }}
 curl() {{ case "$1" in -fsSI) [ -z "{newest}" ] || printf 'Location: https://github.com/actions/runner/releases/tag/v{newest}\r\n' ;; *) echo "fetch ${{2##*/}}" >>"$log" ;; esac; }}
+ldconfig() {{ printf '\t%s (libc6) => /lib\n' {libraries}; }}
+command() {{ echo ldconfig; }}
 "#, quoted(log.to_str().unwrap()));
             let ran = std::process::Command::new("bash").args(["-c", &format!("{calls}{}", part.replace("/opt/superci-runner", at.to_str().unwrap()))]).stdin(std::process::Stdio::null()).output().unwrap();
             let said = std::fs::read_to_string(&log).unwrap();
@@ -559,10 +565,14 @@ curl() {{ case "$1" in -fsSI) [ -z "{newest}" ] || printf 'Location: https://git
             did.sort();
             did
         };
-        assert_eq!(did("2.340.0", Some("2.340.0")), Vec::<String>::new());
-        assert_eq!(did("", Some("2.340.0")), Vec::<String>::new());
-        assert_eq!(did("2.341.0", Some("2.340.0")), ["chown", "fetch actions-runner-linux-x64-2.341.0.tar.gz", "tar"]);
-        assert_eq!(did("2.341.0", None), ["chown", "fetch actions-runner-linux-x64-2.341.0.tar.gz", "installs", "tar"]);
+        assert_eq!(did("2.340.0", Some("2.340.0"), all), Vec::<String>::new());
+        assert_eq!(did("", Some("2.340.0"), all), Vec::<String>::new());
+        assert_eq!(did("2.341.0", Some("2.340.0"), all), ["chown", "fetch actions-runner-linux-x64-2.341.0.tar.gz", "tar"]);
+        // One whose image has what the runner needs, as Blaxel's and Freestyle's: the runner fetched, nothing installed.
+        assert_eq!(did("2.341.0", None, all), ["chown", "fetch actions-runner-linux-x64-2.341.0.tar.gz", "tar"]);
+        // Any of it missing: installed.
+        assert_eq!(did("2.341.0", None, "libssl.so.3"), ["chown", "fetch actions-runner-linux-x64-2.341.0.tar.gz", "installs", "tar"]);
+        for l in all.split(' ') { assert_eq!(did("2.340.0", Some("2.340.0"), &all.replace(l, "libother.so")), ["installs"], "{l}") }
         // Both images are made with it, its version kept where the start looks for it.
         assert!(RUNNER.ends_with(r#"echo "$v" > /opt/superci-runner"#) && script.contains("cat /opt/superci-runner "));
         assert!(std::process::Command::new("bash").args(["-n", "-c", RUNNER]).status().unwrap().success());

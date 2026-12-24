@@ -251,6 +251,29 @@ class Plane:
         self.swapping_by_key = weakref.WeakValueDictionary()
         self.memory, self.size = {}, 0
         self.id, self.born, self.alone, self.arriving = secrets.token_hex(8), time.time(), False, None
+        self.waking, self.wakes_at, self.one_sweep = None, 0.0, asyncio.Lock()
+
+    def wake(self, at):
+        """Has the sweep run at `at`, when that is within the minute: the schedule looks once a minute, and a job that
+        waits for room would wait for that. (Should this container stop before, the schedule's look does it.)"""
+        if at > time.time() + 60 or (self.waking is not None and self.wakes_at <= at):
+            return
+        if self.waking is not None:
+            self.waking.cancel()
+        self.wakes_at = at
+        self.waking = asyncio.ensure_future(self.wakes(at))
+
+    async def wakes(self, at):
+        # (A little past it: a sleep may end a hair early, and the sweep is then not due yet.)
+        await asyncio.sleep(max(0, at - time.time()) + 0.05)
+        # (From here on another may be asked for, and this one is not stopped any more.)
+        self.waking = None
+        try:
+            if await due():
+                await run_sweep()
+        except Exception as e:
+            print(f"superci: the sweep was not run ({e}): asked again in a minute")
+            await state.put.aio("__wake_at", int(time.time() * 1000))
 
     async def arrive(self):
         """Says this container answers now, and learns whether the one before it said it was done (`leave`)."""
@@ -524,6 +547,7 @@ class Plane:
             due = await state.get.aio("__wake_at")
             if due is None or q["at_ms"] < due:
                 await state.put.aio("__wake_at", q["at_ms"])
+            self.wake(q["at_ms"] / 1000)
             return {}
         if op == "sandbox_start":
             if q.get("function"):
@@ -593,12 +617,28 @@ plane = Plane()
 told = set()
 
 
+# How many of the things one answer left for after it are done at once (a run from a computer leaves a start for each
+# of its jobs): fewer than the programs there are, so that requests are answered beside them.
+LEFT_AT_ONCE = SIDE_BY_SIDE // 2
+
+
 async def after(url, what):
-    """Has a program do what the control plane left for after an answer (see `later` in the program)."""
-    m = await plane.run({"kind": "later", "url": url, "what": what})
-    if m.get("error"):
-        print(f"superci: {m['error']}")
+    """Has programs do what the control plane left for after an answer (see `later` in the program), some at once: each
+    is as one GitHub event's, and those are answered side by side too."""
+    few = asyncio.Semaphore(LEFT_AT_ONCE)
+
+    async def one(left):
+        async with few:
+            m = await plane.run({"kind": "later", "url": url, "what": [left]})
+        if m.get("error"):
+            print(f"superci: {m['error']}")
+
+    # (One whose program stopped: the others are done all the same, then it is said.)
+    said = await asyncio.gather(*(one(left) for left in what), return_exceptions=True)
     await tell()
+    for e in said:
+        if e is not None:
+            raise e
 
 
 async def sweep_key():
@@ -608,8 +648,22 @@ async def sweep_key():
     return await state.get.aio("__sweep_key")
 
 
+async def due():
+    """Whether a sweep is wanted by now; its note is then taken, so that one asked for from here on is another."""
+    at = await state.get.aio("__wake_at")
+    if at is None or at > time.time() * 1000:
+        return False
+    try:
+        await state.pop.aio("__wake_at")
+    except KeyError:
+        pass
+    return True
+
+
 async def run_sweep():
-    m = await plane.run({"kind": "alarm"})
+    # (One at a time: two could each start a machine for the same waiting job.)
+    async with plane.one_sweep:
+        m = await plane.run({"kind": "alarm"})
     await tell()
     if m.get("error"):
         print(f"superci: {m['error']}")
@@ -630,7 +684,10 @@ async def tell():
 
 
 @app.function(image=image, max_containers=1, scaledown_window=300, timeout=900)
-@modal.concurrent(max_inputs=50)
+# (Each runner of a run from a computer keeps a request waiting here for its next message, some twenty seconds at a time:
+# 50 at once let in no other with 50 jobs running, neither GitHub's events nor those jobs' ends, for minutes. Waiting
+# costs nothing here; what works at once is `SIDE_BY_SIDE`.)
+@modal.concurrent(max_inputs=1000)
 @modal.asgi_app(label=NAME)
 def web():
     from fastapi import FastAPI, Request
@@ -642,6 +699,8 @@ def web():
         ahead = asyncio.ensure_future(plane.read_ahead())
         yield
         ahead.cancel()
+        if plane.waking is not None:
+            plane.waking.cancel()
         await plane.leave()
 
     api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=life)
@@ -689,13 +748,8 @@ async def sweep():
         await keep_alive()
     except Exception as e:
         print(f"superci: its records were not kept alive ({e}): tried again in a minute")
-    due = await state.get.aio("__wake_at")
-    if due is None or due > time.time() * 1000:
+    if not await due():
         return
-    try:
-        await state.pop.aio("__wake_at")
-    except KeyError:
-        pass
     url, key = await web.get_web_url.aio(), await sweep_key()
     asked = urllib.request.Request(f"{url}/.superci/sweep", method="POST", headers={"x-superci-sweep": key})
     try:
