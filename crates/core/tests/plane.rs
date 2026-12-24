@@ -2945,6 +2945,20 @@ fn what_a_missing_xcode_holds_up_is_kept_said_and_run_again_when_asked() {
     // Nothing asks for one that is not there: nothing to say.
     let (status, all) = ask("GET", "/images", "dashboard-session-key-1", serde_json::json!({}));
     assert_eq!((status, &all["wanted"], all["macs"].as_array().map(Vec::len), all["macs"][0]["xcodes"][0].as_str()), (200, &serde_json::json!([]), Some(2), Some("27.3")), "{all}");
+    // An image is made anew where a person asks for it: that repository's alone, never another's of the same name, nor
+    // one of SuperCI's own.
+    let image = |name: &str, repo: &str, id: &str| serde_json::json!({ "name": name, "repo": repo, "commit": "c", "id": id, "bytes": 5, "made_ms": 1, "used_ms": 1 });
+    let with = |images: serde_json::Value| {
+        let mut h: serde_json::Value = serde_json::from_str(&store.0.borrow()["host:h1"]).unwrap();
+        (h["images"], h["drop_images"]) = (images, serde_json::json!([]));
+        store.0.borrow_mut().insert("host:h1".into(), h.to_string());
+    };
+    with(serde_json::json!([image("ios", "acme/app", "a1"), image("ios", "acme/site", "s1"), image("macos-26", "", "o1")]));
+    let anew = |name: &str, repo: &str| ask("POST", "/images/forget", "dashboard-session-key-1", serde_json::json!({ "name": name, "repo": repo })).0;
+    assert_eq!((anew("ios", "acme/other"), anew("macos-26", ""), anew("ios", "acme/site")), (404, 404, 200));
+    let dropped: serde_json::Value = serde_json::from_str(&store.0.borrow()["host:h1"]).unwrap();
+    assert_eq!(dropped["drop_images"], serde_json::json!(["s1"]));
+    with(serde_json::json!([]));
     assert_eq!((ask("GET", "/images", "nobody-nobody-nobody", serde_json::json!({})).0, ask("POST", "/xcodes/again", "nobody-nobody-nobody", serde_json::json!({})).0, ask("POST", "/hosts/xcodes/again", "nobody", serde_json::json!({})).0), (401, 401, 401));
 
     // Named by a label: it waits, untaken, and says which Macs lack it and where to get it.
