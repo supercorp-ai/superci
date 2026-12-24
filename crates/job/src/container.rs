@@ -26,7 +26,7 @@ pub fn order() -> Result<Order, String> {
     let of = |n: &str| { let v = std::env::var(n).unwrap_or_default(); unsafe { std::env::remove_var(n) }; v };
     let (text, build, why) = (of("SUPERCI_ORDER"), of("SUPERCI_BUILD"), of("SUPERCI_WHY"));
     // (Nor who `sudo` started this for: tools look at that.)
-    for n in std::env::vars_os().filter_map(|(n, _)| n.into_string().ok()).filter(|n| n.starts_with("SUDO_") || n.starts_with("SUPERCI_")) { of(&n); }
+    for n in std::env::vars_os().filter_map(|(n, _)| n.into_string().ok()).filter(|n| n.starts_with("SUDO_") || n.starts_with("SUPERCI_") && !(cfg!(debug_assertions) && n.starts_with("SUPERCI_STAND_IN"))) { of(&n); }
     let mut order: Order = serde_json::from_str(&text).map_err(|e| format!("what this container is for is not understood: {e}"))?;
     if order.build.is_empty() { order.build = build }
     if !why.is_empty() { order.why = Some(why) }

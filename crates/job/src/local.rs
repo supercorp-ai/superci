@@ -8,7 +8,7 @@ use superci_core::git::{self, Entry, Kind, Repo};
 use superci_core::job_image::Shared;
 use superci_core::listener::{part, Folder, Given, Part, Source, Stop};
 
-use crate::net::{again, done, Net};
+use crate::net::Net;
 
 /// The folders of a checkout on this disk: `top`, the one its images are in (`.github/images`).
 pub struct Disk { pub top: PathBuf, checkout: Option<PathBuf>, pub site: String, /** Its repository's name at its site ("acme/app"), where git says it. */ pub repo: String }
@@ -172,10 +172,12 @@ impl Source for Disk {
             for signed in [false, true] {
                 if signed { match sign_in(&self.site, &repo) { Some(a) => auth = Some(a), None => continue } }
                 let r = Repo { url: url.clone(), auth: auth.clone() };
-                match again(2, || match done(r.commit(&http, &image.at)) { Err(git::Trouble::Other(e)) => Err(e), x => Ok(x) }) {
-                    Ok(Ok(commit)) => return part(&http, &Folder { whole, repo: r, commit, path, name: repo, own: false }).await,
-                    Ok(Err(t)) => why = t.to_string(),
-                    Err(e) => why = e,
+                let mut commit = r.commit(&http, &image.at).await;
+                // (No answer of its site's: asked once more.)
+                if matches!(commit, Err(git::Trouble::Other(_))) { commit = r.commit(&http, &image.at).await }
+                match commit {
+                    Ok(commit) => return part(&http, &Folder { whole, repo: r, commit, path, name: repo, own: false }).await,
+                    Err(t) => why = t.to_string(),
                 }
             }
         }
@@ -186,6 +188,7 @@ impl Source for Disk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::done;
     use superci_core::job_image::Named;
 
     fn run(at: &Path, args: &[&str]) { assert!(Command::new("git").arg("-C").arg(at).args(["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false"]).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success(), "git {args:?}") }

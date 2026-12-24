@@ -328,7 +328,7 @@ impl Repo {
         files.iter().map(|f| {
             let o = given.iter().find(|o| o["oid"] == f.sha256.as_str()).unwrap_or(&Value::Null);
             let d = &o["actions"]["download"];
-            let url = d["href"].as_str().filter(|u| u.starts_with("https://")).ok_or_else(|| other(format!("a large file is not there: {}", o["error"]["message"].as_str().unwrap_or("its site gave no address"))))?;
+            let url = d["href"].as_str().filter(|u| u.starts_with("https://") || crate::io::local_test_address(u)).ok_or_else(|| other(format!("a large file is not there: {}", o["error"]["message"].as_str().unwrap_or("its site gave no address"))))?;
             Ok(Link { url: url.into(), headers: d["header"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect() })
         }).collect()
     }

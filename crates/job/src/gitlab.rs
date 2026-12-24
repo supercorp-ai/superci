@@ -40,6 +40,10 @@ pub fn serve_cache(link: &str, folder: &Path, github: &Path) -> Result<(), Strin
 /// GitLab's runner for a system, whole and as it should be.
 pub fn fetched(os: &str, arch: &str) -> Result<Vec<u8>, String> {
     let (url, sum) = gitlab_job::program(os, arch).ok_or_else(|| format!("GitLab has no runner for {os} on {arch}"))?;
+    // (In tests a stand-in's, as every other address: see `superci_core::io::stand_in`.)
+    let url = superci_core::io::stand_in(&url);
+    #[cfg(debug_assertions)]
+    let sum = std::env::var("SUPERCI_STAND_IN_SUM").unwrap_or_else(|_| sum.into());
     let agent = crate::net::agent(Duration::from_secs(300));
     again(4, || {
         let mut r = agent.get(&url).call().map_err(|e| e.to_string())?;
@@ -202,9 +206,9 @@ impl Desk {
         let mut state = None;
         let asked = if own && method == "PUT" {
             let mut body = vec![];
-            r.take(length.unwrap_or(0)).read_to_end(&mut body)?;
+            if pieces { Pieces { from: r, left: 0, over: false }.read_to_end(&mut body)?; } else { r.take(length.unwrap_or(0)).read_to_end(&mut body)?; }
             (body, state) = ends(body);
-            b.body(ureq::SendBody::from_owned_reader(std::io::Cursor::new(body))).map(|q| self.agent.run(q))
+            b.header("content-length", body.len()).body(ureq::SendBody::from_owned_reader(std::io::Cursor::new(body))).map(|q| self.agent.run(q))
         } else if pieces {
             b.body(ureq::SendBody::from_owned_reader(Pieces { from: r, left: 0, over: false })).map(|q| self.agent.run(q))
         } else {
