@@ -11663,7 +11663,7 @@ mod runs_in_browser {
         runner.take();
         let id = served.store.under("job:").into_iter().next().unwrap().1["job_id"].as_u64().unwrap();
         for (line, said) in [(2, "COPY setup.sh /tmp/"), (3, "RUN /tmp/setup.sh")] {
-            served.store.put(&format!("imagesaid:job:{id}"), serde_json::json!({ "image": "api", "line": line, "of": 3, "said": said, "log": "setup: no space left", "over": false }).to_string());
+            served.store.0.lock().unwrap().insert(format!("imagesaid:job:{id}"), serde_json::json!({ "image": "api", "line": line, "of": 3, "said": said, "log": "setup: no space left", "over": false }).to_string());
             std::thread::sleep(std::time::Duration::from_millis(3500));
         }
         assert_eq!(runner.no_image("api", "it ended with code 1", 3), 200);
