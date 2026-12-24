@@ -574,6 +574,13 @@ mod tests {
         let part = |given| Part { given: Some(given), ..Folders(&[("ios", "FROM superci/xcode-27")]).get("ios", "ios".into(), false).unwrap() };
         assert_eq!((part(Given::Text(String::new())).stop(3, "x").why, part(Given::Disk("/x".into())).place()), ("Its file, line 3: x".into(), "ios/Dockerfile".into()));
         assert_eq!(Recipe { base: crate::job_image::ready("xcode-27").unwrap(), day: None, parts: vec![] }.stop("x"), Stop::new("x"));
+        let (http, held) = (site(&[]), taken(json!({})));
+        let top = Folders(&[("ios", "FROM base")]).get("ios", String::new(), false).unwrap();
+        assert!(run(super::Github { http: &http, taken: &held, facts: held.facts() }.beside(&top, "base")).err().unwrap().why.contains("at the top of its repository"));
+        // A run from a computer says where its working tree is; a word that says nothing is none.
+        let mut odd = taken(json!({}));
+        odd.job["variables"][crate::runner_service::TREE] = json!({ "value": "{" });
+        assert!(odd.tree().is_none());
     }
 
     #[test]

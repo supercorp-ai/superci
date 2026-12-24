@@ -18715,7 +18715,8 @@ fn each_kind_of_machine_gets_the_cache_in_its_start_script_unless_it_is_turned_o
     // That machine's own link: the layer store's script, program and index, and what it asks of the store.
     let script_now = script();
     let link = script_now.split("plane.acme.test/cache/").nth(1).unwrap().split(|c: char| c == '\'' || c == '"' || c == '/' || c.is_whitespace()).next().unwrap().to_string();
-    let agent = ureq::Agent::config_builder().http_status_as_error(false).build().new_agent();
+    // (Where it is sent on to is AWS itself, which no test asks.)
+    let agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).max_redirects_will_error(false).build().new_agent();
     for what in ["layers", "layers-program", "layers.json", "cache", "program"] {
         let status = agent.get(&format!("{}/cache/{link}/{what}", served.url)).call().map(|r| r.status().as_u16()).unwrap_or(0);
         assert!(status < 500, "{what}: {status}");

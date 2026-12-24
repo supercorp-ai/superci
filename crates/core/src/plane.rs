@@ -3344,7 +3344,7 @@ impl<'a> ControlPlane<'a> {
         // its machine says of the making.
         let made = match &fetched { Ok(l) if !l.is_empty() => None, _ => get_json::<serde_json::Value>(self.store, &image_said_at(&key)).await? };
         let fetched = match &made { Some(m) => { source = "the making of its image"; Ok(m["log"].as_str().unwrap_or_default().as_bytes().to_vec()) } None => fetched };
-        let made = made.map(|mut m| { if let Some(o) = m.as_object_mut() { o.remove("log"); } m });
+        let made = made.map(without_log);
         // Where its time went, once it has ended (a GitHub job's), and what its `superci-cache` moved (see `history`).
         let (record, moved) = if j.on_gitlab() { (None, None) } else { crate::history::of_job(self.store, j.job_id).await? };
         // (What it would take on each row of its queue: shown only.)
@@ -6307,7 +6307,7 @@ impl<'a> ControlPlane<'a> {
                         let macos = spec.os() == "macos";
                         if macos && own.is_some() { told["xcodes"] = serde_json::json!(crate::hosts::common_xcodes(&crate::hosts::all(self.store).await?, now)) }
                         let script = if macos { told["os"] = "macos".into(); crate::aws::mac_vm_script(&work, minutes)? } else { crate::aws::vm_script(&work, minutes)? };
-                        let script = match (&work, own) { (Work::GitHub { jit, .. }, Some(_)) => crate::aws::in_image(&script, jit)?, _ => script };
+                        let script = match (&work, own) { (Work::GitHub { jit, .. }, Some(_)) => crate::aws::in_image(&script, jit).expect("a script that starts a runner"), _ => script };
                         // GitHub's cache (and the tools') on the computer itself, through its cache node (see
                         // `hosts::CACHE_NODE`): the entries' records here, scoped as every machine's.
                         let cache = (!self.config.routing.cache.off && (!gitlab || spec.on_machine()) && (plane_url.starts_with("https://") || crate::io::local_test_address(&plane_url))).then(|| crate::crypto::random_token(18));
@@ -8747,9 +8747,12 @@ fn image_said_at(job: &str) -> String { format!("imagesaid:{job}") }
 
 /// How far the image of a job that runs is, while it is being made.
 async fn image_making(store: &dyn Store, job: &Job) -> Result<Option<serde_json::Value>> {
-    let mut made = get_json::<serde_json::Value>(store, &image_said_at(&job_key(job))).await?.filter(|m| m["over"] != true);
-    if let Some(o) = made.as_mut().and_then(|m| m.as_object_mut()) { o.remove("log"); }
-    Ok(made)
+    Ok(get_json::<serde_json::Value>(store, &image_said_at(&job_key(job))).await?.filter(|m| m["over"] != true).map(without_log))
+}
+/// What was said of the making of an image, but for its log.
+fn without_log(mut said: serde_json::Value) -> serde_json::Value {
+    let _ = said.as_object_mut().map(|o| o.remove("log"));
+    said
 }
 
 /// Keeps what a job's machine, or its computer, says of the making of its image: a week, as where an image could not be
@@ -8808,7 +8811,7 @@ impl<'a> ControlPlane<'a> {
     #[allow(clippy::too_many_arguments)]
     async fn with_image(&self, user_data: String, mut order: serde_json::Value, region: &str, spec: &Spec, creds: &Credentials, plane_url: &str, runner: &str, job: &str, now: u64) -> Result<String> {
         let arch = match (spec.os(), spec.arch()) { ("windows", _) => "x86_64-windows", (_, "arm64") => "aarch64", _ => "x86_64" };
-        if !plane_url.starts_with("https://") || !self.in_bucket(region, cache::job_key(arch), creds, now).await { return Err("this region has no program for jobs with an image of their own yet: `superci planes update` puts it there".into()) }
+        if !self.in_bucket(region, cache::job_key(arch), creds, now).await { return Err("this region has no program for jobs with an image of their own yet: `superci planes update` puts it there".into()) }
         let token = crate::crypto::random_token(18);
         let until = now + (self.longest_minutes("aws") as u64 + 30) * 60_000;
         cache::add_machine(self.store, &token, &cache::Machine { region: region.to_string(), arch: arch.to_string(), until, runner: runner.to_string(), job: job.to_string(), image: true, ..Default::default() }).await?;
@@ -8852,22 +8855,25 @@ impl<'a> ControlPlane<'a> {
         }
         let Some(a) = self.aws_connection().await?.filter(|a| a.connected) else { return Ok(nothing_here()) };
         let creds = self.aws_creds(plane_url, &a).await?;
-        let link = |method: &str, region: &str, object: &str| aws::presign(method, &aws::s3_url(&cache::bucket(&self.config.plane_id, region), region, object), &creds, region, cache::LINK_SECONDS, now);
+        let link = |method: &str, region: &str, object: &str| aws::presign(method, &aws::s3_url(&cache::bucket(&self.config.plane_id, region), region, object), &creds, region, cache::LINK_SECONDS, now).expect("a link to an object of SuperCI's");
         match what {
             // (A container is in none of the connection's regions: the first that has it.)
             "image-program" if !machine.place.is_empty() => {
-                for region in self.place_regions(&a, "aws", None) { if self.in_bucket(&region, cache::job_key(&machine.arch), &creds, now).await { return Ok(Response::redirect(&link("GET", &region, &cache::job_key(&machine.arch))?).with_status(302)) } }
-                Ok(nothing_here())
+                let mut regions = self.place_regions(&a, "aws", None).into_iter();
+                loop {
+                    let Some(region) = regions.next() else { return Ok(nothing_here()) };
+                    if self.in_bucket(&region, cache::job_key(&machine.arch), &creds, now).await { return Ok(Response::redirect(&link("GET", &region, &cache::job_key(&machine.arch))).with_status(302)) }
+                }
             }
-            "image-program" => Ok(Response::redirect(&link("GET", &machine.region, &cache::job_key(&machine.arch))?).with_status(302)),
+            "image-program" => Ok(Response::redirect(&link("GET", &machine.region, &cache::job_key(&machine.arch))).with_status(302)),
             "image" => match kept_images::ask(self.store, token, &machine, &body, now).await? {
-                Some((ask, layers)) => said(kept_images::answer(&ask, &layers, &|region, object| link("GET", region, object))?),
+                Some((ask, layers)) => said(kept_images::answer(&ask, &layers, &|region, object| link("GET", region, object))),
                 None => Ok(Response::json(&serde_json::json!({ "ok": false, "why": "this machine asked already" })).with_status(409)),
             },
             "image-keep" => match kept_images::keep(self.store, token, &machine, &body, now).await? {
                 Ok((ask, entry)) => {
                     let prefix = entry.prefix(&ask.ns);
-                    let urls = ask.pieces.iter().map(|(sum, _)| link("PUT", &entry.region, &format!("{prefix}/{sum}"))).collect::<Result<Vec<_>>>()?;
+                    let urls = ask.pieces.iter().map(|(sum, _)| link("PUT", &entry.region, &format!("{prefix}/{sum}"))).collect::<Vec<_>>();
                     said(serde_json::json!({ "ok": true, "urls": urls }))
                 }
                 Err(why) => said(serde_json::json!({ "ok": false, "why": why })),
@@ -9015,14 +9021,14 @@ impl<'a> ControlPlane<'a> {
             "image-snap" => {
                 let Some(ask) = crate::snapshots::may(self.store, token, body).await? else { return said(serde_json::json!({ "ok": false, "why": "nothing is to be kept of this machine's" })) };
                 let Some(id) = self.store.get(&container_at(token)).await? else { return said(serde_json::json!({ "ok": true, "done": false })) };
-                let kept = if self.containers.is_some() && self.own_containers() && self.config.records.launcher_word(&machine.place) == self.config.own_cloud { self.containers.ok_or("no containers here")?.snapshot(&id).await }
-                    else {
-                        let word = self.config.records.launcher_word(&machine.place);
-                        match self.config.launchers.iter().find(|a| a.cloud == word) {
-                            Some(a) => self.launcher_call(plane_url, a, "/snapshot", serde_json::json!({ "id": id })).await.map(|v| Some((v["snapshot"].as_str()?.to_string(), v["bytes"].as_u64().unwrap_or(0)))),
-                            None => Err("it is not connected any more".into()),
-                        }
-                    };
+                let word = self.config.records.launcher_word(&machine.place);
+                let kept = match self.containers.filter(|_| self.own_containers() && word == self.config.own_cloud) {
+                    Some(c) => c.snapshot(&id).await,
+                    None => match self.config.launchers.iter().find(|a| a.cloud == word) {
+                        Some(a) => self.launcher_call(plane_url, a, "/snapshot", serde_json::json!({ "id": id })).await.map(|v| Some((v["snapshot"].as_str()?.to_string(), v["bytes"].as_u64().unwrap_or(0)))),
+                        None => Err("it is not connected any more".into()),
+                    },
+                };
                 match kept {
                     Ok(None) => said(serde_json::json!({ "ok": true, "done": false })),
                     Ok(made) => { crate::snapshots::over(self.store, token, machine, &cloud, &branch, &ask, made, crate::kept_images::Has::said(&body["has"]), self.clock.now_ms()).await?; said(serde_json::json!({ "ok": true, "done": true })) }

@@ -168,12 +168,12 @@ pub async fn lost(store: &dyn Store, token: &str, body: &Value, now: u64) -> Res
 pub fn is_set(ns: &str) -> bool { ns == NS || ns.starts_with("images-") }
 
 /// The answer to `ask`, with a link to each piece (`link`: of an object in a region's bucket).
-pub fn answer(ask: &Ask, layers: &[Layer], link: &dyn Fn(&str, &str) -> Result<String>) -> Result<Value> {
+pub fn answer(ask: &Ask, layers: &[Layer], link: &dyn Fn(&str, &str) -> String) -> Value {
     let layers = layers.iter().map(|(ns, h)| {
         let prefix = h.entry.prefix(ns);
-        Ok(json!({ "pieces": h.entry.pieces.iter().map(|(sum, size)| Ok(json!({ "url": link(&h.entry.region, &format!("{prefix}/{sum}"))?, "size": size, "sha256": sum }))).collect::<Result<Vec<_>>>()? }))
-    }).collect::<Result<Vec<_>>>()?;
-    Ok(json!({ "ok": true, "have": ask.have, "key": ask.key, "layers": layers }))
+        json!({ "pieces": h.entry.pieces.iter().map(|(sum, size)| json!({ "url": link(&h.entry.region, &format!("{prefix}/{sum}")), "size": size, "sha256": sum })).collect::<Vec<_>>() })
+    }).collect::<Vec<_>>();
+    json!({ "ok": true, "have": ask.have, "key": ask.key, "layers": layers })
 }
 
 #[cfg(test)]
@@ -208,6 +208,14 @@ mod tests {
         (ask.have, layers.len())
     }
 
+    #[test]
+    fn of_no_set_and_of_no_folder_nothing_is_kept() {
+        let store = Mem::default();
+        makes(&store, "one", &['a'], None, '1');
+        let n = |sets: &[&str], prints: &[String]| run(found(&store, sets, prints, NOW)).unwrap().0;
+        assert_eq!((n(&[NS], &[print('a')]), n(&[], &[print('a')]), n(&[NS], &[])), (1, 0, 0));
+    }
+
     /// What a machine says an image has is kept as far as it goes: those a day's newest is taken of first, forty at most.
     #[test]
     fn what_an_image_has_is_kept_as_far_as_it_goes() {
@@ -228,7 +236,7 @@ mod tests {
         assert_eq!(makes(&store, "three", &['a', 'b'], None, '2'), (1, 1));
         assert_eq!(makes(&store, "four", &['a', 'b', 'c'], None, '3'), (2, 2));
         let (ask, layers) = run(super::ask(&store, "five", &machine(), &question(&['a', 'b', 'c'], None), NOW)).unwrap().unwrap();
-        let said = answer(&ask, &layers, &|region, object| Ok(format!("{region}/{}", object.rsplit('/').next().unwrap_or_default()))).unwrap();
+        let said = answer(&ask, &layers, &|region, object| format!("{region}/{}", object.rsplit('/').next().unwrap_or_default()));
         let sums: Vec<String> = said["layers"].as_array().unwrap().iter().map(|l| l["pieces"][0]["sha256"].as_str().unwrap()[..1].to_string()).collect();
         assert_eq!((said["have"].as_u64(), sums.join("").as_str(), said["layers"][0]["pieces"][0]["url"].as_str()), (Some(3), "123", Some(format!("eu-west-1/{}", print('1')).as_str())));
         assert_eq!(About::of(&layers[2].1.entry), About { image: "api".into(), repo: "acme/app".into(), on: vec![print('a'), print('b')], ..About::default() });

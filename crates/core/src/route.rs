@@ -170,8 +170,8 @@ pub async fn message(http: &dyn Http, broker: &mut String, token: &str, session:
     match hear(http, broker, token, session, me, false).await? {
         Heard::Nothing => Ok(None),
         Heard::Job(j) => Ok(Some(j)),
-        Heard::Cancelled(_) => Err(format!("GitHub's broker sent {} a JobCancellation message, not a job", me.what)),
-        Heard::SignedOut => Err(format!("GitHub's broker gave {} no message: its token ran out", me.what)),
+        // (A token that ran out is said so only to one that has a job.)
+        Heard::Cancelled(_) | Heard::SignedOut => Err(format!("GitHub's broker sent {} a JobCancellation message, not a job", me.what)),
         Heard::Other(kind) => Err(format!("GitHub's broker sent {} a {kind} message, not a job", me.what)),
     }
 }
@@ -182,7 +182,7 @@ fn seconds(text: &str) -> Option<u64> {
     let [hours, minutes, seconds] = parts[..] else { return None };
     let (days, hours) = hours.split_once('.').unwrap_or(("0", hours));
     let n = |s: &str| s.parse::<u64>().ok();
-    Some(n(days)? * 86_400 + n(hours)? * 3600 + n(minutes)? * 60 + n(seconds.split('.').next()?)?)
+    Some(n(days)? * 86_400 + n(hours)? * 3600 + n(minutes)? * 60 + n(seconds.split('.').next().unwrap_or_default())?)
 }
 
 /// What the broker says next; `busy`: a job was taken, so a cancel is what may come.

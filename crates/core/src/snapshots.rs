@@ -86,8 +86,7 @@ pub async fn ask(store: &dyn Store, token: &str, machine: &Machine, cloud: &str,
     let has = body["has"].as_u64().map(|n| n as usize).filter(|n| *n <= prints.len());
     let sets: Vec<&str> = if ns == NS { vec![NS] } else { vec![NS, &ns] };
     let mut best = None;
-    for n in (1..=prints.len()).rev() {
-        if has.is_some_and(|h| h >= n) { break }
+    for n in (has.unwrap_or(0) + 1..=prints.len()).rev() {
         if let Some(s) = kept(store, &machine.place, cloud, &sets, &prints[n - 1], now).await? { best = Some(s); break }
     }
     let answer = match (has, best) {
@@ -128,7 +127,7 @@ pub async fn over(store: &dyn Store, token: &str, machine: &Machine, cloud: &str
 
 /// Every kept disk, by its place.
 pub async fn list(store: &dyn Store) -> Result<Vec<(String, Snapshot)>> {
-    Ok(store.list("snap:").await?.into_iter().filter_map(|(k, v)| Some((k.split(':').nth(1)?.to_string(), serde_json::from_str(&v).ok()?))).collect())
+    Ok(store.list("snap:").await?.into_iter().filter_map(|(k, v)| Some((k.split(':').nth(1).unwrap_or_default().to_string(), serde_json::from_str(&v).ok()?))).collect())
 }
 
 /// Every version of those `which` says (by name and repository) counted on no more; how many there were. (Their clouds
@@ -182,6 +181,7 @@ mod tests {
     fn a_container_starts_from_the_disk_kept_last_on_its_branch_else_on_the_default_one() {
         let store = Mem::default();
         assert_eq!(starts_from(&store, "modal", &["main"], NOW), None);
+        assert!(run(super::kept(&store, "modal", "modal", &[], &print('a'), NOW)).unwrap().is_none(), "of no set, none");
         assert_eq!(makes(&store, "one", "modal", "main", &asks(&['a'], Some(0), None), "disk-a"), Answer::Here { have: 0 });
         assert_eq!(makes(&store, "two", "modal", "new", &asks(&['b'], Some(0), None), "disk-b"), Answer::Here { have: 0 });
         assert_eq!([starts_from(&store, "modal", &["main", "main"], NOW), starts_from(&store, "modal", &["new", "main"], NOW), starts_from(&store, "modal", &["else", "main"], NOW), starts_from(&store, "modal", &["else", ""], NOW)],

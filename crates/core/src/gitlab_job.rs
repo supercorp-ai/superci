@@ -132,7 +132,7 @@ impl Held {
 
     /// The Xcode a job of GitLab's own Macs asks for (`DEVELOPER_DIR: /Applications/Xcode-26.3.0.app/…`): its version.
     pub fn xcode(&self) -> Option<String> {
-        let version = self.variable("DEVELOPER_DIR").split_once("/Applications/Xcode")?.1.trim_start_matches(['-', '_']).split(".app").next()?;
+        let version = self.variable("DEVELOPER_DIR").split_once("/Applications/Xcode")?.1.trim_start_matches(['-', '_']).split(".app").next().unwrap_or_default();
         let words: Vec<&str> = version.split('.').collect();
         if !(1..=3).contains(&words.len()) || !words.iter().all(|w| (1..=3).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_digit())) { return None }
         // (`26.3.0` is Apple's 26.3.)
@@ -268,6 +268,7 @@ mod tests {
         // GitHub's own is none.
         let with = with_cache(&t, "https://plane.example/cache/abc");
         assert_eq!((of_ticket(&with), cache_of(&with).as_deref(), cache_of(&t)), (of_ticket(&t), Some("https://plane.example/cache/abc"), None));
+        assert_eq!(cache_of("no base64!"), None);
         assert_eq!((with_cache("e30=", "x"), with_cache("no base64!", "x")), ("e30=".into(), "no base64!".into()));
         assert_eq!((of_ticket(&STANDARD.encode(r#"{".runner":"e30="}"#)), of_ticket("no base64!")), (None, None));
     }
@@ -321,7 +322,7 @@ mod tests {
         assert_eq!((h.image(), h.services()), (None, false));
         for (v, is) in [("false", false), ("FALSE", false), ("0", false), ("true", true), ("1", true)] { assert_eq!(with_variable("FF_TIMESTAMPS", v).timed(), is, "{v}") }
         // GitLab's Macs name an Xcode by its folder; anything else that is there names none.
-        for (at, is) in [("/Applications/Xcode-26.app/Contents/Developer", Some("26")), ("/Applications/Xcode_27.3.app", Some("27.3")), ("/Applications/Xcode-26.3.0.1.app", None), ("/Applications/Xcode-beta.app", None), ("/Applications/Xcode-2026.app", None), ("/Applications/Xcode-26..app", None), ("/Library/Developer/CommandLineTools", None)] {
+        for (at, is) in [("/Applications/Xcode-26.app/Contents/Developer", Some("26")), ("/Applications/Xcode_27.3.app", Some("27.3")), ("/Applications/Xcode-26.3.0.1.app", None), ("/Applications/Xcode-beta.app", None), ("/Applications/Xcode-2026.app", None), ("/Applications/Xcode-26..app", None), ("/Applications/Xcode-26.a.app", None), ("/Library/Developer/CommandLineTools", None)] {
             assert_eq!(with_variable("DEVELOPER_DIR", at).xcode().as_deref(), is, "{at}")
         }
         // Neither named by GitLab: what the control plane knows, and what the job itself signs in with.
@@ -417,6 +418,12 @@ mod tests {
         let s = site(&|_| answer(502, ""));
         let Err(stop) = run(Gitlab { http: &s, facts: held().facts() }.shared(&Shared { path: "acme/images/ios".into(), at: "v2".into() })) else { panic!() };
         assert_eq!(stop.why, "acme/images/ios@v2 cannot be read: its site answered 502");
+        // At a project's top there is no folder beside it; and a name of one word is no project's.
+        let top = Part { name: "x".into(), repo: Repo { url: "https://x/acme/ios".into(), auth: None }, commit: "c".into(), path: String::new(), own: false, tree: "t".into(), entries: vec![], file: crate::dockerfile::read("FROM base").unwrap(), given: None };
+        let g = Gitlab { http: &s, facts: held().facts() };
+        let asked = s.asked.borrow().len();
+        for (said, stop) in [("at the top of its repository", run(g.beside(&top, "base")).err()), ("ios is not there", run(g.shared(&Shared { path: "ios".into(), at: "v2".into() })).err())] { assert!(stop.unwrap().why.contains(said), "{said}") }
+        assert_eq!(s.asked.borrow().len(), asked, "nobody is asked for either");
     }
 
     #[test]

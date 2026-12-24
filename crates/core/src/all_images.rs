@@ -67,7 +67,7 @@ impl Image {
 
 type Known = (String, String);
 fn known(name: &str, repo: &str) -> Known { (name.to_string(), if name.contains('/') || ours(name) { String::new() } else { repo.to_string() }) }
-fn ours(name: &str) -> bool { matches!(crate::job_image::named(name), Ok(crate::job_image::Named::Ready(_))) || crate::job_image::BASES.contains(&name) }
+fn ours(name: &str) -> bool { crate::job_image::ready(name).is_some() }
 
 impl At {
     /// One more version of it there.
@@ -130,7 +130,8 @@ pub async fn forget(store: &dyn Store, image: &Image) -> Result<(Vec<(String, Ve
         let ids: Vec<String> = h.images.iter().filter(|i| i.making.is_none() && known(&i.name, &i.repo) == who).map(|i| i.id.clone()).collect();
         if ids.is_empty() { continue }
         versions += ids.len();
-        for id in ids { if !h.drop_images.contains(&id) { h.drop_images.push(id) } }
+        let told = std::mem::take(&mut h.drop_images);
+        h.drop_images = told.iter().cloned().chain(ids.into_iter().filter(|id| !told.contains(id))).collect();
         store.put(&key, crate::io::json(&h)).await?;
     }
     Ok((gone, versions))
@@ -172,6 +173,12 @@ mod tests {
         let (ask, _) = run(kept_images::ask(store, &token, &machine, &said, now)).unwrap().unwrap();
         run(kept_images::keep(store, &token, &machine, &json!({ "key": ask.key, "pieces": [[5, "0".repeat(64)]] }), now)).unwrap().unwrap();
         assert!(run(kept_images::kept(store, &token, &json!({ "key": ask.key }))).unwrap());
+    }
+    /// One a machine there has begun, and not made yet.
+    fn begun_on_aws(store: &Mem, name: &str) {
+        let machine = Machine { region: "eu-west-1".into(), arch: "x86_64".into(), until: 9_000_000, runner: "r".into(), job: "job:1".into(), image: true, ..Default::default() };
+        let (ask, _) = run(kept_images::ask(store, name, &machine, &json!({ "fingerprints": ["f".repeat(64)], "name": name, "repo": "acme/app", "fork": null }), NOW)).unwrap().unwrap();
+        run(kept_images::keep(store, name, &machine, &json!({ "key": ask.key, "pieces": [[5, "0".repeat(64)]] }), NOW)).unwrap().unwrap();
     }
     /// One kept as a disk at Modal.
     fn at_modal(store: &Mem, name: &str, repo: &str, now: u64) {
@@ -253,6 +260,7 @@ mod tests {
         run(kept_images::ask(&store, "t", &machine, &json!({ "fingerprints": ["d".repeat(64)], "name": "half", "repo": "acme/app", "fork": null }), NOW)).unwrap();
         let (key, entry) = store.0.borrow().iter().find(|(k, _)| k.starts_with("cache:")).map(|(k, v)| (k.clone(), v.clone())).unwrap();
         store.0.borrow_mut().insert(key.replacen(kept_images::NS, "77", 1), entry);
+        begun_on_aws(&store, "begun");
         mac(&store, json!([{ "name": "macos-27-base", "id": "cc", "made_ms": NOW, "bytes": 5000 }]));
         store.0.borrow_mut().insert("host:broken".into(), "{".into());
         let all = listed(&store);

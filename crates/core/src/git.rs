@@ -430,18 +430,24 @@ pub(crate) mod tests {
 
     #[test]
     fn what_is_written_as_a_change_is_put_together_again() {
+        use sha1::{Digest, Sha1};
         let base = [b"hello ".repeat(60), b"end".to_vec()].concat();
         // 363 bytes to 21: "said: ", then 12 of the base from 6, then "end" from its 360th.
         let how = [vec![0xeb, 0x02, 21, 6], b"said: ".to_vec(), vec![0x91, 6, 12, 0xb3, 0x68, 0x01, 3, 0]].concat();
         let want = b"said: hello hello end".to_vec();
         let (first, id) = (packed(3, &[], &base), id_of("blob", &base));
-        let back = first.len();
-        let place = if back > 127 { vec![128 | ((back >> 7) - 1) as u8, (back & 127) as u8] } else { vec![back as u8] };
-        let by_place = unpack(&pack(&[first.clone(), packed(6, &place, &how)])).unwrap();
+        let by_place = unpack(&pack(&[first.clone(), packed(6, &[first.len() as u8], &how)])).unwrap();
         assert_eq!((by_place.len(), &by_place[&id_of("blob", &want)].data), (2, &want));
         let raw: Vec<u8> = (0..40).step_by(2).map(|i| u8::from_str_radix(&id[i..i + 2], 16).unwrap()).collect();
         let by_name = unpack(&pack(&[first.clone(), packed(7, &raw, &how)])).unwrap();
         assert_eq!(by_name[&id_of("blob", &want)].what, What::Blob);
+        // From one further back than a byte says; and one whose place ends in the middle.
+        let far = packed(3, &[], &(0..20u8).flat_map(|n| Sha1::digest([n])).collect::<Vec<u8>>());
+        let back = far.len() + first.len();
+        let place = [128 | ((back >> 7) - 1) as u8, (back & 127) as u8];
+        let all = unpack(&pack(&[first.clone(), far.clone(), packed(6, &place, &how)])).unwrap();
+        assert_eq!((back > 127, all.len(), &all[&id_of("blob", &want)].data), (true, 3, &want));
+        assert_eq!(unpack(&pack(&[first.clone(), far, vec![6 << 4 | 5, place[0]]])).err().unwrap().to_string(), "git's pack is broken");
         // From what is not there, of another size, past its end, or with an order that means nothing: refused.
         let no = |objects: &[Vec<u8>]| unpack(&pack(objects)).err().unwrap().to_string();
         assert_eq!(no(&[packed(7, &raw, &how)]), "git's pack is broken");

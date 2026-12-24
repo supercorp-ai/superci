@@ -285,6 +285,10 @@ mod tests {
         for (k, v) in [("provider", json!("local")), ("interrupted", json!(true)), ("started_ms", T.into()), ("ended_ms", (T + 100).into())] { alone[k] = v }
         let stands = |after: u64| super::runs(&[alone.clone()], T + 100 + after)[0]["status"].clone();
         assert_eq!((stands(AGAIN_MS - 1), stands(AGAIN_MS)), (json!("running"), json!("failed")));
+        // One that failed of itself is over at once.
+        let mut failed = alone.clone();
+        failed["interrupted"] = json!(null);
+        assert_eq!(super::runs(&[failed], T + 101)[0]["status"], "failed");
         // The job over last is one that ran: one that ended without a machine starting is passed over.
         let (mut ran, mut never) = (job(1, 6, "done", Some("success")), job(2, 6, "failed", None));
         (ran["started_ms"], ran["ended_ms"], never["ended_ms"]) = ((T + 100).into(), (T + 200).into(), (T + 900).into());

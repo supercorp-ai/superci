@@ -3055,6 +3055,56 @@ fn a_job_goes_past_the_macs_that_lack_its_xcode_and_that_is_counted_for_them() {
     assert!(j["computer_note"].as_str().is_some_and(|n| n.starts_with("Not the first choice: office Mac has no Xcode 26.3 (https://superci.dev/xcode/26.3)")), "{j}");
     let kept: superci_core::xcodes::Wanted = serde_json::from_str(&store.0.borrow()["xcode:26.3"]).unwrap();
     assert_eq!((kept.went.values().sum::<u32>(), kept.stopped.len()), (1, 0));
+    // A queue with rules: the Mac asks whether the job may use it, at the link it is told, before anything else.
+    let work = |id: u64| store.0.borrow().iter().find(|(k, _)| k.starts_with("hwork:h3:") && k.ends_with(&format!("-{id}"))).map(|(_, v)| serde_json::from_str::<serde_json::Value>(v).unwrap()["work"].clone()).unwrap();
+    assert!(work(7)["check"].is_null(), "{}", work(7));
+    use superci_core::plane::{Allow, Queue};
+    let mut ruled = config.clone();
+    ruled.records.queues = vec![Queue { name: "standard".into(), order: vec!["shelf".into()], allow: Allow { forks: true, ..Default::default() }, ..Default::default() }, Queue { name: "release".into(), order: vec!["shelf".into()], allow: Allow { branches: vec!["main".into()], ..Default::default() }, ..Default::default() }];
+    // (With the CI's cache turned off there is no link to it.)
+    ruled.routing.cache.off = true;
+    block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &ruled, cache: &cache, containers: None }.handle(labelled_on("queued", 8, "acme/app", None, "superci/queue=release/image=xcode-26.3", Some("main"))));
+    let told = work(8);
+    assert!(told["check"].as_str().is_some_and(|c| c.starts_with(&format!("{PLANE_URL}/runner-check?runner=superci-{PLANE_ID}-8&t="))) && !told["script"].as_str().unwrap().contains("/cache/"), "{told}");
+    // A folder's image no Mac has room to make: why, and nothing of container images, which macOS has none of. And a
+    // name close to one of GitHub's, which is none.
+    let (aws_own, aws_own_creds) = own_aws();
+    let without = Config { routing: Routing { order: vec![Pool::of("aws")], ..config.routing.clone() }, records: Default::default(), aws_own, aws_own_creds, ..config.clone() };
+    for (id, label, says) in [(9, "superci/os=macos/image=ios", "nowhere to run"), (10, "superci/image=macos-27", "GitHub's name for macOS 27 is xcode-27")] {
+        block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &without, cache: &cache, containers: None }.handle(labelled("queued", id, "acme/app", None, label)));
+        let j = job(&store, id);
+        assert!(j["error"].as_str().is_some_and(|e| e.contains(says) && !e.contains("is a container image")), "{label}: {j}");
+    }
+}
+
+/// While AWS gives the control plane no sign-in, what a job's machine asks of its image, and people of the images, is
+/// said as a failure: never as an image that is not kept, or as one forgotten. Asked again, it is answered.
+#[test]
+fn what_is_asked_of_an_image_fails_while_aws_gives_no_sign_in() {
+    let (store, wakes, away) = (Mem::default(), Wakes::default(), std::cell::Cell::new(false));
+    let http = With(FakeClouds::default(), |r: &Request, _: &str| if r.url.contains("//sts.") && away.get() { Some(Response::text(500, "down")) } else { (r.method == "HEAD" && r.url.contains(".amazonaws.com/superci/")).then(|| Response::text(200, "")) });
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    store.0.borrow_mut().insert("aws".into(), serde_json::json!({ "account_id": "123456789012", "region": "us-east-1", "role_arn": role_arn("123456789012", PLANE_ID), "connected": true }).to_string());
+    // (Each request the first of a control plane just begun: signed in to nothing yet.)
+    let run = |r: Request| block_on(ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &Cache::default(), containers: None }.handle(r));
+    run(labelled("queued", 7, "acme/app", None, "superci/image=api"));
+    let script = String::from_utf8(STANDARD.decode(field(&launches(&http.0).pop().expect("a machine"), "UserData")).unwrap()).unwrap();
+    let order: serde_json::Value = serde_json::from_str(script.split_once("<<'SUPERCI_ORDER'\n").unwrap().1.split_once('\n').unwrap().0).unwrap();
+    let link = order["link"].as_str().unwrap().to_string();
+    // Asked while it is away, then once it is back.
+    let twice = |r: &dyn Fn() -> Request| { away.set(true); let first = run(r()).status; away.set(false); let then = run(r()); assert_eq!(first, 500, "{}", r().url); then };
+    let ask = |what: &str, body: serde_json::Value| Request::new("POST", &format!("{link}/{what}")).with_body(body.to_string());
+    assert_eq!(twice(&|| Request::new("GET", &format!("{link}/image-program"))).status, 302);
+    let said = json(&twice(&|| ask("image", serde_json::json!({ "fingerprints": ["a".repeat(64)], "name": "api", "repo": "acme/app", "fork": null }))));
+    assert_eq!((said["ok"].as_bool(), said["have"].as_u64()), (Some(true), Some(0)), "{said}");
+    let keep = json(&twice(&|| ask("image-keep", serde_json::json!({ "key": said["key"], "pieces": [[9, "1".repeat(64)]] }))));
+    assert_eq!(keep["urls"].as_array().map(Vec::len), Some(1), "{keep}");
+    assert_eq!(json(&run(ask("image-kept", serde_json::json!({ "key": said["key"] }))))["ok"], true);
+    let forget = || Request::new("POST", &format!("{PLANE_URL}/images/forget")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(r#"{"name":"api","repo":"acme/app"}"#);
+    away.set(true);
+    assert_eq!(run(forget()).status, 500);
 }
 
 /// Jobs stopped for want of an Xcode, run again wherever they are from: at GitLab, or not, and why.
@@ -8142,14 +8192,15 @@ fn an_image_of_a_repositorys_folder_is_made_on_an_aws_machine_and_given_to_the_n
 /// Modal's or Cloudflare's containers, as jobs with an image of their own need them: what each was started with, which
 /// were ended, and the disks that are there to start from.
 #[derive(Default)]
-struct Disks { started: RefCell<Vec<(String, Option<String>, serde_json::Value)>>, ended: RefCell<Vec<String>>, kept: RefCell<Vec<String>>, slow: std::cell::Cell<usize>, image: RefCell<String> }
+struct Disks { started: RefCell<Vec<(String, Option<String>, serde_json::Value)>>, ended: RefCell<Vec<String>>, kept: RefCell<Vec<String>>, slow: std::cell::Cell<usize>, image: RefCell<String>, gpus: RefCell<Vec<Option<&'static str>>> }
 #[async_trait(?Send)]
 impl Containers for Disks {
-    async fn start(&self, name: &str, work: &superci_core::io::Work, _max: u32, _size: superci_core::spec::Size) -> io::Result<String> {
+    async fn start(&self, name: &str, work: &superci_core::io::Work, _max: u32, size: superci_core::spec::Size) -> io::Result<String> {
         let superci_core::io::Work::Image { order, start, from } = work else { return Err("not such a job".into()) };
         assert!(start.contains("superci-job") && start.contains("/image-program"), "{start}");
         if from.as_ref().is_some_and(|f| !self.kept.borrow().contains(f)) { return Err("no such snapshot".into()) }
         self.started.borrow_mut().push((name.to_string(), from.clone(), serde_json::from_str(order).unwrap()));
+        self.gpus.borrow_mut().push(size.gpu);
         Ok(format!("box-{}", self.started.borrow().len()))
     }
     async fn start_from(&self, name: &str, work: &superci_core::io::Work, max: u32, size: superci_core::spec::Size, image: &str, _secret: Option<&str>) -> io::Result<String> {
@@ -8199,6 +8250,9 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     let (status, said) = call(&link, "image", asks(&[&one], Some(0)));
     assert_eq!((status, said["go"].as_str(), said["have"].as_u64()), (200, Some("here"), Some(0)), "{said}");
     assert_eq!(call(&link, "image", asks(&[&one], Some(0))).0, 409, "asked once");
+    // (Where its runtime is without the program, and no AWS account has it: nothing to give.)
+    let bare = OwnContainers::default();
+    assert_eq!(block_on(ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&bare) }.handle(get(&format!("{}/image-program", &link[PLANE_URL.len()..])))).status, 404);
     // Its disk is kept by the word it was given alone, once; asked again while that goes on.
     assert_eq!(call(&link, "image-snap", serde_json::json!({ "key": "guess" })).1["ok"], false);
     disks.slow.set(1);
@@ -8227,7 +8281,14 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     call(&link, "image-give", serde_json::json!({ "n": 0, "of": 1, "from": "k", "data": "sealed" }));
     assert_eq!(run(Request::new("POST", &format!("{link}/image-give")).with_body(r#"{"n":64}"#)).status, 500);
     assert_eq!(call(&next, "image-take", serde_json::json!({ "n": 0 })).1["piece"]["data"], "sealed");
-    // It has it: the first is ended, and the job's container is this one.
+    // It has it: the first is ended, and the job's container is this one. (Not before the first is written down as the
+    // job's: said again in a moment.)
+    let whole = store.0.borrow()["job:9"].clone();
+    let mut early: serde_json::Value = serde_json::from_str(&whole).unwrap();
+    early["machine_id"] = serde_json::Value::Null;
+    store.0.borrow_mut().insert("job:9".into(), early.to_string());
+    assert_eq!((call(&next, "image-taken", serde_json::json!({})).1["ok"].as_bool(), disks.ended.borrow().len()), (Some(false), 0));
+    store.0.borrow_mut().insert("job:9".into(), whole);
     assert_eq!(call(&next, "image-taken", serde_json::json!({ "of": 1 })).1["ok"], true);
     assert_eq!((disks.ended.borrow().as_slice(), job(&store, 9)["machine_id"].as_str()), (&["box-3".to_string()][..], Some("box-4")));
     assert_eq!((call(&next, "image-taken", serde_json::json!({ "of": 1 })).1["ok"].as_bool(), disks.ended.borrow().len()), (Some(true), 1));
@@ -8246,6 +8307,27 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     let (_, _, _, link) = starts(11, "main");
     assert_eq!(call(&link, "image", asks(&[&one, &two], None)).1["go"], "next");
     assert_eq!(last().1.as_deref(), Some("disk-of-box-1"));
+    // One whose own start is written down no more, or whose control plane has no containers now, gets no other.
+    let (_, _, _, link) = starts(14, "main");
+    let n = disks.started.borrow().len();
+    let bare = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let r = json(&block_on(bare.handle(Request::new("POST", &format!("{link}/image")).with_body(asks(&[&two, &one], None).to_string()))));
+    assert_eq!((r["ok"].as_bool(), r["why"].as_str()), (Some(false), Some("no containers here")), "{r}");
+    let (_, _, _, link) = starts(15, "main");
+    let at = store.0.borrow().keys().find(|k| k.starts_with("snaplaunch:") && link.ends_with(&k["snaplaunch:".len()..])).cloned().unwrap();
+    store.0.borrow_mut().remove(&at);
+    assert_eq!((call(&link, "image", asks(&[&two, &one], None)).0, disks.started.borrow().len()), (404, n + 1));
+    // A disk not used for days: that it is used is written down, a day at a time.
+    let snap = || { let s = store.0.borrow(); let (k, v) = s.iter().find(|(k, _)| k.starts_with("snap:")).unwrap(); (k.clone(), serde_json::from_str::<serde_json::Value>(v).unwrap()) };
+    let (at, mut old) = snap();
+    let used = old["used"].clone();
+    old["used"] = (used.as_u64().unwrap() - 3 * 86_400_000).into();
+    store.0.borrow_mut().insert(at, old.to_string());
+    starts(16, "main");
+    assert_eq!(snap().1["used"], used);
+    // On a GPU, as its label asks.
+    let (_, _, order, _) = { run(labelled("queued", 17, "acme/app", None, "superci/os=ubuntu-slim/image=api/gpu=t4")); last() };
+    assert_eq!((order["image"].as_str(), disks.gpus.borrow().last().copied().flatten()), (Some("api"), Some("t4")));
     assert!(disks.image.borrow().starts_with("ghcr.io/supercorp-ai/superci-image:ubuntu-slim-"), "{}", disks.image.borrow());
     // The CI's images are listed for its people, and one is made anew when they ask.
     let ask = |method: &str, path: &str, key: &str, body: &str| run(Request::new(method, &format!("{PLANE_URL}{path}")).with_header("authorization", &format!("Bearer {key}")).with_body(body));
@@ -8253,6 +8335,7 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     let all: serde_json::Value = serde_json::from_slice(&ask("GET", "/images", "dashboard-session-key-1", "").body).unwrap();
     assert_eq!((all["images"][0]["name"].as_str(), all["images"][0]["repo"].as_str(), all["images"][0]["at"][0]["place"].as_str(), all["xcodes"].as_array().map(Vec::len)), (Some("api"), Some("acme/app"), Some("modal"), Some(0)), "{all}");
     assert_eq!(ask("POST", "/images/forget", "dashboard-session-key-1", r#"{"name":"none","repo":"acme/app"}"#).status, 404);
+    assert_ne!(ask("POST", "/images/forget", "nobody-nobody-nobody", r#"{"name":"api","repo":"acme/app"}"#).status, 200);
     let said: serde_json::Value = serde_json::from_slice(&ask("POST", "/images/forget", "dashboard-session-key-1", r#"{"name":"api","repo":"acme/app"}"#).body).unwrap();
     assert_eq!((said["ok"].as_bool(), said["versions"] == all["images"][0]["at"][0]["versions"]), (Some(true), true), "{said}");
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&ask("GET", "/images", "dashboard-session-key-1", "").body).unwrap()["images"], serde_json::json!([]));
@@ -8277,7 +8360,7 @@ fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
         let at = r.url.strip_prefix("https://modal.acme.workers.dev").or(r.url.strip_prefix("https://cf.acme.workers.dev"))?;
         let body: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
         let (status, said) = match at {
-            "/launch" if old.get() => (400, serde_json::json!({ "detail": "no runner configuration" })),
+            "/launch" if old.get() => (400, serde_json::json!({ "detail": if body["order"].as_str().is_some_and(|o| o.contains("gitlab")) { "no Docker for GitLab" } else { "no runner configuration" } })),
             "/launch" if body["from"].as_str().is_some_and(|f| !disks.borrow().iter().any(|d| d == f)) => (500, serde_json::json!({ "detail": "no such snapshot" })),
             "/launch" => { started.borrow_mut().push(body); (200, serde_json::json!({ "id": format!("sb-{}", started.borrow().len()), "kind": "sandbox" })) }
             "/snapshot" => snaps.borrow_mut().pop().unwrap_or((200, serde_json::json!({ "snapshot": null }))),
@@ -8335,7 +8418,29 @@ fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
     starts(&config, 12, "superci/os=ubuntu-slim/image=api");
     let j = job(&store, 12);
     assert!(started.borrow().len() == n && j["error"].as_str().unwrap().contains("the Modal launcher is from before images of a repository's own: update it (`superci planes update`)"), "{j}");
+    // (One that is, says of a GitLab job that it has no Docker for it.)
+    let gitlab_job = |config: &Config, id: u64, tag: &str| {
+        let gitlab = With(FakeClouds::default(), |r: &Request, body: &str| if r.url.starts_with("https://gitlab.example/api/v4/projects/380/jobs/") { Some(Response::json(&serde_json::json!({ "id": id, "status": "pending", "tag_list": [tag], "ref": "main", "pipeline": { "id": 2366, "source": "push" } }))) } else { http.1(r, body) });
+        block_on(ControlPlane { store: &store, http: &gitlab, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.handle(gitlab_event(id, "pending", "hook-secret-0123456789")));
+        serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("job:gl{id}")]).unwrap()
+    };
+    let j = gitlab_job(&config, 3003, "superci/image=ubuntu-slim");
+    assert!(j["error"].as_str().is_some_and(|e| e.contains("the Modal launcher is from before images of a repository's own")), "{j}");
     old.set(false);
+    // One of SuperCI's Ubuntus as it is, for a GitLab job: in the image every job there is in, so none is named.
+    let j = gitlab_job(&config, 3004, "superci/image=ubuntu-24.04");
+    let body = started.borrow().last().cloned().unwrap();
+    assert!(body["image"].is_null() && body["order"].as_str().unwrap().contains("ubuntu-24.04") && j["state"] == "launched", "{body} {j}");
+    // Its disk is kept by whoever started it: by the launcher also where the control plane starts others itself.
+    let own = Disks::default();
+    for (id, containers, cloud) in [(18, true, "cloudflare"), (19, false, "modal")] {
+        let (_, link, _) = starts(&config, id, "superci/os=ubuntu-slim/image=api");
+        let key = call(&config, &link, "image", asks(Some(0)))["key"].clone();
+        let mixed = Config { containers, own_cloud: cloud.into(), ..config.clone() };
+        snaps.borrow_mut().push((500, serde_json::json!({ "detail": "the launcher was asked" })));
+        let r = block_on(ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &mixed, cache: &cache, containers: Some(&own) }.handle(Request::new("POST", &format!("{link}/image-snap")).with_body(serde_json::json!({ "key": key }).to_string())));
+        assert!(json(&r)["why"].as_str().is_some_and(|w| w.contains("the launcher was asked")) && own.kept.borrow().is_empty(), "{cloud}: {}", r.body_text());
+    }
     // (Containers of a runtime that keeps no disks say so.)
     let plain = OwnContainers::default();
     assert_eq!((block_on(plain.snapshot("box")).unwrap_err(), block_on(plain.program())), ("these containers' disks are not kept".into(), None));
@@ -8345,8 +8450,7 @@ fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
     assert!(body["image_url"].as_str().unwrap().contains("ubuntu-slim") && body["image"].is_null(), "{body}");
     for (id, off) in [(3001, false), (3002, true)] {
         cloudflare.routing.cache.off = off;
-        let gitlab = With(FakeClouds::default(), |r: &Request, body: &str| if r.url.starts_with("https://gitlab.example/api/v4/projects/380/jobs/") { Some(Response::json(&serde_json::json!({ "id": id, "status": "pending", "tag_list": ["superci/image=ubuntu-slim"], "ref": "main", "pipeline": { "id": 2366, "source": "push" } }))) } else { http.1(r, body) });
-        block_on(ControlPlane { store: &store, http: &gitlab, clock: &FixedClock, timer: &wakes, config: &cloudflare, cache: &cache, containers: None }.handle(gitlab_event(id, "pending", "hook-secret-0123456789")));
+        gitlab_job(&cloudflare, id, "superci/image=ubuntu-slim");
         let order: serde_json::Value = serde_json::from_str(started.borrow().last().unwrap()["order"].as_str().unwrap()).unwrap();
         let word = order["jit"].as_str().unwrap();
         assert_eq!((superci_core::gitlab_job::of_ticket(word).unwrap().0.as_str(), superci_core::gitlab_job::cache_of(word).is_some_and(|l| l.starts_with(&format!("{PLANE_URL}/cache/")))), ("https://gitlab.example", !off), "{order}");
@@ -8424,6 +8528,12 @@ fn a_gitlab_job_whose_tag_names_an_image_or_another_system_is_done_on_the_machin
         // (GitHub's small image where that is meant; the one every job there is in for the other.)
         assert_eq!(disks.image.borrow().contains("ubuntu-slim"), base == "ubuntu-slim", "{tag}: {}", disks.image.borrow());
     }
+    // (A control plane whose address a container could not ask safely starts none.)
+    let mut plain = gitlab_event(3015, "pending", "hook-secret-0123456789");
+    plain.url = plain.url.replace("https://", "http://");
+    *tags.borrow_mut() = "superci/image=ubuntu-slim".into();
+    block_on(ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &modal, cache: &cache, containers: Some(&disks) }.handle(plain));
+    assert!(store.0.borrow()["job:gl3015"].contains("this control plane has no address a job's machine could ask"), "{}", store.0.borrow()["job:gl3015"]);
     let refused = queued(&modal, 3014, "superci");
     assert!(refused["error"].as_str().is_some_and(|e| e.contains("Modal runs no Docker") && e.contains("image=ubuntu-slim")), "{refused}");
     assert_eq!(disks.started.borrow().len(), 3);
@@ -11201,8 +11311,14 @@ fn a_run_from_a_computers_job_in_an_image_of_its_own_is_taken_from_the_control_p
     // What its machine says with the job's end is the later: that, whatever it said before.
     let (run, session, held, link) = begun("tree-2123456789abcdef");
     assert_eq!(block_on(plane.handle(Request::new("POST", &format!("{link}/image-said")).with_body(serde_json::json!({ "image": "api", "line": 2, "of": 3, "said": "RUN make", "log": "cc a.c\n" }).to_string()))).status, 200);
+    // (After a step that was said to have ended, as where GitHub's worker began it.)
+    let (at, _) = held.tree().unwrap();
+    let step = serde_json::json!({ "value": [{ "id": "0", "type": "Task", "name": "Set up job", "state": "completed", "result": "succeeded", "order": 1 }] });
+    assert_eq!(block_on(plane.handle(Request::new("PATCH", &format!("{at}_apis/v1/Timeline/p")).with_body(step.to_string()))).status, 200);
     block_on(held.stop(&web, &why, "cc a.c\ncc b.c: no such file\n")).unwrap();
-    let log = key(Request::new("GET", &format!("{PLANE_URL}/runs/{run}/log?job=0&log={}", status(&run)["jobs"][0]["steps"][0]["log"]))).body_text();
+    let steps = status(&run)["jobs"][0]["steps"].clone();
+    assert_eq!(steps.as_array().unwrap().iter().map(|s| (s["name"].as_str().unwrap(), s["result"].as_str().unwrap())).collect::<Vec<_>>(), [("Set up job", "succeeded"), ("The image api", "failed")]);
+    let log = key(Request::new("GET", &format!("{PLANE_URL}/runs/{run}/log?job=0&log={}", steps[1]["log"]))).body_text();
     assert!(log.starts_with("cc a.c\ncc b.c: no such file\n") && log.lines().count() == 3, "{log}");
     block_on(session.close(&web));
     // Its run cancelled: heard, and it ends so, with nothing more to say.
@@ -11212,6 +11328,7 @@ fn a_run_from_a_computers_job_in_an_image_of_its_own_is_taken_from_the_control_p
     block_on(held.cancel(&web)).unwrap();
     let ended = status(&run);
     assert_eq!((ended["result"].as_str(), ended["jobs"][0]["steps"].as_array().map(Vec::len)), (Some("cancelled"), Some(0)), "{ended}");
+    assert_eq!(block_on(session.cancelled(&web, now)).unwrap(), None, "said until it has ended");
     // Its worker, GitHub's, said how it ended: that stands. No job for whoever asks after that.
     let (run, mut session, held, _) = begun("tree-2123456789abcdef");
     let (at, _) = held.tree().unwrap();
@@ -13582,6 +13699,11 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     queue_run(&macs, 983, "acme/app", "ios: { runs-on: superci/os=macos/image=ios, or: macos-26 }");
     assert_eq!(out(), serde_json::json!({ "ios": "superci/os=macos/image=ios" }), "{}", route(983));
     store.0.borrow_mut().remove("host:h1");
+    // `or` names GitHub's machine for an image of one's own alone: another service first in the order is not it, and a
+    // job with no such image has GitHub's machine of its label.
+    let both = Config { routing: Routing { order: vec![Pool::of("blacksmith"), Pool::of("github")], ..macs.routing.clone() }, ..macs.clone() };
+    queue_run(&both, 987, "acme/app", "ios: { runs-on: superci/os=macos/image=ios, or: macos-26 }\nmac: { runs-on: superci/image=macos-26, or: macos-15 }");
+    assert_eq!((out()["ios"].as_str(), route(987)["state"].as_str()), (Some("macos-26"), Some("routed")), "{}", route(987));
     // GitHub's other news of a route job (in progress), or of one never queued here: nothing to do.
     run(&config, labelled("in_progress", 46, "acme/app", Some("x"), "superci/route"));
     run(&config, labelled("completed", 47, "acme/app", Some("x"), "superci/route"));
@@ -14268,6 +14390,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_tag_or_a_forks_branch_named_as_the_default_branch_writes_none_of_the_default_branchs_artifacts,
         a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_what_its_runner_said_first,
         what_a_missing_xcode_holds_up_is_kept_said_and_run_again_when_asked,
+        what_is_asked_of_an_image_fails_while_aws_gives_no_sign_in,
         a_job_stopped_for_an_xcode_is_run_again_from_its_own_mac_or_says_why_not,
         a_job_waits_while_modal_fetches_the_image_it_starts_from,
         a_run_from_a_computers_job_in_an_image_of_its_own_is_taken_from_the_control_plane

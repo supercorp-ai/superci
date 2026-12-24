@@ -81,7 +81,7 @@ pub fn newer(a: &str, b: &str) -> std::cmp::Ordering {
         let (number, beta) = v.split_once('_').map_or((v, None), |(n, b)| (n, Some(b)));
         let mut n: Vec<u32> = number.split('.').map(|p| p.parse().unwrap_or(0)).collect();
         n.resize(4, 0);
-        (n, beta.is_none(), beta.and_then(|b| b.rsplit('_').next()?.parse::<u32>().ok()).unwrap_or(0))
+        (n, beta.is_none(), beta.and_then(|b| b.rsplit('_').next().unwrap_or_default().parse::<u32>().ok()).unwrap_or(0))
     };
     key(a).cmp(&key(b))
 }

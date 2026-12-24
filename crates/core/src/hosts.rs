@@ -628,7 +628,7 @@ pub fn fit(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> std::
     // (What a job waits for: an Xcode somebody may put there, or an update that comes by itself. Of any of them, one
     // that is off too: a Mac that sleeps or starts anew meanwhile ends no job that waits for its Xcode.)
     let waits = |why: &String| why.starts_with(crate::spec::NO_XCODE) || why == OLDER;
-    let on = tried.into_iter().filter_map(|(near, t)| Some((near, t.err()?))).collect::<Vec<_>>();
+    let on = tried.into_iter().filter_map(|(near, t)| t.err().map(|why| (near, why))).collect::<Vec<_>>();
     if let Some(why) = on.iter().map(|t| t.1.clone()).chain(hosts.iter().filter(|h| !h.on(now)).filter_map(|h| h.fit_job(spec, public).err())).find(waits) { return Err((true, format!("runs {why}"))) }
     Err((false, format!("runs {}", on.into_iter().min_by_key(|t| t.0).map(|t| t.1).unwrap_or_default())))
 }
@@ -885,6 +885,8 @@ mod tests {
         let two = ["macos-26", "macos-27"];
         let mut all = vec![mac("a", &two, &["27.4_beta", "27.3", "27.2", "26.6"], now), mac("b", &two, &["27.2", "26.6", "26.3"], now - day)];
         assert_eq!(of(&all), [("26".to_string(), "26.6".to_string()), ("27".into(), "27.2".into())]);
+        // Two that all of them have: the newer.
+        assert_eq!(of(&[mac("a", &two, &["27.3", "27.4"], now), mac("b", &two, &["27.4", "27.3"], now)]), [("27".to_string(), "27.4".to_string())]);
         // One with no Xcode 27 holds nobody back, nor one that was off for a week, nor one that makes no images.
         all.extend([mac("none", &two, &["26.6"], now), mac("off", &two, &["27.1"], now - 8 * day), mac("plain", &["macos-26"], &["27.1", "26.6"], now)]);
         assert_eq!(of(&all), [("26".to_string(), "26.6".to_string()), ("27".into(), "27.2".into())]);
@@ -1018,6 +1020,7 @@ mod tests {
         assert!(why("superci/image=xcode-27", &|h| h.room.notes = vec!["No macOS jobs: too little memory.".into()]).ends_with("a: No macOS jobs: too little memory"));
         assert!(why("superci/arch=arm64", &|h| h.room.notes = vec!["No macOS jobs: too little memory.".into()]).contains("free slots 0"), "a Linux job's reason is not macOS's");
         assert!(why("superci/arch=arm64", &|h| h.room.notes = vec!["Paused by a person".into()]).ends_with("a: Paused by a person"));
+        assert!(why("superci/image=xcode-27", &|h| h.room.notes = vec!["No x64 jobs: its image is being made.".into()]).contains("free slots 0"), "another kind of jobs' reason");
         assert!(why("superci/arch=arm64", &|h| { h.room.jobs = 1; h.room.cpus = 1; h.room.notes = vec!["Paused by a person".into()] }).contains("free slots 1"), "with room for some, no note stands for this one");
         assert!(why("superci/image=xcode-27", &|h| { h.making.insert("macos_image".into(), "Installing".into()); }).ends_with("the image its jobs start from is being made"));
         let waits = |gb: u64| why("superci/image=xcode-27", &|h| { (h.room.jobs, h.room.macos_jobs) = (1, Some(1)); h.room.images_wait.insert("macos-27".into(), gb); });

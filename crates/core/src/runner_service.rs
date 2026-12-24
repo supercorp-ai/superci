@@ -345,7 +345,7 @@ async fn taken_by_ours(store: &dyn Store, key: &str, job: &mut HandedJob, method
         ("POST", "/acquirejob") => {
             if !job.taken { job.taken = true; put_json(store, key, job).await?; }
             let mut message = job.message.clone();
-            if job.parts > 0 { message["variables"][TREE] = json!({ "value": serde_json::to_string(&Tree { parts: job.parts, layered: job.layered }).map_err(|e| e.to_string())? }) }
+            if job.parts > 0 { message["variables"][TREE] = json!({ "value": crate::io::json(&Tree { parts: job.parts, layered: job.layered }) }) }
             ok(message)
         }
         ("POST", "/renewjob") => ok(json!({ "lockedUntil": "2099-01-01T00:00:00Z" })),

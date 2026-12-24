@@ -117,8 +117,9 @@ fn what_is_kept_on_aws_is_asked_for_and_kept_with_each_step_failing() {
     assert!(block_on(kept_images::keep(&broken, "t3", &machine(""), &pieces(&given.key), NOW)).is_err());
     assert!(block_on(kept_images::lost(&broken, "t3", &pieces(&given.key), NOW)).is_err());
     each_failure_is_said(&store, 0, async |s| kept_images::lost(s, "t3", &pieces(&given.key), NOW + 7).await);
-    // Links to its pieces: one that cannot be made is said.
-    assert_eq!(kept_images::answer(&given, &layers, &|_, _| Err("no link".into())).unwrap_err(), "no link");
+    // Links to its pieces, layer by layer.
+    let said = kept_images::answer(&given, &layers, &|region, object| format!("{region} {object}"));
+    assert_eq!((said["have"].as_u64(), said["layers"].as_array().map(Vec::len), said["layers"][0]["pieces"][0]["url"].as_str().map(|u| u.starts_with("eu-west-1 c/images/"))), (Some(2), Some(2), Some(true)), "{said}");
 }
 
 /// Records where the write over what was read, after `1` others, finds another's there.

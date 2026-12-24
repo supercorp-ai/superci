@@ -124,7 +124,7 @@ fn github_has(label: &str) -> Option<&'static str> { crate::vendors::of_label(&l
 /// (`lacks`: the Xcode it has not, and that in words), and which Xcode it starts with there, where that is another than
 /// the one it names. None: nothing to say.
 fn said_there(job: &str, spec: &Spec, v: &crate::vendors::Vendor, m: &crate::vendors::Machine, lacks: Option<&(String, String)>) -> Option<String> {
-    let other = crate::vendors::other_xcode(spec, m).and_then(|x| Some((x, crate::xcodes::of(spec)?)));
+    let other = crate::vendors::other_xcode(spec, m).zip(crate::xcodes::of(spec));
     if lacks.is_none() && other.is_none() { return None }
     let mut said = format!("{job} runs on {} ({}){}.", v.name, m.label, lacks.map(|(_, said)| format!(", as {said}")).unwrap_or_default());
     if let Some((starts, wants)) = other { said.push_str(&format!(" Jobs there start with Xcode {starts}: choose {wants} in a step, with xcode-select.")) }

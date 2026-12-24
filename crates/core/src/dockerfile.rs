@@ -259,12 +259,12 @@ fn env(rest: &str, escape: char) -> Result<Does, String> {
         let (name, value) = rest.split_once(char::is_whitespace).ok_or_else(|| format!("ENV: {rest} has no value"))?;
         vec![(name.to_string(), value.trim().to_string())]
     };
-    for (name, value) in &pairs {
+    pairs.iter().try_for_each(|(name, value)| {
         if !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') { return Err(format!("ENV: “{name}” is no name: letters, digits and _, no digit first")) }
         let upper = name.to_ascii_uppercase();
         if let Some(of) = ["GITHUB_", "ACTIONS_", "SUPERCI_"].iter().find(|p| upper.starts_with(**p)) { return Err(format!("ENV: names that begin with {of} are the job's own")) }
-        expand(value, escape, &|_| None)?;
-    }
+        expand(value, escape, &|_| None).map(|_| ())
+    })?;
     Ok(Does::Env(pairs))
 }
 
