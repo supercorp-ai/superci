@@ -3867,6 +3867,32 @@ fn a_deleted_runner_leaves_the_queues_it_was_in() {
     assert!(code == 400 && said == "gpu: no runner called modal-gpu", "{code} {said}");
 }
 
+/// A job that leaves a queue with a limit on jobs at once has the next one looked at in two seconds, on a row with no
+/// limit of its own; one that leaves with none waiting for a limit asks for no look so soon.
+#[test]
+fn a_job_that_leaves_a_full_queue_has_the_next_looked_at_in_two_seconds() {
+    use superci_core::plane::{Allow, Queue};
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }];
+    let queue = |max_jobs| Queue { name: "standard".into(), order: vec!["aws".into()], max_jobs, allow: Allow { forks: true, ..Default::default() }, ..Default::default() };
+    let soon = || wakes.0.borrow().iter().filter(|ms| **ms == 2_000).count();
+    let ended = |config: &Config, id: u64| {
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None };
+        block_on(plane.handle(job_event("completed", id, "acme/app", Some(&format!("superci-{PLANE_ID}-{id}")))));
+        soon()
+    };
+    config.records.queues = vec![queue(Some(1))];
+    for id in [1, 2] { block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.handle(job_event("queued", id, "acme/app", None))); }
+    assert_eq!((job(&store, 1)["state"].as_str(), job(&store, 2)["error"].as_str()), (Some("launched"), Some("waiting: the queue standard runs 1 at once")));
+    assert_eq!((soon(), ended(&config, 1)), (0, 1));
+    // The next look starts the one that waited; it leaves with none waiting.
+    block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm()).unwrap();
+    assert_eq!((job(&store, 2)["state"].as_str(), ended(&config, 2)), (Some("launched"), 1));
+}
+
 /// A queue's own limits: jobs at once (the next waits), its longest job (its machines' time bound), what it may spend in
 /// a month and a day (its jobs fail, saying what raises it), what one more machine could cost over its longest job
 /// against what is left of its day. Its spend is kept by queue beside the places'. A row's jobs at once are shared by
@@ -12994,6 +13020,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_gets_its_spot_machine_from_one_request_for_every_other_pool_and_a_role_that_may_not_asks_one_by_one,
         a_queued_job_is_answered_at_once_and_its_machine_asked_for_after,
         a_turn_left_behind_holds_no_job_up,
+        a_job_that_leaves_a_full_queue_has_the_next_looked_at_in_two_seconds,
         a_workflow_files_job_is_written_for_the_runner_as_github_writes_it,
         the_runners_calls_for_a_job_are_answered_as_its_service_answers_them,
         a_long_run_from_a_computers_log_is_given_with_its_steps_within_what_an_answer_may_be,

@@ -5603,10 +5603,10 @@ impl<'a> ControlPlane<'a> {
         *self.cache.live.borrow_mut() = None;
     }
 
-    /// A job left a place with a limit on jobs at once: one that waits for such a place is looked at in a moment, not at
-    /// the next look (up to twenty seconds on).
+    /// A job left a place with a limit on jobs at once, or any place where a queue has one: one that waits for such a
+    /// limit is looked at in a moment, not at the next look (up to twenty seconds on).
     async fn next_in(&self, left: &Job) -> Result<()> {
-        let limited = self.config.queues().iter().any(|q| q.name == left.queue && q.max_jobs.is_some()) || self.most_at_once(place_of(left)).is_some();
+        let limited = self.config.queues().iter().any(|q| q.max_jobs.is_some()) || self.most_at_once(place_of(left)).is_some();
         if limited && self.live_jobs().await?.iter().any(|(_, j)| j.state == "waiting" && j.error.as_deref().is_some_and(|e| e.contains(" at once"))) { self.timer.wake_in(NEXT_IN_MS).await? }
         Ok(())
     }
@@ -9323,6 +9323,16 @@ mod keep_tests {
             kept.for_job
         };
         assert_eq!(written(job(json!({ "rev": 1 }))), Some(1), "still waiting: kept");
+        // Placed again by a request that read it before: kept too, by its copy as well, which is written again.
+        {
+            let store = Mem::default();
+            store.0.borrow_mut().insert("job:2".into(), serde_json::to_string(&job(json!({ "for_job": 1, "began": true, "rev": 3 }))).unwrap());
+            let plane = ControlPlane { store: &store, http: &Nowhere, clock: &At, timer: &Never, config: &config, cache: &cache, containers: None };
+            let mut copy = job(json!({ "rev": 1, "state": "launched" }));
+            futures::executor::block_on(plane.unplace("job:2", &mut copy, "its machine never came")).unwrap();
+            let kept: Job = serde_json::from_str(&store.0.borrow()["job:2"]).unwrap();
+            assert_eq!((kept.state.as_str(), kept.for_job, kept.began, copy.for_job, copy.began), ("waiting", Some(1), true, Some(1), true));
+        }
         // Written again by the same request, as a start does several times: kept all the same.
         let store = Mem::default();
         store.0.borrow_mut().insert("job:2".into(), serde_json::to_string(&job(json!({ "for_job": 1, "began": true, "rev": 3 }))).unwrap());
