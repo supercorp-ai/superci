@@ -313,7 +313,7 @@ impl Here<'_> {
             }
             // (Another's: how it ends counts for this one as well, so ten jobs do not try the same broken line in turn.)
             tries = tries.max(1);
-            let now = if need.recipe.is_none() { Some(Progress { image: need.image.clone(), said: last_words(&need.made), ..Progress::default() }) } else { read::<Progress>(&need.made.join("progress.json")) };
+            let now = if need.recipe.is_none() { Some(Progress { image: need.image.clone(), said: step(&need.made), ..Progress::default() }) } else { read::<Progress>(&need.made.join("progress.json")) };
             if let Some(p) = now.filter(|p| *p != said) { say(&p, &need.made); said = p }
             if stopped() { return Ok(None) }
         }
@@ -481,12 +481,24 @@ impl Tail {
         self.at -= (more.len() - whole) as u64;
         String::from_utf8_lossy(&more[..whole]).into_owned()
     }
+    /// The same, of the making of an older macOS: its steps.
+    pub fn steps(&mut self) -> String { self.lines().lines().filter(|l| is_step(l)).map(|l| format!("{l}\n")).collect() }
 }
+
+/// Whether a line of the making of an older macOS is one of its steps. (What is on its screens, set in, is for whoever
+/// looks why one is not left.)
+fn is_step(l: &str) -> bool { !l.trim().is_empty() && !l.starts_with(' ') }
 
 /// The last a build said before it stopped without a word of its own.
 fn last_words(made: &Path) -> String {
     let log = std::fs::read_to_string(made.join("make.log")).unwrap_or_default();
     log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("it stopped").trim().to_string()
+}
+
+/// Which step the making of an older macOS is at.
+fn step(made: &Path) -> String {
+    let log = std::fs::read_to_string(made.join("make.log")).unwrap_or_default();
+    log.lines().rev().find(|l| is_step(l)).unwrap_or_default().trim().to_string()
 }
 
 /// Begins making an image: its files fetched here (with the job's own sign-in, which the making is not given), then a
@@ -959,6 +971,17 @@ mod tests {
     use super::*;
 
     /// What a computer tells a CI it keeps: macOS itself, and that CI's images with SuperCI's own; nothing of another's.
+    #[test]
+    fn an_older_macos_says_its_step_and_not_what_is_on_its_screens() {
+        let made = std::env::temp_dir().join(format!("superci-step-{}", std::process::id()));
+        std::fs::create_dir_all(&made).unwrap();
+        assert_eq!((step(&made).as_str(), last_words(&made).as_str()), ("", "it stopped"));
+        std::fs::write(made.join("make.log"), "Installing macOS: 90%.\nSetting macOS up (Setup Assistant, then the runner).\n  screen: Select Your Country or Region | Lithuania\n  pressed: Continue\n\n").unwrap();
+        assert_eq!((step(&made).as_str(), last_words(&made).as_str()), ("Setting macOS up (Setup Assistant, then the runner).", "pressed: Continue"));
+        assert_eq!(Tail::of(&made.join("make.log")).steps(), "Installing macOS: 90%.\nSetting macOS up (Setup Assistant, then the runner).\n");
+        std::fs::remove_dir_all(&made).unwrap();
+    }
+
     #[test]
     fn a_ci_is_told_what_its_own_images_take() {
         let top = std::env::temp_dir().join(format!("superci-images-kept-{}", std::process::id()));

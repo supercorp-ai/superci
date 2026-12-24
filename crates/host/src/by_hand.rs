@@ -110,14 +110,14 @@ fn build(args: &Args, folder: &Path, name: &str) -> Result<(PathBuf, std::fs::Fi
     let recipe = here.recipe(recipe, &name).map_err(stop)?;
     heard();
     let began = std::time::Instant::now();
-    let (tail, making) = (RefCell::new(None::<images::Tail>), RefCell::new(None::<PathBuf>));
-    let print = || if let Some(t) = tail.borrow_mut().as_mut() { let mut o = std::io::stdout(); let _ = o.write_all(&t.more()).and_then(|()| o.flush()); };
+    let (tail, making) = (RefCell::new(None::<(images::Tail, bool)>), RefCell::new(None::<PathBuf>));
+    let print = || if let Some((t, base)) = tail.borrow_mut().as_mut() { let mut o = std::io::stdout(); let _ = o.write_all(&if *base { t.steps().into_bytes() } else { t.more() }).and_then(|()| o.flush()); };
     let mut say = |p: &images::Progress, made: &Path| {
         if making.borrow().as_deref() != Some(made) {
             print();
             *making.borrow_mut() = Some(made.into());
-            // (An older macOS has no lines: what its making says.)
-            *tail.borrow_mut() = Some(images::Tail::of(&made.join(if p.of == 0 { "make.log" } else { "log.txt" })));
+            // (An older macOS has no lines: its steps.)
+            *tail.borrow_mut() = Some((images::Tail::of(&made.join(if p.of == 0 { "make.log" } else { "log.txt" })), p.of == 0));
         }
     };
     let made = here.made(&recipe, &mut say, &|| { std::thread::sleep(Duration::from_millis(200)); print(); STOPPED.load(std::sync::atomic::Ordering::Relaxed) });
