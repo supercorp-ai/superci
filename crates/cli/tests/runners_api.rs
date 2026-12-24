@@ -25,11 +25,6 @@ fn an_aws_control_plane_gets_every_providers_runners_then_moves_to_cloudflare_as
         let settings = aws.worker_settings("superci");
         c.read_settings(&settings);
         c.containers = settings.iter().any(|(k, v)| k == "CONTAINERS" && v == "on");
-        // (As the Worker reads its AWS connection in progress: the region and the one-time token.)
-        if let Some(v) = settings.iter().find(|(k, _)| k == "AWS_CONNECT").and_then(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()) {
-            c.aws_region = v["region"].as_str().map(str::to_string);
-            c.aws_connect_token = v["token"].as_str().map(str::to_string);
-        }
     });
     cf.aws.params.lock().unwrap().remove("/superci/cfplane00004/CONTAINERS");
     {
