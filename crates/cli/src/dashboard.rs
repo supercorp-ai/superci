@@ -16671,7 +16671,7 @@ mod rest_tests {
         assert!(access.contains("set-tabs") && !access.contains("NPM_TOKEN"), "{}", plain(&access));
         *lock(settings_tab()) = String::new();
         // No control plane: Usage as Overview, Providers its way to add one.
-        assert!(!d.render_page("usage", &[], None).is_empty() && !d.providers_page(None).is_empty());
+        assert!(["usage", "images"].iter().all(|p| !d.render_page(p, &[], None).is_empty()) && !d.providers_page(None).is_empty());
         // An AWS row on a Cloudflare control plane whose AWS account is not said: no number.
         let mut cf = seen_as(cf_plane("p3", NOWHERE), serde_json::json!({ "jobs": [], "routing": { "order": [{ "cloud": "aws" }] } }));
         cf.aws = true;

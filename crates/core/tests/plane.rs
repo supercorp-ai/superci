@@ -11910,6 +11910,65 @@ fn runner_says(plane: &ControlPlane, token: &str, upto: usize, result: &str) {
     }
 }
 
+/// A run from a computer on a computer of one's own that runs its job no more, or is not heard from: the job is started
+/// again, saying why; cancelled first, it is not, and ends cancelled once its runner's time to end it is over.
+#[test]
+fn a_run_from_a_computers_job_whose_own_computer_runs_it_no_more_is_started_again_unless_it_was_cancelled() {
+    let t = 1_790_000_000_000u64;
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let clock = MovingClock(std::cell::Cell::new(t));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    config.records.accounts = vec![superci_core::plane::Account { name: "office".into(), provider: "machine".into(), cloud_id: None }];
+    config.records.runners = vec![superci_core::plane::RunnerRecord { name: "office".into(), account: "office".into(), gone: false, on_demand: false, function: false }];
+    config.routing.order = vec![Pool::of("office")];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let ask = |method: &str, path: &str, key: &str, body: serde_json::Value| {
+        let r = block_on(plane.handle(Request::new(method, &format!("{PLANE_URL}{path}")).with_header("authorization", &format!("Bearer {key}")).with_body(body.to_string())));
+        assert_eq!(r.status, 200, "{path}: {}", r.body_text());
+        json(&r)
+    };
+    let room = serde_json::json!({ "jobs": 4, "cpus": 32, "memory_mb": 131072, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 });
+    let host: superci_core::hosts::Host = serde_json::from_value(serde_json::json!({ "id": "h1", "runner": "office", "machine": { "name": "office 1", "os": "linux", "arch": "x64", "cpus": 32, "memory_mb": 131072, "version": "0.29.0" },
+        "key_hash": superci_core::crypto::sha256_hex(b"superci_host_key-of-h1"), "by": "octocat", "joined_ms": t, "last_ms": t, "room": room })).unwrap();
+    store.0.borrow_mut().insert("host:h1".into(), serde_json::to_string(&host).unwrap());
+    store.0.borrow_mut().insert(format!("hkey:{}", superci_core::crypto::sha256_hex(b"superci_host_key-of-h1")), "h1".into());
+    // What it runs, as it says when it asks.
+    let hello = |running: &[&str]| ask("POST", "/hosts/hello", "superci_host_key-of-h1", serde_json::json!({ "room": room, "running": running, "macos_running": 0 }));
+    let first = |id: &str| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("run:{id}")]).unwrap()["jobs"][0].clone();
+    // A run whose job it took and began.
+    let begun = || -> (String, u64) {
+        let made = ask("POST", "/runs", "dashboard-session-key-1", serde_json::json!({ "workflow": "jobs:\n  a:\n    runs-on: superci\n    steps:\n      - run: echo\n", "path": ".github/workflows/ci.yml", "repository": "acme/app" }));
+        let id = made["run_id"].as_str().unwrap().to_string();
+        let name = hello(&[])["work"][0]["name"].as_str().unwrap().to_string();
+        runner_says(&plane, first(&id)["token"].as_str().unwrap(), 20, "succeeded");
+        hello(&[&name]);
+        clock.0.set(clock.0.get() + 16_000);
+        let job = first(&id)["job_id"].as_str().unwrap().parse().unwrap();
+        (id, job)
+    };
+    let sweep = || block_on(plane.alarm()).unwrap();
+
+    let (run, was) = begun();
+    hello(&[]);
+    sweep();
+    assert_eq!((job(&store, was)["state"].as_str(), job(&store, was)["error"].as_str()), (Some("failed"), Some("its computer does not run it any more; SuperCI starts the job again by itself, where the order says")));
+    assert_eq!((first(&run)["state"].as_str(), first(&run)["restarted"]["job_id"].as_str()), (Some("started"), Some(was.to_string().as_str())));
+    for gone in [true, false] {
+        let (run, was) = begun();
+        assert_eq!(ask("POST", &format!("/runs/{run}/cancel"), "dashboard-session-key-1", serde_json::json!({}))["cancelled"], true);
+        // Its computer lost, or its runner over with its machine, its time to end the job not all gone yet.
+        if gone { clock.0.set(clock.0.get() + 200_000) } else { hello(&[]); }
+        sweep();
+        assert_eq!((job(&store, was)["state"].as_str(), first(&run)["state"].as_str()), (Some("running"), Some("started")));
+        clock.0.set(clock.0.get() + 6 * 60_000 + 1);
+        hello(&[]);
+        sweep();
+        assert_eq!((job(&store, was)["state"].as_str(), first(&run)["result"].as_str(), first(&run)["restarted"].is_null()), (Some("cancelled"), Some("cancelled"), true), "{}", job(&store, was));
+    }
+}
+
 #[test]
 fn a_runs_jobs_end_as_their_runners_say_or_when_they_run_out_of_time_or_are_cancelled() {
     let t = 1_790_000_000_000u64;
@@ -14445,6 +14504,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         installations_runners_and_machines_with_nothing_or_nobody_left_are_said_as_that,
         a_runs_artifacts_and_its_tools_cache_refuse_what_cannot_be_kept_and_say_what_is_there,
         a_runs_jobs_end_as_their_runners_say_or_when_they_run_out_of_time_or_are_cancelled,
+        a_run_from_a_computers_job_whose_own_computer_runs_it_no_more_is_started_again_unless_it_was_cancelled,
         a_role_aws_will_not_let_this_control_plane_take_leaves_what_needs_it_undone_or_estimated,
         a_gpu_job_refused_spot_for_the_accounts_limit_with_on_demand_turned_off_says_which_limit_to_raise,
         logs_and_trees_kept_in_a_bucket_this_control_plane_can_no_longer_reach_are_passed_over_or_said,

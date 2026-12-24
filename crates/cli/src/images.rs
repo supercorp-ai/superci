@@ -201,6 +201,12 @@ mod tests {
     }
 
     #[test]
+    fn the_xcodes_no_job_waits_for_are_listed_the_newest_first() {
+        let macs = json!([{ "name": "studio", "xcodes": ["26.3", "27.3"] }, { "name": "mini", "xcodes": ["26.10", "27.3"] }]);
+        assert_eq!(xcodes(&json!({ "macs": macs })).iter().map(|l| l.split_whitespace().next().unwrap_or_default()).collect::<Vec<_>>(), ["27.3", "26.10", "26.3"]);
+    }
+
+    #[test]
     fn one_is_found_by_its_name_or_with_its_repository() {
         let mut all = some();
         assert_eq!(found(&all, "api").unwrap()["repo"], "acme/app");

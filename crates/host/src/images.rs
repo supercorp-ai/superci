@@ -320,7 +320,7 @@ impl Here<'_> {
             if !crate::held(&need.made) {
                 if let Some((p, (folder, b))) = read::<Progress>(&need.made.join("progress.json")).filter(|_| tries > 0).and_then(|p| p.broken.clone().map(|b| (p, b))) {
                     // (The line it broke at, though it did so sooner than was looked.)
-                    if p != said { say(&p, &need.made) }
+                    Some(&p).filter(|p| **p != said).into_iter().for_each(|p| say(p, &need.made));
                     return Err(recipe.parts.get(folder).map_or(Stop::new(b.why.clone()), |p| p.stop(b.at, &b.why)))
                 }
                 if tries == 3 { return Err(Stop::new(format!("This computer could not make {}: {}", need.image, last_words(&need.made)))) }

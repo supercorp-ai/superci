@@ -86,14 +86,10 @@ impl Still {
     fn hold() -> Still {
         #[cfg(unix)]
         unsafe { libc::sync() }
-        #[cfg(target_os = "linux")]
-        {
-            use std::os::fd::AsRawFd;
-            let disk = std::fs::File::open(DISK).ok().filter(|f| unsafe { libc::ioctl(f.as_raw_fd(), FREEZE as _, 0) } == 0);
-            Still { disk }
+        Still {
+            #[cfg(target_os = "linux")]
+            disk: std::fs::File::open(DISK).ok().filter(|f| unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(f), FREEZE as _, 0) } == 0),
         }
-        #[cfg(not(target_os = "linux"))]
-        Still {}
     }
 }
 

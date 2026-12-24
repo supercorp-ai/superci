@@ -5538,6 +5538,12 @@ impl<'a> ControlPlane<'a> {
 
     async fn keep(&self, key: &str, job: &Job) -> Result<()> { self.write_job(key, job, false).await.map(|_| ()) }
 
+    /// Whether a job of a run from a computer was cancelled with its run while its runner had it.
+    async fn told_to_end(&self, job: &Job) -> Result<bool> {
+        let handed = match &job.local { Some(token) => get_json::<crate::runner_service::HandedJob>(self.store, &format!("rjob:{token}")).await?, None => None };
+        Ok(handed.is_some_and(|h| h.cancel))
+    }
+
     /// `keep`, for a copy that is written again (a start writes its job's record several times): what another request
     /// wrote since is in this copy too from here on, as it is in the record. (Only in the record, the next write, which
     /// finds none newer than its own, dropped it: a job whose runner this one's job took was left with no machine.)
@@ -8232,10 +8238,12 @@ impl<'a> ControlPlane<'a> {
                 }
                 // (GitHub notices a runner that is gone by itself; a run from a computer has only this control plane to: over
                 // now, and started again by its run, as a preempted Function's. One its computer ended, or has no more since
-                // it was started again, too: but not at its longest time, which is said below.)
+                // it was started again, too: but not at its longest time, which is said below; nor cancelled with its run,
+                // whose runner may end with its machine and no word of the job: its run ends that one, see `cancel_by`.)
                 let local = j.provider == "local";
                 let in_time = now.saturating_sub(j.launched_ms.unwrap_or(j.at_ms)) < self.machine_minutes(&j.cloud, &j.queue) as u64 * 60_000;
-                if !j.interrupted && (standing == crate::hosts::Standing::Lost || (local && in_time && standing == crate::hosts::Standing::NotRun)) {
+                let gone = standing == crate::hosts::Standing::Lost || (local && in_time && standing == crate::hosts::Standing::NotRun);
+                if gone && !j.interrupted && !self.told_to_end(&j).await? {
                     self.stop_machine(&plane_url, &j).await;
                     j.interrupted = true;
                     if local {

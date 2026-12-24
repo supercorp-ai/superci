@@ -618,6 +618,12 @@ fn a_machine_that_keeps_no_image_runs_its_lines_for_each_job_and_a_worker_that_b
             let said = ended(w.program(&[]).spawn().unwrap());
             assert!(w.said("completejob")[0]["annotations"][0]["message"].as_str().unwrap().contains(why) && w.read("job.json").is_empty() && !said.contains("Listening for Jobs"), "{said}");
         }
+        // One that GitHub does not let take its job: its control plane is told why.
+        w.set(|t| (t.given, t.asked, t.down) = (false, vec![], "/broker/session".into()));
+        order(w.order("api"));
+        let said = ended(w.program(&[]).spawn().unwrap());
+        assert!(w.said("/plane").iter().any(|s| s.to_string().contains("500")) && w.said("acquirejob").is_empty() && !said.contains("Listening for Jobs"), "{said}\n{:?}", w.said("/plane"));
+        w.set(|t| t.down.clear());
         // With no image, the machine as it is; its worker breaks down, so GitHub is told here.
         w.put("breaks");
         w.set(|t| (t.given, t.asked) = (false, vec![]));
