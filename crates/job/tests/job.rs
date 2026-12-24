@@ -45,6 +45,8 @@ struct There {
     /// A job left for another container: the key it is sealed to, its pieces, and whether it was taken.
     door: String, pieces: Vec<Value>, taken: bool,
     given: bool,
+    /// The job as GitLab gives it, and its log there.
+    gitlab: Value, log: String,
 }
 
 struct World(Arc<Mutex<There>>, PathBuf);
@@ -90,6 +92,19 @@ impl World {
         signs["Data"]["AuthorizationUrl"] = json!(format!("{at}/token"));
         (all[".runner"], all[".credentials"]) = (json!(encoded(&runner)), json!(encoded(&signs)));
         json!({ "jit": encoded(&all), "image": image, "base": "ubuntu-26.04", "build": "20261213.1", "check": format!("{at}/may"), "link": format!("{at}/plane") })
+    }
+
+    /// The same for a job of GitLab's, with this in its file besides.
+    fn of_gitlab(&self, image: &str, more: Value) -> Value {
+        let mut order = self.order(image);
+        self.set(|t| {
+            let own = json!({ "CI_PROJECT_PATH": "acme/app", "CI_PROJECT_VISIBILITY": "private", "CI_SERVER_URL": t.at, "CI_JOB_TOKEN": "job-token", "CI_PIPELINE_ID": "9", "FF_TIMESTAMPS": "0" });
+            t.gitlab = json!({ "id": 5, "token": "job-key", "job_info": { "name": "test" }, "git_info": { "sha": t.sha, "ref_type": "branch" }, "variables": own.as_object().unwrap().iter().map(|(k, v)| json!({ "key": k, "value": v })).collect::<Vec<_>>() });
+            for (k, v) in more.as_object().unwrap() { t.gitlab[k] = v.clone() }
+            (t.given, t.asked, t.log) = (false, vec![], String::new());
+            order["jit"] = json!(superci_core::gitlab_job::ticket(&t.at, "glrt-1"));
+        });
+        order
     }
 
     fn program(&self, args: &[&str]) -> Command {
@@ -154,7 +169,9 @@ fn answer(mut s: std::net::TcpStream, there: &Mutex<There>) {
     let mut words = first.split(' ');
     let (method, at) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
     let (status, said) = says(method, at, &body, there);
-    let _ = s.write_all(format!("HTTP/1.1 {status} OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", said.len()).as_bytes()).and_then(|()| s.write_all(&said));
+    // (GitLab says in each answer how the job is there.)
+    let more = if at.contains("/api/v4/jobs/") && Path::new(HOME).join("runner/cancel").exists() { "job-status: canceling\r\n" } else { "" };
+    let _ = s.write_all(format!("HTTP/1.1 {status} OK\r\n{more}content-length: {}\r\nconnection: close\r\n\r\n", said.len()).as_bytes()).and_then(|()| s.write_all(&said));
 }
 
 fn says(method: &str, at: &str, body: &[u8], there: &Mutex<There>) -> (u16, Vec<u8>) {
@@ -188,6 +205,9 @@ fn says(method: &str, at: &str, body: &[u8], there: &Mutex<There>) -> (u16, Vec<
                 "variables": { "system.github.token": { "value": "job-token", "isSecret": true }, "system.github.job": { "value": "test" }, "system.github.launch_endpoint": { "value": format!("{url}/launch/") } },
                 "resources": { "endpoints": [{ "name": "SystemVssConnection", "url": format!("{url}/run/"), "authorization": { "parameters": { "AccessToken": "job-key" } } }] } }))
         }
+        "/api/v4/jobs/request" if t.given => (204, vec![]),
+        "/api/v4/jobs/request" => { t.given = true; (201, t.gitlab.to_string().into_bytes()) }
+        "/api/v4/jobs/5/trace" => { t.log.push_str(&String::from_utf8_lossy(body)); (202, vec![]) }
         "/run/renewjob" => ok(json!({ "lockedUntil": "2026-12-24T01:00:00Z" })),
         "/launch/actions/build/plan-1/jobs/job-1/runnerresolve/actions" => ok(t.shared.clone()),
         "/may" => (200, t.may.clone().into_bytes()),
@@ -403,5 +423,54 @@ fn a_machine_that_keeps_no_image_runs_its_lines_for_each_job_and_a_worker_that_b
         assert!(said.contains("GitHub's runner stopped by itself in the job's machine (code 1)"), "{said}");
         let c = &w.said("completejob")[0];
         assert_eq!((c["conclusion"].as_str(), c["annotations"][0]["title"].as_str()), (Some("failed"), Some("The job's machine")));
+    });
+}
+
+/// GitLab shows a job's log from its first moment: the making of its image is there, folded, and why the job ends before
+/// its steps, which GitLab is told in its own words.
+#[test]
+fn a_gitlab_job_has_the_making_of_its_image_in_its_log_and_why_it_ends_before_its_steps() {
+    alone("a_gitlab_job_has_the_making_of_its_image_in_its_log_and_why_it_ends_before_its_steps", || {
+        let w = World::new(&[(".gitlab/images/bad/Dockerfile", "FROM superci/ubuntu-26.04\nRUN echo begins\nRUN echo 'no such package: left-pad' >&2; exit 4\n"), (".gitlab/images/slow/Dockerfile", &format!("FROM superci/ubuntu-26.04\nRUN touch {HOME}/runner/cancel; sleep 50\n"))]);
+        let end = |order: Value| {
+            let _ = std::fs::remove_file("/var/lib/superci/image.json");
+            let said = w.container(&order);
+            let (put, log) = (w.said("PUT /api/v4/jobs/5"), w.0.lock().unwrap().log.clone());
+            let last = put.last().unwrap_or_else(|| panic!("{said}\n{log}"));
+            assert_eq!((&last["state"], &last["token"]), (&json!("failed"), &json!("job-key")), "{said}");
+            (last["failure_reason"].as_str().unwrap().to_string(), log)
+        };
+        let (why, log) = end(w.of_gitlab("bad", json!({ "image": { "name": "ruby:3.4" } })));
+        assert_eq!(why, "script_failure", "{log}");
+        let mut from = 0;
+        for part in ["`image: ruby:3.4` is not used: the steps run on the machine itself, in bad, which the job's tag names.", "section_start:", "The image bad", "RUN echo begins", "begins", "no such package: left-pad", "section_end:", "ERROR: The image bad (.gitlab/images/bad/Dockerfile line 3): no such package: left-pad (it ended with code 4)"] {
+            from += log[from..].find(part).unwrap_or_else(|| panic!("{part}: {log}")) + part.len();
+        }
+        // Containers beside it, which no machine starts; one of GitLab's own Macs' images, in the file in place of the tag.
+        let (why, log) = end(w.of_gitlab("bad", json!({ "services": [{ "name": "postgres:17" }] })));
+        assert!(why == "script_failure" && log.contains("`services:` are Docker containers, and this job's steps run on the machine itself, in bad"), "{log}");
+        let (why, log) = end(w.of_gitlab("", json!({ "services": [{ "name": "postgres:17" }] })));
+        assert!(why == "script_failure" && log.contains("install what they are in an image (.gitlab/images/NAME/Dockerfile)"), "{log}");
+        let (_, log) = end(w.of_gitlab("", json!({ "image": { "name": "macos-27-xcode-27" } })));
+        assert!(log.contains("write image=macos-27-xcode-27 there"), "{log}");
+        let (_, log) = end(w.of_gitlab("gone", json!({})));
+        assert!(log.contains("ERROR: ") && log.contains("gone"), "{log}");
+        // Its machine's doing, in GitLab's words, so that `retry:` can go by it.
+        let mut order = w.of_gitlab("bad", json!({}));
+        order["why"] = json!("Modal has no such disk");
+        let (why, log) = end(order);
+        assert!(why == "runner_system_failure" && log.contains("Modal has no such disk"), "{why}: {log}");
+        // Cancelled there while its image is made.
+        let began = Instant::now();
+        let (why, _) = end(w.of_gitlab("slow", json!({})));
+        assert!(why == "job_canceled" && began.elapsed() < Duration::from_secs(40), "{why}");
+        // None for this runner any more, as where another one took it.
+        let order = w.of_gitlab("bad", json!({}));
+        w.set(|t| t.given = true);
+        let mut c = w.program(&["--container"]).env("SUPERCI_ORDER", order.to_string()).spawn().unwrap();
+        waits(|| w.said("jobs/request").len() > 1);
+        c.kill().unwrap();
+        c.wait().unwrap();
+        assert!(w.said("PUT ").is_empty());
     });
 }

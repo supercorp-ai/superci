@@ -60,7 +60,8 @@ fn goes(order: &Order, runner: &Path, leaving: fn() -> bool, report: &Report) ->
         match cloud::begun(order, report)? { Ok(b) => (b.taken, b.keep, Ok(b.recipe)), Err(why) => { report.say(&why); return Ok(()) } }
     };
     let ends = |stop: Stop| { report.say(&take::over(&taken, &keep, stop)); Ok(()) };
-    if let Some(why) = &order.why { return ends(Stop::new(why.clone())) }
+    // (What the image is made on could not be had here: the machine's trouble, which GitLab's `retry:` can go by.)
+    if let Some(why) = &order.why { return ends(Stop::machine("The job's image", why.clone())) }
     let recipe = match recipe.and_then(|r| r.map(|r| cloud::fits(order, r)).transpose()) { Ok(r) => r, Err(stop) => return ends(stop) };
     // (One of SuperCI's as it is, or none.)
     let Some(recipe) = recipe.filter(|r| !r.parts.is_empty()) else { return does(&taken, &keep, runner, leaving, report) };
