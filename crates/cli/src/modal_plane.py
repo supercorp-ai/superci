@@ -593,12 +593,28 @@ plane = Plane()
 told = set()
 
 
+# How many of the things one answer left for after it are done at once (a run from a computer leaves a start for each
+# of its jobs): fewer than the programs there are, so that requests are answered beside them.
+LEFT_AT_ONCE = SIDE_BY_SIDE // 2
+
+
 async def after(url, what):
-    """Has a program do what the control plane left for after an answer (see `later` in the program)."""
-    m = await plane.run({"kind": "later", "url": url, "what": what})
-    if m.get("error"):
-        print(f"superci: {m['error']}")
+    """Has programs do what the control plane left for after an answer (see `later` in the program), some at once: each
+    is as one GitHub event's, and those are answered side by side too."""
+    few = asyncio.Semaphore(LEFT_AT_ONCE)
+
+    async def one(left):
+        async with few:
+            m = await plane.run({"kind": "later", "url": url, "what": [left]})
+        if m.get("error"):
+            print(f"superci: {m['error']}")
+
+    # (One whose program stopped: the others are done all the same, then it is said.)
+    said = await asyncio.gather(*(one(left) for left in what), return_exceptions=True)
     await tell()
+    for e in said:
+        if e is not None:
+            raise e
 
 
 async def sweep_key():

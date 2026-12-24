@@ -66,13 +66,13 @@ async fn through<S: Store>(s: S) -> Vec<String> {
 fn a_store_lent_is_the_same_store_and_a_store_with_ends_lent_too() {
     let memory = Memory::default();
     assert_eq!(block_on(through(&memory)), [
-        r#"Some("a")"#, "true", "true", "true",
+        r#"Some("a")"#, "true", "true", r#"[("many:1", "x"), ("many:2", "y")]"#, "true",
         r#"[("job:1", "a"), ("job:2", "c"), ("job:3", "e")]"#, r#"[("job:3", "e")]"#, r#"[Some("c"), None]"#, "0", "true",
     ]);
     assert_eq!(memory.keys(), ["job:2", "job:3"]);
     // With ends kept beside: the record given an end is removed once it is due.
     let ending = Ending(Memory::default());
-    assert_eq!(block_on(through(&ending))[7], "1");
+    assert_eq!(block_on(through(&ending))[8], "1");
     assert_eq!(ending.0.keys(), ["job:2"]);
 }
 
