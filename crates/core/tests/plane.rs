@@ -1926,11 +1926,14 @@ fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_on
     let state = |id: u64| { let j = job(&store, id); (j["state"].as_str().unwrap().to_string(), j["error"].as_str().unwrap_or_default().to_string(), j["retries"].as_u64().unwrap_or(0)) };
     let waits = || ("waiting".to_string(), "waiting: Freestyle runs no more at once on your plan there (Account resource limit exceeded)".to_string(), 0);
 
-    // None of its own there: something else uses the account, or the job asks more than it may have.
+    // None of its own there: something else uses the account, or the job asks more than it may have. (Asked, whatever it
+    // said a moment ago: there is no job here to wait for.)
     full.set(true);
+    store.0.borrow_mut().insert("full:freestyle".into(), format!("{} said before", clock.0.get() + 10_000));
     let j = queued(1);
     assert_eq!((j["state"].as_str(), j["retries"].as_u64(), j["error"].as_str()), (Some("waiting"), Some(1), Some("waiting: starting its machine failed, trying again (Freestyle: 429 Account resource limit exceeded)")), "{j}");
     full.set(false);
+    store.0.borrow_mut().remove("full:freestyle");
     sweep_after(20_000);
     assert_eq!((state(1).0.as_str(), asked()), ("launched", 2));
 

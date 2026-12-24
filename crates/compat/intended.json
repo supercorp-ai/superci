@@ -37,9 +37,9 @@
   },
   "plane · github down · calls to POST https://api.github.<random>": {
     "was": 18,
-    "now": 22,
-    "why": "With GitHub not answering, the run number read first asks for the App's token for the run's repository, once: it fails, and no run number is asked for a minute (runnum-wait). The runner group read (see plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups) asks for the token too, at most once a minute for a repository.",
-    "users": "none: four more token requests while GitHub is down, a minute's pause after each"
+    "now": 23,
+    "why": "With GitHub not answering, the run number read first asks for the App's token for the run's repository, once: it fails, and no run number is asked for a minute (runnum-wait). The runner group read (see plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups) asks for the token too, at most once a minute for a repository. And the upkeep asks, once in five minutes for an installation, to see whether jobs running for that long still do: the event that said they ended may have been lost.",
+    "users": "none: five more token requests while GitHub is down, a minute's pause or more after each"
   },
   "plane · github down · calls to POST https://api.github.<random> · * · aws": {
     "was": null,
