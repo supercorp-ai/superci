@@ -12111,6 +12111,42 @@ mod github_in_browser {
         super::seen_in_browser(&served);
     }
 
+    /// The control plane's host let no event in for half a minute (Modal's answered 408 to each, on 2026-12-24; AWS
+    /// answers 429 past the account's functions at once): all are asked for again, in their order, and what they told
+    /// of is then as if they had come. A job that ran meanwhile on a cancelled job's machine gets none of its own.
+    #[test]
+    fn events_the_host_let_none_of_in_are_sent_again_in_their_order() {
+        let served = serve(|_| {});
+        served.connect_github();
+        let lost = |(body, _): (Vec<u8>, String), status: u16| served.github.delivered(&body, status, "Missing request, possibly due to expiry or cancellation", &format!("{}/webhook", served.url), served.now_ms());
+        let queue = |name: &str| served.github.queue(name, "superci", served.now_ms());
+        let job = |id: u64| served.store.under(&format!("job:{id}")).into_iter().next().map(|(_, j)| j);
+        let (first, queued) = queue("first");
+        assert_eq!(served.webhook(queued), 202);
+        let machine = job(first).unwrap()["runner"].as_str().unwrap().to_string();
+        lost(served.github.cancel(first, served.now_ms()), 408);
+        let (second, queued) = queue("second");
+        lost(queued, 408);
+        lost(served.github.start_on(second, &machine), 429);
+        lost(served.github.finish(second, "success", "ok", served.now_ms()), 408);
+        let (third, queued) = queue("third");
+        lost(queued, 500);
+        let runners = served.github.runner_names().len();
+        served.later(20_000);
+        served.upkeep();
+        let asked = served.github.redelivered();
+        assert!(asked.len() == 5 && asked.is_sorted(), "{asked:?}");
+        assert_eq!(served.webhooks_again(), [202; 5]);
+        // The second ran on the first's machine, which is over; one machine was started since, the third's.
+        assert_eq!((job(first).map(|j| (j["ran"].as_u64(), j["ended_ms"].is_u64())), job(second)), (Some((Some(second), true)), None));
+        assert_eq!((job(third).map(|j| j["state"].clone()), served.github.runner_names().len()), (Some("launched".into()), runners + 1));
+        // Asked for once.
+        served.later(60_000);
+        served.upkeep();
+        assert_eq!(served.github.redelivered().len(), 5);
+        super::seen_in_browser(&served);
+    }
+
     #[test]
     fn a_job_github_no_longer_waits_for_is_noticed_by_the_upkeep_and_its_machine_ended() {
         let served = serve(|_| {});

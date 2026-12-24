@@ -3822,6 +3822,7 @@ impl<'a> ControlPlane<'a> {
             return Ok(Response::text(202, "ok"))
         }
         match ev.action.as_str() {
+            "queued" if self.began_before(req, &ev, app).await => {}
             "queued" => self.launch(plane_url, &ev, app).await?,
             "in_progress" => self.started(plane_url, ev.job_id, ev.runner_name.as_deref()).await?,
             "completed" => self.completed(plane_url, &ev).await?,
@@ -3829,6 +3830,15 @@ impl<'a> ControlPlane<'a> {
             _ => {}
         }
         Ok(Response::text(202, "ok"))
+    }
+
+    /// Whether a queued job's event is one sent again (see `redeliver_failed`) for a job that waits no more: meanwhile it
+    /// began on another job's machine, or ended. A machine for it would wait for nothing. Not known: it waits.
+    async fn began_before(&self, req: &Request, ev: &github::JobEvent, app: &App) -> bool {
+        let Some(guid) = req.header("x-github-delivery") else { return false };
+        if !matches!(self.store.get(&format!("redelivered:{guid}")).await, Ok(Some(_))) { return false }
+        let Ok(token) = self.installation_token(app, ev.installation_id).await else { return false };
+        github::job_status(self.http, &app.api(), &token, &ev.repo, ev.job_id).await.is_ok_and(|s| matches!(s.as_str(), "in_progress" | "completed"))
     }
 
     /// The rows a job may run on, as its queue's order has them, each with the machine it would have there and its
@@ -8501,9 +8511,12 @@ impl<'a> ControlPlane<'a> {
         let now = self.clock.now_ms();
         for app in self.config.apps() {
             let Ok(failed) = github::failed_deliveries(self.http, app, now.saturating_sub(30 * 60_000), now).await else { continue };
-            for (id, guid) in failed {
-                let key = format!("redelivered:{guid}");
-                if matches!(self.store.put_if_absent(&key, now.to_string()).await, Ok(true)) { let _ = self.store.put_until(&key, now.to_string(), now + 86_400_000).await; let _ = github::redeliver(self.http, app, id, now).await; }
+            // (Some side by side: a host that let nothing in for half a minute leaves a hundred.)
+            for some in failed.chunks(10) {
+                futures::future::join_all(some.iter().map(async |(id, guid)| {
+                    let key = format!("redelivered:{guid}");
+                    if matches!(self.store.put_if_absent(&key, now.to_string()).await, Ok(true)) { let _ = self.store.put_until(&key, now.to_string(), now + 86_400_000).await; let _ = github::redeliver(self.http, app, *id, now).await; }
+                })).await;
             }
         }
     }
