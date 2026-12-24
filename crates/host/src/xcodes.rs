@@ -21,10 +21,17 @@ fn applications() -> PathBuf {
     "/Applications".into()
 }
 
+/// One of macOS's own programs (in a debug build, a test's in its place: that name in `SUPERCI_HOST_TOOLS`).
+fn tool(at: &str) -> PathBuf {
+    #[cfg(debug_assertions)]
+    if let Some(own) = std::env::var_os("SUPERCI_HOST_TOOLS").and_then(|d| Some(Path::new(&d).join(Path::new(at).file_name()?))).filter(|p| p.exists()) { return own }
+    at.into()
+}
+
 /// A text a property list has under a name (Apple's own reader makes one kept in its short form readable).
 fn said(list: &Path, name: &str) -> Option<String> {
     let mut text = std::fs::read(list).ok()?;
-    if text.starts_with(b"bplist") { text = std::process::Command::new("/usr/bin/plutil").args(["-convert", "xml1", "-o", "-"]).arg(list).output().ok()?.stdout }
+    if text.starts_with(b"bplist") { text = std::process::Command::new(tool("/usr/bin/plutil")).args(["-convert", "xml1", "-o", "-"]).arg(list).output().ok()?.stdout }
     let text = String::from_utf8_lossy(&text).into_owned();
     let after = text.split_once(&format!("<key>{name}</key>"))?.1;
     let (between, rest) = after.split_once("<string>")?;
@@ -88,7 +95,7 @@ pub fn kept(folder: &Path, version: &str) -> Result<PathBuf, String> {
     let part = copies(folder).join(format!("{version}.copy"));
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(copies(folder)).step().map_err(|e| e.to_string())?;
-    let copied = std::process::Command::new("/bin/cp").args(["-c", "-R", "-p"]).arg(&app.at).arg(&part).output().map_err(|e| format!("cp: {e}"))?;
+    let copied = std::process::Command::new(tool("/bin/cp")).args(["-c", "-R", "-p"]).arg(&app.at).arg(&part).output().map_err(|e| format!("cp: {e}"))?;
     if !copied.status.success() || self::version(&part).is_none() { let _ = std::fs::remove_dir_all(&part); return Err(format!("Xcode {version} could not be copied: {}", String::from_utf8_lossy(&copied.stderr).trim().lines().next().unwrap_or("it changed meanwhile"))) }
     // (Another image's making may have put one there meanwhile: the same.)
     if std::fs::rename(&part, &to).is_err() { let _ = std::fs::remove_dir_all(&part); }
@@ -201,7 +208,7 @@ fn add(folder: &Path, apps: &Path, file: &Path, say: &mut dyn FnMut(&str)) -> Re
             let needs = (size * 5) >> 30;
             if let Some(free) = crate::free_gb(&work).filter(|f| *f < needs) { return Err(format!("this Mac has {free} GB free, and unpacking it takes {needs}. Make room first")) }
             say("Checking that it is Apple's, and unpacking it. This takes some minutes…");
-            let out = std::process::Command::new("/usr/bin/xip").arg("--expand").arg(&file).current_dir(&work).stdin(std::process::Stdio::null()).output().map_err(|e| format!("xip: {e}"))?;
+            let out = std::process::Command::new(tool("/usr/bin/xip")).arg("--expand").arg(&file).current_dir(&work).stdin(std::process::Stdio::null()).output().map_err(|e| format!("xip: {e}"))?;
             if !out.status.success() { return Err(format!("{} could not be unpacked: {}. Download it again", file.display(), String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("no word from xip").trim_start_matches("xip: error: ").trim_end_matches('.'))) }
             self::apps(&work).into_iter().next().ok_or_else(|| format!("{} holds no Xcode", file.display()))?
         } else { file.clone() };
@@ -220,7 +227,7 @@ fn add(folder: &Path, apps: &Path, file: &Path, say: &mut dyn FnMut(&str)) -> Re
         if to.exists() { return Err(format!("{} is there already, and is no whole Xcode {v}: move it away first", to.display())) }
         if kind == "xip" { std::fs::rename(&app, &to).map_err(|e| format!("{}: {e}", to.display()))? }
         else {
-            let copied = std::process::Command::new("/bin/cp").args(["-c", "-R", "-p"]).arg(&app).arg(&to).output().map_err(|e| format!("cp: {e}"))?;
+            let copied = std::process::Command::new(tool("/bin/cp")).args(["-c", "-R", "-p"]).arg(&app).arg(&to).output().map_err(|e| format!("cp: {e}"))?;
             if !copied.status.success() { let _ = std::fs::remove_dir_all(&to); return Err(format!("{}: {}", to.display(), String::from_utf8_lossy(&copied.stderr).trim().lines().next().unwrap_or("not copied"))) }
         }
         Ok(v)
@@ -239,7 +246,7 @@ fn own_macos() -> Option<String> { said(Path::new("/System/Library/CoreServices/
 
 /// That an app is Apple's Xcode, as Apple signed it.
 fn signed(app: &Path) -> Result<(), String> {
-    let signed = std::process::Command::new("/usr/bin/codesign").arg("--verify").arg(format!("-R={APPLES}")).arg(app).output().map_err(|e| format!("codesign: {e}"))?;
+    let signed = std::process::Command::new(tool("/usr/bin/codesign")).arg("--verify").arg(format!("-R={APPLES}")).arg(app).output().map_err(|e| format!("codesign: {e}"))?;
     if signed.status.success() { return Ok(()) }
     Err(format!("{} is not as Apple signed it ({}): install it again", app.display(), String::from_utf8_lossy(&signed.stderr).trim().lines().next().unwrap_or("no word from codesign")))
 }

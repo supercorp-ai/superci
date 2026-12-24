@@ -850,6 +850,9 @@ fn make_macos(jobs: u32, folder: &Path, size: (u32, u64), said: &Said) -> Disk {
 /// `disk --folder=DIR --image=REF [--job-disk-gb=N]`: the image's disk, made (or found made) in the folder; its path.
 /// The first one is made only with room for it and a job's disk besides (never a smaller image in its place).
 fn disk(args: &Args) -> Result<()> {
+    // (A test's, whose VMs are stood in for: any file is one, `SUPERCI_HOST_DISK`.)
+    #[cfg(debug_assertions)]
+    if let Ok(d) = std::env::var("SUPERCI_HOST_DISK") { println!("{d}"); return Ok(()) }
     let (top, image) = (PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into())).step()?), image_of(args));
     // (`--arch=x64`: a Mac's x64 jobs' disk, of the image's amd64 build, run by Rosetta; in a folder of its own (`x64`),
     // its disks and layers apart from those of its own architecture, which each one's tidying leaves.)
