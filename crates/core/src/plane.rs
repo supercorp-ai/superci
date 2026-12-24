@@ -481,6 +481,8 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub attempt: Option<u32>,
     /// Nothing here could run it: a runner was started that failed it at once on GitHub, saying why (`fail_fast`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub failed_fast: bool,
+    /// The runner that fails it, as GitHub knows it: taken back when its job is cancelled first (see `fail_taken_back`).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub failing: Option<u64>,
     /// Its job ended on another job's runner while its own machine had not begun anything: the machine is kept a
     /// while for that other job (still queued, its runner taken), and no new one is started for this one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub over: bool,
@@ -6348,8 +6350,7 @@ impl<'a> ControlPlane<'a> {
         }.await;
         if turn { self.turn_over().await }
         if let Err(e) = result {
-            // Its job ended at its code host meanwhile (cancelled): nothing is tried again, nor failed at GitHub, where
-            // the runner that fails it would take a newer job with its label instead.
+            // Its job ended at its code host meanwhile (cancelled): nothing is tried again.
             if self.store.get(&gone_key(job)).await.ok().flatten().is_some() || self.ended_meanwhile(&key, job).await { return self.unstarted(&key, job).await }
             self.withdraw_runner(job).await;
             job.runner_id = None;
@@ -6423,6 +6424,13 @@ impl<'a> ControlPlane<'a> {
                 // at once. Not where the account runs no more: that takes a while to change.)
                 let soon = job.retries == 1 && crate::sandboxes::Sandboxes::of(self.config.records.provider_of(&job.cloud)).is_some_and(|s| s.full(&e).is_none());
                 return self.timer.wake_in(if soon { 2_000 } else { 20_000 }).await;
+            }
+            // GitHub is asked first whether the job still waits: cancelled a moment ago, what tells of it still on its
+            // way, the runner that fails it would take a newer job with its label instead.
+            if job.provider.is_empty() {
+                if let Some((app, t)) = self.github_for(job).await {
+                    if github::job_status(self.http, &app.api(), &t, &job.repo, job.job_id).await.is_ok_and(|s| s == "completed") { return self.unstarted(&key, job).await }
+                }
             }
             job.state = "failed".into();
             job.error = Some(e.chars().take(700).collect());
@@ -6517,7 +6525,13 @@ impl<'a> ControlPlane<'a> {
             if started.is_ok() {
                 job.failed_fast = true;
                 job.fail_pending = None;
-                let _ = self.keep(&job_key(job), &*job).await;
+                job.failing = Some(runner_id);
+                let _ = self.keep_own(&job_key(job), job).await;
+                // (Cancelled while that runner was made: the event that said so found none to take back.)
+                if job.conclusion.is_some() {
+                    self.fail_taken_back(job).await;
+                    let _ = self.keep_own(&job_key(job), job).await;
+                }
                 return;
             }
         }
@@ -6525,6 +6539,13 @@ impl<'a> ControlPlane<'a> {
         let _ = github::delete_runner(self.http, &app.api(), &token, &owner, &job.repo, runner_id).await;
         let _ = self.store.delete(&format!("runner:{name}")).await;
         self.fail_later(job, why).await
+    }
+
+    /// A job cancelled before the runner that fails it took it: that runner is taken back from GitHub, which gives it
+    /// any job waiting for its label, so the job of the push that replaced this one. (GitHub refuses while it runs one.)
+    async fn fail_taken_back(&self, j: &mut Job) {
+        let Some(id) = j.failing.take() else { return };
+        self.withdraw_runner(&Job { runner_id: Some(id), runner: Some(format!("{}-{}{FAILING}", runner_prefix(self.config.name(), &self.config.plane_id), j.job_id)), ..j.clone() }).await;
     }
 
     /// A failing runner that could not be started now: the sweep tries again, each minute for half an hour, while
@@ -6554,7 +6575,7 @@ impl<'a> ControlPlane<'a> {
             taken.for_job = None;
             taken.state = "failed".into();
             taken.ended_ms = Some(self.clock.now_ms());
-            first.failed_fast = false;
+            (first.failed_fast, first.failing) = (false, None);
             first.fail_pending = Some(why);
             self.keep(&job_key(&first), &first).await?;
         }
@@ -7827,6 +7848,7 @@ impl<'a> ControlPlane<'a> {
             // (Run by another's machine, which lists it: noted on its own record, once.)
             let listed_before = own.ran_by;
             if own.ran_by.is_none() { own.ran_by = ran_by }
+            self.fail_taken_back(&mut own).await;
             // Cancelled while waiting for room: nothing was started. (Noted too, for a sweep that listed it a moment
             // ago as waiting and is about to start it from that: it stops there, see `gone_key`.)
             if own.state == "waiting" {
