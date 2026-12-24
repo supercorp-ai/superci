@@ -28,7 +28,8 @@ pub const MAX_AGE_DAYS: u32 = 30;
 pub const BUCKET_DAYS: u32 = MAX_AGE_DAYS + 2;
 /// What of the bucket's goes by its rule: entries, layers, runs' files, logs as they are written, and working trees
 /// kept for later runs. Whatever else is put there needs a line here, or it is never removed. Not the programs
-/// machines fetch (`program_key`, `layers_key`): they are put there once a version, and without them no job has a cache.
+/// machines fetch (`program_key`, `layers_key`, `job_key`): they are put there once a version, and without them no job
+/// has a cache, or an image of its own.
 pub const BUCKET_GOES: [&str; 5] = ["c/", "layers/", "runs/", "live/", "bases/"];
 
 /// When a saved entry's record goes by itself (eviction takes it sooner): as the bucket removes its pieces.
