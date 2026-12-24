@@ -124,4 +124,15 @@ mod tests {
             machine(json!({ "templateID": "base" })), machine(json!({})),
         ], [200, 404, 404, 404]);
     }
+
+    /// A template built is no machine; a machine's id is the provider's own, or, at Blaxel alone, the name it is given.
+    #[test]
+    fn a_machine_is_made_by_its_own_request_alone_and_has_its_providers_id() {
+        let boxes = Sandboxes::default();
+        let ask = |url: &str, asks: Value| boxes.answer(&Request::new("POST", url).with_header("authorization", &format!("Bearer {KEY}")).with_body(asks.to_string().into_bytes())).unwrap().status;
+        assert_eq!((ask("https://api.e2b.app/v2/templates/tpl1/builds/bld1", json!({})), boxes.machines("e2b")), (202, vec![]));
+        let name = "superci-abc-1";
+        assert_eq!((ask("https://api.blaxel.ai/v0/sandboxes", json!({ "metadata": { "labels": { "superci": name } } })), boxes.machines("blaxel")), (200, vec![(name.to_string(), name.to_string())]));
+        assert_eq!((ask("https://app.daytona.io/api/sandbox", json!({ "labels": { "superci": name } })), boxes.machines("daytona")), (200, vec![("daytona2".to_string(), name.to_string())]));
+    }
 }

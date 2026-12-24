@@ -703,3 +703,21 @@ fn a_run_that_skips_nothing_has_chrome_and_the_cloudflare_control_plane() {
     let plane = serve_cloudflare().expect("the Cloudflare control plane");
     assert!(plane.url.starts_with("http://"), "{}", plane.url);
 }
+
+/// A route job's runner, each with an id of its own, and the job it is handed: the route job's own run, whatever else is
+/// queued, in the repository it is in.
+#[test]
+fn a_route_jobs_runner_is_handed_the_route_job_and_no_other() {
+    let gh = GitHub::default();
+    let (route, _) = gh.queue("route", "superci/route", 0);
+    gh.queue("build", "superci", 0);
+    let post = |url: &str, body: Value| {
+        let r = futures::executor::block_on(gh.send(Request::new("POST", url).with_body(body.to_string().into_bytes()))).unwrap();
+        serde_json::from_slice::<Value>(&r.body).unwrap()
+    };
+    let runner = || post(&format!("https://api.github.com/orgs/{OWNER}/actions/runners/generate-jitconfig"), json!({ "labels": ["superci/route"] }))["runner"]["id"].as_u64().unwrap();
+    assert_eq!((runner(), runner()), (23, 24));
+    let given = post("https://run-actions-3-azure-eastus.actions.githubusercontent.com/156/acquirejob", json!({}));
+    let said = |k: &str| given["contextData"]["github"]["d"].as_array().unwrap().iter().filter(|e| e["k"] == k).map(|e| e["v"].clone()).collect::<Vec<_>>();
+    assert_eq!((said("repository"), said("run_id")), (vec![json!(REPO)], vec![json!(gh.job(route)["run_id"].to_string())]));
+}
