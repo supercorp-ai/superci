@@ -260,6 +260,48 @@ fn temp(end: &str) -> PathBuf {
     dir.join(format!("superci-line-{}-{}.{end}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
 }
 
+/// What a program says, as a log has it: its lines, whole; of one that writes itself anew (how far a download is) what
+/// it says every `ANEW`; and of one not ended yet what there is, once no more came for `QUIET`.
+struct Log { line: Vec<u8>, back: bool, again: bool, open: bool, heard: Instant, passed: Instant, quiet: Duration, anew: Duration }
+const QUIET: Duration = Duration::from_secs(1);
+const ANEW: Duration = Duration::from_secs(10);
+
+impl Log {
+    fn new(quiet: Duration, anew: Duration) -> Log { Log { line: vec![], back: false, again: false, open: false, heard: Instant::now(), passed: Instant::now(), quiet, anew } }
+
+    fn hears(&mut self, b: &[u8]) -> String {
+        self.heard = Instant::now();
+        let mut out = vec![];
+        for &c in b {
+            // (Windows ends its lines with both.)
+            if c == b'\r' { self.back = true; continue }
+            if std::mem::take(&mut self.back) && c != b'\n' {
+                if self.open || !self.line.is_empty() && self.passed.elapsed() >= self.anew { out.append(&mut self.line); out.push(b'\n'); self.passed = Instant::now(); }
+                self.line.clear();
+                (self.open, self.again) = (false, true);
+            }
+            self.line.push(c);
+            if c == b'\n' { out.append(&mut self.line); (self.open, self.again) = (false, false) }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// What there is of a line not ended yet, when it is time.
+    fn waits(&mut self) -> String {
+        if if self.again { self.passed.elapsed() < self.anew } else { self.heard.elapsed() < self.quiet } { return String::new() }
+        // (A letter of which only a part came waits for the rest.)
+        let whole = match std::str::from_utf8(&self.line) { Err(e) if e.error_len().is_none() => e.valid_up_to(), _ => self.line.len() };
+        if whole > 0 { (self.open, self.passed) = (true, Instant::now()) }
+        String::from_utf8_lossy(&self.line.drain(..whole).collect::<Vec<_>>()).into_owned()
+    }
+
+    /// The last of it, its line ended.
+    fn ends(&mut self) -> String {
+        if !std::mem::take(&mut self.open) && self.line.is_empty() { return String::new() }
+        format!("{}\n", String::from_utf8_lossy(&std::mem::take(&mut self.line)))
+    }
+}
+
 /// Runs a program to its end, passing on what it says; how it ended, and the last of what it said. What it leaves
 /// running is ended: an image holds files, not programs.
 fn watch(c: &mut std::process::Command, env: &BTreeMap<String, String>, dir: &Path, user: &User, place: &dyn Place) -> Result<(Option<i32>, String), String> {
@@ -275,9 +317,11 @@ fn watch(c: &mut std::process::Command, env: &BTreeMap<String, String>, dir: &Pa
         while let Ok(n) = said.read(&mut b) { if n == 0 || send.send(b[..n].to_vec()).is_err() { break } }
     });
     let mut tail: Vec<u8> = vec![];
+    let log = std::cell::RefCell::new(Log::new(QUIET, ANEW));
+    let pass = |text: String| if !text.is_empty() { place.output(&text) };
     let mut hears = |wait: Duration| match hear.recv_timeout(wait) {
         Ok(b) => {
-            place.output(&String::from_utf8_lossy(&b));
+            pass(log.borrow_mut().hears(&b));
             tail.extend(&b);
             if tail.len() > 2 * TAIL { tail.drain(..tail.len() - TAIL); }
             true
@@ -285,7 +329,7 @@ fn watch(c: &mut std::process::Command, env: &BTreeMap<String, String>, dir: &Pa
         Err(e) => { if e == std::sync::mpsc::RecvTimeoutError::Disconnected { std::thread::sleep(wait) } false }
     };
     let ended = loop {
-        hears(Duration::from_millis(50));
+        if !hears(Duration::from_millis(50)) { pass(log.borrow_mut().waits()) }
         if place.stopped() { end(&mut child); let _ = child.wait(); return Err("stopped".into()) }
         if let Some(e) = child.try_wait().map_err(|e| e.to_string())? { break e }
     };
@@ -293,6 +337,7 @@ fn watch(c: &mut std::process::Command, env: &BTreeMap<String, String>, dir: &Pa
     // (What it said last; a program that got away with the pipe is not waited for.)
     let until = Instant::now() + Duration::from_secs(2);
     while Instant::now() < until && hears(Duration::from_millis(20)) {}
+    pass(log.borrow_mut().ends());
     Ok((ended.code(), String::from_utf8_lossy(&tail).into_owned()))
 }
 
@@ -358,6 +403,25 @@ fn colourless(text: &str) -> String {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_program_says_is_passed_on_as_a_log_has_it() {
+        let (long, now) = (Duration::from_secs(3600), Duration::ZERO);
+        let mut log = Log::new(long, long);
+        // Lines as they are, whichever system's; one in parts is said once it is whole.
+        assert_eq!((log.hears(b"one\ntwo\r\nth").as_str(), log.hears("r\u{e9}e\n".as_bytes()).as_str()), ("one\ntwo\n", "thr\u{e9}e\n"));
+        assert_eq!((log.waits().as_str(), log.ends().as_str()), ("", ""));
+        // One that writes itself anew: its last word, and what was between now and then.
+        assert_eq!(log.hears(b"10%\r20%\r30%\r\nthere\n"), "30%\nthere\n");
+        assert_eq!((log.hears(b"10%\r20").as_str(), log.waits().as_str(), log.ends().as_str()), ("", "", "20\n"));
+        log.anew = now;
+        assert_eq!(log.hears(b"\r10%\r20%\r30"), "10%\n20%\n");
+        assert_eq!((log.waits().as_str(), log.hears(b"%\r40%\n").as_str()), ("30", "%\n40%\n"));
+        // One not ended, once it is quiet; a letter cut in two waits for its other half.
+        log.quiet = now;
+        assert_eq!((log.hears(b"Password? \xc3").as_str(), log.waits().as_str(), log.waits().as_str()), ("", "Password? ", ""));
+        assert_eq!((log.hears(b"\xa9").as_str(), log.waits().as_str(), log.ends().as_str(), log.ends().as_str()), ("", "\u{e9}", "\n", ""));
+    }
 
     #[test]
     fn an_app_is_put_down_whole_or_said_with_what_tar_says_of_it() {
