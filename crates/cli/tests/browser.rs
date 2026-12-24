@@ -12224,8 +12224,10 @@ mod github_in_browser {
             let before = tokens();
             served.upkeep();
             assert!(ids.iter().all(|id| job(*id)["state"] == "running"));
+            // (Counted before the browser looks: its pages ask for themselves.)
+            let asked = tokens() - before;
             super::seen_in_browser(&served);
-            tokens() - before
+            asked
         };
         let one = asked(1);
         assert!(one > 0 && asked(3) == one);
