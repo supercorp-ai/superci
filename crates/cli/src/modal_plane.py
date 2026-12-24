@@ -684,7 +684,10 @@ async def tell():
 
 
 @app.function(image=image, max_containers=1, scaledown_window=300, timeout=900)
-@modal.concurrent(max_inputs=50)
+# (Each runner of a run from a computer keeps a request waiting here for its next message, some twenty seconds at a time:
+# 50 at once let in no other with 50 jobs running, neither GitHub's events nor those jobs' ends, for minutes. Waiting
+# costs nothing here; what works at once is `SIDE_BY_SIDE`.)
+@modal.concurrent(max_inputs=1000)
 @modal.asgi_app(label=NAME)
 def web():
     from fastapi import FastAPI, Request

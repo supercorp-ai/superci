@@ -17,6 +17,7 @@ A job's log inside the apps, step by step
 - **AWS jobs start sooner with several spot regions.** Each region's machine types and prices are read at the same time, not one region after another.
 - **A run from a computer with many jobs starts them sooner on a control plane in AWS or Modal**: four at once, not one after another.
 - **A limit on jobs at once holds for jobs that arrive in the same moment.** Each counted what was running before the others were written down, so a few more than the limit could start. They are now placed one at a time wherever such a limit applies.
+- **A control plane in Modal answers with more than 50 jobs running from a computer.** Each of their runners keeps a request open there, and past 50 nothing else got in: a job was marked as ended up to five minutes late, its machine paid for until then.
 - **A job that waits for room starts sooner.** It is looked at two seconds after another job left, where that took up to 20 seconds, and up to a minute on a control plane in Modal.
 - **A job whose runner GitHub gave to another job always gets a machine of its own.** When that happened in the moment the other job's machine was being asked for, and none could be started, the first job was left waiting with nothing coming.
 - In a new AWS account, which runs ten functions at once, runs from a computer leave a control plane there more room to answer: a runner waiting for word is answered after 8 seconds, not 20.
