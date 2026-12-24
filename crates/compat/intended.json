@@ -330,7 +330,7 @@
   "program · crates/plane-aws/src": {
     "was": "v0.26.0",
     "now": "changed",
-    "why": "A request to a cloud or GitHub is sent from a thread of its own, so that some asked for together (each AWS region's machine types and spot prices, a region's image and network) are made side by side; each request is the same as before, with the same time limit.",
+    "why": "A request to a cloud or GitHub is sent from a thread of its own, so that some asked for together (each AWS region's machine types and spot prices, a region's image and network) are made side by side; each request is the same as before, with the same time limit. And what one answer leaves to do after it (a run from a computer: a start for each of its jobs) is done four at once, as GitHub's events arriving together are.",
     "users": "none: the same requests and the same choices, sooner"
   }
 }

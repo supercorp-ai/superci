@@ -19,6 +19,9 @@ mod convert;
 
 fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 
+/// How many of the things one answer left for after it are done at once (see `main`).
+const LEFT_AT_ONCE: usize = 4;
+
 fn agent(redirects: u32) -> ureq::Agent {
     ureq::Agent::config_builder().http_status_as_error(false).max_redirects(redirects).timeout_global(Some(Duration::from_secs(25))).build().into()
 }
@@ -325,8 +328,12 @@ impl Timer for Scheduled<'_> {
         if !sent { let _ = self.store.delete(WAKING).await; }
         Ok(())
     }
-    /// A Lambda answers one request at a time: it simply waits.
-    async fn pause(&self, ms: u64) { std::thread::sleep(Duration::from_millis(ms)) }
+    /// On a thread of its own: what is done beside it goes on (see `LEFT_AT_ONCE`).
+    async fn pause(&self, ms: u64) {
+        let (done, waited) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(ms)); done.send(()) });
+        waited.await.expect("a wait ends")
+    }
     /// Done by `main` once the answer is given: the function goes on running until it asks for its next request.
     fn later(&self, what: &str) -> bool { self.later.borrow_mut().push(what.to_string()); true }
 }
@@ -498,11 +505,12 @@ fn main() {
         // What was left for after the answer (a queued job's machine: GitHub has its answer, and AWS is asked now).
         // The function runs on until it asks for its next request, and takes no other meanwhile.
         let url = request(&event).url;
-        // (One thing done may leave another: each in its turn, until none is left.)
+        // (Some at once: a run from a computer leaves a start for each of its jobs, and each asks AWS for seconds. One
+        // thing done may leave another: until none is left.)
         loop {
-            let next = { let mut left = later.borrow_mut(); if left.is_empty() { None } else { Some(left.remove(0)) } };
-            let Some(what) = next else { break };
-            if let Err(e) = block_on(plane.later(&url, &what)) { eprintln!("superci: {what}: {e}") }
+            let some: Vec<String> = { let mut left = later.borrow_mut(); let n = left.len().min(LEFT_AT_ONCE); left.drain(..n).collect() };
+            if some.is_empty() { break }
+            block_on(futures::future::join_all(some.iter().map(async |what| if let Err(e) = plane.later(&url, what).await { eprintln!("superci: {what}: {e}") })));
         }
     }
 }
