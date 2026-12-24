@@ -22,7 +22,7 @@ fn alone(name: &str, test: impl FnOnce()) {
     let program = if root { "unshare" } else { "sudo" };
     let mut can = Command::new(program);
     start(&mut can);
-    if !can.args(["mount", "-t", "tmpfs", "tmpfs", "/mnt"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) { eprintln!("{name}: not run, as this machine gives no root with folders of its own"); return }
+    if !can.args(["mount", "-t", "tmpfs", "tmpfs", "/tmp"]).stderr(Stdio::null()).status().is_ok_and(|s| s.success()) { eprintln!("{name}: not run, as this machine gives no root with folders of its own"); return }
     let own = format!("for d in /tmp /srv /run/superci /var/lib/superci /var/lib/superci-image {HOME}; do mkdir -p $d && mount -t tmpfs -o mode=1777 tmpfs $d || exit 9; done; exec env \"$@\"");
     let mut c = Command::new(program);
     start(&mut c);

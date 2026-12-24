@@ -514,6 +514,8 @@ mod disks {
                     mount(source, work, "", libc::MS_BIND, "")?;
                 }
             }
+            // (GitHub's runners have it, and jobs mount there.)
+            let _ = std::fs::create_dir("/newroot/mnt");
             // The tool cache (GitHub's /opt/hostedtoolcache), as on GitHub's runners, where it is open to all: a version
             // setup-go, setup-node or setup-python downloads is kept there by the runner. Its folder and what is right
             // under it (each tool's) given to GitHub's runner account; a folder's owner changed copies up no file's

@@ -509,6 +509,67 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_s_hash_is_git_s_own() {
+        let e = |path: &str, kind, id: &str| Entry { path: path.into(), kind, id: id.into() };
+        let x = id_of("blob", b"x");
+        // Git's order: `a.txt` before the folder `a`, as `/` comes after `.`; then `a0`.
+        let inside = tree(&[("100755", "run", &x), ("120000", "to", &x)]);
+        let whole = tree(&[("100644", "a.txt", &x), ("40000", "a", &id_of("tree", &inside)), ("40000", "a0", &x)]);
+        assert_eq!(super::tree(&[e("a0", Kind::Folder, &x), e("a/to", Kind::Link, &x), e("a.txt", Kind::File, &x), e("a/run", Kind::Program, &x)]), id_of("tree", &whole));
+        assert_eq!(super::tree(&[]), id_of("tree", b""));
+        assert_eq!((is_id(&x), is_id(&x[1..]), is_id(&x.to_uppercase()), is_id(&"g".repeat(40)), is_id(&"0a".repeat(20))), (true, false, false, false, true));
+    }
+
+    #[test]
+    fn an_answer_that_ends_anywhere_is_refused_and_never_read_past() {
+        // Each object's beginning cut at each of its bytes, with a sum that is right for it.
+        let id = [7u8; 20];
+        for whole in [vec![6 << 4 | 1 | 128, 1, 200, 200, 1], [vec![7 << 4 | 1], id.to_vec()].concat(), vec![3 << 4 | 15 | 128, 128, 128, 1]] {
+            for cut in 0..=whole.len() { assert_eq!(unpack(&pack(&[whole[..cut].to_vec()])).err().unwrap().to_string(), "git's pack is broken", "{whole:?} at {cut}") }
+        }
+        // A place further back than a number holds, and one before the pack.
+        for far in [vec![vec![6 << 4 | 1], vec![255; 12], vec![1]].concat(), vec![6 << 4 | 1, 13]] { assert_eq!(unpack(&pack(&[far])).err().unwrap().to_string(), "git's pack is broken") }
+        // Of another version, or no pack at all of a pack's length.
+        let good = pack(&[packed(3, &[], &b"x".repeat(5000))]);
+        for (at, to) in [(0, b'Q'), (7, 3)] { let mut p = good.clone(); p[at] = to; assert_eq!(unpack(&p).err().unwrap().to_string(), "git's pack is broken") }
+        assert_eq!(unpack(&pack(&[])).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_change_is_cut_off_anywhere_or_says_too_much() {
+        let base = vec![b'b'; 0x10000];
+        let size = [0x80u8, 0x80, 0x04];
+        // (No length said is 64 KB of it.)
+        assert_eq!(changed(&base, &[size.to_vec(), size.to_vec(), vec![0x80]].concat()).as_deref(), Some(&base[..]));
+        let how = [size.to_vec(), vec![5, 0x91, 1, 2, 3, b'a', b'b', b'c']].concat();
+        assert_eq!(changed(&base, &how).as_deref(), Some(&b"bbabc"[..]));
+        for cut in 0..how.len() { assert_eq!(changed(&base, &how[..cut]), None, "{cut}") }
+        assert_eq!(changed(&base, &[size.to_vec(), vec![0xff, 0xff, 0xff, 0xff, 0x7f]].concat()), None, "more than an answer may hold");
+        // Many small changes that would grow past it all the same: stopped.
+        assert_eq!(changed(b"", &[0, 0]).as_deref(), Some(&b""[..]));
+    }
+
+    #[test]
+    fn a_site_that_goes_away_between_two_questions_is_said() {
+        let top = tree(&[("40000", "a", &id_of("tree", b""))]);
+        let commit = format!("tree {}\n", id_of("tree", &top)).into_bytes();
+        let c = id_of("commit", &commit);
+        let gone = |answers: Vec<Response>, path: &str| run(repo().folder(&site(answers), &c, path)).unwrap_err().to_string();
+        let (first, second) = (|| fetched(&[packed(1, &[], &commit)]), || fetched(&[packed(2, &[], &top)]));
+        assert_eq!((gone(vec![], ""), gone(vec![first()], ""), gone(vec![first()], "a"), gone(vec![first(), second()], "a")), ("no more answers".into(), "no more answers".into(), "no more answers".into(), "no more answers".into()));
+        let all = |answers: Vec<Response>| run(repo().all_in(&site(answers), vec![Entry { path: "a".into(), kind: Kind::Folder, id: id_of("tree", b"") }]));
+        assert_eq!(all(vec![]).unwrap_err().to_string(), "no more answers");
+        assert_eq!(all(vec![fetched(&[packed(2, &[], b"")])]), Ok(vec![]), "a folder with nothing in it");
+        assert_eq!(run(repo().all_in(&site(vec![]), vec![])), Ok(vec![]));
+        // A tag that cannot be asked for, an answer with nothing in it, and one that is no git's.
+        assert_eq!(run(repo().commit(&site(vec![]), "v1")).unwrap_err().to_string(), "no more answers");
+        assert_eq!(run(repo().commit(&site(vec![is(200, "")]), "v1")), Err(Trouble::NoCommit));
+        assert_eq!(run(repo().commit(&site(vec![is(200, "<html>")]), "v1")).unwrap_err().to_string(), "git's answer is not in its protocol");
+        assert_eq!(run(repo().files(&site(vec![is(200, "")]), &["a".repeat(40)])).unwrap_err().to_string(), "git's pack is broken");
+        assert_eq!(run(repo().links(&site(vec![]), &[Large { sha256: "a".repeat(64), size: 1 }])).unwrap_err().to_string(), "no more answers");
+    }
+
+    #[test]
     fn names_that_would_lead_out_of_a_folder_are_refused() {
         let x = id_of("blob", b"x");
         for name in ["", ".", "..", "a/b", "a\\b", ".git", ".GIT"] { assert!(entries(&tree(&[("100644", name, &x)])).unwrap_err().to_string().contains("no name for a file"), "{name}") }

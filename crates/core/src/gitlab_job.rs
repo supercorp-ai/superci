@@ -300,6 +300,126 @@ mod tests {
     }
 
     #[test]
+    fn gitlab_s_program_is_there_for_each_system_a_runner_has() {
+        let of = |os, arch| program(os, arch).map(|(u, _)| u.rsplit('/').next().unwrap().to_string());
+        assert_eq!([of("linux", "x64"), of("linux", "arm64"), of("macos", "arm64"), of("macos", "x64"), of("windows", "x64"), of("windows", "arm64"), of("plan9", "x64")],
+            [Some("gitlab-runner-linux-amd64"), Some("gitlab-runner-linux-arm64"), Some("gitlab-runner-darwin-arm64"), Some("gitlab-runner-darwin-amd64"), Some("gitlab-runner-windows-amd64.exe"), None, None].map(|n| n.map(String::from)));
+        // The same word a machine is given, half filled in: no registration.
+        for odd in [json!({ "gitlab": {} }), json!({ "gitlab": { "url": "https://x" } })] { assert_eq!(of_ticket(&STANDARD.encode(odd.to_string())), None) }
+    }
+
+    #[test]
+    fn what_its_file_asks_for_beside_its_steps() {
+        let mut h = held();
+        assert_eq!((h.image(), h.timed(), h.services(), h.left(0)["runner_info"]["timeout"].as_u64()), (None, true, false, Some(3600)));
+        h.job["image"] = json!({ "name": "ruby:3" });
+        h.job["services"] = json!([{ "name": "postgres:17" }]);
+        h.job["runner_info"] = json!({});
+        assert_eq!((h.image(), h.services(), &h.left(9)["runner_info"]), (Some("ruby:3"), true, &json!({})));
+        h.job["image"]["name"] = "".into();
+        h.job["services"] = json!([]);
+        assert_eq!((h.image(), h.services()), (None, false));
+        for (v, is) in [("false", false), ("FALSE", false), ("0", false), ("true", true), ("1", true)] { assert_eq!(with_variable("FF_TIMESTAMPS", v).timed(), is, "{v}") }
+        // GitLab's Macs name an Xcode by its folder; anything else that is there names none.
+        for (at, is) in [("/Applications/Xcode-26.app/Contents/Developer", Some("26")), ("/Applications/Xcode_27.3.app", Some("27.3")), ("/Applications/Xcode-26.3.0.1.app", None), ("/Applications/Xcode-beta.app", None), ("/Applications/Xcode-2026.app", None), ("/Applications/Xcode-26..app", None), ("/Library/Developer/CommandLineTools", None)] {
+            assert_eq!(with_variable("DEVELOPER_DIR", at).xcode().as_deref(), is, "{at}")
+        }
+        // Neither named by GitLab: what the control plane knows, and what the job itself signs in with.
+        let bare = Held { job: json!({ "token": "job", "variables": [{ "key": "CI_MERGE_REQUEST_SOURCE_PROJECT_ID", "value": "8" }] }), ..held() }.facts();
+        assert_eq!((bare.site.as_str(), bare.token.as_str(), bare.fork), ("https://gitlab.acme.com", "job", Some(0)));
+    }
+
+    #[test]
+    fn gitlab_that_is_away_or_answers_oddly_is_said_and_asked_again() {
+        struct Away;
+        #[async_trait::async_trait(?Send)]
+        impl Http for Away { async fn send(&self, _: Request) -> Result<Response> { Err("no way there".into()) } }
+        let (h, mut at) = (held(), 0);
+        assert_eq!(run(take(&Away, "https://x", "t", "linux", "x64", 9)), Err("no way there".into()));
+        assert_eq!((run(h.log(&Away, &mut at, "x")), run(h.alive(&Away)), run(h.stop(&Away, &Stop::new("x"))), run(h.cancel(&Away))), (Err("no way there".into()), Err("no way there".into()), Err("no way there".into()), Err("no way there".into())));
+        assert_eq!(run(take(&site(&|_| answer(409, "")), "https://x", "t", "linux", "x64", 9)), Ok(None), "another runner had it");
+        assert!(run(take(&site(&|_| answer(201, "<html>")), "https://x", "t", "windows", "x64", 9)).unwrap_err().starts_with("GitLab's job is not understood"));
+        // Its log is longer than was known, again and again: somebody else writes there. Not said how long: said.
+        let others = std::cell::Cell::new(10);
+        let more = |_: &Request| { others.set(others.get() + 5); with(answer(416, ""), "range", &format!("0-{}", others.get())) };
+        assert_eq!(run(h.log(&site(&more), &mut at, "x")), Err("somebody else writes the job's log".into()));
+        for r in [answer(416, ""), with(answer(416, ""), "range", "no range"), with(answer(416, ""), "range", "0-x")] { assert_eq!(run(h.log(&site(&|_| r.clone()), &mut at, "x")), Err("GitLab did not say how long the job's log is".into())) }
+        // Alive, and what GitLab says with it.
+        assert_eq!(run(h.alive(&site(&|_| with(answer(200, ""), "job-status", "running")))), Ok(Heard::default()));
+        assert_eq!(run(h.alive(&site(&|_| with(answer(200, ""), "job-status", "canceled")))), Ok(Heard { cancelled: true, ..Heard::default() }));
+        assert_eq!(run(h.alive(&site(&|_| with(answer(200, ""), "job-status", "failed")))), Ok(Heard { gone: true, ..Heard::default() }));
+        assert_eq!(run(h.alive(&site(&|_| with(answer(403, ""), "job-status", "canceling")))), Ok(Heard { cancelled: true, ..Heard::default() }), "cancelled, not merely over");
+        // One that is over takes no word of its end; a GitLab that is not well does not take it either, and that is said.
+        let s = site(&|_| answer(200, ""));
+        assert_eq!(run(h.cancel(&s)), Ok(()));
+        assert_eq!(serde_json::from_slice::<Value>(&s.asked.borrow()[0].body).unwrap()["failure_reason"], "job_canceled");
+        assert_eq!((run(h.cancel(&site(&|_| answer(403, "")))), run(h.cancel(&site(&|_| answer(500, "down"))))), (Ok(()), Err("GitLab answered 500 down".into())));
+    }
+
+    /// A project with one folder's file, as its GitLab gives it: the tag `v2`, and what is asked for by name.
+    fn project(path: &'static str, dockerfile: &'static str, tag: &str) -> impl Fn(&Request) -> Response {
+        use sha1::{Digest, Sha1};
+        let object = |kind: u8, word: &str, data: &[u8]| {
+            let id: Vec<u8> = Sha1::new().chain_update(format!("{word} {}\0", data.len())).chain_update(data).finalize().to_vec();
+            let mut head = vec![kind << 4 | (data.len() & 15) as u8 | 128, (data.len() >> 4 & 127) as u8];
+            if data.len() >> 11 > 0 { panic!() }
+            head.extend(miniz_oxide::deflate::compress_to_vec_zlib(data, 6));
+            (id, head)
+        };
+        let mut all = vec![object(3, "blob", dockerfile.as_bytes())];
+        let mut name = ("100644", "Dockerfile");
+        for part in path.rsplit('/').chain([""]) {
+            let id = all.last().unwrap().0.clone();
+            all.push(object(2, "tree", &[format!("{} {}\0", name.0, name.1).as_bytes(), &id].concat()));
+            name = ("40000", part);
+        }
+        let top = crate::crypto::hex(&all.last().unwrap().0);
+        all.push(object(1, "commit", format!("tree {top}\n").as_bytes()));
+        let commit = crate::crypto::hex(&all.last().unwrap().0);
+        let refs = format!("{commit} refs/tags/{tag}\n");
+        move |r: &Request| {
+            let asks = String::from_utf8_lossy(&r.body).to_string();
+            if asks.contains("command=ls-refs") { return answer(200, &format!("{:04x}{refs}0000", refs.len() + 4)) }
+            let wanted: Vec<_> = all.iter().filter(|(id, _)| asks.contains(&crate::crypto::hex(id))).collect();
+            let mut p = b"PACK\0\0\0\x02".to_vec();
+            p.extend((wanted.len() as u32).to_be_bytes());
+            for (_, o) in wanted { p.extend(o) }
+            let sum = Sha1::digest(&p);
+            p.extend(sum);
+            Response::new(200, "x", [b"000dpackfile\n".to_vec(), format!("{:04x}\x01", p.len() + 5).into_bytes(), p, b"0000".to_vec()].concat())
+        }
+    }
+
+    #[test]
+    fn a_project_s_own_image_is_read_at_the_job_s_commit_and_a_shared_one_where_it_is() {
+        let own = project(".gitlab/images/ios", "FROM base\nRUN one\n", "v2");
+        let s = site(&own);
+        let mut h = held();
+        // (The commit the job is of, which git names by what is in it.)
+        h.job["git_info"]["sha"] = run(Repo { url: "x".into(), auth: None }.commit(&s, "v2")).unwrap().into();
+        let g = Gitlab { http: &s, facts: h.facts() };
+        let part = run(g.own("ios")).unwrap();
+        assert_eq!(part.file.from, crate::dockerfile::Base::Folder("base".into()));
+        assert_eq!((s.asked.borrow()[1].url.as_str(), s.asked.borrow()[1].header("authorization").is_some()), ("https://gitlab.acme.com/acme/app.git/git-upload-pack", true));
+        // The folder beside it, in the same project: not there, and said so.
+        let Err(stop) = run(g.beside(&part, "base")) else { panic!() };
+        assert!(stop.why.contains(".gitlab/images/base"), "{}", stop.why);
+        // A shared one, whose project's name ends one word further than first asked.
+        let there = project("ios", "FROM superci/xcode-27\n", "v2");
+        let says = |r: &Request| if r.url.contains("/acme/mobile/images.git/") { there(r) } else { answer(403, "") };
+        let s = site(&says);
+        let g = Gitlab { http: &s, facts: held().facts() };
+        let shared = |at: &str| run(g.shared(&Shared { path: "acme/mobile/images/ios".into(), at: at.into() }));
+        assert!(shared("v2").is_ok());
+        let Err(stop) = shared("v3") else { panic!() };
+        assert_eq!(stop.why, "acme/mobile/images has no tag, branch or commit v3");
+        // A GitLab that is not well: not taken for one that says no.
+        let s = site(&|_| answer(502, ""));
+        let Err(stop) = run(Gitlab { http: &s, facts: held().facts() }.shared(&Shared { path: "acme/images/ios".into(), at: "v2".into() })) else { panic!() };
+        assert_eq!(stop.why, "acme/images/ios@v2 cannot be read: its site answered 502");
+    }
+
+    #[test]
     fn its_log_goes_on_where_it_ends_and_says_when_it_is_cancelled() {
         let s = site(&|r| match r.header("content-range") {
             Some("0-2") => with(answer(416, ""), "range", "0-40"),

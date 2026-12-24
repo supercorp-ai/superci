@@ -23,7 +23,7 @@ pub fn me(version: &str, os: &str, arch: &str) -> Me {
 /// Takes the runner's one job: waits for it until `given_up`, which is asked between two waits (GitHub may have none
 /// for it any more: the job was cancelled before a runner had it).
 pub fn job(encoded: &str, me: &Me, given_up: &dyn Fn() -> bool) -> Result<Option<Taken>, String> {
-    if let Some((url, token)) = gitlab_job::of_ticket(encoded) { 
+    if let Some((url, token)) = gitlab_job::of_ticket(encoded) {
         let cache = gitlab_job::cache_of(encoded);
         return of_gitlab(&url, &token, me, given_up).map(|t| t.map(|t| Taken::GitLab(Box::new(gitlab_job::Held { cache, ..t }))))
     }

@@ -442,6 +442,60 @@ mod tests {
     }
 
     #[test]
+    fn the_marks_at_a_files_top_and_its_very_end_are_read_as_docker_reads_them() {
+        let lines = |file: &str| read(file).map(|f| (f.escape, f.lines.into_iter().map(|l| l.does).collect::<Vec<_>>())).map_err(|w| (w.at, w.why));
+        // Docker's other marks are passed by; a comment that is none of them ends them, so what follows it is a comment.
+        assert_eq!(lines("# syntax=docker/dockerfile:1\n# check=skip=all\n# escape=\\\nFROM superci/xcode-27\nRUN a \\\n b"), Ok(('\\', vec![run("a  b")])));
+        assert_eq!(lines("# mine=yes\n# escape=`\nFROM superci/xcode-27\nRUN a"), Ok(('\\', vec![run("a")])));
+        assert_eq!(lines("# syntax=a\n# escape=x\nFROM superci/xcode-27"), Err((2, "escape is \\ or `".into())));
+        // Nothing but such marks, or nothing at all.
+        for file in ["", "# escape=`", "\n\n"] { assert_eq!(lines(file).unwrap_err().1, "There is no FROM: say what the image is made on (FROM superci/xcode-27)", "{file:?}") }
+        // The last line may be carried on to nothing.
+        assert_eq!(lines("FROM superci/xcode-27\nRUN make \\"), Ok(('\\', vec![run("make")])));
+        assert_eq!(lines("FROM superci/xcode-27\nRUN make \\\n# nothing more\n"), Ok(('\\', vec![run("make")])));
+        // A text begins at `<<NAME` alone: neither `<<<` nor `<<` by itself.
+        assert_eq!(does("RUN cat <<<\"a\""), [run("cat <<<\"a\"")]);
+        assert_eq!(does("RUN echo << x"), [run("echo << x")]);
+        // Two texts of one line, the shell's to read; one set in by tabs is so where it stands alone or is copied.
+        assert_eq!(does("RUN cat <<A <<-B\none\nA\n\ttwo\n\tB"), [run("cat <<A <<-B\none\nA\n\ttwo\n\tB")]);
+        assert_eq!(does("COPY <<-A <<'B' /etc/\n\tone $HOME\n\tA\n\ttwo $HOME\nB"), [Does::Copy { what: vec![What::Text { name: "A".into(), text: "one $HOME\n".into(), expand: true }, What::Text { name: "B".into(), text: "\ttwo $HOME\n".into(), expand: false }], to: "/etc/".into(), mode: None }]);
+        // Windows' folders are looked for in Windows' images, and where the mark is still Docker's own.
+        assert_eq!(does("WORKDIR C:\\\\app").len() + does("RUN dir C:\\app").len(), 2);
+        assert_eq!(does("ENV A=b:c D=C: E=C:/x").len(), 1);
+    }
+
+    #[test]
+    fn each_part_of_a_line_that_is_wrong_is_said_whichever_it_is() {
+        let no = |line: &str| why(&format!("FROM superci/xcode-27\n{line}")).1;
+        for (line, said) in [
+            ("SHELL [\"pwsh\"]", "a RUN's text may begin with #!"), ("WORKDIR ${A", "a ${ with no }"), ("COPY a ${B", "a ${ with no }"), ("COPY ${A /b", "a ${ with no }"), ("ENV A=\"b", "a \" with no other"),
+            ("COPY <<A /etc/x\n${B\nA", "a ${ with no }"), ("ENV A-B=1", "is no name"), ("ENV _a=1 é=2", "is no name"), ("ENV A=${B?c}", "is not understood"), ("ENV A=${B:-${C}", "a ${ with no }"), ("ENV A=${B:-${-}}", "names nothing"),
+            ("COPY --chmod=70000 x /y", "a mode is said in numbers"), ("COPY --from=mac --chmod=755 Xcode_26.3.app /Applications/Xcode_26.3.app", "takes no --chmod"), ("COPY --link x /y", "COPY --link is not taken here"), ("COPY --from=mac", "needs what to copy"),
+            ("COPY", "needs what to copy"), ("COPY a\\..\\b /c", "is outside it"), ("COPY [\"/only\"]", "needs what to copy"),
+        ] { assert!(no(line).contains(said), "{line}: {}", no(line)) }
+        assert_eq!(does("ENV _a_1=x"), [Does::Env(vec![("_a_1".into(), "x".into())])]);
+        // An Xcode's name is GitHub's for it, and nothing else that looks like one.
+        for name in ["Xcode_27.4_beta_2.app"] { assert_eq!(xcode(name).as_deref(), Some("27.4_beta_2")) }
+        for name in ["Xcode.app", "Xcode_26.3", "Xcode_.app", "Xcode_beta.app", "Xcode_26.3;rm.app", "Xcode_26-3.app", "Xcode_26.3.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.app"] { assert_eq!(xcode(name), None, "{name}") }
+        let from = |n: &str| read(&format!("FROM {n}")).map(|f| f.from).map_err(|w| w.why);
+        for (name, said) in [("superci/xcode-27:2026121x", "not “2026121x”"), ("superci/xcode-27:2026", "not “2026”"), ("superci/nothing-1", "SuperCI has no image nothing-1: `superci images list` says which it has"), ("node@sha256:0", "is a Docker image"), ("windows/server:x", "is a Docker image")] {
+            let w = from(name).unwrap_err();
+            assert!(w.contains(said), "{name}: {w}")
+        }
+        // (Names no image can have say so.)
+        assert!(from("-x").is_err() && from("acme/images/ios@").is_err());
+    }
+
+    #[test]
+    fn a_name_in_a_word_is_filled_in_whatever_its_quotes() {
+        let set = |n: &str| match n { "A_1" => Some("one".to_string()), _ => None };
+        for (word, is) in [("", ""), ("$A_1.x", "one.x"), ("${A_1-x}", "one"), ("${A_1:-x}", "one"), ("${A_1+${A_1}2}", "one2"), ("${NONE-}", ""), ("\"it's\"", "it's"), ("'a\"b'", "a\"b"), ("\"a\\\"b\"", "a\"b"), ("a\\", "a\\"), ("$-", "$-")] { assert_eq!(expand(word, '\\', &set).as_deref(), Ok(is), "{word}") }
+        assert_eq!(expand_text("a\\b \\$A_1 \\\\ '$A_1'", '\\', &set).as_deref(), Ok("a\\b $A_1 \\ 'one'"));
+        // What stands for a name that is not set has to be right only where it is used.
+        assert!(expand("${NONE:-${A_1?}}", '\\', &set).is_err() && expand("${A_1:-${A_1?}}", '\\', &set).is_ok());
+    }
+
+    #[test]
     fn an_image_is_another_when_its_base_its_folder_or_its_processors_are() {
         let one = fingerprint("superci/xcode-26.3:20261215 17C529", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "arm64");
         assert!(one.len() == 64 && one == fingerprint("superci/xcode-26.3:20261215 17C529", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "arm64"));
