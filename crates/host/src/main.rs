@@ -924,23 +924,30 @@ fn disk(args: &Args) -> Result<()> {
 /// compile is one a coverage run cannot count.)
 #[cfg(not(target_os = "macos"))]
 fn macos_image(_: &Args) -> Result<()> {
-    // (A test's Linux computer taken for a Mac: the image a stand-in says it made, `SUPERCI_HOST_MACOS_IMAGE`.)
     #[cfg(debug_assertions)]
-    if let Some(made) = std::env::var_os("SUPERCI_HOST_MACOS_IMAGE") {
-        // (As a Mac without room for Apple's download says.)
-        if let Some(free) = free_gb(Path::new(&made)).filter(|f| *f < 60) { return Err(Fail::Failed(format!("their image needs about 60 GB here while it is made, and {free} GB is free. {SHORT}, or --macos-jobs=0"))) }
-        // (A detail, set in as the real one's are: not kept as what it is doing.)
-        eprintln!("  (made by a stand-in)");
-        println!("{}", Path::new(&made).display());
-        return Ok(())
-    }
+    if let Some(said) = macos_stand_in() { return said }
     Err(Fail::Usage("The macOS jobs' image is made on a Mac only.".into()))
+}
+
+/// The macOS jobs' image a test's stand-in says it made (`SUPERCI_HOST_MACOS_IMAGE`), on a Mac or on a Linux computer
+/// taken for one.
+#[cfg(debug_assertions)]
+fn macos_stand_in() -> Option<Result<()>> {
+    let made = std::env::var_os("SUPERCI_HOST_MACOS_IMAGE")?;
+    // (As a Mac without room for Apple's download says.)
+    if let Some(free) = free_gb(Path::new(&made)).filter(|f| *f < 60) { return Some(Err(Fail::Failed(format!("their image needs about 60 GB here while it is made, and {free} GB is free. {SHORT}, or --macos-jobs=0")))) }
+    // (A detail, set in as the real one's are: not kept as what it is doing.)
+    eprintln!("  (made by a stand-in)");
+    println!("{}", Path::new(&made).display());
+    Some(Ok(()))
 }
 
 /// `macos --folder=DIR [--save=CPUSxMB --places=N]`: the macOS jobs' image, made (or found made) in the folder, and
 /// saved states for jobs of that size, one for each of N jobs at once; its folder.
 #[cfg(target_os = "macos")]
 fn macos_image(args: &Args) -> Result<()> {
+    #[cfg(debug_assertions)]
+    if let Some(said) = macos_stand_in() { return said }
     let folder = PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into())).step()?);
     let image = macos::image(&folder).map_err(Fail::Failed).step()?;
     // A saved state for jobs of the standard size (`--save=CPUSxMB`), so they resume rather than boot.

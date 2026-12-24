@@ -417,12 +417,14 @@ impl World {
         self.command(&["job", &format!("--dir={}", dir.display())]).spawn().unwrap()
     }
     /// The computer's service, in the CI whose control plane is there, its lines written to a file.
-    fn serve(&self, site: &Site) -> Child {
+    fn serve(&self, site: &Site, mac: bool) -> Child {
         let at = site.0.lock().unwrap().at.clone();
         std::fs::write(self.folder.join("host.json"), json!({ "joins": [{ "plane": at, "host": "h1", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
         let mut c = self.command(&["serve", &format!("--folder={}", self.folder.display()), "--jobs=2", "--cpus=1", "--memory-gb=1", "--disk-gb=1"]);
-        c.args(cfg!(target_os = "macos").then_some("--macos-jobs=0")).env("SUPERCI_HOST_EVERY_MS", "50").env("SUPERCI_HOST_KIT", "/nowhere").env("SUPERCI_HOST_KVM", "/").env("SUPERCI_HOST_DISK", self.folder.join("ubuntu.ext4"));
-        if !cfg!(target_os = "macos") { c.env_remove("SUPERCI_HOST_OS"); }
+        // (A computer with room for jobs of both systems, whatever this one has.)
+        std::fs::write(self.at("free"), "400").unwrap();
+        c.args((mac || cfg!(target_os = "macos")).then_some(if mac { "--macos-jobs=1" } else { "--macos-jobs=0" })).env("SUPERCI_HOST_FREE", self.at("free")).env("SUPERCI_HOST_MACOS_IMAGE", self.mac()).env("SUPERCI_HOST_EVERY_MS", "50").env("SUPERCI_HOST_KIT", "/nowhere").env("SUPERCI_HOST_KVM", "/").env("SUPERCI_HOST_DISK", self.folder.join("ubuntu.ext4"));
+        if !mac && !cfg!(target_os = "macos") { c.env_remove("SUPERCI_HOST_OS"); }
         let log = std::fs::File::create(self.at("serve")).unwrap();
         c.stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap()
     }
@@ -549,7 +551,7 @@ fn a_macs_job_waits_for_the_xcode_its_image_is_made_with_or_says_which_is_missin
 fn a_computer_tells_its_ci_how_far_its_jobs_images_are_and_which_it_has() {
     let w = World::new("told", &[(".github/images/api/Dockerfile", "FROM superci/ubuntu-26.04\nRUN one\nRUN two\n"), (".github/images/bad/Dockerfile", "FROM superci/ubuntu-26.04\nRUN one\nRUN breaks\n")]);
     let site = Site::new(&w);
-    let mut service = w.serve(&site);
+    let mut service = w.serve(&site, false);
     let hellos = || site.0.lock().unwrap().asked.iter().filter(|(a, _)| a == "/hosts/hello").map(|(_, v)| v.clone()).collect::<Vec<_>>();
     let log = || std::fs::read_to_string(w.at("serve")).unwrap_or_default();
     waits("no room said", || hellos().last().is_some_and(|h| h["room"]["jobs"] == 2));
@@ -577,6 +579,32 @@ fn a_computer_tells_its_ci_how_far_its_jobs_images_are_and_which_it_has() {
     // Asked to be taken away: gone, and said no more.
     site.set(|t| t.next = Some(json!({ "drop_images": [kept["id"]] })));
     waits("it is there still", || hellos().last().is_some_and(|h| h["images"].is_null()));
+    let _ = service.kill();
+    let _ = service.wait();
+}
+
+/// A Mac's service: which images it can make, on which macOS, with the Xcodes it has; a macOS job's is made there; and
+/// a Mac with too little room says so, and takes none.
+#[test]
+fn a_mac_tells_its_ci_what_its_images_can_be_made_on_and_makes_a_macos_jobs() {
+    let w = World::new("mac-told", &[(".github/images/ios/Dockerfile", "FROM superci/macos-27-base\nRUN one\n")]);
+    w.app(&w.top.join("Applications/Xcode.app"), "27.3");
+    let site = Site::new(&w);
+    let mut service = w.serve(&site, true);
+    let hellos = || site.0.lock().unwrap().asked.iter().filter(|(a, _)| a == "/hosts/hello").map(|(_, v)| v.clone()).collect::<Vec<_>>();
+    let log = || std::fs::read_to_string(w.at("serve")).unwrap_or_default();
+    waits("its macOS is not said", || hellos().last().is_some_and(|h| h["room"]["own_images"].as_array().is_some_and(|o| o.iter().any(|n| n == "macos-26")) && h["room"]["macos_jobs"] == 1));
+    let room = hellos().pop().unwrap()["room"].clone();
+    assert!(room["xcodes"] == json!(["27.3"]) && room["own_images"].as_array().unwrap().contains(&json!("macos-27")) && room["on_machine"] == true, "{room}");
+    w.ends("0");
+    let (jit, at) = (site.jit(), site.0.lock().unwrap().at.clone());
+    let work = json!({ "os": "macos", "script": "#!/bin/bash\necho its script\n", "max_minutes": 5, "repo": "acme/app", "title": "ios", "image": "ios", "jit": jit, "check": format!("{at}/may"), "xcodes": ["27.3"] });
+    site.set(|t| { t.given = false; t.next = Some(json!({ "work": [{ "name": "superci-1", "cpu": 1, "ram_gb": 1, "disk_gb": 1, "work": work }] })) });
+    waits("its job did not end", || log().contains("Job superci-1 ended."));
+    waits("its image is not said", || hellos().last().is_some_and(|h| h["images"][0]["name"] == "ios"));
+    // Room for no macOS job any more: said, while Linux jobs go on.
+    std::fs::write(w.at("free"), "100").unwrap();
+    waits("the lack of room is not said", || hellos().last().is_some_and(|h| h["room"]["notes"].to_string().contains("No macOS jobs: the disk of one can grow to 100 GB")));
     let _ = service.kill();
     let _ = service.wait();
 }

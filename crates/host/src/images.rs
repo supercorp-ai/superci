@@ -33,8 +33,9 @@ const MACOS: &[u8] = b"";
 
 pub fn program(macos: bool) -> &'static [u8] { [LINUX, MACOS][macos as usize] }
 
-/// Whether this computer can take jobs with images of one's own, of each system.
-pub fn able(macos: bool) -> bool { !program(macos).is_empty() }
+/// Whether this computer can take jobs with images of one's own, of each system. (Where a test's program stands in for
+/// VMs, it can.)
+pub fn able(macos: bool) -> bool { !program(macos).is_empty() || cfg!(debug_assertions) && std::env::var_os("SUPERCI_HOST_BOOT").is_some() }
 
 /// How long making an image may take: a line without end does not hold a computer.
 const LONGEST: Duration = Duration::from_secs(2 * 3600);
