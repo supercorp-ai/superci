@@ -314,5 +314,37 @@ mod tests {
         assert_eq!(*desk.end.lock().unwrap(), None);
         ask("PUT /api/v4/jobs/5 HTTP/1.1\r\ncontent-type: application/json", r#"{"state":"success","checksum":"x"}"#);
         assert_eq!((heard.recv().unwrap().1.as_str(), desk.end.lock().unwrap().as_deref()), (r#"{"state":"success"}"#, Some("success")));
+        // What a job leaves (its artifacts) comes in pieces, and goes on as they come.
+        let answered = |desk: &Desk, all: &[u8]| {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            c.write_all(all).unwrap();
+            desk.answer(l.accept().unwrap().0).unwrap();
+            let mut said = String::new();
+            c.read_to_string(&mut said).unwrap();
+            said
+        };
+        const LEFT: &[u8] = b"POST /api/v4/jobs/5/artifacts HTTP/1.1\r\nexpect: 100-continue\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n";
+        let said = answered(&desk, LEFT);
+        assert!(said.starts_with("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 X") && heard.recv().unwrap().1 == "abcde", "{said}");
+        // GitLab away, or an address that is none: said to the runner, which asks again.
+        let gone = Desk { url: "http://127.0.0.1:1".into(), id: "5".into(), job: Mutex::new(None), said: 0, end: End::default(), agent: agent() };
+        assert!(answered(&gone, b"GET /api/v4/jobs/5 HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 502 X"));
+        assert!(answered(&gone, b"GET /a\x01b HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 502 X"));
+    }
+
+    /// Apple's git keeps no sign-in for a job, but by a helper of the image's own.
+    #[test]
+    fn a_job_s_git_has_no_keychain_unless_its_image_says_one() {
+        let home = std::env::temp_dir().join(format!("superci-keychain-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        let user = User { name: String::new(), home: home.clone(), ids: None, env: None };
+        no_keychain(&user);
+        let has = || std::fs::read_to_string(home.join(".gitconfig")).unwrap();
+        assert!(has().contains("[credential]") && has().contains("helper ="), "{}", has());
+        std::fs::write(home.join(".gitconfig"), "[credential]\n\thelper = store\n").unwrap();
+        no_keychain(&user);
+        assert_eq!(has(), "[credential]\n\thelper = store\n");
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }
