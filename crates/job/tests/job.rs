@@ -913,7 +913,7 @@ fn a_vm_makes_an_image_and_does_a_job_as_its_computer_says() {
         use superci_job::{keep::Keep, serve::{serve, Said, Work}};
         let w = World::new(&[(".github/images/api/Dockerfile", "FROM tools\nCOPY tool.sh /srv/\nRUN cat /srv/tool.sh; echo x > /tmp/x\n"), (".github/images/api/tool.sh", "echo tool\n"), (".github/images/tools/Dockerfile", "FROM superci/ubuntu-26.04\nENV TOOL=yes\n"),
             (".github/images/bad/Dockerfile", "FROM superci/ubuntu-26.04\nRUN exit 6\n"), (".github/images/slow/Dockerfile", &format!("FROM superci/ubuntu-26.04\nRUN touch {HOME}/runner/started; sleep 50\n")),
-            (".github/images/mac/Dockerfile", "FROM superci/macos-27-base\nCOPY --from=mac Xcode_27.3.app /srv/Xcode_27.3.app\n"), (".github/images/older/Dockerfile", "FROM superci/macos-27-base\nCOPY --from=mac Xcode_26.3.app /srv/Xcode_26.3.app\n"), (".github/images/cut/Dockerfile", "FROM superci/macos-27-base\nCOPY --from=mac Xcode_27.4.app /srv/Xcode_27.4.app\n")]);
+            (".github/images/mac/Dockerfile", "FROM superci/macos-27-base\nCOPY --from=mac Xcode_27.3.app /srv/Xcode_27.3.app\nCOPY --from=mac Xcode_27.3.app /srv/Xcode_27.3.app\n"), (".github/images/older/Dockerfile", "FROM superci/macos-27-base\nCOPY --from=mac Xcode_26.3.app /srv/Xcode_26.3.app\n"), (".github/images/cut/Dockerfile", "FROM superci/macos-27-base\nCOPY --from=mac Xcode_27.4.app /srv/Xcode_27.4.app\n")]);
         let files = w.1.join("files");
         let make = |name: &str, done| {
             let (disk, name) = superci_job::local::Disk::find(&w.1.join("app"), name).unwrap();
@@ -990,7 +990,10 @@ fn a_vm_makes_an_image_and_does_a_job_as_its_computer_says() {
         let (said, _) = vm(make("slow", (0, 0)), &keep, &|_| { waits(|| w.1.join("runner/started").exists()); keep.cancel(Duration::from_secs(20)) });
         assert!(broken(&said).0 == 2 && began.elapsed() < Duration::from_secs(20));
         // An Xcode of the Mac; one it has not; one that comes other than it should.
-        assert_eq!(vm(make("mac", (0, 0)), &Keep::default(), &none).0.last(), Some(&Said::Made));
+        let (mac, log) = vm(make("mac", (0, 0)), &Keep::default(), &none);
+        assert_eq!(mac.last(), Some(&Said::Made), "{log}");
+        // (Named once more, it stays as it is: macOS lets nobody write over an app that was opened.)
+        assert!(mac.contains(&Said::Output("Xcode 27.3 is there already\n".into())), "{log}");
         assert_eq!(std::fs::read_to_string("/srv/Xcode_27.3.app/Contents/version.plist").unwrap(), "27.3");
         assert_eq!(broken(&vm(make("older", (0, 0)), &Keep::default(), &none).0), (2, "this Mac has no Xcode 26.3".into()));
         let (at, why) = broken(&vm(make("cut", (0, 0)), &Keep::default(), &none).0);

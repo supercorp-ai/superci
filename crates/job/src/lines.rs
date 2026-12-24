@@ -164,6 +164,9 @@ fn one(line: &Line, escape: char, folder: &Folder, place: &dyn Place, user: &Use
                         }
                     }
                     What::Xcode(version) if place.has_xcode(version, &to) => {}
+                    // (What this image is made on has it there by the same line: macOS lets nobody write over an app that
+                    // was opened, and it is the same one.)
+                    What::Xcode(version) if to.join("Contents/version.plist").exists() && image.parts.iter().flat_map(|p| &p.lines).any(|l| l.said == line.said) => place.output(&format!("Xcode {version} is there already\n")),
                     What::Xcode(version) => {
                         crate::copy::folder(&to, user).map_err(|e| at(&to, e))?;
                         let say = |bytes: u64| place.output(&format!("Xcode {version}: {:.1} GB copied\n", bytes as f64 / 1e9));
