@@ -315,6 +315,12 @@
     "why": "The Worker hands its Durable Object the secrets named SANDBOX_KEY_* too: the API keys of Daytona, E2B and Freestyle, for the machines jobs there run on.",
     "users": "none: until such a provider is connected, a control plane without those secrets is handed what it was"
   },
+  "plane · computers · POST /hosts/hello #* · answer · body.work[*].work.script": {
+    "was": "*",
+    "now": "*",
+    "why": "A Linux job's runner leaves the control group of the service that starts it: a job that used all of its machine's memory had the runner stopped with the process at fault, and its later steps never ran.",
+    "users": "a step that uses all of the memory fails, as on GitHub, where the job was said to be cancelled; nothing else of a job changes"
+  },
   "plane · computers · POST /hosts/hello #* · answer · body.work[0].work.script": {
     "was": "sha256:3f8ef257e8b4",
     "now": "sha256:40c981f4904f",
