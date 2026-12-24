@@ -73,6 +73,14 @@ impl PlanePy {
                 "get" => json!({ "value": self.dict.get(&key) }),
                 "get_many" => json!({ "values": q["keys"].as_array().unwrap().iter().map(|k| self.dict.get(k.as_str().unwrap())).collect::<Vec<_>>() }),
                 "put" => { self.dict.insert(key.clone(), q["value"].as_str().unwrap().into()); self.end(&key, q["until"].as_u64()); json!({}) }
+                "put_many" => {
+                    for r in q["records"].as_array().unwrap() {
+                        let key = r[0].as_str().unwrap();
+                        self.dict.insert(key.into(), r[1].as_str().unwrap().into());
+                        self.end(key, r[2].as_u64());
+                    }
+                    json!({})
+                }
                 "put_if_absent" => {
                     let created = !self.dict.contains_key(&key);
                     if created { self.dict.insert(key.clone(), q["value"].as_str().unwrap().into()); self.end(&key, None) }
@@ -229,6 +237,30 @@ fn the_control_plane_answers_plane_py_keeps_its_dict_and_starts_sandboxes_as_mod
     let last = py.line().unwrap();
     assert_eq!((last["status"].as_u64(), body(&last).as_str()), (Some(500), "plane.py went away"));
     assert_eq!(py.line(), None);
+}
+
+/// AWS connected to a control plane in Modal, as to one elsewhere: by the one-time token among its settings, never by
+/// another; then a job for AWS gets a machine there, not a sandbox.
+#[test]
+fn aws_is_connected_by_the_token_in_its_settings_and_starts_a_jobs_machine() {
+    let aws = aws();
+    let gh = aws.github.lock().unwrap().clone().unwrap();
+    let mut secrets = json!({ "CONTAINERS": "on", "GITHUB_APP": GitHub::app().to_string() });
+    let mut py = PlanePy::start(&aws);
+    let report = |token: &str, secrets: &Value| request("POST", "/aws/callback", json!({ "content-type": "application/json" }),
+        json!({ "token": token, "accountId": "123456789012", "region": "us-east-1", "roleArn": format!("arn:aws:iam::123456789012:role/superci-plane-{PLANE}") }).to_string().as_bytes(), secrets);
+    let none = py.exchange(report("connect-token-0123456789", &secrets)).unwrap();
+    assert_eq!((none["status"].as_u64(), body(&none).as_str()), (Some(409), "no AWS connection in progress"));
+    secrets["AWS_CONNECT"] = json!({ "region": "us-east-1", "token": "connect-token-0123456789" }).to_string().into();
+    assert_eq!(py.exchange(report("another-token-0123456789", &secrets)).unwrap()["status"], 403);
+    let connected = py.exchange(report("connect-token-0123456789", &secrets)).unwrap();
+    let said: Value = serde_json::from_str(&body(&connected)).unwrap();
+    assert_eq!((connected["status"].as_u64(), &said["connected"]), (Some(200), &json!(true)), "{said}");
+    let (_, hook) = gh.queue("build", "acmeci/provider=aws", now_ms());
+    py.deliver(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": hook.1 }), &hook.0, &secrets)).unwrap();
+    assert!(!py.ops().iter().any(|o| o == "sandbox_start"), "{:?}", py.ops());
+    let asked = aws.asked.lock().unwrap().iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    assert!(asked.iter().any(|a| a.contains("CreateFleet") || a.contains("RunInstances")), "{asked:?}");
 }
 
 /// A line that is not a message, or not even text, ends it, as plane.py going away does.
@@ -395,6 +427,23 @@ fn what_plane_py_refuses_is_said_as_the_control_planes_error() {
     py.answers.insert("expire".into(), json!({ "error": "the Dict is busy" }));
     let done = py.exchange(json!({ "kind": "alarm", "secrets": secrets })).unwrap();
     assert!(done["type"] == "done" && py.ops().iter().filter(|o| *o == "expire").count() == 1, "{done} {:?}", py.ops());
+}
+
+/// A new job's indexes are written with one question (each write is a call to Modal's API, made side by side by
+/// plane.py): among the live jobs, the recent ones and its run's.
+#[test]
+fn a_new_jobs_indexes_are_one_question() {
+    let aws = aws();
+    let gh = aws.github.lock().unwrap().clone().unwrap();
+    let secrets = json!({ "CONTAINERS": "on", "GITHUB_APP": GitHub::app().to_string() });
+    let mut py = PlanePy::start(&aws);
+    let (_, hook) = gh.queue("build", "acmeci", now_ms());
+    py.exchange(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": hook.1 }), &hook.0, &secrets)).unwrap();
+    let kind = |r: &Value| r[0].as_str().unwrap().split(':').next().unwrap().to_string();
+    let first = py.asked.iter().find(|q| q["op"] == "put_many").unwrap()["records"].as_array().unwrap();
+    assert_eq!(first.iter().map(kind).collect::<Vec<_>>(), ["live", "recent", "runjob"], "{first:?}");
+    assert!(first[0][2].is_null() && first[1][2].as_u64() > Some(now_ms()), "{first:?}");
+    assert!(first.iter().all(|r| py.dict.contains_key(r[0].as_str().unwrap())), "{first:?}");
 }
 
 /// Modal's Functions put in the order, and an image of the control plane's own: a job gets a Function from that image,

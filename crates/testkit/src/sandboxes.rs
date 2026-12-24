@@ -1,6 +1,6 @@
-//! Daytona, E2B and Freestyle as the control plane and the dashboard find them: machines made, listed and deleted with
+//! Daytona, E2B, Freestyle and Blaxel as the control plane and the dashboard find them: machines made, listed and deleted with
 //! a key, a command run in one, and E2B's template. The answers' shapes are each provider's own API description's (read
-//! 2026-12-22; not yet recorded from a real account).
+//! 2026-12-22; Blaxel's from a real account, 2026-12-23).
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -48,6 +48,8 @@ impl Sandboxes {
         let word = match host {
             "app.daytona.io" | "proxy.app.daytona.io" => "daytona",
             "api.freestyle.sh" => "freestyle",
+            "api.blaxel.ai" => "blaxel",
+            h if h.ends_with(".bl.run") => "blaxel",
             h if h.ends_with(".e2b.app") => "e2b",
             _ => return None,
         };
@@ -80,22 +82,25 @@ impl Sandboxes {
             "POST" if path == "/v3/templates" => ok(202, json!({ "templateID": "tpl1", "buildID": "bld1" })),
             "POST" if path.starts_with("/v2/templates/") => ok(202, json!({})),
             "POST" if path.ends_with("/process/execute") => ok(200, json!({ "exitCode": 0, "result": "" })),
+            "POST" if host.ends_with(".bl.run") => ok(200, json!({ "status": "completed", "exitCode": 0, "stdout": "", "stderr": "" })),
             "POST" if path.ends_with("/exec-await") => ok(200, json!({ "statusCode": 0, "stdout": "", "stderr": "" })),
             "POST" => {
-                let name = asks["labels"]["superci"].as_str().or(asks["metadata"]["superci"].as_str()).unwrap_or_default().to_string();
+                let name = asks["labels"]["superci"].as_str().or(asks["metadata"]["superci"].as_str()).or(asks["metadata"]["labels"]["superci"].as_str()).unwrap_or_default().to_string();
                 kept.next += 1;
-                let id = format!("{word}{}", kept.next);
+                // (Blaxel's id is the name it is given.)
+                let id = if word == "blaxel" { name.clone() } else { format!("{word}{}", kept.next) };
                 kept.machines.insert(id.clone(), (word, name));
-                ok(200, match word { "e2b" => json!({ "sandboxID": id, "domain": "e2b.app", "envdAccessToken": "in-it" }), "daytona" => json!({ "id": id, "state": "started", "toolboxProxyUrl": "https://proxy.app.daytona.io/toolbox" }), _ => json!({ "id": id, "state": "running" }) })
+                ok(200, match word { "e2b" => json!({ "sandboxID": id, "domain": "e2b.app", "envdAccessToken": "in-it" }), "daytona" => json!({ "id": id, "state": "started", "toolboxProxyUrl": "https://proxy.app.daytona.io/toolbox" }), "blaxel" => json!({ "metadata": { "name": id, "url": format!("https://sbx-{id}.us-pdx-1.bl.run") }, "status": "DEPLOYED", "state": "STANDBY" }), _ => json!({ "id": id, "state": "running" }) })
             }
             "DELETE" => { kept.machines.remove(&id); ok(200, json!({})) }
             _ => {
                 let rows: Vec<Value> = kept.machines.iter().filter(|(_, (w, _))| *w == word).map(|(id, (_, name))| match word {
                     "daytona" => json!({ "id": id, "state": "started", "labels": { "superci": name } }),
                     "e2b" => json!({ "sandboxID": id, "metadata": { "superci": name } }),
+                    "blaxel" => json!({ "metadata": { "name": id, "labels": { "superci": name } }, "status": "DEPLOYED" }),
                     _ => json!({ "id": id, "metadata": { "superci": name } }),
                 }).collect();
-                ok(200, match word { "daytona" => json!({ "items": rows }), "e2b" => json!(rows), _ => json!({ "vms": rows }) })
+                ok(200, match word { "daytona" => json!({ "items": rows }), "e2b" | "blaxel" => json!(rows), _ => json!({ "vms": rows }) })
             }
         }
     }

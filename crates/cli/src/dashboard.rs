@@ -3790,8 +3790,8 @@ impl Dashboard {
                 if let Plane::Aws { account_id, .. } = &to { self.aws_creds_of(account_id)?; }
                 // (Its AWS runners' account's sign-in, when they come along to a Cloudflare control plane: one AWS does
                 // not renew now stops the move here, before anything moves.)
-                let aws_runners = match (plan.contains(&Carry::Comes("aws")), &to, aws_account) {
-                    (true, Plane::Cloudflare { .. }, Some(account)) => { let creds = self.aws_creds_of(&account)?; Some((account, creds)) }
+                let aws_runners = match (plan.contains(&Carry::Comes("aws")), matches!(to, Plane::Aws { .. }), aws_account) {
+                    (true, false, Some(account)) => { let creds = self.aws_creds_of(&account)?; Some((account, creds)) }
                     _ => None,
                 };
                 let writer = Writer { cf: if self.cf.is_some() { Some(self.cf_client()?) } else { None }, aws: self.aws.as_mut().and_then(|s| s.credentials().ok()), modal: self.modal.clone(), modals: self.modal_accounts(), aws_all: self.aws_all(), own: self.own() };
@@ -6900,17 +6900,16 @@ jobs:
             let signed = match modal_runs_in(from) { Some(w) => self.modal_for(&w).is_some(), None => self.modal.is_some() };
             plan.push(if signed { Carry::Comes("modal") } else { Carry::NeedsSignIn("modal") })
         }
-        // (Their keys go along, but not where everyone in a workspace could read them: see `keys_view::keys_refused`.)
-        for s in from.sandboxes() { plan.push(if matches!(to.plane, Plane::Modal { .. }) { Carry::Cannot(s.word(), "a Modal control plane takes no API keys") } else { Carry::Comes(s.word()) }) }
+        // (Their keys go along: the control plane moved from hands them over.)
+        plan.extend(from.sandboxes().into_iter().map(|s| Carry::Comes(s.word())));
         if from.aws {
             let account = st["aws"]["account_id"].as_str().unwrap_or_default().to_string();
             plan.push(match &to.plane {
                 Plane::Aws { account_id, .. } if *account_id == account => Carry::Comes("aws"),
-                // (Signed in to the account its runners are in, whichever is in hand.)
-                Plane::Cloudflare { .. } if self.aws_accounts().iter().any(|a| a.account_id == account) => Carry::Comes("aws"),
-                Plane::Cloudflare { .. } => Carry::NeedsSignIn("aws"),
                 Plane::Aws { .. } => Carry::Cannot("aws", "AWS runners stay with their account: add AWS again on the new one"),
-                _ => Carry::Cannot("aws", "a Modal control plane cannot start AWS machines yet"),
+                // (One elsewhere, signed in to the account its runners are in, whichever is in hand.)
+                _ if self.aws_accounts().iter().any(|a| a.account_id == account) => Carry::Comes("aws"),
+                _ => Carry::NeedsSignIn("aws"),
             });
         }
         plan
@@ -7283,7 +7282,10 @@ jobs:
         let mut needs = vec![];
         for c in &plan {
             match c {
-                Carry::Comes(p) => rows.push(row(&format!("{} runners", cloud_name(p)), "Reconnected to the new control plane, their queues kept", ok("Compatible"))),
+                Carry::Comes(p) => {
+                    let read_by = Sandboxes::of(p).and_then(|_| keys_view::read_by(&to.plane)).map(|who| format!(". {who} can read its key")).unwrap_or_default();
+                    rows.push(row(&format!("{} runners", cloud_name(p)), &format!("Reconnected to the new control plane, their queues kept{read_by}"), ok("Compatible")))
+                }
                 Carry::NeedsSignIn(p) => { needs.push(*p); rows.push(row(&format!("{} runners", cloud_name(p)), &format!("Sign in with {} to bring them along", provider_name(p)), connect_action(p))) }
                 Carry::Cannot(p, why) => rows.push(row(&format!("{} runners", cloud_name(p)), why, format!(r#"<span class="mv-warn">{}Stays behind</span>"#, superci_core::icons::icon("WarningCircle", true)))),
             }
@@ -7710,13 +7712,14 @@ fn needs_text(needs: &[(&str, superci_core::permissions::Need)]) -> String {
 }
 
 /// Each provider and code host the dashboard names, as people call it.
-const PROVIDER_NAMES: [(&str, &str); 9] = [
-    ("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"),
+const PROVIDER_NAMES: [(&str, &str); 10] = [
+    ("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"), ("blaxel", "Blaxel"),
     ("aws", "AWS"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), ("github", "GitHub"), ("gitlab", "GitLab"), ("machine", "Your own computer"),
 ];
 
 /// A name from a table of (id, name), or the id itself when the table has none for it.
 mod keys_view;
+pub(crate) use keys_view::read_by as key_read_by;
 mod runs_view;
 mod images_view;
 mod usage_view;
@@ -8014,7 +8017,7 @@ fn section_title(section: &str) -> &'static str { SECTION_TITLES.iter().find(|(k
 
 
 /// Each place a job can run, as the dashboard names it.
-const CLOUD_NAMES: [(&str, &str); 9] = [("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"), ("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions"), ("machine", "Your computer")];
+const CLOUD_NAMES: [(&str, &str); 10] = [("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"), ("blaxel", "Blaxel"), ("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions"), ("machine", "Your computer")];
 
 fn cloud_name(cloud: &str) -> &str { named(&CLOUD_NAMES, cloud) }
 
@@ -10845,7 +10848,7 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
     for stale in cloudflare::status(to.url(), key).unwrap_or_default()["gitlabs"].as_array().into_iter().flatten().filter_map(|g| g["id"].as_str()).filter(|id| !id.is_empty() && !gitlabs.iter().any(|g| g == id)) {
         w.drop(to, &format!("GITLAB_{}", safe_id(stale)))?;
     }
-    // The keys of sandbox providers that come along (never onto a Modal control plane: `carry_plan`).
+    // The keys of sandbox providers that come along.
     for s in plan.iter().filter_map(|c| match c { Carry::Comes(word) => Sandboxes::of(word), _ => None }) {
         if let Some(k) = out["sandbox_keys"][s.secret()].as_str() { w.put(to, &s.secret(), k)? }
     }
@@ -10947,8 +10950,8 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
             None => left.push(format!("{word} stayed behind: sign in to AWS account {id} (`superci login aws --add`) and add it again.")),
         }
     }
-    // AWS: a Cloudflare control plane assumes its own role in the account (one in AWS uses its own). (With the sign-in
-    // of the account its runners are in, taken before the move started: given only when they come to a Cloudflare one.)
+    // AWS: a control plane in Cloudflare or Modal assumes its own role in the account (one in AWS uses its own). (With the
+    // sign-in of the account its runners are in, taken before the move started: given only when they come to one there.)
     if let Some((account, creds)) = &aws_runners {
         let region = old["aws"]["region"].as_str().unwrap_or("us-east-1").to_string();
         let role_arn = aws::connect_runners(creds, &account, to.url(), to.plane_id(), AUDIENCE)?;
@@ -15195,19 +15198,34 @@ mod rest_tests {
     }
 
     /// Repositories: a GitLab whose token GitLab refuses, and one whose token was not looked at, each said on its card;
-    /// A control plane in Modal takes no provider's key, and says why; a move there leaves them behind, one elsewhere
-    /// carries them.
+    /// A control plane in Modal takes a provider's key as one elsewhere does, and says who else reads it there; a move
+    /// carries them, and says it too.
     #[test]
-    fn a_modal_control_plane_takes_no_providers_key() {
+    fn a_modal_control_plane_takes_a_providers_key_and_says_who_reads_it() {
         let mut d = Dashboard::new();
         let mut page = |v: &PlaneView| { d.provider_shown = "e2b".into(); plain(&d.provider_page(Some(v))) };
         let of = |plane: Plane, keys: serde_json::Value| seen_as(plane, serde_json::json!({ "sandboxes": keys }));
         let modal = of(modal_plane("p1", NOWHERE), serde_json::json!([]));
-        assert!(page(&modal).contains("Not on a Modal control plane") && page(&modal).contains("can read what a control plane there keeps"), "{}", page(&modal));
-        assert!(page(&of(cf_plane("p2", NOWHERE), serde_json::json!([]))).contains("Paste the key"));
+        let who = "never given to a job. Everyone in your Modal workspace can read it.";
+        assert!(page(&modal).contains("Paste the key") && page(&modal).contains(who), "{}", page(&modal));
+        let elsewhere = page(&of(cf_plane("p2", NOWHERE), serde_json::json!([])));
+        assert!(elsewhere.contains("Paste the key") && !elsewhere.contains(who), "{elsewhere}");
+        // (Daytona's says what its first tiers keep a job from.)
+        assert!(!elsewhere.contains("the sites Daytona allows"), "{elsewhere}");
+        let daytona = { let mut d = Dashboard::new(); d.provider_shown = "daytona".into(); plain(&d.provider_page(Some(&of(cf_plane("p2", NOWHERE), serde_json::json!([]))))) };
+        assert!(daytona.contains("Below its Tier 3, a job there reaches only the sites Daytona allows."), "{daytona}");
+        // Its AWS runners come along to one in Modal, as to one in Cloudflare: with a sign-in to their account.
+        let mut on_aws = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "aws": { "account_id": "123456789012" } }));
+        on_aws.aws = true;
+        for to in [&modal, &of(cf_plane("p2", NOWHERE), serde_json::json!([]))] { assert_eq!(Dashboard::new().carry_plan(&on_aws, to), vec![Carry::NeedsSignIn("aws")]) }
         let from = of(aws_plane("p0", NOWHERE), serde_json::json!(["e2b", "nothing-known"]));
-        assert_eq!(d.carry_plan(&from, &modal), vec![Carry::Cannot("e2b", "a Modal control plane takes no API keys")]);
-        assert_eq!(d.carry_plan(&from, &of(cf_plane("p2", NOWHERE), serde_json::json!([]))), vec![Carry::Comes("e2b")]);
+        for to in [modal, of(cf_plane("p2", NOWHERE), serde_json::json!([]))] {
+            assert_eq!(d.carry_plan(&from, &to), vec![Carry::Comes("e2b")]);
+            *lock(move_to()) = to.plane.plane_id().to_string();
+            let modal = matches!(to.plane, Plane::Modal { .. });
+            let said = plain(&d.move_page(&[from.clone(), to]));
+            assert_eq!(said.contains("their queues kept. Everyone in your Modal workspace can read its key"), modal, "{said}");
+        }
     }
 
     /// GitHub just connected, on its way.

@@ -35,6 +35,12 @@
     "why": "The token requests for the run number and runner group reads (see plane · github down · calls to POST https://api.github.<random>): an empty body, as each token request has.",
     "users": "none: four more token requests while GitHub is down"
   },
+  "program · crates/plane-modal/src": {
+    "was": "v0.26.0",
+    "now": "changed",
+    "why": "A new job's index records are asked of plane.py with one question (put_many), which writes them side by side; the records are the same. The program and plane.py are always deployed together, so neither meets an older other.",
+    "users": "none: the same records in the same Dicts, readable by an earlier control plane"
+  },
   "program · crates/vm-init/src": {
     "was": "v0.26.0",
     "now": "changed",

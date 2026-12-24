@@ -224,6 +224,9 @@ impl Config {
         self.move_token = get("MOVE_TOKEN").map(str::to_string);
         if let Some(l) = get("CF_LOCATION").filter(|l| CLOUDFLARE_LOCATIONS.iter().any(|(k, _)| k == l)) { self.cloudflare_location = l.to_string() }
         self.cloudflare_image = get("CF_IMAGE").and_then(image_address);
+        // The region and one-time token the dashboard gives an AWS account's connecting (a control plane in AWS has none).
+        let connect: serde_json::Value = get("AWS_CONNECT").and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
+        (self.aws_region, self.aws_connect_token) = (connect["region"].as_str().map(str::to_string), connect["token"].as_str().map(str::to_string));
         self.aws_regions = get("AWS_REGIONS").and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
         self.aws_networks = get("AWS_NETWORKS").and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
         self.aws_runners_off = get("AWS_RUNNERS") == Some("off");
@@ -1088,7 +1091,7 @@ const NO_GPU_QUOTA: &str = "AWS lets this account run no GPU machines yet: ask A
 pub fn cloud_name(cloud: &str) -> &str { CLOUD_NAMES.iter().find(|(id, _)| *id == cloud).map_or(cloud, |(_, name)| *name) }
 
 /// Each cloud a job's machine can be in, as people read it.
-pub const CLOUD_NAMES: [(&str, &str); 8] = [("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions"), ("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle")];
+pub const CLOUD_NAMES: [(&str, &str); 9] = [("aws", "AWS"), (AWS_ON_DEMAND, "AWS on-demand"), ("cloudflare", "Cloudflare"), ("modal", "Modal"), (MODAL_FUNCTIONS, "Modal Functions"), ("daytona", "Daytona"), ("e2b", "E2B"), ("freestyle", "Freestyle"), ("blaxel", "Blaxel")];
 
 /// AWS's on-demand machines, as a place of their own in the order (`aws` there is its spot machines): when no region
 /// has a spot machine for a job, the job goes to the next place in the order that can run it, which may be this one.
@@ -1925,10 +1928,11 @@ fn lost_said(provider: &str) -> (&'static str, &'static str) {
 
 fn capacity_of(cloud: &str) -> Capacity { match crate::sandboxes::Sandboxes::of(cloud) { Some(s) => s.capacity(), None if cloud == "cloudflare" => Capacity::cloudflare(), None => Capacity::modal() } }
 
-/// A sandbox provider's machine for a job of `size`, per hour: the CPUs and memory of the machine it starts.
+/// A sandbox provider's machine for a job of `size`, per hour: the CPUs and memory of the machine it starts (Blaxel
+/// prices its memory alone, by the GB, its CPUs with it).
 pub fn sandbox_usd_per_hour(of: crate::sandboxes::Sandboxes, size: Size, at_ms: u64) -> f64 {
     let size = of.sized(size);
-    size.cpu as f64 * rate_all(of.word(), Meter::Cpu, Per::Hour, at_ms) + size.ram_gb as f64 * rate_all(of.word(), Meter::MemoryGib, Per::Hour, at_ms)
+    size.cpu as f64 * rate_all(of.word(), Meter::Cpu, Per::Hour, at_ms) + size.ram_gb as f64 * (rate_all(of.word(), Meter::MemoryGib, Per::Hour, at_ms) + rate_all(of.word(), Meter::MemoryGb, Per::Hour, at_ms))
 }
 
 /// A job's workflow as GitHub's events name it: what its estimates are kept under.
@@ -5294,11 +5298,13 @@ impl<'a> ControlPlane<'a> {
             match live.iter_mut().find(|(k, _)| k == key) { Some((_, kept)) => *kept = j.clone(), None => live.push((key.to_string(), j.clone())) }
         }
         let id = key.trim_start_matches("job:");
-        if needs_care(j, now) { self.store.put(&format!("live:{id}"), String::new()).await? }
-        else { self.store.put_until(&format!("live:{id}"), String::new(), now + LIVE_AFTER_MS).await? }
+        let mut records = vec![(format!("live:{id}"), String::new(), (!needs_care(j, now)).then_some(now + LIVE_AFTER_MS))];
         if new {
-            self.store.put_until(&format!("recent:{:013}:{id}", j.at_ms), String::new(), j.at_ms + JOB_KEPT_MS).await?;
-            if j.run_id > 0 { self.store.put_until(&run_index(j, id), String::new(), j.at_ms + JOB_KEPT_MS).await? }
+            records.push((format!("recent:{:013}:{id}", j.at_ms), String::new(), Some(j.at_ms + JOB_KEPT_MS)));
+            if j.run_id > 0 { records.push((run_index(j, id), String::new(), Some(j.at_ms + JOB_KEPT_MS))) }
+        }
+        self.store.put_many(records).await?;
+        if new {
             // (Not put in it, the record goes: the next read makes it again from the index, this job among them.)
             if self.note_newest(j.at_ms, id).await.is_err() { self.store.delete(NEWEST).await? }
             // A repository's newest job of GitHub's, for the look for jobs GitHub never told of (two weeks of them).

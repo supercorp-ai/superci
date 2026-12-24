@@ -100,6 +100,14 @@ pub trait Store {
     async fn list(&self, prefix: &str) -> Result<Vec<(String, String)>>;
     /// The same, kept until `until_ms` (ms since the epoch) and then removed.
     async fn put_until(&self, key: &str, value: String, until_ms: u64) -> Result<()> { let _ = until_ms; self.put(key, value).await }
+    /// Several records written, each with its end (none: kept), in turn, or side by side where the store makes each
+    /// write a call of its own (see Modal's). One not written: an error, whichever of the others were.
+    async fn put_many(&self, records: Vec<(String, String, Option<u64>)>) -> Result<()> {
+        for (key, value, until) in records {
+            match until { Some(until) => self.put_until(&key, value, until).await?, None => self.put(&key, value).await? }
+        }
+        Ok(())
+    }
     /// `swap`, with an end (none: kept).
     async fn swap_until(&self, key: &str, was: Option<&str>, value: String, until_ms: Option<u64>) -> Result<bool> { let _ = until_ms; self.swap(key, was, value).await }
     /// The last `n` records under `prefix`, by key, the last last (keys that sort by time: the newest).
@@ -145,6 +153,7 @@ impl<T: Store + ?Sized> Store for &T {
     async fn delete(&self, key: &str) -> Result<()> { (**self).delete(key).await }
     async fn list(&self, prefix: &str) -> Result<Vec<(String, String)>> { (**self).list(prefix).await }
     async fn put_until(&self, key: &str, value: String, until_ms: u64) -> Result<()> { (**self).put_until(key, value, until_ms).await }
+    async fn put_many(&self, records: Vec<(String, String, Option<u64>)>) -> Result<()> { (**self).put_many(records).await }
     async fn swap_until(&self, key: &str, was: Option<&str>, value: String, until_ms: Option<u64>) -> Result<bool> { (**self).swap_until(key, was, value, until_ms).await }
     async fn list_last(&self, prefix: &str, n: usize) -> Result<Vec<(String, String)>> { (**self).list_last(prefix, n).await }
     async fn get_many(&self, keys: &[String]) -> Result<Vec<Option<String>>> { (**self).get_many(keys).await }
@@ -318,7 +327,7 @@ pub fn stand_in(url: &str) -> String {
 /// An outside address as the stand-in at `at` has it, or as it is when the stand-in has nothing for its host (the
 /// same in any build: what the CLI's live checks use offline, the stand-in given them rather than in the environment).
 pub fn stand_in_at(url: &str, at: &str) -> String {
-    match url.strip_prefix("https://").filter(|u| u.split('/').next().is_some_and(|h| h.ends_with(".amazonaws.com") || h.ends_with(".signin.aws.amazon.com") || h.ends_with(".blob.core.windows.net") || h == "api.github.com" || h.ends_with(".ghe.com") || h == "gitlab.com" || h == "api.cloudflare.com" || h == "dash.cloudflare.com" || h == "registry.cloudflare.com" || h == "ghcr.io" || h.ends_with(".workers.dev") || h.ends_with(".modal.run") || h == "app.daytona.io" || h.ends_with(".app.daytona.io") || h.ends_with(".e2b.app") || h == "api.freestyle.sh")) {
+    match url.strip_prefix("https://").filter(|u| u.split('/').next().is_some_and(|h| h.ends_with(".amazonaws.com") || h.ends_with(".signin.aws.amazon.com") || h.ends_with(".blob.core.windows.net") || h == "api.github.com" || h.ends_with(".ghe.com") || h == "gitlab.com" || h == "api.cloudflare.com" || h == "dash.cloudflare.com" || h == "registry.cloudflare.com" || h == "ghcr.io" || h.ends_with(".workers.dev") || h.ends_with(".modal.run") || h == "app.daytona.io" || h.ends_with(".app.daytona.io") || h.ends_with(".e2b.app") || h == "api.freestyle.sh" || h == "api.blaxel.ai" || h.ends_with(".bl.run"))) {
         Some(rest) => format!("{}/{rest}", at.trim_end_matches('/')),
         None => url.to_string(),
     }

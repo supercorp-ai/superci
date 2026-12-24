@@ -113,6 +113,21 @@ fn failing_each_step<T: std::fmt::Debug>(given: impl Fn(&Ending<Memory>), what: 
     unreachable!()
 }
 
+/// A computer taken out, or its caches cleared, with the store failing at each step in turn: said each time, and done
+/// once none fails.
+#[test]
+fn a_computer_taken_out_or_its_caches_cleared_says_each_failed_step() {
+    use superci_core::hosts::{clear, delete};
+    let host = serde_json::json!({ "id": "h1", "runner": "office", "machine": { "name": "mini", "os": "linux", "arch": "x64", "cpus": 8, "memory_mb": 32768, "version": "0.28.0" }, "key_hash": "hash", "by": "a person", "joined_ms": 1, "last_ms": 1 });
+    let joined = |s: &Ending<Memory>| {
+        block_on(s.put("host:h1", host.to_string())).unwrap();
+        block_on(s.put("hkey:hash", "h1".into())).unwrap();
+    };
+    // (Read; its key and its record, each with its end; the change noted.)
+    assert_eq!(failing_each_step(joined, |s| block_on(delete(s, 5, "h1", "a person")).map(|r| assert_eq!(r.status, 200))), 7);
+    assert_eq!(failing_each_step(joined, |s| block_on(clear(s, 5, "h1", "a person")).map(|r| assert_eq!(r.status, 200))), 5);
+}
+
 #[test]
 fn a_store_with_ends_says_each_failed_step_of_each_write_and_of_its_expiry() {
     let none = |_: &Ending<Memory>| {};
@@ -231,7 +246,7 @@ fn secrets_named_tokens_timed_and_artifacts_numbered_hold() {
 #[test]
 fn a_clouds_address_is_its_stand_ins_and_any_other_is_left() {
     let at = |url: &str| superci_core::io::stand_in_at(url, "http://127.0.0.1:9/");
-    for host in ["app.daytona.io/api/sandbox", "proxy.app.daytona.io/toolbox/sb-1/process/execute", "api.e2b.app/v2/sandboxes", "49983-i1.e2b.app/process.Process/Start", "api.freestyle.sh/v5/vms"] {
+    for host in ["app.daytona.io/api/sandbox", "proxy.app.daytona.io/toolbox/sb-1/process/execute", "api.e2b.app/v2/sandboxes", "49983-i1.e2b.app/process.Process/Start", "api.freestyle.sh/v5/vms", "api.blaxel.ai/v0/sandboxes", "sbx-a-1.us-pdx-1.bl.run/process"] {
         assert_eq!(at(&format!("https://{host}")), format!("http://127.0.0.1:9/{host}"));
     }
     for url in ["https://daytona.io/", "https://notapp.daytona.io/", "http://app.daytona.io/"] { assert_eq!(at(url), url) }

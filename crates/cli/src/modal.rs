@@ -796,6 +796,14 @@ mod tests {
         fixture(include_str!("../fixtures/modal/idle-week.py"), "ok idle week");
     }
 
+    /// A Modal control plane asks Modal for a record, or lists a kind, once: its one container remembers them, and says
+    /// what the Dict holds whatever is written meanwhile or fails; not while another could still write (see
+    /// fixtures/modal/plane-memory.py).
+    #[test]
+    fn a_modal_control_plane_remembers_what_it_read_and_wrote() {
+        fixture(include_str!("../fixtures/modal/plane-memory.py"), "ok plane memory");
+    }
+
     /// A Modal control plane's records with their ends, kept by plane.py as the control plane's `io::Ending` keeps them,
     /// each write with its end one question (see fixtures/modal/plane-ends.py). Checked with Python, if present.
     #[test]

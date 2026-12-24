@@ -4,17 +4,31 @@
   "name": "Blaxel",
   "type": "cloud",
   "website": "https://blaxel.ai",
-  "status": "coming",
-  "coming": {
-    "runners": "Blaxel sandboxes, one per job."
-  },
   "sources": {
     "pricing": {
       "url": "https://blaxel.ai/pricing",
-      "read_on": "2026-12-22",
-      "quote": "Up to $200 in free credits. Active CPU $0.0000115 / GB RAM · second, billed by allocated memory. Every agent runs in its own hardware-isolated microVM. Concurrency Tier 0 (Free) 10."
+      "read_on": "2026-12-23",
+      "quote": "Up to $200 in free credits … The runtime auto-suspends when idle: suspended time does not count towards active CPU. $0.0000115 / GB RAM · second … Tier 0 Free 10 Tier 1 $20 / month 50"
+    },
+    "tiers": {
+      "url": "https://app.blaxel.ai/account/quotas",
+      "read_on": "2026-12-23"
     }
   },
+  "plans": [
+    {
+      "id": "tier-0",
+      "name": "Tier 0",
+      "from": "2026-12-22",
+      "source": "tiers"
+    },
+    {
+      "id": "tier-1",
+      "name": "Tier 1",
+      "from": "2026-12-22",
+      "source": "tiers"
+    }
+  ],
   "prices": [
     {
       "meter": "memory_gb",
@@ -42,15 +56,31 @@
       "per": "account",
       "from": "2026-12-22",
       "source": "pricing",
-      "notes": "Up to $200; whether a card is asked for is not said on its pricing page."
+      "notes": "Up to $200. No card was asked for when signing up, 2026-12-23."
     }
   ],
   "limits": [
     {
       "concurrent_jobs": 10,
+      "largest_cpus": 2,
+      "largest_memory_gib": 4,
+      "where": {
+        "plan": "tier-0"
+      },
       "from": "2026-12-22",
-      "source": "pricing",
-      "notes": "Tier 0, free."
+      "source": "tiers",
+      "notes": "The most memory a sandbox may have is on its console's quotas page alone, read signed in."
+    },
+    {
+      "concurrent_jobs": 50,
+      "largest_cpus": 4,
+      "largest_memory_gib": 8,
+      "where": {
+        "plan": "tier-1"
+      },
+      "from": "2026-12-22",
+      "source": "tiers",
+      "notes": "The most memory a sandbox may have is on its console's quotas page alone, read signed in."
     }
   ]
 }

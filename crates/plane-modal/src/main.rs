@@ -56,6 +56,7 @@ impl Store for Bridge {
     async fn put_until(&self, key: &str, value: String, until_ms: u64) -> io::Result<()> {
         self.ask(json!({ "op": "put", "key": key, "value": value, "until": until_ms })).map(|_| ())
     }
+    async fn put_many(&self, records: Vec<(String, String, Option<u64>)>) -> io::Result<()> { self.ask(json!({ "op": "put_many", "records": records })).map(|_| ()) }
     async fn put_if_absent(&self, key: &str, value: String) -> io::Result<bool> {
         Ok(self.ask(json!({ "op": "put_if_absent", "key": key, "value": value }))?["created"] == true)
     }

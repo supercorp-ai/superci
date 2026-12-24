@@ -1,4 +1,4 @@
-//! Jobs in sandbox providers' machines (Daytona, E2B, Freestyle, Tensorlake): one machine per job, made over the
+//! Jobs in sandbox providers' machines (Daytona, E2B, Freestyle, Blaxel, Tensorlake): one machine per job, made over the
 //! provider's HTTP API with a time it ends by whatever happens, GitHub's runner started in it, and the machine deleted
 //! when the job is over. Each provider's part is what it calls a machine and how a command runs there; the rest is one
 //! path. The key is the caller's to hold and give: nothing here keeps it, and no error says it.
@@ -8,7 +8,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Sandboxes { Daytona, E2b, Freestyle, Tensorlake }
+pub enum Sandboxes { Daytona, E2b, Freestyle, Blaxel, Tensorlake }
 
 /// The machine a job asks for, and what starts its runner there (`start_script`).
 #[derive(Clone, Debug)]
@@ -20,7 +20,7 @@ pub struct Machine { pub id: String, pub name: Option<String> }
 
 /// The ones reached with a key of theirs, kept in the control plane. (Tensorlake can trust the control plane's own
 /// signed tokens instead: not one of these.)
-pub const KEYED: [Sandboxes; 3] = [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle];
+pub const KEYED: [Sandboxes; 4] = [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle, Sandboxes::Blaxel];
 
 /// The templates E2B's machines start from, made once in the team's account (`e2b_templates`), as Daytona's below: one
 /// a size, as a template's size is its machines'. (E2B's resizable templates are a private beta, 2026-12-23: a team
@@ -28,12 +28,23 @@ pub const KEYED: [Sandboxes; 3] = [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes
 const E2B: &[(&str, u32, u32, u32)] = &[("superci-runner-2cpu", 2, 4, 10), ("superci-runner-4cpu", 4, 8, 10), ("superci-runner-8cpu", 8, 8, 10)];
 /// How long a machine may take to run before it is given up (seconds, asked once each).
 const STARTS_WITHIN: u32 = 60;
-/// Daytona's own Linux VMs (their size is the snapshot's), least first: CPUs, GiB of memory, GiB of disk. Its containers
-/// are of the same sizes at the same price, named without `vm-`: what an account without its VMs has (a new one,
-/// 2026-12-23).
-const DAYTONA: &[(&str, u32, u32, u32)] = &[("daytona-vm-medium", 2, 4, 8), ("daytona-vm-large", 4, 8, 10)];
-/// Freestyle's own Ubuntu 24.04 machines, as Daytona's.
+/// The sizes Daytona's machines are asked in: CPUs, GiB of memory, GiB of disk (4, 8 and 10 the most an account has one of
+/// unless Daytona raised it, 2026-12-24). Each is a container of `UBUNTU`: its own machines are Debian.
+const DAYTONA: &[(&str, u32, u32, u32)] = &[("", 2, 4, 8), ("", 4, 8, 10)];
+/// What is put on Ubuntu 24.04 where a provider makes the machine's image for us: what the runner's start needs, Docker,
+/// and what jobs expect to find.
+const PACKAGES: &str = "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl sudo git jq xz-utils zstd zip unzip wget build-essential pkg-config iptables docker.io docker-buildx docker-compose-v2";
+/// GitHub's runner put in that image too, in its user's home, with what it needs and its version beside it (root's file,
+/// which no job changes): a machine whose image has the newest starts it at once, where fetching it and installing what
+/// it needs took some 20 seconds of each job's start (E2B, 2026-12-24).
+const RUNNER: &str = r#"useradd -m -s /bin/bash runner && v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p') && arch=$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64) && curl -fsSL -o /tmp/runner.tgz "https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-$arch-$v.tar.gz" && tar -xzf /tmp/runner.tgz -C /home/runner && rm /tmp/runner.tgz && /home/runner/bin/installdependencies.sh && chown -R runner:runner /home/runner && echo "$v" > /opt/superci-runner"#;
+/// Freestyle's own Ubuntu 24.04 machines, least first: their size is the snapshot's.
 const FREESTYLE: &[(&str, u32, u32, u32)] = &[("freestyle/ubuntu-sm", 2, 4, 16), ("freestyle/ubuntu", 4, 8, 32), ("freestyle/ubuntu-lg", 8, 16, 64), ("freestyle/ubuntu-xl", 16, 32, 128), ("freestyle/ubuntu-2xl", 32, 64, 128)];
+
+/// Blaxel's machines: a CPU for each 2 GB of memory, and a disk of their own beside it (10 GB, the most its free tier
+/// gives one: what is not on it is written to memory). All of them its own image for GitHub's runner: Ubuntu 24.04, its
+/// Docker started and on that disk.
+const BLAXEL: &[(&str, u32, u32, u32)] = &[("blaxel/github-runner:latest", 2, 4, 10), ("blaxel/github-runner:latest", 4, 8, 10)];
 
 /// Daytona's API, unless its key came with another address: Daytona shows one with each key.
 pub const DAYTONA_API: &str = "https://app.daytona.io/api";
@@ -43,12 +54,13 @@ pub const DAYTONA_API: &str = "https://app.daytona.io/api";
 fn parts(kept: &str) -> (&str, &str) { kept.split_once(' ').unwrap_or((kept, DAYTONA_API)) }
 
 /// The least of a provider's own machines that is what a job asks for.
-fn least(of: &[(&'static str, u32, u32, u32)], a: &Ask) -> Result<&'static str> {
-    of.iter().find(|(_, cpu, ram, disk)| *cpu >= a.cpu && *ram >= a.ram_gb && *disk >= a.disk_gb).map(|m| m.0)
+fn least(of: &[(&'static str, u32, u32, u32)], a: &Ask) -> Result<(&'static str, Size)> {
+    of.iter().find(|(_, cpu, ram, disk)| *cpu >= a.cpu && *ram >= a.ram_gb && *disk >= a.disk_gb)
+        .map(|(of, cpu, ram, disk)| (*of, Size { cpu: *cpu, ram_gb: *ram, disk_gb: *disk, gpu: None }))
         .ok_or_else(|| format!("no machine of {} CPU, {} GB memory and {} GB disk", a.cpu, a.ram_gb, a.disk_gb))
 }
 
-/// What a machine runs for a job: GitHub's runner fetched (its newest release) and started with the job's
+/// What a machine runs for a job: GitHub's runner (its newest release: fetched, unless its image has it) started with the job's
 /// configuration, as a user with sudo. It is written to a file only its user reads, which it deletes as it starts.
 /// A failing runner says why and fails its job before any step; a queue with rules' asks first whether the job it was
 /// given may run there (as on every other machine: see `aws::check_hook`). GitLab's jobs run in none.
@@ -68,8 +80,10 @@ pub fn start_script(of: Sandboxes, work: &Work, size: Size) -> Result<String> {
         Some(h) => (format!("echo {h} | base64 -d | $sudo tee /opt/superci-hook.sh >/dev/null\n$sudo chmod 755 /opt/superci-hook.sh\n"), "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/superci-hook.sh "),
         None => (String::new(), ""),
     };
-    // (Daytona's machines come without Docker, and nothing there would start its daemon.)
-    let docker = if of == Sandboxes::Daytona { DOCKER } else { "" };
+    // (Nothing on Daytona's machines starts Docker's daemon.)
+    // (Blaxel's: the runner and its work on the disk, as all else there is written to memory; and a name for the
+    // machine, which has none.)
+    let first = match of { Sandboxes::Daytona => DOCKER, Sandboxes::Blaxel => "$sudo mkdir -p /runner/home && $sudo mount --bind /runner/home /home/runner\n$sudo hostname superci && echo '127.0.1.1 superci' | $sudo tee -a /etc/hosts >/dev/null\n", _ => "" };
     let info = b64(&format!("root=/home/runner\nmachine='{}, {} CPU, {} GB'\n{}", of.name(), size.cpu, size.ram_gb, crate::github::SETUP_INFO));
     Ok(format!(r#"#!/bin/bash
 rm -f "$0"
@@ -79,12 +93,15 @@ command -v sudo >/dev/null && command -v curl >/dev/null || {{ $sudo apt-get upd
 [ ! -c /dev/kvm ] || $sudo chmod 666 /dev/kvm || :
 id runner >/dev/null 2>&1 || $sudo useradd -m -s /bin/bash runner
 echo 'runner ALL=(ALL) NOPASSWD:ALL' | $sudo tee /etc/sudoers.d/superci-runner >/dev/null
-{docker}! getent group docker >/dev/null || $sudo usermod -aG docker runner
+{first}! getent group docker >/dev/null || $sudo usermod -aG docker runner
 v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p')
+has=$(cat /opt/superci-runner 2>/dev/null || :)
+[ -n "$has" ] && [ "$has" = "${{v:-$has}}" ] || {{
 arch=$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64)
 curl -fsSL "https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-$arch-$v.tar.gz" | $sudo tar -xz -C /home/runner
 $sudo chown -R runner:runner /home/runner
-$sudo /home/runner/bin/installdependencies.sh >/dev/null 2>&1
+[ -n "$has" ] || $sudo /home/runner/bin/installdependencies.sh >/dev/null 2>&1
+}}
 {write}echo {info} | base64 -d | sudo -n -u runner bash || :
 on=
 read -r quota period 2>/dev/null </sys/fs/cgroup/cpu.max || quota=max
@@ -93,9 +110,8 @@ exec $on sudo -n -H -u runner env LANG=C.UTF-8 {with}/home/runner/run.sh --jitco
 "#, jit = quoted(jit)))
 }
 
-/// Docker installed and its daemon started, where a machine has none.
-const DOCKER: &str = r#"command -v dockerd >/dev/null || curl -fsSL https://get.docker.com | $sudo sh >/dev/null 2>&1 || :
-! command -v dockerd >/dev/null || $sudo docker info >/dev/null 2>&1 || {
+/// Docker's daemon started, where nothing on a machine does it.
+const DOCKER: &str = r#"$sudo docker info >/dev/null 2>&1 || {
 $sudo sh -c 'setsid nohup dockerd >/var/log/dockerd.log 2>&1 </dev/null &'
 for i in 1 2 3 4 5 6 7 8 9 10; do $sudo docker info >/dev/null 2>&1 && break; sleep 1; done
 }
@@ -145,25 +161,31 @@ impl Sandboxes {
             Sandboxes::Daytona => (4, 8, 10, 8),
             Sandboxes::E2b => (8, 8, 10, 10),
             Sandboxes::Freestyle => (32, 64, 128, 16),
+            Sandboxes::Blaxel => (4, 8, 10, 10),
             Sandboxes::Tensorlake => (8, 16, 10, 10),
         };
         Capacity { max_cpu, max_ram_gb, max_disk_gb, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: false, folders: vec![], xcodes: vec![],
             std_cpu: 2, std_ram_gb: 4, std_disk_gb, ram_per_cpu: 2, min_ram_per_cpu: 0, gpus: vec![], scratch: false, nested_virt: false }
     }
 
-    /// What it runs on `plan` (none said: its first): Freestyle's machines grow with its plan.
+    /// What it runs on `plan` (none said: its first): Freestyle's and Blaxel's machines grow with it.
     pub fn capacity_on(self, plan: Option<&str>) -> Capacity {
         let mut c = self.capacity();
         if self == Sandboxes::Freestyle && plan != Some("pro") {
             (c.max_cpu, c.max_ram_gb, c.max_disk_gb) = if plan == Some("hobby") { (8, 16, 64) } else { (4, 8, 32) };
         }
+        if self == Sandboxes::Blaxel && plan != Some("tier-1") { (c.max_cpu, c.max_ram_gb) = (2, 4) }
         c
+    }
+
+    /// Its machines of set sizes, least first; none: of any size.
+    fn machines_of(self) -> &'static [(&'static str, u32, u32, u32)] {
+        match self { Sandboxes::Daytona => DAYTONA, Sandboxes::E2b => E2B, Sandboxes::Freestyle => FREESTYLE, Sandboxes::Blaxel => BLAXEL, Sandboxes::Tensorlake => &[] }
     }
 
     /// The machine it starts for a job of `size`: of a provider with machines of set sizes, the least that has it.
     pub fn sized(self, size: Size) -> Size {
-        let of = match self { Sandboxes::Daytona => DAYTONA, Sandboxes::E2b => E2B, Sandboxes::Freestyle => FREESTYLE, Sandboxes::Tensorlake => &[] };
-        of.iter().find(|(_, cpu, ram, disk)| *cpu >= size.cpu && *ram >= size.ram_gb && *disk >= size.disk_gb).map_or(size, |(_, cpu, ram, disk)| Size { cpu: *cpu, ram_gb: *ram, disk_gb: *disk, gpu: None })
+        self.machines_of().iter().find(|(_, cpu, ram, disk)| *cpu >= size.cpu && *ram >= size.ram_gb && *disk >= size.disk_gb).map_or(size, |(_, cpu, ram, disk)| Size { cpu: *cpu, ram_gb: *ram, disk_gb: *disk, gpu: None })
     }
 
     /// The longest it lets a machine live, in minutes, on `plan` (none said: its first): E2B an hour, a day on Pro.
@@ -172,9 +194,9 @@ impl Sandboxes {
     /// How many jobs run there at once unless set otherwise: what its first plan runs (Daytona's 10 vCPU: 5 machines).
     pub fn at_once(self) -> u32 { if self == Sandboxes::Daytona { 5 } else { 10 } }
 
-    pub fn word(self) -> &'static str { match self { Sandboxes::Daytona => "daytona", Sandboxes::E2b => "e2b", Sandboxes::Freestyle => "freestyle", Sandboxes::Tensorlake => "tensorlake" } }
+    pub fn word(self) -> &'static str { match self { Sandboxes::Daytona => "daytona", Sandboxes::E2b => "e2b", Sandboxes::Freestyle => "freestyle", Sandboxes::Blaxel => "blaxel", Sandboxes::Tensorlake => "tensorlake" } }
 
-    pub fn name(self) -> &'static str { match self { Sandboxes::Daytona => "Daytona", Sandboxes::E2b => "E2B", Sandboxes::Freestyle => "Freestyle", Sandboxes::Tensorlake => "Tensorlake" } }
+    pub fn name(self) -> &'static str { match self { Sandboxes::Daytona => "Daytona", Sandboxes::E2b => "E2B", Sandboxes::Freestyle => "Freestyle", Sandboxes::Blaxel => "Blaxel", Sandboxes::Tensorlake => "Tensorlake" } }
 
     /// Where its machines are: all of them, or one.
     fn at(self, key: &str, id: Option<&str>) -> String {
@@ -182,6 +204,7 @@ impl Sandboxes {
             Sandboxes::Daytona => format!("{}/sandbox", parts(key).1),
             Sandboxes::E2b => "https://api.e2b.app/sandboxes".into(),
             Sandboxes::Freestyle => "https://api.freestyle.sh/v5/vms".into(),
+            Sandboxes::Blaxel => "https://api.blaxel.ai/v0/sandboxes".into(),
             Sandboxes::Tensorlake => "https://api.tensorlake.ai/sandboxes".into(),
         };
         match id { Some(i) => format!("{all}/{i}"), None => all }
@@ -190,6 +213,8 @@ impl Sandboxes {
     fn request(self, method: &str, url: &str, key: &str, body: Option<Value>) -> Request {
         let (r, key) = (Request::new(method, url), parts(key).0);
         let r = if self == Sandboxes::E2b { r.with_header("x-api-key", key) } else { r.with_header("authorization", &format!("Bearer {key}")) };
+        // (The version its answers are read as: a later one lists in pages.)
+        let r = if self == Sandboxes::Blaxel { r.with_header("blaxel-version", "2026-04-16") } else { r };
         match body { Some(b) => r.with_header("content-type", "application/json").with_body(b.to_string()), None => r }
     }
 
@@ -213,36 +238,48 @@ impl Sandboxes {
     /// The machine a job asks for, as the provider is asked for it: where, and with what.
     fn made(self, key: &str, a: &Ask) -> Result<(String, Value)> {
         let seconds = a.minutes * 60;
+        // (Of the machines it has; Tensorlake's are of any size.)
+        let (of, size) = match self.machines_of() { [] => ("", Size { cpu: a.cpu, ram_gb: a.ram_gb, disk_gb: a.disk_gb, gpu: None }), of => least(of, a)? };
         Ok(match self {
-            // (Never stopped for being idle, as a job is quiet to Daytona; deleted when stopped, and by its time.)
-            Sandboxes::Daytona => (self.at(key, None), json!({ "name": a.name, "snapshot": least(DAYTONA, a)?, "labels": { "superci": a.name }, "autoStopInterval": 0, "autoDeleteInterval": 0, "ttlMinutes": a.minutes })),
-            Sandboxes::E2b => ("https://api.e2b.app/v2/sandboxes".into(), json!({ "templateID": least(E2B, a)?, "timeout": seconds, "metadata": { "superci": a.name } })),
+            // (Its image is made as the machine starts, and kept a day there: about 25 s for the first job, a second or two
+            // for the next. Never stopped for being idle, as a job is quiet to Daytona; deleted when stopped, and by its
+            // time.)
+            Sandboxes::Daytona => (self.at(key, None), json!({ "name": a.name, "buildInfo": { "dockerfileContent": format!("FROM ubuntu:24.04\nRUN {PACKAGES} && {RUNNER} && rm -rf /var/lib/apt/lists/*\n") }, "cpu": size.cpu, "memory": size.ram_gb, "disk": size.disk_gb,
+                "labels": { "superci": a.name }, "autoStopInterval": 0, "autoDeleteInterval": 0, "ttlMinutes": a.minutes })),
+            Sandboxes::E2b => ("https://api.e2b.app/v2/sandboxes".into(), json!({ "templateID": of, "timeout": seconds, "metadata": { "superci": a.name } })),
             // (A machine there reaches nothing it is not allowed to: here the internet, as a job's elsewhere.)
-            Sandboxes::Freestyle => (self.at(key, None), json!({ "displayName": a.name, "snapshotId": least(FREESTYLE, a)?, "metadata": { "superci": a.name }, "ttlSeconds": seconds, "idleTimeoutSeconds": -1, "autoDeleteSeconds": 0,
+            Sandboxes::Freestyle => (self.at(key, None), json!({ "displayName": a.name, "snapshotId": of, "metadata": { "superci": a.name }, "ttlSeconds": seconds, "idleTimeoutSeconds": -1, "autoDeleteSeconds": 0,
                 "firewall": { "rules": [{ "action": "allow", "source": {}, "destination": { "public": true } }] } })),
+            // (Its kernel has iptables only when asked: Docker's networks need them. No less than five minutes, its least.)
+            Sandboxes::Blaxel => (self.at(key, None), json!({ "metadata": { "name": a.name, "labels": { "superci": a.name } }, "spec": {
+                "runtime": { "image": of, "memory": size.ram_gb * 1024, "ttl": format!("{}m", a.minutes.max(5)), "extraArgs": { "iptables": "enabled" } },
+                "volumes": [{ "name": "work", "mountPath": "/runner", "type": "ephemeral", "sizeMb": size.disk_gb * 1024 }] } })),
             // (Without a name it ends at its time; one with a name would be kept, asleep. The time counts from the
             // last call to it, which is the one that starts the runner.)
-            Sandboxes::Tensorlake => (self.at(key, None), json!({ "image": "tensorlake/ubuntu-systemd:24.04", "resources": { "cpus": a.cpu, "memory_mb": a.ram_gb * 1024, "disk_mb": a.disk_gb * 1024 }, "timeout_secs": seconds })),
+            Sandboxes::Tensorlake => (self.at(key, None), json!({ "image": "tensorlake/ubuntu-systemd:24.04", "resources": { "cpus": size.cpu, "memory_mb": size.ram_gb * 1024, "disk_mb": size.disk_gb * 1024 }, "timeout_secs": seconds })),
         })
     }
 
     /// Its id in an answer about it.
     fn id(self, v: &Value) -> Result<String> {
-        id_of(&v[match self { Sandboxes::E2b => "sandboxID", Sandboxes::Tensorlake => "sandbox_id", _ => "id" }]).map_err(|e| format!("{}: {e}", self.name()))
+        // (Blaxel's is its name.)
+        let v = if self == Sandboxes::Blaxel { &v["metadata"] } else { v };
+        id_of(&v[match self { Sandboxes::Blaxel => "name", Sandboxes::E2b => "sandboxID", Sandboxes::Tensorlake => "sandbox_id", _ => "id" }]).map_err(|e| format!("{}: {e}", self.name()))
     }
 
     /// Whether it runs, by an answer about it: yes, not yet, or never (it failed).
     fn runs(self, v: &Value) -> Result<bool> {
-        let state = v["state"].as_str().or_else(|| v["status"].as_str()).unwrap_or("running");
+        // (Blaxel's `state` is whether it is paused.)
+        let state = v["state"].as_str().filter(|_| self != Sandboxes::Blaxel).or_else(|| v["status"].as_str()).unwrap_or("running");
         match state {
-            "started" | "running" => Ok(true),
-            "error" | "build_failed" | "destroyed" | "destroying" | "terminated" | "failed" | "stopped" => Err(format!("{}: the machine did not start ({state}{})", self.name(), v["errorReason"].as_str().map(|r| format!(": {r}")).unwrap_or_default())),
+            "started" | "running" | "DEPLOYED" => Ok(true),
+            "FAILED" | "DELETING" | "TERMINATED" | "error" | "build_failed" | "destroyed" | "destroying" | "terminated" | "failed" | "stopped" => Err(format!("{}: the machine did not start ({state}{})", self.name(), v["errorReason"].as_str().map(|r| format!(": {r}")).unwrap_or_default())),
             _ => Ok(false),
         }
     }
 
-    /// Runs `command` in a machine; over when the command is.
-    async fn run(self, http: &dyn Http, key: &str, made: &Value, id: &str, command: &str) -> Result<()> {
+    /// Runs `command` in a machine that may live `seconds`; over when the command is.
+    async fn run(self, http: &dyn Http, key: &str, made: &Value, id: &str, command: &str, seconds: u32) -> Result<()> {
         let failed = |code: i64, said: &str| Err(format!("{}: the runner did not start (exit {code}) {}", self.name(), said.chars().take(300).collect::<String>().trim()));
         match self {
             Sandboxes::Daytona => {
@@ -256,6 +293,16 @@ impl Sandboxes {
             Sandboxes::Freestyle => {
                 let v = self.ask(http, "POST", &format!("{}/exec-await", self.at(key, Some(id))), key, Some(json!({ "command": command, "timeoutMs": 60_000 }))).await?;
                 match v["statusCode"].as_i64().unwrap_or(0) { 0 => Ok(()), c => failed(c, v["stderr"].as_str().unwrap_or_default()) }
+            }
+            Sandboxes::Blaxel => {
+                // (Asked of the machine itself, with the account's key: only where Blaxel's machines are.)
+                let base = made["metadata"]["url"].as_str().filter(|u| url::Url::parse(u).is_ok_and(|u| u.scheme() == "https" && u.host_str().is_some_and(|h| h.ends_with(".bl.run")))).ok_or("Blaxel: its answer does not say where to start the runner")?;
+                let at = format!("{}/process", base.trim_end_matches('/'));
+                // (A machine no one is connected to is paused within seconds, its job with it, but for a command that
+                // keeps it awake: one that waits as long as the machine may live.)
+                self.ask(http, "POST", &at, key, Some(json!({ "command": format!("sleep {seconds}"), "keepAlive": true, "timeout": seconds }))).await?;
+                let v = self.ask(http, "POST", &at, key, Some(json!({ "command": format!("bash -c {}", quoted(command)), "waitForCompletion": true, "timeout": 60 }))).await?;
+                match v["exitCode"].as_i64().unwrap_or(0) { 0 => Ok(()), c => failed(c, v["stderr"].as_str().unwrap_or_default()) }
             }
             // (Tensorlake answers once the command has begun; it is not waited for.)
             Sandboxes::Tensorlake => {
@@ -277,14 +324,7 @@ impl Sandboxes {
     /// Starts a job's machine and its runner; its id. A machine whose runner could not be started is deleted.
     pub async fn start(self, http: &dyn Http, key: &str, a: &Ask, timer: &dyn Timer) -> Result<String> {
         let (url, body) = self.made(key, a).map_err(|e| format!("{}: {e}", self.name()))?;
-        let mut made = match self.ask(http, "POST", &url, key, Some(body.clone())).await {
-            Err(e) if self == Sandboxes::Daytona && e.contains("is not available in region") => {
-                let mut body = body;
-                body["snapshot"] = body["snapshot"].as_str().unwrap_or_default().replace("-vm-", "-").into();
-                self.ask(http, "POST", &url, key, Some(body)).await
-            }
-            asked => asked,
-        }?;
+        let mut made = self.ask(http, "POST", &url, key, Some(body)).await?;
         let id = self.id(&made)?;
         let started = async {
             let mut asked = 0;
@@ -294,7 +334,7 @@ impl Sandboxes {
                 timer.pause(1000).await;
                 made = self.ask(http, "GET", &self.at(key, Some(&id)), key, None).await?;
             }
-            self.run(http, key, &made, &id, &detached(&a.script)).await
+            self.run(http, key, &made, &id, &detached(&a.script), a.minutes * 60).await
         }.await;
         match started {
             Ok(()) => Ok(id),
@@ -327,15 +367,17 @@ impl Sandboxes {
             let url = match self { Sandboxes::E2b => at("https://api.e2b.app/v2/sandboxes", "limit=100"), _ => at(&self.at(key, None), "limit=100") };
             let a = self.call(http, self.request("GET", &url, key, None), key).await?;
             let v: Value = serde_json::from_slice(&a.body).map_err(|e| format!("{}: {e}", self.name()))?;
-            let rows = match self { Sandboxes::Daytona => &v["items"], Sandboxes::E2b => &v, Sandboxes::Freestyle => &v["vms"], Sandboxes::Tensorlake => &v["sandboxes"] }.as_array().cloned().unwrap_or_default();
-            for r in &rows {
-                let name = match self { Sandboxes::Daytona => &r["labels"], _ => &r["metadata"] }["superci"].as_str().map(str::to_string);
+            let rows = match self { Sandboxes::Daytona => &v["items"], Sandboxes::E2b | Sandboxes::Blaxel => &v, Sandboxes::Freestyle => &v["vms"], Sandboxes::Tensorlake => &v["sandboxes"] }.as_array().cloned().unwrap_or_default();
+            // (One Blaxel is deleting is listed for a while yet.)
+            for r in rows.iter().filter(|r| self != Sandboxes::Blaxel || r["status"] != "DELETING") {
+                let name = match self { Sandboxes::Daytona => &r["labels"], Sandboxes::Blaxel => &r["metadata"]["labels"], _ => &r["metadata"] }["superci"].as_str().map(str::to_string);
                 if name.is_some() || self == Sandboxes::Tensorlake { found.push(Machine { id: self.id(r)?, name }) }
             }
             next = match self {
                 Sandboxes::Daytona => v["nextCursor"].as_str().map(str::to_string),
                 Sandboxes::E2b => a.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("x-next-token")).map(|(_, t)| t.clone()),
                 Sandboxes::Freestyle => (rows.len() == 100).then(|| (next.as_ref().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0) + 100).to_string()),
+                Sandboxes::Blaxel => None,
                 Sandboxes::Tensorlake => v["next_cursor"].as_str().or_else(|| v["cursor"].as_str()).map(str::to_string),
             }.filter(|n| !n.is_empty());
             if next.is_none() { break }
@@ -374,12 +416,11 @@ fn ended(body: &[u8]) -> Result<(i64, String)> {
 /// with (`e2b_template_ready`).
 pub async fn e2b_templates(http: &dyn Http, key: &str) -> Result<Vec<(String, String)>> {
     let e2b = Sandboxes::E2b;
-    let install = "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl sudo git jq xz-utils zstd zip unzip wget build-essential pkg-config docker.io docker-buildx";
     let mut made = vec![];
     for (name, cpu, ram_gb, _) in E2B {
         let v = e2b.ask(http, "POST", "https://api.e2b.app/v3/templates", key, Some(json!({ "name": name, "cpuCount": cpu, "memoryMB": ram_gb * 1024 }))).await?;
         let (template, build) = (id_of(&v["templateID"])?, id_of(&v["buildID"])?);
-        let r = e2b.request("POST", &format!("https://api.e2b.app/v2/templates/{template}/builds/{build}"), key, Some(json!({ "fromImage": "ubuntu:24.04", "steps": [{ "type": "RUN", "args": [install, "root"] }] })));
+        let r = e2b.request("POST", &format!("https://api.e2b.app/v2/templates/{template}/builds/{build}"), key, Some(json!({ "fromImage": "ubuntu:24.04", "steps": [{ "type": "RUN", "args": [format!("{PACKAGES} && {RUNNER}"), "root"] }] })));
         e2b.call(http, r, key).await?;
         made.push((template, build));
     }
@@ -427,7 +468,7 @@ mod tests {
 
     #[test]
     fn each_provider_is_known_by_its_word() {
-        for (s, word, name, secret) in [(Sandboxes::Daytona, "daytona", "Daytona", "SANDBOX_KEY_DAYTONA"), (Sandboxes::E2b, "e2b", "E2B", "SANDBOX_KEY_E2B"), (Sandboxes::Freestyle, "freestyle", "Freestyle", "SANDBOX_KEY_FREESTYLE")] {
+        for (s, word, name, secret) in [(Sandboxes::Daytona, "daytona", "Daytona", "SANDBOX_KEY_DAYTONA"), (Sandboxes::E2b, "e2b", "E2B", "SANDBOX_KEY_E2B"), (Sandboxes::Freestyle, "freestyle", "Freestyle", "SANDBOX_KEY_FREESTYLE"), (Sandboxes::Blaxel, "blaxel", "Blaxel", "SANDBOX_KEY_BLAXEL")] {
             assert_eq!((Sandboxes::of(word), s.word(), s.name(), s.secret().as_str()), (Some(s), word, name, secret));
         }
         // (Tensorlake's takes no key here, so no job goes there yet.)
@@ -438,7 +479,7 @@ mod tests {
     #[test]
     fn what_a_provider_can_run_is_what_it_starts() {
         let size = |cpu, ram_gb, disk_gb| Size { cpu, ram_gb, disk_gb, gpu: None };
-        for s in [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle, Sandboxes::Tensorlake] {
+        for s in [Sandboxes::Daytona, Sandboxes::E2b, Sandboxes::Freestyle, Sandboxes::Blaxel, Sandboxes::Tensorlake] {
             let c = s.capacity();
             for spec in ["superci".to_string(), format!("superci/cpu={}", c.max_cpu), format!("superci/cpu=1/ram={}", c.max_ram_gb), format!("superci/disk={}", c.max_disk_gb)] {
                 let fit = c.fit(&crate::spec::Spec::parse(&spec, "superci").unwrap().unwrap()).unwrap();
@@ -449,9 +490,10 @@ mod tests {
         }
         assert_eq!((Sandboxes::Daytona.sized(size(3, 4, 8)), Sandboxes::Freestyle.sized(size(2, 8, 16)), Sandboxes::E2b.sized(size(3, 4, 8))), (size(4, 8, 10), size(4, 8, 32), size(4, 8, 10)));
         assert_eq!((Sandboxes::E2b.longest_minutes(None), Sandboxes::E2b.longest_minutes(Some("pro")), Sandboxes::Daytona.longest_minutes(None)), (60, 1440, 1440));
-        assert_eq!(KEYED.map(Sandboxes::at_once), [5, 10, 10]);
+        assert_eq!(KEYED.map(Sandboxes::at_once), [5, 10, 10, 10]);
         let most = |s: Sandboxes, plan| { let c = s.capacity_on(plan); (c.max_cpu, c.max_ram_gb, c.max_disk_gb) };
         assert_eq!([None, Some("free"), Some("hobby"), Some("pro")].map(|p| most(Sandboxes::Freestyle, p)), [(4, 8, 32), (4, 8, 32), (8, 16, 64), (32, 64, 128)]);
+        assert_eq!([None, Some("tier-0"), Some("tier-1")].map(|p| most(Sandboxes::Blaxel, p)), [(2, 4, 10), (2, 4, 10), (4, 8, 10)]);
         assert_eq!((most(Sandboxes::E2b, None), most(Sandboxes::Daytona, Some("pro"))), ((8, 8, 10), (4, 8, 10)));
     }
 
@@ -479,37 +521,70 @@ mod tests {
         let p = provider(vec![]);
         assert_eq!(run(Sandboxes::E2b.start_work(&p, "k", "n", 10, size, &Work::GitHub { jit: "j".into(), check: Some("http://x".into()) }, &AtOnce)), Err("invalid check address".into()));
         assert!(p.asked().is_empty());
-        // Daytona's: Docker too, before the runner's user is put in its group.
+        // Daytona's: Docker's daemon started, before the runner's user is put in its group.
         let daytona = start_script(Sandboxes::Daytona, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
-        assert!(daytona.find("get.docker.com").unwrap() < daytona.find("usermod -aG docker").unwrap());
-        for text in [job.clone(), daytona, fails, asks, detached(&job)] { assert!(std::process::Command::new("bash").args(["-n", "-c", &text]).status().unwrap().success()) }
+        assert!(daytona.find("nohup dockerd").unwrap() < daytona.find("usermod -aG docker").unwrap());
+        // Blaxel's: the runner's folder on its disk before anything is put there; its image has Docker.
+        let blaxel = start_script(Sandboxes::Blaxel, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
+        assert!(blaxel.find("mount --bind /runner/home /home/runner").unwrap() < blaxel.find("run.sh").unwrap() && blaxel.contains("$sudo hostname superci && ") && !blaxel.contains("dockerd"));
+        for text in [job.clone(), daytona, blaxel, fails, asks, detached(&job)] { assert!(std::process::Command::new("bash").args(["-n", "-c", &text]).status().unwrap().success()) }
         let sent = detached("echo hello");
         assert!(sent.contains("ZWNobyBoZWxsbw==") && sent.contains("setsid nohup"));
     }
 
+    /// A machine fetches GitHub's runner only when its image has none, or an older one than GitHub's newest (then without
+    /// installing what it needs again); GitHub not saying which is newest, the image's is used.
     #[test]
-    fn daytona_starts_the_least_vm_that_fits_once_it_runs() {
-        let p = provider(vec![ok(json!({ "id": "sb-1", "state": "starting", "toolboxProxyUrl": "https://proxy.eu.daytona.io/toolbox/" })), ok(json!({ "id": "sb-1", "state": "started", "toolboxProxyUrl": "https://proxy.eu.daytona.io/toolbox/" })), ok(json!({ "exitCode": 0, "result": "" }))]);
+    #[cfg(unix)]
+    fn a_machine_whose_image_has_the_newest_runner_fetches_none() {
+        let size = Size { cpu: 2, ram_gb: 4, disk_gb: 8, gpu: None };
+        let script = start_script(Sandboxes::E2b, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
+        let part = &script[script.find("v=$(curl").unwrap()..script.find("echo cm9vd").unwrap()];
+        let did = |newest: &str, has: Option<&str>| {
+            let dir = std::env::temp_dir().join(format!("superci-runner-ready-{}-{newest}-{}", std::process::id(), has.unwrap_or("none")));
+            std::fs::create_dir_all(&dir).unwrap();
+            let at = dir.join("superci-runner");
+            if let Some(v) = has { std::fs::write(&at, format!("{v}\n")).unwrap() }
+            // (What it calls, saying so in place of doing it.)
+            let log = dir.join("log");
+            std::fs::write(&log, "").unwrap();
+            let calls = format!(r#"set -e; log={}; sudo=said; said() {{ case "$1" in *installdependencies.sh) echo installs >>"$log" ;; *) echo "$1" >>"$log" ;; esac; cat >/dev/null; }}
+curl() {{ case "$1" in -fsSI) [ -z "{newest}" ] || printf 'Location: https://github.com/actions/runner/releases/tag/v{newest}\r\n' ;; *) echo "fetch ${{2##*/}}" >>"$log" ;; esac; }}
+"#, quoted(log.to_str().unwrap()));
+            let ran = std::process::Command::new("bash").args(["-c", &format!("{calls}{}", part.replace("/opt/superci-runner", at.to_str().unwrap()))]).stdin(std::process::Stdio::null()).output().unwrap();
+            let said = std::fs::read_to_string(&log).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(ran.status.success(), "{said}{}", String::from_utf8_lossy(&ran.stderr));
+            // (Fetched and unpacked side by side: in either order.)
+            let mut did: Vec<String> = said.lines().map(|l| l.replace("-arm64-", "-x64-")).collect();
+            did.sort();
+            did
+        };
+        assert_eq!(did("2.340.0", Some("2.340.0")), Vec::<String>::new());
+        assert_eq!(did("", Some("2.340.0")), Vec::<String>::new());
+        assert_eq!(did("2.341.0", Some("2.340.0")), ["chown", "fetch actions-runner-linux-x64-2.341.0.tar.gz", "tar"]);
+        assert_eq!(did("2.341.0", None), ["chown", "fetch actions-runner-linux-x64-2.341.0.tar.gz", "installs", "tar"]);
+        // Both images are made with it, its version kept where the start looks for it.
+        assert!(RUNNER.ends_with(r#"echo "$v" > /opt/superci-runner"#) && script.contains("cat /opt/superci-runner "));
+        assert!(std::process::Command::new("bash").args(["-n", "-c", RUNNER]).status().unwrap().success());
+    }
+
+    #[test]
+    fn daytona_starts_the_least_ubuntu_that_fits_once_it_runs() {
+        let p = provider(vec![ok(json!({ "id": "sb-1", "state": "pending_build", "toolboxProxyUrl": "https://proxy.eu.daytona.io/toolbox/" })), ok(json!({ "id": "sb-1", "state": "started", "toolboxProxyUrl": "https://proxy.eu.daytona.io/toolbox/" })), ok(json!({ "exitCode": 0, "result": "" }))]);
         assert_eq!(start(Sandboxes::Daytona, &p, &ask()).unwrap(), "sb-1");
         assert_eq!(p.asked(), ["POST https://app.daytona.io/api/sandbox", "GET https://app.daytona.io/api/sandbox/sb-1", "POST https://proxy.eu.daytona.io/toolbox/sb-1/process/execute"]);
-        assert_eq!(p.body(0), json!({ "name": "superci-abc-1", "snapshot": "daytona-vm-medium", "labels": { "superci": "superci-abc-1" }, "autoStopInterval": 0, "autoDeleteInterval": 0, "ttlMinutes": 70 }));
+        let ubuntu = format!("FROM ubuntu:24.04\nRUN {PACKAGES} && {RUNNER} && rm -rf /var/lib/apt/lists/*\n");
+        assert_eq!(p.body(0), json!({ "name": "superci-abc-1", "buildInfo": { "dockerfileContent": ubuntu }, "cpu": 2, "memory": 4, "disk": 8, "labels": { "superci": "superci-abc-1" }, "autoStopInterval": 0, "autoDeleteInterval": 0, "ttlMinutes": 70 }));
         assert_eq!((p.header(0, "authorization").as_deref(), p.body(2)["timeout"].as_u64()), (Some("Bearer k-secret"), Some(60)));
         assert!(p.body(2)["command"].as_str().unwrap().starts_with("bash -c '"));
-        // An account without its VMs: its container of the same size, asked for otherwise the same; any other refusal is the answer.
-        let p = provider(vec![refused(400, r#"{"message":"Snapshot daytona-vm-large is not available in region us"}"#), ok(json!({ "id": "sb-3" })), ok(json!({}))]);
-        assert_eq!(start(Sandboxes::Daytona, &p, &Ask { cpu: 4, ..ask() }).unwrap(), "sb-3");
-        let (mut vm, container) = (p.body(0), p.body(1));
-        assert_eq!((vm["snapshot"].as_str(), container["snapshot"].as_str()), (Some("daytona-vm-large"), Some("daytona-large")));
-        vm["snapshot"] = container["snapshot"].clone();
-        assert_eq!(vm, container);
-        let p = provider(vec![refused(400, r#"{"message":"Snapshot daytona-vm-medium is not available in region us"}"#), refused(403, r#"{"message":"Total CPU limit exceeded"}"#)]);
-        assert_eq!((start(Sandboxes::Daytona, &p, &ask()), p.body(1)["snapshot"].as_str()), (Err("Daytona: 403 Total CPU limit exceeded".into()), Some("daytona-medium")));
+        // A refusal is the answer.
         let p = provider(vec![refused(403, r#"{"message":"Total CPU limit exceeded"}"#)]);
         assert_eq!((start(Sandboxes::Daytona, &p, &ask()), p.asked().len()), (Err("Daytona: 403 Total CPU limit exceeded".into()), 1));
         // More than its smallest: the next; more than its largest: refused before anything is asked.
         let p = provider(vec![ok(json!({ "id": "sb-2" })), ok(json!({}))]);
         assert_eq!(start(Sandboxes::Daytona, &p, &Ask { ram_gb: 8, ..ask() }).unwrap(), "sb-2");
-        assert_eq!((p.body(0)["snapshot"].as_str(), p.asked()[1].as_str()), (Some("daytona-vm-large"), "POST https://proxy.app.daytona.io/toolbox/sb-2/process/execute"));
+        assert_eq!((["cpu", "memory", "disk"].map(|k| p.body(0)[k].as_u64()), p.asked()[1].as_str()), ([Some(4), Some(8), Some(10)], "POST https://proxy.app.daytona.io/toolbox/sb-2/process/execute"));
         for a in [Ask { cpu: 8, ..ask() }, Ask { ram_gb: 16, ..ask() }, Ask { disk_gb: 40, ..ask() }] {
             let p = provider(vec![]);
             assert!(start(Sandboxes::Daytona, &p, &a).unwrap_err().starts_with("Daytona: no machine of ") && p.asked().is_empty());
@@ -552,6 +627,49 @@ mod tests {
         let p = provider(vec![ok(json!({ "id": "vm1" })), ok(json!({ "statusCode": 127, "stderr": "no setsid\n" })), ok(json!({}))]);
         assert_eq!(start(Sandboxes::Freestyle, &p, &ask()).unwrap_err(), "Freestyle: the runner did not start (exit 127) no setsid");
         assert_eq!(p.asked()[2], "DELETE https://api.freestyle.sh/v5/vms/vm1");
+    }
+
+    /// (Its answers as a real account gave them, 2026-12-23.)
+    #[test]
+    fn blaxel_starts_its_runner_image_and_keeps_it_awake() {
+        let made = |url: Value| ok(json!({ "metadata": { "name": "superci-abc-1", "labels": { "superci": "superci-abc-1" }, "url": url }, "status": "DEPLOYED", "state": "STANDBY" }));
+        let at = "https://sbx-superci-abc-1-uwdvpa.us-pdx-1.bl.run";
+        let p = provider(vec![made(json!(at)), ok(json!({ "status": "running" })), ok(json!({ "status": "completed", "exitCode": 0 }))]);
+        assert_eq!(start(Sandboxes::Blaxel, &p, &ask()).unwrap(), "superci-abc-1");
+        assert_eq!(p.asked(), ["POST https://api.blaxel.ai/v0/sandboxes".to_string(), format!("POST {at}/process"), format!("POST {at}/process")]);
+        assert_eq!(p.body(0), json!({ "metadata": { "name": "superci-abc-1", "labels": { "superci": "superci-abc-1" } }, "spec": {
+            "runtime": { "image": "blaxel/github-runner:latest", "memory": 4096, "ttl": "70m", "extraArgs": { "iptables": "enabled" } },
+            "volumes": [{ "name": "work", "mountPath": "/runner", "type": "ephemeral", "sizeMb": 10240 }] } }));
+        assert_eq!((p.header(0, "authorization").as_deref(), p.header(0, "blaxel-version").as_deref()), (Some("Bearer k-secret"), Some("2026-04-16")));
+        assert_eq!(p.body(1), json!({ "command": "sleep 4200", "keepAlive": true, "timeout": 4200 }));
+        assert!(p.body(2)["command"].as_str().unwrap().starts_with("bash -c '") && p.body(2)["waitForCompletion"] == true);
+        // Its least time is five minutes.
+        let p = provider(vec![refused(400, r#"{"message":"Ephemeral volume 'work' is too large"}"#)]);
+        assert_eq!(start(Sandboxes::Blaxel, &p, &Ask { minutes: 1, cpu: 4, ..ask() }).unwrap_err(), "Blaxel: 400 Ephemeral volume 'work' is too large");
+        assert_eq!((p.body(0)["spec"]["runtime"]["ttl"].as_str(), p.body(0)["spec"]["runtime"]["memory"].as_u64()), (Some("5m"), Some(8192)));
+        // More than its largest: refused before anything is asked.
+        let p = provider(vec![]);
+        assert!(start(Sandboxes::Blaxel, &p, &Ask { cpu: 8, ..ask() }).unwrap_err().starts_with("Blaxel: no machine of 8 CPU") && p.asked().is_empty());
+        // A machine said to be anywhere but at Blaxel's is not sent the key, and is deleted.
+        for url in [json!(null), json!("not an address"), json!("data:x"), json!("http://a.bl.run"), json!("https://a.bl.run.elsewhere.dev")] {
+            let p = provider(vec![made(url), ok(json!({}))]);
+            assert_eq!(start(Sandboxes::Blaxel, &p, &ask()).unwrap_err(), "Blaxel: its answer does not say where to start the runner");
+            assert_eq!(p.asked()[1..], ["DELETE https://api.blaxel.ai/v0/sandboxes/superci-abc-1"]);
+        }
+        // It could not be kept awake, its command failed, or it was never made: said.
+        let p = provider(vec![made(json!(at)), refused(500, r#"{"message":"busy"}"#), ok(json!({}))]);
+        assert_eq!(start(Sandboxes::Blaxel, &p, &ask()).unwrap_err(), "Blaxel: 500 busy");
+        let p = provider(vec![made(json!(at)), ok(json!({})), refused(502, "gone"), ok(json!({}))]);
+        assert_eq!(start(Sandboxes::Blaxel, &p, &ask()).unwrap_err(), "Blaxel: 502 gone");
+        let p = provider(vec![made(json!(at)), ok(json!({})), ok(json!({ "exitCode": 1, "stderr": "no setsid\n" })), ok(json!({}))]);
+        assert_eq!(start(Sandboxes::Blaxel, &p, &ask()).unwrap_err(), "Blaxel: the runner did not start (exit 1) no setsid");
+        let p = provider(vec![ok(json!({ "metadata": { "name": "superci-abc-1" }, "status": "FAILED" })), ok(json!({}))]);
+        assert_eq!(start(Sandboxes::Blaxel, &p, &ask()).unwrap_err(), "Blaxel: the machine did not start (FAILED)");
+        // Listed without those it is deleting.
+        let row = |name: &str, status: &str| json!({ "metadata": { "name": name, "labels": { "superci": name } }, "status": status });
+        let p = provider(vec![ok(json!([row("a", "DEPLOYED"), row("b", "DELETING"), { "metadata": { "name": "c" }, "status": "DEPLOYED" }]))]);
+        assert_eq!(run(Sandboxes::Blaxel.machines(&p, "k")).unwrap(), [Machine { id: "a".into(), name: Some("a".into()) }]);
+        assert_eq!(p.asked().len(), 1);
     }
 
     #[test]
