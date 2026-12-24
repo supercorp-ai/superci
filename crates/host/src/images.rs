@@ -445,7 +445,7 @@ fn hold(image: &Path) -> Option<(PathBuf, std::fs::File)> {
 
 /// Says that a kept image, or a line's disk, was used now: what `tidy` goes by. (A Mac's is a folder, which is opened to
 /// be read only.)
-fn used(image: &Path) {
+pub(crate) fn used(image: &Path) {
     let _ = std::fs::File::options().append(true).open(image).or_else(|_| std::fs::File::open(image)).and_then(|f| f.set_modified(std::time::SystemTime::now()));
 }
 

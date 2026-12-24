@@ -875,6 +875,8 @@ fn an_xcode_is_put_in_applications_and_the_jobs_that_waited_for_it_run_again() {
     std::fs::create_dir_all(apps.join("Safari.app")).unwrap();
     let (ok, made) = build();
     assert!(ok && made.contains("Xcode 27.3: 200 true") && copies.join("Xcode_27.3.app/Contents/version.plist").is_file(), "{made}");
+    // (Its age counts from its last use, not from Apple's own date.)
+    assert!(copies.join("Xcode_27.3.app").metadata().unwrap().modified().unwrap().elapsed().unwrap() < Duration::from_secs(600));
     let (_, all) = xcodes(&["list"]);
     assert!(all.lines().filter(|l| l.starts_with("27.3")).count() == 1 && all.contains(&copies.join("Xcode_27.3.app").display().to_string()) && !all.contains("Safari"), "{all}");
 }

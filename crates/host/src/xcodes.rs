@@ -96,13 +96,15 @@ pub fn missing(version: &str, has: &[String]) -> String {
 pub fn kept(folder: &Path, version: &str) -> Result<PathBuf, String> {
     let app = here(folder).into_iter().find(|a| a.version == version).ok_or_else(|| missing(version, &here(folder).into_iter().map(|a| a.version).collect::<Vec<_>>()))?;
     let to = copies(folder).join(format!("Xcode_{version}.app"));
-    if app.at == to { return Ok(to) }
+    if app.at == to { crate::images::used(&to); return Ok(to) }
     signed(&app.at).step()?;
     let part = copies(folder).join(format!("{version}.copy"));
     let _ = std::fs::remove_dir_all(&part);
     std::fs::create_dir_all(copies(folder)).step().map_err(|e| e.to_string())?;
     let copied = std::process::Command::new(tool("/bin/cp")).args(["-c", "-R", "-p"]).arg(&app.at).arg(&part).output().step().map_err(|e| format!("cp: {e}"))?;
     if !copied.status.success() || self::version(&part).is_none() { let _ = std::fs::remove_dir_all(&part); return Err(format!("Xcode {version} could not be copied: {}", String::from_utf8_lossy(&copied.stderr).trim().lines().next().unwrap_or("it changed meanwhile"))) }
+    // (Its date is Apple's: from now on when it was last used, which `tidy` goes by.)
+    crate::images::used(&part);
     // (Another image's making may have put one there meanwhile: the same.)
     if let Err(e) = std::fs::rename(&part, &to) {
         let _ = std::fs::remove_dir_all(&part);
@@ -257,10 +259,11 @@ fn signed(app: &Path) -> Result<(), String> {
     Err(format!("{} is not as Apple signed it ({}): install it again", app.display(), String::from_utf8_lossy(&signed.stderr).trim().lines().next().unwrap_or("no word from codesign")))
 }
 
-/// Takes away the copies no image here was made with (`used`), once they are a day old.
+/// Takes away the copies no image here was made with (`used`), once nothing was copied from them for a day: a build that
+/// broke is tried again with the one it has, checked already.
 pub fn tidy(folder: &Path, used: &[String]) {
     for at in std::fs::read_dir(copies(folder)).into_iter().flatten().flatten().map(|e| e.path()) {
-        let old = at.metadata().and_then(|m| m.created()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > Duration::from_secs(86_400));
+        let old = at.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > Duration::from_secs(86_400));
         if old && !used.iter().any(|v| at.file_name().is_some_and(|n| n == format!("Xcode_{v}.app").as_str())) { let _ = std::fs::remove_dir_all(&at); }
     }
 }
@@ -367,7 +370,8 @@ mod tests {
         std::fs::remove_dir_all(&top).unwrap();
     }
 
-    /// This Mac's own copies: those no image is made with go once they are a day old, whatever else was left there too.
+    /// This Mac's own copies: those no image is made with go a day after they were last used, whatever else was left there
+    /// too.
     #[test]
     fn a_copy_no_image_is_made_with_goes_after_a_day() {
         let folder = std::env::temp_dir().join(format!("superci-xcodes-tidy-{}", std::process::id()));
@@ -375,12 +379,10 @@ mod tests {
         let left = || { let mut l: Vec<String> = std::fs::read_dir(folder.join("xcodes")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect(); l.sort(); l };
         tidy(&folder, &[]);
         assert_eq!(left().len(), 4, "all of them new");
-        // (On a Mac's disk, a file changed before it was made was made then.)
-        if cfg!(target_os = "macos") {
-            for name in ["Xcode_26.3.app", "Xcode_27.3.app", "adding-1"] { std::fs::File::open(folder.join("xcodes").join(name)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(90_000)).unwrap() }
-            tidy(&folder, &["27.3".into()]);
-            assert_eq!(left(), ["Xcode_27.3.app", "Xcode_27.4.app"]);
-        }
+        for name in ["Xcode_26.3.app", "Xcode_27.3.app", "Xcode_27.4.app", "adding-1"] { std::fs::File::open(folder.join("xcodes").join(name)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(90_000)).unwrap() }
+        crate::images::used(&folder.join("xcodes/Xcode_27.4.app"));
+        tidy(&folder, &["27.3".into()]);
+        assert_eq!(left(), ["Xcode_27.3.app", "Xcode_27.4.app"]);
         std::fs::remove_dir_all(&folder).unwrap();
         tidy(&folder, &[]);
     }
