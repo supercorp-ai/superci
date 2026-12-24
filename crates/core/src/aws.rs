@@ -1784,6 +1784,12 @@ const VM_NAME: &str = r#"[ "$(hostname)" = localhost ]||grep -q " $(hostname)$" 
 const VM_DOCKER: &str = r#"[ -d /run/systemd/system ]||{ jq '.["registry-mirrors"]=["http://169.254.169.254:83"]|.["insecure-registries"]+=["169.254.169.254:83"]' $f>$f.n&&mv $f.n $f
 (dockerd >/var/log/dockerd.log 2>&1 &); }"#;
 
+/// A machine's runner and its job in a control group of their own, not that of the service that starts them. A job that
+/// uses all of the memory has the process at fault ended by Linux; systemd then stops the whole service it was in, and
+/// the runner with it: the job was said to be cancelled, and none of its later steps ran. (GitHub's own machines: the
+/// step fails, and the job goes on to those that always run.) `SUDO`: how the script is root.
+pub(crate) const OWN_GROUP: &str = "! grep -q '\\.service$' /proc/self/cgroup||{ SUDO mkdir -p /sys/fs/cgroup/superci&&echo $$|SUDO tee /sys/fs/cgroup/superci/cgroup.procs; }>/dev/null 2>&1||:\n";
+
 /// How an AWS machine's start-up script starts Docker.
 const START_DOCKER: &str = "(systemctl restart docker &>/dev/null &)";
 
@@ -1861,9 +1867,9 @@ mkdir -p /etc/docker;f=/etc/docker/daemon.json;[ -e $f ]||echo {{}}>$f;jq '.["ma
 (systemctl restart docker &>/dev/null &)
 {reach}# First reads from a new volume are slow one at a time: the runner's own files are read 64 at a time first.
 find /home/runner/bin -type f -print0 2>/dev/null|xargs -0 -r -P 64 -n 16 cat &>/dev/null
-{wait}{hook}cd /home/runner && sudo -u runner -H {run} --jitconfig {jit_config}
+{group}{wait}{hook}cd /home/runner && sudo -u runner -H {run} --jitconfig {jit_config}
 poweroff
-"#), jit_config = jit_config, hook = hook, run = run, secs = max_minutes * 60, minutes = max_minutes + 1, settings = KERNEL_SETTINGS,
+"#), group = OWN_GROUP.replace("SUDO ", ""), jit_config = jit_config, hook = hook, run = run, secs = max_minutes * 60, minutes = max_minutes + 1, settings = KERNEL_SETTINGS,
         reach = if fail.is_some() { String::new() } else { reach_github(&runner_hosts(jit_config)) },
         wait = if fail.is_some() || runner_hosts(jit_config).is_empty() { "" } else { "wait $g\n" },
         // (Not for the runner that only says why a job failed: it uses no disk.)
@@ -2197,6 +2203,30 @@ mod tests {
         assert!(said.find("&gh=$w").unwrap() < runner && said.find("&live=$($f.Name)&at=$p").unwrap() < runner && said.find("$t0 = ").unwrap() < said.find("&script=$t0").unwrap());
         assert!(said.len() < 16_384, "{} bytes", said.len());
         assert!(with_hello_windows(said.clone(), "https://x/'; reboot; '").is_err());
+    }
+
+    /// A runner started by a machine's service goes into a control group of its own before its job runs (the service is
+    /// stopped when a job uses all of the memory, and nothing else of it is); started by anything else, it stays.
+    #[test]
+    #[cfg(unix)]
+    fn a_runner_a_service_starts_leaves_its_control_group() {
+        let work = crate::io::Work::GitHub { jit: "abc".into(), check: None };
+        let aws = runner_user_data(&work, 70).unwrap();
+        let sandbox = crate::sandboxes::start_script(crate::sandboxes::Sandboxes::Freestyle, &work, crate::spec::Size { cpu: 2, ram_gb: 4, disk_gb: 8, gpu: None }).unwrap();
+        for (script, sudo) in [(aws, ""), (sandbox, "$sudo ")] {
+            let line = script.lines().find(|l| l.contains("/proc/self/cgroup")).unwrap();
+            assert!(script.find(line).unwrap() < script.find("run.sh --jitconfig").unwrap() && line.contains(&format!("{{ {sudo}mkdir -p ")), "{line}");
+            for (of, moved) in [("0::/system.slice/cloud-final.service", true), ("0::/", false)] {
+                let dir = std::env::temp_dir().join(format!("superci-group-{}-{}-{moved}", std::process::id(), sudo.len()));
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("of"), format!("{of}\n")).unwrap();
+                let here = line.replace("/proc/self/cgroup", &dir.join("of").display().to_string()).replace("/sys/fs/cgroup", &dir.display().to_string());
+                let out = std::process::Command::new("bash").args(["-ec", &format!("sudo=\n{here}\necho $$")]).output().unwrap();
+                let id = String::from_utf8(out.stdout).unwrap();
+                assert_eq!((out.status.success(), std::fs::read_to_string(dir.join("superci/cgroup.procs")).ok()), (true, moved.then_some(id)), "{here}");
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
+        }
     }
 
     #[test]
