@@ -11,7 +11,7 @@
 //! Entries are kept by repository (`ns`), scope, version (GitHub's hash of the paths and compression) and key, never
 //! changed once written. What is kept (see `Settings`): each repository so much at most, the least recently used
 //! going first; an entry not used for so many days goes; and one saved `MAX_AGE_DAYS` ago is taken as gone (the next
-//! job saves it anew), so the bucket's own rule, which drops anything older than `BUCKET_DAYS`, never takes one still
+//! job saves it anew), so the bucket's own rule, which drops what is older than `BUCKET_DAYS`, never takes one still
 //! in use from under the index.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,8 +24,12 @@ pub const SIZE_GB: u32 = 25;
 pub const UNUSED_DAYS: u32 = 7;
 /// An entry saved this many days ago is taken as gone, whatever its use: the next job saves it anew.
 pub const MAX_AGE_DAYS: u32 = 30;
-/// The bucket's own rule: any object older than this goes, whatever the control plane's index says.
+/// The bucket's own rule: any object under `BUCKET_GOES` older than this goes, whatever the control plane's index says.
 pub const BUCKET_DAYS: u32 = MAX_AGE_DAYS + 2;
+/// What of the bucket's goes by its rule: entries, layers, runs' files, logs as they are written, and working trees
+/// kept for later runs. Whatever else is put there needs a line here, or it is never removed. Not the programs
+/// machines fetch (`program_key`, `layers_key`): they are put there once a version, and without them no job has a cache.
+pub const BUCKET_GOES: [&str; 5] = ["c/", "layers/", "runs/", "live/", "bases/"];
 
 /// When a saved entry's record goes by itself (eviction takes it sooner): as the bucket removes its pieces.
 fn entry_end(e: &Entry) -> u64 { e.made + BUCKET_DAYS as u64 * 86_400_000 }
