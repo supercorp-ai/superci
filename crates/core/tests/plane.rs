@@ -5580,7 +5580,9 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_ended_at_once() {
     // (While job 9's machine is being asked for, its job is cancelled: the event arrives in another request.)
     let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
         if r.method == "DELETE" && r.url.contains("/actions/runners/") { return Some(if busy.get() { Response::new(422, "application/json", r#"{"message":"Runner is still running a job"}"#.to_string()) } else { Response::new(204, "application/json", String::new()) }) }
-        if body.contains("Action=RunInstances") && store.0.borrow().get("job:9").is_some_and(|j| j.contains(r#""state":"launching""#)) { store.0.borrow_mut().insert("gone:9".into(), "1790000000000".into()); }
+        if body.contains("Action=RunInstances") {
+            for id in [9, 12] { if store.0.borrow().get(&format!("job:{id}")).is_some_and(|j| j.contains(r#""state":"launching""#)) { store.0.borrow_mut().insert(format!("gone:{id}"), "1790000000000".into()); } }
+        }
         None
     });
     let (wakes, cache) = (Wakes::default(), Cache::default());
@@ -5610,6 +5612,16 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_ended_at_once() {
     let j = job(&store, 9);
     assert_eq!((j["state"].as_str(), j["began"].as_bool(), j["machine_id"].as_str(), ended()), (Some("cancelled"), Some(true), Some("i-0abc"), 2), "{j}");
     assert!(!store.0.borrow().contains_key("gone:9"));
+    // Its runner was taken back before its machine was ended: GitHub gives nothing to a machine that is going.
+    let last = |what: &dyn Fn(&(String, String, String)) -> bool| clouds.0.calls.borrow().iter().rposition(|c| what(c)).unwrap();
+    assert!(last(&|c| c.0 == "DELETE" && c.1.contains("/actions/runners/")) < last(&|c| c.2.contains("Action=TerminateInstances")));
+    // GitHub has given that runner another job meanwhile: its machine is left to it, for the sweep to see to.
+    busy.set(true);
+    run(job_event("queued", 12, "acme/app", None));
+    let j = job(&store, 12);
+    assert_eq!((j["state"].as_str(), j["began"].as_bool(), j["runner_id"].is_u64(), j["machine_id"].as_str(), ended()), (Some("orphan"), Some(true), true, Some("i-0abc"), 2), "{j}");
+    assert!(!store.0.borrow().contains_key("gone:12"));
+    busy.set(false);
     // Cancelled while it waits (for room, or between two rounds of asking for a spot machine): cancelled, and noted,
     // so that a sweep about to start it from what it listed a moment ago starts nothing.
     store.0.borrow_mut().insert("job:11".into(), serde_json::json!({ "job_id": 11, "run_id": 3, "repo": "acme/app", "state": "waiting", "at_ms": 1_790_000_000_000u64, "installation_id": 42, "cloud": "aws", "seen_in_progress": false, "label": "superci" }).to_string());

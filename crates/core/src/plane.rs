@@ -6307,9 +6307,17 @@ impl<'a> ControlPlane<'a> {
             // Its job ended at its code host while the machine was being asked for (cancelled before any runner took
             // it): the machine it has just been given is ended at once, not left for a sweep to find idle.
             if self.store.get(&gone_key(job)).await.ok().flatten().is_some() {
+                let _ = self.store.delete(&gone_key(job)).await;
+                // (Its runner taken back first, as everywhere: GitHub gave its next job to one whose machine was being
+                // ended, and that job waited a minute for GitHub to give it out again. Refused, the runner has been
+                // given a job already, and its machine is left to that one, as in `completed`.)
+                if self.let_go(job).await == Ok(false) {
+                    (job.state, job.began) = ("orphan".into(), true);
+                    self.keep_own(&key, job).await?;
+                    return self.timer.wake_in(60_000).await
+                }
                 self.stop_machine(plane_url, job).await;
                 self.withdraw_runner(job).await;
-                let _ = self.store.delete(&gone_key(job)).await;
                 (job.state, job.began, job.runner_id) = ("cancelled".into(), true, None);
                 job.ended_ms = Some(self.clock.now_ms());
                 self.settle(plane_url, job).await;
