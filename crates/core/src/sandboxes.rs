@@ -493,6 +493,14 @@ mod tests {
     /// E2B's answer to a command: each message framed, the last one with the flag that ends it.
     fn stream(messages: &[Value]) -> Result<Response> { Ok(Response::new(200, "application/connect+json", messages.iter().flat_map(framed).collect::<Vec<u8>>())) }
 
+    /// Only an answer of success is one: a redirect, which no client here follows, is said as refused.
+    #[test]
+    fn an_answer_that_is_not_success_is_refused() {
+        let listed = |status: u16| run(Sandboxes::Freestyle.machines(&provider(vec![refused(status, r#"{"vms":[],"message":"moved"}"#)]), "k-secret"));
+        assert!(listed(299).is_ok_and(|m| m.is_empty()));
+        assert!(listed(300).is_err_and(|e| e == "Freestyle: 300 moved"));
+    }
+
     #[test]
     fn each_provider_is_known_by_its_word() {
         for (s, word, name, secret) in [(Sandboxes::Daytona, "daytona", "Daytona", "SANDBOX_KEY_DAYTONA"), (Sandboxes::E2b, "e2b", "E2B", "SANDBOX_KEY_E2B"), (Sandboxes::Freestyle, "freestyle", "Freestyle", "SANDBOX_KEY_FREESTYLE"), (Sandboxes::Blaxel, "blaxel", "Blaxel", "SANDBOX_KEY_BLAXEL")] {

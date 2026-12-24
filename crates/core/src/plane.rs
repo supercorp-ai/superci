@@ -9247,6 +9247,10 @@ mod price_tests {
         assert_eq!(check(sized(&["aws"], 16, Some(8))).as_deref(), Some("gpu: its machine has 16 CPUs, more than its largest machine (8)"));
         assert_eq!((check(sized(&["aws"], 8, Some(8))), check(sized(&["cloudflare", "aws"], 8, None))), (None, None));
         assert_eq!(check(sized(&["cloudflare"], 8, None)).as_deref(), Some("gpu: none of its runners runs its machine (Cloudflare runs at most 4 CPU)"));
+        // (Beside a runner service with no machine that large: refused all the same, said of the cloud alone.)
+        let served = Routing { order: vec![Pool::of("cloudflare"), Pool::of("blacksmith")], ..Default::default() };
+        let beside = |cpu: u32| { let (mut r, mut rec) = (served.clone(), Records { queues: vec![q("standard", &["cloudflare"]), sized(&["cloudflare", "blacksmith"], cpu, None)], ..Default::default() }); queues_refused((&served, &Records::default()), &mut r, &mut rec, q("standard", &["cloudflare"])) };
+        assert_eq!((beside(8), beside(500).as_deref()), (None, Some("gpu: none of its runners runs its machine (Cloudflare runs at most 4 CPU)")));
         // macOS: on your own computers, or on GitHub's, alone or beside a cloud that has none; on clouds alone, refused.
         let mac = |order: &[&str]| {
             let queue = Queue { machine: crate::spec::Spec { os: Some("macos".into()), ..Default::default() }, ..q("mac", order) };

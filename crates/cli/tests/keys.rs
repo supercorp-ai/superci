@@ -33,6 +33,9 @@ fn a_provider_is_connected_by_its_key_runs_a_job_and_is_removed_with_its_machine
     // (Set up: GitHub is connected, runners are what is left, and the page has nothing to wait for.)
     let set_up = page("/?p=overview");
     assert!(words(&set_up).contains("GitHub or GitLab Connected GitHub · acme") && words(&set_up).contains("Add runners"), "{}", words(&set_up));
+    // (Seven providers by their logos, and how many more there are: three clouds, those with a key, the services, computers.)
+    let more = superci_core::sandboxes::KEYED.len() + superci_core::vendors::VENDORS.len() - 3;
+    assert!(set_up.matches("class=\"logos\"").count() == 1 && words(&set_up).contains(&format!("+{more} more")), "{more}: {}", words(&set_up));
     // Offered beside every other provider, a step to its page; the page asks for the key.
     let offered = page("/?p=providers");
     for word in ["daytona", "e2b", "freestyle", "blaxel"] { assert!(offered.contains(&format!(r#"href="/?p=provider&id={word}">Connect"#)), "{word}: {}", words(&offered)) }
@@ -41,7 +44,7 @@ fn a_provider_is_connected_by_its_key_runs_a_job_and_is_removed_with_its_machine
     assert!(words(&page("/?p=provider&id=daytona")).contains("write:sandboxes and delete:sandboxes") && words(&page("/?p=provider&id=e2b")).contains("about two minutes"));
     // Not one the provider takes, not one at all, no such provider: nothing kept, and the key not said back.
     let long = "k".repeat(501);
-    for (provider, token, says) in [("freestyle", long.as_str(), "That is not an API key"), ("freestyle", "wrong-key", "Freestyle did not accept the key"), ("freestyle", "two words", "That is not an API key"), ("freestyle", " ", "That is not an API key"), ("acme", KEY, "Unknown provider")] {
+    for (provider, token, says) in [("freestyle", long.as_str(), "That is not an API key"), ("freestyle", &long[1..], "Freestyle did not accept the key"), ("freestyle", "wrong-key", "Freestyle did not accept the key"), ("freestyle", "two words", "That is not an API key"), ("freestyle", " ", "That is not an API key"), ("acme", KEY, "Unknown provider")] {
         let (status, _, said) = post(&link, "/runners/key", &[("provider", provider), ("token", token)]);
         assert!(status == 400 && said.contains(says) && !said.contains("wrong-key"), "{provider} {token}: {status} {}", words(&said));
     }
@@ -53,6 +56,9 @@ fn a_provider_is_connected_by_its_key_runs_a_job_and_is_removed_with_its_machine
     assert!(words(&its).contains("API key Kept in your control plane's secrets") && words(&its).contains("0 of 10") && !its.contains("/freestyle/signin"), "{}", words(&its));
     for at in ["/?p=provider&id=freestyle", "/?p=providers", "/?p=routing", "/?p=overview"] { assert!(!page(at).contains(KEY), "{at}") }
     assert!(words(&page("/?p=routing")).contains("Freestyle"));
+    // What it is, what it cost, and what removing it deletes, as a provider reached with a key: no launcher, no app.
+    assert!(words(&its).contains("Sandboxes, started with your API key") && words(&its).contains("by SuperCI's count"), "{}", words(&its));
+    assert!(words(&its).contains("The machines SuperCI started") && !its.contains("superci-runners-"), "{}", words(&its));
     // (A limit of its own: the order is saved, with it in it.)
     assert_eq!(post(&link, "/routing", &[("action", "pool"), ("cloud", "freestyle"), ("current", "freestyle"), ("max", "5"), ("spend", "cap"), ("usd", "10")]).0, 303);
     // A job runs there; its machine is this control plane's, and goes with the provider: another's stays.
@@ -137,14 +143,16 @@ fn each_provider_runs_a_job_and_is_shown_where_a_runner_is_chosen() {
     let j = state(format!("job:gl{id}"));
     assert!(j["error"].as_str().is_some_and(|e| e.contains("Freestyle runs no GitLab jobs yet")), "{j}");
     // A queue of its own, with a provider for its runner.
-    let (ok, said) = superci(&home, &["queues", "create", "heavy"], None);
+    let (ok, said) = superci(&home, &["queues", "create", "heavy-2"], None);
     assert!(ok, "{said}");
-    let (ok, said) = superci(&home, &["runners", "order", "freestyle", "--queue=heavy"], None);
+    let (ok, said) = superci(&home, &["runners", "order", "freestyle", "--queue=heavy-2"], None);
     assert!(ok && said.contains("reestyle"), "{said}");
     // In the dashboard: its key replaced (no template made anew is spoken of), and in the machine picker.
     let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0"), ("SUPERCI_PAUSE_MS", "1")]);
     let its = words(&part(&link, "/?p=provider&id=e2b&fragment=1").1);
     assert!(its.contains("Replace") && !its.contains("about two minutes"), "{its}");
+    // The queue's page, by its whole name; a name with what no queue's has is read without it.
+    for name in ["heavy-2", "HEAVYheavy-2"] { let its = part(&link, &format!("/?p=queue&name={name}&fragment=1")).1; assert!(its.contains("heavy-2") && !its.contains("No such queue"), "{name}: {}", words(&its)) }
     let setup = part(&link, "/?p=workflows&setup=standard&fragment=1").1;
     for name in ["Daytona", "E2B", "Freestyle", "Blaxel"] { assert!(setup.contains(name), "{name}: {}", words(&setup)) }
     let _ = std::fs::remove_dir_all(&home);

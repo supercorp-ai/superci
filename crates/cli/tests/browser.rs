@@ -1381,6 +1381,8 @@ fn a_job_of_a_further_gitlab_connection_is_found_by_its_id_and_connection() {
     let home = home(&served);
     let (mut child, link) = common::dashboard(&home);
     until("its page", || { let p = common::words(&common::part(&link, "/?p=job&id=555&gl=gextra&fragment=1").1); p.contains("unit tests") && !p.contains("lint") });
+    // (What no connection's id has in it is left out of the address.)
+    assert!(common::words(&common::part(&link, "/?p=job&id=555&gl=g.extra&fragment=1").1).contains("unit tests"));
     let (status, view) = common::part(&link, "/job/view?id=555&gl=gextra");
     assert!(status == 200 && view.contains("unit tests passed"), "{status} {view}");
     // Its Tests, by its connection: found; asked for under a connection that has no such job, not among the latest.
@@ -1466,6 +1468,9 @@ fn a_further_gitlab_connected_again_is_waited_for_at_its_address_and_gets_a_new_
     assert!(status == 303 && to.starts_with("/?p=gitlab&g=gextra"), "{status} {to} {}", common::words(&said));
     let kept: serde_json::Value = serde_json::from_str(&served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "GITLAB_gextra").unwrap().1).unwrap();
     assert!(kept["url"] == "https://gitlab.com" && kept["hook_secret"] != "a-hook-secret-for-tests" && served.answers_to_come() == 0, "{kept} {}", served.answers_to_come());
+    // The page it goes back to is that connection's, by its id.
+    let page = common::part(&link, "/?p=gitlab&g=gextra&fragment=1").1;
+    assert!(page.contains(r#"name="which" value="gextra""#), "{}", common::words(&page));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -12154,7 +12159,7 @@ mod github_in_browser {
         served.github.ended_untold(a);
         served.later(91_000);
         served.upkeep();
-        let (first, second) = (served.store.under(&format!("job:{a}"))[0].1.clone(), served.store.under(&format!("job:{b}"))[0].1.clone());
+        let first = served.store.under(&format!("job:{a}"))[0].1.clone();
         // The first's machine runs a job (its runner is busy, the second's, as GitHub names it): kept, listed as the
         // second. The second's began nothing: kept for the first's job, which GitHub has as ended, so at the next sweep
         // ended.

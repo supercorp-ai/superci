@@ -1937,6 +1937,8 @@ fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_on
     full.set(true);
     queued(2);
     assert_eq!((state(2), asked()), (waits(), 3));
+    // (Noted of this provider alone: another is asked all the same.)
+    assert_eq!(store.0.borrow().keys().filter(|k| k.starts_with("full:")).cloned().collect::<Vec<_>>(), ["full:freestyle"]);
     queued(3);
     assert_eq!((state(3), asked()), (waits(), 3));
     // Asked again by one of them once in a while, for as long as it takes.
@@ -2041,7 +2043,12 @@ fn a_job_runs_in_a_sandbox_providers_machine_by_its_key_and_the_machine_goes_whe
     // A runner given a name of its own (its first was taken at GitHub): found by its whole name.
     let kept = store.0.borrow()["job:1"].clone();
     store.0.borrow_mut().insert("job:1".into(), kept.replace("\"superci-abc123def456-1\"", "\"superci-abc123def456-1-r7\""));
-    store.0.borrow_mut().remove("sandboxes:swept:freestyle");
+    // (Looked for again ten minutes after the last time, and no sooner.)
+    let looked = |ago: u64| store.0.borrow_mut().insert("sandboxes:swept:freestyle".into(), (start + 202_000 - ago).to_string());
+    looked(10 * 60_000 - 1);
+    at(&config, start + 202_000, None);
+    assert_eq!(deleted().len(), 2);
+    looked(10 * 60_000);
     at(&config, start + 202_000, None);
     assert_eq!(deleted()[2..], ["vm12"]);
     store.0.borrow_mut().insert("job:1".into(), kept);
@@ -5735,6 +5742,7 @@ fn a_jobs_start_is_kept_what_aws_was_asked_and_what_its_machine_said_of_itself()
     assert_eq!([told(at + 59_999), told(at + 60_000)], ["watched", "ok"]);
     assert_eq!((read(at + 60_000), read(at + 89_000), told(at + 120_000)), (200, 200, "ok".into()), "read again too soon to be written again");
     assert_eq!((read(at + 120_000), read(at + 150_000), told(at + 209_999), told(at + 210_000)), (200, 200, "watched".into(), "ok".into()));
+    assert_eq!(store.3.borrow().get("watch:7").copied(), Some(at + 210_000), "gone from the store by then");
     clock.0.set(at);
     // The start of its runner's own log, once its job began: the job message in it gives its steps' shape (only with
     // its link), as the job's log says it.
@@ -8679,12 +8687,19 @@ fn a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_
     let first = link_of(on_run(31, 3, "main"));
     assert_eq!(hook(&start(&first, "cache")), None);
     assert_eq!((kept(&first, "a1"), kept(&first, "a2")), (None, None));
+    // (Asked of its repository's jobs for 90 days from then.)
+    let ends = |key: &str| store.3.borrow().get(key).copied();
+    assert_eq!(ends("refwanted:77"), Some(FixedClock.now_ms() + 90 * 86_400_000));
     // The next one's runner says it before any of its steps: main's are written, with no action.
     let next = link_of(on_run(32, 3, "main"));
     let install = hook(&start(&next, "cache")).unwrap();
     let said = form(&install, 3, "refs/heads/main");
+    // (Its code, and then what was said with it: a day longer than the machine's link.)
+    let a_day_past_its_link = || serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("cachem:{next}")]).unwrap()["until"].as_u64().map(|u| u + 86_400_000);
+    assert_eq!(ends(&format!("cacheref:{next}")), a_day_past_its_link());
     assert_eq!(kept(&next, "b0"), None, "not said yet");
     assert_eq!(say(&next, &said), 200);
+    assert_eq!(ends(&format!("cacheref:{next}")), a_day_past_its_link());
     assert_eq!(kept(&next, "b1").as_deref(), Some("refs/heads/main"));
     // Its code is given once and taken once: the job cannot ask for another, nor say another ref with it or with what is kept.
     assert_eq!(hook(&start(&next, "cache")), None);
@@ -8713,9 +8728,13 @@ fn a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_
     // shows no token), a Mac's macOS jobs' by the hook alone.
     store.0.borrow_mut().remove("refwanted:77");
     let machine = |link: &str| { let m = serde_json::json!({ "region": superci_core::hosts::cache_region("h1"), "arch": "aarch64", "until": FixedClock.now_ms() + 60_000, "runner": "r", "job": "job:32" }); store.0.borrow_mut().insert(format!("cachem:{link}"), m.to_string()); };
-    machine("own-computers-link-1"); machine("own-computers-link-2");
+    machine("own-computers-link-1"); machine("own-computers-link-2"); machine("own-computers-link-3");
     let linux = start("own-computers-link-1", "cache");
     assert!(linux.starts_with("c='http://169.254.169.254:82/cache/own-computers-link-1'") && hook(&linux).unwrap().contains("'http://169.254.169.254:82/cache/own-computers-link-1/ref'"), "{linux}");
+    // (Its ref said: its repository's jobs on AWS are not asked for theirs because of it.)
+    assert_eq!(say("own-computers-link-1", &form(&hook(&start("own-computers-link-3", "cache")).unwrap(), 3, "refs/heads/main")), 404, "another machine's code");
+    assert_eq!(say("own-computers-link-1", &form(&hook(&linux).unwrap(), 3, "refs/heads/main")), 200);
+    assert_eq!((kept("own-computers-link-1", "g1").as_deref(), store.0.borrow().contains_key("refwanted:77")), (Some("refs/heads/main"), false));
     let mac = start("own-computers-link-2", "hook");
     assert!(mac.starts_with("r=/tmp/superci-ref.sh\n") && mac.contains("/Users/runner/actions-runner/.env"), "{mac}");
 }
@@ -8758,7 +8777,7 @@ fn a_tag_or_a_forks_branch_named_as_the_default_branch_writes_none_of_the_defaul
     // A push to main writes main's, as ever; GitHub is asked of a run once.
     let main = link_of(on_run(24, 3, "main"));
     for hash in ["d1", "d2"] { assert_eq!(kept(&main, &github_run_token(3, "refs/heads/main"), hash).as_deref(), Some("refs/heads/main")) }
-    assert_eq!(store.0.borrow().get("fromfork:77:3").map(String::as_str), Some("no"));
+    assert_eq!((store.0.borrow().get("fromfork:77:3").map(String::as_str), store.3.borrow().get("fromfork:77:3").copied()), (Some("no"), Some(FixedClock.now_ms() + 7 * 86_400_000)));
     // A machine started before any of that was given no code: it has none to say a ref with, and none is taken.
     let forged = |link: &str, body: &str| block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/ref")).with_body(body.to_string()))).status;
     for link in [tag.as_str(), "someone-elses-link-here"] { assert_eq!(forged(link, "code=&run=5&ref=refs%2Fheads%2Fmain"), 404) }
@@ -12987,6 +13006,8 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     // A runner GitHub would not take on: what it said, and tried again.
     session.set(false);
     assert_eq!(why(&config, 37, "acme/app"), ("SuperCI could not take it: GitHub's broker opened no session for the route job: 500 down.".to_string(), false, false));
+    let now = clock.now_ms();
+    assert_eq!((route(37)["waits"]["at_ms"].as_u64(), store.3.borrow().get("route:37").copied()), (Some(now), Some(now + 7 * 86_400_000)), "when it was said, and kept a week");
 }
 
 /// A job of a repository the organization's default runner group leaves out waits with no machine, which GitHub would

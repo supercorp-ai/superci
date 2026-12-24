@@ -14752,6 +14752,9 @@ mod rest_tests {
         let v = PlaneView { aws: true, ..seen_as(modal_plane("p2", NOWHERE), serde_json::json!({})) };
         assert!(clouds_card(&v, &[]).contains("<strong>AWS</strong>"));
         assert!(!clouds_card(&seen_as(modal_plane("p2", NOWHERE), serde_json::json!({})), &[]).contains("pool still"));
+        // What starts a provider's sandboxes: the control plane, with its key; Modal's, a launcher there.
+        let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "sandboxes": ["freestyle"] }));
+        assert_eq!(["freestyle", "modal"].map(|c| account_parts(&v, c).1), ["Your control plane starts the sandboxes", "Its launcher starts the sandboxes"]);
         // The default machine, in words.
         for (machine, said) in [(serde_json::json!({ "disk_mibs": superci_core::spec::DISK_MIBS_INCLUDED, "image": "ubuntu24", "docker_cache": false }), ["standard disk speed", "Ubuntu 24.04", "no Docker image cache"]),
             (serde_json::json!({ "image": "ubuntu26", "docker_cache": true }), ["Ubuntu 26.04", "Docker image cache from the start", "spot"]),
