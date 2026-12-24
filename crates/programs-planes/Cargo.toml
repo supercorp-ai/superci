@@ -1,6 +1,6 @@
 [package]
 name = "superci-programs-planes"
-description = "The control planes SuperCI puts in a cloud (AWS, Modal, Cloudflare) and its runner agent for Cloudflare, built, for the superci program to carry"
+description = "The control planes SuperCI puts in a cloud (AWS, Cloudflare) and its runner agent for Cloudflare, built, for the superci program to carry"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

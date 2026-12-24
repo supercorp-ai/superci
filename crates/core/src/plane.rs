@@ -975,6 +975,13 @@ pub fn cloudflare_waiting_usd_per_hour(size: Size, at_ms: u64) -> f64 {
 /// Cloudflare runs this many jobs at once unless the dashboard says otherwise (its containers have no cap of their own,
 /// so this one is SuperCI's).
 pub const CLOUDFLARE_JOBS_AT_ONCE: u32 = 20;
+/// Whose turn it is to be placed where a limit on jobs at once applies (see `ControlPlane::turn`): how often it is
+/// looked at, and how many times.
+const TURN: &str = "placing:turn";
+const TURN_LOOK_MS: u64 = 100;
+const TURN_TRIES: u32 = 100;
+/// How soon a waiting job is looked at once another left (see `ControlPlane::next_in`).
+const NEXT_IN_MS: u64 = 2_000;
 
 /// A Modal sandbox of `cpu` CPUs (as a job sees them: so many of Modal's cores, see `modal_cores`) and `ram_gb`, per
 /// hour, at Modal's sandbox rates (held to its size, it is billed exactly that).
@@ -1937,6 +1944,9 @@ pub fn sandbox_usd_per_hour(of: crate::sandboxes::Sandboxes, size: Size, at_ms: 
 
 /// A job's workflow as GitHub's events name it: what its estimates are kept under.
 fn workflow_of(j: &Job) -> &str { j.workflow_name.as_deref().unwrap_or(&j.workflow) }
+
+/// How many of these jobs a place has at once: with a machine there, or about to be.
+fn at_place<'a>(jobs: impl Iterator<Item = &'a Job>, place: &str) -> u32 { jobs.filter(|j| place_of(j) == place && active(j)).count() as u32 }
 
 fn active(j: &Job) -> bool { ["launching", "launched", "running"].contains(&j.state.as_str()) }
 
@@ -3583,7 +3593,9 @@ impl<'a> ControlPlane<'a> {
         j.cloud = String::new();
         j.state = "waiting".into();
         j.error = Some(format!("waiting: {why}"));
-        self.keep(key, &*j).await
+        // (As `keep_own`, for what another request wrote of the job; what it wrote of the machine went with that.)
+        if let (_, Some(merged)) = self.write_job(key, &*j, false).await? { (j.for_job, j.began) = (merged.for_job, merged.began) }
+        Ok(())
     }
 
     /// The GitHub App a job's event came through (jobs from before there could be several: the first), and the
@@ -4323,9 +4335,8 @@ impl<'a> ControlPlane<'a> {
         let mut regions = self.place_regions(a, place, only);
         if regions.iter().any(|r| !out.region_out(a.account(), r)) { regions.retain(|r| !out.region_out(a.account(), r)) }
         if regions.len() < 2 { return regions.into_iter().map(|r| (r, types.to_vec(), vec![])).collect() }
-        let (mut seen, mut each) = (vec![], regions.iter().enumerate());
-        loop {
-            let Some((i, r)) = each.next() else { break };
+        // (Every region's read side by side: in turn, three regions' were seconds of a job's start.)
+        let mut seen = futures::future::join_all(regions.iter().enumerate().map(async |(i, r)| {
             // (Kept two minutes: a burst of jobs asks AWS once, and spot prices move by the hour.)
             let key = format!("{r}/{os}/{}", types.join(","));
             let kept = self.cache.spot_prices.borrow().get(&key).filter(|(_, until)| before(now, *until)).map(|(prices, _)| prices.clone());
@@ -4343,8 +4354,8 @@ impl<'a> ControlPlane<'a> {
             // (A pool that lately had no machine counts for nothing here: it is asked last, in the region's own turn.)
             let worth: HashMap<(String, String), f64> = prices.iter().filter(|(pool, _)| !avoid.contains(pool)).map(|((t, z), p)| ((t.clone(), z.clone()), p / aws::speed(t) * favour)).collect();
             let best = worth.values().copied().reduce(f64::min);
-            seen.push(((best.unwrap_or(if i == 0 { 0.0 } else { f64::MAX }), i), r.clone(), prices, worth));
-        }
+            ((best.unwrap_or(if i == 0 { 0.0 } else { f64::MAX }), i), r.clone(), prices, worth)
+        })).await;
         seen.sort_by(|(x, ..), (y, ..)| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
         let mut steps = vec![];
         if let Some(band) = seen.iter().filter_map(|(_, _, _, worth)| worth.values().copied().reduce(f64::min)).reduce(f64::min).map(|lowest| lowest * aws::BAND) {
@@ -4759,8 +4770,7 @@ impl<'a> ControlPlane<'a> {
             if let Some(cap) = pool.and_then(|p| p.monthly_usd).filter(|_| !pool.is_some_and(|p| p.free_only())) {
                 if spend.get(cloud).copied().unwrap_or(0.0) >= cap { never.push(format!("{name} reached its {} a month (`superci runners update {cloud} --monthly-usd=N` raises it)", dollars(cap))); continue }
             }
-            let max = pool.and_then(|p| p.max_jobs).or(jobs_at_once(self.config.records.provider_of(cloud)));
-            if let Some(max) = max.filter(|&max| jobs.iter().filter(|j| place_of(j) == cloud && active(j)).count() as u32 >= max) {
+            if let Some(max) = self.most_at_once(cloud).filter(|&max| at_place(jobs.iter(), cloud) >= max) {
                 // (Shared by the queues it is in: said so, when more than this one.)
                 let sharing: Vec<String> = self.config.queues().into_iter().filter(|q| q.order.contains(cloud)).map(|q| q.name).collect();
                 later.push(if sharing.len() > 1 { format!("{name} runs {max} at once, shared by {}", sharing.join(" and ")) } else { format!("{name} runs {max} at once") });
@@ -5017,7 +5027,7 @@ impl<'a> ControlPlane<'a> {
             job.no_spot = true;
             job.after_reclaim = true;
             self.store.delete(&again).await?;
-            self.keep(&key, &job).await?;
+            self.keep_own(&key, &mut job).await?;
         }
         // A public repository: anyone can open a pull request there. Its jobs run only if the dashboard allows the
         // repository, and never for a run from outside it (a fork's pull request, pull_request_target). In doubt, not.
@@ -5480,12 +5490,21 @@ impl<'a> ControlPlane<'a> {
 
     async fn keep(&self, key: &str, job: &Job) -> Result<()> { self.write_job(key, job, false).await.map(|_| ()) }
 
+    /// `keep`, for a copy that is written again (a start writes its job's record several times): what another request
+    /// wrote since is in this copy too from here on, as it is in the record. (Only in the record, the next write, which
+    /// finds none newer than its own, dropped it: a job whose runner this one's job took was left with no machine.)
+    async fn keep_own(&self, key: &str, job: &mut Job) -> Result<()> {
+        if let (_, Some(merged)) = self.write_job(key, job, false).await? { *job = merged }
+        Ok(())
+    }
+
     /// A job's record written only if it is still as this copy was read (none written since, see `Job::rev`), in the
     /// same step as the write: false, and nothing written, once another request has written it. For a write decided
     /// on what was read, where `keep`'s merge would put the copy's state and machine over newer ones.
-    async fn keep_unchanged(&self, key: &str, job: &Job) -> Result<bool> { self.write_job(key, job, true).await }
+    async fn keep_unchanged(&self, key: &str, job: &Job) -> Result<bool> { Ok(self.write_job(key, job, true).await?.0) }
 
-    async fn write_job(&self, key: &str, job: &Job, unchanged_only: bool) -> Result<bool> {
+    /// (Whether it was written; and as it was, when it was another request's record and this copy together.)
+    async fn write_job(&self, key: &str, job: &Job, unchanged_only: bool) -> Result<(bool, Option<Job>)> {
         // (Written over exactly what was read, see `Store::swap`: changed in between, it is read and weighed again.)
         let mut tries = 0;
         loop {
@@ -5493,7 +5512,7 @@ impl<'a> ControlPlane<'a> {
             tries += 1;
             let was = self.store.get(key).await.ok().flatten();
             let kept = was.as_deref().and_then(|v| serde_json::from_str::<Job>(v).ok()).filter(|kept| kept.rev != job.rev);
-            if unchanged_only && (kept.is_some() || was.is_none()) { return Ok(false) }
+            if unchanged_only && (kept.is_some() || was.is_none()) { return Ok((false, None)) }
             let counted = was.as_deref().and_then(|v| serde_json::from_str::<Job>(v).ok()).and_then(|k| k.counted_usd);
             // (#200) Its job began meanwhile on another job's runner, whose machine is its machine now (see `started`:
             // that runner is known by this job). A copy read before, with a machine it has just started, is not
@@ -5509,6 +5528,7 @@ impl<'a> ControlPlane<'a> {
                 },
                 _ => false,
             };
+            let merged = kept.is_some();
             let mut write = match kept {
                 None => { let fresh = job.clone(); fresh.rev.set(job.rev.get() + 1); fresh }
                 Some(_) if moved => {
@@ -5518,7 +5538,7 @@ impl<'a> ControlPlane<'a> {
                         let plane_url = get_json::<String>(self.store, "plane_url").await.ok().flatten().unwrap_or_default();
                         self.stop_machine(&plane_url, job).await;
                     }
-                    return Ok(true)
+                    return Ok((true, None))
                 }
                 Some(kept) if kept.ended_ms.is_some() => {
                     if job.machine_id.is_some() && job.machine_id != kept.machine_id {
@@ -5526,7 +5546,7 @@ impl<'a> ControlPlane<'a> {
                         self.stop_machine(&plane_url, job).await;
                     }
                     if job.machine_id != kept.machine_id || job.runner != kept.runner || job.runner_id != kept.runner_id { self.withdraw_runner(job).await }
-                    return Ok(true)
+                    return Ok((true, None))
                 }
                 Some(kept) => {
                     let mut merged = job.clone();
@@ -5555,7 +5575,7 @@ impl<'a> ControlPlane<'a> {
                     match s.jobs.iter_mut().find(|(k, _)| k == key) { Some((_, j)) => *j = write.clone(), None => s.jobs.push((key.to_string(), write.clone())) }
                 }
                 self.indexes(key, &write, was.is_none(), add).await?;
-                return Ok(true)
+                return Ok((true, merged.then_some(write)))
             }
         }
     }
@@ -5580,7 +5600,7 @@ impl<'a> ControlPlane<'a> {
         };
         let jit = crate::runner_service::jit_config(&format!("{plane_url}/runner/{token}"), name);
         job.runner = Some(name.to_string());
-        self.keep(&job_key(job), &*job).await?;
+        self.keep_own(&job_key(job), job).await?;
         self.store.put_until(&format!("runner:{name}"), job.job_id.to_string(), self.clock.now_ms() + RUNNER_KEPT_MS).await?;
         handed.runner = name.to_string();
         put_json(self.store, &format!("rjob:{token}"), &handed).await?;
@@ -5589,7 +5609,7 @@ impl<'a> ControlPlane<'a> {
 
     async fn start_soon(&self, plane_url: &str, job: &mut Job) -> Result<()> {
         let key = job_key(job);
-        self.keep(&key, &*job).await?;
+        self.keep_own(&key, job).await?;
         if self.timer.later(&format!("start {key}")) { return Ok(()) }
         self.start(plane_url, job).await
     }
@@ -5627,6 +5647,36 @@ impl<'a> ControlPlane<'a> {
         self.start(&base, &mut job).await
     }
 
+    /// The most jobs a place runs at once: as set for it, or as its provider allows.
+    fn most_at_once(&self, place: &str) -> Option<u32> {
+        self.config.routing.pool(place).and_then(|p| p.max_jobs).or(jobs_at_once(self.config.records.provider_of(place)))
+    }
+
+    /// Whether a limit on jobs at once applies to a job of `queue` placed there.
+    fn limited(&self, queue: &Queue, place: &str) -> bool { queue.max_jobs.is_some() || self.most_at_once(place).is_some() }
+
+    /// Waits for a job's turn to be placed where a limit on jobs at once applies: until the job before it is written
+    /// where it goes, a moment. One whose turn never ended (its request was cut off) is passed over after ten seconds,
+    /// and a store that cannot say whose turn it is holds no job up. What this request read of the live jobs is read
+    /// again: another's may have been placed since.
+    async fn turn(&self) {
+        for _ in 0..TURN_TRIES {
+            if self.store.put_if_absent(TURN, String::new()).await.unwrap_or(true) { break }
+            self.timer.pause(TURN_LOOK_MS).await;
+        }
+        *self.cache.live.borrow_mut() = None;
+    }
+
+    /// A job left a place with a limit on jobs at once, or any place where a queue has one: one that waits for such a
+    /// limit is looked at in a moment, not at the next look (up to twenty seconds on).
+    async fn next_in(&self, left: &Job) -> Result<()> {
+        let limited = self.config.queues().iter().any(|q| q.max_jobs.is_some()) || self.most_at_once(place_of(left)).is_some();
+        if limited && self.live_jobs().await?.iter().any(|(_, j)| j.state == "waiting" && j.error.as_deref().is_some_and(|e| e.contains(" at once"))) { self.timer.wake_in(NEXT_IN_MS).await? }
+        Ok(())
+    }
+
+    async fn turn_over(&self) { let _ = self.store.delete(TURN).await; }
+
     /// One machine for a job, of the size the label asks for, in the first place in the order that can run it now, with
     /// its work: a just-in-time GitHub runner registration (under the job's own label), or a GitLab project runner for
     /// the job's tags.
@@ -5648,7 +5698,7 @@ impl<'a> ControlPlane<'a> {
         if job.runner_group.is_some() {
             job.state = "waiting".into();
             job.error = Some(format!("waiting: {}", github::left_out_said(job.repo.split('/').next().unwrap_or_default())));
-            self.keep(&key, &*job).await?;
+            self.keep_own(&key, job).await?;
             return self.timer.wake_in(60_000).await
         }
         // Whether it failed for what its label asks (not for its repository, nor for a cloud's hiccup): then any job with
@@ -5658,6 +5708,8 @@ impl<'a> ControlPlane<'a> {
         let mut refused_gitlab = false;
         // A storage error while looking for a finishing VM is transient, before any provider is chosen.
         let mut checking_room = false;
+        // Whether it is this job's turn to be placed (see `turn`), given up once its place is written.
+        let mut turn = false;
         let result: Result<()> = async {
             let spec = match spec { Ok(s) => s, Err(e) => { intrinsic = true; return Err(e) } };
             // Its queue (one there is none of fails every job with this label alike); its largest machine is the
@@ -5700,21 +5752,33 @@ impl<'a> ControlPlane<'a> {
             // reaches a runner service through a route job, which gives it the service's own label.)
             let carry = (job.provider == "local" && !job.api_only).then_some((job.repo.as_str(), job.public));
             let public = (!gitlab && job.provider != "local").then_some(job.public);
-            let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
-                Placement::Run(p, passed) => {
-                    (job.computer_note, job.route_note, job.no_xcode) = (passed.computer, passed.route, passed.xcode.map(|(v, _)| v));
-                    let (p, why, predicted) = self.auto_order(&queue, job, &spec, p, |(c, _, _)| c.as_str()).await;
-                    (job.auto_note, job.auto_predicted) = (why, predicted);
-                    p
-                }
-                Placement::Wait(why) => {
-                    job.state = "waiting".into();
-                    job.no_xcode = crate::xcodes::of(&spec).filter(|v| why.contains(&crate::xcodes::page(v)));
-                    job.error = Some(why);
-                    self.keep(&key, &*job).await?;
-                    return self.timer.wake_in(20_000).await;
-                }
-                Placement::Fail(why) => { intrinsic = true; return Err(why) }
+            // (A place with a limit on jobs at once: one job at a time counts what runs there and is written there, or
+            // jobs that start in the same moment would each count without the others. Taken before the count where the
+            // order's first place has one, so that the live jobs are read once.)
+            if queue.order.first().is_some_and(|c| self.limited(&queue, c)) {
+                self.turn().await;
+                turn = true;
+            }
+            let places = loop {
+                let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
+                    Placement::Run(p, passed) => {
+                        (job.computer_note, job.route_note, job.no_xcode) = (passed.computer, passed.route, passed.xcode.map(|(v, _)| v));
+                        let (p, why, predicted) = self.auto_order(&queue, job, &spec, p, |(c, _, _)| c.as_str()).await;
+                        (job.auto_note, job.auto_predicted) = (why, predicted);
+                        p
+                    }
+                    Placement::Wait(why) => {
+                        job.state = "waiting".into();
+                        job.no_xcode = crate::xcodes::of(&spec).filter(|v| why.contains(&crate::xcodes::page(v)));
+                        job.error = Some(why);
+                        self.keep_own(&key, job).await?;
+                        return self.timer.wake_in(20_000).await;
+                    }
+                    Placement::Fail(why) => { intrinsic = true; return Err(why) }
+                };
+                if turn || !self.limited(&queue, &places[0].0) { break places }
+                self.turn().await;
+                turn = true;
             };
             // Before registering another runner, allow one heartbeat for a VM already told to stop.
             // Age bounds the wait even if a computer disappears or the timer fires early.
@@ -5725,7 +5789,7 @@ impl<'a> ControlPlane<'a> {
                     if crate::hosts::finishing(self.store, hosts, &spec, now, public).await? {
                         job.state = "waiting".into();
                         job.error = Some(format!("waiting: a computer in {} is finishing its job", places[0].0));
-                        self.keep(&key, &*job).await?;
+                        self.keep_own(&key, job).await?;
                         return self.timer.wake_in(remaining).await;
                     }
                     checking_room = false;
@@ -5738,6 +5802,11 @@ impl<'a> ControlPlane<'a> {
             job.error = None;
             job.cloud = cloud_of(&places[0].0, &places[0].1);
             job.on_demand = self.config.records.aws_on_demand(&places[0].0);
+            if turn {
+                self.keep_own(&key, job).await?;
+                self.turn_over().await;
+                turn = false;
+            }
             let mut name = format!("{}-{}{}{}", runner_prefix(self.config.name(), &self.config.plane_id), if gitlab { "gl" } else { "" }, if gitlab { gitlab::local(&job.gitlab, job.job_id) } else { job.job_id.to_string() }, job.runner_suffix);
             let work = if job.provider == "local" {
                 // A run from a computer: its runner takes the job from this control plane, at its own address.
@@ -5746,7 +5815,7 @@ impl<'a> ControlPlane<'a> {
                 let gl = self.gitlab_of(job).ok_or("its GitLab is not connected any more")?;
                 let token = self.gitlab_runner(gl, job).await?;
                 job.runner = Some(name.clone());
-                self.keep(&key, &*job).await?;
+                self.keep_own(&key, job).await?;
                 // (On the machine itself: taken there by `superci-job`, as a GitHub job with an image of its own is.)
                 if spec.on_machine() { Work::GitHub { jit: crate::gitlab_job::ticket(&gl.url, &token), check: None } } else { Work::GitLab { url: gl.url.clone(), token } }
             } else {
@@ -5772,7 +5841,7 @@ impl<'a> ControlPlane<'a> {
                 job.runner = Some(name.clone());
                 job.runner_id = Some(runner_id);
                 job.check = checked.then(|| crate::crypto::random_token(18));
-                self.keep(&key, &*job).await?;
+                self.keep_own(&key, job).await?;
                 self.store.put_until(&format!("runner:{name}"), job.job_id.to_string(), self.clock.now_ms() + RUNNER_KEPT_MS).await?;
                 Work::GitHub { jit, check: job.check.as_ref().map(|t| format!("{plane_url}/runner-check?runner={name}&t={t}")) }
             };
@@ -5806,7 +5875,7 @@ impl<'a> ControlPlane<'a> {
                     if now.saturating_sub(since) < SPOT_LIMIT_WAIT_MS {
                         job.state = "waiting".into();
                         job.error = Some(SPOT_LIMIT_WAITING.into());
-                        self.keep(&key, &*job).await?;
+                        self.keep_own(&key, job).await?;
                         return self.timer.wake_in(20_000).await;
                     }
                 }
@@ -5820,12 +5889,28 @@ impl<'a> ControlPlane<'a> {
                         job.state = "waiting".into();
                         job.error = Some(SPOT_THROTTLE_WAITING.into());
                         job.held_until_ms = Some(now + pause);
-                        self.keep(&key, &*job).await?;
+                        self.keep_own(&key, job).await?;
                         return self.timer.wake_in(pause).await;
+                    }
+                }
+                // (The next place, with a limit on jobs at once: counted again, as others may have come to it since; full,
+                // it is passed over as if it had been full before.)
+                if let Some(max) = self.most_at_once(&place).filter(|_| at > 0) {
+                    self.turn().await;
+                    turn = true;
+                    if at_place(self.live_jobs().await?.iter().map(|(_, j)| j), &place) >= max {
+                        self.turn_over().await;
+                        turn = false;
+                        continue
                     }
                 }
                 job.cloud = cloud_of(&place, &runner);
                 job.on_demand = self.config.records.aws_on_demand(&place);
+                if turn {
+                    self.keep_own(&key, job).await?;
+                    self.turn_over().await;
+                    turn = false;
+                }
                 // What only the place before had (a spot machine's notice, Cloudflare's price while waiting).
                 job.notice = None;
                 job.waiting_usd_per_hour = None;
@@ -5891,10 +5976,12 @@ impl<'a> ControlPlane<'a> {
                             let Some((region, kinds, out)) = each.next() else { break };
                             if self.clock.now_ms().saturating_sub(began) > LAUNCH_BUDGET_MS { return Ok(Tried::OutOfTime) }
                             let said = |what: &str| format!("{region}{}: {what}", if on_demand { " on-demand" } else { "" });
-                            let (image, image_gb, build) = match self.image(a.account(), region, &spec, &creds, now).await { Ok(i) => i, Err(e) => { last = said(&e); continue } };
+                            // (Its image and its network looked up side by side.)
+                            let (image, network) = futures::future::join(self.image(a.account(), region, &spec, &creds, now), self.network(&a, region, &creds, now)).await;
+                            let (image, image_gb, build) = match image { Ok(i) => i, Err(e) => { last = said(&e); continue } };
                             // Never smaller than its image's disk (Windows' is 100 GB).
                             disk_gb = disk_gb.max(image_gb);
-                            let network = self.network(&a, region, &creds, now).await?;
+                            let network = network?;
                             let types = self.offered(region, kinds, &creds, now).await;
                             // Spot pools that had no machine in the last quarter of an hour, or took one back in the last
                             // half hour: asked last.
@@ -6198,7 +6285,7 @@ impl<'a> ControlPlane<'a> {
                 };
                 match tried {
                     Ok(Tried::Started(id, kind)) => { started = Some((id, kind)); break }
-                    Ok(Tried::Carried) => { job.failed_at.clear(); return self.keep(&key, &*job).await }
+                    Ok(Tried::Carried) => { job.failed_at.clear(); return self.keep_own(&key, job).await }
                     Ok(Tried::NoRoom) => {}
                     Ok(Tried::OutOfTime) => { out_of_time = true; break }
                     Ok(Tried::MoreSpot) => { more_spot = true; break }
@@ -6216,7 +6303,7 @@ impl<'a> ControlPlane<'a> {
                 let _ = self.store.delete(&gone_key(job)).await;
                 (job.state, job.began, job.runner_id, job.error) = ("cancelled".into(), true, None, None);
                 job.ended_ms.get_or_insert(self.clock.now_ms());
-                self.keep(&key, &*job).await?;
+                self.keep_own(&key, job).await?;
                 return Ok(())
             }
             // (Never with a machine: more spot pools to ask ends the tries before any starts.)
@@ -6297,11 +6384,12 @@ impl<'a> ControlPlane<'a> {
                 (job.state, job.began, job.runner_id) = ("cancelled".into(), true, None);
                 job.ended_ms = Some(self.clock.now_ms());
                 self.settle(plane_url, job).await;
-                return self.keep(&key, &*job).await
+                return self.keep_own(&key, job).await
             }
-            self.keep(&key, &*job).await?;
+            self.keep_own(&key, job).await?;
             self.timer.wake_in(60_000).await
         }.await;
+        if turn { self.turn_over().await }
         if let Err(e) = result {
             self.withdraw_runner(job).await;
             job.runner_id = None;
@@ -6309,7 +6397,7 @@ impl<'a> ControlPlane<'a> {
             if e == MORE_SPOT {
                 job.state = "waiting".into();
                 job.error = Some("waiting: asking AWS's other spot pools for a machine".into());
-                self.keep(&key, &*job).await?;
+                self.keep_own(&key, job).await?;
                 return self.timer.wake_in(1_000).await;
             }
             // The account's limits of running CPUs. While machines of this control plane's own are up there (or
@@ -6322,7 +6410,7 @@ impl<'a> ControlPlane<'a> {
                 job.spot_again = true;
                 job.state = "waiting".into();
                 job.error = Some(format!("waiting: an on-demand machine for it does not fit your AWS account's on-demand limit; asking for a spot machine again ({})", said.chars().take(160).collect::<String>()));
-                self.keep(&key, &*job).await?;
+                self.keep_own(&key, job).await?;
                 return self.timer.wake_in(2_000).await;
             }
             let e = match e.strip_prefix(AT_LIMIT) {
@@ -6332,14 +6420,14 @@ impl<'a> ControlPlane<'a> {
                     if ours > 0 {
                         job.state = "waiting".into();
                         job.error = Some(format!("waiting: your AWS account's limit of running CPUs is in use by {ours} of your job{} there; it starts when one ends ({})", if ours == 1 { "" } else { "s" }, said.chars().take(160).collect::<String>()));
-                        self.keep(&key, &*job).await?;
+                        self.keep_own(&key, job).await?;
                         return self.timer.wake_in(20_000).await;
                     }
                     // None running, one ended a moment ago: AWS counts it a little longer. Nothing is waited for but that.
                     if ended > 0 {
                         job.state = "waiting".into();
                         job.error = Some(format!("waiting: AWS still counts a machine of yours that ended a moment ago against your account's limit of running CPUs; trying again ({})", said.chars().take(160).collect::<String>()));
-                        self.keep(&key, &*job).await?;
+                        self.keep_own(&key, job).await?;
                         return self.timer.wake_in(20_000).await;
                     }
                     format!("Your AWS account's limits do not let this machine start: it asks for {} CPUs ({said}). Ask AWS for more in Service Quotas: “All Standard (A, C, D, H, I, M, R, T, Z) Spot Instance Requests” (https://console.aws.amazon.com/servicequotas/home/services/ec2/quotas/{}) or “Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances” (https://console.aws.amazon.com/servicequotas/home/services/ec2/quotas/L-1216C47A).",
@@ -6354,13 +6442,13 @@ impl<'a> ControlPlane<'a> {
             if e.starts_with(WAIT_FOR_SPOT) || e.starts_with(WAIT_FOR_SPOT_AT_LIMIT) || e.starts_with(ROOM_TAKEN) {
                 job.state = "waiting".into();
                 job.error = Some(match e.strip_prefix(ROOM_TAKEN) { Some(runner) => format!("waiting: {runner} has no computer with room for it now"), None => format!("{})", e.chars().take(280).collect::<String>()) });
-                self.keep(&key, &*job).await?;
+                self.keep_own(&key, job).await?;
                 return self.timer.wake_in(30_000).await;
             }
             if let Some(cloud) = e.strip_prefix(FETCHING) {
                 job.state = "waiting".into();
                 job.error = Some(format!("waiting: {cloud} is fetching the image this job starts from, for the first time: that takes a few minutes"));
-                self.keep(&key, &*job).await?;
+                self.keep_own(&key, job).await?;
                 return self.timer.wake_in(10_000).await;
             }
             // A place was picked and starting the machine failed (Cloudflare "temporarily unavailable", a spot shortage):
@@ -6370,13 +6458,13 @@ impl<'a> ControlPlane<'a> {
                 job.retries += 1;
                 job.state = "waiting".into();
                 job.error = Some(format!("waiting: starting its machine failed, trying again ({})", e.chars().take(200).collect::<String>()));
-                self.keep(&key, &*job).await?;
+                self.keep_own(&key, job).await?;
                 return self.timer.wake_in(20_000).await;
             }
             job.state = "failed".into();
             job.error = Some(e.chars().take(700).collect());
             job.ended_ms.get_or_insert(self.clock.now_ms());
-            self.keep(&key, &*job).await?;
+            self.keep_own(&key, job).await?;
             // It fails now at GitHub too, saying why, instead of waiting there a day: what its label asks that nothing
             // here can run, or a machine that would not start, three times. GitHub gives the failing runner any job with
             // the label, so not for what only its repository is refused (another repository's job could take it).
@@ -7443,7 +7531,9 @@ impl<'a> ControlPlane<'a> {
         // (Its id is new, and the job is this request's alone: taken in the run's record, written over what was read.)
         self.store.put(&job_key(&job), crate::io::json(&job)).await?;
         self.index_claim(&job_key(&job), &job).await?;
-        self.start_soon(plane_url, &mut job).await
+        // (Written a moment ago as it is: not again before it starts, as `start_soon` would.)
+        if self.timer.later(&format!("start {}", job_key(&job))) { return Ok(()) }
+        self.start(plane_url, &mut job).await
     }
 
     /// `POST /runs/<id>/cancel`: a run from a computer stopped, as GitHub cancels a run: its jobs not started yet end
@@ -7755,6 +7845,7 @@ impl<'a> ControlPlane<'a> {
             self.keep(&format!("job:{}", j.job_id), &j).await?;
             // (Its runner forgotten only once the job's end is kept: the same end said again finds the job by it.)
             let _ = self.store.delete(&format!("runner:{name}")).await;
+            self.next_in(&j).await?;
             if j.job_id == job_id { return Ok(()); }
         }
         if let Some(mut own) = get_json::<Job>(self.store, &format!("job:{job_id}")).await? {
@@ -9678,6 +9769,27 @@ mod keep_tests {
             kept.for_job
         };
         assert_eq!(written(job(json!({ "rev": 1 }))), Some(1), "still waiting: kept");
+        // Placed again by a request that read it before: kept too, by its copy as well, which is written again.
+        {
+            let store = Mem::default();
+            store.0.borrow_mut().insert("job:2".into(), serde_json::to_string(&job(json!({ "for_job": 1, "began": true, "rev": 3 }))).unwrap());
+            let plane = ControlPlane { store: &store, http: &Nowhere, clock: &At, timer: &Never, config: &config, cache: &cache, containers: None };
+            let mut copy = job(json!({ "rev": 1, "state": "launched" }));
+            futures::executor::block_on(plane.unplace("job:2", &mut copy, "its machine never came")).unwrap();
+            let kept: Job = serde_json::from_str(&store.0.borrow()["job:2"]).unwrap();
+            assert_eq!((kept.state.as_str(), kept.for_job, kept.began, copy.for_job, copy.began), ("waiting", Some(1), true, Some(1), true));
+        }
+        // Written again by the same request, as a start does several times: kept all the same.
+        let store = Mem::default();
+        store.0.borrow_mut().insert("job:2".into(), serde_json::to_string(&job(json!({ "for_job": 1, "began": true, "rev": 3 }))).unwrap());
+        let plane = ControlPlane { store: &store, http: &Nowhere, clock: &At, timer: &Never, config: &config, cache: &cache, containers: None };
+        let mut copy = job(json!({ "rev": 1 }));
+        for state in ["launching", "waiting"] {
+            copy.state = state.into();
+            futures::executor::block_on(plane.keep_own("job:2", &mut copy)).unwrap();
+            let kept: Job = serde_json::from_str(&store.0.borrow()["job:2"]).unwrap();
+            assert_eq!((kept.state.as_str(), kept.for_job, kept.began, copy.for_job, copy.began), (state, Some(1), true, Some(1), true));
+        }
         assert_eq!(written(job(json!({ "rev": 1, "state": "running", "seen_in_progress": true }))), None, "begun: let go");
         assert_eq!(written(job(json!({ "rev": 1, "state": "done", "ended_ms": 1_790_000_000_000u64 }))), None, "ended: let go");
     }

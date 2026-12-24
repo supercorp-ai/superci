@@ -1,4 +1,22 @@
 {
+  "plane · *.rev": {
+    "was": "*",
+    "now": "*",
+    "why": "How many times a job's record was written (rev): once more for each place with a limit on jobs at once it is placed in. Its place is written before the next job counts what runs there, so that jobs that start in the same moment do not pass the limit.",
+    "users": "none: a count the control plane keeps to see whether a record changed under it"
+  },
+  "plane · * · rev": {
+    "was": "*",
+    "now": "*",
+    "why": "How many times a job's record was written (rev): once more for each place with a limit on jobs at once it is placed in. Its place is written before the next job counts what runs there, so that jobs that start in the same moment do not pass the limit.",
+    "users": "none: a count the control plane keeps to see whether a record changed under it"
+  },
+  "cli reads · *.rev": {
+    "was": "*",
+    "now": "*",
+    "why": "How many times a job's record was written (rev): once more for each place with a limit on jobs at once it is placed in. Its place is written before the next job counts what runs there, so that jobs that start in the same moment do not pass the limit.",
+    "users": "none: a count the control plane keeps to see whether a record changed under it"
+  },
   "plane · * · calls to GET https://api.github.<random>": {
     "was": "*",
     "now": "*",
@@ -38,7 +56,7 @@
   "program · crates/plane-modal/src": {
     "was": "v0.26.0",
     "now": "changed",
-    "why": "A new job's index records are asked of plane.py with one question (put_many), which writes them side by side; the records are the same. The program and plane.py are always deployed together, so neither meets an older other.",
+    "why": "A new job's index records are asked of plane.py with one question (put_many), which writes them side by side; the records are the same. The program and plane.py are always deployed together, so neither meets an older other. And a request to a cloud or GitHub is sent from a thread of its own, so that some asked for together (each AWS region's prices) are made side by side; each request is the same as before.",
     "users": "none: the same records in the same Dicts, readable by an earlier control plane"
   },
   "program · crates/vm-init/src": {
@@ -390,5 +408,11 @@
     },
     "why": "GitHub's small image (ubuntu-slim) starts there too, and the refusal names every image there is.",
     "users": "none: the job is refused as before, only the words name one image more"
+  },
+  "program · crates/plane-aws/src": {
+    "was": "v0.26.0",
+    "now": "changed",
+    "why": "A request to a cloud or GitHub is sent from a thread of its own, so that some asked for together (each AWS region's machine types and spot prices, a region's image and network) are made side by side; each request is the same as before, with the same time limit. And what one answer leaves to do after it (a run from a computer: a start for each of its jobs) is done four at once, as GitHub's events arriving together are. A runner of a run from a computer that asks for a message when there is none is answered after 8 seconds, not 20 (it asks again).",
+    "users": "none: the same requests and the same choices, sooner"
   }
 }

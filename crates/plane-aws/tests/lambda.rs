@@ -174,6 +174,15 @@ fn the_control_plane_answers_its_url_sweeps_and_wakes_itself_as_lambda_runs_it()
     assert_eq!(runtime.invoke(json!({ "superci": "wake", "at": now_ms() + 1500 })).1, json!({ "swept": true }));
     assert!(began.elapsed() >= Duration::from_millis(1200), "waited for its time: {:?}", began.elapsed());
     assert_eq!(item(&aws, "aws:waking"), None);
+    // A run from a computer's runner, its job taken, asks for a message: none, said after eight seconds (each answer
+    // held keeps a function busy), not the twenty the control plane allows.
+    let token = "a-job-of-a-run-from-a-computer";
+    let key = format!("rjob:{token}");
+    aws.items.lock().unwrap().insert((TABLE.into(), "rjob".into(), key.clone()), json!({ "p": { "S": "rjob" }, "k": { "S": key }, "v": { "S": json!({ "message": {}, "taken": true }).to_string() } }));
+    let began = Instant::now();
+    let (_, none) = runtime.invoke(url_event("GET", &format!("/runner/{token}/_apis/distributedtask/pools/1/Message/1"), json!({}), ""));
+    assert_eq!(none["statusCode"].as_u64(), Some(204), "{none}");
+    assert!((Duration::from_secs(8)..Duration::from_secs(16)).contains(&began.elapsed()), "held {:?}", began.elapsed());
     assert!(aws.unanswered.lock().unwrap().iter().all(|u| !u.contains("dynamodb")), "{:?}", aws.unanswered.lock().unwrap());
 }
 

@@ -2210,8 +2210,13 @@ fn a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_r
     for id in 1..=45 { block_on(plane.handle(job_event("queued", id, "acme/app", None))); }
     let state = |id: u64| job(&store, id)["state"].as_str().unwrap_or_default().to_string();
     assert_eq!(((1..=45).filter(|id| state(*id) == "launched").count(), (1..=45).filter(|id| state(*id) == "waiting").count()), (5, 40));
-    // Two finish; the sweep starts two of the forty, and no more.
+    // Two finish: forty wait for their places, so the next look is two seconds away, not twenty. (One that finishes
+    // with none waiting asks for no look so soon.)
+    let soon = || wakes.0.borrow().iter().filter(|ms| **ms == 2_000).count();
+    assert_eq!(soon(), 0);
     for id in 1..=2 { block_on(plane.handle(job_event("completed", id, "acme/app", Some(&format!("superci-{PLANE_ID}-{id}"))))); }
+    assert_eq!(soon(), 2);
+    // The sweep starts two of the forty, and no more.
     let ops = std::rc::Rc::new(std::cell::Cell::new(0usize));
     let counted = ops.clone();
     store.meddling(move |_, _, _| counted.set(counted.get() + 1));
@@ -4026,6 +4031,32 @@ fn a_deleted_runner_leaves_the_queues_it_was_in() {
     assert_eq!(write(serde_json::json!([set(&["routing", "max_minutes"], 90.into(), None)])).0, 200);
     let (code, said) = write(serde_json::json!([set(&["queues", "gpu", "order"], serde_json::json!(["modal", "modal-gpu"]), None)]));
     assert!(code == 400 && said == "gpu: no runner called modal-gpu", "{code} {said}");
+}
+
+/// A job that leaves a queue with a limit on jobs at once has the next one looked at in two seconds, on a row with no
+/// limit of its own; one that leaves with none waiting for a limit asks for no look so soon.
+#[test]
+fn a_job_that_leaves_a_full_queue_has_the_next_looked_at_in_two_seconds() {
+    use superci_core::plane::{Allow, Queue};
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool::of("aws"), Pool { off: true, ..Pool::of("aws-on-demand") }];
+    let queue = |max_jobs| Queue { name: "standard".into(), order: vec!["aws".into()], max_jobs, allow: Allow { forks: true, ..Default::default() }, ..Default::default() };
+    let soon = || wakes.0.borrow().iter().filter(|ms| **ms == 2_000).count();
+    let ended = |config: &Config, id: u64| {
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None };
+        block_on(plane.handle(job_event("completed", id, "acme/app", Some(&format!("superci-{PLANE_ID}-{id}")))));
+        soon()
+    };
+    config.records.queues = vec![queue(Some(1))];
+    for id in [1, 2] { block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.handle(job_event("queued", id, "acme/app", None))); }
+    assert_eq!((job(&store, 1)["state"].as_str(), job(&store, 2)["error"].as_str()), (Some("launched"), Some("waiting: the queue standard runs 1 at once")));
+    assert_eq!((soon(), ended(&config, 1)), (0, 1));
+    // The next look starts the one that waited; it leaves with none waiting.
+    block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm()).unwrap();
+    assert_eq!((job(&store, 2)["state"].as_str(), ended(&config, 2)), (Some("launched"), 1));
 }
 
 /// A queue's own limits: jobs at once (the next waits), its longest job (its machines' time bound), what it may spend in
@@ -6277,7 +6308,7 @@ fn a_queued_job_is_answered_at_once_and_its_machine_asked_for_after() {
 /// whole. `Gate` makes that happen at one chosen step of a request under test: the step yields once, and what was
 /// waiting for it (another event) runs to its end before the request goes on.
 #[derive(Default)]
-struct Gate { n: std::cell::Cell<usize>, at: std::cell::Cell<usize>, hit: std::cell::Cell<bool> }
+struct Gate { n: std::cell::Cell<usize>, at: std::cell::Cell<usize>, hit: std::cell::Cell<bool>, every: std::cell::Cell<bool> }
 struct Once(bool);
 impl std::future::Future for Once {
     type Output = ();
@@ -6300,6 +6331,7 @@ impl std::future::Future for Until<'_> {
 impl Gate {
     async fn step(&self) {
         self.n.set(self.n.get() + 1);
+        if self.every.get() { Once(false).await }
         if self.n.get() == self.at.get() { self.hit.set(true); Once(false).await }
     }
 }
@@ -6317,6 +6349,70 @@ struct SteppedHttp<'a, H: Http>(&'a H, &'a Gate);
 #[async_trait(?Send)]
 impl<H: Http> Http for SteppedHttp<'_, H> {
     async fn send(&self, r: Request) -> io::Result<Response> { self.1.step().await; self.0.send(r).await }
+}
+
+/// A runtime whose waits let the others go on.
+#[derive(Default)]
+struct Turns(Afterwards, std::cell::Cell<usize>);
+#[async_trait(?Send)]
+impl Timer for Turns {
+    async fn wake_in(&self, ms: u64) -> io::Result<()> { self.0.wake_in(ms).await }
+    async fn pause(&self, _ms: u64) { self.1.set(self.1.get() + 1); Once(false).await }
+    fn later(&self, what: &str) -> bool { self.0.later(what) }
+}
+
+/// Jobs that arrive in the same moment, each started by a function of its own (GitHub's events together) or all by one
+/// (a run from a computer): a place's limit on jobs at once is not passed, each counting the ones placed before it.
+#[test]
+fn a_limit_on_jobs_at_once_holds_for_jobs_that_start_in_the_same_moment() {
+    let the_app = app();
+    let refused = || Some(Response::new(500, "text/xml", "<Response><Errors><Error><Code>InsufficientInstanceCapacity</Code><Message>There is no Spot capacity available that matches your request.</Message></Error></Errors></Response>".to_string()));
+    let limited = |cloud: &str, max_jobs| Pool { regions: vec![], off: false, cloud: cloud.into(), max_jobs, monthly_usd: None, free: None };
+    // (The limit at the first place; and at the next one, gone to with no spot machine at the first.)
+    for (order, spot) in [(vec![limited("aws", Some(2))], true), (vec![limited("aws", None), limited("aws-on-demand", Some(2))], false)] {
+        for one_function in [false, true] {
+            let clouds = With(FakeClouds::default(), |_: &Request, body: &str| if !spot && body.contains("Action=RunInstances") && body.contains("MarketType=spot") { refused() } else { None });
+            let (store, gate, timer) = (Mem::default(), Gate::default(), Turns::default());
+            let mut config = Config::new(PLANE_ID.into());
+            config.app = Some(the_app.clone());
+            (config.aws_own, config.aws_own_creds) = own_aws();
+            config.routing.order = order.clone();
+            // (Known already, on-demand left out of the order: not put in it by itself.)
+            config.routing.known = vec!["aws".into(), "aws-on-demand".into()];
+            let (store_, http) = (SteppedStore(&store, &gate), SteppedHttp(&clouds, &gate));
+            let caches: Vec<Cache> = (0..6).map(|_| Cache::default()).collect();
+            let plane = |n: usize| ControlPlane { store: &store_, http: &http, clock: &FixedClock, timer: &timer, config: &config, cache: &caches[if one_function { 0 } else { n }], containers: None };
+            for id in 1..=6 { assert_eq!(block_on(plane(0).handle(job_event("queued", id, "acme/app", None))).status, 202); }
+            let left: Vec<String> = timer.0.1.borrow_mut().drain(..).collect();
+            assert_eq!(left.len(), 6);
+            gate.every.set(true);
+            let planes: Vec<_> = (0..6).map(plane).collect();
+            let address = format!("{PLANE_URL}/webhook");
+            for done in block_on(futures::future::join_all(planes.iter().zip(&left).map(|(p, what)| p.later(&address, what)))) { done.unwrap() }
+            let states = |state: &str| (1..=6).filter(|id| job(&store, *id)["state"] == state).count();
+            let said: Vec<String> = (1..=6).map(|id| job(&store, id).to_string()).collect();
+            assert_eq!((states("launched"), states("waiting")), (2, 4), "limit at {:?}, one function: {one_function}\n{}", order.last().map(|p| &p.cloud), said.join("\n"));
+            assert!(!store.0.borrow().contains_key("placing:turn"), "no turn left behind");
+        }
+    }
+}
+
+/// A turn that never ended (its function was cut off): passed over after a hundred looks, and taken away.
+#[test]
+fn a_turn_left_behind_holds_no_job_up() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: Some(2), monthly_usd: None, free: None }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    store.0.borrow_mut().insert("placing:turn".into(), String::new());
+    block_on(plane.handle(job_event("queued", 7, "acme/app", None)));
+    assert_eq!(job(&store, 7)["state"], "launched");
+    assert_eq!(wakes.1.borrow().iter().filter(|ms| **ms == 100).count(), 100, "ten seconds waited");
+    assert!(!store.0.borrow().contains_key("placing:turn"));
+    block_on(plane.handle(job_event("queued", 8, "acme/app", None)));
+    assert_eq!((job(&store, 8)["state"].as_str(), wakes.1.borrow().iter().filter(|ms| **ms == 100).count()), (Some("launched"), 100), "the next waits for nothing");
 }
 
 #[test]
@@ -6584,9 +6680,10 @@ fn a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of
     // runner at a step of the sweep that tries job 2 again (each step in turn), that try fails too, and job 2 ends
     // there. Whatever the step, job 1, still queued, gets a machine once one starts: what was coming for job 2 is job
     // 1's, kept waiting for it (never ended with job 2, nor lost to the try under way writing job 2 as waiting from a
-    // copy read before).
-    let (mut steps, mut at, cache) = (usize::MAX, 0, Cache::default());
+    // copy read before). And so with job 2 taken at a step of its first try, as it arrives.
     let runner = format!("superci-{PLANE_ID}-1");
+    for first_try in [false, true] {
+    let (mut steps, mut at, cache) = (usize::MAX, 0, Cache::default());
     while at <= steps.min(400) {
         let (store, clouds, wakes, own, gate, down) = (Mem::default(), FakeClouds::default(), Wakes::default(), OwnContainers::default(), Gate::default(), std::cell::Cell::new(false));
         let containers = Unavailable(&own, &down);
@@ -6599,25 +6696,36 @@ fn a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of
         let plane = ControlPlane { store: &stepped_store, http: &stepped_http, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&containers) };
         block_on(plane.handle(job_event("queued", 1, "acme/app", None)));
         down.set(true);
-        block_on(plane.handle(job_event("queued", 2, "acme/app", None)));
-        assert_eq!((job(&store, 1)["state"].as_str(), job(&store, 2)["state"].as_str()), (Some("launched"), Some("waiting")), "{}", job(&store, 2));
+        if !first_try {
+            block_on(plane.handle(job_event("queued", 2, "acme/app", None)));
+            assert_eq!((job(&store, 1)["state"].as_str(), job(&store, 2)["state"].as_str()), (Some("launched"), Some("waiting")), "{}", job(&store, 2));
+        }
         clock.0.set(clock.0.get() + 30_000);
         (gate.n.set(0), gate.at.set(if at == 0 { usize::MAX } else { at }), gate.hit.set(false));
-        let sweep = async { plane.alarm().await.unwrap(); gate.hit.set(true) };
+        let sweep = async {
+            if first_try { plane.handle(job_event("queued", 2, "acme/app", None)).await; } else { plane.alarm().await.unwrap() }
+            gate.hit.set(true)
+        };
+        // (GitHub tells of a job queued before it tells of it begun.)
+        let known = std::cell::Cell::new(false);
         let taking = async {
             Until(&gate.hit).await;
+            known.set(store.0.borrow().contains_key("job:2"));
+            if !known.get() { return }
             plane.handle(job_event("in_progress", 2, "acme/app", Some(&runner))).await;
         };
         block_on(futures::future::join(sweep, taking));
         if at == 0 { steps = gate.n.get() }
         gate.at.set(usize::MAX);
+        if !known.get() { at += 1; continue }
         block_on(plane.handle(job_event("completed", 2, "acme/app", Some(&runner))));
         down.set(false);
         for ms in [30_000, 30_000] { clock.0.set(clock.0.get() + ms); block_on(plane.alarm()).unwrap(); }
         let records: Vec<serde_json::Value> = (1..=2).map(|id| job(&store, id)).collect();
         let for_one = records.iter().filter(|r| r["state"] == "launched" && r["for_job"].as_u64().or(r["job_id"].as_u64()) == Some(1)).count();
-        assert_eq!(for_one, 1, "job 2 taken at step {at} of {steps}: {records:?}");
+        assert_eq!(for_one, 1, "job 2 taken at step {at} of {steps}, its first try: {first_try}: {records:?}");
         at += 1;
+    }
     }
 }
 
@@ -13575,6 +13683,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         the_spot_pools_left_when_the_best_has_no_machine_are_asked_in_one_request,
         a_job_gets_its_spot_machine_from_one_request_for_every_other_pool_and_a_role_that_may_not_asks_one_by_one,
         a_queued_job_is_answered_at_once_and_its_machine_asked_for_after,
+        a_turn_left_behind_holds_no_job_up,
+        a_job_that_leaves_a_full_queue_has_the_next_looked_at_in_two_seconds,
         a_workflow_files_job_is_written_for_the_runner_as_github_writes_it,
         the_runners_calls_for_a_job_are_answered_as_its_service_answers_them,
         a_long_run_from_a_computers_log_is_given_with_its_steps_within_what_an_answer_may_be,
@@ -13729,7 +13839,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_waits_while_modal_fetches_the_image_it_starts_from
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
-    let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
+    let stepping = ["a_limit_on_jobs_at_once_holds_for_jobs_that_start_in_the_same_moment", "a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
         "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at", "reassignment_holds_in_every_order_of_githubs_events", "a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends_that_machine_under_a_third", "a_machine_running_another_legs_job_is_not_ended_when_github_fails_one_answer", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
         // (And one that measures, over a thousand jobs: a fault would only make it slower.)
         "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it", "a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time", "runs_all_begun_before_a_page_reads_go_on_from_where_its_reading_stopped"];

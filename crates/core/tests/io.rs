@@ -47,6 +47,11 @@ async fn through<S: Store>(s: S) -> Vec<String> {
     said.push(format!("{}", s.put_if_absent("job:2", "b".into()).await.unwrap()));
     said.push(format!("{}", s.swap("job:2", Some("b"), "c".into()).await.unwrap()));
     s.put_until("job:3", "d".into(), 5).await.unwrap();
+    // Several at once, each with its end or none; none to write: nothing written.
+    s.put_many(vec![("many:1".into(), "x".into(), None), ("many:2".into(), "y".into(), Some(5))]).await.unwrap();
+    s.put_many(vec![]).await.unwrap();
+    said.push(format!("{:?}", s.list("many:").await.unwrap()));
+    for key in ["many:1", "many:2"] { s.delete(key).await.unwrap() }
     said.push(format!("{}", s.swap_until("job:3", Some("d"), "e".into(), Some(9)).await.unwrap()));
     said.push(format!("{:?}", s.list("job:").await.unwrap()));
     said.push(format!("{:?}", s.list_last("job:", 1).await.unwrap()));
@@ -61,13 +66,13 @@ async fn through<S: Store>(s: S) -> Vec<String> {
 fn a_store_lent_is_the_same_store_and_a_store_with_ends_lent_too() {
     let memory = Memory::default();
     assert_eq!(block_on(through(&memory)), [
-        r#"Some("a")"#, "true", "true", "true",
+        r#"Some("a")"#, "true", "true", r#"[("many:1", "x"), ("many:2", "y")]"#, "true",
         r#"[("job:1", "a"), ("job:2", "c"), ("job:3", "e")]"#, r#"[("job:3", "e")]"#, r#"[Some("c"), None]"#, "0", "true",
     ]);
     assert_eq!(memory.keys(), ["job:2", "job:3"]);
     // With ends kept beside: the record given an end is removed once it is due.
     let ending = Ending(Memory::default());
-    assert_eq!(block_on(through(&ending))[7], "1");
+    assert_eq!(block_on(through(&ending))[8], "1");
     assert_eq!(ending.0.keys(), ["job:2"]);
 }
 
