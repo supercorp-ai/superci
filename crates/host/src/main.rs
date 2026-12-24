@@ -61,7 +61,8 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         to half the free disk, always leaving 30 GB free.
         --github-sizing=true uses GitHub's standard Linux sizes for public and private jobs.
         --image: the jobs' image: full (GitHub's tools, about 32 GB on a Mac), slim (fewer tools, about 3 GB) or
-        an image's name; --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
+        an image's name. A repository's own Linux images are made on full alone.
+        --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
         --macos-jobs: on a Mac, macOS jobs at once (1; 0 for none; at most 2): their image is made first,
         from Apple's (about 60 GB).
         --x64-jobs=true: on a Mac with Apple silicon, x64 Linux jobs too, run by Rosetta: the image's x64
