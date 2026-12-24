@@ -7809,10 +7809,10 @@ fn a_gitlab_job_whose_tag_names_an_image_or_another_system_is_done_on_the_machin
     own.routing.order = vec![Pool::of("office")];
     let mac = |images: &[&str]| store.0.borrow_mut().insert("host:h1".into(), serde_json::to_string(&serde_json::from_value::<superci_core::hosts::Host>(serde_json::json!({ "id": "h1", "runner": "office", "machine": { "name": "mac", "os": "macos", "arch": "arm64", "cpus": 15, "memory_mb": 24576, "version": "0.29.0" },
         "key_hash": "x", "by": "octocat", "joined_ms": 1_789_000_000_000u64, "last_ms": 1_790_000_000_000u64,
-        "room": { "jobs": 8, "cpus": 32, "memory_mb": 131072, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "macos_jobs": 8, "own_images": images, "xcodes": ["27.3"] } })).unwrap()).unwrap());
+        "room": { "jobs": 8, "cpus": 32, "memory_mb": 131072, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "macos_jobs": 8, "own_images": images, "on_machine": !images.is_empty(), "xcodes": ["27.3"] } })).unwrap()).unwrap());
     mac(&[]);
     let old = queued(&own, 3021, "superci/os=macos");
-    assert!(old["error"].as_str().is_some_and(|e| e.contains("the newest superci-host")), "{old}");
+    assert!(old["error"].as_str().is_some_and(|e| e.contains("office runs a superci-host from before GitLab jobs that name an image; it updates by itself")), "{old}");
     mac(&["macos-27", "ubuntu-26.04"]);
     for (id, tag, image) in [(3022, "superci/os=macos", ""), (3023, "superci/os=macos/image=ios", "ios"), (3024, "superci/arch=arm64/image=api", "api")] {
         let j = queued(&own, id, tag);
@@ -13534,7 +13534,10 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_cost_the_days_totals_do_not_take_when_its_job_is_written_is_kept_and_added_by_the_next_sweep_once,
         a_count_whose_day_is_written_and_its_queue_is_not_adds_only_the_queues_part_later,
         a_tag_or_a_forks_branch_named_as_the_default_branch_writes_none_of_the_default_branchs_artifacts,
-        a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_what_its_runner_said_first
+        a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_what_its_runner_said_first,
+        what_a_missing_xcode_holds_up_is_kept_said_and_run_again_when_asked,
+        a_job_stopped_for_an_xcode_is_run_again_from_its_own_mac_or_says_why_not,
+        a_job_waits_while_modal_fetches_the_image_it_starts_from
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",

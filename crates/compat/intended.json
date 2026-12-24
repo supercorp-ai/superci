@@ -340,5 +340,49 @@
     "now": "docker.io/library/ubuntu:24.04 is a registry's address, which a label does not take: run the job in it with container:, or give it a name (`superci runner_images create NAME --reference=docker.io/library/ubuntu:24.04`) (runs-on: superci/image=docker.io/library/ubuntu:24.04)",
     "why": "As above, for a registry's address in a label: refused as before, and told what to do instead.",
     "users": "none: the job was refused before, too"
+  },
+  "plane · * · calls to POST https://acme--superci-runners.modal.run/launch · * · body.waits": {
+    "was": null,
+    "now": 15,
+    "why": "How long the program in the user's Modal account waits for Modal to fetch the image a machine starts from, before it says that Modal is fetching it (the job then waits, and is asked for again). Modal's first fetch of an image takes minutes, longer than a control plane waits for an answer: a job was failed for that before.",
+    "users": "none: a program from before this reads no such field and waits as it did"
+  },
+  "program · crates/runners-cloudflare/src": {
+    "was": "v0.26.0",
+    "now": "changed",
+    "why": "A job whose label names an image of its own starts from that image's kept disk, or in a start script the control plane writes, and /snapshot keeps a container's disk. Any other launch starts what it did, the same way.",
+    "users": "none: a launch without an order reads as before; the Worker is replaced with the control plane's update"
+  },
+  "program · crates/plane-modal/src": {
+    "was": "v0.26.0",
+    "now": "changed",
+    "why": "A job whose label names an image of its own: its order, its start and the kept disk it starts from handed on, a machine's disk kept, and superci-job served. An image Modal still fetches is said as that and asked for again.",
+    "users": "none: a launch of any other job is handed on as it was"
+  },
+  "program · cloudflare container start": {
+    "was": "sha256:0ef53208c760",
+    "now": "sha256:31da5f93146c",
+    "why": "GitHub's image is made ready as before, and a job whose label names an image of its own has that one's lines done in it. What a kept disk has from another build of GitHub's image is taken away before it is used.",
+    "users": "none: a new container has nothing kept, so its jobs start in what they did"
+  },
+  "superci/image=ubuntu26 · cloudflare size": {
+    "was": {
+      "refused": "no ubuntu26 image (only ubuntu24)"
+    },
+    "now": {
+      "refused": "no ubuntu26 image (only ubuntu24, ubuntu-slim)"
+    },
+    "why": "GitHub's small image (ubuntu-slim) starts there too, and the refusal names every image there is.",
+    "users": "none: the job is refused as before, only the words name one image more"
+  },
+  "superci/image=ubuntu26 · modal size": {
+    "was": {
+      "refused": "no ubuntu26 image (only ubuntu24)"
+    },
+    "now": {
+      "refused": "no ubuntu26 image (only ubuntu24, ubuntu-slim)"
+    },
+    "why": "GitHub's small image (ubuntu-slim) starts there too, and the refusal names every image there is.",
+    "users": "none: the job is refused as before, only the words name one image more"
   }
 }
