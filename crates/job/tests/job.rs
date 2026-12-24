@@ -417,7 +417,10 @@ fn a_container_with_another_disk_hands_the_job_to_one_with_the_right_one() {
 fn a_job_that_cannot_have_its_image_ends_before_its_steps_with_why() {
     alone("a_job_that_cannot_have_its_image_ends_before_its_steps_with_why", || {
         let w = World::new(&[(".github/images/bad/Dockerfile", "FROM superci/ubuntu-26.04\n\nRUN echo begins; echo 'error: no such package: left-pad' >&2; exit 4\n"), (".github/images/odd/Dockerfile", "FROM superci/ubuntu-26.04\nCOPY nothing /x\n"),
-            (".github/images/mac/Dockerfile", "FROM superci/macos-26\n"), (".github/images/dated/Dockerfile", "FROM superci/ubuntu-26.04:20260101\nRUN true\n"), (".github/images/no/Dockerfile", "FROM superci/ubuntu-26.04\nEXPOSE 80\n")]);
+            (".github/images/mac/Dockerfile", "FROM superci/macos-26\n"), (".github/images/dated/Dockerfile", "FROM superci/ubuntu-26.04:20260101\nRUN true\n"), (".github/images/no/Dockerfile", "FROM superci/ubuntu-26.04\nEXPOSE 80\n"),
+            (".github/images/many/Dockerfile", "FROM superci/ubuntu-26.04\nCOPY *.txt /all\n"), (".github/images/many/a.txt", "a"), (".github/images/many/b.txt", "b"),
+            (".github/images/unset/Dockerfile", "FROM superci/ubuntu-26.04\nENV GREETING=${NAME:?has no value}\n"), (".github/images/bare/notes.txt", "no Dockerfile here"),
+            (".github/images/shut/Dockerfile", "FROM superci/ubuntu-26.04\nCOPY <<EOF /proc/nothing/here\nx\nEOF\n")]);
         // Each: its title, what it says, and the line GitHub shows it on.
         let end = |order: &Value| {
             w.set(|t| (t.given, t.asked) = (false, vec![]));
@@ -438,7 +441,19 @@ fn a_job_that_cannot_have_its_image_ends_before_its_steps_with_why() {
         let (_, why, _) = end(&w.order("mac"));
         assert!(why.contains("macos-26"), "{why}");
         let (_, why, _) = end(&w.order("dated"));
-        assert!(why.contains("20260101"), "{why}");
+        assert!(why.contains("20260101") && why.contains("Leave the day out for the newest"), "{why}");
+        let mut order = w.order("dated");
+        order["day"] = json!("20260215");
+        let (_, why, _) = end(&order);
+        assert!(why.contains("the job's machine has the one of 20260215. Write :20260215, or leave it out for the newest"), "{why}");
+        let (_, why, line) = end(&w.order("many"));
+        assert_eq!((why.as_str(), line), ("*.txt is several files: a folder to put them in ends with a slash", at("many", 2)));
+        let (_, why, line) = end(&w.order("unset"));
+        assert!(why.contains("has no value") && line == at("unset", 2), "{why}");
+        let (_, why, _) = end(&w.order("bare"));
+        assert!(why.contains("Dockerfile"), "{why}");
+        let (_, why, line) = end(&w.order("shut"));
+        assert!(why.starts_with("/proc/nothing") && line == at("shut", 2), "{why}");
         let (_, why, _) = end(&w.order("none"));
         assert!(why.contains("none"), "{why}");
         // Refused by the control plane, before its image is read; and for a reason the machine was started with.
