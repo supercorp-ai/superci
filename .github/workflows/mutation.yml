@@ -44,11 +44,11 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       count: ${{ steps.plan.outputs.count }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         # (A download that stalls fails in minutes, never holds the queue for hours.)
         timeout-minutes: 10
         with:
@@ -65,7 +65,7 @@ jobs:
           for f in $FILES; do set -- "$@" --file "$f"; done
           npx -y supercov@latest runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast > "$RUNNER_TEMP/plan.json"
           python3 .github/mutation-plan.py plan "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/owners.json" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: mutation-owners
           path: ${{ runner.temp }}/owners.json
@@ -87,19 +87,19 @@ jobs:
       IMAGES: mirror.gcr.io/library
       SUPERCI_BROWSER_WAIT_S: "120"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
       - uses: ./.github/actions/suite
         with:
           rust-cache: coverage-all
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         timeout-minutes: 10
         with:
           name: coverage
           path: .supercov/runs
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         timeout-minutes: 10
         with:
           name: mutation-owners
@@ -127,7 +127,7 @@ jobs:
           npx -y supercov@latest runs latest mutants --format jsonl --output "$RUNNER_TEMP/results.jsonl"
           jq -c 'select(.strong.status != null) | {id,file,mutator,status:.strong.status,reason:.strong.reason,durationMs:.strong.durationMs}' "$RUNNER_TEMP/results.jsonl" > "share/records-$SHARD.jsonl"
           exit "$code"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: mutants-${{ matrix.shard }}
@@ -141,13 +141,13 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         timeout-minutes: 10
         with:
           name: mutation-owners
           path: ${{ runner.temp }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         timeout-minutes: 10
         with:
           pattern: mutants-*
@@ -156,7 +156,7 @@ jobs:
       - name: Account for every mutant
         shell: bash
         run: python3 .github/mutation-plan.py collect "$RUNNER_TEMP/owners.json" share mutants | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: mutants

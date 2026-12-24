@@ -40,7 +40,7 @@ jobs:
     timeout-minutes: 20
     permissions: { contents: read }
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with: { sparse-checkout: .github/superci-image, persist-credentials: false }
       - run: |
           cd .github/superci-image/twins
@@ -50,7 +50,7 @@ jobs:
           cargo build --release --locked --manifest-path rustc-twin/Cargo.toml --target-dir /tmp/rustc-twin
           cp /tmp/rustc-twin/release/rustc-twin out/
           file out/*
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: twin-tools, path: .github/superci-image/twins/out/ }
   copy:
     # (The image copied whatever became of the twins' programs: its twins are made only when they were built.)
@@ -73,7 +73,7 @@ jobs:
       ubuntu24-amd64: ${{ steps.tag.outputs.ubuntu24-amd64 }}
       ubuntu24-arm64: ${{ steps.tag.outputs.ubuntu24-arm64 }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with: { sparse-checkout: .github/superci-image, persist-credentials: false }
       # (Copied once per GitHub version: one already copied is left as it is.)
       - id: tag
@@ -92,7 +92,7 @@ jobs:
         env: { TOKEN: "${{ github.token }}" }
         run: sudo SETUP=$SETUP TOKEN=$TOKEN python3 .github/superci-image/pack.py /mnt/image ${{ matrix.arch }}
       - if: always() && steps.tag.outputs.have != '1'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: "secrets-${{ matrix.ubuntu }}-${{ matrix.arch }}", path: "/mnt/secrets-${{ matrix.arch }}.json", if-no-files-found: ignore }
       - if: steps.tag.outputs.have != '1'
         env: { GH_TOKEN: "${{ github.token }}" }
@@ -110,7 +110,7 @@ jobs:
           had=$(skopeo inspect --retry-times 5 --creds "x:$GH_TOKEN" "docker://$REPO:twins-${digest#sha256:}" 2> /dev/null | jq -r '.Labels["dev.superci.twins"] // ""')
           if [ "$had" = "$TWINS" ]; then echo "have=1" >> "$GITHUB_OUTPUT"; echo "twins made already"; fi
       - if: matrix.arch == 'amd64' && steps.twins.outcome == 'success' && steps.twins.outputs.have != '1'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: twin-tools, path: /tmp/twin-tools }
       - if: matrix.arch == 'amd64' && steps.twins.outcome == 'success' && steps.twins.outputs.have != '1'
         env: { GH_TOKEN: "${{ github.token }}" }
@@ -148,7 +148,7 @@ jobs:
           had=$(curl -sS -H "Authorization: Bearer $token" -H "Accept: application/vnd.oci.image.manifest.v1+json" "https://ghcr.io/v2/supercorp-ai/superci-image/manifests/full-$TAG" | jq -r '.annotations["dev.superci.setup"] // ""' 2> /dev/null)
           if [ "$had" = "$FULL" ]; then echo "have=1" >> "$GITHUB_OUTPUT"; echo "full-$TAG made already"; fi
       - if: steps.have.outputs.have != '1'
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with: { persist-credentials: false }
       - if: steps.have.outputs.have != '1'
         name: The reader (static, x86_64) and the tools
@@ -174,7 +174,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}", SETUP: "${{ env.FULL }}" }
         run: python3 .github/superci-image/push-pieces.py /mnt/full/packed/* "$REPO" "full-$TAG,full-${{ matrix.ubuntu }}" | tee -a "$GITHUB_STEP_SUMMARY"
       - if: always() && steps.have.outputs.have != '1'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: "hot-paths-${{ matrix.ubuntu }}", path: /mnt/full/hot-paths.txt, if-no-files-found: ignore }
   # (Both architectures under one name: the newest of each.)
   name:

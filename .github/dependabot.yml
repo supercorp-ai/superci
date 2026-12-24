@@ -1,0 +1,16 @@
+# The outside actions our own builds use are pinned to exact commits, so nobody can change what a release runs by moving
+# a tag. Once a month one pull request moves them to their newest versions, each out for a week by then.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories: ["/", "/.github/actions/*"]
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+    ignore:
+      # (SuperCI's own route job: its tag moves with each release.)
+      - dependency-name: "supercorp-ai/superci*"
