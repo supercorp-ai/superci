@@ -14,6 +14,10 @@ on:
         type: choice
         options: [changed, all]
         default: changed
+      since:
+        description: With changed, what the changes are since (a branch, a tag or a commit)
+        type: string
+        default: origin/main
       files:
         description: Only these source files' mutants (paths, space between)
         type: string
@@ -58,10 +62,11 @@ jobs:
         env:
           FILES: ${{ inputs.files }}
           MUTANTS: ${{ inputs.mutants }}
+          SINCE: ${{ inputs.since }}
         shell: bash
         run: |
           set -- --plan --json --plan-shards 96
-          if [ "$MUTANTS" = changed ]; then set -- "$@" --diff origin/main; fi
+          if [ "$MUTANTS" = changed ]; then set -- "$@" --diff "$SINCE"; fi
           for f in $FILES; do set -- "$@" --file "$f"; done
           npx -y supercov@latest runs latest mutants test "$@" -- cargo test --workspace --no-fail-fast > "$RUNNER_TEMP/plan.json"
           python3 .github/mutation-plan.py plan "$RUNNER_TEMP/plan.json" "$RUNNER_TEMP/owners.json" >> "$GITHUB_OUTPUT"
@@ -108,11 +113,12 @@ jobs:
         env:
           FILES: ${{ inputs.files }}
           MUTANTS: ${{ inputs.mutants }}
+          SINCE: ${{ inputs.since }}
           SHARD: ${{ matrix.shard }}
         shell: bash
         run: |
           set -- --shard "$SHARD/${{ needs.plan.outputs.count }}" --shard-plan "$RUNNER_TEMP/owners.json" --budget 19800 --json
-          if [ "$MUTANTS" = changed ]; then set -- "$@" --diff origin/main; fi
+          if [ "$MUTANTS" = changed ]; then set -- "$@" --diff "$SINCE"; fi
           for f in $FILES; do set -- "$@" --file "$f"; done
           mkdir -p share
           code=0
