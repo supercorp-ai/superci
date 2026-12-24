@@ -1944,6 +1944,11 @@ fn at_place<'a>(jobs: impl Iterator<Item = &'a Job>, place: &str) -> u32 { jobs.
 /// ten, whichever the provider). Left there, the runner takes the job at once; with none, it is taken back after this.
 const IDLE_KEPT_MS: u64 = 20_000;
 
+/// How long a job has run before GitHub is asked whether it still does, and how often; and of how many at a time (see
+/// `over_untold`).
+const OVER_ASKED_MS: u64 = 5 * 60_000;
+const OVER_ASKED: usize = 20;
+
 fn active(j: &Job) -> bool { ["launching", "launched", "running"].contains(&j.state.as_str()) }
 
 /// A run from a computer's jobs a name stands for: the job of that name (each combination of its matrix), or all the
@@ -7946,6 +7951,7 @@ impl<'a> ControlPlane<'a> {
             let waits = !(j.began || j.over || j.failed_fast) && j.fail_pending.is_none() && j.rerun.is_none() && now.saturating_sub(j.at_ms) < 86_400_000;
             if waits && ["launching", "launched", "running", "done"].contains(&j.state.as_str()) { queued.push((self.runners_of(j), j.job_id, j.repo.clone())) }
         }
+        let mut running: Vec<Job> = vec![];
         for (key, mut j) in kept {
             // Nothing more to do for it (time has passed since it was written): no longer among the live ones.
             if self.indexed().await && !needs_care(&j, now) { self.store.delete(&format!("live:{}", key.trim_start_matches("job:"))).await?; continue }
@@ -8284,7 +8290,11 @@ impl<'a> ControlPlane<'a> {
                 match get_json::<Job>(self.store, &key).await? { Some(fresh) if fresh.state == "orphan" => j = fresh, _ => { active += 1; continue } }
             }
             let stale = j.state == "orphan" || (!j.seen_in_progress && age > 10 * 60_000) || past;
-            if !stale { active += 1; continue; }
+            if !stale {
+                if j.state == "running" && j.provider.is_empty() && j.started_ms.is_some_and(|at| at + OVER_ASKED_MS <= now) { running.push(j) }
+                active += 1;
+                continue;
+            }
             // (One not past its time has its runner taken back first, as above: refused, it has just been given a job.)
             if !past && self.let_go(&mut j).await == Ok(false) {
                 (j.seen_in_progress, j.for_job) = (true, None);
@@ -8380,6 +8390,7 @@ impl<'a> ControlPlane<'a> {
             let _ = self.store.delete(&k).await;
         }
         self.redeliver_failed().await;
+        self.over_untold(&plane_url, running, now).await;
         self.untold_gitlab(&plane_url, now).await;
         let moved_lately = self.untold(&plane_url, now).await;
         // Every 20 seconds while jobs wait for room; every minute while machines are up, or just after a move here;
@@ -8426,6 +8437,28 @@ impl<'a> ControlPlane<'a> {
             }
         }
         moved_lately
+    }
+
+    /// GitHub's jobs that run here as far as it told, and that it has as over: the event that said so was lost. Ended as
+    /// if it had come; else such a job would be shown running, its machine kept and its place taken, until its longest
+    /// time. Asked every five minutes of those that have run that long, twenty of them in turns.
+    async fn over_untold(&self, plane_url: &str, mut running: Vec<Job>, now: u64) {
+        if running.is_empty() || get_json::<u64>(self.store, "over_asked_at").await.ok().flatten().is_some_and(|at| before(now, at + OVER_ASKED_MS)) { return }
+        let _ = put_json(self.store, "over_asked_at", &now).await;
+        running.sort_by_key(|j| j.job_id);
+        let turn = (now / OVER_ASKED_MS) as usize % running.len().div_ceil(OVER_ASKED);
+        for j in running.iter().skip(turn * OVER_ASKED).take(OVER_ASKED) {
+            // (Its machine may run another job than its own.)
+            let id = j.ran.unwrap_or(j.job_id);
+            let its = get_json::<Job>(self.store, &format!("job:{id}")).await.ok().flatten();
+            let its = its.as_ref().unwrap_or(j);
+            let Some((app, token)) = self.github_for(its).await else { continue };
+            let Ok(job) = github::job(self.http, &app.api(), &token, &its.repo, id).await else { continue };
+            if job["status"] != "completed" { continue }
+            let event = serde_json::json!({ "action": "completed", "workflow_job": job, "repository": { "id": its.repo_id, "full_name": its.repo, "private": !its.public, "default_branch": its.default_branch }, "installation": { "id": its.installation_id } });
+            self.keep_record(&event).await;
+            if let Some(ev) = github::our_job_among(&event, &self.config.labels(), &app.owner) { let _ = self.completed(plane_url, &ev).await; }
+        }
     }
 
     /// GitLab's jobs that wait for a runner of this control plane and that GitLab never told it of (a job event GitLab

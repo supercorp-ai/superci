@@ -491,9 +491,14 @@ pub fn held(status: &str) -> bool { matches!(status, "waiting" | "pending" | "re
 /// A job's status ("queued", "in_progress", "completed", or one `held` names) and the runner it began on, if it has
 /// begun.
 pub async fn job_state(http: &dyn Http, api: &str, token: &str, repo: &str, job_id: u64) -> Result<(String, Option<String>)> {
-    let v = gh(http, api, "GET", &format!("/repos/{repo}/actions/jobs/{job_id}"), token, None).await?;
+    let v = job(http, api, token, repo, job_id).await?;
     let status = v["status"].as_str().ok_or("no job status")?.to_string();
     Ok((status, v["runner_name"].as_str().filter(|n| !n.is_empty()).map(str::to_string)))
+}
+
+/// A job as GitHub has it now, as its events carry it.
+pub async fn job(http: &dyn Http, api: &str, token: &str, repo: &str, job_id: u64) -> Result<serde_json::Value> {
+    gh(http, api, "GET", &format!("/repos/{repo}/actions/jobs/{job_id}"), token, None).await
 }
 
 /// Whether a runner is running a job now. One GitHub no longer knows (it removes a just-in-time runner once its job

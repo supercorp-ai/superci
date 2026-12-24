@@ -12147,6 +12147,39 @@ mod github_in_browser {
         super::seen_in_browser(&served);
     }
 
+    /// A job's end GitHub never told of (its event lost, and in no list of failed ones): asked about once the job has
+    /// run five minutes, and ended as if told, its machine with it. So is a machine that runs another job than its own;
+    /// one that still runs goes on.
+    #[test]
+    fn a_running_job_github_has_as_over_is_ended_by_the_upkeep() {
+        let served = serve(|_| {});
+        served.connect_github();
+        let queue = |name: &str| { let (id, queued) = served.github.queue(name, "superci", served.now_ms()); assert_eq!(served.webhook(queued), 202); id };
+        let job = |id: u64| served.store.under(&format!("job:{id}"))[0].1.clone();
+        let runner = |id: u64| job(id)["runner"].as_str().unwrap().to_string();
+        let (first, second, third, fourth) = (queue("first"), queue("second"), queue("third"), queue("fourth"));
+        let runners = [first, second, third, fourth].map(runner);
+        for (id, on) in [(first, 0), (second, 2), (third, 1), (fourth, 3)] { assert_eq!(served.webhook(served.github.start_on(id, &runners[on])), 202) }
+        for id in [first, second] { let _ = served.github.finish(id, "failure", "no", served.now_ms() + 60_000); }
+        let states = || [first, second, third, fourth].map(|id| job(id)["state"].as_str().unwrap().to_string());
+        served.later(299_000);
+        served.upkeep();
+        assert_eq!(states(), ["running"; 4]);
+        served.later(1_000);
+        served.upkeep();
+        // (The second ran on the third's machine: that machine is over, the second's own runs the third.)
+        assert_eq!((states(), job(first)["conclusion"].as_str()), (["done", "running", "done", "running"].map(String::from), Some("failure")));
+        // Asked again five minutes on, no sooner: the third, on the second's machine, is over then too.
+        let _ = served.github.finish(third, "success", "ok", served.now_ms());
+        served.later(299_000);
+        served.upkeep();
+        assert_eq!(states()[1], "running");
+        served.later(1_000);
+        served.upkeep();
+        assert_eq!(states(), ["done", "done", "done", "running"].map(String::from));
+        super::seen_in_browser(&served);
+    }
+
     #[test]
     fn a_job_github_no_longer_waits_for_is_noticed_by_the_upkeep_and_its_machine_ended() {
         let served = serve(|_| {});
