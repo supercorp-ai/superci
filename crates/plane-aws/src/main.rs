@@ -19,11 +19,15 @@ mod convert;
 
 fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 
+/// How long an answer that says to wait is held here at most (see `Timer::hold`).
+const HELD_MS: u64 = 8_000;
+
 /// How many of the things one answer left for after it are done at once (see `main`).
 const LEFT_AT_ONCE: usize = 4;
 
+/// (Connections kept for the requests made side by side: each new one is a handshake.)
 fn agent(redirects: u32) -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).max_redirects(redirects).timeout_global(Some(Duration::from_secs(25))).build().into()
+    ureq::Agent::config_builder().http_status_as_error(false).max_redirects(redirects).timeout_global(Some(Duration::from_secs(25))).max_idle_connections(64).max_idle_connections_per_host(16).build().into()
 }
 
 /// The client: one that follows redirects, and one that gives them back as they are (asked of a request for where
@@ -334,6 +338,10 @@ impl Timer for Scheduled<'_> {
         std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(ms)); done.send(()) });
         waited.await.expect("a wait ends")
     }
+    /// Shorter than asked: each answer held keeps a function of its own busy to its end, also once the runner it is for
+    /// is gone, and a new AWS account runs ten at once (nine jobs of a run from a computer left none for the tenth's
+    /// runner, nor for GitHub's events). The runner asks again.
+    async fn hold(&self, ms: u64) { self.pause(ms.min(HELD_MS)).await }
     /// Done by `main` once the answer is given: the function goes on running until it asks for its next request.
     fn later(&self, what: &str) -> bool { self.later.borrow_mut().push(what.to_string()); true }
 }

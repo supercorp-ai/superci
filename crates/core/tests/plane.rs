@@ -6075,7 +6075,7 @@ fn a_queued_job_is_answered_at_once_and_its_machine_asked_for_after() {
 /// whole. `Gate` makes that happen at one chosen step of a request under test: the step yields once, and what was
 /// waiting for it (another event) runs to its end before the request goes on.
 #[derive(Default)]
-struct Gate { n: std::cell::Cell<usize>, at: std::cell::Cell<usize>, hit: std::cell::Cell<bool> }
+struct Gate { n: std::cell::Cell<usize>, at: std::cell::Cell<usize>, hit: std::cell::Cell<bool>, every: std::cell::Cell<bool> }
 struct Once(bool);
 impl std::future::Future for Once {
     type Output = ();
@@ -6098,6 +6098,7 @@ impl std::future::Future for Until<'_> {
 impl Gate {
     async fn step(&self) {
         self.n.set(self.n.get() + 1);
+        if self.every.get() { Once(false).await }
         if self.n.get() == self.at.get() { self.hit.set(true); Once(false).await }
     }
 }
@@ -6115,6 +6116,68 @@ struct SteppedHttp<'a, H: Http>(&'a H, &'a Gate);
 #[async_trait(?Send)]
 impl<H: Http> Http for SteppedHttp<'_, H> {
     async fn send(&self, r: Request) -> io::Result<Response> { self.1.step().await; self.0.send(r).await }
+}
+
+/// A runtime whose waits let the others go on.
+#[derive(Default)]
+struct Turns(Afterwards, std::cell::Cell<usize>);
+#[async_trait(?Send)]
+impl Timer for Turns {
+    async fn wake_in(&self, ms: u64) -> io::Result<()> { self.0.wake_in(ms).await }
+    async fn pause(&self, _ms: u64) { self.1.set(self.1.get() + 1); Once(false).await }
+    fn later(&self, what: &str) -> bool { self.0.later(what) }
+}
+
+/// Jobs that arrive in the same moment, each started by a function of its own (GitHub's events together) or all by one
+/// (a run from a computer): a place's limit on jobs at once is not passed, each counting the ones placed before it.
+#[test]
+fn a_limit_on_jobs_at_once_holds_for_jobs_that_start_in_the_same_moment() {
+    let the_app = app();
+    let refused = || Some(Response::new(500, "text/xml", "<Response><Errors><Error><Code>InsufficientInstanceCapacity</Code><Message>There is no Spot capacity available that matches your request.</Message></Error></Errors></Response>".to_string()));
+    let limited = |cloud: &str, max_jobs| Pool { regions: vec![], off: false, cloud: cloud.into(), max_jobs, monthly_usd: None, free: None };
+    // (The limit at the first place; and at the next one, gone to with no spot machine at the first.)
+    for (order, spot) in [(vec![limited("aws", Some(2))], true), (vec![limited("aws", None), limited("aws-on-demand", Some(2))], false)] {
+        for one_function in [false, true] {
+            let clouds = With(FakeClouds::default(), |_: &Request, body: &str| if !spot && body.contains("Action=RunInstances") && body.contains("MarketType=spot") { refused() } else { None });
+            let (store, gate, timer) = (Mem::default(), Gate::default(), Turns::default());
+            let mut config = Config::new(PLANE_ID.into());
+            config.app = Some(the_app.clone());
+            (config.aws_own, config.aws_own_creds) = own_aws();
+            config.routing.order = order.clone();
+            let (store_, http) = (SteppedStore(&store, &gate), SteppedHttp(&clouds, &gate));
+            let caches: Vec<Cache> = (0..6).map(|_| Cache::default()).collect();
+            let plane = |n: usize| ControlPlane { store: &store_, http: &http, clock: &FixedClock, timer: &timer, config: &config, cache: &caches[if one_function { 0 } else { n }], containers: None };
+            for id in 1..=6 { assert_eq!(block_on(plane(0).handle(job_event("queued", id, "acme/app", None))).status, 202); }
+            let left: Vec<String> = timer.0.1.borrow_mut().drain(..).collect();
+            assert_eq!(left.len(), 6);
+            gate.every.set(true);
+            let planes: Vec<_> = (0..6).map(plane).collect();
+            let address = format!("{PLANE_URL}/webhook");
+            for done in block_on(futures::future::join_all(planes.iter().zip(&left).map(|(p, what)| p.later(&address, what)))) { done.unwrap() }
+            let states = |state: &str| (1..=6).filter(|id| job(&store, *id)["state"] == state).count();
+            let said: Vec<String> = (1..=6).map(|id| job(&store, id).to_string()).collect();
+            assert_eq!((states("launched"), states("waiting")), (2, 4), "limit at {:?}, one function: {one_function}\n{}", order.last().map(|p| &p.cloud), said.join("\n"));
+            assert!(!store.0.borrow().contains_key("placing:turn"), "no turn left behind");
+        }
+    }
+}
+
+/// A turn that never ended (its function was cut off): passed over after a hundred looks, and taken away.
+#[test]
+fn a_turn_left_behind_holds_no_job_up() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: Some(2), monthly_usd: None, free: None }];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    store.0.borrow_mut().insert("placing:turn".into(), String::new());
+    block_on(plane.handle(job_event("queued", 7, "acme/app", None)));
+    assert_eq!(job(&store, 7)["state"], "launched");
+    assert_eq!(wakes.1.borrow().iter().filter(|ms| **ms == 100).count(), 100, "ten seconds waited");
+    assert!(!store.0.borrow().contains_key("placing:turn"));
+    block_on(plane.handle(job_event("queued", 8, "acme/app", None)));
+    assert_eq!((job(&store, 8)["state"].as_str(), wakes.1.borrow().iter().filter(|ms| **ms == 100).count()), (Some("launched"), 100), "the next waits for nothing");
 }
 
 #[test]

@@ -170,7 +170,7 @@ fn config(secrets: &Value) -> Config {
 
 fn main() {
     let bridge = Bridge::new();
-    let agent = |redirects: u32| ureq::Agent::config_builder().http_status_as_error(false).max_redirects(redirects).timeout_global(Some(Duration::from_secs(25))).build().into();
+    let agent = |redirects: u32| ureq::Agent::config_builder().http_status_as_error(false).max_redirects(redirects).timeout_global(Some(Duration::from_secs(25))).max_idle_connections(64).max_idle_connections_per_host(16).build().into();
     let http = Blocking(agent(10), agent(0));
     let cache = Cache::default();
     while let Some(msg) = bridge.read() {

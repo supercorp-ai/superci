@@ -968,6 +968,11 @@ pub fn cloudflare_waiting_usd_per_hour(size: Size, at_ms: u64) -> f64 {
 /// Cloudflare runs this many jobs at once unless the dashboard says otherwise (its containers have no cap of their own,
 /// so this one is SuperCI's).
 pub const CLOUDFLARE_JOBS_AT_ONCE: u32 = 20;
+/// Whose turn it is to be placed where a limit on jobs at once applies (see `ControlPlane::turn`): how often it is
+/// looked at, and how many times.
+const TURN: &str = "placing:turn";
+const TURN_LOOK_MS: u64 = 100;
+const TURN_TRIES: u32 = 100;
 
 /// A Modal sandbox of `cpu` CPUs (as a job sees them: so many of Modal's cores, see `modal_cores`) and `ram_gb`, per
 /// hour, at Modal's sandbox rates (held to its size, it is billed exactly that).
@@ -1915,6 +1920,9 @@ pub fn sandbox_usd_per_hour(of: crate::sandboxes::Sandboxes, size: Size, at_ms: 
 
 /// A job's workflow as GitHub's events name it: what its estimates are kept under.
 fn workflow_of(j: &Job) -> &str { j.workflow_name.as_deref().unwrap_or(&j.workflow) }
+
+/// How many of these jobs a place has at once: with a machine there, or about to be.
+fn at_place<'a>(jobs: impl Iterator<Item = &'a Job>, place: &str) -> u32 { jobs.filter(|j| place_of(j) == place && active(j)).count() as u32 }
 
 fn active(j: &Job) -> bool { ["launching", "launched", "running"].contains(&j.state.as_str()) }
 
@@ -4708,8 +4716,7 @@ impl<'a> ControlPlane<'a> {
             if let Some(cap) = pool.and_then(|p| p.monthly_usd).filter(|_| !pool.is_some_and(|p| p.free_only())) {
                 if spend.get(cloud).copied().unwrap_or(0.0) >= cap { never.push(format!("{name} reached its {} a month (`superci runners update {cloud} --monthly-usd=N` raises it)", dollars(cap))); continue }
             }
-            let max = pool.and_then(|p| p.max_jobs).or(jobs_at_once(self.config.records.provider_of(cloud)));
-            if let Some(max) = max.filter(|&max| jobs.iter().filter(|j| place_of(j) == cloud && active(j)).count() as u32 >= max) {
+            if let Some(max) = self.most_at_once(cloud).filter(|&max| at_place(jobs.iter(), cloud) >= max) {
                 // (Shared by the queues it is in: said so, when more than this one.)
                 let sharing: Vec<String> = self.config.queues().into_iter().filter(|q| q.order.contains(cloud)).map(|q| q.name).collect();
                 later.push(if sharing.len() > 1 { format!("{name} runs {max} at once, shared by {}", sharing.join(" and ")) } else { format!("{name} runs {max} at once") });
@@ -5562,6 +5569,28 @@ impl<'a> ControlPlane<'a> {
         self.start(&base, &mut job).await
     }
 
+    /// The most jobs a place runs at once: as set for it, or as its provider allows.
+    fn most_at_once(&self, place: &str) -> Option<u32> {
+        self.config.routing.pool(place).and_then(|p| p.max_jobs).or(jobs_at_once(self.config.records.provider_of(place)))
+    }
+
+    /// Whether a limit on jobs at once applies to a job of `queue` placed there.
+    fn limited(&self, queue: &Queue, place: &str) -> bool { queue.max_jobs.is_some() || self.most_at_once(place).is_some() }
+
+    /// Waits for a job's turn to be placed where a limit on jobs at once applies: until the job before it is written
+    /// where it goes, a moment. One whose turn never ended (its request was cut off) is passed over after ten seconds,
+    /// and a store that cannot say whose turn it is holds no job up. What this request read of the live jobs is read
+    /// again: another's may have been placed since.
+    async fn turn(&self) {
+        for _ in 0..TURN_TRIES {
+            if self.store.put_if_absent(TURN, String::new()).await.unwrap_or(true) { break }
+            self.timer.pause(TURN_LOOK_MS).await;
+        }
+        *self.cache.live.borrow_mut() = None;
+    }
+
+    async fn turn_over(&self) { let _ = self.store.delete(TURN).await; }
+
     /// One machine for a job, of the size the label asks for, in the first place in the order that can run it now, with
     /// its work: a just-in-time GitHub runner registration (under the job's own label), or a GitLab project runner for
     /// the job's tags.
@@ -5593,6 +5622,8 @@ impl<'a> ControlPlane<'a> {
         let mut refused_gitlab = false;
         // A storage error while looking for a finishing VM is transient, before any provider is chosen.
         let mut checking_room = false;
+        // Whether it is this job's turn to be placed (see `turn`), given up once its place is written.
+        let mut turn = false;
         let result: Result<()> = async {
             let spec = match spec { Ok(s) => s, Err(e) => { intrinsic = true; return Err(e) } };
             // Its queue (one there is none of fails every job with this label alike); its largest machine is the
@@ -5635,20 +5666,27 @@ impl<'a> ControlPlane<'a> {
             // reaches a runner service through a route job, which gives it the service's own label.)
             let carry = (job.provider == "local" && !job.api_only).then_some((job.repo.as_str(), job.public));
             let public = (!gitlab && job.provider != "local").then_some(job.public);
-            let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
-                Placement::Run(p, passed) => {
-                    (job.computer_note, job.route_note) = (passed.computer, passed.route);
-                    let (p, why, predicted) = self.auto_order(&queue, job, &spec, p, |(c, _, _)| c.as_str()).await;
-                    (job.auto_note, job.auto_predicted) = (why, predicted);
-                    p
-                }
-                Placement::Wait(why) => {
-                    job.state = "waiting".into();
-                    job.error = Some(why);
-                    self.keep(&key, &*job).await?;
-                    return self.timer.wake_in(20_000).await;
-                }
-                Placement::Fail(why) => { intrinsic = true; return Err(why) }
+            let places = loop {
+                let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
+                    Placement::Run(p, passed) => {
+                        (job.computer_note, job.route_note) = (passed.computer, passed.route);
+                        let (p, why, predicted) = self.auto_order(&queue, job, &spec, p, |(c, _, _)| c.as_str()).await;
+                        (job.auto_note, job.auto_predicted) = (why, predicted);
+                        p
+                    }
+                    Placement::Wait(why) => {
+                        job.state = "waiting".into();
+                        job.error = Some(why);
+                        self.keep(&key, &*job).await?;
+                        return self.timer.wake_in(20_000).await;
+                    }
+                    Placement::Fail(why) => { intrinsic = true; return Err(why) }
+                };
+                // (A place with a limit on jobs at once: one job at a time counts what runs there and is written there,
+                // or jobs that start in the same moment would each count without the others.)
+                if turn || !self.limited(&queue, &places[0].0) { break places }
+                self.turn().await;
+                turn = true;
             };
             // Before registering another runner, allow one heartbeat for a VM already told to stop.
             // Age bounds the wait even if a computer disappears or the timer fires early.
@@ -5672,6 +5710,11 @@ impl<'a> ControlPlane<'a> {
             job.error = None;
             job.cloud = cloud_of(&places[0].0, &places[0].1);
             job.on_demand = self.config.records.aws_on_demand(&places[0].0);
+            if turn {
+                self.keep(&key, &*job).await?;
+                self.turn_over().await;
+                turn = false;
+            }
             let mut name = format!("{}-{}{}{}", runner_prefix(self.config.name(), &self.config.plane_id), if gitlab { "gl" } else { "" }, if gitlab { gitlab::local(&job.gitlab, job.job_id) } else { job.job_id.to_string() }, job.runner_suffix);
             let work = if job.provider == "local" {
                 // A run from a computer: its runner takes the job from this control plane, at its own address.
@@ -5757,8 +5800,24 @@ impl<'a> ControlPlane<'a> {
                         return self.timer.wake_in(pause).await;
                     }
                 }
+                // (The next place, with a limit on jobs at once: counted again, as others may have come to it since; full,
+                // it is passed over as if it had been full before.)
+                if let Some(max) = self.most_at_once(&place).filter(|_| at > 0) {
+                    self.turn().await;
+                    turn = true;
+                    if at_place(self.live_jobs().await?.iter().map(|(_, j)| j), &place) >= max {
+                        self.turn_over().await;
+                        turn = false;
+                        continue
+                    }
+                }
                 job.cloud = cloud_of(&place, &runner);
                 job.on_demand = self.config.records.aws_on_demand(&place);
+                if turn {
+                    self.keep(&key, &*job).await?;
+                    self.turn_over().await;
+                    turn = false;
+                }
                 // What only the place before had (a spot machine's notice, Cloudflare's price while waiting).
                 job.notice = None;
                 job.waiting_usd_per_hour = None;
@@ -6196,6 +6255,7 @@ impl<'a> ControlPlane<'a> {
             self.keep(&key, &*job).await?;
             self.timer.wake_in(60_000).await
         }.await;
+        if turn { self.turn_over().await }
         if let Err(e) = result {
             self.withdraw_runner(job).await;
             job.runner_id = None;
