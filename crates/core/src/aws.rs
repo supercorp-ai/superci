@@ -2212,7 +2212,7 @@ mod tests {
     fn a_runner_a_service_starts_leaves_its_control_group() {
         let work = crate::io::Work::GitHub { jit: "abc".into(), check: None };
         let aws = runner_user_data(&work, 70).unwrap();
-        let sandbox = crate::sandboxes::start_script(crate::sandboxes::Sandboxes::Freestyle, &work, crate::io::Size { cpu: 2, ram_gb: 4, disk_gb: 8, gpu: None }).unwrap();
+        let sandbox = crate::sandboxes::start_script(crate::sandboxes::Sandboxes::Freestyle, &work, crate::spec::Size { cpu: 2, ram_gb: 4, disk_gb: 8, gpu: None }).unwrap();
         for (script, sudo) in [(aws, ""), (sandbox, "$sudo ")] {
             let line = script.lines().find(|l| l.contains("/proc/self/cgroup")).unwrap();
             assert!(script.find(line).unwrap() < script.find("run.sh --jitconfig").unwrap() && line.contains(&format!("{{ {sudo}mkdir -p ")), "{line}");
