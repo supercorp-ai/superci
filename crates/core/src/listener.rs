@@ -277,7 +277,7 @@ impl Part {
     pub fn file_path(&self) -> String { format!("{}/Dockerfile", self.path).trim_start_matches('/').to_string() }
     /// An error of one of its lines.
     pub fn stop(&self, at: usize, why: &str) -> Stop { broken(&self.name, &self.place(), self.own, at, why) }
-    /// Where its file is, as an error says it. (SuperCI's own has no place of its own to point to: `superci images show`
+    /// Where its file is, as an error says it. (SuperCI's own has no place of its own to point to: `superci images retrieve`
     /// says it.)
     pub fn place(&self) -> String { if matches!(self.given, Some(Given::Text(_))) { "Its file,".to_string() } else { self.file_path() } }
 }

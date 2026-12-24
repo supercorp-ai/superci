@@ -390,6 +390,14 @@ impl Screen {
         }
     }
 
+    /// The pointer brought there, as a menu wants it before one of its lines is pressed.
+    fn point(&self, at: NSPoint) {
+        for x in [-12.0, 0.0] {
+            if let Some(e) = self.event(NSEventType::MouseMoved, NSPoint::new(at.x + x, at.y), NSEventModifierFlags::empty()) { self.view.mouseMoved(&e) }
+            pump(Duration::from_millis(150));
+        }
+    }
+
     /// One key (a virtual key code), with Shift or Command held. (The device's own modifier bits as well as the
     /// general ones: without them the VM sees no Shift.)
     fn key(&self, code: u16, chars: &str, shift: bool, command: bool) {
@@ -477,10 +485,17 @@ fn setup(mtm: MainThreadMarker, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a text on the screen is these words, alone or with the picture before them, which is read as a letter or
+/// a sign ("© Sign in Later in Settings", in macOS 26's menu).
+fn says(text: &str, words: &str) -> bool {
+    let text = text.trim();
+    text == words || text.strip_suffix(words).is_some_and(|before| before.ends_with(' ') && before.trim().chars().count() == 1)
+}
+
 /// Setup Assistant, screen by screen, until the desktop (its menu bar's Finder) shows.
 fn assistant(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(), String> {
     let (until, mut last, mut since, mut account) = (Instant::now() + SETUP_MOST, String::new(), Instant::now(), false);
-    let (mut last_enter, mut country, mut started) = (Instant::now(), false, false);
+    let (mut last_enter, mut country, mut started, mut later) = (Instant::now(), false, false, 0);
     loop {
         if Instant::now() > until { return Err("Setup Assistant took more than 20 minutes".into()) }
         if unsafe { vm.state() } != VZVirtualMachineState::Running { return Err("its VM stopped during Setup Assistant".into()) }
@@ -491,7 +506,7 @@ fn assistant(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(),
         if seen != last { eprintln!("  screen: {}", seen); last = seen.clone(); since = Instant::now() }
         if since.elapsed() > STUCK { return Err(format!("Setup Assistant stayed on one screen ({})", last.chars().take(120).collect::<String>())) }
         let has = |s: &str| texts.iter().any(|t| t.text.contains(s));
-        let exactly = |s: &str| texts.iter().find(|t| t.text.trim() == s).cloned();
+        let exactly = |s: &str| texts.iter().find(|t| says(&t.text, s)).cloned();
         // The desktop: Finder's menu bar, and no assistant window.
         if exactly("Finder").is_some() && !has("Continue") && texts.iter().any(|t| t.text.trim() == "Go") { return Ok(()) }
         // Or the welcome's Get Started answered, its screen gone (the menu bar comes later at times).
@@ -541,8 +556,16 @@ fn assistant(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(),
             if !last.contains("[unchecked]") { screen.click(NSPoint::new(t.at.x - (t.text.len() as f64 * 3.5) - 14.0, t.at.y)); last.push_str(" [unchecked]"); }
         }
         // The Apple Account: its other options' menu (read with its chevron), then signing in later.
-        if has("Sign In to Your Apple Account") && exactly("Sign in Later in Settings").is_none() && exactly("Skip").is_none() {
-            if let Some(o) = texts.iter().find(|t| t.text.starts_with("Other Sign-In Options")) { screen.click(o.at); pump(Duration::from_secs(1)) }
+        if has("Sign In to Your Apple Account") && exactly("Skip").is_none() {
+            let line = exactly("Sign in Later in Settings");
+            let menu = texts.iter().find(|t| t.text.starts_with("Other Sign-In Options"));
+            match (line, menu) {
+                // (macOS 26's menu closes at times with nothing chosen: then its line is typed.)
+                (Some(l), Some(_)) if later % 2 == 1 => { eprintln!("  typed: {}", l.text); screen.typed("Sign in L"); pump(Duration::from_millis(300)); screen.enter(); later += 1 }
+                (Some(l), _) => { eprintln!("  pressed: {}", l.text); screen.point(l.at); screen.click(l.at); later += 1 }
+                (None, Some(o)) => { eprintln!("  pressed: {}", o.text); screen.click(o.at); pump(Duration::from_secs(1)) }
+                (None, None) => {}
+            }
             continue
         }
         // A confirmation over the screen: its own answer (the screen's buttons still show behind it).
@@ -819,6 +842,13 @@ fn clone(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_button_is_known_with_its_picture_read_as_a_letter_before_it() {
+        for t in ["Sign in Later in Settings", " Sign in Later in Settings", "© Sign in Later in Settings", "D Sign in Later in Settings"] { assert!(says(t, "Sign in Later in Settings"), "{t}") }
+        for t in ["Do not Sign in Later in Settings", "XSign in Later in Settings", "Sign in Later in Settings…"] { assert!(!says(t, "Sign in Later in Settings"), "{t}") }
+        assert!(says("Continue", "Continue") && !says("You can Continue", "Continue") && !says("Customize Settings", "Settings"));
+    }
 
     #[test]
     fn a_us_keyboard_types_letters_digits_and_a_command_line() {
