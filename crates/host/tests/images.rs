@@ -71,11 +71,16 @@ fn a_vm() {
     } else if let Some(shell) = work.get("shell") {
         // A shell that says what it is, and each word typed, until its terminal's end.
         let mut c = std::net::TcpStream::connect(given["forward"]["84"].as_str().unwrap()).unwrap();
-        write!(c, "POST /{word}/shell HTTP/1.1\r\ncontent-length: 0\r\n\r\nin {} as {}\r\n", given["disks"], shell["term"].as_str().unwrap()).unwrap();
+        write!(c, "POST /{word}/shell HTTP/1.1\r\ncontent-length: 0\r\n\r\nin {} at {} as {}\r\n", given["disks"], shell["size"], shell["term"].as_str().unwrap()).unwrap();
         loop {
             let mut head = [0; 3];
             c.read_exact(&mut head).unwrap();
-            if head[0] == 1 { c.read_exact(&mut [0; 2]).unwrap(); continue }
+            if head[0] == 1 {
+                let mut rows = [0; 2];
+                c.read_exact(&mut rows).unwrap();
+                write!(c, "now {} by {}\r\n", u16::from_be_bytes([head[1], head[2]]), u16::from_be_bytes(rows)).unwrap();
+                continue
+            }
             let mut typed = vec![0; u16::from_be_bytes([head[1], head[2]]) as usize];
             c.read_exact(&mut typed).unwrap();
             c.write_all(&[b"typed ", &typed[..], b"\r\n"].concat()).unwrap();
@@ -191,7 +196,7 @@ fn said(mut child: Child) -> (bool, String) {
     })
 }
 
-fn waits(what: &str, ok: impl Fn() -> bool) { let until = Instant::now() + Duration::from_secs(30); while !ok() { assert!(Instant::now() < until, "{what}"); std::thread::sleep(Duration::from_millis(20)) } }
+fn waits(what: &str, mut ok: impl FnMut() -> bool) { let until = Instant::now() + Duration::from_secs(30); while !ok() { assert!(Instant::now() < until, "{what}"); std::thread::sleep(Duration::from_millis(20)) } }
 
 const API: &str = "FROM superci/ubuntu-26.04\nCOPY tool.sh /opt/tool.sh\nRUN make tools\n";
 fn api() -> [(&'static str, &'static str); 2] { [(".github/images/api/Dockerfile", API), (".github/images/api/tool.sh", "echo tool")] }
@@ -264,6 +269,44 @@ fn a_folder_is_made_an_image_by_hand_kept_and_mended_from_the_line_that_broke() 
     let (ok, one) = w.says(&["delete", &id[..8]]);
     assert!(ok && one.contains("api is deleted. A job that asks for it makes it again.") && w.list().len() == 2, "{one}");
     assert!(w.says(&["delete", "api"]).0 && w.list().is_empty());
+}
+
+#[test]
+fn a_shell_in_an_image_has_the_persons_terminal_and_leaves_it_as_it_was() {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    let w = World::new("terminal", &api());
+    assert!(w.says(&["build", "api"]).0);
+    let size = |fd: i32, columns: u16, rows: u16| { let s = libc::winsize { ws_row: rows, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0 }; assert_eq!(unsafe { libc::ioctl(fd, libc::TIOCSWINSZ as _, &s) }, 0) };
+    let (mut ours, mut its) = (0, 0);
+    // SAFETY: two numbers of this test's own, and terminals just opened, nobody else's.
+    assert_eq!(unsafe { libc::openpty(&mut ours, &mut its, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }, 0);
+    let (mut person, terminal) = unsafe { (std::fs::File::from_raw_fd(ours), std::fs::File::from_raw_fd(its)) };
+    size(its, 90, 30);
+    // How a terminal is set: whether it waits for whole lines, and whether it shows what is typed.
+    let set = || { let mut t: libc::termios = unsafe { std::mem::zeroed() }; assert_eq!(unsafe { libc::tcgetattr(terminal.as_raw_fd(), &mut t) }, 0); (t.c_iflag, t.c_oflag, t.c_cflag, t.c_lflag & (libc::ICANON | libc::ECHO | libc::ISIG)) };
+    let before = set();
+    assert_eq!(before.3, libc::ICANON | libc::ECHO | libc::ISIG);
+    let end = || Stdio::from(terminal.try_clone().unwrap());
+    let mut shell = w.images(&["shell", "api"]).stdin(end()).stdout(end()).spawn().unwrap();
+    let shown = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let (mut screen, shows) = (person.try_clone().unwrap(), shown.clone());
+    std::thread::spawn(move || { let mut b = [0; 4096]; while let Ok(n) = screen.read(&mut b) { if n == 0 { break } shows.lock().unwrap().push_str(&String::from_utf8_lossy(&b[..n])) } });
+    let sees = |what: &str| waits(&format!("not shown: {what}"), || shown.lock().unwrap().contains(what));
+
+    sees(" at [90,30] as vt100\r\n");
+    // Each key goes there as it is pressed, Ctrl-C too, with nothing shown by the terminal itself.
+    assert_eq!(set().3, 0);
+    person.write_all(b"l").unwrap();
+    sees("typed l\r\n");
+    person.write_all(&[3]).unwrap();
+    sees("typed \u{3}\r\n");
+    // The window made larger, twice.
+    for (columns, rows) in [(120, 44), (121, 44)] { size(its, columns, rows); sees(&format!("now {columns} by {rows}\r\n")) }
+    person.write_all(&[4]).unwrap();
+    let mut ended = None;
+    waits("the shell did not end", || { ended = shell.try_wait().unwrap(); ended.is_some() });
+    assert!(ended.unwrap().success());
+    assert_eq!(set(), before);
 }
 
 #[test]
