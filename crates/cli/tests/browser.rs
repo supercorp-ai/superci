@@ -12206,6 +12206,29 @@ mod github_in_browser {
         super::seen_in_browser(&served);
     }
 
+    /// GitHub not giving a token: asked for once for all of an installation's jobs, which go on.
+    #[test]
+    fn a_token_github_does_not_give_is_asked_for_once_however_many_jobs_run() {
+        let asked = |jobs: usize| {
+            let served = serve(|_| {});
+            served.connect_github();
+            let ids: Vec<u64> = (0..jobs).map(|n| { let (id, queued) = served.github.queue(&format!("job {n}"), "superci", served.now_ms()); assert_eq!(served.webhook(queued), 202); id }).collect();
+            let job = |id: u64| served.store.under(&format!("job:{id}"))[0].1.clone();
+            for id in &ids { assert_eq!(served.webhook(served.github.start_on(*id, job(*id)["runner"].as_str().unwrap())), 202) }
+            // (Past the token it has.)
+            served.later(50 * 60_000);
+            served.github.fail("POST", "/access_tokens", 503, "Service Unavailable");
+            let tokens = || served.github.asked.lock().unwrap().iter().filter(|a| a.starts_with("POST ") && a.ends_with("/access_tokens")).count();
+            let before = tokens();
+            served.upkeep();
+            assert!(ids.iter().all(|id| job(*id)["state"] == "running"));
+            super::seen_in_browser(&served);
+            tokens() - before
+        };
+        let one = asked(1);
+        assert!(one > 0 && asked(3) == one);
+    }
+
     /// Many at a time: twenty asked, the rest at the next.
     #[test]
     fn many_running_jobs_are_asked_about_twenty_at_a_time() {

@@ -8451,12 +8451,15 @@ impl<'a> ControlPlane<'a> {
         let _ = put_json(self.store, "over_asked_at", &now).await;
         unsure.sort_by_key(|j| j.job_id);
         let turn = (now / OVER_ASKED_MS) as usize % unsure.len().div_ceil(OVER_ASKED);
+        // (Installations GitHub gave no token for just now: their other jobs are left for the next time.)
+        let mut refused = std::collections::HashSet::new();
         for j in unsure.iter().skip(turn * OVER_ASKED).take(OVER_ASKED) {
+            if refused.contains(&j.installation_id) { continue }
             // (Its machine may run another job than its own: that one, while it runs.)
             let id = j.ran.filter(|_| !over(j)).unwrap_or(j.job_id);
             let its = get_json::<Job>(self.store, &format!("job:{id}")).await.ok().flatten();
             let its = its.as_ref().unwrap_or(j);
-            let Some((app, token)) = self.github_for(its).await else { continue };
+            let Some((app, token)) = self.github_for(its).await else { refused.insert(j.installation_id); continue };
             let Ok(job) = github::job(self.http, &app.api(), &token, &its.repo, id).await else { continue };
             if job["status"] != "completed" { continue }
             let event = serde_json::json!({ "action": "completed", "workflow_job": job, "repository": { "id": its.repo_id, "full_name": its.repo, "private": !its.public, "default_branch": its.default_branch }, "installation": { "id": its.installation_id } });
