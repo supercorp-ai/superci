@@ -43,6 +43,12 @@ const MOST_GB: u64 = 100;
 /// A disk is kept after a line only when what was done since the last one took this long: a copy takes time and room
 /// where the computer's disk cannot share it.
 const WORTH: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 1 } else { 10 });
+/// (In a debug build, `SUPERCI_HOST_WORTH_MS`.)
+fn worth() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("SUPERCI_HOST_WORTH_MS").ok().and_then(|v| v.parse().ok()) { return Duration::from_millis(ms) }
+    WORTH
+}
 /// What is unused this long goes, whatever room there is.
 const OLD: Duration = Duration::from_secs(30 * 86_400);
 
@@ -303,8 +309,9 @@ impl Here<'_> {
             if n != on { (on, tries) = (n, 0) }
             // (One is made at a time: whoever has its lock makes it, and all wait.)
             if !crate::held(&need.made) {
-                if let Some(broken) = read::<Progress>(&need.made.join("progress.json")).filter(|_| tries > 0).and_then(|p| p.broken) {
-                    let (folder, b) = broken;
+                if let Some((p, (folder, b))) = read::<Progress>(&need.made.join("progress.json")).filter(|_| tries > 0).and_then(|p| Some((p.clone(), p.broken?))) {
+                    // (The line it broke at, though it did so sooner than was looked.)
+                    if p != said { say(&p, &need.made) }
                     return Err(recipe.parts.get(folder).map_or_else(|| Stop::new(b.why.clone()), |p| p.stop(b.at, &b.why)))
                 }
                 if tries == 3 { return Err(Stop::new(format!("This computer could not make {}: {}", need.image, last_words(&need.made)))) }
@@ -632,7 +639,7 @@ pub fn make(dir: &Path) -> Result<String, String> {
                     write(&dir2.join("progress.json"), &*p);
                 }
                 Said::Output(text) => if text.len() <= room { room -= text.len(); if let Some(f) = &mut log { let _ = std::io::Write::write_all(f, text.as_bytes()); } },
-                Said::Done { folder, line } => if let Some(key) = keys.get(folder).and_then(|k| k.get(line - 1)).filter(|_| kept.elapsed() >= WORTH) {
+                Said::Done { folder, line } => if let Some(key) = keys.get(folder).and_then(|k| k.get(line - 1)).filter(|_| kept.elapsed() >= worth()) {
                     // (Not kept, for want of room or whatever else: the next try does the line again.)
                     if let Err(e) = copy(&own2, &lines.join(format!("{key}.img"))) { println!("line {line} is not kept: {e}") }
                     *kept = Instant::now();
@@ -755,6 +762,7 @@ impl Here<'_> {
         crate::os::private_dir(dir).step().map_err(|e| e.to_string())?;
         if self.macos {
             let script = mac_script(&address, None, true).into_bytes();
+            if let Some(ended) = crate::vm::stood_in(dir, &script, &[disk], &[(PORT, served.at)], LONGEST * 6) { return ended }
             #[cfg(target_os = "macos")]
             return crate::macos::run(crate::macos::Boot { image: disk.to_path_buf(), dir: dir.to_path_buf(), cpus: self.cpu, memory_mb: self.memory_mb, script, forward: vec![(PORT, served.at)], most: LONGEST * 6 });
             #[cfg(not(target_os = "macos"))]
@@ -780,6 +788,7 @@ fn vm(order: &Order, own: &Path, more: bool, address: &str, at: std::net::Socket
         // (Where it goes on from another image or a line, that was done there.)
         let secret = (!more).then(|| std::fs::read_to_string(order.base.join("password")).ok()).flatten().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()));
         let script = mac_script(address, secret.as_deref(), false).into_bytes();
+        if let Some(ended) = crate::vm::stood_in(dir, &script, &[own], &[(PORT, at)], LONGEST) { return ended }
         #[cfg(target_os = "macos")]
         return crate::macos::make(crate::macos::Boot { image: own.to_path_buf(), dir: dir.to_path_buf(), cpus: order.cpu, memory_mb: order.memory_mb, script, forward: vec![(PORT, at)], most: LONGEST });
         #[cfg(not(target_os = "macos"))]

@@ -101,6 +101,9 @@ impl Kit {
 
     /// The kit at `given`, else `SUPERCI_HOST_KIT`; why not, when it is not whole.
     pub fn find(given: Option<&str>) -> Result<Kit, String> {
+        // (None is needed where a test's program stands in for the VMs: see `stood_in`.)
+        #[cfg(debug_assertions)]
+        if std::env::var_os("SUPERCI_HOST_BOOT").is_some() { return Ok(Kit(PathBuf::new())) }
         let dir = given.map(str::to_string).or_else(|| std::env::var("SUPERCI_HOST_KIT").ok()).filter(|d| !d.is_empty()).ok_or("no VM kit: set --kit or SUPERCI_HOST_KIT")?;
         let dir = PathBuf::from(dir);
         match FILES.iter().find(|f| !dir.join(f).is_file()) {
@@ -182,6 +185,37 @@ fn a_vm_keeps_what_its_job_uses_and_headroom_growing_at_once_and_shrinking_slowl
 pub struct Ended { pub status: String, pub over: bool, pub console: String }
 
 /// Runs a VM until it powers off (or its time is up).
+pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
+    if let Some(ended) = stood_in(&boot.dir, &boot.config, &boot.disks.iter().map(|d| d.0.as_path()).collect::<Vec<_>>(), &boot.forward, boot.most) { return ended }
+    boots(kit, boot)
+}
+
+/// A program standing in for VMs (`SUPERCI_HOST_BOOT`, in a debug build: a test's), of any system: run with the VM's
+/// folder, where `given.json` has what the VM would be given (`given`: what it reads at the metadata address; `disks`;
+/// `forward`: that address's ports, and where each goes). What it writes is its console; its end, the VM's.
+#[cfg(debug_assertions)]
+pub fn stood_in(dir: &Path, given: &[u8], disks: &[&Path], forward: &[(u16, SocketAddr)], most: Duration) -> Option<Result<Ended, String>> {
+    let program = std::env::var_os("SUPERCI_HOST_BOOT").filter(|p| !p.is_empty())?;
+    let forward: serde_json::Map<String, serde_json::Value> = forward.iter().map(|(p, at)| (p.to_string(), at.to_string().into())).collect();
+    let given = serde_json::json!({ "given": String::from_utf8_lossy(given), "disks": disks, "forward": forward });
+    let console = dir.join("console.log");
+    Some((|| {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(dir.join("given.json"), given.to_string())?;
+        let mut child = std::process::Command::new(program).arg(dir).stdout(std::fs::File::create(&console)?).spawn()?;
+        let began = std::time::Instant::now();
+        let over = loop {
+            if child.try_wait()?.is_some() { break false }
+            if began.elapsed() >= most { let _ = child.kill(); break true }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let end = child.wait()?;
+        Ok(Ended { status: if end.success() { "ended".into() } else { end.to_string() }, over, console: std::fs::read_to_string(&console).unwrap_or_default() })
+    })().map_err(|e: std::io::Error| e.to_string()))
+}
+#[cfg(not(debug_assertions))]
+pub fn stood_in(_: &Path, _: &[u8], _: &[&Path], _: &[(u16, SocketAddr)], _: Duration) -> Option<Result<Ended, String>> { None }
+
 /// A folder standing in for a Mac's Rosetta (`rosetta`, and the `virtiofsd` that shares it), in a debug build
 /// `SUPERCI_HOST_ROSETTA`: a test's x64 computer taken for a Mac with Apple silicon runs its x64 jobs' VMs with it.
 #[cfg(all(target_os = "linux", debug_assertions))]
@@ -190,7 +224,7 @@ fn rosetta_stand_in() -> Option<PathBuf> { std::env::var_os("SUPERCI_HOST_ROSETT
 fn rosetta_stand_in() -> Option<PathBuf> { None }
 
 #[cfg(target_os = "linux")]
-pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
+fn boots(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     use std::os::unix::fs::DirBuilderExt;
     use std::process::{Command, Stdio};
     use std::time::Instant;
@@ -260,7 +294,7 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
 /// Runs a VM until it powers off (or its time is up), on this thread, which must be the program's first: the
 /// framework's VMs are run by the main run loop. (The program is signed with the virtualization entitlement.)
 #[cfg(target_os = "macos")]
-pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
+fn boots(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     use objc2::rc::Retained;
     use objc2::AnyThread;
     use objc2_foundation::{NSArray, NSDate, NSError, NSFileHandle, NSRunLoop, NSString, NSURL};
@@ -390,7 +424,7 @@ pub fn disk_device(n: u8) -> String {
 /// connection to this computer's port P arrives at the Unix socket `<vsock>_P`). OpenVMM is in a job object that ends
 /// it with this process, so a job's process ended ends its VM.
 #[cfg(windows)]
-pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
+fn boots(kit: &Kit, boot: Boot) -> Result<Ended, String> {
     use std::process::{Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;

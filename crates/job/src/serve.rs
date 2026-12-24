@@ -105,7 +105,8 @@ fn stream(c: &mut TcpStream, mut from: Box<dyn Read + Send>) -> std::io::Result<
 impl Room {
     fn answer(&self, mut c: TcpStream) -> std::io::Result<()> {
         c.set_read_timeout(Some(Duration::from_secs(60)))?;
-        let mut r = BufReader::new(c.try_clone()?);
+        // (No more is taken in than is read: a shell's first words may come right behind what it asks.)
+        let mut r = BufReader::with_capacity(1, c.try_clone()?);
         let mut line = String::new();
         r.read_line(&mut line)?;
         let (method, path) = { let mut w = line.split_whitespace(); (w.next().unwrap_or_default().to_string(), w.next().unwrap_or_default().to_string()) };
