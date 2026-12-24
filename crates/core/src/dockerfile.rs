@@ -82,7 +82,9 @@ pub fn read(file: &str) -> Result<File, Wrong> {
             other => Err(refused(other)),
         }.map_err(wrong)?;
         if from.is_none() { return Err(wrong(format!("{} comes before FROM: a file begins with what its image is made on (FROM superci/xcode-27)", s.word))) }
-        lines.push(Line { at: s.at, said: one_line(&format!("{} {}", s.word, s.rest)), does });
+        // (`RUN <<EOF` says nothing of what is run: its first line does.)
+        let rest = match &does { Does::Run(script) if s.rest.starts_with("<<") && !s.rest.contains(char::is_whitespace) => first_line(script), _ => s.rest.clone() };
+        lines.push(Line { at: s.at, said: one_line(&format!("{} {rest}", s.word)), does });
     }
     let Some((from, from_at)) = from else { return Err(Wrong { at: 1, why: "There is no FROM: say what the image is made on (FROM superci/xcode-27)".into() }) };
     Ok(File { from, from_at, lines, escape })
@@ -107,6 +109,13 @@ fn refused(word: &str) -> String {
         _ => return format!("“{word}” is no instruction. {TAKEN}"),
     };
     format!("{word} is not taken here: {instead}. {TAKEN}")
+}
+
+/// A script by its first line that says what it does, a comment too; "…" where there is more of it.
+fn first_line(script: &str) -> String {
+    let mut lines = script.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("#!") && !l.starts_with("set -"));
+    let first = lines.next().unwrap_or_default();
+    format!("{first}{}", if lines.next().is_some() { " …" } else { "" })
 }
 
 fn one_line(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ") }
@@ -382,6 +391,9 @@ mod tests {
         assert_eq!(does("RUN echo 'a\\\\'\nRUN echo b"), [run("echo 'a\\\\'"), run("echo b")], "two of the mark carry nothing on");
         assert_eq!(does("RUN <<EOF\nset -e\n# kept: it is the script's\nmake\nEOF\nRUN true"), [run("set -e\n# kept: it is the script's\nmake\n"), run("true")]);
         assert_eq!(does("RUN <<-EOF\n\tmake\n\tEOF"), [run("make\n")]);
+        // (What is said of such a line while it runs: what it does.)
+        let said = |line: &str| read(&format!("FROM superci/xcode-27\n{line}\n")).unwrap().lines[0].said.clone();
+        assert_eq!([said("RUN <<EOF\n#!/bin/bash\nset -e\n\n# GitHub's tools\nbrew  install jq\nEOF"), said("RUN <<EOF\nbrew  install jq\nEOF"), said("RUN bash <<EOF\nmake\nEOF"), said("RUN <<EOF\nset -e\nEOF")], ["RUN # GitHub's tools …", "RUN brew install jq", "RUN bash <<EOF", "RUN"]);
         assert_eq!(does("RUN python3 - <<'PY' > /tmp/out\nprint($x)\nPY"), [run("python3 - <<'PY' > /tmp/out\nprint($x)\nPY")]);
         assert_eq!(does("RUN echo $((1<<2)) \"a <<EOF\" && [ -d /x ]"), [run("echo $((1<<2)) \"a <<EOF\" && [ -d /x ]")], "none of these begins a text");
         assert_eq!(why("FROM superci/xcode-27\nRUN <<EOF\nmake\n"), (2, "The text after <<EOF has no end: a line with EOF alone".into()));

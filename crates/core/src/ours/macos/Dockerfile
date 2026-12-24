@@ -6,4 +6,5 @@ FROM scratch
 # the same whenever it runs on this Mac.
 RUN curl -fsSL --retry 5 https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh | NONINTERACTIVE=1 bash
 ENV HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+ENV PATH=/opt/homebrew/bin:/opt/homebrew/sbin:$PATH
 RUN brew config
