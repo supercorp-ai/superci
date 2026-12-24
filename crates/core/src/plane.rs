@@ -1021,6 +1021,15 @@ const WAIT_FOR_SPOT: &str = "waiting: AWS has no spot machine for it now, and no
 /// taken by another job a moment before): the job waits, as for any runner that is full.
 const ROOM_TAKEN: &str = "room taken: ";
 
+/// A sandbox provider whose account has as much running as it may, jobs of this control plane's among it: the job
+/// waits for one to end. Noted for a moment (`full:PLACE`), so that not every job that waits asks it again.
+const PLACE_FULL: &str = "full: ";
+const FULL_FOR_MS: u64 = 15_000;
+
+fn full_key(place: &str) -> String { format!("full:{place}") }
+
+fn no_more(place: &str, said: &str) -> String { format!("{} runs no more at once on your plan there ({said})", cloud_name(place)) }
+
 /// How a try ends when every place AWS was asked refused for the account's own limits of running CPUs (followed by
 /// what each said): the job waits while machines of this control plane's own are using them, as it would for a place
 /// that is full; with none of its own running it is tried again and then fails, saying which limits to raise.
@@ -4726,6 +4735,14 @@ impl<'a> ControlPlane<'a> {
                 later.push(if sharing.len() > 1 { format!("{name} runs {max} at once, shared by {}", sharing.join(" and ")) } else { format!("{name} runs {max} at once") });
                 continue
             }
+            // (A sandbox provider that said a moment ago that its account runs no more.)
+            if crate::sandboxes::Sandboxes::of(cloud).is_some() && at_place(jobs.iter(), cloud) > 0 {
+                let noted = self.store.get(&full_key(cloud)).await.ok().flatten();
+                if let Some((_, said)) = noted.as_deref().and_then(|v| v.split_once(' ')).filter(|(until, _)| until.parse::<u64>().is_ok_and(|until| before(self.clock.now_ms(), until))) {
+                    later.push(no_more(cloud, said));
+                    continue
+                }
+            }
             // A label that names this provider, and none of its runners is added here: said as it is.
             let Some((capacity, mut runner)) = runner else {
                 if spec.cloud.is_some() && !candidates.iter().any(|c| connected.contains(c)) { return Ok(Placement::Fail(format!("its label needs {} runners, which this control plane has not added", cloud_name(spec.cloud.as_deref().unwrap_or(cloud))))) }
@@ -5606,6 +5623,8 @@ impl<'a> ControlPlane<'a> {
     /// A job left a place with a limit on jobs at once, or any place where a queue has one: one that waits for such a
     /// limit is looked at in a moment, not at the next look (up to twenty seconds on).
     async fn next_in(&self, left: &Job) -> Result<()> {
+        // (It made room at a sandbox provider that had none.)
+        if crate::sandboxes::Sandboxes::of(place_of(left)).is_some() { let _ = self.store.delete(&full_key(place_of(left))).await; }
         let limited = self.config.queues().iter().any(|q| q.max_jobs.is_some()) || self.most_at_once(place_of(left)).is_some();
         if limited && self.live_jobs().await?.iter().any(|(_, j)| j.state == "waiting" && j.error.as_deref().is_some_and(|e| e.contains(" at once"))) { self.timer.wake_in(NEXT_IN_MS).await? }
         Ok(())
@@ -5793,6 +5812,8 @@ impl<'a> ControlPlane<'a> {
             let (mut on_demand_refused, mut on_demand_quota_only) = (false, true);
             // What each place said where starting the machine failed.
             let mut failures: Vec<(String, String)> = vec![];
+            // The sandbox providers whose account runs no more now: the error, and what they said.
+            let mut full: Vec<(String, String, String)> = vec![];
             let (mut more_spot, mut gone) = (false, false);
             // Whether AWS refused a spot request for its rate to the end of the launch's own waits (see `SPOT_THROTTLE_WAIT_MS`).
             let mut throttled = false;
@@ -6119,7 +6140,10 @@ impl<'a> ControlPlane<'a> {
                         let size = s.sized(size);
                         job.cpu = Some(size.cpu);
                         job.usd_per_hour = Some(sandbox_usd_per_hour(s, size, now));
-                        Ok(Tried::Started(s.start_work(self.http, &k, &name, self.machine_minutes(&place, &job.queue), size, &work, self.timer).await?, machine_name(size)))
+                        match s.start_work(self.http, &k, &name, self.machine_minutes(&place, &job.queue), size, &work, self.timer).await {
+                            Ok(id) => Ok(Tried::Started(id, machine_name(size))),
+                            Err(e) => match s.full(&e) { Some(said) => { full.push((place.clone(), e, said)); Ok(Tried::NoRoom) } None => Err(e) },
+                        }
                     }.await,
                     // Offered to one of the runner's computers that is on with room for it: taken on its next ask, or
                     // (not taken in time) placed again, the next runner first (see `sweep`). Its machine costs nothing here.
@@ -6212,6 +6236,18 @@ impl<'a> ControlPlane<'a> {
             let (machine_id, machine_type) = match started {
                 Some(m) => { job.failed_at.clear(); job.spot_rounds = 0; m }
                 None => {
+                    // A sandbox provider's account runs no more now. With jobs of this control plane's own there, this
+                    // one waits for one of them to end; with none, what it may have is used by something else, or is
+                    // less than the job asks: tried again twice like any failed start, then it fails with what was said.
+                    let mut waits = None;
+                    for (place, e, said) in full {
+                        if self.live_jobs().await?.iter().any(|(_, j)| j.job_id != job.job_id && place_of(j) == place && active(j)) {
+                            let until = self.clock.now_ms() + FULL_FOR_MS;
+                            let _ = self.store.put_until(&full_key(&place), format!("{until} {said}"), until).await;
+                            waits.get_or_insert(no_more(&place, &said));
+                        } else { failures.push((place, e)) }
+                    }
+                    if let Some(why) = waits { return Err(format!("{PLACE_FULL}{why}")) }
                     // An account allowed no GPU machines (AWS's quota for them starts at 0): no use waiting. Seen when
                     // every refusal was for the account's limits, or every on-demand one was (spot may have said
                     // something else: a type a zone does not have).
@@ -6292,6 +6328,12 @@ impl<'a> ControlPlane<'a> {
                 job.error = Some("waiting: asking AWS's other spot pools for a machine".into());
                 self.keep_own(&key, job).await?;
                 return self.timer.wake_in(1_000).await;
+            }
+            if let Some(why) = e.strip_prefix(PLACE_FULL) {
+                job.state = "waiting".into();
+                job.error = Some(format!("waiting: {why}"));
+                self.keep_own(&key, job).await?;
+                return self.timer.wake_in(20_000).await;
             }
             // The account's limits of running CPUs. While machines of this control plane's own are up there (or
             // ended a moment ago: AWS counts one a little longer than it runs), the job waits for one to end, as on

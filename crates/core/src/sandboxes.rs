@@ -196,6 +196,15 @@ impl Sandboxes {
     /// How many jobs run there at once unless set otherwise: what its first plan runs (Daytona's 10 vCPU: 5 machines).
     pub fn at_once(self) -> u32 { if self == Sandboxes::Daytona { 5 } else { 10 } }
 
+    /// What it said when it refused a machine because the account has as much running as it may, not for what was
+    /// asked: one that ends makes room. How much that is depends on the account and on the machines' sizes (on their
+    /// first plans, of machines of 2 CPUs and 4 GB: two at Daytona and at Blaxel, 2026-12-24).
+    pub fn full(self, e: &str) -> Option<String> {
+        let said = e.strip_prefix(self.name())?.strip_prefix(": ")?;
+        let said = said.strip_prefix("429 ").or_else(|| said.strip_prefix("400 ").filter(|s| self == Sandboxes::Daytona && s.contains(" limit exceeded")))?;
+        Some(said.split('\n').next().unwrap_or(said).chars().take(160).collect())
+    }
+
     pub fn word(self) -> &'static str { match self { Sandboxes::Daytona => "daytona", Sandboxes::E2b => "e2b", Sandboxes::Freestyle => "freestyle", Sandboxes::Blaxel => "blaxel", Sandboxes::Tensorlake => "tensorlake" } }
 
     pub fn name(self) -> &'static str { match self { Sandboxes::Daytona => "Daytona", Sandboxes::E2b => "E2B", Sandboxes::Freestyle => "Freestyle", Sandboxes::Blaxel => "Blaxel", Sandboxes::Tensorlake => "Tensorlake" } }
@@ -463,6 +472,21 @@ mod tests {
     struct AtOnce;
     #[async_trait::async_trait(?Send)]
     impl Timer for AtOnce { async fn wake_in(&self, _ms: u64) -> Result<()> { Ok(()) } }
+    /// Each provider's own words for an account that runs no more now (as each refused one, 2026-12-24), and what is no
+    /// such thing.
+    #[test]
+    fn a_full_account_is_told_from_a_machine_refused_for_itself() {
+        let daytona = "Daytona: 400 Total memory limit exceeded. Maximum allowed: 10GiB.\nTo increase concurrency limits, upgrade your organization's Tier by visiting https://app.daytona.io/dashboard/limits.";
+        assert_eq!(Sandboxes::Daytona.full(daytona).as_deref(), Some("Total memory limit exceeded. Maximum allowed: 10GiB."));
+        assert_eq!(Sandboxes::E2b.full("E2B: 429 you have reached the maximum number of concurrent E2B sandboxes (10). If you need more, please visit 'https://e2b.dev/docs/billing'").as_deref(), Some("you have reached the maximum number of concurrent E2B sandboxes (10). If you need more, please visit 'https://e2b.dev/docs/billing'"));
+        assert_eq!(Sandboxes::Freestyle.full("Freestyle: 429 Account resource limit exceeded").as_deref(), Some("Account resource limit exceeded"));
+        let blaxel = "Blaxel: 429 Total ephemeral volume size across sandboxes would be 30720 MB (20480 MB in use + 10240 MB requested), exceeding the account quota of 20480 MB. Reduce the volume size, delete sandboxes that hold ephemeral volumes, or upgrade your tier";
+        assert_eq!(Sandboxes::Blaxel.full(blaxel).map(|s| (s.len(), s.starts_with("Total ephemeral volume size across sandboxes would be 30720 MB"))), Some((160, true)));
+        for (of, said) in [(Sandboxes::Daytona, "Daytona: 400 Invalid image"), (Sandboxes::Blaxel, "Blaxel: 400 Volume limit exceeded"), (Sandboxes::Freestyle, "Freestyle: 402 no credit left"), (Sandboxes::Daytona, "Daytona did not answer"), (Sandboxes::E2b, "Daytona: 429 later")] {
+            assert_eq!(of.full(said), None, "{said}");
+        }
+    }
+
     fn ask() -> Ask { Ask { name: "superci-abc-1".into(), minutes: 70, cpu: 2, ram_gb: 4, disk_gb: 8, script: "echo hello".into() } }
     fn start(s: Sandboxes, p: &Provider, a: &Ask) -> Result<String> { run(s.start(p, "k-secret", a, &AtOnce)) }
     /// E2B's answer to a command: each message framed, the last one with the flag that ends it.

@@ -1897,6 +1897,74 @@ fn a_gpu_on_modal_goes_to_its_sandbox_and_into_the_price() {
     assert!((superci_core::plane::modal_usd_per_hour(2, 8, 0) - (2.0 * 0.00003942 + 8.0 * 0.00000667) * 3600.0).abs() < 1e-9);
 }
 
+/// A sandbox provider whose account has as much running as it may refuses the next machine. While one of this control
+/// plane's own jobs is there, a job waits for it to end (or goes on down the order), however long, and is not counted
+/// as failed; not every job that waits asks again. With none of its own there, it is tried again twice, then fails.
+#[test]
+fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_one_there_ends() {
+    let full = std::cell::Cell::new(false);
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| r.url.starts_with("https://api.freestyle.sh/v5/vms").then(|| match (r.method.as_str(), r.url.ends_with("/vms")) {
+        ("POST", true) if full.get() => Response::new(429, "application/json", r#"{"message":"Account resource limit exceeded"}"#),
+        ("POST", true) => Response::new(200, "application/json", r#"{"id":"vm7","state":"running"}"#),
+        ("GET", _) => Response::new(200, "application/json", r#"{"vms":[]}"#),
+        _ => Response::new(200, "application/json", r#"{"statusCode":0}"#),
+    }));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.read_settings(&[("SANDBOX_KEY_FREESTYLE".to_string(), "fs-key".to_string())]);
+    config.app = Some(app());
+    let with = |config: &Config, r: Option<Request>| {
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None };
+        block_on(async { match r { Some(r) => { plane.handle(r).await; } None => plane.alarm().await.unwrap() } })
+    };
+    let sweep_after = |ms: u64| { clock.0.set(clock.0.get() + ms); with(&config, None) };
+    let queued = |id: u64| { with(&config, Some(job_event("queued", id, "acme/app", None))); job(&store, id) };
+    let asked = || clouds.0.calls.borrow().iter().filter(|c| c.0 == "POST" && c.1 == "https://api.freestyle.sh/v5/vms").count();
+    let state = |id: u64| { let j = job(&store, id); (j["state"].as_str().unwrap().to_string(), j["error"].as_str().unwrap_or_default().to_string(), j["retries"].as_u64().unwrap_or(0)) };
+    let waits = || ("waiting".to_string(), "waiting: Freestyle runs no more at once on your plan there (Account resource limit exceeded)".to_string(), 0);
+
+    // None of its own there: something else uses the account, or the job asks more than it may have.
+    full.set(true);
+    let j = queued(1);
+    assert_eq!((j["state"].as_str(), j["retries"].as_u64(), j["error"].as_str()), (Some("waiting"), Some(1), Some("waiting: starting its machine failed, trying again (Freestyle: 429 Account resource limit exceeded)")), "{j}");
+    full.set(false);
+    sweep_after(20_000);
+    assert_eq!((state(1).0.as_str(), asked()), ("launched", 2));
+
+    // One of its own there: the next job waits for it, and one after that in the same moment does not ask.
+    full.set(true);
+    queued(2);
+    assert_eq!((state(2), asked()), (waits(), 3));
+    queued(3);
+    assert_eq!((state(3), asked()), (waits(), 3));
+    // Asked again by one of them once in a while, for as long as it takes.
+    for more in 1..=4 {
+        sweep_after(20_000);
+        assert_eq!((state(2), state(3), asked()), (waits(), waits(), 3 + more));
+    }
+    // A provider after it in the order takes the job at once, and the full one is not held against it.
+    let mut both = Config::new(PLANE_ID.into());
+    both.read_settings(&[("SANDBOX_KEY_FREESTYLE".to_string(), "fs-key".to_string())]);
+    both.app = Some(app());
+    (both.aws_own, both.aws_own_creds) = own_aws();
+    both.routing.order = vec![Pool::of("freestyle"), Pool::of("aws")];
+    clock.0.set(clock.0.get() + 16_000);
+    with(&both, Some(job_event("queued", 4, "acme/app", None)));
+    let j = job(&store, 4);
+    assert_eq!((j["state"].as_str(), j["cloud"].as_str(), j.get("failed_at"), asked()), (Some("launched"), Some("aws"), None, 8), "{j}");
+
+    // The one there ends: the two that wait are looked at in two seconds, and start.
+    full.set(false);
+    let soon = || wakes.0.borrow().iter().filter(|ms| **ms == 2_000).count();
+    let before = soon();
+    queued(5);
+    with(&config, Some(job_event("completed", 1, "acme/app", Some(&format!("superci-{PLANE_ID}-1")))));
+    assert_eq!(soon(), before + 1);
+    sweep_after(2_000);
+    assert_eq!((state(2).0.as_str(), state(3).0.as_str(), state(5).0.as_str()), ("launched", "launched", "launched"));
+}
+
 /// Daytona's, E2B's and Freestyle's machines: made with the provider's key, which goes nowhere else (no answer of the
 /// control plane's, no record, no machine), deleted when the job is over, and swept when they were not.
 #[test]
@@ -13069,6 +13137,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_gets_its_spot_machine_from_one_request_for_every_other_pool_and_a_role_that_may_not_asks_one_by_one,
         a_queued_job_is_answered_at_once_and_its_machine_asked_for_after,
         a_turn_left_behind_holds_no_job_up,
+        a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_one_there_ends,
         a_job_that_leaves_a_full_queue_has_the_next_looked_at_in_two_seconds,
         a_job_takes_a_turn_where_a_limit_on_jobs_at_once_applies_and_nowhere_else,
         a_jobs_indexes_go_after_ninety_days_and_one_with_no_run_is_in_no_runs,
