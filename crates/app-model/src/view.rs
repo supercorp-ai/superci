@@ -100,7 +100,7 @@ pub fn view(s: &Seen) -> View {
         IssueView { title: i.title, detail: i.detail, fixes: i.fixes.into_iter().map(|p| Fix { page: page_name(p), label: p.fixing(COMPUTER) }).collect() }
     }).collect();
     let jobs = live.and_then(|st| st.running.as_ref()).into_iter().flatten().map(|j| {
-        let mut sub = vec![j.repo.clone().unwrap_or_default(), format!("{} CPUs · {} GB", j.cpu, j.memory_mb / 1024)];
+        let mut sub = vec![j.making().unwrap_or_else(|| j.repo.clone().unwrap_or_default()), format!("{} CPUs · {} GB", j.cpu, j.memory_mb / 1024)];
         if let Some(ms) = j.started_ms { sub.push(format!("for {}", since(ms, s.now_ms))) }
         JobView { title: j.title.clone().unwrap_or_else(|| j.name.clone()), detail: sub.into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "), steps: j.steps.as_ref().map(|p| p.display().to_string()) }
     }).collect();

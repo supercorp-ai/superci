@@ -79,7 +79,26 @@ pub struct Job {
     /// The folder its steps' lines come to as it runs (a host that keeps them).
     #[serde(default)]
     pub steps: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own_image: Option<OwnImage>,
 }
+
+impl Job {
+    /// Its image, while that is being made: "Making api · line 2 of 4".
+    pub fn making(&self) -> Option<String> {
+        let i = self.own_image.as_ref().filter(|i| i.state == "making")?;
+        let p = i.progress.clone().unwrap_or_default();
+        let name = p.image.filter(|n| !n.is_empty()).or_else(|| i.image.clone()).unwrap_or_else(|| "its image".into());
+        Some(match (p.line, p.of) { (Some(line), Some(of)) if of > 0 => format!("Making {name} · line {line} of {of}"), _ => format!("Making {name}") })
+    }
+}
+
+/// How a job's image stands here: the image its label names, and the one being made for it (itself, or one it is on).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct OwnImage { pub state: String, #[serde(default)] pub image: Option<String>, #[serde(default)] pub progress: Option<Line> }
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct Line { #[serde(default)] pub image: Option<String>, #[serde(default)] pub line: Option<u32>, #[serde(default)] pub of: Option<u32> }
 
 /// An image being made, made, or not made (why).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

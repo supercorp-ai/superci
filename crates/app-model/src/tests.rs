@@ -1130,3 +1130,12 @@ fn the_windows_app_is_told_a_jobs_steps_and_one_steps_lines() {
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[test]
+fn a_job_whose_image_is_being_made_says_which_line_it_is_on() {
+    let of = |own: &str| serde_json::from_str::<Job>(&format!(r#"{{"name":"a","os":"linux","cpu":2,"memory_mb":8192{own}}}"#)).unwrap().making();
+    assert_eq!(of(r#","own_image":{"state":"making","image":"api","progress":{"image":"tools","line":2,"of":4,"said":"RUN make"}}"#).as_deref(), Some("Making tools · line 2 of 4"));
+    assert_eq!(of(r#","own_image":{"state":"making","image":"api","progress":{"image":"","line":0,"of":0}}"#).as_deref(), Some("Making api"));
+    assert_eq!(of(r#","own_image":{"state":"making"}"#).as_deref(), Some("Making its image"));
+    assert_eq!((of(""), of(r#","own_image":{"state":"running","image":"api"}"#)), (None, None));
+}
