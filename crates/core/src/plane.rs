@@ -8477,7 +8477,9 @@ impl<'a> ControlPlane<'a> {
         let turn = (now / OVER_ASKED_MS) as usize % unsure.len().div_ceil(OVER_ASKED);
         // (Installations GitHub gave no token for just now: their other jobs are left for the next time.)
         let mut refused = std::collections::HashSet::new();
-        for j in unsure.iter().skip(turn * OVER_ASKED).take(OVER_ASKED) {
+        let mut asked = unsure.iter().skip(turn * OVER_ASKED).take(OVER_ASKED);
+        loop {
+            let Some(j) = asked.next() else { break };
             if refused.contains(&j.installation_id) { continue }
             // (Its machine may run another job than its own: that one, while it runs.)
             let id = j.ran.filter(|_| !over(j)).unwrap_or(j.job_id);

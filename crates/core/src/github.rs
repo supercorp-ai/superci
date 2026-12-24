@@ -720,6 +720,8 @@ mod tests {
         let failed = run(failed_deliveries(&Answers(|_| answer(200, serde_json::json!([{ "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }, { "id": 5, "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" },
             { "id": 6, "guid": "g-6", "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }]))), &real, 0, 1_790_000_000_000)).unwrap();
         assert_eq!(failed, [(6, "g-6".to_string())]);
+        assert!(run(failed_deliveries(&Answers(|_| answer(200, serde_json::json!([]))), &app("not a key".into()), 0, 1_790_000_000_000)).is_err());
+        assert!(run(failed_deliveries(&Answers(|_| answer(502, serde_json::json!({ "message": "Server Error" }))), &real, 0, 1_790_000_000_000)).unwrap_err().contains("502"));
         // Many events at once: page after page while each is of the last two minutes, five at most; the oldest first.
         // What the control plane's host did not let in is asked for (nothing, 408, 429, its own errors), what it refused
         // itself is not, nor what was sent again already.

@@ -5719,6 +5719,24 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
 }
 
 #[test]
+fn an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once_does_not() {
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        (r.method == "GET" && r.url.contains("/actions/jobs/")).then(|| Response::new(200, "application/json", r#"{"status":"in_progress","runner_name":null}"#.to_string()))
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let asked = || clouds.0.calls.borrow().iter().filter(|c| c.0 == "GET" && c.1.contains("/actions/jobs/")).count();
+    let tell = |id: u64, delivery: &str| block_on(plane.handle(job_event("queued", id, "acme/app", None).with_header("x-github-delivery", delivery))).status;
+    assert_eq!((tell(7, "g-1"), asked(), job(&store, 7)["state"].as_str()), (202, 0, Some("launched")));
+    // Sent again, its job begun meanwhile: no machine for it.
+    store.0.borrow_mut().insert("redelivered:g-2".into(), "1".into());
+    assert_eq!((tell(8, "g-2"), asked(), store.0.borrow().contains_key("job:8")), (202, 1, false));
+}
+
+#[test]
 fn a_cancelled_job_leaves_no_runner_at_github_that_fails_another_with_its_label() {
     // AWS starts no machine for a job, but the small ones that fail a job at GitHub.
     let status = std::cell::Cell::new("queued");
@@ -13311,6 +13329,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         every_spot_pool_is_asked_before_an_on_demand_machine_and_none_twice_in_a_minute,
         a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_the_next_then_ended,
         a_cancelled_job_leaves_no_runner_at_github_that_fails_another_with_its_label,
+        an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once_does_not,
         a_jobs_start_is_kept_what_aws_was_asked_and_what_its_machine_said_of_itself,
         a_job_waits_for_a_spot_machine_only_when_on_demand_was_refused_for_the_limit_alone_and_spot_was_asked,
         a_job_run_again_after_a_reclaim_goes_back_on_spot_when_the_on_demand_limit_cannot_take_it,
