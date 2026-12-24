@@ -1903,8 +1903,9 @@ fn a_gpu_on_modal_goes_to_its_sandbox_and_into_the_price() {
 /// as failed; not every job that waits asks again. With none of its own there, it is tried again twice, then fails.
 #[test]
 fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_one_there_ends() {
-    let (full, broken) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    let (full, broken, used) = (std::cell::Cell::new(false), std::cell::Cell::new(false), std::cell::Cell::new(false));
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| r.url.starts_with("https://api.freestyle.sh/v5/vms").then(|| match (r.method.as_str(), r.url.ends_with("/vms")) {
+        ("POST", true) if used.get() => Response::new(429, "application/json", r#"{"message":"Cannot start this VM because the allowance for data_transfer has been used."}"#),
         ("POST", true) if full.get() => Response::new(429, "application/json", r#"{"message":"Account resource limit exceeded"}"#),
         ("POST", true) if broken.get() => Response::new(502, "text/plain", "no host for it"),
         ("POST", true) => Response::new(200, "application/json", r#"{"id":"vm7","state":"running"}"#),
@@ -1926,11 +1927,14 @@ fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_on
     let state = |id: u64| { let j = job(&store, id); (j["state"].as_str().unwrap().to_string(), j["error"].as_str().unwrap_or_default().to_string(), j["retries"].as_u64().unwrap_or(0)) };
     let waits = || ("waiting".to_string(), "waiting: Freestyle runs no more at once on your plan there (Account resource limit exceeded)".to_string(), 0);
 
-    // None of its own there: something else uses the account, or the job asks more than it may have.
+    // None of its own there: something else uses the account, or the job asks more than it may have. (Asked, whatever it
+    // said a moment ago: there is no job here to wait for.)
     full.set(true);
+    store.0.borrow_mut().insert("full:freestyle".into(), format!("{} said before", clock.0.get() + 10_000));
     let j = queued(1);
     assert_eq!((j["state"].as_str(), j["retries"].as_u64(), j["error"].as_str()), (Some("waiting"), Some(1), Some("waiting: starting its machine failed, trying again (Freestyle: 429 Account resource limit exceeded)")), "{j}");
     full.set(false);
+    store.0.borrow_mut().remove("full:freestyle");
     sweep_after(20_000);
     assert_eq!((state(1).0.as_str(), asked()), ("launched", 2));
 
@@ -1938,6 +1942,8 @@ fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_on
     full.set(true);
     queued(2);
     assert_eq!((state(2), asked()), (waits(), 3));
+    // (Noted of this provider alone: another is asked all the same.)
+    assert_eq!(store.0.borrow().keys().filter(|k| k.starts_with("full:")).cloned().collect::<Vec<_>>(), ["full:freestyle"]);
     queued(3);
     assert_eq!((state(3), asked()), (waits(), 3));
     // Asked again by one of them once in a while, for as long as it takes.
@@ -1977,6 +1983,22 @@ fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_on
     sweep_after(2_000);
     // (The second twenty is the sweep's own, as a job waits.)
     assert_eq!((state(6), soon(), later()), (failed(2), before + 1, then + 2));
+
+    // Full again, with a job there that has ended and one elsewhere besides those that run there: it waits for these.
+    broken.set(false);
+    full.set(true);
+    with(&both, Some(job_event("queued", 10, "acme/app", None)));
+    assert_eq!((job(&store, 10)["cloud"].as_str(), job(&store, 1)["state"].as_str()), (Some("aws"), Some("done")));
+    store.0.borrow_mut().remove("full:freestyle");
+    queued(8);
+    assert_eq!(state(8), waits());
+    store.0.borrow_mut().remove("full:freestyle");
+    full.set(false);
+
+    // What its plan gives for the month used up: a job there makes no room by ending, so none is waited for.
+    used.set(true);
+    queued(9);
+    assert_eq!(state(9), ("waiting".to_string(), "waiting: starting its machine failed, trying again (Freestyle: 429 Cannot start this VM because the allowance for data_transfer has been used.)".to_string(), 1));
 }
 
 /// Daytona's, E2B's and Freestyle's machines: made with the provider's key, which goes nowhere else (no answer of the
@@ -2042,7 +2064,12 @@ fn a_job_runs_in_a_sandbox_providers_machine_by_its_key_and_the_machine_goes_whe
     // A runner given a name of its own (its first was taken at GitHub): found by its whole name.
     let kept = store.0.borrow()["job:1"].clone();
     store.0.borrow_mut().insert("job:1".into(), kept.replace("\"superci-abc123def456-1\"", "\"superci-abc123def456-1-r7\""));
-    store.0.borrow_mut().remove("sandboxes:swept:freestyle");
+    // (Looked for again ten minutes after the last time, and no sooner.)
+    let looked = |ago: u64| store.0.borrow_mut().insert("sandboxes:swept:freestyle".into(), (start + 202_000 - ago).to_string());
+    looked(10 * 60_000 - 1);
+    at(&config, start + 202_000, None);
+    assert_eq!(deleted().len(), 2);
+    looked(10 * 60_000);
     at(&config, start + 202_000, None);
     assert_eq!(deleted()[2..], ["vm12"]);
     store.0.borrow_mut().insert("job:1".into(), kept);
@@ -5802,13 +5829,22 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
     let busy = std::cell::Cell::new(false);
     // Whether GitHub says of each job that it is over.
     let over = std::cell::Cell::new(false);
+    // Whether AWS starts no machine.
+    let refuses = std::cell::Cell::new(false);
     let store = Mem::default();
     // (While job 9's machine is being asked for, its job is cancelled: the event arrives in another request.)
     let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
         if r.method == "DELETE" && r.url.contains("/actions/runners/") { return Some(if busy.get() { Response::new(422, "application/json", r#"{"message":"Runner is still running a job"}"#.to_string()) } else { Response::new(204, "application/json", String::new()) }) }
         if over.get() && r.method == "GET" && r.url.contains("/actions/jobs/") { return Some(Response::new(200, "application/json", r#"{"status":"completed","runner_name":null}"#)) }
         if body.contains("Action=RunInstances") {
-            for id in [9] { if store.0.borrow().get(&format!("job:{id}")).is_some_and(|j| j.contains(r#""state":"launching""#)) { store.0.borrow_mut().insert(format!("gone:{id}"), "1790000000000".into()); } }
+            // (And job 15's, whose job another machine ran meanwhile: its end is on its record, noted nowhere else.)
+            if store.0.borrow().get("job:15").is_some_and(|j| j.contains(r#""state":"launching""#)) {
+                let mut j = job(&store, 15);
+                (j["rev"], j["state"], j["began"], j["ended_ms"]) = ((j["rev"].as_u64().unwrap_or_default() + 1).into(), "done".into(), true.into(), 1_790_000_000_001u64.into());
+                store.0.borrow_mut().insert("job:15".into(), j.to_string());
+            }
+            for id in [9, 12] { if store.0.borrow().get(&format!("job:{id}")).is_some_and(|j| j.contains(r#""state":"launching""#)) { store.0.borrow_mut().insert(format!("gone:{id}"), "1790000000000".into()); } }
+            if refuses.get() { return Some(Response::new(503, "text/xml", "<Response><Errors><Error><Code>Unavailable</Code><Message>The server is overloaded</Message></Error></Errors></Response>".to_string())) }
         }
         None
     });
@@ -5874,11 +5910,103 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
     store.0.borrow_mut().insert("job:11".into(), serde_json::json!({ "job_id": 11, "run_id": 3, "repo": "acme/app", "state": "waiting", "at_ms": 1_790_000_000_000u64, "installation_id": 42, "cloud": "aws", "seen_in_progress": false, "label": "superci" }).to_string());
     run(job_event("completed", 11, "acme/app", None));
     assert!(job(&store, 11)["state"] == "cancelled" && store.0.borrow().contains_key("gone:11"));
+    // Cancelled while it was being asked for, and AWS gave none: it ends there. It is not tried again, and no runner
+    // that fails a job is registered at GitHub: a newer push's job with its label would be the one it fails.
+    refuses.set(true);
+    for (id, ended) in [(12, "cancelled"), (15, "done")] {
+        let runners = clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count();
+        run(job_event("queued", id, "acme/app", None));
+        let j = job(&store, id);
+        assert_eq!((state(id), j["retries"].as_u64().unwrap_or_default(), j["error"].is_null(), j["machine_id"].is_null()), (is(ended), 0, true, true), "{j}");
+        assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count(), runners + 1, "its own runner alone");
+    }
+    assert!(!store.0.borrow().contains_key("gone:12"));
+    refuses.set(false);
     // And one whose cancelling was known before anything was asked of AWS gets no machine at all.
     store.0.borrow_mut().insert("gone:10".into(), "1790000000000".into());
     let before = launches(&clouds.0).len();
     run(job_event("queued", 10, "acme/app", None));
     assert_eq!((job(&store, 10)["state"].as_str(), job(&store, 10).get("machine_id").filter(|m| !m.is_null()), launches(&clouds.0).len()), (Some("cancelled"), None, before));
+}
+
+#[test]
+fn an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once_does_not() {
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        (r.method == "GET" && r.url.contains("/actions/jobs/")).then(|| Response::new(200, "application/json", r#"{"status":"in_progress","runner_name":null}"#.to_string()))
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let asked = || clouds.0.calls.borrow().iter().filter(|c| c.0 == "GET" && c.1.contains("/actions/jobs/")).count();
+    let tell = |id: u64, delivery: &str| block_on(plane.handle(job_event("queued", id, "acme/app", None).with_header("x-github-delivery", delivery))).status;
+    assert_eq!((tell(7, "g-1"), asked(), job(&store, 7)["state"].as_str()), (202, 0, Some("launched")));
+    // Sent again, its job begun meanwhile: no machine for it.
+    store.0.borrow_mut().insert("redelivered:g-2".into(), "1".into());
+    assert_eq!((tell(8, "g-2"), asked(), store.0.borrow().contains_key("job:8")), (202, 1, false));
+}
+
+#[test]
+fn a_cancelled_job_leaves_no_runner_at_github_that_fails_another_with_its_label() {
+    // AWS starts no machine for a job, but the small ones that fail a job at GitHub.
+    let status = std::cell::Cell::new("queued");
+    // The job cancelled while the runner that fails it is made (its event, in another request).
+    let meanwhile = std::cell::Cell::new(false);
+    let store = Mem::default();
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+        if r.method == "DELETE" && r.url.contains("/actions/runners/") { return Some(Response::new(204, "application/json", String::new())) }
+        if r.method == "GET" && r.url.contains("/actions/jobs/") { return Some(Response::new(200, "application/json", serde_json::json!({ "status": status.get(), "runner_name": null }).to_string())) }
+        if !body.contains("Action=RunInstances") { return None }
+        if !superci_core::aws::SAYS_WHY_TYPES.iter().any(|t| body.contains(t)) {
+            return Some(Response::new(503, "text/xml", "<Response><Errors><Error><Code>Unavailable</Code><Message>The server is overloaded</Message></Error></Errors></Response>".to_string()))
+        }
+        if meanwhile.get() {
+            let mut j = job(&store, 9);
+            (j["rev"], j["conclusion"]) = ((j["rev"].as_u64().unwrap_or_default() + 1).into(), "cancelled".into());
+            store.0.borrow_mut().insert("job:9".into(), j.to_string());
+        }
+        None
+    });
+    let (wakes, cache) = (Wakes::default(), Cache::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let taken_back = || clouds.0.calls.borrow().iter().filter(|c| c.0 == "DELETE" && c.1.contains("/actions/runners/")).count();
+    let failing = |id: u64| clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig") && c.2.contains(&format!("-{id}-x"))).count();
+    // Its machine did not start twice already: this is the last try. (Runners taken back during it, besides its own.)
+    let last_try = |id: u64| {
+        block_on(plane.handle(job_event("queued", id, "acme/app", None)));
+        let mut j = job(&store, id);
+        assert_eq!((j["state"].as_str(), j["retries"].as_u64()), (Some("waiting"), Some(1)), "{j}");
+        j["retries"] = 2.into();
+        store.0.borrow_mut().insert(format!("job:{id}"), j.to_string());
+        let before = taken_back();
+        clock.0.set(clock.0.get() + 20_000);
+        block_on(plane.alarm()).unwrap();
+        taken_back() - before
+    };
+    // Still queued at GitHub: failed there by a runner of its own. Cancelled before that took it: it is taken back.
+    assert_eq!(last_try(7), 1);
+    let j = job(&store, 7);
+    assert_eq!((j["state"].as_str(), j["failed_fast"].as_bool(), j["failing"].is_u64(), failing(7)), (Some("failed"), Some(true), true, 1), "{j}");
+    let (before, name) = (taken_back(), format!("runner:superci-{PLANE_ID}-7-x"));
+    assert!(store.0.borrow().contains_key(&name));
+    block_on(plane.handle(job_event("completed", 7, "acme/app", None)));
+    assert_eq!((taken_back() - before, store.0.borrow().contains_key(&name)), (1, false));
+    // Cancelled while that runner was made: taken back as soon as it is there.
+    meanwhile.set(true);
+    assert_eq!(last_try(9), 2);
+    meanwhile.set(false);
+    let j = job(&store, 9);
+    assert_eq!((failing(9), j["failing"].is_null(), j["conclusion"].as_str(), store.0.borrow().contains_key(&format!("runner:superci-{PLANE_ID}-9-x"))), (1, true, Some("cancelled"), false), "{j}");
+    // Over at GitHub already, what tells of it still on its way: none is made, and the job is cancelled here too.
+    status.set("completed");
+    assert_eq!(last_try(8), 1);
+    let j = job(&store, 8);
+    assert_eq!((j["state"].as_str(), failing(8), j["error"].is_null()), (Some("cancelled"), 0, true), "{j}");
 }
 
 #[test]
@@ -5946,7 +6074,16 @@ fn a_jobs_start_is_kept_what_aws_was_asked_and_what_its_machine_said_of_itself()
     assert_eq!([told(at + 59_999), told(at + 60_000)], ["watched", "ok"]);
     assert_eq!((read(at + 60_000), read(at + 89_000), told(at + 120_000)), (200, 200, "ok".into()), "read again too soon to be written again");
     assert_eq!((read(at + 120_000), read(at + 150_000), told(at + 209_999), told(at + 210_000)), (200, 200, "watched".into(), "ok".into()));
+    assert_eq!(store.3.borrow().get("watch:7").copied(), Some(at + 210_000), "gone from the store by then");
     clock.0.set(at);
+    // Read once it is over: its machine sends nothing any more, so none is told to.
+    let kept_job = store.0.borrow()["job:7"].clone();
+    let mut over: serde_json::Value = serde_json::from_str(&kept_job).unwrap();
+    over["state"] = "done".into();
+    store.0.borrow_mut().insert("job:7".into(), over.to_string());
+    store.0.borrow_mut().remove("watch:7");
+    assert_eq!((over["hello"].is_null(), read(at), store.0.borrow().contains_key("watch:7")), (false, 200, false));
+    store.0.borrow_mut().insert("job:7".into(), kept_job);
     // The start of its runner's own log, once its job began: the job message in it gives its steps' shape (only with
     // its link), as the job's log says it.
     let message = include_str!("fixtures/runner/parallel.github.json");
@@ -9318,12 +9455,19 @@ fn a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_
     let first = link_of(on_run(31, 3, "main"));
     assert_eq!(hook(&start(&first, "cache")), None);
     assert_eq!((kept(&first, "a1"), kept(&first, "a2")), (None, None));
+    // (Asked of its repository's jobs for 90 days from then.)
+    let ends = |key: &str| store.3.borrow().get(key).copied();
+    assert_eq!(ends("refwanted:77"), Some(FixedClock.now_ms() + 90 * 86_400_000));
     // The next one's runner says it before any of its steps: main's are written, with no action.
     let next = link_of(on_run(32, 3, "main"));
     let install = hook(&start(&next, "cache")).unwrap();
     let said = form(&install, 3, "refs/heads/main");
+    // (Its code, and then what was said with it: a day longer than the machine's link.)
+    let a_day_past_its_link = || serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("cachem:{next}")]).unwrap()["until"].as_u64().map(|u| u + 86_400_000);
+    assert_eq!(ends(&format!("cacheref:{next}")), a_day_past_its_link());
     assert_eq!(kept(&next, "b0"), None, "not said yet");
     assert_eq!(say(&next, &said), 200);
+    assert_eq!(ends(&format!("cacheref:{next}")), a_day_past_its_link());
     assert_eq!(kept(&next, "b1").as_deref(), Some("refs/heads/main"));
     // Its code is given once and taken once: the job cannot ask for another, nor say another ref with it or with what is kept.
     assert_eq!(hook(&start(&next, "cache")), None);
@@ -9352,9 +9496,14 @@ fn a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_
     // shows no token), a Mac's macOS jobs' by the hook alone.
     store.0.borrow_mut().remove("refwanted:77");
     let machine = |link: &str| { let m = serde_json::json!({ "region": superci_core::hosts::cache_region("h1"), "arch": "aarch64", "until": FixedClock.now_ms() + 60_000, "runner": "r", "job": "job:32" }); store.0.borrow_mut().insert(format!("cachem:{link}"), m.to_string()); };
-    machine("own-computers-link-1"); machine("own-computers-link-2");
+    machine("own-computers-link-1"); machine("own-computers-link-2"); machine("own-computers-link-3");
     let linux = start("own-computers-link-1", "cache");
     assert!(linux.starts_with("c='http://169.254.169.254:82/cache/own-computers-link-1'") && hook(&linux).unwrap().contains("'http://169.254.169.254:82/cache/own-computers-link-1/ref'"), "{linux}");
+    // (Its ref said: its repository's jobs on AWS are not asked for theirs because of it.)
+    assert_eq!(say("own-computers-link-1", &form(&hook(&start("own-computers-link-3", "cache")).unwrap(), 3, "refs/heads/main")), 404, "another machine's code");
+    assert_eq!(say("own-computers-link-1", &form(&hook(&linux).unwrap(), 3, "refs/heads/main")), 200);
+    let begun = run(Request::new("POST", &format!("{PLANE_URL}/cache/own-computers-link-1/tool-begin")).with_body(r#"{"tool":"turbo","hash":"g1","token":""}"#));
+    assert_eq!((begun.status, store.0.borrow().contains_key("refwanted:77")), (200, false), "{}", begun.body_text());
     let mac = start("own-computers-link-2", "hook");
     assert!(mac.starts_with("r=/tmp/superci-ref.sh\n") && mac.contains("/Users/runner/actions-runner/.env"), "{mac}");
 }
@@ -9397,7 +9546,7 @@ fn a_tag_or_a_forks_branch_named_as_the_default_branch_writes_none_of_the_defaul
     // A push to main writes main's, as ever; GitHub is asked of a run once.
     let main = link_of(on_run(24, 3, "main"));
     for hash in ["d1", "d2"] { assert_eq!(kept(&main, &github_run_token(3, "refs/heads/main"), hash).as_deref(), Some("refs/heads/main")) }
-    assert_eq!(store.0.borrow().get("fromfork:77:3").map(String::as_str), Some("no"));
+    assert_eq!((store.0.borrow().get("fromfork:77:3").map(String::as_str), store.3.borrow().get("fromfork:77:3").copied()), (Some("no"), Some(FixedClock.now_ms() + 7 * 86_400_000)));
     // A machine started before any of that was given no code: it has none to say a ref with, and none is taken.
     let forged = |link: &str, body: &str| block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/ref")).with_body(body.to_string()))).status;
     for link in [tag.as_str(), "someone-elses-link-here"] { assert_eq!(forged(link, "code=&run=5&ref=refs%2Fheads%2Fmain"), 404) }
@@ -13551,6 +13700,8 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     // (And those above that no runner got: GitHub still has them queued.)
     let live: Vec<String> = store.0.borrow().keys().filter_map(|k| k.strip_prefix("route-live:")).filter(|id| route(id.parse().unwrap()).get("waits").is_none()).map(str::to_string).collect();
     assert_eq!(live, ["15", "51"]);
+    // (One already routed is over: GitHub is asked nothing of it.)
+    assert!(!clouds.0.calls.borrow().iter().any(|c| c.1.ends_with("/actions/jobs/16")));
     // One stopped part way whose runner cannot be taken out (no token for its installation): it fails all the same.
     // One of an App this control plane no longer has: left as it is.
     stuck(53, "taking", 600_000, 2);
@@ -13732,6 +13883,8 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     // A runner GitHub would not take on: what it said, and tried again.
     session.set(false);
     assert_eq!(why(&config, 37, "acme/app"), ("SuperCI could not take it: GitHub's broker opened no session for the route job: 500 down.".to_string(), false, false));
+    let now = clock.now_ms();
+    assert_eq!((route(37)["waits"]["at_ms"].as_u64(), store.3.borrow().get("route:37").copied()), (Some(now), Some(now + 7 * 86_400_000)), "when it was said, and kept a week");
 }
 
 /// A job of a repository the organization's default runner group leaves out waits with no machine, which GitHub would
@@ -13920,6 +14073,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_spot_machine_is_asked_for_where_it_costs_least_for_its_speed_and_never_where_its_type_is_not_offered,
         every_spot_pool_is_asked_before_an_on_demand_machine_and_none_twice_in_a_minute,
         a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_the_next_then_ended,
+        a_cancelled_job_leaves_no_runner_at_github_that_fails_another_with_its_label,
+        an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once_does_not,
         a_jobs_start_is_kept_what_aws_was_asked_and_what_its_machine_said_of_itself,
         a_job_waits_for_a_spot_machine_only_when_on_demand_was_refused_for_the_limit_alone_and_spot_was_asked,
         a_job_run_again_after_a_reclaim_goes_back_on_spot_when_the_on_demand_limit_cannot_take_it,

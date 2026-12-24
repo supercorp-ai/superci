@@ -37,9 +37,9 @@
   },
   "plane · github down · calls to POST https://api.github.<random>": {
     "was": 18,
-    "now": 22,
-    "why": "With GitHub not answering, the run number read first asks for the App's token for the run's repository, once: it fails, and no run number is asked for a minute (runnum-wait). The runner group read (see plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups) asks for the token too, at most once a minute for a repository.",
-    "users": "none: four more token requests while GitHub is down, a minute's pause after each"
+    "now": 27,
+    "why": "With GitHub not answering, the run number read first asks for the App's token for the run's repository, once: it fails, and no run number is asked for a minute (runnum-wait). The runner group read (see plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups) asks for the token too, at most once a minute for a repository. And the upkeep asks, once in five minutes for an installation, to see whether jobs running for that long still do: the event that said they ended may have been lost. And a start that failed for good asks whether its job still waits, one more each, before it is failed there.",
+    "users": "none: nine more token requests while GitHub is down, a minute's pause or more after each"
   },
   "plane · github down · calls to POST https://api.github.<random> · * · aws": {
     "was": null,
@@ -492,5 +492,29 @@
     "now": "*",
     "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
     "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · * · calls to DELETE https://api.github.<random>": {
+    "was": "*",
+    "now": "*",
+    "why": "The small runner that fails a job at GitHub (nothing here can run it) is taken back when the job ends before that runner took it, a cancelled job: GitHub gave it any job waiting for the label, so the newer push's.",
+    "users": "none: a job that runner did fail names it as it ends, and nothing is taken back; the runner is SuperCI's own"
+  },
+  "plane · * · calls to DELETE https://api.github.<random> · * · aws": {
+    "was": null,
+    "now": null,
+    "why": "The small runner that fails a job at GitHub (nothing here can run it) is taken back when the job ends before that runner took it, a cancelled job: GitHub gave it any job waiting for the label, so the newer push's.",
+    "users": "none: a job that runner did fail names it as it ends, and nothing is taken back; the runner is SuperCI's own"
+  },
+  "plane · * · calls to DELETE https://api.github.<random> · * · body": {
+    "was": null,
+    "now": "",
+    "why": "The small runner that fails a job at GitHub (nothing here can run it) is taken back when the job ends before that runner took it, a cancelled job: GitHub gave it any job waiting for the label, so the newer push's.",
+    "users": "none: a job that runner did fail names it as it ends, and nothing is taken back; the runner is SuperCI's own"
+  },
+  "plane · *kept runner:superci-*-x": {
+    "was": "*",
+    "now": null,
+    "why": "The small runner that fails a job at GitHub (nothing here can run it) is taken back when the job ends before that runner took it, a cancelled job: GitHub gave it any job waiting for the label, so the newer push's.",
+    "users": "none: a job that runner did fail names it as it ends, and nothing is taken back; the runner is SuperCI's own"
   }
 }

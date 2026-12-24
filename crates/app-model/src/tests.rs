@@ -1087,6 +1087,9 @@ fn a_jobs_log_is_its_steps_with_their_lines_and_what_its_machine_said() {
     assert_eq!((left, last[0].n, last[1].n), (5, 6, 7));
     assert_eq!(lines(&ended, &all[1], " MAKE ", 100).0.iter().map(|l| l.n).collect::<Vec<_>>(), [1, 2, 3]);
     assert_eq!(text(&lines(&ended, &all[3], "", 100).0[1]), "Listening for Jobs");
+    // (A step's time: in tenths under a second, then in whole ones.)
+    let took = |ms: u64| time(&Step { name: String::new(), state: "success".into(), ms: Some(ms), from: 0, to: 0 });
+    assert_eq!([took(949), took(950)], ["0.9s".to_string(), crate::took(1)]);
     // Running: its folder's, with no machine's words yet; nothing kept: nothing.
     assert_eq!(steps(&Source::running(&dir.join("job.steps"))).0.len(), 3);
     let none = Source::running(&dir.join("none"));
@@ -1105,11 +1108,13 @@ fn a_lines_colours_are_the_terminals_eight_and_every_other_control_is_left_out()
     };
     let t = |s: &str, c: &'static str, b: bool| (s.to_string(), c, b);
     assert_eq!(of("a\u{1b}[31mb\u{1b}[1mc\u{1b}[22;92md\u{1b}[39me\u{1b}[mf"), [t("a", "", false), t("b", "red", false), t("c", "red", true), t("d", "green", false), t("e", "", false), t("f", "", false)]);
+    // (Everything as it was: said by 0, or by nothing.)
+    assert_eq!(of("\u{1b}[1;31mb\u{1b}[0mc"), [t("b", "red", true), t("c", "", false)]);
     // (One of 256, or its own colour: the line's.)
     assert_eq!(of("\u{1b}[38;5;31mx\u{1b}[38;2;31;32;33my\u{1b}[48;5;1;34mz"), [t("x", "", false), t("y", "", false), t("z", "blue", false)]);
     assert_eq!(of("\u{1b}[2Ka\tb\u{7}\u{1b}c\u{1b}[4m!"), [t("a\tbc", "", false), t("!", "", false)]);
     for cut in ["\u{1b}[3", "\u{1b}["] { assert_eq!(of(cut), []) }
-    for almost in ["2026-12-22T16:20:10.123456789012345678901234567890Z x", "2026-12-22 16:20:10.1Z x", "2026/12/22T16:20:10.1Z x", "2026-12-22T16:20:10.1é x", "2026-12-22T16:20:10.1éZ x", "2026-12-22T16:20:10.1éZ", "2026-12-22T16:20:10.123456789012345678901234567890Z", "2026-12-22TZ and more", "20x6-12-22T16:20:10.1Z x"] { assert_eq!(of(almost)[0].0, almost) }
+    for almost in ["2026-12-22T16:20:10Z", "2026-12-22T16:20:10.123456789012345678901234567890Z x", "2026-12-22 16:20:10.1Z x", "2026/12/22T16:20:10.1Z x", "2026-12-22T16:20:10.1é x", "2026-12-22T16:20:10.1éZ x", "2026-12-22T16:20:10.1éZ", "2026-12-22T16:20:10.123456789012345678901234567890Z", "2026-12-22TZ and more", "20x6-12-22T16:20:10.1Z x"] { assert_eq!(of(almost)[0].0, almost) }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
