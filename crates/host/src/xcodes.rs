@@ -285,7 +285,9 @@ impl Drop for Tar { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.w
 /// (Without the marks macOS itself puts on each file of an app that came from Apple's site: no part of the Xcode, and
 /// each a second, hidden file in what `tar` says: twice as many to put down.)
 pub fn tar(app: &Path) -> Result<Box<dyn Read + Send>, String> {
-    let c = std::process::Command::new("/usr/bin/tar").args(["-c", "--no-mac-metadata", "--no-xattrs", "-f", "-", "-C"]).arg(app).arg(".").stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).spawn().step().map_err(|e| format!("tar: {e}"))?;
+    // (Options of the Mac's own `tar`; a stand-in for a Mac has GNU's.)
+    let marks: &[&str] = if cfg!(target_os = "macos") { &["--no-mac-metadata", "--no-xattrs"] } else { &[] };
+    let c = std::process::Command::new("/usr/bin/tar").arg("-c").args(marks).args(["-f", "-", "-C"]).arg(app).arg(".").stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).spawn().step().map_err(|e| format!("tar: {e}"))?;
     Ok(Box::new(Tar(c)))
 }
 
