@@ -2208,8 +2208,13 @@ fn a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_r
     for id in 1..=45 { block_on(plane.handle(job_event("queued", id, "acme/app", None))); }
     let state = |id: u64| job(&store, id)["state"].as_str().unwrap_or_default().to_string();
     assert_eq!(((1..=45).filter(|id| state(*id) == "launched").count(), (1..=45).filter(|id| state(*id) == "waiting").count()), (5, 40));
-    // Two finish; the sweep starts two of the forty, and no more.
+    // Two finish: forty wait for their places, so the next look is two seconds away, not twenty. (One that finishes
+    // with none waiting asks for no look so soon.)
+    let soon = || wakes.0.borrow().iter().filter(|ms| **ms == 2_000).count();
+    assert_eq!(soon(), 0);
     for id in 1..=2 { block_on(plane.handle(job_event("completed", id, "acme/app", Some(&format!("superci-{PLANE_ID}-{id}"))))); }
+    assert_eq!(soon(), 2);
+    // The sweep starts two of the forty, and no more.
     let ops = std::rc::Rc::new(std::cell::Cell::new(0usize));
     let counted = ops.clone();
     store.meddling(move |_, _, _| counted.set(counted.get() + 1));
