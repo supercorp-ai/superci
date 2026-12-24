@@ -5720,7 +5720,9 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
 
 #[test]
 fn an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once_does_not() {
+    let no_token = std::cell::Cell::new(false);
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        if r.url.ends_with("/access_tokens") && no_token.replace(false) { return Some(Response::new(500, "application/json", "{}".to_string())) }
         (r.method == "GET" && r.url.contains("/actions/jobs/")).then(|| Response::new(200, "application/json", r#"{"status":"in_progress","runner_name":null}"#.to_string()))
     });
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
@@ -5734,6 +5736,11 @@ fn an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once
     // Sent again, its job begun meanwhile: no machine for it.
     store.0.borrow_mut().insert("redelivered:g-2".into(), "1".into());
     assert_eq!((tell(8, "g-2"), asked(), store.0.borrow().contains_key("job:8")), (202, 1, false));
+    // GitHub gives no token to ask with: whether it waits is not known, so its machine is started.
+    cache.tokens.borrow_mut().clear();
+    no_token.set(true);
+    store.0.borrow_mut().insert("redelivered:g-3".into(), "1".into());
+    assert_eq!((tell(9, "g-3"), asked(), no_token.get(), job(&store, 9)["state"].as_str()), (202, 1, false, Some("launched")));
 }
 
 #[test]

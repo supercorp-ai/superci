@@ -722,6 +722,7 @@ mod tests {
         assert_eq!(failed, [(6, "g-6".to_string())]);
         assert!(run(failed_deliveries(&Answers(|_| answer(200, serde_json::json!([]))), &app("not a key".into()), 0, 1_790_000_000_000)).is_err());
         assert!(run(failed_deliveries(&Answers(|_| answer(502, serde_json::json!({ "message": "Server Error" }))), &real, 0, 1_790_000_000_000)).unwrap_err().contains("502"));
+        assert!(run(failed_deliveries(&Answers(|_| Ok(crate::io::Response::new(200, "application/json", "not json"))), &real, 0, 1_790_000_000_000)).unwrap_err().starts_with("GitHub /app/hook/deliveries?per_page=100: "));
         // Many events at once: page after page while each is of the last two minutes, five at most; the oldest first.
         // What the control plane's host did not let in is asked for (nothing, 408, 429, its own errors), what it refused
         // itself is not, nor what was sent again already.
