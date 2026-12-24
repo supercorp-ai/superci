@@ -1,11 +1,17 @@
 {
-  "*.rev": {
+  "plane · *.rev": {
     "was": "*",
     "now": "*",
     "why": "How many times a job's record was written (rev): once more for each place with a limit on jobs at once it is placed in. Its place is written before the next job counts what runs there, so that jobs that start in the same moment do not pass the limit.",
     "users": "none: a count the control plane keeps to see whether a record changed under it"
   },
-  "* · rev": {
+  "plane · * · rev": {
+    "was": "*",
+    "now": "*",
+    "why": "How many times a job's record was written (rev): once more for each place with a limit on jobs at once it is placed in. Its place is written before the next job counts what runs there, so that jobs that start in the same moment do not pass the limit.",
+    "users": "none: a count the control plane keeps to see whether a record changed under it"
+  },
+  "cli reads · *.rev": {
     "was": "*",
     "now": "*",
     "why": "How many times a job's record was written (rev): once more for each place with a limit on jobs at once it is placed in. Its place is written before the next job counts what runs there, so that jobs that start in the same moment do not pass the limit.",
