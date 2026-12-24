@@ -54,7 +54,7 @@ fn a_vm() {
                     Does::Run(s) if s.contains("waits") => { let at = PathBuf::from(s.split_whitespace().last().unwrap()); std::fs::write(&at, "").unwrap(); while at.exists() { std::thread::sleep(Duration::from_millis(20)) } }
                     Does::Copy { what, .. } => for w in what {
                         did += &match w {
-                            What::Xcode(v) => { let (status, tar) = asked("GET", &format!("{home}/xcode/{v}"), b""); let has = String::from_utf8_lossy(&tar).contains("Contents/version.plist"); format!("Xcode {v}: {status} {has}\n") }
+                            What::Xcode(v) => { let (status, tar) = asked("GET", &format!("{home}/xcode/{v}"), b""); if status != 200 { return say(json!({ "broken": { "folder": n, "broken": { "at": line.at, "why": String::from_utf8_lossy(&tar) } } })) } let has = String::from_utf8_lossy(&tar).contains("Contents/version.plist"); format!("Xcode {v}: {status} {has}\n") }
                             What::Path(p) if folder["entries"].as_array().unwrap().iter().any(|e| e["path"] == p.as_str()) => { let (status, text) = of(p); format!("{p}: {status} {}\n", String::from_utf8_lossy(&text)) }
                             _ => String::new(),
                         }
@@ -675,8 +675,36 @@ fn an_xcode_is_put_in_applications_and_the_jobs_that_waited_for_it_run_again() {
     w.app(&w.top.join("in/Xcode-beta.app"), "27.4");
     std::fs::create_dir_all(w.top.join("in/Xcode-beta.app/Contents/Resources")).unwrap();
     std::fs::write(w.top.join("in/Xcode-beta.app/Contents/Resources/LicenseInfo.plist"), "<plist><dict><key>licenseType</key><string>Beta</string></dict></plist>").unwrap();
-    std::fs::write(w.top.join("Xcode_27.4_beta_2.xip"), path("in/Xcode-beta.app")).unwrap();
-    assert!(xcodes(&["add", &path("Xcode_27.4_beta_2.xip")]).1.contains("Xcode 27.4_beta_2 is in Applications."));
+    std::fs::write(w.top.join("Xcode_27.4_beta_2_Apple_silicon.xip"), path("in/Xcode-beta.app")).unwrap();
+    assert!(xcodes(&["add", &path("Xcode_27.4_beta_2_Apple_silicon.xip")]).1.contains("Xcode 27.4_beta_2 is in Applications."));
+    // (An app by a name that says more than a version can.)
+    w.app(&w.top.join("in/Xcode-beta-202612150000.app"), "27.4");
+    std::fs::create_dir_all(w.top.join("in/Xcode-beta-202612150000.app/Contents/Resources")).unwrap();
+    std::fs::copy(w.top.join("in/Xcode-beta.app/Contents/Resources/LicenseInfo.plist"), w.top.join("in/Xcode-beta-202612150000.app/Contents/Resources/LicenseInfo.plist")).unwrap();
+    assert!(xcodes(&["add", &path("in/Xcode-beta-202612150000.app")]).1.contains("is not a whole Xcode"));
+    // One whose lists are in Apple's short form, which its own program reads.
+    w.app(&w.top.join("in/Xcode-short.app"), "26.2");
+    let list = w.top.join("in/Xcode-short.app/Contents/version.plist");
+    std::fs::rename(&list, list.with_extension("plist.xml")).unwrap();
+    std::fs::write(&list, b"bplist00").unwrap();
+    std::fs::write(tools.join("plutil"), "#!/bin/sh\nexec /bin/cat \"$5.xml\"\n").unwrap();
+    std::fs::set_permissions(tools.join("plutil"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert!(xcodes(&["add", &path("in/Xcode-short.app")]).1.contains("Xcode 26.2 is in Applications."));
+    // A list with no version in it, one that is no text, and one that says too much: no Xcode.
+    for says in ["<plist><dict></dict></plist>", "<key>CFBundleShortVersionString</key>", "<key>CFBundleShortVersionString</key><integer>1</integer><string>26.2</string>", "<key>CFBundleShortVersionString</key><string>26.2.1.1.1.1.1.1</string>", "<key>CFBundleShortVersionString</key><string>.2</string>"] {
+        std::fs::write(&list, says).unwrap();
+        assert!(xcodes(&["add", &path("in/Xcode-short.app")]).1.contains("is not a whole Xcode"), "{says}");
+    }
+    // Files of the right name that are none.
+    std::fs::create_dir_all(w.top.join("folder.xip")).unwrap();
+    std::fs::write(w.top.join("in/file.app"), "").unwrap();
+    for none in ["folder.xip", "in/file.app"] { assert!(xcodes(&["add", &path(none)]).1.contains("is no Xcode: it is the file from Apple"), "{none}") }
+    // Its room: five times the file, as it is unpacked beside it.
+    std::fs::File::create(w.top.join("Xcode_26.9.xip")).unwrap().set_len(1 << 30).unwrap();
+    std::fs::write(w.top.join("free"), "3").unwrap();
+    let mut full = w.command(&["xcodes", "add", &path("Xcode_26.9.xip"), &format!("--folder={}", w.folder.display())]);
+    let (ok, full) = said(full.env("SUPERCI_HOST_TOOLS", &tools).env("SUPERCI_HOST_FREE", w.top.join("free")).spawn().unwrap());
+    assert!(!ok && full.contains("this Mac has 3 GB free, and unpacking it takes 5. Make room first"), "{full}");
     // From an app, copied; and what is not one, not signed, or has no room.
     w.app(&w.top.join("in/Xcode-27.app"), "27.3");
     std::fs::write(tools.join("cp.full"), "").unwrap();
@@ -736,8 +764,30 @@ fn an_xcode_is_put_in_applications_and_the_jobs_that_waited_for_it_run_again() {
     // An image is made with this Mac's own copy of one in Applications, taken once.
     w.put(".github/images/ios/Dockerfile", "FROM superci/macos-27-base\nCOPY --from=mac Xcode_27.3.app /Applications/Xcode_27.3.app\n");
     let build = || said(w.images(&["build", "ios"]).env("SUPERCI_HOST_TOOLS", &tools).spawn().unwrap());
+    // (No room for its copy, and one that changed since it was put there: said, and nothing half done stays.)
+    let copies = w.folder.join("xcodes");
+    std::fs::write(tools.join("cp.full"), "").unwrap();
+    let (ok, full) = build();
+    assert!(!ok && full.contains("Xcode 27.3 could not be copied: no space left"), "{full}");
+    std::fs::remove_file(tools.join("cp.full")).unwrap();
+    std::fs::rename(tools.join("cp"), tools.join("cp.good")).unwrap();
+    std::fs::write(tools.join("cp"), "#!/bin/sh\n/bin/mkdir \"$5\"\n").unwrap();
+    std::fs::set_permissions(tools.join("cp"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (ok, half) = build();
+    assert!(!ok && half.contains("Xcode 27.3 could not be copied: it changed meanwhile") && std::fs::read_dir(&copies).unwrap().count() == 0, "{half}");
+    std::fs::rename(tools.join("cp.good"), tools.join("cp")).unwrap();
+    // (Something else in the copy's place.)
+    std::fs::write(copies.join("Xcode_27.3.app"), "").unwrap();
+    let (ok, odd) = build();
+    assert!(!ok && odd.contains("Xcode 27.3 could not be copied: ") && odd.contains("Xcode_27.3.app: ") && !copies.join("27.3.copy").exists(), "{odd}");
+    std::fs::remove_file(copies.join("Xcode_27.3.app")).unwrap();
+    // (A link beside it, as GitHub's Xcode.app is, is no other one.)
+    std::os::unix::fs::symlink(apps.join("Xcode_27.3.app"), apps.join("Xcode.app")).unwrap();
+    std::fs::create_dir_all(apps.join("Safari.app")).unwrap();
     let (ok, made) = build();
-    assert!(ok && made.contains("Xcode 27.3: 200 true") && w.folder.join("xcodes/Xcode_27.3.app/Contents/version.plist").is_file(), "{made}");
+    assert!(ok && made.contains("Xcode 27.3: 200 true") && copies.join("Xcode_27.3.app/Contents/version.plist").is_file(), "{made}");
+    let (_, all) = xcodes(&["list"]);
+    assert!(all.lines().filter(|l| l.starts_with("27.3")).count() == 1 && all.contains(&copies.join("Xcode_27.3.app").display().to_string()) && !all.contains("Safari"), "{all}");
 }
 
 /// Where no service runs, what images are made on is made first, as the service would.

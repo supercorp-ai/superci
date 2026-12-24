@@ -45,9 +45,15 @@ fn version(app: &Path) -> Option<String> {
     let number = said(&inside.join("version.plist"), "CFBundleShortVersionString").filter(|v| v.len() <= 12 && v.starts_with(|c: char| c.is_ascii_digit()) && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))?;
     if !inside.join("Developer/usr/bin/xcodebuild").exists() { return None }
     if said(&inside.join("Resources/LicenseInfo.plist"), "licenseType").is_none_or(|t| t != "Beta") { return Some(number) }
-    let name = app.file_stem()?.to_string_lossy().to_ascii_lowercase();
-    let n: String = name.split_once("beta").map(|(_, after)| after.trim_start_matches(['.', '_', '-', ' ']).chars().take_while(char::is_ascii_digit).collect()).unwrap_or_default();
-    Some(if n.is_empty() || n == "1" { format!("{number}_beta") } else { format!("{number}_beta_{n}") })
+    Some(number + &beta(app, &['.', '_', '-', ' ']))
+}
+
+/// Which beta a file's name says it is, as GitHub names one: "Xcode-27.4.0-Beta.2.app" and Apple's own
+/// "Xcode_27.4_beta_2_Apple_silicon.xip" are "_beta_2", the first is "_beta". `apart`: what stands before its number.
+fn beta(file: &Path, apart: &[char]) -> String {
+    let name = file.file_stem().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    let n: String = name.split_once("beta").map(|(_, after)| after.trim_start_matches(apart).chars().take_while(char::is_ascii_digit).collect()).unwrap_or_default();
+    if n.is_empty() || n == "1" { "_beta".into() } else { format!("_beta_{n}") }
 }
 
 /// SuperCI's own copies, in its folder.
@@ -98,7 +104,10 @@ pub fn kept(folder: &Path, version: &str) -> Result<PathBuf, String> {
     let copied = std::process::Command::new(tool("/bin/cp")).args(["-c", "-R", "-p"]).arg(&app.at).arg(&part).output().map_err(|e| format!("cp: {e}"))?;
     if !copied.status.success() || self::version(&part).is_none() { let _ = std::fs::remove_dir_all(&part); return Err(format!("Xcode {version} could not be copied: {}", String::from_utf8_lossy(&copied.stderr).trim().lines().next().unwrap_or("it changed meanwhile"))) }
     // (Another image's making may have put one there meanwhile: the same.)
-    if std::fs::rename(&part, &to).is_err() { let _ = std::fs::remove_dir_all(&part); }
+    if let Err(e) = std::fs::rename(&part, &to) {
+        let _ = std::fs::remove_dir_all(&part);
+        if self::version(&to).is_none() { return Err(format!("Xcode {version} could not be copied: {}: {e}", to.display())) }
+    }
     Ok(to)
 }
 
@@ -183,10 +192,6 @@ fn list(folder: &Path) {
     for b in status["xcodes"]["behind"].as_array().into_iter().flatten().filter(|b| !there.iter().any(|a| b["version"] == a.version.as_str())) { println!("{}", superci_core::xcodes::behind_said(b, "this Mac")) }
 }
 
-/// The number of an Xcode a file of Apple's says it is: "Xcode_27.4_beta_2.xip" → "27.4_beta_2". (Its app is called
-/// Xcode.app or Xcode-beta.app, whichever it is.)
-fn named(file: &Path) -> String { file.file_stem().map(|n| n.to_string_lossy().trim_start_matches("Xcode_").to_string()).unwrap_or_default() }
-
 /// The major and minor numbers of a version, to compare.
 fn numbers(v: &str) -> Vec<u32> { v.split('.').map(|p| p.parse().unwrap_or(0)).collect() }
 
@@ -212,9 +217,10 @@ fn add(folder: &Path, apps: &Path, file: &Path, say: &mut dyn FnMut(&str)) -> Re
             if !out.status.success() { return Err(format!("{} could not be unpacked: {}. Download it again", file.display(), String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("no word from xip").trim_start_matches("xip: error: ").trim_end_matches('.'))) }
             self::apps(&work).into_iter().next().ok_or_else(|| format!("{} holds no Xcode", file.display()))?
         } else { file.clone() };
-        // (A beta's number is in no file of it: the name says it.)
-        let v = version(&app).map(|v| match v.split_once("_beta") { Some((n, _)) if kind == "xip" && named(&file).starts_with(&format!("{n}_beta")) => named(&file).to_ascii_lowercase(), _ => v }).ok_or_else(|| format!("{} is not a whole Xcode", app.display()))?;
-        if !superci_core::xcodes::valid(&v) { return Err(format!("{} is not a whole Xcode", app.display())) }
+        // (A beta's number is in no file of it, and the app in Apple's file is called Xcode-beta.app whichever it is: the
+        // file's name says it.)
+        let v = version(&app).map(|v| match v.split_once("_beta") { Some((n, _)) if kind == "xip" => format!("{n}{}", beta(&file, &['_'])), _ => v });
+        let v = v.filter(|v| superci_core::xcodes::valid(v)).ok_or_else(|| format!("{} is not a whole Xcode", app.display()))?;
         if here(folder).iter().any(|a| a.version == v) { return Err(format!("Xcode {v} is on this Mac already")) }
         // (A Mac makes images on no macOS newer than its own.)
         if let (Some(min), Some(own)) = (said(&app.join("Contents/Info.plist"), "LSMinimumSystemVersion"), own_macos()) {
@@ -336,7 +342,10 @@ mod tests {
 
     #[test]
     fn a_betas_file_says_its_number_and_versions_compare_by_their_numbers() {
-        assert_eq!([named(Path::new("/d/Xcode_27.4_beta_2.xip")), named(Path::new("Xcode_26.3.xip"))], ["27.4_beta_2", "26.3"]);
+        // (Apple's files end in what they are for since Xcode 26, and a browser numbers a second download.)
+        for (file, is) in [("/d/Xcode_27.4_beta_2.xip", "_beta_2"), ("Xcode_27.4_beta_2_Apple_silicon.xip", "_beta_2"), ("Xcode_27_beta_Apple_silicon.xip", "_beta"), ("Xcode_27.4_beta_12_Universal.xip", "_beta_12"), ("Xcode_27.4_beta-2.xip", "_beta"), ("Xcode_27.4_beta_3 (1).xip", "_beta_3"), ("Xcode_27.4_beta (1).xip", "_beta"), ("x.xip", "_beta"), ("/", "_beta")] {
+            assert_eq!(beta(Path::new(file), &['_']), is, "{file}");
+        }
         assert!(numbers("27.2.1") > numbers("27.2") && numbers("26.6") < numbers("27.0") && numbers("26.10") > numbers("26.9"));
     }
 
