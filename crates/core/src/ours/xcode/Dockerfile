@@ -19,8 +19,9 @@ EOF
 RUN sudo xcode-select -s /Applications/Xcode_XCODE.app
 RUN sudo xcodebuild -license accept
 RUN sudo xcodebuild -runFirstLaunch
-RUN xcodebuild -downloadComponent MetalToolchain
-RUN xcodebuild -downloadPlatform iOS
+# (Apple's answer to these fails now and then, and is right a moment later.)
+RUN for i in 1 2 3 4 5; do xcodebuild -downloadComponent MetalToolchain && exit 0; sleep $((i * 10)); done; exit 1
+RUN for i in 1 2 3 4 5; do xcodebuild -downloadPlatform iOS && exit 0; sleep $((i * 10)); done; exit 1
 
 # GitHub's tools for its Macs, put in as GitHub does (github.com/actions/runner-images); the last two of the first list
 # are not GitHub's. What is left out, and why: scripts/github-mac.py. A tool that cannot be had on some day is left out

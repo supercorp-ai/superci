@@ -49,7 +49,7 @@ fn a_vm() {
                 if l == 0 || n == done[0] && l == done[1] { std::thread::sleep(Duration::from_millis(700)) }
                 let mut did = format!("{} of {}\n", l + 1, folder["name"]);
                 match &line.does {
-                    Does::Run(s) if s.contains("breaks") => { say(json!({ "output": "no such thing\n" })); return say(json!({ "broken": { "folder": n, "broken": { "at": line.at, "why": "it ended with 1" } } })) }
+                    Does::Run(s) if s.contains("breaks") || std::fs::read_to_string(format!("{}.breaks", std::env::var("SUPERCI_TEST_TOP").unwrap())).is_ok_and(|b| s.contains(&b)) => { say(json!({ "output": "no such thing\n" })); return say(json!({ "broken": { "folder": n, "broken": { "at": line.at, "why": "it ended with 1" } } })) }
                     Does::Run(s) if s.contains("goes off") => return,
                     Does::Run(s) if s.contains("waits") => { let at = PathBuf::from(s.split_whitespace().last().unwrap()); std::fs::write(&at, "").unwrap(); while at.exists() { std::thread::sleep(Duration::from_millis(20)) } }
                     Does::Copy { what, .. } => for w in what {
@@ -250,6 +250,17 @@ fn a_folder_is_made_an_image_by_hand_kept_and_mended_from_the_line_that_broke() 
     std::fs::remove_file(&at).unwrap();
     let (ok, whole) = said(next);
     assert!(ok && !whole.contains("api 1/2") && whole.contains("api 2/2"), "{whole}");
+    // Its terminal closed while a line runs: nothing goes on unseen.
+    w.put(".github/images/api/Dockerfile", &format!("FROM superci/ubuntu-26.04\nRUN one\nRUN again waits {}\n", at.display()));
+    let child = w.images(&["build", "api"]).spawn().unwrap();
+    waits("its line did not run", || at.exists());
+    unsafe { libc::kill(child.id() as i32, libc::SIGHUP); }
+    assert!(!said(child).0);
+    let left = w.images(&["build", "api"]).spawn().unwrap();
+    std::fs::remove_file(&at).unwrap();
+    waits("the closed one's machine went on", || at.exists());
+    std::fs::remove_file(&at).unwrap();
+    assert!(said(left).0);
 
     // Taken away, by its name or the beginning of its id.
     let (ok, no) = w.says(&["delete", "ios"]);
@@ -267,7 +278,7 @@ fn a_folder_is_made_an_image_by_hand_kept_and_mended_from_the_line_that_broke() 
     let (ok, no) = said(step.env_remove("GITHUB_ACTIONS").spawn().unwrap());
     assert!(!ok && no.contains("only as a step of a job, on its runner") && no.contains("images build NAME"), "{no}");
     let (ok, one) = w.says(&["delete", &id[..8]]);
-    assert!(ok && one.contains("api is deleted. A job that asks for it makes it again.") && w.list().len() == 2, "{one}");
+    assert!(ok && one.contains("api is deleted. A job that asks for it makes it again.") && w.list().len() == 3, "{one}");
     assert!(w.says(&["delete", "api"]).0 && w.list().is_empty());
 }
 
@@ -350,9 +361,16 @@ fn a_macs_image_is_made_on_superics_own_with_the_xcode_this_mac_has() {
     let (ok, lacks) = w.says(&["build", "ios"]);
     assert!(!ok && lacks.contains(".github/images/ios/Dockerfile, line 1: This Mac has no Xcode 27. Get it: https://superci.dev/xcode/27"), "{lacks}");
     w.xcode("27.3");
-    // SuperCI's own is made first, once for all who build on it; then the folder's.
+    // A line of SuperCI's own that breaks: a shell shows that one, though it was asked for the folder's on it.
+    std::fs::write(w.at("breaks"), "-downloadPlatform iOS").unwrap();
+    let (ok, broke) = w.says(&["build", "ios"]);
+    assert!(!ok && broke.contains("The image superci/xcode-27: "), "{broke}");
+    let (ok, looked) = w.says(&["shell", "ios"]);
+    assert!(ok && looked.contains("superci/xcode-27 as line ") && looked.contains(" left it when it failed") && looked.contains(".make/own"), "{looked}");
+    std::fs::remove_file(w.at("breaks")).unwrap();
+    // SuperCI's own is made first, once for all who build on it, on from that line; then the folder's.
     let (ok, made) = w.says(&["build", "ios"]);
-    assert!(ok && made.contains("Xcode 27.3: 200 true\n") && made.contains("ios 1/1  RUN brew install xcbeautify\n") && made.contains("ios is there (made in "), "{made}");
+    assert!(ok && broke.contains("Xcode 27.3: 200 true\n") && !made.contains("Xcode 27.3: ") && made.contains("ios 1/1  RUN brew install xcbeautify\n") && made.contains("ios is there (made in "), "{made}");
     let all = w.list();
     assert!(all.len() == 3 && all.iter().any(|i| i["name"] == "ios") && all.iter().any(|i| i["xcodes"] == json!(["27.3"])), "{all:?}");
     let own = std::fs::read_dir(w.folder.join("images/superci")).unwrap().flatten().find(|e| e.path().extension().is_some_and(|x| x == "img")).unwrap().path();

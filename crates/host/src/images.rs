@@ -748,8 +748,13 @@ pub fn broken(made: &Path) -> Option<(PathBuf, usize)> {
 }
 
 impl Here<'_> {
-    /// Where this one's own build is, whether it runs or broke.
-    pub fn making(&self, recipe: &superci_core::listener::Recipe) -> Option<PathBuf> { self.needs(recipe).1.pop().map(|n| n.made) }
+    /// The build that broke, of this one or of one of SuperCI's own that it is made on: which, its disk as that line left
+    /// it, and the line.
+    pub fn broken(&self, recipe: &superci_core::listener::Recipe) -> Option<(String, PathBuf, usize)> {
+        let need = self.needs(recipe).1.into_iter().filter(|n| n.recipe.is_some()).find(|n| !n.there())?;
+        let (disk, at) = Some(&need.made).filter(|m| !crate::held(m)).and_then(|m| broken(m))?;
+        Some((need.image, disk, at))
+    }
 
     /// A VM started from an image's disk, only read (what is done there is gone after), for a shell on `terminal`: what
     /// becomes of the shell's connection is `then`'s. `dir`: a folder for this alone.

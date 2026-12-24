@@ -91,14 +91,16 @@ fn recipe(args: &Args, name: &str) -> Result<(Recipe, String, String)> {
     Ok((superci_job::net::done(superci_core::listener::read(&disk, &Named::Own(name.clone()))).map_err(stop)?, name, disk.repo))
 }
 
-/// Whether the person asked it to stop (Ctrl-C).
+/// Whether the person asked it to stop: Ctrl-C, their terminal closed, or the program ended.
 static STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-fn heard() {
+/// Heard while an image is made (`on`); after that they end this program as any other.
+fn heard(on: bool) {
     #[cfg(unix)]
     {
         extern "C" fn told(_: libc::c_int) { STOPPED.store(true, std::sync::atomic::Ordering::Relaxed) }
-        unsafe { libc::signal(libc::SIGINT, told as *const () as libc::sighandler_t); }
+        for s in [libc::SIGINT, libc::SIGHUP, libc::SIGTERM] { unsafe { libc::signal(s, if on { told as *const () as libc::sighandler_t } else { libc::SIG_DFL }); } }
     }
+    let _ = on;
 }
 
 /// Makes an image from its folder as it is now, its lines and what they say printed as they run; where it is, and a
@@ -108,7 +110,7 @@ fn build(args: &Args, folder: &Path, name: &str) -> Result<(PathBuf, std::fs::Fi
     let mut here = here(args, folder, recipe.base.os)?;
     here.repo = repo;
     let recipe = here.recipe(recipe, &name).map_err(stop)?;
-    heard();
+    heard(true);
     let began = std::time::Instant::now();
     let (tail, making) = (RefCell::new(None::<(images::Tail, bool)>), RefCell::new(None::<PathBuf>));
     let print = || if let Some((t, base)) = tail.borrow_mut().as_mut() { let mut o = std::io::stdout(); let _ = o.write_all(&if *base { t.steps().into_bytes() } else { t.more() }).and_then(|()| o.flush()); };
@@ -121,6 +123,7 @@ fn build(args: &Args, folder: &Path, name: &str) -> Result<(PathBuf, std::fs::Fi
         }
     };
     let made = here.made(&recipe, &mut say, &|| { std::thread::sleep(Duration::from_millis(200)); print(); STOPPED.load(std::sync::atomic::Ordering::Relaxed) });
+    heard(false);
     print();
     match made {
         Ok(Some(there)) => { println!("{name} is there ({}).", if making.borrow().is_some() { format!("made in {} s", began.elapsed().as_secs()) } else { "made before, nothing in it changed".into() }); Ok(there) }
@@ -153,13 +156,15 @@ fn shell(args: &Args, folder: &Path, name: &str) -> Result<()> {
     let (recipe, name, _) = recipe(args, name)?;
     let here = here(args, folder, recipe.base.os)?;
     let recipe = here.recipe(recipe, &name).map_err(stop)?;
-    let broken = || here.making(&recipe).filter(|m| !crate::held(m)).and_then(|m| images::broken(&m));
     // (Tried before and broken: looked into, not tried again.)
-    let (disk, _held) = match broken() {
-        Some((disk, at)) => { eprintln!("{name} as line {at} left it when it failed. What you do here is thrown away; exit ends it."); (disk, None) }
+    let (disk, _held) = match here.broken(&recipe) {
+        Some((which, disk, at)) => { eprintln!("{which} as line {at} left it when it failed. What you do here is thrown away; exit ends it."); (disk, None) }
         None => { let (disk, held) = build(args, folder, &name)?; eprintln!("What you do here is thrown away; exit ends it."); (disk, Some(held)) }
     };
+    // (Those of shells whose terminal was closed on them, or whose computer went off: gone now.)
+    for d in std::fs::read_dir(folder).into_iter().flatten().flatten().filter(|d| d.file_name().to_string_lossy().starts_with("shell-") && !crate::held(&d.path())) { let _ = std::fs::remove_dir_all(d.path()); }
     let dir = folder.join(format!("shell-{}", std::process::id()));
+    let _its = crate::os::private_dir(&dir).and_then(|()| std::fs::File::create(dir.join("lock"))).and_then(|f| f.lock().map(|()| f)).map_err(|e| Fail::Failed(e.to_string()))?;
     let ended = here.shell(&recipe.base.system(), &disk, &std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".into()), crate::os::screen().unwrap_or((80, 24)), &dir, |c| { let _ = crate::terminal::on(c); });
     let _ = std::fs::remove_dir_all(&dir);
     let ended = ended.map_err(Fail::Failed)?;
