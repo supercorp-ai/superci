@@ -95,6 +95,11 @@ impl Drop for Still {
     }
 }
 
+#[cfg(unix)]
+use crate::shell::open as shell;
+#[cfg(not(unix))]
+fn shell(_: &str, _: &User, term: &str, size: (u16, u16)) -> Result<(), String> { Err(format!("no shell of {term} {size:?} here")) }
+
 /// Empties the folder for temporary files: what a line left there is no part of the image (a job's machine starts with
 /// none, wherever it runs).
 fn tidied() {
@@ -139,10 +144,7 @@ pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result
             drop(still);
             Ok(())
         }
-        #[cfg(unix)]
-        Work::Shell { term, size } => crate::shell::open(at, &user, &term, size),
-        #[cfg(not(unix))]
-        Work::Shell { term, size } => Err(format!("no shell of {term} {size:?} here")),
+        Work::Shell { term, size } => shell(at, &user, &term, size),
         Work::Do(task) => {
             let image = Image::read(Path::new(image::FILE));
             let by = Arc::new(Mutex::new(None));
