@@ -1902,9 +1902,10 @@ fn a_gpu_on_modal_goes_to_its_sandbox_and_into_the_price() {
 /// as failed; not every job that waits asks again. With none of its own there, it is tried again twice, then fails.
 #[test]
 fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_one_there_ends() {
-    let full = std::cell::Cell::new(false);
+    let (full, broken) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| r.url.starts_with("https://api.freestyle.sh/v5/vms").then(|| match (r.method.as_str(), r.url.ends_with("/vms")) {
         ("POST", true) if full.get() => Response::new(429, "application/json", r#"{"message":"Account resource limit exceeded"}"#),
+        ("POST", true) if broken.get() => Response::new(502, "text/plain", "no host for it"),
         ("POST", true) => Response::new(200, "application/json", r#"{"id":"vm7","state":"running"}"#),
         ("GET", _) => Response::new(200, "application/json", r#"{"vms":[]}"#),
         _ => Response::new(200, "application/json", r#"{"statusCode":0}"#),
@@ -1963,6 +1964,17 @@ fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_on
     assert_eq!(soon(), before + 1);
     sweep_after(2_000);
     assert_eq!((state(2).0.as_str(), state(3).0.as_str(), state(5).0.as_str()), ("launched", "launched", "launched"));
+
+    // A machine that would not start for another reason: another is asked for in two seconds; that one failing too, in
+    // twenty, as any machine is.
+    broken.set(true);
+    let (before, later) = (soon(), || wakes.0.borrow().iter().filter(|ms| **ms == 20_000).count());
+    let then = later();
+    queued(6);
+    let failed = |tries: u64| ("waiting".to_string(), "waiting: starting its machine failed, trying again (Freestyle: 502 no host for it)".to_string(), tries);
+    assert_eq!((state(6), soon(), later()), (failed(1), before + 1, then));
+    sweep_after(2_000);
+    assert_eq!((state(6), soon(), later()), (failed(2), before + 1, then + 1));
 }
 
 /// Daytona's, E2B's and Freestyle's machines: made with the provider's key, which goes nowhere else (no answer of the

@@ -6396,7 +6396,10 @@ impl<'a> ControlPlane<'a> {
                 job.state = "waiting".into();
                 job.error = Some(format!("waiting: starting its machine failed, trying again ({})", e.chars().take(200).collect::<String>()));
                 self.keep_own(&key, job).await?;
-                return self.timer.wake_in(20_000).await;
+                // (A sandbox provider's machine that would not start, once: another starts in seconds, so it is asked for
+                // at once. Not where the account runs no more: that takes a while to change.)
+                let soon = job.retries == 1 && crate::sandboxes::Sandboxes::of(self.config.records.provider_of(&job.cloud)).is_some_and(|s| s.full(&e).is_none());
+                return self.timer.wake_in(if soon { 2_000 } else { 20_000 }).await;
             }
             job.state = "failed".into();
             job.error = Some(e.chars().take(700).collect());
