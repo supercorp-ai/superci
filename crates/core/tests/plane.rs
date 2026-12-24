@@ -5618,13 +5618,22 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
     let busy = std::cell::Cell::new(false);
     // Whether GitHub says of each job that it is over.
     let over = std::cell::Cell::new(false);
+    // Whether AWS starts no machine.
+    let refuses = std::cell::Cell::new(false);
     let store = Mem::default();
     // (While job 9's machine is being asked for, its job is cancelled: the event arrives in another request.)
     let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
         if r.method == "DELETE" && r.url.contains("/actions/runners/") { return Some(if busy.get() { Response::new(422, "application/json", r#"{"message":"Runner is still running a job"}"#.to_string()) } else { Response::new(204, "application/json", String::new()) }) }
         if over.get() && r.method == "GET" && r.url.contains("/actions/jobs/") { return Some(Response::new(200, "application/json", r#"{"status":"completed","runner_name":null}"#)) }
         if body.contains("Action=RunInstances") {
-            for id in [9] { if store.0.borrow().get(&format!("job:{id}")).is_some_and(|j| j.contains(r#""state":"launching""#)) { store.0.borrow_mut().insert(format!("gone:{id}"), "1790000000000".into()); } }
+            // (And job 15's, whose job another machine ran meanwhile: its end is on its record, noted nowhere else.)
+            if store.0.borrow().get("job:15").is_some_and(|j| j.contains(r#""state":"launching""#)) {
+                let mut j = job(&store, 15);
+                (j["rev"], j["ended_ms"]) = ((j["rev"].as_u64().unwrap_or_default() + 1).into(), 1_790_000_000_001u64.into());
+                store.0.borrow_mut().insert("job:15".into(), j.to_string());
+            }
+            for id in [9, 12] { if store.0.borrow().get(&format!("job:{id}")).is_some_and(|j| j.contains(r#""state":"launching""#)) { store.0.borrow_mut().insert(format!("gone:{id}"), "1790000000000".into()); } }
+            if refuses.get() { return Some(Response::new(503, "text/xml", "<Response><Errors><Error><Code>Unavailable</Code><Message>The server is overloaded</Message></Error></Errors></Response>".to_string())) }
         }
         None
     });
@@ -5690,6 +5699,18 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
     store.0.borrow_mut().insert("job:11".into(), serde_json::json!({ "job_id": 11, "run_id": 3, "repo": "acme/app", "state": "waiting", "at_ms": 1_790_000_000_000u64, "installation_id": 42, "cloud": "aws", "seen_in_progress": false, "label": "superci" }).to_string());
     run(job_event("completed", 11, "acme/app", None));
     assert!(job(&store, 11)["state"] == "cancelled" && store.0.borrow().contains_key("gone:11"));
+    // Cancelled while it was being asked for, and AWS gave none: it ends there. It is not tried again, and no runner
+    // that fails a job is registered at GitHub: a newer push's job with its label would be the one it fails.
+    refuses.set(true);
+    for id in [12, 15] {
+        let runners = clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count();
+        run(job_event("queued", id, "acme/app", None));
+        let j = job(&store, id);
+        assert_eq!((state(id), j["retries"].as_u64().unwrap_or_default(), j["error"].is_null(), j["runner_id"].is_null(), j["machine_id"].is_null()), (is("cancelled"), 0, true, true, true), "{j}");
+        assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count(), runners + 1, "its own runner alone");
+    }
+    assert!(!store.0.borrow().contains_key("gone:12"));
+    refuses.set(false);
     // And one whose cancelling was known before anything was asked of AWS gets no machine at all.
     store.0.borrow_mut().insert("gone:10".into(), "1790000000000".into());
     let before = launches(&clouds.0).len();

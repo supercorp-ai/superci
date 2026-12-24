@@ -5,6 +5,7 @@
 # Modal's client can do. Deployed by the SuperCI dashboard with Modal's own `modal deploy`.
 import asyncio
 import base64
+import concurrent.futures
 import contextlib
 import hmac
 import hashlib
@@ -214,7 +215,12 @@ async def keep_alive():
 
 # How many messages a container answers side by side: each by a control plane program of its own, as AWS's Lambda
 # answers its requests (each store operation atomic in itself; the upkeep already runs in a container of its own).
-SIDE_BY_SIDE = 8
+SIDE_BY_SIDE = 16
+# How many of them at most do what answers left for after them (see `after`): those beside are always there for a
+# request. (A start holds its program while its machine comes, on some providers for half a minute. With a push that
+# cancelled another, sixteen events in a few seconds, starts held every program, and GitHub, which waits ten seconds,
+# gave up on two of the events.)
+LEFT_TOGETHER = SIDE_BY_SIDE - 4
 
 # The web container remembers the records it reads and writes: each read of a Dict is a call to Modal's API (a tenth of
 # a second; a listing more), and a status or a job's start asks for a hundred, one after another. It may, as it is the
@@ -248,7 +254,7 @@ class Plane:
 
     def __init__(self):
         self.free = []
-        self.slots = asyncio.Semaphore(SIDE_BY_SIDE)
+        self.slots, self.left = asyncio.Semaphore(SIDE_BY_SIDE), asyncio.Semaphore(LEFT_TOGETHER)
         self.cached = ({}, 0.0)
         # A swap is a read then a write (a Dict has no write over what was read): one write of a key at a time, so two
         # programs answering side by side never both take what one read (a job claimed twice, a write of settings
@@ -689,7 +695,7 @@ told = set()
 
 # How many of the things one answer left for after it are done at once (a run from a computer leaves a start for each
 # of its jobs): fewer than the programs there are, so that requests are answered beside them.
-LEFT_AT_ONCE = SIDE_BY_SIDE // 2
+LEFT_AT_ONCE = 4
 
 
 async def after(url, what):
@@ -698,7 +704,7 @@ async def after(url, what):
     few = asyncio.Semaphore(LEFT_AT_ONCE)
 
     async def one(left):
-        async with few:
+        async with few, plane.left:
             m = await plane.run({"kind": "later", "url": url, "what": [left]})
         if m.get("error"):
             print(f"superci: {m['error']}")
@@ -766,6 +772,8 @@ def web():
 
     @contextlib.asynccontextmanager
     async def life(_):
+        # (Each program answering holds a thread that reads what it says; Python's own number of threads goes by the CPUs.)
+        asyncio.get_running_loop().set_default_executor(concurrent.futures.ThreadPoolExecutor(2 * SIDE_BY_SIDE))
         ahead = asyncio.ensure_future(plane.read_ahead())
         yield
         ahead.cancel()

@@ -34,4 +34,14 @@ assert 1 < most == ns["LEFT_AT_ONCE"] < ns["SIDE_BY_SIDE"], most
 done.clear()
 asyncio.run(ns["after"]("https://p/runs", ["start job:20"]))
 assert done == ["start job:20"] and len(said) == 1
+
+# Many events at once, each with its start: never all the programs' worth, so that a request is always answered.
+done.clear()
+most = 0
+
+
+async def many():
+    await asyncio.gather(*(ns["after"]("https://p/runs", [f"start job:{i}"]) for i in range(20, 60)))
+asyncio.run(many())
+assert len(done) == 40 and most == ns["LEFT_TOGETHER"] == ns["SIDE_BY_SIDE"] - 4 > ns["LEFT_AT_ONCE"], most
 print("ok left after")

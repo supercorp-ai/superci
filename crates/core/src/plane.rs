@@ -5567,6 +5567,16 @@ impl<'a> ControlPlane<'a> {
         get_json::<Job>(self.store, key).await.ok().flatten().is_some_and(|kept| kept.rev != job.rev && kept.ended_ms.is_some())
     }
 
+    /// A job that ended at its code host before it had a machine: its runner goes with it, and its record says
+    /// cancelled, with no machine and no cost.
+    async fn unstarted(&self, key: &str, job: &mut Job) -> Result<()> {
+        self.withdraw_runner(job).await;
+        let _ = self.store.delete(&gone_key(job)).await;
+        (job.state, job.began, job.runner_id, job.error) = ("cancelled".into(), true, None, None);
+        job.ended_ms.get_or_insert(self.clock.now_ms());
+        self.keep_own(key, job).await
+    }
+
     /// A job just claimed gets its machine once the event that brought it is answered, where the runtime can do
     /// that (see `Timer::later`): GitHub and GitLab wait ten seconds for the answer and count the event as failed
     /// after, and AWS can take longer to give a machine. Where it cannot, here and now, as before.
@@ -6245,15 +6255,7 @@ impl<'a> ControlPlane<'a> {
                     }
                 }
             }
-            if gone {
-                // (Its runner goes with it; its record says cancelled, with no machine and no cost.)
-                self.withdraw_runner(job).await;
-                let _ = self.store.delete(&gone_key(job)).await;
-                (job.state, job.began, job.runner_id, job.error) = ("cancelled".into(), true, None, None);
-                job.ended_ms.get_or_insert(self.clock.now_ms());
-                self.keep_own(&key, job).await?;
-                return Ok(())
-            }
+            if gone { return self.unstarted(&key, job).await }
             // (Never with a machine: more spot pools to ask ends the tries before any starts.)
             if more_spot { job.spot_rounds += 1; return Err(MORE_SPOT.into()) }
             // Out of time with spot machines refused: the next try starts below them.
@@ -6346,6 +6348,9 @@ impl<'a> ControlPlane<'a> {
         }.await;
         if turn { self.turn_over().await }
         if let Err(e) = result {
+            // Its job ended at its code host meanwhile (cancelled): nothing is tried again, nor failed at GitHub, where
+            // the runner that fails it would take a newer job with its label instead.
+            if self.store.get(&gone_key(job)).await.ok().flatten().is_some() || self.ended_meanwhile(&key, job).await { return self.unstarted(&key, job).await }
             self.withdraw_runner(job).await;
             job.runner_id = None;
             // Spot pools left to ask: gone on with in a moment, and not counted as a start that failed.
