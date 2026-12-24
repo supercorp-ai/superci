@@ -5737,10 +5737,13 @@ fn an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once
     store.0.borrow_mut().insert("redelivered:g-2".into(), "1".into());
     assert_eq!((tell(8, "g-2"), asked(), store.0.borrow().contains_key("job:8")), (202, 1, false));
     // GitHub gives no token to ask with: whether it waits is not known, so its machine is started.
-    cache.tokens.borrow_mut().clear();
+    // (A control plane started anew, which has no token yet.)
+    let cache = Cache::default();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     no_token.set(true);
     store.0.borrow_mut().insert("redelivered:g-3".into(), "1".into());
-    assert_eq!((tell(9, "g-3"), asked(), no_token.get(), job(&store, 9)["state"].as_str()), (202, 1, false, Some("launched")));
+    let told = block_on(plane.handle(job_event("queued", 9, "acme/app", None).with_header("x-github-delivery", "g-3"))).status;
+    assert_eq!((told, asked(), no_token.get(), job(&store, 9)["state"].as_str()), (202, 1, false, Some("launched")));
 }
 
 #[test]
