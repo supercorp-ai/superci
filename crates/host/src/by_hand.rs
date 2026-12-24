@@ -22,7 +22,7 @@ pub fn run(args: &Args) -> Result<()> {
     match (word(1), word(2)) {
         (Some("build"), Some(name)) => build(args, &folder, name).map(|_| ()),
         (Some("shell"), Some(name)) => shell(args, &folder, name),
-        (Some("list"), None) => { println!("{}", serde_json::to_string_pretty(&list(args, &folder)?).unwrap_or_default()); Ok(()) }
+        (Some("list"), None) => store(args, &folder).map(|own| println!("{}", serde_json::to_string_pretty(&list(&own, &folder)).unwrap_or_default())),
         (Some("delete"), Some(id)) => delete(args, &folder, id),
         _ => Err(Fail::Usage("images build NAME | shell NAME | list | delete ID".into())),
     }
@@ -31,8 +31,7 @@ pub fn run(args: &Args) -> Result<()> {
 /// An image's lines on this very machine, as a step of a job has them (`superci_job::step`): never on a person's own.
 fn on_this(name: &str) -> Result<()> {
     let job = superci_job::step::Job::of(std::env::vars()).ok_or_else(|| Fail::Usage("images here NAME: only as a step of a job, on its runner (uses: supercorp-ai/superci/image). On your own computer: images build NAME".into()))?;
-    let out = |t: &str| { let mut o = std::io::stdout(); let _ = o.write_all(t.as_bytes()).and_then(|()| o.flush()); };
-    superci_job::step::run(name, job, &superci_job::step::Machine::here(), &out).map_err(Fail::Failed)
+    superci_job::step::run(name, job, &superci_job::step::Machine::here(), &superci_job::step::shown).map_err(Fail::Failed)
 }
 
 /// Whose images: the CI's that `--plane` names, or the only one this computer is in; its own people's where it is in
@@ -56,15 +55,17 @@ fn here(args: &Args, folder: &Path, os: &str) -> Result<Here<'static>> {
     let mut says = status["makes"][os].clone();
     let there = |v: &Value| v["bases"].as_object().is_some_and(|b| b.values().any(|p| p.as_str().is_some_and(|p| Path::new(p).exists())));
     if !there(&says) {
-        if macos && !cfg!(target_os = "macos") { return Err(Fail::Failed("macOS images are made on a Mac. `superci runs create` runs the workflow on one of your CI's, with the files as they are here.".into())) }
+        #[cfg(not(target_os = "macos"))]
+        if macos { return Err(Fail::Failed("macOS images are made on a Mac. `superci runs create` runs the workflow on one of your CI's, with the files as they are here.".into())) }
         if os == "windows" { return Err(Fail::Failed("Windows images are made where their jobs run. `superci runs create` runs the workflow there, with the files as they are here.".into())) }
         eprintln!("What images are made on is not on this computer yet: made first, once.");
-        let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| Fail::Failed(e.to_string()))?);
-        c.arg(if macos { "macos" } else { "disk" }).arg(format!("--folder={}", folder.display()));
-        for f in ["image", "kit"] { if let Some(v) = args.get(f) { c.arg(format!("--{f}={v}")); } }
-        let o = c.stderr(std::process::Stdio::inherit()).output().step().map_err(|e| Fail::Failed(e.to_string()))?;
-        let at = String::from_utf8_lossy(&o.stdout).lines().last().unwrap_or_default().trim().to_string();
-        if !o.status.success() || at.is_empty() { return Err(Fail::Failed("It could not be made.".into())) }
+        let o = std::env::current_exe().and_then(|me| {
+            let mut c = std::process::Command::new(me);
+            c.arg(["disk", "macos"][macos as usize]).arg(format!("--folder={}", folder.display())).args(["image", "kit"].iter().filter_map(|f| args.get(f).map(|v| format!("--{f}={v}"))));
+            c.stderr(std::process::Stdio::inherit()).output()
+        }).step().map_err(|e| Fail::Failed(e.to_string()))?;
+        let at = if o.status.success() { String::from_utf8_lossy(&o.stdout).lines().last().unwrap_or_default().trim().to_string() } else { String::new() };
+        if at.is_empty() { return Err(Fail::Failed("It could not be made.".into())) }
         says = makes(macos, Path::new(&at), crate::github_name(crate::image_of(args)), 0, 0, args.get("kit"));
     }
     let (cpus, memory_mb) = (std::thread::available_parallelism().map_or(2, |n| n.get()) as u32, crate::memory_mb());
@@ -86,10 +87,15 @@ pub fn makes(macos: bool, image: &Path, on: Option<&str>, cpu: u32, memory_mb: u
 /// Reads what an image is: a folder's here, or one of SuperCI's own.
 fn recipe(args: &Args, name: &str) -> Result<(Recipe, String, String)> {
     let from = args.get("path").map(PathBuf::from).or_else(|| std::env::current_dir().ok()).ok_or_else(|| Fail::Failed("this folder is gone".into()))?;
-    if let Ok(n @ Named::Ready(_)) = named(name) { return Ok((superci_job::net::done(superci_core::listener::read(&Disk::none(), &n)).map_err(stop)?, name.into(), String::new())) }
-    let (disk, name) = Disk::find(&from, name).map_err(Fail::Failed)?;
-    if let Some(why) = superci_core::job_image::own_name_refused(&name) { return Err(Fail::Failed(why)) }
-    Ok((superci_job::net::done(superci_core::listener::read(&disk, &Named::Own(name.clone()))).map_err(stop)?, name, disk.repo))
+    let (disk, name, its) = match named(name) {
+        Ok(n @ Named::Ready(_)) => (Disk::none(), name.to_string(), n),
+        _ => {
+            let (disk, name) = Disk::find(&from, name).map_err(Fail::Failed)?;
+            if let Some(why) = superci_core::job_image::own_name_refused(&name) { return Err(Fail::Failed(why)) }
+            (disk, name.clone(), Named::Own(name))
+        }
+    };
+    Ok((superci_job::net::done(superci_core::listener::read(&disk, &its)).map_err(stop)?, name, disk.repo))
 }
 
 /// Whether the person asked it to stop: Ctrl-C, their terminal closed, or the program ended.
@@ -129,26 +135,27 @@ fn build(args: &Args, folder: &Path, name: &str) -> Result<(PathBuf, std::fs::Fi
     match made {
         Ok(Some(there)) => { println!("{name} is there ({}).", if making.borrow().is_some() { format!("made in {} s", began.elapsed().as_secs()) } else { "made before, nothing in it changed".into() }); Ok(there) }
         Ok(None) => {
-            if let Some(pid) = making.borrow().as_ref().and_then(|m| std::fs::read_to_string(m.join("pid")).ok()).and_then(|p| p.parse().ok()) { crate::os::end(pid) }
+            making.borrow().iter().filter_map(|m| std::fs::read_to_string(m.join("pid")).ok()?.parse().ok()).for_each(crate::os::end);
             Err(Fail::Failed(format!("Stopped. The lines of {name} done so far are kept.")))
         }
         Err(s) => { let lined = s.file.is_some(); let (Fail::Failed(why) | Fail::Usage(why)) = stop(s); Err(Fail::Failed(if lined { format!("{why}\nMend that line and run it again: the lines before it are kept. To look inside: superci images shell {name}") } else { why })) }
     }
 }
 
-/// What this computer keeps of a CI's images, and SuperCI's own, as it says them to the CI.
-fn list(args: &Args, folder: &Path) -> Result<Vec<Value>> { Ok(images::said(&store(args, folder)?).into_iter().chain(images::said(&folder.join("images").join(images::SHARED))).collect()) }
+/// What this computer keeps of a CI's images (`own`), and SuperCI's own, as it says them to the CI.
+fn list(own: &Path, folder: &Path) -> Vec<Value> { images::said(own).into_iter().chain(images::said(&folder.join("images").join(images::SHARED))).collect() }
 
 fn delete(args: &Args, folder: &Path, id: &str) -> Result<()> {
-    let all = list(args, folder)?;
+    let own = store(args, folder)?;
+    let all = list(&own, folder);
     let found: Vec<&Value> = all.iter().filter(|i| i["id"].as_str().is_some_and(|x| x == id || (id.len() >= 6 && x.starts_with(id))) || i["name"] == id).collect();
     if found.is_empty() { return Err(Fail::Failed(format!("No image {id} here."))) }
-    for i in found {
-        let file = format!("{}.img", i["id"].as_str().unwrap_or_default());
-        let at = [store(args, folder)?, folder.join("images").join(images::SHARED)].into_iter().map(|s| s.join(&file)).find(|p| p.exists());
-        match at.map(|p| images::delete(&p)) { Some(true) => println!("{} is deleted. A job that asks for it makes it again.", i["name"].as_str().unwrap_or_default()), Some(false) => return Err(Fail::Failed(format!("{} is in use by a job.", i["name"].as_str().unwrap_or_default()))), None => {} }
-    }
-    Ok(())
+    found.into_iter().try_for_each(|i| {
+        let (file, name) = (format!("{}.img", i["id"].as_str().unwrap_or_default()), i["name"].as_str().unwrap_or_default());
+        if ![own.join(&file), folder.join("images").join(images::SHARED).join(&file)].iter().filter(|p| p.exists()).all(|p| images::delete(p)) { return Err(Fail::Failed(format!("{name} is in use by a job."))) }
+        println!("{name} is deleted. A job that asks for it makes it again.");
+        Ok(())
+    })
 }
 
 /// A shell in an image, made first unless it is there; in the build that broke, as its line left it, where it did. What
@@ -166,9 +173,23 @@ fn shell(args: &Args, folder: &Path, name: &str) -> Result<()> {
     for d in std::fs::read_dir(folder).into_iter().flatten().flatten().filter(|d| d.file_name().to_string_lossy().starts_with("shell-") && !crate::held(&d.path())) { let _ = std::fs::remove_dir_all(d.path()); }
     let dir = folder.join(format!("shell-{}", std::process::id()));
     let _its = crate::os::private_dir(&dir).and_then(|()| std::fs::File::create(dir.join("lock"))).and_then(|f| f.lock().map(|()| f)).step().map_err(|e| Fail::Failed(e.to_string()))?;
-    let ended = here.shell(&recipe.base.system(), &disk, &std::env::var("TERM").unwrap_or_else(|_| "xterm-256color".into()), crate::os::screen().unwrap_or((80, 24)), &dir, |c| { let _ = crate::terminal::on(c); });
+    let ended = here.shell(&recipe.base.system(), &disk, &std::env::var("TERM").unwrap_or("xterm-256color".into()), crate::os::screen().unwrap_or((80, 24)), &dir, |c| { let _ = crate::terminal::on(c); });
     let _ = std::fs::remove_dir_all(&dir);
-    let ended = ended.step().map_err(Fail::Failed)?;
+    came_up(ended.step().map_err(Fail::Failed)?)
+}
+
+/// Whether a shell's machine was there at all; if not, the last it said.
+fn came_up(ended: crate::vm::Ended) -> Result<()> {
     if ended.status.contains("not start") || ended.status == "failed" { return Err(Fail::Failed(format!("Its machine {}: {}", ended.status, ended.console.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" · ")))) }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_shells_machine_that_never_came_up_says_its_last_words() {
+        let ended = |status: &str| super::came_up(crate::vm::Ended { status: status.into(), over: false, console: "one\ntwo\nthree\nfour\n".into() });
+        assert!(ended("ended").is_ok());
+        for bad in ["did not start (no room)", "failed"] { assert!(matches!(ended(bad), Err(crate::Fail::Failed(e)) if e == format!("Its machine {bad}: two · three · four")), "{bad}") }
+    }
 }

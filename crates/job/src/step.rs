@@ -120,6 +120,13 @@ fn environment(image: &Image) -> String {
 /// Whether this machine was started from that image: a file in it says so.
 fn there(name: &str, kept: &Path) -> bool { Image::read(kept).parts.last().is_some_and(|p| p.name == name) }
 
+/// The step's log, as its program writes it: what is said is there at once.
+pub fn shown(text: &str) {
+    use std::io::Write;
+    let mut o = std::io::stdout();
+    let _ = o.write_all(text.as_bytes()).and_then(|()| o.flush());
+}
+
 /// Makes this machine what the image is, for the steps after this one. `out`: the step's log.
 pub fn run(name: &str, job: Job, machine: &Machine, out: &dyn Fn(&str)) -> Result<(), String> {
     let mine = job.temp.join("superci-image.json");

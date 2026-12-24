@@ -35,21 +35,26 @@ pub fn program(macos: bool) -> &'static [u8] { [LINUX, MACOS][macos as usize] }
 
 /// Whether this computer can take jobs with images of one's own, of each system. (Where a test's program stands in for
 /// VMs, it can.)
-pub fn able(macos: bool) -> bool { !program(macos).is_empty() || cfg!(debug_assertions) && std::env::var_os("SUPERCI_HOST_BOOT").is_some() }
+pub fn able(macos: bool) -> bool { program(macos).len() + stood_in() > 0 }
+#[cfg(debug_assertions)]
+fn stood_in() -> usize { std::env::var_os("SUPERCI_HOST_BOOT").is_some().into() }
+#[cfg(not(debug_assertions))]
+fn stood_in() -> usize { 0 }
 
 /// How long making an image may take: a line without end does not hold a computer.
 const LONGEST: Duration = Duration::from_secs(2 * 3600);
+fn longest() -> Duration { said_ms("SUPERCI_HOST_LONGEST_MS", LONGEST) }
 /// How large an image may grow (what its lines add).
 const MOST_GB: u64 = 100;
 /// A disk is kept after a line only when what was done since the last one took this long: a copy takes time and room
 /// where the computer's disk cannot share it.
 const WORTH: Duration = Duration::from_secs(if cfg!(target_os = "macos") { 1 } else { 10 });
-/// (In a debug build, `SUPERCI_HOST_WORTH_MS`.)
-fn worth() -> Duration {
-    #[cfg(debug_assertions)]
-    if let Some(ms) = std::env::var("SUPERCI_HOST_WORTH_MS").ok().and_then(|v| v.parse().ok()) { return Duration::from_millis(ms) }
-    WORTH
-}
+fn worth() -> Duration { said_ms("SUPERCI_HOST_WORTH_MS", WORTH) }
+/// (Another time than ours, in a debug build where a test says so.)
+#[cfg(debug_assertions)]
+fn said_ms(name: &str, ours: Duration) -> Duration { std::env::var(name).ok().and_then(|v| v.parse().ok()).map_or(ours, Duration::from_millis) }
+#[cfg(not(debug_assertions))]
+fn said_ms(_: &str, ours: Duration) -> Duration { ours }
 /// What is unused this long goes, whatever room there is.
 const OLD: Duration = Duration::from_secs(30 * 86_400);
 
@@ -61,8 +66,8 @@ const OLDER_GB: u64 = 60;
 
 /// The macOS version of an image by its folder's name, a build ("26C62-2": macOS 27; Apple numbers them so since 26).
 fn mac_version(image: &Path) -> Option<u32> {
-    let name = image.file_name()?.to_string_lossy().into_owned();
-    name.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok().filter(|n| *n >= 25).map(|n| n + 1)
+    let name = image.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    name.split(|c: char| !c.is_ascii_digit()).find_map(|n| n.parse::<u32>().ok()).filter(|n| *n >= 25).map(|n| n + 1)
 }
 
 /// What a Mac makes images on, by SuperCI's names (`superci_core::job_image::BASES`), with its folder: the macOS its jobs
@@ -155,7 +160,7 @@ pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
     use superci_job::take;
     let text = |k: &str| job["own"][k].as_str().unwrap_or_default();
     let macos = job["os"] == "macos";
-    let arch = if job["x64"] == true { "x64" } else { crate::arch() };
+    let arch = arch(job);
     let word = text("word");
     let me = take::me(Some(text("runner")).filter(|v| !v.is_empty()).unwrap_or(superci_core::route::RUNNER_VERSION), if macos { "macos" } else { "linux" }, arch);
     let (began, most) = (Instant::now(), Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60));
@@ -212,6 +217,9 @@ pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
     if !word.is_empty() { println!("{word} is there."); keep.say(&format!("{word} is there.\n")) }
     Ok(Ok(Ready { taken, keep, image, _held: held, code: Default::default(), why: Default::default() }))
 }
+
+/// Which processor a job is for: this computer's own, or x64 (by Rosetta, on a Mac).
+fn arch(job: &Value) -> &'static str { if job["x64"] == true { "x64" } else { crate::arch() } }
 
 /// Why it cannot be made here: this Mac has not that Xcode. (The Mac's own lack, not the job's: GitLab's `retry:` can
 /// tell it from a line that failed, and another Mac may have it.)
@@ -282,16 +290,16 @@ impl Here<'_> {
         let shared = self.folder.join("images").join(SHARED);
         let mut needs = vec![];
         if self.macos { needs.push(Need { image: recipe.base.system(), made: base.with_extension("make"), at: vec![base.clone()], recipe: None }) }
-        for n in 0..prints.len() {
+        needs.extend(prints.iter().enumerate().filter_map(|(n, print)| {
             // (SuperCI's own is of nothing but SuperCI's file: every CI here has the same one.)
             let its = matches!(recipe.parts[n].given, Some(superci_core::listener::Given::Text(_)));
-            if n + 1 < prints.len() && !its { continue }
+            if n + 1 < prints.len() && !its { return None }
             let stores: Vec<&PathBuf> = if its { vec![&shared] } else { self.stores.iter().collect() };
-            needs.push(Need {
-                image: recipe.parts[n].name.clone(), made: stores[0].join(format!("{}.make", prints[n])), at: stores.iter().map(|s| s.join(format!("{}.img", prints[n]))).collect(),
+            Some(Need {
+                image: recipe.parts[n].name.clone(), made: stores[0].join(format!("{print}.make")), at: stores.iter().map(|s| s.join(format!("{print}.img"))).collect(),
                 recipe: Some(superci_core::listener::Recipe { base: recipe.base.clone(), day: None, parts: recipe.parts[..=n].to_vec() }),
-            });
-        }
+            })
+        }));
         (base, needs)
     }
 
@@ -301,23 +309,23 @@ impl Here<'_> {
     pub fn made(&self, recipe: &superci_core::listener::Recipe, say: &mut dyn FnMut(&Progress, &Path), stopped: &dyn Fn() -> bool) -> Result<Option<(PathBuf, std::fs::File)>, superci_core::listener::Stop> {
         use superci_core::listener::Stop;
         let (base, needs) = self.needs(recipe);
-        let find = || needs.last()?.at.iter().find_map(|p| hold(p));
+        let last = needs.len() - 1;
         let mut said = Progress::default();
         let (mut on, mut tries) = (usize::MAX, 0);
         loop {
-            if let Some(found) = find() { return Ok(Some(found)) }
-            let Some((n, need)) = needs.iter().enumerate().find(|(_, s)| !s.there()) else { std::thread::sleep(Duration::from_millis(200)); continue };
+            if let Some(found) = needs[last].at.iter().find_map(|p| hold(p)) { return Ok(Some(found)) }
+            let (n, need) = needs.iter().enumerate().find(|(_, s)| !s.there()).unwrap_or((last, &needs[last]));
             if n != on { (on, tries) = (n, 0) }
             // (One is made at a time: whoever has its lock makes it, and all wait.)
             if !crate::held(&need.made) {
-                if let Some((p, (folder, b))) = read::<Progress>(&need.made.join("progress.json")).filter(|_| tries > 0).and_then(|p| Some((p.clone(), p.broken?))) {
+                if let Some((p, (folder, b))) = read::<Progress>(&need.made.join("progress.json")).filter(|_| tries > 0).and_then(|p| p.broken.clone().map(|b| (p, b))) {
                     // (The line it broke at, though it did so sooner than was looked.)
                     if p != said { say(&p, &need.made) }
-                    return Err(recipe.parts.get(folder).map_or_else(|| Stop::new(b.why.clone()), |p| p.stop(b.at, &b.why)))
+                    return Err(recipe.parts.get(folder).map_or(Stop::new(b.why.clone()), |p| p.stop(b.at, &b.why)))
                 }
                 if tries == 3 { return Err(Stop::new(format!("This computer could not make {}: {}", need.image, last_words(&need.made)))) }
                 tries += 1;
-                match &need.recipe { None => begin_base(&need.made, &base, &self.job), Some(r) => begin(&need.made, &need.at[0], r, &base, self) }?;
+                begins(need, || match &need.recipe { None => Ok(order_base(&base, &self.job)), Some(r) => order(&need.made, &need.at[0], r, &base, self) }).step()?;
             }
             // (Another's: how it ends counts for this one as well, so ten jobs do not try the same broken line in turn.)
             tries = tries.max(1);
@@ -342,7 +350,7 @@ pub fn delete(image: &Path) -> bool {
     let lines = read::<Kept>(&about).map(|k| k.lines).unwrap_or_default();
     let gone = remove(image).is_ok();
     // (With what was kept after its own lines: made again, it would begin there, and be what it was.)
-    for l in lines { let _ = remove(&image.with_file_name("lines").join(format!("{l}.img"))); }
+    lines.iter().for_each(|l| { let _ = remove(&image.with_file_name("lines").join(format!("{l}.img"))); });
     for e in ["json", "log"] { let _ = std::fs::remove_file(image.with_extension(e)); }
     gone
 }
@@ -363,19 +371,19 @@ impl Ready {
         let (taken, keep) = (self.taken.clone(), self.keep.clone());
         let task = move || taken.task(keep.hand(), superci_job::keep::now());
         let macos = job["os"] == "macos";
-        let (os, arch) = (if macos { "macos" } else { "linux" }, if job["x64"] == true { "x64" } else { crate::arch() });
+        let (os, arch) = (if macos { "macos" } else { "linux" }, arch(job));
         let tools = PathBuf::from(job["own"]["folder"].as_str().unwrap_or_default()).join("tools");
         let runner = move |what: &str| if what == superci_job::serve::RUNNER { gitlab_runner(&tools, os, arch) } else { Err("only where an image is made".into()) };
         let served = superci_job::serve::serve(Work::Do(Box::new(task)), self.keep.clone(), Box::new(runner), program(macos)).step().map_err(|e| e.to_string())?;
         let (code, why) = (self.code.clone(), self.why.clone());
-        std::thread::spawn(move || for (said, answer) in served.hears.iter() {
+        std::thread::spawn(move || served.hears.iter().for_each(|(said, answer)| {
             match said {
                 Said::Ended(c) => *code.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(c),
                 Said::Output(text) => *why.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = text,
                 _ => {}
             }
             let _ = answer.send(Ok(()));
-        });
+        }));
         Ok((served.at, served.word))
     }
 
@@ -401,7 +409,7 @@ fn gitlab_runner(tools: &Path, os: &str, arch: &str) -> Result<Box<dyn std::io::
     let part = tools.join(format!("{name}{}.part", std::process::id()));
     std::fs::write(&part, &what).and_then(|()| std::fs::rename(&part, &at)).step().map_err(said)?;
     // (The version before it goes.)
-    for e in std::fs::read_dir(tools).into_iter().flatten().flatten().filter(|e| e.path() != at && e.file_name().to_string_lossy().starts_with(&name) && !e.file_name().to_string_lossy().ends_with(".part")) { let _ = std::fs::remove_file(e.path()); }
+    std::fs::read_dir(tools).into_iter().flatten().flatten().filter(|e| e.path() != at && e.file_name().to_string_lossy().starts_with(&name) && !e.file_name().to_string_lossy().ends_with(".part")).for_each(|e| { let _ = std::fs::remove_file(e.path()); });
     Ok(Box::new(std::io::Cursor::new(what)))
 }
 
@@ -440,8 +448,7 @@ pub fn told(script: &str, word: &str) -> String {
 fn hold(image: &Path) -> Option<(PathBuf, std::fs::File)> {
     let about = image.with_extension("json");
     let f = std::fs::File::open(&about).ok()?;
-    f.lock_shared().ok()?;
-    if !image.exists() || !about.exists() { return None }
+    f.lock_shared().ok().filter(|()| image.exists())?;
     used(image);
     Some((image.to_path_buf(), f))
 }
@@ -477,11 +484,11 @@ impl Tail {
         use std::io::{Read, Seek};
         // (Made, its folder is gone, and its log is beside the image, by the same name.)
         let kept = || self.file.parent().map(|made| made.with_extension("log"));
-        let Some(mut f) = std::fs::File::open(&self.file).ok().or_else(|| std::fs::File::open(kept()?).ok()) else { return vec![] };
+        let Some(mut f) = std::fs::File::open(&self.file).ok().or_else(|| kept().and_then(|k| std::fs::File::open(k).ok())) else { return vec![] };
         // (Shorter than it was: written anew, as one that is tried again is.)
         if f.metadata().is_ok_and(|m| m.len() < self.at) { self.at = 0 }
         let mut more = vec![];
-        if f.seek(std::io::SeekFrom::Start(self.at)).is_ok() { let _ = f.read_to_end(&mut more); }
+        let _ = f.seek(std::io::SeekFrom::Start(self.at)).and_then(|_| f.read_to_end(&mut more));
         self.at += more.len() as u64;
         more
     }
@@ -512,10 +519,8 @@ fn step(made: &Path) -> String {
     log.lines().rev().find(|l| is_step(l)).unwrap_or_default().trim().to_string()
 }
 
-/// Begins making an image: its files fetched here (with the job's own sign-in, which the making is not given), then a
-/// process of its own.
-fn begin(made: &Path, to: &Path, recipe: &superci_core::listener::Recipe, base: &Path, here: &Here) -> Result<(), superci_core::listener::Stop> {
-    let Some(_lock) = first(made, to)? else { return Ok(()) };
+/// What the making of an image is told: its files are fetched here, with the job's own sign-in, which that is not given.
+fn order(made: &Path, to: &Path, recipe: &superci_core::listener::Recipe, base: &Path, here: &Here) -> Result<Order, superci_core::listener::Stop> {
     let files = made.join("files");
     let version = base.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let folders = superci_job::take::folders(recipe, &version, here.arch, &files, 0)?;
@@ -523,36 +528,35 @@ fn begin(made: &Path, to: &Path, recipe: &superci_core::listener::Recipe, base: 
     let keys = folders.iter().zip(&recipe.parts).zip(below).map(|((f, p), below)| superci_job::lines::keys(f, &p.file, below)).collect();
     // (Whose it is: SuperCI's own is nobody's.)
     let repo = if recipe.parts.last().is_some_and(|p| p.own) { here.repo.clone() } else { String::new() };
-    let order = Order {
-        folders, keys, base: base.to_path_buf(), to: to.to_path_buf(), repo, cpu: here.cpu, memory_mb: here.memory_mb, kit: here.kit.clone(), x64: here.arch == "x64" && crate::arch() == "arm64", macos: here.macos,
+    Ok(Order {
+        folders, keys, base: base.to_path_buf(), to: to.to_path_buf(), repo, cpu: here.cpu, memory_mb: here.memory_mb, kit: here.kit.clone(), x64: here.arch != crate::arch(), macos: here.macos,
         most_gb: here.most_gb, places: here.places, folder: here.folder.clone(), job: here.job.clone(),
-    };
-    write(&made.join("order.json"), &order);
-    spawn(made).map_err(failed)
+    })
 }
 
 fn failed(e: String) -> superci_core::listener::Stop { superci_core::listener::Stop::new(format!("This computer could not begin to make it: {e}")) }
 
-/// Whether this process is the first to begin making what goes to `to`, in the folder `made`, then empty: the lock
-/// beside it is held meanwhile, as two jobs that find none being made at the same moment do not both begin.
-fn first(made: &Path, to: &Path) -> Result<Option<std::fs::File>, superci_core::listener::Stop> {
+/// Begins making what an image needs, in a process of its own (`order`: what it is told, asked once its folder is there and
+/// empty), unless another did meanwhile: the lock beside the folder is held, as two jobs that find none being made at the
+/// same moment do not both begin.
+fn begins(need: &Need, order: impl FnOnce() -> Result<Order, superci_core::listener::Stop>) -> Result<(), superci_core::listener::Stop> {
+    let made = need.made.as_path();
     std::fs::create_dir_all(made.parent().unwrap_or(made)).step().map_err(|e| failed(e.to_string()))?;
     let lock = std::fs::File::create(made.with_extension("lock")).step().map_err(|e| failed(e.to_string()))?;
     lock.lock().step().map_err(|e| failed(e.to_string()))?;
-    if crate::held(made) || there(to) { return Ok(None) }
+    if crate::held(made) || need.there() { return Ok(()) }
     let _ = std::fs::remove_dir_all(made);
     crate::os::private_dir(made).step().map_err(|e| failed(e.to_string()))?;
-    Ok(Some(lock))
+    write(&made.join("order.json"), &order()?);
+    spawn(made).map_err(failed)
 }
 
-/// Begins making one of the older macOS that images are on (`macs`).
-fn begin_base(made: &Path, base: &Path, job: &str) -> Result<(), superci_core::listener::Stop> {
-    let Some(_lock) = first(made, base)? else { return Ok(()) };
-    write(&made.join("order.json"), &Order {
+/// The same, of one of the older macOS that images are on (`macs`).
+fn order_base(base: &Path, job: &str) -> Order {
+    Order {
         folders: vec![], keys: vec![], base: base.to_path_buf(), to: base.to_path_buf(), repo: String::new(), cpu: 4, memory_mb: 8192, kit: None, x64: false, macos: true, most_gb: 0, places: 0, folder: PathBuf::new(),
         job: job.into(),
-    });
-    spawn(made).map_err(failed)
+    }
 }
 
 /// Makes one of the older macOS, as the newest is made: Apple's own download, installed and set up.
@@ -564,14 +568,18 @@ fn base(at: &Path) -> Result<String, String> {
     Err(format!("macOS {build} ({url}) is made on a Mac"))
 }
 
+/// This very program, though an update put another in its place since: on Linux its own file is found still.
+#[cfg(target_os = "linux")]
+fn me() -> std::io::Result<PathBuf> { Ok("/proc/self/exe".into()) }
+#[cfg(not(target_os = "linux"))]
+fn me() -> std::io::Result<PathBuf> { std::env::current_exe() }
+
 /// Starts the process that makes the image in `made`, apart from this one; its lock is held as long as it or its VM
 /// runs (as a job's is: see `Vms::job_process`).
 fn spawn(made: &Path) -> Result<(), String> {
     let said = |e: std::io::Error| e.to_string();
     let log = std::fs::File::create(made.join("make.log")).step().map_err(said)?;
-    // (This very program, though an update put another in its place since: on Linux its own file is found still.)
-    let me = if cfg!(target_os = "linux") { "/proc/self/exe".into() } else { std::env::current_exe().step().map_err(said)? };
-    let mut c = std::process::Command::new(me);
+    let mut c = std::process::Command::new(me().step().map_err(said)?);
     c.arg("image").arg(format!("--dir={}", made.display()));
     let lock = std::fs::File::create(made.join("lock")).step().map_err(said)?;
     #[cfg(unix)]
@@ -596,22 +604,17 @@ fn from(order: &Order) -> (Option<PathBuf>, (usize, usize)) {
     let shared = order.folder.join("images").join(SHARED);
     let stores: Vec<&Path> = std::iter::once(own).chain(own.parent().filter(|p| p.file_name().is_some_and(|n| n == "forks")).and_then(Path::parent)).chain([shared.as_path()]).collect();
     let find = |name: String| stores.iter().map(|s| s.join(&name)).find(|p| p.exists());
-    for (n, f) in order.folders.iter().enumerate().rev() {
-        if let Some(p) = find(format!("{}.img", f.fingerprint)) { return (Some(p), (n + 1, 0)) }
-        for (l, key) in order.keys.get(n).map_or(&[][..], Vec::as_slice).iter().enumerate().rev() {
-            if let Some(p) = find(format!("lines/{key}.img")) { return (Some(p), (n, l + 1)) }
-        }
-    }
-    (None, (0, 0))
+    let lines = |n: usize| order.keys.get(n).map_or(&[][..], Vec::as_slice).iter().enumerate().rev().find_map(|(l, key)| find(format!("lines/{key}.img")).map(|p| (p, (n, l + 1))));
+    let found = order.folders.iter().enumerate().rev().find_map(|(n, f)| find(format!("{}.img", f.fingerprint)).map(|p| (p, (n + 1, 0))).or_else(|| lines(n)));
+    found.map_or((None, (0, 0)), |(p, done)| (Some(p), done))
 }
 
 /// Makes the image whose order is in `dir` (`superci-host image`), to its end: made and kept, or why not, in its
 /// `progress.json`.
 pub fn make(dir: &Path) -> Result<String, String> {
     let order: Order = read(&dir.join("order.json")).ok_or("no order.json")?;
-    if order.folders.is_empty() { return base(&order.to) }
-    let began = Instant::now();
-    let name = order.folders.last().map(|f| f.name.clone()).unwrap_or_default();
+    let Some(last) = order.folders.last() else { return base(&order.to) };
+    let (began, name) = (Instant::now(), last.name.clone());
     let (start, done) = from(&order);
     let own = dir.join(if order.macos { "own" } else { "own.raw" });
     match &start {
@@ -630,19 +633,20 @@ pub fn make(dir: &Path) -> Result<String, String> {
     let folders: Vec<String> = order.folders.iter().map(|f| f.name.clone()).collect();
     std::thread::spawn(move || {
         let mut log = std::fs::File::create(dir2.join("log.txt")).ok();
+        let mut logs = |text: &str| log.iter_mut().for_each(|f| { let _ = std::io::Write::write_all(f, text.as_bytes()); });
         let mut room = 20 << 20usize;
-        for (said, answer) in served.hears.iter() {
+        served.hears.iter().for_each(|(said, answer)| {
             let mut h = h.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let (p, kept) = &mut *h;
             match said {
                 Said::Began => *kept = Instant::now(),
                 Said::Line { folder, line, of, said } => {
                     let line_said = format!("{} {line}/{of}  {said}\n", folders.get(folder).map_or("", String::as_str));
-                    if let Some(f) = &mut log { let _ = std::io::Write::write_all(f, line_said.as_bytes()); }
+                    logs(&line_said);
                     (p.image, p.line, p.of, p.said) = (folders.get(folder).cloned().unwrap_or_default(), line, of, said);
                     write(&dir2.join("progress.json"), &*p);
                 }
-                Said::Output(text) => if text.len() <= room { room -= text.len(); if let Some(f) = &mut log { let _ = std::io::Write::write_all(f, text.as_bytes()); } },
+                Said::Output(text) => if text.len() <= room { room -= text.len(); logs(&text) },
                 Said::Done { folder, line } => if let Some(key) = keys.get(folder).and_then(|k| k.get(line - 1)).filter(|_| kept.elapsed() >= worth()) {
                     // (Not kept, for want of room or whatever else: the next try does the line again.)
                     if let Err(e) = copy(&own2, &lines.join(format!("{key}.img"))) { println!("line {line} is not kept: {e}") }
@@ -650,18 +654,18 @@ pub fn make(dir: &Path) -> Result<String, String> {
                 },
                 Said::Broken { folder, broken } => { p.broken = Some((folder, broken)); write(&dir2.join("progress.json"), &*p) }
                 Said::Has(has) => p.has = has,
-                Said::Made => p.made = true,
-                Said::Ended(_) => {}
+                // (`Made`: no job ends in it.)
+                _ => p.made = true,
             }
             drop(h);
             let _ = answer.send(Ok(()));
-        }
+        });
     });
     let ended = vm(&order, &own, start.is_some(), &address, served.at, dir);
     let (mut p, _) = heard.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+    #[cfg(target_os = "macos")]
     if p.made { if let Err(why) = up(&order, &own) {
-        let last = order.folders.len() - 1;
-        p.broken = Some((last, Broken { at: line_at(dir, &order.folders[last], usize::MAX), why }));
+        p.broken = Some((order.folders.len() - 1, Broken { at: line_at(dir, last, usize::MAX), why }));
         p.made = false;
         write(&dir.join("progress.json"), &p);
     } }
@@ -679,7 +683,6 @@ pub fn make(dir: &Path) -> Result<String, String> {
         }
         return match &p.broken { Some((_, b)) => Err(format!("line {}: {}", b.at, b.why)), None => Err(format!("its VM {}: {}", ended.status, ended.console.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" · "))) }
     }
-    let last = order.folders.last().ok_or("an image of nothing")?;
     write(&order.to.with_extension("json"), &Kept { name: last.name.clone(), repo: order.repo.clone(), commit: last.commit.clone(), made_ms: crate::now_ms(), seconds: began.elapsed().as_secs(), base: order.base.clone(), xcodes: xcodes(dir, &order), has: p.has.clone(), lines: order.keys.last().cloned().unwrap_or_default() });
     let _ = remove(&order.to);
     std::fs::rename(&own, &order.to).step().map_err(|e| e.to_string())?;
@@ -707,8 +710,8 @@ fn xcodes(dir: &Path, order: &Order) -> Vec<String> {
 
 /// A Mac's image started once, as it is: whether it comes up at all, or why not. The machines are saved then for the
 /// jobs of this size, which resume from them (not saved: they boot).
+#[cfg(target_os = "macos")]
 fn up(order: &Order, own: &Path) -> Result<(), String> {
-    #[cfg(target_os = "macos")]
     if order.macos {
         match crate::macos::save(own, order.cpu, order.memory_mb, order.places.max(1), true) {
             Err(e @ crate::macos::Unsaved::Silent) => return Err(e.to_string()),
@@ -716,7 +719,6 @@ fn up(order: &Order, own: &Path) -> Result<(), String> {
             Ok(()) => {}
         }
     }
-    let _ = (order, own);
     Ok(())
 }
 
@@ -729,6 +731,9 @@ fn mac_script(address: &str, secret: Option<&str>, seen: bool) -> String {
     let session = if seen { "launchctl asuser $(id -u runner) " } else { "" };
     format!("exec 2>&1\n{sign_in}mkdir -p /opt/superci\ncurl -fsS --retry 3 -m 60 -o /opt/superci/superci-job http://169.254.169.254:{PORT}/program && chmod 755 /opt/superci/superci-job && {session}/opt/superci/superci-job vm {address}\nrm -rf /opt/superci /var/root/superci-job.sh\nsync\nshutdown -h now\n")
 }
+
+/// The password of a Mac's own making, as its file has it; none where that is no such one.
+fn secret(kept: &str) -> Option<&str> { Some(kept.trim()).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric())) }
 
 /// What macOS reads at its start to sign its user in, as `printf` writes it: the password, turned as macOS turns it (no
 /// secret, just not plain), to a whole number of twelves. (`sysadminctl -autologin` writes none on macOS 27.)
@@ -746,7 +751,7 @@ fn script(address: &str) -> String {
 
 /// What a build by hand left where it broke, and at which line of which file: its disk as that line left it.
 pub fn broken(made: &Path) -> Option<(PathBuf, usize)> {
-    let (_, broken) = read::<Progress>(&made.join("progress.json"))?.broken?;
+    let (_, broken) = read::<Progress>(&made.join("progress.json")).and_then(|p| p.broken)?;
     ["own", "own.raw"].iter().map(|n| made.join(n)).find(|p| p.exists()).map(|p| (p, broken.at))
 }
 
@@ -766,14 +771,14 @@ impl Here<'_> {
         let served = superci_job::serve::serve(Work::Shell { term: term.into(), size }, Keep::default(), Box::new(|_| Err("only where an image is made".into())), program(self.macos)).step().map_err(|e| e.to_string())?;
         let address = format!("http://169.254.169.254:{PORT}/{}", served.word);
         let hears = served.hears;
-        std::thread::spawn(move || for (_, answer) in hears.iter() { let _ = answer.send(Ok(())); });
-        std::thread::spawn(move || if let Ok(c) = served.shell.recv() { then(c) });
+        std::thread::spawn(move || hears.iter().for_each(|(_, answer)| { let _ = answer.send(Ok(())); }));
+        std::thread::spawn(move || served.shell.recv().map(then));
         crate::os::private_dir(dir).step().map_err(|e| e.to_string())?;
         if self.macos {
             let script = mac_script(&address, None, true).into_bytes();
-            if let Some(ended) = crate::vm::stood_in(dir, &script, &[disk], &[(PORT, served.at)], LONGEST * 6) { return ended }
+            if let Some(ended) = crate::vm::stood_in(dir, &script, &[disk], &[(PORT, served.at)], longest() * 6) { return ended }
             #[cfg(target_os = "macos")]
-            return crate::macos::run(crate::macos::Boot { image: disk.to_path_buf(), dir: dir.to_path_buf(), cpus: self.cpu, memory_mb: self.memory_mb, script, forward: vec![(PORT, served.at)], most: LONGEST * 6 });
+            return crate::macos::run(crate::macos::Boot { image: disk.to_path_buf(), dir: dir.to_path_buf(), cpus: self.cpu, memory_mb: self.memory_mb, script, forward: vec![(PORT, served.at)], most: longest() * 6 });
             #[cfg(not(target_os = "macos"))]
             return Err(format!("macOS images are looked into on a Mac ({} bytes for it)", script.len()))
         }
@@ -787,7 +792,7 @@ impl Here<'_> {
         if crate::image::boots_systemd(&base.to_string_lossy()) { config["boot"] = "systemd".into() }
         crate::vm::run(&crate::vm::Kit::find(self.kit.as_deref()).step()?, crate::vm::Boot {
             cpus: self.cpu, memory_mb: self.memory_mb, kernel: crate::kernel::beside(&base), disks: vec![(base, true), (own, false), (disk.to_path_buf(), true)],
-            config: config.to_string().into_bytes(), forward: vec![(PORT, served.at)], dir: dir.to_path_buf(), most: LONGEST * 6, rosetta: self.arch == "x64" && crate::arch() == "arm64",
+            config: config.to_string().into_bytes(), forward: vec![(PORT, served.at)], dir: dir.to_path_buf(), most: longest() * 6, rosetta: self.arch != crate::arch(),
         })
     }
 }
@@ -795,11 +800,11 @@ impl Here<'_> {
 fn vm(order: &Order, own: &Path, more: bool, address: &str, at: std::net::SocketAddr, dir: &Path) -> Result<crate::vm::Ended, String> {
     if order.macos {
         // (Where it goes on from another image or a line, that was done there.)
-        let secret = (!more).then(|| std::fs::read_to_string(order.base.join("password")).ok()).flatten().map(|s| s.trim().to_string()).filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric()));
-        let script = mac_script(address, secret.as_deref(), false).into_bytes();
-        if let Some(ended) = crate::vm::stood_in(dir, &script, &[own], &[(PORT, at)], LONGEST) { return ended }
+        let kept = std::fs::read_to_string(order.base.join("password")).unwrap_or_default();
+        let script = mac_script(address, secret(&kept).filter(|_| !more), false).into_bytes();
+        if let Some(ended) = crate::vm::stood_in(dir, &script, &[own], &[(PORT, at)], longest()) { return ended }
         #[cfg(target_os = "macos")]
-        return crate::macos::make(crate::macos::Boot { image: own.to_path_buf(), dir: dir.to_path_buf(), cpus: order.cpu, memory_mb: order.memory_mb, script, forward: vec![(PORT, at)], most: LONGEST });
+        return crate::macos::make(crate::macos::Boot { image: own.to_path_buf(), dir: dir.to_path_buf(), cpus: order.cpu, memory_mb: order.memory_mb, script, forward: vec![(PORT, at)], most: longest() });
         #[cfg(not(target_os = "macos"))]
         return Err(format!("macOS images are made on a Mac ({} bytes for it)", script.len()))
     }
@@ -811,7 +816,7 @@ fn vm(order: &Order, own: &Path, more: bool, address: &str, at: std::net::Socket
     if crate::image::boots_systemd(&order.base.to_string_lossy()) { config["boot"] = "systemd".into() }
     crate::vm::run(&crate::vm::Kit::find(order.kit.as_deref()).step()?, crate::vm::Boot {
         cpus: order.cpu, memory_mb: order.memory_mb, kernel: crate::kernel::beside(&order.base), disks: vec![(order.base.clone(), true), (own.to_path_buf(), false)],
-        config: config.to_string().into_bytes(), forward: vec![(PORT, at)], dir: dir.to_path_buf(), most: LONGEST, rosetta: order.x64,
+        config: config.to_string().into_bytes(), forward: vec![(PORT, at)], dir: dir.to_path_buf(), most: longest(), rosetta: order.x64,
     })
 }
 
@@ -866,6 +871,7 @@ pub fn said(store: &Path) -> Vec<Value> {
 /// What files take on a disk together: on a Mac a copy shares with the other what both hold, which is counted once;
 /// elsewhere each file is counted for its own.
 #[derive(Default)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct Together { parts: Vec<(u64, u64)>, all: u64 }
 
 impl Together {
@@ -873,8 +879,13 @@ impl Together {
     fn add(&mut self, p: &Path) -> u64 {
         let Ok(m) = p.symlink_metadata() else { return 0 };
         if m.is_dir() { return list(p).iter().map(|f| self.add(f)).sum() }
-        match crate::os::parts(p) { Some(parts) => self.join(parts), None => crate::os::on_disk(p, &m) }
+        self.file(p, &m)
     }
+    #[cfg(target_os = "macos")]
+    fn file(&mut self, p: &Path, m: &std::fs::Metadata) -> u64 { match crate::os::parts(p) { Some(parts) => self.join(parts), None => crate::os::on_disk(p, m) } }
+    #[cfg(not(target_os = "macos"))]
+    fn file(&mut self, p: &Path, m: &std::fs::Metadata) -> u64 { crate::os::on_disk(p, m) }
+    #[cfg(any(target_os = "macos", test))]
     fn join(&mut self, more: Vec<(u64, u64)>) -> u64 {
         let before = self.all;
         self.parts.extend(more);
@@ -973,7 +984,7 @@ pub fn tidy(images: &Path, most: u64, given: Option<u64>) {
         if !within {
             let held = std::fs::File::open(&about).ok();
             if !held.as_ref().is_some_and(|f| f.try_lock().is_err()) {
-                if remove(&p).is_ok() { sum -= size }
+                sum -= remove(&p).map_or(0, |()| size);
                 for e in ["json", "log"] { let _ = std::fs::remove_file(p.with_extension(e)); }
                 continue
             }
@@ -1012,6 +1023,10 @@ mod tests {
         assert_eq!([Some("h1"), Some("h2"), Some("h3"), None].map(|ci| mb(kept(&images, ci))), [(0, 4), (0, 6), (0, 2), (0, 8)]);
         std::fs::remove_file(images.join("h1/ios.img")).unwrap();
         assert_eq!(mb(kept(&images, Some("h1"))), (0, 3), "counted anew");
+        // What an older macOS takes that images are on is every CI's: it is one for all.
+        file(top.join("macos-26/25G83-2/disk.img"), 3);
+        file(top.join("macos-26/25G83-2/ready"), 0);
+        assert_eq!([Some("h1"), None].map(|ci| mb(kept(&images, ci))), [(0, 6), (0, 10)]);
         let _ = std::fs::remove_dir_all(&top);
     }
 
@@ -1037,9 +1052,18 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A script is told where its VM asks, after the line that says what runs it, where it has one.
+    #[test]
+    fn a_jobs_script_is_told_where_to_ask() {
+        assert_eq!(told("#!/bin/bash\nmake\n", "w"), "#!/bin/bash\nexport SUPERCI_JOB=http://169.254.169.254:84/w\nmake\n");
+        for plain in ["make\n", "make", "make\ntest\n"] { assert_eq!(told(plain, "w"), format!("export SUPERCI_JOB=http://169.254.169.254:84/w\n{plain}")) }
+        assert_eq!(["", " \n", "a b", "aB3\n"].map(secret), [None, None, None, Some("aB3")]);
+    }
+
     #[test]
     fn what_copies_share_is_counted_once() {
         let mut t = Together::default();
+        assert_eq!(t.join(vec![]), 0);
         assert_eq!(t.join(vec![(100, 50), (0, 10)]), 60);
         assert_eq!(t.join(vec![(0, 10), (100, 50)]), 0, "the same again");
         assert_eq!(t.join(vec![(140, 20), (10, 5), (300, 1)]), 10 + 5 + 1);
@@ -1135,7 +1159,15 @@ mod tests {
         all();
         tidy(&top, u64::MAX, None);
         assert_eq!(left(), ["fresh", "new", "old", "used"]);
+        // (One whose word is gone is told to nobody.)
+        std::fs::write(store.join("odd.img"), "").unwrap();
         assert_eq!(said(&store).iter().map(|i| i["id"].as_str().unwrap()).collect::<Vec<_>>(), ["new", "used", "old"], "the last used first");
+        assert!(hold(&store.join("odd.img")).is_none());
+        std::fs::remove_file(store.join("odd.img")).unwrap();
+        // (Nor is one had that is gone, though its word is there still.)
+        std::fs::copy(store.join("old.json"), store.join("lost.json")).unwrap();
+        assert!(hold(&store.join("lost.img")).is_none());
+        std::fs::remove_file(store.join("lost.json")).unwrap();
         // Room for two of them.
         tidy(&top, 5 << 19, None);
         assert_eq!(left(), ["new", "used"]);
@@ -1148,6 +1180,19 @@ mod tests {
         tidy(&top, u64::MAX, Some(0));
         assert_eq!(left(), ["used"]);
         drop(held);
+        // An older macOS was used when the last image on it was; one nothing is on goes first.
+        all();
+        let older = |build: &str, days: u64| { let p = top.join("macos-26").join(build); std::fs::create_dir_all(&p).unwrap(); std::fs::write(p.join("ready"), vec![7u8; 1 << 20]).unwrap(); std::fs::File::open(&p).unwrap().set_modified(ago(days)).unwrap(); p };
+        let (on, bare) = (older("25G83-2", 50), older("25F80-2", 3));
+        make("on", &on, 1);
+        // (Beside the CIs' folder, as on a Mac.)
+        let images = top.join("images");
+        std::fs::create_dir_all(&images).unwrap();
+        std::fs::rename(&store, images.join("h1")).unwrap();
+        tidy(&images, 7 << 19, None);
+        let there = |n: &str| images.join("h1").join(format!("{n}.img")).exists();
+        assert_eq!((on.exists(), bare.exists(), there("new"), there("on"), there("used")), (true, false, true, true, false));
+        std::fs::rename(images.join("h1"), &store).unwrap();
         forget(&store);
         assert!(!store.exists());
         let _ = std::fs::remove_dir_all(&top);

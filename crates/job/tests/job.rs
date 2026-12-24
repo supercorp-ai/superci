@@ -1356,9 +1356,8 @@ fn as_a_step(w: &World) -> String {
     let temp = w.1.join("temp");
     std::fs::create_dir_all(&temp).unwrap();
     let vars = [("GITHUB_ACTIONS", "true"), ("GITHUB_SERVER_URL", &at), ("GITHUB_REPOSITORY", "acme/app"), ("GITHUB_SHA", &sha), ("RUNNER_TEMP", &temp.to_string_lossy()), ("GITHUB_ENV", &w.1.join("env").to_string_lossy()), ("SUPERCI_TOKEN", "t"), ("PATH", "/usr/bin:/bin")].map(|(k, v)| (k.to_string(), v.to_string()));
-    let said = Mutex::new(String::new());
-    let ended = run("large", Job::of(vars.into_iter()).unwrap(), &Machine { os: "linux", version: "26.04".into(), apps: "/nowhere".into() }, &|t| said.lock().unwrap().push_str(t));
-    format!("{}{ended:?}", said.into_inner().unwrap())
+    let ended = run("large", Job::of(vars.into_iter()).unwrap(), &Machine { os: "linux", version: "26.04".into(), apps: "/nowhere".into() }, &superci_job::step::shown);
+    format!("{ended:?}")
 }
 
 fn of_a_tree(w: &World) -> String {
@@ -1407,29 +1406,39 @@ fn whatever_fails_on_the_way_the_program_goes_on_or_says_why() {
     let dir = std::path::PathBuf::from(format!("/var/tmp/superci-steps-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     // One run of a flow, in which the step so named fails: the steps it passed.
-    let runs = |flow: &str, fails: &str| -> Option<Vec<String>> {
+    let runs = |flow: &str, fails: &str| -> Option<Result<Vec<String>, String>> {
         let file = dir.join(superci_core::crypto::random_id(12));
         std::fs::write(&file, "").unwrap();
         std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o666)).unwrap();
         let o = apart(NAME, &[("SUPERCI_STAND_IN_FLOW", flow), ("SUPERCI_STAND_IN_STEPS", &file.to_string_lossy()), ("SUPERCI_STAND_IN_FAILS", fails)])?;
         let said = String::from_utf8_lossy(&[o.stdout, o.stderr].concat()).into_owned();
-        assert!(o.status.success() && !said.contains("panicked"), "{flow}, {fails}: {said}");
+        if !o.status.success() || said.contains("panicked") { return Some(Err(format!("{flow}, {fails}: {said}"))) }
         let mut steps: Vec<String> = std::fs::read_to_string(&file).unwrap().lines().map(str::to_string).collect();
-        assert!(fails.is_empty() || steps.contains(&format!("failed {fails}")), "{flow}: {fails} did not fail: {said}");
+        if !fails.is_empty() && !steps.contains(&format!("failed {fails}")) { return Some(Err(format!("{flow}: {fails} did not fail: {said}"))) }
         steps.sort();
         steps.dedup();
-        assert!(!steps.is_empty(), "{flow}: no steps: {said}");
-        Some(steps)
+        Some(if steps.is_empty() { Err(format!("{flow}: no steps: {said}")) } else { Ok(steps) })
     };
-    // (A step of several flows fails in the first that has it.)
+    // (A step of several flows fails in the first that has it. Some flows alone: `SUPERCI_SWEEP_FLOWS=vm,step`.)
+    let only = std::env::var("SUPERCI_SWEEP_FLOWS").unwrap_or_default();
     let mut all: Vec<(&str, String)> = vec![];
-    for (flow, _) in FLOWS { let Some(steps) = runs(flow, "") else { return }; for s in steps { if !all.iter().any(|(_, a)| *a == s) { all.push((flow, s)) } } }
-    let slow = |f: &str| f != "machine";
-    all.sort_by_key(|(f, _)| slow(f));
+    for (flow, _) in FLOWS.iter().filter(|(f, _)| only.is_empty() || only.split(',').any(|o| o == *f)) {
+        let Some(steps) = runs(flow, "") else { return };
+        for s in steps.unwrap() { if !all.iter().any(|(_, a)| *a == s) { all.push((flow, s)) } }
+    }
     println!("{} steps", all.len());
+    let broke = Mutex::new(vec![]);
     if std::env::var("SUPERCI_SWEEP_FAULTS").as_deref() == Ok("1") {
         let next = std::sync::atomic::AtomicUsize::new(0);
-        std::thread::scope(|s| for _ in 0..8 { s.spawn(|| while let Some((flow, step)) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { runs(flow, step); }); });
+        std::thread::scope(|s| for _ in 0..8 { s.spawn(|| while let Some((flow, step)) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            let began = Instant::now();
+            let ended = runs(flow, step);
+            // (Said as it goes: a sweep that is too slow, or cut short, shows by what.)
+            if began.elapsed() > Duration::from_secs(20) { eprintln!("{flow}, {step}: {:?}", began.elapsed()) }
+            if let Some(Err(e)) = ended { eprintln!("{e}"); broke.lock().unwrap().push(e) }
+        }); });
     }
     std::fs::remove_dir_all(&dir).unwrap();
+    let broke = broke.into_inner().unwrap();
+    assert!(broke.is_empty(), "{} of {}:\n{}", broke.len(), all.len(), broke.join("\n\n"));
 }

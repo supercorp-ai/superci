@@ -22,14 +22,14 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     // A job with an image of its own: taken here, its image made unless it is there, before its VM is started; nothing
     // more to do where that cannot be (GitHub was told why).
     let ready = match job["own"].is_object() {
-        true => match crate::images::ready(&job, dir)? { Ok(r) => Some(r), Err(said) => return Ok(said) },
+        true => match crate::images::ready(&job, dir).step()? { Ok(r) => Some(r), Err(said) => return Ok(said) },
         false => None,
     };
     // (What its VM asks for then: the job and its runner's registration, for GitHub's worker there.)
-    let served = ready.as_ref().map(|r| r.serve(&job)).transpose()?;
+    let served = ready.as_ref().map(|r| r.serve(&job)).transpose().step()?;
     let script = match &served { Some((_, word)) => crate::images::told(job["script"].as_str().unwrap_or_default(), word), None => job["script"].as_str().unwrap_or_default().to_string() };
     let asks = served.as_ref().map(|(at, _)| (crate::images::PORT, *at));
-    let done = |ended: Result<String, String>| match &ready { Some(r) => r.done(ended), None => ended };
+    let done = |ended: Result<String, String>| ready.iter().fold(ended, |ended, r| r.done(ended));
     // A macOS job: in a macOS VM from its image, its script read at the metadata address.
     #[cfg(target_os = "macos")]
     if job["os"] == "macos" {

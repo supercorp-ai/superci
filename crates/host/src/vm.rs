@@ -200,16 +200,15 @@ pub fn stood_in(dir: &Path, given: &[u8], disks: &[&Path], forward: &[(u16, Sock
     let given = serde_json::json!({ "given": String::from_utf8_lossy(given), "disks": disks, "forward": forward });
     let console = dir.join("console.log");
     Some((|| {
-        std::fs::create_dir_all(dir)?;
-        std::fs::write(dir.join("given.json"), given.to_string())?;
-        let mut child = std::process::Command::new(program).arg(dir).stdout(std::fs::File::create(&console)?).spawn()?;
+        let said = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join("given.json"), given.to_string())).and_then(|()| std::fs::File::create(&console)).step()?;
+        let mut child = std::process::Command::new(program).arg(dir).stdout(said).spawn()?;
         let began = std::time::Instant::now();
         let over = loop {
-            if child.try_wait()?.is_some() { break false }
+            if child.try_wait().is_ok_and(|e| e.is_some()) { break false }
             if began.elapsed() >= most { let _ = child.kill(); break true }
             std::thread::sleep(Duration::from_millis(20));
         };
-        let end = child.wait()?;
+        let end = child.wait().step()?;
         Ok(Ended { status: if end.success() { "ended".into() } else { end.to_string() }, over, console: std::fs::read_to_string(&console).unwrap_or_default() })
     })().map_err(|e: std::io::Error| e.to_string()))
 }

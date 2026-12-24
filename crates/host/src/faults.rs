@@ -11,6 +11,7 @@ pub trait Fault { fn fault(said: String) -> Self; }
 impl Fault for String { fn fault(said: String) -> Self { said } }
 impl Fault for std::io::Error { fn fault(said: String) -> Self { std::io::Error::other(said) } }
 impl Fault for crate::Fail { fn fault(said: String) -> Self { crate::Fail::Failed(said) } }
+impl Fault for superci_core::listener::Stop { fn fault(said: String) -> Self { superci_core::listener::Stop::new(said) } }
 impl Fault for ureq::Error { fn fault(said: String) -> Self { ureq::Error::Io(std::io::Error::other(said)) } }
 
 pub trait Step { fn step(self) -> Self; }

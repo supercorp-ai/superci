@@ -1,5 +1,6 @@
 //! The terminal of the person at this computer, given to a shell in a VM: each key as it is pressed goes there, and what
 //! the shell says is shown as it is.
+use crate::faults::Step;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use superci_job::serve::{sized, typed};
@@ -7,7 +8,7 @@ use superci_job::serve::{sized, typed};
 /// Until the shell ends. (Not a terminal, a file or a pipe: what is in it is typed, and then its end.)
 pub fn on(shell: TcpStream) -> std::io::Result<()> {
     let _raw = crate::os::raw();
-    let mut from = shell.try_clone()?;
+    let mut from = shell.try_clone().step()?;
     // (Two say things to it, each piece whole.)
     let to = std::sync::Arc::new(std::sync::Mutex::new(shell));
     let ends = to.clone();
@@ -15,21 +16,22 @@ pub fn on(shell: TcpStream) -> std::io::Result<()> {
     let sizes = tell.clone();
     std::thread::spawn(move || {
         let mut b = [0; 4096];
-        while let Ok(n) = std::io::stdin().read(&mut b) { if n == 0 || !tell(typed(&b[..n])) { break } }
+        while std::io::stdin().read(&mut b).ok().filter(|n| *n > 0).is_some_and(|n| tell(typed(&b[..n]))) {}
         // (A terminal's own end is a key like the others; a file's is that no more comes.)
         let _ = ends.lock().map(|t| t.shutdown(std::net::Shutdown::Write));
     });
     std::thread::spawn(move || {
         let mut was = crate::os::screen();
+        // (As long as this program runs, which ends with its shell.)
         loop {
             std::thread::sleep(std::time::Duration::from_millis(300));
             let now = crate::os::screen();
-            if let Some(s) = now.filter(|_| now != was) { if !sizes(sized(s)) { break } }
+            now.filter(|_| now != was).map(|s| sizes(sized(s)));
             was = now;
         }
     });
     let mut b = vec![0; 64 << 10];
     let mut out = std::io::stdout();
-    while let Ok(n) = from.read(&mut b) { if n == 0 { break } out.write_all(&b[..n])?; out.flush()?; }
+    while let Some(n) = from.read(&mut b).ok().filter(|n| *n > 0) { out.write_all(&b[..n]).and_then(|()| out.flush()).step()? }
     Ok(())
 }

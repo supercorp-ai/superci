@@ -27,7 +27,7 @@ pub fn screen() -> Option<(u16, u16)> {
     {
         let mut s: libc::winsize = unsafe { std::mem::zeroed() };
         // SAFETY: a size of this function's own.
-        (unsafe { libc::ioctl(1, libc::TIOCGWINSZ as _, &mut s) } == 0 && s.ws_col > 0).then_some((s.ws_col, s.ws_row))
+        (unsafe { libc::ioctl(1, libc::TIOCGWINSZ as _, &mut s) } == 0).then_some((s.ws_col, s.ws_row)).filter(|s| s.0 > 0)
     }
     #[cfg(windows)]
     {
@@ -174,35 +174,31 @@ pub fn on_disk(path: &Path, meta: &std::fs::Metadata) -> u64 {
 }
 
 /// Where a file's bytes are on its disk, each part with its length: a Mac's copies share what both hold, so what they
-/// take together is what these cover together. None elsewhere, where all of a file is taken for its own.
+/// take together is what these cover together. None where its disk does not say.
+#[cfg(target_os = "macos")]
 pub fn parts(path: &Path) -> Option<Vec<(u64, u64)>> {
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::fd::AsRawFd;
-        /// `struct log2phys` (sys/fcntl.h), packed as there.
-        #[repr(C, packed(4))]
-        struct Place { flags: u32, long: i64, at: i64 }
-        let f = std::fs::File::open(path).ok()?;
-        let len = f.metadata().ok()?.len() as i64;
-        let (mut all, mut at) = (vec![], 0i64);
-        while at < len {
-            // SAFETY: an open file's descriptor, and room for what is answered.
-            let (from, to) = unsafe { let from = libc::lseek(f.as_raw_fd(), at, libc::SEEK_DATA); (from, if from < 0 { -1 } else { libc::lseek(f.as_raw_fd(), from, libc::SEEK_HOLE) }) };
-            // (Nothing written from here on.)
-            if from < 0 { break }
-            let to = if to < 0 { len } else { to };
-            at = from;
-            while at < to {
-                let mut p = Place { flags: 0, long: to - at, at };
-                if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_LOG2PHYS_EXT, &raw mut p) } < 0 || p.long <= 0 { return None }
-                all.push((p.at as u64, p.long as u64));
-                at += p.long;
-            }
+    use std::os::fd::AsRawFd;
+    /// `struct log2phys` (sys/fcntl.h), packed as there.
+    #[repr(C, packed(4))]
+    struct Place { flags: u32, long: i64, at: i64 }
+    let f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len() as i64;
+    let (mut all, mut at) = (vec![], 0i64);
+    while at < len {
+        // SAFETY: an open file's descriptor, and room for what is answered.
+        let (from, to) = unsafe { let from = libc::lseek(f.as_raw_fd(), at, libc::SEEK_DATA); (from, if from < 0 { -1 } else { libc::lseek(f.as_raw_fd(), from, libc::SEEK_HOLE) }) };
+        // (Nothing written from here on.)
+        if from < 0 { break }
+        let to = if to < 0 { len } else { to };
+        at = from;
+        while at < to {
+            let mut p = Place { flags: 0, long: to - at, at };
+            if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_LOG2PHYS_EXT, &raw mut p) } < 0 || p.long <= 0 { return None }
+            all.push((p.at as u64, p.long as u64));
+            at += p.long;
         }
-        return Some(all)
     }
-    #[cfg(not(target_os = "macos"))]
-    { let _ = path; None }
+    Some(all)
 }
 
 /// A new file this long, sparse (what is not written takes no room: so on Linux and a Mac already; on Windows, marked so
@@ -234,19 +230,11 @@ pub fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     let source = std::fs::File::open(from).step()?;
     let len = source.metadata().step()?.len();
-    let target = sparse(&part, len)?;
-    #[cfg(target_os = "linux")]
-    let shared = {
-        use std::os::fd::AsRawFd;
-        // SAFETY: FICLONE (linux/fs.h) with two open files.
-        (unsafe { libc::ioctl(target.as_raw_fd(), 0x4004_9409u32 as _, source.as_raw_fd()) }) == 0
-    };
-    #[cfg(not(target_os = "linux"))]
-    let shared = false;
-    let copied = if shared { Ok(()) } else { written(&source, len).and_then(|parts| parts.into_iter().try_for_each(|(at, n)| copy_part(&source, &target, at, n))) };
-    if let Err(e) = copied { let _ = std::fs::remove_file(&part); return Err(e) }
+    let target = sparse(&part, len).step()?;
+    // (On Linux by the system itself, which shares them where the disk can.)
+    let copied = written(&source, len).and_then(|parts| parts.into_iter().try_for_each(|(at, n)| copy_part(&source, &target, at, n)));
     drop(target);
-    std::fs::rename(&part, to)
+    copied.and_then(|()| std::fs::rename(&part, to)).inspect_err(|_| { let _ = std::fs::remove_file(&part); })
 }
 
 /// The parts of a sparse file that were written: where each begins, and how long it is.
@@ -260,8 +248,8 @@ fn written(f: &std::fs::File, len: u64) -> std::io::Result<Vec<(u64, u64)>> {
         let mut at = 0;
         while at < len {
             // (No more of it: "no such device or address".)
-            let begins = match seek(at, libc::SEEK_DATA) { Ok(b) => b, Err(e) if e.raw_os_error() == Some(libc::ENXIO) => break, Err(e) => return Err(e) };
-            let ends = seek(begins, libc::SEEK_HOLE)?;
+            let begins = match seek(at, libc::SEEK_DATA).step() { Ok(b) => b, Err(e) if e.raw_os_error() == Some(libc::ENXIO) => break, Err(e) => return Err(e) };
+            let ends = seek(begins, libc::SEEK_HOLE).step()?;
             parts.push((begins, ends - begins));
             at = ends;
         }
@@ -289,18 +277,11 @@ fn written(f: &std::fs::File, len: u64) -> std::io::Result<Vec<(u64, u64)>> {
 }
 
 fn copy_part(from: &std::fs::File, to: &std::fs::File, at: u64, len: u64) -> std::io::Result<()> {
-    use std::io::{Read, Seek, SeekFrom, Write};
-    let (mut from, mut to, mut left, mut b) = (from, to, len, vec![0; 1 << 20]);
+    use std::io::{Read, Seek, SeekFrom};
+    let (mut from, mut to) = (from, to);
     from.seek(SeekFrom::Start(at)).step()?;
     to.seek(SeekFrom::Start(at)).step()?;
-    while left > 0 {
-        let most = left.min(b.len() as u64) as usize;
-        let n = from.read(&mut b[..most]).step()?;
-        if n == 0 { break }
-        to.write_all(&b[..n]).step()?;
-        left -= n as u64;
-    }
-    Ok(())
+    std::io::copy(&mut std::io::BufReader::with_capacity(1 << 20, from.take(len)), &mut to).step().map(|_| ())
 }
 
 /// This program started again in this process's place, with the same arguments (an update): on Linux and a Mac in
@@ -364,4 +345,38 @@ pub fn memory_mb() -> Option<u64> {
 pub fn wide(p: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Seek, SeekFrom, Write};
+
+    /// A sparse file's copy has what was written, where it was, and takes no more room; one of nothing is one of nothing.
+    #[test]
+    fn a_copy_is_whole_and_as_sparse_as_what_it_is_of() {
+        let dir = std::env::temp_dir().join(format!("superci-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("from.img"), dir.join("to.img"));
+        let mut f = sparse(&from, 64 << 20).unwrap();
+        // (More than one piece of a copy at its start, a little in the middle, and nothing from there on.)
+        let parts: [(u64, Vec<u8>); 2] = [(0, (0..3u32 << 18).flat_map(u32::to_le_bytes).collect()), (40 << 20, vec![7; 4096])];
+        for (at, what) in &parts { f.seek(SeekFrom::Start(*at)).unwrap(); f.write_all(what).unwrap() }
+        drop(f);
+        std::fs::write(dir.join("to.copy"), "left by one cut short").unwrap();
+        copy(&from, &to).unwrap();
+        assert!(std::fs::read(&from).unwrap() == std::fs::read(&to).unwrap());
+        let room = |p: &Path| on_disk(p, &p.metadata().unwrap());
+        assert!(room(&to) <= 8 << 20 && !dir.join("to.copy").exists(), "{} of {}", room(&to), room(&from));
+        // (As where a disk can share nothing: what was written, part by part.)
+        let source = std::fs::File::open(&from).unwrap();
+        let all = written(&source, 64 << 20).unwrap();
+        assert!(all.len() >= 2 && all.iter().map(|p| p.1).sum::<u64>() < 8 << 20, "{all:?}");
+        let piece = sparse(&dir.join("piece.img"), 64 << 20).unwrap();
+        all.iter().for_each(|(at, long)| copy_part(&source, &piece, *at, *long).unwrap());
+        assert!(std::fs::read(&from).unwrap() == std::fs::read(dir.join("piece.img")).unwrap());
+        assert_eq!(written(&source, 0).unwrap(), []);
+        assert!(copy(&dir.join("none"), &to).is_err() && to.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

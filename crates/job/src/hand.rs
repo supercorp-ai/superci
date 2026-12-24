@@ -20,7 +20,7 @@ pub struct Handed { pub taken: Taken, pub said: String }
 const PIECE: usize = 240_000;
 const MOST: usize = 64 << 20;
 /// How long one waits for the other.
-const WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 120 });
+const WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else if cfg!(debug_assertions) { 10 } else { 120 });
 const LOOK: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 300 });
 
 /// Where a job can be left for this container.
@@ -81,6 +81,7 @@ pub fn give(link: &str, job: &Handed, cancelled: &dyn Fn() -> bool) -> Result<()
     }).step()?;
     loop {
         if next().step()?["taken"] == true { return Ok(()) }
+        if cancelled() { return Err("it was cancelled".into()) }
         if Instant::now() > until + WAIT { return Err("the container that was started for it did not take it".into()) }
         std::thread::sleep(LOOK);
     }
@@ -169,7 +170,8 @@ mod tests {
         let gives = |said: serde_json::Value, cancelled: bool| give(&plane(move |_, _| said.clone()), &job(""), &|| cancelled).unwrap_err();
         assert_eq!(gives(json!({}), true), "it was cancelled");
         assert_eq!(gives(json!({ "key": "" }), false), "the container that was started for it did not come up");
-        assert_eq!(gives(json!({ "key": STANDARD.encode(pair().unwrap().public) }), false), "the container that was started for it did not take it");
+        let key = || json!({ "key": STANDARD.encode(pair().unwrap().public) });
+        assert_eq!((gives(key(), true).as_str(), gives(key(), false).as_str()), ("it was cancelled", "the container that was started for it did not take it"));
         // (No key, or none that anything can be sealed to.)
         for key in ["?".into(), STANDARD.encode("short"), STANDARD.encode([0; 32])] { assert_eq!(gives(json!({ "key": key }), false), NO, "{key}") }
         assert_eq!(take(&plane(|_, _| json!({ "piece": null })), |_| panic!("nothing came")).err().unwrap(), "the job this container was started for did not come");

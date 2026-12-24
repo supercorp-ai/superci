@@ -24,14 +24,16 @@ fn applications() -> PathBuf {
 /// One of macOS's own programs (in a debug build, a test's in its place: that name in `SUPERCI_HOST_TOOLS`).
 fn tool(at: &str) -> PathBuf {
     #[cfg(debug_assertions)]
-    if let Some(own) = std::env::var_os("SUPERCI_HOST_TOOLS").and_then(|d| Some(Path::new(&d).join(Path::new(at).file_name()?))).filter(|p| p.exists()) { return own }
-    at.into()
+    let own = std::env::var_os("SUPERCI_HOST_TOOLS").map(|d| Path::new(&d).join(Path::new(at).file_name().unwrap_or_default())).filter(|p| p.exists());
+    #[cfg(not(debug_assertions))]
+    let own = None;
+    own.unwrap_or(at.into())
 }
 
 /// A text a property list has under a name (Apple's own reader makes one kept in its short form readable).
 fn said(list: &Path, name: &str) -> Option<String> {
     let mut text = std::fs::read(list).ok()?;
-    if text.starts_with(b"bplist") { text = std::process::Command::new(tool("/usr/bin/plutil")).args(["-convert", "xml1", "-o", "-"]).arg(list).output().ok()?.stdout }
+    if text.starts_with(b"bplist") { text = std::process::Command::new(tool("/usr/bin/plutil")).args(["-convert", "xml1", "-o", "-"]).arg(list).output().map(|o| o.stdout).unwrap_or_default() }
     let text = String::from_utf8_lossy(&text).into_owned();
     let after = text.split_once(&format!("<key>{name}</key>"))?.1;
     let (between, rest) = after.split_once("<string>")?;
@@ -94,7 +96,8 @@ pub fn missing(version: &str, has: &[String]) -> String {
 /// SuperCI's own copy of an Xcode, taken where there is none: Apple's signature on it checked first. It takes no room
 /// while the one in Applications is the same (APFS keeps what both hold once).
 pub fn kept(folder: &Path, version: &str) -> Result<PathBuf, String> {
-    let app = here(folder).into_iter().find(|a| a.version == version).ok_or_else(|| missing(version, &here(folder).into_iter().map(|a| a.version).collect::<Vec<_>>()))?;
+    let all = here(folder);
+    let app = all.iter().find(|a| a.version == version).ok_or_else(|| missing(version, &all.iter().map(|a| a.version.clone()).collect::<Vec<_>>()))?;
     let to = copies(folder).join(format!("Xcode_{version}.app"));
     if app.at == to { crate::images::used(&to); return Ok(to) }
     signed(&app.at).step()?;
@@ -162,7 +165,7 @@ pub fn run(args: &crate::Args) -> crate::Result<()> {
             let joined = crate::joins(&folder);
             if joined.is_empty() { return Err(Fail::Failed("This Mac is in no CI.".into())) }
             let (mut again, mut refused) = (0, vec![]);
-            for k in &joined {
+            joined.iter().for_each(|k| {
                 match crate::ask(&k.plane, "/hosts/xcodes/again", Some(&k.key), &json!({ "version": v })) {
                     Ok((200, got)) => {
                         again += got["again"].as_u64().unwrap_or(0);
@@ -171,7 +174,7 @@ pub fn run(args: &crate::Args) -> crate::Result<()> {
                     Ok((status, got)) => refused.push(format!("the control plane at {} answered {status}{}", k.plane, got["error"].as_str().map(|e| format!(": {e}")).unwrap_or_default())),
                     Err(e) => refused.push(format!("the control plane at {} did not answer: {e}", k.plane)),
                 }
-            }
+            });
             let _ = std::fs::write(folder.join(CHANGED), "");
             if !refused.is_empty() { return Err(Fail::Failed(format!("{}: {}", if again > 0 { format!("{again} run again; {} not", refused.len()) } else { "Not run again".into() }, refused.join("; ")))) }
             println!("{}", match again { 0 => format!("No job this Mac stopped for want of Xcode {v} is left to run."), 1 => "1 job runs again.".into(), n => format!("{n} jobs run again.") });
@@ -225,8 +228,8 @@ fn add(folder: &Path, apps: &Path, file: &Path, say: &mut dyn FnMut(&str)) -> Re
         let v = v.filter(|v| superci_core::xcodes::valid(v)).ok_or_else(|| format!("{} is not a whole Xcode", app.display()))?;
         if here(folder).iter().any(|a| a.version == v) { return Err(format!("Xcode {v} is on this Mac already")) }
         // (A Mac makes images on no macOS newer than its own.)
-        if let (Some(min), Some(own)) = (said(&app.join("Contents/Info.plist"), "LSMinimumSystemVersion"), own_macos()) {
-            if numbers(&min) > numbers(&own) { return Err(format!("Xcode {v} needs macOS {min} or newer, and this Mac has {own}. Update it first")) }
+        if let Some((min, own)) = said(&app.join("Contents/Info.plist"), "LSMinimumSystemVersion").zip(own_macos()).filter(|(min, own)| numbers(min) > numbers(own)) {
+            return Err(format!("Xcode {v} needs macOS {min} or newer, and this Mac has {own}. Update it first"))
         }
         say("Checking Apple's signature on the app…");
         signed(&app).step()?;
@@ -250,11 +253,11 @@ fn add(folder: &Path, apps: &Path, file: &Path, say: &mut dyn FnMut(&str)) -> Re
 }
 
 /// This Mac's own macOS.
-fn own_macos() -> Option<String> { said(Path::new("/System/Library/CoreServices/SystemVersion.plist"), "ProductVersion") }
+fn own_macos() -> Option<String> { said(&tool("/System/Library/CoreServices/SystemVersion.plist"), "ProductVersion") }
 
 /// That an app is Apple's Xcode, as Apple signed it.
 fn signed(app: &Path) -> Result<(), String> {
-    let signed = std::process::Command::new(tool("/usr/bin/codesign")).arg("--verify").arg(format!("-R={APPLES}")).arg(app).output().map_err(|e| format!("codesign: {e}"))?;
+    let signed = std::process::Command::new(tool("/usr/bin/codesign")).arg("--verify").arg(format!("-R={APPLES}")).arg(app).output().step().map_err(|e| format!("codesign: {e}"))?;
     if signed.status.success() { return Ok(()) }
     Err(format!("{} is not as Apple signed it ({}): install it again", app.display(), String::from_utf8_lossy(&signed.stderr).trim().lines().next().unwrap_or("no word from codesign")))
 }
@@ -270,12 +273,12 @@ pub fn tidy(folder: &Path, used: &[String]) {
 
 /// What is in an app, as the system's own `tar` says it, read as it is written; an end that is not a whole one is an
 /// error, never an end.
-struct Tar(std::process::Child);
+struct Tar(std::process::Child, std::process::ChildStdout);
 
 impl Read for Tar {
     fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
-        let n = match &mut self.0.stdout { Some(o) => o.read(b).step()?, None => 0 };
-        if n == 0 && !b.is_empty() && !self.0.wait()?.success() { return Err(std::io::Error::other("the app could not be read whole")) }
+        let n = self.1.read(b).step()?;
+        if n == 0 && !self.0.wait().is_ok_and(|e| e.success()) { return Err(std::io::Error::other("the app could not be read whole")) }
         Ok(n)
     }
 }
@@ -286,9 +289,10 @@ impl Drop for Tar { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.w
 /// each a second, hidden file in what `tar` says: twice as many to put down.)
 pub fn tar(app: &Path) -> Result<Box<dyn Read + Send>, String> {
     // (Options of the Mac's own `tar`; a stand-in for a Mac has GNU's.)
-    let marks: &[&str] = if cfg!(target_os = "macos") { &["--no-mac-metadata", "--no-xattrs"] } else { &[] };
-    let c = std::process::Command::new("/usr/bin/tar").arg("-c").args(marks).args(["-f", "-", "-C"]).arg(app).arg(".").stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).spawn().step().map_err(|e| format!("tar: {e}"))?;
-    Ok(Box::new(Tar(c)))
+    const MARKS: &[&str] = if cfg!(target_os = "macos") { &["--no-mac-metadata", "--no-xattrs"] } else { &[] };
+    let mut c = std::process::Command::new("/usr/bin/tar").arg("-c").args(MARKS).args(["-f", "-", "-C"]).arg(app).arg(".").stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).spawn().step().map_err(|e| format!("tar: {e}"))?;
+    let says = c.stdout.take().ok_or("tar says nothing")?;
+    Ok(Box::new(Tar(c, says)))
 }
 
 #[cfg(test)]
@@ -318,6 +322,16 @@ mod tests {
         std::fs::remove_file(top.join("Xcode.app/Contents/Developer/usr/bin/xcodebuild")).unwrap();
         assert_eq!(super::version(&top.join("Xcode.app")), None);
         std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// One this Mac has not is said to be missing; and an app that cannot be read whole is never taken for one that ended.
+    #[test]
+    fn an_xcode_that_is_not_there_or_not_whole_is_an_error() {
+        let folder = std::env::temp_dir().join(format!("superci-xcodes-none-{}", std::process::id()));
+        assert!(kept(&folder, "99.9").unwrap_err().starts_with("This Mac has no Xcode 99.9"));
+        let mut got = vec![];
+        assert_eq!(tar(&folder).unwrap().read_to_end(&mut got).unwrap_err().to_string(), "the app could not be read whole");
+        assert!(got.is_empty());
     }
 
     /// As Apple's file unpacks: read-only files, the same one under several names, and macOS's own mark on each.
@@ -392,7 +406,7 @@ mod tests {
     #[test]
     fn a_betas_file_says_its_number_and_versions_compare_by_their_numbers() {
         // (Apple's files end in what they are for since Xcode 26, and a browser numbers a second download.)
-        for (file, is) in [("/d/Xcode_27.4_beta_2.xip", "_beta_2"), ("Xcode_27.4_beta_2_Apple_silicon.xip", "_beta_2"), ("Xcode_27_beta_Apple_silicon.xip", "_beta"), ("Xcode_27.4_beta_12_Universal.xip", "_beta_12"), ("Xcode_27.4_beta-2.xip", "_beta"), ("Xcode_27.4_beta_3 (1).xip", "_beta_3"), ("Xcode_27.4_beta (1).xip", "_beta"), ("x.xip", "_beta"), ("/", "_beta")] {
+        for (file, is) in [("/d/Xcode_27.4_beta_2.xip", "_beta_2"), ("Xcode_27.4_beta_1.xip", "_beta"), ("Xcode_27.4_beta_2_Apple_silicon.xip", "_beta_2"), ("Xcode_27_beta_Apple_silicon.xip", "_beta"), ("Xcode_27.4_beta_12_Universal.xip", "_beta_12"), ("Xcode_27.4_beta-2.xip", "_beta"), ("Xcode_27.4_beta_3 (1).xip", "_beta_3"), ("Xcode_27.4_beta (1).xip", "_beta"), ("x.xip", "_beta"), ("/", "_beta")] {
             assert_eq!(beta(Path::new(file), &['_']), is, "{file}");
         }
         assert!(numbers("27.2.1") > numbers("27.2") && numbers("26.6") < numbers("27.0") && numbers("26.10") > numbers("26.9"));

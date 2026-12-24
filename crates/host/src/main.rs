@@ -189,8 +189,9 @@ fn tidy(folder: &Path, joined: &[Kept], vms: &mut Vms) {
             if !joined.iter().any(|k| e.file_name() == k.host.as_str()) { let _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) }; }
         }
     }
+    let kept: Vec<&str> = [images::SHARED, images::HERE].into_iter().chain(joined.iter().map(|k| k.host.as_str())).collect();
     for e in std::fs::read_dir(folder.join("images")).into_iter().flatten().flatten() {
-        if e.file_name() != images::SHARED && e.file_name() != images::HERE && !joined.iter().any(|k| e.file_name() == k.host.as_str()) { images::forget(&e.path()) }
+        if !kept.iter().any(|k| e.file_name() == *k) { images::forget(&e.path()) }
     }
     let gone: Vec<String> = vms.running.iter().filter(|(_, v)| !joined.iter().any(|k| k.host == v.host)).map(|(key, _)| key.clone()).collect();
     for key in gone { vms.stop(&key); }
@@ -337,7 +338,7 @@ impl Give {
         let wait = images_wait(&on, room_for);
         if !wait.is_empty() { room["images_wait"] = wait.into() }
         if !on.is_empty() { room["own_images"] = on.into_iter().map(|o| o.0).collect::<Vec<_>>().into() }
-        if images::able(false) && (!macos || images::able(true)) { room["on_machine"] = true.into() }
+        if [false, true].into_iter().take(1 + macos as usize).all(images::able) { room["on_machine"] = true.into() }
         // (x64 Linux jobs once their disk is made, by Rosetta.)
         if self.x64_jobs && vms.x64_ready() { room["x64"] = true.into() }
         // (Its own architecture's Linux jobs can start VMs: a job that asks for nested-virt=true can come here.)
@@ -1017,7 +1018,7 @@ fn ubuntu_of(image: &str) -> Vec<&'static str> {
 /// changes it; and after it "short", for a Mac short of memory).
 pub(crate) fn free_gb(at: &Path) -> Option<u64> {
     #[cfg(debug_assertions)]
-    if let Some(said) = std::env::var_os("SUPERCI_HOST_FREE") { return std::fs::read_to_string(said).ok().and_then(|s| s.split_whitespace().next()?.parse().ok()) }
+    if let Some(said) = std::env::var_os("SUPERCI_HOST_FREE") { return std::fs::read_to_string(said).ok().and_then(|s| s.split_whitespace().next().unwrap_or_default().parse().ok()) }
     os::free_gb(at)
 }
 /// GitHub's runner image: Ubuntu with the runner in /home/runner, Docker and sudo.
@@ -1616,6 +1617,7 @@ mod tests {
     #[test]
     fn an_images_ubuntu_is_said_by_its_tag() {
         assert_eq!(super::ubuntu_of(super::FULL_IMAGE), ["ubuntu26"]);
+        assert_eq!(["ghcr.io/supercorp-ai/superci-image:ubuntu24", "ghcr.io/supercorp-ai/superci-image:ubuntu26-20261213.1-amd64", "ghcr.io/supercorp-ai/superci-image:odd", "ubuntu:24.04"].map(super::github_name), [Some("ubuntu-24.04"), Some("ubuntu-26.04"), None, None]);
         assert_eq!(super::ubuntu_of("ghcr.io/supercorp-ai/superci-image:ubuntu24"), ["ubuntu24"]);
         assert_eq!(super::release_of("ghcr.io/supercorp-ai/superci-image:ubuntu26-20261129.15.1-amd64"), Some(26));
         assert_eq!(super::ubuntu_of("ghcr.io/catthehacker/ubuntu:act-24.04"), ["ubuntu24"]);
