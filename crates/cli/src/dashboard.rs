@@ -16579,6 +16579,10 @@ mod rest_tests {
         // Your computers' page.
         let mine = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [], "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] }));
         assert_eq!(d.provider_said(&mine, "computers").0, "Your own computers");
+        // One reached with its key, and one through its launcher.
+        assert_eq!(["freestyle", "modal"].map(|c| d.provider_said(&mine, c)), [("Freestyle".to_string(), "Sandboxes, started with your API key".to_string()), ("Modal".into(), "Sandboxes, through a small launcher in your Modal workspace".into())]);
+        // The set-up page's few logos, and how many more kinds there are.
+        assert_eq!((runner_kinds().matches(r#"class="logo""#).count(), plain(&runner_kinds())), (7, format!("+{} more", superci_core::sandboxes::KEYED.len() + superci_core::vendors::VENDORS.len() - 3)));
         // A job with no repository: in no repository's row.
         let t = now_ms() - 60_000;
         let mut norepo = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [{ "job_id": 1, "run_id": 1, "repo": "", "state": "done", "at_ms": t }, { "job_id": 2, "run_id": 2, "repo": "acme/app", "state": "done", "at_ms": t }] }));

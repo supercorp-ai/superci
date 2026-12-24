@@ -5744,6 +5744,14 @@ fn a_jobs_start_is_kept_what_aws_was_asked_and_what_its_machine_said_of_itself()
     assert_eq!((read(at + 120_000), read(at + 150_000), told(at + 209_999), told(at + 210_000)), (200, 200, "watched".into(), "ok".into()));
     assert_eq!(store.3.borrow().get("watch:7").copied(), Some(at + 210_000), "gone from the store by then");
     clock.0.set(at);
+    // Read once it is over: its machine sends nothing any more, so none is told to.
+    let kept_job = store.0.borrow()["job:7"].clone();
+    let mut over: serde_json::Value = serde_json::from_str(&kept_job).unwrap();
+    over["state"] = "done".into();
+    store.0.borrow_mut().insert("job:7".into(), over.to_string());
+    store.0.borrow_mut().remove("watch:7");
+    assert_eq!((over["hello"].is_null(), read(at), store.0.borrow().contains_key("watch:7")), (false, 200, false));
+    store.0.borrow_mut().insert("job:7".into(), kept_job);
     // The start of its runner's own log, once its job began: the job message in it gives its steps' shape (only with
     // its link), as the job's log says it.
     let message = include_str!("fixtures/runner/parallel.github.json");
@@ -8734,7 +8742,8 @@ fn a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_
     // (Its ref said: its repository's jobs on AWS are not asked for theirs because of it.)
     assert_eq!(say("own-computers-link-1", &form(&hook(&start("own-computers-link-3", "cache")).unwrap(), 3, "refs/heads/main")), 404, "another machine's code");
     assert_eq!(say("own-computers-link-1", &form(&hook(&linux).unwrap(), 3, "refs/heads/main")), 200);
-    assert_eq!((kept("own-computers-link-1", "g1").as_deref(), store.0.borrow().contains_key("refwanted:77")), (Some("refs/heads/main"), false));
+    let begun = run(Request::new("POST", &format!("{PLANE_URL}/cache/own-computers-link-1/tool-begin")).with_body(r#"{"tool":"turbo","hash":"g1","token":""}"#));
+    assert_eq!((begun.status, store.0.borrow().contains_key("refwanted:77")), (200, false), "{}", begun.body_text());
     let mac = start("own-computers-link-2", "hook");
     assert!(mac.starts_with("r=/tmp/superci-ref.sh\n") && mac.contains("/Users/runner/actions-runner/.env"), "{mac}");
 }
@@ -12825,6 +12834,8 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     // (And those above that no runner got: GitHub still has them queued.)
     let live: Vec<String> = store.0.borrow().keys().filter_map(|k| k.strip_prefix("route-live:")).filter(|id| route(id.parse().unwrap()).get("waits").is_none()).map(str::to_string).collect();
     assert_eq!(live, ["15", "51"]);
+    // (One already routed is over: GitHub is asked nothing of it.)
+    assert!(!clouds.0.calls.borrow().iter().any(|c| c.1.ends_with("/actions/jobs/16")));
     // One stopped part way whose runner cannot be taken out (no token for its installation): it fails all the same.
     // One of an App this control plane no longer has: left as it is.
     stuck(53, "taking", 600_000, 2);

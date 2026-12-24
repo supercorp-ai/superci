@@ -7951,7 +7951,7 @@ impl<'a> ControlPlane<'a> {
             let waits = !(j.began || j.over || j.failed_fast) && j.fail_pending.is_none() && j.rerun.is_none() && now.saturating_sub(j.at_ms) < 86_400_000;
             if waits && ["launching", "launched", "running", "done"].contains(&j.state.as_str()) { queued.push((self.runners_of(j), j.job_id, j.repo.clone())) }
         }
-        let mut running: Vec<Job> = vec![];
+        let mut unsure: Vec<Job> = vec![];
         for (key, mut j) in kept {
             // Nothing more to do for it (time has passed since it was written): no longer among the live ones.
             if self.indexed().await && !needs_care(&j, now) { self.store.delete(&format!("live:{}", key.trim_start_matches("job:"))).await?; continue }
@@ -8031,6 +8031,8 @@ impl<'a> ControlPlane<'a> {
                 if queued { self.fail_fast(&plane_url, &mut j, &why).await; active += 1 } else { j.fail_pending = None; self.keep(&key, &j).await? }
                 continue;
             }
+            // A machine that is over, how its own job ended never told: GitHub is asked (see `over_untold`).
+            if j.provider.is_empty() && over(&j) && j.conclusion.is_none() && j.ran_by.is_none() && j.at_ms + OVER_ASKED_MS <= now && before(now, j.ended_ms.unwrap_or(j.at_ms) + LIVE_AFTER_MS) { unsure.push(j.clone()) }
             // An AWS machine that ended a while ago: what it sent, once CloudWatch has counted it, added to its cost.
             if self.config.records.provider_of(&j.cloud) == "aws" && j.cost_from.is_some() && j.sent_gb.is_none() && j.ended_ms.is_some_and(|e| now > e + 12 * 60_000 && before(now, e + 2 * 86_400_000)) {
                 if self.settle_sent(&plane_url, &mut j).await { self.keep(&key, &j).await?; }
@@ -8291,7 +8293,7 @@ impl<'a> ControlPlane<'a> {
             }
             let stale = j.state == "orphan" || (!j.seen_in_progress && age > 10 * 60_000) || past;
             if !stale {
-                if j.state == "running" && j.provider.is_empty() && j.started_ms.is_some_and(|at| at + OVER_ASKED_MS <= now) { running.push(j) }
+                if j.state == "running" && j.provider.is_empty() && j.started_ms.is_some_and(|at| at + OVER_ASKED_MS <= now) { unsure.push(j) }
                 active += 1;
                 continue;
             }
@@ -8390,7 +8392,7 @@ impl<'a> ControlPlane<'a> {
             let _ = self.store.delete(&k).await;
         }
         self.redeliver_failed().await;
-        self.over_untold(&plane_url, running, now).await;
+        self.over_untold(&plane_url, unsure, now).await;
         self.untold_gitlab(&plane_url, now).await;
         let moved_lately = self.untold(&plane_url, now).await;
         // Every 20 seconds while jobs wait for room; every minute while machines are up, or just after a move here;
@@ -8441,15 +8443,17 @@ impl<'a> ControlPlane<'a> {
 
     /// GitHub's jobs that run here as far as it told, and that it has as over: the event that said so was lost. Ended as
     /// if it had come; else such a job would be shown running, its machine kept and its place taken, until its longest
-    /// time. Asked every five minutes of those that have run that long, twenty of them in turns.
-    async fn over_untold(&self, plane_url: &str, mut running: Vec<Job>, now: u64) {
-        if running.is_empty() || get_json::<u64>(self.store, "over_asked_at").await.ok().flatten().is_some_and(|at| before(now, at + OVER_ASKED_MS)) { return }
+    /// time. And a job whose machine is over with no word of its own end, for as long as it is among the live ones: its
+    /// machine ran another's, or was swept, and what ran it is not known; else it would be listed as starting, or as
+    /// one no machine ran. Asked every five minutes of those that old, twenty of them in turns.
+    async fn over_untold(&self, plane_url: &str, mut unsure: Vec<Job>, now: u64) {
+        if unsure.is_empty() || get_json::<u64>(self.store, "over_asked_at").await.ok().flatten().is_some_and(|at| before(now, at + OVER_ASKED_MS)) { return }
         let _ = put_json(self.store, "over_asked_at", &now).await;
-        running.sort_by_key(|j| j.job_id);
-        let turn = (now / OVER_ASKED_MS) as usize % running.len().div_ceil(OVER_ASKED);
-        for j in running.iter().skip(turn * OVER_ASKED).take(OVER_ASKED) {
-            // (Its machine may run another job than its own.)
-            let id = j.ran.unwrap_or(j.job_id);
+        unsure.sort_by_key(|j| j.job_id);
+        let turn = (now / OVER_ASKED_MS) as usize % unsure.len().div_ceil(OVER_ASKED);
+        for j in unsure.iter().skip(turn * OVER_ASKED).take(OVER_ASKED) {
+            // (Its machine may run another job than its own: that one, while it runs.)
+            let id = j.ran.filter(|_| !over(j)).unwrap_or(j.job_id);
             let its = get_json::<Job>(self.store, &format!("job:{id}")).await.ok().flatten();
             let its = its.as_ref().unwrap_or(j);
             let Some((app, token)) = self.github_for(its).await else { continue };

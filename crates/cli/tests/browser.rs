@@ -1370,23 +1370,23 @@ fn runners_say_how_many_jobs_wait_for_room_and_why() {
 #[test]
 fn a_job_of_a_further_gitlab_connection_is_found_by_its_id_and_connection() {
     let served = serve(|_| {});
-    served.aws.put(&format!("/superci/{PLANE}/GITLAB_gextra"), r#"{"url":"https://gitlab.com","token":"gitlab-token-for-tests","hook_secret":"a-hook-secret-for-tests","id":"gextra"}"#);
+    served.aws.put(&format!("/superci/{PLANE}/GITLAB_gextra2"), r#"{"url":"https://gitlab.com","token":"gitlab-token-for-tests","hook_secret":"a-hook-secret-for-tests","id":"gextra2"}"#);
     let now = served.now_ms();
     // Its job 555, and the first connection's job of the same id.
-    for (key, gl, name) in [("job:glgextra-555", "gextra", "unit tests"), ("job:gl555", "", "lint")] {
+    for (key, gl, name) in [("job:glgextra2-555", "gextra2", "unit tests"), ("job:gl555", "", "lint")] {
         served.store.0.lock().unwrap().insert(key.into(), serde_json::json!({ "job_id": 555, "run_id": 66, "repo": "acme/app", "name": name, "state": "done", "conclusion": "success",
             "provider": "gitlab", "gitlab": gl, "project_id": superci_testkit::gitlab::PROJECT, "cloud": "", "at_ms": now - 120_000, "started_ms": now - 110_000, "ended_ms": now - 60_000, "installation_id": 0, "seen_in_progress": true }).to_string());
     }
     served.gitlab.trace(555, "Running with gitlab-runner\nunit tests passed\n");
     let home = home(&served);
     let (mut child, link) = common::dashboard(&home);
-    until("its page", || { let p = common::words(&common::part(&link, "/?p=job&id=555&gl=gextra&fragment=1").1); p.contains("unit tests") && !p.contains("lint") });
+    until("its page", || { let p = common::words(&common::part(&link, "/?p=job&id=555&gl=gextra2&fragment=1").1); p.contains("unit tests") && !p.contains("lint") });
     // (What no connection's id has in it is left out of the address.)
-    assert!(common::words(&common::part(&link, "/?p=job&id=555&gl=g.extra&fragment=1").1).contains("unit tests"));
-    let (status, view) = common::part(&link, "/job/view?id=555&gl=gextra");
+    assert!(common::words(&common::part(&link, "/?p=job&id=555&gl=g.extra2&fragment=1").1).contains("unit tests"));
+    let (status, view) = common::part(&link, "/job/view?id=555&gl=gextra2");
     assert!(status == 200 && view.contains("unit tests passed"), "{status} {view}");
     // Its Tests, by its connection: found; asked for under a connection that has no such job, not among the latest.
-    let (status, tests) = common::part(&link, "/job/tests?id=555&gl=gextra");
+    let (status, tests) = common::part(&link, "/job/tests?id=555&gl=gextra2");
     assert!(status == 200 && tests.contains("No test summary in this log"), "{status} {tests}");
     let (status, tests) = common::part(&link, "/job/tests?id=555&gl=gother");
     assert!(status == 200 && tests.contains("Test results unavailable"), "{status} {tests}");
@@ -12177,6 +12177,52 @@ mod github_in_browser {
         served.later(1_000);
         served.upkeep();
         assert_eq!(states(), ["done", "done", "done", "running"].map(String::from));
+        super::seen_in_browser(&served);
+    }
+
+    /// GitHub gives a job another's runner, and its own runner another job: with neither its beginning nor its end
+    /// told, its record ends with its own machine. How it went is asked for all the same.
+    #[test]
+    fn a_job_run_by_anothers_machine_with_nothing_told_of_it_is_listed_as_it_went() {
+        let served = serve(|_| {});
+        served.connect_github();
+        let queue = |name: &str| { let (id, queued) = served.github.queue(name, "superci", served.now_ms()); assert_eq!(served.webhook(queued), 202); id };
+        let job = |id: u64| served.store.under(&format!("job:{id}"))[0].1.clone();
+        let runner = |id: u64| job(id)["runner"].as_str().unwrap().to_string();
+        let (first, second, third) = (queue("first"), queue("second"), queue("third"));
+        let (on_first, on_second) = (runner(first), runner(second));
+        let _ = served.github.start_on(second, &on_first);
+        let _ = served.github.finish(second, "success", "ok", served.now_ms());
+        assert_eq!(served.webhook(served.github.start_on(third, &on_second)), 202);
+        assert_eq!(served.webhook(served.github.finish(third, "success", "ok", served.now_ms())), 202);
+        assert_eq!((job(second)["state"].as_str(), job(second)["ran"].as_u64(), job(second)["conclusion"].as_str()), (Some("done"), Some(third), None));
+        served.later(299_000);
+        served.upkeep();
+        assert_eq!(job(second)["conclusion"].as_str(), None);
+        served.later(1_000);
+        served.upkeep();
+        assert_eq!((job(second)["conclusion"].as_str(), job(third)["conclusion"].as_str()), (Some("success"), Some("success")));
+        super::seen_in_browser(&served);
+    }
+
+    /// Many at a time: twenty asked, the rest at the next.
+    #[test]
+    fn many_running_jobs_are_asked_about_twenty_at_a_time() {
+        let served = serve(|_| {});
+        served.connect_github();
+        let ids: Vec<u64> = (0..21).map(|n| { let (id, queued) = served.github.queue(&format!("job {n}"), "superci", served.now_ms()); assert_eq!(served.webhook(queued), 202); id }).collect();
+        let job = |id: u64| served.store.under(&format!("job:{id}"))[0].1.clone();
+        for id in &ids {
+            assert_eq!(served.webhook(served.github.start_on(*id, job(*id)["runner"].as_str().unwrap())), 202);
+            let _ = served.github.finish(*id, "success", "ok", served.now_ms());
+        }
+        let ended = || ids.iter().filter(|id| job(**id)["state"] == "done").count();
+        served.later(300_000);
+        served.upkeep();
+        assert!([1, 20].contains(&ended()), "{}", ended());
+        served.later(300_000);
+        served.upkeep();
+        assert_eq!(ended(), 21);
         super::seen_in_browser(&served);
     }
 

@@ -57,7 +57,7 @@ fn a_provider_is_connected_by_its_key_runs_a_job_and_is_removed_with_its_machine
     for at in ["/?p=provider&id=freestyle", "/?p=providers", "/?p=routing", "/?p=overview"] { assert!(!page(at).contains(KEY), "{at}") }
     assert!(words(&page("/?p=routing")).contains("Freestyle"));
     // What it is, what it cost, and what removing it deletes, as a provider reached with a key: no launcher, no app.
-    assert!(words(&its).contains("Sandboxes, started with your API key") && words(&its).contains("by SuperCI's count"), "{}", words(&its));
+    assert!(words(&its).contains("by SuperCI's count"), "{}", words(&its));
     assert!(words(&its).contains("The machines SuperCI started") && !its.contains("superci-runners-"), "{}", words(&its));
     // (A limit of its own: the order is saved, with it in it.)
     assert_eq!(post(&link, "/routing", &[("action", "pool"), ("cloud", "freestyle"), ("current", "freestyle"), ("max", "5"), ("spend", "cap"), ("usd", "10")]).0, 303);
