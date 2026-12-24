@@ -848,20 +848,24 @@ fn a_gitlab_jobs_steps_are_done_by_gitlabs_own_runner() {
         // In a container, with the control plane's cache: its program is started, and GitLab's runner told of it.
         let _ = std::fs::remove_dir_all("/run/systemd");
         state("success");
-        let mut order = w.of_gitlab("api", json!({}));
-        order["jit"] = json!(superci_core::gitlab_job::with_cache(order["jit"].as_str().unwrap(), &format!("{at}/bucket/cache")));
+        let with_cache = || { let mut order = w.of_gitlab("api", json!({})); order["jit"] = json!(superci_core::gitlab_job::with_cache(order["jit"].as_str().unwrap(), &format!("{at}/bucket/cache"))); order };
+        // (One that does not come up: the job is done all the same.)
+        w.set(|t| { t.bucket.insert("cache/program".into(), b"#!/bin/sh\n".to_vec()); });
+        let _ = std::fs::remove_file("/var/lib/superci/image.json");
+        let said = w.container(&with_cache());
+        assert!(said.contains("without a cache: the cache's program did not start") && said.contains("Succeeded"), "{said}");
+        let order = with_cache();
+        // (Its runner's settings may end with no new line.)
+        std::fs::write(w.1.join("runner/.env"), "LANG=C.UTF-8").unwrap();
         let cache = "#!/usr/bin/env python3\nimport http.server, threading\ns = http.server.HTTPServer(('127.0.0.1', 8257), http.server.SimpleHTTPRequestHandler)\nthreading.Timer(20, s.shutdown).start()\ns.serve_forever()\n";
         w.set(|t| { t.bucket.insert("cache/program".into(), cache.into()); });
-        let _ = std::fs::remove_file("/var/lib/superci/image.json");
         let said = w.container(&order);
         let env = w.read("env.txt");
-        assert!(said.contains("Succeeded") && !said.contains("without a cache") && env.contains("CACHE_S3_SERVER_ADDRESS=127.0.0.1:8257\n") && env.contains("TURBO_API=http://127.0.0.1:8257\n"), "{said}\n{env}");
+        assert!(said.contains("Succeeded") && !said.contains("without a cache") && env.contains("CACHE_S3_SERVER_ADDRESS=127.0.0.1:8257\n") && env.contains("TURBO_API=http://127.0.0.1:8257\n") && w.read(".env").starts_with("LANG=C.UTF-8\nTURBO_API="), "{said}\n{env}");
         // No such program there: the job is done without a cache.
         w.set(|t| { t.bucket.remove("cache/program"); });
         std::fs::remove_file(w.1.join("runner/.env")).unwrap();
-        let mut order = w.of_gitlab("api", json!({}));
-        order["jit"] = json!(superci_core::gitlab_job::with_cache(order["jit"].as_str().unwrap(), &format!("{at}/bucket/cache")));
-        let said = w.container(&order);
+        let said = w.container(&with_cache());
         assert!(said.contains("without a cache: the cache's program could not be fetched: 404") && said.contains("Succeeded") && !w.read("env.txt").contains("CACHE_S3"), "{said}");
 
         // On one that keeps nothing: a machine that goes off tells the runner, which stops by itself.
