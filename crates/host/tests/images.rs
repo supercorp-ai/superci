@@ -658,6 +658,8 @@ fn a_computer_tells_its_ci_how_far_its_jobs_images_are_and_which_it_has() {
     waits("its job did not end", || log().contains("Job superci-1 ended."));
     let said = |of: &str| hellos().iter().flat_map(|h| h["said"].as_array().cloned().unwrap_or_default()).filter(|s| s["name"] == of).collect::<Vec<_>>();
     waits("its image is not said", || hellos().last().is_some_and(|h| h["images"].is_array()));
+    // (Its last word comes with the ask after the job ended.)
+    waits("its image is not said to be there", || said("superci-1").last().is_some_and(|s| s["over"] == true));
     let (one, last) = (said("superci-1"), said("superci-1").pop().unwrap());
     assert!(one.iter().any(|s| s["over"] == false && s["line"] == 1 && s["of"] == 2 && s["said"] == "RUN one") && last["over"] == true && last["log"].as_str().is_some_and(|l| l.contains("2 of \"api\"")), "{one:?} {}", log());
     let kept = hellos().pop().unwrap()["images"][0].clone();
