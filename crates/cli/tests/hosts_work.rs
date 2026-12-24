@@ -417,6 +417,82 @@ fn a_job_not_taken_in_time_goes_to_the_next_runner_and_one_on_a_computer_lost_ru
     assert_eq!(job(&served, id)["cloud"], "cloudflare");
 }
 
+/// A run from a computer has only its control plane to notice that a job's computer is gone (GitHub notices a runner of
+/// its own): the job is over at once and started again, once, saying why. Its computer lost, or back without the job; one
+/// at its longest time is ended, and not started again.
+#[test]
+fn a_run_from_a_computers_job_whose_computer_is_lost_or_runs_it_no_more_is_started_again_once() {
+    let served = with_order_and(&["computers"], |c| c.routing.max_minutes = Some(20));
+    let (key, _) = joined(&served, "x64");
+    let made = || {
+        let workflow = "jobs:\n  build:\n    runs-on: superci\n    steps:\n      - run: make\n";
+        let (status, said) = ask(&served, "/runs", Some(&served.run_key), json!({ "workflow": workflow, "path": ".github/workflows/ci.yml", "repository": "acme/app", "ref": "refs/heads/main", "sha": "0".repeat(40), "actor": "someone", "event_name": "push" }));
+        assert_eq!(status, 200, "{said}");
+        format!("run:{}", said["run_id"].as_str().unwrap())
+    };
+    let first = |run: &str| served.store.under(run).into_iter().find(|(k, _)| k == run).map(|(_, v)| v["jobs"][0].clone()).unwrap();
+    let id = |j: &Value| j["job_id"].as_str().unwrap_or_default().parse::<u64>().unwrap_or_default();
+    // Its computer takes it and its runner begins it, as a real one does; its machine's name.
+    let begins = |run: &str| {
+        let taken = hello(&served, &key, room(2), &[])["work"][0]["name"].as_str().unwrap().to_string();
+        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        for line in include_str!("../../core/tests/fixtures/runner/runner-requests.jsonl").lines().take(20) {
+            let r: Value = serde_json::from_str(line).unwrap();
+            let path = r["path"].as_str().unwrap().trim_start_matches("/runner/server");
+            let at = ureq::http::Request::builder().method(r["method"].as_str().unwrap()).uri(format!("{}/runner/{}{path}", served.url, first(run)["token"].as_str().unwrap()));
+            agent.run(at.body(r["request"].as_str().unwrap().to_string()).unwrap()).unwrap();
+        }
+        let j = job(&served, id(&first(run)));
+        assert!(j["state"] == "running" && j["seen_in_progress"] == true && j["runner"] == *taken, "{j}");
+        taken
+    };
+
+    // Not heard from for three minutes in the middle of its job: over, and started again; told to stop it once back.
+    hello(&served, &key, room(2), &[]);
+    let run = made();
+    let (was, name) = (id(&first(&run)), begins(&run));
+    served.later(150_000);
+    served.upkeep();
+    assert_eq!(job(&served, was)["state"], "running");
+    served.later(31_000);
+    served.upkeep();
+    let (j, again) = (job(&served, was), first(&run));
+    assert!(j["state"] == "failed" && j["ended_ms"].is_u64() && j["error"] == "its computer stopped answering; SuperCI starts the job again by itself, where the order says", "{j}");
+    assert!(again["state"] == "started" && id(&again) != was && again["restarted"] == json!({ "job_id": was.to_string(), "why": "its computer stopped answering" }), "{again}");
+    assert_eq!(hello(&served, &key, room(1), &[&name])["stop"], json!([name]));
+    served.upkeep();
+
+    // Back at once, and without it (started again, or its machine died): the same, but for a job started again already.
+    let name = begins(&run);
+    served.later(16_000);
+    hello(&served, &key, room(2), &[&name]);
+    served.upkeep();
+    assert_eq!(first(&run)["state"], "started");
+    hello(&served, &key, room(2), &[]);
+    served.upkeep();
+    assert!(first(&run)["state"] == "done" && first(&run)["result"] == "failure", "{}", first(&run));
+    let run = made();
+    let was = id(&first(&run));
+    begins(&run);
+    served.later(16_000);
+    hello(&served, &key, room(2), &[]);
+    served.upkeep();
+    assert!(id(&first(&run)) != was && first(&run)["restarted"]["why"] == "its computer does not run it any more", "{}", first(&run));
+
+    // Ended by its computer at its longest time: over soon after, saying that, and not started again.
+    hello(&served, &key, room(2), &[]);
+    let run = made();
+    let (was, name) = (id(&first(&run)), begins(&run));
+    for _ in 0..10 { served.later(120_000); hello(&served, &key, room(2), &[&name]); }
+    hello(&served, &key, room(2), &[]);
+    served.upkeep();
+    assert!(job(&served, was)["state"] == "running" && id(&first(&run)) == was, "{}", job(&served, was));
+    served.later(301_000);
+    hello(&served, &key, room(2), &[]);
+    served.upkeep();
+    assert!(job(&served, was)["error"] == "it ran past its longest time (20 minutes), and its machine was ended" && first(&run)["result"] == "failure" && id(&first(&run)) == was, "{} {}", job(&served, was), first(&run));
+}
+
 /// `image=ios` names a folder of the job's repository, which the computer reads and makes itself: the job goes to one
 /// that makes images on what the job runs on, first to one that has this image, and is told as such: the runner's
 /// config beside the script and not in it, and the queue's check asked by the computer before anything runs.

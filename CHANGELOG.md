@@ -22,6 +22,7 @@ Images of your own, for jobs on Macs, Linux and Windows
 - Apple's download of macOS on your own Mac (19 GB for macOS 26, 24 GB for macOS 27) goes on when the network was away for a few minutes. It gave up within about a minute, and the job that waited for it failed.
 - **A connection a job says nothing on for a minute stays open on your own computers**, as it does on GitHub's machines. It was cut after 60 seconds: a request whose answer took longer failed with "Connection reset by peer", and so did a database's or an SSH connection left idle. The connections of a machine that is gone are still let go.
 - A macOS job on your own Mac starts after the Mac itself was updated. A machine saved before the update could not be resumed after it, and the job did not start; it is now started anew.
+- **A run from your computer (`superci runs create`) goes on when the computer that runs its job is lost**: turned off, away from the network for three minutes, or started again in the middle of the job. The job is started again, once. It stayed "running" until its time limit before, six hours unless set.
 - GitHub's `macos-26` and `xcode-27` runners are known by name, at `macos-15`'s size and price.
 - What a Mac keeps, on its page and in `superci hosts retrieve`, counts macOS itself, which it left out.
 

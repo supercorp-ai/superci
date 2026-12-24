@@ -7218,7 +7218,7 @@ impl<'a> ControlPlane<'a> {
                     j["state"] = "pending".into();
                     j["off_spot"] = true.into();
                     // (Its first attempt, said with the run: its job, and why it is started again.)
-                    j["restarted"] = serde_json::json!({ "job_id": j["job_id"].clone(), "why": lost_said(record.as_ref().map_or("aws", |r| self.config.records.provider_of(&r.cloud))).0 });
+                    j["restarted"] = serde_json::json!({ "job_id": j["job_id"].clone(), "why": record.as_ref().and_then(|r| r.error.as_deref()).and_then(|e| e.split_once("; SuperCI ")).map_or(lost_said(record.as_ref().map_or("aws", |r| self.config.records.provider_of(&r.cloud))).0, |e| e.0) });
                     let o = j.as_object_mut().expect("an object: its fields were just set");
                     o.remove("job_id");
                     o.remove("token");
@@ -8120,9 +8120,24 @@ impl<'a> ControlPlane<'a> {
                     active += 1;
                     continue;
                 }
-                if standing == crate::hosts::Standing::Lost && !j.interrupted {
+                // (GitHub notices a runner that is gone by itself; a run from a computer has only this control plane to: over
+                // now, and started again by its run, as a preempted Function's. One its computer ended, or has no more since
+                // it was started again, too: but not at its longest time, which is said below.)
+                let local = j.provider == "local";
+                let in_time = now.saturating_sub(j.launched_ms.unwrap_or(j.at_ms)) < self.machine_minutes(&j.cloud, &j.queue) as u64 * 60_000;
+                if !j.interrupted && (standing == crate::hosts::Standing::Lost || (local && in_time && standing == crate::hosts::Standing::NotRun)) {
                     self.stop_machine(&plane_url, &j).await;
                     j.interrupted = true;
+                    if local {
+                        let (lost, again) = lost_said(crate::hosts::PROVIDER);
+                        let lost = if standing == crate::hosts::Standing::Lost { lost } else { "its computer does not run it any more" };
+                        j.state = "failed".into();
+                        j.error = Some(format!("{lost}; SuperCI starts the job again by itself, {again}"));
+                        j.ended_ms.get_or_insert(now);
+                        self.keep(&key, &j).await?;
+                        // (Its run is moved on below.)
+                        continue
+                    }
                     self.keep(&key, &j).await?;
                 }
             }
