@@ -19,9 +19,17 @@ EOF
 RUN sudo xcode-select -s /Applications/Xcode_XCODE.app
 RUN sudo xcodebuild -license accept
 RUN sudo xcodebuild -runFirstLaunch
-# (Apple's answer to these fails now and then, and is right a moment later.)
-RUN for i in 1 2 3 4 5; do xcodebuild -downloadComponent MetalToolchain && exit 0; sleep $((i * 10)); done; exit 1
-RUN for i in 1 2 3 4 5; do xcodebuild -downloadPlatform iOS && exit 0; sleep $((i * 10)); done; exit 1
+# (Apple's answer to these two fails now and then, and is right a moment later.)
+RUN <<EOF
+# Apple's Metal toolchain, 0.7 GB
+for i in 1 2 3 4 5; do xcodebuild -downloadComponent MetalToolchain && exit 0; sleep $((i * 10)); done
+exit 1
+EOF
+RUN <<EOF
+# Apple's iOS simulator, about 8 GB
+for i in 1 2 3 4 5; do xcodebuild -downloadPlatform iOS && exit 0; sleep $((i * 10)); done
+exit 1
+EOF
 
 # GitHub's tools for its Macs, put in as GitHub does (github.com/actions/runner-images); the last two of the first list
 # are not GitHub's. What is left out, and why: scripts/github-mac.py. A tool that cannot be had on some day is left out
