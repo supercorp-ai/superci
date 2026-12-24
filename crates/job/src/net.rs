@@ -47,3 +47,28 @@ pub fn again<T, E: std::fmt::Display>(tries: u32, mut what: impl FnMut() -> std:
         }
     }
 }
+
+/// The other end of the web, for a test: every question answered as `says` has it (its method and address, and what it
+/// holds; a status, and what is said), for as long as it is asked. Its address.
+#[cfg(test)]
+pub fn stands(says: impl Fn(&str, &[u8]) -> (u16, String) + Send + 'static) -> String {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || for c in l.incoming() {
+        let mut c = c.unwrap();
+        let (mut all, mut b) = (vec![], [0; 65_536]);
+        let (what, body) = loop {
+            let n = c.read(&mut b).unwrap();
+            assert!(n > 0, "a question cut short");
+            all.extend_from_slice(&b[..n]);
+            let Some(end) = all.windows(4).position(|w| w == b"\r\n\r\n") else { continue };
+            let head = String::from_utf8_lossy(&all[..end]).into_owned();
+            let long: usize = head.lines().filter_map(|l| l.split_once(": ")).find(|(k, _)| k.eq_ignore_ascii_case("content-length")).map_or(0, |(_, v)| v.parse().unwrap());
+            if all.len() >= end + 4 + long { break (head.lines().next().unwrap().trim_end_matches(" HTTP/1.1").to_string(), &all[end + 4..]) }
+        };
+        let (status, said) = says(&what, body);
+        let _ = write!(c, "HTTP/1.1 {status} x\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{said}", said.len());
+    });
+    at
+}

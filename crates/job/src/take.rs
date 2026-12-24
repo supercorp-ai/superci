@@ -35,7 +35,7 @@ pub fn job(encoded: &str, me: &Me, given_up: &dyn Fn() -> bool) -> Result<Option
             Ok(Some(t)) => return Ok(Some(Taken::GitHub(Box::new(t)))),
             Ok(None) => lost = 0,
             // (A question lost on the way is asked again; GitHub that goes on refusing has no job for this runner.)
-            Err(e) if lost < 5 => { eprintln!("superci-job: {e}; asked again"); lost += 1; std::thread::sleep(Duration::from_secs(2 << lost)) }
+            Err(e) if lost < 5 => { eprintln!("superci-job: {e}; asked again"); lost += 1; std::thread::sleep(MOMENT * (2 << lost)) }
             Err(e) => { done(session.close(&net)); return Err(e) }
         }
         if given_up() { done(session.close(&net)); return Ok(None) }
@@ -43,7 +43,9 @@ pub fn job(encoded: &str, me: &Me, given_up: &dyn Fn() -> bool) -> Result<Option
 }
 
 /// How long a GitLab runner waits for a job: another one with its tags may have taken this one's.
-const WAITS: Duration = Duration::from_secs(300);
+const WAITS: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 300 });
+/// The shortest wait before a question is asked again.
+const MOMENT: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1000 });
 
 fn of_gitlab(url: &str, token: &str, me: &Me, given_up: &dyn Fn() -> bool) -> Result<Option<gitlab_job::Held>, String> {
     let (net, began, mut lost) = (Net::default(), Instant::now(), 0);
@@ -52,11 +54,11 @@ fn of_gitlab(url: &str, token: &str, me: &Me, given_up: &dyn Fn() -> bool) -> Re
         match done(gitlab_job::take(&net, url, token, &os, arch, now())) {
             Ok(Some(t)) => return Ok(Some(t)),
             Ok(None) => lost = 0,
-            Err(e) if lost < 5 => { eprintln!("superci-job: {e}; asked again"); lost += 1; std::thread::sleep(Duration::from_secs(1 << lost)) }
+            Err(e) if lost < 5 => { eprintln!("superci-job: {e}; asked again"); lost += 1; std::thread::sleep(MOMENT * (1 << lost)) }
             Err(e) => return Err(e),
         }
         if given_up() || began.elapsed() > WAITS { return Ok(None) }
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(2 * MOMENT);
     }
 }
 
@@ -203,5 +205,67 @@ mod tests {
         assert_eq!((of("macos-26-xcode-26", "26.3"), of("macos-26", "26.4.1")), (Some("xcode-26.3".into()), Some("xcode-26.4.1".into())));
         // Another macOS's, an image that says its own, one of a repository's, a system alone: as the label says.
         for (word, v) in [("macos-27-xcode-27", "26.3"), ("xcode-26.2", "26.3"), ("ios", "26.3"), ("macos-26-base", "26.3"), ("", "26.3")] { assert_eq!(of(word, v), None, "{word}") }
+    }
+
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// Their site, where a question for a job is answered with the first of `says` still there (the last one stays), and
+    /// what it was asked.
+    fn site(says: &[(u16, &str)]) -> (String, Arc<Mutex<Vec<String>>>) {
+        let (asked, says) = (Arc::new(Mutex::new(vec![])), Mutex::new(says.iter().map(|(s, t)| (*s, t.to_string())).collect::<Vec<_>>()));
+        let own = asked.clone();
+        let at = crate::net::stands(move |what, _| {
+            own.lock().unwrap().push(what.split('?').next().unwrap().to_string());
+            if what.contains("/token") { return (200, r#"{ "access_token": "t", "expires_in": 3600 }"#.into()) }
+            if what.contains("/session") { return (200, r#"{ "sessionId": "s-1" }"#.into()) }
+            let mut says = says.lock().unwrap();
+            if says.len() > 1 { says.remove(0) } else { says[0].clone() }
+        });
+        (at, asked)
+    }
+    /// A runner's configuration, as GitHub gives one.
+    fn configuration(at: &str) -> String {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use serde_json::{json, Value};
+        let read = |v: &Value| -> Value { serde_json::from_slice(&STANDARD.decode(v.as_str().unwrap()).unwrap()).unwrap() };
+        let put = |v: &Value| json!(STANDARD.encode(v.to_string()));
+        let mut all = read(&json!(superci_core::runner_service::jit_config(at, "job-1")));
+        let (mut runner, mut signs) = (read(&all[".runner"]), read(&all[".credentials"]));
+        runner["ServerUrlV2"] = json!(format!("{at}/broker/"));
+        signs["Data"]["AuthorizationUrl"] = json!(format!("{at}/token"));
+        (all[".runner"], all[".credentials"]) = (put(&runner), put(&signs));
+        put(&all).as_str().unwrap().into()
+    }
+
+    #[test]
+    fn a_runner_waits_for_its_job_until_there_is_none_for_it_or_its_site_goes_on_refusing() {
+        let me = me("2.339.1", "linux", "arm64");
+        for gitlab in [false, true] {
+            let runner = |at: &str| if gitlab { gitlab_job::ticket(at, "glrt-1") } else { configuration(at) };
+            let nothing = if gitlab { (204, "") } else { (202, "") };
+            let waits = |says: &[(u16, &str)], given_up: &dyn Fn() -> bool| {
+                let (at, asked) = site(says);
+                let got = job(&runner(&at), &me, given_up).map(|t| t.is_some());
+                let asked = asked.lock().unwrap().clone();
+                (got, asked.iter().filter(|a| a.contains("/message") || a.contains("/jobs/request")).count(), asked.iter().filter(|a| a.starts_with("DELETE ")).count())
+            };
+            // (GitHub is told that this runner is gone, each time.)
+            let closed = usize::from(!gitlab);
+            // Refused six times on end: there is no job for it. One answer between them, and it is counted anew.
+            let (got, asked, bye) = waits(&[(500, "down")], &|| false);
+            assert!(got.is_err() && (asked, bye) == (6, closed), "{got:?} {asked} {bye}");
+            let down = (500, "down");
+            let (got, asked, _) = waits(&[down, down, down, nothing, down], &|| false);
+            assert!(got.is_err() && asked == 10, "{got:?} {asked}");
+            // None yet, and whoever started it needs it no more.
+            let left = std::cell::Cell::new(3);
+            assert_eq!(waits(&[nothing], &|| { left.set(left.get() - 1); left.get() == 0 }), (Ok(false), 3, closed));
+            let (at, _) = site(&[nothing]);
+            assert_eq!(begin(&runner(&at), &me, None, "", &|| true, &mut |_| panic!("no job")).unwrap().err().unwrap(), "there was no job for it any more");
+        }
+        // Another runner of GitLab's took its job: not waited for without end.
+        let began = Instant::now();
+        assert!(job(&gitlab_job::ticket(&site(&[(204, "")]).0, "glrt-1"), &me, &|| false).unwrap().is_none() && began.elapsed() >= WAITS);
     }
 }
