@@ -107,6 +107,9 @@ pub fn job(j: &Value, now_ms: u64) -> Value {
         "created_at": at(n("at_ms")), "duration_ms": duration, "cost_usd": job_cost(j, now_ms).filter(|c| *c > 0.0) })
 }
 
+/// How long a run whose job lost its machine counts as going, for the job's next attempt to come.
+const AGAIN_MS: u64 = 5 * 60_000;
+
 /// Jobs by the run they are of (a workflow run on GitHub, a pipeline on GitLab; an attempt of one apart, where the
 /// control plane kept which), newest first, as lists give them (see `RUN_FIELDS`): how each stands, from its first
 /// job queued to its last one over, what its machines cost together, and the job over last (the one the run waited
@@ -124,8 +127,8 @@ pub fn runs(jobs: &[Value], now_ms: u64) -> Vec<Value> {
         let rows = &by[&k];
         let n = |j: &Value, f: &str| j[f].as_u64();
         // (A first attempt its machine was taken back from, which SuperCI starts again by itself: the run is as its next
-        // attempt is, once there is one.)
-        let again = |j: &&&Value| j["provider"] == "local" && j["interrupted"] == true && j["no_spot"] != true && job_status(j) == "failed";
+        // attempt is, once there is one. It comes within a minute or so: a run that was cancelled gets none, and is over.)
+        let again = |j: &&&Value| j["provider"] == "local" && j["interrupted"] == true && j["no_spot"] != true && job_status(j) == "failed" && n(j, "ended_ms").is_none_or(|at| now_ms < at + AGAIN_MS);
         let words: Vec<&str> = rows.iter().filter(|j| !again(j)).map(|j| job_status(j)).collect();
         let going = words.is_empty() || words.iter().any(|w| ["running", "waiting", "starting"].contains(w));
         let status = if going { "running" } else if words.contains(&"failed") { "failed" } else if words.contains(&"cancelled") { "cancelled" }
@@ -277,6 +280,11 @@ mod tests {
         assert!(runs.windows(2).all(|w| w[0]["created_at"].as_str() >= w[1]["created_at"].as_str()));
         // A run whose jobs never got a machine: over with no end of its own.
         assert!(super::runs(&[job(1, 5, "failed", None)], T)[0]["duration_ms"].is_null());
+        // Its machine was taken back, and no attempt came after it (its run was cancelled): over once one would have.
+        let mut alone = job(1, 7, "failed", None);
+        for (k, v) in [("provider", json!("local")), ("interrupted", json!(true)), ("started_ms", T.into()), ("ended_ms", (T + 100).into())] { alone[k] = v }
+        let stands = |after: u64| super::runs(&[alone.clone()], T + 100 + after)[0]["status"].clone();
+        assert_eq!((stands(AGAIN_MS - 1), stands(AGAIN_MS)), (json!("running"), json!("failed")));
         // The job over last is one that ran: one that ended without a machine starting is passed over.
         let (mut ran, mut never) = (job(1, 6, "done", Some("success")), job(2, 6, "failed", None));
         (ran["started_ms"], ran["ended_ms"], never["ended_ms"]) = ((T + 100).into(), (T + 200).into(), (T + 900).into());
