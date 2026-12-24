@@ -335,7 +335,7 @@ impl Repo {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::io::Response;
     use base64::Engine;
@@ -401,7 +401,7 @@ mod tests {
     }
 
     /// An object as a pack holds it.
-    fn packed(kind: u8, place: &[u8], data: &[u8]) -> Vec<u8> {
+    pub(crate) fn packed(kind: u8, place: &[u8], data: &[u8]) -> Vec<u8> {
         let mut n = data.len() >> 4;
         let mut out = vec![kind << 4 | (data.len() & 15) as u8 | if n > 0 { 128 } else { 0 }];
         while n > 0 { let b = (n & 127) as u8; n >>= 7; out.push(b | if n > 0 { 128 } else { 0 }) }
@@ -418,7 +418,7 @@ mod tests {
         p.extend(sum);
         p
     }
-    fn id_of(word: &str, data: &[u8]) -> String {
+    pub(crate) fn id_of(word: &str, data: &[u8]) -> String {
         use sha1::{Digest, Sha1};
         crate::crypto::hex(&Sha1::new().chain_update(format!("{word} {}\0", data.len())).chain_update(data).finalize())
     }
@@ -470,14 +470,14 @@ mod tests {
         assert_eq!(broken(more), "git's pack is broken");
     }
 
-    fn fetched(objects: &[Vec<u8>]) -> Response {
+    pub(crate) fn fetched(objects: &[Vec<u8>]) -> Response {
         let p = pack(objects);
         let mut body = format!("{}0001{}", line("shallow-info"), line("packfile")).into_bytes();
         for part in p.chunks(1000) { body.extend(format!("{:04x}\x01", part.len() + 5).bytes()); body.extend(part) }
         body.extend(b"0000");
         is(200, body)
     }
-    fn tree(entries: &[(&str, &str, &str)]) -> Vec<u8> {
+    pub(crate) fn tree(entries: &[(&str, &str, &str)]) -> Vec<u8> {
         entries.iter().flat_map(|(mode, name, id)| [format!("{mode} {name}\0").into_bytes(), (0..40).step_by(2).map(|i| u8::from_str_radix(&id[i..i + 2], 16).unwrap()).collect()].concat()).collect()
     }
 

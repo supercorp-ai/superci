@@ -7685,8 +7685,17 @@ fn an_image_of_a_repositorys_folder_is_made_on_an_aws_machine_and_given_to_the_n
     // On Windows the machine runs the lines for its job.
     let (script, order, link) = machine(10, "superci/os=windows/image=desktop");
     assert!(script.contains("& $j here") && order["base"] == "windows-2025" && run(get(&format!("/cache/{link}/image-program"))).header("location").unwrap().contains("-x86_64-windows?"), "{script}");
-    // Another word with the link is nothing here.
+    // Another word with the link is nothing here, nor is what is no JSON read as an answer.
     assert_eq!(call(&link, "image-else", serde_json::json!({})).0, 404);
+    let odd = run(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/image-said")).with_body("odd"));
+    assert!(odd.status == 500 && String::from_utf8_lossy(&odd.body).contains("not JSON"), "{odd:?}");
+    // On ARM, that program.
+    let (_, _, link) = machine(11, "superci/arch=arm64/image=api");
+    assert!(run(get(&format!("/cache/{link}/image-program"))).header("location").unwrap().contains("-aarch64?"));
+    // Made anew when its people ask: what the bucket has of it is deleted.
+    let forget = |name: &str| json(&run(Request::new("POST", &format!("{PLANE_URL}/images/forget")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(serde_json::json!({ "name": name, "repo": "acme/app" }).to_string())));
+    assert_eq!((forget("api"), forget("api")["error"].as_str()), (serde_json::json!({ "ok": true, "versions": 1 }), Some("Nothing is kept of an image api here")));
+    assert!(http.0.calls.borrow().iter().any(|c| c.0 == "DELETE" && c.1.contains("/c/images/") && c.1.ends_with(&format!("/{sum}"))), "{:?}", http.0.calls.borrow().last());
 }
 
 /// Modal's or Cloudflare's containers, as jobs with an image of their own need them: what each was started with, which

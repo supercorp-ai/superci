@@ -610,6 +610,67 @@ mod tests {
         assert!(run(t.shared(&site(&[]), &t.facts(), &s)).unwrap_err().why.contains("did not say where shared images are asked for"));
     }
 
+    /// Repositories as git keeps them: each a commit with folders of files (`>` before a text: a link), and GitHub's
+    /// answer for a shared one, its commit.
+    #[derive(Default)]
+    struct Gits { objects: std::collections::HashMap<String, (u8, Vec<u8>)>, shared: String }
+    impl Gits {
+        fn put(&mut self, kind: u8, word: &str, data: Vec<u8>) -> String { let id = crate::git::tests::id_of(word, &data); self.objects.insert(id.clone(), (kind, data)); id }
+        /// A commit with those files, two folders deep below `up`.
+        fn commit(&mut self, up: &[&str], folders: &[(&str, &[(&str, &[u8])])]) -> String {
+            let all: Vec<(String, String)> = folders.iter().map(|(name, files)| {
+                let its: Vec<(&str, &str, String)> = files.iter().map(|(n, t)| match t.strip_prefix(b">") { Some(to) => ("120000", *n, self.put(3, "blob", to.to_vec())), None => ("100644", *n, self.put(3, "blob", t.to_vec())) }).collect();
+                let tree = crate::git::tests::tree(&its.iter().map(|(m, n, i)| (*m, *n, i.as_str())).collect::<Vec<_>>());
+                (name.to_string(), self.put(2, "tree", tree))
+            }).collect();
+            let mut top = crate::git::tests::tree(&all.iter().map(|(n, i)| ("40000", n.as_str(), i.as_str())).collect::<Vec<_>>());
+            for u in up.iter().rev() { let id = self.put(2, "tree", top); top = crate::git::tests::tree(&[("40000", u, &id)]) }
+            let top = self.put(2, "tree", top);
+            self.put(1, "commit", format!("tree {top}\nauthor a").into_bytes())
+        }
+    }
+    #[async_trait::async_trait(?Send)]
+    impl Http for Gits {
+        async fn send(&self, r: Request) -> Result<Response> {
+            if r.url.ends_with("/runnerresolve/actions") { return Ok(Response::json(&json!({ "actions": { "x": { "resolved_sha": self.shared } } }))) }
+            let asked = String::from_utf8_lossy(&r.body).into_owned();
+            let wants: Vec<&str> = asked.match_indices("want ").map(|(i, _)| &asked[i + 5..i + 45]).collect();
+            Ok(crate::git::tests::fetched(&wants.iter().filter_map(|w| self.objects.get(*w)).map(|(k, d)| crate::git::tests::packed(*k, &[], d)).collect::<Vec<_>>()))
+        }
+    }
+
+    #[test]
+    fn a_job_s_image_is_read_from_its_repository_with_what_is_beside_it_and_shared() {
+        let mut git = Gits::default();
+        git.shared = git.commit(&[], &[("base", &[("Dockerfile", b"FROM superci/ubuntu-26.04\nRUN base\n")])]);
+        let sha = git.commit(&[".github", "images"], &[
+            ("api", &[("Dockerfile", b"FROM tools\nCOPY a.txt /a\n"), ("a.txt", b"a")]), ("tools", &[("Dockerfile", b"# tools\nFROM acme/images/base@v2\nRUN tools\n")]),
+            ("linked", &[("Dockerfile", b">../api/Dockerfile")]), ("odd", &[("Dockerfile", b"FROM \xff\xfe")]), ("wrong", &[("Dockerfile", b"FROM superci/ubuntu-26.04\nCMD x\n")]),
+            ("on-none", &[("Dockerfile", b"FROM nothing\n")]), ("empty", &[("readme.md", b"x")]),
+        ]);
+        let of = |sha: &str| { let mut t = taken(json!({})); t.job["contextData"]["github"] = context(&json!({ "repository": "acme/app", "sha": sha, "run_id": "7", "ref_type": "branch", "server_url": "https://github.com", "event": {} })); Taken::GitHub(Box::new(t)) };
+        let t = of(&sha);
+        let read = |name: &str| run(recipe(&git, &t, &named(name).unwrap()));
+        let r = read("api").unwrap();
+        assert_eq!(r.parts.iter().map(|p| (p.name.as_str(), p.own, p.path.as_str())).collect::<Vec<_>>(), [("acme/images/base@v2", false, "base"), ("tools", true, ".github/images/tools"), ("api", true, ".github/images/api")]);
+        assert_eq!((r.base.name.as_str(), r.parts[2].entries.len(), r.parts[0].commit == git.shared), ("ubuntu-26.04", 2, true));
+        // Named in the label itself, too.
+        assert_eq!(read("acme/images/base@v2").unwrap().parts.len(), 1);
+        let why = |name: &str| { let s = read(name).unwrap_err(); (s.why, s.file) };
+        let none = |p: &str| format!("There is no Dockerfile in .github/images/{p} ({})", &sha[..7]);
+        assert_eq!((why("linked").0, why("empty").0), (none("linked"), none("empty")));
+        assert_eq!(why("odd"), ("it is not a text in UTF-8".into(), Some((".github/images/odd/Dockerfile".into(), 1))));
+        let (said, at) = why("wrong");
+        assert!(said.contains("CMD") && at == Some((".github/images/wrong/Dockerfile".into(), 2)), "{said} {at:?}");
+        let (said, at) = why("on-none");
+        assert!(said.starts_with("There is no .github/images/nothing in this commit") && at == Some((".github/images/on-none/Dockerfile".into(), 1)), "{said} {at:?}");
+        // A commit that git has no more; one of its files gone while it was read.
+        assert!(run(recipe(&git, &of(&"c".repeat(40)), &named("api").unwrap())).unwrap_err().why.starts_with(".github/images/api cannot be read: "));
+        let mut short = Gits { objects: git.objects.clone(), shared: git.shared.clone() };
+        short.objects.retain(|_, (k, d)| *k != 3 || !d.starts_with(b"FROM tools"));
+        assert!(run(recipe(&short, &t, &named("api").unwrap())).unwrap_err().why.contains("git's answer lacks"));
+    }
+
     #[test]
     fn one_of_superci_s_own_needs_nothing_read_and_a_folder_that_cannot_be_read_says_why() {
         let t = Taken::GitHub(Box::new(taken(json!({}))));
