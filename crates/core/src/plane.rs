@@ -973,6 +973,8 @@ pub const CLOUDFLARE_JOBS_AT_ONCE: u32 = 20;
 const TURN: &str = "placing:turn";
 const TURN_LOOK_MS: u64 = 100;
 const TURN_TRIES: u32 = 100;
+/// How soon a waiting job is looked at once another left (see `ControlPlane::next_in`).
+const NEXT_IN_MS: u64 = 2_000;
 
 /// A Modal sandbox of `cpu` CPUs (as a job sees them: so many of Modal's cores, see `modal_cores`) and `ram_gb`, per
 /// hour, at Modal's sandbox rates (held to its size, it is billed exactly that).
@@ -5589,6 +5591,14 @@ impl<'a> ControlPlane<'a> {
         *self.cache.live.borrow_mut() = None;
     }
 
+    /// A job left a place with a limit on jobs at once: one that waits for such a place is looked at in a moment, not at
+    /// the next look (up to twenty seconds on).
+    async fn next_in(&self, left: &Job) -> Result<()> {
+        let limited = self.config.queues().iter().any(|q| q.name == left.queue && q.max_jobs.is_some()) || self.most_at_once(place_of(left)).is_some();
+        if limited && self.live_jobs().await?.iter().any(|(_, j)| j.state == "waiting" && j.error.as_deref().is_some_and(|e| e.contains(" at once"))) { self.timer.wake_in(NEXT_IN_MS).await? }
+        Ok(())
+    }
+
     async fn turn_over(&self) { let _ = self.store.delete(TURN).await; }
 
     /// One machine for a job, of the size the label asks for, in the first place in the order that can run it now, with
@@ -5666,6 +5676,13 @@ impl<'a> ControlPlane<'a> {
             // reaches a runner service through a route job, which gives it the service's own label.)
             let carry = (job.provider == "local" && !job.api_only).then_some((job.repo.as_str(), job.public));
             let public = (!gitlab && job.provider != "local").then_some(job.public);
+            // (A place with a limit on jobs at once: one job at a time counts what runs there and is written there, or
+            // jobs that start in the same moment would each count without the others. Taken before the count where the
+            // order's first place has one, so that the live jobs are read once.)
+            if queue.order.first().is_some_and(|c| self.limited(&queue, c)) {
+                self.turn().await;
+                turn = true;
+            }
             let places = loop {
                 let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
                     Placement::Run(p, passed) => {
@@ -5682,8 +5699,6 @@ impl<'a> ControlPlane<'a> {
                     }
                     Placement::Fail(why) => { intrinsic = true; return Err(why) }
                 };
-                // (A place with a limit on jobs at once: one job at a time counts what runs there and is written there,
-                // or jobs that start in the same moment would each count without the others.)
                 if turn || !self.limited(&queue, &places[0].0) { break places }
                 self.turn().await;
                 turn = true;
@@ -7705,6 +7720,7 @@ impl<'a> ControlPlane<'a> {
             self.keep(&format!("job:{}", j.job_id), &j).await?;
             // (Its runner forgotten only once the job's end is kept: the same end said again finds the job by it.)
             let _ = self.store.delete(&format!("runner:{name}")).await;
+            self.next_in(&j).await?;
             if j.job_id == job_id { return Ok(()); }
         }
         if let Some(mut own) = get_json::<Job>(self.store, &format!("job:{job_id}")).await? {

@@ -322,7 +322,7 @@ pub fn deploy_jobs(session: &Session, plane_id: &str, images: &std::collections:
 pub fn functions_app(plane_id: &str) -> String { format!("superci-functions-{plane_id}") }
 
 /// The control plane program a Modal control plane runs (Linux x86_64), handed to `modal deploy` with plane.py.
-const PLANE_BINARY: &[u8] = superci_programs_planes::PLANE_MODAL;
+const PLANE_BINARY: &[u8] = superci_programs_cache::PLANE_MODAL;
 
 /// What deploying a control plane to Modal does, in order, as the dashboard shows it.
 pub const DEPLOY_STEPS: [&str; 3] = ["Building its images in your workspace", "Deploying it, with its check for waiting jobs and leftover machines every minute", "Waiting for it to answer"];
@@ -803,6 +803,13 @@ mod tests {
     #[test]
     fn a_modal_control_plane_starts_a_runs_jobs_some_at_once() {
         fixture(include_str!("../fixtures/modal/left-after.py"), "ok left after");
+    }
+
+    /// The sweep a Modal control plane asks for within the minute (a job waits for room) runs when asked for, not at the
+    /// schedule's next minute, and never beside another (see fixtures/modal/plane-wake.py).
+    #[test]
+    fn a_modal_control_plane_sweeps_when_it_asked_to_not_at_the_next_minute() {
+        fixture(include_str!("../fixtures/modal/plane-wake.py"), "ok plane wake");
     }
 
     /// A Modal control plane's records with their ends, kept by plane.py as the control plane's `io::Ending` keeps them,

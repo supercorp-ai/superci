@@ -289,6 +289,8 @@ impl Clock for SystemClock { fn now_ms(&self) -> u64 { now_ms() } }
 
 /// A wake-up asked for within this long is the function's own doing; a later one is left to the schedule.
 const SOON_MS: u64 = 30_000;
+/// How much sooner than the one on its way a sweep is wanted for a call of its own.
+const MUCH_SOONER_MS: u64 = 5_000;
 
 /// The schedule calls the sweep every minute, which is late for what is asked for sooner: a start that failed and
 /// is tried again, jobs waiting for room (twenty seconds). For those the function calls itself, not waiting for the
@@ -319,7 +321,8 @@ impl Timer for Scheduled<'_> {
         // (Nothing here fails what asked: the schedule's sweep comes within the minute whatever happens.)
         if !self.store.put_if_absent(WAKING, at.to_string()).await.unwrap_or(false) {
             let coming = self.store.get(WAKING).await.ok().flatten().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-            if now_ms() < coming + SOON_MS { return Ok(()) }
+            // (One on its way does for both, unless this is wanted well before it.)
+            if now_ms() < coming + SOON_MS && coming < at + MUCH_SOONER_MS { return Ok(()) }
             let _ = self.store.put(WAKING, at.to_string()).await;
         }
         let body = json!({ "superci": "wake", "at": at }).to_string();
@@ -646,13 +649,17 @@ mod tests {
         assert!(called.header("authorization").is_some_and(|a| a.contains("/us-east-1/lambda/aws4_request")));
         let at = serde_json::from_slice::<Value>(&called.body).unwrap()["at"].as_u64().unwrap();
         assert!(at >= now_ms() + 19_000 && at <= now_ms() + 20_000);
-        // Another asked for meanwhile: the one on its way does for both.
-        block_on(timer.wake_in(1_000)).unwrap();
+        // Another asked for meanwhile: the one on its way does for both; wanted well before it, a call of its own.
+        block_on(timer.wake_in(18_000)).unwrap();
         assert_eq!(lambda.called.borrow().len(), 1);
+        block_on(timer.wake_in(1_000)).unwrap();
+        assert_eq!(lambda.called.borrow().len(), 2);
+        block_on(timer.wake_in(1_000)).unwrap();
+        assert_eq!(lambda.called.borrow().len(), 2);
         // One noted long ago never came: a call again.
         block_on(s.put(WAKING, (now_ms() - 120_000).to_string())).unwrap();
         block_on(timer.wake_in(1_000)).unwrap();
-        assert_eq!(lambda.called.borrow().len(), 2);
+        assert_eq!(lambda.called.borrow().len(), 3);
         // Refused (a role from before, which may not call itself): its note taken away, the schedule does it.
         block_on(s.delete(WAKING)).unwrap();
         lambda.refuse.set(true);
@@ -661,7 +668,7 @@ mod tests {
         // A function with no name (not on Lambda) calls nothing; what is left for later is kept for after the answer.
         let none = Scheduled { http: &lambda, store: &s, region: "us-east-1", function: "", later: &later };
         block_on(none.wake_in(1_000)).unwrap();
-        assert_eq!(lambda.called.borrow().len(), 3);
+        assert_eq!(lambda.called.borrow().len(), 4);
         assert!(timer.later("start job:1"));
         assert_eq!(*later.borrow(), ["start job:1"]);
         let began = Instant::now();

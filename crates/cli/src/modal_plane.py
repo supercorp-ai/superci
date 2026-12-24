@@ -251,6 +251,29 @@ class Plane:
         self.swapping_by_key = weakref.WeakValueDictionary()
         self.memory, self.size = {}, 0
         self.id, self.born, self.alone, self.arriving = secrets.token_hex(8), time.time(), False, None
+        self.waking, self.wakes_at, self.one_sweep = None, 0.0, asyncio.Lock()
+
+    def wake(self, at):
+        """Has the sweep run at `at`, when that is within the minute: the schedule looks once a minute, and a job that
+        waits for room would wait for that. (Should this container stop before, the schedule's look does it.)"""
+        if at > time.time() + 60 or (self.waking is not None and self.wakes_at <= at):
+            return
+        if self.waking is not None:
+            self.waking.cancel()
+        self.wakes_at = at
+        self.waking = asyncio.ensure_future(self.wakes(at))
+
+    async def wakes(self, at):
+        # (A little past it: a sleep may end a hair early, and the sweep is then not due yet.)
+        await asyncio.sleep(max(0, at - time.time()) + 0.05)
+        # (From here on another may be asked for, and this one is not stopped any more.)
+        self.waking = None
+        try:
+            if await due():
+                await run_sweep()
+        except Exception as e:
+            print(f"superci: the sweep was not run ({e}): asked again in a minute")
+            await state.put.aio("__wake_at", int(time.time() * 1000))
 
     async def arrive(self):
         """Says this container answers now, and learns whether the one before it said it was done (`leave`)."""
@@ -524,6 +547,7 @@ class Plane:
             due = await state.get.aio("__wake_at")
             if due is None or q["at_ms"] < due:
                 await state.put.aio("__wake_at", q["at_ms"])
+            self.wake(q["at_ms"] / 1000)
             return {}
         if op == "sandbox_start":
             if q.get("function"):
@@ -624,8 +648,22 @@ async def sweep_key():
     return await state.get.aio("__sweep_key")
 
 
+async def due():
+    """Whether a sweep is wanted by now; its note is then taken, so that one asked for from here on is another."""
+    at = await state.get.aio("__wake_at")
+    if at is None or at > time.time() * 1000:
+        return False
+    try:
+        await state.pop.aio("__wake_at")
+    except KeyError:
+        pass
+    return True
+
+
 async def run_sweep():
-    m = await plane.run({"kind": "alarm"})
+    # (One at a time: two could each start a machine for the same waiting job.)
+    async with plane.one_sweep:
+        m = await plane.run({"kind": "alarm"})
     await tell()
     if m.get("error"):
         print(f"superci: {m['error']}")
@@ -658,6 +696,8 @@ def web():
         ahead = asyncio.ensure_future(plane.read_ahead())
         yield
         ahead.cancel()
+        if plane.waking is not None:
+            plane.waking.cancel()
         await plane.leave()
 
     api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=life)
@@ -705,13 +745,8 @@ async def sweep():
         await keep_alive()
     except Exception as e:
         print(f"superci: its records were not kept alive ({e}): tried again in a minute")
-    due = await state.get.aio("__wake_at")
-    if due is None or due > time.time() * 1000:
+    if not await due():
         return
-    try:
-        await state.pop.aio("__wake_at")
-    except KeyError:
-        pass
     url, key = await web.get_web_url.aio(), await sweep_key()
     asked = urllib.request.Request(f"{url}/.superci/sweep", method="POST", headers={"x-superci-sweep": key})
     try:
