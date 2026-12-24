@@ -221,6 +221,9 @@ mod tests {
         let macs = json!([{ "name": "studio", "xcodes": ["27.3", "26.6"] }, { "name": "mini", "xcodes": ["27.3"] }]);
         let got = json!({ "macs": macs, "wanted": [{ "version": "26.6", "page": "p6", "have": [macs[0]], "lack": [macs[1]], "stopped": [{}], "waiting": [], "went_week": 0 }, { "version": "26.3", "page": "p3", "have": [], "lack": macs, "stopped": [], "waiting": [{}, {}], "went_week": 1 }] });
         assert_eq!(super::xcodes(&got), ["26.6         missing on mini, on studio: 1 job stopped. `superci xcodes retry 26.6` runs the stopped ones again", "26.3         missing on studio, mini: 2 jobs waiting, 1 job ran elsewhere this week. Get it: p3", "27.3         on studio, mini"]);
+        // (A newer one that only one Mac has is a word at the end.)
+        let ahead = json!({ "macs": macs, "behind": [{ "version": "26.7", "name": "mini", "on": ["studio"], "stays": null }] });
+        assert_eq!(super::xcodes(&ahead).last().map(String::as_str), Some("studio has Xcode 26.7, mini not. A job that names no number gets another one on each until they have one in common."));
         // (On every Mac now: what it stopped can run again, and what only waited goes by itself.)
         let there = json!({ "macs": macs, "wanted": [{ "version": "27.3", "page": "p", "have": macs, "lack": [], "stopped": [{}], "waiting": [], "went_week": 0 }, { "version": "26.6", "page": "p", "have": [macs[0]], "lack": [], "stopped": [], "waiting": [], "went_week": 0 }] });
         assert_eq!(super::xcodes(&there), ["27.3         on studio, mini: 1 job stopped. `superci xcodes retry 27.3` runs the stopped ones again", "26.6         on studio"]);

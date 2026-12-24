@@ -435,6 +435,8 @@ mod tests {
         assert_eq!((shown(true, true, "")["steps"][0]["state"].clone(), shown(true, false, "failure")["steps"][0]["ms"].clone()), (json!("success"), json!(7000)));
         // (Before its first line, what is being fetched for it; and the end of one that never began.)
         let begun = |said: &str, going: bool| super::view(&json!({ "conclusion": "failure" }), &json!({ "log": log, "image": { "image": "macos-26", "line": 0, "of": 0, "said": said } }), going)["steps"][0]["name"].clone();
+        let at = super::view(&json!({}), &json!({ "log": log, "image": { "image": "api", "line": 1, "of": 2, "said": "RUN make" } }), true);
+        assert_eq!(at["steps"][0]["name"], "Image api, line 1 of 2");
         assert_eq!((begun("Downloading macOS: 16%", true), begun("", true), begun("Downloading macOS: 16%", false)), (json!("Image macos-26: Downloading macOS: 16%"), json!("Image macos-26"), json!("Image macos-26")));
         let with = super::view(&json!({}), &json!({ "log": log, "image": { "image": "api" }, "steps": [{ "name": "Set up job", "status": "in_progress" }] }), true);
         assert_eq!(with["steps"].as_array().unwrap().iter().map(|s| s["name"].clone()).collect::<Vec<_>>(), ["Image api", "Set up job"]);

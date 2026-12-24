@@ -42,7 +42,13 @@ fn a_cis_images_are_listed_said_whole_made_again_and_deleted() {
     let (ok, none) = text(&home, &["images", "list"]);
     assert!(ok && none.contains("No images yet. A job makes its own: a folder in .github/images"), "{none}");
     assert!(text(&home, &["xcodes", "list"]).1.contains("No Mac here makes images"));
+    // (Asked of an AWS account that is not signed in to: said, until there is something else to list.)
+    let signed = common::signed_in(&served);
+    let other = ["images", "list", "--account=222222222222"];
+    let (ok, none) = text(&signed, &other);
+    assert!(!ok && none.contains("222222222222"), "{none}");
     some(&served);
+    assert!(text(&signed, &other).1.contains("web"));
     let (ok, all) = text(&home, &["images", "list"]);
     let line = |name: &str| all.lines().find(|l| l.starts_with(name)).unwrap_or_else(|| panic!("no {name}: {all}")).split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(ok && line("api") == "api acme/app studio, Modal 1.3 GB used 24 h ago", "{all}");
@@ -77,7 +83,6 @@ fn a_cis_images_are_listed_said_whole_made_again_and_deleted() {
     assert!(text(&home, &["images", "update", "acme/app:web"]).1.contains("The next job that names acme/app:web makes it again."));
 
     // With a sign-in to AWS: what its machines start from, after those.
-    let signed = common::signed_in(&served);
     served.aws.replaying(include_str!("../fixtures/aws/project-paid/look.jsonl"), &[]);
     let (ok, both) = text(&signed, &["images", "list"]);
     assert!(ok && both.find("What AWS machines start from:").is_some_and(|at| at > both.find("xcode-27").unwrap() && both[at..].contains("eu-north-1")), "{both}");
@@ -114,7 +119,10 @@ fn what_a_missing_xcode_stopped_is_listed_and_run_again() {
     let (ok, one) = text(&home, &["xcodes", "retry", "26.3"]);
     assert!(ok && one.contains("1 job runs again."), "{one}");
     stopped(&[&ids[0], &ids[1]]);
-    assert!(text(&home, &["xcodes", "retry", "26.3"]).1.contains("2 jobs run again."));
+    // (With this CI's key alone, no cloud signed in to.)
+    let keyed = common::home(&served);
+    assert!(text(&keyed, &["xcodes", "retry", "26.3"]).1.contains("2 jobs run again."));
+    let _ = std::fs::remove_dir_all(keyed);
     // One that is known no more: said, and the command ends so.
     stopped(&["job:1"]);
     let (ok, refused) = text(&home, &["xcodes", "retry", "26.3"]);
@@ -154,6 +162,8 @@ fn an_older_control_plane_is_said_to_need_its_update() {
         let home = common::home(&served);
         common::kept_at(&home, &plane);
         for args in [&["xcodes", "list"][..], &["images", "retrieve", "api"], &["images", "update", "api"]] { let (ok, said) = text(&home, args); assert!(!ok && said.contains(says), "{args:?}: {said}") }
+        // (Nor is a control plane taken for another that is named.)
+        for args in [&["xcodes", "retry", "26.3", "--plane=nowhere00000"][..], &["images", "update", "api", "--plane=nowhere00000"]] { let (ok, said) = text(&home, args); assert!(!ok && said.contains("nowhere00000") | said.contains(says), "{args:?}: {said}") }
         // (SuperCI's own are known all the same.)
         assert!(text(&home, &["images", "retrieve", "xcode-27.3"]).1.contains("COPY --from=mac Xcode_27.3.app"));
         assert!(!text(&home, &["images", "list"]).0);
@@ -163,6 +173,30 @@ fn an_older_control_plane_is_said_to_need_its_update() {
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
     }
+}
+
+/// A change the control plane does not take, and a dashboard with no control plane: said, and nothing breaks.
+#[test]
+fn a_change_that_is_not_taken_is_said() {
+    let served = serve(|_| {});
+    some(&served);
+    let plane = superci_testkit::front(&served.url, |method, target, s, body| if method == "POST" && ["/images/forget", "/xcodes/again"].contains(&target) { (500, br#"{"error":"its store did not answer"}"#.to_vec()) } else { (s, body) });
+    let home = common::home(&served);
+    common::kept_at(&home, &plane);
+    for args in [&["images", "update", "api"][..], &["images", "delete", "api", "--confirm"], &["xcodes", "retry", "26.3"]] { let (ok, said) = text(&home, args); assert!(!ok && said.contains("500") && said.contains("its store did not answer"), "{args:?}: {said}") }
+    let named = text(&home, &["images", "update", "api", "--plane=nowhere00000"]);
+    assert!(!named.0 && named.1.contains("nowhere00000") && named.1.contains("Nothing was done"), "{named:?}");
+    let forget = [("name", "api"), ("repo", "acme/app"), ("version", "26.3")];
+    let (mut child, link) = common::dashboard(&home);
+    for path in ["/images/forget", "/xcodes/again"] { let (status, _, said) = post(&link, path, &forget); assert!(status >= 400 && words(&said).contains("its store did not answer"), "{path}: {status}") }
+    let _ = child.kill();
+    let bare = common::aws_only(&served.aws);
+    let (mut child, link) = common::dashboard(&bare);
+    for path in ["/images/forget", "/xcodes/again"] { assert!(post(&link, path, &forget).0 >= 400, "{path}") }
+    let (status, page) = part(&link, "/?p=images&fragment=1");
+    assert!(status == 200 && !words(&page).is_empty(), "{status}");
+    let _ = child.kill();
+    for dir in [home, bare] { let _ = std::fs::remove_dir_all(dir); }
 }
 
 /// An image built, or looked into, here: by this computer's `superci-host`, for the CI in use where it has joined that.

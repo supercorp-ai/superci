@@ -11615,6 +11615,10 @@ mod tests {
             "Spot CPUs in Ohio ↗<small>32 now</small>",
         ] { assert!(section.contains(said), "{said}\n\n{section}"); }
         assert!(!section.contains("<dt>Runner image</dt>"), "each region's line says where the image is: {section}");
+        // The Images page names the regions AWS's machines have GitHub's image in, and where that is the account's own copy.
+        assert_eq!(d.aws_image_regions(&PlaneView { aws: false, ..view.clone() }), vec![]);
+        d.aws_behind.insert("111111111111".into(), vec![("us-east-2".into(), "20261006080949".into(), "20261020070000".into(), false)]);
+        assert_eq!(d.aws_image_regions(&view), [("us-east-1".to_string(), false), ("us-east-2".into(), true)]);
         // Without a control plane beside it (setting one up), as before.
         assert!(d.aws_account_section().contains("<dt>Regions</dt><dd>N. Virginia, Ohio, Stockholm<small>"));
         // Frankfurt, which AWS answered with an error, is not offered; unless AWS answered for no region at all.
@@ -11763,9 +11767,9 @@ mod tests {
         assert!(shared.contains("Shared by another repository") && shared.contains("/images/forget") && !shared.contains("superci images build"), "{shared}");
         // Each Mac has it now: what was stopped for it runs again when asked. And a newer one that one Mac has not.
         let there = show("", "", &Ok(serde_json::json!({ "images": [{ "name": "api", "repo": "acme/app", "at": [{ "place": "modal", "whereabouts": "", "versions": 1 }] }], "macs": macs,
-            "wanted": [{ "version": "26.3", "page": "p", "have": [macs[0]], "lack": [], "stopped": [{}], "waiting": [] }, { "version": "26.1", "page": "p", "have": [macs[0]], "lack": [], "stopped": [], "waiting": [] }],
+            "wanted": [{ "version": "25.4", "page": "p", "have": [], "lack": [macs[1]], "stopped": [{}, {}], "waiting": [] }, { "version": "26.3", "page": "p", "have": [macs[0]], "lack": [], "stopped": [{}], "waiting": [] }, { "version": "26.1", "page": "p", "have": [macs[0]], "lack": [], "stopped": [], "waiting": [] }],
             "behind": [{ "version": "26.6", "name": "Mac mini", "on": ["Mac studio"], "stays": "26.3" }, { "version": "27.3", "name": "old", "on": [], "stays": null }] })), &[]);
-        assert!(there.contains("On Mac studio · 1 job stopped") && there.contains("Run it again") && !there.contains("Get it") && there.contains("<small>On Mac studio</small>"), "{there}");
+        assert!(there.contains("On Mac studio · 1 job stopped") && there.contains("Run it again") && !there.contains("Run 2 jobs") && there.matches("Get it").count() == 1 && there.contains("<small>On Mac studio</small>"), "{there}");
         assert!(there.contains("On Mac studio · not on Mac mini, so jobs that name no number stay on 26.3") && there.contains("On Mac studio, Mac mini · not on old<"), "{there}");
         let api = show("api", "acme/app", &Ok(serde_json::json!({ "images": [{ "name": "api", "repo": "acme/app", "at": [{ "place": "modal", "whereabouts": "", "versions": 1 }] }] })), &[]);
         assert!(api.contains("<strong>Modal</strong><small></small>"), "{api}");
