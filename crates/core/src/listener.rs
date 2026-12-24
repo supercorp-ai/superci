@@ -442,6 +442,10 @@ mod tests {
         assert_eq!((f.private, f.fork), (true, None));
         let pull = |head: Value| taken(json!({ "pull_request": { "number": 12, "head": { "repo": head } } })).facts().fork;
         assert_eq!((pull(json!({ "full_name": "Acme/App" })), pull(json!({ "full_name": "else/app" })), pull(Value::Null)), (None, Some(12), Some(12)));
+        // (A message that names no site is GitHub's own.)
+        let mut bare = taken(json!({}));
+        bare.job["contextData"]["github"] = context(&json!({ "repository": "acme/app" }));
+        assert_eq!(bare.facts().site, "https://github.com");
     }
 
     /// A runner's configuration as GitHub gives one: with the broker it is told its job by.
@@ -469,6 +473,8 @@ mod tests {
         let held = run(s.take(&http)).unwrap().unwrap();
         assert_eq!((held.token.as_str(), held.session.as_str(), held.request.runner_request_id.as_str(), &held.jit), ("runner-token", "s-1", "req-1", &jit));
         assert_eq!(http.asked.borrow().iter().map(|(u, _)| u.split('?').next().unwrap().rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>(), ["message", "acknowledge", "acquirejob"]);
+        // One that was offered and that GitHub then does not give: said.
+        assert!(run(s.take(&site(&[("/message", 200, offer.clone()), ("/acknowledge", 200, json!({})), ("/acquirejob", 409, json!("gone"))]))).unwrap_err().contains("409"));
         // Another machine goes on with it from what was written down.
         let written: Taken = serde_json::from_str(&serde_json::to_string(&Taken::GitHub(Box::new(held.clone()))).unwrap()).unwrap();
         let Taken::GitHub(back) = &written else { panic!() };
@@ -601,6 +607,7 @@ mod tests {
         assert_eq!(ask(false, 422, none).unwrap_err().why, "acme/images is not there, or is private, and this repository is public. Make acme/images public, or put the folder in this repository");
         let said = |m: &str| ask(true, 422, json!({ "errors": { "x": { "message": m } } })).unwrap_err().why;
         assert_eq!(said("Unable to resolve action `acme/images@v2`, unable to find version `v2`"), "GitHub did not give acme/images/ios@v2: Unable to resolve action `acme/images@v2`, unable to find version `v2`");
+        assert_eq!(said("the version v2 was not found."), "GitHub did not give acme/images/ios@v2: the version v2 was not found");
         assert_eq!(ask(true, 500, json!("down")).unwrap_err().why, "GitHub did not give acme/images/ios@v2: 500 \"down\"");
         // Not asked, or not answered.
         let Named::Shared(s) = named("acme/images/ios@v2").unwrap() else { unreachable!() };
@@ -646,7 +653,7 @@ mod tests {
         let sha = git.commit(&[".github", "images"], &[
             ("api", &[("Dockerfile", b"FROM tools\nCOPY a.txt /a\n"), ("a.txt", b"a")]), ("tools", &[("Dockerfile", b"# tools\nFROM acme/images/base@v2\nRUN tools\n")]),
             ("linked", &[("Dockerfile", b">../api/Dockerfile")]), ("odd", &[("Dockerfile", b"FROM \xff\xfe")]), ("wrong", &[("Dockerfile", b"FROM superci/ubuntu-26.04\nCMD x\n")]),
-            ("on-none", &[("Dockerfile", b"FROM nothing\n")]), ("empty", &[("readme.md", b"x")]),
+            ("on-none", &[("Dockerfile", b"FROM nothing\n")]), ("on-odd", &[("Dockerfile", b"FROM wrong\nRUN x\n")]), ("on-top", &[("Dockerfile", b"FROM acme/images@v2\n")]), ("empty", &[("readme.md", b"x")]),
         ]);
         let of = |sha: &str| { let mut t = taken(json!({})); t.job["contextData"]["github"] = context(&json!({ "repository": "acme/app", "sha": sha, "run_id": "7", "ref_type": "branch", "server_url": "https://github.com", "event": {} })); Taken::GitHub(Box::new(t)) };
         let t = of(&sha);
@@ -664,11 +671,30 @@ mod tests {
         assert!(said.contains("CMD") && at == Some((".github/images/wrong/Dockerfile".into(), 2)), "{said} {at:?}");
         let (said, at) = why("on-none");
         assert!(said.starts_with("There is no .github/images/nothing in this commit") && at == Some((".github/images/on-none/Dockerfile".into(), 1)), "{said} {at:?}");
-        // A commit that git has no more; one of its files gone while it was read.
+        // What it is made on has a wrong line: said there, not at the FROM that names it.
+        let (said, at) = why("on-odd");
+        assert!(said.contains("CMD") && at == Some((".github/images/wrong/Dockerfile".into(), 2)), "{said} {at:?}");
+        // Another repository's folder at its very top, which has no file.
+        assert_eq!(why("on-top").0, format!("There is no Dockerfile in acme/images ({})", &git.shared[..7]));
+        // A commit that git has no more; one of its files gone while it was read; a folder of it.
         assert!(run(recipe(&git, &of(&"c".repeat(40)), &named("api").unwrap())).unwrap_err().why.starts_with(".github/images/api cannot be read: "));
         let mut short = Gits { objects: git.objects.clone(), shared: git.shared.clone() };
         short.objects.retain(|_, (k, d)| *k != 3 || !d.starts_with(b"FROM tools"));
         assert!(run(recipe(&short, &t, &named("api").unwrap())).unwrap_err().why.contains("git's answer lacks"));
+        let mut deep = Gits::default();
+        let sha = deep.commit(&[".github", "images", "api"], &[("tools", &[("a.sh", b"a")])]);
+        deep.objects.retain(|_, (_, d)| !d.windows(4).any(|w| w == b"a.sh"));
+        assert!(run(recipe(&deep, &of(&sha), &named("api").unwrap())).unwrap_err().why.starts_with(".github/images/api cannot be read: "));
+    }
+
+    /// Who may not read what: said by whose folder it is and whose sign-in was tried.
+    #[test]
+    fn a_folder_nobody_opened_says_who_has_to() {
+        let not = site(&[]);
+        let why = |own: bool, user: &str, path: &str| run(part(&not, &Folder { whole: "x".into(), repo: Repo { url: "https://git.example/acme/images".into(), auth: Some((user.into(), "t".into())) }, commit: "c".repeat(40), path: path.into(), name: "acme/images".into(), own })).unwrap_err().why;
+        assert_eq!(why(true, gitlab_job::USER, ".gitlab/images/x"), ".gitlab/images/x cannot be read: whoever started this pipeline may not read the project's code");
+        assert!(why(true, "x-access-token", ".github/images/x").ends_with("Give the job `permissions: contents: read`"));
+        assert_eq!((why(false, "x-access-token", "x"), why(false, "x-access-token", "")), ("x in acme/images cannot be read: it cannot be read with this job's sign-in (404)".into(), "acme/images cannot be read: it cannot be read with this job's sign-in (404)".into()));
     }
 
     #[test]

@@ -126,10 +126,9 @@ fn instructions(file: &str) -> Result<(Vec<Said>, char), Wrong> {
     let mut escape = '\\';
     let mut lines = file.strip_prefix('\u{feff}').unwrap_or(file).split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)).enumerate().peekable();
     // (Its directives: comments of one form at its very top.)
-    while let Some((n, l)) = lines.peek().copied() {
-        let Some((key, value)) = l.trim().strip_prefix('#').and_then(|c| c.split_once('=')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim())) else { break };
-        if !["syntax", "escape", "check"].contains(&key.as_str()) { break }
-        if key == "escape" { escape = match value { "\\" => '\\', "`" => '`', _ => return Err(Wrong { at: n + 1, why: "escape is \\ or `".into() }) } }
+    let mark = |l: &'_ str| l.trim().strip_prefix('#').and_then(|c| c.split_once('=')).map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string())).filter(|(k, _)| ["syntax", "escape", "check"].contains(&k.as_str()));
+    while let Some((n, (key, value))) = lines.peek().and_then(|(n, l)| Some((*n, mark(l)?))) {
+        if key == "escape" { escape = match value.as_str() { "\\" => '\\', "`" => '`', _ => return Err(Wrong { at: n + 1, why: "escape is \\ or `".into() }) } }
         lines.next();
     }
     let comment = |l: &str| l.trim_start().starts_with('#');
@@ -281,10 +280,8 @@ fn base(rest: &str) -> Result<Base, String> {
         return Ok(Base::Ready(ready, day.map(String::from)))
     }
     // (Docker's own images: known by a tag, a registry's address, or a digest.)
-    let docker = || format!("{name} is a Docker image, and this one is a whole machine's. Make it on one of SuperCI's (FROM superci/ubuntu-26.04), or run the job in {name} with container:");
-    if name.contains(':') || (!name.contains('@') && name.contains('/')) { return Err(docker()) }
-    if let Some(ready) = job_image::ready(name) { return Err(format!("SuperCI's images are named with superci/ before them here: FROM superci/{}", ready.name)) }
-    match job_image::named(name)? { Named::Shared(s) => Ok(Base::Shared(s)), Named::Own(n) => Ok(Base::Folder(n)), Named::Ready(_) => Err(docker()) }
+    if name.contains(':') || (!name.contains('@') && name.contains('/')) { return Err(format!("{name} is a Docker image, and this one is a whole machine's. Make it on one of SuperCI's (FROM superci/ubuntu-26.04), or run the job in {name} with container:")) }
+    match job_image::named(name)? { Named::Shared(s) => Ok(Base::Shared(s)), Named::Own(n) => Ok(Base::Folder(n)), Named::Ready(r) => Err(format!("SuperCI's images are named with superci/ before them here: FROM superci/{}", r.name)) }
 }
 
 /// A word as it is meant: its quotes taken off and its `$NAME`s filled in, as Docker does (`$NAME`, `${NAME}`,
@@ -388,11 +385,13 @@ mod tests {
     #[test]
     fn long_lines_comments_and_texts_are_put_together_as_docker_does() {
         assert_eq!(does("RUN brew update && \\\n  # the linters\n\n  brew install \\  \n    swiftlint\n"), [run("brew update &&   brew install     swiftlint")]);
+        assert_eq!(does("RUN echo a\\\\\nRUN echo b"), [run("echo a\\\\"), run("echo b")], "nor do two at the very end");
         assert_eq!(does("RUN echo 'a\\\\'\nRUN echo b"), [run("echo 'a\\\\'"), run("echo b")], "two of the mark carry nothing on");
         assert_eq!(does("RUN <<EOF\nset -e\n# kept: it is the script's\nmake\nEOF\nRUN true"), [run("set -e\n# kept: it is the script's\nmake\n"), run("true")]);
         assert_eq!(does("RUN <<-EOF\n\tmake\n\tEOF"), [run("make\n")]);
         // (What is said of such a line while it runs: what it does.)
         let said = |line: &str| read(&format!("FROM superci/xcode-27\n{line}\n")).unwrap().lines[0].said.clone();
+        assert_eq!(said("RUN <<EOF cat -n\none\nEOF"), "RUN <<EOF cat -n", "what reads the text is said");
         assert_eq!([said("RUN <<EOF\n#!/bin/bash\nset -e\n\n# GitHub's tools\nbrew  install jq\nEOF"), said("RUN <<EOF\nbrew  install jq\nEOF"), said("RUN bash <<EOF\nmake\nEOF"), said("RUN <<EOF\nset -e\nEOF")], ["RUN # GitHub's tools …", "RUN brew install jq", "RUN bash <<EOF", "RUN"]);
         assert_eq!(does("RUN python3 - <<'PY' > /tmp/out\nprint($x)\nPY"), [run("python3 - <<'PY' > /tmp/out\nprint($x)\nPY")]);
         assert_eq!(does("RUN echo $((1<<2)) \"a <<EOF\" && [ -d /x ]"), [run("echo $((1<<2)) \"a <<EOF\" && [ -d /x ]")], "none of these begins a text");
@@ -412,7 +411,10 @@ mod tests {
         assert_eq!(does("COPY [\"my tools\", \"b\", \"/opt/\"]"), [Does::Copy { what: vec![What::Path("my tools".into()), What::Path("b".into())], to: "/opt/".into(), mode: None }]);
         assert_eq!(does("COPY <<EOF /etc/x\nhome $HOME\nEOF"), [Does::Copy { what: vec![What::Text { name: "EOF".into(), text: "home $HOME\n".into(), expand: true }], to: "/etc/x".into(), mode: None }]);
         assert_eq!(does("COPY --chmod=0755 a.sh /opt/"), [Does::Copy { what: vec![What::Path("a.sh".into())], to: "/opt/".into(), mode: Some(0o755) }]);
+        // A name is filled in where the image is made: in what is copied, where to, and in a folder to work in.
+        assert_eq!(does("COPY $KIND/a.txt $HOME/\nWORKDIR ${HOME}/app"), [Does::Copy { what: vec![What::Path("$KIND/a.txt".into())], to: "$HOME/".into(), mode: None }, Does::Workdir("${HOME}/app".into())]);
         let no = |line: &str| why(&format!("FROM superci/xcode-27\n{line}")).1;
+        assert_eq!(no("COPY [\"<<EOF\", \"/etc/x\"]\nhome\nEOF"), "COPY: a text it names is not there", "a list names files alone, as Docker's does");
         assert_eq!(no("COPY --from=mac Xcode_26.3.app /Applications/"), "COPY copies what is in a folder, so name the app where it goes: COPY --from=mac Xcode_26.3.app /Applications/Xcode_26.3.app");
         for (line, said) in [("COPY --from=mac Safari.app /Applications/Safari.app", "gives an Xcode by GitHub's name"), ("COPY --from=build /x /y", "only --from=mac is taken"), ("COPY --chown=root x /y", "a RUN with sudo changes that"), ("COPY --chmod=u+x x /y", "a mode is said in numbers"), ("COPY --chmod=70000 x /y", "a mode is said in numbers"), ("COPY --chmod=755 --from=mac Xcode_26.3.app /Applications/Xcode_26.3.app", "copied as it is"),
             ("COPY ../secrets /opt/", "is outside it"), ("COPY x", "needs what to copy and where to"), ("COPY a b /opt", "with a slash at its end")] { assert!(no(line).contains(said), "{line}: {}", no(line)) }
@@ -468,7 +470,7 @@ mod tests {
     fn each_part_of_a_line_that_is_wrong_is_said_whichever_it_is() {
         let no = |line: &str| why(&format!("FROM superci/xcode-27\n{line}")).1;
         for (line, said) in [
-            ("SHELL [\"pwsh\"]", "a RUN's text may begin with #!"), ("WORKDIR ${A", "a ${ with no }"), ("COPY a ${B", "a ${ with no }"), ("COPY ${A /b", "a ${ with no }"), ("ENV A=\"b", "a \" with no other"),
+            ("SHELL [\"pwsh\"]", "a RUN's text may begin with #!"), ("WORKDIR ${A", "a ${ with no }"), ("COPY a ${B", "a ${ with no }"), ("COPY a ${", "a ${ with no }"), ("COPY ${A /b", "a ${ with no }"), ("ENV A=\"b", "a \" with no other"),
             ("COPY <<A /etc/x\n${B\nA", "a ${ with no }"), ("ENV A-B=1", "is no name"), ("ENV _a=1 é=2", "is no name"), ("ENV A=${B?c}", "is not understood"), ("ENV A=${B:-${C}", "a ${ with no }"), ("ENV A=${B:-${-}}", "names nothing"),
             ("COPY --chmod=70000 x /y", "a mode is said in numbers"), ("COPY --from=mac --chmod=755 Xcode_26.3.app /Applications/Xcode_26.3.app", "takes no --chmod"), ("COPY --link x /y", "COPY --link is not taken here"), ("COPY --from=mac", "needs what to copy"),
             ("COPY", "needs what to copy"), ("COPY a\\..\\b /c", "is outside it"), ("COPY [\"/only\"]", "needs what to copy"),

@@ -124,9 +124,9 @@ pub async fn keep(store: &dyn Store, token: &str, machine: &Machine, body: &Valu
     let top = ask.prints.last().cloned().unwrap_or_default();
     let entry = match cache::begin(store, &access(&ask.ns), &top, VERSION, &machine.region, now).await {
         Ok((_, e)) => e,
-        Err(cache::Refused::Exists) => return Ok(Err("another machine keeps it already".into())),
-        Err(cache::Refused::NoWrite) => return Ok(Err("it may not be kept".into())),
         Err(cache::Refused::Bad(e)) => return Err(e),
+        // (A machine of an image may always write to its own set.)
+        Err(cache::Refused::Exists | cache::Refused::NoWrite) => return Ok(Err("another machine keeps it already".into())),
     };
     ask.pieces = pieces;
     if !store.swap_until(&at(token), Some(&was), crate::io::json(&ask), Some(machine.until + 86_400_000)).await? { return Ok(Err("it was said twice".into())) }

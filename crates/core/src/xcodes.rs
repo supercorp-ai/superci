@@ -73,7 +73,7 @@ fn could(h: &Host, version: &str) -> bool {
 
 /// Names in a sentence: three at most.
 fn names(all: &[String]) -> String {
-    match all { [] => String::new(), [one] => one.clone(), [a, b] => format!("{a} and {b}"), [a, b, c] => format!("{a}, {b} and {c}"), more => format!("{} Macs", more.len()) }
+    match all { [a, b] => format!("{a} and {b}"), [a, b, c] => format!("{a}, {b} and {c}"), all if all.len() > 3 => format!("{} Macs", all.len()), all => all.concat() }
 }
 
 /// Of the Macs that are on: that none has the Xcode a job asks for, though it is all they lack, in words.

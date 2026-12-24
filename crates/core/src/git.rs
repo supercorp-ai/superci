@@ -40,7 +40,7 @@ pub enum Kind { File, Program, Link, Folder }
 pub struct Entry { pub path: String, pub kind: Kind, pub id: String }
 
 /// The most one answer may hold, and all of a folder's files together (a larger one goes in with Git LFS).
-const MOST_BYTES: usize = 1 << 30;
+const MOST_BYTES: usize = if cfg!(test) { 1 << 20 } else { 1 << 30 };
 /// The most files an image's folder may have.
 const MOST_ENTRIES: usize = 20_000;
 
@@ -70,8 +70,7 @@ fn folder_hash(entries: Vec<(&str, &Entry)>) -> [u8; 20] {
         match path.split_once('/') {
             Some((folder, rest)) => inside.entry(folder).or_default().push((rest, e)),
             None => {
-                let mut id = [0; 20];
-                for (n, b) in id.iter_mut().enumerate() { *b = e.id.get(n * 2..n * 2 + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0) }
+                let id: [u8; 20] = std::array::from_fn(|n| e.id.get(n * 2..n * 2 + 2).and_then(|h| u8::from_str_radix(h, 16).ok()).unwrap_or(0));
                 all.insert(path.to_string(), (match e.kind { Kind::File => "100644", Kind::Program => "100755", Kind::Link => "120000", Kind::Folder => "40000" }, path, id));
             }
         }
@@ -217,9 +216,9 @@ fn entries(mut data: &[u8]) -> Read<Vec<Entry>> {
 fn unpack(pack: &[u8]) -> Read<HashMap<String, Object>> {
     use sha1::{Digest, Sha1};
     let broken = || other("git's pack is broken");
-    let word = |at: usize| pack.get(at..at + 4).map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]));
-    if pack.get(..4) != Some(b"PACK") || word(4) != Some(2) || pack.len() < 32 { return Err(broken()) }
-    let count = word(8).ok_or_else(broken)?;
+    let word = |at: usize| u32::from_be_bytes([pack[at], pack[at + 1], pack[at + 2], pack[at + 3]]);
+    if pack.len() < 32 || !pack.starts_with(b"PACK") || word(4) != 2 { return Err(broken()) }
+    let count = word(8);
     let (body, sum) = pack.split_at(pack.len() - 20);
     if Sha1::digest(body)[..] != *sum { return Err(broken()) }
     let (mut at, mut total) = (12, 0usize);
@@ -237,14 +236,15 @@ fn unpack(pack: &[u8]) -> Read<HashMap<String, Object>> {
         let from = match kind {
             6 => {
                 let mut b = next()?;
-                let mut back = (b & 127) as usize;
-                while b & 128 != 0 { b = next()?; back = back.checked_add(1).and_then(|n| n.checked_shl(7)).ok_or_else(broken)? | (b & 127) as usize }
-                Some(begins.checked_sub(back).ok_or_else(broken)?)
+                let mut back = (b & 127) as u64;
+                // (No further back than the pack begins.)
+                while b & 128 != 0 && back <= begins as u64 { b = next()?; back = (back + 1) << 7 | (b & 127) as u64 }
+                Some((begins as u64).checked_sub(back).ok_or_else(broken)? as usize)
             }
             7 => { let id = crate::crypto::hex(body.get(at..at + 20).ok_or_else(broken)?); at += 20; Some(*place_of.get(&id).ok_or_else(broken)?) }
             _ => None,
         };
-        let (data, used) = inflate(body.get(at..).ok_or_else(broken)?, size).ok_or_else(broken)?;
+        let (data, used) = inflate(&body[at..], size).ok_or_else(broken)?;
         at += used;
         let (what, data) = match (kind, from) {
             (1, _) => (What::Commit, data), (2, _) => (What::Tree, data), (3, _) => (What::Blob, data), (4, _) => (What::Tag, data),
@@ -288,7 +288,11 @@ fn changed(base: &[u8], how: &[u8]) -> Option<Vec<u8>> {
             for i in 0..4 { if op & 1 << i != 0 { start |= (how.next()? as usize) << (8 * i) } }
             for i in 0..3 { if op & 16 << i != 0 { len |= (how.next()? as usize) << (8 * i) } }
             out.extend_from_slice(base.get(start..start + if len == 0 { 0x10000 } else { len })?);
-        } else if op != 0 { for _ in 0..op { out.push(how.next()?) } } else { return None }
+        } else if op != 0 {
+            let whole = out.len() + op as usize;
+            out.extend(how.by_ref().take(op as usize));
+            if out.len() < whole { return None }
+        } else { return None }
         if out.len() > to { return None }
     }
     (out.len() == to).then_some(out)
@@ -300,8 +304,9 @@ pub struct Large { pub sha256: String, pub size: u64 }
 
 /// The large file these bytes stand for, if they do (`git lfs pointer`).
 pub fn large(data: &[u8]) -> Option<Large> {
-    let text = std::str::from_utf8(data.get(..data.len().min(1024))?).ok()?;
-    if data.len() > 1024 || !text.starts_with("version https://git-lfs.github.com/spec/v1\n") { return None }
+    if data.len() > 1024 { return None }
+    let text = std::str::from_utf8(data).ok()?;
+    if !text.starts_with("version https://git-lfs.github.com/spec/v1\n") { return None }
     let of = |k: &str| text.lines().find_map(|l| l.strip_prefix(k));
     let sha256 = of("oid sha256:").filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))?;
     Some(Large { sha256: sha256.into(), size: of("size ")?.parse().ok()? })
@@ -441,6 +446,7 @@ pub(crate) mod tests {
         let no = |objects: &[Vec<u8>]| unpack(&pack(objects)).err().unwrap().to_string();
         assert_eq!(no(&[packed(7, &raw, &how)]), "git's pack is broken");
         assert_eq!(no(&[first.clone(), packed(6, &[127], &how)]), "git's pack is broken");
+        assert_eq!(no(&[first.clone(), packed(6, &[1], &how)]), "git's pack is broken", "in the middle of another");
         for bad in [vec![1, 1, 1, b'x'], vec![0xeb, 0x02, 3, 0x93, 0x68, 0x01, 9], vec![0xeb, 0x02, 3, 0], vec![0xeb, 0x02, 3, 2, b'a', b'b'], vec![0xeb, 0x02, 1, 2, b'a', b'b'], vec![0xeb, 0x02, 3, 5, b'a'], vec![128; 9]] {
             assert_eq!(no(&[first.clone(), packed(7, &raw, &bad)]), "git's pack is broken", "{bad:?}");
         }
@@ -461,6 +467,11 @@ pub(crate) mod tests {
         assert_eq!((lie(vec![3 << 4 | 3]), lie(vec![3 << 4 | 5]), lie(vec![0xbf, 0xff, 0x7f])), ("git's pack is broken".into(), "git's pack is broken".into(), "git's pack is broken".into()));
         assert_eq!(lie(vec![0xbf, 0xff, 0xff, 0xff, 0xff, 0x7f]), "it is larger than 1 GB");
         assert_eq!(lie([vec![0xbf], vec![0xff; 8], vec![1]].concat()), "git's pack is broken");
+        // All of it together more than is taken: as it came, and once what changed is put together again.
+        let many = [&[0xc0, 0xcf, 0x24][..], &[0xc0, 0xcf, 0x24], &[0xf0, 0xc0, 0x27, 0x09]].concat();
+        let base = vec![b'x'; 600_000];
+        let raw: Vec<u8> = (0..40).step_by(2).map(|i| u8::from_str_radix(&id_of("blob", &base)[i..i + 2], 16).unwrap()).collect();
+        assert_eq!(broken(pack(&[packed(3, &[], &base), packed(7, &raw, &many)])), "it is larger than 1 GB");
         // One object more than there are.
         let mut more = good[..good.len() - 20].to_vec();
         more[11] = 3;
@@ -588,6 +599,7 @@ pub(crate) mod tests {
         assert_eq!(ask(is(200, "nonsense")).to_string(), "git's answer is not in its protocol");
         assert_eq!(ask(is(200, "00ffshort")).to_string(), "git's answer ends too soon");
         assert_eq!(ask(is(500, "")).to_string(), "its site answered 500");
+        assert_eq!(ask(is(200, vec![b'0'; MOST_BYTES + 1])).to_string(), "it is larger than 1 GB");
         assert_eq!(ask(is(404, "")).to_string(), "it cannot be read with this job's sign-in (404)");
         assert_eq!(Trouble::NoCommit.to_string(), "it has no such commit, tag or branch");
         assert_eq!(run(repo().files(&site(vec![]), &["a".repeat(40)])).unwrap_err().to_string(), "no more answers");
@@ -599,7 +611,7 @@ pub(crate) mod tests {
         let text = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{sum}\nsize 12345\n");
         let file = large(text.as_bytes()).unwrap();
         assert_eq!(file, Large { sha256: sum.into(), size: 12345 });
-        for not in ["", "hello", &text.replace("sha256:4d", "sha256:zz"), &text.replace("size 12345", "size x"), &text.replace("size 12345\n", ""), &format!("{text}{}", "x".repeat(1024))] { assert_eq!(large(not.as_bytes()), None, "{not}") }
+        for not in ["", "hello", &text.replace("sha256:4d", "sha256:zz"), &text.replace("sha256:4d", "sha256:4"), &text.replace("size 12345", "size x"), &text.replace("size 12345\n", ""), &format!("{text}{}", "x".repeat(1024))] { assert_eq!(large(not.as_bytes()), None, "{not}") }
         assert_eq!(large(b"\xff"), None);
         let http = site(vec![is(200, json!({ "objects": [{ "oid": sum, "size": 12345, "actions": { "download": { "href": "https://files.example/x", "header": { "X-Key": "k", "odd": 1 } } } }] }).to_string())]);
         let private = Repo { auth: Some(("u".into(), "t".into())), ..repo() };
