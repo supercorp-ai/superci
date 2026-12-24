@@ -54,6 +54,8 @@ struct There {
     /// What a cloud's machine sent to be kept: each image's layer by its fingerprint (its pieces: size and hash), and the
     /// bucket's objects. `down`: what is not answered now (a part of its address).
     layers: Vec<(String, Vec<Value>)>, bucket: std::collections::BTreeMap<String, Vec<u8>>, down: String,
+    /// What is not there any more (a part of its address), and how often a runner at work asked whether its job goes on.
+    gone: String, busy: usize,
     /// Where the repository's large files are.
     large: Value,
 }
@@ -261,6 +263,7 @@ fn says(method: &str, at: &str, body: &[u8], there: &Mutex<There>) -> (u16, Vec<
     // (Nothing for a runner at work, unless its job is cancelled: asked again after a moment, as GitHub answers.)
     if at.starts_with("/broker/message") && at.contains("status=Busy") {
         std::thread::sleep(Duration::from_millis(100));
+        { let mut t = there.lock().unwrap(); t.busy += 1; if t.down == "status=Busy" { return (500, b"down".to_vec()) } }
         if !Path::new(HOME).join("runner/cancel").exists() { return (202, vec![]) }
         return ok(json!({ "messageId": 2, "messageType": "JobCancellation", "body": json!({ "jobId": "job-1", "timeout": "00:00:30" }).to_string() }))
     }
@@ -274,6 +277,7 @@ fn says(method: &str, at: &str, body: &[u8], there: &Mutex<There>) -> (u16, Vec<
     let url = t.at.clone();
     let piece = |n: &Value| n.as_u64().unwrap_or(0) as usize;
     if !t.down.is_empty() && at.contains(&t.down) { return (500, b"down".to_vec()) }
+    if !t.gone.is_empty() && at.contains(&t.gone) { return (404, b"gone".to_vec()) }
     match at.split('?').next().unwrap_or_default() {
         "/token" => ok(json!({ "access_token": "runner-token", "expires_in": 3600 })),
         "/broker/session" => ok(json!({ "sessionId": "s-1" })),
@@ -523,12 +527,82 @@ fn a_machine_that_keeps_no_image_runs_its_lines_for_each_job_and_a_worker_that_b
     });
 }
 
+/// What a job's machine asks may be lost on the way, or its job be gone: asked again, or ended.
+#[test]
+fn a_question_lost_on_the_way_is_asked_again_and_a_job_that_is_gone_is_ended() {
+    alone("a_question_lost_on_the_way_is_asked_again_and_a_job_that_is_gone_is_ended", || {
+        let w = World::new(&[(".github/images/slow/Dockerfile", "FROM superci/ubuntu-26.04\nRUN sleep 50\n"), (".github/images/quick/Dockerfile", "FROM superci/ubuntu-26.04\nCOPY . /srv/quick/\nRUN printf '\\033[31mred\\033[0m\\n'\n"),
+            (".github/images/red/Dockerfile", "FROM superci/ubuntu-26.04\nRUN printf '\\033[1;31merror: no such package\\033[0m\\n'; exit 4\n"), (".github/images/quick/a.txt", "a")]);
+        let app = w.1.join("app");
+        std::os::unix::fs::symlink("a.txt", app.join(".github/images/quick/b.txt")).unwrap();
+        git(&app, &["add", "-A"]);
+        git(&app, &["-c", "user.name=A", "-c", "user.email=a@example.com", "commit", "-qm", "a link"]);
+        let sha = git(&app, &["rev-parse", "HEAD"]);
+        w.set(|t| t.sha = sha);
+        let disk = |is: Option<&str>| { let f = Path::new("/var/lib/superci/image.json"); match is { Some(text) => std::fs::write(f, text).unwrap(), None => { let _ = std::fs::remove_file(f); } } };
+        let begins = |image: &str, down: &str| { w.set(|t| (t.given, t.asked, t.busy, t.down, t.gone) = (false, vec![], 0, down.into(), String::new())); w.program(&["--container"]).env("SUPERCI_ORDER", w.order(image).to_string()).spawn().unwrap() };
+        let up = || w.set(|t| t.down.clear());
+
+        // The wait for its job, once; that it goes on, and whether it is cancelled.
+        let c = begins("quick", "/broker/message");
+        waits(|| !w.said("/broker/message").is_empty());
+        w.set(|t| t.down = "/run/renewjob".into());
+        let said = ended(c);
+        assert!(said.contains("asked again") && said.contains("GitHub was not told that the job goes on") && said.contains("Succeeded"), "{said}");
+        // (A link of the image's folder is one there.)
+        assert_eq!((std::fs::read_link("/srv/quick/b.txt").unwrap(), std::fs::read_to_string("/srv/quick/b.txt").unwrap()), ("a.txt".into(), "a".to_string()));
+        std::fs::write(w.1.join("runner/waits"), "elsewhere").unwrap();
+        let c = begins("quick", "status=Busy");
+        waits(|| w.1.join("runner/started").exists() && w.0.lock().unwrap().busy > 0);
+        up();
+        w.put("cancel");
+        let said = ended(c);
+        assert!(said.contains("completed with result: Canceled") && w.read("told.txt").trim() == "2", "{said}");
+        for f in ["cancel", "started", "waits", "job.json"] { std::fs::remove_file(w.1.join("runner").join(f)).unwrap() }
+        // GitHub that takes no runner in: no job is taken, and that is said.
+        let said = ended(begins("quick", "/broker/session"));
+        assert_eq!((w.said("/broker/session").len(), w.said("acquirejob").len(), said.contains("Listening for Jobs")), (4, 0, false), "{said}");
+
+        // A job GitHub has no more: its image is not made to the end.
+        disk(None);
+        let c = begins("slow", "");
+        w.set(|t| t.gone = "/run/renewjob".into());
+        let began = Instant::now();
+        let said = ended(c);
+        assert!(began.elapsed() < Duration::from_secs(20) && said.contains("GitHub has no such job any more") && said.contains("cancelled while slow was being made"), "{said}");
+
+        // Its control plane, which says nothing of this disk, nor of another container; or the job is cancelled meanwhile.
+        let other = json!({ "parts": [{ "name": "quick", "commit": "b", "fingerprint": "other", "from": "x", "lines": [] }] }).to_string();
+        let why = |c| { let said = ended(c); w.said("completejob").first().and_then(|c| c["annotations"][0]["message"].as_str().map(str::to_string)).unwrap_or(said) };
+        for down in ["/plane/image", "/plane/image-next"] {
+            disk(Some(&other));
+            let why = why(begins("quick", down));
+            assert!(why.starts_with("The image quick has no machine to be made on: "), "{down}: {why}");
+        }
+        disk(Some(&other));
+        let c = begins("quick", "");
+        waits(|| !w.said("/plane/image-next").is_empty());
+        w.put("cancel");
+        let said = ended(c);
+        assert!(said.contains("cancelled while quick was being made") && w.said("completejob")[0]["conclusion"] == "canceled", "{said}");
+        std::fs::remove_file(w.1.join("runner/cancel")).unwrap();
+        // The disk that is not kept, for want of an answer: the job is done all the same.
+        disk(None);
+        w.set(|t| t.kept.clear());
+        let said = ended(begins("quick", "/plane/image-snap"));
+        assert!(said.contains("quick is not kept for the next jobs: ") && said.contains("Succeeded"), "{said}");
+        // What a line said in colour is told without.
+        disk(None);
+        assert_eq!(why(begins("red", "")), "error: no such package (it ended with code 4)");
+    });
+}
+
 /// GitLab shows a job's log from its first moment: the making of its image is there, folded, and why the job ends before
 /// its steps, which GitLab is told in its own words.
 #[test]
 fn a_gitlab_job_has_the_making_of_its_image_in_its_log_and_why_it_ends_before_its_steps() {
     alone("a_gitlab_job_has_the_making_of_its_image_in_its_log_and_why_it_ends_before_its_steps", || {
-        let w = World::new(&[(".gitlab/images/bad/Dockerfile", "FROM superci/ubuntu-26.04\nRUN echo begins\nRUN echo 'no such package: left-pad' >&2; exit 4\n"), (".gitlab/images/slow/Dockerfile", &format!("FROM superci/ubuntu-26.04\nRUN touch {HOME}/runner/cancel; sleep 50\n"))]);
+        let w = World::new(&[(".gitlab/images/bad/Dockerfile", "FROM superci/ubuntu-26.04\nRUN echo begins\nRUN echo 'no such package: left-pad' >&2; exit 4\n"), (".gitlab/images/slow/Dockerfile", &format!("FROM superci/ubuntu-26.04\nRUN touch {HOME}/runner/cancel; sleep 50\n")), (".gitlab/images/long/Dockerfile", "FROM superci/ubuntu-26.04\nRUN sleep 50\n")]);
         let end = |order: Value| {
             let _ = std::fs::remove_file("/var/lib/superci/image.json");
             let said = w.container(&order);
@@ -561,6 +635,27 @@ fn a_gitlab_job_has_the_making_of_its_image_in_its_log_and_why_it_ends_before_it
         let began = Instant::now();
         let (why, _) = end(w.of_gitlab("slow", json!({})));
         assert!(why == "job_canceled" && began.elapsed() < Duration::from_secs(40), "{why}");
+        std::fs::remove_file(w.1.join("runner/cancel")).unwrap();
+        // Its log, which GitLab did not take at first, is there whole; and a job GitLab has no more is ended.
+        let order = w.of_gitlab("bad", json!({}));
+        let _ = std::fs::remove_file("/var/lib/superci/image.json");
+        w.set(|t| t.down = "/api/v4/jobs/request".into());
+        let c = w.program(&["--container"]).env("SUPERCI_ORDER", order.to_string()).spawn().unwrap();
+        waits(|| !w.said("/api/v4/jobs/request").is_empty());
+        w.set(|t| t.down = "/trace".into());
+        waits(|| w.said("/trace").len() > 1);
+        w.set(|t| t.down.clear());
+        let said = ended(c);
+        let log = w.0.lock().unwrap().log.clone();
+        let mut from = 0;
+        for part in ["The image bad", "RUN echo begins", "no such package: left-pad", "section_end:", "ERROR: "] { from += log[from..].find(part).unwrap_or_else(|| panic!("{part}: {log}\n{said}")) + part.len(); }
+        assert!(said.contains("asked again") && said.contains("the job's log at GitLab: "), "{said}");
+        let order = w.of_gitlab("long", json!({}));
+        w.set(|t| t.gone = "/api/v4/jobs/5".into());
+        let began = Instant::now();
+        let said = w.container(&order);
+        assert!(began.elapsed() < Duration::from_secs(40) && said.contains("cancelled while long was being made"), "{said}");
+        w.set(|t| t.gone.clear());
         // None for this runner any more, as where another one took it.
         let order = w.of_gitlab("bad", json!({}));
         w.set(|t| t.given = true);
