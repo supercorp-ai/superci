@@ -34,6 +34,10 @@ const DAYTONA: &[(&str, u32, u32, u32)] = &[("", 2, 4, 8), ("", 4, 8, 10)];
 /// What is put on Ubuntu 24.04 where a provider makes the machine's image for us: what the runner's start needs, Docker,
 /// and what jobs expect to find.
 const PACKAGES: &str = "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl sudo git jq xz-utils zstd zip unzip wget build-essential pkg-config iptables docker.io docker-buildx docker-compose-v2";
+/// GitHub's runner put in that image too, in its user's home, with what it needs and its version beside it (root's file,
+/// which no job changes): a machine whose image has the newest starts it at once, where fetching it and installing what
+/// it needs took some 20 seconds of each job's start (E2B, 2026-12-24).
+const RUNNER: &str = r#"useradd -m -s /bin/bash runner && v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p') && arch=$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64) && curl -fsSL -o /tmp/runner.tgz "https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-$arch-$v.tar.gz" && tar -xzf /tmp/runner.tgz -C /home/runner && rm /tmp/runner.tgz && /home/runner/bin/installdependencies.sh && chown -R runner:runner /home/runner && echo "$v" > /opt/superci-runner"#;
 /// Freestyle's own Ubuntu 24.04 machines, least first: their size is the snapshot's.
 const FREESTYLE: &[(&str, u32, u32, u32)] = &[("freestyle/ubuntu-sm", 2, 4, 16), ("freestyle/ubuntu", 4, 8, 32), ("freestyle/ubuntu-lg", 8, 16, 64), ("freestyle/ubuntu-xl", 16, 32, 128), ("freestyle/ubuntu-2xl", 32, 64, 128)];
 
@@ -56,7 +60,7 @@ fn least(of: &[(&'static str, u32, u32, u32)], a: &Ask) -> Result<(&'static str,
         .ok_or_else(|| format!("no machine of {} CPU, {} GB memory and {} GB disk", a.cpu, a.ram_gb, a.disk_gb))
 }
 
-/// What a machine runs for a job: GitHub's runner fetched (its newest release) and started with the job's
+/// What a machine runs for a job: GitHub's runner (its newest release: fetched, unless its image has it) started with the job's
 /// configuration, as a user with sudo. It is written to a file only its user reads, which it deletes as it starts.
 /// A failing runner says why and fails its job before any step; a queue with rules' asks first whether the job it was
 /// given may run there (as on every other machine: see `aws::check_hook`). GitLab's jobs run in none.
@@ -90,10 +94,13 @@ id runner >/dev/null 2>&1 || $sudo useradd -m -s /bin/bash runner
 echo 'runner ALL=(ALL) NOPASSWD:ALL' | $sudo tee /etc/sudoers.d/superci-runner >/dev/null
 {first}! getent group docker >/dev/null || $sudo usermod -aG docker runner
 v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p')
+has=$(cat /opt/superci-runner 2>/dev/null || :)
+[ -n "$has" ] && [ "$has" = "${{v:-$has}}" ] || {{
 arch=$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64)
 curl -fsSL "https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-$arch-$v.tar.gz" | $sudo tar -xz -C /home/runner
 $sudo chown -R runner:runner /home/runner
-$sudo /home/runner/bin/installdependencies.sh >/dev/null 2>&1
+[ -n "$has" ] || $sudo /home/runner/bin/installdependencies.sh >/dev/null 2>&1
+}}
 {write}echo {info} | base64 -d | sudo -n -u runner bash || :
 on=
 read -r quota period 2>/dev/null </sys/fs/cgroup/cpu.max || quota=max
@@ -236,7 +243,7 @@ impl Sandboxes {
             // (Its image is made as the machine starts, and kept a day there: about 25 s for the first job, a second or two
             // for the next. Never stopped for being idle, as a job is quiet to Daytona; deleted when stopped, and by its
             // time.)
-            Sandboxes::Daytona => (self.at(key, None), json!({ "name": a.name, "buildInfo": { "dockerfileContent": format!("FROM ubuntu:24.04\nRUN {PACKAGES} && rm -rf /var/lib/apt/lists/*\n") }, "cpu": size.cpu, "memory": size.ram_gb, "disk": size.disk_gb,
+            Sandboxes::Daytona => (self.at(key, None), json!({ "name": a.name, "buildInfo": { "dockerfileContent": format!("FROM ubuntu:24.04\nRUN {PACKAGES} && {RUNNER} && rm -rf /var/lib/apt/lists/*\n") }, "cpu": size.cpu, "memory": size.ram_gb, "disk": size.disk_gb,
                 "labels": { "superci": a.name }, "autoStopInterval": 0, "autoDeleteInterval": 0, "ttlMinutes": a.minutes })),
             Sandboxes::E2b => ("https://api.e2b.app/v2/sandboxes".into(), json!({ "templateID": of, "timeout": seconds, "metadata": { "superci": a.name } })),
             // (A machine there reaches nothing it is not allowed to: here the internet, as a job's elsewhere.)
@@ -412,7 +419,7 @@ pub async fn e2b_templates(http: &dyn Http, key: &str) -> Result<Vec<(String, St
     for (name, cpu, ram_gb, _) in E2B {
         let v = e2b.ask(http, "POST", "https://api.e2b.app/v3/templates", key, Some(json!({ "name": name, "cpuCount": cpu, "memoryMB": ram_gb * 1024 }))).await?;
         let (template, build) = (id_of(&v["templateID"])?, id_of(&v["buildID"])?);
-        let r = e2b.request("POST", &format!("https://api.e2b.app/v2/templates/{template}/builds/{build}"), key, Some(json!({ "fromImage": "ubuntu:24.04", "steps": [{ "type": "RUN", "args": [PACKAGES, "root"] }] })));
+        let r = e2b.request("POST", &format!("https://api.e2b.app/v2/templates/{template}/builds/{build}"), key, Some(json!({ "fromImage": "ubuntu:24.04", "steps": [{ "type": "RUN", "args": [format!("{PACKAGES} && {RUNNER}"), "root"] }] })));
         e2b.call(http, r, key).await?;
         made.push((template, build));
     }
@@ -524,12 +531,49 @@ mod tests {
         assert!(sent.contains("ZWNobyBoZWxsbw==") && sent.contains("setsid nohup"));
     }
 
+    /// A machine fetches GitHub's runner only when its image has none, or an older one than GitHub's newest (then without
+    /// installing what it needs again); GitHub not saying which is newest, the image's is used.
+    #[test]
+    #[cfg(unix)]
+    fn a_machine_whose_image_has_the_newest_runner_fetches_none() {
+        let size = Size { cpu: 2, ram_gb: 4, disk_gb: 8, gpu: None };
+        let script = start_script(Sandboxes::E2b, &Work::GitHub { jit: "j".into(), check: None }, size).unwrap();
+        let part = &script[script.find("v=$(curl").unwrap()..script.find("echo cm9vd").unwrap()];
+        let did = |newest: &str, has: Option<&str>| {
+            let dir = std::env::temp_dir().join(format!("superci-runner-ready-{}-{newest}-{}", std::process::id(), has.unwrap_or("none")));
+            std::fs::create_dir_all(&dir).unwrap();
+            let at = dir.join("superci-runner");
+            if let Some(v) = has { std::fs::write(&at, format!("{v}\n")).unwrap() }
+            // (What it calls, saying so in place of doing it.)
+            let log = dir.join("log");
+            std::fs::write(&log, "").unwrap();
+            let calls = format!(r#"set -e; log={}; sudo=said; said() {{ case "$1" in *installdependencies.sh) echo installs >>"$log" ;; *) echo "$1" >>"$log" ;; esac; cat >/dev/null; }}
+curl() {{ case "$1" in -fsSI) [ -z "{newest}" ] || printf 'Location: https://github.com/actions/runner/releases/tag/v{newest}\r\n' ;; *) echo "fetch ${{2##*/}}" >>"$log" ;; esac; }}
+"#, quoted(log.to_str().unwrap()));
+            let ran = std::process::Command::new("bash").args(["-c", &format!("{calls}{}", part.replace("/opt/superci-runner", at.to_str().unwrap()))]).stdin(std::process::Stdio::null()).output().unwrap();
+            let said = std::fs::read_to_string(&log).unwrap();
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert!(ran.status.success(), "{said}{}", String::from_utf8_lossy(&ran.stderr));
+            // (Fetched and unpacked side by side: in either order.)
+            let mut did: Vec<String> = said.lines().map(|l| l.replace("-arm64-", "-x64-")).collect();
+            did.sort();
+            did
+        };
+        assert_eq!(did("2.340.0", Some("2.340.0")), Vec::<String>::new());
+        assert_eq!(did("", Some("2.340.0")), Vec::<String>::new());
+        assert_eq!(did("2.341.0", Some("2.340.0")), ["chown", "fetch actions-runner-linux-x64-2.341.0.tar.gz", "tar"]);
+        assert_eq!(did("2.341.0", None), ["chown", "fetch actions-runner-linux-x64-2.341.0.tar.gz", "installs", "tar"]);
+        // Both images are made with it, its version kept where the start looks for it.
+        assert!(RUNNER.ends_with(r#"echo "$v" > /opt/superci-runner"#) && script.contains("cat /opt/superci-runner "));
+        assert!(std::process::Command::new("bash").args(["-n", "-c", RUNNER]).status().unwrap().success());
+    }
+
     #[test]
     fn daytona_starts_the_least_ubuntu_that_fits_once_it_runs() {
         let p = provider(vec![ok(json!({ "id": "sb-1", "state": "pending_build", "toolboxProxyUrl": "https://proxy.eu.daytona.io/toolbox/" })), ok(json!({ "id": "sb-1", "state": "started", "toolboxProxyUrl": "https://proxy.eu.daytona.io/toolbox/" })), ok(json!({ "exitCode": 0, "result": "" }))]);
         assert_eq!(start(Sandboxes::Daytona, &p, &ask()).unwrap(), "sb-1");
         assert_eq!(p.asked(), ["POST https://app.daytona.io/api/sandbox", "GET https://app.daytona.io/api/sandbox/sb-1", "POST https://proxy.eu.daytona.io/toolbox/sb-1/process/execute"]);
-        let ubuntu = format!("FROM ubuntu:24.04\nRUN {PACKAGES} && rm -rf /var/lib/apt/lists/*\n");
+        let ubuntu = format!("FROM ubuntu:24.04\nRUN {PACKAGES} && {RUNNER} && rm -rf /var/lib/apt/lists/*\n");
         assert_eq!(p.body(0), json!({ "name": "superci-abc-1", "buildInfo": { "dockerfileContent": ubuntu }, "cpu": 2, "memory": 4, "disk": 8, "labels": { "superci": "superci-abc-1" }, "autoStopInterval": 0, "autoDeleteInterval": 0, "ttlMinutes": 70 }));
         assert_eq!((p.header(0, "authorization").as_deref(), p.body(2)["timeout"].as_u64()), (Some("Bearer k-secret"), Some(60)));
         assert!(p.body(2)["command"].as_str().unwrap().starts_with("bash -c '"));
