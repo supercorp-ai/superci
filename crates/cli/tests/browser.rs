@@ -12090,16 +12090,19 @@ mod github_in_browser {
     }
 
     #[test]
-    fn a_job_cancelled_before_its_runner_took_it_ends_its_machine() {
+    fn a_job_cancelled_before_its_runner_took_it_keeps_its_machine_a_moment_then_ends_it() {
         let served = serve(|_| {});
         served.connect_github();
         let (id, queued) = served.github.queue("test", "superci", served.now_ms());
         served.webhook(queued);
         assert_eq!(served.webhook(served.github.cancel(id, served.now_ms())), 202);
-        let job = served.store.under(&format!("job:{id}"))[0].1.clone();
-        assert!(["cancelled", "done"].contains(&job["state"].as_str().unwrap()) && job["ended_ms"].is_u64(), "{job}");
-        // Its runner is taken back from GitHub.
-        assert!(served.github.asked.lock().unwrap().iter().any(|a| a.starts_with("DELETE https://api.github.com/orgs/acme/actions/runners/")), "{:?}", served.github.asked.lock().unwrap());
+        let job = || served.store.under(&format!("job:{id}"))[0].1.clone();
+        let taken_back = || served.github.asked.lock().unwrap().iter().any(|a| a.starts_with("DELETE https://api.github.com/orgs/acme/actions/runners/"));
+        assert!(job()["state"] == "orphan" && !taken_back(), "{}", job());
+        // No other job took it: its runner is taken back from GitHub, and its machine ended.
+        served.later(21_000);
+        served.upkeep();
+        assert!(job()["state"] == "cancelled" && job()["ended_ms"].is_u64() && taken_back(), "{} {:?}", job(), served.github.asked.lock().unwrap());
         super::seen_in_browser(&served);
     }
 
@@ -12838,8 +12841,10 @@ mod github_in_browser {
         assert_eq!(served.webhook(queued), 202);
         let asked = || served.github.asked.lock().unwrap().clone();
         assert!(asked().iter().any(|a| a == "POST https://api.github.com/repos/acme/app/actions/runners/generate-jitconfig"), "{:?}", asked());
-        // Cancelled before its runner took it: its runner taken back from the repository.
+        // Cancelled before its runner took it: its runner taken back from the repository, a moment later.
         assert_eq!(served.webhook(served.github.cancel(id, served.now_ms())), 202);
+        served.later(21_000);
+        served.upkeep();
         assert!(asked().iter().any(|a| a.starts_with("DELETE https://api.github.com/repos/acme/app/actions/runners/")), "{:?}", asked());
         // One whose runner GitHub never said took it, minutes on: its runner asked of the repository at the sweep.
         let (quiet, queued) = served.github.queue("quiet", "superci", served.now_ms());

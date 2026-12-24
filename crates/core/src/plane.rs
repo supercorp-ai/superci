@@ -8269,6 +8269,10 @@ impl<'a> ControlPlane<'a> {
                 active += 1;
                 continue;
             }
+            // (As it stands now, not as it was listed a moment ago: this very sweep may have found that it took a job.)
+            if j.state == "orphan" && j.idle_since.is_some() {
+                match get_json::<Job>(self.store, &key).await? { Some(fresh) if fresh.state == "orphan" => j = fresh, _ => { active += 1; continue } }
+            }
             let stale = j.state == "orphan" || (!j.seen_in_progress && age > 10 * 60_000) || past;
             if !stale { active += 1; continue; }
             // (One not past its time has its runner taken back first, as above: refused, it has just been given a job.)
