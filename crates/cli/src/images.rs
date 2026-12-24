@@ -26,9 +26,14 @@ pub fn lines(images: &[Value], now: u64) -> Vec<String> {
     images.iter().map(|i| {
         let [name, repo, places] = of(i);
         let making = i["at"].as_array().into_iter().flatten().find(|a| a["making"].is_object());
-        let state = match making { Some(m) => format!("being made on {}, line {} of {}", whereabouts(m), m["making"]["line"], m["making"]["of"]), None => match i["used_ms"].as_u64() { Some(ms) => format!("used {}", crate::commands::ago(now, ms)), None => String::new() } };
+        let state = match making { Some(m) => format!("being made on {}{}", whereabouts(m), line(&m["making"], ", ")), None => match i["used_ms"].as_u64() { Some(ms) => format!("used {}", crate::commands::ago(now, ms)), None => String::new() } };
         format!("{name:<a$}  {repo:<b$}  {places:<c$}  {:>8}  {state}", size(i["bytes"].as_u64().unwrap_or(0))).trim_end().to_string()
     }).collect()
+}
+
+/// Which of its file's lines an image being made is at; nothing before the first.
+pub fn line(making: &Value, before: &str) -> String {
+    match making["of"].as_u64() { Some(of) if of > 0 => format!("{before}line {} of {of}", making["line"]), _ => String::new() }
 }
 
 /// One image, whole: a line for each place it is kept.
@@ -36,7 +41,7 @@ pub fn whole(i: &Value, now: u64) -> Vec<String> {
     let mut said = vec![format!("{}{}", i["name"].as_str().unwrap_or_default(), match whose(i) { w if w.is_empty() => w, w => format!("  ({w})") })];
     for a in i["at"].as_array().into_iter().flatten() {
         let mut facts = vec![];
-        if let Some(m) = a["making"].as_object() { facts.push(format!("being made now, line {} of {}: {}", m["line"], m["of"], m["said"].as_str().unwrap_or_default())) }
+        if let Some(m) = a["making"].as_object() { facts.push(format!("being made now{}: {}", line(&a["making"], ", "), m["said"].as_str().unwrap_or_default()).trim_end_matches(": ").to_string()) }
         if let Some(n) = a["versions"].as_u64().filter(|n| *n > 0) {
             // (Not every cloud says how large it is.)
             if n > 1 { facts.push(format!("{n} versions")) }
@@ -174,6 +179,12 @@ mod tests {
         assert_eq!(one[4..], ["  Installed by its file: jq 1.8.1-2 (apt), eslint 10.2.0 (npm)", "  Not the same everywhere: eslint is 10.1.0 on Modal, 10.2.0 on Mac studio and AWS us-east-1",
             "  Name a version in the file, or have it made again everywhere: `superci images update api`"]);
         assert!(whole(&all[1], 1_060_000)[1].ends_with("being made now, line 2 of 3: RUN brew install swiftlint"));
+        // (Before its first line: no number, and what it is made on where that is being fetched.)
+        let begun = json!({ "name": "ios", "repo": "acme/app", "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "making": { "line": 0, "of": 0, "said": "" } }] });
+        assert!(whole(&begun, 1_060_000)[1].ends_with("being made now") && lines(&[begun], 1_060_000)[0].ends_with("being made on Mac studio"));
+        let said = |i: serde_json::Value| crate::commands::image_said(&json!({ "running": true, "image": i })).unwrap();
+        assert_eq!(said(json!({ "image": "macos-26", "line": 0, "of": 0, "said": "Downloading macOS from Apple: 16% of 19 GB." })), "Its image macos-26 is being made. Downloading macOS from Apple: 16% of 19 GB.");
+        assert_eq!((said(json!({ "image": "ios", "line": 2, "of": 3, "said": "RUN make" })), said(json!({ "image": "ios" }))), ("Its image ios is being made: line 2 of 3, RUN make".into(), "Its image ios is being made".into()));
     }
 
     #[test]

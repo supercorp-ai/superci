@@ -403,7 +403,9 @@ pub fn image_said(got: &Value) -> Option<String> {
     let i = &got["image"];
     let name = i["image"].as_str()?;
     if i["over"] == true || got["running"] != true { return None }
-    let line = i["line"].as_u64().filter(|l| *l > 0).map(|l| format!(": line {l} of {}, {}", i["of"], i["said"].as_str().unwrap_or_default())).unwrap_or_default();
+    // (Before its first line there is what it is made on: "Downloading macOS from Apple: 16% of 19 GB.")
+    let said = i["said"].as_str().unwrap_or_default();
+    let line = match i["line"].as_u64() { Some(l) if l > 0 => format!(": line {l} of {}, {said}", i["of"]), _ if !said.is_empty() => format!(". {said}"), _ => String::new() };
     Some(format!("Its image {name} is being made{line}"))
 }
 

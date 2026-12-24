@@ -82,6 +82,7 @@ final class XcodesTests: XCTestCase {
         let j = { (own: String) in try JSONDecoder().decode(Job.self, from: Data(#"{"name":"r","os":"macos","cpu":4,"memory_mb":8192,"own_image":\#(own)}"#.utf8)).making }
         XCTAssertEqual(try j(#"{"title":"ios","state":"making","image":"ios","progress":{"image":"xcode-27","line":2,"of":5,"said":"RUN x"}}"#), "Making xcode-27 · line 2 of 5")
         XCTAssertEqual(try j(#"{"title":"ios","state":"making","image":"ios","progress":{"image":"","line":0,"of":0,"said":""}}"#), "Making ios")
+        XCTAssertEqual(try j(#"{"title":"ios","state":"making","image":"ios","progress":{"image":"macos-26","line":0,"of":0,"said":"Downloading macOS from Apple: 16% of 19 GB."}}"#), "Making macos-26 · Downloading macOS from Apple: 16% of 19 GB")
         XCTAssertEqual([try j(#"{"title":"ios","state":"running","image":"ios"}"#), try j("null")], [nil, nil])
     }
 

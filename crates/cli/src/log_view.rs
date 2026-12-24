@@ -74,7 +74,7 @@ fn image(job: &Value, got: &Value, log: &str, going: bool) -> Vec<Step> {
     let at = |l: &str| l.get(..19).and_then(|t| seconds(&format!("{t}Z")));
     let ms = match (log.lines().find_map(at), log.lines().rev().find_map(at)) { (Some(a), Some(b)) if state != "running" => Some(b.saturating_sub(a) * 1000), _ => None };
     // (Which of its file's lines it is on, while it is made.)
-    let on = match (i["line"].as_u64(), i["of"].as_u64()) { (Some(l), Some(of)) if state == "running" => format!(", line {l} of {of}"), _ => String::new() };
+    let on = match (crate::images::line(i, ", "), i["said"].as_str()) { _ if state != "running" => String::new(), (l, Some(said)) if l.is_empty() && !said.is_empty() => format!(": {said}"), (l, _) => l };
     vec![Step { name: format!("Image {}{on}", i["image"].as_str().unwrap_or_default()), state: state.into(), ms, lines: log.lines().map(line).collect() }]
 }
 

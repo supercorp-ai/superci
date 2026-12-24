@@ -77,14 +77,16 @@ struct Job: Decodable {
     var making: String? {
         guard let i = own_image, i.state == "making" else { return nil }
         let name = i.progress?.image.flatMap { $0.isEmpty ? nil : $0 } ?? i.image ?? "its image"
-        guard let p = i.progress, let of = p.of, of > 0, let line = p.line else { return "Making \(name)" }
-        return "Making \(name) · line \(line) of \(of)"
+        if let p = i.progress, let of = p.of, of > 0, let line = p.line { return "Making \(name) · line \(line) of \(of)" }
+        // (Before its first line: what it is made on, as macOS downloaded from Apple.)
+        guard let said = i.progress?.said, !said.isEmpty else { return "Making \(name)" }
+        return "Making \(name) · \(said.hasSuffix(".") ? String(said.dropLast()) : said)"
     }
 }
 
 /// How a job's image stands here: the image its label names, and the one being made for it (itself, or one it is on).
 struct OwnImage: Decodable {
-    struct Making: Decodable { let image: String?; let line: Int?; let of: Int? }
+    struct Making: Decodable { let image: String?; let line: Int?; let of: Int?; var said: String? = nil }
     let state: String
     let image: String?
     let progress: Making?

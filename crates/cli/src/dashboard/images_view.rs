@@ -27,7 +27,7 @@ fn line(link: &str, name: &str, whose: &str, at: &str, computer: bool, size: &st
 fn row(i: &serde_json::Value, now: u64) -> String {
     let at = places(i).map(place).collect::<Vec<_>>().join(", ");
     let end = match places(i).find(|a| a["making"].is_object()) {
-        Some(a) => pill("accent", &format!("Being made · line {} of {}", a["making"]["line"], a["making"]["of"])),
+        Some(a) => pill("accent", &format!("Being made{}", crate::images::line(&a["making"], " · "))),
         None => i["used_ms"].as_u64().map(|t| format!(r#"<span class="faint">{}</span>"#, ago_words(now.saturating_sub(t)))).unwrap_or_default(),
     };
     line(&link(i), text(i, "name"), if i["ours"] == true { "SuperCI" } else { text(i, "repo") }, &at, places(i).any(|a| a["host"].is_string()), &i["bytes"].as_u64().filter(|b| *b > 0).map(size_words).unwrap_or_default(), &end)
@@ -109,7 +109,7 @@ fn one(i: Option<&serde_json::Value>, name: &str, got: &serde_json::Value, now: 
         return format!(r#"{crumb}<div class="bar"><h1 class="page-title">{}</h1></div><div class="cards"><section class="card">{}</section></div>{file}"#, esc(name), empty_state(&icon("Package", false), "Nothing of it is kept now", "The next job that names it makes it.", ""))
     };
     let rows = places(i).map(|a| {
-        let making = a["making"].is_object().then(|| format!(r#"{}<small class="im-said">{}</small>"#, pill("accent", &format!("Being made · line {} of {}", a["making"]["line"], a["making"]["of"])), esc(text(&a["making"], "said")))).unwrap_or_default();
+        let making = a["making"].is_object().then(|| format!(r#"{}<small class="im-said">{}</small>"#, pill("accent", &format!("Being made{}", crate::images::line(&a["making"], " · "))), esc(text(&a["making"], "said")))).unwrap_or_default();
         let n = a["versions"].as_u64().unwrap_or(0);
         let mut facts = vec![];
         if n > 1 { facts.push(format!("{n} versions")) }

@@ -89,7 +89,9 @@ impl Job {
         let i = self.own_image.as_ref().filter(|i| i.state == "making")?;
         let p = i.progress.clone().unwrap_or_default();
         let name = p.image.filter(|n| !n.is_empty()).or_else(|| i.image.clone()).unwrap_or_else(|| "its image".into());
-        Some(match (p.line, p.of) { (Some(line), Some(of)) if of > 0 => format!("Making {name} · line {line} of {of}"), _ => format!("Making {name}") })
+        // (Before its first line: what it is made on, as macOS downloaded from Apple.)
+        let said = p.said.as_deref().unwrap_or_default().trim_end_matches('.');
+        Some(match (p.line, p.of) { (Some(line), Some(of)) if of > 0 => format!("Making {name} · line {line} of {of}"), _ if !said.is_empty() => format!("Making {name} · {said}"), _ => format!("Making {name}") })
     }
 }
 
@@ -98,7 +100,7 @@ impl Job {
 pub struct OwnImage { pub state: String, #[serde(default)] pub image: Option<String>, #[serde(default)] pub progress: Option<Line> }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
-pub struct Line { #[serde(default)] pub image: Option<String>, #[serde(default)] pub line: Option<u32>, #[serde(default)] pub of: Option<u32> }
+pub struct Line { #[serde(default)] pub image: Option<String>, #[serde(default)] pub line: Option<u32>, #[serde(default)] pub of: Option<u32>, #[serde(default)] pub said: Option<String> }
 
 /// An image being made, made, or not made (why).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
