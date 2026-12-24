@@ -1974,7 +1974,8 @@ fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_on
     let failed = |tries: u64| ("waiting".to_string(), "waiting: starting its machine failed, trying again (Freestyle: 502 no host for it)".to_string(), tries);
     assert_eq!((state(6), soon(), later()), (failed(1), before + 1, then));
     sweep_after(2_000);
-    assert_eq!((state(6), soon(), later()), (failed(2), before + 1, then + 1));
+    // (The second twenty is the sweep's own, as a job waits.)
+    assert_eq!((state(6), soon(), later()), (failed(2), before + 1, then + 2));
 }
 
 /// Daytona's, E2B's and Freestyle's machines: made with the provider's key, which goes nowhere else (no answer of the
