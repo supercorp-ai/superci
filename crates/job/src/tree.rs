@@ -86,7 +86,8 @@ fn read(at: &str, tree: &Tree) -> Result<Files, String> {
 
 /// An archive's files of the images' folders, over what is there of the archives before it.
 fn lay(from: impl Read, files: &mut BTreeMap<String, (Kind, String)>, data: &mut BTreeMap<String, Vec<u8>>) -> std::io::Result<()> {
-    let mut all = tar::Archive::new(flate2::read::MultiGzDecoder::new(from));
+    // (One gzip, and what comes after it is nothing: macOS's `tar` fills its last block of 10 KB up with zeros.)
+    let mut all = tar::Archive::new(flate2::read::GzDecoder::new(from));
     // (What is gone since the one before is an archive of its own after the files'.)
     all.set_ignore_zeros(true);
     let (mut gone, mut held) = (String::new(), 0);
@@ -147,6 +148,8 @@ mod tests {
         all.into_inner().unwrap()
     }
     fn packed(what: &[u8]) -> Vec<u8> { let mut z = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast()); z.write_all(what).unwrap(); z.finish().unwrap() }
+    /// The same as macOS's `tar` gives it on its standard output: whole blocks of 10 KB, the last filled up with zeros.
+    fn from_a_mac(what: &[u8]) -> Vec<u8> { let mut z = packed(what); z.resize(z.len().next_multiple_of(10_240), 0); z }
 
     /// A job of a run from a computer, whose service has these parts of its tree; `first`: what it answers at first.
     fn job(parts: Vec<Vec<u8>>, layered: bool, first: u16) -> (Held, String, Tree) {
@@ -170,7 +173,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let base = [("src/main.rs", Text("fn main() {}", false)), (".github/images/tools/Dockerfile", Text("FROM superci/ubuntu-26.04\nRUN true\n", false)), (".github/images/api/Dockerfile", Text("FROM tools\nCOPY setup.sh a /x/\n", false)),
             (".github/images/api/setup.sh", Text("#!/bin/sh\n", true)), (".github/images/api/a", Text("1", false)), (".github/images/api/b", Same(".github/images/api/a")), (".github/images/api/link", Link("setup.sh"))];
-        let whole = packed(&archive(&base));
+        let whole = from_a_mac(&archive(&base));
         let ids = |r: &listener::Recipe| r.parts[1].entries.iter().map(|e| (e.path.clone(), e.kind)).collect::<Vec<_>>();
         // In pieces of one archive, still on its way at first; its files put where an image is made from.
         let (held, ..) = job(whole.chunks(whole.len() / 2 + 1).map(<[u8]>::to_vec).collect(), false, 425);
@@ -184,7 +187,7 @@ mod tests {
         assert_eq!(one.parts[1].tree, git::tree(&one.parts[1].entries));
         // A base and what changed since, with what is gone: an archive after the other in one.
         let next = [archive(&[("./.github/images/api/a", Text("2", false))]), archive(&[(REMOVED, Text(".github/images/api/b\nsrc/main.rs\n", false))])].concat();
-        let (held, ..) = job(vec![whole.clone(), packed(&next)], true, 200);
+        let (held, ..) = job(vec![whole.clone(), from_a_mac(&next)], true, 200);
         let two = recipe(&held, "api").unwrap();
         assert_eq!(ids(&two).into_iter().map(|e| e.0).collect::<Vec<_>>(), ["Dockerfile", "a", "link", "setup.sh"]);
         assert!(two.parts[0].tree == one.parts[0].tree && two.parts[1].tree != one.parts[1].tree);
