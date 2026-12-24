@@ -12138,7 +12138,8 @@ mod github_in_browser {
         assert!(asked.len() == 5 && asked.is_sorted(), "{asked:?}");
         assert_eq!(served.webhooks_again(), [202; 5]);
         // The second ran on the first's machine, which is over; one machine was started since, the third's.
-        assert_eq!((job(first).map(|j| (j["ran"].as_u64(), j["ended_ms"].is_u64())), job(second)), (Some((Some(second), true)), None));
+        assert_eq!(job(first).map(|j| (j["ran"].as_u64(), j["ended_ms"].is_u64())), Some((Some(second), true)));
+        assert_eq!(job(second).map(|j| (j["ran_by"].as_u64(), j["conclusion"].clone(), j["machine_id"].is_null())), Some((Some(first), "success".into(), true)));
         assert_eq!((job(third).map(|j| j["state"].clone()), served.github.runner_names().len()), (Some("launched".into()), runners + 1));
         // Asked for once.
         served.later(60_000);
