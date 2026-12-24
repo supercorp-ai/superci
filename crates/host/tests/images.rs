@@ -504,6 +504,15 @@ impl Site {
         }
     }
 
+    /// A job of GitLab's instead, of the same commit: its runner's registration.
+    fn gitlab(&self) -> String {
+        let (at, sha) = { let t = self.0.lock().unwrap(); (t.at.clone(), t.sha.clone()) };
+        let own = json!({ "CI_PROJECT_PATH": "acme/app", "CI_PROJECT_VISIBILITY": "private", "CI_SERVER_URL": at, "CI_JOB_TOKEN": "job-token", "CI_PIPELINE_ID": "9" });
+        let variables: Vec<Value> = own.as_object().unwrap().iter().map(|(k, v)| json!({ "key": k, "value": v })).collect();
+        self.set(|t| t.gitlab = json!({ "id": 5, "token": "job-key", "job_info": { "name": "test" }, "git_info": { "sha": sha, "ref_type": "branch" }, "variables": variables, "steps": [{ "name": "script", "script": ["true"] }] }));
+        superci_core::gitlab_job::ticket(&at, "glrt-1")
+    }
+
     /// The runner's registration, as GitHub gives one.
     fn jit(&self) -> String {
         let at = self.0.lock().unwrap().at.clone();
@@ -792,11 +801,7 @@ fn a_gitlab_job_runs_on_its_computers_disk_with_gitlabs_own_runner() {
     let w = World::new("gitlab", &[(".gitlab/images/api/Dockerfile", API), (".gitlab/images/api/tool.sh", "echo tool")]);
     let site = Site::new(&w);
     let of_gitlab_on = |name: &str, image: &str, macos: bool| {
-        let (at, sha) = { let t = site.0.lock().unwrap(); (t.at.clone(), t.sha.clone()) };
-        let own = json!({ "CI_PROJECT_PATH": "acme/app", "CI_PROJECT_VISIBILITY": "private", "CI_SERVER_URL": at, "CI_JOB_TOKEN": "job-token", "CI_PIPELINE_ID": "9" });
-        let variables: Vec<Value> = own.as_object().unwrap().iter().map(|(k, v)| json!({ "key": k, "value": v })).collect();
-        site.set(|t| t.gitlab = json!({ "id": 5, "token": "job-key", "job_info": { "name": "test" }, "git_info": { "sha": sha, "ref_type": "branch" }, "variables": variables, "steps": [{ "name": "script", "script": ["true"] }] }));
-        let ticket = superci_core::gitlab_job::ticket(&at, "glrt-1");
+        let ticket = site.gitlab();
         said(w.job_with(&site, name, image, macos, &|job| job["own"]["jit"] = json!(ticket)))
     };
     let of_gitlab = |name: &str, image: &str| of_gitlab_on(name, image, false);
@@ -1246,9 +1251,27 @@ fn every_step_of_an_images_making_failing_is_said_and_the_next_build_has_it() {
         assert!(ok && w.list().iter().any(|i| i["name"] == "ios" && i["xcodes"] == json!(["27.3"])), "{faults:?}: {whole}\nbefore: {all}");
         all
     };
+    // Two jobs given by their sites, GitHub's with an image of its own and GitLab's on its computer's disk: each job's
+    // process ends, and the next job of the same image is done.
+    let jobs = |faults: Faults| {
+        let w = World::new("fails-jobs", &api());
+        let site = Site::new(&w);
+        let at = site.0.lock().unwrap().at.clone();
+        std::fs::write(w.at("site"), at).unwrap();
+        w.ends("100");
+        let run = |mut c: Command, faults: Faults| said(c.envs(faults.iter().copied()).spawn().unwrap()).1;
+        let mut all = run(w.job_command(&site, "one", "api", false, &|_| {}), faults);
+        let ticket = site.gitlab();
+        w.ends("0");
+        all += &run(w.job_command(&site, "two", "ubuntu-26.04", false, &|job| job["own"]["jit"] = json!(ticket)), faults);
+        w.ends("100");
+        let next = run(w.job_command(&site, "three", "api", false, &|_| {}), &[]);
+        assert!(next.contains("api is there.") && next.contains("The job's VM ended."), "{faults:?}: {next}\nbefore: {all}");
+        all
+    };
     let dir = std::env::temp_dir().join(format!("superci-host-steps-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let flows: [&(dyn Fn(Faults) -> String + Sync); 2] = [&linux, &mac];
+    let flows: [&(dyn Fn(Faults) -> String + Sync); 3] = [&linux, &mac, &jobs];
     let mut steps: Vec<(usize, String)> = vec![];
     for (n, flow) in flows.iter().enumerate() {
         let list = dir.join(format!("steps-{n}"));
@@ -1265,7 +1288,7 @@ fn every_step_of_an_images_making_failing_is_said_and_the_next_build_has_it() {
             assert!(std::fs::read_to_string(&file).unwrap().lines().any(|l| l == format!("failed {step}")), "{step} did not fail: {said}");
             assert!(!said.contains("panicked"), "{step}: {said}");
             // (Said why; or made all the same; or an Xcode whose bytes ended early, which its VM says, and the one here goes off at.)
-            assert!(said.contains("as the test asked") || said.matches("api is there").count() == 3 || said.contains("went off at this line (COPY --from=mac"), "{step} is not said: {said}");
+            assert!(said.contains("as the test asked") || said.matches("api is there").count() == [3, 0, 1][*n] || said.contains("went off at this line (COPY --from=mac"), "{step} is not said: {said}");
         });
     });
     std::fs::remove_dir_all(&dir).unwrap();

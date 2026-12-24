@@ -478,12 +478,18 @@ mod layered {
         if v["ok"] != true { return Ok(format!("{name}: {} MB; {}", size / 1_000_000, v["why"].as_str().unwrap_or("not kept"))) }
         pieces.iter_mut().zip(v["urls"].as_array().into_iter().flatten()).for_each(|(p, u)| p.url = u.as_str().unwrap_or_default().into());
         let sent = format!("{name}: {} MB, packed in {:.1} s; sent to be kept beside the job.", size / 1_000_000, began.elapsed().as_secs_f32());
-        private(&sending(), &Sending { file, pieces, link: link.into(), key: secret.as_str().unwrap_or_default().into() }).step()?;
-        // (A program of its own: this one's go ends here.)
+        let secret = secret.as_str().unwrap_or_default().into();
+        // (Not begun: nothing the machine should wait for at its end.)
+        off(&Sending { file, pieces, link: link.into(), key: secret }).inspect_err(|_| { let _ = std::fs::remove_file(sending()); }).map(|()| sent)
+    }
+
+    /// Has it sent by a program of its own: this one's go ends here.
+    fn off(what: &Sending) -> Result<(), String> {
+        private(&sending(), what).step()?;
         let mut c = std::process::Command::new(std::env::current_exe().step().map_err(said)?);
         c.args(["send"]).stdin(std::process::Stdio::null());
         unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::setsid(); libc::nice(10); Ok(()) }) };
-        c.spawn().step().map(|_| sent).map_err(said)
+        c.spawn().step().map(|_| ()).map_err(said)
     }
 
     /// Several of a list's done at once, each tried three times; the first that will not go ends it.

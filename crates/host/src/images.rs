@@ -523,7 +523,7 @@ fn step(made: &Path) -> String {
 fn order(made: &Path, to: &Path, recipe: &superci_core::listener::Recipe, base: &Path, here: &Here) -> Result<Order, superci_core::listener::Stop> {
     let files = made.join("files");
     let version = base.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let folders = superci_job::take::folders(recipe, &version, here.arch, &files, 0)?;
+    let folders = superci_job::take::folders(recipe, &version, here.arch, &files, 0).step()?;
     let below: Vec<&str> = std::iter::once(version.as_str()).chain(folders.iter().map(|f| f.fingerprint.as_str())).collect();
     let keys = folders.iter().zip(&recipe.parts).zip(below).map(|((f, p), below)| superci_job::lines::keys(f, &p.file, below)).collect();
     // (Whose it is: SuperCI's own is nobody's.)
