@@ -56,6 +56,7 @@ A job's log inside the apps, step by step
 - superci-host keeps each job's folder on your computer readable by your user alone, from the moment it is made. Where its folder was one others could open, they could read the job's one-time runner registration.
 - **A job's log on AWS is sent in fewer pieces**, so a busy job costs the control plane about a fifth of the requests and writes. A Linux machine sent what its job wrote every two seconds, read or not. It now sends it at once after a quiet while, else every ten seconds, and every two seconds while someone has the job open, for a run from a computer, and once AWS takes a spot machine back. Every line is still sent. A machine that dies with no warning can lose its last ten seconds of lines, up to two before.
 - A step's lines are no longer cut short in what its machine sent: GitHub's runner deletes a step's page a second after the step ends, often before it was read, and more than 4 MB written within two seconds was dropped. The page is held until it is sent whole, 3 MB at a time.
+- **A control plane in AWS keeps its cache when it has not been updated for a month.** The bucket's rule that removes what is older than 32 days took the programs its machines fetch to use the cache too, and only an update put them back: jobs then ran without this cache, on GitHub's own, with nothing said. The rule now names what it removes, and those programs stay. Your next update sets it, and puts them back if they are gone; cache entries go when they did before.
 
 ## 0.28.0 — 2026-12-22
 

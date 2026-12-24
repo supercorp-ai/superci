@@ -15,8 +15,9 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: dtolnay/rust-toolchain@stable
+    - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
       with:
+        toolchain: stable
         components: llvm-tools-preview
         targets: wasm32-unknown-unknown
     # (That target for the rustc twin on a Mac's x64 job VM: see the action.)
@@ -25,14 +26,14 @@ runs:
       shell: bash
       run: |
         if [ -x /usr/local/bin/superci-cache ]; then echo "prefix=vm-rust" >> "$GITHUB_OUTPUT"; fi
-    - uses: Swatinem/rust-cache@v2
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         prefix-key: ${{ steps.location.outputs.prefix || 'v0-rust' }}
         shared-key: ${{ inputs.rust-cache }}
         save-if: ${{ inputs.save-rust-cache == 'true' }}
     # (After the Rust cache: restoring it takes away what else is in its target folder.)
     # (The programs, as prepare handed them to the run: see Coverage.)
-    - uses: actions/download-artifact@v4
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
         name: programs
     - name: The programs unpacked
@@ -79,7 +80,7 @@ runs:
     # can have no timeout; the suites' modules are fetched as they are needed.)
     # (A tool cache the runner can keep a Go in: see the action.)
     - uses: ./.github/actions/tool-cache
-    - uses: actions/setup-go@v6
+    - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
       with:
         go-version-file: crates/layers/conformance/go.mod
         cache: false

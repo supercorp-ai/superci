@@ -77,7 +77,7 @@ jobs:
       routing: ${{ steps.diff.outputs.routing }}
     steps:
       # A PR checkout is GitHub's merge commit. Its first parent is the base we compare with.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
@@ -114,9 +114,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: compat
       # (As ./scripts/compat.sh runs it anywhere: the last release's tag and program, this CLI built with the programs
@@ -155,12 +157,14 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 12
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - run: swift test --package-path apps/mac
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: needs.changes.outputs.updater == 'true'
+        with:
+          toolchain: stable
       - name: Install and roll back signed copies of SuperCI for Mac
         if: needs.changes.outputs.updater == 'true'
         env:
@@ -176,12 +180,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libgtk-4-dev libadwaita-1-dev libdbus-1-dev pkg-config desktop-file-utils appstream xvfb dbus-x11 imagemagick adwaita-icon-theme librsvg2-common
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: clippy
       - run: python3 -I scripts/app-icons.py --check apps/linux/data/icons
       - run: desktop-file-validate apps/linux/data/dev.superci.SuperCI.desktop
@@ -192,7 +197,7 @@ jobs:
       - run: bash apps/linux/smoke.sh apps/linux/target/release/superci-app
         env:
           SNAPS: snaps
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: linux-app-pages
@@ -219,13 +224,14 @@ jobs:
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_INCREMENTAL: "false"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - id: key
         run: |
           echo "arch=$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
           echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/providers/src/**', 'crates/providers/Cargo.toml', 'crates/core/Cargo.toml', 'crates/core/build.rs', 'providers/**', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown
       # (Those targets for the rustc twin on a Mac's x64 job VM: see the action.)
       - uses: ./.github/actions/rust-targets
@@ -237,12 +243,12 @@ jobs:
         run: |
           if [ -x /usr/local/bin/superci-cache ]; then echo "prefix=vm-rust" >> "$GITHUB_OUTPUT"; fi
       - &rust-cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ steps.location.outputs.prefix || 'v0-rust' }}
           shared-key: ${{ startsWith(github.job, 'layers') && 'layers' || github.job }}
       # Restore once, after the Rust cache has cleaned target/. All programs have explicit targets.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: programs
         with:
           path: ${{ env.PROGRAMS }}
@@ -255,13 +261,13 @@ jobs:
       # (No cache of Zig's own: one of 250 MB a run filled the repository's cache, and the Rust cache was evicted.)
       # (A tool cache the runner can keep it in, on a computer's job VM: see the action.)
       - uses: ./.github/actions/tool-cache
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.16.0
           use-cache: false
       # (cargo-zigbuild built, downloaded; worker-build has no build to download: compiled once, then kept by the Rust
       # cache.)
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-zigbuild,cargo-nextest
       - name: GitHub CLI for Worker tools on Slim
@@ -280,7 +286,7 @@ jobs:
         run: ./build.sh
       # (Kept at once: the Rust cache's own cleanup, at the job's end, takes what was built for other targets out of
       # target/.)
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: steps.programs.outputs.cache-hit != 'true'
         with:
           path: ${{ env.PROGRAMS }}
@@ -294,7 +300,7 @@ jobs:
             test(the_carrier_asks_with_its_token_and_drops_it_before_the_job) |
             test(how_a_job_itself_ended_is_kept_apart_from_whether_a_machine_ran_it) |
             test(github_sizes_never_shrink_to_fit_a_computer))'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: github.event_name != 'pull_request'
         with:
           name: tests-${{ runner.arch }}
@@ -308,7 +314,7 @@ jobs:
       - name: Archive the programs
         if: github.event_name != 'pull_request'
         run: printf '%s\n' "$PROGRAMS" | tar -cf test-programs.tar -T -
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: github.event_name != 'pull_request'
         with:
           name: test-programs
@@ -326,14 +332,15 @@ jobs:
       CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: x86_64-pc-windows-gnu
       - *cache-location
       - *rust-cache
       # (After the Rust cache: what it restores of target/ would take the programs' place.)
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: test-programs
       # (Dated now, not as built: the checkout above is newer than the build was, and the release build refuses a
@@ -342,11 +349,11 @@ jobs:
         run: tar -m -xf test-programs.tar && rm test-programs.tar
       # (A tool cache the runner can keep it in, on a computer's job VM: see the action.)
       - uses: ./.github/actions/tool-cache
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.16.0
           use-cache: false
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-zigbuild
       - uses: ./.github/actions/release-checks
@@ -363,14 +370,14 @@ jobs:
       matrix:
         part: [1, 2, 3, 4]
     steps:
-      - uses: actions/checkout@v6
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-nextest
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: tests-${{ runner.arch }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: test-programs
       - name: Extract the programs
@@ -396,7 +403,7 @@ jobs:
           set -- "$@" -E "$filter"
           cargo-nextest nextest run --archive-file tests.tar.zst --workspace-remap . --extract-to "$GITHUB_WORKSPACE" --extract-overwrite "$@"
       # (Each test's time, for Coverage's parts: see `times`.)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && inputs.only == ''
         with:
           name: junit-${{ matrix.part }}
@@ -414,19 +421,21 @@ jobs:
     env:
       SUPERCI_NO_SKIPS: "1"
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: needs.build.outputs.arch != 'X64'
-      - uses: Swatinem/rust-cache@v2
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: needs.build.outputs.arch != 'X64'
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         if: needs.build.outputs.arch == 'X64'
         with:
           name: tests-${{ runner.arch }}
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-nextest
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: test-programs
       - name: Extract the programs
@@ -449,7 +458,7 @@ jobs:
           else
             cargo nextest run -p superci-host -p superci-init -p superci -p superci-layers "$@" -E "$filter"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && inputs.only == ''
         with:
           name: junit-x64
@@ -464,13 +473,13 @@ jobs:
     runs-on: ${{ fromJSON(needs.superci-tests.outputs.runs-on).times }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/cache/restore@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: test-times.json
           key: test-times-${{ github.run_id }}
           restore-keys: test-times-
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: junit-*
           path: junit
@@ -478,7 +487,7 @@ jobs:
         run: |
           [ -f test-times.json ] || cp .github/test-times.json test-times.json
           python3 .github/test-times.py merge test-times.json junit/*/junit.xml > merged.json && mv merged.json test-times.json
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: test-times.json
           key: test-times-${{ github.run_id }}
@@ -499,14 +508,14 @@ jobs:
       SUPERCI_SWEEP_FAULTS: "1"
       SUPERCI_SWEEP_SLICE: ${{ matrix.part }}/6
     steps:
-      - uses: actions/checkout@v6
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-nextest
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: tests-${{ runner.arch }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: test-programs
       - name: Extract the programs
@@ -526,13 +535,15 @@ jobs:
     runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).layers }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
       - *cache-location
       - *rust-cache
       # (A tool cache the runner can keep it in, on a computer's job VM: see the action.)
       - uses: ./.github/actions/tool-cache
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: crates/layers/conformance/go.mod
           cache-dependency-path: crates/layers/conformance/go.sum
@@ -568,8 +579,10 @@ jobs:
           - docker: 5:29.9.1-1~ubuntu.26.04~resolute
             containerd: 2.4.2-2~ubuntu.26.04~resolute
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
       - *cache-location
       - *rust-cache
       - name: superci-layers
@@ -592,7 +605,7 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64, superci-mac]
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Mac app settings and capacity
         if: inputs.only == ''
         run: swift test --package-path apps/mac

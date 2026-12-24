@@ -106,7 +106,7 @@ jobs:
       tree: ${{ steps.tree.outputs.tree }}
       by: ${{ steps.find.outputs.by }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - id: tree
         run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
       - id: find
@@ -155,17 +155,19 @@ jobs:
       x64-shards: ${{ steps.deal.outputs.x64 }}
       parts: ${{ steps.deal-all.outputs.parts }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       # (What the programs are built from: the control planes, the runner agent, the cache program and the layer
       # store, with the core they share.)
       - id: key
         run: echo "programs=programs-3-${{ runner.os }}-${{ hashFiles('build.sh', 'Cargo.lock', 'Cargo.toml', 'scripts/mkfs-erofs/**', 'scripts/mke2fs/**', 'crates/vm-init/src/**', 'crates/vm-init/Cargo.toml', 'crates/core/src/**', 'crates/providers/src/**', 'crates/providers/Cargo.toml', 'crates/core/Cargo.toml', 'crates/plane-*/src/**', 'crates/plane-*/Cargo.toml', 'crates/plane-cloudflare/wrangler.toml', 'crates/runners-cloudflare/src/**', 'crates/runners-cloudflare/Cargo.toml', 'crates/runners-cloudflare/wrangler.toml', 'crates/cache/src/**', 'crates/cache/Cargo.toml', 'crates/layers/src/**', 'crates/layers/Cargo.toml', 'crates/layers/build.rs', 'crates/layers/assets/**', 'crates/layers/proto/**') }}" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: coverage-prepare
       # Restore once, after the Rust cache has cleaned target/. All programs have explicit targets.
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: programs
         with:
           path: ${{ env.PROGRAMS }}
@@ -179,12 +181,12 @@ jobs:
       # (A tool cache the runner can keep Zig in: see the action.)
       - uses: ./.github/actions/tool-cache
         if: steps.programs.outputs.cache-hit != 'true'
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         if: steps.programs.outputs.cache-hit != 'true'
         with:
           version: 0.16.0
           use-cache: false
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         if: steps.programs.outputs.cache-hit != 'true'
         with:
           tool: cargo-zigbuild
@@ -201,7 +203,7 @@ jobs:
         run: ./build.sh
       # (Kept at once: the Rust cache's own cleanup, at the job's end, takes what was built for other targets out of
       # target/.)
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: steps.programs.outputs.cache-hit != 'true'
         with:
           path: ${{ env.PROGRAMS }}
@@ -210,7 +212,7 @@ jobs:
       # and a part elsewhere found nothing. Packed: an artifact keeps no file's mode.)
       - name: The programs packed
         run: tar -cf programs.tar $PROGRAMS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: programs
           path: programs.tar
@@ -231,7 +233,7 @@ jobs:
       # so that every part measures the same code; dealt as the end-to-end suites are.)
       # (Each test's time as the last Coverage run scaled it, or the Test workflow kept it, or as committed: the parts
       # dealt by it, see below.)
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: (inputs.tests || 'all') == 'all'
         with:
           path: test-times.json
@@ -271,7 +273,7 @@ jobs:
                     for i in range(1, len(parts) + 1)]
           print("parts=" + json.dumps(matrix))
           EOF
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: (inputs.tests || 'all') == 'all'
         with:
           name: coverage-parts
@@ -291,21 +293,22 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.prepare.outputs.shards) }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: llvm-tools-preview
       # One writer per architecture. Keep native targets on the computer that built them.
       - id: location
         run: |
           if [ -x /usr/local/bin/superci-cache ]; then echo "prefix=vm-rust" >> "$GITHUB_OUTPUT"; fi
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ${{ steps.location.outputs.prefix || 'v0-rust' }}
           shared-key: coverage-shard
           save-if: ${{ matrix.save }}
       # (After the Rust cache: restoring it takes away what else is in its target folder.)
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: programs
       - name: The programs unpacked
@@ -332,14 +335,14 @@ jobs:
           trap 'kill $! 2>/dev/null' EXIT
           # shellcheck disable=SC2086
           npx -y supercov@latest -- cargo test -p superci --no-fail-fast "$@" -- --test-threads=4 --exact $TESTS
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: pages-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/pages
           retention-days: 14
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: coverage-shard-${{ matrix.shard }}
@@ -383,7 +386,7 @@ jobs:
       IMAGES: mirror.gcr.io/library
       SUPERCI_BROWSER_WAIT_S: "120"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: ./.github/actions/suite
         with:
           rust-cache: coverage-all
@@ -439,20 +442,20 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/took"
           [ -f "$RUNNER_TEMP/began" ] && echo "{\"seconds\": $(( $(date +%s) - $(cat "$RUNNER_TEMP/began") ))}" > "$RUNNER_TEMP/took/${{ matrix.part }}.json" || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: coverage-shard-${{ matrix.part }}
           path: .supercov/runs
           include-hidden-files: true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: pages-${{ matrix.part }}
           path: ${{ runner.temp }}/pages
           retention-days: 14
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: coverage-took-${{ matrix.part }}
@@ -473,7 +476,7 @@ jobs:
       SUPERCI_BROWSER_WAIT_S: "120"
       NAMES: ${{ inputs.names }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: ./.github/actions/suite
         with:
           rust-cache: coverage-all
@@ -501,9 +504,9 @@ jobs:
         run: |
           if [ "${{ needs.tested.outputs.by }}" = text ]; then echo "Text alone changed, nothing a test measures."
           else echo "This code passed every test, measured, in run ${{ needs.tested.outputs.by }}."; fi
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         if: needs.tested.outputs.by == ''
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         # (A download that stalls fails in minutes, never holds the queue for hours.)
         timeout-minutes: 10
         if: needs.tested.outputs.by == ''
@@ -515,7 +518,7 @@ jobs:
         if: needs.tested.outputs.by == ''
         run: npx -y supercov@latest merge
       # (For the Mutation testing workflow: the merged run, its mutants' values in it.)
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: inputs.record-mutants && needs.tested.outputs.by == ''
         with:
           name: coverage
@@ -523,7 +526,7 @@ jobs:
           include-hidden-files: true
       # Each test's time, scaled by how long its part took, for the next run's parts (Coverage times no test on its
       # own: see `.github/test-times.py scale`). Kept under a newer key than this run's own: the next run restores it.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         # (A download that stalls fails in minutes, never holds the queue for hours.)
         timeout-minutes: 10
         if: needs.tested.outputs.by == '' && needs.all.result != 'skipped'
@@ -531,13 +534,13 @@ jobs:
           pattern: coverage-took-*
           path: took
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         timeout-minutes: 10
         if: needs.tested.outputs.by == '' && needs.all.result != 'skipped'
         with:
           name: coverage-parts
           path: parts
-      - uses: actions/cache/restore@v4
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: needs.tested.outputs.by == '' && needs.all.result != 'skipped'
         with:
           path: test-times.json
@@ -548,7 +551,7 @@ jobs:
         run: |
           [ -f test-times.json ] || cp .github/test-times.json test-times.json
           python3 .github/test-times.py scale test-times.json parts took > scaled.json && mv scaled.json test-times.json
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         if: needs.tested.outputs.by == '' && needs.all.result != 'skipped'
         with:
           path: test-times.json
@@ -572,7 +575,7 @@ jobs:
       - name: Each file short of it, its gaps
         if: ${{ failure() && needs.tested.outputs.by == '' }}
         run: .github/coverage-gaps.sh files
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && needs.tested.outputs.by == ''
         with:
           name: gaps
@@ -581,7 +584,7 @@ jobs:
       - name: The mark of this tree
         if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
         run: mkdir -p mark && echo "${{ needs.tested.outputs.tree }} passed every test, measured, in run $GITHUB_RUN_ID" > mark/tested.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all'
         with:
           name: tested-${{ needs.tested.outputs.tree }}
