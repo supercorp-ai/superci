@@ -798,6 +798,13 @@ mod tests {
         fixture(include_str!("../fixtures/modal/plane-memory.py"), "ok plane memory");
     }
 
+    /// The jobs a run from a computer leaves to start after its answer are started some at once, each whatever becomes
+    /// of another, with programs left for the requests beside them (see fixtures/modal/left-after.py).
+    #[test]
+    fn a_modal_control_plane_starts_a_runs_jobs_some_at_once() {
+        fixture(include_str!("../fixtures/modal/left-after.py"), "ok left after");
+    }
+
     /// A Modal control plane's records with their ends, kept by plane.py as the control plane's `io::Ending` keeps them,
     /// each write with its end one question (see fixtures/modal/plane-ends.py). Checked with Python, if present.
     #[test]
