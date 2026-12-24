@@ -6265,7 +6265,7 @@ impl<'a> ControlPlane<'a> {
                     // less than the job asks: tried again twice like any failed start, then it fails with what was said.
                     let mut waits = None;
                     for (place, e, said) in full {
-                        if self.live_jobs().await?.iter().any(|(_, j)| j.job_id != job.job_id && place_of(j) == place && active(j)) {
+                        if self.live_jobs().await.unwrap_or_default().iter().any(|(_, j)| j.job_id != job.job_id && place_of(j) == place && active(j)) {
                             let until = self.clock.now_ms() + FULL_FOR_MS;
                             let _ = self.store.put_until(&full_key(&place), format!("{until} {said}"), until).await;
                             waits.get_or_insert(no_more(&place, &said));
@@ -6329,18 +6329,11 @@ impl<'a> ControlPlane<'a> {
             if let Some(c) = crate::spec::aws_type_cpus(&machine_type) { job.cpu = Some(c) }
             job.machine_type = Some(machine_type);
             // Its job ended at its code host while the machine was being asked for (cancelled before any runner took
-            // it): the machine it has just been given is kept a moment for the next job, or ended at once.
+            // it): the machine it has just been given is kept a moment for the next job.
             if self.store.get(&gone_key(job)).await.ok().flatten().is_some() {
                 let _ = self.store.delete(&gone_key(job)).await;
-                if self.keep_idle(job).await? {
-                    job.began = true;
-                    return self.keep_own(&key, job).await
-                }
-                self.stop_machine(plane_url, job).await;
-                self.withdraw_runner(job).await;
-                (job.state, job.began, job.runner_id) = ("cancelled".into(), true, None);
-                job.ended_ms = Some(self.clock.now_ms());
-                self.settle(plane_url, job).await;
+                self.keep_idle(job).await?;
+                job.began = true;
                 return self.keep_own(&key, job).await
             }
             self.keep_own(&key, job).await?;
@@ -6707,12 +6700,11 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// The machine of a GitHub job cancelled before any runner took it, kept a moment for the next one (see
-    /// `IDLE_KEPT_MS`), then ended by the sweep. Whether it is: a run from a computer's, and GitLab's, take no other job.
-    async fn keep_idle(&self, j: &mut Job) -> Result<bool> {
-        if !j.provider.is_empty() || j.runner_id.is_none() { return Ok(false) }
+    /// `IDLE_KEPT_MS`), then ended by the sweep. (Of GitHub's jobs alone: a run from a computer's, and GitLab's, end
+    /// otherwise, and their machines take no other job.)
+    async fn keep_idle(&self, j: &mut Job) -> Result<()> {
         (j.state, j.idle_since) = ("orphan".into(), Some(self.clock.now_ms()));
-        self.timer.wake_in(IDLE_KEPT_MS).await?;
-        Ok(true)
+        self.timer.wake_in(IDLE_KEPT_MS).await
     }
 
     /// A machine nobody waits for any more (its job was cancelled before any runner took it), ended at once: its
@@ -7859,9 +7851,9 @@ impl<'a> ControlPlane<'a> {
                 match on_anothers {
                     Some(waiting) => { own.over = true; own.for_job.get_or_insert(waiting); }
                     None if own.over => {}
-                    None if !ran_here && self.keep_idle(&mut own).await? => {}
+                    None if !ran_here => self.keep_idle(&mut own).await?,
                     // (Its end names a runner of this control plane's it ran on, one no longer known: it ran, done.)
-                    None if self.take_back(plane_url, &mut own).await => if ran_here { own.state = "done".into() },
+                    None if self.take_back(plane_url, &mut own).await => own.state = "done".into(),
                     None => own.state = "orphan".into(),
                 }
                 own.began = true;

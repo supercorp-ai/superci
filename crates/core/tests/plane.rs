@@ -1983,6 +1983,17 @@ fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_on
     // (The second twenty is the sweep's own, as a job waits.)
     assert_eq!((state(6), soon(), later()), (failed(2), before + 1, then + 2));
 
+    // Full again, with a job there that has ended and one elsewhere besides those that run there: it waits for these.
+    broken.set(false);
+    full.set(true);
+    with(&both, Some(job_event("queued", 10, "acme/app", None)));
+    assert_eq!((job(&store, 10)["cloud"].as_str(), job(&store, 1)["state"].as_str()), (Some("aws"), Some("done")));
+    store.0.borrow_mut().remove("full:freestyle");
+    queued(8);
+    assert_eq!(state(8), waits());
+    store.0.borrow_mut().remove("full:freestyle");
+    full.set(false);
+
     // What its plan gives for the month used up: a job there makes no room by ending, so none is waited for.
     used.set(true);
     queued(9);
