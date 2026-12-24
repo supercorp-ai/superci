@@ -254,6 +254,12 @@ struct Give { github_sizing: bool, jobs: u32, job_cpus: u32, job_memory_mb: u64,
     /// The most its caches may keep, in GB (`--cache-gb`, SuperCI for Mac's setting); else as `cache_gb` says.
     cache_gb: Option<u64> }
 
+/// Of what images of one's own are made on here (`on`: each with the room there must be for one in GB, or none while it is
+/// itself being made): those none can be made on now, with how many GB are missing, or 0 while it is being made.
+fn images_wait(on: &[(String, Option<u64>)], room_for: impl Fn(&str) -> u64) -> serde_json::Map<String, Value> {
+    on.iter().filter_map(|(n, least)| match least { None => Some((n.clone(), 0.into())), Some(l) => l.checked_sub(room_for(n)).filter(|gb| *gb > 0).map(|gb| (n.clone(), gb.into())) }).collect()
+}
+
 impl Give {
     fn of(args: &Args, cpus: u32, memory_mb: u64) -> Result<Give> {
         let number = |flag: &str, default: u64, most: u64| match args.get(flag) {
@@ -327,7 +333,7 @@ impl Give {
             room["xcodes"] = xcodes::versions(vms.folder()).into();
         }
         let room_for = |n: &str| vms.image_gb(if n.starts_with("macos") { MACOS_DISK_GB } else { u64::from(self.job_disk_gb) }, left);
-        let wait: serde_json::Map<String, Value> = on.iter().filter_map(|(n, least)| Some((n.clone(), least.map_or(Some(0), |l| l.checked_sub(room_for(n)).filter(|gb| *gb > 0))?.into()))).collect();
+        let wait = images_wait(&on, room_for);
         if !wait.is_empty() { room["images_wait"] = wait.into() }
         if !on.is_empty() { room["own_images"] = on.into_iter().map(|o| o.0).collect::<Vec<_>>().into() }
         if images::able(false) && (!macos || images::able(true)) { room["on_machine"] = true.into() }
@@ -1208,7 +1214,7 @@ fn serve(args: &Args) -> Result<()> {
                 room["notes"] = notes.into();
             }
             // (Four at most are taken.)
-            if let Some(n) = room["notes"].as_array_mut() { n.truncate(4) }
+            if let Some(n) = room.get_mut("notes").and_then(Value::as_array_mut) { n.truncate(4) }
             room
         };
         // (How images of one's own are made here: what `images build` goes by.)
@@ -1549,6 +1555,17 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// A computer that was just started, or has too little disk, makes no images for a while: it says so of each of its
+    /// systems, by what one there needs.
+    #[test]
+    fn an_image_waits_for_what_it_is_made_on_and_for_room() {
+        let on = |all: &[(&str, Option<u64>)]| all.iter().map(|(n, gb)| (n.to_string(), *gb)).collect::<Vec<_>>();
+        let room = |n: &str| if n.starts_with("macos") { 25 } else { 65 };
+        let wait = |all: &[(&str, Option<u64>)]| serde_json::Value::from(super::images_wait(&on(all), room));
+        assert_eq!(wait(&[("ubuntu-26.04", Some(20)), ("macos-27", Some(20))]), serde_json::json!({}));
+        assert_eq!(wait(&[("ubuntu-26.04", None), ("macos-27", Some(25)), ("macos-26", Some(85))]), serde_json::json!({ "ubuntu-26.04": 0, "macos-26": 60 }));
+    }
+
     #[test]
     fn caches_keep_up_to_half_the_free_disk_never_leaving_under_30_gb_free_and_at_most_the_owners_limit() {
         // 200 GB free, 10 kept: half of 210.
