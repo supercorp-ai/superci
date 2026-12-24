@@ -6149,6 +6149,8 @@ fn a_limit_on_jobs_at_once_holds_for_jobs_that_start_in_the_same_moment() {
             config.app = Some(the_app.clone());
             (config.aws_own, config.aws_own_creds) = own_aws();
             config.routing.order = order.clone();
+            // (Known already, on-demand left out of the order: not put in it by itself.)
+            config.routing.known = vec!["aws".into(), "aws-on-demand".into()];
             let (store_, http) = (SteppedStore(&store, &gate), SteppedHttp(&clouds, &gate));
             let caches: Vec<Cache> = (0..6).map(|_| Cache::default()).collect();
             let plane = |n: usize| ControlPlane { store: &store_, http: &http, clock: &FixedClock, timer: &timer, config: &config, cache: &caches[if one_function { 0 } else { n }], containers: None };
@@ -6450,9 +6452,10 @@ fn a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of
     // runner at a step of the sweep that tries job 2 again (each step in turn), that try fails too, and job 2 ends
     // there. Whatever the step, job 1, still queued, gets a machine once one starts: what was coming for job 2 is job
     // 1's, kept waiting for it (never ended with job 2, nor lost to the try under way writing job 2 as waiting from a
-    // copy read before).
-    let (mut steps, mut at, cache) = (usize::MAX, 0, Cache::default());
+    // copy read before). And so with job 2 taken at a step of its first try, as it arrives.
     let runner = format!("superci-{PLANE_ID}-1");
+    for first_try in [false, true] {
+    let (mut steps, mut at, cache) = (usize::MAX, 0, Cache::default());
     while at <= steps.min(400) {
         let (store, clouds, wakes, own, gate, down) = (Mem::default(), FakeClouds::default(), Wakes::default(), OwnContainers::default(), Gate::default(), std::cell::Cell::new(false));
         let containers = Unavailable(&own, &down);
@@ -6465,25 +6468,36 @@ fn a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of
         let plane = ControlPlane { store: &stepped_store, http: &stepped_http, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&containers) };
         block_on(plane.handle(job_event("queued", 1, "acme/app", None)));
         down.set(true);
-        block_on(plane.handle(job_event("queued", 2, "acme/app", None)));
-        assert_eq!((job(&store, 1)["state"].as_str(), job(&store, 2)["state"].as_str()), (Some("launched"), Some("waiting")), "{}", job(&store, 2));
+        if !first_try {
+            block_on(plane.handle(job_event("queued", 2, "acme/app", None)));
+            assert_eq!((job(&store, 1)["state"].as_str(), job(&store, 2)["state"].as_str()), (Some("launched"), Some("waiting")), "{}", job(&store, 2));
+        }
         clock.0.set(clock.0.get() + 30_000);
         (gate.n.set(0), gate.at.set(if at == 0 { usize::MAX } else { at }), gate.hit.set(false));
-        let sweep = async { plane.alarm().await.unwrap(); gate.hit.set(true) };
+        let sweep = async {
+            if first_try { plane.handle(job_event("queued", 2, "acme/app", None)).await; } else { plane.alarm().await.unwrap() }
+            gate.hit.set(true)
+        };
+        // (GitHub tells of a job queued before it tells of it begun.)
+        let known = std::cell::Cell::new(false);
         let taking = async {
             Until(&gate.hit).await;
+            known.set(store.0.borrow().contains_key("job:2"));
+            if !known.get() { return }
             plane.handle(job_event("in_progress", 2, "acme/app", Some(&runner))).await;
         };
         block_on(futures::future::join(sweep, taking));
         if at == 0 { steps = gate.n.get() }
         gate.at.set(usize::MAX);
+        if !known.get() { at += 1; continue }
         block_on(plane.handle(job_event("completed", 2, "acme/app", Some(&runner))));
         down.set(false);
         for ms in [30_000, 30_000] { clock.0.set(clock.0.get() + ms); block_on(plane.alarm()).unwrap(); }
         let records: Vec<serde_json::Value> = (1..=2).map(|id| job(&store, id)).collect();
         let for_one = records.iter().filter(|r| r["state"] == "launched" && r["for_job"].as_u64().or(r["job_id"].as_u64()) == Some(1)).count();
-        assert_eq!(for_one, 1, "job 2 taken at step {at} of {steps}: {records:?}");
+        assert_eq!(for_one, 1, "job 2 taken at step {at} of {steps}, its first try: {first_try}: {records:?}");
         at += 1;
+    }
     }
 }
 
