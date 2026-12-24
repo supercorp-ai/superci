@@ -322,6 +322,29 @@ pub fn each_way_a_container_goes(w: &Worker) {
     let start = w.containers.ops("start").pop().unwrap();
     assert_eq!(start["options"]["env"]["GL_TOKEN"], "glrt-0123");
     start["options"]["env"]["GL_RUNNER_FLAGS"].as_str().expect("its flags");
+    // A job with an image of its own: its order and its own start script, from the runner image or from a kept disk
+    // (which says itself what it was made on).
+    let own = |from: Option<&str>| json!({ "order": "{\"image\":\"api\"}", "start": "echo begin", "from": from, "image_url": "https://images.example.com/full/0123456789abcdef", "max_minutes": 30, "cpu": 2, "ram_gb": 8, "disk_gb": 20 });
+    assert_eq!(w.runner("own", "start", own(None)).0, 200);
+    let options = w.containers.ops("start").pop().unwrap()["options"].clone();
+    assert_eq!((options["entrypoint"][2].as_str(), options["env"]["SUPERCI_ORDER"].as_str(), options["containerSnapshot"].is_null()), (Some("echo begin"), Some("{\"image\":\"api\"}"), true), "{options}");
+    assert!(options["image"].is_string() && options["env"]["SUPERCI_IMAGE"].is_string() && options["env"]["SUPERCI_DOCKER"].is_string(), "{options}");
+    // Its disk kept, once however often asked, and said again; started again, it is another's; one Cloudflare does not
+    // keep: said why, at once or later.
+    let (status, kept) = w.runner("own", "snapshot", json!({}));
+    let id = serde_json::from_str::<Value>(&kept).unwrap()["snapshot"].as_str().map(String::from);
+    assert!(status == 200 && id.as_deref().is_some_and(|i| i.starts_with("disk-of-")) && kept.contains("4096"), "{status} {kept}");
+    assert_eq!((w.runner("own", "snapshot", json!({})).1, w.containers.ops("snapshot").len()), (kept, 1));
+    assert_eq!(w.runner("own", "start", own(id.as_deref())).0, 200);
+    let options = w.containers.ops("start").pop().unwrap()["options"].clone();
+    assert_eq!((options["containerSnapshot"]["id"].as_str(), options["image"].is_null()), (id.as_deref(), true), "{options}");
+    w.containers.answer("snapshot", json!({ "throw": "the disk is too large" }));
+    refused(w.runner("own", "snapshot", json!({})), &["the disk was not kept: the disk is too large"]);
+    assert_eq!(w.containers.ops("snapshot").len(), 2);
+    assert_eq!(w.runner("own", "start", own(None)).0, 200);
+    w.containers_are(json!({ "throwSnapshot": "not on this account" }));
+    assert_eq!(w.runner("own", "snapshot", json!({})).0, 500);
+    w.containers_are(json!({}));
     // A start Cloudflare refuses, however it says so: said, with what it said.
     [(json!({ "throw": "image not found" }), "image not found"), (json!({ "throw": "quota", "as": "string" }), "quota"),
         (json!({ "throw": "x", "as": "object" }), "\"said\""), (json!({ "throw": "x", "as": "nothing" }), "an error without a message")].into_iter().for_each(|(answer, said)| {

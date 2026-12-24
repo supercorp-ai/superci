@@ -60,6 +60,11 @@ function container(id) {
       if (mode.syncKeep) { told("keep", { id, ms }).catch(() => {}); return undefined }
       return told("keep", { id, ms });
     },
+    // (Its whole disk kept: Cloudflare answers with the kept disk's id and size.)
+    snapshotContainer(options) {
+      if (mode.throwSnapshot) throw new Error(mode.throwSnapshot);
+      return told("snapshot", { id, options }).then((kept) => kept ?? { id: `disk-of-${id}`, size: 4096 });
+    },
   };
 }
 

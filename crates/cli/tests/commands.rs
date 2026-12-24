@@ -774,8 +774,8 @@ fn each_command_says_what_it_needs_and_what_it_would_do_and_changes_nothing() {
         (&["jobs", "list", "-x"], "-x is not a flag of superci"),
         (&["images", "create", "mars-1"], "Say where: `superci images create REGION`"),
         (&["images", "create", "ca-central-1", "--from=nope"], "--from is"),
-        (&["images", "update", "mars-1"], "Say where: `superci images update REGION`"),
-        (&["images", "delete", "mars-1"], "Say where: `superci images delete REGION --confirm`"),
+        (&["images", "update"], "Say which: `superci images update NAME`"),
+        (&["images", "delete"], "Say which: `superci images delete NAME --confirm`"),
         (&["planes", "delete"], "Say which: `superci planes delete ID --confirm`"),
         (&["planes", "create", "gcp"], "Say where: `superci planes create aws --region=us-east-1`"),
         (&["planes", "create", "aws"], "Say where: --region=us-east-1"),
@@ -786,6 +786,11 @@ fn each_command_says_what_it_needs_and_what_it_would_do_and_changes_nothing() {
     ] {
         let (code, v) = json(&home, args);
         assert!(code == 2 && v["error"].as_str().unwrap_or_default().contains(said), "{args:?}: {code} {v}");
+    }
+    // (A word that is no region is an image's name: none is kept by it.)
+    for operation in ["update", "delete"] {
+        let (code, v) = json(&home, &["images", operation, "mars-1", "--confirm"]);
+        assert!(code == 1 && v["error"].as_str().unwrap_or_default().contains("No image mars-1 is kept anywhere"), "{operation}: {code} {v}");
     }
     // Signed in already: said, and no sign-in begun (a further AWS account is `--add`).
     for args in [&["login", "aws"][..], &["login"]] {

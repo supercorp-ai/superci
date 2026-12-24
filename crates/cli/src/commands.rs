@@ -1341,8 +1341,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if !superci_core::spec::aws_region(region) {
                 return usage(match operation {
                     "create" => "Say where: `superci images create REGION` (a region the image jobs run on is not in: `superci images list`).",
-                    "update" => "Say where: `superci images update REGION` (a region your copy of the image is in: `superci images list`).",
-                    _ => "Say where: `superci images delete REGION --confirm`.",
+                    "update" => "Say which: `superci images update NAME`, an image of your own, or a region your copy of AWS's image is in (`superci images list`).",
+                    _ => "Say which: `superci images delete NAME --confirm`, an image of your own, or a region your copy of AWS's image is in (`superci images list`).",
                 })
             }
             // The kind of image: the one jobs run on unless they name another (`runs-on: superci`), or one named.

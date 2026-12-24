@@ -688,13 +688,15 @@ fn what_a_command_needs_that_the_workspace_has_not_is_said_and_nothing_is_done()
         refused(&empty, args, &[]);
     }
     // Only this computer's key: no cloud sign-in to change anything with.
-    for args in debug.iter().copied().chain([&["accounts", "update", "aws", "--monthly-usd=5"][..], &["accounts", "retrieve", "aws"], &["images", "list"], &["images", "create", "us-east-1"],
+    for args in debug.iter().copied().chain([&["accounts", "update", "aws", "--monthly-usd=5"][..], &["accounts", "retrieve", "aws"], &["images", "create", "us-east-1"],
         &["images", "update", "us-east-1"], &["images", "delete", "us-east-1", "--confirm"], &["secrets", "delete", "NPM_TOKEN", "--confirm"], &["secrets", "create", "NPM_TOKEN", "--value-env=HOME"],
         &["runners", "order", "cloudflare"], &["runners", "update", "cloudflare", "--max-jobs=3"], &["machine", "update", "--cpu=4"], &["limits", "update", "--monthly-usd=5"],
         &["connections", "delete", "gitlab", "--confirm"], &["jobs", "retrieve", "99999"],
         &["queues", "create", "release"], &["queues", "update", "standard", "--max-jobs=4"], &["queues", "delete", "release", "--confirm"]]) {
         refused(&key_only, args, &[]);
     }
+    // (Images of a repository's own are the control plane's to list: its key is enough.)
+    assert!(matches!(cli(&key_only, &["images", "list"], &[]), (0, said) if said.contains("No images yet")));
     // A control plane named by the variable alone (no key), one that does not answer, and one the flag names otherwise.
     refused(&empty, &["runs", "list"], &[("SUPERCI_PLANE", "testplane0009")]);
     refused(&empty, &["runs", "list"], &[("SUPERCI_PLANE", "http://127.0.0.1:9"), ("SUPERCI_KEY", "superci_run_key_test")]);

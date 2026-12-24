@@ -516,7 +516,7 @@ fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
     let said = hello(&served, &mac, mac_room(2, 2), &[]);
     let work = &said["work"][0]["work"];
     let script = work["script"].as_str().unwrap();
-    assert!(work["os"] == "macos" && script.contains("cd /Users/runner/actions-runner && sudo -u runner -H env \"PATH=$PATH:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin\" ./run.sh --jitconfig ") && script.contains("shutdown -h now")
+    assert!(work["os"] == "macos" && script.contains("cd /Users/runner/actions-runner && sudo -u runner -H env \"PATH=$PATH:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin\" LANG=en_US.UTF-8 ./run.sh --jitconfig ") && script.contains("shutdown -h now")
         && script.contains("c='http://169.254.169.254:82/cache/") && script.contains("SUPERCI_CACHE_LISTEN=127.0.0.1 $f serve $e"), "{said}");
     // On main, in a repository no job of which needed its runner's word (see `aws::ref_hook`): not asked for it, so the
     // job has no step more than it had.

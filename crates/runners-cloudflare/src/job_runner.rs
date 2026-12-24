@@ -29,6 +29,7 @@ impl DurableObject for JobRunner {
         let name = body["name"].as_str().unwrap_or_default();
         // A start is always a fresh runner: one left from a start that failed half-way goes first.
         if container.running() { let _ = container.destroy(Some("starting again")).await; }
+        self.state.storage().delete(DISK).await?;
         if let Err(e) = start_runner(&container, jit, &body).await { console_error!("{e}"); return Response::error(e.to_string(), 502) }
         let minutes = body["max_minutes"].as_u64().unwrap_or(70);
         self.state.storage().set_alarm(std::time::Duration::from_secs(minutes * 60)).await?;
