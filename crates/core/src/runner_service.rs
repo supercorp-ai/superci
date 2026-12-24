@@ -299,7 +299,9 @@ fn runner_key() -> rsa::RsaPrivateKey {
 /// The configuration a runner starts with (`run.sh --jitconfig …`), as GitHub hands one out for a just-in-time
 /// runner, here pointing at this service: `root` is where its calls go (no trailing slash), `name` what it is
 /// called. It runs one job and ends. Its key is made for it (the runner signs with it when it asks for a token;
-/// this service does not need what it signs: the address it is given is what lets it in).
+/// this service does not need what it signs: the address it is given is what lets it in). `ServerUrlV2` is for
+/// `superci-job`, which takes a job that names an image of its own (see `taken_by_ours`): GitHub's runner reads it only
+/// where it is told to (`UseV2Flow`).
 pub fn jit_config(root: &str, name: &str) -> String {
     use rsa::traits::{PrivateKeyParts, PublicKeyParts};
     let key = runner_key();
@@ -312,10 +314,48 @@ pub fn jit_config(root: &str, name: &str) -> String {
     let inverse_q = key.crt_coefficient().expect("a key just made has its CRT coefficient");
     let rsaparams = json!({ "d": n(key.d()), "dp": n(&dp), "dq": n(&dq), "exponent": n(key.e()), "inverseQ": n(&inverse_q), "modulus": n(key.n()), "p": n(p), "q": n(q) });
     // (Its work folder where GitHub's own runners have theirs, as SuperCI's machines expect.)
-    let runner = json!({ "AgentId": "1", "AgentName": name, "DisableUpdate": "True", "Ephemeral": "True", "PoolId": "1", "PoolName": "Default", "ServerUrl": root, "WorkFolder": "/home/runner/work", "GitHubUrl": root });
+    let runner = json!({ "AgentId": "1", "AgentName": name, "DisableUpdate": "True", "Ephemeral": "True", "PoolId": "1", "PoolName": "Default", "ServerUrl": root, "ServerUrlV2": format!("{root}/"), "WorkFolder": "/home/runner/work", "GitHubUrl": root });
     let credentials = json!({ "Scheme": "OAuth", "Data": { "ClientId": guid(), "AuthorizationUrl": format!("{root}/_apis/v1/auth/"), "RequireFipsCryptography": "False" } });
     let b = |v: &Value| crate::crypto::b64(v.to_string().as_bytes());
     b(&json!({ ".runner": b(&runner), ".credentials": b(&credentials), ".credentials_rsaparams": b(&rsaparams) }))
+}
+
+/// Where a job's working tree is said in its message, for whoever makes its image (see `Tree`).
+pub const TREE: &str = "superci.tree";
+
+/// The working tree a run from a computer was started with, as a job's message says it: how many parts it is in, and
+/// whether each is an archive on the one before (see `HandedJob`). Where it is: `superci/tree?part=N` at its service.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Tree { pub parts: u32, pub layered: bool }
+
+/// What `superci-job` asks, in place of GitHub's own listener, for a job that names an image of its own (see `listener`):
+/// a session, the job, whether it is still wanted, and its end where no step of it ran. The job's worker, GitHub's, then
+/// asks as it does for any job here. None: it is no such call.
+async fn taken_by_ours(store: &dyn Store, key: &str, job: &mut HandedJob, method: &str, path: &str, query: &str, body: &Value) -> Result<Option<Response>> {
+    Ok(Some(match (method, path) {
+        ("POST", "/session") => ok(json!({ "sessionId": guid() })),
+        ("DELETE", "/session") | ("POST", "/acknowledge") => empty(),
+        // (Given to whoever asks until it is taken, and again where that answer was lost: the address is this job's alone.)
+        ("GET", "/message") if !query.contains("status=Busy") && job.result.is_none() => {
+            let service = &job.message["resources"]["endpoints"][0]["url"];
+            ok(json!({ "messageId": 1, "messageType": "RunnerJobRequest", "body": json!({ "runner_request_id": job.message["jobId"], "run_service_url": service }).to_string() }))
+        }
+        ("GET", "/message") if job.cancel && job.result.is_none() => ok(json!({ "messageId": 2, "messageType": "JobCancellation", "body": json!({ "jobId": job.message["jobId"], "timeout": CANCEL_GRACE }).to_string() })),
+        ("GET", "/message") => Response::new(204, "application/json", "").with_header("x-superci-hold", &HOLD_MS.to_string()),
+        ("POST", "/acquirejob") => {
+            if !job.taken { job.taken = true; put_json(store, key, job).await?; }
+            let mut message = job.message.clone();
+            if job.parts > 0 { message["variables"][TREE] = json!({ "value": serde_json::to_string(&Tree { parts: job.parts, layered: job.layered }).map_err(|e| e.to_string())? }) }
+            ok(message)
+        }
+        ("POST", "/renewjob") => ok(json!({ "lockedUntil": "2099-01-01T00:00:00Z" })),
+        ("POST", "/completejob") => {
+            // (What its worker said of its end stands.)
+            if job.result.is_none() { job.result = Some(body["conclusion"].as_str().unwrap_or("failed").to_string()); put_json(store, key, job).await?; }
+            empty()
+        }
+        _ => return Ok(None),
+    }))
 }
 
 fn ok(body: Value) -> Response { Response::json(&body) }
@@ -331,6 +371,7 @@ pub async fn answer(store: &dyn Store, id: &str, req: &Request, path: &str) -> R
     let body: Value = serde_json::from_slice(raw).unwrap_or(Value::Null);
     let p = path.split('?').next().unwrap_or_default();
     let m = req.method.as_str();
+    if let Some(r) = taken_by_ours(store, &key, &mut job, m, p, path.split_once('?').map_or("", |(_, q)| q), &body).await? { return Ok(r) }
     // GitHub's results service, reached here only from a machine without SuperCI's cache beside its runner (Modal's,
     // Cloudflare's; on AWS `superci-cache` answers it): its cache has no entry and takes none, said as GitHub's own
     // service says it (a miss, at once: an answer that is not JSON is asked again five times, each way); artifacts are

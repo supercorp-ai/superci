@@ -7690,7 +7690,9 @@ impl<'a> ControlPlane<'a> {
                 start = serde_json::to_value(Job { hello: None, local: None, ..r.clone() }).unwrap_or_default();
                 if let Some(m) = get_json::<serde_json::Value>(self.store, &format!("hello:{}", r.job_id)).await? { start["machine"] = m }
             }
-            out.push(serde_json::json!({ "start": start, "job_id": record.as_ref().map(|r| r.job_id.to_string()), "name": j["name"].as_str().or(j["key"].as_str()), "state": record.as_ref().map(|r| r.state.clone()).unwrap_or_else(|| j["state"].as_str().unwrap_or_default().to_string()),
+            // Its image being made, before its first step.
+            let image = match record.as_ref().filter(|r| r.state == "running" && steps.is_empty()) { Some(r) => image_making(self.store, r).await?, None => None };
+            out.push(serde_json::json!({ "start": start, "image": image, "job_id": record.as_ref().map(|r| r.job_id.to_string()), "name": j["name"].as_str().or(j["key"].as_str()), "state": record.as_ref().map(|r| r.state.clone()).unwrap_or_else(|| j["state"].as_str().unwrap_or_default().to_string()),
                 "result": j["result"], "error": record.as_ref().and_then(|r| r.error.clone()), "machine": record.as_ref().and_then(|r| r.machine_type.clone()), "lines": lines, "next": next, "posts": posts, "steps": steps,
                 // What its machine cost, and how long the job ran.
                 "usd": record.as_ref().map(|r| job_usd(r, self.clock.now_ms())), "took_ms": record.as_ref().and_then(|r| Some(r.ended_ms.unwrap_or(self.clock.now_ms()).saturating_sub(r.started_ms?))),
@@ -7753,6 +7755,7 @@ impl<'a> ControlPlane<'a> {
                 }
             }
         }
+        if sub == "completejob" && before.result.is_none() { self.without_steps(token, before, &serde_json::from_slice(&req.body).unwrap_or_default()).await? }
         let full = url[url::Position::BeforePath..].to_string();
         let path = full.trim_start_matches(&format!("/runner/{token}")).to_string();
         let res = crate::runner_service::answer(self.store, token, req, &path).await?;
@@ -7787,6 +7790,26 @@ impl<'a> ControlPlane<'a> {
         }
         if res.header("x-superci-hold").is_some() { self.timer.hold(crate::runner_service::HOLD_MS).await }
         Ok(res)
+    }
+
+    /// A run from a computer's job that ends with no step to say why (its image could not be made): that, and the end of
+    /// what was said of the making, kept as a step of its own with its log, as GitHub shows a job's own error.
+    async fn without_steps(&self, token: &str, mut handed: crate::runner_service::HandedJob, body: &serde_json::Value) -> Result<()> {
+        let said = &body["annotations"][0];
+        let Some(why) = said["message"].as_str() else { return Ok(()) };
+        let now = self.clock.now_ms();
+        let made = get_json::<serde_json::Value>(self.store, &image_said_at(&format!("job:{}", handed.job_id))).await?.unwrap_or_default();
+        let place = said["path"].as_str().map(|p| format!(" ({p} line {})", said["startLine"])).unwrap_or_default();
+        let (title, log) = (said["title"].as_str().unwrap_or("SuperCI"), made["log"].as_str().filter(|l| !l.is_empty()).map(|l| format!("{}\n", l.trim_end())).unwrap_or_default());
+        let at = aws::amz_iso(now);
+        let text = format!("{log}{} ##[error]{title}{place}: {why}\n", at.replace('Z', ".0000000Z"));
+        handed.logs += 1;
+        // (Said once more, where the answer to it was lost: in the same one's place.)
+        let id = handed.message["jobId"].clone();
+        handed.steps.retain(|s| s["id"] != id);
+        handed.steps.push(serde_json::json!({ "id": id, "type": "Task", "name": title, "state": "completed", "result": "failed", "order": if handed.steps.is_empty() { 1 } else { 1000 }, "log": handed.logs, "start": at, "finish": at }));
+        self.store.put_until(&format!("rlog:{token}:{:04}:0000", handed.logs), crate::crypto::b64(text.as_bytes()), now + crate::runner_service::KEPT_MS).await?;
+        put_json(self.store, &format!("rjob:{token}"), &handed).await
     }
 
     /// A finished job ends the machine that ran it, found by the runner's name (GitHub may hand a job to any idle runner
@@ -8542,6 +8565,13 @@ fn ref_at(link: &str) -> String { format!("cacheref:{link}") }
 fn ref_wanted_at(repo: u64) -> String { format!("refwanted:{repo}") }
 /// How far a job's image is, said by the machine that makes it (`image-said`).
 fn image_said_at(job: &str) -> String { format!("imagesaid:{job}") }
+
+/// How far the image of a job that runs is, while it is being made.
+async fn image_making(store: &dyn Store, job: &Job) -> Result<Option<serde_json::Value>> {
+    let mut made = get_json::<serde_json::Value>(store, &image_said_at(&job_key(job))).await?.filter(|m| m["over"] != true);
+    if let Some(o) = made.as_mut().and_then(|m| m.as_object_mut()) { o.remove("log"); }
+    Ok(made)
+}
 
 /// Keeps what a job's machine, or its computer, says of the making of its image: a week, as where an image could not be
 /// made GitHub has no log of the job.

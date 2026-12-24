@@ -10856,6 +10856,78 @@ fn a_control_plane_not_in_aws_converts_no_layer_and_gives_its_index_without_link
     assert_eq!(store.0.borrow().get("layers-convert-error").map(String::as_str), Some("only a control plane on AWS converts layers"));
 }
 
+/// The control plane, asked by a machine of its own as the web is.
+struct Itself<'a>(&'a ControlPlane<'a>);
+#[async_trait(?Send)]
+impl Http for Itself<'_> { async fn send(&self, r: Request) -> io::Result<Response> { Ok(self.0.handle(r).await) } }
+
+/// A run from a computer whose job names an image of its own: `superci-job` takes it from the control plane as it takes a
+/// job of GitHub's, with where the working tree is, which has the image's folder; the run shows the making, and why
+/// there is no image, where that is so.
+#[test]
+fn a_run_from_a_computers_job_in_an_image_of_its_own_is_taken_from_the_control_plane() {
+    use superci_core::listener::{Alive, Held, Session, Stop};
+    use superci_core::route::Me;
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let http = With(FakeClouds::default(), |r: &Request, _: &str| (r.method == "HEAD" && r.url.contains(".amazonaws.com/superci/")).then(|| Response::text(200, "")));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let (web, me, now) = (Itself(&plane), Me { what: "the job".into(), ..Me::route("2.339.0") }, 1_790_000_000);
+    let key = |r: Request| block_on(plane.handle(r.with_header("authorization", "Bearer dashboard-session-key-1")));
+    // A run of one job, taken as its machine takes it.
+    let begun = |tree: &str| -> (String, Session, Held, String) {
+        assert_eq!(key(Request::new("POST", &format!("{PLANE_URL}/runs/tree?id={tree}&part=0")).with_body("its files")).status, 200);
+        let made = key(Request::new("POST", &format!("{PLANE_URL}/runs")).with_body(serde_json::json!({ "workflow": "jobs:\n  a:\n    runs-on: superci/image=api\n    steps:\n      - run: echo\n", "path": ".github/workflows/ci.yml", "repository": "acme/app", "tree": tree, "parts": 1 }).to_string()));
+        let script = String::from_utf8(STANDARD.decode(field(&launches(&http.0).pop().unwrap(), "UserData")).unwrap()).unwrap();
+        let order: serde_json::Value = serde_json::from_str(script.split_once("<<'SUPERCI_ORDER'\n").unwrap().1.split_once('\n').unwrap().0).unwrap();
+        let mut session = block_on(Session::open(&web, order["jit"].as_str().unwrap(), me.clone(), now)).unwrap();
+        // (Whose answer was lost asks again, and has the same one.)
+        block_on(session.take(&web)).unwrap().unwrap();
+        let held = block_on(session.take(&web)).unwrap().unwrap();
+        (json(&made)["run_id"].as_str().unwrap().into(), session, held, order["link"].as_str().unwrap().into())
+    };
+    let status = |run: &str| json(&key(Request::new("GET", &format!("{PLANE_URL}/runs/{run}"))));
+    let (run, mut session, held, link) = begun("tree-0123456789abcdef");
+    let (at, tree) = held.tree().unwrap();
+    assert!((tree.parts, tree.layered) == (1, false) && block_on(plane.handle(Request::new("GET", &format!("{at}superci/tree?part=0")))).body == b"its files", "{at}");
+    assert_eq!((held.facts().repo.as_str(), held.facts().job.as_str(), status(&run)["jobs"][0]["state"].as_str()), ("acme/app", "a", Some("running")));
+    // It is still wanted, and its image being made is shown.
+    assert_eq!((block_on(session.cancelled(&web, now)).unwrap(), block_on(held.renew(&web))), (None, Alive::Until("2099-01-01T00:00:00Z".into())));
+    assert!(status(&run)["jobs"][0]["image"].is_null());
+    let said = |over: bool| assert_eq!(block_on(plane.handle(Request::new("POST", &format!("{link}/image-said")).with_body(serde_json::json!({ "image": "api", "line": 2, "of": 3, "said": "RUN make", "log": "make: no rule\n", "over": over }).to_string()))).status, 200);
+    said(false);
+    let image = status(&run)["jobs"][0]["image"].clone();
+    assert!((image["line"].as_u64(), image["said"].as_str()) == (Some(2), Some("RUN make")) && image["log"].is_null(), "{image}");
+    // It cannot be made: why, with the end of what its lines said, as a step's log, said twice or once.
+    said(true);
+    let why = Stop { title: "The image api".into(), file: Some((".github/images/api/Dockerfile".into(), 3)), ..Stop::new("make ended with code 2") };
+    for _ in 0..2 { block_on(held.stop(&web, &why)).unwrap(); }
+    let ended = status(&run);
+    let (job, steps) = (&ended["jobs"][0], ended["jobs"][0]["steps"].as_array().unwrap());
+    assert_eq!((ended["result"].as_str(), job["result"].as_str(), steps.len(), steps[0]["name"].as_str(), steps[0]["result"].as_str()), (Some("failure"), Some("failure"), 1, Some("The image api"), Some("failed")), "{ended}");
+    let log = key(Request::new("GET", &format!("{PLANE_URL}/runs/{run}/log?job=0&log={}", steps[0]["log"]))).body_text();
+    assert!(log.starts_with("make: no rule\n") && log.ends_with(" ##[error]The image api (.github/images/api/Dockerfile line 3): make ended with code 2\n"), "{log}");
+    block_on(session.close(&web));
+    // Its run cancelled: heard, and it ends so, with nothing more to say.
+    let (run, mut session, held, _) = begun("tree-1123456789abcdef");
+    assert_eq!(key(Request::new("POST", &format!("{PLANE_URL}/runs/{run}/cancel")).with_body("{}")).status, 200);
+    assert_eq!(block_on(session.cancelled(&web, now)).unwrap(), Some(300));
+    block_on(held.cancel(&web)).unwrap();
+    let ended = status(&run);
+    assert_eq!((ended["result"].as_str(), ended["jobs"][0]["steps"].as_array().map(Vec::len)), (Some("cancelled"), Some(0)), "{ended}");
+    // Its worker, GitHub's, said how it ended: that stands. No job for whoever asks after that.
+    let (run, mut session, held, _) = begun("tree-2123456789abcdef");
+    let (at, _) = held.tree().unwrap();
+    assert_eq!(block_on(plane.handle(Request::new("POST", &format!("{at}_apis/v1/FinishJob/p")).with_body(r#"{"result":"succeeded"}"#))).status, 200);
+    block_on(held.stop(&web, &why)).unwrap();
+    let ended = status(&run);
+    assert_eq!((ended["result"].as_str(), ended["jobs"][0]["steps"].as_array().map(Vec::len)), (Some("success"), Some(0)), "{ended}");
+    assert!(block_on(session.take(&web)).unwrap().is_none());
+}
+
 #[test]
 fn a_runners_calls_that_bring_nothing_are_answered_as_its_service_answers_them() {
     let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());

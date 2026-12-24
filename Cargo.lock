@@ -2541,6 +2541,7 @@ version = "0.28.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "flate2",
  "futures",
  "libc",
  "miniz_oxide",
@@ -2549,6 +2550,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "superci-core 0.28.0",
+ "tar",
  "ureq",
  "windows-sys 0.61.2",
 ]

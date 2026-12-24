@@ -132,7 +132,13 @@ pub fn ended(taken: &Taken, keep: &Keep, code: Option<i32>, how: &str) {
 }
 
 /// What the job's image is made of, read with the job's own sign-in.
-pub fn recipe(taken: &Taken, image: &Named) -> Result<Recipe, Stop> { done(superci_core::listener::recipe(&Net::default(), taken, image)) }
+pub fn recipe(taken: &Taken, image: &Named) -> Result<Recipe, Stop> {
+    if let Taken::GitHub(t) = taken { if let Some((at, tree)) = t.tree() {
+        // (One of SuperCI's own is in no tree.)
+        return match image { Named::Ready(_) => done(superci_core::listener::recipe(&Net::default(), taken, image)), _ => done(superci_core::listener::read(&crate::tree::Images::fetch(t, &at, &tree)?, image)) }
+    } }
+    done(superci_core::listener::recipe(&Net::default(), taken, image))
+}
 
 /// Fetches the files of an image's folders into `to`, each under its hash; the folders, as the machine that makes the
 /// image is told of them. `base` and `arch`: what the fingerprints begin with (see `Recipe::fingerprints`). `have`: how
@@ -146,6 +152,7 @@ pub fn folders(recipe: &Recipe, base: &str, arch: &str, to: &Path, have: usize) 
         if let Some(given) = &p.given {
             match given {
                 Given::Text(text) => for e in &p.entries { write(&to.join(&e.id), &mut text.as_bytes()).map_err(|e| no(e.to_string()))?; },
+                Given::Files(data) => for e in &p.entries { write(&to.join(&e.id), &mut &data[&e.id][..]).map_err(|e| no(e.to_string()))?; },
                 Given::Disk(folder) => crate::local::put(folder, &p.entries, to).map_err(no)?,
             }
             return Ok(Folder { name: p.name.clone(), commit: p.commit.clone(), fingerprint, entries: p.entries.clone(), file: p.place(), own: p.own })

@@ -11652,6 +11652,32 @@ mod runs_in_browser {
         assert!(at(&line(4)) < has("Ended: success"), "{said}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// A job in an image of its own: how far that is, each line once as it begins, then why there is none.
+    #[test]
+    fn a_run_from_a_computer_says_how_far_its_jobs_image_is_and_why_there_is_none() {
+        let served = serve(|_| {});
+        let dir = checkout();
+        let cli = superci(&served, &dir, &["runs", "create", "--workflow=.github/workflows/ci.yml"]).spawn().unwrap();
+        let run = run_of(&served);
+        let runner = loop { if let Some(r) = Runner::of_run(&served, &run) { break r } std::thread::sleep(std::time::Duration::from_millis(50)) };
+        runner.take();
+        let id = served.store.under("job:").into_iter().next().unwrap().1["job_id"].as_u64().unwrap();
+        for (line, said) in [(2, "COPY setup.sh /tmp/"), (3, "RUN /tmp/setup.sh")] {
+            served.store.put(&format!("imagesaid:job:{id}"), serde_json::json!({ "image": "api", "line": line, "of": 3, "said": said, "log": "setup: no space left", "over": false }).to_string());
+            std::thread::sleep(std::time::Duration::from_millis(3500));
+        }
+        assert_eq!(runner.no_image("api", "it ended with code 1", 3), 200);
+        let out = cli.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+        let once = |s: &str| assert_eq!(said.matches(s).count(), 1, "{s} once:\n{said}");
+        once("Its image api is being made: line 2 of 3, COPY setup.sh /tmp/");
+        once("Its image api is being made: line 3 of 3, RUN /tmp/setup.sh");
+        once("setup: no space left");
+        once("##[error]The image api (.github/images/api/Dockerfile line 3): it ended with code 1");
+        assert!(!out.status.success() && said.contains("✗ The image api") && said.contains("The run ended: failure"), "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A job that passed with a step whose result and log never came: its end is said once its lines are waited for,
     /// and its run's summary at once after it, not a minute later.
     #[test]

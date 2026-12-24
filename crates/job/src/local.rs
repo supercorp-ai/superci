@@ -161,28 +161,31 @@ impl Source for Disk {
     async fn own(&self, name: &str) -> Result<Part, Stop> { self.read(name) }
     async fn beside(&self, last: &Part, name: &str) -> Result<Part, Stop> { if last.repo.url.is_empty() { self.read(name) } else { part(&Net::default(), &Folder::beside(last, name)?).await } }
     /// Another repository's: read as anyone may, else with what git has for it.
-    async fn shared(&self, image: &Shared) -> Result<Part, Stop> {
-        let http = Net::default();
-        let whole = format!("{}@{}", image.path, image.at);
-        let mut why = String::new();
-        // (Where GitLab's project ends and its folder begins is not said: the shortest that is one.)
-        for (repo, path) in image.places(self.site == "https://github.com") {
-            let url = format!("{}/{repo}", self.site);
-            let mut auth = None;
-            for signed in [false, true] {
-                if signed { match sign_in(&self.site, &repo) { Some(a) => auth = Some(a), None => continue } }
-                let r = Repo { url: url.clone(), auth: auth.clone() };
-                let mut commit = r.commit(&http, &image.at).await;
-                // (No answer of its site's: asked once more.)
-                if matches!(commit, Err(git::Trouble::Other(_))) { commit = r.commit(&http, &image.at).await }
-                match commit {
-                    Ok(commit) => return part(&http, &Folder { whole, repo: r, commit, path, name: repo, own: false }).await,
-                    Err(t) => why = t.to_string(),
-                }
+    async fn shared(&self, image: &Shared) -> Result<Part, Stop> { shared(&self.site, image, &|repo| sign_in(&self.site, repo)).await }
+}
+
+/// Another repository's image: read as anyone may, else with what `sign_in` has for that repository.
+pub async fn shared(site: &str, image: &Shared, sign_in: &dyn Fn(&str) -> Option<(String, String)>) -> Result<Part, Stop> {
+    let http = Net::default();
+    let whole = format!("{}@{}", image.path, image.at);
+    let mut why = String::new();
+    // (Where GitLab's project ends and its folder begins is not said: the shortest that is one.)
+    for (repo, path) in image.places(site == "https://github.com") {
+        let url = format!("{site}/{repo}");
+        let mut auth = None;
+        for signed in [false, true] {
+            if signed { match sign_in(&repo) { Some(a) => auth = Some(a), None => continue } }
+            let r = Repo { url: url.clone(), auth: auth.clone() };
+            let mut commit = r.commit(&http, &image.at).await;
+            // (No answer of its site's: asked once more.)
+            if matches!(commit, Err(git::Trouble::Other(_))) { commit = r.commit(&http, &image.at).await }
+            match commit {
+                Ok(commit) => return part(&http, &Folder { whole, repo: r, commit, path, name: repo, own: false }).await,
+                Err(t) => why = t.to_string(),
             }
         }
-        Err(Stop::new(format!("{whole} cannot be read: {why}")))
     }
+    Err(Stop::new(format!("{whole} cannot be read: {why}")))
 }
 
 #[cfg(test)]

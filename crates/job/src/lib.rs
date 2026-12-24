@@ -29,5 +29,6 @@ pub mod serve;
 pub mod step;
 pub mod take;
 pub mod time;
+pub mod tree;
 pub mod vm;
 pub mod worker;

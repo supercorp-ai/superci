@@ -51,7 +51,7 @@ pub fn again<T, E: std::fmt::Display>(tries: u32, mut what: impl FnMut() -> std:
 /// The other end of the web, for a test: every question answered as `says` has it (its method and address, and what it
 /// holds; a status, and what is said), for as long as it is asked. Its address.
 #[cfg(test)]
-pub fn stands(says: impl Fn(&str, &[u8]) -> (u16, String) + Send + 'static) -> String {
+pub fn stands<T: AsRef<[u8]>>(says: impl Fn(&str, &[u8]) -> (u16, T) + Send + 'static) -> String {
     use std::io::{Read, Write};
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let at = format!("http://{}", l.local_addr().unwrap());
@@ -68,7 +68,7 @@ pub fn stands(says: impl Fn(&str, &[u8]) -> (u16, String) + Send + 'static) -> S
             if all.len() >= end + 4 + long { break (head.lines().next().unwrap().trim_end_matches(" HTTP/1.1").to_string(), &all[end + 4..]) }
         };
         let (status, said) = says(&what, body);
-        let _ = write!(c, "HTTP/1.1 {status} x\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{said}", said.len());
+        let _ = write!(c, "HTTP/1.1 {status} x\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", said.as_ref().len()).and_then(|()| c.write_all(said.as_ref()));
     });
     at
 }

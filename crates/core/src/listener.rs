@@ -149,6 +149,13 @@ impl Held {
         }
     }
 
+    /// Where the working tree of a run from a computer is, and in how many parts: such a job's image is read from that, as
+    /// its commit may be nowhere but on that computer. None: a job of GitHub's own.
+    pub fn tree(&self) -> Option<(String, crate::runner_service::Tree)> {
+        let said = self.job["variables"][crate::runner_service::TREE]["value"].as_str()?;
+        Some((route::job_connection(&self.job)?.0, serde_json::from_str(said).ok()?))
+    }
+
     /// Asks the control plane, before anything of the job's runs, whether it may run where it was sent (`link`: a queue
     /// with rules, see `aws::check_hook`): why not, if so.
     pub async fn refused(&self, http: &dyn Http, link: &str) -> Option<String> {
@@ -270,6 +277,8 @@ pub enum Given {
     Text(String),
     /// A folder on this computer's disk, for an image tried before it is in git.
     Disk(std::path::PathBuf),
+    /// Each file by its hash: of the working tree a run from a computer was started with.
+    Files(std::sync::Arc<std::collections::BTreeMap<String, Vec<u8>>>),
 }
 
 impl Part {

@@ -44,6 +44,8 @@ struct There {
     asked: Vec<(String, Value)>,
     /// The job's image, one of another repository's folders (what GitHub answers for a shared action).
     shared: Value,
+    /// The working tree a run from a computer was started with, packed.
+    tree: Vec<u8>,
     /// The words of the control plane: whether the job may run, and what it keeps (the last fingerprint of each disk).
     may: String, kept: Vec<String>, keeps: bool, snaps: usize,
     /// A job left for another container: the key it is sealed to, its pieces, and whether it was taken.
@@ -285,10 +287,13 @@ fn says(method: &str, at: &str, body: &[u8], there: &Mutex<There>) -> (u16, Vec<
         "/broker/message" => { t.given = true; ok(json!({ "messageId": 1, "messageType": "RunnerJobRequest", "body": json!({ "runner_request_id": "r-1", "run_service_url": format!("{url}/run/") }).to_string() })) }
         "/run/acquirejob" => {
             let github = json!({ "repository": "acme/app", "sha": t.sha, "run_id": "7", "ref_type": "branch", "server_url": url, "event": { "repository": { "private": true } } });
-            ok(json!({ "jobId": "job-1", "jobDisplayName": "test", "plan": { "planId": "plan-1" }, "contextData": { "github": superci_core::runner_service::context(&github) },
+            let mut job = json!({ "jobId": "job-1", "jobDisplayName": "test", "plan": { "planId": "plan-1" }, "contextData": { "github": superci_core::runner_service::context(&github) },
                 "variables": { "system.github.token": { "value": "job-token", "isSecret": true }, "system.github.job": { "value": "test" }, "system.github.launch_endpoint": { "value": format!("{url}/launch/") } },
-                "resources": { "endpoints": [{ "name": "SystemVssConnection", "url": format!("{url}/run/"), "authorization": { "parameters": { "AccessToken": "job-key" } } }] } }))
+                "resources": { "endpoints": [{ "name": "SystemVssConnection", "url": format!("{url}/run/"), "authorization": { "parameters": { "AccessToken": "job-key" } } }] } });
+            if !t.tree.is_empty() { job["variables"][superci_core::runner_service::TREE] = json!({ "value": r#"{"parts":1,"layered":false}"# }) }
+            ok(job)
         }
+        "/run/superci/tree" => (200, t.tree.clone()),
         "/api/v4/jobs/request" if t.given => (204, vec![]),
         "/api/v4/jobs/request" => { t.given = true; (201, t.gitlab.to_string().into_bytes()) }
         "/api/v4/jobs/5/trace" => { t.log.push_str(&String::from_utf8_lossy(body)); (202, vec![]) }
@@ -485,6 +490,26 @@ fn another_repositorys_image_is_read_with_the_sign_in_github_gives_for_it() {
         let said = w.container(&w.order("acme/images/linux@v2"));
         assert!(said.contains("Succeeded") && w.read("env.txt").contains("SHARED=yes\n"), "{said}");
         assert_eq!(w.said("runnerresolve")[0], json!({ "actions": [{ "action": "acme/images", "version": "v2", "path": "linux" }] }));
+    });
+}
+
+#[test]
+fn a_run_from_a_computers_image_is_made_of_the_working_tree_it_was_started_with() {
+    alone("a_run_from_a_computers_image_is_made_of_the_working_tree_it_was_started_with", || {
+        let w = World::new(&api());
+        // (On the computer the folder says another thing than the commit does.)
+        std::fs::write(w.1.join("app/.github/images/api/tool.sh"), "echo mine").unwrap();
+        let tree = Command::new("tar").current_dir(w.1.join("app")).args(["-czf", "-", ".github"]).output().unwrap().stdout;
+        w.set(|t| (t.tree, t.shared) = (tree, json!({ "errors": { "acme/images@v2": { "message": "Repository not found" } } })));
+        let said = w.container(&w.order("api"));
+        assert!(w.read("job.json").contains("job-1") && w.said("completejob").is_empty() && w.said("upload-pack").is_empty(), "{said}");
+        assert_eq!(std::fs::read_to_string("/srv/tools/tool.sh").unwrap(), "echo mine");
+        // Another repository's that anyone may not read: what to do is said.
+        w.set(|t| (t.given, t.asked) = (false, vec![]));
+        let _ = std::fs::remove_file("/var/lib/superci/image.json");
+        w.container(&w.order("acme/images/ios@v2"));
+        let why = w.said("completejob")[0]["annotations"][0]["message"].as_str().unwrap().to_string();
+        assert!(why.starts_with("acme/images/ios@v2 cannot be read: ") && why.ends_with("superci runs create --secret=GITHUB_TOKEN=…"), "{why}");
     });
 }
 
