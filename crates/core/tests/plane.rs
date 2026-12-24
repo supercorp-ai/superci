@@ -1902,8 +1902,9 @@ fn a_gpu_on_modal_goes_to_its_sandbox_and_into_the_price() {
 /// as failed; not every job that waits asks again. With none of its own there, it is tried again twice, then fails.
 #[test]
 fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_one_there_ends() {
-    let (full, broken) = (std::cell::Cell::new(false), std::cell::Cell::new(false));
+    let (full, broken, used) = (std::cell::Cell::new(false), std::cell::Cell::new(false), std::cell::Cell::new(false));
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| r.url.starts_with("https://api.freestyle.sh/v5/vms").then(|| match (r.method.as_str(), r.url.ends_with("/vms")) {
+        ("POST", true) if used.get() => Response::new(429, "application/json", r#"{"message":"Cannot start this VM because the allowance for data_transfer has been used."}"#),
         ("POST", true) if full.get() => Response::new(429, "application/json", r#"{"message":"Account resource limit exceeded"}"#),
         ("POST", true) if broken.get() => Response::new(502, "text/plain", "no host for it"),
         ("POST", true) => Response::new(200, "application/json", r#"{"id":"vm7","state":"running"}"#),
@@ -1978,6 +1979,11 @@ fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_on
     sweep_after(2_000);
     // (The second twenty is the sweep's own, as a job waits.)
     assert_eq!((state(6), soon(), later()), (failed(2), before + 1, then + 2));
+
+    // What its plan gives for the month used up: a job there makes no room by ending, so none is waited for.
+    used.set(true);
+    queued(9);
+    assert_eq!(state(9), ("waiting".to_string(), "waiting: starting its machine failed, trying again (Freestyle: 429 Cannot start this VM because the allowance for data_transfer has been used.)".to_string(), 1));
 }
 
 /// Daytona's, E2B's and Freestyle's machines: made with the provider's key, which goes nowhere else (no answer of the

@@ -198,10 +198,12 @@ impl Sandboxes {
 
     /// What it said when it refused a machine because the account has as much running as it may, not for what was
     /// asked: one that ends makes room. How much that is depends on the account and on the machines' sizes (on their
-    /// first plans, of machines of 2 CPUs and 4 GB: two at Daytona and at Blaxel, 2026-12-24).
+    /// first plans, of machines of 2 CPUs and 4 GB: two at Daytona and at Blaxel, 2026-12-24). Not what a plan gives
+    /// for a month and is used up (Freestyle's data, 429 too): no machine that ends makes room then.
     pub fn full(self, e: &str) -> Option<String> {
         let said = e.strip_prefix(self.name())?.strip_prefix(": ")?;
         let said = said.strip_prefix("429 ").or_else(|| said.strip_prefix("400 ").filter(|s| self == Sandboxes::Daytona && s.contains(" limit exceeded")))?;
+        if said.contains(" allowance ") { return None }
         Some(said.split('\n').next().unwrap_or(said).chars().take(160).collect())
     }
 
@@ -483,7 +485,8 @@ mod tests {
         assert_eq!(Sandboxes::Freestyle.full("Freestyle: 429 Account resource limit exceeded").as_deref(), Some("Account resource limit exceeded"));
         let blaxel = "Blaxel: 429 Total ephemeral volume size across sandboxes would be 30720 MB (20480 MB in use + 10240 MB requested), exceeding the account quota of 20480 MB. Reduce the volume size, delete sandboxes that hold ephemeral volumes, or upgrade your tier";
         assert_eq!(Sandboxes::Blaxel.full(blaxel).map(|s| (s.len(), s.starts_with("Total ephemeral volume size across sandboxes would be 30720 MB"))), Some((160, true)));
-        for (of, said) in [(Sandboxes::Daytona, "Daytona: 400 Invalid image"), (Sandboxes::Blaxel, "Blaxel: 400 Volume limit exceeded"), (Sandboxes::Freestyle, "Freestyle: 402 no credit left"), (Sandboxes::Daytona, "Daytona did not answer"), (Sandboxes::E2b, "Daytona: 429 later")] {
+        for (of, said) in [(Sandboxes::Daytona, "Daytona: 400 Invalid image"), (Sandboxes::Blaxel, "Blaxel: 400 Volume limit exceeded"), (Sandboxes::Freestyle, "Freestyle: 402 no credit left"),
+            (Sandboxes::Freestyle, "Freestyle: 429 Cannot start this VM because the allowance for data_transfer has been used. Add a card to unlock the full Free allowance, wait for the allowance to reset, or upgrade to Hobby; then resume the VM manually."), (Sandboxes::Daytona, "Daytona did not answer"), (Sandboxes::E2b, "Daytona: 429 later")] {
             assert_eq!(of.full(said), None, "{said}");
         }
     }
