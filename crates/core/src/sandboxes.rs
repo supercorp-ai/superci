@@ -262,7 +262,8 @@ impl Sandboxes {
             Sandboxes::Freestyle => (self.at(key, None), json!({ "displayName": a.name, "snapshotId": of, "metadata": { "superci": a.name }, "ttlSeconds": seconds, "idleTimeoutSeconds": -1, "autoDeleteSeconds": 0,
                 "firewall": { "rules": [{ "action": "allow", "source": {}, "destination": { "public": true } }] } })),
             // (Its kernel has iptables only when asked: Docker's networks need them. No less than five minutes, its least.)
-            Sandboxes::Blaxel => (self.at(key, None), json!({ "metadata": { "name": a.name, "labels": { "superci": a.name } }, "spec": {
+            // (Its names are 49 characters at most: a longer one's end, which has the job and which of its machines it is.)
+            Sandboxes::Blaxel => (self.at(key, None), json!({ "metadata": { "name": a.name[a.name.len().saturating_sub(49)..].trim_start_matches('-'), "labels": { "superci": a.name } }, "spec": {
                 "runtime": { "image": of, "memory": size.ram_gb * 1024, "ttl": format!("{}m", a.minutes.max(5)), "extraArgs": { "iptables": "enabled" } },
                 "volumes": [{ "name": "work", "mountPath": "/runner", "type": "ephemeral", "sizeMb": size.disk_gb * 1024 }] } })),
             // (Without a name it ends at its time; one with a name would be kept, asleep. The time counts from the
@@ -696,6 +697,11 @@ command() {{ echo ldconfig; }}
         assert_eq!(start(Sandboxes::Blaxel, &p, &ask()).unwrap_err(), "Blaxel: 502 gone");
         let p = provider(vec![made(json!(at)), ok(json!({})), ok(json!({ "exitCode": 1, "stderr": "no setsid\n" })), ok(json!({}))]);
         assert_eq!(start(Sandboxes::Blaxel, &p, &ask()).unwrap_err(), "Blaxel: the runner did not start (exit 1) no setsid");
+        // A name longer than Blaxel takes: its end, the whole of it kept in the label it is found by.
+        for (runner, made) in [("a-ci-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "a-ci-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"), ("superci-benchmarks-em8uqfklv5o4-159452214032-1a2b3c", "perci-benchmarks-em8uqfklv5o4-159452214032-1a2b3c"), ("acme-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")] {
+            let (_, body) = Sandboxes::Blaxel.made("k", &Ask { name: runner.into(), ..ask() }).unwrap();
+            assert_eq!(body["metadata"], json!({ "name": made, "labels": { "superci": runner } }));
+        }
         let p = provider(vec![ok(json!({ "metadata": { "name": "superci-abc-1" }, "status": "FAILED" })), ok(json!({}))]);
         assert_eq!(start(Sandboxes::Blaxel, &p, &ask()).unwrap_err(), "Blaxel: the machine did not start (FAILED)");
         // Listed without those it is deleting.
