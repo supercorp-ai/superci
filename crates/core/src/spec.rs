@@ -104,7 +104,7 @@ fn pairs_of(text: &str) -> Vec<String> {
     let begins = |p: &str| p.split_once('=').is_some_and(|(k, _)| !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-'));
     let mut out: Vec<String> = vec![];
     for part in text.split('/') {
-        match out.last_mut().filter(|l| !begins(part) && l.len() > 6 && l[..6].eq_ignore_ascii_case("image=")) { Some(image) => { image.push('/'); image.push_str(part) } None => out.push(part.into()) }
+        match out.last_mut().filter(|l| !begins(part) && l.get(..6).is_some_and(|k| k.eq_ignore_ascii_case("image="))) { Some(image) => { image.push('/'); image.push_str(part) } None => out.push(part.into()) }
     }
     out
 }
@@ -664,6 +664,31 @@ mod tests {
             assert_eq!(parse("superci/image=ubuntu24").unwrap().or(&default).ubuntu(0), "ubuntu24");
             assert_eq!(parse("superci/cpu=4").unwrap().or(&default).ubuntu(0), "ubuntu26");
         }
+    }
+
+    #[test]
+    fn a_label_of_any_letters_is_read_or_refused() {
+        // (A letter of two bytes where `image=` would end: said to be no key, not a trap to what reads it.)
+        for l in ["superci/imageé/x", "superci/abcdeé/x", "superci/é/image=ios", "superci/image=é/x", "superci/\u{1f600}\u{1f600}/x"] { assert!(Spec::parse(l, "superci").unwrap().is_err(), "{l}") }
+        assert_eq!(pairs_of("IMAGE=a/b/=c/1=2/os=macos/x"), ["IMAGE=a/b/=c/1=2", "os=macos", "x"]);
+        // The default machine's image, not over a system the label names; its Ubuntu, not over an image that says one.
+        let parse = |l: &str| Spec::parse(l, "superci").unwrap().unwrap();
+        let default = Spec { image: Some("rust-ci".into()), ..Default::default() };
+        assert_eq!((parse("superci/os=ubuntu-24.04").or(&default).image.as_deref(), parse("superci/os=linux").or(&default).image.as_deref(), parse("superci/os=macos").or(&default).image), (Some("rust-ci"), Some("rust-ci"), None));
+        let default = parse("superci/os=ubuntu-24.04");
+        assert_eq!((parse("superci/image=ios").or(&default).base.as_deref(), parse("superci/image=xcode-27").or(&default).base, parse("superci/os=windows").or(&default).base, parse("superci/os=linux/image=api").or(&default).base), (Some("ubuntu-24.04"), None, None, None));
+        assert_eq!((parse("superci/image=ubuntu-24.04/os=ubuntu-24.04").describe(), parse("superci/image=ubuntu-slim").describe()), ("Ubuntu 24.04".into(), "Ubuntu slim".into()));
+        // A place that takes a GitLab job only in Docker, or makes no images, says which.
+        let place = |folders: &[&str]| Capacity { folders: folders.iter().map(|f| f.to_string()).collect(), os: vec!["linux".into(), "macos".into()], arch: vec!["x64".into(), "arm64".into()], ..Capacity::aws() };
+        let gitlab = |l: &str| Spec { gitlab: true, ..parse(l) };
+        assert_eq!(place(&["ubuntu-24.04"]).refuses(&gitlab("superci/os=macos")).as_deref(), Some("no GitLab jobs outside Docker (a computer with the newest superci-host does)"));
+        assert_eq!(place(&["macos-27"]).refuses(&gitlab("superci/image=ubuntu-24.04")).as_deref(), Some("no GitLab jobs outside Docker (a computer with the newest superci-host does)"));
+        assert_eq!((place(&["macos-27"]).refuses(&gitlab("superci/os=macos")), place(&[]).refuses(&gitlab("superci/cpu=2"))), (None, None));
+        let own = |l: &str| Spec { folder: true, ..parse(l) };
+        assert_eq!(place(&[]).refuses(&own("superci/image=api")).as_deref(), Some("no images made from a repository's folder (image=api)"));
+        assert_eq!(place(&["ubuntu-slim"]).refuses(&own("superci/image=api")).as_deref(), Some("no images made on Linux, only on ubuntu-slim (image=api)"));
+        assert_eq!(place(&["ubuntu-26.04"]).refuses(&own("superci/image=api/os=ubuntu-24.04")).as_deref(), Some("no images made on ubuntu-24.04, only on ubuntu-26.04 (image=api)"));
+        assert_eq!(place(&["ubuntu-26.04"]).refuses(&own("superci/image=api")), None);
     }
 
     #[test]

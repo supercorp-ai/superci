@@ -195,6 +195,19 @@ mod tests {
     }
 
     #[test]
+    fn a_name_close_to_one_of_ours_and_one_git_would_not_take_say_so() {
+        for (name, says) in [("xcode-26", "GitHub's name for macOS 26 with its newest Xcode is macos-26"), ("macos-latest", "say which: macos-26 or xcode-27"), ("macos", "say which: macos-26 or xcode-27"), ("windows-latest", "say which: windows-2025"), ("ubuntu", "say which: ubuntu-26.04 or ubuntu-24.04")] { assert_eq!(meant(name), Some(says)) }
+        assert_eq!(meant("ios"), None);
+        assert_eq!(["ubuntu-24.04", "xcode-27", "macos-26"].map(|n| ready(n).unwrap().system()), ["ubuntu-24.04", "macos-27", "macos-26"]);
+        for at in ["v2", "release/v2", "a@b", &"a".repeat(200)] { assert!(git_ref(at), "{at}") }
+        for at in ["", "@", "v2/", "v2.", "a~b", "a^b", "a?b", "a*b", "a[b", "a\\b", "a:b", "a\u{7}b", "é", "a/.b", "a//b", "x.lock/y", ".a", "/a", &"a".repeat(201)] { assert!(!git_ref(at), "{at}") }
+        for name in ["ac me/x@v1", "acme/a;b@v1", "acme/x@v1/", &format!("acme/{}@v1", "a".repeat(101)), "a/b/c/d/e/f/g/h/i/j/k@v1"] { assert!(shared(name).is_err(), "{name}") }
+        let s = Shared { path: "acme/mobile/images/ios".into(), at: "v1".into() };
+        assert_eq!((s.places(true), s.places(false).len()), (vec![("acme/mobile".to_string(), "images/ios".to_string())], 3));
+        assert_eq!(Shared { path: "acme".into(), at: "v1".into() }.github(), ("acme", "", ""));
+    }
+
+    #[test]
     fn a_name_superci_may_come_to_need_is_not_given_to_an_image_of_ones_own() {
         assert_eq!(own_name_refused("rust-ci"), None);
         for ours in ["ubuntu-ci", "macos-ci", "xcode-app", "windows-build"] { assert!(own_name_refused(ours).unwrap().contains("which SuperCI keeps for its own images"), "{ours}") }

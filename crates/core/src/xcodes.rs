@@ -204,6 +204,54 @@ mod tests {
         assert_eq!([1, 2, 3, 4].map(|n| names(&["a", "b", "c", "d"][..n].iter().map(|s| s.to_string()).collect::<Vec<_>>())), ["a", "a and b", "a, b and c", "4 Macs"].map(String::from));
     }
 
+    /// A Mac that makes images on these macOS, with these Xcodes, last heard from then.
+    fn mac(id: &str, on: &[&str], xcodes: &[&str], last_ms: u64) -> Host {
+        serde_json::from_value(json!({
+            "id": id, "runner": "computers", "machine": { "name": id, "os": "macos", "arch": "arm64", "cpus": 12, "memory_mb": 65536, "version": "0.29.0" }, "key_hash": "", "by": "", "joined_ms": 1, "last_ms": last_ms,
+            "room": { "jobs": 2, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "macos_jobs": 2, "own_images": on, "xcodes": xcodes }
+        })).unwrap()
+    }
+
+    #[test]
+    fn the_macs_that_lack_an_xcode_are_named_only_while_it_is_all_they_lack() {
+        let now = 1_000_000_000;
+        let want = |hosts: &[Host], label: &str| lacking(hosts, &Spec::parse(label, "superci").unwrap().unwrap(), now).map(|(_, said)| said);
+        let lack = |id: &str| mac(id, &["macos-26"], &["26.2"], now);
+        assert_eq!(want(&[lack("a")], "superci/image=xcode-26.3").as_deref(), Some("a has no Xcode 26.3"));
+        assert_eq!(want(&[lack("a"), lack("b")], "superci/image=xcode-26.3").as_deref(), Some("a and b have no Xcode 26.3"));
+        assert_eq!(want(&[lack("a"), lack("b"), lack("c"), lack("d")], "superci/image=xcode-26.3").as_deref(), Some("None of 4 Macs has Xcode 26.3"));
+        // One that has it is on, or none that could use it is, or the job asks for none.
+        assert_eq!(want(&[lack("a"), mac("b", &["macos-26"], &["26.3"], now)], "superci/image=xcode-26.3"), None);
+        assert_eq!(want(&[mac("off", &["macos-26"], &["26.3"], 1), lack("a")], "superci/image=xcode-26.3").as_deref(), Some("a has no Xcode 26.3"));
+        assert_eq!((want(&[mac("off", &["macos-26"], &[], 1), mac("new", &["macos-27"], &[], now)], "superci/image=xcode-26.3"), want(&[lack("a")], "superci/image=macos-26-base"), want(&[], "superci/cpu=2")), (None, None, None));
+        // (Nobody else named, or one left without a common version.)
+        assert_eq!(behind_said(&json!({ "version": "27.4", "stays": "27.3" }), "b"), "Another Mac has Xcode 27.4. Jobs that name no number stay on 27.3 until b has it too.");
+        assert!(behind_said(&json!({ "version": "27.4", "on": ["a", "c"], "stays": "27.3" }), "b").starts_with("a and c have Xcode 27.4."));
+    }
+
+    #[test]
+    fn a_missing_xcode_is_shown_with_what_it_holds_up_and_on_the_macs_it_is_a_matter_of() {
+        let now = 40 * DAY_MS;
+        let stopped = |job: &str, host: &str, again: Option<u64>| Stopped { job: job.into(), repo: "acme/app".into(), name: "ios".into(), host: host.into(), at_ms: now, again_ms: again, ..Default::default() };
+        let wanted = |version: &str, went: u32, stopped: Vec<Stopped>| Wanted { version: version.into(), went: if went > 0 { [(40, went)].into() } else { Default::default() }, stopped, last_ms: now };
+        let hosts = [mac("has", &["macos-26"], &["26.3"], now), mac("lacks", &["macos-26"], &["26.2"], now), mac("other", &["macos-27"], &["27.3"], now)];
+        let of = |all: &[Wanted], hosts: &[Host], host: Option<&str>| shown(all, hosts, &[], host, now).into_iter().map(|v| (v["version"].as_str().unwrap().to_string(), held_up(&v))).collect::<Vec<_>>();
+        let went = [wanted("26.3", 8, vec![])];
+        assert_eq!(of(&went, &hosts, None), [("26.3".into(), "8 jobs ran elsewhere this week".into())]);
+        assert_eq!((of(&went, &hosts, Some("lacks")).len(), of(&went, &hosts, Some("has")).len(), of(&went, &hosts, Some("other")).len()), (1, 0, 0));
+        // A job a Mac stopped stays that Mac's matter once it has the Xcode, until the job is run again; not another's.
+        let kept = [wanted("26.3", 0, vec![stopped("job:1", "has", None), stopped("job:2", "has", Some(now))])];
+        assert_eq!((of(&kept, &hosts, Some("has")), of(&kept, &hosts, Some("lacks"))), (vec![("26.3".into(), "1 job stopped".into())], vec![]));
+        // (With none that has it, it is every such Mac's.)
+        assert_eq!(of(&kept, &hosts[1..], Some("lacks")), [("26.3".into(), "1 job stopped".into())]);
+        // Nothing held up: not shown. Versions in order, each once.
+        assert_eq!(of(&[wanted("26.3", 0, vec![stopped("job:2", "has", Some(now))])], &hosts, None), []);
+        let job: Job = serde_json::from_value(json!({ "repo": "acme/app", "name": "ios", "label": "superci", "state": "queued", "run_id": 1, "job_id": 1, "installation_id": 1, "at_ms": now, "queued_ms": now, "cloud": "", "seen_in_progress": false })).unwrap();
+        let both = shown(&went, &hosts, &[("27.4".into(), "job:9".into(), &job), ("26.3".into(), "job:3".into(), &job), ("26.3".into(), "job:4".into(), &job)], None, now);
+        assert_eq!(both.iter().map(|v| (v["version"].as_str().unwrap(), held_up(v))).collect::<Vec<_>>(), [("27.4", "1 job waiting".to_string()), ("26.3", "2 jobs waiting, 8 jobs ran elsewhere this week".into())]);
+        assert_eq!(needed(&kept), ["26.3"]);
+    }
+
     #[test]
     fn the_jobs_of_a_week_are_counted_by_their_day() {
         let day = 86_400_000;

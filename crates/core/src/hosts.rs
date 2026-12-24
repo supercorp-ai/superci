@@ -888,6 +888,143 @@ mod tests {
     }
 
     #[test]
+    fn what_a_computer_says_is_kept_only_as_far_as_it_can_be() {
+        use serde_json::json as v;
+        assert_eq!(super::xcodes(["26.3", "", "latest", "26.3 ", "27.4_beta_2", &"2".repeat(21)].map(String::from).to_vec()), ["26.3", "27.4_beta_2"]);
+        assert_eq!(super::xcodes(vec!["26.3".into(); 30]).len(), 20);
+        let one = |n: usize| v!({ "name": format!("ios{n}"), "repo": "acme/app\n", "commit": "c", "id": "i", "bytes": 1, "used_ms": 1, "xcodes": ["26.3", "no"], "has": { "files": "f", "installed": { "npm eslint": "1" } }, "making": { "line": 1, "of": 2, "said": "x".repeat(300) } });
+        let mut said: Vec<_> = (0..50).map(one).collect();
+        said.insert(1, v!("not one"));
+        let all = super::Image::all(&v!(said));
+        assert_eq!((all.len(), all[0].repo.as_str(), all[0].xcodes.len(), all[0].making.as_ref().unwrap().said.len()), (super::IMAGES_KEPT, "acme/app", 1, 200));
+        assert_eq!((all[super::HAS_KEPT - 1].has.is_empty(), all[super::HAS_KEPT].has.is_empty()), (false, true));
+        assert_eq!(super::Image::all(&v!(null)), []);
+        // A room that is none, or on what this control plane knows nothing of.
+        assert!(super::Room::of(&v!({ "jobs": "many" })).is_none());
+        let r = super::Room::of(&v!({ "jobs": 1, "cpus": 2, "memory_mb": 4096, "job_cpus": 2, "job_memory_mb": 4096, "job_disk_gb": 20, "own_images": ["macos-27", "plan9-4"], "images_wait": { "macos-27": 3, "plan9-4": 3 } })).unwrap();
+        assert_eq!((r.own_images, r.images_wait.len()), (vec!["macos-27".to_string()], 1));
+        let mut h = mac("a", &["macos-27"], &[], 1);
+        assert_eq!(h.shown()["images"], v!(null));
+        h.images = all;
+        assert_eq!(h.shown()["images"].as_array().unwrap().len(), super::IMAGES_KEPT);
+    }
+
+    /// What a Mac kept in `store` says, and what it is told: what it takes, what it stops.
+    fn asks(store: &Mem, now: u64, more: serde_json::Value) -> (Vec<String>, Vec<String>) {
+        let mut body = serde_json::json!({ "room": serde_json::from_str::<super::Host>(&store.0.borrow()["host:a"]).unwrap().room });
+        for (k, v) in more.as_object().unwrap() { if k == "room" { for (k, v) in v.as_object().unwrap() { body["room"][k] = v.clone() } } else { body[k] = v.clone() } }
+        let r = futures::executor::block_on(super::hello(store, now, &format!("{}1", super::KEY_PREFIX), body.to_string().as_bytes())).unwrap();
+        assert_eq!(r.status, 200, "{}", r.body_text());
+        let v: serde_json::Value = serde_json::from_str(&r.body_text()).unwrap();
+        let names = |v: &serde_json::Value| v.as_array().unwrap().iter().map(|w| w["name"].as_str().or(w.as_str()).unwrap().to_string()).collect();
+        (names(&v["work"]), names(&v["stop"]))
+    }
+    /// A store with one Mac that signs in.
+    fn with_mac(own_images: &[&str]) -> Mem {
+        let store = Mem::default();
+        let hash = crate::crypto::sha256_hex(format!("{}1", super::KEY_PREFIX).as_bytes());
+        let host = super::Host { key_hash: hash.clone(), ..mac("a", own_images, &["27.3"], 1_000_000) };
+        store.0.borrow_mut().extend([("host:a".to_string(), serde_json::to_string(&host).unwrap()), (format!("hkey:{hash}"), "a".into())]);
+        store
+    }
+    fn offered(store: &Mem, name: &str, work: serde_json::Value, at_ms: u64) {
+        let o = super::Offer { name: name.into(), job: format!("job:{name}"), work, cpu: 2, ram_gb: 4, disk_gb: 20, at_ms, taken_ms: None, stop: false, counted_mb: 4096 };
+        store.0.borrow_mut().insert(super::work_key("a", name), serde_json::to_string(&o).unwrap());
+    }
+
+    #[test]
+    fn a_job_with_an_image_is_not_taken_while_none_can_be_made() {
+        let now = 1_000_000;
+        let (wait, free) = (serde_json::json!({ "room": { "images_wait": { "macos-27": 20 } } }), serde_json::json!({ "room": { "images_wait": {}, "jobs": 2, "macos_jobs": 2, "cpus": 8, "memory_mb": 32768 } }));
+        let store = with_mac(&["macos-27", "ubuntu-26.04"]);
+        offered(&store, "ios", serde_json::json!({ "os": "macos", "image": "ios" }), now);
+        offered(&store, "plain", serde_json::json!({ "os": "macos" }), now);
+        offered(&store, "api", serde_json::json!({ "os": "linux", "image": "api" }), now);
+        // (On macOS alone: a job with no image, and one with a Linux one, go on.)
+        let mut took = asks(&store, now, wait).0;
+        took.sort();
+        assert_eq!(took, ["api", "plain"]);
+        // It can be made again: taken. One offered too long ago is not: it is another computer's by now.
+        assert_eq!(asks(&store, now + 1, free.clone()).0, ["ios"]);
+        offered(&store, "late", serde_json::json!({ "os": "macos" }), now);
+        assert_eq!(asks(&store, now + super::OFFER_MS, free).0, [""; 0]);
+    }
+
+    #[test]
+    fn a_computer_is_written_down_at_once_when_anything_of_it_changed() {
+        let store = with_mac(&["macos-27"]);
+        let now = 1_000_000;
+        let kept = || store.0.borrow()["host:a"].clone();
+        let was = kept();
+        asks(&store, now + 1, serde_json::json!({}));
+        assert_eq!(kept(), was, "nothing new, and heard from just now");
+        let image = serde_json::json!({ "name": "ios", "repo": "acme/app", "commit": "c", "id": "i", "bytes": 1, "used_ms": 1, "xcodes": ["27.3"] });
+        // (Each after the one before, which stays.)
+        let mut all = serde_json::json!({});
+        for (n, (k, v)) in [("stored", serde_json::json!({ "images": 5, "caches": "odd", "other": 1 })), ("making", serde_json::json!({ "macos_image": "Installing macOS", "other": "x", "image": 5 })), ("images", serde_json::json!([image])), ("running", serde_json::json!(["r-1"])), ("version", serde_json::json!("0.30.0"))].into_iter().enumerate() {
+            all[k] = v;
+            asks(&store, now + 10 + n as u64, all.clone());
+            assert_eq!(serde_json::from_str::<super::Host>(&kept()).unwrap().last_ms, now + 10 + n as u64, "{k}");
+        }
+        let h: super::Host = serde_json::from_str(&kept()).unwrap();
+        assert_eq!((h.stored.len(), h.making.len(), h.images.len(), h.running.len(), h.machine.version.as_str()), (1, 1, 1, 1, "0.30.0"));
+        // What a person asked of it is told once, and is gone from the record.
+        for change in [super::Host { clear: true, ..h.clone() }, super::Host { drop_images: vec!["i".into()], ..h.clone() }] {
+            store.0.borrow_mut().insert("host:a".into(), serde_json::to_string(&super::Host { last_ms: now + 14, ..change }).unwrap());
+            asks(&store, now + 15, all.clone());
+            let now_is: super::Host = serde_json::from_str(&kept()).unwrap();
+            assert_eq!((now_is.clear, now_is.drop_images.len(), now_is.last_ms), (false, 0, now + 15));
+        }
+        // It says what it runs; none of it is ours: stopped.
+        assert_eq!(asks(&store, now + 16, all).1, ["r-1"]);
+    }
+
+    #[test]
+    fn a_job_with_an_image_goes_first_where_that_is() {
+        let now = 1_000_000;
+        let spec = |l: &str| crate::spec::Spec::parse(l, "superci").unwrap().unwrap();
+        let goes = |mark: &dyn Fn(&mut super::Host), spec: &crate::spec::Spec, work: serde_json::Value| {
+            let store = Mem::default();
+            for id in ["a", "b"] {
+                let mut h = super::Host { runner: "computers".into(), ..mac(id, &["macos-27"], &["27.3"], now) };
+                if id == "b" { mark(&mut h) }
+                store.0.borrow_mut().insert(format!("host:{id}"), serde_json::to_string(&h).unwrap());
+            }
+            futures::executor::block_on(super::offer(&store, now, "computers", spec, "r", "job:1", work, None, &BTreeMap::new(), None)).unwrap().unwrap().0
+        };
+        let image = |name: &str, repo: &str, xcode: &str| serde_json::from_value::<super::Image>(serde_json::json!({ "name": name, "repo": repo, "commit": "c", "id": "i", "bytes": 1, "used_ms": 1, "xcodes": [xcode] })).unwrap();
+        let ready = |label: &str| (spec(&format!("superci/image={label}")), serde_json::json!({ "image": label, "repo": "acme/app", "xcodes": { "27": "27.3" } }));
+        // One of SuperCI's, by whichever of its names; by its Xcode's number; not one with another Xcode, nor one's own.
+        for (label, i, to) in [("xcode-27", image("superci/xcode-27.3", "", "27.3"), "b"), ("xcode-27.3", image("superci/xcode-27", "", "27.3"), "b"), ("xcode-27", image("superci/xcode-27", "", "27.2"), "a"), ("xcode-27", image("ios", "acme/app", "27.3"), "a")] {
+            let (s, w) = ready(label);
+            assert_eq!(goes(&|h| h.images = vec![i.clone()], &s, w), to, "{label} {}", i.name);
+        }
+        let own = crate::spec::Spec { folder: true, ..spec("superci/os=macos/image=ios") };
+        for (i, to) in [(image("ios", "acme/app", "27.3"), "b"), (image("ios", "", "27.3"), "b"), (image("ios", "acme/other", "27.3"), "a"), (image("web", "acme/app", "27.3"), "a")] {
+            assert_eq!(goes(&|h| h.images = vec![i.clone()], &own, serde_json::json!({ "image": "ios", "repo": "acme/app" })), to, "{} {}", i.name, i.repo);
+        }
+    }
+
+    #[test]
+    fn why_a_computer_has_no_room_says_its_image_or_its_own_word_for_it() {
+        let now = 1_000_000;
+        let spec = |l: &str| crate::spec::Spec::parse(l, "superci").unwrap().unwrap();
+        let why = |label: &str, change: &dyn Fn(&mut super::Host)| { let mut h = mac("a", &["macos-27"], &["27.3"], now); h.room.jobs = 0; h.room.macos_jobs = Some(0); change(&mut h); super::no_room("computers", &[h], &spec(label), now, None) };
+        assert!(why("superci/image=xcode-27", &|h| h.room.notes = vec!["No macOS jobs: too little memory.".into()]).ends_with("a: No macOS jobs: too little memory"));
+        assert!(why("superci/arch=arm64", &|h| h.room.notes = vec!["No macOS jobs: too little memory.".into()]).contains("free slots 0"), "a Linux job's reason is not macOS's");
+        assert!(why("superci/arch=arm64", &|h| h.room.notes = vec!["Paused by a person".into()]).ends_with("a: Paused by a person"));
+        assert!(why("superci/arch=arm64", &|h| { h.room.jobs = 1; h.room.cpus = 1; h.room.notes = vec!["Paused by a person".into()] }).contains("free slots 1"), "with room for some, no note stands for this one");
+        assert!(why("superci/image=xcode-27", &|h| { h.making.insert("macos_image".into(), "Installing".into()); }).ends_with("the image its jobs start from is being made"));
+        let waits = |gb: u64| why("superci/image=xcode-27", &|h| { (h.room.jobs, h.room.macos_jobs) = (1, Some(1)); h.room.images_wait.insert("macos-27".into(), gb); });
+        assert!(waits(20).ends_with("an image needs 20 GB more, on its disk or in what jobs may use of it"), "{}", waits(20));
+        assert!(waits(0).ends_with("the image its jobs start from is being made"));
+        // Why none can ever run it: of two, the one that makes images says more than the one that makes none.
+        let own = crate::spec::Spec { folder: true, ..spec("superci/arch=arm64/os=ubuntu-24.04/image=api") };
+        let said = super::fit(&[mac("none", &[], &[], now), mac("some", &["ubuntu-26.04"], &[], now)], &own, now, None).unwrap_err().1;
+        assert!(said.contains("only on ubuntu-26.04"), "{said}");
+    }
+
+    #[test]
     fn a_job_that_needs_an_xcode_goes_where_it_is_and_waits_where_it_is_not() {
         let spec = |l: &str, folder| crate::spec::Spec { folder, ..crate::spec::Spec::parse(l, "superci").unwrap().unwrap() };
         let hosts = [mac("a", &["macos-27", "macos-26"], &["27.3"], 5), mac("b", &["macos-27", "macos-26"], &["27.3", "26.3"], 5)];

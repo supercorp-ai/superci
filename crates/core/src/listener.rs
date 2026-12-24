@@ -444,6 +444,122 @@ mod tests {
         assert_eq!((pull(json!({ "full_name": "Acme/App" })), pull(json!({ "full_name": "else/app" })), pull(Value::Null)), (None, Some(12), Some(12)));
     }
 
+    /// A runner's configuration as GitHub gives one: with the broker it is told its job by.
+    fn configuration() -> String {
+        use base64::Engine;
+        let open = |s: &str| serde_json::from_slice::<Value>(&base64::engine::general_purpose::STANDARD.decode(s).unwrap()).unwrap();
+        let mut all = open(&crate::runner_service::jit_config("https://plane.example/r/t", "r-1"));
+        let mut runner = open(all[".runner"].as_str().unwrap());
+        runner["ServerUrlV2"] = "https://broker.example/".into();
+        all[".runner"] = crate::crypto::b64(runner.to_string().as_bytes()).into();
+        crate::crypto::b64(all.to_string().as_bytes())
+    }
+
+    #[test]
+    fn a_job_is_taken_and_followed_to_its_end_on_any_machine() {
+        let me = || Me { version: "2.335.1".into(), os: "macOS".into(), arch: "ARM64".into(), about: "SuperCI".into(), what: "the job".into() };
+        let said = |kind: &str, body: Value| json!({ "messageId": 1, "messageType": kind, "body": body.to_string() });
+        let (auth, open) = (("/auth/", 200, json!({ "access_token": "runner-token" })), ("/session", 200, json!({ "sessionId": "s-1" })));
+        let offer = said("RunnerJobRequest", json!({ "runner_request_id": "req-1", "run_service_url": "https://run.example/j/", "billing_owner_id": "o-1" }));
+        let jit = configuration();
+        let mut s = run(Session::open(&site(&[auth.clone(), open.clone()]), &jit, me(), 9)).unwrap();
+        // None yet; then one, though the broker does not care to hear that it came.
+        assert_eq!(run(s.take(&site(&[("/message", 202, json!({}))]))), Ok(None));
+        let http = site(&[("/message", 200, offer.clone()), ("/acknowledge", 500, json!({})), ("/acquirejob", 200, json!({ "jobDisplayName": "test\n(1)" }))]);
+        let held = run(s.take(&http)).unwrap().unwrap();
+        assert_eq!((held.token.as_str(), held.session.as_str(), held.request.runner_request_id.as_str(), &held.jit), ("runner-token", "s-1", "req-1", &jit));
+        assert_eq!(http.asked.borrow().iter().map(|(u, _)| u.split('?').next().unwrap().rsplit('/').next().unwrap().to_string()).collect::<Vec<_>>(), ["message", "acknowledge", "acquirejob"]);
+        // Another machine goes on with it from what was written down.
+        let written: Taken = serde_json::from_str(&serde_json::to_string(&Taken::GitHub(Box::new(held.clone()))).unwrap()).unwrap();
+        let Taken::GitHub(back) = &written else { panic!() };
+        let mut s = Session::of(back, me()).unwrap();
+        let hears = |s: &mut Session, status: u16, body: Value| run(s.cancelled(&site(&[("/message", status, body), auth.clone()]), 10));
+        assert_eq!(hears(&mut s, 200, said("JobCancellation", json!({ "timeout": "00:01:30" }))), Ok(Some(90)));
+        assert_eq!(hears(&mut s, 200, said("JobCancellation", json!({}))), Ok(Some(300)));
+        for (status, body) in [(202, json!({})), (200, offer), (200, said("AgentRefresh", json!({})))] { assert_eq!(hears(&mut s, status, body), Ok(None)) }
+        // Its token ran out: another is asked for with the runner's key, and the same session goes on.
+        s.token = "old".into();
+        assert_eq!((hears(&mut s, 401, json!({})), s.token.as_str(), s.id.as_str()), (Ok(None), "runner-token", "s-1"));
+        assert!(run(s.cancelled(&site(&[("/message", 401, json!({})), ("/auth/", 500, json!({}))]), 10)).is_err());
+        assert!(run(s.cancelled(&site(&[]), 10)).is_err());
+        let http = site(&[open.clone()]);
+        run(s.close(&http));
+        assert_eq!(http.asked.borrow()[0].0, "https://broker.example/session?sessionId=s-1");
+        // What cannot be: said, whichever step it is.
+        let opens = |answers: &[(&'static str, u16, Value)], jit: &str| run(Session::open(&site(answers), jit, me(), 9)).err().unwrap();
+        assert!(opens(&[], "odd").contains("runner configuration") && opens(&[("/auth/", 400, json!("no"))], &jit).contains("no token: 400") && opens(&[auth.clone(), ("/session", 409, json!("busy"))], &jit).contains("no session for the job: 409"));
+        assert!(Session::of(&Held { jit: "odd".into(), ..held }, me()).is_err());
+        // (Before it has one, being told of a cancel or of a token that ran out is no job.)
+        let takes = |s: &mut Session, status, body| run(s.take(&site(&[("/message", status, body)]))).unwrap_err();
+        assert!(takes(&mut s, 200, said("JobCancellation", json!({}))).contains("a JobCancellation message, not a job") && takes(&mut s, 401, json!({})).contains("401"));
+    }
+
+    #[test]
+    fn a_job_of_either_site_is_given_on_and_ended_alike() {
+        let github = Taken::GitHub(Box::new(taken(json!({}))));
+        let gitlab = Taken::GitLab(Box::new(gitlab_job::Held { url: "https://gitlab.example".into(), at: 100, job: json!({ "id": 5, "token": "t", "job_info": { "name": "a\nb" }, "runner_info": { "timeout": 600 }, "variables": [{ "key": "CI_PROJECT_PATH", "value": "acme/app" }] }), cache: None }));
+        assert_eq!((github.site(), gitlab.site(), github.facts().repo, gitlab.facts().repo), ("GitHub", "GitLab", "acme/app".into(), "acme/app".into()));
+        let (one, two) = (github.task(7, 200), gitlab.task(7, 200));
+        assert_eq!((one.name().as_str(), two.name().as_str()), ("test (1)", "a b"));
+        let Task::GitLab { said, job, .. } = &two else { panic!() };
+        assert_eq!((*said, &job["runner_info"]["timeout"]), (7, &json!(500)), "what its image took is counted");
+        assert_eq!((serde_json::to_value(&one).unwrap()["github"]["job"]["jobId"].as_str(), serde_json::to_value(&two).unwrap()["gitlab"]["url"].as_str()), (Some("job-1"), Some("https://gitlab.example")));
+        // Ended before their steps, each at its own site.
+        let (gh, gl) = (site(&[("/completejob", 200, json!({}))]), site(&[("/trace", 202, json!({})), ("/jobs/5", 200, json!({}))]));
+        assert_eq!((run(github.cancel(&gh)), run(gitlab.cancel(&gl)), run(github.stop(&gh, &Stop::new("x"))), run(gitlab.stop(&gl, &Stop::machine("The computer", "x")))), (Ok(()), Ok(()), Ok(()), Ok(())));
+        assert!(gh.asked.borrow()[0].1.contains("\"canceled\"") && gl.asked.borrow()[0].1.contains("job_canceled") && gl.asked.borrow().last().unwrap().1.contains("runner_system_failure"));
+        // Whether it may use its queue is asked for GitHub's alone; no answer is no.
+        let may = |t: &Taken, status: u16, says: &'static str| {
+            struct Says(u16, &'static str);
+            #[async_trait::async_trait(?Send)]
+            impl Http for Says { async fn send(&self, r: Request) -> Result<Response> { assert!(String::from_utf8_lossy(&r.body).starts_with("repo=acme%2Fapp&run=7&ref_type=branch&job=test")); if self.0 == 0 { Err("away".into()) } else { Ok(Response::text(self.0, self.1)) } } }
+            run(t.refused(&Says(status, says), "https://plane.example/check/x"))
+        };
+        assert_eq!((may(&github, 200, "ok"), may(&github, 200, "Only main may use release"), may(&gitlab, 500, "")), (None, Some("Only main may use release".into()), None));
+        for away in [may(&github, 500, ""), may(&github, 0, "")] { assert!(away.unwrap().contains("could not ask its control plane")) }
+    }
+
+    /// Folders by name, each its `FROM` line, in one repository but those with an `@`.
+    struct Folders(&'static [(&'static str, &'static str)]);
+    impl Folders {
+        fn get(&self, whole: &str, path: String, own: bool) -> std::result::Result<Part, Stop> {
+            let (_, text) = self.0.iter().find(|(n, _)| *n == whole).ok_or_else(|| Stop::new(format!("There is no {whole}")))?;
+            Ok(Part { name: whole.into(), repo: Repo { url: "https://x/acme/app".into(), auth: None }, commit: "c".into(), path, own, tree: whole.into(), entries: vec![], file: dockerfile::read(text).unwrap(), given: None })
+        }
+    }
+    #[async_trait::async_trait(?Send)]
+    impl Source for Folders {
+        async fn own(&self, name: &str) -> std::result::Result<Part, Stop> { self.get(name, format!(".github/images/{name}"), true) }
+        async fn beside(&self, last: &Part, name: &str) -> std::result::Result<Part, Stop> { let f = Folder::beside(last, name)?; self.get(name, f.path, f.own) }
+        async fn shared(&self, s: &Shared) -> std::result::Result<Part, Stop> { self.get(&format!("{}@{}", s.path, s.at), s.github().2.to_string(), false) }
+    }
+
+    #[test]
+    fn what_an_image_is_made_of_is_read_down_to_one_of_ours_and_never_in_a_circle() {
+        let of = |folders: &'static [(&'static str, &'static str)], name: &str| run(super::read(&Folders(folders), &named(name).unwrap()));
+        let r = of(&[("ios", "FROM tools"), ("tools", "FROM acme/images/base@v1"), ("acme/images/base@v1", "# made here\nFROM superci/xcode-27:20261201")], "ios").unwrap();
+        assert_eq!((r.base.name.as_str(), r.day.as_deref(), r.parts.iter().map(|p| p.path.as_str()).collect::<Vec<_>>()), ("xcode-27", Some("20261201"), vec!["base", ".github/images/tools", ".github/images/ios"]));
+        assert_eq!(r.fingerprints("xcode-27 7", "arm64").len(), 3);
+        // What is wrong with what an image is made on is said at the line that names it, in the file GitHub shows.
+        let said = |folders, name: &str| { let s = of(folders, name).unwrap_err(); (s.title, s.why, s.file) };
+        let at = |n: &str| Some((format!(".github/images/{n}/Dockerfile"), 1));
+        assert_eq!(said(&[("ia", "FROM ib"), ("ib", "FROM ia")], "ia"), ("The image ib".into(), "ia is made on itself".into(), at("ib")));
+        assert_eq!(said(&[("ia", "FROM ib")], "ia"), ("The image ia".into(), "There is no ib".into(), at("ia")));
+        assert_eq!(said(&[], "ia"), ("The job's image".into(), "There is no ia".into(), None));
+        assert_eq!(said(&[("ia", "FROM ib"), ("ib", "FROM ic"), ("ic", "FROM id"), ("id", "FROM ie"), ("ie", "FROM if"), ("if", "FROM superci/xcode-27")], "ia").1, "an image is made on at most 5 others: put some of them together");
+        // (One of another repository's has no line GitHub could show here: it is said in words. Nor is there a folder beside a repository's top.)
+        assert_eq!(said(&[("acme/images/ios@v1", "FROM gone")], "acme/images/ios@v1"), ("The image acme/images/ios@v1".into(), "ios/Dockerfile line 1: There is no gone".into(), None));
+        assert!(said(&[("acme/ios@v1", "FROM base")], "acme/ios@v1").1.contains("its file is at the top of its repository"));
+        // Made on another machine than the job's: what to write, by what it is made on.
+        let mac = of(&[("ios", "FROM superci/xcode-27")], "ios").unwrap().elsewhere("ubuntu-24.04", "ios");
+        assert_eq!((mac.why.as_str(), mac.file), ("This is made on xcode-27, and the job's machine is ubuntu-24.04. Write os=macos/image=ios in the job's label", at("ios")));
+        assert!(of(&[("api", "FROM superci/ubuntu-24.04")], "api").unwrap().elsewhere("ubuntu-26.04", "api").why.ends_with("Write os=ubuntu-24.04/image=api in the job's label"));
+        // One of SuperCI's own has no file to point to; one on a disk has.
+        let part = |given| Part { given: Some(given), ..Folders(&[("ios", "FROM superci/xcode-27")]).get("ios", "ios".into(), false).unwrap() };
+        assert_eq!((part(Given::Text(String::new())).stop(3, "x").why, part(Given::Disk("/x".into())).place()), ("Its file, line 3: x".into(), "ios/Dockerfile".into()));
+        assert_eq!(Recipe { base: crate::job_image::ready("xcode-27").unwrap(), day: None, parts: vec![] }.stop("x"), Stop::new("x"));
+    }
+
     #[test]
     fn a_job_s_sign_of_life() {
         let at = |status, body| run(taken(json!({})).renew(&site(&[("/renewjob", status, body)])));

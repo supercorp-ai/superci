@@ -239,6 +239,21 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_s_every_version_is_forgotten_by_its_name() {
+        let store = Mem::default();
+        makes(&store, "one", "modal", "main", &asks(&['a'], Some(0), None), "disk-a");
+        makes(&store, "two", "modal", "", &asks(&['b'], Some(0), None), "disk-b");
+        // (A job with no branch leaves none to start from; the same one again on a branch changes nothing.)
+        assert_eq!(run(first(&store, "modal", "modal", "acme/app", "api", &["main"], NOW)).unwrap().unwrap().1.id, "disk-a");
+        run(super::ask(&store, "again", &machine(false), "modal", "main", &asks(&['a'], Some(1), None), NOW)).unwrap().unwrap();
+        run(store.put("snap:modal:images:odd", "not one".into())).unwrap();
+        run(store.put("snap:", "nor this".into())).unwrap();
+        assert_eq!(run(list(&store)).unwrap().len(), 2);
+        assert_eq!((run(forget(&store, &|name, _| name == "other")), run(forget(&store, &|name, repo| (name, repo) == ("api", "acme/app"))), run(list(&store)).unwrap().len()), (Ok(0), Ok(2), 0));
+        assert_eq!(run(super::ask(&store, "odd", &machine(false), "modal", "main", &json!({ "fingerprints": [] }), NOW)).map(|_| ()), Err("no image is asked for".into()));
+    }
+
+    #[test]
     fn one_that_is_not_kept_is_not_counted_on() {
         let store = Mem::default();
         let (ask, _) = run(super::ask(&store, "t", &machine(false), "modal", "main", &asks(&['a'], Some(0), None), NOW)).unwrap().unwrap();

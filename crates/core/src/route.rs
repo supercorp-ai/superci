@@ -347,6 +347,13 @@ mod tests {
         let jwt = assertion(&d, 1_000);
         assert_eq!(jwt.split('.').count(), 3);
         assert!(decode(&jit).unwrap_err().contains("ServerUrlV2"));
+        // Its files as the runner keeps them; a name that leads elsewhere is none of a runner's.
+        assert_eq!(files(&jit).unwrap().iter().map(|(n, b)| (n.as_str(), b.is_empty())).collect::<Vec<_>>(), [(".credentials", false), (".credentials_rsaparams", false), (".runner", false)]);
+        let named = |name: &str, v: Value| files(&crate::crypto::b64(json!({ name: v }).to_string().as_bytes()));
+        for bad in ["runner", "../x", ".a/b", ".a\\b"] { assert!(named(bad, json!("e30=")).unwrap_err().contains("is no file of a runner's"), "{bad}") }
+        assert!(named(".x", json!("!")).unwrap_err().contains(".x: ") && files("!").is_err());
+        assert_eq!(named(".x", json!(5)).unwrap(), [(".x".to_string(), vec![])]);
+        assert_eq!(["0.00:05:00.0000", "00:05:00", "1.01:00:01", "5:00", "x:0:0", "0:x:0", "0:0:x", "x.0:0:0"].map(seconds), [Some(300), Some(300), Some(90_001), None, None, None, None, None]);
         // Each part missing or broken, said; an agent id as text, and JSON after a byte-order mark, read.
         let with = |f: &dyn Fn(&mut Value, &mut Value, &mut Value, &mut Value)| {
             let (mut all, mut runner) = (all.clone(), runner.clone());

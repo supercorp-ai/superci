@@ -157,9 +157,8 @@ pub async fn lost(store: &dyn Store, token: &str, body: &Value, now: u64) -> Res
     let Some(was) = store.get(&at(token)).await? else { return Ok(false) };
     let mut ask: Ask = serde_json::from_str(&was).map_err(|e| e.to_string())?;
     if body["key"] != ask.key.as_str() || ask.have == 0 { return Ok(false) }
-    for ns in [NS.to_string(), ask.ns.clone()] {
-        if let Some(h) = cache::lookup(store, &access(&ns), &ask.prints[ask.have - 1], &[], VERSION, now).await? { store.delete(&h.index).await?; break }
-    }
+    // (A fork's job has no word on what the repository's own go on with: only its own set's.)
+    if let Some(h) = cache::lookup(store, &access(&ask.ns), &ask.prints[ask.have - 1], &[], VERSION, now).await? { store.delete(&h.index).await? }
     // (It makes all of it itself now, and that may be kept.)
     ask.have = 0;
     store.swap(&at(token), Some(&was), crate::io::json(&ask)).await
@@ -276,5 +275,44 @@ mod tests {
         assert!(run(lost(&store, "v", &json!({ "key": c.key }), NOW)).unwrap());
         assert_eq!(keeps("v", json!({ "key": c.key, "pieces": pieces })), Ok(1));
         assert!(!run(lost(&store, "none", &json!({}), NOW)).unwrap());
+        assert!(!run(lost(&store, "v", &json!({ "key": c.key }), NOW)).unwrap(), "it was given none since");
+    }
+
+    #[test]
+    fn a_fork_s_word_forgets_none_of_the_repository_s() {
+        let store = Mem::default();
+        makes(&store, "ours", &['a'], None, '1');
+        makes(&store, "fork", &['a', 'b'], Some(7), '2');
+        let says = |token: &str, prints: &[char]| {
+            let (ask, _) = run(super::ask(&store, token, &machine(), &question(prints, Some(7)), NOW)).unwrap().unwrap();
+            assert!(run(lost(&store, token, &json!({ "key": ask.key }), NOW)).unwrap());
+            ask.have
+        };
+        let has = |prints: &[char]| run(found(&store, &[NS], &prints.iter().map(|c| print(*c)).collect::<Vec<_>>(), NOW)).unwrap().0;
+        assert_eq!((says("one", &['a']), has(&['a'])), (1, 1), "the repository's stays, whatever a fork says of it");
+        // Its own goes, and it makes that again.
+        assert_eq!((says("two", &['a', 'b']), makes(&store, "three", &['a', 'b'], Some(7), '3')), (2, (1, 1)));
+    }
+
+    #[test]
+    fn what_a_machine_says_of_its_pieces_is_taken_whole_or_not_at_all() {
+        let store = Mem::default();
+        let many = |n: usize| json!({ "fingerprints": vec![print('a'); n] });
+        assert!(run(super::ask(&store, "many", &machine(), &many(MOST + 1), NOW)).is_err() && asked(&many(MOST)).is_ok());
+        assert!(asked(&json!({ "fingerprints": ["g".repeat(64)] })).is_err());
+        let (a, _) = run(super::ask(&store, "t", &machine(), &question(&['a'], None), NOW)).unwrap().unwrap();
+        let keeps = |pieces: Value| run(keep(&store, "t", &machine(), &json!({ "key": a.key, "pieces": pieces }), NOW)).unwrap().map(|(a, _)| a.pieces.len());
+        for odd in [json!([]), json!(null), json!([[5, print('1')], [5, "x"]]), json!([["5", print('1')]]), json!(vec![json!([5, print('1')]); cache::MOST_PIECES + 1])] { assert_eq!(keeps(odd), Err("its pieces are not understood".into())) }
+        assert_eq!(keeps(json!([[5, print('1')], [6, print('2')]])), Ok(2));
+        // What it lies on went meanwhile: what is kept says so, and is none itself once it is asked for.
+        makes(&store, "below", &['c'], None, '1');
+        let (b, _) = run(super::ask(&store, "u", &machine(), &question(&['c', 'd'], None), NOW)).unwrap().unwrap();
+        run(keep(&store, "u", &machine(), &json!({ "key": b.key, "pieces": [[5, print('1')]] }), NOW)).unwrap().unwrap();
+        let below = run(cache::lookup(&store, &access(NS), &print('c'), &[], VERSION, NOW)).unwrap().unwrap();
+        run(store.delete(&below.index)).unwrap();
+        assert!(run(kept(&store, "u", &json!({ "key": b.key }))).unwrap());
+        assert_eq!(run(found(&store, &[NS], &[print('c'), print('d')], NOW)).unwrap().0, 0);
+        // Only what is installed, with no files named, is something still.
+        assert!(!Has { files: String::new(), installed: [("npm a".to_string(), "1".to_string())].into() }.is_empty());
     }
 }
