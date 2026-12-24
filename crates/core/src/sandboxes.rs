@@ -108,8 +108,8 @@ needs() {{ for l in libicuuc libssl libkrb5 libz; do "$(command -v ldconfig || e
 on=
 read -r quota period 2>/dev/null </sys/fs/cgroup/cpu.max || quota=max
 [ "$quota" = max ] || {{ n=$(( (quota + period - 1) / period )); [ "$n" -ge "$(nproc)" ] || on="taskset -c $(seq 0 $(( $(nproc) - 1 )) | shuf -n "$n" | paste -sd,)"; }}
-exec $on sudo -n -H -u runner env LANG=C.UTF-8 {with}/home/runner/run.sh --jitconfig {jit}
-"#, jit = quoted(jit)))
+{group}exec $on sudo -n -H -u runner env LANG=C.UTF-8 {with}/home/runner/run.sh --jitconfig {jit}
+"#, group = crate::aws::OWN_GROUP.replace("SUDO", "$sudo"), jit = quoted(jit)))
 }
 
 /// Docker's daemon started, where nothing on a machine does it.
