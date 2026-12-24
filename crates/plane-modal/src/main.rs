@@ -133,15 +133,24 @@ struct Blocking(ureq::Agent, ureq::Agent);
 
 #[async_trait(?Send)]
 impl Http for Blocking {
+    /// On a thread of its own, so that requests asked for side by side are made so.
     async fn send(&self, r: Request) -> io::Result<Response> {
-        // (In a test, the clouds' stand-in: see `io::stand_in`.)
-        let url = io::stand_in(&r.url);
-        let builder = r.headers.iter().fold(ureq::http::Request::builder().method(r.method.as_str()).uri(url.as_str()), |b, (k, v)| b.header(k.as_str(), v.as_str()));
-        let request = builder.body(r.body.clone()).map_err(|e| e.to_string())?;
-        let mut response = if r.no_follow { &self.1 } else { &self.0 }.run(request).map_err(|e| format!("{} {}: {e}", r.method, r.url))?;
-        let headers = response.headers().iter().filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string()))).collect();
-        Ok(Response { status: response.status().as_u16(), headers, body: response.body_mut().read_to_vec().map_err(|e| e.to_string())? })
+        let agent = if r.no_follow { &self.1 } else { &self.0 }.clone();
+        let (done, answer) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || done.send(sent(&agent, &r)));
+        answer.await.expect("a request's thread answers")
     }
+}
+
+/// A request's answer.
+fn sent(agent: &ureq::Agent, r: &Request) -> io::Result<Response> {
+    // (In a test, the clouds' stand-in: see `io::stand_in`.)
+    let url = io::stand_in(&r.url);
+    let builder = r.headers.iter().fold(ureq::http::Request::builder().method(r.method.as_str()).uri(url.as_str()), |b, (k, v)| b.header(k.as_str(), v.as_str()));
+    let request = builder.body(r.body.clone()).map_err(|e| e.to_string())?;
+    let mut response = agent.run(request).map_err(|e| format!("{} {}: {e}", r.method, r.url))?;
+    let headers = response.headers().iter().filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string()))).collect();
+    Ok(Response { status: response.status().as_u16(), headers, body: response.body_mut().read_to_vec().map_err(|e| e.to_string())? })
 }
 
 struct SystemClock;

@@ -4276,9 +4276,8 @@ impl<'a> ControlPlane<'a> {
         let mut regions = self.place_regions(a, place, only);
         if regions.iter().any(|r| !out.region_out(a.account(), r)) { regions.retain(|r| !out.region_out(a.account(), r)) }
         if regions.len() < 2 { return regions.into_iter().map(|r| (r, types.to_vec(), vec![])).collect() }
-        let (mut seen, mut each) = (vec![], regions.iter().enumerate());
-        loop {
-            let Some((i, r)) = each.next() else { break };
+        // (Every region's read side by side: in turn, three regions' were seconds of a job's start.)
+        let mut seen = futures::future::join_all(regions.iter().enumerate().map(async |(i, r)| {
             // (Kept two minutes: a burst of jobs asks AWS once, and spot prices move by the hour.)
             let key = format!("{r}/{os}/{}", types.join(","));
             let kept = self.cache.spot_prices.borrow().get(&key).filter(|(_, until)| before(now, *until)).map(|(prices, _)| prices.clone());
@@ -4296,8 +4295,8 @@ impl<'a> ControlPlane<'a> {
             // (A pool that lately had no machine counts for nothing here: it is asked last, in the region's own turn.)
             let worth: HashMap<(String, String), f64> = prices.iter().filter(|(pool, _)| !avoid.contains(pool)).map(|((t, z), p)| ((t.clone(), z.clone()), p / aws::speed(t) * favour)).collect();
             let best = worth.values().copied().reduce(f64::min);
-            seen.push(((best.unwrap_or(if i == 0 { 0.0 } else { f64::MAX }), i), r.clone(), prices, worth));
-        }
+            ((best.unwrap_or(if i == 0 { 0.0 } else { f64::MAX }), i), r.clone(), prices, worth)
+        })).await;
         seen.sort_by(|(x, ..), (y, ..)| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
         let mut steps = vec![];
         if let Some(band) = seen.iter().filter_map(|(_, _, _, worth)| worth.values().copied().reduce(f64::min)).reduce(f64::min).map(|lowest| lowest * aws::BAND) {
@@ -5820,10 +5819,12 @@ impl<'a> ControlPlane<'a> {
                             let Some((region, kinds, out)) = each.next() else { break };
                             if self.clock.now_ms().saturating_sub(began) > LAUNCH_BUDGET_MS { return Ok(Tried::OutOfTime) }
                             let said = |what: &str| format!("{region}{}: {what}", if on_demand { " on-demand" } else { "" });
-                            let (image, image_gb) = match self.image(a.account(), region, &spec, &creds, now).await { Ok(i) => i, Err(e) => { last = said(&e); continue } };
+                            // (Its image and its network looked up side by side.)
+                            let (image, network) = futures::future::join(self.image(a.account(), region, &spec, &creds, now), self.network(&a, region, &creds, now)).await;
+                            let (image, image_gb) = match image { Ok(i) => i, Err(e) => { last = said(&e); continue } };
                             // Never smaller than its image's disk (Windows' is 100 GB).
                             disk_gb = disk_gb.max(image_gb);
-                            let network = self.network(&a, region, &creds, now).await?;
+                            let network = network?;
                             let types = self.offered(region, kinds, &creds, now).await;
                             // Spot pools that had no machine in the last quarter of an hour, or took one back in the last
                             // half hour: asked last.

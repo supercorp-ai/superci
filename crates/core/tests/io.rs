@@ -47,6 +47,11 @@ async fn through<S: Store>(s: S) -> Vec<String> {
     said.push(format!("{}", s.put_if_absent("job:2", "b".into()).await.unwrap()));
     said.push(format!("{}", s.swap("job:2", Some("b"), "c".into()).await.unwrap()));
     s.put_until("job:3", "d".into(), 5).await.unwrap();
+    // Several at once, each with its end or none; none to write: nothing written.
+    s.put_many(vec![("many:1".into(), "x".into(), None), ("many:2".into(), "y".into(), Some(5))]).await.unwrap();
+    s.put_many(vec![]).await.unwrap();
+    said.push(format!("{:?}", s.list("many:").await.unwrap()));
+    for key in ["many:1", "many:2"] { s.delete(key).await.unwrap() }
     said.push(format!("{}", s.swap_until("job:3", Some("d"), "e".into(), Some(9)).await.unwrap()));
     said.push(format!("{:?}", s.list("job:").await.unwrap()));
     said.push(format!("{:?}", s.list_last("job:", 1).await.unwrap()));
