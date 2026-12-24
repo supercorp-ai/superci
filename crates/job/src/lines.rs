@@ -166,7 +166,8 @@ fn one(line: &Line, escape: char, folder: &Folder, place: &dyn Place, user: &Use
                     What::Xcode(version) if place.has_xcode(version, &to) => {}
                     What::Xcode(version) => {
                         crate::copy::folder(&to, user).map_err(|e| at(&to, e))?;
-                        unpack(place.xcode(version)?, &to, user)?;
+                        let say = |bytes: u64| place.output(&format!("Xcode {version}: {:.1} GB copied\n", bytes as f64 / 1e9));
+                        unpack(&mut Counted { from: place.xcode(version)?, bytes: 0, last: Instant::now(), every: Duration::from_secs(20), say: &say }, &to, user)?;
                     }
                 }
             }
@@ -176,8 +177,19 @@ fn one(line: &Line, escape: char, folder: &Folder, place: &dyn Place, user: &Use
     }
 }
 
+/// What is read from `from`, and how much of it so far, said now and then: a copy takes minutes.
+struct Counted<'a> { from: Box<dyn Read>, bytes: u64, last: Instant, every: Duration, say: &'a dyn Fn(u64) }
+impl Read for Counted<'_> {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.from.read(b)?;
+        self.bytes += n as u64;
+        if self.last.elapsed() >= self.every { (self.say)(self.bytes); self.last = Instant::now() }
+        Ok(n)
+    }
+}
+
 /// An app's insides, as the system's own `tar` puts them down (its links, rights and attributes as they were).
-fn unpack(mut from: Box<dyn Read>, to: &Path, user: &User) -> Result<(), String> {
+fn unpack(from: &mut dyn Read, to: &Path, user: &User) -> Result<(), String> {
     let mut c = std::process::Command::new("/usr/bin/tar");
     c.args(["-x", "-p", "-f", "-", "-C"]).arg(to).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     user.runs(&mut c);
@@ -189,7 +201,7 @@ fn unpack(mut from: Box<dyn Read>, to: &Path, user: &User) -> Result<(), String>
         lines.for_each(drop);
         first
     }));
-    let copied = child.stdin.take().map(|mut i| std::io::copy(&mut from, &mut i));
+    let copied = child.stdin.take().map(|mut i| std::io::copy(from, &mut i));
     let ended = child.wait().map_err(|e| format!("tar: {e}"))?;
     let said = said.and_then(|t| t.join().ok()).unwrap_or_default();
     if ended.success() { return copied.transpose().map(|_| ()).map_err(|e| format!("the app came only in part: {e}")) }
@@ -354,8 +366,12 @@ mod tests {
         std::fs::write(top.join("app/Contents/version.plist"), "26.3").unwrap();
         let sent = std::process::Command::new("/usr/bin/tar").args(["-c", "-f", "-", "-C"]).arg(top.join("app")).arg(".").output().unwrap().stdout;
         let user = User::find("runner").unwrap();
-        let put = |from: Box<dyn Read>, to: &str| unpack(from, &top.join(to), &user);
-        assert_eq!(put(Box::new(std::io::Cursor::new(sent.clone())), "to"), Ok(()));
+        let put = |mut from: Box<dyn Read>, to: &str| unpack(&mut from, &top.join(to), &user);
+        // (How far it is is said as it goes.)
+        let far = std::cell::RefCell::new(vec![]);
+        let mut whole = Counted { from: Box::new(std::io::Cursor::new(sent.clone())), bytes: 0, last: Instant::now(), every: Duration::ZERO, say: &|n| far.borrow_mut().push(n) };
+        assert_eq!(unpack(&mut whole, &top.join("to"), &user), Ok(()));
+        assert_eq!(far.borrow().last(), Some(&(sent.len() as u64)));
         assert_eq!(std::fs::read_to_string(top.join("to/Contents/version.plist")).unwrap(), "26.3");
         // No such thing, or nowhere to put it: tar's own words.
         let said = put(Box::new(std::io::Cursor::new(vec![b'x'; 4096])), "to").unwrap_err();
