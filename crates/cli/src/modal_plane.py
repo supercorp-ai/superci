@@ -229,8 +229,8 @@ class Plane:
 
     async def secrets(self, bearer="", fresh=False):
         values, at = self.cached
-        # A dashboard key not seen yet (a new session set it a moment ago), or a move's step (it needs what the
-        # dashboard wrote a moment ago): read again now, at most every second.
+        # A dashboard key not seen yet (a new session set it a moment ago), or a move's step or an AWS account's
+        # connecting (each needs what the dashboard wrote a moment ago): read again now, at most every second.
         unknown = fresh or (len(bearer) >= 16 and not any(k.startswith("DEVICE_KEY_") and v == bearer for k, v in values.items()))
         if time.time() - at > (1 if unknown else 10):
             values = await read_settings()
@@ -381,7 +381,7 @@ class Plane:
 
     async def exchange(self, p, message):
         auth = message.get("headers", {}).get("authorization", "")
-        fresh = message.get("url", "").split("?")[0].split("/", 3)[-1].startswith("move/")
+        fresh = message.get("url", "").split("?")[0].split("/", 3)[-1].startswith(("move/", "aws/callback"))
         message["secrets"] = await self.secrets(auth[7:] if auth.startswith("Bearer ") else "", fresh)
 
         def write(obj):

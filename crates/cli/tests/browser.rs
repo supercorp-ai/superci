@@ -2882,7 +2882,7 @@ fn a_move_to_cloudflare_whose_control_plane_refuses_the_aws_role_stops_and_says_
         (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX }));
     });
     let account = served.aws.clone();
-    let cf = superci_testkit::serve_as("cfplane00003", move |c| c.read_settings(&account.worker_settings("superci")));
+    let cf = superci_testkit::serve_as("cfplane00003", move |c| { c.read_settings(&account.worker_settings("superci")); c.aws_connect_token = None; });
     served.aws.worker_secrets.lock().unwrap().entry("superci".into()).or_default().insert("DEVICE_KEY_4102444800_TEST".into(), served.key.clone());
     let home = signed_in(&served);
     let file = home.join("workspaces/default/sign-ins.json");
@@ -5451,11 +5451,6 @@ fn every_provider_s_runners_on_an_aws_control_plane_and_then_a_move_to_cloudflar
         let settings = aws.worker_settings("superci");
         c.read_settings(&settings);
         c.containers = settings.iter().any(|(k, v)| k == "CONTAINERS" && v == "on");
-        // (As the Worker reads its AWS connection in progress: the region and the one-time token.)
-        if let Some(v) = settings.iter().find(|(k, _)| k == "AWS_CONNECT").and_then(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()) {
-            c.aws_region = v["region"].as_str().map(str::to_string);
-            c.aws_connect_token = v["token"].as_str().map(str::to_string);
-        }
     });
     cf.aws.params.lock().unwrap().remove("/superci/cfplane00004/CONTAINERS");
     {

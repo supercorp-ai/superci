@@ -231,6 +231,30 @@ fn the_control_plane_answers_plane_py_keeps_its_dict_and_starts_sandboxes_as_mod
     assert_eq!(py.line(), None);
 }
 
+/// AWS connected to a control plane in Modal, as to one elsewhere: by the one-time token among its settings, never by
+/// another; then a job for AWS gets a machine there, not a sandbox.
+#[test]
+fn aws_is_connected_by_the_token_in_its_settings_and_starts_a_jobs_machine() {
+    let aws = aws();
+    let gh = aws.github.lock().unwrap().clone().unwrap();
+    let mut secrets = json!({ "CONTAINERS": "on", "GITHUB_APP": GitHub::app().to_string() });
+    let mut py = PlanePy::start(&aws);
+    let report = |token: &str, secrets: &Value| request("POST", "/aws/callback", json!({ "content-type": "application/json" }),
+        json!({ "token": token, "accountId": "123456789012", "region": "us-east-1", "roleArn": format!("arn:aws:iam::123456789012:role/superci-plane-{PLANE}") }).to_string().as_bytes(), secrets);
+    let none = py.exchange(report("connect-token-0123456789", &secrets)).unwrap();
+    assert_eq!((none["status"].as_u64(), body(&none).as_str()), (Some(409), "no AWS connection in progress"));
+    secrets["AWS_CONNECT"] = json!({ "region": "us-east-1", "token": "connect-token-0123456789" }).to_string().into();
+    assert_eq!(py.exchange(report("another-token-0123456789", &secrets)).unwrap()["status"], 403);
+    let connected = py.exchange(report("connect-token-0123456789", &secrets)).unwrap();
+    let said: Value = serde_json::from_str(&body(&connected)).unwrap();
+    assert_eq!((connected["status"].as_u64(), &said["connected"]), (Some(200), &json!(true)), "{said}");
+    let (_, hook) = gh.queue("build", "acmeci/provider=aws", now_ms());
+    py.deliver(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": hook.1 }), &hook.0, &secrets)).unwrap();
+    assert!(!py.ops().iter().any(|o| o == "sandbox_start"), "{:?}", py.ops());
+    let asked = aws.asked.lock().unwrap().iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    assert!(asked.iter().any(|a| a.contains("CreateFleet") || a.contains("RunInstances")), "{asked:?}");
+}
+
 /// A line that is not a message, or not even text, ends it, as plane.py going away does.
 #[test]
 fn a_line_that_is_no_message_ends_the_program() {
