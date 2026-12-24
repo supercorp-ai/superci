@@ -6526,12 +6526,10 @@ impl<'a> ControlPlane<'a> {
                 job.failed_fast = true;
                 job.fail_pending = None;
                 job.failing = Some(runner_id);
-                let _ = self.keep_own(&job_key(job), job).await;
-                // (Cancelled while that runner was made: the event that said so found none to take back.)
-                if job.conclusion.is_some() {
-                    self.fail_taken_back(job).await;
-                    let _ = self.keep_own(&job_key(job), job).await;
-                }
+                let _ = self.keep(&job_key(job), &*job).await;
+                // (Cancelled while that runner was made: the event that said so found none to take back. Read again, as
+                // a record of a job that ended is not written over.)
+                if get_json::<Job>(self.store, &job_key(job)).await.ok().flatten().is_some_and(|kept| kept.conclusion.is_some()) { self.fail_taken_back(job).await }
                 return;
             }
         }

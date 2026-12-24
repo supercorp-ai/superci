@@ -5629,7 +5629,7 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
             // (And job 15's, whose job another machine ran meanwhile: its end is on its record, noted nowhere else.)
             if store.0.borrow().get("job:15").is_some_and(|j| j.contains(r#""state":"launching""#)) {
                 let mut j = job(&store, 15);
-                (j["rev"], j["ended_ms"]) = ((j["rev"].as_u64().unwrap_or_default() + 1).into(), 1_790_000_000_001u64.into());
+                (j["rev"], j["state"], j["began"], j["ended_ms"]) = ((j["rev"].as_u64().unwrap_or_default() + 1).into(), "done".into(), true.into(), 1_790_000_000_001u64.into());
                 store.0.borrow_mut().insert("job:15".into(), j.to_string());
             }
             for id in [9, 12] { if store.0.borrow().get(&format!("job:{id}")).is_some_and(|j| j.contains(r#""state":"launching""#)) { store.0.borrow_mut().insert(format!("gone:{id}"), "1790000000000".into()); } }
@@ -5702,11 +5702,11 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
     // Cancelled while it was being asked for, and AWS gave none: it ends there. It is not tried again, and no runner
     // that fails a job is registered at GitHub: a newer push's job with its label would be the one it fails.
     refuses.set(true);
-    for id in [12, 15] {
+    for (id, ended) in [(12, "cancelled"), (15, "done")] {
         let runners = clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count();
         run(job_event("queued", id, "acme/app", None));
         let j = job(&store, id);
-        assert_eq!((state(id), j["retries"].as_u64().unwrap_or_default(), j["error"].is_null(), j["runner_id"].is_null(), j["machine_id"].is_null()), (is("cancelled"), 0, true, true, true), "{j}");
+        assert_eq!((state(id), j["retries"].as_u64().unwrap_or_default(), j["error"].is_null(), j["machine_id"].is_null()), (is(ended), 0, true, true), "{j}");
         assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count(), runners + 1, "its own runner alone");
     }
     assert!(!store.0.borrow().contains_key("gone:12"));
