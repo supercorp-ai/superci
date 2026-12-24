@@ -135,6 +135,18 @@ pub async fn all(store: &dyn Store) -> Result<Vec<Wanted>> {
     Ok(all)
 }
 
+/// What a Mac that is behind the others holds back, in words (`b`: one of `hosts::behind`'s; `mac`: how it is called
+/// here): "Mac studio has Xcode 27.4. Jobs that name no number stay on 27.3 until this Mac has it too."
+pub fn behind_said(b: &Value, mac: &str) -> String {
+    let on: Vec<String> = b["on"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+    let who = match on.len() { 0 => "Another Mac has".into(), 1 => format!("{} has", on[0]), 2 | 3 => format!("{} have", names(&on)), n => format!("{n} Macs have") };
+    let version = b["version"].as_str().unwrap_or_default();
+    match b["stays"].as_str() {
+        Some(s) => format!("{who} Xcode {version}. Jobs that name no number stay on {s} until {mac} has it too."),
+        None => format!("{who} Xcode {version}, {mac} not. A job that names no number gets another one on each until they have one in common."),
+    }
+}
+
 /// What a missing one holds up, in words: "2 jobs waiting, 1 job stopped, 8 jobs ran elsewhere this week" (`w`: one of
 /// `shown`'s).
 pub fn held_up(w: &Value) -> String {
@@ -173,6 +185,12 @@ pub fn shown(all: &[Wanted], hosts: &[Host], waiting: &[(String, String, &Job)],
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mac_behind_the_others_is_told_what_it_holds_back() {
+        assert_eq!(behind_said(&json!({ "version": "27.4", "on": ["Mac studio"], "stays": "27.3" }), "this Mac"), "Mac studio has Xcode 27.4. Jobs that name no number stay on 27.3 until this Mac has it too.");
+        assert_eq!(behind_said(&json!({ "version": "27.4", "on": ["a", "b", "c", "d"], "stays": null }), "e"), "4 Macs have Xcode 27.4, e not. A job that names no number gets another one on each until they have one in common.");
+    }
 
     #[test]
     fn what_a_label_asks_for_and_which_macs_lack_it_in_words() {

@@ -22,6 +22,19 @@ final class XcodesTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(Status.self, from: Data(#"{"state":"on"}"#.utf8)).xcodes)
     }
 
+    func testOneOtherMacsHaveIsSaidQuietlyAndTheFirstIsOffered() throws {
+        let x = try status("""
+        {"here":[{"version":"27.3","at":"/Applications/Xcode.app"}],"wanted":[{"version":"26.3","went_week":1}],"behind":[
+          {"version":"27.4","on":["Mac studio"],"stays":"27.3"},{"version":"27.4","on":["b"],"stays":"27.3"},{"version":"26.3","on":["b"]},{"version":"27.3","on":["b"]}]}
+        """)
+        XCTAssertEqual(x.late.map(\.version), ["27.4"])
+        XCTAssertEqual(x.late[0].said, "Mac studio has it. Jobs that name no number stay on 27.3 until this Mac has it too.")
+        XCTAssertEqual(BehindXcode(version: "27.4", on: ["a", "b"], stays: nil).said, "2 Macs have it.")
+        XCTAssertFalse(x.first)
+        XCTAssertTrue(try status(#"{"here":[],"wanted":[]}"#).first)
+        XCTAssertFalse(try status(#"{"here":[],"wanted":[{"version":"26.3","went_week":1}]}"#).first)
+    }
+
     func testTheFileIsKnownByApplesNameForItsVersion() {
         for name in ["Xcode_26.3.xip", "Xcode_26.3_Apple_silicon.xip", "Xcode_26.3_Universal.xip", "Xcode_26.3 (1).xip", "Xcode_26.3-1.xip", "Xcode_26.3_Release_Candidate.xip"] { XCTAssertTrue(XcodeList.isFile(name, of: "26.3"), name) }
         for name in ["Xcode_26.3.1.xip", "Xcode_26.31.xip", "Xcode_26.3_beta_2.xip", "Xcode_26.3.xip.download", "Xcode_26.3.dmg", "Xcode_27.3.xip", "notes.txt"] { XCTAssertFalse(XcodeList.isFile(name, of: "26.3"), name) }

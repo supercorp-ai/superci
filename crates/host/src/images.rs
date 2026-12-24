@@ -204,9 +204,10 @@ pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
     Ok(Ok(Ready { taken, keep, image, _held: held, code: Default::default(), why: Default::default() }))
 }
 
-/// Why it cannot be made here: this Mac has not that Xcode.
+/// Why it cannot be made here: this Mac has not that Xcode. (The Mac's own lack, not the job's: GitLab's `retry:` can
+/// tell it from a line that failed, and another Mac may have it.)
 fn lacks(recipe: &superci_core::listener::Recipe, version: &str, has: &[String]) -> superci_core::listener::Stop {
-    superci_core::listener::Stop { xcode: Some(version.to_string()), ..recipe.stop(&crate::xcodes::missing(version, has)) }
+    superci_core::listener::Stop { xcode: Some(version.to_string()), machine: true, ..recipe.stop(&crate::xcodes::missing(version, has)) }
 }
 
 /// Where an image is made and found on this computer, and for whom.

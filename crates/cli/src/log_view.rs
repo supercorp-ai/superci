@@ -24,12 +24,46 @@ pub fn view(job: &Value, got: &Value, going: bool) -> Value {
     let count = |k: &str| steps.iter().map(|s| s.lines.iter().filter(|l| l.1 == k).count()).sum::<usize>();
     let (errors, warnings) = (count("e"), count("w"));
     let shaped = shaped(steps, got["shape"].as_array().map(Vec::as_slice).unwrap_or_default());
-    json!({ "going": going, "truncated": got["truncated"], "error": got["error"], "errors": errors, "warnings": warnings, "facts": facts(got), "estimates": estimates(got),
+    json!({ "going": going, "truncated": got["truncated"], "error": got["error"], "errors": errors, "warnings": warnings, "facts": facts(got), "estimates": estimates(got), "hint": hint(job, log),
         "steps": shaped.iter().map(|(s, shape)| {
             let mut v = json!({ "name": s.name, "state": s.state, "ms": s.ms, "lines": s.lines.iter().map(|(t, k, h)| json!([t, k, h])).collect::<Vec<_>>() });
             if let Some(o) = shape.as_object() { for (k, x) in o { v[k] = x.clone() } }
             v
         }).collect::<Vec<_>>() })
+}
+
+/// What to do about a failed job, where its log says enough: a step picked an Xcode the job's image has not
+/// (`xcode-select`, `DEVELOPER_DIR`, setup-xcode), and how the job gets that one. Only words: no job goes elsewhere for it.
+pub fn hint(job: &Value, log: &str) -> Option<String> {
+    use superci_core::job_image::{named, ready, Named, Xcode};
+    if !["failure", "failed"].contains(&job["conclusion"].as_str().unwrap_or_default()) { return None }
+    let asked = |l: &str| -> Option<String> {
+        let l = plain(l);
+        let rest = if l.contains("invalid developer directory") || l.contains("missing DEVELOPER_DIR") || l.contains("No such file or directory") { l.split_once("/Applications/Xcode")?.1.trim_start_matches(['_', '-']) }
+            else { l.split_once("Could not find Xcode version that satisfied version spec:")?.1.trim().trim_matches(['\'', '"', '^', '~', '=']) };
+        let v: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        let v = v.trim_end_matches('.');
+        // (`26.3.0` is Apple's 26.3.)
+        let v = if v.split('.').count() == 3 { v.strip_suffix(".0").unwrap_or(v) } else { v };
+        (v.contains('.') && superci_core::xcodes::valid(v)).then(|| v.to_string())
+    };
+    let v = log.lines().rev().find_map(asked)?;
+    let word = job["label"].as_str().unwrap_or_default().split('/').find_map(|p| p.strip_prefix("image=")).unwrap_or_default();
+    let ours = ready(&format!("xcode-{v}")).is_some();
+    Some(match named(word) {
+        // (The whole of a shared image's name is more than one word of the label.)
+        _ if word.is_empty() && ours => format!("This job's machine has no Xcode {v}. Write image=xcode-{v} in its label."),
+        Ok(Named::Ready(r)) if r.xcode != Xcode::None && ours => format!("{word} has another Xcode here. For {v} use image=xcode-{v}."),
+        Ok(Named::Ready(_)) if ours => format!("{word} has no Xcode. For {v} use image=xcode-{v}."),
+        _ => format!("{} has no Xcode {v}. An image of your own gets it from the Mac: COPY --from=mac Xcode_{v}.app /Applications/Xcode_{v}.app", if word.is_empty() { "This job's machine" } else { word }),
+    })
+}
+
+/// A line without its colours.
+fn plain(l: &str) -> String {
+    let mut parts = l.split("\u{1b}[");
+    let first = parts.next().unwrap_or_default().to_string();
+    parts.fold(first, |all, p| all + p.split_once('m').map_or(p, |(_, rest)| rest))
 }
 
 /// The making of a job's image, as its machine says it, before the steps GitHub has: the lines of its file, each with
@@ -369,6 +403,22 @@ pub fn ansi_html(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A step that picks an Xcode its image has not: how the job gets it, from what the tools write.
+    #[test]
+    fn a_step_that_picks_an_xcode_that_is_not_there_is_told_where_to_get_it() {
+        use serde_json::json;
+        let of = |label: &str, log: &str| super::hint(&json!({ "conclusion": "failure", "label": label }), log);
+        let select = "2026-12-23T20:15:40Z xcode-select: error: invalid developer directory '/Applications/Xcode_26.3.app/Contents/Developer'\nmore";
+        assert_eq!(of("superci/os=macos/image=macos-26", select).as_deref(), Some("macos-26 has another Xcode here. For 26.3 use image=xcode-26.3."));
+        assert_eq!(of("superci/os=macos", select).as_deref(), Some("This job's machine has no Xcode 26.3. Write image=xcode-26.3 in its label."));
+        assert_eq!(of("superci/image=macos-27-base", "xcrun: error: missing DEVELOPER_DIR path: /Applications/Xcode-26.3.0.app/Contents/Developer").as_deref(), Some("macos-27-base has no Xcode. For 26.3 use image=xcode-26.3."));
+        let setup = "\u{1b}[31mCould not find Xcode version that satisfied version spec: '^26.4.1'\u{1b}[0m";
+        assert_eq!(of("superci/image=ios", setup).as_deref(), Some("ios has no Xcode 26.4.1. An image of your own gets it from the Mac: COPY --from=mac Xcode_26.4.1.app /Applications/Xcode_26.4.1.app"));
+        assert_eq!(of("superci/image=xcode-26.3", "Could not find Xcode version that satisfied version spec: '16.4'").as_deref().map(|h| h.starts_with("xcode-26.3 has no Xcode 16.4. An image of your own")), Some(true));
+        // Another failure, one that names no version, and a job that passed: nothing to say.
+        for (c, log) in [("failure", "error: build failed\n/Applications/Xcode_26.3.app is used"), ("failure", "cd: /Applications/Xcode.app: No such file or directory"), ("success", select)] { assert_eq!(super::hint(&json!({ "conclusion": c, "label": "superci/os=macos" }), log), None, "{log}") }
+    }
+
     /// An image is made before its job's steps: a step of its own, first, until GitHub has the job's log.
     #[test]
     fn the_making_of_a_jobs_image_is_its_first_step() {

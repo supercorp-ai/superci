@@ -106,13 +106,16 @@ fn page(version: &str) -> String { superci_core::xcodes::page(version) }
 fn skipped(folder: &Path) -> Vec<String> { std::fs::read_to_string(folder.join(SKIPPED)).unwrap_or_default().lines().map(str::to_string).filter(|v| superci_core::xcodes::valid(v)).collect() }
 
 /// The Xcodes of this Mac for its app and `xcodes list`: those it has, and those it lacks that jobs wait for (`wanted`:
-/// each CI's runner here, its control plane, and what that said), without the ones it is to do without.
+/// each CI's runner here, its control plane, and what that said), without the ones it is to do without; and those other
+/// Macs there have already, which jobs wait for this one with (`behind`).
 pub fn status(folder: &Path, wanted: &[(String, String, Value)]) -> Value {
     let skipped = skipped(folder);
-    let lacks: Vec<Value> = wanted.iter().flat_map(|(runner, plane, w)| w.as_array().into_iter().flatten().map(move |x| (runner, plane, x)))
-        .filter(|(_, _, x)| !skipped.iter().any(|s| x["version"] == s.as_str()))
-        .map(|(runner, plane, x)| { let mut x = x.clone(); (x["runner"], x["plane"]) = (json!(runner), json!(plane)); x }).collect();
-    json!({ "here": here(folder).iter().map(|a| json!({ "version": a.version, "at": a.at })).collect::<Vec<_>>(), "wanted": lacks, "skipped": skipped })
+    let of = |what: &str| -> Vec<Value> {
+        wanted.iter().flat_map(|(runner, plane, w)| w[what].as_array().into_iter().flatten().map(move |x| (runner, plane, x)))
+            .filter(|(_, _, x)| !skipped.iter().any(|s| x["version"] == s.as_str()))
+            .map(|(runner, plane, x)| { let mut x = x.clone(); (x["runner"], x["plane"]) = (json!(runner), json!(plane)); x }).collect()
+    };
+    json!({ "here": here(folder).iter().map(|a| json!({ "version": a.version, "at": a.at })).collect::<Vec<_>>(), "wanted": of("wanted"), "behind": of("behind"), "skipped": skipped })
 }
 
 /// `superci-host xcodes …`.
@@ -170,6 +173,7 @@ fn list(folder: &Path) {
         let Some(v) = w["version"].as_str().filter(|v| superci_core::xcodes::valid(v) && !there.iter().any(|a| a.version == *v)) else { continue };
         println!("{v:<12} missing: {}. Get it: {}", superci_core::xcodes::held_up(w), page(v));
     }
+    for b in status["xcodes"]["behind"].as_array().into_iter().flatten().filter(|b| !there.iter().any(|a| b["version"] == a.version.as_str())) { println!("{}", superci_core::xcodes::behind_said(b, "this Mac")) }
 }
 
 /// The number of an Xcode a file of Apple's says it is: "Xcode_27.4_beta_2.xip" → "27.4_beta_2". (Its app is called
@@ -335,8 +339,9 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let wanted = json!([{ "version": "26.3", "waiting": [{}, {}], "stopped": [{}], "went_week": 8 }, { "version": "26.1", "waiting": [], "stopped": [], "went_week": 1 }]);
         assert_eq!(wanted.as_array().unwrap().iter().map(superci_core::xcodes::held_up).collect::<Vec<_>>(), ["2 jobs waiting, 1 job stopped, 8 jobs ran elsewhere this week", "1 job ran elsewhere this week"]);
-        let of = || status(&folder, &[("macs".into(), "https://plane".into(), wanted.clone()), ("other".into(), "https://else".into(), Value::Null)]);
+        let of = || status(&folder, &[("macs".into(), "https://plane".into(), json!({ "wanted": wanted, "behind": [{ "version": "27.4", "on": ["studio"], "stays": "27.3" }] })), ("other".into(), "https://else".into(), Value::Null)]);
         assert_eq!((of()["wanted"].as_array().unwrap().len(), of()["wanted"][0]["runner"].as_str(), of()["wanted"][0]["plane"].as_str()), (2, Some("macs"), Some("https://plane")));
+        assert_eq!((of()["behind"].as_array().unwrap().len(), of()["behind"][0]["version"].as_str()), (1, Some("27.4")));
         std::fs::write(folder.join(SKIPPED), "26.3\n../x\n").unwrap();
         assert_eq!((of()["wanted"][0]["version"].as_str(), of()["wanted"].as_array().unwrap().len(), &of()["skipped"]), (Some("26.1"), 1, &json!(["26.3"])));
         std::fs::remove_dir_all(&folder).unwrap();

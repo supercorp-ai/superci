@@ -28,11 +28,32 @@ struct WantedXcode: Decodable, Equatable {
 
 func jobsSaid(_ n: Int) -> String { "\(n) job\(n == 1 ? "" : "s")" }
 
+/// An Xcode other Macs of the CI have and this one has not: jobs that name no number stay on the one before for it.
+struct BehindXcode: Decodable, Equatable {
+    let version: String
+    let on: [String]?
+    let stays: String?
+
+    var said: String {
+        let on = on ?? []
+        let who = on.count == 1 ? "\(on[0]) has it" : on.count > 1 ? "\(on.count) Macs have it" : "Another Mac has it"
+        return stays.map { "\(who). Jobs that name no number stay on \($0) until this Mac has it too." } ?? "\(who)."
+    }
+}
+
 struct XcodeHere: Decodable, Equatable { let version: String; let at: String }
 
 struct Xcodes: Decodable, Equatable {
     let here: [XcodeHere]?
     let wanted: [WantedXcode]?
+    var behind: [BehindXcode]? = nil
+
+    /// Those other Macs have that no job here is held up for: a quiet line each.
+    var late: [BehindXcode] {
+        var all: [BehindXcode] = []
+        for b in behind ?? [] where !(here ?? []).contains(where: { $0.version == b.version }) && !missing.contains(where: { $0.version == b.version }) && !all.contains(where: { $0.version == b.version }) { all.append(b) }
+        return all
+    }
 
     /// Those jobs ask for and this Mac has not, each once (this Mac may be in several workspaces).
     var missing: [WantedXcode] {
@@ -45,6 +66,8 @@ struct Xcodes: Decodable, Equatable {
         }
         return all
     }
+    /// None here, and none asked for yet.
+    var first: Bool { (here ?? []).isEmpty && missing.isEmpty }
     /// Jobs this Mac stopped for want of one it has now.
     func stopped(_ version: String) -> Int { (wanted ?? []).filter { $0.version == version }.reduce(0) { $0 + ($1.stopped ?? []).count } }
 }
@@ -331,6 +354,14 @@ struct XcodesCard: View {
                 }
             }
             if !missing.isEmpty { Divider().padding(.vertical, 10) }
+            ForEach(xcodes?.late ?? [], id: \.version) { b in
+                HStack {
+                    RowText(title: "Xcode \(b.version)", sub: b.said)
+                    Spacer(minLength: 16)
+                    Button("Get it") { get(b.version) }.buttonStyle(SoftButton())
+                }
+                Divider().padding(.vertical, 10)
+            }
             if here.isEmpty {
                 HStack {
                     RowText(title: "No Xcode", sub: "macOS jobs run without one. Those that need one go elsewhere, or wait.")

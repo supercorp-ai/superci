@@ -1251,7 +1251,7 @@ fn serve(args: &Args) -> Result<()> {
                     vms.peaks.remove(&k.host);
                     vms.said.remove(&k.host);
                     told.insert(k.host.clone(), words);
-                    if asks_xcodes { wanted_at.insert(k.host.clone(), std::time::Instant::now()); wanted.insert(k.host.clone(), said["xcodes"].clone()); }
+                    if asks_xcodes { wanted_at.insert(k.host.clone(), std::time::Instant::now()); wanted.insert(k.host.clone(), json!({ "wanted": said["xcodes"], "behind": said["xcodes_behind"] })); }
                     if said["clear"] == true {
                         for d in ["cache", "registry"] { let _ = std::fs::remove_dir_all(own(&folder, d, &k.host)); }
                         println!("The caches of {} are cleared, as asked.", k.runner);

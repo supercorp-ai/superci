@@ -206,12 +206,30 @@ const AWAY_MS: u64 = 7 * 86_400_000;
 /// the Macs have (those on in the last week, that make images on that macOS and have one of it), so a job never passes
 /// on one and fails on another. None for a version: no Mac has one, or no one is had by all.
 pub fn common_xcodes(hosts: &[Host], now: u64) -> std::collections::BTreeMap<String, String> {
-    use crate::job_image::BASES;
-    BASES.iter().filter_map(|b| b.strip_prefix("macos-")).filter_map(|major| {
-        let of = |h: &Host| h.room.xcodes.iter().filter(|x| !x.contains('_') && x.split('.').next() == Some(major)).cloned().collect::<Vec<_>>();
-        let each: Vec<Vec<String>> = hosts.iter().filter(|h| now < h.last_ms + AWAY_MS && h.room.own_images.iter().any(|o| o.strip_prefix("macos-") == Some(major))).map(of).filter(|x| !x.is_empty()).collect();
-        let newest = each.first()?.iter().filter(|x| each.iter().all(|e| e.contains(x))).max_by(|a, b| crate::ours::newer(a, b))?;
-        Some((major.to_string(), newest.clone()))
+    majors().filter_map(|major| {
+        let each = with_xcodes(hosts, now, major);
+        let newest = each.first()?.1.iter().filter(|x| each.iter().all(|(_, e)| e.contains(x))).max_by(|a, b| crate::ours::newer(a, b))?;
+        Some((major.to_string(), newest.to_string()))
+    }).collect()
+}
+
+fn majors() -> impl Iterator<Item = &'static str> { crate::job_image::BASES.iter().filter_map(|b| b.strip_prefix("macos-")) }
+
+/// The Macs that count as to what a name without a number means, with those of its Xcodes each has.
+fn with_xcodes<'a>(hosts: &'a [Host], now: u64, major: &str) -> Vec<(&'a Host, Vec<&'a str>)> {
+    hosts.iter().filter(|h| now < h.last_ms + AWAY_MS && h.room.own_images.iter().any(|o| o.strip_prefix("macos-") == Some(major)))
+        .map(|h| (h, h.room.xcodes.iter().map(String::as_str).filter(|x| !x.contains('_') && x.split('.').next() == Some(major)).collect::<Vec<_>>())).filter(|(_, x)| !x.is_empty()).collect()
+}
+
+/// The Macs that hold a newer Xcode back, each with what it lacks: another Mac has it, and jobs that name no number stay
+/// on the one before (`stays`) until all have it. Nothing is wrong, so it is a quiet word on that Mac.
+pub fn behind(hosts: &[Host], now: u64) -> Vec<serde_json::Value> {
+    let common = common_xcodes(hosts, now);
+    majors().flat_map(|major| {
+        let each = with_xcodes(hosts, now, major);
+        let newest = each.iter().flat_map(|(_, x)| x).max_by(|a, b| crate::ours::newer(a, b)).map(|x| x.to_string());
+        let on: Vec<&str> = each.iter().filter(|(_, x)| newest.as_deref().is_some_and(|n| x.contains(&n))).map(|(h, _)| h.machine.name.as_str()).collect();
+        each.iter().filter_map(|(h, x)| { let n = newest.as_deref().filter(|n| !x.contains(n))?; Some(serde_json::json!({ "id": h.id, "name": h.machine.name, "version": n, "on": on, "stays": common.get(major) })) }).collect::<Vec<_>>()
     }).collect()
 }
 
@@ -821,6 +839,10 @@ mod tests {
         let day = 86_400_000;
         let now = 100 * day;
         let of = |hosts: &[super::Host]| super::common_xcodes(hosts, now).into_iter().collect::<Vec<_>>();
+        // Which Mac holds a newer one back, and what jobs stay on for it.
+        let late = super::behind(&[mac("a", &["macos-27"], &["27.3", "27.4"], now), mac("b", &["macos-27"], &["27.3"], now), mac("c", &["macos-27", "macos-26"], &["26.3"], now)], now);
+        assert_eq!(late, vec![serde_json::json!({ "id": "b", "name": "b", "version": "27.4", "on": ["a"], "stays": "27.3" })]);
+        assert_eq!(super::behind(&[mac("a", &["macos-27"], &["27.3"], now), mac("b", &["macos-27"], &["27.2"], now)], now)[0]["stays"], serde_json::Value::Null, "none that both have");
         let two = ["macos-26", "macos-27"];
         let mut all = vec![mac("a", &two, &["27.4_beta", "27.3", "27.2", "26.6"], now), mac("b", &two, &["27.2", "26.6", "26.3"], now - day)];
         assert_eq!(of(&all), [("26".to_string(), "26.6".to_string()), ("27".into(), "27.2".into())]);

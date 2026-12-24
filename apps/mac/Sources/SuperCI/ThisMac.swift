@@ -7,6 +7,8 @@ struct ThisMacPage: View {
     @ObservedObject var model: MenuModel
     @ObservedObject var w: WindowModel
     let act: MenuActions
+    /// Whether the offer of a first Xcode was put away.
+    @AppStorage("xcodeLater") private var xcodeLater = false
 
     private let mac = Resources.machine
 
@@ -17,6 +19,7 @@ struct ThisMacPage: View {
                 if let r = s.room { allocated(r, s.running ?? [], image: s.image).padding(.top, 12) }
                 notes(s)
                 xcodes(s)
+                firstXcode(s)
                 SectionHead(title: (s.running ?? []).isEmpty ? "Last job" : "Active jobs") {
                     Button { w.page = .recent } label: { HStack(spacing: 5) { Text("Recent jobs"); Image(systemName: "arrow.right") } }.buttonStyle(QuietButton())
                 }
@@ -117,6 +120,25 @@ struct ThisMacPage: View {
             .padding(.horizontal, 14).padding(.vertical, 10)
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.warn.opacity(0.08)))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.warn.opacity(0.25)))
+            .padding(.top, 12)
+        }
+    }
+
+    /// The first Xcode, offered once macOS jobs are on: they run without one, but nothing is built for Apple's systems.
+    @ViewBuilder func firstXcode(_ s: Status) -> some View {
+        if let x = s.xcodes, x.first, w.draft.macosJobs > 0, !xcodeLater {
+            HStack(spacing: 10) {
+                Image(systemName: "hammer").foregroundStyle(.secondary).font(.system(size: 13))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("No Xcode on this Mac").font(.inter(12.5, .semibold))
+                    Text("Jobs that build apps need it. Install the newest from the App Store.").font(.inter(12)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 12)
+                Button("Later") { xcodeLater = true }.buttonStyle(QuietButton())
+                Button("App Store") { NSWorkspace.shared.open(XcodeList.store) }.buttonStyle(SoftButton())
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
             .padding(.top, 12)
         }
     }

@@ -92,7 +92,7 @@ fn xcodes(got: &serde_json::Value) -> String {
     let mut have: Vec<String> = macs.iter().flat_map(|m| list(&m["xcodes"])).filter_map(|x| x.as_str().map(str::to_string)).filter(|x| !wanted.iter().any(|w| text(w, "version") == x)).collect();
     have.sort_by(|a, b| superci_core::ours::newer(b, a));
     have.dedup();
-    rows.extend(have.iter().map(|x| { let at: Vec<_> = macs.iter().filter(|m| list(&m["xcodes"]).iter().any(|v| v == x.as_str())).cloned().collect(); row(x, format!("On {}", names(&at)), String::new()) }));
+    rows.extend(have.iter().map(|x| { let at: Vec<_> = macs.iter().filter(|m| list(&m["xcodes"]).iter().any(|v| v == x.as_str())).cloned().collect(); let mut said = format!("On {}", names(&at)); for b in list(&got["behind"]).iter().filter(|b| text(b, "version") == x) { said.push_str(&format!(" · not on {}", text(b, "name"))); if let Some(s) = b["stays"].as_str() { said.push_str(&format!(", so jobs that name no number stay on {s}")) } } row(x, said, String::new()) }));
     if rows.is_empty() { rows = row("", format!("None on {}. Jobs that need none run there", names(&macs)), String::new()).replace("<strong>Xcode </strong>", "<strong>No Xcode</strong>") }
     format!(r#"<h2 class="list-title im-ours" id="xcodes">Xcodes on your Macs</h2><div class="limits">{rows}</div>"#)
 }

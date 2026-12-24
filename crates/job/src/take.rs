@@ -87,10 +87,22 @@ pub fn begin(jit: &str, me: &Me, check: Option<&str>, word: &str, given_up: &dyn
         return Ok(Err(over(&taken, &keep, Stop::machine("SuperCI did not run this job", why))))
     }
     if word.is_empty() { return Ok(Ok(Begun { taken, keep, recipe: None })) }
+    // (A job of GitLab's own Macs picks another Xcode than its image's by a variable: that one's image it is, then.)
+    let picked = match &taken { Taken::GitLab(t) => t.xcode().and_then(|v| other_xcode(word, &v)), _ => None };
+    if let Some(p) = &picked { keep.say(&format!("DEVELOPER_DIR names an Xcode of its own: the image is {p}.\n")) }
+    let word = picked.as_deref().unwrap_or(word);
     Ok(match superci_core::job_image::named(word).map_err(Stop::new).and_then(|n| recipe(&taken, &n)) {
         Ok(recipe) => Ok(Begun { taken, keep, recipe: Some(recipe) }),
         Err(stop) => Err(over(&taken, &keep, stop)),
     })
+}
+
+/// The image of the Xcode a job names besides (`xcode-26.3`), where its label's is SuperCI's own with the newest of that
+/// one's major version. None: the label's stays.
+fn other_xcode(word: &str, version: &str) -> Option<String> {
+    use superci_core::job_image::{ready, Xcode};
+    let newest = ready(word).and_then(|r| match r.xcode { Xcode::Newest(major) => Some(major), _ => None })?;
+    Some(format!("xcode-{version}")).filter(|w| version.split('.').next() == Some(&newest.to_string()) && ready(w).is_some())
 }
 
 /// Tells the job's site what became of a job that no worker ends; how that went, for this machine's log. (With the job's
@@ -181,4 +193,15 @@ fn write(at: &Path, from: &mut dyn Read) -> std::io::Result<String> {
     drop(f);
     std::fs::rename(&part, at)?;
     Ok(superci_core::crypto::hex(&sum.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_job_that_names_an_xcode_besides_gets_that_ones_image_in_place_of_the_newest() {
+        let of = |word: &str, v: &str| super::other_xcode(word, v);
+        assert_eq!((of("macos-26-xcode-26", "26.3"), of("macos-26", "26.4.1")), (Some("xcode-26.3".into()), Some("xcode-26.4.1".into())));
+        // Another macOS's, an image that says its own, one of a repository's, a system alone: as the label says.
+        for (word, v) in [("macos-27-xcode-27", "26.3"), ("xcode-26.2", "26.3"), ("ios", "26.3"), ("macos-26-base", "26.3"), ("", "26.3")] { assert_eq!(of(word, v), None, "{word}") }
+    }
 }

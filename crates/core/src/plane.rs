@@ -2688,7 +2688,7 @@ impl<'a> ControlPlane<'a> {
                 // (The Macs that make images, each with its Xcodes; and those jobs ask for that one lacks, with what each holds up.)
                 let macs: Vec<serde_json::Value> = hosts.iter().filter(|h| h.room.own_images.iter().any(|o| o.starts_with("macos-")))
                     .map(|h| serde_json::json!({ "id": h.id, "name": h.machine.name, "runner": h.runner, "on": h.on(self.clock.now_ms()), "xcodes": h.room.xcodes })).collect();
-                Ok(Response::json(&serde_json::json!({ "images": crate::all_images::shown(&all), "xcodes": xcodes, "macs": macs, "wanted": self.xcodes_wanted(&hosts, None).await?, "now_ms": self.clock.now_ms() })))
+                Ok(Response::json(&serde_json::json!({ "images": crate::all_images::shown(&all), "xcodes": xcodes, "macs": macs, "wanted": self.xcodes_wanted(&hosts, None).await?, "behind": crate::hosts::behind(&hosts, self.clock.now_ms()), "now_ms": self.clock.now_ms() })))
             }
             ("POST", "/images/forget") if self.dashboard(&req) => self.images_forget(&req, &plane_url).await,
             ("POST", "/caches/delete") if self.dashboard(&req) => self.caches_delete(&req, &plane_url).await,
@@ -9177,7 +9177,10 @@ impl<'a> ControlPlane<'a> {
         if r.status != 200 || !serde_json::from_slice::<serde_json::Value>(&req.body).is_ok_and(|v| v["xcodes"] == true) { return Ok(r) }
         let mut said: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
         let id = said["host"].as_str().unwrap_or_default().to_string();
-        said["xcodes"] = self.xcodes_wanted(&crate::hosts::all(self.store).await?, Some(&id)).await?.into();
+        let hosts = crate::hosts::all(self.store).await?;
+        said["xcodes"] = self.xcodes_wanted(&hosts, Some(&id)).await?.into();
+        let behind: Vec<serde_json::Value> = crate::hosts::behind(&hosts, self.clock.now_ms()).into_iter().filter(|b| b["id"] == id).collect();
+        if !behind.is_empty() { said["xcodes_behind"] = behind.into() }
         Ok(Response::json(&said))
     }
 

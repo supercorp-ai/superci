@@ -115,6 +115,7 @@ pub fn xcodes(got: &Value) -> Vec<String> {
     have.sort_by(|a, b| superci_core::ours::newer(b, a));
     have.dedup();
     all.extend(have.iter().map(|x| format!("{x:<12} on {}", names(&macs.iter().filter(|m| list(&m["xcodes"]).iter().any(|v| v == x.as_str())).cloned().collect::<Vec<_>>()))));
+    all.extend(list(&got["behind"]).iter().filter(|b| !wanted.iter().any(|w| w["version"] == b["version"])).map(|b| superci_core::xcodes::behind_said(b, b["name"].as_str().unwrap_or_default())));
     if all.is_empty() { all.push(format!("No Xcode on {}. Jobs that need none run there.", names(&macs))) }
     all
 }
