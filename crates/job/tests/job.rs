@@ -743,6 +743,8 @@ fn a_clouds_machine_starts_anew_in_its_jobs_image_and_the_next_one_has_it_at_onc
         for part in ["kill -s KILL amazon-ssm-agent.service", "reset-failed cloud-init-local.service", "stop redis-server.service", "daemon-reload", "start --no-block docker.service", "start redis-server.service", "is-active docker.service"] { assert!(asked.contains(part), "{part}: {asked}") }
         let unit = |n: &str| std::fs::read_link(Path::new("/run/systemd/system").join(n)).ok();
         assert_eq!((unit("cloud-init.service"), unit("docker.service"), unit("multi-user.target.wants/superci-job.service")), (Some("/dev/null".into()), None, Some("/run/systemd/system/superci-job.service".into())));
+        // (A step that uses all of the memory fails alone.)
+        assert!(std::fs::read_to_string("/run/systemd/system/superci-job.service").unwrap().lines().any(|l| l == "OOMPolicy=continue"));
         // What this machine was told, its keys and the image's own word of keeping it, is not there for the job's steps.
         assert!(!Path::new("/run/superci/order.json").exists() && !Path::new("/run/superci/key.json").exists() && std::fs::read_to_string("/run/superci/job.json").unwrap() == "{}");
         assert_eq!(w.said("completejob"), [] as [Value; 0]);

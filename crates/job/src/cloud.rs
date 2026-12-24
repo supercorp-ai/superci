@@ -372,7 +372,9 @@ mod layered {
         std::fs::create_dir_all(&wants).map_err(|e| e.to_string())?;
         masked(&SET_UP)?;
         if making { masked(&DOCKER)? }
-        let unit = format!("[Unit]\nDescription=The job of this SuperCI machine\nAfter=network.target systemd-resolved.service local-fs.target\n[Service]\nExecStart=/bin/bash {RUN}/start.sh\nKillMode=process\n");
+        // (A job that uses all of the memory has the process at fault ended, and goes on: by default systemd stops the whole
+        // service then, the job's runner with it. See `OWN_GROUP` in the core.)
+        let unit = format!("[Unit]\nDescription=The job of this SuperCI machine\nAfter=network.target systemd-resolved.service local-fs.target\n[Service]\nExecStart=/bin/bash {RUN}/start.sh\nKillMode=process\nOOMPolicy=continue\n");
         let at = Path::new(UNITS).join("superci-job.service");
         std::fs::write(&at, unit).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(wants.join("superci-job.service"));

@@ -494,6 +494,9 @@ pub struct Job {
     /// The job its machine is for now, when its own job went to another job's runner: that other job, still queued
     /// with its runner taken. If this machine never comes up, a new one is started while that job still waits.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub for_job: Option<u64>,
+    /// When its job was cancelled at GitHub before any runner took it, its machine kept a moment for the next one
+    /// (see `IDLE_KEPT_MS`).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub idle_since: Option<u64>,
     /// Its own job began on a runner (its own or another job's), or ended: GitHub no longer has it queued.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub began: bool,
     /// Why it failed, while a failing runner (see `fail_fast`) is still to be started for it.
@@ -1037,6 +1040,15 @@ fn started_id(v: &serde_json::Value, place: &str) -> Result<String> {
     if v["fetching"] == true { return Err(format!("{FETCHING}{}", cloud_name(place))) }
     v["id"].as_str().map(String::from).ok_or_else(|| "launcher answered without an id".to_string())
 }
+
+/// A sandbox provider whose account has as much running as it may, jobs of this control plane's among it: the job
+/// waits for one to end. Noted for a moment (`full:PLACE`), so that not every job that waits asks it again.
+const PLACE_FULL: &str = "full: ";
+const FULL_FOR_MS: u64 = 15_000;
+
+fn full_key(place: &str) -> String { format!("full:{place}") }
+
+fn no_more(place: &str, said: &str) -> String { format!("{} runs no more at once on your plan there ({said})", cloud_name(place)) }
 
 /// How a try ends when every place AWS was asked refused for the account's own limits of running CPUs (followed by
 /// what each said): the job waits while machines of this control plane's own are using them, as it would for a place
@@ -1947,6 +1959,12 @@ fn workflow_of(j: &Job) -> &str { j.workflow_name.as_deref().unwrap_or(&j.workfl
 
 /// How many of these jobs a place has at once: with a machine there, or about to be.
 fn at_place<'a>(jobs: impl Iterator<Item = &'a Job>, place: &str) -> u32 { jobs.filter(|j| place_of(j) == place && active(j)).count() as u32 }
+
+/// How long the machine of a job cancelled before any runner took it is kept for the next job. A newer push cancels a
+/// run and queues its own within a second or two, just as the runner would be taken back: GitHub had then given the new
+/// job to that runner, let it be deleted all the same, and gave the job out again only a minute later (about one time in
+/// ten, whichever the provider). Left there, the runner takes the job at once; with none, it is taken back after this.
+const IDLE_KEPT_MS: u64 = 20_000;
 
 fn active(j: &Job) -> bool { ["launching", "launched", "running"].contains(&j.state.as_str()) }
 
@@ -4776,6 +4794,14 @@ impl<'a> ControlPlane<'a> {
                 later.push(if sharing.len() > 1 { format!("{name} runs {max} at once, shared by {}", sharing.join(" and ")) } else { format!("{name} runs {max} at once") });
                 continue
             }
+            // (A sandbox provider that said a moment ago that its account runs no more.)
+            if crate::sandboxes::Sandboxes::of(cloud).is_some() && at_place(jobs.iter(), cloud) > 0 {
+                let noted = self.store.get(&full_key(cloud)).await.ok().flatten();
+                if let Some((_, said)) = noted.as_deref().and_then(|v| v.split_once(' ')).filter(|(until, _)| until.parse::<u64>().is_ok_and(|until| before(self.clock.now_ms(), until))) {
+                    later.push(no_more(cloud, said));
+                    continue
+                }
+            }
             // A label that names this provider, and none of its runners is added here: said as it is.
             let Some((capacity, mut runner)) = runner else {
                 if spec.cloud.is_some() && !candidates.iter().any(|c| connected.contains(c)) { return Ok(Placement::Fail(format!("its label needs {} runners, which this control plane has not added", cloud_name(spec.cloud.as_deref().unwrap_or(cloud))))) }
@@ -5670,6 +5696,8 @@ impl<'a> ControlPlane<'a> {
     /// A job left a place with a limit on jobs at once, or any place where a queue has one: one that waits for such a
     /// limit is looked at in a moment, not at the next look (up to twenty seconds on).
     async fn next_in(&self, left: &Job) -> Result<()> {
+        // (It made room at a sandbox provider that had none.)
+        if crate::sandboxes::Sandboxes::of(place_of(left)).is_some() { let _ = self.store.delete(&full_key(place_of(left))).await; }
         let limited = self.config.queues().iter().any(|q| q.max_jobs.is_some()) || self.most_at_once(place_of(left)).is_some();
         if limited && self.live_jobs().await?.iter().any(|(_, j)| j.state == "waiting" && j.error.as_deref().is_some_and(|e| e.contains(" at once"))) { self.timer.wake_in(NEXT_IN_MS).await? }
         Ok(())
@@ -5859,6 +5887,8 @@ impl<'a> ControlPlane<'a> {
             let (mut on_demand_refused, mut on_demand_quota_only) = (false, true);
             // What each place said where starting the machine failed.
             let mut failures: Vec<(String, String)> = vec![];
+            // The sandbox providers whose account runs no more now: the error, and what they said.
+            let mut full: Vec<(String, String, String)> = vec![];
             let (mut more_spot, mut gone) = (false, false);
             // Whether AWS refused a spot request for its rate to the end of the launch's own waits (see `SPOT_THROTTLE_WAIT_MS`).
             let mut throttled = false;
@@ -6213,7 +6243,10 @@ impl<'a> ControlPlane<'a> {
                         let size = s.sized(size);
                         job.cpu = Some(size.cpu);
                         job.usd_per_hour = Some(sandbox_usd_per_hour(s, size, now));
-                        Ok(Tried::Started(s.start_work(self.http, &k, &name, self.machine_minutes(&place, &job.queue), size, &work, self.timer).await?, machine_name(size)))
+                        match s.start_work(self.http, &k, &name, self.machine_minutes(&place, &job.queue), size, &work, self.timer).await {
+                            Ok(id) => Ok(Tried::Started(id, machine_name(size))),
+                            Err(e) => match s.full(&e) { Some(said) => { full.push((place.clone(), e, said)); Ok(Tried::NoRoom) } None => Err(e) },
+                        }
                     }.await,
                     // Offered to one of the runner's computers that is on with room for it: taken on its next ask, or
                     // (not taken in time) placed again, the next runner first (see `sweep`). Its machine costs nothing here.
@@ -6317,6 +6350,18 @@ impl<'a> ControlPlane<'a> {
             let (machine_id, machine_type) = match started {
                 Some(m) => { job.failed_at.clear(); job.spot_rounds = 0; m }
                 None => {
+                    // A sandbox provider's account runs no more now. With jobs of this control plane's own there, this
+                    // one waits for one of them to end; with none, what it may have is used by something else, or is
+                    // less than the job asks: tried again twice like any failed start, then it fails with what was said.
+                    let mut waits = None;
+                    for (place, e, said) in full {
+                        if self.live_jobs().await?.iter().any(|(_, j)| j.job_id != job.job_id && place_of(j) == place && active(j)) {
+                            let until = self.clock.now_ms() + FULL_FOR_MS;
+                            let _ = self.store.put_until(&full_key(&place), format!("{until} {said}"), until).await;
+                            waits.get_or_insert(no_more(&place, &said));
+                        } else { failures.push((place, e)) }
+                    }
+                    if let Some(why) = waits { return Err(format!("{PLACE_FULL}{why}")) }
                     // An account allowed no GPU machines (AWS's quota for them starts at 0): no use waiting. Seen when
                     // every refusal was for the account's limits, or every on-demand one was (spot may have said
                     // something else: a type a zone does not have).
@@ -6376,11 +6421,15 @@ impl<'a> ControlPlane<'a> {
             if let Some(c) = crate::spec::aws_type_cpus(&machine_type) { job.cpu = Some(c) }
             job.machine_type = Some(machine_type);
             // Its job ended at its code host while the machine was being asked for (cancelled before any runner took
-            // it): the machine it has just been given is ended at once, not left for a sweep to find idle.
+            // it): the machine it has just been given is kept a moment for the next job, or ended at once.
             if self.store.get(&gone_key(job)).await.ok().flatten().is_some() {
+                let _ = self.store.delete(&gone_key(job)).await;
+                if self.keep_idle(job).await? {
+                    job.began = true;
+                    return self.keep_own(&key, job).await
+                }
                 self.stop_machine(plane_url, job).await;
                 self.withdraw_runner(job).await;
-                let _ = self.store.delete(&gone_key(job)).await;
                 (job.state, job.began, job.runner_id) = ("cancelled".into(), true, None);
                 job.ended_ms = Some(self.clock.now_ms());
                 self.settle(plane_url, job).await;
@@ -6399,6 +6448,12 @@ impl<'a> ControlPlane<'a> {
                 job.error = Some("waiting: asking AWS's other spot pools for a machine".into());
                 self.keep_own(&key, job).await?;
                 return self.timer.wake_in(1_000).await;
+            }
+            if let Some(why) = e.strip_prefix(PLACE_FULL) {
+                job.state = "waiting".into();
+                job.error = Some(format!("waiting: {why}"));
+                self.keep_own(&key, job).await?;
+                return self.timer.wake_in(20_000).await;
             }
             // The account's limits of running CPUs. While machines of this control plane's own are up there (or
             // ended a moment ago: AWS counts one a little longer than it runs), the job waits for one to end, as on
@@ -6459,7 +6514,10 @@ impl<'a> ControlPlane<'a> {
                 job.state = "waiting".into();
                 job.error = Some(format!("waiting: starting its machine failed, trying again ({})", e.chars().take(200).collect::<String>()));
                 self.keep_own(&key, job).await?;
-                return self.timer.wake_in(20_000).await;
+                // (A sandbox provider's machine that would not start, once: another starts in seconds, so it is asked for
+                // at once. Not where the account runs no more: that takes a while to change.)
+                let soon = job.retries == 1 && crate::sandboxes::Sandboxes::of(self.config.records.provider_of(&job.cloud)).is_some_and(|s| s.full(&e).is_none());
+                return self.timer.wake_in(if soon { 2_000 } else { 20_000 }).await;
             }
             job.state = "failed".into();
             job.error = Some(e.chars().take(700).collect());
@@ -6717,6 +6775,7 @@ impl<'a> ControlPlane<'a> {
                     // The sweep may already have recorded this handoff. The runner has since
                     // cleared its own for_job, so a delayed webhook must preserve the first target.
                     if coming { other.for_job.get_or_insert(j.for_job.unwrap_or(j.job_id)); }
+                    if coming && j.idle_since.is_some() { self.timer.wake_in(IDLE_KEPT_MS).await? }
                     // (Noted once: which runner's machine ran it comes with its beginning, never before.)
                     if coming || other.ran_by.is_none() {
                         other.began = true;
@@ -6743,6 +6802,15 @@ impl<'a> ControlPlane<'a> {
             self.keep(&format!("job:{job_id}"), &own).await?;
         }
         Ok(())
+    }
+
+    /// The machine of a GitHub job cancelled before any runner took it, kept a moment for the next one (see
+    /// `IDLE_KEPT_MS`), then ended by the sweep. Whether it is: a run from a computer's, and GitLab's, take no other job.
+    async fn keep_idle(&self, j: &mut Job) -> Result<bool> {
+        if !j.provider.is_empty() || j.runner_id.is_none() { return Ok(false) }
+        (j.state, j.idle_since) = ("orphan".into(), Some(self.clock.now_ms()));
+        self.timer.wake_in(IDLE_KEPT_MS).await?;
+        Ok(true)
     }
 
     /// A machine nobody waits for any more (its job was cancelled before any runner took it), ended at once: its
@@ -7906,12 +7974,13 @@ impl<'a> ControlPlane<'a> {
             if own.state == "launching" && runner.is_none() { let _ = self.store.put(&gone_key(&own), self.clock.now_ms().to_string()).await; }
             if own.state == "launched" && !own.seen_in_progress {
                 // It ran on another job's runner: that job, still queued, is what its own machine is for now. It
-                // ran nowhere (cancelled before a runner took it): its machine is ended now if its runner can be
-                // taken back from GitHub (which refuses while a runner is running a job), else by the sweep.
+                // ran nowhere (cancelled before a runner took it): its machine is kept a moment for the next job, then
+                // ended by the sweep once its runner is taken back from GitHub (which refuses while it runs a job).
                 // (The same event delivered again finds the runner's name forgotten: what was noted stays.)
                 match on_anothers {
                     Some(waiting) => { own.over = true; own.for_job.get_or_insert(waiting); }
                     None if own.over => {}
+                    None if !ran_here && self.keep_idle(&mut own).await? => {}
                     // (Its end names a runner of this control plane's it ran on, one no longer known: it ran, done.)
                     None if self.take_back(plane_url, &mut own).await => if ran_here { own.state = "done".into() },
                     None => own.state = "orphan".into(),
@@ -8147,6 +8216,11 @@ impl<'a> ControlPlane<'a> {
                 let age = now.saturating_sub(j.launched_ms.unwrap_or(j.at_ms));
                 let (wait, up_by) = if self.config.records.provider_of(&j.cloud) == "aws" { (8 * 60_000, 90_000) } else { (3 * 60_000, 60_000) };
                 let late = before(wait, age);
+                // (Its own job took the machine kept of a cancelled one, see `IDLE_KEPT_MS`: this one is for nobody, and
+                // is asked about as soon as that long has gone by.)
+                let spare = match j.for_job { Some(t) => get_json::<Job>(self.store, &format!("job:{t}")).await?.is_some_and(|t| t.idle_since.is_some()), None => false };
+                let up_by = if spare { IDLE_KEPT_MS } else { up_by };
+                if spare && age <= up_by { self.timer.wake_in(up_by + 1_000 - age).await? }
                 // Once it has had time to come up and has begun nothing, GitHub is asked at every sweep whether the
                 // job it is for still waits (one request): a machine nobody waits for is ended then, not minutes later.
                 // (At once, when its job is known to have ended before any runner took it and the start missed the note.)
@@ -8339,6 +8413,17 @@ impl<'a> ControlPlane<'a> {
             let age = now.saturating_sub(j.launched_ms.unwrap_or(j.at_ms));
             let longest = self.machine_minutes(&j.cloud, &j.queue) as u64;
             let past = before((longest + 5) * 60_000, age);
+            // (Kept a moment for the next job: not yet.)
+            let kept = j.idle_since.map_or(0, |at| (at + IDLE_KEPT_MS).saturating_sub(now));
+            if j.state == "orphan" && kept > 0 {
+                self.timer.wake_in(kept).await?;
+                active += 1;
+                continue;
+            }
+            // (As it stands now, not as it was listed a moment ago: this very sweep may have found that it took a job.)
+            if j.state == "orphan" && j.idle_since.is_some() {
+                match get_json::<Job>(self.store, &key).await? { Some(fresh) if fresh.state == "orphan" => j = fresh, _ => { active += 1; continue } }
+            }
             let stale = j.state == "orphan" || (!j.seen_in_progress && age > 10 * 60_000) || past;
             if !stale { active += 1; continue; }
             // (One not past its time has its runner taken back first, as above: refused, it has just been given a job.)
@@ -8356,7 +8441,8 @@ impl<'a> ControlPlane<'a> {
             if j.state != "orphan" && past && j.error.is_none() {
                 j.error = Some(format!("it ran past its longest time ({}), and its machine was ended", match (longest / 60, longest % 60) { (1, 0) => "1 hour".to_string(), (h, 0) => format!("{h} hours"), _ => format!("{longest} minutes") }));
             }
-            j.state = "swept".into();
+            // (Its job cancelled, not one whose machine began nothing.)
+            j.state = if j.state == "orphan" && j.idle_since.is_some() { "cancelled" } else { "swept" }.into();
             j.ended_ms.get_or_insert(now);
             self.settle(&plane_url, &mut j).await;
             self.keep(&key, &j).await?;

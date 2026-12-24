@@ -315,6 +315,12 @@
     "why": "The Worker hands its Durable Object the secrets named SANDBOX_KEY_* too: the API keys of Daytona, E2B and Freestyle, for the machines jobs there run on.",
     "users": "none: until such a provider is connected, a control plane without those secrets is handed what it was"
   },
+  "plane · *computers · POST /hosts/hello #* · answer · body.work[*].work.script": {
+    "was": "*",
+    "now": "*",
+    "why": "A Linux job's runner leaves the control group of the service that starts it: a job that used all of its machine's memory had the runner stopped with the process at fault, and its later steps never ran.",
+    "users": "none: a job that uses all of the memory still does not pass, and is said to have failed, not to be cancelled; every other job runs as it did"
+  },
   "plane · computers · POST /hosts/hello #* · answer · body.work[0].work.script": {
     "was": "sha256:3f8ef257e8b4",
     "now": "sha256:979fe22a2297",
@@ -414,5 +420,77 @@
     "now": "changed",
     "why": "A request to a cloud or GitHub is sent from a thread of its own, so that some asked for together (each AWS region's machine types and spot prices, a region's image and network) are made side by side; each request is the same as before, with the same time limit. And what one answer leaves to do after it (a run from a computer: a start for each of its jobs) is done four at once, as GitHub's events arriving together are. A runner of a run from a computer that asks for a message when there is none is answered after 8 seconds, not 20 (it asks again).",
     "users": "none: the same requests and the same choices, sooner"
+  },
+  "plane · time *ended_ms": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · events *ended_ms": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "cli reads · time *ended_ms": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "cli reads · events *ended_ms": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · time *calls to POST https://monitoring.us-east-1.amazonaws.com/*": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · events *calls to POST https://monitoring.us-east-1.amazonaws.com/*": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · time *aws.EndTime": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · time *kept denied:aws:Prices · at_ms": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · events *kept denied:aws:Prices · at_ms": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · events *aws.EndTime": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "cli reads · time github slow · the last release's CLI on this control plane · runs *": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "cli reads · events · the last release's CLI on this control plane · runs *": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
   }
 }

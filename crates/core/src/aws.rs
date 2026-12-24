@@ -1487,7 +1487,7 @@ pub fn with_scratch(script: String, ramdisk: bool) -> String {
 /// in the background, in a parallel group, wait for which), for the job's page.
 const HELLO: &str = r#"# How the start went, said to the control plane (see where a slow one lost its time).
 superci_h="HELLO_URL"
-( superci_t2=$(date +%s%3N); curl -s -m 5 -X POST "HELLO_URL&boot=$superci_up&script=$superci_t0&read=${superci_t1:-0}&ready=$superci_t2&gh=$(cat /tmp/superci-gh 2>/dev/null)" > /dev/null 2>&1
+( superci_t2=$(date +%s%3N); curl -s -m 5 -X POST "$superci_h&boot=$superci_up&script=$superci_t0&read=${superci_t1:-0}&ready=$superci_t2&gh=$(cat /tmp/superci-gh 2>/dev/null)" > /dev/null 2>&1
   for i in $(seq 360); do grep -qs "Listening for Jobs" /var/log/superci.log && break; sleep 0.5; done
   superci_t3=$(date +%s%3N)
   if grep -qs "Listening for Jobs" /var/log/superci.log; then
@@ -1495,7 +1495,7 @@ superci_h="HELLO_URL"
     if [ $((superci_t3 - superci_t2)) -gt 10000 ]; then
       { echo "[$(date -u -d "@$((superci_t2 / 1000))" '+%Y-%m-%d %H:%M:%SZ') the machine's script started the runner]"; cat /home/runner/_diag/Runner_*.log 2>/dev/null; } | awk 'function at(s) { return substr(s, 13, 2) * 3600 + substr(s, 16, 2) * 60 + substr(s, 19, 2) }
         /^\[20[0-9][0-9]-/ { t = at($0); if (n && t - p >= 2) { if (last != shown) print last; print "... " (t - p) " s ..."; print; shown = $0 } else if (!n || $0 ~ /^\[[^]]* (WARN|ERR) /) { print; shown = $0 }; p = t; last = $0; n++ }
-        END { if (last != shown) print last }' | cut -c1-400 | head -c 20000 | curl -s -m 10 -X POST -H "content-type: text/plain" --data-binary @- "HELLO_URL&log=runner" > /dev/null 2>&1
+        END { if (last != shown) print last }' | cut -c1-400 | head -c 20000 | curl -s -m 10 -X POST -H "content-type: text/plain" --data-binary @- "$superci_h&log=runner" > /dev/null 2>&1
     fi
   fi ) &
 (for i in $(seq 90);do pgrep -f Runner.Listener>/dev/null&&cd /home/runner/_diag&&break;sleep 1;done;declare -A o;k=5;M=3000000;while :;do r=$(pgrep -f Runner.Listener);for f in pages/*.log;do n=sent/${f##*/};[ ! -f "$f" ]||[ -e "$n" ]||{ mkdir -p sent;ln "$f" "$n";};done;m=5;[ "$v" != watched ]&&[ ! -e /tmp/superci-live ]||m=1;if [ -z "$r" ]||[ $k -ge $m ];then for f in sent/*.log;do [ -f "$f" ]||continue;n=${f##*/};g=;[ -e "pages/$n" ]||g=1;s=$(stat -c %s "$f");p=${o[$n]:-0};while [ $s -gt $p ];do k=0;c=$((s-p>M?M:s-p));a=$(tail -c +$((p+1)) "$f"|head -c $c|curl -sfm10 --data-binary @- "$superci_h&live=$n&at=$p")||break;v=$a;p=$((p+c));o[$n]=$p;done;[ -z "$g" ]||[ $s -gt $p ]||rm "$f";done;fi;k=$((k+1));if [ "$w" != 1 ];then g=$(ls Worker_*.log|head -1);if [ -n "$w" ];then head -c 2000000 "$g"|curl -sf -m 20 --data-binary @- "$superci_h&worker=1">/dev/null&&w=1;elif grep -qs '"steps"' "$g";then w=0;fi;fi;[ -z "$r" ]&&break;sleep 2;done) 2>/dev/null &
@@ -1784,6 +1784,12 @@ const VM_NAME: &str = r#"[ "$(hostname)" = localhost ]||grep -q " $(hostname)$" 
 const VM_DOCKER: &str = r#"[ -d /run/systemd/system ]||{ jq '.["registry-mirrors"]=["http://169.254.169.254:83"]|.["insecure-registries"]+=["169.254.169.254:83"]' $f>$f.n&&mv $f.n $f
 (dockerd >/var/log/dockerd.log 2>&1 &); }"#;
 
+/// A machine's runner and its job in a control group of their own, not that of the service that starts them. A job that
+/// uses all of the memory has the process at fault ended by Linux; systemd then stops the whole service it was in, and
+/// the runner with it: the job was said to be cancelled, and none of its later steps ran. (GitHub's own machines: the
+/// step fails, and the job goes on to those that always run.) `SUDO`: how the script is root.
+pub(crate) const OWN_GROUP: &str = "! grep -q '\\.service$' /proc/self/cgroup||{ SUDO mkdir -p /sys/fs/cgroup/superci&&echo $$|SUDO tee /sys/fs/cgroup/superci/cgroup.procs; }>/dev/null 2>&1||:\n";
+
 /// How an AWS machine's start-up script starts Docker.
 const START_DOCKER: &str = "(systemctl restart docker &>/dev/null &)";
 
@@ -1930,9 +1936,9 @@ mkdir -p /etc/docker;f=/etc/docker/daemon.json;[ -e $f ]||echo {{}}>$f;jq '.["ma
 (systemctl restart docker &>/dev/null &)
 {reach}# First reads from a new volume are slow one at a time: the runner's own files are read 64 at a time first.
 find /home/runner/bin -type f -print0 2>/dev/null|xargs -0 -r -P 64 -n 16 cat &>/dev/null
-{wait}{hook}cd /home/runner && sudo -u runner -H {run} --jitconfig {jit_config}
+{group}{wait}{hook}cd /home/runner && sudo -u runner -H {run} --jitconfig {jit_config}
 poweroff
-"#), jit_config = jit_config, hook = hook, run = run, secs = max_minutes * 60, minutes = max_minutes + 1, settings = KERNEL_SETTINGS,
+"#), group = OWN_GROUP.replace("SUDO ", ""), jit_config = jit_config, hook = hook, run = run, secs = max_minutes * 60, minutes = max_minutes + 1, settings = KERNEL_SETTINGS,
         reach = if fail.is_some() { String::new() } else { reach_github(&runner_hosts(jit_config)) },
         wait = if fail.is_some() || runner_hosts(jit_config).is_empty() { "" } else { "wait $g\n" },
         // (Not for the runner that only says why a job failed: it uses no disk.)
@@ -2304,6 +2310,30 @@ mod tests {
         assert!(with_hello_windows(said.clone(), "https://x/'; reboot; '").is_err());
     }
 
+    /// A runner started by a machine's service goes into a control group of its own before its job runs (the service is
+    /// stopped when a job uses all of the memory, and nothing else of it is); started by anything else, it stays.
+    #[test]
+    #[cfg(unix)]
+    fn a_runner_a_service_starts_leaves_its_control_group() {
+        let work = crate::io::Work::GitHub { jit: "abc".into(), check: None };
+        let aws = runner_user_data(&work, 70).unwrap();
+        let sandbox = crate::sandboxes::start_script(crate::sandboxes::Sandboxes::Freestyle, &work, crate::spec::Size { cpu: 2, ram_gb: 4, disk_gb: 8, gpu: None }).unwrap();
+        for (script, sudo) in [(aws, ""), (sandbox, "$sudo ")] {
+            let line = script.lines().find(|l| l.contains("/proc/self/cgroup")).unwrap();
+            assert!(script.find(line).unwrap() < script.find("run.sh --jitconfig").unwrap() && line.contains(&format!("{{ {sudo}mkdir -p ")), "{line}");
+            for (of, moved) in [("0::/system.slice/cloud-final.service", true), ("0::/", false)] {
+                let dir = std::env::temp_dir().join(format!("superci-group-{}-{}-{moved}", std::process::id(), sudo.len()));
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("of"), format!("{of}\n")).unwrap();
+                let here = line.replace("/proc/self/cgroup", &dir.join("of").display().to_string()).replace("/sys/fs/cgroup", &dir.display().to_string());
+                let out = std::process::Command::new("bash").args(["-ec", &format!("sudo=\n{here}\necho $$")]).output().unwrap();
+                let id = String::from_utf8(out.stdout).unwrap();
+                assert_eq!((out.status.success(), std::fs::read_to_string(dir.join("superci/cgroup.procs")).ok()), (true, moved.then_some(id)), "{here}");
+                std::fs::remove_dir_all(&dir).unwrap();
+            }
+        }
+    }
+
     #[test]
     fn xml_and_user_data() {
         assert_eq!(xml_tag("<a><instanceId>i-9</instanceId></a>", "instanceId"), Some("i-9"));
@@ -2343,7 +2373,7 @@ mod tests {
         assert_eq!(with_scratch(failing.clone(), true), failing);
         // A machine says how its start went, with a link of its own, in the background and before its runner starts.
         let hello = with_hello(script.clone(), "https://plane.example/hello?runner=superci-abc-7&t=tokentokentokentoken").unwrap();
-        assert!(hello.contains("superci_t0=$(date +%s%3N); superci_up=$(cut -d' ' -f1 /proc/uptime)") && hello.contains("superci_t1=$(date +%s%3N)\n# First reads") && hello.contains(r#"curl -s -m 5 -X POST "https://plane.example/hello?runner=superci-abc-7&t=tokentokentokentoken&boot=$superci_up&script=$superci_t0&read=${superci_t1:-0}&ready=$superci_t2&gh=$(cat /tmp/superci-gh 2>/dev/null)""#), "{hello}");
+        assert!(hello.contains("superci_t0=$(date +%s%3N); superci_up=$(cut -d' ' -f1 /proc/uptime)") && hello.contains("superci_t1=$(date +%s%3N)\n# First reads") && hello.contains("superci_h=\"https://plane.example/hello?runner=superci-abc-7&t=tokentokentokentoken\"\n") && hello.contains(r#"curl -s -m 5 -X POST "$superci_h&boot=$superci_up&script=$superci_t0&read=${superci_t1:-0}&ready=$superci_t2&gh=$(cat /tmp/superci-gh 2>/dev/null)""#), "{hello}");
         // (And what its runner logged, when the runner was slow to listen: after it listens, and only then.)
         assert!(hello.find("&listening=$superci_t3").unwrap() < hello.find("&log=runner").unwrap() && hello.contains("-gt 10000") && hello.contains("/home/runner/_diag/Runner_*.log") && !hello.contains("HELLO_URL"), "{hello}");
         assert!(hello.find("superci_t0=").unwrap() < hello.find("growpart").unwrap() && hello.find("&listening=").unwrap() < hello.find("./run.sh").unwrap());

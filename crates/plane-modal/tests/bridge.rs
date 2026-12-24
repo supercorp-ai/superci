@@ -199,12 +199,19 @@ fn the_control_plane_answers_plane_py_keeps_its_dict_and_starts_sandboxes_as_mod
     py.deliver(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": gh.start(id).1 }), &gh.start(id).0, &secrets)).unwrap();
     let fin = gh.finish(id, "success", "ok", now_ms());
     py.deliver(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": fin.1 }), &fin.0, &secrets)).unwrap();
-    // One cancelled at GitHub before its runner took it: its sandbox stopped.
+    // One cancelled at GitHub before its runner took it: its sandbox kept a moment for the next job, then stopped.
     let (cancelled, hook) = gh.queue("lint", "acmeci", now_ms());
     py.deliver(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": hook.1 }), &hook.0, &secrets)).unwrap();
     let fin = gh.finish(cancelled, "cancelled", "", now_ms());
     py.deliver(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": fin.1 }), &fin.0, &secrets)).unwrap();
-    assert!(py.ops().iter().any(|o| o == "sandbox_stop"), "{:?}", py.ops());
+    let stops = |py: &PlanePy| py.ops().iter().filter(|o| *o == "sandbox_stop").count();
+    let before = stops(&py);
+    let key = format!("job:{cancelled}");
+    let mut kept: Value = serde_json::from_str(&py.dict[&key]).unwrap();
+    kept["idle_since"] = json!(kept["idle_since"].as_u64().unwrap() - 21_000);
+    py.dict.insert(key, kept.to_string());
+    py.exchange(json!({ "kind": "alarm", "secrets": secrets })).unwrap();
+    assert_eq!(stops(&py), before + 1, "{:?}", py.ops());
     // A list from the Dict with entries that are not a name and a value: left out; one not made.
     py.answers.insert("list".into(), json!({ "items": [[1, "x"], ["k", 2], "neither"] }));
     py.answers.insert("put_if_absent".into(), json!({ "error": "the Dict is busy" }));
