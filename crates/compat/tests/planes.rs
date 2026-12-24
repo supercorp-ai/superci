@@ -601,7 +601,8 @@ fn steps(s: &Scenario) -> Vec<Asked> {
     }
     for (i, label) in s.labels.iter().enumerate() {
         let job = 10 + i as u64;
-        let runner = format!("superci-{PLANE_ID}-{job}");
+        // (Named by the CI's name, as its runners are.)
+        let runner = format!("{}-{PLANE_ID}-{job}", if s.name == "named settings" { "acmeci" } else { "superci" });
         // (GitHub's own runners take a public repository's jobs: free.)
         let private = !matches!(s.name, "github passed over" | "route public");
         out.push(webhook("queued", job, label, None, private));
