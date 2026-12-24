@@ -1,6 +1,6 @@
 //! A job taken for a runner, and what its image is made of fetched to this machine: all that comes before the image.
 use sha2::Digest;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
 use superci_core::git::{self, Repo};
@@ -184,18 +184,15 @@ fn fetch_large(repo: &Repo, files: Vec<(String, git::Large)>, to: &Path) -> Resu
     })
 }
 
-/// A file, and the SHA-256 of what was written to it.
-struct Summed(std::fs::File, sha2::Sha256);
-impl Write for Summed {
-    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.0.write(b).inspect(|n| self.1.update(&b[..*n])) }
-    fn flush(&mut self) -> std::io::Result<()> { self.0.flush() }
-}
+/// What is read, and the SHA-256 of what was read of it.
+struct Summed<'a>(&'a mut dyn Read, sha2::Sha256);
+impl Read for Summed<'_> { fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> { self.0.read(b).inspect(|n| self.1.update(&b[..*n])) } }
 
 /// Writes a file whole or not at all; the SHA-256 of what it holds.
 fn write(at: &Path, from: &mut dyn Read) -> std::io::Result<String> {
     let part = at.with_extension("part");
-    let mut to = Summed(std::fs::File::create(&part)?, sha2::Sha256::new());
-    std::io::copy(from, &mut to).and_then(|_| std::fs::rename(&part, at)).map(|()| superci_core::crypto::hex(&to.1.finalize()))
+    let mut from = Summed(from, sha2::Sha256::new());
+    std::fs::File::create(&part).and_then(|mut to| std::io::copy(&mut from, &mut to)).and_then(|_| std::fs::rename(&part, at)).map(|()| superci_core::crypto::hex(&from.1.finalize()))
 }
 
 #[cfg(test)]

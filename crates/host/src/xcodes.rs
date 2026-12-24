@@ -285,13 +285,19 @@ impl Read for Tar {
 
 impl Drop for Tar { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
 
+/// An Xcode of this computer's for whoever makes an image here (`mac`: none but a Mac has one).
+pub fn gives(mac: bool, folder: &Path) -> Box<dyn Fn(&str) -> Result<Box<dyn Read + Send>, String> + Send + Sync> {
+    let folder = folder.to_path_buf();
+    Box::new(move |v| if mac { kept(&folder, v).and_then(|a| tar(&a)) } else { Err(format!("Xcode {v} is copied from a Mac, and this computer is none")) })
+}
+
 /// (Without the marks macOS itself puts on each file of an app that came from Apple's site: no part of the Xcode, and
 /// each a second, hidden file in what `tar` says: twice as many to put down.)
 pub fn tar(app: &Path) -> Result<Box<dyn Read + Send>, String> {
     // (Options of the Mac's own `tar`; a stand-in for a Mac has GNU's.)
     const MARKS: &[&str] = if cfg!(target_os = "macos") { &["--no-mac-metadata", "--no-xattrs"] } else { &[] };
     let mut c = std::process::Command::new("/usr/bin/tar").arg("-c").args(MARKS).args(["-f", "-", "-C"]).arg(app).arg(".").stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).spawn().step().map_err(|e| format!("tar: {e}"))?;
-    let says = c.stdout.take().ok_or("tar says nothing")?;
+    let says = c.stdout.take().expect("piped");
     Ok(Box::new(Tar(c, says)))
 }
 
@@ -329,6 +335,9 @@ mod tests {
     fn an_xcode_that_is_not_there_or_not_whole_is_an_error() {
         let folder = std::env::temp_dir().join(format!("superci-xcodes-none-{}", std::process::id()));
         assert!(kept(&folder, "99.9").unwrap_err().starts_with("This Mac has no Xcode 99.9"));
+        app(&copies(&folder).join("Xcode_26.3.app"), "26.3", "GM");
+        assert!(kept(&folder, "99.9").unwrap_err().contains("26.3") && kept(&folder, "26.3") == Ok(copies(&folder).join("Xcode_26.3.app")));
+        std::fs::remove_dir_all(&folder).unwrap();
         let mut got = vec![];
         assert_eq!(tar(&folder).unwrap().read_to_end(&mut got).unwrap_err().to_string(), "the app could not be read whole");
         assert!(got.is_empty());

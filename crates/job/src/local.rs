@@ -143,8 +143,8 @@ fn sign_in(site: &str, repo: &str) -> Option<(String, String)> {
     let host = site.split("://").last().unwrap_or(site);
     let mut c = Command::new("git").args(["credential", "fill"]).env("GIT_TERMINAL_PROMPT", "0").env("GCM_INTERACTIVE", "never").env("GIT_ASKPASS", "true").env("SSH_ASKPASS", "true").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().step().ok()?;
     let _ = c.stdin.take().expect("piped").write_all(format!("protocol=https\nhost={host}\npath={repo}.git\n\n").as_bytes());
-    let o = c.wait_with_output().ok().filter(|o| o.status.success())?;
-    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    // (One that has none says nothing.)
+    let text = c.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let of = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).filter(|v| !v.is_empty()).map(str::to_string);
     of("username=").zip(of("password="))
 }
@@ -248,6 +248,15 @@ mod tests {
         std::fs::remove_file(ios.join("left.log")).unwrap();
         let bare = Disk { checkout: None, top: dir.join(".github/images"), ..Disk::none() };
         assert_eq!(bare.read("ios").unwrap().tree, plain.parts[1].tree);
+        // (A link to a folder is one entry, not what is in it; and what is not there is an error.)
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("a.b", ios.join("same")).unwrap();
+            let mut all = vec![];
+            walk(&ios, &mut all).unwrap();
+            assert!(all.contains(&ios.join("same")) && !all.contains(&ios.join("same/deep/x")) && all.contains(&ios.join("a.b/deep/x")), "{all:?}");
+        }
+        assert!(walk(&dir.join("nowhere"), &mut vec![]).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

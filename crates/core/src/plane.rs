@@ -6310,7 +6310,7 @@ impl<'a> ControlPlane<'a> {
                         let script = match (&work, own) { (Work::GitHub { jit, .. }, Some(_)) => crate::aws::in_image(&script, jit).expect("a script that starts a runner"), _ => script };
                         // GitHub's cache (and the tools') on the computer itself, through its cache node (see
                         // `hosts::CACHE_NODE`): the entries' records here, scoped as every machine's.
-                        let cache = (!self.config.routing.cache.off && (!gitlab || spec.on_machine()) && (plane_url.starts_with("https://") || crate::io::local_test_address(&plane_url))).then(|| crate::crypto::random_token(18));
+                        let cache = has_cache(self.config.routing.cache.off, gitlab, spec.on_machine(), &plane_url).then(|| crate::crypto::random_token(18));
                         let with = if macos { aws::with_cache_macos } else { aws::with_cache };
                         // (Its hook shows as a step of the job's: only where a job of its repository needed it, as far as
                         // can be read: the job starts without it all the same.)
@@ -8244,11 +8244,10 @@ impl<'a> ControlPlane<'a> {
                         j.state = "failed".into();
                         j.error = Some(format!("{lost}; SuperCI starts the job again by itself, {again}"));
                         j.ended_ms.get_or_insert(now);
-                        self.keep(&key, &j).await?;
-                        // (Its run is moved on below.)
-                        continue
                     }
                     self.keep(&key, &j).await?;
+                    // (Its run is moved on below.)
+                    if local { continue }
                 }
             }
             // A machine that never began its job (a container that did not start, a spot machine that did not boot):
@@ -8887,8 +8886,9 @@ impl<'a> ControlPlane<'a> {
     /// one every job there is in.
     fn container_order(&self, provider: &str, spec: &Spec, image: &str, check: Option<&str>) -> (serde_json::Value, Option<String>) {
         // (A GitLab job on SuperCI's Ubuntu as it is.)
-        if !spec.folder && !small(spec) { return (serde_json::json!({ "image": image, "check": check, "base": if spec.machine_image() == Some("ubuntu26") { "ubuntu-26.04" } else { "ubuntu-24.04" }, "build": "" }), self.config.cloudflare_image.clone().filter(|_| provider == "cloudflare")) }
-        let full = self.config.cloudflare_image.as_ref().filter(|_| provider == "cloudflare" && !small(spec)).and_then(|at| Some((at.clone(), crate::ours::full_at(at)?)));
+        let its = self.config.cloudflare_image.iter().find(|_| provider == "cloudflare" && !small(spec));
+        if !spec.folder && !small(spec) { return (serde_json::json!({ "image": image, "check": check, "base": if spec.machine_image() == Some("ubuntu26") { "ubuntu-26.04" } else { "ubuntu-24.04" }, "build": "" }), its.cloned()) }
+        let full = its.and_then(|at| crate::ours::full_at(at).map(|ubuntu| (at.clone(), ubuntu)));
         let (from, base) = match full { Some((at, ubuntu)) => (at, if ubuntu == "ubuntu26" { "ubuntu-26.04" } else { "ubuntu-24.04" }), None => (small_at(provider), "ubuntu-slim") };
         (serde_json::json!({ "image": image, "check": check, "base": base, "build": "" }), Some(from))
     }
@@ -8968,7 +8968,7 @@ impl<'a> ControlPlane<'a> {
         body["name"] = name.into();
         let v = self.launcher_call(plane_url, launcher, "/launch", with_work(body, work)).await.map_err(|e| {
             // (One from before these jobs looks for the runner's configuration.)
-            if e.contains("no runner configuration") || e.contains("no Docker for GitLab") { format!("the {} launcher is from before images of a repository's own: update it (`superci planes update`)", cloud_name(&launch.place)) } else { e }
+            if ["no runner configuration", "no Docker for GitLab"].iter().any(|old| e.contains(old)) { format!("the {} launcher is from before images of a repository's own: update it (`superci planes update`)", cloud_name(&launch.place)) } else { e }
         })?;
         started_id(&v, &launch.place)
     }
@@ -9607,6 +9607,17 @@ struct ContainerStart { place: String, name: String, job: String, minutes: u32, 
 /// Whether a job asks for GitHub's small image, itself or with one of a folder on it.
 fn small(spec: &Spec) -> bool { spec.machine_image() == Some("ubuntu-slim") || spec.base.as_deref() == Some("ubuntu-slim") }
 /// Where a provider's containers have it from.
+/// Whether a job on a computer of one's own has the cache there: not a GitLab job in Docker, whose runner has GitLab's;
+/// and only by an address nobody listens in on.
+fn has_cache(off: bool, gitlab: bool, on_machine: bool, plane_url: &str) -> bool { !off && (!gitlab || on_machine) && (plane_url.starts_with("https://") || crate::io::local_test_address(plane_url)) }
+
+#[test]
+fn a_job_on_ones_own_computer_has_its_cache_where_it_can() {
+    let (safe, open) = ("https://ci.example.com", "http://ci.example.com");
+    assert!(has_cache(false, false, false, safe) && has_cache(false, true, true, safe) && has_cache(false, false, false, "http://127.0.0.1:9"));
+    for not in [(true, false, false, safe), (false, true, false, safe), (false, false, false, open)] { assert!(!has_cache(not.0, not.1, not.2, not.3), "{not:?}") }
+}
+
 fn small_at(provider: &str) -> String { if provider == "cloudflare" { crate::ours::slim_in_pieces() } else { crate::ours::slim() } }
 
 /// How long a job on its way from one container to another is kept (sealed).

@@ -154,7 +154,7 @@ impl Held {
     /// its commit may be nowhere but on that computer. None: a job of GitHub's own.
     pub fn tree(&self) -> Option<(String, crate::runner_service::Tree)> {
         let said = self.job["variables"][crate::runner_service::TREE]["value"].as_str()?;
-        Some((route::job_connection(&self.job)?.0, serde_json::from_str(said).ok()?))
+        route::job_connection(&self.job).map(|c| c.0).zip(serde_json::from_str(said).ok())
     }
 
     /// Asks the control plane, before anything of the job's runs, whether it may run where it was sent (`link`: a queue

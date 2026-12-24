@@ -85,7 +85,7 @@ pub async fn all(store: &dyn Store, hosts: &[Host]) -> Result<Vec<Image>> {
         let a = found.entry(who).or_default().entry((place.to_string(), whereabouts.to_string())).or_insert_with(|| At { place: place.into(), whereabouts: whereabouts.into(), ..At::default() });
         what(a);
     };
-    for l in cache::list(store, None).await?.iter().filter(|l| l.ns == kept_images::NS && l.entry.done) {
+    for l in cache::list(store, None).await?.iter().filter(|l| l.ns == kept_images::NS).filter(|l| l.entry.done) {
         let about = About::of(&l.entry);
         at(known(&about.image, &about.repo), "aws", &l.entry.region, &mut |a| a.add(l.entry.size, Some(l.entry.made), Some(l.entry.used.max(l.entry.made)), None, "", &about.has));
     }

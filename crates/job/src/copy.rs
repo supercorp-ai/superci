@@ -112,6 +112,19 @@ mod tests {
         assert!(!d.exists() && gone(&d).is_err());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn what_cannot_be_put_there_is_an_error() {
+        let d = std::env::temp_dir().join(format!("superci-put-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("folder/in it")).unwrap();
+        let me = User { name: String::new(), home: d.clone(), ids: None, env: None };
+        assert!(put(Kind::File, &b"x"[..], &d.join("folder"), &me).is_err() && d.join("folder/in it").is_dir());
+        for no in [&b"\xff"[..], b"a\0b"] { assert!(put(Kind::Link, no, &d.join("link"), &me).is_err()) }
+        put(Kind::Link, &b"folder"[..], &d.join("link"), &me).unwrap();
+        assert_eq!(std::fs::read_link(d.join("link")).unwrap(), Path::new("folder"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
     #[test]
     fn names_as_docker_reads_them() {
         for (p, n) in [("*", "a"), ("*", ""), ("*.sh", "x.sh"), ("a*b*c", "a1b2b3c"), ("?x", "ax"), ("**", "a"), ("a", "a"), ("*", "*a")] { assert!(fits(p, n), "{p} {n}") }

@@ -366,6 +366,12 @@ fn what_no_image_can_be_made_of_is_said_before_anything_is_made() {
     assert!(dated.contains("This computer has the newest ubuntu-26.04 only, not the one of 20261213") && no(&["shell", "dated"]).contains("not the one of 20261213"), "{dated}");
     w.put(".github/images/win/Dockerfile", "FROM superci/windows-2025\nRUN one\n");
     for what in ["build", "shell"] { assert!(no(&[what, "win"]).contains("Windows images are made where their jobs run")) }
+    // A file that is none, and one that wants what only a Mac has.
+    w.put(".github/images/odd/Dockerfile", "FROM superci/ubuntu-26.04\nEXPOSE 80\n");
+    assert!(no(&["build", "odd"]).contains(".github/images/odd/Dockerfile, line 2: "));
+    w.put(".github/images/app/Dockerfile", "FROM superci/ubuntu-26.04\nCOPY --from=mac Xcode_27.3.app /opt/Xcode_27.3.app\n");
+    let app = no(&["build", "app"]);
+    assert!(app.contains("Xcode 27.3 is copied from a Mac, and this computer is none"), "{app}");
     // One of SuperCI's own names, and SuperCI's own as it is.
     w.put(".github/images/ubuntu-26.04/Dockerfile", API);
     let own = no(&["build", "./.github/images/ubuntu-26.04"]);
@@ -878,7 +884,11 @@ fn an_xcode_is_put_in_applications_and_the_jobs_that_waited_for_it_run_again() {
     std::fs::write(&list, b"bplist00").unwrap();
     std::fs::write(tools.join("plutil"), "#!/bin/sh\nexec /bin/cat \"$5.xml\"\n").unwrap();
     std::fs::set_permissions(tools.join("plutil"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // (Said before to be done without, as another: from now on it is not.)
+    for v in ["26.2", "26.9"] { assert!(xcodes(&["skip", v]).0) }
     assert!(xcodes(&["add", &path("in/Xcode-short.app")]).1.contains("Xcode 26.2 is in Applications."));
+    assert_eq!(std::fs::read_to_string(w.folder.join("xcodes-skipped")).unwrap(), "26.9\n");
+    assert!(xcodes(&["unskip", "26.9"]).0);
     // A list with no version in it, one that is no text, and one that says too much: no Xcode.
     for says in ["<plist><dict></dict></plist>", "<key>CFBundleShortVersionString</key>", "<key>CFBundleShortVersionString</key><integer>1</integer><string>26.2</string>", "<key>CFBundleShortVersionString</key><string>26.2.1.1.1.1.1.1</string>", "<key>CFBundleShortVersionString</key><string>.2</string>"] {
         std::fs::write(&list, says).unwrap();
@@ -1009,6 +1019,8 @@ fn an_image_is_made_by_hand_on_a_computer_whose_service_never_ran() {
     assert!(ok && made.contains("What images are made on is not on this computer yet: made first, once.") && made.contains("api is there"), "{made}");
     let (ok, none) = build(Path::new(""));
     assert!(!ok && none.contains("It could not be made."), "{none}");
+    let (ok, away) = w.says(&["build", "api", "--image=127.0.0.1:9/none/image:1"]);
+    assert!(!ok && away.contains("It could not be made."), "{away}");
     // (On a Mac it would be made: macOS, from Apple.)
     if cfg!(target_os = "macos") { return }
     w.put(".github/images/ios/Dockerfile", "FROM superci/macos-27-base\nRUN one\n");
@@ -1226,8 +1238,12 @@ fn every_step_of_an_images_making_failing_is_said_and_the_next_build_has_it() {
     let linux = |faults: Faults| {
         let w = World::new("fails", &api());
         let mut all = String::new();
+        // (What it is made on not there yet, by a service: made first.)
+        std::fs::remove_file(w.folder.join("status.json")).unwrap();
+        let (disk, faults) = (w.folder.join("ubuntu.ext4").display().to_string(), faults.to_vec());
+        let faults = [faults, vec![("SUPERCI_HOST_DISK", disk.as_str())]].concat();
         for args in [&["build", "api"][..], &["shell", "api"], &["build", "api"]] { all += &said(w.images(args).envs(faults.iter().copied()).spawn().unwrap()).1 }
-        let (ok, whole) = w.says(&["build", "api"]);
+        let (ok, whole) = said(w.images(&["build", "api"]).env("SUPERCI_HOST_DISK", &disk).spawn().unwrap());
         assert!(ok && w.list().iter().any(|i| i["name"] == "api"), "{faults:?}: {whole}\nbefore: {all}");
         all
     };

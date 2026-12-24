@@ -2989,6 +2989,9 @@ fn what_a_missing_xcode_holds_up_is_kept_said_and_run_again_when_asked() {
     let at: Vec<String> = [41, 42].iter().map(|id| macs().iter().find(|k| k.ends_with(&format!("-{id}"))).unwrap_or_else(|| panic!("{:?}", macs())).split(':').nth(1).unwrap().to_string()).collect();
     for (id, mac) in [41, 42].iter().zip(&at) {
         let said = serde_json::json!({ "name": format!("superci-{PLANE_ID}-{id}"), "image": "ios", "line": 2, "of": 4, "said": "This Mac has no Xcode 26.3", "log": "", "over": true, "xcode": "26.3" });
+        // (Its image on the way first, with no Xcode wanted.)
+        assert_eq!(hello(mac, serde_json::json!({ "said": [{ "name": said["name"], "image": "ios", "line": 1, "of": 4, "said": "RUN make", "log": "" }] })).0, 200);
+        assert!(!store.0.borrow()[&format!("imagesaid:job:{id}")].contains("no Xcode"));
         // (Said twice, as when an answer is lost; and of a job that is none of this Mac's: not taken.)
         for _ in 0..2 { assert_eq!(hello(mac, serde_json::json!({ "said": [said, { "name": "someone-elses", "xcode": "26.9", "over": true }] })).0, 200); }
     }
@@ -8404,6 +8407,10 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     early["machine_id"] = serde_json::Value::Null;
     store.0.borrow_mut().insert("job:9".into(), early.to_string());
     assert_eq!((call(&next, "image-taken", serde_json::json!({})).1["ok"].as_bool(), disks.ended.borrow().len()), (Some(false), 0));
+    // (Nor by one that another runner's job is: its own is over.)
+    early["runner"] = "another".into();
+    store.0.borrow_mut().insert("job:9".into(), early.to_string());
+    assert_eq!((call(&next, "image-taken", serde_json::json!({})).1["ok"].as_bool(), disks.ended.borrow().len()), (Some(false), 0));
     store.0.borrow_mut().insert("job:9".into(), whole);
     assert_eq!(call(&next, "image-taken", serde_json::json!({ "of": 1 })).1["ok"], true);
     assert_eq!((disks.ended.borrow().as_slice(), job(&store, 9)["machine_id"].as_str()), (&["box-3".to_string()][..], Some("box-4")));
@@ -11406,6 +11413,13 @@ fn a_run_from_a_computers_job_in_an_image_of_its_own_is_taken_from_the_control_p
     let (run, mut session, held, link) = begun("tree-0123456789abcdef");
     let (at, tree) = held.tree().unwrap();
     assert!((tree.parts, tree.layered) == (1, false) && block_on(plane.handle(Request::new("GET", &format!("{at}superci/tree?part=0")))).body == b"its files", "{at}");
+    // (One that was given no tree says none.)
+    let given = store.0.borrow().iter().find(|(k, _)| k.starts_with("rjob:")).map(|(k, v)| (k.clone(), v.clone())).unwrap();
+    let mut none: serde_json::Value = serde_json::from_str(&given.1).unwrap();
+    none["parts"] = 0.into();
+    store.0.borrow_mut().insert(given.0.clone(), none.to_string());
+    assert!(block_on(session.take(&web)).unwrap().unwrap().tree().is_none());
+    store.0.borrow_mut().insert(given.0, given.1);
     assert_eq!((held.facts().repo.as_str(), held.facts().job.as_str(), status(&run)["jobs"][0]["state"].as_str()), ("acme/app", "a", Some("running")));
     // It is still wanted, and its image being made is shown.
     assert_eq!((block_on(session.cancelled(&web, now)).unwrap(), block_on(held.renew(&web))), (None, Alive::Until("2099-01-01T00:00:00Z".into())));

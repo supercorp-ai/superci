@@ -506,6 +506,8 @@ mod tests {
         };
         let says = |line: &str| on(line, &me(), |_| {});
         for line in ["ENV A=\"${X:?needed}\"", "WORKDIR ${X:?needed}", "COPY a.txt ${X:?needed}", "COPY ${X:?needed} x", "COPY <<EOF x\n${X:?needed}\nEOF"] { assert!(says(line).contains("needed"), "{line}: {}", says(line)) }
+        // (Known only by the value it has then: the file reads well.)
+        for line in ["ENV A=${HOME:+${X:?needed}}", "WORKDIR ${HOME:+${X:?needed}}", "COPY a.txt ${HOME:+${X:?needed}}", "COPY ${HOME:+${X:?needed}} x", "COPY <<EOF x\n${HOME:+${X:?needed}}\nEOF"] { assert!(says(line).contains("needed"), "{line}: {}", says(line)) }
         for line in ["WORKDIR /dev/null/x", "COPY a.txt /dev/null/x", "COPY <<EOF /dev/null/x\na\nEOF"] { assert!(says(line).starts_with("/dev/null/x: "), "{line}: {}", says(line)) }
         assert_eq!([says("COPY c.txt x"), says("COPY away.txt x"), says("COPY *.txt x")], ["there is no c.txt in the image's folder", "away.txt is not to be had", "*.txt is several files: a folder to put them in ends with a slash"].map(String::from));
         // What a program wrote last is why; or how it ended, when it wrote nothing.

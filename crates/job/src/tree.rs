@@ -218,6 +218,8 @@ mod tests {
         assert!(read(&at, &tree).is_err());
         for layered in [false, true] { assert_eq!(read(&format!("{}/", stands(|_, _| (425, ""))), &Tree { layered, ..tree }).unwrap_err(), "part 1 of 1 was answered with 425") }
         let (held, ..) = job(vec![], false, 200);
+        let (broken, ..) = job(vec![b"no archive".to_vec()], false, 200);
+        assert!(recipe(&broken, "api").err().unwrap().why.starts_with("The working tree this run was started with cannot be read: "));
         assert!(Images::fetch(&held, &format!("{}/", stands(|_, _| (500, ""))), &tree).err().unwrap().why.starts_with("The working tree this run was started with cannot be read: part 1 of 1 was answered with 500"));
         // A file that is no text; words of what is gone that are none; and more than the folders may hold.
         let no_text = || Has::Kind(tar::EntryType::Regular, b"FROM \xff\n");

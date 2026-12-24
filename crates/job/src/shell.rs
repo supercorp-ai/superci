@@ -37,7 +37,7 @@ pub fn open(at: &str, user: &User, term: &str, size: (u16, u16)) -> Result<(), S
     #[cfg(target_os = "macos")]
     env.insert("BASH_SILENCE_DEPRECATION_WARNING".into(), "1".into());
     let mut c = shell();
-    c.envs(&env).current_dir(image.dir.clone().filter(|d| d.is_dir()).unwrap_or(user.home.clone()));
+    c.envs(&env).current_dir(image.dir.iter().chain([&user.home]).find(|d| d.is_dir()).unwrap_or(&user.home));
     let mut ends = (0..3).map(|_| its.try_clone()).collect::<std::io::Result<Vec<_>>>().step().map_err(said)?;
     let mut end = || ends.pop().map_or(Stdio::null(), Stdio::from);
     c.stdin(end()).stdout(end()).stderr(end());
@@ -52,7 +52,7 @@ pub fn open(at: &str, user: &User, term: &str, size: (u16, u16)) -> Result<(), S
         let _ = std::iter::repeat_with(|| piece(&mut from)).try_for_each(|p| match p? { Piece::Typed(what) => keys.write_all(&what), Piece::Sized(s) => { resize(keys.as_raw_fd(), s); Ok(()) } });
         // (No more is typed, or the person's terminal is gone: so is this one. Said until the shell heard it, as a
         // command that still runs in it takes it for its own end.)
-        while keys.write_all(&[4]).is_ok() { std::thread::sleep(AGAIN) }
+        std::iter::repeat_with(|| keys.write_all(&[4])).take_while(Result::is_ok).for_each(|_| std::thread::sleep(AGAIN));
     });
     let _ = std::io::copy(&mut screen, &mut to);
     let _ = child.kill();

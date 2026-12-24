@@ -30,8 +30,6 @@ pub fn on(shell: TcpStream) -> std::io::Result<()> {
             was = now;
         }
     });
-    let mut b = vec![0; 64 << 10];
-    let mut out = std::io::stdout();
-    while let Some(n) = from.read(&mut b).ok().filter(|n| *n > 0) { out.write_all(&b[..n]).and_then(|()| out.flush()).step()? }
-    Ok(())
+    let (mut b, mut out) = (vec![0; 64 << 10], std::io::stdout());
+    std::iter::from_fn(|| from.read(&mut b).ok().filter(|n| *n > 0).map(|n| b[..n].to_vec())).try_for_each(|said| out.write_all(&said).and_then(|()| out.flush())).step()
 }

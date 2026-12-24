@@ -624,9 +624,7 @@ pub fn make(dir: &Path) -> Result<String, String> {
     }
     let lines = order.to.parent().unwrap_or(dir).join("lines");
     let _ = std::fs::create_dir_all(&lines);
-    let (here, mac) = (order.folder.clone(), order.macos);
-    let xcode = move |v: &str| if mac { crate::xcodes::kept(&here, v).and_then(|a| crate::xcodes::tar(&a)) } else { Err(format!("Xcode {v} is copied from a Mac, and this computer is none")) };
-    let served = superci_job::serve::serve(Work::Make { folders: order.folders.clone(), done, files: dir.join("files") }, Keep::default(), Box::new(xcode), program(order.macos)).step().map_err(|e| e.to_string())?;
+    let served = superci_job::serve::serve(Work::Make { folders: order.folders.clone(), done, files: dir.join("files") }, Keep::default(), crate::xcodes::gives(order.macos, &order.folder), program(order.macos)).step().map_err(|e| e.to_string())?;
     let address = format!("http://169.254.169.254:{PORT}/{}", served.word);
     let heard = std::sync::Arc::new(std::sync::Mutex::new((Progress { image: name.clone(), ..Progress::default() }, Instant::now())));
     let (h, own2, dir2, keys) = (heard.clone(), own.clone(), dir.to_path_buf(), order.keys.clone());
@@ -768,7 +766,7 @@ impl Here<'_> {
     /// becomes of the shell's connection is `then`'s. `dir`: a folder for this alone.
     pub fn shell(&self, system: &str, disk: &Path, term: &str, size: (u16, u16), dir: &Path, then: impl FnOnce(std::net::TcpStream) + Send + 'static) -> Result<crate::vm::Ended, String> {
         let base = PathBuf::from(self.bases.get(system).and_then(Value::as_str).unwrap_or_default());
-        let served = superci_job::serve::serve(Work::Shell { term: term.into(), size }, Keep::default(), Box::new(|_| Err("only where an image is made".into())), program(self.macos)).step().map_err(|e| e.to_string())?;
+        let served = superci_job::serve::serve(Work::Shell { term: term.into(), size }, Keep::default(), crate::xcodes::gives(self.macos, &self.folder), program(self.macos)).step().map_err(|e| e.to_string())?;
         let address = format!("http://169.254.169.254:{PORT}/{}", served.word);
         let hears = served.hears;
         std::thread::spawn(move || hears.iter().for_each(|(_, answer)| { let _ = answer.send(Ok(())); }));

@@ -783,6 +783,10 @@ mod tests {
         let with_memory = Spec { cpu: Some(2), ram_gb: Some(8), ..Default::default() };
         assert_eq!(Spec { cpu: Some(8), ..Default::default() }.or(&with_memory).ram(), Some(32), "memory follows the CPU asked for");
         assert_eq!(Spec { disk_gb: Some(100), ..Default::default() }.or(&with_memory).ram(), Some(8));
+        // (The Ubuntu images of one's own are made on, with one of those; not with one of SuperCI's, which is on its own.)
+        let on = Spec { base: Some("ubuntu-24.04".into()), ..Default::default() };
+        let of = |label: &str| Spec::parse(label, "superci").unwrap().unwrap().or(&on).base;
+        assert_eq!([of("superci"), of("superci/image=api"), of("superci/image=ubuntu24"), of("superci/image=xcode-27")], [on.base.clone(), on.base.clone(), None, None]);
     }
 
     #[test]

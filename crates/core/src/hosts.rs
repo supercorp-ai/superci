@@ -246,10 +246,11 @@ pub fn behind(hosts: &[Host], now: u64) -> Vec<serde_json::Value> {
 /// Mac has them all.
 fn needs(hosts: &[Host], spec: &Spec, now: u64, asked: &[String]) -> Vec<String> {
     if !by_file(spec) { return vec![] }
-    let mut used: Vec<String> = hosts.iter().flat_map(|h| &h.images).flat_map(|i| i.xcodes.clone()).chain(asked.iter().cloned()).filter(|x| hosts.iter().any(|h| h.on(now) && h.room.xcodes.contains(x))).collect();
+    let on: Vec<&Host> = hosts.iter().filter(|h| h.on(now)).collect();
+    let mut used: Vec<String> = hosts.iter().flat_map(|h| &h.images).flat_map(|i| i.xcodes.clone()).chain(asked.iter().cloned()).filter(|x| on.iter().any(|h| h.room.xcodes.contains(x))).collect();
     used.sort();
     used.dedup();
-    if hosts.iter().any(|h| h.on(now) && used.iter().all(|x| h.room.xcodes.contains(x))) { used } else { vec![] }
+    if on.iter().any(|h| used.iter().all(|x| h.room.xcodes.contains(x))) { used } else { vec![] }
 }
 
 /// Whether only its image's own file says which Xcode a job needs.
@@ -641,7 +642,7 @@ const OLDER: &str = "a superci-host from before GitLab jobs that name an image; 
 pub fn promise(hosts: &mut [Host], spec: &Spec, now: u64, public: Option<bool>, asked: &[String]) -> bool {
     let macos = spec.os() == "macos";
     let needs = needs(hosts, spec, now, asked);
-    for h in hosts.iter_mut().filter(|h| h.on(now) && needs.iter().all(|x| h.room.xcodes.contains(x))) {
+    for h in hosts.iter_mut().filter(|h| h.on(now)).filter(|h| needs.iter().all(|x| h.room.xcodes.contains(x))) {
         if let Ok(size) = h.fit_job(spec, public) {
             // (Counted as an offer counts a job whose runs never said: see `Room::counted_mb`.)
             let mb = h.room.counted_mb(size, macos, None);
@@ -733,7 +734,7 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
     for _ in 0..OFFER_TRIES {
         let all = of_runner(store, runner).await?;
         let needs = needs(&all, spec, now, &asked);
-        let mut hosts: Vec<(Host, Size)> = all.into_iter().filter(|h| h.on(now) && needs.iter().all(|x| h.room.xcodes.contains(x))).filter_map(|h| h.fit_job(spec, public).ok().filter(|s| h.takes(spec, *s, h.room.counted_mb(*s, macos, peak_mb))).map(|s| (h, s))).collect();
+        let mut hosts: Vec<(Host, Size)> = all.into_iter().filter(|h| h.on(now)).filter(|h| needs.iter().all(|x| h.room.xcodes.contains(x))).filter_map(|h| h.fit_job(spec, public).ok().filter(|s| h.takes(spec, *s, h.room.counted_mb(*s, macos, peak_mb))).map(|s| (h, s))).collect();
         hosts.sort_by_key(|(h, _)| std::cmp::Reverse((h.room.jobs, h.room.cpus, h.room.memory_mb)));
         // Compare only like-for-like observations. With cold hosts use free capacity as before.
         if hosts.iter().all(|(h, _)| times.contains_key(&h.id)) {

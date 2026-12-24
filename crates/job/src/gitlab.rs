@@ -199,7 +199,8 @@ impl Desk {
             match k.as_str() { "content-length" => length = v.parse::<u64>().ok(), "transfer-encoding" => pieces = v.to_lowercase().contains("chunked"), "expect" => waits = true, _ => {} }
             if !OWN.contains(&k.as_str()) { heads.push((k, v)) }
         }
-        if waits { c.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").step()? }
+        // (One that is gone meanwhile sends nothing more: seen below.)
+        if waits { let _ = c.write_all(b"HTTP/1.1 100 Continue\r\n\r\n"); }
         let place = path.split('?').next().unwrap_or_default();
         if place == "/api/v4/jobs/request" {
             std::io::copy(&mut r.take(length.unwrap_or(0)), &mut std::io::sink()).step()?;
@@ -268,6 +269,17 @@ mod tests {
         assert_eq!((serde_json::from_slice::<Value>(&body).unwrap(), state.as_deref()), (json!({ "state": "failed", "exit_code": 1 }), Some("failed")));
         assert_eq!(ends(br#"{"state":"running"}"#.to_vec()).1, None);
         for odd in ["not JSON", "[]"] { assert_eq!(ends(odd.into()), (odd.into(), None)) }
+    }
+
+    /// It is told once that its machine goes away, however long it takes; ended with a code that is none of its own, it
+    /// broke down.
+    #[cfg(unix)]
+    #[test]
+    fn a_runner_that_ends_late_and_oddly_broke_down() {
+        struct Leaves(std::time::Instant);
+        impl Boss for Leaves { fn cancelled(&self) -> Option<std::time::Instant> { None } fn leaving(&self) -> bool { self.0.elapsed() > Duration::from_millis(600) } }
+        let ends = |script: &str| Worker { child: std::process::Command::new("/bin/bash").args(["-c", script]).spawn().unwrap(), end: Default::default() }.finish(&Leaves(std::time::Instant::now()));
+        assert_eq!([ends("trap '' TERM; sleep 1.5; exit 150"), ends("trap '' TERM; sleep 1.5; exit 3")], [-1, -4]);
     }
 
     #[test]

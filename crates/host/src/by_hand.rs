@@ -59,7 +59,7 @@ fn here(args: &Args, folder: &Path, os: &str) -> Result<Here<'static>> {
         if macos { return Err(Fail::Failed("macOS images are made on a Mac. `superci runs create` runs the workflow on one of your CI's, with the files as they are here.".into())) }
         if os == "windows" { return Err(Fail::Failed("Windows images are made where their jobs run. `superci runs create` runs the workflow there, with the files as they are here.".into())) }
         eprintln!("What images are made on is not on this computer yet: made first, once.");
-        let o = std::env::current_exe().and_then(|me| {
+        let o = std::env::current_exe().step().and_then(|me| {
             let mut c = std::process::Command::new(me);
             c.arg(["disk", "macos"][macos as usize]).arg(format!("--folder={}", folder.display())).args(["image", "kit"].iter().filter_map(|f| args.get(f).map(|v| format!("--{f}={v}"))));
             c.stderr(std::process::Stdio::inherit()).output()
@@ -135,7 +135,7 @@ fn build(args: &Args, folder: &Path, name: &str) -> Result<(PathBuf, std::fs::Fi
     match made {
         Ok(Some(there)) => { println!("{name} is there ({}).", if making.borrow().is_some() { format!("made in {} s", began.elapsed().as_secs()) } else { "made before, nothing in it changed".into() }); Ok(there) }
         Ok(None) => {
-            making.borrow().iter().filter_map(|m| std::fs::read_to_string(m.join("pid")).ok()?.parse().ok()).for_each(crate::os::end);
+            making.borrow().iter().filter_map(|m| std::fs::read_to_string(m.join("pid")).ok().and_then(|pid| pid.parse().ok())).for_each(crate::os::end);
             Err(Fail::Failed(format!("Stopped. The lines of {name} done so far are kept.")))
         }
         Err(s) => { let lined = s.file.is_some(); let (Fail::Failed(why) | Fail::Usage(why)) = stop(s); Err(Fail::Failed(if lined { format!("{why}\nMend that line and run it again: the lines before it are kept. To look inside: superci images shell {name}") } else { why })) }
@@ -173,7 +173,10 @@ fn shell(args: &Args, folder: &Path, name: &str) -> Result<()> {
     for d in std::fs::read_dir(folder).into_iter().flatten().flatten().filter(|d| d.file_name().to_string_lossy().starts_with("shell-") && !crate::held(&d.path())) { let _ = std::fs::remove_dir_all(d.path()); }
     let dir = folder.join(format!("shell-{}", std::process::id()));
     let _its = crate::os::private_dir(&dir).and_then(|()| std::fs::File::create(dir.join("lock"))).and_then(|f| f.lock().map(|()| f)).step().map_err(|e| Fail::Failed(e.to_string()))?;
-    let ended = here.shell(&recipe.base.system(), &disk, &std::env::var("TERM").unwrap_or("xterm-256color".into()), crate::os::screen().unwrap_or((80, 24)), &dir, |c| { let _ = crate::terminal::on(c); });
+    // (Its last words shown and the person's terminal as it was, before this program ends: both on a thread of their own.)
+    let (over, is_over) = std::sync::mpsc::channel::<()>();
+    let ended = here.shell(&recipe.base.system(), &disk, &std::env::var("TERM").unwrap_or("xterm-256color".into()), crate::os::screen().unwrap_or((80, 24)), &dir, move |c| { let _ = crate::terminal::on(c); drop(over); });
+    let _ = is_over.recv_timeout(Duration::from_secs(2));
     let _ = std::fs::remove_dir_all(&dir);
     came_up(ended.step().map_err(Fail::Failed)?)
 }

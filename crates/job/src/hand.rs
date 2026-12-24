@@ -50,10 +50,11 @@ fn pair() -> Result<Door, String> {
 
 /// Seals `what` to a door: this end's public half, and what is sealed.
 fn seal(to: &[u8], what: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
-    let me = pair()?;
-    let mut data = miniz_oxide::deflate::compress_to_vec(what, 6);
-    key(me.own, to, &me.public, to)?.seal_in_place_append_tag(nonce(), aead::Aad::empty(), &mut data).map_err(no).step()?;
-    Ok((me.public, data))
+    pair().and_then(|me| {
+        let mut data = miniz_oxide::deflate::compress_to_vec(what, 6);
+        key(me.own, to, &me.public, to)?.seal_in_place_append_tag(nonce(), aead::Aad::empty(), &mut data).map_err(no).step()?;
+        Ok((me.public, data))
+    })
 }
 
 impl Door {

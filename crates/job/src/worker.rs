@@ -157,6 +157,22 @@ fn inherit(c: &mut std::process::Command, a: &std::io::PipeReader, b: &std::io::
     let _ = (c, a, b);
 }
 
+/// One that goes on after its job was cancelled is told each thing once, and ended when its time is over.
+#[cfg(unix)]
+#[test]
+fn a_worker_that_does_not_end_in_a_cancelled_jobs_time_is_ended() {
+    struct Over(Instant);
+    impl Boss for Over { fn cancelled(&self) -> Option<Instant> { Some(self.0) } fn leaving(&self) -> bool { true } }
+    let ((mut said, to), (from, _its)) = (std::io::pipe().unwrap(), std::io::pipe().unwrap());
+    let child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let began = Instant::now();
+    assert_eq!(Worker { child, to, _from: from }.finish(&Over(began + Duration::from_millis(500))), -1);
+    assert!(began.elapsed() < Duration::from_secs(20));
+    let mut told = vec![];
+    std::io::Read::read_to_end(&mut said, &mut told).unwrap();
+    assert_eq!(told, [CANCEL.to_le_bytes(), [0; 4], MACHINE_ENDS.to_le_bytes(), [0; 4]].concat());
+}
+
 #[test]
 fn how_a_worker_ended_is_said_as_github_says_it() {
     assert_eq!([100, 101, 102, 103, 104, 105, 1, -1].map(result), ["Succeeded", "SucceededWithIssues", "Failed", "Canceled", "Skipped", "Abandoned", "Failed", "Failed"]);

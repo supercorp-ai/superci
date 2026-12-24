@@ -88,13 +88,13 @@ impl Report {
     pub fn now(&self) {
         self.change(|t| t.new = true);
         // (Without a link nobody takes it: there is nothing to wait for.)
-        if Arc::strong_count(&self.told) > 1 { let _ = self.told.1.wait_timeout_while(lock(&self.told.0), Duration::from_secs(5), |t| t.new || t.going); }
+        if Arc::strong_count(&self.told) > 1 { let _ = self.told.1.wait_timeout_while(lock(&self.told.0), Duration::from_secs(5), |t| [t.new, t.going].contains(&true)); }
     }
 }
 
 /// A question to the control plane at the machine's own link, answered in JSON.
 pub fn post(link: &str, what: &str, body: &Value, most: Duration) -> Result<Value, String> {
-    let mut r = crate::net::agent(most).post(format!("{link}/{what}")).header("content-type", "application/json").send(&serde_json::to_vec(body).expect("plain JSON")[..]).map_err(said)?;
+    let mut r = crate::net::agent(most).post(format!("{link}/{what}")).header("content-type", "application/json").send(&serde_json::to_vec(body).expect("plain JSON")[..]).step().map_err(said)?;
     let text = r.body_mut().read_to_string().step().map_err(said)?;
     if r.status() != 200 { return Err(format!("the control plane answered {}: {}", r.status().as_u16(), text.chars().take(200).collect::<String>())) }
     serde_json::from_str(&text).map_err(said)

@@ -102,6 +102,16 @@ impl World {
     fn read(&self, name: &str) -> String { std::fs::read_to_string(self.1.join("runner").join(name)).unwrap_or_default() }
     fn put(&self, name: &str) { std::fs::write(self.1.join("runner").join(name), "").unwrap() }
 
+    /// Another repository beside it, `acme/NAME`, its commit named v2.
+    fn another(&self, name: &str, files: &[(&str, &str)]) {
+        let at = self.1.join(name);
+        for (path, text) in files { std::fs::create_dir_all(at.join(path).parent().unwrap()).unwrap(); std::fs::write(at.join(path), text).unwrap() }
+        git(&at, &["init", "-q"]);
+        git(&at, &["add", "-A"]);
+        git(&at, &["-c", "user.name=A", "-c", "user.email=a@example.com", "commit", "-qm", "images"]);
+        git(&at, &["tag", "v2"]);
+    }
+
     /// What a machine is for, as its control plane says it.
     fn order(&self, image: &str) -> Value {
         let at = self.0.lock().unwrap().at.clone();
@@ -206,7 +216,7 @@ cd /run/superci-test/systemd
 echo "$*" >> asked
 if [ -e "broken-$1" ]; then echo "$1 is broken" >&2; exit 1; fi
 case "$1" in
-  soft-reboot) touch anew; kill -9 $PPID;;
+  soft-reboot) [ -e idle-soft-reboot ] || { touch anew; kill -9 $PPID; };;
   list-units) cat running;;
   list-dependencies) cat wanted;;
   is-failed) grep -qx -- "$2" failed;;
@@ -543,6 +553,14 @@ fn a_run_from_a_computers_image_is_made_of_the_working_tree_it_was_started_with(
         w.container(&w.order("acme/images/ios@v2"));
         let why = w.said("completejob")[0]["annotations"][0]["message"].as_str().unwrap().to_string();
         assert!(why.starts_with("acme/images/ios@v2 cannot be read: ") && why.ends_with("superci runs create --secret=GITHUB_TOKEN=…"), "{why}");
+        // One that anyone may read, made on the folder beside it there; and one that has none beside it.
+        w.another("more", &[("linux/Dockerfile", "FROM superci/ubuntu-26.04\nENV SHARED=yes\n"), ("twice/Dockerfile", "FROM linux\nENV TWICE=yes\n")]);
+        w.another("one", &[("Dockerfile", "FROM linux\n")]);
+        let next = |image: &str| { w.set(|t| (t.given, t.asked) = (false, vec![])); let _ = std::fs::remove_file("/var/lib/superci/image.json"); w.container(&w.order(image)) };
+        let said = next("acme/more/twice@v2");
+        assert!(said.contains("Succeeded") && w.read("env.txt").contains("SHARED=yes\n") && w.read("env.txt").contains("TWICE=yes\n"), "{said}");
+        next("acme/one@v2");
+        assert!(w.said("completejob")[0]["annotations"][0]["message"].as_str().unwrap().contains("there is no folder beside this one to make it on (linux)"));
     });
 }
 
@@ -577,16 +595,29 @@ fn a_cancelled_job_ends_so_while_its_image_is_made_and_in_its_steps() {
 #[test]
 fn a_machine_that_keeps_no_image_runs_its_lines_for_each_job_and_a_worker_that_breaks_is_told() {
     alone("a_machine_that_keeps_no_image_runs_its_lines_for_each_job_and_a_worker_that_breaks_is_told", || {
-        let w = World::new(&api());
+        let [api, tool, note] = api();
+        let w = World::new(&[api, tool, note, (".github/images/bad/Dockerfile", "FROM superci/ubuntu-26.04\nRUN exit 4\n")]);
         let order = |o: Value| std::fs::write("/run/superci/order.json", o.to_string()).unwrap();
+        // (What the machine's start had for the runner: its worker has it too.)
+        std::fs::write(w.1.join("runner/.env"), "MINE=1\nno setting\n=none\n").unwrap();
         let mut o = w.order("api");
         o["link"] = Value::Null;
         order(o);
         let said = ended(w.program(&[]).spawn().unwrap());
-        assert!(said.contains("api 7/7") && said.contains("Listening for Jobs") && said.contains("Succeeded"), "{said}");
+        assert!(said.contains("api 7/7") && said.contains("Listening for Jobs") && said.contains("Succeeded") && w.read("env.txt").lines().any(|l| l == "MINE=1"), "{said}");
         // (What it was told is gone once it is read: the runner's keys are in it.)
         assert!(!Path::new("/run/superci/order.json").exists() && w.said("/plane").is_empty());
         assert!(ended(w.program(&[]).spawn().unwrap()).contains("/run/superci/order.json"));
+        // One whose line fails, and one for another system: the job ends before its steps.
+        std::fs::remove_file(w.1.join("runner/job.json")).unwrap();
+        for (image, base, why) in [("bad", "ubuntu-26.04", "it ended with code 4"), ("api", "ubuntu-24.04", "This is made on ubuntu-26.04, and the job's machine is ubuntu-24.04")] {
+            w.set(|t| (t.given, t.asked) = (false, vec![]));
+            let mut o = w.order(image);
+            o["base"] = json!(base);
+            order(o);
+            let said = ended(w.program(&[]).spawn().unwrap());
+            assert!(w.said("completejob")[0]["annotations"][0]["message"].as_str().unwrap().contains(why) && w.read("job.json").is_empty() && !said.contains("Listening for Jobs"), "{said}");
+        }
         // With no image, the machine as it is; its worker breaks down, so GitHub is told here.
         w.put("breaks");
         w.set(|t| (t.given, t.asked) = (false, vec![]));
@@ -745,7 +776,7 @@ fn a_gitlab_job_has_the_making_of_its_image_in_its_log_and_why_it_ends_before_it
 #[test]
 fn a_clouds_machine_starts_anew_in_its_jobs_image_and_the_next_one_has_it_at_once() {
     alone("a_clouds_machine_starts_anew_in_its_jobs_image_and_the_next_one_has_it_at_once", || {
-        let file = format!("FROM superci/ubuntu-26.04\nENV TOOL=/opt/app\nWORKDIR /opt/app\nCOPY tool.sh .\nRUN sh tool.sh > made.txt; head -c 40000000 /dev/urandom > large.bin; echo left > /tmp/left\nRUN echo 'redis-server.service loaded active running Redis' >> {HOME}/systemd/running; echo '  redis-server.service' >> {HOME}/systemd/wanted\n");
+        let file = format!("FROM superci/ubuntu-26.04\nENV TOOL=/opt/app\nWORKDIR /opt/app\nCOPY tool.sh .\nRUN sh tool.sh > made.txt; head -c 40000000 /dev/urandom > large.bin; echo left > /tmp/left\nRUN echo 'redis-server.service loaded active running Redis' >> {HOME}/systemd/running; echo '  redis-server.service' >> {HOME}/systemd/wanted; for s in user@1001 systemd-timesyncd; do echo \"$s.service loaded active running It\" >> {HOME}/systemd/running; done\n");
         let w = World::new(&[(".github/images/api/Dockerfile", &file), (".github/images/api/tool.sh", "echo made by the tool")]);
         // (Built without `mkfs.erofs`, as a plain `cargo test` is: nothing is kept, and that is said.)
         let keeps = !Command::new(env!("CARGO_BIN_EXE_superci-job")).arg("licenses").output().unwrap().stdout.is_empty();
@@ -762,6 +793,8 @@ fn a_clouds_machine_starts_anew_in_its_jobs_image_and_the_next_one_has_it_at_onc
         // be kept whole, and started again.
         let asked = w.systemd();
         for part in ["kill -s KILL amazon-ssm-agent.service", "reset-failed cloud-init-local.service", "stop redis-server.service", "daemon-reload", "start --no-block docker.service", "start redis-server.service", "is-active docker.service"] { assert!(asked.contains(part), "{part}: {asked}") }
+        // (The system's own that came up meanwhile are left alone.)
+        assert!(!asked.contains("user@1001") && !asked.contains("timesyncd"), "{asked}");
         let unit = |n: &str| std::fs::read_link(Path::new("/run/systemd/system").join(n)).ok();
         assert_eq!((unit("cloud-init.service"), unit("docker.service"), unit("multi-user.target.wants/superci-job.service")), (Some("/dev/null".into()), None, Some("/run/systemd/system/superci-job.service".into())));
         // (A step that uses all of the memory fails alone.)
@@ -812,6 +845,11 @@ fn a_clouds_machine_starts_anew_in_its_jobs_image_and_the_next_one_has_it_at_onc
         w.set(|t| (t.keeps, t.down) = (true, "/bucket/".into()));
         let said = w.starts(&w.order("api"));
         assert!(said.contains("What is kept of api did not come whole (the bucket answered 500)") && said.contains("The image is not kept: the bucket answered 500") && said.contains("Succeeded"), "{said}");
+        // Kept as nothing at all.
+        again(&w);
+        w.set(|t| { t.down.clear(); t.layers.iter_mut().for_each(|l| l.1.clear()) });
+        let said = w.starts(&w.order("api"));
+        assert!(said.contains("What is kept of api did not come whole (it is of nothing)") && said.contains("api 5/5") && said.contains("Succeeded"), "{said}");
     });
 }
 
@@ -820,7 +858,7 @@ fn a_clouds_machine_starts_anew_in_its_jobs_image_and_the_next_one_has_it_at_onc
 fn a_clouds_machine_that_cannot_have_its_image_says_why_and_goes_off() {
     alone("a_clouds_machine_that_cannot_have_its_image_says_why_and_goes_off", || {
         let w = World::new(&[(".github/images/bad/Dockerfile", "FROM superci/ubuntu-26.04\nRUN echo no such package >&2; exit 4\n"), (".github/images/good/Dockerfile", "FROM superci/ubuntu-26.04\nRUN true\n"),
-            (".github/images/slow/Dockerfile", "FROM superci/ubuntu-26.04\nRUN touch /tmp/superci-interrupted; sleep 50\n")]);
+            (".github/images/slow/Dockerfile", "FROM superci/ubuntu-26.04\nRUN touch /tmp/superci-interrupted; sleep 50\n"), (".github/images/slower/Dockerfile", "FROM superci/ubuntu-26.04\nRUN sleep 50\n")]);
         // Each: the order, a turn of things, and what GitHub is told.
         let end = |order: &Value, turn: &dyn Fn()| {
             w.machine();
@@ -845,6 +883,15 @@ fn a_clouds_machine_that_cannot_have_its_image_says_why_and_goes_off() {
         failed(&order, &|| {}, "AWS took this spot machine back while slow was being made");
         waits(|| !w.said("POST /notice").is_empty());
         std::fs::remove_file("/tmp/superci-interrupted").unwrap();
+        // (Where only AWS itself says so, at the machine's own address of it.)
+        // SAFETY: this process runs this test alone, and nothing of it reads its environment beside.
+        unsafe { std::env::set_var("SUPERCI_STAND_IN_METADATA", format!("{}/metadata", w.0.lock().unwrap().at)); }
+        order["image"] = json!("slower");
+        failed(&order, &|| {}, "AWS took this spot machine back while slower was being made");
+        // Made for another system than this machine's.
+        let mut other = w.order("good");
+        other["base"] = json!("ubuntu-24.04");
+        failed(&other, &|| {}, "This is made on ubuntu-26.04, and the job's machine is ubuntu-24.04");
         // Cancelled before the machine started anew.
         let (how, _, said) = end(&w.order("good"), &|| w.put("cancel"));
         assert!(how == "canceled" && said.contains("cancelled while good was being made"), "{said}");
@@ -856,11 +903,29 @@ fn a_clouds_machine_that_cannot_have_its_image_says_why_and_goes_off() {
         let said = w.starts(&w.order("good"));
         assert!(said.contains("Whether good is kept is not known (") && said.contains("good 1/1") && said.contains("good is not kept: ") && said.contains("Succeeded"), "{said}");
         w.set(|t| t.down.clear());
+        // One that no control plane keeps anything for, and that starts no Docker: nothing is said of keeping it.
+        w.machine();
+        w.set(|t| (t.given, t.asked) = (false, vec![]));
+        w.turn("wanted", "default.target\n  cron.service\n");
+        let mut alone = w.order("good");
+        alone["link"] = Value::Null;
+        let said = w.starts(&alone);
+        assert!(said.contains("good 1/1") && said.contains("Succeeded") && !said.contains("kept") && !w.systemd().contains("--no-block"), "{said}\n{}", w.systemd());
+        // GitHub takes no runner in: said, for its log.
+        w.machine();
+        w.set(|t| (t.given, t.asked, t.down) = (false, vec![], "/broker/session".into()));
+        let said = w.starts(&w.order("good"));
+        assert!(said.contains("superci-job: ") && !said.contains("is taken") && w.said("completejob").is_empty(), "{said}");
+        w.set(|t| t.down.clear());
         // The machine that does not start anew, and one whose script is not there to go on with: said, for its log.
         w.machine();
         w.set(|t| t.given = false);
         w.turn("broken-soft-reboot", "");
         assert!(w.starts(&w.order("good")).contains("superci-job: systemctl: soft-reboot is broken"));
+        w.machine();
+        w.set(|t| t.given = false);
+        w.turn("idle-soft-reboot", "");
+        assert!(w.starts(&w.order("good")).contains("superci-job: the machine did not start anew"));
         // Without an image, nothing starts anew: the script goes on at once. What this machine is for, not understood; a
         // word this program does not know; nothing to go on with.
         w.machine();
@@ -961,6 +1026,9 @@ fn a_gitlab_jobs_steps_are_done_by_gitlabs_own_runner() {
             let said = ended(w.program(&[]).spawn().unwrap());
             assert!(said.contains(why), "{said}");
         }
+        w.machine();
+        w.starts(&w.of_gitlab("", json!({})));
+        assert!(w.0.lock().unwrap().log.contains("GitLab's runner could not be fetched: 404") && w.said("PUT /api/v4/jobs/5").last().unwrap()["state"] == "failed", "{}", w.0.lock().unwrap().log);
         assert!(superci_job::gitlab::fetched("plan9", "x64").unwrap_err().contains("GitLab has no runner for plan9"));
     });
 }
@@ -1087,6 +1155,7 @@ fn a_step_makes_the_image_on_the_runner_its_job_has() {
         let sum = superci_core::crypto::sha256_hex(large.as_bytes());
         let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{sum}\nsize {}\n", large.len());
         let w = World::new(&[(".github/images/api/Dockerfile", "FROM tools\nCOPY model.bin /srv/\nRUN cd /srv; id -un > who.txt; echo $HOME-$TOOL-$CI-$OWN > env.txt\n"), (".github/images/api/model.bin", &pointer), (".github/images/tools/Dockerfile", "FROM superci/ubuntu-26.04\nENV TOOL=yes\n"),
+            (".github/images/starts/Dockerfile", "FROM superci/ubuntu-26.04\nRUN mkdir -p /etc/systemd/system/multi-user.target.wants; ln -s /x /etc/systemd/system/multi-user.target.wants/none.service\n"),
             (".github/images/bad/Dockerfile", "FROM superci/ubuntu-26.04\nRUN printf 'error: 100%% wrong'; exit 6\n"), (".github/images/older/Dockerfile", "FROM superci/ubuntu-24.04\nRUN true\n"), (".github/images/shared/Dockerfile", "FROM acme/images/linux@v2\nRUN true\n")]);
         let images = w.1.join("images");
         std::fs::create_dir_all(images.join("linux")).unwrap();
@@ -1136,6 +1205,18 @@ fn a_step_makes_the_image_on_the_runner_its_job_has() {
         assert!(ended.is_ok() && log.contains("1/1: ENV SHARED=yes"), "{log}");
         let _ = std::fs::remove_file(temp.join("superci-image.json"));
         assert!(step("shared").0.is_ok());
+        // One made on the folder beside it there, and one that has none beside it.
+        w.another("more", &[("linux/Dockerfile", "FROM superci/ubuntu-26.04\nENV SHARED=yes\n"), ("twice/Dockerfile", "FROM linux\nENV TWICE=yes\n")]);
+        w.another("one", &[("Dockerfile", "FROM linux\n")]);
+        let _ = std::fs::remove_file(temp.join("superci-image.json"));
+        let (ended, log) = step("acme/more/twice@v2");
+        assert!(ended.is_ok() && log.contains("1/1: ENV TWICE=yes"), "{log}");
+        assert!(why("acme/one@v2").contains("there is no folder beside this one to make it on (linux)"));
+        // What a line has the machine start, and does not come up there: said on the job's page.
+        for at in ["/etc/init.d", "/etc/systemd/system"] { assert!(Command::new("mount").args(["-t", "tmpfs", "-o", "mode=1777", "tmpfs", at]).status().unwrap().success()) }
+        let _ = std::fs::remove_file(temp.join("superci-image.json"));
+        let (ended, log) = step("starts");
+        assert!(ended.is_ok() && log.contains("::warning::") && log.contains("none did not start") | log.contains("none can be started"), "{log}");
 
         // From a person's disk: the folder as it is there, another repository's with what git signs in with there.
         // SAFETY: this process runs this test alone, and nothing of it reads its environment beside.
@@ -1143,6 +1224,8 @@ fn a_step_makes_the_image_on_the_runner_its_job_has() {
         let mut disk = superci_job::local::Disk::find(&w.1.join("app"), "shared").unwrap().0;
         disk.site = at.clone();
         let read = |name: &str| superci_job::net::done(superci_core::listener::read(&disk, &if name.contains('@') { superci_core::job_image::named(name).unwrap() } else { Named::Own(name.into()) }));
+        assert_eq!(read("acme/more/twice@v2").unwrap().parts.len(), 2);
+        assert!(read("acme/one@v2").err().unwrap().why.contains("there is no folder beside this one to make it on (linux)"));
         let both = read("shared").unwrap();
         assert_eq!(both.parts.iter().map(|p| (p.own, p.commit.clone())).collect::<Vec<_>>(), [(false, git(&images, &["rev-parse", "HEAD"])), (true, sha.clone())]);
         for signs in ["", "[credential]\n\thelper = \"!f() { echo username=a; echo password=b; }; f\"\n"] {
@@ -1216,6 +1299,13 @@ fn a_container_says_what_is_wrong_with_what_it_was_started_with_and_does_the_job
         new();
         let said = w.container(&w.order("starts"));
         assert!(said.contains("bad did not start in this container; none can be started by a machine alone, not in a container: ") && said.contains("Succeeded") && Path::new("/srv/good").exists(), "{said}");
+        // One that lets no program become another user, as Modal's: its lines and its job are done as who it starts as.
+        new();
+        let mut c = Command::new("setpriv");
+        c.arg("--no-new-privs").arg(env!("CARGO_BIN_EXE_superci-job")).args(["here", "--container"]).arg(format!("--runner={}", w.1.join("runner").display()));
+        let said = ended(c.env("SUPERCI_ORDER", w.order("api").to_string()).env("USER", "root").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
+        assert!(said.contains("api 1/1") && said.contains("Succeeded") && w.read("who.txt").trim() == "root", "{said}");
+        assert_eq!(superci_job::machine::User::find("no-such-user"), Err("this machine has no user no-such-user".into()));
     });
 }
 
@@ -1301,7 +1391,7 @@ fn in_containers(w: &World) -> String {
 }
 
 fn on_machines(w: &World) -> String {
-    (0..2).map(|_| { w.machine(); w.set(|t| (t.given, t.asked) = (false, vec![])); w.starts(&w.order("own")) }).collect()
+    ["own", "own", ""].into_iter().map(|image| { w.machine(); w.set(|t| (t.given, t.asked) = (false, vec![])); w.starts(&w.order(image)) }).collect()
 }
 
 fn of_gitlab(w: &World) -> String {

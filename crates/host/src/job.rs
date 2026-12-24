@@ -55,7 +55,7 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     });
     // (Its image between the two, only read.)
     let layer = ready.as_ref().map(|r| (r.image.clone(), true));
-    if layer.is_some() { config["root"]["layer"] = crate::vm::disk_device(2).into() }
+    layer.iter().for_each(|_| config["root"]["layer"] = crate::vm::disk_device(2).into());
     // (A disk whose image boots with its own systemd: booted so, Docker's settings written in before it starts, as the
     // job's script writes them where superci-init alone runs it.)
     if crate::image::boots_systemd(job["disk"].as_str().unwrap_or_default()) {

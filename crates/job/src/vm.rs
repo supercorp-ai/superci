@@ -53,6 +53,16 @@ impl Home {
     }
 }
 
+/// A computer that does not answer is asked again, and its word is heard then.
+#[test]
+fn a_cancel_is_heard_of_a_computer_that_did_not_answer_at_first() {
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let at = crate::net::stands(move |_, _| match asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) { 0 => (500, "down"), 1 => (200, "{\"cancelled\":null}"), _ => (200, "{\"cancelled\":7}") });
+    let (tell, heard) = std::sync::mpsc::channel();
+    Home::new(&at).listen(move |left| tell.send(left).unwrap());
+    assert_eq!(heard.recv_timeout(Duration::from_secs(20)).unwrap(), Duration::from_secs(7));
+}
+
 fn whole(r: ureq::http::Response<ureq::Body>) -> Box<dyn Read> { Box::new(r.into_body().into_with_config().limit(u64::MAX).reader()) }
 
 impl Place for Home {

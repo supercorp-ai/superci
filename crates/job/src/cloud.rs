@@ -279,8 +279,7 @@ mod layered {
             // (Nothing to start anew for: the machine is as the job wants it.)
             Ok(true) if !Path::new("/run/nextroot").exists() => {
                 report.now();
-                let e = std::os::unix::process::CommandExt::exec(std::process::Command::new("/bin/bash").arg(Path::new(RUN).join("start.sh")));
-                Err(format!("the machine's start script did not run: {e}"))
+                Err(format!("the machine's start script did not run: {}", std::os::unix::process::CommandExt::exec(std::process::Command::new("/bin/bash").arg(Path::new(RUN).join("start.sh")))))
             }
             Ok(true) => {
                 report.say("The machine starts anew in it.");

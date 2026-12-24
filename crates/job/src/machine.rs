@@ -12,7 +12,7 @@ impl User {
     #[cfg(unix)]
     pub fn find(name: &str) -> Result<User, String> {
         // (Not root: a person's own trial, or a test. The lines and the job run as who started it.)
-        if unsafe { libc::geteuid() } != 0 { return Ok(User { name: std::env::var("USER").unwrap_or_default(), home: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into()), ids: None, env: None }) }
+        if unsafe { libc::geteuid() } != 0 { return Ok(User { name: std::env::var("USER").unwrap_or_default(), home: std::env::var_os("HOME").map_or("/".into(), PathBuf::from), ids: None, env: None }) }
         let c = std::ffi::CString::new(name).unwrap_or_default();
         let p = unsafe { libc::getpwnam(c.as_ptr()) };
         if p.is_null() { return Err(format!("this machine has no user {name}")) }

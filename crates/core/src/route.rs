@@ -213,9 +213,8 @@ pub async fn hear(http: &dyn Http, broker: &mut String, token: &str, session: &s
 /// Tells the broker the job request was seen (as the runner does before it takes the job). Not needed by every
 /// broker: an error here is the caller's to weigh.
 pub async fn acknowledge(http: &dyn Http, broker: &str, token: &str, session: &str, me: &Me, req: &JobRequest) -> Result<()> {
-    let r = send_json(http, "POST", &format!("{}?{}", join(broker, "acknowledge"), query(session, "Busy", me)), token, Some(&json!({ "runnerRequestId": req.runner_request_id }))).await?;
-    if r.status / 100 != 2 { return Err(format!("{} {}", r.status, said(&r))) }
-    Ok(())
+    let r = send_json(http, "POST", &format!("{}?{}", join(broker, "acknowledge"), query(session, "Busy", me)), token, Some(&json!({ "runnerRequestId": req.runner_request_id }))).await;
+    r.and_then(|r| if r.status / 100 == 2 { Ok(()) } else { Err(format!("{} {}", r.status, said(&r))) })
 }
 
 /// The job's message from the run service.
