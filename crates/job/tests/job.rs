@@ -511,11 +511,20 @@ fn a_run_from_a_computers_image_is_made_of_the_working_tree_it_was_started_with(
         let w = World::new(&api());
         // (On the computer the folder says another thing than the commit does.)
         std::fs::write(w.1.join("app/.github/images/api/tool.sh"), "echo mine").unwrap();
+        std::fs::create_dir_all(w.1.join("app/.github/images/broken")).unwrap();
+        std::fs::write(w.1.join("app/.github/images/broken/Dockerfile"), "FROM superci/ubuntu-26.04\nRUN echo almost && no-such-program\n").unwrap();
         let tree = Command::new("tar").current_dir(w.1.join("app")).args(["-czf", "-", ".github"]).output().unwrap().stdout;
         w.set(|t| (t.tree, t.shared) = (tree, json!({ "errors": { "acme/images@v2": { "message": "Repository not found" } } })));
         let said = w.container(&w.order("api"));
         assert!(w.read("job.json").contains("job-1") && w.said("completejob").is_empty() && w.said("upload-pack").is_empty(), "{said}");
         assert_eq!(std::fs::read_to_string("/srv/tools/tool.sh").unwrap(), "echo mine");
+        assert!(w.read(".setup_info").contains("SuperCI image api (not committed)"), "{}", w.read(".setup_info"));
+        // A line that breaks: what it wrote is told with the job's end, after which nothing more is taken of it.
+        w.set(|t| (t.given, t.asked) = (false, vec![]));
+        let _ = std::fs::remove_file("/var/lib/superci/image.json");
+        w.container(&w.order("broken"));
+        let over = &w.said("completejob")[0]["annotations"][0];
+        assert!(over["message"].as_str().unwrap().contains("no-such-program") && over["log"].as_str().unwrap().contains("Z almost\n"), "{over}");
         // Another repository's that anyone may not read: what to do is said.
         w.set(|t| (t.given, t.asked) = (false, vec![]));
         let _ = std::fs::remove_file("/var/lib/superci/image.json");

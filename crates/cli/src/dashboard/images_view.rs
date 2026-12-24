@@ -115,7 +115,7 @@ fn one(i: Option<&serde_json::Value>, name: &str, got: &serde_json::Value, now: 
         if n > 1 { facts.push(format!("{n} versions")) }
         if n > 0 {
             if let Some(t) = ago(a, "made_ms") { facts.push(format!("made {t}{}", a["seconds"].as_u64().map(|s| format!(" in {}", crate::log_view::time_words(s * 1000))).unwrap_or_default())) }
-            if let Some(c) = a["commit"].as_str() { facts.push(format!("from {}", c.chars().take(7).collect::<String>())) }
+            if let Some(c) = crate::images::commit(a) { facts.push(format!("from {c}")) }
             if let Some(t) = ago(a, "used_ms") { facts.push(format!("used {t}")) }
         }
         let size = a["bytes"].as_u64().filter(|b| n > 0 && *b > 0).map(size_words).unwrap_or_default();

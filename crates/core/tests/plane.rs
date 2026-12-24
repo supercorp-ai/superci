@@ -11169,12 +11169,19 @@ fn a_run_from_a_computers_job_in_an_image_of_its_own_is_taken_from_the_control_p
     // It cannot be made: why, with the end of what its lines said, as a step's log, said twice or once.
     said(true);
     let why = Stop { title: "The image api".into(), file: Some((".github/images/api/Dockerfile".into(), 3)), ..Stop::new("make ended with code 2") };
-    for _ in 0..2 { block_on(held.stop(&web, &why)).unwrap(); }
+    for _ in 0..2 { block_on(held.stop(&web, &why, "")).unwrap(); }
     let ended = status(&run);
     let (job, steps) = (&ended["jobs"][0], ended["jobs"][0]["steps"].as_array().unwrap());
     assert_eq!((ended["result"].as_str(), job["result"].as_str(), steps.len(), steps[0]["name"].as_str(), steps[0]["result"].as_str()), (Some("failure"), Some("failure"), 1, Some("The image api"), Some("failed")), "{ended}");
     let log = key(Request::new("GET", &format!("{PLANE_URL}/runs/{run}/log?job=0&log={}", steps[0]["log"]))).body_text();
     assert!(log.starts_with("make: no rule\n") && log.ends_with(" ##[error]The image api (.github/images/api/Dockerfile line 3): make ended with code 2\n"), "{log}");
+    block_on(session.close(&web));
+    // What its machine says with the job's end is the later: that, whatever it said before.
+    let (run, session, held, link) = begun("tree-2123456789abcdef");
+    assert_eq!(block_on(plane.handle(Request::new("POST", &format!("{link}/image-said")).with_body(serde_json::json!({ "image": "api", "line": 2, "of": 3, "said": "RUN make", "log": "cc a.c\n" }).to_string()))).status, 200);
+    block_on(held.stop(&web, &why, "cc a.c\ncc b.c: no such file\n")).unwrap();
+    let log = key(Request::new("GET", &format!("{PLANE_URL}/runs/{run}/log?job=0&log={}", status(&run)["jobs"][0]["steps"][0]["log"]))).body_text();
+    assert!(log.starts_with("cc a.c\ncc b.c: no such file\n") && log.lines().count() == 3, "{log}");
     block_on(session.close(&web));
     // Its run cancelled: heard, and it ends so, with nothing more to say.
     let (run, mut session, held, _) = begun("tree-1123456789abcdef");
@@ -11187,7 +11194,7 @@ fn a_run_from_a_computers_job_in_an_image_of_its_own_is_taken_from_the_control_p
     let (run, mut session, held, _) = begun("tree-2123456789abcdef");
     let (at, _) = held.tree().unwrap();
     assert_eq!(block_on(plane.handle(Request::new("POST", &format!("{at}_apis/v1/FinishJob/p")).with_body(r#"{"result":"succeeded"}"#))).status, 200);
-    block_on(held.stop(&web, &why)).unwrap();
+    block_on(held.stop(&web, &why, "")).unwrap();
     let ended = status(&run);
     assert_eq!((ended["result"].as_str(), ended["jobs"][0]["steps"].as_array().map(Vec::len)), (Some("success"), Some(0)), "{ended}");
     assert!(block_on(session.take(&web)).unwrap().is_none());

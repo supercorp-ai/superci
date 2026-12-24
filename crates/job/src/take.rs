@@ -117,7 +117,7 @@ fn told(taken: &Taken, keep: &Keep, tell: impl FnMut() -> Result<(), String>) ->
 }
 
 /// Ends the job as failed, before its steps; the same for this machine's log.
-pub fn over(taken: &Taken, keep: &Keep, stop: Stop) -> String { format!("{}: {}{}", stop.title, stop.why, told(taken, keep, || done(taken.stop(&Net::default(), &stop)))) }
+pub fn over(taken: &Taken, keep: &Keep, stop: Stop) -> String { format!("{}: {}{}", stop.title, stop.why, told(taken, keep, || done(taken.stop(&Net::default(), &stop, &keep.end())))) }
 
 /// Ends the job as cancelled, before its steps.
 pub fn cancelled(taken: &Taken, keep: &Keep, image: &str) -> String { format!("cancelled while {image} was being made{}", told(taken, keep, || done(taken.cancel(&Net::default())))) }

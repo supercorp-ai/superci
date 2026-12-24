@@ -40,7 +40,7 @@ impl Images {
         if entries.is_empty() { return Err(Stop::new(format!("There is no {path} in the working tree this run was started with. An image is a folder with a Dockerfile in it"))) }
         let Some(file) = entries.iter().find(|e| e.path == "Dockerfile" && e.kind != Kind::Link) else { return Err(Stop::new(format!("There is no Dockerfile in {path}"))) };
         let text = String::from_utf8(self.data[&file.id].clone());
-        let mut part = Part { name: name.into(), repo: Repo { url: String::new(), auth: None }, commit: "not committed".into(), path, own: true, tree: git::tree(&entries), entries,
+        let mut part = Part { name: name.into(), repo: Repo { url: String::new(), auth: None }, commit: superci_core::job_image::NOT_COMMITTED.into(), path, own: true, tree: git::tree(&entries), entries,
             file: File { from: Base::Folder(String::new()), from_at: 0, lines: vec![], escape: '\\' }, given: Some(Given::Files(self.data.clone())) };
         part.file = text.map_err(|_| part.stop(1, "it is not a text in UTF-8")).and_then(|t| dockerfile::read(&t).map_err(|w| part.stop(w.at, &w.why)))?;
         Ok(part)

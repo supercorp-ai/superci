@@ -24,7 +24,9 @@ const MOST: usize = 4 << 20;
 const PART: &str = "superci_image";
 
 #[derive(Default)]
-struct Word { cancelled: Option<Instant>, over: bool, log: Option<Log> }
+struct Word { cancelled: Option<Instant>, over: bool, log: Option<Log>,
+    /// The end of what was written of a run from a computer, told with the job's own end (see `Held::stop`).
+    end: Option<String> }
 
 /// A GitLab job's log, as long as this writes it.
 #[derive(Default)]
@@ -51,6 +53,7 @@ impl Keep {
         let keep = Keep::default();
         match taken {
             Taken::GitHub(taken) => {
+                keep.word().end = taken.tree().map(|_| String::new());
                 let (k, t) = (keep.clone(), taken.clone());
                 std::thread::spawn(move || k.renew(&t));
                 let (k, t, me) = (keep.clone(), taken.clone(), me.clone());
@@ -101,6 +104,14 @@ impl Keep {
 
     /// Writes in the job's log, where that is shown before its steps begin (GitLab's; GitHub shows none).
     pub fn say(&self, text: &str) {
+        if let Some(end) = &mut self.word().end { crate::report::goes_on(end, text) }
+        self.write_down(text);
+    }
+
+    /// The end of what was written until now, of a run from a computer.
+    pub fn end(&self) -> String { self.word().end.clone().unwrap_or_default() }
+
+    fn write_down(&self, text: &str) {
         let mut w = self.word();
         let Some(l) = w.log.as_mut().filter(|l| !l.handed && l.all < MOST) else { return };
         l.all += text.len();
@@ -109,7 +120,7 @@ impl Keep {
     }
 
     /// Says that what follows there is of this image.
-    pub fn opens(&self, image: &str) { self.say(&format!("section_start:{}:{PART}[collapsed=true]\r\x1b[0K\x1b[36;1mThe image {image}\x1b[0;m\n", now())) }
+    pub fn opens(&self, image: &str) { self.write_down(&format!("section_start:{}:{PART}[collapsed=true]\r\x1b[0K\x1b[36;1mThe image {image}\x1b[0;m\n", now())) }
 
     /// Waits until all that was said is in the job's log.
     pub fn flush(&self) {

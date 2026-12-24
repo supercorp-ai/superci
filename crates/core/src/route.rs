@@ -249,9 +249,11 @@ pub async fn complete(http: &dyn Http, req: &JobRequest, job: &Value, outputs: &
 }
 
 /// Ends the job as failed before any of its steps: `why` is shown on the run's page, at a line of a file of the
-/// job's own repository when it is about one (`file`), as a compiler's error is.
-pub async fn fail(http: &dyn Http, req: &JobRequest, job: &Value, title: &str, why: &str, file: Option<(&str, usize)>) -> Result<()> {
+/// job's own repository when it is about one (`file`), as a compiler's error is. `log`: what was written until then, for
+/// a control plane that is told in GitHub's place (GitHub itself takes none).
+pub async fn fail(http: &dyn Http, req: &JobRequest, job: &Value, title: &str, why: &str, file: Option<(&str, usize)>, log: Option<&str>) -> Result<()> {
     let mut said = json!({ "level": "failure", "title": title, "message": why });
+    if let Some(log) = log { said["log"] = json!(log) }
     if let Some((path, line)) = file { for (k, v) in [("path", json!(path)), ("startLine", json!(line)), ("endLine", json!(line))] { said[k] = v } }
     if send_complete(http, "the job", req, job, &[], "failed", Some(json!([said]))).await.is_ok() { return Ok(()) }
     send_complete(http, "the job", req, job, &[], "failed", None).await

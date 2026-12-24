@@ -99,7 +99,7 @@ impl Disk {
         let tree = git::tree(&entries);
         let path = self.checkout.as_ref().and_then(|c| folder.strip_prefix(c).ok()).unwrap_or(Path::new(name)).to_string_lossy().replace('\\', "/");
         // (As it is in the last commit: that one's. Else it is in none yet.)
-        let commit = self.checkout.as_ref().filter(|c| said(c, &["rev-parse", &format!("HEAD:{path}")]).is_some_and(|t| t == tree)).and_then(|c| said(c, &["rev-parse", "HEAD"])).unwrap_or_else(|| "not committed".into());
+        let commit = self.checkout.as_ref().filter(|c| said(c, &["rev-parse", &format!("HEAD:{path}")]).is_some_and(|t| t == tree)).and_then(|c| said(c, &["rev-parse", "HEAD"])).unwrap_or_else(|| superci_core::job_image::NOT_COMMITTED.into());
         let mut part = Part { name: name.into(), repo: Repo { url: String::new(), auth: None }, commit, path, own: true, tree, entries, file: File { from: Base::Folder(String::new()), from_at: 0, lines: vec![], escape: '\\' }, given: Some(Given::Disk(folder.clone())) };
         let text = std::fs::read_to_string(folder.join("Dockerfile")).map_err(|e| no(e.to_string()))?;
         part.file = dockerfile::read(&text).map_err(|w| part.stop(w.at, &w.why))?;

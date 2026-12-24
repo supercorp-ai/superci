@@ -7897,14 +7897,15 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// A run from a computer's job that ends with no step to say why (its image could not be made): that, and the end of
-    /// what was said of the making, kept as a step of its own with its log, as GitHub shows a job's own error.
+    /// what was said of the making (what comes with the word of its end, which nothing is told after; else what its
+    /// machine said before), kept as a step of its own with its log, as GitHub shows a job's own error.
     async fn without_steps(&self, token: &str, mut handed: crate::runner_service::HandedJob, body: &serde_json::Value) -> Result<()> {
         let said = &body["annotations"][0];
         let Some(why) = said["message"].as_str() else { return Ok(()) };
         let now = self.clock.now_ms();
         let made = get_json::<serde_json::Value>(self.store, &image_said_at(&format!("job:{}", handed.job_id))).await?.unwrap_or_default();
         let place = said["path"].as_str().map(|p| format!(" ({p} line {})", said["startLine"])).unwrap_or_default();
-        let (title, log) = (said["title"].as_str().unwrap_or("SuperCI"), made["log"].as_str().filter(|l| !l.is_empty()).map(|l| format!("{}\n", l.trim_end())).unwrap_or_default());
+        let (title, log) = (said["title"].as_str().unwrap_or("SuperCI"), said["log"].as_str().or(made["log"].as_str()).filter(|l| !l.is_empty()).map(|l| format!("{}\n", l.trim_end())).unwrap_or_default());
         let at = aws::amz_iso(now);
         let text = format!("{log}{} ##[error]{title}{place}: {why}\n", at.replace('Z', ".0000000Z"));
         handed.logs += 1;

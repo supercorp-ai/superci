@@ -36,6 +36,12 @@ pub fn line(making: &Value, before: &str) -> String {
     match making["of"].as_u64() { Some(of) if of > 0 => format!("{before}line {} of {of}", making["line"]), _ => String::new() }
 }
 
+/// What an image's files are of, where that is known.
+pub fn commit(at: &Value) -> Option<String> {
+    use superci_core::job_image::{short, NOT_COMMITTED};
+    Some(match at["commit"].as_str()? { NOT_COMMITTED => format!("files {NOT_COMMITTED}"), c => short(c).to_string() })
+}
+
 /// One image, whole: a line for each place it is kept.
 pub fn whole(i: &Value, now: u64) -> Vec<String> {
     let mut said = vec![format!("{}{}", i["name"].as_str().unwrap_or_default(), match whose(i) { w if w.is_empty() => w, w => format!("  ({w})") })];
@@ -47,7 +53,7 @@ pub fn whole(i: &Value, now: u64) -> Vec<String> {
             if n > 1 { facts.push(format!("{n} versions")) }
             if let Some(b) = a["bytes"].as_u64().filter(|b| *b > 0) { facts.push(size(b)) }
             if let Some(ms) = a["made_ms"].as_u64() { facts.push(format!("made {}{}", crate::commands::ago(now, ms), a["seconds"].as_u64().map(|s| format!(" in {}", crate::log_view::time_words(s * 1000))).unwrap_or_default())) }
-            if let Some(c) = a["commit"].as_str() { facts.push(format!("of {}", c.chars().take(7).collect::<String>())) }
+            if let Some(c) = commit(a) { facts.push(format!("of {c}")) }
             if let Some(ms) = a["used_ms"].as_u64() { facts.push(format!("used {}", crate::commands::ago(now, ms))) }
         }
         said.push(format!("  {}: {}", whereabouts(a), facts.join(", ")));
@@ -176,6 +182,8 @@ mod tests {
         assert!(said[1].ends_with("being made on Mac studio, line 2 of 3") && said[2].contains("SuperCI's"), "{said:?}");
         let one = whole(&all[0], 1_060_000);
         assert!(one[0] == "api  (acme/app)" && one[1].starts_with("  AWS us-east-1: 2 versions, 250 MB, made ") && one[2].contains("in 1m 15s, of 0123456"), "{one:?}");
+        let by_hand = json!({ "name": "api", "at": [{ "place": "computers", "whereabouts": "Mac studio", "versions": 1, "commit": superci_core::job_image::NOT_COMMITTED }] });
+        assert_eq!(whole(&by_hand, 1)[1], "  Mac studio: of files not committed");
         assert_eq!(one[4..], ["  Installed by its file: jq 1.8.1-2 (apt), eslint 10.2.0 (npm)", "  Not the same everywhere: eslint is 10.1.0 on Modal, 10.2.0 on Mac studio and AWS us-east-1",
             "  Name a version in the file, or have it made again everywhere: `superci images update api`"]);
         assert!(whole(&all[1], 1_060_000)[1].ends_with("being made now, line 2 of 3: RUN brew install swiftlint"));

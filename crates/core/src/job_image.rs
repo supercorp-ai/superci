@@ -78,6 +78,12 @@ pub const BASES: [&str; 5] = ["ubuntu-26.04", "ubuntu-24.04", "macos-26", "macos
 /// How an image can be named, for one that is not understood.
 pub const HOW: &str = "An image is one of SuperCI's (ubuntu-26.04, macos-26, xcode-27, xcode-26.3), a folder of your repository's images (ios), or one another repository shares, with its version (acme/images/ios@v2)";
 
+/// What an image's files are of, where they are not as a commit has them (made on a person's own computer).
+pub const NOT_COMMITTED: &str = "not committed";
+
+/// A commit as it is said, its first seven letters; what is no commit, whole.
+pub fn short(commit: &str) -> &str { if commit == NOT_COMMITTED { commit } else { commit.get(..7).unwrap_or(commit) } }
+
 /// One of SuperCI's images, if `name` is one.
 pub fn ready(name: &str) -> Option<Ready> {
     let of = |os, version, xcode| Some(Ready { name: name.to_string(), os, version, xcode });

@@ -70,7 +70,7 @@ impl Image {
     /// a file beside it).
     pub fn setup_info(&self) -> serde_json::Value {
         let detail = |p: &Made| std::iter::once(format!("FROM {}", p.from)).chain(p.lines.iter().map(|l| format!("{}  ({})", l.said, took(l.seconds)))).enumerate().map(|(n, l)| format!("{:>3}  {l}", n + 1)).collect::<Vec<_>>().join("\n");
-        self.parts.iter().map(|p| serde_json::json!({ "group": format!("SuperCI image {} ({})", p.name, &p.commit[..p.commit.len().min(7)]), "detail": detail(p) })).collect()
+        self.parts.iter().map(|p| serde_json::json!({ "group": format!("SuperCI image {} ({})", p.name, superci_core::job_image::short(&p.commit)), "detail": detail(p) })).collect()
     }
 }
 

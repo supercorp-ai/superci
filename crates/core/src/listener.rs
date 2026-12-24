@@ -45,8 +45,9 @@ impl Taken {
     pub async fn refused(&self, http: &dyn Http, link: &str) -> Option<String> { match self { Taken::GitHub(t) => t.refused(http, link).await, Taken::GitLab(_) => None } }
     /// Ends the job as cancelled, before its steps.
     pub async fn cancel(&self, http: &dyn Http) -> Result<()> { match self { Taken::GitHub(t) => t.cancel(http).await, Taken::GitLab(t) => t.cancel(http).await } }
-    /// Ends the job before its steps: failed, for this reason.
-    pub async fn stop(&self, http: &dyn Http, stop: &Stop) -> Result<()> { match self { Taken::GitHub(t) => t.stop(http, stop).await, Taken::GitLab(t) => t.stop(http, stop).await } }
+    /// Ends the job before its steps: failed, for this reason. `log`: the end of what was written until then, for a run
+    /// from a computer (GitHub takes none, and GitLab has it in the job's log).
+    pub async fn stop(&self, http: &dyn Http, stop: &Stop, log: &str) -> Result<()> { match self { Taken::GitHub(t) => t.stop(http, stop, log).await, Taken::GitLab(t) => t.stop(http, stop).await } }
 }
 
 /// A job of GitHub's.
@@ -183,8 +184,8 @@ impl Held {
     }
 
     /// Ends the job before its steps: failed, for this reason.
-    pub async fn stop(&self, http: &dyn Http, stop: &Stop) -> Result<()> {
-        route::fail(http, &self.request, &self.job, &stop.title, &stop.why, stop.file.as_ref().map(|(f, l)| (f.as_str(), *l))).await
+    pub async fn stop(&self, http: &dyn Http, stop: &Stop, log: &str) -> Result<()> {
+        route::fail(http, &self.request, &self.job, &stop.title, &stop.why, stop.file.as_ref().map(|(f, l)| (f.as_str(), *l)), self.tree().map(|_| log).filter(|l| !l.is_empty())).await
     }
 
     /// Where another repository's image is, and a sign-in for it, as GitHub gives them for a shared action: so what
@@ -400,7 +401,7 @@ pub async fn part(http: &dyn Http, f: &Folder) -> std::result::Result<Part, Stop
         Trouble::NotReadable(_) if f.own => format!("{place} cannot be read: this job's sign-in may not read its own repository. Give the job `permissions: contents: read`"),
         t => format!("{place} cannot be read: {t}"),
     });
-    let commit = &f.commit[..f.commit.len().min(7)];
+    let commit = crate::job_image::short(&f.commit);
     let (tree, top) = f.repo.folder(http, &f.commit, &f.path).await.map_err(trouble)?.ok_or_else(|| Stop::new(format!("There is no {place} in this commit ({commit}). An image is a folder with a Dockerfile in it")))?;
     let entries = f.repo.all_in(http, top).await.map_err(trouble)?;
     let Some(file) = entries.iter().find(|e| e.path == "Dockerfile" && e.kind != git::Kind::Link) else { return Err(Stop::new(format!("There is no Dockerfile in {place} ({commit})"))) };
@@ -521,7 +522,7 @@ mod tests {
         assert_eq!((serde_json::to_value(&one).unwrap()["github"]["job"]["jobId"].as_str(), serde_json::to_value(&two).unwrap()["gitlab"]["url"].as_str()), (Some("job-1"), Some("https://gitlab.example")));
         // Ended before their steps, each at its own site.
         let (gh, gl) = (site(&[("/completejob", 200, json!({}))]), site(&[("/trace", 202, json!({})), ("/jobs/5", 200, json!({}))]));
-        assert_eq!((run(github.cancel(&gh)), run(gitlab.cancel(&gl)), run(github.stop(&gh, &Stop::new("x"))), run(gitlab.stop(&gl, &Stop::machine("The computer", "x")))), (Ok(()), Ok(()), Ok(()), Ok(())));
+        assert_eq!((run(github.cancel(&gh)), run(gitlab.cancel(&gl)), run(github.stop(&gh, &Stop::new("x"), "log")), run(gitlab.stop(&gl, &Stop::machine("The computer", "x"), "log"))), (Ok(()), Ok(()), Ok(()), Ok(())));
         assert!(gh.asked.borrow()[0].1.contains("\"canceled\"") && gl.asked.borrow()[0].1.contains("job_canceled") && gl.asked.borrow().last().unwrap().1.contains("runner_system_failure"));
         // Whether it may use its queue is asked for GitHub's alone; no answer is no.
         let may = |t: &Taken, status: u16, says: &'static str| {
@@ -588,10 +589,20 @@ mod tests {
     #[test]
     fn a_job_is_ended_on_its_image_s_line() {
         let http = site(&[("/completejob", 200, json!({}))]);
-        run(taken(json!({})).stop(&http, &Stop { machine: false, xcode: None, title: "The image ios".into(), why: "no formula".into(), file: Some((".github/images/ios/Dockerfile".into(), 2)) })).unwrap();
-        let said: Value = serde_json::from_str(&http.asked.borrow()[0].1).unwrap();
-        assert_eq!((&said["conclusion"], &said["annotations"][0]), (&json!("failed"), &json!({ "level": "failure", "title": "The image ios", "message": "no formula", "path": ".github/images/ios/Dockerfile", "startLine": 2, "endLine": 2 })));
-        assert!(run(taken(json!({})).stop(&site(&[("/completejob", 500, json!("down"))]), &Stop::new("x"))).unwrap_err().contains("did not end the job: 500"));
+        let stop = Stop { machine: false, xcode: None, title: "The image ios".into(), why: "no formula".into(), file: Some((".github/images/ios/Dockerfile".into(), 2)) };
+        run(taken(json!({})).stop(&http, &stop, "brew: no such\n")).unwrap();
+        let said = |n: usize| serde_json::from_str::<Value>(&http.asked.borrow()[n].1).unwrap();
+        let mut note = json!({ "level": "failure", "title": "The image ios", "message": "no formula", "path": ".github/images/ios/Dockerfile", "startLine": 2, "endLine": 2 });
+        assert_eq!((&said(0)["conclusion"], &said(0)["annotations"][0]), (&json!("failed"), &note));
+        // A run from a computer's control plane is told what was written until then, where there is any.
+        let mut from_a_computer = taken(json!({}));
+        from_a_computer.job["variables"][crate::runner_service::TREE] = json!({ "value": "{\"parts\":1,\"layered\":false}" });
+        run(from_a_computer.stop(&http, &stop, "")).unwrap();
+        assert_eq!(said(1)["annotations"][0], note);
+        run(from_a_computer.stop(&http, &stop, "brew: no such\n")).unwrap();
+        note["log"] = json!("brew: no such\n");
+        assert_eq!(said(2)["annotations"][0], note);
+        assert!(run(taken(json!({})).stop(&site(&[("/completejob", 500, json!("down"))]), &Stop::new("x"), "")).unwrap_err().contains("did not end the job: 500"));
     }
 
     #[test]

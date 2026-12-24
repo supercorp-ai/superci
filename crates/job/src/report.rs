@@ -18,6 +18,15 @@ struct Told { image: String, line: usize, of: usize, said: String, log: String, 
 /// What is printed here goes to the machine's own log, and to the control plane at `link`.
 pub struct Report { told: Arc<(Mutex<Told>, Condvar)>, log: Mutex<Option<Keep>> }
 
+/// Adds to the end of what was written, each line with its time, as GitHub writes a log; at most so much is kept.
+pub fn goes_on(log: &mut String, text: &str) {
+    for l in text.split_inclusive('\n') {
+        if log.is_empty() || log.ends_with('\n') { log.push_str(&format!("{} ", crate::time::now().replace(' ', "T").replace('Z', ".0000000Z"))) }
+        log.push_str(l);
+    }
+    if log.len() > MOST { let from = (log.len() - MOST..).find(|n| log.is_char_boundary(*n)).unwrap_or(0); log.drain(..from); }
+}
+
 fn lock(m: &Mutex<Told>) -> std::sync::MutexGuard<'_, Told> { m.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
 
 impl Report {
@@ -54,12 +63,7 @@ impl Report {
         let _ = std::io::Write::flush(&mut std::io::stdout());
         if let Some(k) = &*self.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner) { k.say(text) }
         self.change(|t| {
-            // (Each line with its time, as GitHub writes a log.)
-            for l in text.split_inclusive('\n') {
-                if t.log.is_empty() || t.log.ends_with('\n') { t.log.push_str(&format!("{} ", crate::time::now().replace(' ', "T").replace('Z', ".0000000Z"))) }
-                t.log.push_str(l);
-            }
-            if t.log.len() > MOST { let from = (t.log.len() - MOST..).find(|n| t.log.is_char_boundary(*n)).unwrap_or(0); t.log.drain(..from); }
+            goes_on(&mut t.log, text);
             t.new = true;
         });
     }
