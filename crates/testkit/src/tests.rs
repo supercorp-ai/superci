@@ -476,6 +476,18 @@ fn ask(g: &GitHub, method: &str, url: &str, body: &[u8]) -> (u16, String) {
     (res.status, String::from_utf8_lossy(&res.body).into_owned())
 }
 
+/// An event asked for again is sent once, as it was first sent and signed anew; with its first id, where that is asked.
+#[test]
+fn github_sends_again_each_event_it_is_asked_for_once() {
+    let g = GitHub::default();
+    let first = serde_json::json!({ "action": "queued", "workflow_job": { "id": 7 } });
+    for (payload, status) in [(&first, 503), (&serde_json::json!({ "action": "completed" }), 503)] { g.delivered(payload.to_string().as_bytes(), status, "", "https://plane.example.com/webhook", 1_790_000_000_000) }
+    assert_eq!(g.to_send_again(), []);
+    let again = || ask(&g, "POST", "https://api.github.com/app/hook/deliveries/40000000001/attempts", b"").0;
+    assert_eq!((again(), g.to_send_again(), g.to_send_again()), (202, vec![g.signed(&first)], vec![]));
+    assert_eq!((again(), g.due_again()), (202, vec![("0b989ba4-242f-11e5-81e1-0009502f9001".to_string(), g.signed(&first))]));
+}
+
 #[test]
 fn github_answers_only_for_what_it_has() {
     let g = GitHub::default();

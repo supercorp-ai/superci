@@ -5659,7 +5659,8 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
     run(job_event("completed", 7, "acme/app", None));
     assert_eq!((state(7), ended(), withdrawn(), soon()), (is("orphan"), 0, 0, true));
     sweep_after(&plane, 19_999);
-    assert_eq!((state(7), ended(), withdrawn(), wakes.0.borrow().contains(&1)), (is("orphan"), 0, 0, true));
+    // (The next sweep comes within the minute, as while any machine is up.)
+    assert_eq!((state(7), ended(), withdrawn(), wakes.0.borrow().contains(&1), wakes.0.borrow().last()), (is("orphan"), 0, 0, true, Some(&60_000)));
     sweep_after(&plane, 1);
     let j = job(&store, 7);
     assert_eq!((state(7), ended(), withdrawn(), j["ended_ms"].is_u64()), (is("cancelled"), 1, 1, true), "{j}");
@@ -5677,7 +5678,7 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
     assert_eq!((state(9), j["machine_id"].as_str(), ended(), soon()), (is("orphan"), Some("i-0abc"), 1, true), "{j}");
     assert!(!store.0.borrow().contains_key("gone:9"));
     sweep_after(&plane, 20_000);
-    assert_eq!((state(9), ended()), (is("cancelled"), 2));
+    assert_eq!((state(9), ended(), state(8), wakes.0.borrow().last()), (is("cancelled"), 2, is("running"), Some(&60_000)));
     // Its runner was taken back before its machine was ended: GitHub gives nothing to a machine that is going.
     let last = |what: &dyn Fn(&(String, String, String)) -> bool| clouds.0.calls.borrow().iter().rposition(|c| what(c)).unwrap();
     assert!(last(&|c| c.0 == "DELETE" && c.1.contains("/actions/runners/")) < last(&|c| c.2.contains("Action=TerminateInstances")));
@@ -5704,7 +5705,11 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
     refuses.set(true);
     for (id, ended) in [(12, "cancelled"), (15, "done")] {
         let runners = clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count();
+        let asked = || clouds.0.calls.borrow().iter().filter(|c| c.0 == "GET" && c.1.contains("/actions/jobs/")).count();
+        let before = asked();
         run(job_event("queued", id, "acme/app", None));
+        // (Known here: GitHub need not say it.)
+        assert_eq!(asked(), before);
         let j = job(&store, id);
         assert_eq!((state(id), j["retries"].as_u64().unwrap_or_default(), j["error"].is_null(), j["machine_id"].is_null()), (is(ended), 0, true, true), "{j}");
         assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count(), runners + 1, "its own runner alone");
@@ -5716,11 +5721,114 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
     let before = launches(&clouds.0).len();
     run(job_event("queued", 10, "acme/app", None));
     assert_eq!((job(&store, 10)["state"].as_str(), job(&store, 10).get("machine_id").filter(|m| !m.is_null()), launches(&clouds.0).len()), (Some("cancelled"), None, before));
+    // A job that takes another's machine, not one kept: nobody has to look at its own any sooner. Nor at one just asked for.
+    run(job_event("queued", 16, "acme/app", None));
+    run(job_event("queued", 17, "acme/app", None));
+    wakes.0.borrow_mut().clear();
+    run(job_event("in_progress", 17, "acme/app", Some(&format!("superci-{PLANE_ID}-16"))));
+    assert_eq!((job(&store, 16)["ran"].as_u64(), soon()), (Some(17), false));
+    sweep_after(&plane, 1_000);
+    assert!(!wakes.0.borrow().contains(&90_000), "{:?}", wakes.0.borrow());
+    // Over, on a runner of this control plane's it knows no longer: its machine is ended at once, or, where GitHub does
+    // not give its runner back, left to the sweep.
+    for (id, held, now) in [(18, false, "done"), (19, true, "orphan")] {
+        run(job_event("queued", id, "acme/app", None));
+        let name = job(&store, id)["runner"].as_str().unwrap().to_string();
+        store.0.borrow_mut().remove(&format!("runner:{name}"));
+        busy.set(held);
+        let before = ended();
+        run(job_event("completed", id, "acme/app", Some(&format!("superci-{PLANE_ID}-99"))));
+        assert_eq!((state(id), ended() - before), (is(now), usize::from(!held)), "{}", job(&store, id));
+    }
+}
+
+/// Machines over with no word of their own jobs' end, and a job said to run for long: GitHub is asked, twenty jobs each
+/// five minutes, by turns, and of a machine over not past half an hour.
+#[test]
+fn ends_github_did_not_tell_are_asked_for_twenty_at_a_time_by_turns_for_half_an_hour() {
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        (r.method == "GET" && r.url.contains("/actions/jobs/")).then(|| Response::new(200, "application/json", r#"{"status":"in_progress","runner_name":null}"#.to_string()))
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let t = 1_790_000_400_000;
+    let clock = MovingClock(std::cell::Cell::new(t));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    for id in 101..=120u64 {
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": 3, "repo": "acme/app", "state": "swept", "at_ms": t - 600_000, "ended_ms": t, "installation_id": 42, "cloud": "aws", "seen_in_progress": false, "label": "superci" }).to_string());
+    }
+    // (One that took a job while its machine was kept for the next: it runs, as any other.)
+    store.0.borrow_mut().insert("job:100".into(), serde_json::json!({ "job_id": 100, "run_id": 3, "repo": "acme/app", "state": "running", "at_ms": t - 600_000, "launched_ms": t - 600_000, "started_ms": t - 600_000, "idle_since": t - 600_000, "installation_id": 42,
+        "cloud": "aws", "seen_in_progress": true, "machine_id": "i-100", "machine_type": "m8a.xlarge", "region": "us-east-1", "runner": "r-100", "label": "superci" }).to_string());
+    let seen = std::cell::Cell::new(0);
+    let asked_at = |ms: u64| {
+        clock.0.set(ms);
+        block_on(plane.alarm()).unwrap();
+        let calls = clouds.0.calls.borrow();
+        let ids: Vec<u64> = calls[seen.replace(calls.len())..].iter().filter(|c| c.0 == "GET").filter_map(|c| c.1.split("/actions/jobs/").nth(1)?.parse().ok()).collect();
+        ids
+    };
+    assert_eq!(asked_at(t), (100..=119).collect::<Vec<_>>());
+    assert_eq!(asked_at(t + 299_999), Vec::<u64>::new());
+    assert_eq!(asked_at(t + 300_000), [120]);
+    assert_eq!(asked_at(t + 1_799_999).len(), 1);
+    assert_eq!(asked_at(t + 2_400_000), [100]);
+}
+
+/// A machine kept for the next job, listed as idle by a sweep that then finds it is not: left as it now is.
+#[test]
+fn a_machine_that_is_no_longer_idle_when_the_sweep_comes_to_it_is_left_alone() {
+    let clouds = FakeClouds::default();
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let t = 1_790_000_000_000;
+    let clock = MovingClock(std::cell::Cell::new(t));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let idle = serde_json::json!({ "job_id": 7, "run_id": 3, "repo": "acme/app", "state": "orphan", "at_ms": t - 700_000, "launched_ms": t - 700_000, "idle_since": t - 60_000, "installation_id": 42, "cloud": "aws", "seen_in_progress": false,
+        "machine_id": "i-7", "machine_type": "m8a.xlarge", "region": "us-east-1", "runner": "r-7", "runner_id": 7, "label": "superci" });
+    store.0.borrow_mut().insert("job:7".into(), idle.to_string());
+    // (Listed as idle, and by the time it is read again it has ended, in another request.)
+    store.meddling(move |op, k, m| {
+        // (What the sweep reads right after its list of jobs.)
+        if op == "list" && k == "uncounted:" { m.insert("job:7".into(), serde_json::json!({ "job_id": 7, "run_id": 3, "repo": "acme/app", "state": "cancelled", "at_ms": t - 700_000, "launched_ms": t - 700_000, "ended_ms": t, "conclusion": "cancelled", "idle_since": t - 60_000, "installation_id": 42,
+            "cloud": "aws", "seen_in_progress": false, "machine_id": "i-7", "region": "us-east-1", "runner": "r-7", "label": "superci", "rev": 5 }).to_string()); }
+    });
+    block_on(plane.alarm()).unwrap();
+    assert_eq!((job(&store, 7)["state"].as_str(), clouds.calls.borrow().iter().filter(|c| c.2.contains("Action=TerminateInstances") || c.0 == "DELETE").count(), wakes.0.borrow().last()), (Some("cancelled"), 0, Some(&60_000)));
+}
+
+/// An event GitHub could not deliver is asked for once, and that is remembered for a day.
+#[test]
+fn an_event_asked_for_again_is_remembered_for_a_day() {
+    let t = 1_790_000_000_000;
+    let listed = serde_json::json!([{ "id": 3, "guid": "g-3", "event": "workflow_job", "status_code": 502, "delivered_at": superci_core::aws::amz_iso(t - 60_000), "redelivery": false }]).to_string();
+    let clouds = With(FakeClouds::default(), move |r: &Request, _: &str| match r.method.as_str() {
+        "GET" if r.url.contains("/app/hook/deliveries?") => Some(Response::new(200, "application/json", listed.clone())),
+        "POST" if r.url.ends_with("/app/hook/deliveries/3/attempts") => Some(Response::new(202, "application/json", "{}".to_string())),
+        _ => None,
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let clock = MovingClock(std::cell::Cell::new(t));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let asked = || clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/attempts")).count();
+    block_on(plane.alarm()).unwrap();
+    assert_eq!((asked(), store.3.borrow().get("redelivered:g-3")), (1, Some(&(t + 86_400_000))));
+    clock.0.set(t + 60_000);
+    block_on(plane.alarm()).unwrap();
+    assert_eq!(asked(), 1);
 }
 
 #[test]
 fn an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once_does_not() {
+    let no_token = std::cell::Cell::new(false);
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        if r.url.ends_with("/access_tokens") && no_token.replace(false) { return Some(Response::new(500, "application/json", "{}".to_string())) }
         (r.method == "GET" && r.url.contains("/actions/jobs/")).then(|| Response::new(200, "application/json", r#"{"status":"in_progress","runner_name":null}"#.to_string()))
     });
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
@@ -5734,6 +5842,14 @@ fn an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once
     // Sent again, its job begun meanwhile: no machine for it.
     store.0.borrow_mut().insert("redelivered:g-2".into(), "1".into());
     assert_eq!((tell(8, "g-2"), asked(), store.0.borrow().contains_key("job:8")), (202, 1, false));
+    // GitHub gives no token to ask with: whether it waits is not known, so its machine is started.
+    // (A control plane started anew, which has no token yet.)
+    let cache = Cache::default();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    no_token.set(true);
+    store.0.borrow_mut().insert("redelivered:g-3".into(), "1".into());
+    let told = block_on(plane.handle(job_event("queued", 9, "acme/app", None).with_header("x-github-delivery", "g-3"))).status;
+    assert_eq!((told, asked(), no_token.get(), job(&store, 9)["state"].as_str()), (202, 1, false, Some("launched")));
 }
 
 #[test]
@@ -13330,6 +13446,9 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_the_next_then_ended,
         a_cancelled_job_leaves_no_runner_at_github_that_fails_another_with_its_label,
         an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once_does_not,
+        ends_github_did_not_tell_are_asked_for_twenty_at_a_time_by_turns_for_half_an_hour,
+        a_machine_that_is_no_longer_idle_when_the_sweep_comes_to_it_is_left_alone,
+        an_event_asked_for_again_is_remembered_for_a_day,
         a_jobs_start_is_kept_what_aws_was_asked_and_what_its_machine_said_of_itself,
         a_job_waits_for_a_spot_machine_only_when_on_demand_was_refused_for_the_limit_alone_and_spot_was_asked,
         a_job_run_again_after_a_reclaim_goes_back_on_spot_when_the_on_demand_limit_cannot_take_it,
