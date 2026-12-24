@@ -16,6 +16,7 @@ import time
 import urllib.request
 import warnings
 import weakref
+import zlib
 
 # The image builder version every image here is built with (the runner's too), whatever the workspace's own is: the one
 # SuperCI's Modal client was tested with (`IMAGE_BUILDER` in modal.rs). A client refuses a newer one than it knows, and
@@ -225,6 +226,11 @@ REPLACED = 90
 REMEMBERED, REMEMBERED_KIND = 64_000_000, 16_000_000
 # The kinds a job's start and a status list, read ahead as the container starts.
 READ_AHEAD = ("_", "live", "spot", "route-live", "vendor-used", "vendor-usd", "vendor-live")
+# Then what the lists of jobs and runs read: their indexes (Modal takes some ten seconds to list a few thousand
+# records) and the newest jobs, this many, a few at a time.
+READ_NEXT, NEWEST_JOBS, NEWEST_SIDE_BY_SIDE = ("recent", "runjob"), 200, 8
+# The most a container that is done hands to the next one of what it remembers, in characters (see `Plane.leave`).
+HANDED = 8_000_000
 
 
 class Kind:
@@ -252,6 +258,8 @@ class Plane:
         self.memory, self.size = {}, 0
         self.id, self.born, self.alone, self.arriving = secrets.token_hex(8), time.time(), False, None
         self.waking, self.wakes_at, self.one_sweep = None, 0.0, asyncio.Lock()
+        # Whether anything was written yet (one marked only after that does not take what another remembered).
+        self.wrote = False
 
     def wake(self, at):
         """Has the sweep run at `at`, when that is within the minute: the schedule looks once a minute, and a job that
@@ -276,13 +284,43 @@ class Plane:
             await state.put.aio("__wake_at", int(time.time() * 1000))
 
     async def arrive(self):
-        """Says this container answers now, and learns whether the one before it said it was done (`leave`)."""
+        """Says this container answers now, and learns whether the one before it said it was done (`leave`), and what
+        that one remembered: taken only from the very one the mark names, the last to write anything."""
         try:
-            before = await state.get.aio("__web")
+            before, handed = await asyncio.gather(state.get.aio("__web"), state.get.aio("__remembered"))
             await state.put.aio("__web", self.id)
-            self.alone = before == "done"
         except Exception as e:
+            # (Asked again at the next message: unmarked, what it writes would not be known to the next one.)
+            self.arriving = None
             print(f"superci: whether another container still answers is not known ({e})")
+            return
+        before = str(before or "").split(" ")
+        if before[0] != "done" or self.wrote:
+            return
+        self.alone = True
+        if handed and before[1:] == [handed["by"]]:
+            try:
+                self.take(handed["kinds"])
+            except Exception as e:
+                self.memory, self.size = {}, 0
+                print(f"superci: what the container before remembered is read again ({e})")
+
+    def take(self, kinds):
+        """What the container before remembered, from here on remembered by this one."""
+        for name, (whole, records) in json.loads(zlib.decompress(kinds)).items():
+            k = self.kind(name)
+            k.records, k.whole = records, whole
+            self.grown(sum(100 + len(key) + len(v or "") for key, v in records.items()))
+
+    def handed(self):
+        """What it remembers, for the next container: the kinds it knows all of first, as many as `HANDED` lets."""
+        kinds, room = {}, HANDED
+        # (What Modal said is kept outside the messages, maybe after this: see `tell`.)
+        for name, k in sorted(((n, k) for n, k in self.memory.items() if n != "cloud"), key=lambda of: not of[1].whole):
+            size = sum(100 + len(key) + len(v or "") for key, v in k.records.items())
+            if size <= room:
+                kinds[name], room = (k.whole, k.records), room - size
+        return {"by": self.id, "kinds": zlib.compress(json.dumps(kinds).encode(), 1)}
 
     async def ready(self):
         if self.arriving is None:
@@ -293,16 +331,33 @@ class Plane:
         await self.ready()
         if await self.remembers():
             await asyncio.gather(*(self.whole(kind, modal_kind) for kind, modal_kind in ((k, kind_of("" if k == "_" else f"{k}:")) for k in READ_AHEAD)), return_exceptions=True)
+            await asyncio.gather(*(self.whole(k, kind_of(f"{k}:")) for k in READ_NEXT), return_exceptions=True)
+            few = asyncio.Semaphore(NEWEST_SIDE_BY_SIDE)
+
+            async def job(id):
+                async with few:
+                    await self.get(f"job:{id}")
+            newest = sorted(key for key, v in self.kind("recent").records.items() if v is not None)[-NEWEST_JOBS:]
+            await asyncio.gather(*(job(key.split(":", 2)[2]) for key in newest if key.count(":") >= 2), return_exceptions=True)
 
     async def leave(self):
         """Says this container is done: every message answered, nothing more written. Not said (one still answering,
-        or stopped before it could), the next one waits (see `REPLACED`)."""
+        or stopped before it could), the next one waits (see `REPLACED`). What it remembers is kept for the next one,
+        and the mark then names it: only a container that comes right after takes it."""
         try:
             async with asyncio.timeout(10):
                 for _ in range(SIDE_BY_SIDE):
                     await self.slots.acquire()
                 if self.arriving is not None and await state.get.aio("__web") == self.id:
-                    await state.put.aio("__web", "done")
+                    done = "done"
+                    if self.trusted():
+                        try:
+                            async with asyncio.timeout(5):
+                                await state.put.aio("__remembered", self.handed())
+                            done = f"done {self.id}"
+                        except Exception as e:
+                            print(f"superci: what the container remembered was not kept ({e})")
+                    await state.put.aio("__web", done)
         except Exception as e:
             print(f"superci: the container's end was not kept ({e})")
 
@@ -408,6 +463,7 @@ class Plane:
 
     async def write(self, key, value):
         """`key` written, its lock held."""
+        self.wrote = True
         try:
             await kind_of(key).put.aio(key, value)
         except BaseException:
@@ -430,6 +486,7 @@ class Plane:
         async with self.lock(key):
             if self.known(key) == (True, None):
                 return
+            self.wrote = True
             for d in ([kind_of(key)] + ([] if await moved() else [state])):
                 try:
                     await d.pop.aio(key)
@@ -468,6 +525,7 @@ class Plane:
             if not await moved() and (await state.get.aio(q["key"])) is not None:
                 return {"created": False}
             async with self.lock(q["key"]):
+                self.wrote = True
                 try:
                     created = bool(await kind_of(q["key"]).put.aio(q["key"], q["value"], skip_if_exists=True))
                 except BaseException:

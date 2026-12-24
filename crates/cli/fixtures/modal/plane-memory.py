@@ -1,4 +1,6 @@
 
+import json, zlib
+
 # What the web container remembers of its Dicts (see `Plane` in modal_plane.py): a record read or written, and a kind
 # listed, are asked of Modal once; never while another container could still be writing; and what it says is always what
 # the Dict holds, whatever is written meanwhile or fails.
@@ -140,10 +142,103 @@ put("live:1", "")
 run(plane.read_ahead())
 of("live:").calls.clear()
 assert listed("live:") == [["live:1", ""]] and not of("live:").calls
+# And what the lists of jobs and runs read: their indexes, and the newest jobs.
+newest, ns["NEWEST_JOBS"] = ns["NEWEST_JOBS"], 2
+for i in range(3):
+    put(f"job:2{i}", f"job {i}")
+    put(f"recent:179000000000{i}:2{i}", "")
+put("recent:odd", "")
+put("runjob:5:1:21", "")
+plane = container("done")
+run(plane.read_ahead())
+for kind in ("recent:", "runjob:", "job:"):
+    of(kind).calls.clear()
+assert len(listed("recent:")) == 4 and listed("runjob:5:") == [["runjob:5:1:21", ""]] and [get("job:21"), get("job:22")] == ["job 1", "job 2"]
+assert not of("recent:").calls and not of("runjob:").calls and not of("job:").calls
+assert get("job:20") == "job 0" and calls(of("job:"), "get") == ["job:20"]
+ns["NEWEST_JOBS"] = newest
 
-# Done, it says so, unless another has started since.
+# Done, it says so and by its name, and the next one remembers what it did: no record asked for, no kind listed again.
+put("cloud:says", "[]")
+first = plane
+run(plane.leave())
+assert state.d["__web"] == f"done {first.id}" and state.d["__remembered"]["by"] == first.id
+after_leave = lambda: container(state.d["__web"])
+plane = after_leave()
+for kind in ("recent:", "runjob:", "job:", "live:", "cloud:"):
+    of(kind).calls.clear()
+assert plane.alone and len(listed("recent:")) == 4 and get("job:20") == "job 0" and get("job:21") == "job 1" and listed("live:") == [["live:1", ""]]
+assert not of("recent:").calls and not of("job:").calls and not of("live:").calls
+assert plane.size == sum(100 + len(k) + len(v or "") for kind in plane.memory.values() for k, v in kind.records.items())
+# (What Modal said may be kept after it is done: asked of its Dict.)
+assert get("cloud:says") == "[]" and calls(of("cloud:"), "get") == ["cloud:says"]
+# What is written is known to the next one as it is now.
+put("job:20", "again")
+run(plane.answer({"op": "delete", "key": "job:21"}))
+run(plane.leave())
+plane = after_leave()
+of("job:").calls.clear()
+assert get("job:20") == "again" and get("job:21") is None and not of("job:").calls
+
+# Not taken when it is not the last one's: one of an earlier version between them (its mark names nobody), one that was
+# stopped before it said it was done, one that could not keep what it remembered, and one that cannot be read.
+run(plane.leave())
+of("job:").d["job:20"] = "written by another"
+for before in ("done", "done another", "another", None):
+    plane = container(before)
+    assert get("job:20") == "written by another" and plane.alone == str(before).startswith("done"), before
+of("job:").d["job:20"] = "again"
+plane = container("done")
+assert get("job:20") == "again"
+keep = state.put
+async def not_kept(k, v, **kw):
+    if k == "__remembered":
+        raise RuntimeError("too large")
+    return await keep.aio(k, v, **kw)
+state.put = Aio(not_kept)
+run(plane.leave())
+state.put = keep
+assert state.d["__web"] == "done"
+state.d["__remembered"] = {"by": "x", "kinds": b"not what was kept"}
+plane = container("done x")
+of("job:").calls.clear()
+assert plane.alone and get("job:20") == "again" and calls(of("job:"), "get") == ["job:20"]
+
+# As much of it as is let, the kinds known whole first; none before it may trust what it read.
+most, ns["HANDED"] = ns["HANDED"], 250
+plane = container("done")
+get("job:20")
+listed("live:")
+assert list(json.loads(zlib.decompress(plane.handed()["kinds"]))) == ["live", "job"], plane.memory
+ns["HANDED"] = 150
+assert list(json.loads(zlib.decompress(plane.handed()["kinds"]))) == ["live"]
+ns["HANDED"] = most
+plane = container("another")
 run(plane.leave())
 assert state.d["__web"] == "done"
+
+# Whether another still answers could not be asked: asked at the next message, and what the one before remembered is
+# taken then, unless something was written meanwhile.
+async def fails(*_, **__):
+    raise RuntimeError("Modal does not answer")
+for writes in (False, True):
+    plane = container("done")
+    get("job:20")
+    run(plane.leave())
+    keep, state.put = state.put, Aio(fails)
+    p = plane = ns["plane"] = ns["Plane"]()
+    run(p.ready())
+    assert not p.alone and p.arriving is None
+    if writes:
+        put("job:30", "x")
+    state.put = keep
+    run(p.ready())
+    assert p.alone != writes and state.d["__web"] == p.id and bool(p.memory) != writes
+
+# Done, it says so, unless another has started since.
+plane = container("done")
+run(plane.leave())
+assert state.d["__web"] == f"done {plane.id}"
 plane = container("done")
 state.d["__web"] = "another"
 run(plane.leave())

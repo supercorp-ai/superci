@@ -3124,19 +3124,24 @@ impl<'a> ControlPlane<'a> {
         let now = self.clock.now_ms();
         let waiting = ask && self.store.get("runnum-wait").await.ok().flatten().and_then(|t| t.parse::<u64>().ok()).is_some_and(|until| now < until);
         let asked: Vec<&((String, u64), Job)> = if waiting || !ask { vec![] } else { runs.iter().filter(|(r, _)| !known.contains_key(r)).take(RUN_NUMBERS_ASKED).collect() };
-        for (run, job) in asked {
+        // (The first alone: its App's token is then there for the others, asked side by side.)
+        let (first, others) = asked.split_at(asked.len().min(1));
+        for some in [first, others] {
+            let got = futures::future::join_all(some.iter().map(async |(run, job)| {
+                // (A job whose App is gone from here: none, as for a run GitHub no longer has.)
+                let Some(app) = self.app_of(job) else { return Ok(None) };
+                let token = self.installation_token(app, job.installation_id).await?;
+                match github::run_number(self.http, &app.api(), &token, &run.0, run.1).await {
+                    Ok(n) => { let _ = self.store.put_until(&key(run), n.to_string(), job.at_ms + JOB_KEPT_MS).await; Ok(Some((run.clone(), n))) }
+                    Err(e) if e.contains(": 404 ") => Ok(None),
+                    Err(e) => Err::<_, String>(e),
+                }
+            })).await;
             // (A run GitHub no longer has: none, the others asked for. GitHub not answering, or its App's token not
             // given: the rest wait, a minute, see `RUN_NUMBERS_WAIT_MS`.)
-            // (A job whose App is gone from here: none, as for a run GitHub no longer has.)
-            let Some(app) = self.app_of(job) else { continue };
-            let got = match self.installation_token(app, job.installation_id).await { Ok(token) => github::run_number(self.http, &app.api(), &token, &run.0, run.1).await, Err(e) => Err(e) };
-            let n = match got {
-                Ok(n) => n,
-                Err(e) if e.contains(": 404 ") => continue,
-                Err(_) => { let _ = self.store.put("runnum-wait", (now + RUN_NUMBERS_WAIT_MS).to_string()).await; break }
-            };
-            let _ = self.store.put_until(&key(run), n.to_string(), job.at_ms + JOB_KEPT_MS).await;
-            known.insert(run.clone(), n);
+            let refused = got.iter().any(|n| n.is_err());
+            known.extend(got.into_iter().flatten().flatten());
+            if refused { let _ = self.store.put("runnum-wait", (now + RUN_NUMBERS_WAIT_MS).to_string()).await; break }
         }
         jobs.iter_mut().for_each(|j| if let Some(n) = run_of(j).and_then(|r| known.get(&r).copied()) { j["run_number"] = n.into() });
     }
