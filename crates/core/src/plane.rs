@@ -7331,7 +7331,9 @@ impl<'a> ControlPlane<'a> {
         // (Its id is new, and the job is this request's alone: taken in the run's record, written over what was read.)
         self.store.put(&job_key(&job), crate::io::json(&job)).await?;
         self.index_claim(&job_key(&job), &job).await?;
-        self.start_soon(plane_url, &mut job).await
+        // (Written a moment ago as it is: not again before it starts, as `start_soon` would.)
+        if self.timer.later(&format!("start {}", job_key(&job))) { return Ok(()) }
+        self.start(plane_url, &mut job).await
     }
 
     /// `POST /runs/<id>/cancel`: a run from a computer stopped, as GitHub cancels a run: its jobs not started yet end
