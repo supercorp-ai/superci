@@ -13968,7 +13968,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_with_no_action_before_its_build_keeps_the_default_branchs_artifacts_by_what_its_runner_said_first,
         what_a_missing_xcode_holds_up_is_kept_said_and_run_again_when_asked,
         a_job_stopped_for_an_xcode_is_run_again_from_its_own_mac_or_says_why_not,
-        a_job_waits_while_modal_fetches_the_image_it_starts_from
+        a_job_waits_while_modal_fetches_the_image_it_starts_from,
+        a_run_from_a_computers_job_in_an_image_of_its_own_is_taken_from_the_control_plane
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_limit_on_jobs_at_once_holds_for_jobs_that_start_in_the_same_moment", "a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",

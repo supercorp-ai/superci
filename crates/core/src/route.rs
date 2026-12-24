@@ -335,7 +335,8 @@ mod tests {
     #[test]
     fn a_runner_configuration_gives_its_broker_client_and_key() {
         let jit = crate::runner_service::jit_config("https://plane.example/r/t", "route-1");
-        // (The runner service's configuration has no broker: one is added as GitHub's has.)
+        // (The runner service's own is its broker too; GitHub's has another.)
+        assert_eq!(decode(&jit).unwrap().broker, "https://plane.example/r/t/");
         let all = b64_json(&jit).unwrap();
         let mut runner = b64_json(all[".runner"].as_str().unwrap()).unwrap();
         runner["ServerUrlV2"] = json!("https://broker.actions.githubusercontent.com/");
@@ -346,7 +347,6 @@ mod tests {
         assert_eq!(d.authorization_url, "https://plane.example/r/t/_apis/v1/auth/");
         let jwt = assertion(&d, 1_000);
         assert_eq!(jwt.split('.').count(), 3);
-        assert!(decode(&jit).unwrap_err().contains("ServerUrlV2"));
         // Its files as the runner keeps them; a name that leads elsewhere is none of a runner's.
         assert_eq!(files(&jit).unwrap().iter().map(|(n, b)| (n.as_str(), b.is_empty())).collect::<Vec<_>>(), [(".credentials", false), (".credentials_rsaparams", false), (".runner", false)]);
         let named = |name: &str, v: Value| files(&crate::crypto::b64(json!({ name: v }).to_string().as_bytes()));
@@ -365,6 +365,7 @@ mod tests {
             decode(&crate::crypto::b64(all.to_string().as_bytes()))
         };
         assert!(with(&|a, _, _, _| { a.as_object_mut().unwrap().remove(".credentials"); }).unwrap_err().contains("no .credentials"));
+        assert!(with(&|_, r, _, _| { r.as_object_mut().unwrap().remove("ServerUrlV2"); }).unwrap_err().contains("ServerUrlV2"));
         assert!(with(&|_, _, _, p| { p.as_object_mut().unwrap().remove("d"); }).unwrap_err().contains("a part is missing"));
         assert!(with(&|_, _, _, p| p["d"] = json!("!")).unwrap_err().contains("runner key:"));
         assert!(with(&|_, _, _, p| p["p"] = json!("AQ==")).unwrap_err().contains("runner key:"));
