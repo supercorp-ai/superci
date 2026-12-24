@@ -5234,11 +5234,13 @@ impl<'a> ControlPlane<'a> {
             match live.iter_mut().find(|(k, _)| k == key) { Some((_, kept)) => *kept = j.clone(), None => live.push((key.to_string(), j.clone())) }
         }
         let id = key.trim_start_matches("job:");
-        if needs_care(j, now) { self.store.put(&format!("live:{id}"), String::new()).await? }
-        else { self.store.put_until(&format!("live:{id}"), String::new(), now + LIVE_AFTER_MS).await? }
+        let mut records = vec![(format!("live:{id}"), String::new(), (!needs_care(j, now)).then_some(now + LIVE_AFTER_MS))];
         if new {
-            self.store.put_until(&format!("recent:{:013}:{id}", j.at_ms), String::new(), j.at_ms + JOB_KEPT_MS).await?;
-            if j.run_id > 0 { self.store.put_until(&run_index(j, id), String::new(), j.at_ms + JOB_KEPT_MS).await? }
+            records.push((format!("recent:{:013}:{id}", j.at_ms), String::new(), Some(j.at_ms + JOB_KEPT_MS)));
+            if j.run_id > 0 { records.push((run_index(j, id), String::new(), Some(j.at_ms + JOB_KEPT_MS))) }
+        }
+        self.store.put_many(records).await?;
+        if new {
             // (Not put in it, the record goes: the next read makes it again from the index, this job among them.)
             if self.note_newest(j.at_ms, id).await.is_err() { self.store.delete(NEWEST).await? }
             // A repository's newest job of GitHub's, for the look for jobs GitHub never told of (two weeks of them).
