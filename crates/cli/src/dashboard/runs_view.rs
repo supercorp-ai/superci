@@ -317,6 +317,16 @@ mod tests {
     /// The text between `from` and the next `to` after it.
     fn between<'a>(s: &'a str, from: &str, to: &str) -> &'a str { let a = s.find(from).map(|a| a + from.len()).unwrap_or_else(|| panic!("no {from} in {s}")); &s[a..a + s[a..].find(to).unwrap_or(s.len() - a)] }
 
+    /// An Xcode a job lacks is a link to where it is got; an address with none in it stays words.
+    #[test]
+    fn the_way_to_get_an_xcode_is_a_link() {
+        let page = superci_core::xcodes::page("26.3");
+        let said = format!("Mac studio has no Xcode 26.3 ({page}): it waits");
+        assert_eq!(linked(&said), format!(r#"Mac studio has no Xcode 26.3. <a href="{page}" target="_blank" rel="noopener">Get Xcode 26.3</a>: it waits"#));
+        let odd = format!("See {} first", superci_core::xcodes::page(""));
+        assert_eq!((linked(&odd), brief(&said), brief("It waits")), (odd.clone(), "Mac studio has no Xcode 26.3: it waits".into(), "It waits".into()));
+    }
+
     #[test]
     fn a_state_is_its_own_icon_and_word() {
         for (kind, class, said) in [("good", "good", "Passed"), ("bad", "bad", "Failed"), ("accent", "run", "Running"), ("open", "wait", "Waiting"), ("", "none", "Ended")] {

@@ -27,7 +27,7 @@ pub fn lines(images: &[Value], now: u64) -> Vec<String> {
         let [name, repo, places] = of(i);
         let making = i["at"].as_array().into_iter().flatten().find(|a| a["making"].is_object());
         let state = match making { Some(m) => format!("being made on {}{}", whereabouts(m), line(&m["making"], ", ")), None => match i["used_ms"].as_u64() { Some(ms) => format!("used {}", crate::commands::ago(now, ms)), None => String::new() } };
-        format!("{name:<a$}  {repo:<b$}  {places:<c$}  {:>8}  {state}", size(i["bytes"].as_u64().unwrap_or(0))).trim_end().to_string()
+        format!("{name:<a$}  {repo:<b$}  {places:<c$}  {:>8}  {state}", i["bytes"].as_u64().filter(|b| *b > 0).map(size).unwrap_or_default()).trim_end().to_string()
     }).collect()
 }
 
@@ -45,7 +45,7 @@ pub fn commit(at: &Value) -> Option<String> {
 /// One image, whole: a line for each place it is kept.
 pub fn whole(i: &Value, now: u64) -> Vec<String> {
     let mut said = vec![format!("{}{}", i["name"].as_str().unwrap_or_default(), match whose(i) { w if w.is_empty() => w, w => format!("  ({w})") })];
-    for a in i["at"].as_array().into_iter().flatten() {
+    i["at"].as_array().into_iter().flatten().for_each(|a| {
         let mut facts = vec![];
         if let Some(m) = a["making"].as_object() { facts.push(format!("being made now{}: {}", line(&a["making"], ", "), m["said"].as_str().unwrap_or_default()).trim_end_matches(": ").to_string()) }
         if let Some(n) = a["versions"].as_u64().filter(|n| *n > 0) {
@@ -57,7 +57,7 @@ pub fn whole(i: &Value, now: u64) -> Vec<String> {
             if let Some(ms) = a["used_ms"].as_u64() { facts.push(format!("used {}", crate::commands::ago(now, ms))) }
         }
         said.push(format!("  {}: {}", whereabouts(a), facts.join(", ")));
-    }
+    });
     let all: Vec<String> = installed(i).iter().map(|(n, v, kind)| format!("{n} {v} ({kind})")).collect();
     if !all.is_empty() { said.push(format!("  Installed by its file: {}", all.join(", "))) }
     let other = differs(i);
@@ -79,10 +79,10 @@ pub fn installed(i: &Value) -> Vec<(String, String, String)> {
 pub fn differs(i: &Value) -> Vec<(String, String)> {
     i["differs"].as_array().into_iter().flatten().map(|d| {
         let mut by: Vec<(&str, Vec<String>)> = vec![];
-        for a in d["at"].as_array().into_iter().flatten() {
+        d["at"].as_array().into_iter().flatten().for_each(|a| {
             let v = a["version"].as_str().unwrap_or_default();
             match by.iter_mut().find(|(x, _)| *x == v) { Some((_, at)) => at.push(whereabouts(a)), None => by.push((v, vec![whereabouts(a)])) }
-        }
+        });
         let name = d["name"].as_str().unwrap_or_default();
         (name.split_once(' ').map_or(name, |n| n.1).to_string(), by.iter().map(|(v, at)| format!("{v} on {}", at.join(" and "))).collect::<Vec<_>>().join(", "))
     }).collect()
@@ -102,11 +102,10 @@ pub fn file(name: &str, xcodes: &[String]) -> Option<String> {
 
 /// `superci-host` on this computer, where its installers put it.
 fn program() -> Option<PathBuf> {
-    let name = if cfg!(windows) { "superci-host.exe" } else { "superci-host" };
-    let home = std::env::home_dir()?;
-    let known = [home.join(".superci").join("bin").join(name), home.join(".local").join("bin").join(name)];
-    let on_path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).map(|d| d.join(name)).collect::<Vec<_>>()).unwrap_or_default();
-    std::env::var_os("SUPERCI_HOST").map(PathBuf::from).into_iter().chain(known).chain(on_path).find(|p| p.is_file())
+    const NAME: &str = if cfg!(windows) { "superci-host.exe" } else { "superci-host" };
+    let known = std::env::home_dir().into_iter().flat_map(|h| [h.join(".superci").join("bin"), h.join(".local").join("bin")]);
+    let on_path = std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>());
+    std::env::var_os("SUPERCI_HOST").map(PathBuf::from).into_iter().chain(known.chain(on_path).map(|d| d.join(NAME))).find(|p| p.is_file())
 }
 
 /// Builds an image of a folder here, or opens a shell in it: as `superci-host` does it, its output as it comes. `plane`:
@@ -116,11 +115,11 @@ pub fn by_hand(what: &str, name: &str, plane: Option<&str>) -> Result<(), String
     let program = program().ok_or_else(|| format!("An image is built by superci-host, SuperCI's program for your own computer, which is not on this one: {get}, then run this again."))?;
     let quiet = |args: &[&str]| std::process::Command::new(&program).args(args).stdin(std::process::Stdio::null()).output().map_err(|e| format!("{}: {e}", program.display()));
     if !String::from_utf8_lossy(&quiet(&["help"])?.stdout).contains("images build") { return Err(format!("The superci-host on this computer is from before images: {get}, then run this again.")) }
-    let of = plane.map(|p| format!("--plane={p}"));
-    let joined = match &of { Some(p) => quiet(&["images", "list", p])?.status.success(), None => false };
-    let status = std::process::Command::new(&program).args(["images", what, name]).args(of.filter(|_| joined)).status().map_err(|e| format!("{}: {e}", program.display()))?;
+    // (Where this computer has not joined it, the image is made for no CI.)
+    let of = plane.map(|p| format!("--plane={p}")).filter(|p| quiet(&["images", "list", p]).is_ok_and(|o| o.status.success()));
+    let done = std::process::Command::new(&program).args(["images", what, name]).args(of).status().is_ok_and(|s| s.success());
     // (It said why itself.)
-    if status.success() { Ok(()) } else { Err(format!("{name} is not built.")) }
+    if done { Ok(()) } else { Err(format!("{name} is not built.")) }
 }
 
 /// Those a word names, or why none.
@@ -187,11 +186,17 @@ mod tests {
         assert_eq!(one[4..], ["  Installed by its file: jq 1.8.1-2 (apt), eslint 10.2.0 (npm)", "  Not the same everywhere: eslint is 10.1.0 on Modal, 10.2.0 on Mac studio and AWS us-east-1",
             "  Name a version in the file, or have it made again everywhere: `superci images update api`"]);
         assert!(whole(&all[1], 1_060_000)[1].ends_with("being made now, line 2 of 3: RUN brew install swiftlint"));
+        assert_eq!((forgotten(&all[0], 3), commit(&json!({}))), (json!({ "ok": true, "name": "api", "repo": "acme/app", "versions": 3 }), None));
+        // (One that is made and was never used, or whose clouds say neither.)
+        let bare = json!({ "name": "web", "at": [{ "place": "modal", "whereabouts": "", "versions": 1, "has": { "installed": { "odd": "1", "npm eslint": 2 } } }] });
+        assert_eq!((lines(&[bare.clone()], 1), whole(&bare, 1), installed(&bare)), (vec!["web    Modal".to_string()], vec!["web".to_string(), "  Modal: ".into()], vec![]));
         // (Before its first line: no number, and what it is made on where that is being fetched.)
         let begun = json!({ "name": "ios", "repo": "acme/app", "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "making": { "line": 0, "of": 0, "said": "" } }] });
         assert!(whole(&begun, 1_060_000)[1].ends_with("being made now") && lines(&[begun], 1_060_000)[0].ends_with("being made on Mac studio"));
         let said = |i: serde_json::Value| crate::commands::image_said(&json!({ "running": true, "image": i })).unwrap();
         assert_eq!(said(json!({ "image": "macos-26", "line": 0, "of": 0, "said": "Downloading macOS from Apple: 16% of 19 GB." })), "Its image macos-26 is being made. Downloading macOS from Apple: 16% of 19 GB.");
+        // (Made, or its job over: nothing to say.)
+        for (running, over) in [(true, true), (false, false)] { assert_eq!(crate::commands::image_said(&json!({ "running": running, "image": { "image": "ios", "over": over } })), None) }
         assert_eq!((said(json!({ "image": "ios", "line": 2, "of": 3, "said": "RUN make" })), said(json!({ "image": "ios" }))), ("Its image ios is being made: line 2 of 3, RUN make".into(), "Its image ios is being made".into()));
     }
 
@@ -203,6 +208,9 @@ mod tests {
         all.push(json!({ "name": "api", "repo": "acme/other", "at": [] }));
         assert_eq!(found(&all, "api").unwrap_err(), "Several repositories have an image api. Say whose: acme/app:api, acme/other:api.");
         assert_eq!(found(&all, "acme/other:api").unwrap()["repo"], "acme/other");
+        // (A shared one's name has a version after its @, which may have a colon of its own.)
+        all.push(json!({ "name": "acme/images/ios@v2:beta", "repo": "", "at": [] }));
+        assert!(found(&all, "acme/images/ios@v2:beta").is_ok() && file("ios", &[]).is_none());
         let line = |name: &str, has: &[&str]| file(name, &has.iter().map(|x| x.to_string()).collect::<Vec<_>>()).and_then(|t| t.lines().find(|l| l.starts_with("COPY --from=mac")).and_then(|l| l.split_whitespace().nth(2)).map(str::to_string));
         assert!(file("ubuntu-26.04", &[]).is_none() && file("macos-27-base", &[]).is_some());
         assert_eq!((line("xcode-27.3", &[]).as_deref(), line("xcode-27", &["27.2", "27.4"]).as_deref(), line("xcode-27", &[]).as_deref()), (Some("Xcode_27.3.app"), Some("Xcode_27.4.app"), Some("Xcode_27.x.app")));
@@ -213,6 +221,9 @@ mod tests {
         let macs = json!([{ "name": "studio", "xcodes": ["27.3", "26.6"] }, { "name": "mini", "xcodes": ["27.3"] }]);
         let got = json!({ "macs": macs, "wanted": [{ "version": "26.6", "page": "p6", "have": [macs[0]], "lack": [macs[1]], "stopped": [{}], "waiting": [], "went_week": 0 }, { "version": "26.3", "page": "p3", "have": [], "lack": macs, "stopped": [], "waiting": [{}, {}], "went_week": 1 }] });
         assert_eq!(super::xcodes(&got), ["26.6         missing on mini, on studio: 1 job stopped. `superci xcodes retry 26.6` runs the stopped ones again", "26.3         missing on studio, mini: 2 jobs waiting, 1 job ran elsewhere this week. Get it: p3", "27.3         on studio, mini"]);
+        // (On every Mac now: what it stopped can run again, and what only waited goes by itself.)
+        let there = json!({ "macs": macs, "wanted": [{ "version": "27.3", "page": "p", "have": macs, "lack": [], "stopped": [{}], "waiting": [], "went_week": 0 }, { "version": "26.6", "page": "p", "have": [macs[0]], "lack": [], "stopped": [], "waiting": [], "went_week": 0 }] });
+        assert_eq!(super::xcodes(&there), ["27.3         on studio, mini: 1 job stopped. `superci xcodes retry 27.3` runs the stopped ones again", "26.6         on studio"]);
         assert_eq!(super::xcodes(&json!({ "macs": [{ "name": "mini", "xcodes": [] }] })), ["No Xcode on mini. Jobs that need none run there."]);
         assert!(super::xcodes(&json!({}))[0].starts_with("No Mac here makes images"));
     }

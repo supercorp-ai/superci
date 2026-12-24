@@ -101,6 +101,8 @@ fn tar_of(root: &Path, files: &[Vec<u8>], compress: bool) -> Result<Vec<u8>> {
 /// What this computer last kept as a base for a repository's runs on a control plane: its name and each file's hash.
 /// Each run's changes are kept as a layer on what came before: at most this many layers, then all of it again.
 const MOST_LAYERS: usize = 8;
+/// How often it is said how far what a job's image is made on has come, in seconds (sooner in tests).
+const AGAIN_S: u64 = if cfg!(debug_assertions) { 3 } else { 30 };
 
 /// How long a run is followed with no answer from its control plane before giving up (it goes on there).
 fn lost_s() -> u64 {
@@ -540,7 +542,7 @@ fn follow(plane: &str, key: &str, run: &str, how: Follow, began: std::time::Inst
             if let Some(made) = crate::commands::image_said(&json!({ "running": !ended, "image": j["image"] })) {
                 let line = format!("{} {}", j["image"]["image"], j["image"]["line"]);
                 let (at, when) = &mut images[i];
-                if *at != line || (j["image"]["line"].as_u64().unwrap_or(0) == 0 && when.is_none_or(|w| w.elapsed().as_secs() >= 30)) { say(&format!("{mark}{made}")); (*at, *when) = (line, Some(std::time::Instant::now())) }
+                if *at != line || (j["image"]["line"].as_u64().unwrap_or(0) == 0 && when.is_none_or(|w| w.elapsed().as_secs() >= AGAIN_S)) { say(&format!("{mark}{made}")); (*at, *when) = (line, Some(std::time::Instant::now())) }
             }
             // Its lines as GitHub shows them (a group's heading is a line, its end is nothing), each step's whole: what
             // the runner sent as it went while nothing is missing, then the rest from the step's own log once it ends

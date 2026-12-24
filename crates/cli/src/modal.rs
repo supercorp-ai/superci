@@ -488,7 +488,7 @@ fn modal_run(session: &Session, command: &str, script: &str, files: &[(&str, &[u
     if !files.is_empty() {
         receive.push_str("base64 -d > /tmp/files && ");
         let mut at = 1;
-        for (name, bytes) in files { receive.push_str(&format!("tail -c +{at} /tmp/files | head -c {} > /tmp/{name} && ", bytes.len())); at += bytes.len() }
+        files.iter().for_each(|(name, bytes)| { receive.push_str(&format!("tail -c +{at} /tmp/files | head -c {} > /tmp/{name} && ", bytes.len())); at += bytes.len() });
     }
     let sandbox: pb::SandboxCreateResponse = c.unary("SandboxCreate", pb::SandboxCreateRequest { app_id: app.app_id, definition: Some(pb::Sandbox {
         entrypoint_args: vec!["sh".into(), "-c".into(), format!("IFS= read -r script && printf %s \"$script\" | base64 -d > /tmp/app.py && {receive}cd /tmp && {command}")],

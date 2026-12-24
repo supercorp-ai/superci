@@ -6450,8 +6450,7 @@ jobs:
     /// The regions AWS's machines have the runner image in, of those the account this CI runs in may use, each with
     /// whether it is the account's own copy: as the last look at the account said. None where it was not looked at.
     fn aws_image_regions(&self, v: &PlaneView) -> Vec<(String, bool)> {
-        if !v.aws { return vec![] }
-        let Some(account) = aws_account(v) else { return vec![] };
+        let account = aws_account(v).filter(|_| v.aws).unwrap_or_default();
         let Some((_, look)) = self.aws_looks.get(&account) else { return vec![] };
         // (An older copy is known as one: SuperCI looked for the newer build of it.)
         let copies: Vec<&str> = self.aws_behind.get(&account).into_iter().flatten().map(|b| b.0.as_str()).collect();
@@ -11760,6 +11759,21 @@ mod tests {
         preview("image-ours", &ours);
         assert!(ours.contains("COPY --from=mac Xcode_27.3.app") && !ours.contains("/images/forget"));
         assert!(show("gone", "acme/app", &all, &[]).contains("Nothing of it is kept now"));
+        let shared = show("acme/images/ios@v2", "", &all, &[]);
+        assert!(shared.contains("Shared by another repository") && shared.contains("/images/forget") && !shared.contains("superci images build"), "{shared}");
+        // Each Mac has it now: what was stopped for it runs again when asked. And a newer one that one Mac has not.
+        let there = show("", "", &Ok(serde_json::json!({ "images": [{ "name": "api", "repo": "acme/app", "at": [{ "place": "modal", "whereabouts": "", "versions": 1 }] }], "macs": macs,
+            "wanted": [{ "version": "26.3", "page": "p", "have": [macs[0]], "lack": [], "stopped": [{}], "waiting": [] }, { "version": "26.1", "page": "p", "have": [macs[0]], "lack": [], "stopped": [], "waiting": [] }],
+            "behind": [{ "version": "26.6", "name": "Mac mini", "on": ["Mac studio"], "stays": "26.3" }, { "version": "27.3", "name": "old", "on": [], "stays": null }] })), &[]);
+        assert!(there.contains("On Mac studio · 1 job stopped") && there.contains("Run it again") && !there.contains("Get it") && there.contains("<small>On Mac studio</small>"), "{there}");
+        assert!(there.contains("On Mac studio · not on Mac mini, so jobs that name no number stay on 26.3") && there.contains("On Mac studio, Mac mini · not on old<"), "{there}");
+        let api = show("api", "acme/app", &Ok(serde_json::json!({ "images": [{ "name": "api", "repo": "acme/app", "at": [{ "place": "modal", "whereabouts": "", "versions": 1 }] }] })), &[]);
+        assert!(api.contains("<strong>Modal</strong><small></small>"), "{api}");
+        // On a CI of GitLab's, its folder and its tag.
+        let gitlab = PlaneView { github: false, gitlab: true, ..view.clone() };
+        *lock(&images_view::SHOWN) = Default::default();
+        let none = images_view::page(&gitlab, &got(serde_json::json!([])), &[]);
+        assert!(none.contains(".gitlab/images/ios/Dockerfile") && none.contains("tags: [superci/os=macos/image=ios]"), "{none}");
         assert!(show("", "", &Err("HTTP 404".into()), &[]).contains("Update your control plane first") && show("", "", &Err("it did not answer".into()), &[]).contains("it did not answer"));
         show("", "", &all, &[]);
     }

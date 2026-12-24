@@ -415,6 +415,10 @@ mod tests {
         let setup = "\u{1b}[31mCould not find Xcode version that satisfied version spec: '^26.4.1'\u{1b}[0m";
         assert_eq!(of("superci/image=ios", setup).as_deref(), Some("ios has no Xcode 26.4.1. An image of your own gets it from the Mac: COPY --from=mac Xcode_26.4.1.app /Applications/Xcode_26.4.1.app"));
         assert_eq!(of("superci/image=xcode-26.3", "Could not find Xcode version that satisfied version spec: '16.4'").as_deref().map(|h| h.starts_with("xcode-26.3 has no Xcode 16.4. An image of your own")), Some(true));
+        // (One of a macOS SuperCI has no image of: by an image of one's own, whatever the job named.)
+        let old = "cd: /Applications/Xcode_9.4.app: No such file or directory";
+        for (label, who) in [("superci/os=macos", "This job's machine"), ("superci/image=macos-27", "macos-27"), ("superci/image=macos-27-base", "macos-27-base")] { assert!(of(label, old).is_some_and(|h| h.starts_with(&format!("{who} has no Xcode 9.4. An image of your own"))), "{label}: {:?}", of(label, old)) }
+        for odd in ["No such file or directory", "missing DEVELOPER_DIR path: /Applications/Xcode-1.2.3.4.5.6.7.8.9.10.11.app"] { assert_eq!(of("superci/os=macos", odd), None, "{odd}") }
         // Another failure, one that names no version, and a job that passed: nothing to say.
         for (c, log) in [("failure", "error: build failed\n/Applications/Xcode_26.3.app is used"), ("failure", "cd: /Applications/Xcode.app: No such file or directory"), ("success", select)] { assert_eq!(super::hint(&json!({ "conclusion": c, "label": "superci/os=macos" }), log), None, "{log}") }
     }
@@ -429,6 +433,9 @@ mod tests {
         assert_eq!((&going["steps"][0]["name"], &going["steps"][0]["state"], &going["steps"][0]["ms"], going["steps"][0]["lines"].as_array().unwrap().len()), (&json!("Image api, line 1 of 2"), &json!("running"), &json!(null), 2));
         assert_eq!(["success", "failure"].map(|c| shown(true, false, c)["steps"][0]["state"].clone()), ["success", "failure"]);
         assert_eq!((shown(true, true, "")["steps"][0]["state"].clone(), shown(true, false, "failure")["steps"][0]["ms"].clone()), (json!("success"), json!(7000)));
+        // (Before its first line, what is being fetched for it; and the end of one that never began.)
+        let begun = |said: &str, going: bool| super::view(&json!({ "conclusion": "failure" }), &json!({ "log": log, "image": { "image": "macos-26", "line": 0, "of": 0, "said": said } }), going)["steps"][0]["name"].clone();
+        assert_eq!((begun("Downloading macOS: 16%", true), begun("", true), begun("Downloading macOS: 16%", false)), (json!("Image macos-26: Downloading macOS: 16%"), json!("Image macos-26"), json!("Image macos-26")));
         let with = super::view(&json!({}), &json!({ "log": log, "image": { "image": "api" }, "steps": [{ "name": "Set up job", "status": "in_progress" }] }), true);
         assert_eq!(with["steps"].as_array().unwrap().iter().map(|s| s["name"].clone()).collect::<Vec<_>>(), ["Image api", "Set up job"]);
     }

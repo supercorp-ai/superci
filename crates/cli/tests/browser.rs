@@ -11667,7 +11667,7 @@ mod runs_in_browser {
         let runner = loop { if let Some(r) = Runner::of_run(&served, &run) { break r } std::thread::sleep(std::time::Duration::from_millis(50)) };
         runner.take();
         let id = served.store.under("job:").into_iter().next().unwrap().1["job_id"].as_u64().unwrap();
-        for (line, said) in [(2, "COPY setup.sh /tmp/"), (3, "RUN /tmp/setup.sh")] {
+        for (line, said) in [(0, "Downloading macOS: 16%"), (0, "Downloading macOS: 40%"), (2, "COPY setup.sh /tmp/"), (3, "RUN /tmp/setup.sh")] {
             served.store.0.lock().unwrap().insert(format!("imagesaid:job:{id}"), serde_json::json!({ "image": "api", "line": line, "of": 3, "said": said, "log": "setup: no space left", "over": false }).to_string());
             std::thread::sleep(std::time::Duration::from_millis(3500));
         }
@@ -11675,6 +11675,7 @@ mod runs_in_browser {
         let out = cli.wait_with_output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
         let once = |s: &str| assert_eq!(said.matches(s).count(), 1, "{s} once:\n{said}");
+        for far in ["16%", "40%"] { assert!(said.contains(&format!("Its image api is being made. Downloading macOS: {far}")), "{said}") }
         once("Its image api is being made: line 2 of 3, COPY setup.sh /tmp/");
         once("Its image api is being made: line 3 of 3, RUN /tmp/setup.sh");
         once("setup: no space left");
