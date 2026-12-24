@@ -340,6 +340,24 @@ mod tests {
         std::fs::remove_dir_all(&top).unwrap();
     }
 
+    /// This Mac's own copies: those no image is made with go once they are a day old, whatever else was left there too.
+    #[test]
+    fn a_copy_no_image_is_made_with_goes_after_a_day() {
+        let folder = std::env::temp_dir().join(format!("superci-xcodes-tidy-{}", std::process::id()));
+        for name in ["Xcode_26.3.app", "Xcode_27.3.app", "Xcode_27.4.app", "adding-1"] { std::fs::create_dir_all(folder.join("xcodes").join(name)).unwrap() }
+        let left = || { let mut l: Vec<String> = std::fs::read_dir(folder.join("xcodes")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect(); l.sort(); l };
+        tidy(&folder, &[]);
+        assert_eq!(left().len(), 4, "all of them new");
+        // (On a Mac's disk, a file changed before it was made was made then.)
+        if cfg!(target_os = "macos") {
+            for name in ["Xcode_26.3.app", "Xcode_27.3.app", "adding-1"] { std::fs::File::open(folder.join("xcodes").join(name)).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(90_000)).unwrap() }
+            tidy(&folder, &["27.3".into()]);
+            assert_eq!(left(), ["Xcode_27.3.app", "Xcode_27.4.app"]);
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        tidy(&folder, &[]);
+    }
+
     #[test]
     fn a_betas_file_says_its_number_and_versions_compare_by_their_numbers() {
         // (Apple's files end in what they are for since Xcode 26, and a browser numbers a second download.)

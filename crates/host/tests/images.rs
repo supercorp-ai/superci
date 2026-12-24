@@ -168,6 +168,11 @@ impl World {
     }
 }
 
+/// A file by its name, in a folder or below it.
+fn find(dir: &Path, name: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().find_map(|e| if e.file_name() == name { Some(e.path()) } else { find(&e.path(), name) })
+}
+
 /// What a program said in all, once it ended (a minute at most), and whether it ended well.
 fn said(mut child: Child) -> (bool, String) {
     let until = Instant::now() + Duration::from_secs(60);
@@ -245,6 +250,17 @@ fn a_folder_is_made_an_image_by_hand_kept_and_mended_from_the_line_that_broke() 
     let (ok, no) = w.says(&["delete", "ios"]);
     assert!(!ok && no.contains("No image ios here."), "{no}");
     let id = w.list()[0]["id"].as_str().unwrap().to_string();
+    // (Neither five letters of it, nor while a job runs on it.)
+    assert!(w.says(&["delete", &id[..5]]).1.contains(&format!("No image {} here.", &id[..5])));
+    let file = std::fs::File::open(find(&w.folder.join("images"), &format!("{id}.json")).unwrap()).unwrap();
+    file.lock_shared().unwrap();
+    let (ok, used) = w.says(&["delete", &id]);
+    assert!(!ok && used.contains("api is in use by a job."), "{used}");
+    drop(file);
+    // A step's own command does nothing outside a job.
+    let mut step = w.images(&["here", "api"]);
+    let (ok, no) = said(step.env_remove("GITHUB_ACTIONS").spawn().unwrap());
+    assert!(!ok && no.contains("only as a step of a job, on its runner") && no.contains("images build NAME"), "{no}");
     let (ok, one) = w.says(&["delete", &id[..8]]);
     assert!(ok && one.contains("api is deleted. A job that asks for it makes it again.") && w.list().len() == 2, "{one}");
     assert!(w.says(&["delete", "api"]).0 && w.list().is_empty());

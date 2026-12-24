@@ -1061,6 +1061,52 @@ mod tests {
         }
     }
 
+    /// What a build or a copy that was cut short left goes, once nobody can want it; what is being made stays, and so
+    /// does whatever is not SuperCI's to know.
+    #[test]
+    fn what_was_left_half_made_goes_and_what_is_being_made_stays() {
+        let top = std::env::temp_dir().join(format!("superci-images-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let (images, mac) = (top.join("images"), top.join("macos-26"));
+        let store = images.join("h1");
+        let aged = |p: &Path, minutes: u64| std::fs::File::open(p).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(minutes * 60)).unwrap();
+        let folder = |p: PathBuf, minutes: u64| { std::fs::create_dir_all(&p).unwrap(); std::fs::write(p.join("lock"), "").unwrap(); aged(&p, minutes); p };
+        let file = |p: PathBuf, minutes: u64| { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(&p, "x").unwrap(); aged(&p, minutes); p };
+        // (One of each in a CI's own folder, a fork's, a line's, and an older macOS's.)
+        let goes = [folder(store.join("a.make"), 11), file(store.join("a.lock"), 11), folder(store.join("forks/7/b.make"), 11), file(store.join("lines/c.copy"), 121), folder(store.join("d.copy"), 121), file(mac.join("e.part"), 121), folder(mac.join("f.make"), 11)];
+        let stays = [folder(store.join("g.make"), 9), folder(store.join("h.make"), 600), file(store.join("h.lock"), 600), file(store.join("lines/i.part"), 119), folder(mac.join("j.make"), 600), file(store.join("notes.txt"), 90_000), file(store.join("plain"), 90_000)];
+        let held: Vec<_> = ["h1/h.make", "../macos-26/j.make"].iter().map(|p| { let f = std::fs::File::open(images.join(p).join("lock")).unwrap(); f.lock().unwrap(); f }).collect();
+        tidy(&images, u64::MAX, None);
+        assert_eq!((goes.iter().filter(|p| p.exists()).collect::<Vec<_>>(), stays.iter().filter(|p| !p.exists()).collect::<Vec<_>>()), (vec![], vec![]));
+        // One being made that has not said yet what it is, is told to nobody; what lies beside images is none.
+        assert_eq!(said(&store), Vec::<Value>::new());
+        drop(held);
+        // A CI this computer leaves: what is made for it ends, its forks' too, and all of it goes.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            let mut all: Vec<_> = [store.join("k.make"), store.join("forks/8/l.make")].into_iter().map(|p| {
+                let (p, c) = (folder(p, 0), std::process::Command::new("sleep").arg("60").process_group(0).spawn().unwrap());
+                std::fs::write(p.join("pid"), c.id().to_string()).unwrap();
+                let f = std::fs::File::open(p.join("lock")).unwrap();
+                f.lock().unwrap();
+                (c, f)
+            }).collect();
+            // (One that has said no process yet has none to end.)
+            let early = std::fs::File::open(folder(store.join("m.make"), 0).join("lock")).unwrap();
+            early.lock().unwrap();
+            // (Nor is one that ended long ago, whose number may be another's by now.)
+            let mut other = std::process::Command::new("sleep").arg("60").process_group(0).spawn().unwrap();
+            std::fs::write(folder(store.join("n.make"), 0).join("pid"), other.id().to_string()).unwrap();
+            forget(&store);
+            for (c, _) in &mut all { assert!(!c.wait().unwrap().success()) }
+            assert!(!store.exists() && mac.exists() && other.try_wait().unwrap().is_none());
+            other.kill().unwrap();
+            other.wait().unwrap();
+        }
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
     /// What goes: an image unused for longest while all are beyond what they may take, one whose base is gone, and a
     /// line's disk unused for a week. What stays: one a job runs on, and the last used however large, unless the
     /// computer's owner gave less.
