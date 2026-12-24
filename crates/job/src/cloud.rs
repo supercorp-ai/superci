@@ -156,7 +156,6 @@ pub(crate) fn lines(taken: &Taken, keep: &Keep, order: &Order, folders: &[Folder
     let place = Here { keep, report, name: Default::default(), back: back(&order.notice) };
     let user = match user() { Ok(u) => u, Err(e) => { report.say(&take::over(taken, keep, Stop::new(e))); return false } };
     crate::lines::reaper();
-    let _day = crate::packages::AsOf::day(&order.day);
     for f in &folders[have..] {
         *place.name.borrow_mut() = f.name.clone();
         let Err(broken) = crate::lines::make(f, 0, &place, &user, Path::new(image::FILE)) else { tidied(); continue };

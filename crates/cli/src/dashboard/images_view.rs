@@ -118,7 +118,7 @@ fn one(i: Option<&serde_json::Value>, name: &str, got: &serde_json::Value, now: 
             if let Some(c) = a["commit"].as_str() { facts.push(format!("from {}", c.chars().take(7).collect::<String>())) }
             if let Some(t) = ago(a, "used_ms") { facts.push(format!("used {t}")) }
         }
-        let size = if n > 0 { size_words(a["bytes"].as_u64().unwrap_or(0)) } else { String::new() };
+        let size = a["bytes"].as_u64().filter(|b| n > 0 && *b > 0).map(size_words).unwrap_or_default();
         format!(r#"<div class="limit"><span class="limit-text"><strong>{}</strong><small>{}</small>{making}</span><span class="limit-do im-size">{size}</span></div>"#, esc(&place(a)), esc(&capitalized(&facts.join(" · "))))
     }).collect::<String>();
     let whose = if i["ours"] == true { "SuperCI's own".to_string() } else if text(i, "repo").is_empty() { "Shared by another repository".into() } else { format!("From {}", text(i, "repo")) };

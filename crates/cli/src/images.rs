@@ -38,7 +38,9 @@ pub fn whole(i: &Value, now: u64) -> Vec<String> {
         let mut facts = vec![];
         if let Some(m) = a["making"].as_object() { facts.push(format!("being made now, line {} of {}: {}", m["line"], m["of"], m["said"].as_str().unwrap_or_default())) }
         if let Some(n) = a["versions"].as_u64().filter(|n| *n > 0) {
-            facts.push(if n == 1 { size(a["bytes"].as_u64().unwrap_or(0)) } else { format!("{n} versions, {}", size(a["bytes"].as_u64().unwrap_or(0))) });
+            // (Not every cloud says how large it is.)
+            if n > 1 { facts.push(format!("{n} versions")) }
+            if let Some(b) = a["bytes"].as_u64().filter(|b| *b > 0) { facts.push(size(b)) }
             if let Some(ms) = a["made_ms"].as_u64() { facts.push(format!("made {}{}", crate::commands::ago(now, ms), a["seconds"].as_u64().map(|s| format!(" in {}", crate::log_view::time_words(s * 1000))).unwrap_or_default())) }
             if let Some(c) = a["commit"].as_str() { facts.push(format!("of {}", c.chars().take(7).collect::<String>())) }
             if let Some(ms) = a["used_ms"].as_u64() { facts.push(format!("used {}", crate::commands::ago(now, ms))) }

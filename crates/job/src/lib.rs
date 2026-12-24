@@ -21,7 +21,6 @@ pub mod lines;
 pub mod local;
 pub mod machine;
 pub mod net;
-pub mod packages;
 pub mod report;
 pub mod services;
 #[cfg(unix)]

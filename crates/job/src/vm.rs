@@ -122,9 +122,6 @@ pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result
     match serde_json::from_str::<Work>(&text).map_err(|e| format!("what this VM is for is not understood: {e}"))? {
         Work::Make { folders, done } => {
             crate::lines::reaper();
-            // (The day this computer's system is of, as GitHub's image says it: `20261213.214.1`.)
-            let day = crate::machine::environment(&user).remove("ImageVersion").and_then(|v| v.split('.').next().map(str::to_string)).unwrap_or_default();
-            let day = crate::packages::AsOf::day(&day);
             let stopped = home.stopped.clone();
             home.listen(move |_| stopped.store(true, Ordering::Relaxed));
             for (n, f) in folders.iter().enumerate().skip(done.0) {
@@ -133,7 +130,6 @@ pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result
                 if let Err(broken) = crate::lines::make(f, lines, &home, &user, Path::new(image::FILE)) { return home.say(Said::Broken { folder: n, broken }) }
                 tidied();
             }
-            drop(day);
             home.say(Said::Has(Image::read(Path::new(image::FILE)).has()))?;
             let still = Still::hold();
             home.say(Said::Made)?;
