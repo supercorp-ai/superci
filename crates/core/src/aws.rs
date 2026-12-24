@@ -954,10 +954,20 @@ pub async fn delete_network(http: &dyn Http, region: &str, creds: &Credentials, 
     Ok(())
 }
 
+/// The cache bucket's rules: what is older than `cache::BUCKET_DAYS` goes (what the control plane's index no longer
+/// knows of goes that way too), blobs machines put in the layer store's staging after a day, and what was begun and
+/// never finished. The programs machines fetch stay: a rule on the whole bucket took them too, and a control plane
+/// not updated for a month lost its cache with no word of it.
+fn bucket_rules() -> String {
+    let goes = |id: &str, prefix: &str, days: u32| format!("<Rule><ID>{id}</ID><Filter><Prefix>{prefix}</Prefix></Filter><Status>Enabled</Status><Expiration><Days>{days}</Days></Expiration></Rule>");
+    let old: String = crate::cache::BUCKET_GOES.iter().map(|p| goes(&format!("superci-{}", p.trim_end_matches('/')), p, crate::cache::BUCKET_DAYS)).collect();
+    let staging = goes("superci-layers-staging", crate::layers::STAGING, 1);
+    format!(r#"<LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">{old}{staging}<Rule><ID>superci-unfinished</ID><Filter><Prefix></Prefix></Filter><Status>Enabled</Status><AbortIncompleteMultipartUpload><DaysAfterInitiation>1</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule></LifecycleConfiguration>"#)
+}
+
 /// The control plane's cache bucket in a region (see `cache`): made when missing, private (as AWS makes every new
-/// bucket: no public access, no ACLs, encrypted), and with a rule of its own that removes any object older than
-/// `cache::BUCKET_DAYS` (what the control plane's index no longer knows of goes that way too), and blobs machines
-/// put in the layer store's staging after a day. Safe to repeat.
+/// bucket: no public access, no ACLs, encrypted), and with its rules (`bucket_rules`), an older version's replaced.
+/// Safe to repeat.
 pub async fn make_bucket(http: &dyn Http, region: &str, creds: &Credentials, plane_id: &str, now_ms: u64) -> Result<()> {
     let bucket = crate::cache::bucket(plane_id, region);
     let url = format!("https://{bucket}.s3.{region}.amazonaws.com/");
@@ -973,7 +983,7 @@ pub async fn make_bucket(http: &dyn Http, region: &str, creds: &Credentials, pla
         403 => return Err(format!("AccessDenied: the bucket {bucket} is not reachable with this sign-in (or is someone else's)")),
         s => return Err(format!("HTTP {s}: the bucket {bucket}")),
     }
-    let rule = format!(r#"<LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ID>superci-cache</ID><Filter><Prefix></Prefix></Filter><Status>Enabled</Status><Expiration><Days>{}</Days></Expiration><AbortIncompleteMultipartUpload><DaysAfterInitiation>1</DaysAfterInitiation></AbortIncompleteMultipartUpload></Rule><Rule><ID>superci-layers-staging</ID><Filter><Prefix>{}</Prefix></Filter><Status>Enabled</Status><Expiration><Days>1</Days></Expiration></Rule></LifecycleConfiguration>"#, crate::cache::BUCKET_DAYS, crate::layers::STAGING);
+    let rule = bucket_rules();
     let sum = b64(&crate::crypto::sha256(rule.as_bytes()));
     said(s3(http, "PUT", &format!("{url}?lifecycle"), region, creds, rule.into_bytes(), &[("x-amz-sdk-checksum-algorithm", "SHA256"), ("x-amz-checksum-sha256", &sum)], now_ms).await?)?;
     Ok(())
