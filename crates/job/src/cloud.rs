@@ -525,7 +525,7 @@ mod layered {
             f.read_exact_at(&mut b, n as u64 * PIECE).map_err(|e| e.to_string())?;
             let r = agent.put(&p.url).send(&b[..]).map_err(|e| e.to_string())?;
             if r.status() == 200 { Ok(()) } else { Err(format!("the bucket answered {}", r.status().as_u16())) }
-        }).and_then(|()| again(3, || post(&s.link, "image-kept", &json!({ "key": s.key }))).map(|_| ()));
+        }).and_then(|()| again(3, || post(&s.link, "image-kept", &json!({ "key": s.key, "has": Image::read(Path::new(image::FILE)).has() }))).map(|_| ()));
         println!("{}", match &went { Ok(()) => format!("The image is kept, sent in {:.1} s.", began.elapsed().as_secs_f32()), Err(e) => format!("The image is not kept: {e}") });
         let _ = std::fs::remove_file(sending());
         went

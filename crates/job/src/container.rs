@@ -113,7 +113,7 @@ fn does(taken: &Taken, keep: &Keep, runner: &Path, leaving: fn() -> bool, report
 
 /// Has this container's disk kept, before anything of the job's is on it. Not kept, the next job makes the image again.
 fn kept(link: &str, key: &str, image: &str, _: &Taken, keep: &Keep, report: &Report) {
-    let (began, said) = (Instant::now(), json!({ "key": key }));
+    let (began, said) = (Instant::now(), json!({ "key": key, "has": Image::read(Path::new(image::FILE)).has() }));
     #[cfg(unix)]
     unsafe { libc::sync() };
     let why = loop {

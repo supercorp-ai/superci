@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use superci_core::kept_images::Has;
 use superci_job::keep::Keep;
 use superci_job::lines::{Broken, Folder};
 use superci_job::serve::{Said, Work};
@@ -106,12 +107,13 @@ pub struct Progress {
     /// Why it was not made: which of its folders, and the line.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub broken: Option<(usize, Broken)>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub made: bool,
+    #[serde(default, skip_serializing_if = "Has::is_empty")] pub has: Has,
 }
 
 /// What a kept image is, for its people. `base`: the file it was made on, without which it is of no use; `xcodes`: those
 /// in it, by version.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Kept { pub name: String, #[serde(default)] pub repo: String, pub commit: String, pub made_ms: u64, pub seconds: u64, #[serde(default)] pub base: PathBuf, #[serde(default)] pub xcodes: Vec<String> }
+pub struct Kept { pub name: String, #[serde(default)] pub repo: String, pub commit: String, pub made_ms: u64, pub seconds: u64, #[serde(default)] pub base: PathBuf, #[serde(default)] pub xcodes: Vec<String>, #[serde(default)] pub has: Has }
 
 fn read<T: serde::de::DeserializeOwned>(at: &Path) -> Option<T> { std::fs::read(at).ok().and_then(|b| serde_json::from_slice(&b).ok()) }
 
@@ -624,6 +626,7 @@ pub fn make(dir: &Path) -> Result<String, String> {
                     *kept = Instant::now();
                 },
                 Said::Broken { folder, broken } => { p.broken = Some((folder, broken)); write(&dir2.join("progress.json"), &*p) }
+                Said::Has(has) => p.has = has,
                 Said::Made => p.made = true,
                 Said::Ended(_) => {}
             }
@@ -654,7 +657,7 @@ pub fn make(dir: &Path) -> Result<String, String> {
         return match &p.broken { Some((_, b)) => Err(format!("line {}: {}", b.at, b.why)), None => Err(format!("its VM {}: {}", ended.status, ended.console.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" · "))) }
     }
     let last = order.folders.last().ok_or("an image of nothing")?;
-    write(&order.to.with_extension("json"), &Kept { name: last.name.clone(), repo: order.repo.clone(), commit: last.commit.clone(), made_ms: crate::now_ms(), seconds: began.elapsed().as_secs(), base: order.base.clone(), xcodes: xcodes(dir, &order) });
+    write(&order.to.with_extension("json"), &Kept { name: last.name.clone(), repo: order.repo.clone(), commit: last.commit.clone(), made_ms: crate::now_ms(), seconds: began.elapsed().as_secs(), base: order.base.clone(), xcodes: xcodes(dir, &order), has: p.has.clone() });
     let _ = remove(&order.to);
     std::fs::rename(&own, &order.to).step().map_err(|e| e.to_string())?;
     write(&dir.join("progress.json"), &p);
@@ -816,7 +819,7 @@ pub fn said(store: &Path) -> Vec<Value> {
         match p.extension().and_then(|e| e.to_str()) {
             Some("img") => {
                 let (Some(k), Ok(m)) = (read::<Kept>(&p.with_extension("json")), p.metadata()) else { continue };
-                all.push((m.modified().unwrap_or(std::time::UNIX_EPOCH), json!({ "name": k.name, "repo": k.repo, "commit": k.commit, "id": id, "xcodes": k.xcodes, "made_ms": k.made_ms, "used_ms": m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64), "seconds": k.seconds, "bytes": size(&p, &k.base) })));
+                all.push((m.modified().unwrap_or(std::time::UNIX_EPOCH), json!({ "name": k.name, "repo": k.repo, "commit": k.commit, "id": id, "xcodes": k.xcodes, "has": k.has, "made_ms": k.made_ms, "used_ms": m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64), "seconds": k.seconds, "bytes": size(&p, &k.base) })));
             }
             Some("make") if crate::held(&p) => {
                 let Some(o) = read::<Order>(&p.join("order.json")) else { continue };
@@ -1017,7 +1020,7 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(&p, vec![7u8; 1 << 20]).unwrap();
             std::fs::File::options().append(true).open(&p).unwrap().set_modified(ago(days)).unwrap();
-            write(&p.with_extension("json"), &Kept { name: "ios".into(), repo: "acme/app".into(), commit: "0f1e".into(), made_ms: 1, seconds: 2, base: base.to_path_buf(), xcodes: vec![] });
+            write(&p.with_extension("json"), &Kept { name: "ios".into(), repo: "acme/app".into(), commit: "0f1e".into(), made_ms: 1, seconds: 2, base: base.to_path_buf(), xcodes: vec![], has: Has::default() });
         };
         let left = || { let mut l: Vec<String> = list(&store).into_iter().chain(list(&store.join("lines"))).filter(|p| p.extension().is_some_and(|e| e == "img")).map(|p| p.file_stem().unwrap().to_string_lossy().into_owned()).collect(); l.sort(); l };
         let all = || { let _ = std::fs::remove_dir_all(&top); std::fs::create_dir_all(&top).unwrap(); std::fs::write(&base, "x").unwrap(); for (n, d) in [("new", 0), ("used", 2), ("old", 5), ("ancient", 40)] { make(n, &base, d) } make("gone", &top.join("no.raw"), 1); make("lines/fresh", &base, 3); make("lines/stale", &base, 9); };

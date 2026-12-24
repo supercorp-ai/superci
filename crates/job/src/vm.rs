@@ -134,6 +134,7 @@ pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result
                 tidied();
             }
             drop(day);
+            home.say(Said::Has(Image::read(Path::new(image::FILE)).has()))?;
             let still = Still::hold();
             home.say(Said::Made)?;
             // (The machine goes off with its disk still, so nothing is half written on it: only the kernel is asked.)

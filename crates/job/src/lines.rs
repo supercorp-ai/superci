@@ -89,8 +89,14 @@ pub fn make(folder: &Folder, done: usize, place: &dyn Place, user: &User, kept: 
     let mut image = Image::read(kept);
     // (Lines the disk has may be from an earlier folder of this name: how long they took stays, whose they are is new.)
     let before = if done > 0 { image.parts.pop().map(|p| p.lines).unwrap_or_default() } else { vec![] };
+    let system = kept.with_extension("system");
+    if done == 0 && image.parts.is_empty() {
+        // (What the system has before the first line: what the lines install is what is there besides.)
+        let _ = kept.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&system, serde_json::to_vec(&crate::installed::all(&root(), &user.home)).unwrap_or_default()));
+    }
+    let files = superci_core::crypto::sha256_hex(folder.entries.iter().map(|e| format!("{:?} {} {}\n", e.kind, e.id, e.path)).collect::<String>().as_bytes());
     let from = text.lines().nth(file.from_at - 1).unwrap_or_default().split_whitespace().nth(1).unwrap_or_default().to_string();
-    image.parts.push(Made { name: folder.name.clone(), commit: folder.commit.clone(), fingerprint: folder.fingerprint.clone(), from, lines: before });
+    image.parts.push(Made { name: folder.name.clone(), commit: folder.commit.clone(), fingerprint: folder.fingerprint.clone(), from, files, lines: before });
     // (A folder that sets nothing on what it is made on: `WORKDIR` goes on from there, as in Docker.)
     image.write(kept).map_err(|e| broken(file.from_at)(format!("{}: {e}", kept.display())))?;
     let mut wanted = crate::services::wanted();
@@ -107,8 +113,16 @@ pub fn make(folder: &Folder, done: usize, place: &dyn Place, user: &User, kept: 
         image.write(kept).map_err(|e| broken(line.at)(format!("{}: {e}", kept.display())))?;
         place.done(n + 1).map_err(broken(line.at))?;
     }
+    // (Of a disk whose system was not read, nothing is said.)
+    if let Some(before) = std::fs::read(&system).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+        image.installed = crate::installed::since(&before, crate::installed::all(&root(), &user.home));
+        let _ = image.write(kept);
+    }
     Ok(())
 }
+
+/// Where a machine's files are.
+fn root() -> PathBuf { PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" }) }
 
 fn one(line: &Line, escape: char, folder: &Folder, place: &dyn Place, user: &User, image: &mut Image) -> Result<(), String> {
     let env = machine::with(machine::environment(user), &image.env);

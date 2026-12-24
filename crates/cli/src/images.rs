@@ -45,7 +45,34 @@ pub fn whole(i: &Value, now: u64) -> Vec<String> {
         }
         said.push(format!("  {}: {}", whereabouts(a), facts.join(", ")));
     }
+    let all: Vec<String> = installed(i).iter().map(|(n, v, kind)| format!("{n} {v} ({kind})")).collect();
+    if !all.is_empty() { said.push(format!("  Installed by its file: {}", all.join(", "))) }
+    let other = differs(i);
+    if !other.is_empty() {
+        said.extend(other.iter().map(|(n, at)| format!("  Not the same everywhere: {n} is {at}")));
+        said.push(format!("  Name a version in the file, or have it made again everywhere: `superci images update {}`", i["name"].as_str().unwrap_or_default()));
+    }
     said
+}
+
+/// What the lines of an image installed where it was made last: each package's name, version and kind.
+pub fn installed(i: &Value) -> Vec<(String, String, String)> {
+    let newest = i["at"].as_array().into_iter().flatten().filter(|a| a["has"].is_object()).max_by_key(|a| a["made_ms"].as_u64());
+    newest.and_then(|a| a["has"]["installed"].as_object()).into_iter().flatten().filter_map(|(n, v)| { let (kind, n) = n.split_once(' ')?; Some((n.to_string(), v.as_str()?.to_string(), kind.to_string())) }).collect()
+}
+
+/// The packages that are another version at one place than at another, and which where: "10.1.0 on Mac studio, 10.2.0 on
+/// Modal".
+pub fn differs(i: &Value) -> Vec<(String, String)> {
+    i["differs"].as_array().into_iter().flatten().map(|d| {
+        let mut by: Vec<(&str, Vec<String>)> = vec![];
+        for a in d["at"].as_array().into_iter().flatten() {
+            let v = a["version"].as_str().unwrap_or_default();
+            match by.iter_mut().find(|(x, _)| *x == v) { Some((_, at)) => at.push(whereabouts(a)), None => by.push((v, vec![whereabouts(a)])) }
+        }
+        let name = d["name"].as_str().unwrap_or_default();
+        (name.split_once(' ').map_or(name, |n| n.1).to_string(), by.iter().map(|(v, at)| format!("{v} on {}", at.join(" and "))).collect::<Vec<_>>().join(", "))
+    }).collect()
 }
 
 /// The file of one of SuperCI's own images, as it would be written, if `name` is one that has any.
@@ -127,7 +154,9 @@ mod tests {
     fn some() -> Vec<Value> {
         vec![json!({ "name": "api", "repo": "acme/app", "ours": false, "bytes": 1_300_000_000u64, "used_ms": 1_000_000, "at": [
                 { "place": "aws", "whereabouts": "us-east-1", "versions": 2, "bytes": 250_000_000, "made_ms": 900_000, "used_ms": 1_000_000 },
-                { "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 1_000_000_000, "made_ms": 800_000, "seconds": 75, "commit": "0123456789", "used_ms": 900_000 }] }),
+                { "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 1_000_000_000, "made_ms": 800_000, "seconds": 75, "commit": "0123456789", "used_ms": 900_000, "has": { "files": "f1", "installed": { "npm eslint": "10.2.0", "apt jq": "1.8.1-2" } } },
+                { "place": "modal", "whereabouts": "", "versions": 1, "bytes": 1, "made_ms": 700_000 }],
+                "differs": [{ "name": "npm eslint", "at": [{ "place": "modal", "whereabouts": "", "version": "10.1.0" }, { "place": "computers", "whereabouts": "Mac studio", "host": "h1", "version": "10.2.0" }, { "place": "aws", "whereabouts": "us-east-1", "version": "10.2.0" }] }] }),
             json!({ "name": "ios", "repo": "acme/app", "ours": false, "bytes": 0, "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 0, "bytes": 0, "making": { "line": 2, "of": 3, "said": "RUN brew install swiftlint" } }] }),
             json!({ "name": "xcode-27", "repo": "", "ours": true, "bytes": 30_000_000_000u64, "used_ms": 1_000_000, "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 30_000_000_000u64 }] })]
     }
@@ -140,6 +169,8 @@ mod tests {
         assert!(said[1].ends_with("being made on Mac studio, line 2 of 3") && said[2].contains("SuperCI's"), "{said:?}");
         let one = whole(&all[0], 1_060_000);
         assert!(one[0] == "api  (acme/app)" && one[1].starts_with("  AWS us-east-1: 2 versions, 250 MB, made ") && one[2].contains("in 1m 15s, of 0123456"), "{one:?}");
+        assert_eq!(one[4..], ["  Installed by its file: jq 1.8.1-2 (apt), eslint 10.2.0 (npm)", "  Not the same everywhere: eslint is 10.1.0 on Modal, 10.2.0 on Mac studio and AWS us-east-1",
+            "  Name a version in the file, or have it made again everywhere: `superci images update api`"]);
         assert!(whole(&all[1], 1_060_000)[1].ends_with("being made now, line 2 of 3: RUN brew install swiftlint"));
     }
 

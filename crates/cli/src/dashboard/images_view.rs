@@ -127,6 +127,14 @@ fn one(i: Option<&serde_json::Value>, name: &str, got: &serde_json::Value, now: 
     let actions = if i["ours"] == true { String::new() } else { format!(r#"<span class="pick-end"><form method="post" action="/images/forget">{hidden}<button class="button secondary sm" title="The next job that names it makes it again, everywhere">{}Build again</button></form><form method="post" action="/images/forget" onsubmit="return confirm('Delete what is kept of {} everywhere? A job that names it makes it again.')">{hidden}<input type="hidden" name="then" value="list"><button class="button danger sm">Delete</button></form></span>"#, icon("ArrowsClockwise", false), esc(name)) };
     let by_hand = if i["ours"] == true || name.contains('/') { String::new() } else { format!(r#"<h2 class="list-title">On this computer</h2><p class="note">In its repository, before any push.</p><pre class="snippet labels">superci images build {0}
 superci images shell {0}</pre>"#, esc(name)) };
+    // What its lines installed; first what is another version at one place than at another, though the file is one.
+    let other = crate::images::differs(i);
+    let other = if other.is_empty() { String::new() } else { format!(r#"<h2 class="list-title">Not the same everywhere</h2><p class="note">The file names no version of these, so each place took the newest of its day. Name one, or build it again.</p><div class="limits">{}</div>"#,
+        other.iter().map(|(n, at)| format!(r#"<div class="limit"><span class="limit-text"><strong>{}</strong><small>{}</small></span></div>"#, esc(n), esc(at))).collect::<String>()) };
+    let all = crate::images::installed(i);
+    let wide = all.iter().map(|(n, ..)| n.chars().count()).max().unwrap_or(0);
+    let widest = all.iter().map(|(_, v, _)| v.chars().count()).max().unwrap_or(0);
+    let installed = if all.is_empty() { String::new() } else { format!(r#"<h2 class="list-title">Installed by its file</h2><pre class="snippet labels">{}</pre>"#, esc(&all.iter().map(|(n, v, k)| format!("{n:<wide$}  {v:<widest$}  {k}")).collect::<Vec<_>>().join("\n"))) };
     let live = if places(i).any(|a| a["making"].is_object()) { r#"<div data-refresh="3"></div>"# } else { "" };
-    format!(r#"{live}{crumb}<div class="bar"><h1 class="page-title">{}</h1>{actions}</div><p class="note im-whose">{}</p><div class="cards set-page"><h2 class="list-title set-h top">Kept in</h2><div class="limits">{rows}</div>{by_hand}{file}</div>"#, esc(name), esc(&whose))
+    format!(r#"{live}{crumb}<div class="bar"><h1 class="page-title">{}</h1>{actions}</div><p class="note im-whose">{}</p><div class="cards set-page"><h2 class="list-title set-h top">Kept in</h2><div class="limits">{rows}</div>{other}{installed}{by_hand}{file}</div>"#, esc(name), esc(&whose))
 }

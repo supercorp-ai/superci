@@ -8,6 +8,7 @@
 //! is made of. A pull request from a fork reads them, and has a set of its own to write.
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 use crate::cache::{self, Access, Entry, Hit, Machine, Scope};
 use crate::io::{get_json, Result, Store};
@@ -38,7 +39,30 @@ pub struct Ask {
 
 /// What is written down with a kept image: whose it is, and the ones it lies on, the lowest first.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct About { pub image: String, pub repo: String, #[serde(default, skip_serializing_if = "Vec::is_empty")] pub on: Vec<String> }
+pub struct About { pub image: String, pub repo: String, #[serde(default, skip_serializing_if = "Vec::is_empty")] pub on: Vec<String>, #[serde(default, skip_serializing_if = "Has::is_empty")] pub has: Has }
+
+/// What an image has, as the machine that made it says it: of which files it is (the same wherever it is made), and
+/// what its lines installed ("npm eslint": "10.1.0"). Two places that made one from the same files show by it where
+/// they differ.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Has { #[serde(default)] pub files: String, #[serde(default)] pub installed: BTreeMap<String, String> }
+
+/// The kinds of packages as they are kept, where there are more than can be: those a day's newest is taken of first.
+const KINDS: [&str; 7] = ["npm", "pip", "cargo", "choco", "brew", "apt", "gem"];
+/// How many are kept of one image.
+const HAS: usize = 40;
+
+impl Has {
+    pub fn new(files: &str, installed: &BTreeMap<String, String>) -> Has {
+        let clean = |s: &str| s.chars().filter(|c| !c.is_control()).take(80).collect::<String>();
+        let mut all: Vec<(&String, &String)> = installed.iter().collect();
+        all.sort_by_key(|(n, _)| KINDS.iter().position(|k| n.split(' ').next() == Some(k)).unwrap_or(KINDS.len()));
+        Has { files: clean(files).chars().take(16).collect(), installed: all.into_iter().take(HAS).map(|(n, v)| (clean(n), clean(v))).collect() }
+    }
+    /// As a machine says it: no more of it than is kept.
+    pub fn said(v: &Value) -> Has { serde_json::from_value::<Has>(v.clone()).map(|h| Has::new(&h.files, &h.installed)).unwrap_or_default() }
+    pub fn is_empty(&self) -> bool { self.files.is_empty() && self.installed.is_empty() }
+}
 
 impl About { pub fn of(e: &Entry) -> About { e.meta.as_deref().and_then(|m| serde_json::from_str(m).ok()).unwrap_or_default() } }
 
@@ -124,7 +148,7 @@ pub async fn kept(store: &dyn Store, token: &str, body: &Value) -> Result<bool> 
         }
         on.push(below.clone());
     }
-    let about = About { image: ask.name.clone(), repo: ask.repo.clone(), on };
+    let about = About { image: ask.name.clone(), repo: ask.repo.clone(), on, has: Has::said(&body["has"]) };
     cache::finish_with(store, &index, &entry, ask.pieces.clone(), Some(crate::io::json(&about))).await.map(|_| true)
 }
 
@@ -185,6 +209,17 @@ mod tests {
         (ask.have, layers.len())
     }
 
+    /// What a machine says an image has is kept as far as it goes: those a day's newest is taken of first, forty at most.
+    #[test]
+    fn what_an_image_has_is_kept_as_far_as_it_goes() {
+        let mut all: BTreeMap<String, String> = (0..60).map(|n| (format!("apt p{n:02}"), "1".to_string())).collect();
+        all.insert("npm eslint".into(), "10.1.0\n".into());
+        all.insert("gem rake".into(), "13".into());
+        let has = Has::said(&serde_json::to_value(Has { files: "f".repeat(64), installed: all }).unwrap());
+        assert_eq!((has.files.len(), has.installed.len(), has.installed["npm eslint"].as_str(), has.installed.contains_key("gem rake"), has.installed.contains_key("apt p38"), has.installed.contains_key("apt p39")), (16, 40, "10.1.0", false, true, false));
+        for none in [Value::Null, json!("x"), json!({ "installed": 5 }), json!({})] { assert!(Has::said(&none).is_empty(), "{none}") }
+    }
+
     #[test]
     fn an_image_is_made_once_and_given_to_the_next() {
         let store = Mem::default();
@@ -197,7 +232,7 @@ mod tests {
         let said = answer(&ask, &layers, &|region, object| Ok(format!("{region}/{}", object.rsplit('/').next().unwrap_or_default()))).unwrap();
         let sums: Vec<String> = said["layers"].as_array().unwrap().iter().map(|l| l["pieces"][0]["sha256"].as_str().unwrap()[..1].to_string()).collect();
         assert_eq!((said["have"].as_u64(), sums.join("").as_str(), said["layers"][0]["pieces"][0]["url"].as_str()), (Some(3), "123", Some(format!("eu-west-1/{}", print('1')).as_str())));
-        assert_eq!(About::of(&layers[2].1.entry), About { image: "api".into(), repo: "acme/app".into(), on: vec![print('a'), print('b')] });
+        assert_eq!(About::of(&layers[2].1.entry), About { image: "api".into(), repo: "acme/app".into(), on: vec![print('a'), print('b')], ..About::default() });
         // With a lower one gone, the ones on it are none any more.
         run(store.delete(&layers[0].1.index)).unwrap();
         assert_eq!(run(found(&store, &[NS], &[print('a'), print('b'), print('c')], NOW)).unwrap().0, 0);

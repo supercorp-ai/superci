@@ -11732,8 +11732,9 @@ mod tests {
         let all = got(serde_json::json!([
             { "name": "api", "repo": "acme/app", "ours": false, "bytes": 1_840_000_000u64, "used_ms": 100 * day - 240_000, "at": [
                 { "place": "aws", "whereabouts": "us-east-1", "versions": 2, "bytes": 700_000_000u64, "made_ms": 98 * day, "used_ms": 100 * day - 240_000 },
-                { "place": "cloudflare", "whereabouts": "", "versions": 1, "bytes": 540_000_000u64, "made_ms": 97 * day, "used_ms": 99 * day },
-                { "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 600_000_000u64, "made_ms": 98 * day, "seconds": 11, "commit": "0123456789", "used_ms": 99 * day }] },
+                { "place": "cloudflare", "whereabouts": "", "versions": 1, "bytes": 540_000_000u64, "made_ms": 97 * day, "used_ms": 99 * day, "has": { "files": "f1", "installed": { "npm eslint": "10.1.0", "apt jq": "1.8.1-2" } } },
+                { "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 600_000_000u64, "made_ms": 98 * day, "seconds": 11, "commit": "0123456789", "used_ms": 99 * day, "has": { "files": "f1", "installed": { "npm eslint": "10.2.0", "apt jq": "1.8.1-2" } } }],
+                "differs": [{ "name": "npm eslint", "at": [{ "place": "cloudflare", "whereabouts": "", "version": "10.1.0" }, { "place": "computers", "whereabouts": "Mac studio", "host": "h1", "version": "10.2.0" }] }] },
             { "name": "ios", "repo": "acme/app", "ours": false, "bytes": 0, "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 0, "bytes": 0, "making": { "line": 2, "of": 3, "said": "RUN brew install <swiftlint>" } }] },
             { "name": "acme/images/ios@v2", "repo": "", "ours": false, "bytes": 21_000_000_000u64, "used_ms": 96 * day, "at": [{ "place": "computers", "whereabouts": "Mac mini", "host": "h2", "versions": 1, "bytes": 21_000_000_000u64, "made_ms": 90 * day }] },
             { "name": "xcode-27", "repo": "", "ours": true, "bytes": 20_000_000_000u64, "used_ms": 100 * day, "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 20_000_000_000u64, "made_ms": 90 * day }] }]));
@@ -11748,6 +11749,7 @@ mod tests {
         let api = show("api", "acme/app", &all, &[]);
         preview("image", &api);
         assert!(api.contains("From acme/app") && api.contains("2 versions · made 2 days ago · used 4 min ago") && api.contains("Made 2 days ago in 11.0 s · from 0123456") && api.contains(r#"action="/images/forget""#) && api.contains("superci images shell api"), "{api}");
+        assert!(api.contains("Not the same everywhere") && api.contains("10.1.0 on Cloudflare, 10.2.0 on Mac studio") && api.contains("jq      1.8.1-2  apt\neslint  10.2.0   npm"), "{api}");
         let ios = show("ios", "acme/app", &all, &[]);
         preview("image-made", &ios);
         assert!(ios.contains("RUN brew install &lt;swiftlint&gt;") && ios.contains(r#"data-refresh="3""#));

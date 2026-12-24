@@ -8718,11 +8718,11 @@ impl<'a> ControlPlane<'a> {
                     };
                 match kept {
                     Ok(None) => said(serde_json::json!({ "ok": true, "done": false })),
-                    Ok(made) => { crate::snapshots::over(self.store, token, machine, &cloud, &branch, &ask, made, self.clock.now_ms()).await?; said(serde_json::json!({ "ok": true, "done": true })) }
-                    Err(e) => { crate::snapshots::over(self.store, token, machine, &cloud, &branch, &ask, None, now).await?; said(serde_json::json!({ "ok": false, "why": e })) }
+                    Ok(made) => { crate::snapshots::over(self.store, token, machine, &cloud, &branch, &ask, made, crate::kept_images::Has::said(&body["has"]), self.clock.now_ms()).await?; said(serde_json::json!({ "ok": true, "done": true })) }
+                    Err(e) => { crate::snapshots::over(self.store, token, machine, &cloud, &branch, &ask, None, Default::default(), now).await?; said(serde_json::json!({ "ok": false, "why": e })) }
                 }
             }
-            "image-lost" => said(serde_json::json!({ "ok": match crate::snapshots::may(self.store, token, body).await? { Some(ask) => crate::snapshots::over(self.store, token, machine, &cloud, &branch, &ask, None, now).await?, None => false } })),
+            "image-lost" => said(serde_json::json!({ "ok": match crate::snapshots::may(self.store, token, body).await? { Some(ask) => crate::snapshots::over(self.store, token, machine, &cloud, &branch, &ask, None, Default::default(), now).await?, None => false } })),
             _ => Ok(nothing_here()),
         }
     }

@@ -20,6 +20,9 @@ pub struct Image {
     /// What it is made of, the lowest first.
     #[serde(default)]
     pub parts: Vec<Made>,
+    /// What its lines installed, besides what the system had (see `installed`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub installed: crate::installed::List,
 }
 
 /// A folder of what an image is made of, and how far it is.
@@ -29,6 +32,9 @@ pub struct Made {
     pub commit: String,
     pub fingerprint: String,
     pub from: String,
+    /// The folder's own files, as one hash: the same wherever it is made.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub files: String,
     pub lines: Vec<Ran>,
 }
 
@@ -48,6 +54,12 @@ impl Image {
         std::io::Write::write_all(&mut f, serde_json::to_string(self).expect("plain JSON").as_bytes())?;
         f.sync_all()?;
         std::fs::rename(&new, file)
+    }
+
+    /// What it has, as the control plane is told: of which files it is, and what its lines installed.
+    pub fn has(&self) -> superci_core::kept_images::Has {
+        let files: String = self.parts.iter().map(|p| format!("{}\n", p.files)).collect();
+        superci_core::kept_images::Has::new(&superci_core::crypto::sha256_hex(files.as_bytes()), &self.installed)
     }
 
     pub fn set(&mut self, name: &str, value: String) {

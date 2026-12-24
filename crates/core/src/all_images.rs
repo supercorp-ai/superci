@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use crate::cache;
 use crate::hosts::{Host, Making};
 use crate::io::{Result, Store};
-use crate::kept_images::{self, About};
+use crate::kept_images::{self, About, Has};
 use crate::snapshots;
 
 /// Where one version of it or more are kept, or it is being made.
@@ -30,8 +30,16 @@ pub struct At {
     #[serde(skip_serializing_if = "Option::is_none")] pub used_ms: Option<u64>,
     /// The commit the newest is of.
     #[serde(skip_serializing_if = "Option::is_none")] pub commit: Option<String>,
+    /// What the lines of the newest installed.
+    #[serde(skip_serializing_if = "Has::is_empty")] pub has: Has,
     #[serde(skip_serializing_if = "Option::is_none")] pub making: Option<Making>,
 }
+
+/// A package that is another version at one place than at another, in images made from the same files.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Differs { pub name: String, pub at: Vec<Version> }
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Version { pub place: String, pub whereabouts: String, #[serde(skip_serializing_if = "Option::is_none")] pub host: Option<String>, pub version: String }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Image {
@@ -45,6 +53,15 @@ pub struct Image {
 
 impl Image {
     pub fn bytes(&self) -> u64 { self.at.iter().map(|a| a.bytes).sum() }
+    /// Where two places have not the same, though they made it from the same files: those of the newest are compared.
+    pub fn differs(&self) -> Vec<Differs> {
+        let Some(newest) = self.at.iter().filter(|a| !a.has.files.is_empty()).max_by_key(|a| a.made_ms) else { return vec![] };
+        let same: Vec<&At> = self.at.iter().filter(|a| a.has.files == newest.has.files).collect();
+        newest.has.installed.iter().filter_map(|(name, version)| {
+            let at: Vec<Version> = same.iter().filter_map(|a| Some(Version { place: a.place.clone(), whereabouts: a.whereabouts.clone(), host: a.host.clone(), version: a.has.installed.get(name)?.clone() })).collect();
+            at.iter().any(|v| v.version != *version).then(|| Differs { name: name.clone(), at })
+        }).collect()
+    }
     pub fn used_ms(&self) -> Option<u64> { self.at.iter().filter_map(|a| a.used_ms.or(a.made_ms)).max() }
 }
 
@@ -54,9 +71,9 @@ fn ours(name: &str) -> bool { matches!(crate::job_image::named(name), Ok(crate::
 
 impl At {
     /// One more version of it there.
-    fn add(&mut self, bytes: u64, made: Option<u64>, used: Option<u64>, seconds: Option<u64>, commit: &str) {
+    fn add(&mut self, bytes: u64, made: Option<u64>, used: Option<u64>, seconds: Option<u64>, commit: &str, has: &Has) {
         (self.versions, self.bytes) = (self.versions + 1, self.bytes + bytes);
-        if made > self.made_ms || self.versions == 1 { (self.made_ms, self.seconds, self.commit) = (made, seconds, Some(commit.to_string()).filter(|c| !c.is_empty())) }
+        if made > self.made_ms || self.versions == 1 { (self.made_ms, self.seconds, self.commit, self.has) = (made, seconds, Some(commit.to_string()).filter(|c| !c.is_empty()), has.clone()) }
         self.used_ms = self.used_ms.max(used);
     }
 }
@@ -70,16 +87,16 @@ pub async fn all(store: &dyn Store, hosts: &[Host]) -> Result<Vec<Image>> {
     };
     for l in cache::list(store, None).await?.iter().filter(|l| l.ns == kept_images::NS && l.entry.done) {
         let about = About::of(&l.entry);
-        at(known(&about.image, &about.repo), "aws", &l.entry.region, &mut |a| a.add(l.entry.size, Some(l.entry.made), Some(l.entry.used.max(l.entry.made)), None, ""));
+        at(known(&about.image, &about.repo), "aws", &l.entry.region, &mut |a| a.add(l.entry.size, Some(l.entry.made), Some(l.entry.used.max(l.entry.made)), None, "", &about.has));
     }
     for (place, s) in snapshots::list(store).await? {
-        at(known(&s.name, &s.repo), &place, "", &mut |a| a.add(s.bytes, Some(s.made), Some(s.used), None, ""));
+        at(known(&s.name, &s.repo), &place, "", &mut |a| a.add(s.bytes, Some(s.made), Some(s.used), None, "", &s.has));
     }
     for h in hosts {
         for i in &h.images {
             at(known(&i.name, &i.repo), &h.runner, &h.machine.name, &mut |a| {
                 a.host = Some(h.id.clone());
-                match &i.making { Some(m) => a.making = Some(m.clone()), None => a.add(i.bytes.unwrap_or(0), i.made_ms, i.used_ms, i.seconds, &i.commit) }
+                match &i.making { Some(m) => a.making = Some(m.clone()), None => a.add(i.bytes.unwrap_or(0), i.made_ms, i.used_ms, i.seconds, &i.commit, &i.has) }
             });
         }
     }
@@ -121,7 +138,10 @@ pub async fn forget(store: &dyn Store, image: &Image) -> Result<(Vec<(String, Ve
 
 /// As it is told to whoever asks.
 pub fn shown(all: &[Image]) -> Value {
-    all.iter().map(|i| { let mut v = serde_json::to_value(i).unwrap_or_default(); (v["bytes"], v["used_ms"]) = (i.bytes().into(), i.used_ms().into()); v }).collect()
+    all.iter().map(|i| { let mut v = serde_json::to_value(i).unwrap_or_default(); (v["bytes"], v["used_ms"]) = (i.bytes().into(), i.used_ms().into());
+        let differs = i.differs();
+        if !differs.is_empty() { v["differs"] = serde_json::to_value(differs).unwrap_or_default() }
+        v }).collect()
 }
 
 #[cfg(test)]
@@ -158,7 +178,7 @@ mod tests {
         let machine = Machine { until: 9_000_000, runner: "r".into(), job: "job:1".into(), image: true, place: "modal".into(), ..Default::default() };
         let said = json!({ "fingerprints": ["a".repeat(64)], "name": name, "repo": repo, "fork": null, "has": 0 });
         let (ask, _) = run(snapshots::ask(store, name, &machine, "modal", "main", &said, now)).unwrap().unwrap();
-        assert!(run(snapshots::over(store, name, &machine, "modal", "main", &ask, Some(("disk".into(), 7)), now)).unwrap());
+        assert!(run(snapshots::over(store, name, &machine, "modal", "main", &ask, Some(("disk".into(), 7)), Has::default(), now)).unwrap());
     }
     fn mac(store: &Mem, images: Value) {
         let h = json!({ "id": "h1", "runner": "computers", "machine": { "name": "Mac studio", "os": "macos", "arch": "arm64", "cpus": 12, "memory_mb": 65536, "version": "0.29.0" }, "key_hash": "", "by": "", "joined_ms": 1, "last_ms": NOW, "images": images });
@@ -166,6 +186,23 @@ mod tests {
     }
     fn hosts(store: &Mem) -> Vec<Host> { run(crate::hosts::all(store)).unwrap() }
     fn listed(store: &Mem) -> Vec<Image> { run(all(store, &hosts(store))).unwrap() }
+
+    /// Two places that made one image from the same files, a week apart: what is another version there is said; of
+    /// other files, or from before this was told, nothing is.
+    #[test]
+    fn where_two_places_have_another_version_of_what_an_image_installed_is_said() {
+        let store = Mem::default();
+        let has = |files: &str, eslint: &str| json!({ "files": files, "installed": { "npm eslint": eslint, "apt jq": "1.8" } });
+        let images = |of: Value| { mac(&store, json!([{ "name": "api", "repo": "acme/app", "commit": "abc", "id": "aa", "made_ms": NOW, "bytes": 1000, "has": of }])); listed(&store) };
+        let machine = Machine { until: 9_000_000, runner: "r".into(), job: "job:1".into(), image: true, place: "modal".into(), ..Default::default() };
+        let said = json!({ "fingerprints": ["a".repeat(64)], "name": "api", "repo": "acme/app", "fork": null, "has": 0 });
+        let (ask, _) = run(snapshots::ask(&store, "t", &machine, "modal", "main", &said, NOW)).unwrap().unwrap();
+        run(snapshots::over(&store, "t", &machine, "modal", "main", &ask, Some(("disk".into(), 7)), Has::said(&has("f1", "10.2.0")), NOW + 20)).unwrap();
+        let all = images(has("f1", "10.1.0"));
+        assert_eq!(shown(&all)[0]["differs"], json!([{ "name": "npm eslint", "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "version": "10.1.0" }, { "place": "modal", "whereabouts": "", "version": "10.2.0" }] }]));
+        assert_eq!(all[0].at[0].has.installed["apt jq"], "1.8");
+        for of in [has("f1", "10.2.0"), has("f2", "10.1.0"), json!({}), Value::Null] { assert!(images(of).iter().all(|i| i.differs().is_empty())) }
+    }
 
     #[test]
     fn an_image_is_one_line_wherever_it_is_kept_and_goes_from_everywhere_at_once() {

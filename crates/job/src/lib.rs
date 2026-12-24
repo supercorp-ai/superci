@@ -15,6 +15,7 @@ pub mod copy;
 pub mod gitlab;
 pub mod hand;
 pub mod image;
+pub mod installed;
 pub mod keep;
 pub mod lines;
 pub mod local;

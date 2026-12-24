@@ -35,6 +35,8 @@ pub enum Said {
     Output(String),
     /// A line ended well, and all it wrote is on the disk: answered once a copy of the disk is kept.
     Done { folder: usize, line: usize },
+    /// What the image has, said before `Made`.
+    Has(superci_core::kept_images::Has),
     Made,
     Broken { folder: usize, broken: Broken },
     /// The job's worker ended so.

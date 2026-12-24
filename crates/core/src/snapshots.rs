@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::cache::Machine;
 use crate::io::{before, get_json, json, Result, Store};
-use crate::kept_images::{asked, NS};
+use crate::kept_images::{asked, Has, NS};
 
 /// How long a kept disk is counted on: both clouds let one go after thirty days (Modal from when it was made, Cloudflare
 /// from when one last started from it).
@@ -23,7 +23,7 @@ const DAY_MS: u64 = 86_400_000;
 
 /// A disk kept by its cloud.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Snapshot { pub id: String, pub name: String, pub repo: String, pub made: u64, pub used: u64, #[serde(default)] pub bytes: u64 }
+pub struct Snapshot { pub id: String, pub name: String, pub repo: String, pub made: u64, pub used: u64, #[serde(default)] pub bytes: u64, #[serde(default, skip_serializing_if = "Has::is_empty")] pub has: Has }
 
 /// What a container asked, kept until it is gone.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -116,11 +116,11 @@ pub async fn may(store: &dyn Store, token: &str, body: &Value) -> Result<Option<
 }
 
 /// Its disk is kept (`made`), or is not to be: nothing more of this container's is. Whether that was still open.
-pub async fn over(store: &dyn Store, token: &str, machine: &Machine, cloud: &str, branch: &str, ask: &Ask, made: Option<(String, u64)>, now: u64) -> Result<bool> {
+pub async fn over(store: &dyn Store, token: &str, machine: &Machine, cloud: &str, branch: &str, ask: &Ask, made: Option<(String, u64)>, has: Has, now: u64) -> Result<bool> {
     let closed = Ask { over: true, ..ask.clone() };
     if !store.swap_until(&ask_at(token), Some(&json(ask)), json(&closed), Some(machine.until + DAY_MS)).await? { return Ok(false) }
     let Some((id, bytes)) = made else { return Ok(true) };
-    let s = Snapshot { id, name: ask.name.clone(), repo: ask.repo.clone(), made: now, used: now, bytes };
+    let s = Snapshot { id, name: ask.name.clone(), repo: ask.repo.clone(), made: now, used: now, bytes, has };
     store.put_until(&snap_at(&machine.place, &ask.ns, ask.prints.last().map_or("", String::as_str)), json(&s), until(cloud, &s)).await?;
     point(store, &machine.place, ask, branch, now).await?;
     Ok(true)
@@ -171,8 +171,8 @@ mod tests {
         let (ask, answer) = run(super::ask(store, token, &machine(false), cloud, branch, q, NOW)).unwrap().unwrap();
         if let Answer::Here { .. } = answer {
             let ask = run(may(store, token, &json!({ "key": ask.key }))).unwrap().unwrap();
-            assert!(run(over(store, token, &machine(false), cloud, branch, &ask, Some((id.into(), 7)), NOW)).unwrap());
-            assert!(!run(over(store, token, &machine(false), cloud, branch, &ask, Some((id.into(), 7)), NOW)).unwrap(), "it is kept once");
+            assert!(run(over(store, token, &machine(false), cloud, branch, &ask, Some((id.into(), 7)), Has::default(), NOW)).unwrap());
+            assert!(!run(over(store, token, &machine(false), cloud, branch, &ask, Some((id.into(), 7)), Has::default(), NOW)).unwrap(), "it is kept once");
         }
         answer
     }
@@ -243,7 +243,7 @@ mod tests {
         let store = Mem::default();
         let (ask, _) = run(super::ask(&store, "t", &machine(false), "modal", "main", &asks(&['a'], Some(0), None), NOW)).unwrap().unwrap();
         assert_eq!(run(may(&store, "t", &json!({ "key": "guess" }))).unwrap(), None);
-        assert!(run(over(&store, "t", &machine(false), "modal", "main", &ask, None, NOW)).unwrap());
+        assert!(run(over(&store, "t", &machine(false), "modal", "main", &ask, None, Has::default(), NOW)).unwrap());
         assert_eq!((run(may(&store, "t", &json!({ "key": ask.key }))).unwrap(), starts_from(&store, "modal", &["main"], NOW)), (None, None));
     }
 }

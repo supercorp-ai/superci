@@ -17,6 +17,7 @@
 //! (the record of changes: who, what, before, after).
 use crate::crypto::{random_bytes, random_id, safe_eq, sha256_hex};
 use crate::io::{Response, Result, Store};
+use crate::kept_images::Has;
 use crate::spec::{Capacity, Size, Spec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -186,6 +187,8 @@ pub struct Image {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub bytes: Option<u64>,
     /// The Xcodes in it, by version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")] pub xcodes: Vec<String>,
+    /// What its lines installed.
+    #[serde(default, skip_serializing_if = "Has::is_empty")] pub has: Has,
     /// Being made: the line it is at, of how many, and what the line says.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub making: Option<Making>,
 }
@@ -195,6 +198,8 @@ pub struct Making { pub line: u32, pub of: u32, pub said: String }
 
 /// How many of its images a computer's record holds, the last used first.
 const IMAGES_KEPT: usize = 40;
+/// Of how many of them, what they have.
+const HAS_KEPT: usize = 15;
 
 /// Versions of Xcode as a computer says them: those that can be one, twenty at most.
 fn xcodes(all: Vec<String>) -> Vec<String> { all.into_iter().filter(|v| (1..=20).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._".contains(&b)) && v.as_bytes()[0].is_ascii_digit()).take(20).collect() }
@@ -254,7 +259,8 @@ impl Image {
     /// What a computer says of its images, as far as it can be.
     fn all(v: &Value) -> Vec<Image> {
         let short = |s: &str, most: usize| s.chars().filter(|c| !c.is_control()).take(most).collect::<String>();
-        v.as_array().into_iter().flatten().filter_map(|i| serde_json::from_value::<Image>(i.clone()).ok()).take(IMAGES_KEPT)
+        v.as_array().into_iter().flatten().filter_map(|i| serde_json::from_value::<Image>(i.clone()).ok()).take(IMAGES_KEPT).enumerate()
+            .map(|(n, i)| Image { has: if n < HAS_KEPT { Has::new(&i.has.files, &i.has.installed) } else { Has::default() }, ..i })
             .map(|i| Image { name: short(&i.name, 200), repo: short(&i.repo, 200), commit: short(&i.commit, 64), id: short(&i.id, 64), xcodes: xcodes(i.xcodes), making: i.making.map(|m| Making { said: short(&m.said, 200), ..m }), ..i }).collect()
     }
 }
