@@ -7788,8 +7788,8 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
         (true, Some(n)) => Some(format!("Room for {n} macOS {}", if n == 1 { "job" } else { "jobs" })),
         _ => None,
     };
-    // What it keeps: its images, its jobs' caches and Docker Hub's layers.
-    let images = |h: &serde_json::Value| h["stored"]["images"].as_u64().unwrap_or(0);
+    // What it keeps: its images (this CI's own too), its jobs' caches and Docker Hub's layers.
+    let images = |h: &serde_json::Value| h["stored"]["images"].as_u64().unwrap_or(0) + h["stored"]["own_images"].as_u64().unwrap_or(0);
     let kept = |h: &serde_json::Value| h["stored"]["caches"].as_u64().unwrap_or(0) + h["stored"]["layers"].as_u64().unwrap_or(0);
     let stored = |h: &serde_json::Value| if h["stored"].as_object().is_none_or(|o| o.is_empty()) { "—".to_string() } else { size_words(images(h) + kept(h)) };
     // Why it takes no jobs, or no macOS jobs, in its own words (its image could not be made), the step of each image it

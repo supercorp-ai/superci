@@ -919,7 +919,8 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                 }
                 if let Some(s) = h["stored"].as_object().filter(|o| !o.is_empty()) {
                     let gb = |k: &str| crate::dashboard::kept_words(s.get(k).and_then(Value::as_u64).unwrap_or(0));
-                    said.push(format!("Keeps images {}, caches {}, Docker Hub's layers {}.", gb("images"), gb("caches"), gb("layers")));
+                    let images = ["images", "own_images"].iter().filter_map(|k| s.get(*k).and_then(Value::as_u64)).sum();
+                    said.push(format!("Keeps images {}, caches {}, Docker Hub's layers {}.", crate::dashboard::kept_words(images), gb("caches"), gb("layers")));
                 }
                 return Ok(Done { said, data: h.clone() })
             }

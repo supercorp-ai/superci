@@ -894,16 +894,21 @@ fn under(images: &Path) -> Together {
     t
 }
 
-/// What all the CIs' images take here, in GB. (Counted anew when there is another, or one less.)
-pub fn kept_gb(images: &Path) -> u64 {
-    static KNOWN: std::sync::Mutex<Option<(Vec<PathBuf>, u64)>> = std::sync::Mutex::new(None);
-    let mut now: Vec<PathBuf> = all(images).into_iter().map(|a| a.1).collect();
-    now.sort();
+/// What images take here, in bytes: macOS itself, which a Mac's jobs run on whatever images there are, and what the
+/// images of a CI (`None`: of all) and SuperCI's own take beside it. (Counted anew when there is another, or one less.)
+pub fn kept(images: &Path, ci: Option<&str>) -> (u64, u64) {
+    type Known = std::collections::BTreeMap<PathBuf, (Vec<PathBuf>, (u64, u64))>;
+    static KNOWN: std::sync::Mutex<Known> = std::sync::Mutex::new(Known::new());
+    let here = |p: &Path| ci.is_none_or(|c| !p.starts_with(images) || [c, SHARED].iter().any(|s| p.starts_with(images.join(s))));
+    let mut own: Vec<PathBuf> = all(images).into_iter().map(|a| a.1).filter(|p| here(p)).collect();
+    own.sort();
+    let now: Vec<PathBuf> = own.iter().cloned().chain(list(&images.parent().unwrap_or(images).join("macos"))).collect();
+    let of = (images.join(ci.unwrap_or_default()), now);
     let mut known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some((_, n)) = known.as_ref().filter(|(k, _)| *k == now) { return *n }
+    if let Some((_, n)) = known.get(&of.0).filter(|(k, _)| *k == of.1) { return *n }
     let mut t = under(images);
-    let n = now.iter().map(|p| t.add(p)).sum::<u64>() >> 30;
-    *known = Some((now, n));
+    let n = (t.all, own.iter().map(|p| t.add(p)).sum());
+    known.insert(of.0, (of.1, n));
     n
 }
 
@@ -952,6 +957,22 @@ pub fn tidy(images: &Path, most: u64, given: Option<u64>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a computer tells a CI it keeps: macOS itself, and that CI's images with SuperCI's own; nothing of another's.
+    #[test]
+    fn a_ci_is_told_what_its_own_images_take() {
+        let top = std::env::temp_dir().join(format!("superci-images-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let images = top.join("images");
+        let file = |p: PathBuf, mb: usize| { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, vec![7u8; mb << 20]).unwrap() };
+        assert_eq!(kept(&images, None), (0, 0));
+        for (name, mb) in [("h1/ios.img", 1), ("h1/forks/7/ios.img", 1), ("h2/web.img", 4), (&format!("{SHARED}/xcode.img"), 2)] { file(images.join(name), mb) }
+        let mb = |(macos, own): (u64, u64)| (macos >> 20, own >> 20);
+        assert_eq!([Some("h1"), Some("h2"), Some("h3"), None].map(|ci| mb(kept(&images, ci))), [(0, 4), (0, 6), (0, 2), (0, 8)]);
+        std::fs::remove_file(images.join("h1/ios.img")).unwrap();
+        assert_eq!(mb(kept(&images, Some("h1"))), (0, 3), "counted anew");
+        let _ = std::fs::remove_dir_all(&top);
+    }
 
     /// What two files share on the disk is counted once, whichever way their parts lie.
     #[test]

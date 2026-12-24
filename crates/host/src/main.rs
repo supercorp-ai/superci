@@ -497,7 +497,7 @@ impl Vms {
     /// How large an image may grow here now, in GB, beside its job's own disk: what is free and what stays free, and what
     /// the images here could make room for; within what jobs and images may use together (`left`, by the jobs running).
     fn image_gb(&self, job_disk_gb: u64, left: Option<u64>) -> u64 {
-        (free_gb(self.folder()).unwrap_or(0) + images::kept_gb(&self.images())).saturating_sub(DISK_KEPT_GB).min(left.unwrap_or(u64::MAX)).saturating_sub(job_disk_gb)
+        (free_gb(self.folder()).unwrap_or(0) + (images::kept(&self.images(), None).1 >> 30)).saturating_sub(DISK_KEPT_GB).min(left.unwrap_or(u64::MAX)).saturating_sub(job_disk_gb)
     }
 
     /// The room free where jobs' disks are, in GB, when jobs run in VMs here (its image's disk made).
@@ -1190,12 +1190,12 @@ fn serve(args: &Args) -> Result<()> {
         if give.x64_jobs && !x64_begun && matches!(*vms.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) { vms.x64 = x64_disk(&vms); x64_begun = true }
         if give.x64_jobs && made_again(&vms.x64, free, &mut x64_failed) { vms.x64 = x64_disk(&vms) }
         if made_again(&vms.macos, free, &mut macos_failed) { vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &vms.macos_said) }
-        // What it keeps for each CI (its images, shared, and its own caches and layers), measured once a minute (and
+        // What it keeps for each CI (its images, those of its own among them, and its caches and layers), measured once a minute (and
         // after its caches are cleared).
         if measured.is_none_or(|m| m.elapsed() > Duration::from_secs(60)) {
             let images = size_of(&folder.join("disks")) + size_of(&folder.join("x64"));
-            images::tidy(&vms.images(), cache_gb(free, images::kept_gb(&vms.images()), None) << 30, give.disk_left(&vms).map(|gb| gb << 30));
-            stored = joined.iter().map(|k| (k.host.clone(), json!({ "images": images, "own_images": size_of(&own(&folder, "images", &k.host)), "caches": size_of(&own(&folder, "cache", &k.host)), "layers": size_of(&own(&folder, "registry", &k.host)) }))).collect();
+            images::tidy(&vms.images(), cache_gb(free, images::kept(&vms.images(), None).1 >> 30, None) << 30, give.disk_left(&vms).map(|gb| gb << 30));
+            stored = joined.iter().map(|k| (k.host.clone(), { let (macos, theirs) = images::kept(&vms.images(), Some(&k.host)); json!({ "images": images + macos, "own_images": theirs, "caches": size_of(&own(&folder, "cache", &k.host)), "layers": size_of(&own(&folder, "registry", &k.host)) }) })).collect();
             measured = Some(std::time::Instant::now());
         }
         let over = vms.ended();

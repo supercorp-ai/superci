@@ -21,6 +21,7 @@ Images of your own, for jobs on Macs, Linux and Windows
 - Making the macOS image no longer stops at Setup Assistant's list of languages on macOS 27.3, which shows more kinds of English before the others. By [nathanpalmer](https://github.com/nathanpalmer), from [#206](https://github.com/supercorp-ai/superci/pull/206).
 - A macOS job on your own Mac starts after the Mac itself was updated. A machine saved before the update could not be resumed after it, and the job did not start; it is now started anew.
 - GitHub's `macos-26` and `xcode-27` runners are known by name, at `macos-15`'s size and price.
+- What a Mac keeps, on its page and in `superci hosts retrieve`, counts macOS itself, which it left out.
 
 ## 0.28.1
 
