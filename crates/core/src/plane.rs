@@ -3546,7 +3546,9 @@ impl<'a> ControlPlane<'a> {
         j.cloud = String::new();
         j.state = "waiting".into();
         j.error = Some(format!("waiting: {why}"));
-        self.keep(key, &*j).await
+        // (As `keep_own`, for what another request wrote of the job; what it wrote of the machine went with that.)
+        if let (_, Some(merged)) = self.write_job(key, &*j, false).await? { (j.for_job, j.began) = (merged.for_job, merged.began) }
+        Ok(())
     }
 
     /// The GitHub App a job's event came through (jobs from before there could be several: the first), and the
@@ -4961,7 +4963,7 @@ impl<'a> ControlPlane<'a> {
             job.no_spot = true;
             job.after_reclaim = true;
             self.store.delete(&again).await?;
-            self.keep(&key, &job).await?;
+            self.keep_own(&key, &mut job).await?;
         }
         // A public repository: anyone can open a pull request there. Its jobs run only if the dashboard allows the
         // repository, and never for a run from outside it (a fork's pull request, pull_request_target). In doubt, not.
@@ -5543,7 +5545,7 @@ impl<'a> ControlPlane<'a> {
 
     async fn start_soon(&self, plane_url: &str, job: &mut Job) -> Result<()> {
         let key = job_key(job);
-        self.keep(&key, &*job).await?;
+        self.keep_own(&key, job).await?;
         if self.timer.later(&format!("start {key}")) { return Ok(()) }
         self.start(plane_url, job).await
     }
