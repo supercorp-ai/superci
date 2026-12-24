@@ -2037,7 +2037,7 @@ fn a_job_runs_in_a_sandbox_providers_machine_by_its_key_and_the_machine_goes_whe
     // Priced as Freestyle prices the machine: 4 vCPUs and 8 GiB.
     assert!((j["usd_per_hour"].as_f64().unwrap() - (4.0 * 0.04032 + 8.0 * 0.0129)).abs() < 1e-9, "{j}");
     let made = serde_json::from_str::<serde_json::Value>(&calls("POST")[0].2).unwrap();
-    assert_eq!((made["snapshotId"].as_str(), made["ttlSeconds"].as_u64(), made["displayName"].as_str()), (Some("freestyle/ubuntu"), Some(360 * 60), Some("superci-abc123def456-1")), "{made}");
+    assert_eq!((made["snapshotId"].as_str(), made["ttlSeconds"].as_u64(), made["displayName"].as_str()), (Some("superci-ubuntu"), Some(360 * 60), Some("superci-abc123def456-1")), "{made}");
     // What it is said to have: its word, never its key; the runner started in it is not told it either.
     let status = at(&config, start, Some(get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
     assert_eq!(json(&status)["sandboxes"], serde_json::json!(["freestyle"]));
@@ -2092,7 +2092,7 @@ fn a_job_runs_in_a_sandbox_providers_machine_by_its_key_and_the_machine_goes_whe
     at(&config, start + 220_000, Some(labelled("queued", 4, "acme/app", None, "superci/gpu=l4")));
     assert!(job(&store, 4)["error"].as_str().is_some_and(|e| e.contains("Freestyle runs no GPUs")) && job(&store, 4)["failed_fast"] == true, "{}", job(&store, 4));
     let made = serde_json::from_str::<serde_json::Value>(&calls("POST")[before].2).unwrap();
-    assert_eq!((made["snapshotId"].as_str(), made["ttlSeconds"].as_u64()), (Some("freestyle/ubuntu-sm"), Some(600)));
+    assert_eq!((made["snapshotId"].as_str(), made["ttlSeconds"].as_u64()), (Some("superci-ubuntu-sm"), Some(600)));
     // A machine larger than its first plan has: not asked for there, until its account is said to have a plan with it.
     at(&config, start + 222_000, Some(labelled("queued", 6, "acme/app", None, "superci/cpu=8")));
     assert!(job(&store, 6)["error"].as_str().is_some_and(|e| e.contains("Freestyle runs at most 4 CPU on its plan as set here (change it: superci accounts update freestyle --plan=ID)")), "{}", job(&store, 6));
