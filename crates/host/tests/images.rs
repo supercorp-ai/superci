@@ -291,6 +291,10 @@ fn a_folder_is_made_an_image_by_hand_kept_and_mended_from_the_line_that_broke() 
     let (ok, one) = w.says(&["delete", &id[..8]]);
     assert!(ok && one.contains("api is deleted. A job that asks for it makes it again.") && w.list().len() == 3, "{one}");
     assert!(w.says(&["delete", "api"]).0 && w.list().is_empty());
+    // Made again, it is made from its first line: what was kept after its lines went with it.
+    w.put(".github/images/api/Dockerfile", API);
+    let (ok, anew) = w.says(&["build", "api"]);
+    assert!(ok && anew.contains("api 1/2") && anew.contains("api 2/2"), "{anew}");
 }
 
 #[test]

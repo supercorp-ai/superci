@@ -118,9 +118,9 @@ pub struct Progress {
 }
 
 /// What a kept image is, for its people. `base`: the file it was made on, without which it is of no use; `xcodes`: those
-/// in it, by version.
+/// in it, by version; `lines`: the names its own lines' disks have.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Kept { pub name: String, #[serde(default)] pub repo: String, pub commit: String, pub made_ms: u64, pub seconds: u64, #[serde(default)] pub base: PathBuf, #[serde(default)] pub xcodes: Vec<String>, #[serde(default)] pub has: Has }
+pub struct Kept { pub name: String, #[serde(default)] pub repo: String, pub commit: String, pub made_ms: u64, pub seconds: u64, #[serde(default)] pub base: PathBuf, #[serde(default)] pub xcodes: Vec<String>, #[serde(default)] pub has: Has, #[serde(default)] pub lines: Vec<String> }
 
 fn read<T: serde::de::DeserializeOwned>(at: &Path) -> Option<T> { std::fs::read(at).ok().and_then(|b| serde_json::from_slice(&b).ok()) }
 
@@ -339,7 +339,10 @@ pub const HERE: &str = "here";
 pub fn delete(image: &Path) -> bool {
     let about = image.with_extension("json");
     if std::fs::File::open(&about).is_ok_and(|f| f.try_lock().is_err()) { return false }
+    let lines = read::<Kept>(&about).map(|k| k.lines).unwrap_or_default();
     let gone = remove(image).is_ok();
+    // (With what was kept after its own lines: made again, it would begin there, and be what it was.)
+    for l in lines { let _ = remove(&image.with_file_name("lines").join(format!("{l}.img"))); }
     for e in ["json", "log"] { let _ = std::fs::remove_file(image.with_extension(e)); }
     gone
 }
@@ -677,7 +680,7 @@ pub fn make(dir: &Path) -> Result<String, String> {
         return match &p.broken { Some((_, b)) => Err(format!("line {}: {}", b.at, b.why)), None => Err(format!("its VM {}: {}", ended.status, ended.console.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" · "))) }
     }
     let last = order.folders.last().ok_or("an image of nothing")?;
-    write(&order.to.with_extension("json"), &Kept { name: last.name.clone(), repo: order.repo.clone(), commit: last.commit.clone(), made_ms: crate::now_ms(), seconds: began.elapsed().as_secs(), base: order.base.clone(), xcodes: xcodes(dir, &order), has: p.has.clone() });
+    write(&order.to.with_extension("json"), &Kept { name: last.name.clone(), repo: order.repo.clone(), commit: last.commit.clone(), made_ms: crate::now_ms(), seconds: began.elapsed().as_secs(), base: order.base.clone(), xcodes: xcodes(dir, &order), has: p.has.clone(), lines: order.keys.last().cloned().unwrap_or_default() });
     let _ = remove(&order.to);
     std::fs::rename(&own, &order.to).step().map_err(|e| e.to_string())?;
     write(&dir.join("progress.json"), &p);
@@ -1125,7 +1128,7 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(&p, vec![7u8; 1 << 20]).unwrap();
             std::fs::File::options().append(true).open(&p).unwrap().set_modified(ago(days)).unwrap();
-            write(&p.with_extension("json"), &Kept { name: "ios".into(), repo: "acme/app".into(), commit: "0f1e".into(), made_ms: 1, seconds: 2, base: base.to_path_buf(), xcodes: vec![], has: Has::default() });
+            write(&p.with_extension("json"), &Kept { name: "ios".into(), repo: "acme/app".into(), commit: "0f1e".into(), made_ms: 1, seconds: 2, base: base.to_path_buf(), xcodes: vec![], has: Has::default(), lines: vec![] });
         };
         let left = || { let mut l: Vec<String> = list(&store).into_iter().chain(list(&store.join("lines"))).filter(|p| p.extension().is_some_and(|e| e == "img")).map(|p| p.file_stem().unwrap().to_string_lossy().into_owned()).collect(); l.sort(); l };
         let all = || { let _ = std::fs::remove_dir_all(&top); std::fs::create_dir_all(&top).unwrap(); std::fs::write(&base, "x").unwrap(); for (n, d) in [("new", 0), ("used", 2), ("old", 5), ("ancient", 40)] { make(n, &base, d) } make("gone", &top.join("no.raw"), 1); make("lines/fresh", &base, 3); make("lines/stale", &base, 9); };
