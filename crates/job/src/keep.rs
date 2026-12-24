@@ -8,16 +8,19 @@ use superci_core::listener::{Alive, Held, Session, Taken};
 use superci_core::route::Me;
 
 use crate::net::{done, Net};
-use crate::worker::Boss;
 
 /// How long GitHub keeps a job it hears nothing of (ten minutes), and the five its own runner goes on after that.
-const LOST: Duration = Duration::from_secs(15 * 60);
+const LOST: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 15 * 60_000 });
 /// What a job GitHub no longer has is given to end in.
 const GONE: Duration = Duration::from_secs(60);
+/// How often GitHub is told that a job goes on; and, not told so or not heard, how soon again.
+const GOES_ON: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 60_000 });
+const SOON: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 15_000 });
+const SOONER: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 5_000 });
 
 /// How often a GitLab job's log is written, and a job with nothing to write said to go on.
-const EACH: Duration = Duration::from_secs(2);
-const ALIVE: Duration = Duration::from_secs(20);
+const EACH: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 2_000 });
+const ALIVE: Duration = Duration::from_millis(if cfg!(test) { 40 } else { 20_000 });
 /// The most that is written there of an image being made.
 const MOST: usize = 4 << 20;
 /// The part of the log that is of the image, which GitLab shows folded.
@@ -36,11 +39,11 @@ struct Log { new: String, all: usize, said: u64, going: bool, hurry: bool, hande
 
 impl Log {
     fn add(&mut self, text: &str) {
-        for l in text.split_inclusive('\n') {
+        text.split_inclusive('\n').for_each(|l| {
             if self.timed && !self.within { self.new.push_str(&crate::time::stamp()) }
             self.new.push_str(l);
             self.within = !l.ends_with('\n');
-        }
+        });
     }
 }
 
@@ -83,21 +86,21 @@ impl Keep {
                 }
                 Some(Err(e)) => {
                     eprintln!("superci-job: the job's log at GitLab: {e}");
-                    if let Some(l) = &mut self.word().log { l.new.insert_str(0, &new) }
+                    self.word().log.get_or_insert_default().new.insert_str(0, &new);
                     if last.elapsed() > LOST { self.cancel(GONE); self.word().over = true }
                 }
                 None => {}
             }
             let mut w = self.word();
             let over = w.over;
-            if let Some(l) = &mut w.log {
-                (l.said, l.going) = (at, false);
-                if l.new.is_empty() { l.hurry = false }
-                self.0 .1.notify_all();
-                if over || (l.handed && l.new.is_empty()) { l.done = true; self.0 .1.notify_all(); return }
-            }
+            let l = w.log.get_or_insert_default();
+            (l.said, l.going) = (at, false);
+            if l.new.is_empty() { l.hurry = false }
+            l.done = over || (l.handed && l.new.is_empty());
+            self.0 .1.notify_all();
+            if l.done { return }
             drop(w);
-            if failed { std::thread::sleep(Duration::from_secs(1)) }
+            if failed { std::thread::sleep(EACH / 2) }
             self.wait(EACH, |w| w.over || w.log.as_ref().is_some_and(|l| l.handed || l.hurry));
         }
     }
@@ -150,23 +153,24 @@ impl Keep {
         let (net, mut last) = (Net::default(), Instant::now());
         loop {
             let wait = match done(taken.renew(&net)) {
-                Alive::Until(_) => { last = Instant::now(); 60 }
+                Alive::Until(_) => { last = Instant::now(); GOES_ON }
                 Alive::Gone => { eprintln!("superci-job: GitHub has no such job any more"); self.cancel(GONE); return }
-                Alive::Unknown(e) => { eprintln!("superci-job: GitHub was not told that the job goes on: {e}"); if last.elapsed() > LOST { self.cancel(GONE); return } 15 }
+                Alive::Unknown(e) => { eprintln!("superci-job: GitHub was not told that the job goes on: {e}"); if last.elapsed() > LOST { self.cancel(GONE); return } SOON }
             };
-            if self.wait(Duration::from_secs(wait), |w| w.over) { return }
+            if self.wait(wait, |w| w.over) { return }
         }
     }
 
     fn hear(&self, taken: &Held, me: Me) {
         let net = Net::default();
         let Ok(mut session) = Session::of(taken, me) else { return };
-        while !self.wait(Duration::ZERO, |w| w.over) {
-            match done(session.cancelled(&net, now())) {
+        loop {
+            let wait = match done(session.cancelled(&net, now())) {
                 Ok(Some(seconds)) => { self.cancel(Duration::from_secs(seconds)); return }
-                Ok(None) => {}
-                Err(e) => { eprintln!("superci-job: {e}"); if self.wait(Duration::from_secs(5), |w| w.over) { return } }
-            }
+                Ok(None) => Duration::ZERO,
+                Err(e) => { eprintln!("superci-job: {e}"); SOONER }
+            };
+            if self.wait(wait, |w| w.over) { return }
         }
     }
 
@@ -177,6 +181,9 @@ impl Keep {
         let (word, _) = self.0 .1.wait_timeout_while(self.word(), most, |w| !is(w)).unwrap_or_else(std::sync::PoisonError::into_inner);
         is(&word)
     }
+
+    /// By when the job must have ended, once it is cancelled.
+    pub fn cancelled(&self) -> Option<Instant> { self.word().cancelled }
 
     /// Says the job is cancelled, with this long to end.
     pub fn cancel(&self, left: Duration) { self.word().cancelled.get_or_insert(Instant::now() + left); self.0 .1.notify_all() }
@@ -190,10 +197,6 @@ impl Keep {
 
 /// Seconds since 1970.
 pub fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
-
-impl Boss for Keep {
-    fn cancelled(&self) -> Option<Instant> { self.word().cancelled }
-}
 
 #[test]
 fn each_line_of_the_log_has_its_time_as_gitlabs_runner_writes_them() {
@@ -214,4 +217,76 @@ fn each_line_of_the_log_has_its_time_as_gitlabs_runner_writes_them() {
     let k = keep(false);
     k.say("one\ntwo\n");
     assert_eq!(new(&k), "one\ntwo\n");
+}
+
+#[cfg(test)]
+fn github(at: &str) -> Held {
+    let request = superci_core::route::JobRequest { runner_request_id: "r".into(), run_service_url: format!("{at}/run/"), billing_owner_id: None };
+    Held { jit: superci_core::runner_service::jit_config(at, "job-1"), broker: format!("{at}/broker/"), token: "t".into(), session: "s".into(), request, job: serde_json::json!({ "jobId": "j", "plan": { "planId": "p" },
+        "resources": { "endpoints": [{ "name": "SystemVssConnection", "url": format!("{at}/run/"), "authorization": { "parameters": { "AccessToken": "t" } } }] } }) }
+}
+#[cfg(test)]
+fn me() -> Me { crate::cloud::me() }
+
+/// A job is given up once its site was not reached for longer than it keeps one it hears nothing of; until then it is
+/// told again.
+#[test]
+fn a_job_whose_site_is_not_reached_for_long_is_given_up() {
+    let took = |keep: &Keep, began: Instant| { let left = keep.cancelled_within(Duration::from_secs(20)); assert!(left.is_some_and(|l| l > GONE / 2) && began.elapsed() >= LOST, "{:?}", began.elapsed()) };
+    // GitHub: told that it goes on, as long as it answers.
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let n = asked.clone();
+    let at = crate::net::stands(move |what, _| if !what.contains("renewjob") { (500, String::new()) } else if n.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 { (200, r#"{"lockedUntil":"2026-12-24T01:00:00Z"}"#.into()) } else { (500, "down".into()) });
+    let began = Instant::now();
+    took(&Keep::start(&Taken::GitHub(Box::new(github(&at))), &me()), began);
+    assert!(asked.load(std::sync::atomic::Ordering::Relaxed) > 4);
+    // GitLab: its log, and that it goes on when there is nothing to write.
+    let of = |at: &str| Taken::GitLab(Box::new(gitlab_job::Held { url: at.into(), at: 1, job: serde_json::json!({ "id": 5, "token": "t" }), cache: None }));
+    let (tell, heard) = std::sync::mpsc::channel();
+    let at = crate::net::stands(move |what, _| { let _ = tell.send(what.to_string()); (if what.starts_with("PUT") { 200 } else { 500 }, "") });
+    let keep = Keep::start(&of(&at), &me());
+    assert!(heard.recv_timeout(Duration::from_secs(9)).unwrap().starts_with("PUT /api/v4/jobs/5"));
+    let began = Instant::now();
+    keep.say("a line\n");
+    took(&keep, began);
+    assert!(keep.word().over && heard.try_iter().filter(|w| w.starts_with("PATCH ")).count() > 1);
+}
+
+#[test]
+fn nothing_more_is_told_or_heard_of_a_job_that_is_over() {
+    // (Its broker's answers: nothing, or none at all; and a job whose runner nobody can speak for.)
+    for (status, jit) in [(202, None), (500, None), (500, Some("?"))] {
+        let at = crate::net::stands(move |_, _| (status, ""));
+        let mut held = github(&at);
+        if let Some(j) = jit { held.jit = j.into() }
+        let keep = Keep::default();
+        let (k, h) = (keep.clone(), held);
+        let hears = std::thread::spawn(move || k.hear(&h, me()));
+        std::thread::sleep(4 * SOONER);
+        assert_eq!(hears.is_finished(), jit.is_some());
+        keep.over();
+        hears.join().unwrap();
+        assert_eq!(keep.cancelled(), None);
+    }
+}
+
+#[test]
+fn a_log_is_waited_for_only_while_it_goes_and_is_no_longer_than_it_may_be() {
+    let of = |log: Log| { let k = Keep::default(); k.word().log = Some(log); k };
+    let quick = |k: &Keep| { let began = Instant::now(); k.flush(); assert!(began.elapsed() < Duration::from_secs(9)) };
+    let more = || String::from("more");
+    let over = of(Log { new: more(), ..Log::default() });
+    over.over();
+    quick(&over);
+    quick(&of(Log { new: more(), done: true, ..Log::default() }));
+    quick(&Keep::default());
+    let going = of(Log { going: true, ..Log::default() });
+    let k = going.clone();
+    std::thread::spawn(move || { std::thread::sleep(SOON); k.word().log.as_mut().unwrap().going = false; k.0 .1.notify_all() });
+    quick(&going);
+    let long = of(Log::default());
+    long.say(&"x".repeat(MOST));
+    long.say("nothing of this");
+    let log = std::mem::take(&mut long.word().log.as_mut().unwrap().new);
+    assert!(log.len() < MOST + 100 && log.ends_with("There is more, which is not shown here.\n"));
 }

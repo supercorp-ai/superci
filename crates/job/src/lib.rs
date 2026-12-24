@@ -12,6 +12,7 @@
 pub mod cloud;
 pub mod container;
 pub mod copy;
+mod faults;
 pub mod gitlab;
 pub mod hand;
 pub mod image;

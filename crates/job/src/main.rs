@@ -14,11 +14,14 @@ const HELP: &str = "superci-job: a job in an image of its own, on a SuperCI mach
                                                           its image lacks there and has the disk kept, does the job
   superci-job licenses                                    of what this program carries";
 
+/// Where a machine has GitHub's runner.
+const RUNNER: &str = if cfg!(target_os = "macos") { "/Users/runner/actions-runner" } else { "/home/runner" };
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |name: &str| args.iter().find_map(|a| a.strip_prefix(&format!("--{name}=")).map(str::to_string));
     let words: Vec<&str> = args.iter().filter(|a| !a.starts_with("--")).map(String::as_str).collect();
-    let runner = PathBuf::from(flag("runner").unwrap_or_else(|| if cfg!(target_os = "macos") { "/Users/runner/actions-runner" } else { "/home/runner" }.into()));
+    let runner = PathBuf::from(flag("runner").unwrap_or(RUNNER.into()));
     let order = std::path::Path::new(cloud::RUN).join("order.json");
     let done = match words[..] {
         ["vm", at] => { told_to_go(); superci_job::vm::run(at, &flag("user").unwrap_or_else(|| "runner".into()), &runner, leaving) }

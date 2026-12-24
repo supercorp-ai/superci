@@ -8,6 +8,7 @@ use serde_json::json;
 use std::time::{Duration, Instant};
 use superci_core::listener::Taken;
 
+use crate::faults::Step;
 use crate::net::again;
 use crate::report::post;
 
@@ -34,14 +35,16 @@ fn key(own: agreement::EphemeralPrivateKey, other: &[u8], from: &[u8], to: &[u8]
         let key = hkdf::Salt::new(hkdf::HKDF_SHA256, &[]).extract(secret);
         let okm = key.expand(&about, &aead::AES_256_GCM).expect("a key of its length");
         aead::LessSafeKey::new(aead::UnboundKey::from(okm))
-    }).map_err(|_| NO.to_string())
+    }).map_err(no)
 }
+/// (What a seal is not right for is said to nobody.)
+fn no<E>(_: E) -> String { NO.into() }
 /// (Each key seals once.)
 fn nonce() -> aead::Nonce { aead::Nonce::assume_unique_for_key([0; 12]) }
 
 fn pair() -> Result<Door, String> {
-    let own = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rand::SystemRandom::new()).map_err(|_| "no randomness".to_string())?;
-    let public = own.compute_public_key().map_err(|_| "no key".to_string())?.as_ref().to_vec();
+    let own = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rand::SystemRandom::new()).map_err(no).step()?;
+    let public = own.compute_public_key().map_err(no).step()?.as_ref().to_vec();
     Ok(Door { own, public })
 }
 
@@ -49,14 +52,14 @@ fn pair() -> Result<Door, String> {
 fn seal(to: &[u8], what: &[u8]) -> Result<(Vec<u8>, Vec<u8>), String> {
     let me = pair()?;
     let mut data = miniz_oxide::deflate::compress_to_vec(what, 6);
-    key(me.own, to, &me.public, to)?.seal_in_place_append_tag(nonce(), aead::Aad::empty(), &mut data).map_err(|_| NO.to_string())?;
+    key(me.own, to, &me.public, to)?.seal_in_place_append_tag(nonce(), aead::Aad::empty(), &mut data).map_err(no).step()?;
     Ok((me.public, data))
 }
 
 impl Door {
     fn open(self, from: &[u8], mut data: Vec<u8>) -> Result<Vec<u8>, String> {
-        let plain = key(self.own, from, from, &self.public)?.open_in_place(nonce(), aead::Aad::empty(), &mut data).map_err(|_| NO.to_string())?;
-        miniz_oxide::inflate::decompress_to_vec_with_limit(plain, MOST).map_err(|_| NO.to_string())
+        let plain = key(self.own, from, from, &self.public)?.open_in_place(nonce(), aead::Aad::empty(), &mut data).map_err(no)?;
+        miniz_oxide::inflate::decompress_to_vec_with_limit(plain, MOST).map_err(no)
     }
 }
 
@@ -65,7 +68,7 @@ pub fn give(link: &str, job: &Handed, cancelled: &dyn Fn() -> bool) -> Result<()
     let until = Instant::now() + WAIT;
     let next = || again(3, || post(link, "image-next", &json!({}), Duration::from_secs(20)));
     let to = loop {
-        if let Some(k) = next()?["key"].as_str().filter(|k| !k.is_empty()) { break STANDARD.decode(k).map_err(|_| NO.to_string())? }
+        if let Some(k) = next()?["key"].as_str().filter(|k| !k.is_empty()) { break STANDARD.decode(k).map_err(no)? }
         if cancelled() { return Err("it was cancelled".into()) }
         if Instant::now() > until { return Err("the container that was started for it did not come up".into()) }
         std::thread::sleep(LOOK);
@@ -73,23 +76,24 @@ pub fn give(link: &str, job: &Handed, cancelled: &dyn Fn() -> bool) -> Result<()
     let (from, data) = seal(&to, &serde_json::to_vec(job).expect("plain JSON"))?;
     let (from, data) = (STANDARD.encode(from), STANDARD.encode(data));
     let pieces: Vec<&[u8]> = data.as_bytes().chunks(PIECE).collect();
-    for (n, p) in pieces.iter().enumerate() {
-        again(4, || post(link, "image-give", &json!({ "n": n, "of": pieces.len(), "from": from, "data": std::str::from_utf8(p).expect("base64") }), Duration::from_secs(20)))?;
-    }
-    while next()?["taken"] != true {
+    pieces.iter().enumerate().try_for_each(|(n, p)| {
+        again(4, || post(link, "image-give", &json!({ "n": n, "of": pieces.len(), "from": from, "data": std::str::from_utf8(p).expect("base64") }), Duration::from_secs(20))).map(|_| ())
+    }).step()?;
+    loop {
+        if next().step()?["taken"] == true { return Ok(()) }
         if Instant::now() > until + WAIT { return Err("the container that was started for it did not take it".into()) }
         std::thread::sleep(LOOK);
     }
-    Ok(())
 }
 
-/// Waits for the job that this container was started for. `has`: called as soon as it is here, before the other is told.
-pub fn take(link: &str, has: &mut dyn FnMut(&Handed)) -> Result<Handed, String> {
+/// Waits for the job that this container was started for: it, and what `has` made of it, asked as soon as it is here,
+/// before the other is told.
+pub fn take<T>(link: &str, has: impl FnOnce(&Handed) -> T) -> Result<(Handed, T), String> {
     let (door, until) = (pair()?, Instant::now() + WAIT);
-    again(4, || post(link, "image-door", &json!({ "key": STANDARD.encode(&door.public) }), Duration::from_secs(20)))?;
-    let (mut data, mut from, mut n, mut of) = (String::new(), String::new(), 0, 1);
-    while n < of {
-        let v = again(4, || post(link, "image-take", &json!({ "n": n }), Duration::from_secs(20)))?;
+    again(4, || post(link, "image-door", &json!({ "key": STANDARD.encode(&door.public) }), Duration::from_secs(20))).step()?;
+    let (mut data, mut n) = (String::new(), 0);
+    let (from, of) = loop {
+        let v = again(4, || post(link, "image-take", &json!({ "n": n }), Duration::from_secs(20))).step()?;
         let piece = &v["piece"];
         let Some(text) = piece["data"].as_str() else {
             if Instant::now() > until { return Err("the job this container was started for did not come".into()) }
@@ -97,18 +101,18 @@ pub fn take(link: &str, has: &mut dyn FnMut(&Handed)) -> Result<Handed, String> 
             continue
         };
         data.push_str(text);
-        from = piece["from"].as_str().unwrap_or_default().into();
-        (n, of) = (n + 1, piece["of"].as_u64().unwrap_or(1).min(64));
-    }
-    let bad = |_| NO.to_string();
-    let job: Handed = serde_json::from_slice(&door.open(&STANDARD.decode(from).map_err(bad)?, STANDARD.decode(data).map_err(bad)?)?).map_err(|e| format!("the job that was handed over is not understood: {e}"))?;
-    has(&job);
+        n += 1;
+        let of = piece["of"].as_u64().unwrap_or(1).min(64);
+        if n >= of { break (piece["from"].as_str().unwrap_or_default().to_string(), of) }
+    };
+    let job: Handed = serde_json::from_slice(&door.open(&STANDARD.decode(from).map_err(no)?, STANDARD.decode(data).map_err(no)?)?).map_err(|e| format!("the job that was handed over is not understood: {e}"))?;
+    let made = has(&job);
     // (Its start may not be written down yet: said again. Unheard, this one goes on all the same.)
     for _ in 0..20 {
         if post(link, "image-taken", &json!({ "of": of }), Duration::from_secs(20)).is_ok_and(|v| v["ok"] == true) { break }
         std::thread::sleep(2 * LOOK);
     }
-    Ok(job)
+    Ok((job, made))
 }
 
 #[cfg(test)]
@@ -156,8 +160,7 @@ mod tests {
         let (a, l) = (at.clone(), long.clone());
         let gives = std::thread::spawn(move || give(&a, &job(&l), &|| false));
         std::thread::sleep(8 * LOOK);
-        let mut heard = 0;
-        let got = take(&at, &mut |j| heard += j.said.len()).unwrap();
+        let (got, heard) = take(&at, |j| j.said.len()).unwrap();
         assert_eq!((got.said == long, heard, got.taken == job("").taken, gives.join().unwrap()), (true, long.len(), true, Ok(())));
     }
 
@@ -169,7 +172,7 @@ mod tests {
         assert_eq!(gives(json!({ "key": STANDARD.encode(pair().unwrap().public) }), false), "the container that was started for it did not take it");
         // (No key, or none that anything can be sealed to.)
         for key in ["?".into(), STANDARD.encode("short"), STANDARD.encode([0; 32])] { assert_eq!(gives(json!({ "key": key }), false), NO, "{key}") }
-        assert_eq!(take(&plane(|_, _| json!({ "piece": null })), &mut |_| panic!("nothing came")).err().unwrap(), "the job this container was started for did not come");
+        assert_eq!(take(&plane(|_, _| json!({ "piece": null })), |_| panic!("nothing came")).err().unwrap(), "the job this container was started for did not come");
     }
 
     #[test]
@@ -184,7 +187,7 @@ mod tests {
                 "image-take" => { let (from, data) = what(&key.lock().unwrap()); json!({ "piece": { "from": from, "data": data, "of": 1 } }) }
                 _ => { t.fetch_add(1, std::sync::atomic::Ordering::Relaxed); told.clone() }
             });
-            (take(&at, &mut |_| {}).map(|j| j.said), tells.load(std::sync::atomic::Ordering::Relaxed))
+            (take(&at, |_| {}).map(|(j, ())| j.said), tells.load(std::sync::atomic::Ordering::Relaxed))
         };
         fn put(to: &[u8], what: &[u8]) -> (String, String) { let (from, data) = seal(to, what).unwrap(); (STANDARD.encode(from), STANDARD.encode(data)) }
         for what in [(|_| ("?".into(), String::new())) as fn(&[u8]) -> (String, String), |to| (put(to, b"{}").0, "?".into()), |to| (put(to, b"{}").0, STANDARD.encode("nothing")), |to| (String::new(), put(to, b"{}").1), |_| put(&pair().unwrap().public, b"{}")] {

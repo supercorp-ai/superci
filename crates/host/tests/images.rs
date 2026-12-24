@@ -74,7 +74,7 @@ fn a_vm() {
         write!(c, "POST /{word}/shell HTTP/1.1\r\ncontent-length: 0\r\n\r\nin {} at {} as {}\r\n", given["disks"], shell["size"], shell["term"].as_str().unwrap()).unwrap();
         loop {
             let mut head = [0; 3];
-            c.read_exact(&mut head).unwrap();
+            if c.read_exact(&mut head).is_err() { c.write_all(b"no more is typed\r\n").unwrap(); break }
             if head[0] == 1 {
                 let mut rows = [0; 2];
                 c.read_exact(&mut rows).unwrap();
@@ -229,13 +229,13 @@ fn a_folder_is_made_an_image_by_hand_kept_and_mended_from_the_line_that_broke() 
     let mut shell = w.images(&["shell", "api"]).stdin(Stdio::piped()).spawn().unwrap();
     shell.stdin.take().unwrap().write_all(b"ls").unwrap();
     let (ok, looked) = said(shell);
-    assert!(ok && looked.contains("api as line 4 left it when it failed") && looked.contains("own.raw") && looked.contains(" as vt100\r\ntyped ls\r\ntyped \u{4}\r\n"), "{looked}");
+    assert!(ok && looked.contains("api as line 4 left it when it failed") && looked.contains("own.raw") && looked.contains(" as vt100\r\ntyped ls\r\nno more is typed\r\n"), "{looked}");
     // Mended: only its new line is done.
     w.put(".github/images/api/Dockerfile", &format!("{API}RUN make more\n"));
     let (ok, mended) = w.says(&["build", "api"]);
     assert!(ok && mended.contains("api 3/3  RUN make more\n") && !mended.contains("api 2/3") && w.list().len() == 2, "{mended}");
     let (ok, looked) = w.says(&["shell", "api"]);
-    assert!(ok && looked.contains("nothing in it changed") && looked.contains("What you do here is thrown away; exit ends it.") && looked.contains("typed \u{4}"), "{looked}");
+    assert!(ok && looked.contains("nothing in it changed") && looked.contains("What you do here is thrown away; exit ends it.") && looked.contains("no more is typed"), "{looked}");
 
     // A line the machine went off at, and a machine that said nothing at all.
     w.put(".github/images/api/Dockerfile", &format!("{API}RUN goes off\n"));

@@ -21,12 +21,13 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use superci_core::listener::{Recipe, Stop, Taken};
 
+use crate::faults::Step;
 use crate::image::{self, Image};
 use crate::keep::Keep;
 use crate::lines::{Folder, Place};
 use crate::machine::User;
 use crate::net::again;
-use crate::report::Report;
+use crate::report::{said, Report};
 use crate::take::{self, Begun};
 use crate::worker::Steps;
 
@@ -68,6 +69,11 @@ struct State {
 }
 
 #[cfg(target_os = "linux")]
+impl State {
+    fn read() -> Result<State, String> { std::fs::read(state()).map_err(|e| format!("{}: {e}", state().display())).and_then(|b| serde_json::from_slice(&b).map_err(said)) }
+}
+
+#[cfg(target_os = "linux")]
 fn state() -> PathBuf { Path::new(RUN).join("job.json") }
 pub(crate) fn files() -> PathBuf { Path::new(DISK).join("files") }
 
@@ -78,7 +84,8 @@ pub fn order(at: &Path) -> Result<Order, String> {
 }
 
 pub(crate) fn me() -> superci_core::route::Me { take::me(superci_core::route::RUNNER_VERSION, std::env::consts::OS, arch()) }
-pub(crate) fn arch() -> &'static str { if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" } }
+pub(crate) const fn arch() -> &'static str { ARCH }
+const ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
 
 /// Takes the job and has its image's file read (see `take::begin`).
 pub(crate) fn begun(order: &Order, report: &Report) -> Result<Result<Begun, String>, String> {
@@ -93,7 +100,7 @@ pub(crate) fn begun(order: &Order, report: &Report) -> Result<Result<Begun, Stri
 fn user() -> Result<User, String> {
     #[cfg(target_os = "linux")]
     if std::fs::read_to_string("/proc/self/status").is_ok_and(|s| s.lines().any(|l| l.starts_with("NoNewPrivs:") && l.ends_with('1'))) {
-        return Ok(User { name: std::env::var("USER").unwrap_or_else(|_| "root".into()), home: std::env::var_os("HOME").map_or_else(|| "/root".into(), PathBuf::from), ids: None, env: None })
+        return Ok(User { name: std::env::var("USER").unwrap_or("root".into()), home: std::env::var_os("HOME").map_or("/root".into(), PathBuf::from), ids: None, env: None })
     }
     User::find("runner")
 }
@@ -124,10 +131,10 @@ fn told(what: &str) { println!("{}: {what}", crate::time::now()); }
 struct Here<'a> { keep: &'a Keep, report: &'a Report, name: std::cell::RefCell<String>, back: Arc<AtomicBool> }
 
 impl Place for Here<'_> {
-    fn file(&self, id: &str) -> Result<Box<dyn Read>, String> { std::fs::File::open(files().join(id)).map(|f| Box::new(f) as Box<dyn Read>).map_err(|e| e.to_string()) }
+    fn file(&self, id: &str) -> Result<Box<dyn Read>, String> { std::fs::File::open(files().join(id)).map(|f| Box::new(f) as Box<dyn Read>).map_err(said) }
     fn begins(&self, line: usize, of: usize, said: &str) { self.report.begins(&self.name.borrow(), line, of, said) }
     fn output(&self, text: &str) { self.report.output(text) }
-    fn stopped(&self) -> bool { self.back.load(Relaxed) || crate::worker::Boss::cancelled(self.keep).is_some() }
+    fn stopped(&self) -> bool { self.back.load(Relaxed) || self.keep.cancelled().is_some() }
 }
 
 /// Says when AWS takes this spot machine back (its instance metadata has it two minutes before), and tells the control
@@ -136,25 +143,36 @@ fn back(notice: &Option<String>) -> Arc<AtomicBool> {
     let said = Arc::new(AtomicBool::new(false));
     let (s, Some(notice)) = (said.clone(), notice.clone()) else { return said };
     std::thread::spawn(move || {
-        const DATA: &str = "http://169.254.169.254/latest";
-        let agent = crate::net::agent(Duration::from_secs(4));
+        let (agent, data) = (crate::net::agent(Duration::from_secs(4)), metadata());
         let taken = || {
-            let token = agent.put(format!("{DATA}/api/token")).header("x-aws-ec2-metadata-token-ttl-seconds", "60").send_empty().ok()?.body_mut().read_to_string().ok()?;
-            agent.get(format!("{DATA}/meta-data/spot/instance-action")).header("x-aws-ec2-metadata-token", token).call().ok().filter(|r| r.status() == 200)
+            let token = agent.put(format!("{data}/api/token")).header("x-aws-ec2-metadata-token-ttl-seconds", "60").send_empty().and_then(|mut r| r.body_mut().read_to_string()).unwrap_or_default();
+            agent.get(format!("{data}/meta-data/spot/instance-action")).header("x-aws-ec2-metadata-token", token).call().is_ok_and(|r| r.status() == 200)
         };
-        while Path::new(FILE_BACK).exists() || taken().is_none() { if Path::new(FILE_BACK).exists() { break } std::thread::sleep(Duration::from_secs(5)) }
+        loop {
+            if Path::new(FILE_BACK).exists() || taken() { break }
+            std::thread::sleep(LOOKS);
+        }
         s.store(true, Relaxed);
         let _ = again(4, || agent.post(&notice).send_empty());
     });
     said
 }
 /// Counts as that word, to rehearse it (the start script's own).
+/// How often a spot machine asks AWS whether it is taken back.
+const LOOKS: Duration = Duration::from_secs(if cfg!(debug_assertions) { 1 } else { 5 });
 const FILE_BACK: &str = "/tmp/superci-interrupted";
+
+/// Where a machine of AWS's asks about itself; in a debug build a test's own.
+const METADATA: &str = "http://169.254.169.254/latest";
+#[cfg(debug_assertions)]
+fn metadata() -> String { std::env::var("SUPERCI_STAND_IN_METADATA").unwrap_or(METADATA.into()) }
+#[cfg(not(debug_assertions))]
+fn metadata() -> String { METADATA.into() }
 
 /// Runs the lines of the folders this machine has not. False: there is no more to do, and GitHub was told so.
 pub(crate) fn lines(taken: &Taken, keep: &Keep, order: &Order, folders: &[Folder], have: usize, report: &Report) -> bool {
     let place = Here { keep, report, name: Default::default(), back: back(&order.notice) };
-    let user = match user() { Ok(u) => u, Err(e) => { report.say(&take::over(taken, keep, Stop::new(e))); return false } };
+    let user = match user().step() { Ok(u) => u, Err(e) => { report.say(&take::over(taken, keep, Stop::new(e))); return false } };
     crate::lines::reaper();
     for f in &folders[have..] {
         *place.name.borrow_mut() = f.name.clone();
@@ -169,17 +187,18 @@ pub(crate) fn lines(taken: &Taken, keep: &Keep, order: &Order, folders: &[Folder
 
 /// What a line left in the folder for temporary files goes: it is no part of the image. (Not the folders the system's
 /// own services have there: they run on.)
+#[cfg(not(windows))]
 fn tidied() {
-    if cfg!(windows) { return }
-    for e in std::fs::read_dir("/tmp").into_iter().flatten().flatten().filter(|e| { let n = e.file_name(); let n = n.to_string_lossy(); !n.starts_with("systemd-private-") && !n.starts_with("snap") && !n.starts_with('.') && !n.starts_with("superci") }) {
-        let _ = crate::copy::gone(&e.path());
-    }
+    let stays = |name: &str| ["systemd-private-", "snap", ".", "superci"].iter().any(|n| name.starts_with(n));
+    std::fs::read_dir("/tmp").into_iter().flatten().flatten().filter(|e| !stays(&e.file_name().to_string_lossy())).for_each(|e| { let _ = crate::copy::gone(&e.path()); });
 }
+#[cfg(windows)]
+fn tidied() {}
 
 /// The job's worker does it, as whoever runs this. `gitlab`: where GitLab's runner is, for a job of GitLab's.
 pub(crate) fn does(taken: &Taken, keep: &Keep, runner: &Path, leaving: fn() -> bool, gitlab: impl FnOnce() -> Result<PathBuf, String>) -> Result<(), String> {
     struct Boss<'a>(&'a Keep, fn() -> bool);
-    impl crate::worker::Boss for Boss<'_> { fn cancelled(&self) -> Option<Instant> { crate::worker::Boss::cancelled(self.0) } fn leaving(&self) -> bool { (self.1)() } }
+    impl crate::worker::Boss for Boss<'_> { fn cancelled(&self) -> Option<Instant> { self.0.cancelled() } fn leaving(&self) -> bool { (self.1)() } }
     let image = Image::read(Path::new(image::FILE));
     let task = taken.task(keep.hand(), crate::keep::now());
     let name = task.name();
@@ -195,7 +214,7 @@ pub(crate) fn does(taken: &Taken, keep: &Keep, runner: &Path, leaving: fn() -> b
 pub fn here(order: Order, runner: &Path, leaving: fn() -> bool) -> Result<(), String> {
     let report = Report::new(order.link.as_deref(), &order.image);
     let gitlab = Fetching::of(&order);
-    let Some((begun, folders)) = taken(&order, &report).inspect_err(|e| report.say(e)).inspect(|t| if t.is_none() { report.over() })? else { report.over(); return Ok(()) };
+    let (begun, folders) = match taken(&order, &report).inspect_err(|e| report.say(e)) { Ok(Some(t)) => t, none => { report.over(); return none.map(|_| ()) } };
     let made = lines(&begun.taken, &begun.keep, &order, &folders, 0, &report);
     report.over();
     if !made { return Ok(()) }
@@ -208,7 +227,9 @@ pub(crate) struct Fetching(Option<std::thread::JoinHandle<Result<Vec<u8>, String
 impl Fetching {
     pub(crate) fn of(order: &Order) -> Fetching { Fetching::when(superci_core::gitlab_job::of_ticket(&order.jit).is_some()) }
     pub(crate) fn when(gitlab: bool) -> Fetching { Fetching(gitlab.then(crate::gitlab::fetching)) }
-    pub(crate) fn put(self, folder: &Path) -> Result<PathBuf, String> { crate::gitlab::put(&self.0.ok_or("this is no job of GitLab's")?.join().map_err(|_| "GitLab's runner was not fetched".to_string())??, folder) }
+    pub(crate) fn put(self, folder: &Path) -> Result<PathBuf, String> {
+        self.0.map_or(Err("this is no job of GitLab's".into()), |h| h.join().unwrap_or(Err("GitLab's runner was not fetched".into()))).and_then(|what| crate::gitlab::put(&what, folder))
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -220,7 +241,7 @@ mod layered {
     use super::*;
     use serde_json::json;
     use sha2::Digest;
-    use std::io::{Seek, Write};
+    use std::io::Write;
     use std::os::unix::fs::{symlink, FileExt, OpenOptionsExt};
 
     /// How large a piece of a layer's file is: each is sent and fetched by itself, several at once.
@@ -240,12 +261,12 @@ mod layered {
     fn key() -> PathBuf { Path::new(RUN).join("key.json") }
 
     fn private(at: &Path, what: &impl Serialize) -> Result<(), String> {
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(at).map_err(|e| format!("{}: {e}", at.display()))?;
-        f.write_all(&serde_json::to_vec(what).expect("plain JSON")).map_err(|e| format!("{}: {e}", at.display()))
+        let what = serde_json::to_vec(what).expect("plain JSON");
+        std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(at).and_then(|mut f| f.write_all(&what)).step().map_err(|e| format!("{}: {e}", at.display()))
     }
 
     fn run(what: &str, args: &[&str]) -> Result<String, String> {
-        let o = std::process::Command::new(what).args(args).stdin(std::process::Stdio::null()).output().map_err(|e| format!("{what}: {e}"))?;
+        let o = std::process::Command::new(what).args(args).stdin(std::process::Stdio::null()).output().step().map_err(|e| format!("{what}: {e}"))?;
         if o.status.success() { return Ok(String::from_utf8_lossy(&o.stdout).trim().to_string()) }
         Err(format!("{what}: {}", String::from_utf8_lossy(&o.stderr).trim().lines().last().unwrap_or("it failed")))
     }
@@ -264,15 +285,16 @@ mod layered {
             Ok(true) => {
                 report.say("The machine starts anew in it.");
                 report.now();
-                run("systemctl", &["soft-reboot"])?;
                 // (Ended with the rest; the job is kept alive till then.)
-                std::thread::sleep(Duration::from_secs(60));
-                Err("the machine did not start anew".into())
+                run("systemctl", &["soft-reboot"]).and_then(|_| { std::thread::sleep(ANEW); Err("the machine did not start anew".into()) })
             }
             Ok(false) => { report.over(); poweroff() }
             Err(e) => { report.say(&format!("superci-job: {e}")); report.over(); Err(e) }
         }
     }
+
+    /// How long a machine may take to end this program once it starts anew.
+    const ANEW: Duration = Duration::from_secs(if cfg!(debug_assertions) { 3 } else { 60 });
 
     /// Whether the machine is ready to start anew. False: there is no more to do, and GitHub was told so.
     fn anew(order: Order, report: &Report) -> Result<bool, String> {
@@ -283,7 +305,7 @@ mod layered {
         if folders.is_empty() {
             let state = State { order, taken: begun.taken.clone(), folders, have: 0 };
             begun.keep.flush();
-            return match private(&super::state(), &state) { Ok(()) => Ok(true), Err(e) => ends(e) }
+            return match private(&super::state(), &state).step() { Ok(()) => Ok(true), Err(e) => ends(e) }
         }
         let prints: Vec<&str> = folders.iter().map(|f| f.fingerprint.as_str()).collect();
         let facts = begun.taken.facts();
@@ -294,7 +316,7 @@ mod layered {
         match kept {
             Some(Ok(v)) => {
                 have = v["have"].as_u64().unwrap_or(0) as usize;
-                if let Err(e) = private(&key(), &v["key"]) { return ends(e) }
+                if let Err(e) = private(&key(), &v["key"]).step() { return ends(e) }
                 let began = Instant::now();
                 for (n, l) in v["layers"].as_array().into_iter().flatten().enumerate() {
                     let pieces: Vec<Piece> = serde_json::from_value(l["pieces"].clone()).unwrap_or_default();
@@ -333,27 +355,25 @@ mod layered {
     fn root(layers: &[PathBuf]) -> Result<(), String> {
         let at = |n: &str| Path::new(DISK).join(n);
         let new = Path::new("/run/nextroot");
-        let made = |p: &Path| std::fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()));
-        for d in ["up", "work", "base"] { made(&at(d))? }
-        made(new)?;
+        let made = |p: &Path| std::fs::create_dir_all(p).step().map_err(|e| format!("{}: {e}", p.display()));
+        ["up", "work", "base"].iter().try_for_each(|d| made(&at(d)))?;
+        made(new).step()?;
         let text = |p: &Path| p.to_string_lossy().into_owned();
         run("mount", &["--bind", "/", &text(&at("base"))])?;
         let mut low = vec![];
         for (n, l) in layers.iter().enumerate() {
             let on = at(&format!("layer{n}"));
-            made(&on)?;
-            run("mount", &["-t", "erofs", "-o", "loop,ro", &text(l), &text(&on)])?;
+            made(&on).step()?;
+            run("mount", &["-t", "erofs", "-o", "loop,ro", &text(l), &text(&on)]).step()?;
             low.insert(0, text(&on));
         }
         low.push(text(&at("base")));
-        run("mount", &["-t", "overlay", "overlay", "-o", &format!("lowerdir={},upperdir={},workdir={}", low.join(":"), text(&at("up")), text(&at("work"))), &text(new)])?;
-        for d in ["/var/lib/docker", "/var/lib/containerd", DISK] {
-            made(Path::new(d))?;
+        run("mount", &["-t", "overlay", "overlay", "-o", &format!("lowerdir={},upperdir={},workdir={}", low.join(":"), text(&at("up")), text(&at("work"))), &text(new)]).step()?;
+        ["/var/lib/docker", "/var/lib/containerd", DISK].iter().try_for_each(|d| {
             let there = new.join(d.trim_start_matches('/'));
-            made(&there)?;
-            run("mount", &["--bind", d, &text(&there)])?;
-        }
-        Ok(())
+            made(Path::new(d)).and_then(|()| made(&there)).step()?;
+            run("mount", &["--bind", d, &text(&there)]).step().map(|_| ())
+        })
     }
 
     /// What does not start again with the machine: the cloud's own setup (this is the same machine, however it looks from
@@ -363,22 +383,21 @@ mod layered {
     const UNITS: &str = "/run/systemd/system";
 
     fn masked(units: &[&str]) -> Result<(), String> {
-        for u in units { let at = Path::new(UNITS).join(u); let _ = std::fs::remove_file(&at); symlink("/dev/null", &at).map_err(|e| format!("{}: {e}", at.display()))? }
-        Ok(())
+        units.iter().try_for_each(|u| { let at = Path::new(UNITS).join(u); let _ = std::fs::remove_file(&at); symlink("/dev/null", &at).step().map_err(|e| format!("{}: {e}", at.display())) })
     }
 
     fn units(making: bool) -> Result<(), String> {
         let wants = Path::new(UNITS).join("multi-user.target.wants");
-        std::fs::create_dir_all(&wants).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&wants).step().map_err(said)?;
         masked(&SET_UP)?;
-        if making { masked(&DOCKER)? }
+        if making { masked(&DOCKER).step()? }
         // (A job that uses all of the memory has the process at fault ended, and goes on: by default systemd stops the whole
         // service then, the job's runner with it. See `OWN_GROUP` in the core.)
         let unit = format!("[Unit]\nDescription=The job of this SuperCI machine\nAfter=network.target systemd-resolved.service local-fs.target\n[Service]\nExecStart=/bin/bash {RUN}/start.sh\nKillMode=process\nOOMPolicy=continue\n");
         let at = Path::new(UNITS).join("superci-job.service");
-        std::fs::write(&at, unit).map_err(|e| e.to_string())?;
+        std::fs::write(&at, unit).step().map_err(said)?;
         let _ = std::fs::remove_file(wants.join("superci-job.service"));
-        symlink(&at, wants.join("superci-job.service")).map_err(|e| e.to_string())
+        symlink(&at, wants.join("superci-job.service")).step().map_err(said)
     }
 
     /// The services that run.
@@ -388,8 +407,7 @@ mod layered {
 
     /// First thing in the machine started anew: what is not there of the image is made, and packed to be kept.
     pub fn make() -> Result<(), String> {
-        let text = std::fs::read(state()).map_err(|e| format!("{}: {e}", state().display()))?;
-        let s: State = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
+        let s = State::read()?;
         let report = Report::new(s.order.link.as_deref(), &s.order.image);
         // (One of these may have been at work when the machine started anew: a failure to nobody.)
         let _ = run("systemctl", &["reset-failed"].into_iter().chain(SET_UP).collect::<Vec<_>>());
@@ -410,7 +428,7 @@ mod layered {
         if !s.folders.is_empty() { report.say(&format!("{} is there.", s.order.image)) }
         report.over();
         // (Its next go is the runner's user.)
-        User::find("runner")?.owns(&state()).map_err(|e| e.to_string())
+        User::find("runner").step()?.owns(&state()).step().map_err(said)
     }
 
     /// What is not there of the image, made. An error: what GitHub is still to be told, if anything.
@@ -443,72 +461,59 @@ mod layered {
     fn pack(link: &str, name: &str) -> Result<String, String> {
         let began = Instant::now();
         unsafe { libc::sync() }
-        let tool = Path::new(RUN).join("mkfs.erofs");
-        if MKFS.is_empty() { return Err("this build of superci-job carries no mkfs.erofs".into()) }
-        std::fs::write(&tool, MKFS).and_then(|()| std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755))).map_err(|e| e.to_string())?;
+        let tool = tool().step()?;
         let file = Path::new(DISK).join("new.erofs");
         let mut args: Vec<String> = vec!["-zlz4".into(), "--quiet".into()];
         args.extend(OWN.iter().map(|o| format!("--exclude-regex={o}")));
         args.extend([file.to_string_lossy().into_owned(), format!("{DISK}/up")]);
-        run(&tool.to_string_lossy(), &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+        run(&tool.to_string_lossy(), &args.iter().map(String::as_str).collect::<Vec<_>>()).step()?;
         let secret: Value = std::fs::read(key()).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or("the control plane did not say whether it is there")?;
-        let mut f = std::fs::File::open(&file).map_err(|e| e.to_string())?;
-        let size = f.metadata().map_err(|e| e.to_string())?.len();
-        let (mut pieces, mut b) = (vec![], vec![0; 1 << 20]);
-        while pieces.len() as u64 * PIECE < size {
-            let (mut sum, mut n) = (sha2::Sha256::new(), 0u64);
-            f.seek(std::io::SeekFrom::Start(pieces.len() as u64 * PIECE)).map_err(|e| e.to_string())?;
-            loop {
-                let want = b.len().min((PIECE - n) as usize);
-                let got = f.read(&mut b[..want]).map_err(|e| e.to_string())?;
-                if got == 0 { break }
-                sum.update(&b[..got]);
-                n += got as u64;
-            }
-            pieces.push(Piece { url: String::new(), size: n, sha256: superci_core::crypto::hex(&sum.finalize()) });
-        }
-        let v = again(3, || post(link, "image-keep", &json!({ "key": secret, "pieces": pieces.iter().map(|p| json!([p.size, p.sha256])).collect::<Vec<_>>() })))?;
+        let (f, size) = std::fs::File::open(&file).and_then(|f| f.metadata().map(|m| (f, m.len()))).step().map_err(said)?;
+        let piece = |_| {
+            let mut sum = sha2::Sha256::new();
+            std::io::copy(&mut (&f).take(PIECE), &mut sum).map(|size| Piece { url: String::new(), size, sha256: superci_core::crypto::hex(&sum.finalize()) })
+        };
+        let mut pieces = (0..size.div_ceil(PIECE)).map(piece).collect::<std::io::Result<Vec<_>>>().step().map_err(said)?;
+        let v = again(3, || post(link, "image-keep", &json!({ "key": secret, "pieces": pieces.iter().map(|p| json!([p.size, p.sha256])).collect::<Vec<_>>() }))).step()?;
         if v["ok"] != true { return Ok(format!("{name}: {} MB; {}", size / 1_000_000, v["why"].as_str().unwrap_or("not kept"))) }
-        for (p, u) in pieces.iter_mut().zip(v["urls"].as_array().into_iter().flatten()) { p.url = u.as_str().unwrap_or_default().into() }
-        let said = format!("{name}: {} MB, packed in {:.1} s; sent to be kept beside the job.", size / 1_000_000, began.elapsed().as_secs_f32());
-        private(&sending(), &Sending { file, pieces, link: link.into(), key: secret.as_str().unwrap_or_default().into() })?;
+        pieces.iter_mut().zip(v["urls"].as_array().into_iter().flatten()).for_each(|(p, u)| p.url = u.as_str().unwrap_or_default().into());
+        let sent = format!("{name}: {} MB, packed in {:.1} s; sent to be kept beside the job.", size / 1_000_000, began.elapsed().as_secs_f32());
+        private(&sending(), &Sending { file, pieces, link: link.into(), key: secret.as_str().unwrap_or_default().into() }).step()?;
         // (A program of its own: this one's go ends here.)
-        let mut c = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        let mut c = std::process::Command::new(std::env::current_exe().step().map_err(said)?);
         c.args(["send"]).stdin(std::process::Stdio::null());
         unsafe { std::os::unix::process::CommandExt::pre_exec(&mut c, || { libc::setsid(); libc::nice(10); Ok(()) }) };
-        c.spawn().map(|_| said).map_err(|e| e.to_string())
+        c.spawn().step().map(|_| sent).map_err(said)
     }
 
     /// Several of a list's done at once, each tried three times; the first that will not go ends it.
     fn each(pieces: &[Piece], what: impl Fn(usize, &Piece) -> Result<(), String> + Sync) -> Result<(), String> {
         let (next, wrong) = (std::sync::atomic::AtomicUsize::new(0), std::sync::Mutex::new(None::<String>));
-        std::thread::scope(|s| for _ in 0..AT_ONCE.min(pieces.len()) {
-            s.spawn(|| loop {
-                let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                let Some(p) = pieces.get(n) else { return };
-                if wrong.lock().is_ok_and(|w| w.is_some()) { return }
-                if let Err(e) = again(3, || what(n, p)) { if let Ok(mut w) = wrong.lock() { w.get_or_insert(e); } return }
-            });
-        });
+        let goes = || loop {
+            let n = next.fetch_add(1, Relaxed);
+            let Some(p) = pieces.get(n) else { return };
+            // (There is no next one then.)
+            if let Err(e) = again(3, || what(n, p)) { next.store(pieces.len(), Relaxed); wrong.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(e); }
+        };
+        std::thread::scope(|s| (0..AT_ONCE.min(pieces.len())).for_each(|_| { s.spawn(goes); }));
         wrong.into_inner().unwrap_or_default().map_or(Ok(()), Err)
     }
 
     fn fetch(pieces: &[Piece], to: &Path) -> Result<(), String> {
-        std::fs::create_dir_all(DISK).map_err(|e| e.to_string())?;
-        let f = std::fs::File::create(to).map_err(|e| e.to_string())?;
+        let f = std::fs::create_dir_all(DISK).and_then(|()| std::fs::File::create(to)).step().map_err(said)?;
         let agent = crate::net::agent(Duration::from_secs(300));
         let starts: Vec<u64> = pieces.iter().scan(0, |at, p| { let was = *at; *at += p.size; Some(was) }).collect();
         if pieces.is_empty() { return Err("it is of nothing".into()) }
         each(pieces, |n, p| {
-            let r = agent.get(&p.url).call().map_err(|e| e.to_string())?;
+            let r = agent.get(&p.url).call().step().map_err(said)?;
             if r.status() != 200 { return Err(format!("the bucket answered {}", r.status().as_u16())) }
             let mut from = r.into_body().into_with_config().limit(p.size + 1).reader();
             let (mut sum, mut at, mut b) = (sha2::Sha256::new(), starts[n], vec![0; 256 << 10]);
             loop {
-                let got = from.read(&mut b).map_err(|e| e.to_string())?;
+                let got = from.read(&mut b).step().map_err(said)?;
                 if got == 0 { break }
                 sum.update(&b[..got]);
-                f.write_all_at(&b[..got], at).map_err(|e| e.to_string())?;
+                f.write_all_at(&b[..got], at).step().map_err(said)?;
                 at += got as u64;
             }
             if superci_core::crypto::hex(&sum.finalize()) != p.sha256 { return Err("a part of it is not what was kept".into()) }
@@ -518,28 +523,32 @@ mod layered {
 
     /// Sends a packed layer, beside the job.
     pub fn send() -> Result<(), String> {
-        let text = std::fs::read(sending()).map_err(|e| e.to_string())?;
-        let s: Sending = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
-        let (f, agent, began) = (std::fs::File::open(&s.file).map_err(|e| e.to_string())?, crate::net::agent(Duration::from_secs(600)), Instant::now());
-        let went = each(&s.pieces, |n, p| {
-            let mut b = vec![0; p.size as usize];
-            f.read_exact_at(&mut b, n as u64 * PIECE).map_err(|e| e.to_string())?;
-            let r = agent.put(&p.url).send(&b[..]).map_err(|e| e.to_string())?;
-            if r.status() == 200 { Ok(()) } else { Err(format!("the bucket answered {}", r.status().as_u16())) }
-        }).and_then(|()| again(3, || post(&s.link, "image-kept", &json!({ "key": s.key, "has": Image::read(Path::new(image::FILE)).has() }))).map(|_| ()));
+        let began = Instant::now();
+        let went = sends();
         println!("{}", match &went { Ok(()) => format!("The image is kept, sent in {:.1} s.", began.elapsed().as_secs_f32()), Err(e) => format!("The image is not kept: {e}") });
+        // (However it went: the machine waits for this to be gone.)
         let _ = std::fs::remove_file(sending());
         went
     }
 
+    fn sends() -> Result<(), String> {
+        let s: Sending = std::fs::read(sending()).map_err(said).and_then(|b| serde_json::from_slice(&b).map_err(said))?;
+        let (f, agent) = (std::fs::File::open(&s.file).step().map_err(said)?, crate::net::agent(Duration::from_secs(600)));
+        each(&s.pieces, |n, p| {
+            let mut b = vec![0; p.size as usize];
+            f.read_exact_at(&mut b, n as u64 * PIECE).step().map_err(said)?;
+            let r = agent.put(&p.url).send(&b[..]).step().map_err(said)?;
+            if r.status() == 200 { Ok(()) } else { Err(format!("the bucket answered {}", r.status().as_u16())) }
+        }).and_then(|()| again(3, || post(&s.link, "image-kept", &json!({ "key": s.key, "has": Image::read(Path::new(image::FILE)).has() }))).map(|_| ()))
+    }
+
     /// Waits until a layer on its way is sent, a few minutes at most: the machine goes off after this.
-    pub fn sent() { let until = Instant::now() + Duration::from_secs(300); while sending().exists() && Instant::now() < until { std::thread::sleep(Duration::from_millis(300)) } }
+    pub fn sent() { crate::time::until(Duration::from_secs(300), Duration::from_millis(300), || !sending().exists()); }
 
     /// Where the start script starts GitHub's runner: the job, done by GitHub's worker.
     pub fn work(runner: &Path, leaving: fn() -> bool) -> Result<(), String> {
-        let text = std::fs::read(state()).map_err(|e| format!("{}: {e}", state().display()))?;
+        let s = State::read()?;
         let _ = std::fs::write(state(), "{}");
-        let s: State = serde_json::from_slice(&text).map_err(|e| e.to_string())?;
         let keep = Keep::start(&s.taken, &me());
         // (Docker starts beside what comes before this: up for the job's first step, as on any machine.)
         crate::services::settled(&DOCKER);
@@ -550,9 +559,12 @@ mod layered {
 
     /// `mkfs.erofs`, which GitHub's images do not have (see build.rs).
     #[cfg(carries_erofs)]
-    const MKFS: &[u8] = include_bytes!(env!("MKFS_EROFS"));
+    fn tool() -> Result<PathBuf, String> {
+        let tool = Path::new(RUN).join("mkfs.erofs");
+        std::fs::write(&tool, include_bytes!(env!("MKFS_EROFS"))).and_then(|()| std::fs::set_permissions(&tool, std::os::unix::fs::PermissionsExt::from_mode(0o755))).map(|()| tool).map_err(said)
+    }
     #[cfg(not(carries_erofs))]
-    const MKFS: &[u8] = &[];
+    fn tool() -> Result<PathBuf, String> { Err("this build of superci-job carries no mkfs.erofs".into()) }
     #[cfg(carries_erofs)]
     pub const LICENSES: &str = include_str!(concat!(env!("MKFS_EROFS"), ".LICENSES"));
     #[cfg(not(carries_erofs))]

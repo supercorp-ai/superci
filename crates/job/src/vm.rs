@@ -8,9 +8,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use superci_core::listener::Task;
 
+use crate::faults::Step;
 use crate::image::{self, Image};
 use crate::lines::{Folder, Place};
 use crate::machine::User;
+use crate::report::said as why;
 use crate::serve::Said;
 use crate::worker::{Boss, Steps};
 
@@ -18,20 +20,23 @@ use crate::worker::{Boss, Steps};
 #[serde(rename_all = "snake_case")]
 enum Work { Make { folders: Vec<Folder>, done: (usize, usize) }, Do(Task), Shell { term: String, size: (u16, u16) } }
 
+/// How soon a computer that did not answer is asked again.
+const AGAIN: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 2000 });
+
 struct Home { at: String, agent: ureq::Agent, folder: Mutex<usize>, stopped: Arc<AtomicBool> }
 
 impl Home {
     fn new(at: &str) -> Home { Home { at: at.trim_end_matches('/').into(), agent: crate::net::agent(Duration::from_secs(3600)), folder: Mutex::new(0), stopped: Default::default() } }
 
     fn get(&self, what: &str) -> Result<ureq::http::Response<ureq::Body>, String> {
-        let mut r = self.agent.get(format!("{}/{what}", self.at)).call().map_err(|e| e.to_string())?;
+        let mut r = self.agent.get(format!("{}/{what}", self.at)).call().step().map_err(why)?;
         if r.status() == 200 { return Ok(r) }
-        Err(Some(r.body_mut().read_to_string().unwrap_or_default()).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("the computer answered {}", r.status().as_u16())))
+        Err(Some(r.body_mut().read_to_string().unwrap_or_default()).filter(|t| !t.is_empty()).unwrap_or(format!("the computer answered {}", r.status().as_u16())))
     }
 
     fn say(&self, said: Said) -> Result<(), String> {
         let body = serde_json::to_vec(&said).expect("plain JSON");
-        let mut r = self.agent.post(format!("{}/said", self.at)).header("content-type", "application/json").send(&body[..]).map_err(|e| e.to_string())?;
+        let mut r = self.agent.post(format!("{}/said", self.at)).header("content-type", "application/json").send(&body[..]).step().map_err(why)?;
         if r.status() == 200 { Ok(()) } else { Err(r.body_mut().read_to_string().unwrap_or_default()) }
     }
 
@@ -41,17 +46,18 @@ impl Home {
     fn listen(&self, then: impl Fn(Duration) + Send + 'static) {
         let home = Home::new(&self.at);
         std::thread::spawn(move || loop {
-            match home.get("word").and_then(|mut r| r.body_mut().read_to_string().map_err(|e| e.to_string())).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
-                Some(v) => if let Some(s) = v["cancelled"].as_u64() { then(Duration::from_secs(s)); return },
-                None => std::thread::sleep(Duration::from_secs(2)),
-            }
+            let heard = home.get("word").and_then(|mut r| r.body_mut().read_to_string().map_err(why)).map(|t| serde_json::from_str::<Value>(&t).unwrap_or_default());
+            if let Some(s) = heard.as_ref().ok().and_then(|v| v["cancelled"].as_u64()) { return then(Duration::from_secs(s)) }
+            if heard.is_err() { std::thread::sleep(AGAIN) }
         });
     }
 }
 
+fn whole(r: ureq::http::Response<ureq::Body>) -> Box<dyn Read> { Box::new(r.into_body().into_with_config().limit(u64::MAX).reader()) }
+
 impl Place for Home {
-    fn file(&self, id: &str) -> Result<Box<dyn Read>, String> { Ok(Box::new(self.get(&format!("file/{id}"))?.into_body().into_with_config().limit(u64::MAX).reader())) }
-    fn xcode(&self, version: &str) -> Result<Box<dyn Read>, String> { Ok(Box::new(self.get(&format!("xcode/{version}"))?.into_body().into_with_config().limit(u64::MAX).reader())) }
+    fn file(&self, id: &str) -> Result<Box<dyn Read>, String> { self.get(&format!("file/{id}")).map(whole) }
+    fn xcode(&self, version: &str) -> Result<Box<dyn Read>, String> { self.get(&format!("xcode/{version}")).map(whole) }
     fn begins(&self, line: usize, of: usize, said: &str) { println!("{line}/{of} {said}"); let _ = self.say(Said::Line { folder: self.folder(), line, of, said: said.into() }); }
     fn output(&self, text: &str) { print!("{text}"); let _ = self.say(Said::Output(text.into())); }
     fn done(&self, line: usize) -> Result<(), String> { let _still = Still::hold(); self.say(Said::Done { folder: self.folder(), line }) }
@@ -91,7 +97,7 @@ const THAW: u32 = 0xC004_5878;
 impl Drop for Still {
     fn drop(&mut self) {
         use std::os::fd::AsRawFd;
-        if let Some(d) = &self.disk { unsafe { libc::ioctl(d.as_raw_fd(), THAW as _, 0); } }
+        self.disk.iter().for_each(|d| unsafe { libc::ioctl(d.as_raw_fd(), THAW as _, 0); });
     }
 }
 
@@ -103,7 +109,7 @@ fn shell(_: &str, _: &User, term: &str, size: (u16, u16)) -> Result<(), String> 
 /// Empties the folder for temporary files: what a line left there is no part of the image (a job's machine starts with
 /// none, wherever it runs).
 fn tidied() {
-    for e in std::fs::read_dir("/tmp").into_iter().flatten().flatten() { let _ = crate::copy::gone(&e.path()); }
+    std::fs::read_dir("/tmp").into_iter().flatten().flatten().for_each(|e| { let _ = crate::copy::gone(&e.path()); });
 }
 
 /// The line GitHub's own listener says a job's start and end with: what a computer's app and its steps' lines go by.
@@ -119,26 +125,25 @@ impl Boss for Told {
 /// is told to go off.
 pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result<(), String> {
     let home = Home::new(at);
-    let text = home.get("work")?.body_mut().with_config().limit(256 << 20).read_to_string().map_err(|e| e.to_string())?;
-    home.say(Said::Began)?;
-    let user = User::find(user)?;
+    let text = home.get("work")?.body_mut().with_config().limit(256 << 20).read_to_string().step().map_err(why)?;
+    let user = home.say(Said::Began).and_then(|()| User::find(user)).step()?;
     match serde_json::from_str::<Work>(&text).map_err(|e| format!("what this VM is for is not understood: {e}"))? {
         Work::Make { folders, done } => {
             crate::lines::reaper();
             let stopped = home.stopped.clone();
             home.listen(move |_| stopped.store(true, Ordering::Relaxed));
-            for (n, f) in folders.iter().enumerate().skip(done.0) {
+            let made = folders.iter().enumerate().skip(done.0).try_for_each(|(n, f)| {
                 *home.folder.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = n;
                 let lines = if n == done.0 { done.1 } else { 0 };
-                if let Err(broken) = crate::lines::make(f, lines, &home, &user, Path::new(image::FILE)) { return home.say(Said::Broken { folder: n, broken }) }
-                tidied();
-            }
-            home.say(Said::Has(Image::read(Path::new(image::FILE)).has()))?;
+                crate::lines::make(f, lines, &home, &user, Path::new(image::FILE)).map(|()| tidied()).map_err(|broken| Said::Broken { folder: n, broken })
+            });
+            if let Err(broken) = made { return home.say(broken) }
+            home.say(Said::Has(Image::read(Path::new(image::FILE)).has())).step()?;
             let still = Still::hold();
-            home.say(Said::Made)?;
+            home.say(Said::Made).step()?;
             // (The machine goes off with its disk still, so nothing is half written on it: only the kernel is asked.)
             #[cfg(target_os = "linux")]
-            if still.disk.is_some() && std::process::id() != 1 { unsafe { libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF); } }
+            if still.disk.is_some() { unsafe { libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF); } }
             drop(still);
             Ok(())
         }
@@ -153,8 +158,7 @@ pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result
             self::told(&format!("Running job: {name}"));
             let gitlab = || {
                 let mut what = vec![];
-                home.get(crate::serve::RUNNER)?.into_body().into_with_config().limit(1 << 30).reader().read_to_end(&mut what).map_err(|e| e.to_string())?;
-                crate::gitlab::put(&what, Path::new("/opt/superci"))
+                home.get(crate::serve::RUNNER).and_then(|r| whole(r).read_to_end(&mut what).map_err(why)).and_then(|_| crate::gitlab::put(&what, Path::new("/opt/superci")))
             };
             let ended = Steps::start(&task, &user, runner, &image, gitlab).map(|w| w.finish(&told));
             let code = ended.unwrap_or_else(|e| { eprintln!("superci-job: {e}"); -1 });
@@ -162,4 +166,19 @@ pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result
             home.say(Said::Ended(code))
         }
     }
+}
+
+/// A computer that does not answer for a moment is asked again, until it says that the job is cancelled; one that says
+/// what this program does not know is told so.
+#[test]
+fn a_cancel_is_heard_whatever_the_computer_answered_before() {
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let at = crate::net::stands(move |_, _| [(500, ""), (200, "no JSON"), (200, r#"{"cancelled":null}"#), (200, r#"{"cancelled":7}"#)][asked.fetch_add(1, Ordering::Relaxed).min(3)]);
+    let (tell, heard) = std::sync::mpsc::channel();
+    let home = Home::new(&at);
+    assert_eq!(home.get("word").unwrap_err(), "the computer answered 500");
+    home.listen(move |left| tell.send(left).unwrap());
+    assert_eq!(heard.recv_timeout(Duration::from_secs(9)).unwrap(), Duration::from_secs(7));
+    let why = run(&crate::net::stands(|_, _| (200, r#"{"else":{}}"#)), "nobody", Path::new("/nowhere"), || false).unwrap_err();
+    assert!(why.starts_with("what this VM is for is not understood: "), "{why}");
 }

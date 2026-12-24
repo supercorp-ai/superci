@@ -11,8 +11,10 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use superci_core::gitlab_job;
 
+use crate::faults::Step;
 use crate::machine::User;
 use crate::net::again;
+use crate::report::said;
 use crate::worker::Boss;
 
 /// The control plane's cache on this machine, by its own link: the program that serves it (`superci-cache`), in
@@ -22,19 +24,18 @@ pub fn serve_cache(link: &str, folder: &Path, github: &Path) -> Result<(), Strin
     const AT: &str = "127.0.0.1:8257";
     let agent = crate::net::agent(Duration::from_secs(60));
     let what = again(3, || {
-        let mut r = agent.get(&format!("{link}/program")).call().map_err(|e| e.to_string())?;
+        let mut r = agent.get(&format!("{link}/program")).call().step().map_err(said)?;
         if r.status() != 200 { return Err(format!("the cache's program could not be fetched: {}", r.status().as_u16())) }
-        r.body_mut().with_config().limit(1 << 28).read_to_vec().map_err(|e| e.to_string())
+        r.body_mut().with_config().limit(1 << 28).read_to_vec().map_err(said)
     })?;
-    let program = placed(&what, &folder.join("superci-cache"))?;
+    let program = placed(&what, folder, "superci-cache").step()?;
     std::process::Command::new(&program).arg("serve").arg(folder).env("SUPERCI_CACHE_PLANE", link).env("SUPERCI_CACHE_LISTEN", "127.0.0.1")
-        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().map_err(|e| format!("{}: {e}", program.display()))?;
-    let up = (0..50).any(|_| TcpStream::connect(AT).is_ok() || { std::thread::sleep(Duration::from_millis(100)); false });
-    if !up { return Err("the cache's program did not start".into()) }
+        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().step().map_err(|e| format!("{}: {e}", program.display()))?;
+    if !crate::time::until(Duration::from_secs(5), Duration::from_millis(100), || TcpStream::connect(AT).is_ok()) { return Err("the cache's program did not start".into()) }
     let settings = github.join(".env");
     let text = std::fs::read_to_string(&settings).unwrap_or_default();
     let more = format!("TURBO_API=http://{AT}\nTURBO_TOKEN=superci\nTURBO_TEAM=superci\nNX_SELF_HOSTED_REMOTE_CACHE_SERVER=http://{AT}\nNX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN=superci\n");
-    std::fs::write(&settings, format!("{text}{}{more}", if text.is_empty() || text.ends_with('\n') { "" } else { "\n" })).map_err(|e| format!("{}: {e}", settings.display()))
+    std::fs::write(&settings, format!("{}\n{more}", text.trim_end())).step().map_err(|e| format!("{}: {e}", settings.display()))
 }
 
 /// GitLab's runner for a system, whole and as it should be.
@@ -43,12 +44,12 @@ pub fn fetched(os: &str, arch: &str) -> Result<Vec<u8>, String> {
     // (In tests a stand-in's, as every other address: see `superci_core::io::stand_in`.)
     let url = superci_core::io::stand_in(&url);
     #[cfg(debug_assertions)]
-    let sum = std::env::var("SUPERCI_STAND_IN_SUM").unwrap_or_else(|_| sum.into());
+    let sum = std::env::var("SUPERCI_STAND_IN_SUM").unwrap_or(sum.into());
     let agent = crate::net::agent(Duration::from_secs(300));
     again(4, || {
-        let mut r = agent.get(&url).call().map_err(|e| e.to_string())?;
+        let mut r = agent.get(&url).call().step().map_err(said)?;
         if r.status() != 200 { return Err(format!("GitLab's runner could not be fetched: {}", r.status().as_u16())) }
-        let what = r.body_mut().with_config().limit(1 << 30).read_to_vec().map_err(|e| e.to_string())?;
+        let what = r.body_mut().with_config().limit(1 << 30).read_to_vec().step().map_err(said)?;
         if superci_core::crypto::hex(&sha2::Sha256::digest(&what)) != sum { return Err("GitLab's runner came other than it should be".into()) }
         Ok(what)
     })
@@ -58,18 +59,18 @@ pub fn fetched(os: &str, arch: &str) -> Result<Vec<u8>, String> {
 pub fn fetching() -> JoinHandle<Result<Vec<u8>, String>> { std::thread::spawn(|| fetched(std::env::consts::OS, crate::cloud::arch())) }
 
 /// Puts that program where a job's user can start it.
-pub fn put(what: &[u8], folder: &Path) -> Result<PathBuf, String> {
-    placed(what, &folder.join(if cfg!(windows) { "gitlab-runner.exe" } else { "gitlab-runner" }))
-}
+pub fn put(what: &[u8], folder: &Path) -> Result<PathBuf, String> { placed(what, folder, PROGRAM) }
+const PROGRAM: &str = if cfg!(windows) { "gitlab-runner.exe" } else { "gitlab-runner" };
 
-fn placed(what: &[u8], at: &Path) -> Result<PathBuf, String> {
+fn placed(what: &[u8], folder: &Path, name: &str) -> Result<PathBuf, String> {
+    let at = folder.join(name);
     let said = |e: std::io::Error| format!("{}: {e}", at.display());
-    if let Some(folder) = at.parent() { std::fs::create_dir_all(folder).map_err(said)? }
-    let _ = std::fs::remove_file(at);
-    std::fs::write(at, what).map_err(said)?;
+    std::fs::create_dir_all(folder).step().map_err(said)?;
+    let _ = std::fs::remove_file(&at);
+    std::fs::write(&at, what).step().map_err(said)?;
     #[cfg(unix)]
-    std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(said)?;
-    Ok(at.into())
+    std::fs::set_permissions(&at, std::os::unix::fs::PermissionsExt::from_mode(0o755)).step().map_err(said)?;
+    Ok(at)
 }
 
 /// What the runner said of the job's end, once GitLab has it.
@@ -77,41 +78,48 @@ type End = Arc<Mutex<Option<String>>>;
 
 /// Apple's git keeps each sign-in in the keychain, which a job has none open of: it says so in the log at each fetch
 /// GitLab's runner makes. So it keeps none, unless the image says how; a job that sets a helper of its own still can.
+#[cfg(any(target_os = "macos", test))]
 fn no_keychain(user: &User) {
     let git = |args: &[&str]| {
         let mut c = std::process::Command::new("git");
         c.args(["config", "--global"]).args(args).env("HOME", &user.home).current_dir(&user.home).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        if user.ids.is_some() { user.runs(&mut c); }
+        user.runs(&mut c);
         c.status().is_ok_and(|s| s.success())
     };
     if !git(&["--get-all", "credential.helper"]) { git(&["credential.helper", ""]); }
 }
 
+/// What it runs a job's lines with.
+const SHELL: &str = if cfg!(windows) { "pwsh" } else { "bash" };
+
 pub struct Worker { child: std::process::Child, end: End }
 
 impl Worker {
-    /// `job` and `said`: as `listener::Task` has them; `more`: what the image sets; `github`: the folder of GitHub's
+    /// `job` and `before`: as `listener::Task` has them; `more`: what the image sets; `github`: the folder of GitHub's
     /// runner, whose settings say where the machine's cache is.
-    pub fn start(user: &User, github: &Path, program: &Path, url: &str, job: Value, said: u64, more: &[(String, String)]) -> Result<Worker, String> {
-        let l = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
-        let at = l.local_addr().map_err(|e| e.to_string())?;
+    pub fn start(user: &User, github: &Path, program: &Path, url: &str, job: Value, before: u64, more: &[(String, String)]) -> Result<Worker, String> {
+        let (l, at) = TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr().map(|at| (l, at))).step().map_err(said)?;
         let end = End::default();
-        let desk = Arc::new(Desk { url: url.trim_end_matches('/').into(), id: job["id"].to_string(), job: Mutex::new(Some(job.to_string())), said, end: end.clone(), agent: agent() });
+        let desk = Arc::new(Desk { url: url.trim_end_matches('/').into(), id: job["id"].to_string(), job: Mutex::new(Some(job.to_string())), said: before, end: end.clone(), agent: agent() });
         std::thread::spawn(move || l.incoming().flatten().for_each(|c| {
             let desk = desk.clone();
             std::thread::spawn(move || { let _ = desk.answer(c); });
         }));
-        let home = if cfg!(windows) { PathBuf::from(r"C:\") } else { user.home.clone() };
+        #[cfg(windows)]
+        let home = PathBuf::from(r"C:\");
+        #[cfg(not(windows))]
+        let home = user.home.clone();
         let mut c = std::process::Command::new(program);
-        c.args(["run-single", "-u", &format!("http://{at}"), "-t", "superci", "--name", "superci", "--executor", "shell", "--shell", if cfg!(windows) { "pwsh" } else { "bash" }, "--max-builds", "1"])
+        c.args(["run-single", "-u", &format!("http://{at}"), "-t", "superci", "--name", "superci", "--executor", "shell", "--shell", SHELL, "--max-builds", "1"])
             .arg("--builds-dir").arg(home.join("builds")).arg("--cache-dir").arg(home.join("cache"))
             .current_dir(&home).env_clear().envs(cache(&std::fs::read_to_string(github.join(".env")).unwrap_or_default())).envs(crate::worker::environment(user, more))
             // (Its shells are not the first: Ubuntu's `.bash_logout` clears the screen at the end of the first, which
             // fails where there is none, and a job with it.)
             .env("SHLVL", "1").stdin(std::process::Stdio::null());
         if user.ids.is_some() { user.runs(&mut c); }
-        if cfg!(target_os = "macos") { no_keychain(user) }
-        let child = c.spawn().map_err(|e| format!("{}: {e}", program.display()))?;
+        #[cfg(target_os = "macos")]
+        no_keychain(user);
+        let child = c.spawn().step().map_err(|e| format!("{}: {e}", program.display()))?;
         Ok(Worker { child, end })
     }
 
@@ -120,7 +128,7 @@ impl Worker {
     pub fn finish(mut self, boss: &dyn Boss) -> i32 {
         let mut told = false;
         let code = loop {
-            match self.child.try_wait() { Ok(Some(e)) => break e.code().unwrap_or(-1), Ok(None) => {} Err(_) => break -1 }
+            match self.child.try_wait() { Ok(None) => {} ended => break ended.ok().flatten().and_then(|e| e.code()).unwrap_or(-1) }
             if !told && boss.leaving() {
                 told = true;
                 #[cfg(unix)]
@@ -177,36 +185,36 @@ const OWN: [&str; 8] = ["host", "connection", "transfer-encoding", "content-leng
 
 impl Desk {
     fn answer(&self, mut c: TcpStream) -> std::io::Result<()> {
-        let mut r = BufReader::new(c.try_clone()?);
+        let mut r = BufReader::new(c.try_clone().step()?);
         let mut line = String::new();
-        r.read_line(&mut line)?;
+        r.read_line(&mut line).step()?;
         let (method, path) = { let mut w = line.split_whitespace(); (w.next().unwrap_or_default().to_string(), w.next().unwrap_or_default().to_string()) };
         let (mut heads, mut length, mut pieces, mut waits) = (vec![], None, false, false);
         loop {
             let mut h = String::new();
-            if r.read_line(&mut h)? == 0 || h.trim().is_empty() { break }
+            r.read_line(&mut h).step()?;
+            if h.trim().is_empty() { break }
             let Some((k, v)) = h.split_once(':') else { continue };
             let (k, v) = (k.trim().to_lowercase(), v.trim().to_string());
             match k.as_str() { "content-length" => length = v.parse::<u64>().ok(), "transfer-encoding" => pieces = v.to_lowercase().contains("chunked"), "expect" => waits = true, _ => {} }
             if !OWN.contains(&k.as_str()) { heads.push((k, v)) }
         }
-        if waits { c.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")? }
+        if waits { c.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").step()? }
         let place = path.split('?').next().unwrap_or_default();
         if place == "/api/v4/jobs/request" {
-            std::io::copy(&mut r.take(length.unwrap_or(0)), &mut std::io::sink())?;
+            std::io::copy(&mut r.take(length.unwrap_or(0)), &mut std::io::sink()).step()?;
             // (As GitLab gave it, once.)
             let job = self.job.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
             return match job { Some(j) => write!(c, "HTTP/1.1 201 Created\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{j}", j.len()), None => c.write_all(b"HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n") }
         }
         let own = place == format!("/api/v4/jobs/{}", self.id);
         let trace = place == format!("/api/v4/jobs/{}/trace", self.id);
-        if trace { for (k, v) in &mut heads { if k == "content-range" { *v = later(v, self.said) } } }
-        let mut b = ureq::http::Request::builder().method(method.as_str()).uri(format!("{}{path}", self.url));
-        for (k, v) in &heads { b = b.header(k, v) }
+        heads.iter_mut().filter(|(k, _)| trace && k == "content-range").for_each(|(_, v)| *v = later(v, self.said));
+        let b = heads.iter().fold(ureq::http::Request::builder().method(method.as_str()).uri(format!("{}{path}", self.url)), |b, (k, v)| b.header(k, v));
         let mut state = None;
         let asked = if own && method == "PUT" {
             let mut body = vec![];
-            if pieces { Pieces { from: r, left: 0, over: false }.read_to_end(&mut body)?; } else { r.take(length.unwrap_or(0)).read_to_end(&mut body)?; }
+            if pieces { Pieces { from: r, left: 0, over: false }.read_to_end(&mut body) } else { r.take(length.unwrap_or(0)).read_to_end(&mut body) }.step()?;
             (body, state) = ends(body);
             b.header("content-length", body.len()).body(ureq::SendBody::from_owned_reader(std::io::Cursor::new(body))).map(|q| self.agent.run(q))
         } else if pieces {
@@ -219,13 +227,9 @@ impl Desk {
         let answer = match asked { Ok(Ok(a)) => a, Ok(Err(e)) => return refused(&mut c, &e.to_string()), Err(e) => return refused(&mut c, &e.to_string()) };
         let status = answer.status().as_u16();
         if let Some(s) = state.filter(|_| status == 200) { *self.end.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(s) }
-        write!(c, "HTTP/1.1 {status} X\r\nconnection: close\r\n")?;
-        for (k, v) in answer.headers() {
-            let (k, v) = (k.as_str(), String::from_utf8_lossy(v.as_bytes()).into_owned());
-            if ["connection", "transfer-encoding", "keep-alive"].contains(&k) { continue }
-            write!(c, "{k}: {}\r\n", if trace && k == "range" { sooner(&v, self.said) } else { v })?;
-        }
-        c.write_all(b"\r\n")?;
+        let heads: String = answer.headers().iter().map(|(k, v)| (k.as_str(), String::from_utf8_lossy(v.as_bytes()).into_owned())).filter(|(k, _)| !["connection", "transfer-encoding", "keep-alive"].contains(k))
+            .map(|(k, v)| format!("{k}: {}\r\n", if trace && k == "range" { sooner(&v, self.said) } else { v })).collect();
+        write!(c, "HTTP/1.1 {status} X\r\nconnection: close\r\n{heads}\r\n").step()?;
         // (Its length is said, or it ends with the connection.)
         std::io::copy(&mut answer.into_body().into_with_config().limit(u64::MAX).reader(), &mut c).map(|_| ())
     }
@@ -247,7 +251,7 @@ fn moved(range: &str, by: impl Fn(u64) -> u64) -> String {
 fn ends(body: Vec<u8>) -> (Vec<u8>, Option<String>) {
     let Ok(mut v) = serde_json::from_slice::<Value>(&body) else { return (body, None) };
     let state = v["state"].as_str().filter(|s| ["success", "failed"].contains(s)).map(str::to_string);
-    if let Some(o) = v.as_object_mut() { for k in ["checksum", "output"] { o.remove(k); } }
+    if let Some(o) = v.as_object_mut() { o.retain(|k, _| !["checksum", "output"].contains(&k.as_str())) }
     (v.to_string().into_bytes(), state)
 }
 
@@ -259,9 +263,11 @@ mod tests {
     #[test]
     fn a_job_s_log_goes_on_after_what_was_said_before() {
         assert_eq!((later("0-99", 40), sooner("0-139", 40), later("bytes", 40)), ("40-139".into(), "0-99".into(), "bytes".into()));
+        assert_eq!((later("0-x", 40), later("x-1", 40)), ("0-x".into(), "x-1".into()));
         let (body, state) = ends(br#"{"state":"failed","checksum":"crc32:1","output":{"bytesize":9},"exit_code":1}"#.to_vec());
         assert_eq!((serde_json::from_slice::<Value>(&body).unwrap(), state.as_deref()), (json!({ "state": "failed", "exit_code": 1 }), Some("failed")));
         assert_eq!(ends(br#"{"state":"running"}"#.to_vec()).1, None);
+        for odd in ["not JSON", "[]"] { assert_eq!(ends(odd.into()), (odd.into(), None)) }
     }
 
     #[test]
@@ -277,6 +283,12 @@ mod tests {
         let read = |b: &[u8]| { let mut out = vec![]; Pieces { from: BufReader::new(b), left: 0, over: false }.read_to_end(&mut out).map(|_| out) };
         assert_eq!(read(b"3\r\nabc\r\n2;x=1\r\nde\r\n0\r\n\r\n").unwrap(), b"abcde");
         assert!(read(b"5\r\nabc").is_err() && read(b"no").is_err());
+        // (Its end is read once more; and a connection that breaks off anywhere.)
+        let mut all = Pieces { from: BufReader::new(&b"0\r\n\r\n"[..]), left: 0, over: false };
+        assert_eq!([all.read(&mut [0; 9]).unwrap(), all.read(&mut [0; 9]).unwrap()], [0, 0]);
+        struct Dead;
+        impl Read for Dead { fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> { Err(std::io::Error::other("the line is dead")) } }
+        for b in ["", "5\r\n", "2\r\nab"] { assert_eq!(Pieces { from: b.as_bytes().chain(BufReader::new(Dead)), left: 0, over: false }.read_to_end(&mut vec![]).unwrap_err().to_string(), "the line is dead", "{b:?}") }
     }
 
     /// The runner is given its job once; its log is moved behind what was said, and its end is known.
@@ -299,7 +311,7 @@ mod tests {
         let ask = |head: &str, body: &str| {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             let mut c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
-            write!(c, "{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap();
+            write!(c, "{head}\r\nno head\r\ncontent-length: {}\r\n\r\n{body}", body.len()).unwrap();
             desk.answer(l.accept().unwrap().0).unwrap();
             let mut all = String::new();
             c.read_to_string(&mut all).unwrap();

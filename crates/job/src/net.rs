@@ -8,6 +8,9 @@ const LONGEST: Duration = Duration::from_secs(100);
 /// The largest answer: an image's folder, whole.
 const MOST: u64 = 1 << 30;
 
+/// The shortest wait before a question is asked again.
+const MOMENT: Duration = Duration::from_millis(if cfg!(test) { 5 } else { 1000 });
+
 pub struct Net(ureq::Agent);
 
 impl Default for Net {
@@ -23,8 +26,7 @@ impl Http for Net {
     async fn send(&self, request: Request) -> Result<Response> {
         let host = request.url.split('/').nth(2).unwrap_or_default().to_string();
         let said = |e: ureq::Error| format!("{host}: {e}");
-        let mut b = ureq::http::Request::builder().method(request.method.as_str()).uri(&request.url);
-        for (k, v) in &request.headers { b = b.header(k, v) }
+        let b = request.headers.iter().fold(ureq::http::Request::builder().method(request.method.as_str()).uri(&request.url), |b, (k, v)| b.header(k, v));
         let body = b.body(request.body).map_err(|e| format!("{host}: {e}"))?;
         let mut r = self.0.run(body).map_err(said)?;
         let headers = r.headers().iter().map(|(k, v)| (k.to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned())).collect();
@@ -42,10 +44,22 @@ pub fn again<T, E: std::fmt::Display>(tries: u32, mut what: impl FnMut() -> std:
     let mut n = 0;
     loop {
         match what() {
-            Err(e) if n + 1 < tries => { eprintln!("superci-job: {e}; asked again"); std::thread::sleep(Duration::from_secs(1 << n.min(4))); n += 1 }
+            Err(e) if n + 1 < tries => { eprintln!("superci-job: {e}; asked again"); std::thread::sleep(MOMENT * (1 << n.min(4))); n += 1 }
             r => return r,
         }
     }
+}
+
+#[test]
+fn a_question_that_cannot_be_asked_or_is_not_answered_whole_says_of_whom() {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = l.local_addr().unwrap();
+    std::thread::spawn(move || for c in l.incoming() { let mut c = c.unwrap(); let _ = c.read(&mut [0; 4096]); c.write_all(b"HTTP/1.1 200 x\r\ncontent-length: 10\r\n\r\nshort").unwrap() });
+    let asks = |url: &str| done(Net::default().send(Request::new("GET", url).with_header("a", "b"))).err().unwrap();
+    assert!(asks("http://a b/").starts_with("a b: "));
+    assert!(asks("http://127.0.0.1:1/x").starts_with("127.0.0.1:1: "));
+    assert!(asks(&format!("http://{at}/x")).starts_with(&format!("{at}: ")));
 }
 
 /// The other end of the web, for a test: every question answered as `says` has it (its method and address, and what it

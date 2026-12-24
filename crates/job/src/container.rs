@@ -26,12 +26,18 @@ pub fn order() -> Result<Order, String> {
     let of = |n: &str| { let v = std::env::var(n).unwrap_or_default(); unsafe { std::env::remove_var(n) }; v };
     let (text, build, why) = (of("SUPERCI_ORDER"), of("SUPERCI_BUILD"), of("SUPERCI_WHY"));
     // (Nor who `sudo` started this for: tools look at that.)
-    for n in std::env::vars_os().filter_map(|(n, _)| n.into_string().ok()).filter(|n| n.starts_with("SUDO_") || n.starts_with("SUPERCI_") && !(cfg!(debug_assertions) && n.starts_with("SUPERCI_STAND_IN"))) { of(&n); }
+    std::env::vars_os().filter_map(|(n, _)| n.into_string().ok()).filter(|n| n.starts_with("SUDO_") || n.starts_with("SUPERCI_") && !stands_in(n)).for_each(|n| { of(&n); });
     let mut order: Order = serde_json::from_str(&text).map_err(|e| format!("what this container is for is not understood: {e}"))?;
     if order.build.is_empty() { order.build = build }
     if !why.is_empty() { order.why = Some(why) }
     Ok(order)
 }
+
+/// What a test has here for this program and those it starts: in a debug build alone.
+#[cfg(debug_assertions)]
+fn stands_in(name: &str) -> bool { name.starts_with("SUPERCI_STAND_IN") }
+#[cfg(not(debug_assertions))]
+fn stands_in(_: &str) -> bool { false }
 
 /// How many of the folders this disk has, from the lowest. None: it has something else.
 fn has(image: &Image, prints: &[String]) -> Option<usize> {
@@ -50,9 +56,7 @@ fn goes(order: &Order, runner: &Path, leaving: fn() -> bool, report: &Report) ->
     let link = order.link.as_deref().ok_or("this container has no link to its control plane")?;
     let me = cloud::me();
     let (taken, keep, recipe) = if order.next {
-        let mut keep = None;
-        let h = hand::take(link, &mut |h| { report.goes_on(&h.said); keep = Some(Keep::start(&h.taken, &me)) })?;
-        let keep = keep.ok_or("no job was handed over")?;
+        let (h, keep) = hand::take(link, |h| { report.goes_on(&h.said); Keep::start(&h.taken, &me) })?;
         let recipe = superci_core::job_image::named(&order.image).map_err(Stop::new).and_then(|n| take::recipe(&h.taken, &n)).map(Some);
         report.also(&keep);
         (h.taken, keep, recipe)
@@ -91,7 +95,7 @@ fn goes(order: &Order, runner: &Path, leaving: fn() -> bool, report: &Report) ->
         let folders = match take::folders(&recipe, &base, cloud::arch(), &cloud::files(), have) { Ok(f) => f, Err(stop) => return ends(stop) };
         if !cloud::lines(&taken, &keep, order, &folders, have, report) { return Ok(()) }
         let _ = crate::copy::gone(Path::new(cloud::DISK));
-        if let Some(key) = said["key"].as_str() { kept(link, key, &order.image, &taken, &keep, report) }
+        if let Some(key) = said["key"].as_str() { kept(link, key, &order.image, &keep, report) }
     }
     if keep.cancelled_within(Duration::ZERO).is_some() { report.say(&take::cancelled(&taken, &keep, &order.image)); return Ok(()) }
     // (After the disk is kept: a database's files are kept as it was installed, not as it runs.)
@@ -113,20 +117,21 @@ fn does(taken: &Taken, keep: &Keep, runner: &Path, leaving: fn() -> bool, report
 }
 
 /// Has this container's disk kept, before anything of the job's is on it. Not kept, the next job makes the image again.
-fn kept(link: &str, key: &str, image: &str, _: &Taken, keep: &Keep, report: &Report) {
+fn kept(link: &str, key: &str, image: &str, keep: &Keep, report: &Report) {
     let (began, said) = (Instant::now(), json!({ "key": key, "has": Image::read(Path::new(image::FILE)).has() }));
     #[cfg(unix)]
     unsafe { libc::sync() };
-    let why = loop {
-        if keep.cancelled_within(Duration::ZERO).is_some() { break "the job was cancelled".to_string() }
-        if began.elapsed() > KEEPING { break format!("it took over {} minutes", KEEPING.as_secs() / 60) }
-        match again(3, || post(link, "image-snap", &said, Duration::from_secs(60))) {
-            Ok(v) if v["ok"] != true => break v["why"].as_str().unwrap_or("its cloud did not").to_string(),
-            Ok(v) if v["done"] == true => return report.say(&format!("{image} is kept for the next jobs ({:.1} s).", began.elapsed().as_secs_f32())),
-            Ok(_) => std::thread::sleep(Duration::from_secs(1)),
-            Err(e) => break e,
-        }
-    };
+    let mut kept = Err(format!("it took over {} minutes", KEEPING.as_secs() / 60));
+    crate::time::until(KEEPING, Duration::from_secs(1), || {
+        if keep.cancelled_within(Duration::ZERO).is_some() { kept = Err("the job was cancelled".into()); return true }
+        kept = match again(3, || post(link, "image-snap", &said, Duration::from_secs(60))) {
+            Ok(v) if v["ok"] != true => Err(v["why"].as_str().unwrap_or("its cloud did not").to_string()),
+            Ok(v) if v["done"] != true => return false,
+            r => r.map(|_| ()),
+        };
+        true
+    });
+    let Err(why) = kept else { return report.say(&format!("{image} is kept for the next jobs ({:.1} s).", began.elapsed().as_secs_f32())) };
     let _: Result<Value, String> = again(3, || post(link, "image-lost", &said, Duration::from_secs(20)));
     report.say(&format!("{image} is not kept for the next jobs: {why}."));
 }

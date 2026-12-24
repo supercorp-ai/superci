@@ -4,13 +4,14 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use superci_core::git::{Entry, Kind};
 
+use crate::faults::Step;
 use crate::machine::User;
 
 /// Takes a file away, or a folder with all in it: but nothing where something is mounted, at it or anywhere in it. What
 /// is there is another folder's (a line may have put the machine's own `/dev` there), and would be gone from that one.
 pub fn gone(at: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "linux")]
-    if let Some(m) = mounted(at, &std::fs::read_to_string("/proc/self/mountinfo")?) { return Err(std::io::Error::other(format!("{} is mounted there", m.display()))) }
+    if let Some(m) = mounted(at, &std::fs::read_to_string("/proc/self/mountinfo").step()?) { return Err(std::io::Error::other(format!("{} is mounted there", m.display()))) }
     if at.symlink_metadata()?.is_dir() { std::fs::remove_dir_all(at) } else { std::fs::remove_file(at) }
 }
 
@@ -57,26 +58,29 @@ pub fn into(to: &str, dir: &Path) -> (PathBuf, bool) {
 /// Makes a folder and those it is in, where they are not there.
 pub fn folder(at: &Path, user: &User) -> std::io::Result<()> {
     if at.is_dir() { return Ok(()) }
-    if let Some(up) = at.parent() { folder(up, user)? }
+    above(at, user)?;
     std::fs::create_dir(at)?;
     user.owns(at)
 }
 
+/// Makes the folders something is in, where they are not there.
+fn above(at: &Path, user: &User) -> std::io::Result<()> { at.parent().map_or(Ok(()), |up| folder(up, user)) }
+
 /// Puts one file, program or link there, in place of what is.
 pub fn put(kind: Kind, mut from: impl Read, at: &Path, user: &User) -> std::io::Result<()> {
-    if let Some(up) = at.parent() { folder(up, user)? }
-    if std::fs::symlink_metadata(at).is_ok() { std::fs::remove_file(at)? }
+    above(at, user)?;
+    if std::fs::symlink_metadata(at).is_ok() { std::fs::remove_file(at).step()? }
     #[cfg(unix)]
     if kind == Kind::Link {
         let mut to = String::new();
-        from.read_to_string(&mut to)?;
-        std::os::unix::fs::symlink(to, at)?;
+        from.read_to_string(&mut to).step()?;
+        std::os::unix::fs::symlink(to, at).step()?;
         return user.owns(at)
     }
     // (On Windows git leaves a link as a small file that says where it leads: so here.)
-    std::io::copy(&mut from, &mut std::fs::File::create(at)?)?;
+    std::io::copy(&mut from, &mut std::fs::File::create(at).step()?).step()?;
     #[cfg(unix)]
-    std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(if kind == Kind::Program { 0o755 } else { 0o644 }))?;
+    std::fs::set_permissions(at, std::os::unix::fs::PermissionsExt::from_mode(if kind == Kind::Program { 0o755 } else { 0o644 })).step()?;
     #[cfg(windows)]
     let _ = kind;
     user.owns(at)
@@ -110,8 +114,14 @@ mod tests {
 
     #[test]
     fn names_as_docker_reads_them() {
-        for (p, n) in [("*", "a"), ("*", ""), ("*.sh", "x.sh"), ("a*b*c", "a1b2b3c"), ("?x", "ax"), ("**", "a"), ("a", "a")] { assert!(fits(p, n), "{p} {n}") }
+        for (p, n) in [("*", "a"), ("*", ""), ("*.sh", "x.sh"), ("a*b*c", "a1b2b3c"), ("?x", "ax"), ("**", "a"), ("a", "a"), ("*", "*a")] { assert!(fits(p, n), "{p} {n}") }
         for (p, n) in [("*.sh", "x.sh2"), ("?", ""), ("?", "ab"), ("a", "b"), ("a*b", "ac"), ("", "a")] { assert!(!fits(p, n), "{p} {n}") }
+    }
+
+    #[test]
+    fn a_folder_to_put_things_in_is_named_as_one_or_is_one() {
+        let d = std::env::temp_dir();
+        assert_eq!(["a/", ".", "a/.", "", "superci-none"].map(|to| into(to, &d).1), [true, true, true, true, false]);
     }
 
     #[test]

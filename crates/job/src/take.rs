@@ -9,9 +9,11 @@ use superci_core::job_image::Named;
 use superci_core::listener::{Facts, Given, Recipe, Session, Stop, Taken};
 use superci_core::route::Me;
 
+use crate::faults::Step;
 use crate::keep::{now, Keep};
 use crate::lines::Folder;
 use crate::net::{again, done, Net};
+use crate::report::said;
 
 /// What this says of itself to GitHub: the version of the runner beside it (whose worker does the job), and the
 /// machine it does it on, in GitHub's words.
@@ -28,7 +30,7 @@ pub fn job(encoded: &str, me: &Me, given_up: &dyn Fn() -> bool) -> Result<Option
         return of_gitlab(&url, &token, me, given_up).map(|t| t.map(|t| Taken::GitLab(Box::new(gitlab_job::Held { cache, ..t }))))
     }
     let net = Net::default();
-    let mut session = again(4, || done(Session::open(&net, encoded, me.clone(), now())))?;
+    let mut session = again(4, || done(Session::open(&net, encoded, me.clone(), now()))).step()?;
     let mut lost = 0;
     loop {
         match done(session.take(&net)) {
@@ -49,9 +51,9 @@ const MOMENT: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 1000 }
 
 fn of_gitlab(url: &str, token: &str, me: &Me, given_up: &dyn Fn() -> bool) -> Result<Option<gitlab_job::Held>, String> {
     let (net, began, mut lost) = (Net::default(), Instant::now(), 0);
-    let (os, arch) = (me.os.to_lowercase(), if me.arch == "ARM64" { "arm64" } else { "x64" });
+    let (os, arch) = (me.os.to_lowercase(), me.arch.to_lowercase());
     loop {
-        match done(gitlab_job::take(&net, url, token, &os, arch, now())) {
+        match done(gitlab_job::take(&net, url, token, &os, &arch, now())) {
             Ok(Some(t)) => return Ok(Some(t)),
             Ok(None) => lost = 0,
             Err(e) if lost < 5 => { eprintln!("superci-job: {e}; asked again"); lost += 1; std::thread::sleep(MOMENT * (1 << lost)) }
@@ -69,7 +71,7 @@ pub struct Begun { pub taken: Taken, pub keep: Keep, pub recipe: Option<Recipe> 
 /// the label names it; empty: none). `heard`: which job it is, once it is known. `Err` within: there is no more to do, and GitHub
 /// was told so; why, for this machine's log.
 pub fn begin(jit: &str, me: &Me, check: Option<&str>, word: &str, given_up: &dyn Fn() -> bool, heard: &mut dyn FnMut(&Facts)) -> Result<Result<Begun, String>, String> {
-    let Some(taken) = job(jit, me, given_up)? else { return Ok(Err("there was no job for it any more".into())) };
+    let Some(taken) = job(jit, me, given_up).step()? else { return Ok(Err("there was no job for it any more".into())) };
     let keep = Keep::start(&taken, me);
     heard(&taken.facts());
     if let Taken::GitLab(t) = &taken {
@@ -145,63 +147,55 @@ pub fn recipe(taken: &Taken, image: &Named) -> Result<Recipe, Stop> {
 /// many of them are there, so that their files are not fetched.
 pub fn folders(recipe: &Recipe, base: &str, arch: &str, to: &Path, have: usize) -> Result<Vec<Folder>, Stop> {
     let net = Net::default();
-    std::fs::create_dir_all(to).map_err(|e| Stop::new(format!("{}: {e}", to.display())))?;
+    std::fs::create_dir_all(to).step().map_err(|e| Stop::new(format!("{}: {e}", to.display())))?;
     recipe.parts.iter().zip(recipe.fingerprints(base, arch)).enumerate().map(|(n, (p, fingerprint))| {
-        if n < have { return Ok(Folder { name: p.name.clone(), commit: p.commit.clone(), fingerprint, entries: p.entries.clone(), file: p.place(), own: p.own }) }
+        let folder = Folder { name: p.name.clone(), commit: p.commit.clone(), fingerprint, entries: p.entries.clone(), file: p.place(), own: p.own };
+        if n < have { return Ok(folder) }
         let no = |e: String| Stop::new(format!("The files of the image {} cannot be read: {e}", p.name));
         if let Some(given) = &p.given {
-            match given {
-                Given::Text(text) => for e in &p.entries { write(&to.join(&e.id), &mut text.as_bytes()).map_err(|e| no(e.to_string()))?; },
-                Given::Files(data) => for e in &p.entries { write(&to.join(&e.id), &mut &data[&e.id][..]).map_err(|e| no(e.to_string()))?; },
-                Given::Disk(folder) => crate::local::put(folder, &p.entries, to).map_err(no)?,
-            }
-            return Ok(Folder { name: p.name.clone(), commit: p.commit.clone(), fingerprint, entries: p.entries.clone(), file: p.place(), own: p.own })
+            let puts = |of: &dyn Fn(&str) -> Vec<u8>| p.entries.iter().try_for_each(|e| write(&to.join(&e.id), &mut &of(&e.id)[..]).map(|_| ())).step().map_err(said);
+            return match given { Given::Text(text) => puts(&|_| text.clone().into()), Given::Files(data) => puts(&|id| data[id].clone()), Given::Disk(at) => crate::local::put(at, &p.entries, to) }.map(|()| folder).map_err(no)
         }
         let mut ids: Vec<String> = p.entries.iter().map(|e| e.id.clone()).filter(|i| !to.join(i).exists()).collect();
         ids.sort();
         ids.dedup();
         let mut large = vec![];
-        for (id, data) in again(3, || done(p.repo.files(&net, &ids))).map_err(|e| no(e.to_string()))? {
-            match git::large(&data) { Some(l) => large.push((id, l)), None => write(&to.join(&id), &mut &data[..]).map(|_| ()).map_err(|e| no(e.to_string()))? }
-        }
-        fetch_large(&p.repo, large, to).map_err(no)?;
-        Ok(Folder { name: p.name.clone(), commit: p.commit.clone(), fingerprint, entries: p.entries.clone(), file: p.place(), own: p.own })
+        again(3, || done(p.repo.files(&net, &ids)).map_err(said)).step().map_err(no)?.into_iter().try_for_each(|(id, data)| match git::large(&data) {
+            Some(l) => { large.push((id, l)); Ok(()) }
+            None => write(&to.join(&id), &mut &data[..]).map(|_| ()),
+        }).step().map_err(said).map_err(no)?;
+        fetch_large(&p.repo, large, to).map(|()| folder).map_err(no)
     }).collect()
 }
 
 /// Files kept with Git LFS, from where they are kept: each checked against the hash that names it.
 fn fetch_large(repo: &Repo, files: Vec<(String, git::Large)>, to: &Path) -> Result<(), String> {
     let (net, agent) = (Net::default(), crate::net::agent(Duration::from_secs(3600)));
-    let links = again(3, || done(repo.links(&net, &files.iter().map(|(_, l)| l.clone()).collect::<Vec<_>>()))).map_err(|e| e.to_string())?;
-    for ((id, l), link) in files.iter().zip(links) {
+    let links = again(3, || done(repo.links(&net, &files.iter().map(|(_, l)| l.clone()).collect::<Vec<_>>())).map_err(said)).step()?;
+    files.iter().zip(links).try_for_each(|((id, l), link)| {
         again(3, || {
-            let mut b = agent.get(&link.url);
-            for (k, v) in &link.headers { b = b.header(k, v) }
-            let mut r = b.call().map_err(|e| e.to_string())?;
+            let mut r = link.headers.iter().fold(agent.get(&link.url), |b, (k, v)| b.header(k, v)).call().step().map_err(said)?;
             if r.status() != 200 { return Err(format!("its large files' site answered {}", r.status().as_u16())) }
             let mut body = r.body_mut().with_config().limit(l.size + 1).reader();
-            let sum = write(&to.join(id), &mut body).map_err(|e| e.to_string())?;
+            let sum = write(&to.join(id), &mut body).step().map_err(said)?;
             if sum != l.sha256 { let _ = std::fs::remove_file(to.join(id)); return Err("a large file came other than it should be".to_string()) }
             Ok(())
-        })?;
-    }
-    Ok(())
+        })
+    })
+}
+
+/// A file, and the SHA-256 of what was written to it.
+struct Summed(std::fs::File, sha2::Sha256);
+impl Write for Summed {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.0.write(b).inspect(|n| self.1.update(&b[..*n])) }
+    fn flush(&mut self) -> std::io::Result<()> { self.0.flush() }
 }
 
 /// Writes a file whole or not at all; the SHA-256 of what it holds.
 fn write(at: &Path, from: &mut dyn Read) -> std::io::Result<String> {
     let part = at.with_extension("part");
-    let mut f = std::fs::File::create(&part)?;
-    let (mut sum, mut b) = (sha2::Sha256::new(), vec![0; 64 << 10]);
-    loop {
-        let n = from.read(&mut b)?;
-        if n == 0 { break }
-        sum.update(&b[..n]);
-        f.write_all(&b[..n])?;
-    }
-    drop(f);
-    std::fs::rename(&part, at)?;
-    Ok(superci_core::crypto::hex(&sum.finalize()))
+    let mut to = Summed(std::fs::File::create(&part)?, sha2::Sha256::new());
+    std::io::copy(from, &mut to).and_then(|_| std::fs::rename(&part, at)).map(|()| superci_core::crypto::hex(&to.1.finalize()))
 }
 
 #[cfg(test)]
@@ -211,7 +205,7 @@ mod tests {
         let of = |word: &str, v: &str| super::other_xcode(word, v);
         assert_eq!((of("macos-26-xcode-26", "26.3"), of("macos-26", "26.4.1")), (Some("xcode-26.3".into()), Some("xcode-26.4.1".into())));
         // Another macOS's, an image that says its own, one of a repository's, a system alone: as the label says.
-        for (word, v) in [("macos-27-xcode-27", "26.3"), ("xcode-26.2", "26.3"), ("ios", "26.3"), ("macos-26-base", "26.3"), ("", "26.3")] { assert_eq!(of(word, v), None, "{word}") }
+        for (word, v) in [("macos-27-xcode-27", "26.3"), ("xcode-26.2", "26.3"), ("ios", "26.3"), ("macos-26-base", "26.3"), ("", "26.3"), ("macos-26-xcode-26", "26.beta")] { assert_eq!(of(word, v), None, "{word}") }
     }
 
     use super::*;
@@ -247,8 +241,7 @@ mod tests {
 
     #[test]
     fn a_runner_waits_for_its_job_until_there_is_none_for_it_or_its_site_goes_on_refusing() {
-        let me = me("2.339.1", "linux", "arm64");
-        for gitlab in [false, true] {
+        for (gitlab, me) in [(false, me("2.339.1", "linux", "arm64")), (true, me("2.339.1", "windows", "x64"))] {
             let runner = |at: &str| if gitlab { gitlab_job::ticket(at, "glrt-1") } else { configuration(at) };
             let nothing = if gitlab { (204, "") } else { (202, "") };
             let waits = |says: &[(u16, &str)], given_up: &dyn Fn() -> bool| {
@@ -273,6 +266,43 @@ mod tests {
         }
         // Another runner of GitLab's took its job: not waited for without end.
         let began = Instant::now();
-        assert!(job(&gitlab_job::ticket(&site(&[(204, "")]).0, "glrt-1"), &me, &|| false).unwrap().is_none() && began.elapsed() >= WAITS);
+        assert!(job(&gitlab_job::ticket(&site(&[(204, "")]).0, "glrt-1"), &me("2.339.1", "macos", "arm64"), &|| false).unwrap().is_none() && began.elapsed() >= WAITS);
+    }
+
+    /// What a job of GitLab's says of images besides its tag's: said in its log, or the reason it does not run.
+    #[test]
+    fn what_a_gitlab_jobs_file_says_of_images_is_answered_in_its_log() {
+        // Each: the tag's image and the job's file; what became of it, and what its log and its end say.
+        let begins = |word: &str, more: serde_json::Value, ends: u16| {
+            let (told, mut job) = (Arc::new(Mutex::new(String::new())), serde_json::json!({ "id": 5, "token": "t", "variables": [] }));
+            more.as_object().unwrap().iter().for_each(|(k, v)| job[k] = v.clone());
+            let t = told.clone();
+            let at = crate::net::stands(move |what, said| {
+                if what.ends_with("/jobs/request") { return (201, job.to_string()) }
+                t.lock().unwrap().push_str(&String::from_utf8_lossy(said));
+                if what.starts_with("PUT ") { (ends, String::new()) } else { (202, String::new()) }
+            });
+            let got = begin(&gitlab_job::ticket(&at, "glrt-1"), &me("2.339.1", "macos", "arm64"), None, word, &|| false, &mut |_| {}).unwrap();
+            let got = got.map(|b| { b.keep.flush(); b.keep.over(); b.recipe.map(|r| r.base.name) });
+            let said = crate::time::until(Duration::from_secs(9), Duration::from_millis(5), || got.is_err() || !told.lock().unwrap().is_empty());
+            let told = told.lock().unwrap().clone();
+            assert!(said, "{told}");
+            (got, told)
+        };
+        let docker = |name: &str| serde_json::json!({ "image": { "name": name } });
+        let (got, told) = begins("", docker("node:24"), 200);
+        assert!(got == Ok(None) && told.contains("`image: node:24` is not used: the steps run on the machine itself.\n"), "{got:?} {told}");
+        let (got, told) = begins("macos-26", docker("node:24"), 200);
+        assert!(got == Ok(Some("macos-26".into())) && told.contains("is not used: the steps run on the machine itself, in macos-26, which the job's tag names.\n"), "{got:?} {told}");
+        let (got, _) = begins("", docker("macos-26-xcode-26"), 200);
+        assert!(got.as_ref().is_err_and(|e| e.contains("write image=macos-26-xcode-26 there")), "{got:?}");
+        let services = serde_json::json!({ "services": [{ "name": "postgres:18" }] });
+        for (word, says) in [("", "install what they are in an image"), ("macos-26", "in macos-26, which its tag names")] { let (got, _) = begins(word, services.clone(), 200); assert!(got.as_ref().is_err_and(|e| e.contains(says)), "{got:?}") }
+        let xcode = serde_json::json!({ "variables": [{ "key": "DEVELOPER_DIR", "value": "/Applications/Xcode-26.3.0.app/Contents/Developer" }] });
+        let (got, told) = begins("macos-26-xcode-26", xcode, 200);
+        assert!(got == Ok(Some("xcode-26.3".into())) && told.contains("DEVELOPER_DIR names an Xcode of its own: the image is xcode-26.3."), "{got:?} {told}");
+        // A word that is no image's; and GitLab, away when it is told.
+        let (got, _) = begins("no such/image", serde_json::json!({}), 500);
+        assert!(got.as_ref().is_err_and(|e| e.contains("(GitLab was not told: ")), "{got:?}");
     }
 }

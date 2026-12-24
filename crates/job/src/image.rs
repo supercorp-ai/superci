@@ -4,6 +4,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+use crate::faults::Step;
+
 pub const FILE: &str = if cfg!(windows) { r"C:\ProgramData\SuperCI\image.json" } else if cfg!(target_os = "macos") { "/var/db/superci/image.json" } else { "/var/lib/superci/image.json" };
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -48,11 +50,11 @@ impl Image {
 
     /// Written whole or not at all: a machine that stops meanwhile has the one before.
     pub fn write(&self, file: &Path) -> std::io::Result<()> {
-        if let Some(d) = file.parent() { std::fs::create_dir_all(d)? }
+        std::fs::create_dir_all(file.parent().unwrap_or(file)).step()?;
         let new = file.with_extension("new");
-        let mut f = std::fs::File::create(&new)?;
-        std::io::Write::write_all(&mut f, serde_json::to_string(self).expect("plain JSON").as_bytes())?;
-        f.sync_all()?;
+        let mut f = std::fs::File::create(&new).step()?;
+        std::io::Write::write_all(&mut f, serde_json::to_string(self).expect("plain JSON").as_bytes()).step()?;
+        f.sync_all().step()?;
         std::fs::rename(&new, file)
     }
 
@@ -75,9 +77,17 @@ impl Image {
 }
 
 /// Whether two names are of one variable: Windows has them in any case.
-pub fn same(a: &str, b: &str) -> bool { if cfg!(windows) { a.eq_ignore_ascii_case(b) } else { a == b } }
+#[cfg(windows)]
+pub fn same(a: &str, b: &str) -> bool { a.eq_ignore_ascii_case(b) }
+#[cfg(not(windows))]
+pub fn same(a: &str, b: &str) -> bool { a == b }
 
 /// A time as a person says it.
 pub fn took(seconds: f32) -> String {
-    match seconds { s if s < 10.0 => format!("{s:.1} s"), s if s < 60.0 => format!("{s:.0} s"), s => format!("{} min {} s", s as u32 / 60, s as u32 % 60) }
+    if seconds < 10.0 { return format!("{seconds:.1} s") }
+    if seconds < 60.0 { return format!("{seconds:.0} s") }
+    format!("{} min {} s", seconds as u32 / 60, seconds as u32 % 60)
 }
+
+#[test]
+fn a_time_is_said_as_a_person_says_it() { assert_eq!([took(1.24), took(10.0), took(59.0), took(75.0)], ["1.2 s", "10 s", "59 s", "1 min 15 s"]) }

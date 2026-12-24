@@ -13,7 +13,7 @@ impl User {
     pub fn find(name: &str) -> Result<User, String> {
         // (Not root: a person's own trial, or a test. The lines and the job run as who started it.)
         if unsafe { libc::geteuid() } != 0 { return Ok(User { name: std::env::var("USER").unwrap_or_default(), home: std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into()), ids: None, env: None }) }
-        let c = std::ffi::CString::new(name).map_err(|e| e.to_string())?;
+        let c = std::ffi::CString::new(name).unwrap_or_default();
         let p = unsafe { libc::getpwnam(c.as_ptr()) };
         if p.is_null() { return Err(format!("this machine has no user {name}")) }
         let (uid, gid, home) = unsafe { ((*p).pw_uid, (*p).pw_gid, std::ffi::CStr::from_ptr((*p).pw_dir)) };
@@ -33,10 +33,8 @@ impl User {
             unsafe {
                 c.pre_exec(move || {
                     libc::setsid();
-                    if let Some((uid, gid, name)) = &ids {
-                        if libc::initgroups(name.as_ptr(), *gid as _) != 0 || libc::setgid(*gid) != 0 || libc::setuid(*uid) != 0 { return Err(std::io::Error::last_os_error()) }
-                    }
-                    Ok(())
+                    let went = ids.as_ref().map_or([0; 3], |(uid, gid, name)| [libc::initgroups(name.as_ptr(), *gid as _), libc::setgid(*gid), libc::setuid(*uid)]);
+                    (went == [0; 3]).then_some(()).ok_or(std::io::Error::last_os_error())
                 });
             }
         }
@@ -67,28 +65,22 @@ pub fn etc_environment(text: &str) -> Vec<(String, String)> {
 
 /// What a program of a job's finds in its environment on this machine as it is now (a line may have changed it).
 pub fn environment(user: &User) -> BTreeMap<String, String> {
-    let home = user.home.to_string_lossy().into_owned();
-    if let Some(known) = &user.env {
-        let mut env = known.clone();
-        for (k, v) in [("HOME", &home), ("USER", &user.name), ("LOGNAME", &user.name)] { if !cfg!(windows) { env.insert(k.into(), v.clone()); } }
-        return env
-    }
-    let mut env: BTreeMap<String, String> = BTreeMap::new();
-    if cfg!(windows) {
-        env.extend(std::env::vars());
-        env.extend(registry());
-        return env
-    }
-    for (k, v) in [("HOME", home.as_str()), ("USER", &user.name), ("LOGNAME", &user.name), ("SHELL", "/bin/bash")] { env.insert(k.into(), v.into()); }
-    if cfg!(target_os = "macos") {
-        env.insert("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin".into());
-        env.insert("LANG".into(), "en_US.UTF-8".into());
-    } else {
-        env.insert("PATH".into(), "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".into());
-        env.insert("LANG".into(), "C.UTF-8".into());
-        // (GitHub's small image names the user's folder there as a shell would.)
-        env.extend(etc_environment(&std::fs::read_to_string("/etc/environment").unwrap_or_default()).into_iter().map(|(k, v)| (k, v.replace("$HOME", &home))));
-    }
+    let mut env = user.env.clone().unwrap_or_else(|| system(user));
+    #[cfg(not(windows))]
+    env.extend([("HOME", user.home.to_string_lossy().into_owned()), ("USER", user.name.clone()), ("LOGNAME", user.name.clone())].map(|(k, v)| (k.to_string(), v)));
+    env
+}
+
+/// What this system has there for everybody.
+#[cfg(windows)]
+fn system(_: &User) -> BTreeMap<String, String> { std::env::vars().chain(registry()).collect() }
+#[cfg(target_os = "macos")]
+fn system(_: &User) -> BTreeMap<String, String> { [("SHELL", "/bin/bash"), ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin"), ("LANG", "en_US.UTF-8")].map(|(k, v)| (k.into(), v.into())).into() }
+#[cfg(not(any(windows, target_os = "macos")))]
+fn system(user: &User) -> BTreeMap<String, String> {
+    let mut env: BTreeMap<String, String> = [("SHELL", "/bin/bash"), ("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"), ("LANG", "C.UTF-8")].map(|(k, v)| (k.into(), v.into())).into();
+    // (GitHub's small image names the user's folder there as a shell would.)
+    env.extend(etc_environment(&std::fs::read_to_string("/etc/environment").unwrap_or_default()).into_iter().map(|(k, v)| (k, v.replace("$HOME", &user.home.to_string_lossy()))));
     env
 }
 
@@ -100,14 +92,19 @@ fn registry() -> BTreeMap<String, String> {
     let o = std::process::Command::new("powershell").args(["-NoProfile", "-NonInteractive", "-Command", script]).output();
     o.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default()
 }
-#[cfg(not(windows))]
-fn registry() -> BTreeMap<String, String> { BTreeMap::new() }
 
 /// Puts what an image's `ENV` lines set over it.
 pub fn with(mut env: BTreeMap<String, String>, more: &[(String, String)]) -> BTreeMap<String, String> {
     for (k, v) in more {
+        #[cfg(windows)]
         env.retain(|n, _| n == k || !crate::image::same(n, k));
         env.insert(k.clone(), v.clone());
     }
     env
+}
+
+#[test]
+fn the_systems_environment_is_read_as_a_sign_in_reads_it() {
+    let is = etc_environment("# X=1\n=2\nnothing\nexport A=\"b c\"\nB='d'\nC=\"e\nD = f\n");
+    assert_eq!(is, [("A", "b c"), ("B", "d"), ("C", "\"e"), ("D", "f")].map(|(k, v)| (k.to_string(), v.to_string())));
 }

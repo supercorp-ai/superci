@@ -32,27 +32,25 @@ fn paragraphs(text: &str) -> impl Iterator<Item = BTreeMap<&str, &str>> { text.s
 fn apt(root: &Path, to: &mut List) {
     let auto = read(&root.join("var/lib/apt/extended_states"));
     let auto: BTreeSet<&str> = paragraphs(&auto).filter(|p| p.get("Auto-Installed") == Some(&"1")).filter_map(|p| p.get("Package").copied()).collect();
-    for p in paragraphs(&read(&root.join("var/lib/dpkg/status"))) {
-        let (Some(n), Some(v)) = (p.get("Package"), p.get("Version")) else { continue };
-        if p.get("Status").is_some_and(|s| s.ends_with(" installed")) && !auto.contains(n) { to.insert(format!("apt {n}"), v.to_string()); }
-    }
+    let status = read(&root.join("var/lib/dpkg/status"));
+    let there = paragraphs(&status).filter(|p| p.get("Status").is_some_and(|s| s.ends_with(" installed"))).filter_map(|p| p.get("Package").copied().zip(p.get("Version").copied()));
+    to.extend(there.filter(|(n, _)| !auto.contains(n)).map(|(n, v)| (format!("apt {n}"), v.to_string())));
 }
 
 fn brew(root: &Path, to: &mut List) {
+    let asked = |v: &PathBuf| serde_json::from_str::<serde_json::Value>(&read(&v.join("INSTALL_RECEIPT.json"))).is_ok_and(|r| r["installed_on_request"] == true);
     for top in ["opt/homebrew", "home/linuxbrew/.linuxbrew"] {
-        for v in found(root, &format!("{top}/Cellar/*/*")) {
-            let asked = serde_json::from_str::<serde_json::Value>(&read(&v.join("INSTALL_RECEIPT.json"))).is_ok_and(|r| r["installed_on_request"] == true);
-            if asked { to.insert(format!("brew {}", name(v.parent().unwrap_or(&v))), name(&v)); }
-        }
-        for v in found(root, &format!("{top}/Caskroom/*/*")).into_iter().filter(|v| v.is_dir() && !name(v).starts_with('.')) { to.insert(format!("brew {}", name(v.parent().unwrap_or(&v))), name(&v)); }
+        let casks = found(root, &format!("{top}/Caskroom/*/*")).into_iter().filter(|v| v.is_dir() && !name(v).starts_with('.'));
+        to.extend(found(root, &format!("{top}/Cellar/*/*")).into_iter().filter(asked).chain(casks).map(|v| (format!("brew {}", name(v.parent().unwrap_or(&v))), name(&v))));
     }
 }
 
 fn npm(root: &Path, home: &Path, to: &mut List) {
-    let each = |all: PathBuf, to: &mut List| for p in found(&all, "*").into_iter().flat_map(|p| if name(&p).starts_with('@') { found(&p, "*") } else { vec![p] }) {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&read(&p.join("package.json"))) else { continue };
-        if let (Some(n), Some(v)) = (v["name"].as_str(), v["version"].as_str()) { to.insert(format!("npm {n}"), v.into()); }
+    let of = |p: PathBuf| {
+        let v: serde_json::Value = serde_json::from_str(&read(&p.join("package.json"))).unwrap_or_default();
+        v["name"].as_str().zip(v["version"].as_str()).map(|(n, v)| (format!("npm {n}"), v.to_string()))
     };
+    let each = |all: PathBuf, to: &mut List| to.extend(found(&all, "*").into_iter().flat_map(|p| if name(&p).starts_with('@') { found(&p, "*") } else { vec![p] }).filter_map(of));
     for p in ["usr/local/lib/node_modules", "usr/lib/node_modules", "opt/homebrew/lib/node_modules", "npm/prefix/node_modules"] { each(root.join(p), to) }
     each(home.join("AppData/Roaming/npm/node_modules"), to);
 }
@@ -62,30 +60,25 @@ fn pip(root: &Path, home: &Path, to: &mut List) {
     let mut all = vec![];
     for p in ["usr/local/lib/python3.*/dist-packages", "usr/local/lib/python3.*/site-packages", "opt/homebrew/lib/python3.*/site-packages"] { all.extend(found(root, &format!("{p}/*.dist-info"))) }
     all.extend(found(home, ".local/lib/python3.*/site-packages/*.dist-info"));
-    for d in all.into_iter().filter(|d| d.join("REQUESTED").exists()) { if let Some((n, v)) = version(&d) { to.insert(format!("pip {n}"), v); } }
+    to.extend(all.into_iter().filter(|d| d.join("REQUESTED").exists()).filter_map(|d| version(&d)).map(|(n, v)| (format!("pip {n}"), v)));
     // (pipx has each in a folder of its own, by its name.)
     for (at, p) in [(root, "opt/pipx/venvs/*"), (home, ".local/share/pipx/venvs/*"), (home, ".local/pipx/venvs/*")] {
-        for d in found(at, p) {
+        to.extend(found(at, p).into_iter().filter_map(|d| {
             let own = name(&d);
-            let of = found(&d, "lib/python3.*/site-packages/*.dist-info").iter().filter_map(|i| version(i)).find(|(n, _)| n.replace('_', "-").eq_ignore_ascii_case(&own));
-            if let Some((_, v)) = of { to.insert(format!("pip {own}"), v); }
-        }
+            found(&d, "lib/python3.*/site-packages/*.dist-info").iter().filter_map(|i| version(i)).find(|(n, _)| n.replace('_', "-").eq_ignore_ascii_case(&own)).map(|(_, v)| (format!("pip {own}"), v))
+        }));
     }
 }
 
 fn others(root: &Path, home: &Path, to: &mut List) {
     // ("ripgrep 15.1.0 (registry+https://...)" = ["rg"])
-    for l in read(&home.join(".cargo/.crates.toml")).lines().filter_map(|l| l.strip_prefix('"')) {
-        let mut w = l.split(' ');
-        if let (Some(n), Some(v)) = (w.next(), w.next()) { to.insert(format!("cargo {n}"), v.into()); }
-    }
+    to.extend(read(&home.join(".cargo/.crates.toml")).lines().filter_map(|l| l.strip_prefix('"')).filter_map(|l| { let mut w = l.split(' '); w.next().zip(w.next()) }).map(|(n, v)| (format!("cargo {n}"), v.to_string())));
     for p in ["var/lib/gems/*/specifications/*.gemspec", "opt/homebrew/lib/ruby/gems/*/specifications/*.gemspec"] {
-        for g in found(root, p) { if let Some((n, v)) = name(&g).strip_suffix(".gemspec").and_then(|n| n.rsplit_once('-')) { to.insert(format!("gem {n}"), v.into()); } }
+        to.extend(found(root, p).iter().filter_map(|g| name(g).strip_suffix(".gemspec").and_then(|n| n.rsplit_once('-')).map(|(n, v)| (format!("gem {n}"), v.to_string()))));
     }
-    for p in found(root, "ProgramData/chocolatey/lib/*/*.nuspec") {
-        let text = read(&p);
-        if let Some(v) = text.split_once("<version>").and_then(|(_, r)| r.split_once("</version>")) { to.insert(format!("choco {}", name(p.parent().unwrap_or(&p))), v.0.trim().into()); }
-    }
+    to.extend(found(root, "ProgramData/chocolatey/lib/*/*.nuspec").iter().filter_map(|p| {
+        read(p).split_once("<version>").and_then(|(_, r)| r.split_once("</version>")).map(|v| (format!("choco {}", name(p.parent().unwrap_or(p))), v.0.trim().to_string()))
+    }));
 }
 
 /// All there is on a machine whose files are under `root`, and whose jobs' user has `home`.
@@ -125,6 +118,7 @@ mod tests {
         for (p, asked) in [("swiftlint/0.62.2", true), ("sourcekitten/0.37.2", false)] { put(&format!("opt/homebrew/Cellar/{p}/INSTALL_RECEIPT.json"), &format!("{{\"installed_on_request\":{asked}}}")) }
         put("opt/homebrew/Caskroom/temurin/25.0.1,8/x", "");
         put("opt/homebrew/Caskroom/temurin/.metadata/x", "");
+        put("opt/homebrew/Caskroom/temurin/a-file", "");
         put("usr/local/lib/node_modules/eslint/package.json", r#"{"name":"eslint","version":"10.1.0"}"#);
         put("usr/local/lib/node_modules/@angular/cli/package.json", r#"{"name":"@angular/cli","version":"21.0.3"}"#);
         put("usr/local/lib/node_modules/broken/package.json", "{");

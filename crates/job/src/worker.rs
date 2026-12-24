@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use superci_core::listener::Task;
 
+use crate::faults::Step;
 use crate::image::Image;
 use crate::machine::User;
 
@@ -47,6 +48,9 @@ pub fn environment(user: &User, more: &[(String, String)]) -> BTreeMap<String, S
     crate::machine::with(env, more)
 }
 
+/// The program, by its system's name for it.
+const PROGRAM: &str = if cfg!(windows) { "Runner.Worker.exe" } else { "Runner.Worker" };
+
 pub struct Worker { child: std::process::Child, to: std::io::PipeWriter, _from: std::io::PipeReader }
 
 /// Whoever knows whether the job goes on.
@@ -54,7 +58,7 @@ pub trait Boss {
     /// By when it must have ended, once it was cancelled.
     fn cancelled(&self) -> Option<Instant>;
     /// Whether the machine is going away.
-    fn leaving(&self) -> bool { false }
+    fn leaving(&self) -> bool;
 }
 
 /// The settings beside the runner (`.env`), which its listener puts in its own environment and so in its worker's.
@@ -66,10 +70,10 @@ impl Worker {
     /// own listener. `info`: what "Set up job" shows of the image.
     pub fn start(user: &User, runner: &Path, job: &Value, encoded: &str, more: &[(String, String)], info: &Value) -> Result<Worker, String> {
         let at = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-        for (name, what) in superci_core::route::files(encoded)? {
+        superci_core::route::files(encoded).step()?.into_iter().try_for_each(|(name, what)| {
             let p = runner.join(name);
-            private(&p, &what).and_then(|()| user.owns(&p)).map_err(|e| at(&p, e))?;
-        }
+            private(&p, &what).and_then(|()| user.owns(&p)).step().map_err(|e| at(&p, e))
+        })?;
         if info.as_array().is_some_and(|i| !i.is_empty()) {
             let p = runner.join(".setup_info");
             // (The image's own groups stay: GitHub's say which image it is.)
@@ -82,16 +86,16 @@ impl Worker {
         let text = std::fs::read_to_string(runner.join(".env")).unwrap_or_default();
         let mut env = crate::machine::with(environment(user, &[]), &settings(&text).map(|(k, v)| (k.into(), v.into())).collect::<Vec<_>>());
         env = crate::machine::with(env, more);
-        let program = runner.join("bin").join(if cfg!(windows) { "Runner.Worker.exe" } else { "Runner.Worker" });
-        let ((its_in, to), (from, its_out)) = (std::io::pipe().map_err(|e| e.to_string())?, std::io::pipe().map_err(|e| e.to_string())?);
+        let program = runner.join("bin").join(PROGRAM);
+        let ((its_in, to), (from, its_out)) = std::io::pipe().and_then(|a| std::io::pipe().map(|b| (a, b))).step().map_err(crate::report::said)?;
         let mut c = std::process::Command::new(&program);
-        c.arg("spawnclient").args(names(&its_in, &its_out)?).current_dir(runner).env_clear().envs(&env).stdin(std::process::Stdio::null());
+        c.arg("spawnclient").args(names(&its_in, &its_out).step()?).current_dir(runner).env_clear().envs(&env).stdin(std::process::Stdio::null());
         inherit(&mut c, &its_in, &its_out);
         if user.ids.is_some() { user.runs(&mut c); }
         let child = c.spawn().map_err(|e| at(&program, e))?;
         drop((its_in, its_out));
         let mut w = Worker { child, to, _from: from };
-        w.tell(JOB, &job.to_string()).map_err(|e| format!("GitHub's worker did not take the job: {e}"))?;
+        w.tell(JOB, &job.to_string()).step().map_err(|e| format!("GitHub's worker did not take the job: {e}"))?;
         Ok(w)
     }
 
@@ -105,7 +109,7 @@ impl Worker {
     pub fn finish(mut self, boss: &dyn Boss) -> i32 {
         let (mut cancelled, mut leaving) = (None, false);
         loop {
-            match self.child.try_wait() { Ok(Some(e)) => return e.code().unwrap_or(-1), Ok(None) => {} Err(_) => return -1 }
+            match self.child.try_wait() { Ok(None) => {} ended => return ended.ok().flatten().and_then(|e| e.code()).unwrap_or(-1) }
             if cancelled.is_none() { if let Some(by) = boss.cancelled() { cancelled = Some(by); let _ = self.tell(CANCEL, ""); } }
             if !leaving && boss.leaving() { leaving = true; let _ = self.tell(MACHINE_ENDS, ""); }
             if cancelled.is_some_and(|by| Instant::now() > by) { let _ = self.child.kill(); }
@@ -121,7 +125,7 @@ fn private(at: &Path, what: &[u8]) -> std::io::Result<()> {
     o.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    o.open(at)?.write_all(what)
+    o.open(at).and_then(|mut f| f.write_all(what))
 }
 
 /// The two pipes' names, as .NET's own pipes are named to a program: the number of each end.
@@ -147,8 +151,13 @@ fn inherit(c: &mut std::process::Command, a: &std::io::PipeReader, b: &std::io::
     {
         use std::os::{fd::AsRawFd, unix::process::CommandExt};
         let ends = [a.as_raw_fd(), b.as_raw_fd()];
-        unsafe { c.pre_exec(move || { for e in ends { if libc::fcntl(e, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()) } } Ok(()) }); }
+        unsafe { c.pre_exec(move || (ends.map(|e| libc::fcntl(e, libc::F_SETFD, 0)) == [0; 2]).then_some(()).ok_or(std::io::Error::last_os_error())); }
     }
     #[cfg(windows)]
     let _ = (c, a, b);
+}
+
+#[test]
+fn how_a_worker_ended_is_said_as_github_says_it() {
+    assert_eq!([100, 101, 102, 103, 104, 105, 1, -1].map(result), ["Succeeded", "SucceededWithIssues", "Failed", "Canceled", "Skipped", "Abandoned", "Failed", "Failed"]);
 }

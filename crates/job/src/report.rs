@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use crate::faults::Step;
 use crate::keep::Keep;
 
 /// The most of what was written that is told: its end.
@@ -20,10 +21,10 @@ pub struct Report { told: Arc<(Mutex<Told>, Condvar)>, log: Mutex<Option<Keep>> 
 
 /// Adds to the end of what was written, each line with its time, as GitHub writes a log; at most so much is kept.
 pub fn goes_on(log: &mut String, text: &str) {
-    for l in text.split_inclusive('\n') {
+    text.split_inclusive('\n').for_each(|l| {
         if log.is_empty() || log.ends_with('\n') { log.push_str(&format!("{} ", crate::time::now().replace(' ', "T").replace('Z', ".0000000Z"))) }
         log.push_str(l);
-    }
+    });
     if log.len() > MOST { let from = (log.len() - MOST..).find(|n| log.is_char_boundary(*n)).unwrap_or(0); log.drain(..from); }
 }
 
@@ -86,22 +87,21 @@ impl Report {
     /// What was said so far, sent before this goes on.
     pub fn now(&self) {
         self.change(|t| t.new = true);
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        let mut t = lock(&self.told.0);
-        // (Without a link nobody takes it: then nothing is going either, and there is nothing to wait for.)
-        while (t.new || t.going) && Arc::strong_count(&self.told) > 1 && std::time::Instant::now() < until {
-            t = self.told.1.wait_timeout(t, Duration::from_millis(200)).unwrap_or_else(std::sync::PoisonError::into_inner).0;
-        }
+        // (Without a link nobody takes it: there is nothing to wait for.)
+        if Arc::strong_count(&self.told) > 1 { let _ = self.told.1.wait_timeout_while(lock(&self.told.0), Duration::from_secs(5), |t| t.new || t.going); }
     }
 }
 
 /// A question to the control plane at the machine's own link, answered in JSON.
 pub fn post(link: &str, what: &str, body: &Value, most: Duration) -> Result<Value, String> {
-    let mut r = crate::net::agent(most).post(format!("{link}/{what}")).header("content-type", "application/json").send(&serde_json::to_vec(body).expect("plain JSON")[..]).map_err(|e| e.to_string())?;
-    let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    let mut r = crate::net::agent(most).post(format!("{link}/{what}")).header("content-type", "application/json").send(&serde_json::to_vec(body).expect("plain JSON")[..]).map_err(said)?;
+    let text = r.body_mut().read_to_string().step().map_err(said)?;
     if r.status() != 200 { return Err(format!("the control plane answered {}: {}", r.status().as_u16(), text.chars().take(200).collect::<String>())) }
-    serde_json::from_str(&text).map_err(|e| e.to_string())
+    serde_json::from_str(&text).map_err(said)
 }
+
+/// An error in its own words.
+pub fn said(e: impl std::fmt::Display) -> String { e.to_string() }
 
 #[cfg(test)]
 mod tests {

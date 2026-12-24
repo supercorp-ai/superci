@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use superci_core::listener::Task;
 
+use crate::faults::Step;
 use crate::keep::Keep;
 use crate::lines::{Broken, Folder};
 
@@ -71,8 +72,7 @@ pub fn sized((columns, rows): (u16, u16)) -> Vec<u8> { [&[1][..], &columns.to_be
 /// what is in the app; `gitlab-runner` in place of a version: GitLab's runner for the VM's system.
 /// `program`: this program for the VM's system, which it fetches first (`/program`, no word asked for it).
 pub fn serve(work: Work, keep: Keep, xcode: Box<Xcode>, program: &'static [u8]) -> std::io::Result<Served> {
-    let l = TcpListener::bind("127.0.0.1:0")?;
-    let at = l.local_addr()?;
+    let (l, at) = TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr().map(|at| (l, at))).step()?;
     let word = superci_core::crypto::random_token(24);
     let files = match &work { Work::Make { files, .. } => Some(files.clone()), Work::Do(_) | Work::Shell { .. } => None };
     let ((says, hears), (shells, shell)) = (channel(), channel());
@@ -85,39 +85,36 @@ pub fn serve(work: Work, keep: Keep, xcode: Box<Xcode>, program: &'static [u8]) 
 }
 
 fn reply(c: &mut TcpStream, status: u16, body: &[u8]) -> std::io::Result<()> {
-    write!(c, "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len())?;
-    c.write_all(body)
+    c.write_all(&[format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes(), body].concat())
 }
 
 /// As it comes, its length not known before: in pieces, so one cut short is known for that.
 fn stream(c: &mut TcpStream, mut from: Box<dyn Read + Send>) -> std::io::Result<()> {
-    c.write_all(b"HTTP/1.1 200 X\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n")?;
+    c.write_all(b"HTTP/1.1 200 X\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n").step()?;
     let mut b = vec![0; 256 << 10];
     loop {
-        let n = from.read(&mut b)?;
-        write!(c, "{n:x}\r\n")?;
-        c.write_all(&b[..n])?;
-        c.write_all(b"\r\n")?;
+        let n = from.read(&mut b).step()?;
+        c.write_all(&[format!("{n:x}\r\n").as_bytes(), &b[..n], b"\r\n"].concat()).step()?;
         if n == 0 { return Ok(()) }
     }
 }
 
 impl Room {
     fn answer(&self, mut c: TcpStream) -> std::io::Result<()> {
-        c.set_read_timeout(Some(Duration::from_secs(60)))?;
         // (No more is taken in than is read: a shell's first words may come right behind what it asks.)
-        let mut r = BufReader::with_capacity(1, c.try_clone()?);
+        let mut r = BufReader::with_capacity(1, c.set_read_timeout(Some(Duration::from_secs(60))).and_then(|()| c.try_clone()).step()?);
         let mut line = String::new();
-        r.read_line(&mut line)?;
+        r.read_line(&mut line).step()?;
         let (method, path) = { let mut w = line.split_whitespace(); (w.next().unwrap_or_default().to_string(), w.next().unwrap_or_default().to_string()) };
         let mut length = 0u64;
         loop {
             let mut h = String::new();
-            if r.read_line(&mut h)? == 0 || h.trim().is_empty() { break }
-            if let Some((k, v)) = h.split_once(':') { if k.trim().eq_ignore_ascii_case("content-length") { length = v.trim().parse().unwrap_or(0) } }
+            r.read_line(&mut h).step()?;
+            if h.trim().is_empty() { break }
+            length = h.to_ascii_lowercase().strip_prefix("content-length:").map_or(length, |v| v.trim().parse().unwrap_or(0));
         }
         let mut body = vec![];
-        r.take(length.min(4 << 20)).read_to_end(&mut body)?;
+        r.take(length.min(4 << 20)).read_to_end(&mut body).step()?;
         if (method.as_str(), path.as_str()) == ("GET", "/program") { return if self.program.is_empty() { reply(&mut c, 404, b"") } else { reply(&mut c, 200, self.program) } }
         // (Compared in the same time whatever it is.)
         let (word, what) = path.trim_start_matches('/').split_once('/').unwrap_or_default();
@@ -134,7 +131,7 @@ impl Room {
             }
             ("GET", w) if w.starts_with("file/") => match self.files.as_ref().filter(|_| superci_core::git::is_id(&w[5..])).map(|d| std::fs::File::open(d.join(&w[5..]))) {
                 Some(Ok(mut f)) => {
-                    write!(c, "HTTP/1.1 200 X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", f.metadata()?.len())?;
+                    write!(c, "HTTP/1.1 200 X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", f.metadata().step()?.len()).step()?;
                     std::io::copy(&mut f, &mut c).map(|_| ())
                 }
                 _ => reply(&mut c, 404, b"no such file"),
@@ -150,7 +147,7 @@ impl Room {
                 match sent.ok().and_then(|()| answered.recv().ok()) { Some(Ok(())) => reply(&mut c, 200, b""), Some(Err(e)) => reply(&mut c, 409, e.as_bytes()), None => reply(&mut c, 410, b"nobody listens any more") }
             }
             ("POST", "shell") => {
-                c.set_read_timeout(None)?;
+                c.set_read_timeout(None).step()?;
                 let _ = self.shells.lock().unwrap_or_else(std::sync::PoisonError::into_inner).send(c);
                 Ok(())
             }
@@ -164,4 +161,32 @@ impl Room {
             _ => reply(&mut c, 404, b""),
         }
     }
+}
+
+#[test]
+fn what_a_vm_says_is_answered_as_its_computer_has_it() {
+    let files = std::env::temp_dir().join(format!("superci-serve-{}", std::process::id()));
+    std::fs::create_dir_all(&files).unwrap();
+    let served = serve(Work::Make { folders: vec![], done: (0, 0), files: files.clone() }, Keep::default(), Box::new(|v| Err(format!("no {v}"))), b"").unwrap();
+    let agent = crate::net::agent(Duration::from_secs(9));
+    let of = |r: Result<ureq::http::Response<ureq::Body>, ureq::Error>| { let mut r = r.unwrap(); (r.status().as_u16(), r.body_mut().read_to_string().unwrap()) };
+    let at = format!("http://{}", served.at);
+    let asks = |what: &str| of(agent.get(format!("{at}/{what}")).call());
+    // (Another word as long as its own; and no program for its system.)
+    assert_eq!([asks(&format!("{}/work", "x".repeat(served.word.len()))), asks("program")], [(404, String::new()), (404, String::new())]);
+    let id = "a".repeat(40);
+    std::fs::write(files.join(&id), "a file").unwrap();
+    assert_eq!(asks(&format!("{}/file/{id}", served.word)), (200, "a file".into()));
+    assert_eq!([asks(&format!("{}/xcode/27.3", served.word)), asks(&format!("{}/gitlab-runner", served.word))], [(404, "no 27.3".into()), (404, "no gitlab-runner".into())]);
+    let says = || of(agent.post(format!("{at}/{}/said", served.word)).send(&b"\"began\""[..]));
+    std::thread::scope(|s| {
+        let said = s.spawn(says);
+        let (what, answer) = served.hears.recv().unwrap();
+        answer.send(Err("the disk is full".into())).unwrap();
+        assert_eq!((what, said.join().unwrap()), (Said::Began, (409, "the disk is full".into())));
+    });
+    let word = served.word.clone();
+    drop(served.hears);
+    assert_eq!(of(agent.post(format!("{at}/{word}/said")).send(&b"\"began\""[..])), (410, "nobody listens any more".into()));
+    std::fs::remove_dir_all(&files).unwrap();
 }

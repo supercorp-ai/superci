@@ -1,5 +1,5 @@
-//! The time as GitHub's runner writes it.
-use std::time::{SystemTime, UNIX_EPOCH};
+//! The time as GitHub's runner writes it, and waits.
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Now: `2026-12-23 14:05:09Z`.
 pub fn now() -> String { said(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())) }
@@ -8,6 +8,16 @@ pub fn now() -> String { said(SystemTime::now().duration_since(UNIX_EPOCH).map_o
 pub fn stamp() -> String {
     let d = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     format!("{}.{:06}Z 00O ", said(d.as_secs()).trim_end_matches('Z').replace(' ', "T"), d.subsec_micros())
+}
+
+/// Waits until `is` so, this long at most, looking again after each `each`; whether it is.
+pub fn until(most: Duration, each: Duration, mut is: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + most;
+    loop {
+        if is() { return true }
+        if Instant::now() >= end { return false }
+        std::thread::sleep(each);
+    }
 }
 
 fn said(seconds: u64) -> String {
@@ -20,6 +30,13 @@ fn said(seconds: u64) -> String {
     let m = (5 * day + 2) / 153;
     let (month, year) = (if m < 10 { m + 3 } else { m - 9 }, year + era * 400);
     format!("{:04}-{month:02}-{:02} {:02}:{:02}:{:02}Z", year + u64::from(month <= 2), day - (153 * m + 2) / 5 + 1, s / 3600, s / 60 % 60, s % 60)
+}
+
+#[test]
+fn what_comes_is_waited_for_and_what_does_not_is_not_waited_on() {
+    let (mut looked, moment) = (0, Duration::from_millis(1));
+    assert!(until(Duration::from_secs(9), moment, || { looked += 1; looked > 2 }) && looked == 3);
+    assert!(!until(moment, moment, || false));
 }
 
 #[test]
