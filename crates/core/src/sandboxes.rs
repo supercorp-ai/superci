@@ -34,10 +34,18 @@ const DAYTONA: &[(&str, u32, u32, u32)] = &[("", 2, 4, 8), ("", 4, 8, 10)];
 /// What is put on Ubuntu 24.04 where a provider makes the machine's image for us: what the runner's start needs, Docker,
 /// and what jobs expect to find.
 const PACKAGES: &str = "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl sudo git jq xz-utils zstd zip unzip wget build-essential pkg-config iptables docker.io docker-buildx docker-compose-v2";
+/// (The runner's newest release fetched into its user's home; made its user's, its version beside it.)
+macro_rules! fetched { () => { r#"v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p') && arch=$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64) && curl -fsSL -o /tmp/runner.tgz "https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-$arch-$v.tar.gz" && tar -xzf /tmp/runner.tgz -C /home/runner && rm /tmp/runner.tgz"# } }
+macro_rules! placed { () => { r#"chown -R runner:runner /home/runner && echo "$v" > /opt/superci-runner"# } }
 /// GitHub's runner put in that image too, in its user's home, with what it needs and its version beside it (root's file,
 /// which no job changes): a machine whose image has the newest starts it at once, where fetching it and installing what
 /// it needs took some 20 seconds of each job's start (E2B, 2026-12-24).
-const RUNNER: &str = r#"useradd -m -s /bin/bash runner && v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p') && arch=$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64) && curl -fsSL -o /tmp/runner.tgz "https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-$arch-$v.tar.gz" && tar -xzf /tmp/runner.tgz -C /home/runner && rm /tmp/runner.tgz && /home/runner/bin/installdependencies.sh && chown -R runner:runner /home/runner && echo "$v" > /opt/superci-runner"#;
+const RUNNER: &str = concat!("useradd -m -s /bin/bash runner && ", fetched!(), " && /home/runner/bin/installdependencies.sh && ", placed!());
+/// The same on a machine of Freestyle's, whose image has what the runner needs (see `Sandboxes::keep`).
+const READY: &str = concat!("{ id runner >/dev/null 2>&1 || useradd -m -s /bin/bash runner; } && ", fetched!(), " && ", placed!());
+/// How long Freestyle keeps a machine with the runner in it (seconds): a new runner is in it within a day of its release,
+/// and an account that runs no jobs keeps nothing.
+const KEPT_SECONDS: u32 = 86_400;
 /// Freestyle's own Ubuntu 24.04 machines, least first: their size is the snapshot's.
 const FREESTYLE: &[(&str, u32, u32, u32)] = &[("freestyle/ubuntu-sm", 2, 4, 16), ("freestyle/ubuntu", 4, 8, 32), ("freestyle/ubuntu-lg", 8, 16, 64), ("freestyle/ubuntu-xl", 16, 32, 128), ("freestyle/ubuntu-2xl", 32, 64, 128)];
 
@@ -335,10 +343,40 @@ impl Sandboxes {
         }
     }
 
+    /// The machine asked for: what its provider answered, and what to keep it as once the runner is in it, where it was
+    /// not kept yet. (Freestyle's alone: its own images have no runner, and fetching it for each job, some 140 MB, used up
+    /// the free data of a month in about 200 jobs, 2026-12-24.) Its 400 is for a kept one that is not there.
+    async fn asked_for(self, http: &dyn Http, key: &str, url: &str, mut body: Value) -> Result<(Value, Option<String>)> {
+        if self != Sandboxes::Freestyle { return Ok((self.ask(http, "POST", url, key, Some(body)).await?, None)) }
+        let own = body["snapshotId"].take();
+        let slug = own.as_str().unwrap_or_default().replace("freestyle/", "superci-");
+        body["snapshotId"] = slug.as_str().into();
+        match self.ask(http, "POST", url, key, Some(body.clone())).await {
+            Err(e) if e.starts_with("Freestyle: 400 ") => {}
+            answered => return Ok((answered?, None)),
+        }
+        body["snapshotId"] = own;
+        Ok((self.ask(http, "POST", url, key, Some(body)).await?, Some(slug)))
+    }
+
+    /// GitHub's runner fetched into a new machine of Freestyle's, and the machine kept as it then is, memory and disk, for
+    /// the next jobs' to start from: before it is given its job, so nothing of the job, nor what its runner signs in with,
+    /// is in what is kept. Whatever fails, the job runs there all the same: its start fetches what is missing. (Several
+    /// jobs at once: the first one's is kept, the others' refused, as their name is taken.)
+    async fn keep(self, http: &dyn Http, key: &str, id: &str, slug: &str) {
+        let at = self.at(key, Some(id));
+        let command = format!(r#"sudo=$([ "$(id -u)" = 0 ] || echo "sudo -n"); $sudo bash -c {}"#, quoted(READY));
+        let ready = self.ask(http, "POST", &format!("{at}/exec-await"), key, Some(json!({ "command": command, "timeoutMs": 60_000 }))).await;
+        // (No status: stopped at its time, half done.)
+        if ready.is_ok_and(|v| v["statusCode"] == 0) {
+            let _ = self.ask(http, "POST", &format!("{at}/snapshot"), key, Some(json!({ "slug": slug, "displayName": "SuperCI: GitHub's runner", "ttlSeconds": KEPT_SECONDS }))).await;
+        }
+    }
+
     /// Starts a job's machine and its runner; its id. A machine whose runner could not be started is deleted.
     pub async fn start(self, http: &dyn Http, key: &str, a: &Ask, timer: &dyn Timer) -> Result<String> {
         let (url, body) = self.made(key, a).map_err(|e| format!("{}: {e}", self.name()))?;
-        let mut made = self.ask(http, "POST", &url, key, Some(body)).await?;
+        let (mut made, keep_as) = self.asked_for(http, key, &url, body).await?;
         let id = self.id(&made)?;
         let started = async {
             let mut asked = 0;
@@ -348,6 +386,7 @@ impl Sandboxes {
                 timer.pause(1000).await;
                 made = self.ask(http, "GET", &self.at(key, Some(&id)), key, None).await?;
             }
+            if let Some(slug) = &keep_as { self.keep(http, key, &id, slug).await }
             self.run(http, key, &made, &id, &detached(&a.script), a.minutes * 60).await
         }.await;
         match started {
@@ -666,12 +705,67 @@ command() {{ echo ldconfig; }}
         let p = provider(vec![ok(json!({ "id": "vm1", "state": "running" })), ok(json!({ "statusCode": 0 }))]);
         assert_eq!(start(Sandboxes::Freestyle, &p, &Ask { cpu: 8, ..ask() }).unwrap(), "vm1");
         assert_eq!(p.asked(), ["POST https://api.freestyle.sh/v5/vms", "POST https://api.freestyle.sh/v5/vms/vm1/exec-await"]);
-        assert_eq!(p.body(0), json!({ "displayName": "superci-abc-1", "snapshotId": "freestyle/ubuntu-lg", "metadata": { "superci": "superci-abc-1" }, "ttlSeconds": 4200, "idleTimeoutSeconds": -1, "autoDeleteSeconds": 0,
+        assert_eq!(p.body(0), json!({ "displayName": "superci-abc-1", "snapshotId": "superci-ubuntu-lg", "metadata": { "superci": "superci-abc-1" }, "ttlSeconds": 4200, "idleTimeoutSeconds": -1, "autoDeleteSeconds": 0,
             "firewall": { "rules": [{ "action": "allow", "source": {}, "destination": { "public": true } }] } }));
         // A command that fails: said with its words, and the machine deleted.
         let p = provider(vec![ok(json!({ "id": "vm1" })), ok(json!({ "statusCode": 127, "stderr": "no setsid\n" })), ok(json!({}))]);
         assert_eq!(start(Sandboxes::Freestyle, &p, &ask()).unwrap_err(), "Freestyle: the runner did not start (exit 127) no setsid");
         assert_eq!(p.asked()[2], "DELETE https://api.freestyle.sh/v5/vms/vm1");
+    }
+
+    #[test]
+    fn freestyles_first_machine_is_kept_with_the_runner_in_it_before_it_has_its_job() {
+        let vm = "https://api.freestyle.sh/v5/vms";
+        let (none, made, done) = (|| refused(400, r#"{"message":"snapshot does not exist"}"#), || ok(json!({ "id": "vm1", "state": "running" })), || ok(json!({ "statusCode": 0 })));
+        let all = ["", "", "/vm1/exec-await", "/vm1/snapshot", "/vm1/exec-await"].map(|p| format!("POST {vm}{p}"));
+        let p = provider(vec![none(), made(), done(), ok(json!({ "snapshotId": "sh-1" })), done()]);
+        assert_eq!(start(Sandboxes::Freestyle, &p, &ask()).unwrap(), "vm1");
+        assert_eq!(p.asked(), all);
+        // Asked again for its own image, the same in all else; the job only in the last call, after it is kept.
+        assert_eq!([p.body(0), p.body(1)].map(|b| b["snapshotId"].clone()), ["superci-ubuntu-sm", "freestyle/ubuntu-sm"]);
+        let but = |mut b: Value| { b["snapshotId"].take(); b };
+        assert_eq!(but(p.body(0)), but(p.body(1)));
+        assert_eq!(p.body(2), json!({ "command": format!(r#"sudo=$([ "$(id -u)" = 0 ] || echo "sudo -n"); $sudo bash -c {}"#, quoted(READY)), "timeoutMs": 60000 }));
+        assert_eq!(p.body(3), json!({ "slug": "superci-ubuntu-sm", "displayName": "SuperCI: GitHub's runner", "ttlSeconds": 86400 }));
+        assert_eq!(p.body(4)["command"], detached("echo hello"));
+        // Its name taken by another job's: this one goes on. The runner not fetched, or not in time: nothing kept.
+        let p = provider(vec![none(), made(), done(), refused(409, "{}"), done()]);
+        assert_eq!((start(Sandboxes::Freestyle, &p, &ask()).unwrap(), p.asked().len()), ("vm1".into(), 5));
+        for not in [ok(json!({ "statusCode": 22 })), ok(json!({ "statusCode": null })), Err("offline".into())] {
+            let p = provider(vec![none(), made(), not, done()]);
+            assert_eq!((start(Sandboxes::Freestyle, &p, &ask()).unwrap(), p.asked()), ("vm1".into(), [&all[0], &all[1], &all[2], &all[4]].map(String::clone).to_vec()));
+        }
+        // Refused for anything else, or refused its own image too: that is the answer.
+        let p = provider(vec![refused(429, r#"{"message":"Account resource limit exceeded"}"#)]);
+        assert_eq!((start(Sandboxes::Freestyle, &p, &ask()), p.asked().len()), (Err("Freestyle: 429 Account resource limit exceeded".into()), 1));
+        let p = provider(vec![none(), refused(400, r#"{"message":"bad metadata"}"#)]);
+        assert_eq!((start(Sandboxes::Freestyle, &p, &ask()), p.asked().len()), (Err("Freestyle: 400 bad metadata".into()), 2));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_kept_machine_has_the_newest_runner_and_its_version_only_once_it_is_whole() {
+        let ready = |newest: &str, user: bool| {
+            let dir = std::env::temp_dir().join(format!("superci-kept-{}-{newest}-{user}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let (at, log) = (dir.join("version"), dir.join("log"));
+            std::fs::write(&log, "").unwrap();
+            // (What it calls, saying so in place of doing it.)
+            let calls = format!(r#"log={}; for c in useradd tar rm chown; do eval "$c() {{ echo $c >>\"\$log\"; }}"; done
+id() {{ {user}; }}
+curl() {{ case "$1" in -fsSI) printf 'Location: https://github.com/actions/runner/releases/tag/v{newest}\r\n' ;; *) echo "fetch ${{4##*/}}" >>"$log"; [ -n "{newest}" ] ;; esac; }}
+"#, quoted(log.to_str().unwrap()));
+            let ran = std::process::Command::new("bash").args(["-c", &format!("{calls}{}", READY.replace("/opt/superci-runner", at.to_str().unwrap()))]).status().unwrap();
+            let said = std::fs::read_to_string(&log).unwrap().replace("-arm64-", "-x64-");
+            let version = std::fs::read_to_string(&at).ok();
+            std::fs::remove_dir_all(&dir).unwrap();
+            (ran.success(), said.lines().map(str::to_string).collect::<Vec<_>>(), version)
+        };
+        let all = ["useradd", "fetch actions-runner-linux-x64-2.341.0.tar.gz", "tar", "rm", "chown"];
+        assert_eq!(ready("2.341.0", false), (true, all.map(String::from).to_vec(), Some("2.341.0\n".into())));
+        assert_eq!(ready("2.341.0", true), (true, all[1..].iter().map(|s| s.to_string()).collect(), Some("2.341.0\n".into())));
+        // GitHub did not say which is the newest: nothing is said to be there.
+        assert_eq!(ready("", true), (false, vec!["fetch actions-runner-linux-x64-.tar.gz".into()], None));
     }
 
     /// (Its answers as a real account gave them, 2026-12-23.)
