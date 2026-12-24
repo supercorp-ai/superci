@@ -1487,7 +1487,7 @@ pub fn with_scratch(script: String, ramdisk: bool) -> String {
 /// in the background, in a parallel group, wait for which), for the job's page.
 const HELLO: &str = r#"# How the start went, said to the control plane (see where a slow one lost its time).
 superci_h="HELLO_URL"
-( superci_t2=$(date +%s%3N); curl -s -m 5 -X POST "HELLO_URL&boot=$superci_up&script=$superci_t0&read=${superci_t1:-0}&ready=$superci_t2&gh=$(cat /tmp/superci-gh 2>/dev/null)" > /dev/null 2>&1
+( superci_t2=$(date +%s%3N); curl -s -m 5 -X POST "$superci_h&boot=$superci_up&script=$superci_t0&read=${superci_t1:-0}&ready=$superci_t2&gh=$(cat /tmp/superci-gh 2>/dev/null)" > /dev/null 2>&1
   for i in $(seq 360); do grep -qs "Listening for Jobs" /var/log/superci.log && break; sleep 0.5; done
   superci_t3=$(date +%s%3N)
   if grep -qs "Listening for Jobs" /var/log/superci.log; then
@@ -1495,7 +1495,7 @@ superci_h="HELLO_URL"
     if [ $((superci_t3 - superci_t2)) -gt 10000 ]; then
       { echo "[$(date -u -d "@$((superci_t2 / 1000))" '+%Y-%m-%d %H:%M:%SZ') the machine's script started the runner]"; cat /home/runner/_diag/Runner_*.log 2>/dev/null; } | awk 'function at(s) { return substr(s, 13, 2) * 3600 + substr(s, 16, 2) * 60 + substr(s, 19, 2) }
         /^\[20[0-9][0-9]-/ { t = at($0); if (n && t - p >= 2) { if (last != shown) print last; print "... " (t - p) " s ..."; print; shown = $0 } else if (!n || $0 ~ /^\[[^]]* (WARN|ERR) /) { print; shown = $0 }; p = t; last = $0; n++ }
-        END { if (last != shown) print last }' | cut -c1-400 | head -c 20000 | curl -s -m 10 -X POST -H "content-type: text/plain" --data-binary @- "HELLO_URL&log=runner" > /dev/null 2>&1
+        END { if (last != shown) print last }' | cut -c1-400 | head -c 20000 | curl -s -m 10 -X POST -H "content-type: text/plain" --data-binary @- "$superci_h&log=runner" > /dev/null 2>&1
     fi
   fi ) &
 (for i in $(seq 90);do pgrep -f Runner.Listener>/dev/null&&cd /home/runner/_diag&&break;sleep 1;done;declare -A o;k=5;M=3000000;while :;do r=$(pgrep -f Runner.Listener);for f in pages/*.log;do n=sent/${f##*/};[ ! -f "$f" ]||[ -e "$n" ]||{ mkdir -p sent;ln "$f" "$n";};done;m=5;[ "$v" != watched ]&&[ ! -e /tmp/superci-live ]||m=1;if [ -z "$r" ]||[ $k -ge $m ];then for f in sent/*.log;do [ -f "$f" ]||continue;n=${f##*/};g=;[ -e "pages/$n" ]||g=1;s=$(stat -c %s "$f");p=${o[$n]:-0};while [ $s -gt $p ];do k=0;c=$((s-p>M?M:s-p));a=$(tail -c +$((p+1)) "$f"|head -c $c|curl -sfm10 --data-binary @- "$superci_h&live=$n&at=$p")||break;v=$a;p=$((p+c));o[$n]=$p;done;[ -z "$g" ]||[ $s -gt $p ]||rm "$f";done;fi;k=$((k+1));if [ "$w" != 1 ];then g=$(ls Worker_*.log|head -1);if [ -n "$w" ];then head -c 2000000 "$g"|curl -sf -m 20 --data-binary @- "$superci_h&worker=1">/dev/null&&w=1;elif grep -qs '"steps"' "$g";then w=0;fi;fi;[ -z "$r" ]&&break;sleep 2;done) 2>/dev/null &
@@ -2268,7 +2268,7 @@ mod tests {
         assert_eq!(with_scratch(failing.clone(), true), failing);
         // A machine says how its start went, with a link of its own, in the background and before its runner starts.
         let hello = with_hello(script.clone(), "https://plane.example/hello?runner=superci-abc-7&t=tokentokentokentoken").unwrap();
-        assert!(hello.contains("superci_t0=$(date +%s%3N); superci_up=$(cut -d' ' -f1 /proc/uptime)") && hello.contains("superci_t1=$(date +%s%3N)\n# First reads") && hello.contains(r#"curl -s -m 5 -X POST "https://plane.example/hello?runner=superci-abc-7&t=tokentokentokentoken&boot=$superci_up&script=$superci_t0&read=${superci_t1:-0}&ready=$superci_t2&gh=$(cat /tmp/superci-gh 2>/dev/null)""#), "{hello}");
+        assert!(hello.contains("superci_t0=$(date +%s%3N); superci_up=$(cut -d' ' -f1 /proc/uptime)") && hello.contains("superci_t1=$(date +%s%3N)\n# First reads") && hello.contains("superci_h=\"https://plane.example/hello?runner=superci-abc-7&t=tokentokentokentoken\"\n") && hello.contains(r#"curl -s -m 5 -X POST "$superci_h&boot=$superci_up&script=$superci_t0&read=${superci_t1:-0}&ready=$superci_t2&gh=$(cat /tmp/superci-gh 2>/dev/null)""#), "{hello}");
         // (And what its runner logged, when the runner was slow to listen: after it listens, and only then.)
         assert!(hello.find("&listening=$superci_t3").unwrap() < hello.find("&log=runner").unwrap() && hello.contains("-gt 10000") && hello.contains("/home/runner/_diag/Runner_*.log") && !hello.contains("HELLO_URL"), "{hello}");
         assert!(hello.find("superci_t0=").unwrap() < hello.find("growpart").unwrap() && hello.find("&listening=").unwrap() < hello.find("./run.sh").unwrap());

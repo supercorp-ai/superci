@@ -5697,7 +5697,7 @@ fn a_jobs_start_is_kept_what_aws_was_asked_and_what_its_machine_said_of_itself()
     // Its machine has a link of its own to say how its start went, in its start-up script.
     let token = j["hello"].as_str().unwrap().to_string();
     let script = user_data_of(&launches(&clouds.0).pop().unwrap());
-    assert!(script.contains(&format!(r#"curl -s -m 5 -X POST "{PLANE_URL}/hello?runner=superci-{PLANE_ID}-7&t={token}&boot=$superci_up&script=$superci_t0"#)), "{script}");
+    assert!(script.contains(&format!("superci_h=\"{PLANE_URL}/hello?runner=superci-{PLANE_ID}-7&t={token}\"\n")) && script.contains(r#"curl -s -m 5 -X POST "$superci_h&boot=$superci_up&script=$superci_t0"#), "{script}");
     // Only with its link; and only times near now are taken.
     let hello = |t: &str, more: &str| run(Request::new("POST", &format!("{PLANE_URL}/hello?runner=superci-{PLANE_ID}-7&t={t}{more}"))).status;
     assert_eq!((hello("wrong-wrong-wrong-wrong", "&ready=1790000009000"), hello(&token, "&boot=6.61&script=1790000008000&read=1790000009000&ready=1790000009500")), (404, 200));
@@ -5710,7 +5710,7 @@ fn a_jobs_start_is_kept_what_aws_was_asked_and_what_its_machine_said_of_itself()
     assert!(seen.get("hello").is_none() && seen["asks"].as_array().is_some_and(|a| a.len() == asks.len()) && job(&store, 7).get("machine").is_none());
     // A runner slow to reach GitHub: its machine sends what the runner logged meanwhile (its waits, warnings and
     // errors), which is kept with the rest, as text and no more of it than a page shows. Only with its link.
-    assert!(script.contains(r#"--data-binary @- "https://plane.acme.workers.dev/hello?runner="#) && script.contains("&log=runner") && script.contains("/home/runner/_diag/Runner_*.log"), "{script}");
+    assert!(script.contains(r#"--data-binary @- "$superci_h&log=runner""#) && script.contains("/home/runner/_diag/Runner_*.log"), "{script}");
     let log = "[2026-10-13 22:56:11Z INFO ConfigurationStore] HasCredentials()\n... 30 s ...\n[2026-10-13 22:56:41Z WARN GitHubActionsService] Attempt 1 of POST request failed (Socket Error: TryAgain).\u{7}\n";
     let send = |t: &str, body: String| run(Request::new("POST", &format!("{PLANE_URL}/hello?runner=superci-{PLANE_ID}-7&t={t}&log=runner")).with_body(body)).status;
     assert_eq!((send("wrong-wrong-wrong-wrong", log.to_string()), send(&token, format!("{log}{}", "x".repeat(40_000)))), (404, 200));
