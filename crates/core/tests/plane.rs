@@ -2880,6 +2880,69 @@ fn what_a_missing_xcode_holds_up_is_kept_said_and_run_again_when_asked() {
     assert_eq!(ask("POST", "/xcodes/again", "dashboard-session-key-1", serde_json::json!({ "version": "../x" })).1["again"], 0);
     let wanted = ask("GET", "/images", "dashboard-session-key-1", serde_json::json!({})).1["wanted"].clone();
     assert!(wanted[0]["stopped"] == serde_json::json!([]) && wanted[0]["have"][0]["name"] == "studio", "{wanted}");
+    // A job that has no log of its own yet has what is said of its image's making.
+    let log = ask("GET", "/job/log?id=41&steps=1", "dashboard-session-key-1", serde_json::json!({})).1;
+    assert_eq!((log["source"].as_str(), log["image"]["said"].as_str(), log["image"].get("log").is_some()), (Some("the making of its image"), Some("This Mac has no Xcode 26.3"), false), "{log}");
+    // A newer one on one Mac alone: the other is told what it holds back.
+    hello("h1", serde_json::json!({ "room": room(&["27.4", "27.3", "26.3"]) }));
+    assert_eq!(hello("h2", serde_json::json!({ "xcodes": true })).1["xcodes_behind"][0]["stays"], "27.3");
+    assert!(hello("h1", serde_json::json!({ "xcodes": true })).1.get("xcodes_behind").is_none());
+}
+
+/// The first computers in the order lack an Xcode and others have it: the job goes there, and it is counted for the
+/// Mac that would have been first.
+#[test]
+fn a_job_goes_past_the_macs_that_lack_its_xcode_and_that_is_counted_for_them() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    for (id, name, xcodes) in [("h1", "office", ["27.3"]), ("h2", "home", ["26.2"]), ("h3", "shelf", ["26.3"])] {
+        config.records.accounts.push(superci_core::plane::Account { name: name.into(), provider: "machine".into(), cloud_id: None });
+        config.records.runners.push(superci_core::plane::RunnerRecord { name: name.into(), account: name.into(), gone: false, on_demand: false, function: false });
+        config.routing.order.push(Pool::of(name));
+        let host = serde_json::json!({ "id": id, "runner": name, "machine": { "name": format!("{name} Mac"), "os": "macos", "arch": "arm64", "cpus": 32, "memory_mb": 131072, "version": "0.29.0" }, "key_hash": "x", "by": "octocat", "joined_ms": 1_789_000_000_000u64, "last_ms": 1_790_000_000_000u64,
+            "room": { "jobs": 4, "cpus": 32, "memory_mb": 131072, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "macos_jobs": 2, "own_images": ["macos-26", "macos-27"], "xcodes": xcodes } });
+        store.0.borrow_mut().insert(format!("host:{id}"), serde_json::to_string(&serde_json::from_value::<superci_core::hosts::Host>(host).unwrap()).unwrap());
+    }
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(labelled("queued", 7, "acme/app", None, "superci/image=xcode-26.3")));
+    let j = job(&store, 7);
+    assert_eq!((j["cloud"].as_str(), j["no_xcode"].as_str()), (Some("shelf"), Some("26.3")), "{j}");
+    assert!(j["computer_note"].as_str().is_some_and(|n| n.starts_with("Not the first choice: office Mac has no Xcode 26.3 (https://superci.dev/xcode/26.3)")), "{j}");
+    let kept: superci_core::xcodes::Wanted = serde_json::from_str(&store.0.borrow()["xcode:26.3"]).unwrap();
+    assert_eq!((kept.went.values().sum::<u32>(), kept.stopped.len()), (1, 0));
+}
+
+/// Jobs stopped for want of an Xcode, run again wherever they are from: at GitLab, or not, and why.
+#[test]
+fn jobs_stopped_for_an_xcode_are_run_again_at_their_own_site_or_say_why_not() {
+    let retried = RefCell::new(vec![]);
+    let http = With(FakeClouds::default(), |r: &Request, _: &str| (r.method == "POST" && r.url.ends_with("/retry")).then(|| { retried.borrow_mut().push(r.url.clone()); Response::new(201, "application/json", "{}") }));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    config.gitlab = Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() });
+    let kept = |id: u64, provider: &str| serde_json::json!({ "job_id": id, "run_id": 3, "repo": "acme/app", "name": "ios", "state": "done", "at_ms": 1_789_999_000_000u64, "installation_id": 42, "project_id": 380, "provider": provider, "cloud": "office", "seen_in_progress": false, "label": "superci" }).to_string();
+    for (key, id, provider) in [("job:gl5", 5, "gitlab"), ("job:gl6", 6, "gitlab"), ("job:7", 7, ""), ("job:8", 8, "")] {
+        store.0.borrow_mut().insert(key.into(), kept(id, provider));
+        block_on(superci_core::xcodes::stopped(&store, "26.3", key, "h1", FixedClock.now_ms())).unwrap();
+    }
+    store.0.borrow_mut().remove("job:8");
+    let again = |config: &Config| {
+        let r = block_on(ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.handle(Request::new("POST", &format!("{PLANE_URL}/xcodes/again")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(r#"{"version":"26.3"}"#)));
+        let said = json(&r);
+        let mut refused: Vec<(String, String)> = said["refused"].as_array().unwrap().iter().map(|r| (r["job"].as_str().unwrap().into(), r["why"].as_str().unwrap().into())).collect();
+        refused.sort();
+        (said["again"].as_u64(), refused)
+    };
+    let no = |of: &[(&str, &str)]| of.iter().map(|(j, w)| (j.to_string(), w.to_string())).collect::<Vec<_>>();
+    let (gone, github, gitlab) = (("job:8", "its record is gone"), ("job:7", "GitHub is not connected"), "its GitLab is no longer connected");
+    assert_eq!(again(&Config { gitlab: None, ..config.clone() }), (Some(0), no(&[github, gone, ("job:gl5", gitlab), ("job:gl6", gitlab)])));
+    // (Each of GitLab's by itself; those done once are not run again with the rest.)
+    assert_eq!(again(&config), (Some(2), no(&[github, gone])));
+    retried.borrow_mut().sort();
+    assert_eq!(*retried.borrow(), ["https://gitlab.example/api/v4/projects/380/jobs/5/retry", "https://gitlab.example/api/v4/projects/380/jobs/6/retry"]);
+    assert_eq!((again(&config).0, retried.borrow().len()), (Some(0), 2));
 }
 
 /// One stopped alone, run again from its Mac; one GitHub refuses to run again says so.
@@ -7745,9 +7808,122 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     assert_eq!(serde_json::from_slice::<serde_json::Value>(&ask("GET", "/images", "dashboard-session-key-1", "").body).unwrap()["images"], serde_json::json!([]));
     assert_eq!(starts(13, "main").1, None, "made anew");
     // A disk its cloud has no more: from nothing, and it is not counted on again.
+    let link = last().3;
+    let key = call(&link, "image", asks(&[&one], Some(0))).1["key"].clone();
+    assert_eq!(call(&link, "image-snap", serde_json::json!({ "key": key })).1["done"], true);
+    let snaps = || store.0.borrow().keys().filter(|k| k.starts_with("snap:")).count();
+    assert_eq!((snaps(), disks.kept.borrow().len() > 0), (1, true));
     disks.kept.borrow_mut().clear();
-    assert_eq!(starts(12, "main").1, None);
-    assert!(!store.0.borrow().keys().any(|k| k.starts_with("snap:")));
+    assert_eq!((starts(12, "main").1, snaps()), (None, 0));
+}
+
+/// The same where a launcher starts the containers, in an account of its own: what it is told, the program from the
+/// bucket, a disk kept and started from; and what is said of a launcher that is older, was taken out or fails.
+#[test]
+fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
+    let (started, disks, snaps, old) = (RefCell::new(Vec::<serde_json::Value>::new()), RefCell::new(Vec::<String>::new()), RefCell::new(Vec::<(u16, serde_json::Value)>::new()), std::cell::Cell::new(false));
+    let http = With(FakeClouds::default(), |r: &Request, body: &str| {
+        if r.method == "HEAD" && r.url.contains(".amazonaws.com/") { return Some(Response::text(200, "")) }
+        let at = r.url.strip_prefix("https://modal.acme.workers.dev").or(r.url.strip_prefix("https://cf.acme.workers.dev"))?;
+        let body: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        let (status, said) = match at {
+            "/launch" if old.get() => (400, serde_json::json!({ "detail": "no runner configuration" })),
+            "/launch" if body["from"].as_str().is_some_and(|f| !disks.borrow().iter().any(|d| d == f)) => (500, serde_json::json!({ "detail": "no such snapshot" })),
+            "/launch" => { started.borrow_mut().push(body); (200, serde_json::json!({ "id": format!("sb-{}", started.borrow().len()), "kind": "sandbox" })) }
+            "/snapshot" => snaps.borrow_mut().pop().unwrap_or((200, serde_json::json!({ "snapshot": null }))),
+            _ => (200, serde_json::json!({})),
+        };
+        Some(Response::json(&said).with_status(status))
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.gitlab = Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() });
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.launchers = [("modal", "https://modal.acme.workers.dev"), ("cloudflare", "https://cf.acme.workers.dev")].map(|(c, u)| Launcher { cloud: c.into(), url: u.into() }).to_vec();
+    config.routing.order = vec![Pool::of("modal")];
+    let run = |config: &Config, r: Request| block_on(ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.handle(r));
+    let call = |config: &Config, link: &str, what: &str, body: serde_json::Value| { let r = run(config, Request::new("POST", &format!("{link}/{what}")).with_body(body.to_string())); if r.status == 200 { json(&r) } else { serde_json::json!(r.status) } };
+    let starts = |config: &Config, id: u64, label: &str| {
+        run(config, labelled_on("queued", id, "acme/app", None, label, Some("main")));
+        let body = started.borrow().last().cloned().unwrap_or_default();
+        let order: serde_json::Value = serde_json::from_str(body["order"].as_str().unwrap_or("{}")).unwrap();
+        (body, order["link"].as_str().unwrap_or_default().to_string(), order)
+    };
+    let asks = |has: Option<usize>| serde_json::json!({ "fingerprints": ["a".repeat(64)], "name": "api", "repo": "acme/app", "fork": null, "has": has });
+    // It is told what a control plane's own runtime would be, in GitHub's small image; the program is in a region's bucket.
+    let (body, link, order) = starts(&config, 7, "superci/os=ubuntu-slim/image=api/cpu=2");
+    assert_eq!((body["name"].as_str(), body["from"].is_null(), body["cpu"].as_u64(), order["image"].as_str(), order["base"].as_str()), (Some(format!("superci-{PLANE_ID}-7").as_str()), true, Some(2), Some("api"), Some("ubuntu-slim")), "{body}");
+    assert!(body["image"].as_str().unwrap().contains(":ubuntu-slim-") && body["start"].as_str().unwrap().contains("/image-program") && body.get("jit").is_none(), "{body}");
+    let r = run(&config, get(&format!("{}/image-program", &link[PLANE_URL.len()..])));
+    assert_eq!((r.status, r.header("location").is_some_and(|l| l.contains(".amazonaws.com/superci/"))), (302, true), "{:?}", r.header("location"));
+    // Its disk is kept by the launcher too: still going on, then there. What it says went wrong is passed on, once.
+    let key = call(&config, &link, "image", asks(Some(0)))["key"].clone();
+    snaps.borrow_mut().extend([(200, serde_json::json!({ "snapshot": "im-1", "bytes": 42 })), (200, serde_json::json!({ "snapshot": null }))]);
+    let snap = |config: &Config, link: &str, key: &serde_json::Value| call(config, link, "image-snap", serde_json::json!({ "key": key, "has": { "files": "f" } }));
+    assert_eq!((snap(&config, &link, &key)["done"].as_bool(), snap(&config, &link, &key)["done"].as_bool()), (Some(false), Some(true)));
+    disks.borrow_mut().push("im-1".into());
+    assert_eq!(starts(&config, 8, "superci/os=ubuntu-slim/image=api").0["from"], "im-1");
+    // Gone in its cloud: from nothing.
+    disks.borrow_mut().clear();
+    let (body, link, _) = starts(&config, 9, "superci/os=ubuntu-slim/image=api");
+    assert_eq!((body["from"].is_null(), store.0.borrow().keys().filter(|k| k.starts_with("snap:")).count()), (true, 0), "{body}");
+    let key = call(&config, &link, "image", asks(Some(0)))["key"].clone();
+    snaps.borrow_mut().push((500, serde_json::json!({ "detail": "its disk is too large" })));
+    assert!(snap(&config, &link, &key)["why"].as_str().unwrap().contains("its disk is too large"));
+    assert!(snap(&config, &link, &key)["why"].as_str().unwrap().contains("nothing is to be kept"));
+    // Its launcher taken out meanwhile: said. So is one from before these jobs, which knows no such work.
+    let (_, link, _) = starts(&config, 10, "superci/os=ubuntu-slim/image=api");
+    let without = Config { launchers: vec![], ..config.clone() };
+    let key = call(&without, &link, "image", asks(Some(0)))["key"].clone();
+    assert_eq!(snap(&without, &link, &key)["why"], "it is not connected any more");
+    assert_eq!(call(&without, &link, "image-else", serde_json::json!({})), 404);
+    let (_, link, _) = starts(&config, 11, "superci/os=ubuntu-slim/image=api");
+    assert!(call(&without, &link, "image", asks(None))["why"].as_str().unwrap().contains("Modal is not connected any more"));
+    old.set(true);
+    let n = started.borrow().len();
+    starts(&config, 12, "superci/os=ubuntu-slim/image=api");
+    let j = job(&store, 12);
+    assert!(started.borrow().len() == n && j["error"].as_str().unwrap().contains("the Modal launcher is from before images of a repository's own: update it (`superci planes update`)"), "{j}");
+    old.set(false);
+    // (Containers of a runtime that keeps no disks say so.)
+    let plain = OwnContainers::default();
+    assert_eq!((block_on(plain.snapshot("box")).unwrap_err(), block_on(plain.program())), ("these containers' disks are not kept".into(), None));
+    // On Cloudflare by its own word for the image. A GitLab job there finds the CI's cache in AWS's bucket, unless that is off.
+    let mut cloudflare = Config { routing: superci_core::plane::Routing { order: vec![Pool::of("cloudflare")], ..config.routing.clone() }, ..config.clone() };
+    let (body, ..) = starts(&cloudflare, 13, "superci/os=ubuntu-slim/image=api");
+    assert!(body["image_url"].as_str().unwrap().contains("ubuntu-slim") && body["image"].is_null(), "{body}");
+    for (id, off) in [(3001, false), (3002, true)] {
+        cloudflare.routing.cache.off = off;
+        let gitlab = With(FakeClouds::default(), |r: &Request, body: &str| if r.url.starts_with("https://gitlab.example/api/v4/projects/380/jobs/") { Some(Response::json(&serde_json::json!({ "id": id, "status": "pending", "tag_list": ["superci/image=ubuntu-slim"], "ref": "main", "pipeline": { "id": 2366, "source": "push" } }))) } else { http.1(r, body) });
+        block_on(ControlPlane { store: &store, http: &gitlab, clock: &FixedClock, timer: &wakes, config: &cloudflare, cache: &cache, containers: None }.handle(gitlab_event(id, "pending", "hook-secret-0123456789")));
+        let order: serde_json::Value = serde_json::from_str(started.borrow().last().unwrap()["order"].as_str().unwrap()).unwrap();
+        let word = order["jit"].as_str().unwrap();
+        assert_eq!((superci_core::gitlab_job::of_ticket(word).unwrap().0.as_str(), superci_core::gitlab_job::cache_of(word).is_some_and(|l| l.starts_with(&format!("{PLANE_URL}/cache/")))), ("https://gitlab.example", !off), "{order}");
+    }
+}
+
+/// Modal's Functions run in one image, deployed ahead: a job with another is not sent there, and says where it could go.
+#[test]
+fn modal_s_functions_take_no_job_that_names_an_image() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let http = With(clouds, |r: &Request, _: &str| r.url.starts_with("https://gitlab.example/api/v4/projects/380/jobs/").then(|| Response::json(&serde_json::json!({ "id": 5, "status": "pending", "tag_list": ["superci/image=ubuntu-24.04"], "ref": "main", "pipeline": { "id": 2366, "source": "push" } }))));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.gitlab = Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() });
+    config.launchers = vec![Launcher { cloud: "modal".into(), url: "https://modal.acme.workers.dev".into() }];
+    config.routing.order = vec![Pool::of("modal-functions"), Pool { off: true, ..Pool::of("modal") }];
+    let plane = ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    for (id, label, says) in [(1, "superci/os=ubuntu-slim/image=api", "runs no images made from a repository's folder (image=api): Modal's sandboxes do"), (2, "superci/image=ubuntu-slim", "Modal's Functions run in one image, not in ubuntu-slim"), (3, "superci/image=acme/images/api@v1/os=ubuntu-slim", "runs no images made from a repository's folder")] {
+        block_on(plane.handle(labelled("queued", id, "acme/app", None, label)));
+        let j = job(&store, id);
+        assert!(j["error"].as_str().is_some_and(|e| e.contains(says)), "{label}: {j}");
+        // (A folder's name may be a container image nobody gave this control plane; a shared one's is none.)
+        assert_eq!(j["error"].as_str().unwrap().contains("If api is a container image"), id == 1, "{j}");
+    }
+    block_on(plane.handle(gitlab_event(5, "pending", "hook-secret-0123456789")));
+    let j: serde_json::Value = serde_json::from_str(&store.0.borrow()["job:gl5"]).unwrap();
+    assert!(j["error"].as_str().is_some_and(|e| e.contains("runs no GitLab jobs: Modal's sandboxes do")), "{j}");
 }
 
 /// A GitLab job whose tag names an image as a job on GitHub's runners would, or macOS or Windows: its steps run on the
@@ -13400,6 +13576,10 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         an_image_of_a_repositorys_folder_is_made_on_an_aws_machine_and_given_to_the_next,
         an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_on_in_one_that_has_it,
         githubs_small_image_is_what_containers_start_from_when_its_name_is_asked_for,
+        an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts,
+        modal_s_functions_take_no_job_that_names_an_image,
+        a_job_goes_past_the_macs_that_lack_its_xcode_and_that_is_counted_for_them,
+        jobs_stopped_for_an_xcode_are_run_again_at_their_own_site_or_say_why_not,
         a_gitlab_job_whose_tag_names_an_image_or_another_system_is_done_on_the_machine_itself,
         a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows,
         a_label_asking_for_more_than_allowed_is_said_so,

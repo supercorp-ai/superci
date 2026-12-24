@@ -547,3 +547,20 @@ enum Base { Places(Box<Spec>, Vec<(String, Runner)>, Option<(String, String)>), 
 /// What a route gave the jobs before the one it routes: room on your computers, by row, and jobs at runner services.
 #[derive(Default)]
 struct Room { hosts: std::collections::HashMap<String, Vec<crate::hosts::Host>>, given: std::collections::HashMap<String, u32> }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_run_says_of_a_job_at_a_service_is_why_and_which_xcode() {
+        let (v, m) = crate::vendors::of_label("macos-26").unwrap();
+        let of = |label: &str, lacks: Option<&(String, String)>| said_there("ios", &Spec::parse(label, "superci").unwrap().unwrap(), v, m, lacks);
+        let lacks = ("26.3".to_string(), "studio has no Xcode 26.3".to_string());
+        assert_eq!((of("superci/image=macos-26", None), of("superci/os=macos", None)), (None, None));
+        let there = of("superci/image=xcode-26.3", None).unwrap();
+        assert!(there.starts_with("ios runs on GitHub (macos-26). Jobs there start with Xcode ") && there.ends_with(": choose 26.3 in a step, with xcode-select."), "{there}");
+        let both = of("superci/image=xcode-26.3", Some(&lacks)).unwrap();
+        assert!(both.starts_with("ios runs on GitHub (macos-26), as studio has no Xcode 26.3. Jobs there start with") && both.ends_with(" To run it on your own Mac: https://superci.dev/xcode/26.3"), "{both}");
+    }
+}

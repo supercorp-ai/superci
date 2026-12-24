@@ -130,4 +130,14 @@ mod tests {
         all.sort_by(|a, b| newer(a, b));
         assert_eq!(all, ["26.3", "26.4.1", "26.10", "27.3", "27.4_beta", "27.4_beta_2", "27.4"]);
     }
+
+    #[test]
+    fn what_no_file_is_carried_for_is_none() {
+        let of = |name: &str, xcode: Option<&str>| file(&ready(name).unwrap(), xcode).is_some();
+        assert_eq!([of("ubuntu-26.04", Some("27.3")), of("windows-2025", None), of("xcode-27", None), of("macos-27-base", None), of("xcode-27", Some("27.3"))], [false, false, false, true, true]);
+        // Without an Xcode here, the part it would be on is all there is: what makes it says which Xcode is missing.
+        assert_eq!(Recipe { base: ready("xcode-27").unwrap(), day: None, parts: vec![] }.whole(None).parts.len(), 1);
+        let named = |text: &str| dockerfile::read(text).unwrap().xcodes();
+        assert_eq!((named("FROM superci/macos-27-base\nCOPY --from=mac Xcode_27.3.app /Applications/Xcode_27.3.app\nCOPY setup.sh /\nRUN make\n"), named("FROM superci/macos-27-base\nCOPY setup.sh /\n")), (vec!["27.3".to_string()], vec![]));
+    }
 }

@@ -503,6 +503,7 @@ mod tests {
     fn the_start_script_and_its_command_are_a_shells() {
         let size = Size { cpu: 2, ram_gb: 4, disk_gb: 8, gpu: None };
         let of = |work: Work| start_script(Sandboxes::E2b, &work, size);
+        assert_eq!(of(Work::Image { order: "{}".into(), start: "true".into(), from: None }).unwrap_err(), "E2B runs no images made from a repository's folder");
         let job = of(Work::GitHub { jit: "ab'c$(x)".into(), check: None }).unwrap();
         assert!(job.contains(r"--jitconfig 'ab'\''c$(x)'") && job.contains("exec $on sudo -n -H -u runner env LANG=C.UTF-8 /home/runner/run.sh") && !job.contains("superci-hook") && !job.contains("dockerd"));
         let decoded = |script: &str, before: &str| { let b = script.lines().find(|l| l.contains(before)).unwrap().split_whitespace().nth(1).unwrap().to_string(); String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b).unwrap()).unwrap() };

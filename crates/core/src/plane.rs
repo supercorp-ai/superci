@@ -6180,7 +6180,8 @@ impl<'a> ControlPlane<'a> {
                                     let arch = if spec.arch() == "arm64" { "aarch64" } else { "x86_64" };
                                     let _ = cache::add_machine(self.store, t, &cache::Machine { region: crate::hosts::cache_region(&host), arch: arch.into(), until, runner: if gitlab { format!("gl:{}", gitlab::local(&job.gitlab, job.runner_id.unwrap_or_default())) } else { name.clone() }, job: key.clone(), image: false, ..Default::default() }).await;
                                 }
-                                job.computer_note = None;
+                                // (That computers before it lack its Xcode stays said.)
+                                if job.no_xcode.is_none() { job.computer_note = None }
                                 (job.cpu, job.computer) = (Some(size.cpu), Some(computer));
                                 // (Not woken: the sweep, each minute, places it again all the same.)
                                 let _ = self.timer.wake_in(crate::hosts::OFFER_MS).await;
@@ -6188,7 +6189,7 @@ impl<'a> ControlPlane<'a> {
                             }
                             // (No computer with room: all busy, too little free disk, or the room taken a moment ago by another job.)
                             None => {
-                                job.computer_note = Some(crate::hosts::no_room(&place, &hosts, &spec, self.clock.now_ms(), public));
+                                if job.no_xcode.is_none() { job.computer_note = Some(crate::hosts::no_room(&place, &hosts, &spec, self.clock.now_ms(), public)) }
                                 last = format!("{ROOM_TAKEN}{place}");
                                 Ok(Tried::NoRoom)
                             }

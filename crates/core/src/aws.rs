@@ -2583,6 +2583,9 @@ dd if=piece of=got/$n bs=1M seek=$at oflag=seek_bytes conv=notrunc status=none; 
             assert!(checked.success(), "{own}");
         }
         assert!(in_image("echo", "abc").is_err() && in_image("./run.sh --jitconfig abc", "abc").is_err());
+        // A container's word is none of a VM's.
+        let container = Work::Image { order: "{}".into(), start: "true".into(), from: None };
+        for said in [vm_script(&container, 10), mac_vm_script(&container, 10)] { assert_eq!(said.unwrap_err(), "this is told to containers alone") }
         assert!(mac_vm_script(&Work::GitLab { url: "https://gitlab.com".into(), token: "t".into() }, 10).unwrap_err().to_string().contains("GitHub's jobs only"));
         assert!(mac_vm_script(&Work::GitHub { jit: "a b".into(), check: None }, 10).unwrap_err().to_string().contains("invalid runner config"));
         assert!(mac_vm_script(&Work::GitHub { jit: "abc".into(), check: Some("http://no".into()) }, 10).unwrap_err().to_string().contains("invalid check address"));

@@ -239,4 +239,35 @@ mod tests {
         assert_eq!(left.iter().map(|i| (i.name.as_str(), i.repo.as_str(), i.at.len())).collect::<Vec<_>>(),
             [("api", "acme/app", 1), ("api", "acme/other", 1), ("acme/images/ios@v2", "", 1), ("xcode-27", "", 1)], "on the Mac still, till it asks");
     }
+
+    /// What is not an image of a folder kept there is not in the list, nor taken with one: a cache of the jobs', an image
+    /// still being kept, a Mac without it; a commit of a shared one stays part of its name.
+    #[test]
+    fn only_what_is_kept_of_the_image_is_listed_and_taken() {
+        let store = Mem::default();
+        on_aws(&store, "api", "acme/app", 'a', NOW + 10);
+        on_aws(&store, "api", "acme/app", 'b', NOW);
+        on_aws(&store, "web", "acme/app", 'c', NOW);
+        // One that a machine is keeping now: not done. And the cache of the repository's jobs, kept the same way.
+        let machine = Machine { region: "eu-west-1".into(), arch: "x86_64".into(), until: 9_000_000, runner: "r".into(), job: "job:1".into(), image: true, ..Default::default() };
+        run(kept_images::ask(&store, "t", &machine, &json!({ "fingerprints": ["d".repeat(64)], "name": "half", "repo": "acme/app", "fork": null }), NOW)).unwrap();
+        let (key, entry) = store.0.borrow().iter().find(|(k, _)| k.starts_with("cache:")).map(|(k, v)| (k.clone(), v.clone())).unwrap();
+        store.0.borrow_mut().insert(key.replacen(kept_images::NS, "77", 1), entry);
+        mac(&store, json!([{ "name": "macos-27-base", "id": "cc", "made_ms": NOW, "bytes": 5000 }]));
+        store.0.borrow_mut().insert("host:broken".into(), "{".into());
+        let all = listed(&store);
+        assert_eq!(all.iter().map(|i| (i.name.as_str(), i.ours, i.at[0].versions, i.at[0].made_ms)).collect::<Vec<_>>(), [("api", false, 2, Some(NOW + 10)), ("web", false, 1, Some(NOW)), ("macos-27-base", true, 1, Some(NOW))]);
+        assert!(named(&all, "acme/images/ios@sha256:api").is_empty() && named(&all, "acme/app:web").len() == 1);
+        assert_eq!(run(forget(&store, &all[0])).unwrap().1, 2);
+        assert_eq!((listed(&store).len(), hosts(&store)[0].drop_images.len()), (2, 0));
+    }
+
+    /// Two places of the same files, one of which said nothing of a package the other has: that one is not compared.
+    #[test]
+    fn a_package_one_place_alone_told_of_is_no_difference() {
+        let at = |place: &str, made: u64, installed: Value| At { place: place.into(), made_ms: Some(made), has: Has::said(&json!({ "files": "f", "installed": installed })), ..At::default() };
+        let image = |at: Vec<At>| Image { name: "api".into(), at, ..Image::default() };
+        assert!(image(vec![at("aws", 2, json!({ "apt jq": "1.8" })), at("modal", 1, json!({ "apt curl": "8" }))]).differs().is_empty());
+        assert!(image(vec![]).differs().is_empty() && image(vec![]).used_ms().is_none());
+    }
 }
