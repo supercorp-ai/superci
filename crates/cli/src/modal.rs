@@ -322,7 +322,7 @@ pub fn deploy_jobs(session: &Session, plane_id: &str, images: &std::collections:
 pub fn functions_app(plane_id: &str) -> String { format!("superci-functions-{plane_id}") }
 
 /// The control plane program a Modal control plane runs (Linux x86_64), handed to `modal deploy` with plane.py.
-const PLANE_BINARY: &[u8] = superci_programs_cache::PLANE_MODAL;
+const PLANE_BINARY: &[u8] = superci_programs_layers::PLANE_MODAL;
 
 /// What does a job with an image of its own, as its sandbox runs it: the control plane gives it to them.
 fn job_program() -> &'static [u8] { superci_programs_cache::JOB.iter().find(|(arch, _)| *arch == "x86_64").map_or(&[], |(_, p)| p) }

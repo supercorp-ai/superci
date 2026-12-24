@@ -13,9 +13,8 @@ fn main() {
         ("JOB_X86_64", "../../target/x86_64-unknown-linux-musl/release/superci-job", "job-x86_64"),
         ("JOB_AARCH64", "../../target/aarch64-unknown-linux-musl/release/superci-job", "job-aarch64"),
         ("JOB_WINDOWS", "../../target/x86_64-pc-windows-gnu/release/superci-job.exe", "job-windows.exe"),
-        ("PLANE_MODAL", "../plane-modal/build/superci-plane", "plane-modal"),
     ] {
-        let own = if name.starts_with("JOB") { "../job" } else if name == "PLANE_MODAL" { "../plane-modal" } else { "../cache" };
+        let own = if name.starts_with("JOB") { "../job" } else { "../cache" };
         let elsewhere = std::env::var("SUPERCI_BUILT").ok().map(|root| Path::new(&root).join("crates/programs-cache").join(built));
         let (built, packed) = (here.join(built), here.join("embedded").join(packed));
         println!("cargo:rerun-if-changed={}", built.display());

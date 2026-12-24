@@ -1,6 +1,6 @@
 [package]
 name = "superci-programs-layers"
-description = "superci-layers, built for AWS machines by architecture, for the superci program to carry"
+description = "superci-layers, built for AWS machines by architecture, and the control plane SuperCI puts in Modal, for the superci program to carry"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

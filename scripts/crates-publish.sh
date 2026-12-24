@@ -23,8 +23,8 @@ done
 # What each crate carries: its folder, then the files (built where, put in embedded/ as what).
 carried() {
   echo "crates/programs-planes crates/plane-cloudflare/build/index.js:plane-cloudflare.js crates/plane-cloudflare/build/index_bg.wasm:plane-cloudflare.wasm crates/runners-cloudflare/build/index.js:runners-cloudflare.js crates/runners-cloudflare/build/index_bg.wasm:runners-cloudflare.wasm crates/plane-aws/build/bootstrap.zip:plane-aws.zip"
-  echo "crates/programs-cache target/x86_64-unknown-linux-musl/release/superci-cache:cache-x86_64 target/aarch64-unknown-linux-musl/release/superci-cache:cache-aarch64 target/x86_64-pc-windows-gnu/release/superci-cache.exe:cache-windows.exe target/x86_64-unknown-linux-musl/release/superci-job:job-x86_64 target/aarch64-unknown-linux-musl/release/superci-job:job-aarch64 target/x86_64-pc-windows-gnu/release/superci-job.exe:job-windows.exe crates/plane-modal/build/superci-plane:plane-modal"
-  echo "crates/programs-layers target/x86_64-unknown-linux-musl/release/superci-layers:layers-x86_64 target/aarch64-unknown-linux-musl/release/superci-layers:layers-aarch64"
+  echo "crates/programs-cache target/x86_64-unknown-linux-musl/release/superci-cache:cache-x86_64 target/aarch64-unknown-linux-musl/release/superci-cache:cache-aarch64 target/x86_64-pc-windows-gnu/release/superci-cache.exe:cache-windows.exe target/x86_64-unknown-linux-musl/release/superci-job:job-x86_64 target/aarch64-unknown-linux-musl/release/superci-job:job-aarch64 target/x86_64-pc-windows-gnu/release/superci-job.exe:job-windows.exe"
+  echo "crates/programs-layers target/x86_64-unknown-linux-musl/release/superci-layers:layers-x86_64 target/aarch64-unknown-linux-musl/release/superci-layers:layers-aarch64 crates/plane-modal/build/superci-plane:plane-modal"
   echo "crates/cli CHANGELOG.md:CHANGELOG.md"
   # (Core's build script reads the provider files: in a packed crate, from its embedded/.)
   echo "crates/core $(for f in providers/currencies.json providers/benchmarks.json providers/*/provider.json providers/*/logo.*; do printf '%s:%s ' "$f" "${f#providers/}"; done)"
