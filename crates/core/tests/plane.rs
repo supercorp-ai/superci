@@ -3016,6 +3016,14 @@ fn what_a_missing_xcode_holds_up_is_kept_said_and_run_again_when_asked() {
     assert_eq!(ask("POST", "/xcodes/again", "dashboard-session-key-1", serde_json::json!({ "version": "../x" })).1["again"], 0);
     let wanted = ask("GET", "/images", "dashboard-session-key-1", serde_json::json!({})).1["wanted"].clone();
     assert!(wanted[0]["stopped"] == serde_json::json!([]) && wanted[0]["have"][0]["name"] == "studio", "{wanted}");
+    // Asked for on a Mac: the jobs that one stopped, not another's.
+    let stopped = || serde_json::from_str::<serde_json::Value>(&store.0.borrow()["xcode:26.3"]).unwrap();
+    let mut two = stopped();
+    for (s, mac) in two["stopped"].as_array_mut().unwrap().iter_mut().zip(["h1", "h2"]) { s["host"] = mac.into(); s.as_object_mut().unwrap().remove("again_ms"); }
+    store.0.borrow_mut().insert("xcode:26.3".into(), two.to_string());
+    assert_eq!(ask("POST", "/hosts/xcodes/again", "superci_host_key-of-h2", serde_json::json!({ "version": "26.3" })).1["again"], 1);
+    let left: Vec<bool> = stopped()["stopped"].as_array().unwrap().iter().map(|s| s["again_ms"].is_null()).collect();
+    assert_eq!((left, reruns().len()), (vec![true, false], 2));
     // A job that has no log of its own yet has what is said of its image's making.
     let log = ask("GET", "/job/log?id=41&steps=1", "dashboard-session-key-1", serde_json::json!({})).1;
     assert_eq!((log["source"].as_str(), log["image"]["said"].as_str(), log["image"].get("log").is_some()), (Some("the making of its image"), Some("This Mac has no Xcode 26.3"), false), "{log}");
