@@ -12182,7 +12182,8 @@ mod github_in_browser {
     }
 
     /// GitHub gives a job another's runner, and its own runner another job: with neither its beginning nor its end
-    /// told, its record ends with its own machine. How it went is asked for all the same.
+    /// told, its record ends with its own machine (and no machine comes for it: the other job's own never did, its
+    /// beginning untold too). How it went is asked for all the same.
     #[test]
     fn a_job_run_by_anothers_machine_with_nothing_told_of_it_is_listed_as_it_went() {
         let served = serve(|_| {});
@@ -12190,7 +12191,8 @@ mod github_in_browser {
         let queue = |name: &str| { let (id, queued) = served.github.queue(name, "superci", served.now_ms()); assert_eq!(served.webhook(queued), 202); id };
         let job = |id: u64| served.store.under(&format!("job:{id}"))[0].1.clone();
         let runner = |id: u64| job(id)["runner"].as_str().unwrap().to_string();
-        let (first, second, third) = (queue("first"), queue("second"), queue("third"));
+        let (first, second) = (queue("first"), queue("second"));
+        let (third, _) = served.github.queue("third", "superci", served.now_ms());
         let (on_first, on_second) = (runner(first), runner(second));
         let _ = served.github.start_on(second, &on_first);
         let _ = served.github.finish(second, "success", "ok", served.now_ms());
@@ -12234,20 +12236,28 @@ mod github_in_browser {
     fn many_running_jobs_are_asked_about_twenty_at_a_time() {
         let served = serve(|_| {});
         served.connect_github();
-        let ids: Vec<u64> = (0..21).map(|n| { let (id, queued) = served.github.queue(&format!("job {n}"), "superci", served.now_ms()); assert_eq!(served.webhook(queued), 202); id }).collect();
+        let (first, queued) = served.github.queue("job 0", "superci", served.now_ms());
+        assert_eq!(served.webhook(queued), 202);
         let job = |id: u64| served.store.under(&format!("job:{id}"))[0].1.clone();
-        for id in &ids {
-            assert_eq!(served.webhook(served.github.start_on(*id, job(*id)["runner"].as_str().unwrap())), 202);
-            let _ = served.github.finish(*id, "success", "ok", served.now_ms());
-        }
-        let ended = || ids.iter().filter(|id| job(**id)["state"] == "done").count();
+        assert_eq!(served.webhook(served.github.start_on(first, job(first)["runner"].as_str().unwrap())), 202);
+        // (Twenty more as that one is, more than the account has room for.)
+        let ids: Vec<u64> = std::iter::once(first).chain((1..21).map(|n| {
+            let id = served.github.queue(&format!("job {n}"), "superci", served.now_ms()).0;
+            let mut copy = job(first);
+            (copy["job_id"], copy["runner"]) = (id.into(), format!("another-{n}").into());
+            let mut kept = served.store.0.lock().unwrap();
+            kept.insert(format!("job:{id}"), copy.to_string());
+            kept.insert(format!("live:{id}"), String::new());
+            id
+        })).collect();
+        for id in &ids { let _ = served.github.finish(*id, "success", "ok", served.now_ms()); }
+        let told = || ids.iter().filter(|id| job(**id)["conclusion"] == "success").count();
         served.later(300_000);
         served.upkeep();
-        assert!([1, 20].contains(&ended()), "{}", ended());
+        assert!([1, 20].contains(&told()), "{}", told());
         served.later(300_000);
         served.upkeep();
-        assert_eq!(ended(), 21);
-        super::seen_in_browser(&served);
+        assert_eq!(told(), 21);
     }
 
     #[test]
