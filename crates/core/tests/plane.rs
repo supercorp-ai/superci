@@ -5618,13 +5618,22 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
     let busy = std::cell::Cell::new(false);
     // Whether GitHub says of each job that it is over.
     let over = std::cell::Cell::new(false);
+    // Whether AWS starts no machine.
+    let refuses = std::cell::Cell::new(false);
     let store = Mem::default();
     // (While job 9's machine is being asked for, its job is cancelled: the event arrives in another request.)
     let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
         if r.method == "DELETE" && r.url.contains("/actions/runners/") { return Some(if busy.get() { Response::new(422, "application/json", r#"{"message":"Runner is still running a job"}"#.to_string()) } else { Response::new(204, "application/json", String::new()) }) }
         if over.get() && r.method == "GET" && r.url.contains("/actions/jobs/") { return Some(Response::new(200, "application/json", r#"{"status":"completed","runner_name":null}"#)) }
         if body.contains("Action=RunInstances") {
-            for id in [9] { if store.0.borrow().get(&format!("job:{id}")).is_some_and(|j| j.contains(r#""state":"launching""#)) { store.0.borrow_mut().insert(format!("gone:{id}"), "1790000000000".into()); } }
+            // (And job 15's, whose job another machine ran meanwhile: its end is on its record, noted nowhere else.)
+            if store.0.borrow().get("job:15").is_some_and(|j| j.contains(r#""state":"launching""#)) {
+                let mut j = job(&store, 15);
+                (j["rev"], j["state"], j["began"], j["ended_ms"]) = ((j["rev"].as_u64().unwrap_or_default() + 1).into(), "done".into(), true.into(), 1_790_000_000_001u64.into());
+                store.0.borrow_mut().insert("job:15".into(), j.to_string());
+            }
+            for id in [9, 12] { if store.0.borrow().get(&format!("job:{id}")).is_some_and(|j| j.contains(r#""state":"launching""#)) { store.0.borrow_mut().insert(format!("gone:{id}"), "1790000000000".into()); } }
+            if refuses.get() { return Some(Response::new(503, "text/xml", "<Response><Errors><Error><Code>Unavailable</Code><Message>The server is overloaded</Message></Error></Errors></Response>".to_string())) }
         }
         None
     });
@@ -5690,11 +5699,103 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
     store.0.borrow_mut().insert("job:11".into(), serde_json::json!({ "job_id": 11, "run_id": 3, "repo": "acme/app", "state": "waiting", "at_ms": 1_790_000_000_000u64, "installation_id": 42, "cloud": "aws", "seen_in_progress": false, "label": "superci" }).to_string());
     run(job_event("completed", 11, "acme/app", None));
     assert!(job(&store, 11)["state"] == "cancelled" && store.0.borrow().contains_key("gone:11"));
+    // Cancelled while it was being asked for, and AWS gave none: it ends there. It is not tried again, and no runner
+    // that fails a job is registered at GitHub: a newer push's job with its label would be the one it fails.
+    refuses.set(true);
+    for (id, ended) in [(12, "cancelled"), (15, "done")] {
+        let runners = clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count();
+        run(job_event("queued", id, "acme/app", None));
+        let j = job(&store, id);
+        assert_eq!((state(id), j["retries"].as_u64().unwrap_or_default(), j["error"].is_null(), j["machine_id"].is_null()), (is(ended), 0, true, true), "{j}");
+        assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count(), runners + 1, "its own runner alone");
+    }
+    assert!(!store.0.borrow().contains_key("gone:12"));
+    refuses.set(false);
     // And one whose cancelling was known before anything was asked of AWS gets no machine at all.
     store.0.borrow_mut().insert("gone:10".into(), "1790000000000".into());
     let before = launches(&clouds.0).len();
     run(job_event("queued", 10, "acme/app", None));
     assert_eq!((job(&store, 10)["state"].as_str(), job(&store, 10).get("machine_id").filter(|m| !m.is_null()), launches(&clouds.0).len()), (Some("cancelled"), None, before));
+}
+
+#[test]
+fn an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once_does_not() {
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        (r.method == "GET" && r.url.contains("/actions/jobs/")).then(|| Response::new(200, "application/json", r#"{"status":"in_progress","runner_name":null}"#.to_string()))
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let asked = || clouds.0.calls.borrow().iter().filter(|c| c.0 == "GET" && c.1.contains("/actions/jobs/")).count();
+    let tell = |id: u64, delivery: &str| block_on(plane.handle(job_event("queued", id, "acme/app", None).with_header("x-github-delivery", delivery))).status;
+    assert_eq!((tell(7, "g-1"), asked(), job(&store, 7)["state"].as_str()), (202, 0, Some("launched")));
+    // Sent again, its job begun meanwhile: no machine for it.
+    store.0.borrow_mut().insert("redelivered:g-2".into(), "1".into());
+    assert_eq!((tell(8, "g-2"), asked(), store.0.borrow().contains_key("job:8")), (202, 1, false));
+}
+
+#[test]
+fn a_cancelled_job_leaves_no_runner_at_github_that_fails_another_with_its_label() {
+    // AWS starts no machine for a job, but the small ones that fail a job at GitHub.
+    let status = std::cell::Cell::new("queued");
+    // The job cancelled while the runner that fails it is made (its event, in another request).
+    let meanwhile = std::cell::Cell::new(false);
+    let store = Mem::default();
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+        if r.method == "DELETE" && r.url.contains("/actions/runners/") { return Some(Response::new(204, "application/json", String::new())) }
+        if r.method == "GET" && r.url.contains("/actions/jobs/") { return Some(Response::new(200, "application/json", serde_json::json!({ "status": status.get(), "runner_name": null }).to_string())) }
+        if !body.contains("Action=RunInstances") { return None }
+        if !superci_core::aws::SAYS_WHY_TYPES.iter().any(|t| body.contains(t)) {
+            return Some(Response::new(503, "text/xml", "<Response><Errors><Error><Code>Unavailable</Code><Message>The server is overloaded</Message></Error></Errors></Response>".to_string()))
+        }
+        if meanwhile.get() {
+            let mut j = job(&store, 9);
+            (j["rev"], j["conclusion"]) = ((j["rev"].as_u64().unwrap_or_default() + 1).into(), "cancelled".into());
+            store.0.borrow_mut().insert("job:9".into(), j.to_string());
+        }
+        None
+    });
+    let (wakes, cache) = (Wakes::default(), Cache::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let taken_back = || clouds.0.calls.borrow().iter().filter(|c| c.0 == "DELETE" && c.1.contains("/actions/runners/")).count();
+    let failing = |id: u64| clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig") && c.2.contains(&format!("-{id}-x"))).count();
+    // Its machine did not start twice already: this is the last try. (Runners taken back during it, besides its own.)
+    let last_try = |id: u64| {
+        block_on(plane.handle(job_event("queued", id, "acme/app", None)));
+        let mut j = job(&store, id);
+        assert_eq!((j["state"].as_str(), j["retries"].as_u64()), (Some("waiting"), Some(1)), "{j}");
+        j["retries"] = 2.into();
+        store.0.borrow_mut().insert(format!("job:{id}"), j.to_string());
+        let before = taken_back();
+        clock.0.set(clock.0.get() + 20_000);
+        block_on(plane.alarm()).unwrap();
+        taken_back() - before
+    };
+    // Still queued at GitHub: failed there by a runner of its own. Cancelled before that took it: it is taken back.
+    assert_eq!(last_try(7), 1);
+    let j = job(&store, 7);
+    assert_eq!((j["state"].as_str(), j["failed_fast"].as_bool(), j["failing"].is_u64(), failing(7)), (Some("failed"), Some(true), true, 1), "{j}");
+    let (before, name) = (taken_back(), format!("runner:superci-{PLANE_ID}-7-x"));
+    assert!(store.0.borrow().contains_key(&name));
+    block_on(plane.handle(job_event("completed", 7, "acme/app", None)));
+    assert_eq!((taken_back() - before, store.0.borrow().contains_key(&name)), (1, false));
+    // Cancelled while that runner was made: taken back as soon as it is there.
+    meanwhile.set(true);
+    assert_eq!(last_try(9), 2);
+    meanwhile.set(false);
+    let j = job(&store, 9);
+    assert_eq!((failing(9), j["failing"].is_null(), j["conclusion"].as_str(), store.0.borrow().contains_key(&format!("runner:superci-{PLANE_ID}-9-x"))), (1, true, Some("cancelled"), false), "{j}");
+    // Over at GitHub already, what tells of it still on its way: none is made, and the job is cancelled here too.
+    status.set("completed");
+    assert_eq!(last_try(8), 1);
+    let j = job(&store, 8);
+    assert_eq!((j["state"].as_str(), failing(8), j["error"].is_null()), (Some("cancelled"), 0, true), "{j}");
 }
 
 #[test]
@@ -13227,6 +13328,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_spot_machine_is_asked_for_where_it_costs_least_for_its_speed_and_never_where_its_type_is_not_offered,
         every_spot_pool_is_asked_before_an_on_demand_machine_and_none_twice_in_a_minute,
         a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_the_next_then_ended,
+        a_cancelled_job_leaves_no_runner_at_github_that_fails_another_with_its_label,
+        an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once_does_not,
         a_jobs_start_is_kept_what_aws_was_asked_and_what_its_machine_said_of_itself,
         a_job_waits_for_a_spot_machine_only_when_on_demand_was_refused_for_the_limit_alone_and_spot_was_asked,
         a_job_run_again_after_a_reclaim_goes_back_on_spot_when_the_on_demand_limit_cannot_take_it,
