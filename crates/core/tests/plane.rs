@@ -3891,6 +3891,55 @@ fn a_job_that_leaves_a_full_queue_has_the_next_looked_at_in_two_seconds() {
     // The next look starts the one that waited; it leaves with none waiting.
     block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm()).unwrap();
     assert_eq!((job(&store, 2)["state"].as_str(), ended(&config, 2)), (Some("launched"), 1));
+    // One that waits for something else than such a limit asks for no look so soon.
+    for id in [3, 4] { block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.handle(job_event("queued", id, "acme/app", None))); }
+    let mut waits = job(&store, 4);
+    assert_eq!((waits["state"].as_str(), waits["error"].as_str()), (Some("waiting"), Some("waiting: the queue standard runs 1 at once")));
+    waits["error"] = "waiting for its approval".into();
+    store.0.borrow_mut().insert("job:4".into(), waits.to_string());
+    assert_eq!(ended(&config, 3), 1);
+}
+
+/// One job at a time is placed where a limit on jobs at once applies, and only there: a job for a place with none
+/// waits for no other's turn. Where the order's first place has no limit but the job goes to one that has, its turn is
+/// taken there.
+#[test]
+fn a_job_takes_a_turn_where_a_limit_on_jobs_at_once_applies_and_nowhere_else() {
+    for (aws, order, turns) in [(true, ["aws", "cloudflare"], 0), (false, ["aws", "cloudflare"], 1), (true, ["cloudflare", "aws"], 1)] {
+        let (store, clouds, wakes, cache, own) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), OwnContainers::default());
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        config.containers = true;
+        if aws { (config.aws_own, config.aws_own_creds) = own_aws() }
+        config.routing.order = order.map(Pool::of).to_vec();
+        let taken = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = taken.clone();
+        store.meddling(move |op, k, _| if op == "put_if_absent" && k == "placing:turn" { counted.set(counted.get() + 1) });
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+        block_on(plane.handle(job_event("queued", 1, "acme/app", None)));
+        assert_eq!((job(&store, 1)["state"].as_str(), taken.get()), (Some("launched"), turns), "aws connected: {aws}, {order:?}");
+    }
+}
+
+/// A job's indexes go when its record would, ninety days after it came, and one whose event names no run is in no
+/// run's index.
+#[test]
+fn a_jobs_indexes_go_after_ninety_days_and_one_with_no_run_is_in_no_runs() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool::of("aws")];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let no_run = serde_json::json!({ "action": "queued", "workflow_job": { "id": 2, "labels": ["superci"] }, "repository": { "full_name": "acme/app", "private": true }, "installation": { "id": 42 } }).to_string();
+    let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", no_run.as_bytes())));
+    block_on(plane.handle(job_event("queued", 1, "acme/app", None)));
+    block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-hub-signature-256", &sig).with_body(no_run)));
+    assert_eq!((job(&store, 1)["run_id"].as_u64(), job(&store, 2)["run_id"].as_u64()), (Some(3), Some(0)));
+    let at = job(&store, 1)["at_ms"].as_u64().unwrap();
+    let ends: Vec<(String, u64)> = store.3.borrow().iter().filter(|(k, _)| k.starts_with("recent:") || k.starts_with("runjob:")).map(|(k, t)| (k.clone(), *t)).collect();
+    let gone = at + 90 * 86_400_000;
+    assert_eq!(ends, [(format!("recent:{at:013}:1"), gone), (format!("recent:{at:013}:2"), gone), ("runjob:3:0:1".to_string(), gone)]);
 }
 
 /// A queue's own limits: jobs at once (the next waits), its longest job (its machines' time bound), what it may spend in
@@ -13021,6 +13070,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_queued_job_is_answered_at_once_and_its_machine_asked_for_after,
         a_turn_left_behind_holds_no_job_up,
         a_job_that_leaves_a_full_queue_has_the_next_looked_at_in_two_seconds,
+        a_job_takes_a_turn_where_a_limit_on_jobs_at_once_applies_and_nowhere_else,
+        a_jobs_indexes_go_after_ninety_days_and_one_with_no_run_is_in_no_runs,
         a_workflow_files_job_is_written_for_the_runner_as_github_writes_it,
         the_runners_calls_for_a_job_are_answered_as_its_service_answers_them,
         a_long_run_from_a_computers_log_is_given_with_its_steps_within_what_an_answer_may_be,
