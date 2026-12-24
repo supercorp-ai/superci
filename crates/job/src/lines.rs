@@ -179,13 +179,22 @@ fn one(line: &Line, escape: char, folder: &Folder, place: &dyn Place, user: &Use
 /// An app's insides, as the system's own `tar` puts them down (its links, rights and attributes as they were).
 fn unpack(mut from: Box<dyn Read>, to: &Path, user: &User) -> Result<(), String> {
     let mut c = std::process::Command::new("/usr/bin/tar");
-    c.args(["-x", "-p", "-f", "-", "-C"]).arg(to).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null());
+    c.args(["-x", "-p", "-f", "-", "-C"]).arg(to).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
     user.runs(&mut c);
     let mut child = c.spawn().map_err(|e| format!("tar: {e}"))?;
+    // (What it says is read as it says it: of thousands of files it could not put down, the first few.)
+    let said = child.stderr.take().map(|e| std::thread::spawn(move || {
+        let mut lines = std::io::BufRead::lines(std::io::BufReader::new(e)).map_while(Result::ok);
+        let first = lines.by_ref().take(3).collect::<Vec<_>>().join("; ");
+        lines.for_each(drop);
+        first
+    }));
     let copied = child.stdin.take().map(|mut i| std::io::copy(&mut from, &mut i));
     let ended = child.wait().map_err(|e| format!("tar: {e}"))?;
-    if let Some(Err(e)) = copied { return Err(format!("the app came only in part: {e}")) }
-    if ended.success() { Ok(()) } else { Err(format!("tar ended with {ended}")) }
+    let said = said.and_then(|t| t.join().ok()).unwrap_or_default();
+    if ended.success() { return copied.transpose().map(|_| ()).map_err(|e| format!("the app came only in part: {e}")) }
+    if said.is_empty() { if let Some(Err(e)) = copied { return Err(format!("the app came only in part: {e}")) } }
+    Err(format!("the app could not be put there ({ended}): {said}"))
 }
 
 /// The program that reads a script, and how: `bash -e`, as GitHub's own steps; PowerShell on Windows, as there too. A
@@ -332,4 +341,31 @@ fn colourless(text: &str) -> String {
         if chars.next() == Some('[') { for c in chars.by_ref() { if ('@'..='~').contains(&c) { break } } }
     }
     out
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_is_put_down_whole_or_said_with_what_tar_says_of_it() {
+        let top = std::env::temp_dir().join(format!("superci-unpack-{}", std::process::id()));
+        for d in ["app/Contents", "to"] { std::fs::create_dir_all(top.join(d)).unwrap() }
+        std::fs::write(top.join("app/Contents/version.plist"), "26.3").unwrap();
+        let sent = std::process::Command::new("/usr/bin/tar").args(["-c", "-f", "-", "-C"]).arg(top.join("app")).arg(".").output().unwrap().stdout;
+        let user = User::find("runner").unwrap();
+        let put = |from: Box<dyn Read>, to: &str| unpack(from, &top.join(to), &user);
+        assert_eq!(put(Box::new(std::io::Cursor::new(sent.clone())), "to"), Ok(()));
+        assert_eq!(std::fs::read_to_string(top.join("to/Contents/version.plist")).unwrap(), "26.3");
+        // No such thing, or nowhere to put it: tar's own words.
+        let said = put(Box::new(std::io::Cursor::new(vec![b'x'; 4096])), "to").unwrap_err();
+        assert!(said.starts_with("the app could not be put there (exit status: ") && said.contains("tar: "), "{said}");
+        let said = put(Box::new(std::io::Cursor::new(sent.clone())), "nowhere").unwrap_err();
+        assert!(said.contains("nowhere"), "{said}");
+        // Cut off on its way, where what came is an archive of its own: not taken for the whole.
+        struct Cut(std::io::Cursor<Vec<u8>>);
+        impl Read for Cut { fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> { match self.0.read(b)? { 0 => Err(std::io::Error::other("the line is dead")), n => Ok(n) } } }
+        assert_eq!(put(Box::new(Cut(std::io::Cursor::new(sent))), "to"), Err("the app came only in part: the line is dead".into()));
+        std::fs::remove_dir_all(&top).unwrap();
+    }
 }

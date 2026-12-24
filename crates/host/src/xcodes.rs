@@ -279,8 +279,10 @@ impl Read for Tar {
 
 impl Drop for Tar { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
 
+/// (Without the marks macOS itself puts on each file of an app that came from Apple's site: no part of the Xcode, and
+/// each a second, hidden file in what `tar` says: twice as many to put down.)
 pub fn tar(app: &Path) -> Result<Box<dyn Read + Send>, String> {
-    let c = std::process::Command::new("/usr/bin/tar").args(["-c", "-f", "-", "-C"]).arg(app).arg(".").stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).spawn().map_err(|e| format!("tar: {e}"))?;
+    let c = std::process::Command::new("/usr/bin/tar").args(["-c", "--no-mac-metadata", "--no-xattrs", "-f", "-", "-C"]).arg(app).arg(".").stdout(std::process::Stdio::piped()).stdin(std::process::Stdio::null()).spawn().map_err(|e| format!("tar: {e}"))?;
     Ok(Box::new(Tar(c)))
 }
 
@@ -310,6 +312,31 @@ mod tests {
         // One on its way in, with not all of it there yet.
         std::fs::remove_file(top.join("Xcode.app/Contents/Developer/usr/bin/xcodebuild")).unwrap();
         assert_eq!(super::version(&top.join("Xcode.app")), None);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    /// As Apple's file unpacks: read-only files, the same one under several names, and macOS's own mark on each.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_is_sent_with_its_links_and_rights_and_without_the_macs_marks() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let top = std::env::temp_dir().join(format!("superci-xcodes-tar-{}", std::process::id()));
+        let (from, to) = (top.join("from"), top.join("to"));
+        for d in [&from, &to] { std::fs::create_dir_all(d).unwrap() }
+        std::fs::write(from.join("icon"), "one").unwrap();
+        assert!(std::process::Command::new("/usr/bin/xattr").args(["-w", "com.example.mark", "x"]).arg(from.join("icon")).status().unwrap().success());
+        std::fs::set_permissions(from.join("icon"), std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::hard_link(from.join("icon"), from.join("same")).unwrap();
+        let mut sent = vec![];
+        super::tar(&from).unwrap().read_to_end(&mut sent).unwrap();
+        let has = |what: &[u8]| sent.windows(what.len()).any(|w| w == what);
+        assert!(has(b"./icon") && !has(b"._icon") && !has(b"com.example.mark"));
+        std::fs::write(top.join("sent.tar"), &sent).unwrap();
+        assert!(std::process::Command::new("/usr/bin/tar").args(["-x", "-p", "-f"]).arg(top.join("sent.tar")).arg("-C").arg(&to).status().unwrap().success());
+        let is = |n: &str| { let m = to.join(n).metadata().unwrap(); (m.ino(), m.nlink(), m.mode() & 0o777) };
+        assert!(is("icon") == is("same") && is("icon").1 == 2 && is("icon").2 == 0o444);
+        // One that is not there: an error, no empty app.
+        assert!(super::tar(&top.join("none")).unwrap().read_to_end(&mut vec![]).is_err());
         std::fs::remove_dir_all(&top).unwrap();
     }
 
