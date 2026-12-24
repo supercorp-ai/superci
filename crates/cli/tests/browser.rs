@@ -18081,7 +18081,10 @@ fn starts_that_take_aws_long_or_whose_jobs_end_meanwhile_settle_each_job_and_its
     let now = served.now_ms();
     served.aws.during("RunInstances", move || { store.lock().unwrap().insert(format!("gone:{gone}"), now.to_string()); });
     assert!(served.webhook(q) < 300);
-    assert_eq!(state(gone)["state"], "cancelled", "{}", state(gone));
+    assert_eq!(state(gone)["state"], "orphan", "{}", state(gone));
+    served.later(21_000);
+    served.upkeep();
+    assert_eq!(state(gone)["state"], "cancelled", "its machine kept a moment, then ended: {}", state(gone));
     ids.push(gone);
     // Its record ended meanwhile (cancelled by its event as the machine was asked for).
     fresh();
