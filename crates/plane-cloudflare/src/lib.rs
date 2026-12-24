@@ -229,11 +229,6 @@ impl PlaneObject {
         c.read_settings(&all);
         let setting = |n: &str| all.iter().find(|(k, v)| k == n && !v.is_empty()).map(|(_, v)| v.as_str());
         c.containers = setting("CONTAINERS") == Some("on");
-        // (AWS_CONNECT: the region and one-time token the dashboard gives an AWS account's connecting.)
-        if let Some(v) = setting("AWS_CONNECT").and_then(|v| serde_json::from_str::<serde_json::Value>(v).ok()) {
-            c.aws_region = v["region"].as_str().map(str::to_string);
-            c.aws_connect_token = v["token"].as_str().map(str::to_string);
-        }
         c
     }
 }

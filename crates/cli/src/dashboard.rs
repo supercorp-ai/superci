@@ -3790,8 +3790,8 @@ impl Dashboard {
                 if let Plane::Aws { account_id, .. } = &to { self.aws_creds_of(account_id)?; }
                 // (Its AWS runners' account's sign-in, when they come along to a Cloudflare control plane: one AWS does
                 // not renew now stops the move here, before anything moves.)
-                let aws_runners = match (plan.contains(&Carry::Comes("aws")), &to, aws_account) {
-                    (true, Plane::Cloudflare { .. }, Some(account)) => { let creds = self.aws_creds_of(&account)?; Some((account, creds)) }
+                let aws_runners = match (plan.contains(&Carry::Comes("aws")), matches!(to, Plane::Aws { .. }), aws_account) {
+                    (true, false, Some(account)) => { let creds = self.aws_creds_of(&account)?; Some((account, creds)) }
                     _ => None,
                 };
                 let writer = Writer { cf: if self.cf.is_some() { Some(self.cf_client()?) } else { None }, aws: self.aws.as_mut().and_then(|s| s.credentials().ok()), modal: self.modal.clone(), modals: self.modal_accounts(), aws_all: self.aws_all(), own: self.own() };
@@ -6881,11 +6881,10 @@ jobs:
             let account = st["aws"]["account_id"].as_str().unwrap_or_default().to_string();
             plan.push(match &to.plane {
                 Plane::Aws { account_id, .. } if *account_id == account => Carry::Comes("aws"),
-                // (Signed in to the account its runners are in, whichever is in hand.)
-                Plane::Cloudflare { .. } if self.aws_accounts().iter().any(|a| a.account_id == account) => Carry::Comes("aws"),
-                Plane::Cloudflare { .. } => Carry::NeedsSignIn("aws"),
                 Plane::Aws { .. } => Carry::Cannot("aws", "AWS runners stay with their account: add AWS again on the new one"),
-                _ => Carry::Cannot("aws", "a Modal control plane cannot start AWS machines yet"),
+                // (One elsewhere, signed in to the account its runners are in, whichever is in hand.)
+                _ if self.aws_accounts().iter().any(|a| a.account_id == account) => Carry::Comes("aws"),
+                _ => Carry::NeedsSignIn("aws"),
             });
         }
         plan
@@ -10923,8 +10922,8 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
             None => left.push(format!("{word} stayed behind: sign in to AWS account {id} (`superci login aws --add`) and add it again.")),
         }
     }
-    // AWS: a Cloudflare control plane assumes its own role in the account (one in AWS uses its own). (With the sign-in
-    // of the account its runners are in, taken before the move started: given only when they come to a Cloudflare one.)
+    // AWS: a control plane in Cloudflare or Modal assumes its own role in the account (one in AWS uses its own). (With the
+    // sign-in of the account its runners are in, taken before the move started: given only when they come to one there.)
     if let Some((account, creds)) = &aws_runners {
         let region = old["aws"]["region"].as_str().unwrap_or("us-east-1").to_string();
         let role_arn = aws::connect_runners(creds, &account, to.url(), to.plane_id(), AUDIENCE)?;
@@ -15132,6 +15131,10 @@ mod rest_tests {
         assert!(!elsewhere.contains("the sites Daytona allows"), "{elsewhere}");
         let daytona = { let mut d = Dashboard::new(); d.provider_shown = "daytona".into(); plain(&d.provider_page(Some(&of(cf_plane("p2", NOWHERE), serde_json::json!([]))))) };
         assert!(daytona.contains("Below its Tier 3, a job there reaches only the sites Daytona allows."), "{daytona}");
+        // Its AWS runners come along to one in Modal, as to one in Cloudflare: with a sign-in to their account.
+        let mut on_aws = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "aws": { "account_id": "123456789012" } }));
+        on_aws.aws = true;
+        for to in [&modal, &of(cf_plane("p2", NOWHERE), serde_json::json!([]))] { assert_eq!(Dashboard::new().carry_plan(&on_aws, to), vec![Carry::NeedsSignIn("aws")]) }
         let from = of(aws_plane("p0", NOWHERE), serde_json::json!(["e2b", "nothing-known"]));
         for to in [modal, of(cf_plane("p2", NOWHERE), serde_json::json!([]))] {
             assert_eq!(d.carry_plan(&from, &to), vec![Carry::Comes("e2b")]);

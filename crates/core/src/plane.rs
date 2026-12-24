@@ -219,6 +219,9 @@ impl Config {
         self.move_token = get("MOVE_TOKEN").map(str::to_string);
         if let Some(l) = get("CF_LOCATION").filter(|l| CLOUDFLARE_LOCATIONS.iter().any(|(k, _)| k == l)) { self.cloudflare_location = l.to_string() }
         self.cloudflare_image = get("CF_IMAGE").and_then(image_address);
+        // The region and one-time token the dashboard gives an AWS account's connecting (a control plane in AWS has none).
+        let connect: serde_json::Value = get("AWS_CONNECT").and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
+        (self.aws_region, self.aws_connect_token) = (connect["region"].as_str().map(str::to_string), connect["token"].as_str().map(str::to_string));
         self.aws_regions = get("AWS_REGIONS").and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
         self.aws_networks = get("AWS_NETWORKS").and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
         self.aws_runners_off = get("AWS_RUNNERS") == Some("off");
