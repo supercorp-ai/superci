@@ -128,34 +128,68 @@ fn finished(most: Duration, call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSEr
     wait_for(&got, most).unwrap_or_else(|| Err("no answer".into()))
 }
 
+/// How long a download goes on trying while nothing comes: a network away for some minutes ends no image, nor the jobs
+/// that wait for it.
+const AWAY: Duration = Duration::from_secs(600);
+
 /// Apple's restore image, downloaded to `to` (where a download stopped, it goes on).
 fn download(url: &str, to: &Path) -> Result<(), String> {
-    use std::io::{Read, Write};
     if !url.starts_with("https://") { return Err(format!("{url} is not an https address")) }
+    fetch(url, to, AWAY, Duration::from_secs(5))
+}
+
+/// `url` fetched to `to`, a part at a time, each within the body's time: a connection that went silent is let go of,
+/// with what it brought kept. Asked again every `pause` until nothing came for `away`; an answer that will not change
+/// (a 404) is not.
+fn fetch(url: &str, to: &Path, away: Duration, pause: Duration) -> Result<(), String> {
+    use std::io::{Read, Write};
+    const PART: u64 = 64 << 20;
     let part = to.with_extension("ipsw.part");
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_recv_body(None).timeout_recv_response(Some(Duration::from_secs(30))).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_recv_body(Some(Duration::from_secs(300))).timeout_recv_response(Some(Duration::from_secs(30))).build().into();
     let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
-    let whole = agent.head(url).call().map_err(|e| format!("{url}: {e}"))?.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).ok_or_else(|| format!("{url}: no size"))?;
+    // (When something last came, and whether it was said since that nothing does.)
+    let (mut came, mut said) = (Instant::now(), false);
+    let mut again = |why: String, came: Instant| {
+        if came.elapsed() >= away { return Err(format!("{url}: {why}")) }
+        if !std::mem::replace(&mut said, true) { eprintln!("  {why}; going on."); }
+        std::thread::sleep(pause);
+        Ok(())
+    };
+    let passing = |s: ureq::http::StatusCode| s.is_server_error() || s == 429 || s == 408;
+    let whole = loop {
+        match agent.head(url).call() {
+            Ok(r) if r.status() == 200 => break r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).ok_or_else(|| format!("{url}: no size"))?,
+            Ok(r) if !passing(r.status()) => return Err(format!("{url}: {}", r.status())),
+            Ok(r) => again(r.status().to_string(), came)?,
+            Err(e) => again(e.to_string(), came)?,
+        }
+    };
     if size(to) == whole { return Ok(()) }
     let gb = whole.div_ceil(1 << 30);
-    eprintln!("Downloading macOS from Apple: {}% of {gb} GB.", size(&part) * 100 / whole);
-    let mut tries = 0;
-    while size(&part) < whole {
+    let mut percent = size(&part) * 100 / whole;
+    eprintln!("Downloading macOS from Apple: {percent}% of {gb} GB.");
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
         let from = size(&part);
-        let r = agent.get(url).header("range", &format!("bytes={from}-")).call().map_err(|e| e.to_string());
-        let mut r = match r { Ok(r) if r.status() == 206 => r, Ok(r) => return Err(format!("{url}: {}", r.status())), Err(e) if tries < 5 => { tries += 1; eprintln!("  {e}; going on."); std::thread::sleep(Duration::from_secs(5)); continue } Err(e) => return Err(format!("{url}: {e}")) };
+        if from >= whole { break }
+        let mut r = match agent.get(url).header("range", &format!("bytes={from}-{}", (from + PART).min(whole) - 1)).call() {
+            Ok(r) if r.status() == 206 => r,
+            Ok(r) if !passing(r.status()) => return Err(format!("{url}: {}", r.status())),
+            Ok(r) => { again(r.status().to_string(), came)?; continue }
+            Err(e) => { again(e.to_string(), came)?; continue }
+        };
         let mut out = std::fs::OpenOptions::new().create(true).append(true).open(&part).map_err(|e| e.to_string())?;
-        let mut body = r.body_mut().with_config().limit(whole - from + 1).reader();
-        let (mut buf, mut said) = (vec![0u8; 1 << 20], from * 100 / whole);
-        loop {
+        let mut body = r.body_mut().with_config().limit(u64::MAX).reader();
+        let mut done = from;
+        let why = loop {
             match body.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => { out.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", part.display()))?; }
-                Err(e) => { if tries >= 5 { return Err(format!("{url}: {e}")) } tries += 1; eprintln!("  {e}; going on."); break }
+                Ok(0) => break "nothing came".to_string(),
+                Ok(n) => { out.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", part.display()))?; done += n as u64; came = Instant::now(); }
+                Err(e) => break e.to_string(),
             }
-            let done = size(&part) * 100 / whole;
-            if done > said { said = done; eprintln!("Downloading macOS from Apple: {done}% of {gb} GB."); }
-        }
+            if done * 100 / whole > percent { percent = done * 100 / whole; eprintln!("Downloading macOS from Apple: {percent}% of {gb} GB."); }
+        };
+        if done == from { again(why, came)?; }
     }
     std::fs::rename(&part, to).map_err(|e| e.to_string())
 }
@@ -849,6 +883,67 @@ mod tests {
         for t in ["Sign in Later in Settings", " Sign in Later in Settings", "© Sign in Later in Settings", "D Sign in Later in Settings"] { assert!(says(t, "Sign in Later in Settings"), "{t}") }
         for t in ["Do not Sign in Later in Settings", "XSign in Later in Settings", "Sign in Later in Settings…"] { assert!(!says(t, "Sign in Later in Settings"), "{t}") }
         assert!(says("Continue", "Continue") && !says("You can Continue", "Continue") && !says("Customize Settings", "Settings"));
+    }
+
+    /// A server of one file, that does to each request in turn what `acts` says ("cut": half of what was asked, then
+    /// gone; "empty": an answer with nothing in it; "drop": no answer; a status: that), and serves the ones after them.
+    /// Its address, and what it was asked.
+    fn serving(file: Vec<u8>, acts: &'static [&'static str]) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (url, asked) = (format!("http://{}/x.ipsw", server.local_addr().unwrap()), std::sync::Arc::new(std::sync::Mutex::new(vec![])));
+        let all = asked.clone();
+        std::thread::spawn(move || for c in server.incoming() {
+            let mut c = c.unwrap();
+            let lines: Vec<String> = std::io::BufReader::new(c.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+            let head = lines[0].starts_with("HEAD");
+            let range = lines.iter().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string)).unwrap_or_default();
+            let n = { let mut all = all.lock().unwrap(); all.push(if head { "HEAD".into() } else { range.clone() }); all.len() - 1 };
+            let (from, to) = range.split_once('-').map_or((0, file.len() - 1), |(a, b)| (a.parse().unwrap(), b.parse().unwrap()));
+            let part = if head { &[][..] } else { &file[from..=to] };
+            let (status, long, given) = match acts.get(n).copied().unwrap_or("serve") {
+                "drop" => continue,
+                "serve" => (if head { "200 OK" } else { "206 Partial Content" }, to - from + 1, part),
+                "cut" => ("206 Partial Content", part.len(), &part[..part.len() / 2]),
+                "empty" => ("206 Partial Content", 0, &[][..]),
+                s => (s, 0, &[][..]),
+            };
+            let _ = write!(c, "HTTP/1.1 {status}\r\ncontent-length: {long}\r\nconnection: close\r\n\r\n").and_then(|()| c.write_all(given));
+        });
+        (url, asked)
+    }
+
+    #[test]
+    fn a_download_goes_on_where_it_stopped_when_the_network_was_away() {
+        let dir = std::env::temp_dir().join(format!("superci-host-ipsw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file: Vec<u8> = (0..100_000u32).map(|n| (n % 251) as u8).collect();
+        let (pause, long) = (Duration::from_millis(1), Duration::from_secs(60));
+        // Its size not said at first, a part cut in the middle, then nothing in it, no answer and a busy server: whole
+        // in the end, and never asked again for what it has.
+        let (url, asked) = serving(file.clone(), &["drop", "503 Busy", "serve", "cut", "empty", "drop", "429 Slow down", "serve"]);
+        let to = dir.join("a.ipsw");
+        fetch(&url, &to, long, pause).unwrap();
+        assert!(std::fs::read(&to).unwrap() == file && !dir.join("a.ipsw.part").exists());
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!((&asked[..4], &asked[4..]), (&["HEAD", "HEAD", "HEAD", "0-99999"].map(String::from)[..], &["50000-99999"; 4].map(String::from)[..]));
+        // There already: only its size is asked. One stopped before: gone on with.
+        let (url, asked) = serving(file.clone(), &[]);
+        fetch(&url, &to, long, pause).unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["HEAD"]);
+        std::fs::write(dir.join("b.ipsw.part"), &file[..99_999]).unwrap();
+        fetch(&url, &dir.join("b.ipsw"), long, pause).unwrap();
+        assert!(std::fs::read(dir.join("b.ipsw")).unwrap() == file && asked.lock().unwrap().last().unwrap() == "99999-99999");
+        // Nothing for too long, or an answer that will not change: said, and what came is kept.
+        let to = dir.join("c.ipsw");
+        assert!(fetch("http://127.0.0.1:1/x", &to, Duration::ZERO, pause).unwrap_err().starts_with("http://127.0.0.1:1/x: "));
+        let (url, _) = serving(file.clone(), &["404 Not Found", "serve", "cut", "403 Forbidden"]);
+        assert_eq!(fetch(&url, &to, long, pause).unwrap_err(), format!("{url}: 404 Not Found"));
+        assert_eq!(fetch(&url, &to, long, pause).unwrap_err(), format!("{url}: 403 Forbidden"));
+        assert!(!to.exists() && std::fs::read(dir.join("c.ipsw.part")).unwrap() == file[..50_000]);
+        assert_eq!(download("http://127.0.0.1:1/x", &to).unwrap_err(), "http://127.0.0.1:1/x is not an https address");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
