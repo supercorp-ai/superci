@@ -624,8 +624,13 @@ pub fn fit(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> std::
     let tried: Vec<(u8, std::result::Result<Size, String>)> = hosts.iter().filter(|h| h.on(now)).map(|h| (near(&h.capacity()), h.fit_job(spec, public))).collect();
     if tried.is_empty() { return Err((true, if hosts.is_empty() { "has no computers yet".into() } else { NONE_ON.into() })) }
     if tried.iter().all(|t| t.1.is_err()) && hosts.iter().any(|h| !h.on(now) && h.fit_job(spec, public).is_ok()) { return Err((true, "has no computer on that could run it".into())) }
-    let why = || tried.iter().filter(|t| t.1.is_err()).min_by_key(|t| t.0).and_then(|t| t.1.as_ref().err()).cloned().unwrap_or_default();
-    tried.iter().find_map(|t| t.1.as_ref().ok().copied()).ok_or_else(|| { let why = why(); (why.starts_with(crate::spec::NO_XCODE) || why == OLDER, format!("runs {why}")) })
+    if let Some(size) = tried.iter().find_map(|t| t.1.as_ref().ok().copied()) { return Ok(size) }
+    // (What a job waits for: an Xcode somebody may put there, or an update that comes by itself. Of any of them, one
+    // that is off too: a Mac that sleeps or starts anew meanwhile ends no job that waits for its Xcode.)
+    let waits = |why: &String| why.starts_with(crate::spec::NO_XCODE) || why == OLDER;
+    let on = tried.into_iter().filter_map(|(near, t)| Some((near, t.err()?))).collect::<Vec<_>>();
+    if let Some(why) = on.iter().map(|t| t.1.clone()).chain(hosts.iter().filter(|h| !h.on(now)).filter_map(|h| h.fit_job(spec, public).err())).find(waits) { return Err((true, format!("runs {why}"))) }
+    Err((false, format!("runs {}", on.into_iter().min_by_key(|t| t.0).map(|t| t.1).unwrap_or_default())))
 }
 
 /// Why a computer cannot take a GitLab job that runs on the machine itself, for now: it updates by itself.
@@ -1035,6 +1040,13 @@ mod tests {
         assert_eq!(fit(&[mac("c", &["macos-27", "macos-26"], &[], 5)], "superci/image=macos-26"), Err((true, "runs no image with Xcode 26 (https://superci.dev/xcode/26)".into())));
         // A Mac whose macOS is too old for the image: for good.
         assert_eq!(fit(&[mac("d", &["macos-26"], &["26.3"], 5)], "superci/image=xcode-27"), Err((false, "runs no images made on macOS 27 (image=xcode-27)".into())));
+        // One that lacks it and is off, or another beside it that will never run the job: it waits all the same.
+        let (now, never) = (10 * super::ON_MS, |last| mac("e", &[], &[], last));
+        let lacks = |last| mac("f", &["macos-26"], &["27.3"], last);
+        let waits = Err((true, "runs no image with Xcode 26.3, only 27.3 (https://superci.dev/xcode/26.3)".to_string()));
+        let at = |hosts: &[super::Host]| super::fit(hosts, &spec("superci/image=xcode-26.3", false), now, None).map(|_| ());
+        assert_eq!((at(&[never(now), lacks(now)]), at(&[never(now), lacks(5)]), at(&[lacks(5)])), (waits.clone(), waits, Err((true, super::NONE_ON.into()))));
+        assert!(!at(&[never(now), never(5)]).unwrap_err().0);
         // A GitLab job on the machine itself: not to a computer that knows only GitLab's jobs in Docker, till it is newer.
         let mut hosts = hosts.to_vec();
         let gitlab = crate::spec::Spec { gitlab: true, ..spec("superci/image=xcode-27", false) };

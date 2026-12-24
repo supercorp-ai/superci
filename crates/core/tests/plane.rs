@@ -2847,6 +2847,15 @@ fn what_a_missing_xcode_holds_up_is_kept_said_and_run_again_when_asked() {
     let wanted = ask("GET", "/images", "dashboard-session-key-1", serde_json::json!({})).1["wanted"].clone();
     assert_eq!((wanted[0]["version"].as_str(), wanted[0]["waiting"][0]["repo"].as_str(), wanted[0]["lack"].as_array().map(Vec::len), wanted[0]["have"].as_array().map(Vec::len), wanted[0]["page"].as_str()),
         (Some("26.3"), Some("acme/app"), Some(2), Some(0), Some("https://superci.dev/xcode/26.3")), "{wanted}");
+    // Both asleep a while, and one on that makes no images: it waits on for its Xcode, and none is ended for want of a Mac.
+    let before = store.0.borrow().clone();
+    let host = |id: &str, from: &str, change: &dyn Fn(&mut serde_json::Value)| { let mut h: serde_json::Value = serde_json::from_str(&before[from]).unwrap(); change(&mut h); store.0.borrow_mut().insert(format!("host:{id}"), h.to_string()); };
+    for id in ["h1", "h2"] { host(id, &format!("host:{id}"), &|h| h["last_ms"] = 1_789_000_000_000u64.into()) }
+    host("h3", "host:h1", &|h| { (h["id"], h["machine"]["name"]) = ("h3".into(), "old".into()); for k in ["own_images", "xcodes"] { h["room"].as_object_mut().unwrap().remove(k); } });
+    block_on(plane.alarm()).unwrap();
+    let j = job(&store, 31);
+    assert_eq!((j["state"].as_str(), j["no_xcode"].as_str(), macs().len()), (Some("waiting"), Some("26.3"), 0), "{j}");
+    *store.0.borrow_mut() = before.clone();
 
     // Named by an image's own file, which only the Mac that makes it reads: that Mac says so, with how far it was.
     let hello = |id: &str, more: serde_json::Value| {
