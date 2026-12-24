@@ -487,6 +487,9 @@ pub struct Job {
     /// The job its machine is for now, when its own job went to another job's runner: that other job, still queued
     /// with its runner taken. If this machine never comes up, a new one is started while that job still waits.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub for_job: Option<u64>,
+    /// When its job was cancelled at GitHub before any runner took it, its machine kept a moment for the next one
+    /// (see `IDLE_KEPT_MS`).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub idle_since: Option<u64>,
     /// Its own job began on a runner (its own or another job's), or ended: GitHub no longer has it queued.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub began: bool,
     /// Why it failed, while a failing runner (see `fail_fast`) is still to be started for it.
@@ -1934,6 +1937,12 @@ fn workflow_of(j: &Job) -> &str { j.workflow_name.as_deref().unwrap_or(&j.workfl
 
 /// How many of these jobs a place has at once: with a machine there, or about to be.
 fn at_place<'a>(jobs: impl Iterator<Item = &'a Job>, place: &str) -> u32 { jobs.filter(|j| place_of(j) == place && active(j)).count() as u32 }
+
+/// How long the machine of a job cancelled before any runner took it is kept for the next job. A newer push cancels a
+/// run and queues its own within a second or two, just as the runner would be taken back: GitHub had then given the new
+/// job to that runner, let it be deleted all the same, and gave the job out again only a minute later (about one time in
+/// ten, whichever the provider). Left there, the runner takes the job at once; with none, it is taken back after this.
+const IDLE_KEPT_MS: u64 = 20_000;
 
 fn active(j: &Job) -> bool { ["launching", "launched", "running"].contains(&j.state.as_str()) }
 
@@ -6305,16 +6314,12 @@ impl<'a> ControlPlane<'a> {
             if let Some(c) = crate::spec::aws_type_cpus(&machine_type) { job.cpu = Some(c) }
             job.machine_type = Some(machine_type);
             // Its job ended at its code host while the machine was being asked for (cancelled before any runner took
-            // it): the machine it has just been given is ended at once, not left for a sweep to find idle.
+            // it): the machine it has just been given is kept a moment for the next job, or ended at once.
             if self.store.get(&gone_key(job)).await.ok().flatten().is_some() {
                 let _ = self.store.delete(&gone_key(job)).await;
-                // (Its runner taken back first, as everywhere: GitHub gave its next job to one whose machine was being
-                // ended, and that job waited a minute for GitHub to give it out again. Refused, the runner has been
-                // given a job already, and its machine is left to that one, as in `completed`.)
-                if self.let_go(job).await == Ok(false) {
-                    (job.state, job.began) = ("orphan".into(), true);
-                    self.keep_own(&key, job).await?;
-                    return self.timer.wake_in(60_000).await
+                if self.keep_idle(job).await? {
+                    job.began = true;
+                    return self.keep_own(&key, job).await
                 }
                 self.stop_machine(plane_url, job).await;
                 self.withdraw_runner(job).await;
@@ -6657,6 +6662,7 @@ impl<'a> ControlPlane<'a> {
                     // The sweep may already have recorded this handoff. The runner has since
                     // cleared its own for_job, so a delayed webhook must preserve the first target.
                     if coming { other.for_job.get_or_insert(j.for_job.unwrap_or(j.job_id)); }
+                    if coming && j.idle_since.is_some() { self.timer.wake_in(IDLE_KEPT_MS).await? }
                     // (Noted once: which runner's machine ran it comes with its beginning, never before.)
                     if coming || other.ran_by.is_none() {
                         other.began = true;
@@ -6683,6 +6689,15 @@ impl<'a> ControlPlane<'a> {
             self.keep(&format!("job:{job_id}"), &own).await?;
         }
         Ok(())
+    }
+
+    /// The machine of a GitHub job cancelled before any runner took it, kept a moment for the next one (see
+    /// `IDLE_KEPT_MS`), then ended by the sweep. Whether it is: a run from a computer's, and GitLab's, take no other job.
+    async fn keep_idle(&self, j: &mut Job) -> Result<bool> {
+        if !j.provider.is_empty() || j.runner_id.is_none() { return Ok(false) }
+        (j.state, j.idle_since) = ("orphan".into(), Some(self.clock.now_ms()));
+        self.timer.wake_in(IDLE_KEPT_MS).await?;
+        Ok(true)
     }
 
     /// A machine nobody waits for any more (its job was cancelled before any runner took it), ended at once: its
@@ -7823,12 +7838,13 @@ impl<'a> ControlPlane<'a> {
             if own.state == "launching" && runner.is_none() { let _ = self.store.put(&gone_key(&own), self.clock.now_ms().to_string()).await; }
             if own.state == "launched" && !own.seen_in_progress {
                 // It ran on another job's runner: that job, still queued, is what its own machine is for now. It
-                // ran nowhere (cancelled before a runner took it): its machine is ended now if its runner can be
-                // taken back from GitHub (which refuses while a runner is running a job), else by the sweep.
+                // ran nowhere (cancelled before a runner took it): its machine is kept a moment for the next job, then
+                // ended by the sweep once its runner is taken back from GitHub (which refuses while it runs a job).
                 // (The same event delivered again finds the runner's name forgotten: what was noted stays.)
                 match on_anothers {
                     Some(waiting) => { own.over = true; own.for_job.get_or_insert(waiting); }
                     None if own.over => {}
+                    None if !ran_here && self.keep_idle(&mut own).await? => {}
                     // (Its end names a runner of this control plane's it ran on, one no longer known: it ran, done.)
                     None if self.take_back(plane_url, &mut own).await => if ran_here { own.state = "done".into() },
                     None => own.state = "orphan".into(),
@@ -8049,6 +8065,11 @@ impl<'a> ControlPlane<'a> {
                 let age = now.saturating_sub(j.launched_ms.unwrap_or(j.at_ms));
                 let (wait, up_by) = if self.config.records.provider_of(&j.cloud) == "aws" { (8 * 60_000, 90_000) } else { (3 * 60_000, 60_000) };
                 let late = before(wait, age);
+                // (Its own job took the machine kept of a cancelled one, see `IDLE_KEPT_MS`: this one is for nobody, and
+                // is asked about as soon as that long has gone by.)
+                let spare = match j.for_job { Some(t) => get_json::<Job>(self.store, &format!("job:{t}")).await?.is_some_and(|t| t.idle_since.is_some()), None => false };
+                let up_by = if spare { IDLE_KEPT_MS } else { up_by };
+                if spare && age <= up_by { self.timer.wake_in(up_by + 1_000 - age).await? }
                 // Once it has had time to come up and has begun nothing, GitHub is asked at every sweep whether the
                 // job it is for still waits (one request): a machine nobody waits for is ended then, not minutes later.
                 // (At once, when its job is known to have ended before any runner took it and the start missed the note.)
@@ -8241,6 +8262,13 @@ impl<'a> ControlPlane<'a> {
             let age = now.saturating_sub(j.launched_ms.unwrap_or(j.at_ms));
             let longest = self.machine_minutes(&j.cloud, &j.queue) as u64;
             let past = before((longest + 5) * 60_000, age);
+            // (Kept a moment for the next job: not yet.)
+            let kept = j.idle_since.map_or(0, |at| (at + IDLE_KEPT_MS).saturating_sub(now));
+            if j.state == "orphan" && kept > 0 {
+                self.timer.wake_in(kept).await?;
+                active += 1;
+                continue;
+            }
             let stale = j.state == "orphan" || (!j.seen_in_progress && age > 10 * 60_000) || past;
             if !stale { active += 1; continue; }
             // (One not past its time has its runner taken back first, as above: refused, it has just been given a job.)
@@ -8258,7 +8286,8 @@ impl<'a> ControlPlane<'a> {
             if j.state != "orphan" && past && j.error.is_none() {
                 j.error = Some(format!("it ran past its longest time ({}), and its machine was ended", match (longest / 60, longest % 60) { (1, 0) => "1 hour".to_string(), (h, 0) => format!("{h} hours"), _ => format!("{longest} minutes") }));
             }
-            j.state = "swept".into();
+            // (Its job cancelled, not one whose machine began nothing.)
+            j.state = if j.state == "orphan" && j.idle_since.is_some() { "cancelled" } else { "swept" }.into();
             j.ended_ms.get_or_insert(now);
             self.settle(&plane_url, &mut j).await;
             self.keep(&key, &j).await?;
