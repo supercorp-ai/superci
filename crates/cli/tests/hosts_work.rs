@@ -463,6 +463,35 @@ fn a_job_with_an_image_of_its_repository_goes_to_a_computer_that_makes_images() 
     assert_eq!((kept["images"][0]["making"]["line"].as_u64(), kept["images"][0]["repo"].as_str()), (Some(2), Some("acme/other")));
 }
 
+/// A computer that makes images, but none just now (it was just started, or has too little disk for one): the job waits
+/// for it and says why, and is given to it once one can be made.
+#[test]
+fn a_job_with_an_image_waits_for_a_computer_that_can_make_none_just_now() {
+    let makes = |wait: Value| { let mut r = room(2); (r["own_images"], r["images_wait"]) = (json!(["ubuntu-26.04"]), wait); r };
+    let served = with_order(&["computers"]);
+    let (key, _) = joined(&served, "x64");
+    let said = |served: &Served, key: &str, room: Value| { let (status, v) = ask(served, "/hosts/hello", Some(key), json!({ "room": room, "running": [], "making": if room["images_wait"]["ubuntu-26.04"] == 0 { json!({ "image": "Pulling" }) } else { json!({}) } })); assert_eq!(status, 200, "{v}"); v };
+    for (wait, why) in [(json!({ "ubuntu-26.04": 0 }), "the image its jobs start from is being made"), (json!({ "ubuntu-26.04": 12 }), "an image needs 12 GB more, on its disk or in what jobs may use of it")] {
+        said(&served, &key, makes(wait.clone()));
+        let id = queued(&served, "superci/image=ios");
+        let j = job(&served, id);
+        assert!(j["state"] == "waiting" && j["computer_note"].as_str().unwrap().ends_with(why), "{j}");
+        // (A job on the image as it is has nothing to wait for.)
+        let plain = queued(&served, "superci");
+        assert!(job(&served, plain)["runner"].is_string(), "{}", job(&served, plain));
+        assert_eq!(said(&served, &key, makes(wait))["work"].as_array().unwrap().len(), 1);
+        said(&served, &key, makes(json!({})));
+        served.upkeep();
+        let work = said(&served, &key, makes(json!({})))["work"].clone();
+        assert!(work[0]["work"]["image"] == "ios" && work[0]["name"] == job(&served, id)["runner"], "{work}");
+    }
+    // Offered, and then none can be made any more: not taken, till one can be.
+    let id = queued(&served, "superci/image=ios");
+    assert!(job(&served, id)["runner"].is_string());
+    assert_eq!(said(&served, &key, makes(json!({ "ubuntu-26.04": 3 })))["work"], json!([]));
+    assert_eq!(said(&served, &key, makes(json!({})))["work"][0]["work"]["image"], "ios");
+}
+
 #[test]
 fn a_computer_says_its_room_or_is_refused() {
     let served = with_order(&["computers"]);

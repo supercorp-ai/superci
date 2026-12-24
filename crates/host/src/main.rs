@@ -315,16 +315,21 @@ impl Give {
         }
         if !notes.is_empty() { room["notes"] = notes.into() }
         if !vms.ready() { room["linux_jobs"] = 0.into() }
-        // (Images of one's own, on its jobs' image, while there is room for one.)
-        let mut on: Vec<String> = vms.on.filter(|_| images::able(false) && vms.ready() && vms.image_gb(u64::from(self.job_disk_gb), left) >= IMAGE_LEAST_GB).map(String::from).into_iter().collect();
-        // (A Mac's on its macOS, with the Xcodes it has; an older macOS where there is room to make that too.)
-        if let Some(newest) = vms.mac_image().filter(|_| macos && images::able(true)) {
-            let gb = vms.image_gb(MACOS_DISK_GB, left);
-            let macs: Vec<String> = images::macs(&newest).into_iter().filter(|(_, at)| gb >= IMAGE_LEAST_GB + images::before(at)).map(|m| m.0).collect();
-            if !macs.is_empty() { room["xcodes"] = xcodes::versions(vms.folder()).into() }
-            on.extend(macs);
+        // (Images of one's own: on its jobs' image, and on a Mac's macOS with the Xcodes it has. Each with the room there must
+        // be for one, or none said while what it is made on is itself being made.)
+        let mut on: Vec<(String, Option<u64>)> = vms.on.filter(|_| images::able(false)).map(|o| (o.to_string(), vms.ready().then_some(IMAGE_LEAST_GB))).into_iter().collect();
+        if self.macos_jobs > 0 && image != Some(false) && images::able(true) {
+            // (An older macOS: with the room to make that too.)
+            on.extend(match vms.mac_image() {
+                Some(newest) => images::macs(&newest).into_iter().map(|(n, at)| (n, Some(IMAGE_LEAST_GB + images::before(&at)))).collect::<Vec<_>>(),
+                None => superci_core::job_image::BASES.iter().filter(|b| b.starts_with("macos")).map(|b| (b.to_string(), None)).collect(),
+            });
+            room["xcodes"] = xcodes::versions(vms.folder()).into();
         }
-        if !on.is_empty() { room["own_images"] = on.into() }
+        let room_for = |n: &str| vms.image_gb(if n.starts_with("macos") { MACOS_DISK_GB } else { u64::from(self.job_disk_gb) }, left);
+        let wait: serde_json::Map<String, Value> = on.iter().filter_map(|(n, least)| Some((n.clone(), least.map_or(Some(0), |l| l.checked_sub(room_for(n)).filter(|gb| *gb > 0))?.into()))).collect();
+        if !wait.is_empty() { room["images_wait"] = wait.into() }
+        if !on.is_empty() { room["own_images"] = on.into_iter().map(|o| o.0).collect::<Vec<_>>().into() }
         if images::able(false) && (!macos || images::able(true)) { room["on_machine"] = true.into() }
         // (x64 Linux jobs once their disk is made, by Rosetta.)
         if self.x64_jobs && vms.x64_ready() { room["x64"] = true.into() }
@@ -1202,6 +1207,8 @@ fn serve(args: &Args) -> Result<()> {
                 notes.insert(0, "Paused on this computer: no further jobs.".into());
                 room["notes"] = notes.into();
             }
+            // (Four at most are taken.)
+            if let Some(n) = room["notes"].as_array_mut() { n.truncate(4) }
             room
         };
         // (How images of one's own are made here: what `images build` goes by.)
