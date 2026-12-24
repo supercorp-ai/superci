@@ -226,9 +226,10 @@ REPLACED = 90
 REMEMBERED, REMEMBERED_KIND = 64_000_000, 16_000_000
 # The kinds a job's start and a status list, read ahead as the container starts.
 READ_AHEAD = ("_", "live", "spot", "route-live", "vendor-used", "vendor-usd", "vendor-live")
-# Then what the lists of jobs and runs read: their indexes (Modal takes some ten seconds to list a few thousand
-# records) and the newest jobs, this many, a few at a time.
-READ_NEXT, NEWEST_JOBS, NEWEST_SIDE_BY_SIDE = ("recent", "runjob"), 200, 8
+# Then what the lists of jobs and runs read: their indexes and the newest jobs, this many, a few at a time. Modal takes
+# some ten seconds to list a few thousand records, and its client all of the CPU meanwhile: only once nothing was asked
+# for `QUIET` seconds.
+READ_NEXT, NEWEST_JOBS, NEWEST_SIDE_BY_SIDE, QUIET = ("recent", "runjob"), 200, 8, 3
 # The most a container that is done hands to the next one of what it remembers, in characters (see `Plane.leave`).
 HANDED = 8_000_000
 
@@ -258,6 +259,8 @@ class Plane:
         self.memory, self.size = {}, 0
         self.id, self.born, self.alone, self.arriving = secrets.token_hex(8), time.time(), False, None
         self.waking, self.wakes_at, self.one_sweep = None, 0.0, asyncio.Lock()
+        # How many messages it is answering, and when it last did (see `READ_NEXT`).
+        self.answering, self.answered = 0, time.time()
         # Whether anything was written yet (one marked only after that does not take what another remembered).
         self.wrote = False
 
@@ -331,14 +334,16 @@ class Plane:
         await self.ready()
         if await self.remembers():
             await asyncio.gather(*(self.whole(kind, modal_kind) for kind, modal_kind in ((k, kind_of("" if k == "_" else f"{k}:")) for k in READ_AHEAD)), return_exceptions=True)
+            while self.answering or time.time() - self.answered < QUIET:
+                await asyncio.sleep(QUIET / 10)
             await asyncio.gather(*(self.whole(k, kind_of(f"{k}:")) for k in READ_NEXT), return_exceptions=True)
             few = asyncio.Semaphore(NEWEST_SIDE_BY_SIDE)
 
             async def job(id):
                 async with few:
                     await self.get(f"job:{id}")
-            newest = sorted(key for key, v in self.kind("recent").records.items() if v is not None)[-NEWEST_JOBS:]
-            await asyncio.gather(*(job(key.split(":", 2)[2]) for key in newest if key.count(":") >= 2), return_exceptions=True)
+            newest = sorted(key for key, v in self.kind("recent").records.items() if v is not None and key.count(":") >= 2)[-NEWEST_JOBS:]
+            await asyncio.gather(*(job(key.split(":", 2)[2]) for key in newest), return_exceptions=True)
 
     async def leave(self):
         """Says this container is done: every message answered, nothing more written. Not said (one still answering,
@@ -636,6 +641,13 @@ class Plane:
         return {"error": f"unknown question {op}"}
 
     async def run(self, message):
+        self.answering += 1
+        try:
+            return await self.run_one(message)
+        finally:
+            self.answering, self.answered = self.answering - 1, time.time()
+
+    async def run_one(self, message):
         async with self.slots:
             p = self.process()
             try:

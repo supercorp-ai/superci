@@ -139,6 +139,7 @@ ns["REMEMBERED"] = 64_000_000
 # Read ahead as it starts: what a job's start lists is there before one comes.
 plane = container("done")
 put("live:1", "")
+clock.now += ns["QUIET"]
 run(plane.read_ahead())
 of("live:").calls.clear()
 assert listed("live:") == [["live:1", ""]] and not of("live:").calls
@@ -150,7 +151,24 @@ for i in range(3):
 put("recent:odd", "")
 put("runjob:5:1:21", "")
 plane = container("done")
-run(plane.read_ahead())
+quiet, ns["QUIET"] = ns["QUIET"], 0.05
+
+
+async def asked_meanwhile():
+    """Read ahead beside a message being answered: the lists' only once it is, and nothing was asked for a while."""
+    plane.answering = 1
+    ahead = asyncio.ensure_future(plane.read_ahead())
+    await asyncio.sleep(0.03)
+    of("recent:").calls.clear()
+    await asyncio.sleep(0.05)
+    assert plane.kind("live").whole and not of("recent:").calls and not ahead.done()
+    plane.answering, plane.answered = 0, clock.now
+    await asyncio.sleep(0.03)
+    assert not of("recent:").calls and not ahead.done()
+    clock.now += 1
+    await ahead
+run(asked_meanwhile())
+ns["QUIET"] = quiet
 for kind in ("recent:", "runjob:", "job:"):
     of(kind).calls.clear()
 assert len(listed("recent:")) == 4 and listed("runjob:5:") == [["runjob:5:1:21", ""]] and [get("job:21"), get("job:22")] == ["job 1", "job 2"]
