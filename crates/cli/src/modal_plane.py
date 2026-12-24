@@ -568,11 +568,7 @@ class Plane:
     async def exchange(self, p, message):
         auth = message.get("headers", {}).get("authorization", "")
         fresh = message.get("url", "").split("?")[0].split("/", 3)[-1].startswith(("move/", "aws/callback"))
-        began = time.time(); ops = {}
         message["secrets"], _ = await asyncio.gather(self.secrets(auth[7:] if auth.startswith("Bearer ") else "", fresh), self.ready())
-
-        ops["settings"] = [1, time.time() - began]
-        last = [time.time()]; ops["rust+http"] = [0, 0.0]
 
         def write(obj):
             p.stdin.write((json.dumps(obj) + "\n").encode())
@@ -584,23 +580,15 @@ class Plane:
             if not line:
                 raise RuntimeError("the control plane stopped")
             m = json.loads(line)
-            o = ops["rust+http"]; o[0] += 1; o[1] += time.time() - last[0]
             if m.get("type") != "ask":
-                path = message["kind"] + " " + message.get("url", "").split("?")[0].split("/", 3)[-1] + " " + ",".join(str(w)[:60] for w in message.get("what", []))
-                said = f"{int(began*1000)} up{time.time()-self.born:.0f} {'alone' if self.alone else 'not-alone'} {path} {time.time()-began:.2f}s " + " ".join(f"{k}x{n}={t:.2f}" for k, (n, t) in sorted(ops.items(), key=lambda kv: -kv[1][1])[:9])
-                TIMED.append(said.encode("ascii", "replace").decode()); del TIMED[:-25]
                 return m
-            t0 = time.time()
             try:
                 a = await self.answer(m)
             except Exception as e:  # what Modal said goes back to the control plane as its error
                 a = {"error": f"{type(e).__name__}: {e}"}
-            k = m["op"] + (":" + (m.get("key") or m.get("prefix")).split(":")[0] if m.get("key") or m.get("prefix") else "")
-            o = ops.setdefault(k, [0, 0.0]); o[0] += 1; o[1] += time.time() - t0
-            await asyncio.to_thread(write, a); last[0] = time.time()
+            await asyncio.to_thread(write, a)
 
 
-TIMED = []
 plane = Plane()
 told = set()
 
@@ -692,8 +680,6 @@ def web():
                              "body": base64.b64encode(body).decode()})
         await tell()
         headers = {k: v for k, v in m.get("headers", {}).items() if k.lower() not in ("content-length", "transfer-encoding")}
-        if request.url.path == "/keys":
-            headers["x-timed"] = " | ".join(TIMED)[-7000:]
         # An answer that says to wait (a runner asking for a message when there is none) waits here, the program let
         # go: the requests behind it are answered meanwhile.
         hold = next((v for k, v in headers.items() if k.lower() == "x-superci-hold"), None)
