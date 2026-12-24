@@ -100,6 +100,14 @@ pub trait Store {
     async fn list(&self, prefix: &str) -> Result<Vec<(String, String)>>;
     /// The same, kept until `until_ms` (ms since the epoch) and then removed.
     async fn put_until(&self, key: &str, value: String, until_ms: u64) -> Result<()> { let _ = until_ms; self.put(key, value).await }
+    /// Several records written, each with its end (none: kept), in turn, or side by side where the store makes each
+    /// write a call of its own (see Modal's). One not written: an error, whichever of the others were.
+    async fn put_many(&self, records: Vec<(String, String, Option<u64>)>) -> Result<()> {
+        for (key, value, until) in records {
+            match until { Some(until) => self.put_until(&key, value, until).await?, None => self.put(&key, value).await? }
+        }
+        Ok(())
+    }
     /// `swap`, with an end (none: kept).
     async fn swap_until(&self, key: &str, was: Option<&str>, value: String, until_ms: Option<u64>) -> Result<bool> { let _ = until_ms; self.swap(key, was, value).await }
     /// The last `n` records under `prefix`, by key, the last last (keys that sort by time: the newest).
@@ -145,6 +153,7 @@ impl<T: Store + ?Sized> Store for &T {
     async fn delete(&self, key: &str) -> Result<()> { (**self).delete(key).await }
     async fn list(&self, prefix: &str) -> Result<Vec<(String, String)>> { (**self).list(prefix).await }
     async fn put_until(&self, key: &str, value: String, until_ms: u64) -> Result<()> { (**self).put_until(key, value, until_ms).await }
+    async fn put_many(&self, records: Vec<(String, String, Option<u64>)>) -> Result<()> { (**self).put_many(records).await }
     async fn swap_until(&self, key: &str, was: Option<&str>, value: String, until_ms: Option<u64>) -> Result<bool> { (**self).swap_until(key, was, value, until_ms).await }
     async fn list_last(&self, prefix: &str, n: usize) -> Result<Vec<(String, String)>> { (**self).list_last(prefix, n).await }
     async fn get_many(&self, keys: &[String]) -> Result<Vec<Option<String>>> { (**self).get_many(keys).await }
