@@ -269,7 +269,9 @@ fn what_no_image_can_be_made_of_is_said_before_anything_is_made() {
     let own = no(&["build", "./.github/images/ubuntu-26.04"]);
     assert!(own.contains("An image's name is 2 to 32 lowercase letters"), "{own}");
     assert!(no(&["build", "ubuntu-26.04"]).contains("ubuntu-26.04 is no image of one's own"));
-    assert!(no(&["here", "api"]).contains("images here NAME: only as a step of a job"));
+    // (Outside a job, though this test runs in one.)
+    let (_, here) = said(w.images(&["here", "api"]).env_clear().spawn().unwrap());
+    assert!(here.contains("images here NAME: only as a step of a job"), "{here}");
     let (_, list) = said(Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["images", "list"]).env_remove("HOME").env_remove("SUPERCI_HOME").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap());
     assert!(list.contains("--folder"), "{list}");
     assert!(w.list().is_empty());
