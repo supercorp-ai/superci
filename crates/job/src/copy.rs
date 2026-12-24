@@ -6,6 +6,22 @@ use superci_core::git::{Entry, Kind};
 
 use crate::machine::User;
 
+/// Takes a file away, or a folder with all in it: but nothing where something is mounted, at it or anywhere in it. What
+/// is there is another folder's (a line may have put the machine's own `/dev` there), and would be gone from that one.
+pub fn gone(at: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    if let Some(m) = mounted(at, &std::fs::read_to_string("/proc/self/mountinfo")?) { return Err(std::io::Error::other(format!("{} is mounted there", m.display()))) }
+    if at.symlink_metadata()?.is_dir() { std::fs::remove_dir_all(at) } else { std::fs::remove_file(at) }
+}
+
+/// What is mounted at a folder or in it, by what the system says of all its mounts (each at the fifth word of a line).
+#[cfg(any(target_os = "linux", test))]
+fn mounted(at: &Path, all: &str) -> Option<PathBuf> {
+    // (A space, a tab, a new line and a backslash in a name are written as numbers there.)
+    let named = |m: &str| [("\\040", " "), ("\\011", "\t"), ("\\012", "\n"), ("\\134", "\\")].iter().fold(m.to_string(), |m, (n, c)| m.replace(n, c));
+    all.lines().filter_map(|l| l.split(' ').nth(4)).map(|m| PathBuf::from(named(m))).find(|m| m.starts_with(at))
+}
+
 /// Whether a name fits a pattern: `*` for any letters, `?` for one.
 fn fits(pattern: &str, name: &str) -> bool {
     let (p, n): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
@@ -71,6 +87,26 @@ mod tests {
     use super::*;
 
     fn entry(path: &str) -> Entry { Entry { path: path.into(), kind: Kind::File, id: String::new() } }
+
+    #[test]
+    fn a_folder_with_something_mounted_in_it_is_left_as_it_is() {
+        let all = "22 1 0:21 / /proc rw - proc proc rw\n31 1 259:1 / / rw,relatime - ext4 /dev/root rw\n90 31 259:1 / /var/lib/it/base rw - ext4 /dev/root rw\n91 31 0:5 / /tmp/a\\040b/dev rw - devtmpfs udev rw\n";
+        let at = |p: &str| mounted(Path::new(p), all).map(|m| m.display().to_string());
+        assert_eq!((at("/var/lib/it"), at("/var/lib/it/base"), at("/tmp/a b")), (Some("/var/lib/it/base".into()), Some("/var/lib/it/base".into()), Some("/tmp/a b/dev".into())));
+        assert_eq!((at("/var/lib/i"), at("/var/lib/it/base/x"), at("/tmp/a")), (None, None, None));
+        // Nothing mounted: a file goes, a link and not what it leads to, a folder with all in it.
+        let d = std::env::temp_dir().canonicalize().unwrap().join(format!("superci-gone-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("a/b")).unwrap();
+        for f in ["a/b/c", "f"] { std::fs::write(d.join(f), "x").unwrap() }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(d.join("a"), d.join("l")).unwrap();
+        #[cfg(unix)]
+        gone(&d.join("l")).unwrap();
+        gone(&d.join("f")).unwrap();
+        assert!(d.join("a/b/c").exists() && !d.join("f").exists() && d.join("l").symlink_metadata().is_err());
+        gone(&d).unwrap();
+        assert!(!d.exists() && gone(&d).is_err());
+    }
 
     #[test]
     fn names_as_docker_reads_them() {

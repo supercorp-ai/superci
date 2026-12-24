@@ -103,9 +103,7 @@ fn shell(_: &str, _: &User, term: &str, size: (u16, u16)) -> Result<(), String> 
 /// Empties the folder for temporary files: what a line left there is no part of the image (a job's machine starts with
 /// none, wherever it runs).
 fn tidied() {
-    for e in std::fs::read_dir("/tmp").into_iter().flatten().flatten() {
-        let _ = if e.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
-    }
+    for e in std::fs::read_dir("/tmp").into_iter().flatten().flatten() { let _ = crate::copy::gone(&e.path()); }
 }
 
 /// The line GitHub's own listener says a job's start and end with: what a computer's app and its steps' lines go by.

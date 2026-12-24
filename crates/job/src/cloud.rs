@@ -172,7 +172,7 @@ pub(crate) fn lines(taken: &Taken, keep: &Keep, order: &Order, folders: &[Folder
 fn tidied() {
     if cfg!(windows) { return }
     for e in std::fs::read_dir("/tmp").into_iter().flatten().flatten().filter(|e| { let n = e.file_name(); let n = n.to_string_lossy(); !n.starts_with("systemd-private-") && !n.starts_with("snap") && !n.starts_with('.') && !n.starts_with("superci") }) {
-        let _ = if e.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
+        let _ = crate::copy::gone(&e.path());
     }
 }
 

@@ -90,7 +90,7 @@ fn goes(order: &Order, runner: &Path, leaving: fn() -> bool, report: &Report) ->
         if said["ok"] != true { report.say(&format!("Whether {} is kept is not known ({}): it is made here.", order.image, said["why"].as_str().unwrap_or_default())) }
         let folders = match take::folders(&recipe, &base, cloud::arch(), &cloud::files(), have) { Ok(f) => f, Err(stop) => return ends(stop) };
         if !cloud::lines(&taken, &keep, order, &folders, have, report) { return Ok(()) }
-        let _ = std::fs::remove_dir_all(cloud::DISK);
+        let _ = crate::copy::gone(Path::new(cloud::DISK));
         if let Some(key) = said["key"].as_str() { kept(link, key, &order.image, &taken, &keep, report) }
     }
     if keep.cancelled_within(Duration::ZERO).is_some() { report.say(&take::cancelled(&taken, &keep, &order.image)); return Ok(()) }

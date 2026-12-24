@@ -126,6 +126,13 @@ impl World {
         c
     }
 
+    /// No machine any more, and nothing of one: what is started next is started in a container.
+    fn no_machine(&self) {
+        for at in [ANEW, DISK] { let _ = Command::new("umount").args(["-R", "-l", at]).stderr(Stdio::null()).status(); }
+        let _ = std::fs::remove_dir_all("/run/systemd");
+        assert!(Command::new("mount").args(["-t", "tmpfs", "tmpfs", DISK]).status().unwrap().success());
+    }
+
     /// This machine as a cloud's that was just started: nothing of another job on it, and systemd, stood in for.
     fn machine(&self) {
         for at in [ANEW, DISK] { let _ = Command::new("umount").args(["-R", "-l", at]).stderr(Stdio::null()).status(); }
@@ -357,11 +364,16 @@ fn api() -> [(&'static str, &'static str); 3] { [(".github/images/api/Dockerfile
 fn an_image_is_made_and_kept_and_the_next_container_that_has_it_does_the_job_at_once() {
     alone("an_image_is_made_and_kept_and_the_next_container_that_has_it_does_the_job_at_once", || {
         let w = World::new(&api());
+        // (What a line mounted in the folder for temporary files is not cleared with it: it is another folder's.)
+        for d in ["/srv/another", "/tmp/mounted/in"] { std::fs::create_dir_all(d).unwrap() }
+        std::fs::write("/srv/another/file", "whole").unwrap();
+        assert!(Command::new("mount").args(["--bind", "/srv/another", "/tmp/mounted/in"]).status().unwrap().success());
         let said = w.container(&w.order("api"));
         let at = |f: &str| std::fs::read_to_string(Path::new("/srv").join(f)).unwrap_or_else(|e| panic!("{f}: {e}\n{said}"));
         assert_eq!((at("api/said.txt"), at("api/who.txt"), at("api/where.txt")), ("made by /usr/local/tool\n".into(), "runner\n".into(), "/usr/local/tool\n/srv/api\n".into()));
         assert_eq!((at("tools/tool.sh"), at("tools/a.txt")), ("echo tool".into(), "a note".into()));
         assert!(!Path::new("/tmp/leftover").exists());
+        assert_eq!(at("another/file"), "whole");
         // Its worker was given the job, what the image sets, and what "Set up job" says of it.
         assert_eq!((w.read("kind.txt").trim(), w.read("who.txt").trim()), ("1", "runner"), "{said}");
         assert_eq!(serde_json::from_str::<Value>(&w.read("job.json")).unwrap()["jobId"], "job-1");
@@ -886,7 +898,7 @@ fn a_gitlab_jobs_steps_are_done_by_gitlabs_own_runner() {
         assert!(said.contains("api 2/2") && said.contains("Job test completed with result: Failed") && w.read("env.txt").contains("TOOL=yes\n"), "{said}");
 
         // In a container, with the control plane's cache: its program is started, and GitLab's runner told of it.
-        let _ = std::fs::remove_dir_all("/run/systemd");
+        w.no_machine();
         state("success");
         let with_cache = || { let mut order = w.of_gitlab("api", json!({})); order["jit"] = json!(superci_core::gitlab_job::with_cache(order["jit"].as_str().unwrap(), &format!("{at}/bucket/cache"))); order };
         // (One that does not come up: the job is done all the same.)
