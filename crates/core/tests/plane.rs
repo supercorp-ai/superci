@@ -7160,6 +7160,34 @@ fn a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends
     }
 }
 
+#[test]
+fn a_job_whose_runners_name_was_forgotten_as_it_ran_ends_when_github_says_so() {
+    // Job 1 runs, and the note of which record holds its runner's machine is gone (before 0.28.1 a sweep could take it
+    // with an ended job's). Its end told, its record ends with it, its machine too. The word of it lost, or told before
+    // now and its record left running all the same: GitHub is asked five minutes on, and it ends then.
+    for (world, told, before) in [("told", true, false), ("never told", false, false), ("told before", false, true)] {
+        let runner = format!("superci-{PLANE_ID}-1");
+        let clouds = With(FakeClouds::default(), |r: &Request, _: &str| (r.url == "https://api.github.com/repos/acme/app/actions/jobs/1").then(||
+            Response::new(200, "application/json", serde_json::json!({ "id": 1, "run_id": 3, "labels": ["superci"], "status": "completed", "conclusion": "failure", "runner_name": runner }).to_string())));
+        let (store, wakes, own, cache) = (Mem::default(), Wakes::default(), OwnContainers::default(), Cache::default());
+        let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        config.containers = true;
+        config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: None, monthly_usd: None, free: None }];
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+        block_on(plane.handle(job_event("queued", 1, "acme/app", None)));
+        block_on(plane.handle(job_event("in_progress", 1, "acme/app", Some(&runner))));
+        assert!(store.0.borrow_mut().remove(&format!("runner:{runner}")).is_some(), "{world}");
+        if before { let mut one = job(&store, 1); one["conclusion"] = "failure".into(); store.0.borrow_mut().insert("job:1".into(), one.to_string()); }
+        if told { block_on(plane.handle(concluded(1, &runner, "failure"))); }
+        let ended = || (job(&store, 1)["state"] == "done" && job(&store, 1)["conclusion"] == "failure" && job(&store, 1)["ended_ms"].is_u64(), own.0.borrow().iter().any(|l| *l == format!("stop {runner}")));
+        assert_eq!(ended(), (told, told), "{world}, at once: {}", job(&store, 1));
+        for _ in 0..6 { clock.0.set(clock.0.get() + 60_000); block_on(plane.alarm()).unwrap(); }
+        assert_eq!(ended(), (true, true), "{world}, minutes on: {}", job(&store, 1));
+    }
+}
+
 /// GitHub and the machines of its runners, for jobs of one label: a runner whose machine is up takes one queued job,
 /// is busy until that job ends, and is gone then, its machine off by itself; or once it is taken back, which GitHub
 /// refuses while it is busy. A machine ended under its runner's job is noted.
@@ -7730,6 +7758,8 @@ fn reassignment_holds_in_every_order_of_githubs_events() {
         ("one ends elsewhere while its own machine runs a third for minutes", vec![Q(7), Q(8), Q(9), S(9, 7)], vec![S(7, 8), C(7, Some(8), "success"), Late(3), S(8, 9), C(8, Some(9), "success"), C(9, Some(7), "success")], vec![(7, "passed"), (8, "passed"), (9, "passed")]),
         ("one ends elsewhere, a third begun on its own machine any time", vec![Q(7), Q(8), Q(9)], vec![S(9, 7), S(7, 8), C(7, Some(8), "success"), Late(3), C(9, Some(7), "success"), C(8, None, "cancelled")], vec![(7, "passed"), (8, "cancelled"), (9, "passed")]),
         ("two on each other's runners, a beginning told twice", vec![Q(7), Q(8)], vec![S(7, 8), S(8, 7), S(8, 7), C(7, Some(8), "success"), C(8, Some(7), "failure")], vec![(7, "passed"), (8, "failed")]),
+        // (Told again, its runner's name is forgotten: its own machine, which runs the other's job, is not ended by it.)
+        ("two on each other's runners, an end told twice", vec![Q(7), Q(8)], vec![S(7, 8), S(8, 7), C(7, Some(8), "success"), C(7, Some(8), "success"), C(8, Some(7), "failure")], vec![(7, "passed"), (8, "failed")]),
     ];
     // (Each world and way of GitHub's timing on a thread of its own: runs share nothing.)
     let results: Vec<(String, usize, usize, BTreeMap<String, (usize, String)>)> = std::thread::scope(|sc| {
@@ -13792,6 +13822,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         no_gpu_allowance_is_said_at_once_even_when_spot_refuses_for_another_reason,
         a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing,
         a_job_github_never_told_of_is_found_by_asking_and_gets_its_machine,
+        a_job_whose_runners_name_was_forgotten_as_it_ran_ends_when_github_says_so,
         a_control_plane_answers_to_the_labels_set_for_it_the_new_one_and_the_ones_before,
         a_control_plane_is_called_what_it_is_named_where_people_read_it,
         a_spot_request_refused_for_its_rate_to_the_end_waits_on_spot_a_minute_then_goes_on_demand_and_says_why,
