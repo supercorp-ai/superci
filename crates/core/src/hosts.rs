@@ -277,14 +277,16 @@ impl Room {
     /// What it said, if it can be (within what a computer has).
     pub fn of(v: &Value) -> Option<Room> {
         let mut r: Room = serde_json::from_value(v.clone()).ok()?;
-        // (A newer superci-host's may be on what this control plane knows nothing of: those are left out.)
+        // (A newer superci-host's may be on what this control plane knows nothing of: those are left out, and the rest
+        // stands. Refused whole, it would not be told either which version to move to.)
+        if let Some(i) = &mut r.images { i.retain(|i| i == "ubuntu24" || i == "ubuntu26") }
         r.own_images.retain(|i| crate::job_image::BASES.contains(&i.as_str()));
         r.images_wait.retain(|i, _| r.own_images.contains(i));
         r.xcodes = xcodes(r.xcodes);
         let r = r;
         (r.jobs <= 64 && r.cpus <= 1024 && r.memory_mb <= 16 << 20 && (1..=1024).contains(&r.job_cpus) && (1024..=16 << 20).contains(&r.job_memory_mb) && (1..=16_000).contains(&r.job_disk_gb) && r.macos_jobs.is_none_or(|m| m <= MACOS_AT_ONCE) && r.linux_jobs.is_none_or(|l| l <= r.jobs)
             && r.notes.len() <= 4 && r.notes.iter().all(|n| (1..=400).contains(&n.chars().count()) && !n.chars().any(char::is_control))
-            && r.images.as_ref().is_none_or(|i| (1..=2).contains(&i.len()) && i.iter().all(|i| i == "ubuntu24" || i == "ubuntu26"))).then_some(r)
+            && r.images.as_ref().is_none_or(|i| i.len() <= 2)).then_some(r)
     }
     /// The memory a machine of `size` is counted at here (MB): all it asks for; on a computer whose Linux VMs give
     /// memory back, what its job's last runs used with room to grow when they said, else half (a VM starts small and
@@ -909,8 +911,13 @@ mod tests {
         assert_eq!(super::Image::all(&v!(null)), []);
         // A room that is none, or on what this control plane knows nothing of.
         assert!(super::Room::of(&v!({ "jobs": "many" })).is_none());
-        let r = super::Room::of(&v!({ "jobs": 1, "cpus": 2, "memory_mb": 4096, "job_cpus": 2, "job_memory_mb": 4096, "job_disk_gb": 20, "own_images": ["macos-27", "plan9-4"], "images_wait": { "macos-27": 3, "plan9-4": 3 } })).unwrap();
-        assert_eq!((r.own_images, r.images_wait.len()), (vec!["macos-27".to_string()], 1));
+        let r = super::Room::of(&v!({ "jobs": 1, "cpus": 2, "memory_mb": 4096, "job_cpus": 2, "job_memory_mb": 4096, "job_disk_gb": 20, "images": ["ubuntu28", "ubuntu26"], "own_images": ["macos-27", "plan9-4"], "images_wait": { "macos-27": 3, "plan9-4": 3 } })).unwrap();
+        assert_eq!((r.own_images, r.images_wait.len(), r.images), (vec!["macos-27".to_string()], 1, Some(vec!["ubuntu26".to_string()])));
+        // None of its Ubuntus known: it is told so by getting no Linux job, not by being turned away.
+        let mut none = mac("a", &["macos-27"], &[], 1);
+        none.room.images = super::Room::of(&v!({ "jobs": 1, "cpus": 2, "memory_mb": 4096, "job_cpus": 2, "job_memory_mb": 4096, "job_disk_gb": 20, "images": ["ubuntu28"] })).unwrap().images;
+        assert_eq!(none.room.images, Some(vec![]));
+        assert!(none.capacity().fit(&crate::spec::Spec::parse("superci", "superci").unwrap().unwrap()).is_err());
         let mut h = mac("a", &["macos-27"], &[], 1);
         assert_eq!(h.shown()["images"], v!(null));
         h.images = all;
