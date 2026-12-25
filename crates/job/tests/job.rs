@@ -1162,7 +1162,8 @@ fn a_step_makes_the_image_on_the_runner_its_job_has() {
         let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{sum}\nsize {}\n", large.len());
         let w = World::new(&[(".github/images/api/Dockerfile", "FROM tools\nCOPY model.bin /srv/\nRUN cd /srv; id -un > who.txt; echo $HOME-$TOOL-$CI-$OWN > env.txt\n"), (".github/images/api/model.bin", &pointer), (".github/images/tools/Dockerfile", "FROM superci/ubuntu-26.04\nENV TOOL=yes\n"),
             (".github/images/starts/Dockerfile", "FROM superci/ubuntu-26.04\nRUN mkdir -p /etc/systemd/system/multi-user.target.wants; ln -s /x /etc/systemd/system/multi-user.target.wants/none.service\n"),
-            (".github/images/bad/Dockerfile", "FROM superci/ubuntu-26.04\nRUN printf 'error: 100%% wrong'; exit 6\n"), (".github/images/older/Dockerfile", "FROM superci/ubuntu-24.04\nRUN true\n"), (".github/images/shared/Dockerfile", "FROM acme/images/linux@v2\nRUN true\n")]);
+            (".github/images/bad/Dockerfile", "FROM superci/ubuntu-26.04\nRUN printf 'error: 100%% wrong'; exit 6\n"), (".github/images/older/Dockerfile", "FROM superci/ubuntu-24.04\nRUN true\n"),
+            (".github/images/leaves/Dockerfile", "FROM superci/ubuntu-26.04\nRUN setsid -f sh -c 'echo $$ > /srv/left; exec sleep 300'; until [ -s /srv/left ]; do sleep 0.01; done\n"), (".github/images/shared/Dockerfile", "FROM acme/images/linux@v2\nRUN true\n")]);
         let images = w.1.join("images");
         std::fs::create_dir_all(images.join("linux")).unwrap();
         std::fs::write(images.join("linux/Dockerfile"), "FROM superci/ubuntu-26.04\nENV SHARED=yes\n").unwrap();
@@ -1188,6 +1189,12 @@ fn a_step_makes_the_image_on_the_runner_its_job_has() {
         let env = std::fs::read_to_string(w.1.join("env")).unwrap();
         assert!(env.starts_with("TOOL<<superci_") && env.contains("\nyes\n") && !temp.join("superci-image").exists(), "{env}");
         assert_eq!(step("api"), (Ok(()), "The image api is here already.\n".into()));
+
+        // What a line leaves running, in a session of its own, ends with the line.
+        std::fs::remove_file(temp.join("superci-image.json")).unwrap();
+        let (ended, log) = step("leaves");
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", at_srv("left").trim())).unwrap_or_default();
+        assert!(ended.is_ok() && (stat.is_empty() || stat.contains(") Z ")), "{stat} {log}");
 
         // What cannot be, at the line it is for.
         let why = |name: &str| { let (ended, log) = step(name); assert_eq!(ended, Err("the image could not be made here".into())); log.lines().last().unwrap().to_string() };
