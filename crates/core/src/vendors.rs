@@ -184,6 +184,9 @@ pub fn counted_credit(v: &'static Vendor, at_ms: u64) -> Option<f64> {
 /// off there (None: not before it is gone).
 pub fn reload_under(v: &'static Vendor, at_ms: u64) -> Option<f64> { v.free_row(&Ctx::default(), at_ms).map(|r| catalog::usd(r.reload_under)).filter(|u| *u > 0.0) }
 
+/// Said after what is left of a vendor's credit, where a card there is charged before it is gone.
+pub fn until_charged(v: &'static Vendor, at_ms: u64) -> &'static str { if reload_under(v, at_ms).is_some() { ", before your card is charged" } else { "" } }
+
 /// Whether only a limit set at the vendor keeps it from charging past its free amount: no count of SuperCI's does (a
 /// plan it cannot see, prepaid credit bought again by itself).
 pub fn limit_set_there(v: &'static Vendor, at_ms: u64) -> bool { v.cap == Cap::Budget && minutes_left(v, "free", 0.0, at_ms).is_none() }

@@ -2601,7 +2601,7 @@ pub fn free_minutes_words(st: &Value) -> Vec<String> {
             let never = x.is_some_and(|x| superci_core::vendors::nothing_free(x, now_ms()));
             let left = match (v["left"].as_f64(), v["credit_left"].as_f64()) {
                 (Some(l), _) => format!("{:.0} free minutes left of {}", l.max(0.0), v["free"].as_str().unwrap_or_default()),
-                (None, Some(c)) => format!("${:.2} of free credit left of {}", c.max(0.0), v["free"].as_str().unwrap_or_default()),
+                (None, Some(c)) => format!("${:.2} of free credit left of {}{}", c.max(0.0), v["free"].as_str().unwrap_or_default(), x.map_or("", |x| superci_core::vendors::until_charged(x, now_ms()))),
                 (None, None) if never => "nothing free, billed after use".to_string(),
                 (None, None) => format!("{} ({})", match v["free"].as_str() { Some("none") => "nothing free", f => f.unwrap_or_default() }, x.map_or("not counted", |x| superci_core::vendors::past_it(x, now_ms()))),
             };

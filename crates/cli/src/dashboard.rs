@@ -8460,7 +8460,7 @@ fn vendor_free(x: &'static superci_core::vendors::Vendor) -> String {
 fn vendor_left(x: &'static superci_core::vendors::Vendor, counted: &serde_json::Value, of: &str) -> String {
     match (counted["left"].as_f64(), counted["credit_left"].as_f64()) {
         (Some(l), _) => format!("{}{of} free minutes left{}", thousands(l.max(0.0)), if superci_core::vendors::given_once(x, now_ms()) { "" } else { " this month" }),
-        (None, Some(c)) => format!("{} left of {}", usd(c.max(0.0)), vendor_free(x)),
+        (None, Some(c)) => format!("{} left of {}{}", usd(c.max(0.0)), vendor_free(x), superci_core::vendors::until_charged(x, now_ms())),
         (None, None) if superci_core::vendors::nothing_free(x, now_ms()) => "nothing free".into(),
         (None, None) => format!("{}, {}", vendor_free(x).to_lowercase(), superci_core::vendors::past_it(x, now_ms())),
     }
@@ -12352,7 +12352,7 @@ mod tests {
         let charged = PlaneView { status: Some(charging(serde_json::json!({ "cloud": "xenobox" }))), ..view.clone() };
         let state = |p: &superci_core::plane::Pool| vendor_state(&charged, p, "M".into());
         assert_eq!(state(&pool("ubicloud")), ("M · $1.20 left of $2.50 of free credit a month".to_string(), String::new()));
-        assert!(state(&pool("luxor")).0 == "M · $0.10 left of $100 of free credit, once" && state(&pool("luxor")).1.contains("Used up"), "{:?}", state(&pool("luxor")));
+        assert!(state(&pool("luxor")).0 == "M · $0.10 left of $100 of free credit, once, before your card is charged" && state(&pool("luxor")).1.contains("Used up"), "{:?}", state(&pool("luxor")));
         assert_eq!(state(&pool("starsling")), ("M · 100 of 2,000 free minutes left".to_string(), String::new()));
         assert!(state(&free).0 == "M · nothing free · ≈ $3.00 this month" && state(&free).1.contains("Nothing free") && state(&paying).1.is_empty(), "{:?}", state(&free));
         let menu = step_menu(&charged, &paying, None, "XenoBox", "");
@@ -12381,7 +12381,7 @@ mod tests {
         let page = service_page(&charged, x("xenobox"), 2, &free, &HashMap::new(), None, None);
         assert!(plain(&page).contains("acmenothing free") && page.contains("What it cost") && !page.contains("Past its free amount") && page.contains("Nothing free"), "{}", plain(&page));
         let words = |xenobox: serde_json::Value| crate::commands::free_minutes_words(&charging(xenobox));
-        assert_eq!(words(serde_json::json!({ "cloud": "xenobox" })), ["Ubicloud for acme: $1.20 of free credit left of $2.50 a month; free only", "Luxor for acme: $0.10 of free credit left of $100 once; free only",
+        assert_eq!(words(serde_json::json!({ "cloud": "xenobox" })), ["Ubicloud for acme: $1.20 of free credit left of $2.50 a month; free only", "Luxor for acme: $0.10 of free credit left of $100 once, before your card is charged; free only",
             "XenoBox for acme: nothing free, billed after use; free only, so it gets no jobs (`superci runners update xenobox --monthly-usd=N` lets it spend) (≈ $3.00 so far)", "StarSling for acme: 100 free minutes left of 2000 minutes once; free only",
             "Depot for acme: the plan's included minutes (past that it may charge: set a limit there); free only"]);
         assert_eq!([words(serde_json::json!({ "cloud": "xenobox", "free": false, "monthly_usd": 5.0 })).remove(2), words(serde_json::json!({ "cloud": "xenobox", "free": false })).remove(2)],
