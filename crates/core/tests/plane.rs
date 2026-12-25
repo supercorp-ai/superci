@@ -1523,6 +1523,14 @@ fn a_runner_that_takes_a_job_whose_machine_failed_leaves_its_own_job_a_new_machi
     assert_eq!((job(&store, 9)["computer"].as_str(), job(&store, 9)["computer_note"].as_str()), (Some("Mac studio"), Some("Not the first choice: mini has no Xcode 26.3")));
 }
 
+/// The pause before a job's next try over, where a test's clock stands still.
+fn pause_over(store: &Mem, id: u64) {
+    let mut j = job(store, id);
+    assert!(j["held_until_ms"].is_u64(), "tried again before its time: {j}");
+    j.as_object_mut().unwrap().remove("held_until_ms");
+    store.0.borrow_mut().insert(format!("job:{id}"), j.to_string());
+}
+
 fn job(store: &Mem, id: u64) -> serde_json::Value { serde_json::from_str(&store.0.borrow()[&format!("job:{id}")]).unwrap() }
 
 fn own_aws() -> (Option<(String, String)>, Option<superci_core::aws::Credentials>) {
@@ -2731,8 +2739,12 @@ fn a_machine_that_fails_to_start_is_tried_again_and_a_job_with_no_place_fails_at
     block_on(plane.handle(job_event("queued", 1, "acme/app", None)));
     assert_eq!(job(&store, 1)["state"], "waiting");
     assert!(job(&store, 1)["error"].as_str().unwrap().starts_with("waiting: starting its machine failed, trying again"));
-    assert!(wakes.0.borrow().contains(&20_000));
-    // The next look starts it.
+    // (Spread by job over the last seconds before it.)
+    assert!(wakes.0.borrow().contains(&19_750));
+    // A look before then, whatever woke it, leaves its next try for its time; the one after that starts it.
+    block_on(plane.alarm()).unwrap();
+    assert_eq!((job(&store, 1)["state"].as_str(), flaky.starts.get()), (Some("waiting"), 1));
+    pause_over(&store, 1);
     block_on(plane.alarm()).unwrap();
     assert_eq!((job(&store, 1)["state"].as_str(), flaky.starts.get()), (Some("launched"), 2));
     // Nowhere to run it (8 CPU; Cloudflare has 4 at most): failed at once, not tried again.
@@ -3849,7 +3861,7 @@ fn a_failing_runner_that_takes_another_job_is_said_on_it_and_that_jobs_machine_t
     let run = |r: Request| block_on(plane.handle(r));
     // Job 7's machine would not start, three times: it fails, and a failing runner is started to say so on GitHub.
     run(webhook("queued", None));
-    for _ in 0..2 { block_on(plane.alarm()).unwrap() }
+    for _ in 0..2 { pause_over(&store, 7); block_on(plane.alarm()).unwrap() }
     assert_eq!((job(&store, 7)["state"].as_str(), job(&store, 7)["failed_fast"].as_bool(), flaky.starts.get()), (Some("failed"), Some(true), 4));
     let failing = format!("superci-{PLANE_ID}-7-x");
     assert!(store.0.borrow().contains_key(&format!("runner:{failing}")), "known by its name");
@@ -4085,6 +4097,7 @@ fn out_of_time_while_spot_is_refused_the_next_try_starts_below_spot() {
     assert_eq!((j["state"].as_str(), j["no_spot"].as_bool(), j["spot_refused"].as_str()), (Some("waiting"), Some(true), Some("us-east-1: InsufficientInstanceCapacity")), "{j}");
     assert!(launches(&clouds.0).iter().all(|l| field(l, "InstanceMarketOptions.MarketType") == "spot"));
     // The next try starts at the place below spot (on-demand, by default), and gets its machine.
+    pause_over(&store, 7);
     block_on(plane.alarm()).unwrap();
     let j = job(&store, 7);
     assert_eq!((j["state"].as_str(), j["on_demand"].as_bool(), j.get("notice")), (Some("launched"), Some(true), None), "{j}");
@@ -4955,21 +4968,24 @@ fn a_provider_that_cannot_start_the_machine_sends_the_job_to_the_next_in_the_ord
     // Once started, where it failed before is forgotten.
     assert_eq!(j.get("failed_at"), None);
 
-    // No provider can start it (AWS refuses the request too): each says why, it is tried again twice, then fails.
+    // No provider can start it (AWS refuses the request too): each says why, and it is tried again. While one of them does
+    // not answer it waits for that one, a quarter of an hour at most; then its tries are over, and it fails.
     let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
         if r.url == "https://runners.acme.workers.dev/launch" { return Some(Response::new(503, "text/plain", "containers temporarily unavailable")) }
         body.contains("Action=RunInstances").then(|| aws_refuses("UnauthorizedOperation"))
     });
-    let store = Mem::default();
-    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let (store, clock) = (Mem::default(), MovingClock(std::cell::Cell::new(1_790_000_000_000)));
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(webhook("queued", None)));
     let j = job(&store, 7);
     let e = j["error"].as_str().unwrap().to_string();
     assert_eq!((j["state"].as_str(), j["retries"].as_u64()), (Some("waiting"), Some(1)), "{j}");
     assert!(e.contains("no provider could start its machine: Cloudflare: cloudflare launcher: 503 containers temporarily unavailable; AWS: UnauthorizedOperation") && !e.contains("AWS on-demand"), "said once for AWS: {e}");
     assert_eq!(j["failed_at"], serde_json::json!(["cloudflare", "aws", "aws-on-demand"]));
-    block_on(plane.alarm()).unwrap();
-    block_on(plane.alarm()).unwrap();
+    let look_after = |ms: u64| { clock.0.set(clock.0.get() + ms); block_on(plane.alarm()).unwrap(); let j = job(&store, 7); (j["state"].as_str().unwrap().to_string(), j["retries"].as_u64()) };
+    for _ in 0..3 { assert_eq!(look_after(20_000), ("waiting".to_string(), Some(1))) }
+    assert_eq!(look_after(900_000), ("waiting".to_string(), Some(2)));
+    look_after(60_000);
     assert_eq!(job(&store, 7)["state"], "failed");
 }
 
@@ -14444,15 +14460,16 @@ fn a_route_with_auto_ranks_each_jobs_runners_and_says_why() {
     assert_eq!(store.3.borrow().get("routename:acme%2Fapp/route-record/compile/").copied(), Some(1_790_000_000_000 + superci_core::estimate::KEPT_MS));
     assert_eq!(run(&config, labelled("queued", 2, "acme/app", None, "superci/route")).status, 202);
     let r: serde_json::Value = serde_json::from_str(&store.0.borrow()["route:2"]).unwrap();
+    // (Cloudflare, benchmarked at 4 CPUs, is as much slower at 2 as it is at 4.)
     // (Its runs and build's usually take 6 minutes side by side: either faster alone ends the run no sooner, so each
     // the cheaper, Blacksmith's free minutes.)
-    assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, $0.004) before Cloudflare · 2 CPU (57 s, $0.003), $0.003 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
+    assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, $0.004) before Cloudflare · 2 CPU (1m 18s, $0.004), $0.004 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
     assert!(r["routes"][0]["note"].as_str().is_some_and(|n| n.starts_with("Auto: Blacksmith · 4 CPU") && n.ends_with("its run waits 6m 00s for Compile (linux) anyway")), "{r}");
     // (Most of Blacksmith's free minutes used this month, at a pace past them: its price counts for about half.)
     store.0.borrow_mut().insert(format!("vendor-used:acme:blacksmith:{}:x", "2026-09"), "2990".into());
     assert_eq!(run(&config, labelled("queued", 3, "acme/app", None, "superci/route")).status, 202);
     let r: serde_json::Value = serde_json::from_str(&store.0.borrow()["route:3"]).unwrap();
-    assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, $0.004) before Cloudflare · 2 CPU (57 s, $0.003), $0.001 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
+    assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, $0.004) before Cloudflare · 2 CPU (1m 18s, $0.004), $0.002 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
 }
 
 #[test]
@@ -16756,7 +16773,8 @@ fn a_job_waits_for_a_provider_that_does_not_answer_and_no_sweep_uses_its_tries_u
     assert!((900_000..=1_100_000).contains(&after) && (20..=35).contains(&starts), "{after} {starts}");
     // Refused for what the machine is: its two tries, then failed, within a minute or so.
     let (state, after, starts, _) = ran("400: no such machine", None);
-    assert_eq!((state.as_str(), starts, after < 90_000), ("failed", 3, true), "{after}");
+    // (And the one that fails it at GitHub.)
+    assert_eq!((state.as_str(), starts, after < 90_000), ("failed", 4, true), "{after}");
 }
 
 /// GitHub itself down as a job starts: waited for up to an hour (it could be told of no failure either), and at its rate
@@ -16886,7 +16904,7 @@ fn a_job_a_route_sent_to_a_runner_service_is_kept_among_the_jobs() {
     tell(service_event("queued", 28, "build", two, "other/app", none.clone()));
     assert_eq!([24, 25, 26, 27, 28].map(has), [false; 5]);
     // One of SuperCI's own kept under that id is left as it is.
-    p.mem.0.borrow_mut().insert("job:29".into(), serde_json::json!({ "job_id": 29, "state": "launched", "label": "superci", "repo": "acme/app" }).to_string());
+    p.mem.0.borrow_mut().insert("job:29".into(), serde_json::json!({ "job_id": 29, "run_id": 9, "installation_id": 42, "at_ms": 1_790_000_000_000u64, "state": "launched", "label": "superci", "repo": "acme/app" }).to_string());
     tell(service_event("in_progress", 29, "build", two, "acme/app", began.clone()));
     assert_eq!(job(&p.mem, 29)["state"], "launched");
 

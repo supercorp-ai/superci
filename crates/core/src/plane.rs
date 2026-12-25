@@ -6715,7 +6715,8 @@ impl<'a> ControlPlane<'a> {
                 let soon = first && crate::sandboxes::Sandboxes::of(self.config.records.provider_of(&job.cloud)).is_some_and(|s| s.full(&e).is_none());
                 // (Not before then, whatever else wakes the sweep meanwhile: a busy control plane would use every try up
                 // within seconds. Spread by job, not all at once again.)
-                let pause = if soon { 2_000 } else if e.contains("rate limit") || now.saturating_sub(job.at_ms) > 300_000 { 60_000 } else { 20_000 } + if soon { 0 } else { (job.job_id % 16) * 250 };
+                let spread = (job.job_id % 16) * 250;
+                let pause = if soon { 2_000 } else if e.contains("rate limit") || now.saturating_sub(job.at_ms) > 300_000 { 60_000 - spread } else { 20_000 - spread };
                 job.held_until_ms = Some(now + pause);
                 self.keep_own(&key, job).await?;
                 return self.timer.wake_in(pause).await;
