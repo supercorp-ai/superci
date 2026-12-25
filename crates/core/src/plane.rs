@@ -753,6 +753,12 @@ const DAY_KEPT_MS: u64 = 400 * 86_400_000;
 /// Whether a job is over: no machine of its may still be coming or running, and it waits for nothing.
 pub fn over(j: &Job) -> bool { !["waiting", "launching", "launched", "running", "orphan", "pending"].contains(&j.state.as_str()) }
 
+/// Whether GitHub still has a job of its own queued as far as it told: not begun on any runner, nor ended, failed here
+/// or to be run again, and no older than GitHub keeps one queued.
+fn queued_still(j: &Job, now: u64) -> bool {
+    !(j.began || j.over || j.failed_fast) && j.fail_pending.is_none() && j.rerun.is_none() && now.saturating_sub(j.at_ms) < 86_400_000
+}
+
 /// Whether the sweep still has something to do for a job: one not over; one to be run again, or whose failure is
 /// still to be said; an AWS machine whose sent data is still to be added to its cost; a job of GitHub's that ended
 /// before any runner took it (its machine may still be coming); or one that ended a moment ago.
@@ -1950,6 +1956,10 @@ const IDLE_KEPT_MS: u64 = 20_000;
 /// `over_untold`).
 const OVER_ASKED_MS: u64 = 5 * 60_000;
 const OVER_ASKED: usize = 20;
+
+/// How long a job's machine is over, the job itself still waiting as far as GitHub told, before it is asked about and
+/// given another (see `left_without`): what says that it began elsewhere may be on its way.
+const LEFT_MS: u64 = 45_000;
 
 fn active(j: &Job) -> bool { ["launching", "launched", "running"].contains(&j.state.as_str()) }
 
@@ -7970,8 +7980,7 @@ impl<'a> ControlPlane<'a> {
         for (_, j) in &kept {
             if !j.provider.is_empty() { continue }
             if ["launching", "launched"].contains(&j.state.as_str()) && !j.seen_in_progress { aimed.push(j.for_job.unwrap_or(j.job_id)) }
-            let waits = !(j.began || j.over || j.failed_fast) && j.fail_pending.is_none() && j.rerun.is_none() && now.saturating_sub(j.at_ms) < 86_400_000;
-            if waits && ["launching", "launched", "running", "done"].contains(&j.state.as_str()) { queued.push((self.runners_of(j), j.job_id, j.repo.clone())) }
+            if queued_still(j, now) && ["launching", "launched", "running", "done"].contains(&j.state.as_str()) { queued.push((self.runners_of(j), j.job_id, j.repo.clone())) }
         }
         let mut unsure: Vec<Job> = vec![];
         for (key, mut j) in kept {
@@ -8340,6 +8349,8 @@ impl<'a> ControlPlane<'a> {
             self.settle(&plane_url, &mut j).await;
             self.keep(&key, &j).await?;
         }
+        let (left_waiting, left_active) = self.left_without(&plane_url, now).await?;
+        (waiting, active) = (waiting + left_waiting, active + left_active);
         self.sweep_gitlab_runners(now).await?;
         for (s, k) in &self.config.sandbox_keys { self.sweep_sandboxes(now, *s, k).await? }
         // Notes that only matter for a while: spot interruptions (counted for the pause), jobs asked to run again and
@@ -8421,6 +8432,52 @@ impl<'a> ControlPlane<'a> {
         // every five otherwise (redeliveries, jobs not told of).
         self.timer.wake_in(if waiting > 0 { 20_000 } else if active > 0 || moved_lately { 60_000 } else { 300_000 }).await?;
         Ok(())
+    }
+
+    /// GitHub's jobs left with no machine: each one's own ran another job and is over, and none is coming for it. GitHub
+    /// gives a job to any runner with its label, so jobs pass their machines around, and it tells of jobs it still holds
+    /// back (a matrix's `max-parallel`): by the time one is let go, the machine meant for it can have run another. Each
+    /// gets one again, once GitHub says that it still waits; before, it was left queued until GitHub gave it up, a day
+    /// later. How many wait for room now, and how many have a machine coming.
+    async fn left_without(&self, plane_url: &str, now: u64) -> Result<(usize, usize)> {
+        let live = self.live_jobs().await?;
+        let left = |j: &Job| j.provider.is_empty() && queued_still(j, now) && j.state == "done";
+        // The machines still to come: which runners they are, and the job each is for.
+        let coming: Vec<(String, u64)> = live.iter().filter(|(_, j)| j.provider.is_empty() && ["waiting", "launching", "launched"].contains(&j.state.as_str()) && !j.seen_in_progress)
+            .map(|(_, j)| (self.runners_of(j), j.for_job.unwrap_or(j.job_id))).collect();
+        let (mut waiting, mut active) = (0, 0);
+        let mut keys = live.iter().filter(|(_, j)| left(j)).map(|(k, _)| k).take(OVER_ASKED);
+        loop {
+            let Some(key) = keys.next() else { break };
+            // (As it stands now, not as it was listed a moment ago.)
+            let Some(mut j) = get_json::<Job>(self.store, key).await?.filter(|j| left(j)) else { continue };
+            // One is coming for it; or one comes for a job that waits no more, and is given to it once it is up (see
+            // `sweep`).
+            let mine = self.runners_of(&j);
+            if coming.iter().any(|(runners, id)| *id == j.job_id || *runners == mine && !live.iter().any(|(_, o)| o.job_id == *id && queued_still(o, now))) { continue }
+            let over_for = now.saturating_sub(j.ended_ms.unwrap_or(j.at_ms));
+            if over_for < LEFT_MS { active += 1; self.timer.wake_in(LEFT_MS - over_for).await?; continue }
+            let Some((app, token)) = self.github_for(&j).await else { continue };
+            match github::job_status(self.http, &app.api(), &token, &j.repo, j.job_id).await {
+                Ok(status) if status == "queued" => {}
+                // (Begun or over, what said so lost: how it ended is asked for by itself, see `over_untold`.)
+                Ok(status) if !github::held(&status) => { j.began = true; self.keep_unchanged(key, &j).await?; continue }
+                _ => continue,
+            }
+            // What the machine that is over cost stays in the job's cost; nothing else of it does. (A name of its own
+            // for the new runner: what is still said of the first one is not of this one.)
+            let spent = job_usd(&j, now);
+            (j.earlier_usd, j.cost_usd, j.cost_from, j.sent_gb, j.sent_own_gb) = (spent, None, None, None, None);
+            (j.usd_per_hour, j.waiting_usd_per_hour, j.launched_ms, j.started_ms, j.ended_ms) = (None, None, None, None, None);
+            (j.runner, j.runner_id, j.machine_id, j.machine_type, j.computer, j.hello, j.notice) = (None, None, None, None, None, None, None);
+            (j.seen_in_progress, j.ran, j.interrupted, j.cloud, j.runner_suffix) = (false, None, false, String::new(), format!("-b{}", now % 100_000));
+            (j.state, j.error) = ("waiting".into(), Some("waiting: its runner took another job; a machine is started for it again".into()));
+            // (Only over the record as read before GitHub was asked: an event may have begun the job meanwhile.)
+            if !self.keep_unchanged(key, &j).await? { continue }
+            self.start(plane_url, &mut j).await?;
+            if j.state == "waiting" { waiting += 1 } else { active += 1 }
+        }
+        Ok((waiting, active))
     }
 
     /// Jobs that wait for a runner of this control plane and that GitHub never told it of: found by asking, and given
