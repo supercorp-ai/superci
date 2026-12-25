@@ -1131,7 +1131,8 @@ fn an_image_made_on_anothers_is_a_disk_of_its_own_and_a_job_runs_on_the_two() {
         });
         if build { config["build"] = serde_json::json!({ "disk": "/dev/vda", "layers": [url("/1.tar.gz"), url("/kernel.deb"), url("/modules.deb")] }) }
         let network = Network::new(&dir, Settings { config: config.to_string().into_bytes(), own: vec![here], allow: vec![at], ..Settings::default() });
-        let lines = network.boot_given(&kit, &dir, &root, &Given { disks, most_s: 240, ..Given::default() });
+        // (The first makes its base too, AppArmor's profiles compiled by one CPU: minutes on a machine with much to do.)
+        let lines = network.boot_given(&kit, &dir, &root, &Given { disks, most_s: if build { 480 } else { 240 }, ..Given::default() });
         network.stack.stop();
         assert!(said(&lines, "ended: exit status: 0") && said(&lines, "power off"), "{lines:#?}");
         lines
