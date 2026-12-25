@@ -309,6 +309,12 @@
     "why": "xenobox added to the registry: its machine for each label, none before.",
     "users": "none: xenobox runs a job only once its row is put in a queue's order"
   },
+  "program · docker wrapper": {
+    "was": "*",
+    "now": "*",
+    "why": "On Cloudflare, an image's build has the machine's network, as containers of services: do: Docker's own network reaches nothing there, so a step that downloads something failed. docker build is given --network host in Docker's own builder, and a builder made for the job (docker/setup-buildx-action) is made with it.",
+    "users": "none: a build whose steps download nothing runs as before, and one that names a network (or a builder on another machine) is asked for as it was; one that downloads passes instead of failing"
+  },
   "program · crates/plane-cloudflare/src": {
     "was": "v0.26.0",
     "now": "changed",
