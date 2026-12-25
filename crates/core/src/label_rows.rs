@@ -310,7 +310,7 @@ impl<'a> ControlPlane<'a> {
         let mut before = (0.0, 0.0);
         for (what, sum) in [(VENDOR_USED, &mut before.0), (VENDOR_USD, &mut before.1)] {
             let all = format!("{what}{owner}:{}:", v.word);
-            *sum = self.store.list(&all).await?.iter().filter(|(k, _)| &k[all.len()..] < month).filter_map(|(_, n)| n.parse::<f64>().ok()).sum();
+            *sum += self.store.list(&all).await?.iter().filter(|(k, _)| &k[all.len()..] < month).filter_map(|(_, n)| n.parse::<f64>().ok()).sum::<f64>();
         }
         put_json(self.store, &kept, &before).await?;
         Ok(before)
