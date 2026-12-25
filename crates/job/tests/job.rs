@@ -42,13 +42,6 @@ fn apart(name: &str, envs: &[(&str, &str)]) -> Option<std::process::Output> {
     Some(c.args(["--propagation", "private", "sh", "-c", &own, "sh"]).args(coverage).args(envs).arg("SUPERCI_ALONE=1").arg(std::env::current_exe().unwrap()).args([name, "--exact", "--nocapture"]).output().unwrap())
 }
 
-/// A thread for this, waited for while the machine has none to give (many tests at once, each with many of its own).
-fn on_a_thread(does: impl FnOnce() + Send + 'static) {
-    let does = Arc::new(Mutex::new(Some(does)));
-    let begun = || { let does = does.clone(); std::thread::Builder::new().spawn(move || { let does = does.lock().unwrap().take().unwrap(); does() }).is_ok() };
-    while !begun() { std::thread::sleep(Duration::from_millis(50)) }
-}
-
 /// What was asked of the stand-ins, and what they have.
 #[derive(Default)]
 struct There {
@@ -99,7 +92,7 @@ impl World {
         let there = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let all = Arc::new(Mutex::new(There { at: format!("http://{}", there.local_addr().unwrap()), sha, may: "ok".into(), keeps: true, ..There::default() }));
         let own = all.clone();
-        std::thread::spawn(move || for s in there.incoming().flatten() { let own = own.clone(); on_a_thread(move || { answer(s, &own); }); });
+        std::thread::spawn(move || for s in there.incoming().flatten() { let own = own.clone(); std::thread::spawn(move || answer(s, &own)); });
         World(all, dir)
     }
 
