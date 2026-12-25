@@ -854,7 +854,8 @@ pub fn said(store: &Path) -> Vec<Value> {
                 let (Some(k), Ok(m)) = (read::<Kept>(&p.with_extension("json")), p.metadata()) else { continue };
                 all.push((m.modified().unwrap_or(std::time::UNIX_EPOCH), json!({ "name": k.name, "repo": k.repo, "commit": k.commit, "id": id, "xcodes": k.xcodes, "has": k.has, "made_ms": k.made_ms, "used_ms": m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64), "seconds": k.seconds, "bytes": size(&p, &k.base) })));
             }
-            Some("make") if crate::held(&p) => {
+            // (Not one that is there: what made it ends a moment later.)
+            Some("make") if crate::held(&p) && !there(&p.with_extension("img")) => {
                 let Some(o) = read::<Order>(&p.join("order.json")) else { continue };
                 let (last, g) = (o.folders.last(), read::<Progress>(&p.join("progress.json")).unwrap_or_default());
                 all.push((std::time::SystemTime::now(), json!({ "name": last.map(|f| &f.name), "repo": o.repo, "commit": last.map(|f| &f.commit), "id": id, "making": { "line": g.line, "of": g.of, "said": g.said } })));
@@ -1050,6 +1051,23 @@ mod tests {
         std::fs::write(dir.join("aa.log"), "again\nand done\n").unwrap();
         assert_eq!((t.lines().as_str(), t.lines().as_str()), ("and done\n", ""));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An image is said once: as being made, then as kept, though what made it holds its folder a moment longer.
+    #[test]
+    fn an_image_that_is_there_is_no_longer_said_to_be_made() {
+        let store = std::env::temp_dir().join(format!("superci-images-once-{}", std::process::id()));
+        let (made, image) = (store.join("aa.make"), store.join("aa.img"));
+        std::fs::create_dir_all(&made).unwrap();
+        write(&made.join("order.json"), &order_base(&store.join("base.raw"), "7"));
+        let its = std::fs::File::create(made.join("lock")).unwrap();
+        its.lock().unwrap();
+        let making = || said(&store).iter().map(|i| i["making"].is_object()).collect::<Vec<_>>();
+        assert_eq!(making(), [true]);
+        std::fs::write(&image, "x").unwrap();
+        write(&image.with_extension("json"), &Kept { name: "ios".into(), repo: "acme/app".into(), commit: "0f1e".into(), made_ms: 1, seconds: 2, base: store.join("base.raw"), xcodes: vec![], has: Has::default(), lines: vec![] });
+        assert_eq!(making(), [false]);
+        std::fs::remove_dir_all(&store).unwrap();
     }
 
     /// A script is told where its VM asks, after the line that says what runs it, where it has one.

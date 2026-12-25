@@ -1054,7 +1054,8 @@ fn an_image_is_made_on_another_of_ones_own_and_what_is_worth_it_is_kept() {
     assert!(ok && top.contains("top 1/1  RUN on it\n") && !top.contains("api 1/2") && kept("img").len() == 2 && lines() == 1, "{top}");
     // Without the word beside it, it is none: that is written again, and none of its lines done.
     kept("json").iter().for_each(|p| std::fs::remove_file(p).unwrap());
-    assert!(w.list().is_empty());
+    // (What made the last ends a moment after it is there: being made, as long as it is not.)
+    waits("what made it did not end", || w.list().is_empty());
     let (ok, anew) = build("api", &[]);
     assert!(ok && w.list().len() == 1 && kept("log").len() == 2, "{anew}");
     let much = |line: &str| w.put(".github/images/much/Dockerfile", &format!("FROM superci/ubuntu-26.04\nRUN {line}\n"));
