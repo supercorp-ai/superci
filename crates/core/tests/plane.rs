@@ -17019,9 +17019,8 @@ fn rules_from_outside_a_ci_hold_whatever_its_settings_say() {
     let (j, cancelled, started) = ran(House { one_repo: Some("acme/app"), ..House::default() }, &none, 1, "acme/app", "superci");
     assert_eq!((said(&j).0.as_str(), cancelled, started), ("failed", 1, 0), "{j}");
     assert!(said(&j).2.contains("has cloudflare, where acme/app may not run; its run was cancelled at GitHub"), "{j}");
-    // (GitHub not answering for the cancelling: it drops the job after a day.)
-    let (j, ..) = ran(House { one_repo: Some("acme/app"), ..House::default() }, &|c: &mut Config| c.app.as_mut().unwrap().owner = "elsewhere".into(), 2, "elsewhere/app", "superci");
-    assert_eq!(said(&j).0, "launched", "another repository's: {j}");
+    let (j, ..) = ran(House { one_repo: Some("acme/app"), ..House::default() }, &none, 2, "acme/web", "superci");
+    assert_eq!((said(&j).0.as_str(), said(&j).1.as_str()), ("launched", "cloudflare"), "{j}");
     let (j, ..) = ran(House { one_repo: Some("acme/app"), ..House::default() }, &aws_only, 1, "acme/app", "superci");
     assert_eq!((said(&j).0.as_str(), said(&j).1.as_str()), ("launched", "aws"), "{j}");
 }
