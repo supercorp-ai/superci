@@ -16923,8 +16923,8 @@ fn a_job_a_route_sent_to_a_runner_service_is_kept_among_the_jobs() {
     tell(service_event("completed", 31, "docs", "ubuntu-24.04", "acme/site-public", ended("14:01:00", "14:31:00", "success")));
     assert_eq!(job(&p.mem, 31)["cost_usd"], 0.0);
     // Blacksmith's free minutes used up: a job costs what it adds past them. (An end GitHub gives no time for: now.)
-    p.mem.0.borrow_mut().insert(p.mem.0.borrow().keys().find(|k| k.starts_with("vendor-used:acme:blacksmith:")).cloned().unwrap().rsplit_once(':').map(|(k, _)| format!("{k}:1")).unwrap(), "5000.0".into());
-    p.mem.0.borrow_mut().insert(p.mem.0.borrow().keys().find(|k| k.starts_with("vendor-usd:acme:blacksmith:")).cloned().unwrap().rsplit_once(':').map(|(k, _)| format!("{k}:1")).unwrap(), "20.0".into());
+    let counted = |of: &str| p.mem.0.borrow().keys().find(|k| k.starts_with(of)).and_then(|k| k.rsplit_once(':')).map(|(k, _)| format!("{k}:1")).unwrap();
+    for (of, much) in [("vendor-used:acme:blacksmith:", "5000.0"), ("vendor-usd:acme:blacksmith:", "20.0")] { let k = counted(of); p.mem.0.borrow_mut().insert(k, much.into()); }
     let p2 = Settled { mem: Mem::default(), clouds: FakeClouds::default(), wakes: Wakes::default(), cache: Cache::default(), clock: MovingClock(std::cell::Cell::new(1_790_000_000_000)), config: p.config.clone() };
     std::mem::swap(&mut *p2.mem.0.borrow_mut(), &mut *p.mem.0.borrow_mut());
     let tell = |r: Request| { let r = block_on(p2.plane().handle(r)); assert!(r.status < 300, "{} {}", r.status, r.body_text()) };
