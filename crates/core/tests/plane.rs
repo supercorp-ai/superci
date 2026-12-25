@@ -6028,6 +6028,40 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
     }
 }
 
+/// A job over while its runner is being registered at GitHub, which GitHub then does not do: it ends there, and is not
+/// tried again. Over by GitHub's word that it was cancelled (noted for the start under way), or by its own record (another
+/// machine ran it). One that still waits is tried again.
+#[test]
+fn a_job_over_while_github_registers_no_runner_for_it_is_not_tried_again() {
+    let store = Mem::default();
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+        if !r.url.ends_with("/generate-jitconfig") { return None }
+        if body.contains(&format!("superci-{PLANE_ID}-7\"")) { store.0.borrow_mut().insert("gone:7".into(), "1790000000000".into()); }
+        if body.contains(&format!("superci-{PLANE_ID}-8\"")) && store.0.borrow().contains_key("job:8") {
+            let mut j = job(&store, 8);
+            (j["rev"], j["state"], j["began"], j["ended_ms"]) = ((j["rev"].as_u64().unwrap_or_default() + 1).into(), "done".into(), true.into(), 1_790_000_000_001u64.into());
+            store.0.borrow_mut().insert("job:8".into(), j.to_string());
+        }
+        Some(Response::new(500, "application/json", r#"{"message":"Server Error"}"#.to_string()))
+    });
+    let (wakes, cache) = (Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let trying = "waiting: starting its machine failed, trying again (GitHub POST /orgs/acme/actions/runners/generate-jitconfig: 500";
+    for (id, state, retries) in [(7, "cancelled", 0), (8, "done", 0), (9, "waiting", 1)] {
+        block_on(plane.handle(job_event("queued", id, "acme/app", None)));
+        let j = job(&store, id);
+        assert_eq!((j["state"].as_str(), j["retries"].as_u64().unwrap_or_default(), j["error"].as_str().is_some_and(|e| e.starts_with(trying))), (Some(state), retries, retries > 0), "{j}");
+        assert_eq!((j["ended_ms"].is_u64(), j["machine_id"].is_null()), (retries == 0, true), "{j}");
+    }
+    assert!(!store.0.borrow().contains_key("gone:7"));
+    let calls = clouds.0.calls.borrow();
+    assert_eq!(calls.iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count(), 3, "one each");
+    assert!(!calls.iter().any(|c| c.2.contains("Action=RunInstances")));
+}
+
 /// Machines over with no word of their own jobs' end, and a job said to run for long: GitHub is asked, twenty jobs each
 /// five minutes, by turns, and of a machine over not past half an hour.
 #[test]
@@ -14413,6 +14447,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_spot_machine_is_asked_for_where_it_costs_least_for_its_speed_and_never_where_its_type_is_not_offered,
         every_spot_pool_is_asked_before_an_on_demand_machine_and_none_twice_in_a_minute,
         a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_the_next_then_ended,
+        a_job_over_while_github_registers_no_runner_for_it_is_not_tried_again,
         a_cancelled_job_leaves_no_runner_at_github_that_fails_another_with_its_label,
         an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once_does_not,
         ends_github_did_not_tell_are_asked_for_twenty_at_a_time_by_turns_for_half_an_hour,
