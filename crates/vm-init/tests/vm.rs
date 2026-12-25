@@ -1139,7 +1139,9 @@ fn an_image_made_on_anothers_is_a_disk_of_its_own_and_a_job_runs_on_the_two() {
     };
     // Its first lines: a file, one gone, one changed, and what the next needs in the folder for temporary files.
     let lines = vm(serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb", "image": "new" }), true, "echo one > /made-one; rm /etc/hello-gone 2>/dev/null; rm /etc/sysctl.d/99-github.conf; echo changed >> /etc/issue; echo kept > /tmp/next; \
-        echo \"docker=$(systemctl show -p LoadState --value docker.service docker.socket containerd.service tmp.mount | grep . | tr '\\n' ,) disk=$(findmnt -n -o SOURCE /run/superci/disk) mnt=$([ -d /mnt ] && echo yes) work=$([ -e /home/runner/work ] && echo there || echo none)\"", vec![(base.clone(), true), (made.clone(), true)]);
+        echo \"docker=$(systemctl show -p LoadState --value docker.service docker.socket containerd.service tmp.mount | grep . | tr '\\n' ,) disk=$(findmnt -n -o SOURCE /run/superci/disk) mnt=$([ -d /mnt ] && echo yes) work=$(findmnt -n -o SOURCE /home/runner/work || echo none)\"", vec![(base.clone(), true), (made.clone(), true)]);
+    // (No work folder of the job's own disk put there: the image would have it. A measured run on GitHub's runner makes
+    // the folder itself, for its evidence below it.)
     for s in ["root: /dev/vda under /dev/vdb", "docker=masked,masked,masked,masked, disk=/dev/vdb[/tmp] mnt=yes work=none"] { assert!(said(&lines, s), "{s}: {lines:#?}"); }
     // The next, on the same disk: all of that there.
     let lines = vm(serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb", "image": "more" }), false, "echo \"one=$(cat /made-one) next=$(cat /tmp/next) pam=$(grep -c pam_env.so /etc/pam.d/runuser)\"; echo two > /made-two", vec![(base.clone(), false), (made.clone(), true)]);
