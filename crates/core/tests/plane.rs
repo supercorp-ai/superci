@@ -3107,7 +3107,14 @@ fn what_is_asked_of_an_image_fails_while_aws_gives_no_sign_in() {
     assert_eq!(json(&run(ask("image-kept", serde_json::json!({ "key": said["key"] }))))["ok"], true);
     let forget = || Request::new("POST", &format!("{PLANE_URL}/images/forget")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(r#"{"name":"api","repo":"acme/app"}"#);
     away.set(true);
+    let kept = store.0.borrow().clone();
     assert_eq!(run(forget()).status, 500);
+    // Its AWS account connected no more: forgotten here, and nothing is asked of AWS for it.
+    *store.0.borrow_mut() = kept;
+    let aws = store.0.borrow()["aws"].replace(r#""connected":true"#, r#""connected":false"#);
+    store.0.borrow_mut().insert("aws".into(), aws);
+    assert_eq!(json(&run(forget()))["versions"], 1);
+    assert_eq!(run(forget()).status, 404);
 }
 
 /// Jobs stopped for want of an Xcode, run again wherever they are from: at GitLab, or not, and why.
@@ -8730,6 +8737,8 @@ fn githubs_small_image_is_what_containers_start_from_when_its_name_is_asked_for(
         ("cloudflare", Some("ubuntu26"), "superci/os=ubuntu-24.04/image=api", Err("no images made on ubuntu-24.04")),
         ("cloudflare", Some("else"), "superci/image=api", Err("no images made on Linux")),
         ("modal", None, "superci/image=api", Err("no images made on Linux")),
+        // (A Cloudflare full image is Cloudflare's alone.)
+        ("modal", Some("ubuntu26"), "superci/os=ubuntu-slim/image=api", Ok(("ghcr.io/supercorp-ai/superci-image:ubuntu-slim-", "ubuntu-slim"))),
     ] {
         let (store, http, wakes, cache, own) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), (OwnContainers::default(), Disks::default()));
         let mut config = Config::new(PLANE_ID.into());

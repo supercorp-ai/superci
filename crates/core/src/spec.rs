@@ -787,6 +787,7 @@ mod tests {
         let on = Spec { base: Some("ubuntu-24.04".into()), ..Default::default() };
         let of = |label: &str| Spec::parse(label, "superci").unwrap().unwrap().or(&on).base;
         assert_eq!([of("superci"), of("superci/image=api"), of("superci/image=ubuntu24"), of("superci/image=xcode-27")], [on.base.clone(), on.base.clone(), None, None]);
+        assert_eq!(Spec { image: Some("xcode-27".into()), ..Default::default() }.or(&on).base, None);
     }
 
     #[test]
