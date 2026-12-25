@@ -397,6 +397,9 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub carrier_run_id: Option<u64>,
     /// The runner it ran on ("aws", "cloudflare", "modal", or a further one's word), the machine's id there, and its kind.
     pub cloud: String, pub machine_id: Option<String>, pub machine_type: Option<String>,
+    /// On a runner service's machine, where a route sent it (see `keep_there`): kept to be listed and counted, its
+    /// machine never SuperCI's to start, stop or look after.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub there: bool,
     /// The computer of your own it ran on, by its name (a runner of computers' job).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub computer: Option<String>,
     /// Why the first computer row could not run the job. Kept separately from errors on its actual runner.
@@ -784,6 +787,7 @@ fn queued_still(j: &Job, now: u64) -> bool {
 /// still to be said; an AWS machine whose sent data is still to be added to its cost; a job of GitHub's that ended
 /// before any runner took it (its machine may still be coming); or one that ended a moment ago.
 pub fn needs_care(j: &Job, now: u64) -> bool {
+    if j.there { return false }
     let ended = j.ended_ms.unwrap_or(j.at_ms);
     !over(j) || j.rerun.as_ref().is_some_and(|r| r.state == "pending") || j.fail_pending.is_some()
         || (j.region.is_some() && j.cost_from.is_some() && j.sent_gb.is_none() && now < ended + 2 * 86_400_000)
@@ -1044,6 +1048,18 @@ const CANCEL_MS: u64 = 6 * 60_000;
 /// A place refusing what a job asks, as it would any job asking the same (no hiccup): no GPU machines allowed in the
 /// AWS account, or a launcher refusing the request (Modal: no GPUs without a payment method).
 fn refuses_alike(e: &str) -> bool { e.starts_with(NO_GPU_QUOTA) || e.contains(" launcher: 400 ") || e.starts_with("Modal refused: ") }
+
+/// Whether a start failed because who was asked did not answer (an outage, a dropped connection, too many requests at
+/// once), and not for anything about the job.
+fn not_answered(e: &str) -> bool {
+    let e = e.to_ascii_lowercase();
+    if ["rate limit", "network connection lost", "connection refused", "connection reset", "timed out", "timeout", "serviceunavailable", "http 500", "http 502", "http 503", "http 504"].iter().any(|s| e.contains(s)) { return true }
+    // ("GitHub POST /orgs/…: 502 …", "modal launcher: 503 …")
+    e.match_indices(": ").any(|(i, _)| matches!(e.as_bytes().get(i + 2..i + 5), Some(b"429" | b"408")) || matches!(e.as_bytes().get(i + 2..i + 6), Some([b'5', b'0' | b'2', b'0'..=b'9', b' '])))
+}
+/// How long a job waits for one who does not answer before its start has failed: GitHub, an hour (it could not be told
+/// of a failure either), a provider, a quarter of that.
+fn patience(e: &str) -> u64 { if e.contains("GitHub ") { 3_600_000 } else { 900_000 } }
 
 /// How a try ends when AWS has no spot machine for a job and nothing else in the order can run it (followed by what
 /// each region said): the job waits, and is tried again, rather than failing.
@@ -1436,7 +1452,9 @@ fn queues_refused(before: (&Routing, &Records), routing: &mut Routing, records: 
             let capacity = if provider == "aws" { Capacity::aws() } else { capacity_of(provider) };
             capacity.fit(&q.machine).err().map(|e| format!("{} runs {e}", cloud_name(w)))
         }).collect();
-        if !elsewhere && !cannot.is_empty() && cannot.len() == q.order.iter().filter(ours).count() { return Some(format!("{}: none of its runners runs its machine ({})", q.name, cannot.join("; "))) }
+        // (As it was before: no reason to refuse another change, such as taking one of those runners away.)
+        let as_it_was = before.1.queues.iter().any(|b| b.name == q.name && b.order == q.order && b.machine == q.machine);
+        if !as_it_was && !elsewhere && !cannot.is_empty() && cannot.len() == q.order.iter().filter(ours).count() { return Some(format!("{}: none of its runners runs its machine ({})", q.name, cannot.join("; "))) }
         None
     }) { return Some(why) }
     if !names.contains(default.as_str()) { return Some(format!("no queue is called {default}: the default is one of the queues")) }
@@ -1760,6 +1778,13 @@ impl Routing {
 
     /// `known` with each place now in the order: one taken out later stays out.
     pub fn knowing(&mut self) { for p in &self.order { if !self.known.contains(&p.cloud) { self.known.push(p.cloud.clone()) } } }
+
+    /// A place connected anew (it was not before) is as one the order never had, though it was in it once: it goes into
+    /// it again. (One in the order stays where it is. A runner's Functions, and an account's on-demand machines, with it.)
+    pub fn met_anew(&mut self, word: &str) {
+        let its = [word.to_string(), format!("{word}-on-demand"), format!("{word}-functions")];
+        self.known.retain(|k| !its.contains(k) || self.order.iter().any(|p| p.cloud == *k));
+    }
 
     /// A public repository allowed to run jobs here.
     pub fn allows_public(&self, repo: &str) -> bool { self.public_repos.iter().any(|p| matches_repo(p, repo)) }
@@ -2375,6 +2400,11 @@ impl<'a> ControlPlane<'a> {
             for k in known.known { if !next.routing.known.contains(&k) { next.routing.known.push(k) } }
             if asked.changes.iter().any(|c| matches!(c, crate::settings::Change::Set { path, .. } if path == &["routing", "order"] || path == &["routing"])) {
                 for c in &connected { if !next.routing.known.contains(c) { next.routing.known.push(c.clone()) } }
+            }
+            // (A runner connected by this change, unless it says the order too: a CI brought here whole has its own.)
+            if !asked.changes.iter().any(|c| matches!(c, crate::settings::Change::Set { path, .. } if path.first().is_some_and(|p| p == "routing"))) {
+                for l in next.launchers.iter().filter(|l| !now.launchers.iter().any(|b| b.cloud == l.cloud)) { next.routing.met_anew(&l.cloud) }
+                for r in next.records.runners.iter().filter(|r| !r.gone && !now.records.runners.iter().any(|b| b.name == r.name && !b.gone)) { next.routing.met_anew(&r.name) }
             }
             let next = Stored { version: now.version + 1, routing: next.routing, launchers: next.launchers, records: next.records, taken: now.taken, copy: now.copy, other: now.other };
             let written = crate::io::json(&next);
@@ -3445,7 +3475,8 @@ impl<'a> ControlPlane<'a> {
         // (The jobs still going and the days' totals read once: thirty-one days hold this month's.)
         let live_kept = self.live_jobs().await?;
         let (hours, by_day, by_queue_day) = self.hours_with(31, &live_kept).await?;
-        let live: Vec<Job> = live_kept.into_iter().map(|(_, j)| j).collect();
+        // (With those going at runner services, never among the live ones: the newest of them.)
+        let live: Vec<Job> = live_kept.into_iter().map(|(_, j)| j).chain(jobs.iter().filter(|j| j.there && !over(j)).cloned()).collect();
         // Each queue's jobs running and waiting now.
         // (Under the name each queue has now: a job sent before a rename is still its own.)
         let queues = self.config.queues();
@@ -3874,7 +3905,9 @@ impl<'a> ControlPlane<'a> {
         if account_id.len() != 12 || !account_id.bytes().all(|b| b.is_ascii_digit()) || s("roleArn") != role_arn(&account_id, &self.config.plane_id) || s("region") != *region {
             return Ok(Response::text(400, "unexpected account, role or region"));
         }
+        let anew = !self.aws_connection().await?.is_some_and(|a| a.connected);
         let a = self.verify_aws(plane_url, AwsConnection { role_arn: role_arn(&account_id, &self.config.plane_id), account_id, region: region.clone(), name: String::new(), regions: vec![], connected: false, error: None }).await?;
+        if a.connected && anew { self.met_aws_anew().await?; }
         if a.connected { put_json(self.store, "aws_token_used", &used).await?; }
         Ok(Response::json(&serde_json::json!({ "connected": a.connected, "error": a.error })))
     }
@@ -3910,6 +3943,8 @@ impl<'a> ControlPlane<'a> {
         self.timer.wake_in(300_000).await?;
         // (A vendor's job: counted toward its free minutes.)
         self.count_vendor_job(&payload).await;
+        // (And one a route sent there is kept among the jobs.)
+        self.keep_there(&payload, app).await?;
         // (Every job's record, whatever ran it: see `history`.)
         self.keep_record(&payload).await;
         let Some(ev) = github::our_job_among(&payload, &self.config.labels(), &app.owner) else { return Ok(Response::text(202, "not ours")) };
@@ -4156,7 +4191,7 @@ impl<'a> ControlPlane<'a> {
         // (AWS's first account's on-demand machines are its runner's word with `on_demand`: their own row here.)
         if at.row == "aws" && job.as_ref().is_some_and(|j| j.on_demand) { at.row = AWS_ON_DEMAND.into() }
         let key = crate::estimate::job_key(&r.repo, &r.workflow, &r.name);
-        if let Some(j) = job.as_ref().filter(|_| ok) { self.tally_would(j, &at.row).await }
+        if let Some(j) = job.as_ref().filter(|j| ok && !j.there) { self.tally_would(j, &at.row).await }
         // (Auto's estimate where it ran, checked against its time: a success's alone.)
         if let Some(predicted) = job.as_ref().and_then(|j| j.auto_predicted.get(&at.row)).filter(|_| ok) {
             let _ = crate::estimate::check(self.store, &key, *predicted, r.ended_ms.saturating_sub(r.started_ms), now).await;
@@ -4701,6 +4736,22 @@ impl<'a> ControlPlane<'a> {
         connected.extend(self.config.sandbox_keys.iter().map(|(s, _)| s.word().to_string()));
         connected.extend(self.computer_runners());
         Ok(connected)
+    }
+
+    /// The first AWS account connected where none was: see `Routing::met_anew`.
+    async fn met_aws_anew(&self) -> Result<()> {
+        for _ in 0..SETTINGS_TRIES {
+            let (now, raw) = self.settings_now().await?;
+            let mut next = now.clone();
+            next.routing.met_anew("aws");
+            if raw.is_none() || next.routing == now.routing { return Ok(()) }
+            next.version = now.version + 1;
+            if self.store.swap(SETTINGS, raw.as_deref(), crate::io::json(&next)).await? {
+                *self.cache.settings.borrow_mut() = Some((self.clock.now_ms(), Some(next)));
+                return Ok(())
+            }
+        }
+        Ok(())
     }
 
     /// The places connected that the order never had, written into it (see `Routing::with_connected`), and every place
@@ -5394,19 +5445,22 @@ impl<'a> ControlPlane<'a> {
         Some(add)
     }
 
-    /// When a job's record goes: a while after it is over.
-    fn job_end(j: &Job, now: u64) -> Option<u64> { over(j).then(|| j.ended_ms.unwrap_or(now).max(j.at_ms) + JOB_KEPT_MS) }
+    /// When a job's record goes: a while after it is over. (One at a runner service whose end GitHub never told: three
+    /// days after it was last heard of, as nothing here looks after it.)
+    fn job_end(j: &Job, now: u64) -> Option<u64> { if over(j) { Some(j.ended_ms.unwrap_or(now).max(j.at_ms) + JOB_KEPT_MS) } else { j.there.then_some(now + 3 * 86_400_000) } }
 
     /// A job's indexes, once its record is written: among the live ones while the sweep cares for it (and a little
     /// after), among the recent ones from its first write, and its day's totals.
     async fn indexes(&self, key: &str, j: &Job, new: bool, add: Option<Hour>) -> Result<()> {
         let now = self.clock.now_ms();
         // (This request weighs what it has written as it now is: see `Cache::live`.)
-        if let Some(live) = self.cache.live.borrow_mut().as_mut() {
+        // One at a runner service is never among the live ones.
+        if let Some(live) = self.cache.live.borrow_mut().as_mut().filter(|_| !j.there) {
             match live.iter_mut().find(|(k, _)| k == key) { Some((_, kept)) => *kept = j.clone(), None => live.push((key.to_string(), j.clone())) }
         }
         let id = key.trim_start_matches("job:");
-        let mut records = vec![(format!("live:{id}"), String::new(), (!needs_care(j, now)).then_some(now + LIVE_AFTER_MS))];
+        let mut records = vec![];
+        if !j.there { records.push((format!("live:{id}"), String::new(), (!needs_care(j, now)).then_some(now + LIVE_AFTER_MS))) }
         if new {
             records.push((format!("recent:{:013}:{id}", j.at_ms), String::new(), Some(j.at_ms + JOB_KEPT_MS)));
             if j.run_id > 0 { records.push((run_index(j, id), String::new(), Some(j.at_ms + JOB_KEPT_MS))) }
@@ -5416,7 +5470,7 @@ impl<'a> ControlPlane<'a> {
             // (Not put in it, the record goes: the next read makes it again from the index, this job among them.)
             if self.note_newest(j.at_ms, id).await.is_err() { self.store.delete(NEWEST).await? }
             // A repository's newest job of GitHub's, for the look for jobs GitHub never told of (two weeks of them).
-            if j.provider.is_empty() {
+            if j.provider.is_empty() && !j.there {
                 let at = format!("repo:{}", j.repo);
                 let newer = self.store.get(&at).await?.and_then(|v| serde_json::from_str::<Job>(&v).ok()).is_none_or(|kept| kept.at_ms <= j.at_ms);
                 if newer { self.store.put_until(&at, crate::io::json(j), j.at_ms + 14 * 86_400_000).await? }
@@ -5700,7 +5754,7 @@ impl<'a> ControlPlane<'a> {
             if self.store.swap_until(key, was.as_deref(), crate::io::json(&write), Self::job_end(&write, self.clock.now_ms())).await? {
                 job.rev.set(write.rev.get());
                 // (A sweep places its next jobs knowing this one as it is now.)
-                if let Some(s) = self.cache.sweeping.borrow_mut().as_mut() {
+                if let Some(s) = self.cache.sweeping.borrow_mut().as_mut().filter(|_| !write.there) {
                     match s.jobs.iter_mut().find(|(k, _)| k == key) { Some((_, j)) => *j = write.clone(), None => s.jobs.push((key.to_string(), write.clone())) }
                 }
                 self.indexes(key, &write, was.is_none(), add).await?;
@@ -6648,15 +6702,23 @@ impl<'a> ControlPlane<'a> {
             // A place was picked and starting the machine failed (Cloudflare "temporarily unavailable", a spot shortage):
             // tried again, twice; GitHub would otherwise keep the job queued for a day. No place for it: failed at once.
             // (Not what AWS's budget stopped: trying again changes nothing until the rule is lifted. Said at once.)
-            if (checking_room || !job.cloud.is_empty()) && job.retries < 2 && !e.contains(BUDGET_STOPPED) {
-                job.retries += 1;
+            // (Asked again once, and still no answer: from then on no try is counted, it waits for them, see `patience`.)
+            let now = self.clock.now_ms();
+            let first = job.retries == 0;
+            let away = !first && not_answered(&e) && now.saturating_sub(job.at_ms) < patience(&e);
+            if (checking_room || !job.cloud.is_empty()) && (away || job.retries < 2) && !e.contains(BUDGET_STOPPED) {
+                if !away { job.retries += 1 }
                 job.state = "waiting".into();
-                job.error = Some(format!("waiting: starting its machine failed, trying again ({})", e.chars().take(200).collect::<String>()));
-                self.keep_own(&key, job).await?;
+                job.error = Some(format!("waiting: {}, trying again ({})", if away { "what starts its machine does not answer now" } else { "starting its machine failed" }, e.chars().take(200).collect::<String>()));
                 // (A sandbox provider's machine that would not start, once: another starts in seconds, so it is asked for
                 // at once. Not where the account runs no more: that takes a while to change.)
-                let soon = job.retries == 1 && crate::sandboxes::Sandboxes::of(self.config.records.provider_of(&job.cloud)).is_some_and(|s| s.full(&e).is_none());
-                return self.timer.wake_in(if soon { 2_000 } else { 20_000 }).await;
+                let soon = first && crate::sandboxes::Sandboxes::of(self.config.records.provider_of(&job.cloud)).is_some_and(|s| s.full(&e).is_none());
+                // (Not before then, whatever else wakes the sweep meanwhile: a busy control plane would use every try up
+                // within seconds. Spread by job, not all at once again.)
+                let pause = if soon { 2_000 } else if e.contains("rate limit") || now.saturating_sub(job.at_ms) > 300_000 { 60_000 } else { 20_000 } + if soon { 0 } else { (job.job_id % 16) * 250 };
+                job.held_until_ms = Some(now + pause);
+                self.keep_own(&key, job).await?;
+                return self.timer.wake_in(pause).await;
             }
             // GitHub is asked first whether the job still waits: cancelled a moment ago, what tells of it still on its
             // way, the runner that fails it would take a newer job with its label instead.
@@ -8314,7 +8376,7 @@ impl<'a> ControlPlane<'a> {
                     }
                 }
                 // Held after GitHub kept it from a runner that waited for it: no machine yet (see `HELD_MS`).
-                if j.held_until_ms.is_some_and(|t| before(now, t)) { active += 1; continue }
+                if let Some(t) = j.held_until_ms.filter(|t| before(now, *t)) { active += 1; self.timer.wake_in(t - now).await?; continue }
                 j.held_until_ms = None;
                 self.start(&plane_url, &mut j).await?;
                 if j.state == "waiting" { waiting += 1 }

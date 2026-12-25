@@ -267,6 +267,15 @@ pub fn logo(word: &str) -> Option<(&'static str, &'static [u8])> { provider(word
 pub fn speed_of(provider: &str, arch: &str, cpu: u32) -> Option<&'static Speed> {
     SPEEDS.iter().filter(|s| s.provider == provider && s.arch == arch).min_by_key(|s| (s.cpu.abs_diff(cpu), s.cpu > cpu))
 }
+/// How many times faster one machine is than another by the benchmarks, and how sure that is (the variance of its log).
+/// A machine benchmarked at another size is taken to its own: half of a job's time grows with its CPUs (two services
+/// measured at two and four come to that), and less surely the further it is taken.
+pub fn faster(here: (&str, &str, u32), there: (&str, &str, u32)) -> Option<(f64, f64)> {
+    let (h, t) = (speed_of(here.0, here.1, here.2)?, speed_of(there.0, there.1, there.2)?);
+    let size = (here.2 as f64 / h.cpu as f64).ln() - (there.2 as f64 / t.cpu as f64).ln();
+    let spread = |s: &Speed| s.spread.unwrap_or(0.15).powi(2);
+    Some((h.speed / t.speed * (size / 2.0).exp(), spread(h) + spread(t) + (0.2 * size).powi(2)))
+}
 
 /// A provider's price for a meter in dollars for each `per` asked (from the row's own; `Each` as it is), at a time.
 pub fn usd_per(word: &str, meter: Meter, c: &Ctx, per: Per, at_ms: u64) -> f64 {
@@ -484,6 +493,14 @@ mod tests {
         assert_eq!([speed_of("blacksmith", "x64", 3).map(|s| s.cpu), speed_of("blacksmith", "x64", 64).map(|s| s.cpu), speed_of("blacksmith", "x64", 1).map(|s| s.cpu)], [Some(2), Some(4), Some(2)]);
         // (SuperCI's own rows too: AWS spot and Modal at 4 CPUs, Modal slower than GitHub's runner.)
         assert_eq!((speed_of("blacksmith", "arm64", 4), speed_of("aws", "x64", 4).map(|s| s.cpu), speed_of("modal", "x64", 4).map(|s| (s.cpu, s.speed < 1.0, s.failed))), (None, Some(4), Some((4, true, 0))));
+        // One machine against another: by the benchmarks alone at the sizes measured; at another, half of a job's time
+        // grows with its CPUs, and it is less sure. None measured: not said.
+        let (own, _) = faster(("blacksmith", "x64", 4), ("github", "x64", 4)).unwrap();
+        assert!((own - speed_of("blacksmith", "x64", 4).unwrap().speed).abs() < 1e-9, "{own}");
+        let (same, sure) = faster(("blacksmith", "x64", 4), ("blacksmith", "x64", 4)).unwrap();
+        let (large, unsure) = faster(("blacksmith", "x64", 16), ("blacksmith", "x64", 4)).unwrap();
+        assert!((same - 1.0).abs() < 1e-9 && (large - 2.0).abs() < 1e-9 && unsure > sure, "{large} {sure} {unsure}");
+        assert_eq!((faster(("nobody", "x64", 4), ("github", "x64", 4)), faster(("github", "x64", 4), ("nobody", "x64", 4))), (None, None));
         // What a CPU is: on Modal, one core a CPU as a job sees them (measured); elsewhere one unit a CPU. AWS's m8a
         // machines, a whole core each.
         let now = 1_797_552_000_000;

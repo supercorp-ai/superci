@@ -5128,7 +5128,8 @@ mark();load()})();</script>"#;
         // not replace one read in the background meanwhile.
         if fresh { d.views = if complete { Some((views.clone(), now_ms())) } else { None } }
         Dashboard::measure(shared, &mut d);
-        d.check_permissions();
+        // (Asked while the page waits, so only where it is shown.)
+        if ["plane", "planes"].contains(&section_name(section)) { d.check_permissions() }
         // The page shows, and changes, the control plane in use.
         if let Some(i) = views.get(view::in_use(&views)).and_then(|v| d.planes.iter().position(|p| p.plane_id() == v.plane.plane_id())) { d.select(i) }
         if let Some((_, account)) = quota_creds { d.quotas = quotas; d.quotas_for = Some((account, now_ms())); }
@@ -5807,8 +5808,8 @@ impl Dashboard {
         let picks = connect.split_once(r#"<div class="picks page">"#).map(|(_, rest)| format!(r#"<div class="picks page">{rest}"#)).unwrap_or_default();
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
         let dialog = format!(r#"<dialog class="dlg" id="connect-provider" style="width:min(660px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a provider</strong><small>Each one starts a fresh runner for every job: in your own cloud account, or on a runner service's machines</small></span>{close}</div>{picks}</div></dialog>"#);
-        // (None connected yet: the page as it will be, empty, Connect provider its one step.)
-        if v.clouds().is_empty() {
+        // (None connected yet: the page as it will be, empty, Connect provider its one step. A runner service alone is one.)
+        if v.order().is_empty() {
             return format!(r#"<div class="bar"><h1 class="page-title">Providers</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">{}Connect provider</button></span></div><div class="cards"><section class="card">{}</section></div>{dialog}"#,
                 superci_core::icons::icon("Plugs", false), empty_state(&icon("runners"), "No providers yet", "Connect one: your own cloud account, or a runner service. Each starts a fresh runner for every job.", r#"<button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">Connect provider</button>"#))
         }
@@ -8246,7 +8247,7 @@ pub fn no_image(name: &str) -> String { format!("There is no image {name} here (
 /// and any stored place the page did not show after them.
 fn order_as_shown(routing: &Routing, current: &str, records: &Records) -> Vec<Pool> {
     let mut order: Vec<Pool> = vec![];
-    for c in current.split(',').filter(|c| pool_name_ok(c, records)) { if !order.iter().any(|p| p.cloud == c) { order.push(routing.pool(c).cloned().unwrap_or(Pool { off: records.modal_function(c), ..Pool::of(c) })) } }
+    for c in current.split(',').filter(|c| pool_name_ok(c, records)) { if !order.iter().any(|p| p.cloud == c) { order.push(routing.pool(c).cloned().unwrap_or(Pool { off: records.modal_function(c) || routing.known.iter().any(|k| k == c), ..Pool::of(c) })) } }
     for p in &routing.order { if !order.iter().any(|o| o.cloud == p.cloud) { order.push(p.clone()) } }
     order
 }

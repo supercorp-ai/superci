@@ -174,9 +174,10 @@ impl PlaneView {
         // (A vendor's row is in the order without being connected: its machines are reached by their labels.)
         let mut order: Vec<_> = routing.order.into_iter().filter(|p| places.contains(&p.cloud) || superci_core::vendors::vendor(&p.cloud).is_some()).collect();
         for c in places {
-            // (One the order had and that was taken out of it: out, as the control plane has it.)
-            if order.iter().any(|p| p.cloud == c) || routing.known.contains(&c) { continue }
-            let new = Pool { regions: vec![], off: records.modal_function(&c), cloud: c.clone(), max_jobs: None, monthly_usd: None, free: None };
+            // (One the order had and that is not in it now is out, as the control plane has it: said so, and it can be put
+            // back.)
+            if order.iter().any(|p| p.cloud == c) { continue }
+            let new = Pool { regions: vec![], off: records.modal_function(&c) || routing.known.contains(&c), cloud: c.clone(), max_jobs: None, monthly_usd: None, free: None };
             match c.strip_suffix("-on-demand").or(c.strip_suffix("-functions")).and_then(|first| order.iter().position(|p| p.cloud == first)) { Some(at) => order.insert(at + 1, new), None => order.push(new) }
         }
         order

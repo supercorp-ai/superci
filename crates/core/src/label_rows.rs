@@ -282,6 +282,60 @@ impl<'a> ControlPlane<'a> {
         };
     }
 
+    /// A job a route sent to a runner service, kept among the jobs from GitHub's events of it: listed, counted and shown
+    /// as one on a machine SuperCI started. Its machine is the service's (`Job::there`): nothing here starts, stops or
+    /// looks after it, so it is never among the live jobs. Only what a route sent: other jobs on the services' labels
+    /// are not SuperCI's. (After `count_vendor_job`: what it cost is what it added past the free amount.)
+    pub(super) async fn keep_there(&self, payload: &serde_json::Value, app: &App) -> Result<()> {
+        let labels: Vec<&str> = payload["workflow_job"]["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect();
+        let Some((label, (v, m))) = labels.iter().find_map(|l| Some((*l, vendors::of_label(l)?))) else { return Ok(()) };
+        let Some(ev) = github::our_job_among(payload, &[label.to_string()], &app.owner) else { return Ok(()) };
+        // (The listed job it is, by its key where its name says it; else any given that label: the same machine.)
+        let sent = self.store.list(&format!("{}{}:{}:", super::route_jobs::SENT, ev.run_id, crate::estimate::key_part(label))).await?;
+        let named = |k: &String| k.rsplit(':').next().is_some_and(|key| ev.name.split(" (").next() == Some(key));
+        let Some((_, asked)) = sent.iter().find(|(k, _)| named(k)).or(sent.first()) else { return Ok(()) };
+        let key = format!("job:{}", ev.job_id);
+        let (kept, now) = (get_json::<Job>(self.store, &key).await?, self.clock.now_ms());
+        // (GitHub sends its events in no set order: what ended has ended.)
+        if kept.as_ref().is_some_and(|j| !j.there || over(j)) { return Ok(()) }
+        let owner = ev.repo.split('/').next().unwrap_or_default().to_ascii_lowercase();
+        let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await?.unwrap_or_else(|| "free".into());
+        // (GitHub's own machines in a public repository: free, and of another size.)
+        let free = v.word == "github" && ev.public;
+        let mut j = match kept {
+            Some(j) => j,
+            None => {
+                let queue = self.config.parse(asked).and_then(|s| s.ok()).and_then(|s| self.config.queue_for(self.config.machine_for(&s).queue.as_deref()).ok());
+                let u = self.vendor_usage(&owner, v).await?;
+                let covered = free || vendors::minutes_left(v, &plan, u.used, now).is_some_and(|left| left > 0.0);
+                Job { job_id: ev.job_id, run_id: ev.run_id, repo: ev.repo.clone(), state: "launched".into(), at_ms: now, installation_id: ev.installation_id, app_id: Some(app.id), there: true,
+                    cloud: v.word.into(), machine_type: Some(m.label.into()), cpu: Some(if ev.public { m.public.map_or(m.cpu, |p| p.0) } else { m.cpu }), label: asked.clone(), queue: queue.map(|q| q.name).unwrap_or_default(),
+                    usd_per_hour: Some(if covered { 0.0 } else { v.usd_min(m, now) * 60.0 }), queued_ms: ev.created_ms, name: ev.name.clone(), workflow: ev.workflow.clone(), attempt: Some(ev.attempt), public: ev.public,
+                    repo_id: ev.repo_id, branch: ev.branch.clone(), default_branch: ev.default_branch.clone(), ..Default::default() }
+            }
+        };
+        let ran = ev.runner_name.as_deref().is_some_and(|r| !r.is_empty());
+        match ev.action.as_str() {
+            "queued" => {}
+            "in_progress" => (j.state, j.runner, j.started_ms, j.seen_in_progress, j.began) = ("running".into(), ev.runner_name.clone(), ev.started_ms.or(Some(now)), true, true),
+            // (Skipped, with none ever queued: no job of anyone's.)
+            "completed" if !ran && j.rev.get() == 0 => return Ok(()),
+            "completed" => {
+                let ended = payload["workflow_job"]["completed_at"].as_str().and_then(crate::aws::parse_iso_ms).unwrap_or(now);
+                (j.state, j.began, j.conclusion, j.ended_ms) = ("done".into(), true, ev.conclusion.clone(), Some(ended));
+                if ran { (j.runner, j.started_ms) = (ev.runner_name.clone(), j.started_ms.or(ev.started_ms)) }
+                let took = j.started_ms.map_or(0, |s| ended.saturating_sub(s));
+                j.cost_usd = Some(if free || took == 0 { 0.0 } else {
+                    let (u, usd, minutes) = (self.vendor_usage(&owner, v).await?, v.usd(m, took, ended), v.minutes(m, took, ended));
+                    let past = |used: f64, usd: f64| vendors::past_free_usd(v, &plan, used.max(0.0), usd.max(0.0), now);
+                    (past(u.used, u.usd) - past(u.used - minutes, u.usd - usd)).clamp(0.0, usd)
+                });
+            }
+            _ => return Ok(()),
+        }
+        self.keep_job(&j).await
+    }
+
     /// A vendor's use this month for an owner: its jobs counted here, GitHub's own as its billing said when that is
     /// more (jobs from before label rows, ones not told of), and what its jobs now could still use.
     pub(super) async fn vendor_usage(&self, owner: &str, v: &'static Vendor) -> Result<Usage> {

@@ -452,6 +452,10 @@ impl<'a> ControlPlane<'a> {
                 // (Kept for the run's jobs as they end: which key a label was given to, for its name. A route job is
                 // always of a run.)
                 let _ = self.store.put_until(&format!("{ROUTED}{}:{}:{}", run.run_id, crate::estimate::key_part(&to.0), crate::estimate::key_part(&l.job)), l.job.clone(), self.clock.now_ms() + crate::estimate::KEPT_MS).await;
+                // (And which label it asked for, when it goes to a runner service: what its job is kept by, see `keep_there`.)
+                if crate::vendors::of_label(&to.0).is_some() {
+                    let _ = self.store.put_until(&format!("{SENT}{}:{}:{}", run.run_id, crate::estimate::key_part(&to.0), crate::estimate::key_part(&l.job)), l.label.clone(), self.clock.now_ms() + crate::estimate::KEPT_MS).await;
+                }
                 routes.push(Routed { job: l.job.clone(), leg: l.count.map(|_| leg), asked: l.label.clone(), routed: to.0, place: to.1, note: to.2 });
             }
             // (Why a job's label can never run: said once for the job, whatever its legs.)
@@ -538,6 +542,8 @@ impl<'a> ControlPlane<'a> {
 /// A route's job by its label in a run (`routed:<run>:<label>:<key>`), and the name GitHub gave a key's job
 /// (`routename:<repo>/<workflow>/<key>`), both kept as long as estimates are.
 pub const ROUTED: &str = "routed:";
+/// The label a route's job asked for, by the runner service's label it was given (`sent:<run>:<label>:<key>`).
+pub const SENT: &str = "sent:";
 pub const ROUTE_NAME: &str = "routename:";
 
 /// What a label of a route's list comes to (see `route_base`).

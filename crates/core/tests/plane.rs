@@ -14518,6 +14518,9 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     assert_eq!((done["conclusion"].as_str(), done["planId"].as_str(), done["jobId"].as_str()), (Some("succeeded"), Some("a1cb8a60-8fc3-4b9a-bd30-bb7837f09cba"), Some("20a7bc8d-af51-5fc6-b111-22ae73feea32")), "{done}");
     assert_eq!(out(), serde_json::json!({ "build": "blacksmith-4vcpu-ubuntu-2404" }));
     let r = route(1);
+    // (Which label it asked for, by the service's label it was given: what its job is kept by, once GitHub tells of it.)
+    let sent: Vec<(String, String)> = store.0.borrow().iter().filter(|(k, _)| k.starts_with("sent:")).map(|(k, v)| (k.rsplit_once(":blacksmith-").unwrap().1.to_string(), v.clone())).collect();
+    assert_eq!(sent, [("4vcpu-ubuntu-2404:build".to_string(), "superci/cpu=4".to_string())]);
     // (Kept a week from its end, each step's time said; its runner's token asked with its assertion made now.)
     assert_eq!((store.3.borrow().get("route:1").copied(), r.get("tries"), r["steps"].as_array().map(|s| s.iter().map(|s| s[0].as_str().unwrap_or_default()).collect::<Vec<_>>())),
         (Some(1_790_000_000_000 + 7 * 86_400_000), None, Some(vec!["registered", "token", "session", "message", "acquired", "completed"])), "{r}");
@@ -16697,4 +16700,214 @@ fn jobs_that_wait_for_hours_cost_little_whatever_they_wait_for_and_start_once_it
         for _ in 0..40 { if states().iter().all(|s| s == "launched") { break } step(&mut next); }
         assert!(states().iter().all(|s| s == "launched"), "{cause}, over: {:?}", states());
     }
+}
+
+/// Containers whose starts all fail with the same words, until told to work.
+struct Away { says: RefCell<Option<&'static str>>, starts: std::cell::Cell<u32> }
+#[async_trait(?Send)]
+impl Containers for Away {
+    async fn start(&self, name: &str, _work: &superci_core::io::Work, _max: u32, _size: superci_core::spec::Size) -> io::Result<String> {
+        faults::container(name)?;
+        self.starts.set(self.starts.get() + 1);
+        match *self.says.borrow() { Some(e) => Err(e.into()), None => Ok(name.to_string()) }
+    }
+    async fn stop(&self, id: &str) -> io::Result<()> { faults::container(id) }
+}
+
+/// A provider down for some minutes: a job waits for it, asked again at its own pace however often the sweep comes, and
+/// starts once it answers. Down for longer than a quarter of an hour, or failing for another reason: the job fails after
+/// its two tries, as before.
+#[test]
+fn a_job_waits_for_a_provider_that_does_not_answer_and_no_sweep_uses_its_tries_up() {
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.containers = true;
+    let began = 1_790_000_000_000u64;
+    let ran = |says: &'static str, answers_after: Option<u64>| {
+        let (store, clouds, wakes, cache, clock) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(began)));
+        let away = Away { says: RefCell::new(Some(says)), starts: std::cell::Cell::new(0) };
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&away) };
+        block_on(plane.handle(job_event("queued", 1, "acme/app", None)));
+        let mut said = vec![];
+        // The sweep every five seconds, as on a busy control plane.
+        for _ in 0..(20 * 60 / 5) {
+            let j = job(&store, 1);
+            if said.last() != Some(&(j["error"].as_str().unwrap_or_default().to_string(), j["retries"].as_u64().unwrap_or(0))) { said.push((j["error"].as_str().unwrap_or_default().to_string(), j["retries"].as_u64().unwrap_or(0))) }
+            if j["state"] != "waiting" { break }
+            clock.0.set(clock.0.get() + 5_000);
+            if answers_after.is_some_and(|at| clock.0.get() >= began + at) { *away.says.borrow_mut() = None }
+            block_on(plane.alarm()).unwrap();
+        }
+        (job(&store, 1)["state"].as_str().unwrap().to_string(), clock.0.get() - began, away.starts.get(), said)
+    };
+    // Down for four minutes: one try counted, one start asked for every twenty seconds or so (not every five).
+    let (state, after, starts, said) = ran("modal launcher: 503 Service Unavailable", Some(240_000));
+    assert_eq!((state.as_str(), said[0].0.as_str(), said[0].1), ("launched", "waiting: starting its machine failed, trying again (modal launcher: 503 Service Unavailable)", 1));
+    assert_eq!((said[1].0.as_str(), said[1].1), ("waiting: what starts its machine does not answer now, trying again (modal launcher: 503 Service Unavailable)", 1));
+    assert!((240_000..=265_000).contains(&after) && (9..=13).contains(&starts), "{after} {starts}");
+    // Down for good: asked once a minute after the first five, and failed after a quarter of an hour, its second try used.
+    let (state, after, starts, said) = ran("Connection refused", None);
+    assert_eq!((state.as_str(), said.last().map(|s| (s.0.as_str(), s.1))), ("failed", Some(("Connection refused", 2))), "{said:?}");
+    assert!((900_000..=1_100_000).contains(&after) && (20..=35).contains(&starts), "{after} {starts}");
+    // Refused for what the machine is: its two tries, then failed, within a minute or so.
+    let (state, after, starts, _) = ran("400: no such machine", None);
+    assert_eq!((state.as_str(), starts, after < 90_000), ("failed", 3, true), "{after}");
+}
+
+/// GitHub itself down as a job starts: waited for up to an hour (it could be told of no failure either), and at its rate
+/// limit asked once a minute.
+#[test]
+fn a_job_waits_an_hour_for_github_to_answer() {
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.containers = true;
+    let (store, wakes, cache, clock, own) = (Mem::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(1_790_000_000_000)), OwnContainers::default());
+    let down = RefCell::new(Some((502, "bad gateway")));
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| down.borrow().filter(|_| r.url.ends_with("/generate-jitconfig")).map(|(s, b)| Response::new(s, "text/plain", b)));
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+    let asked = || clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count();
+    let sweep_for = |ms: u64| for _ in 0..ms / 20_000 { clock.0.set(clock.0.get() + 20_000); block_on(plane.alarm()).unwrap() };
+    block_on(plane.handle(job_event("queued", 1, "acme/app", None)));
+    // Forty minutes on it still waits, long past what a provider is given.
+    sweep_for(40 * 60_000);
+    let j = job(&store, 1);
+    assert_eq!((j["state"].as_str(), j["retries"].as_u64()), (Some("waiting"), Some(1)), "{j}");
+    assert!(j["error"].as_str().unwrap().starts_with("waiting: what starts its machine does not answer now, trying again (GitHub POST"), "{j}");
+    *down.borrow_mut() = None;
+    sweep_for(60_000);
+    assert_eq!(job(&store, 1)["state"], "launched");
+    // At GitHub's limit, a job that just came: asked again after a minute, not twenty seconds.
+    *down.borrow_mut() = Some((403, "API rate limit exceeded"));
+    block_on(plane.handle(job_event("queued", 16, "acme/app", None)));
+    let first = asked();
+    sweep_for(40_000);
+    assert_eq!(asked(), first, "{}", job(&store, 16));
+    sweep_for(40_000);
+    assert_eq!(asked(), first + 1);
+}
+
+/// A place taken out of the order stays out while it stays connected; connected anew, it is in the order again, as one
+/// that was never there. An order said in the same change stays as said.
+#[test]
+fn a_place_connected_anew_is_in_the_order_again() {
+    use superci_core::plane::Routing;
+    let on = |clouds: &[&str], known: &[&str]| Routing { order: clouds.iter().map(|c| Pool::of(c)).collect(), known: known.iter().map(|k| k.to_string()).collect(), ..Default::default() };
+    let mut r = on(&["aws"], &["aws", "aws-on-demand", "modal", "modal-functions", "cloudflare"]);
+    r.met_anew("modal");
+    assert_eq!(r.known, ["aws", "aws-on-demand", "cloudflare"]);
+    // (What the order has stays known, or it would be put in it twice.)
+    r.met_anew("aws");
+    assert_eq!(r.known, ["aws", "cloudflare"]);
+    // Through the settings: Modal's launcher taken away, then connected again.
+    let p = Settled::new(|c| {
+        c.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+        c.routing = on(&["cloudflare"], &["cloudflare", "modal", "studio"]);
+    });
+    let launcher = |cloud: &str| serde_json::json!({ "cloud": cloud, "url": format!("https://{cloud}.acme.dev") });
+    let known = || serde_json::from_str::<serde_json::Value>(&p.mem.0.borrow()["settings"]).unwrap()["routing"]["known"].as_array().cloned().unwrap_or_default().iter().map(|k| k.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let r = p.write(serde_json::json!([set(&["launchers", "modal"], launcher("modal"), None)]));
+    assert_eq!(r.status, 200, "{}", r.body_text());
+    assert!(!known().contains(&"modal".to_string()) && known().contains(&"studio".to_string()), "{:?}", known());
+}
+
+/// A queue none of whose runners runs its machine is refused, but for one that was so already: another change, such as
+/// taking one of those runners away, is not held up by it.
+#[test]
+fn a_queue_that_could_run_nothing_before_holds_up_no_other_change() {
+    let p = Settled::new(|c| {
+        c.containers = true;
+        c.records.queues = serde_json::from_value(serde_json::json!([{ "name": "standard" }, { "name": "big", "order": ["cloudflare"], "machine": { "cpu": 64 }, "allow": { "forks": true } }])).unwrap();
+        c.routing.order = vec![Pool::of("cloudflare")];
+    });
+    let r = p.write(serde_json::json!([set(&["routing", "max_cpu"], serde_json::json!(16), None)]));
+    assert_eq!(r.status, 200, "{}", r.body_text());
+    // Its machine changed, to one still too large: refused, as a new queue is.
+    let r = p.write(serde_json::json!([set(&["queues", "big"], serde_json::json!({ "name": "big", "order": ["cloudflare"], "machine": { "cpu": 32 }, "allow": { "forks": true } }), None)]));
+    assert!(r.status != 200 && r.body_text().contains("none of its runners runs its machine"), "{} {}", r.status, r.body_text());
+}
+
+/// GitHub's event of a job on a runner service's label, of a run.
+fn service_event(action: &str, id: u64, name: &str, label: &str, repo: &str, more: serde_json::Value) -> Request {
+    let mut job = serde_json::json!({ "id": id, "run_id": 9, "run_attempt": 1, "name": name, "workflow_name": "CI", "labels": [label], "status": action, "head_branch": "main", "created_at": "2026-09-21T14:00:00Z" });
+    for (k, v) in more.as_object().unwrap() { job[k] = v.clone() }
+    let payload = serde_json::json!({ "action": action, "workflow_job": job, "repository": { "id": 77, "full_name": repo, "private": !repo.ends_with("-public"), "default_branch": "main" }, "installation": { "id": 42 } }).to_string();
+    let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
+    Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-hub-signature-256", &sig).with_body(payload)
+}
+
+/// Jobs a route sent to a runner service are listed, counted and priced as any others, and nothing here starts, stops
+/// or looks after them. Other jobs on the service's labels are not SuperCI's.
+#[test]
+fn a_job_a_route_sent_to_a_runner_service_is_kept_among_the_jobs() {
+    let p = Settled::new(|c| c.routing.order = vec![Pool::of("blacksmith"), Pool::of("github")]);
+    let (two, four) = ("blacksmith-2vcpu-ubuntu-2404", "blacksmith-4vcpu-ubuntu-2404");
+    let sent = |label: &str, key: &str, asked: &str| { p.mem.0.borrow_mut().insert(format!("sent:9:{label}:{key}"), asked.to_string()); };
+    sent(two, "build", "superci/cpu=2");
+    sent(four, "legs", "superci/cpu=4");
+    sent("ubuntu-24.04", "docs", "superci/cpu=2");
+    sent("ubuntu-24.04-arm", "lint", "other/cpu=2");
+    let tell = |r: Request| { let r = block_on(p.plane().handle(r)); assert!(r.status < 300, "{} {}", r.status, r.body_text()) };
+    let has = |id: u64| p.mem.0.borrow().contains_key(&format!("job:{id}"));
+    let none = serde_json::json!({});
+    // Queued, running, ended.
+    tell(service_event("queued", 21, "build", two, "acme/app", none.clone()));
+    let j = job(&p.mem, 21);
+    assert_eq!((j["state"].as_str(), j["cloud"].as_str(), j["label"].as_str(), j["cpu"].as_u64(), j["there"].as_bool()), (Some("launched"), Some("blacksmith"), Some("superci/cpu=2"), Some(2), Some(true)), "{j}");
+    assert!(!p.mem.0.borrow().contains_key("live:21"), "nothing here looks after it");
+    assert!(p.status()["jobs"].as_array().unwrap().iter().any(|j| j["job_id"] == 21));
+    let began = serde_json::json!({ "runner_name": "blacksmith-1", "started_at": "2026-09-21T14:01:00Z" });
+    tell(service_event("in_progress", 21, "build", two, "acme/app", began.clone()));
+    assert_eq!(job(&p.mem, 21)["state"], "running");
+    let ended = |from: &str, to: &str, how: &str| serde_json::json!({ "runner_name": "blacksmith-1", "started_at": format!("2026-09-21T{from}Z"), "completed_at": format!("2026-09-21T{to}Z"), "conclusion": how });
+    tell(service_event("completed", 21, "build", two, "acme/app", ended("14:01:00", "14:06:00", "success")));
+    let j = job(&p.mem, 21);
+    assert_eq!((j["state"].as_str(), j["conclusion"].as_str(), j["ended_ms"].as_u64().unwrap() - j["started_ms"].as_u64().unwrap(), j["cost_usd"].as_f64()), (Some("done"), Some("success"), 300_000, Some(0.0)), "within its free minutes: {j}");
+    // Its end told first: it has ended, whatever is told after. A matrix's leg is its job's (`legs (1)`).
+    tell(service_event("completed", 22, "legs (1)", four, "acme/app", ended("14:01:00", "14:02:00", "failure")));
+    tell(service_event("in_progress", 22, "legs (1)", four, "acme/app", began.clone()));
+    assert_eq!((job(&p.mem, 22)["state"].as_str(), job(&p.mem, 22)["conclusion"].as_str()), (Some("done"), Some("failure")));
+    // One given that label under another name (a reusable workflow's `call / build`): the same machine.
+    tell(service_event("queued", 23, "call / build", two, "acme/app", none.clone()));
+    assert_eq!(job(&p.mem, 23)["label"], "superci/cpu=2");
+    // Cancelled before any machine took it: over, never begun. Skipped, with none ever queued: no job.
+    tell(service_event("completed", 23, "call / build", two, "acme/app", serde_json::json!({ "runner_name": null, "completed_at": "2026-09-21T14:05:00Z", "conclusion": "cancelled" })));
+    let j = job(&p.mem, 23);
+    assert_eq!((j["state"].as_str(), j["conclusion"].as_str(), j["started_ms"].is_null(), j["cost_usd"].as_f64()), (Some("done"), Some("cancelled"), true, Some(0.0)), "{j}");
+    tell(service_event("completed", 24, "build", two, "acme/app", serde_json::json!({ "runner_name": "", "conclusion": "skipped" })));
+    // Not a route's: another run's, another label's, held for approval, another organization's, and no service's label.
+    tell(service_event("queued", 25, "lint", "blacksmith-8vcpu-ubuntu-2404", "acme/app", none.clone()));
+    tell(service_event("queued", 26, "build", two, "acme/app", serde_json::json!({ "run_id": 10 })));
+    tell(service_event("waiting", 27, "build", two, "acme/app", none.clone()));
+    tell(service_event("queued", 28, "build", two, "other/app", none.clone()));
+    assert_eq!([24, 25, 26, 27, 28].map(has), [false; 5]);
+    // One of SuperCI's own kept under that id is left as it is.
+    p.mem.0.borrow_mut().insert("job:29".into(), serde_json::json!({ "job_id": 29, "state": "launched", "label": "superci", "repo": "acme/app" }).to_string());
+    tell(service_event("in_progress", 29, "build", two, "acme/app", began.clone()));
+    assert_eq!(job(&p.mem, 29)["state"], "launched");
+
+    // GitHub's own machines: free in a public repository, and larger there; in a private one, by the plan's minutes.
+    // (What it asked for no longer read, a queue taken away since: kept all the same.)
+    p.mem.0.borrow_mut().insert("vendor-plan:acme".into(), "team".into());
+    tell(service_event("queued", 31, "docs", "ubuntu-24.04", "acme/site-public", none.clone()));
+    tell(service_event("queued", 32, "docs", "ubuntu-24.04", "acme/app", none.clone()));
+    tell(service_event("queued", 33, "lint", "ubuntu-24.04-arm", "acme/app", none.clone()));
+    let sizes = [31, 32].map(|id| (job(&p.mem, id)["cpu"].as_u64(), job(&p.mem, id)["usd_per_hour"].as_f64()));
+    assert_eq!(sizes, [(Some(4), Some(0.0)), (Some(2), Some(0.0))]);
+    assert_eq!(job(&p.mem, 33)["queue"].as_str().unwrap_or_default(), "");
+    tell(service_event("completed", 31, "docs", "ubuntu-24.04", "acme/site-public", ended("14:01:00", "14:31:00", "success")));
+    assert_eq!(job(&p.mem, 31)["cost_usd"], 0.0);
+    // Blacksmith's free minutes used up: a job costs what it adds past them. (An end GitHub gives no time for: now.)
+    p.mem.0.borrow_mut().insert(p.mem.0.borrow().keys().find(|k| k.starts_with("vendor-used:acme:blacksmith:")).cloned().unwrap().rsplit_once(':').map(|(k, _)| format!("{k}:1")).unwrap(), "5000.0".into());
+    p.mem.0.borrow_mut().insert(p.mem.0.borrow().keys().find(|k| k.starts_with("vendor-usd:acme:blacksmith:")).cloned().unwrap().rsplit_once(':').map(|(k, _)| format!("{k}:1")).unwrap(), "20.0".into());
+    let p2 = Settled { mem: Mem::default(), clouds: FakeClouds::default(), wakes: Wakes::default(), cache: Cache::default(), clock: MovingClock(std::cell::Cell::new(1_790_000_000_000)), config: p.config.clone() };
+    std::mem::swap(&mut *p2.mem.0.borrow_mut(), &mut *p.mem.0.borrow_mut());
+    let tell = |r: Request| { let r = block_on(p2.plane().handle(r)); assert!(r.status < 300, "{} {}", r.status, r.body_text()) };
+    tell(service_event("queued", 41, "build", two, "acme/app", none));
+    assert!(job(&p2.mem, 41)["usd_per_hour"].as_f64().unwrap() > 0.0, "{}", job(&p2.mem, 41));
+    tell(service_event("completed", 41, "build", two, "acme/app", ended("14:01:00", "14:11:00", "success")));
+    let usd = job(&p2.mem, 41)["cost_usd"].as_f64().unwrap();
+    assert!(usd > 0.0 && usd < 0.2, "{usd}");
+    // One whose end is never told goes by itself, three days after it was last heard of.
+    tell(service_event("queued", 42, "build", two, "acme/app", serde_json::json!({})));
+    assert_eq!(p2.mem.3.borrow().get("job:42").copied(), Some(1_790_000_000_000 + 3 * 86_400_000));
 }
