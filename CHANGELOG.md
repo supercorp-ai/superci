@@ -24,6 +24,7 @@ Images of your own, for jobs on Macs, Linux and Windows
 - A macOS job on your own Mac starts after the Mac itself was updated. A machine saved before the update could not be resumed after it, and the job did not start; it is now started anew.
 - **A run from your computer (`superci runs create`) goes on when the computer that runs its job is lost**: turned off, away from the network for three minutes, or started again in the middle of the job. The job is started again, once. It stayed "running" until its time limit before, six hours unless set.
 - A run from your computer that was cancelled after its job's machine was lost is said to have failed. The list of runs showed it as "running" for good.
+- A job cancelled just as its machine was being asked for gets none. The cancelling was missed in that moment: a machine came up for nobody and was ended a minute or two later, and a job that waited for room on your own computer went on waiting, then started one.
 - GitHub's `macos-26` and `xcode-27` runners are known by name, at `macos-15`'s size and price.
 - What a Mac keeps, on its page and in `superci hosts retrieve`, counts macOS itself, which it left out.
 

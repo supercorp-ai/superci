@@ -581,7 +581,9 @@ pub fn our_job_among(payload: &serde_json::Value, bases: &[String], owner_login:
         started_ms: job["started_at"].as_str().and_then(crate::aws::parse_iso_ms),
         repo: repo.to_string(),
         installation_id,
-        runner_name: job["runner_name"].as_str().map(str::to_string),
+        // (Empty for a job no runner took, as GitHub says of one cancelled while it was queued: none, not one with no
+        // name, or its cancelling is not known to a start under way, and its machine comes up for nobody.)
+        runner_name: job["runner_name"].as_str().filter(|n| !n.is_empty()).map(str::to_string),
         conclusion: job["conclusion"].as_str().map(str::to_string),
         name: job["name"].as_str().unwrap_or_default().to_string(),
         workflow: job["workflow_name"].as_str().unwrap_or_default().to_string(),
@@ -665,6 +667,9 @@ mod tests {
         let event = |labels: serde_json::Value, repo: &str| serde_json::json!({ "action": "queued", "workflow_job": { "id": 7, "run_id": 3, "labels": labels, "runner_name": null }, "repository": { "full_name": repo }, "installation": { "id": 42 } });
         let ours = our_job(&event(serde_json::json!(["superci"]), "Acme/app"), "superci", "acme").unwrap();
         assert_eq!((ours.job_id, ours.installation_id, ours.repo.as_str(), ours.runner_name), (7, 42, "Acme/app", None));
+        // A runner's name as GitHub gives it: empty for a job no runner took.
+        let on = |runner: &str| { let mut e = event(serde_json::json!(["superci"]), "acme/app"); e["workflow_job"]["runner_name"] = runner.into(); our_job(&e, "superci", "acme").unwrap().runner_name };
+        assert_eq!((on(""), on("superci-1-7").as_deref()), (None, Some("superci-1-7")));
         assert!(our_job(&event(serde_json::json!(["self-hosted", "SuperCI"]), "acme/app"), "superci", "acme").is_some());
         assert!(our_job(&event(serde_json::json!(["ubuntu-latest"]), "acme/app"), "superci", "acme").is_none());
         assert!(our_job(&event(serde_json::json!(["superci", "gpu"]), "acme/app"), "superci", "acme").is_none());

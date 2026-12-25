@@ -7131,7 +7131,8 @@ fn a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_
                 if at == 0 { return }
                 Until(&gate.hit).await;
                 cancelled.set(true);
-                plane.handle(job_event("completed", 7, "acme/app", None)).await;
+                // (As GitHub says of a job no runner took: its runner's name is there, and empty.)
+                plane.handle(job_event("completed", 7, "acme/app", Some(""))).await;
             };
             block_on(futures::future::join(under_test, cancelling));
             if at == 0 { steps = gate.n.get(); at = 1; assert!(steps > 5, "{way:?}: {steps} steps"); println!("{way:?}: {steps} steps"); continue }

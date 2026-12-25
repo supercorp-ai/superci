@@ -111,7 +111,14 @@ pub struct Dashboard(std::process::Child);
 // (Waited for as it ends: one still ending can write its sign-ins over what a test writes next.)
 impl Dashboard { pub fn of(child: std::process::Child) -> Dashboard { Dashboard(child) } pub fn kill(&mut self) -> std::io::Result<()> { let _ = self.0.kill(); self.0.wait().map(|_| ()) }
     /// Whether it is still running.
-    pub fn running(&mut self) -> bool { matches!(self.0.try_wait(), Ok(None)) } }
+    pub fn running(&mut self) -> bool { matches!(self.0.try_wait(), Ok(None)) }
+    /// How it stands, for a test it did not answer: how it ended (its exit, or the signal), or that it runs still
+    /// after a second (it is given that long to be over, and its last words to be read).
+    pub fn how(&mut self) -> String {
+        for _ in 0..20 { if self.running() { std::thread::sleep(std::time::Duration::from_millis(50)) } }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        match self.0.try_wait() { Ok(Some(ended)) => format!("the dashboard's program ended: {ended}"), Ok(None) => "the dashboard's program runs still".into(), Err(e) => format!("the dashboard's program: {e}") }
+    } }
 impl Drop for Dashboard { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
 
 /// A dashboard on this computer for `home`'s workspace, and its link (with the key that opens it).

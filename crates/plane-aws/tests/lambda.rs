@@ -174,6 +174,11 @@ fn the_control_plane_answers_its_url_sweeps_and_wakes_itself_as_lambda_runs_it()
     assert_eq!(runtime.invoke(json!({ "superci": "wake", "at": now_ms() + 1500 })).1, json!({ "swept": true }));
     assert!(began.elapsed() >= Duration::from_millis(1200), "waited for its time: {:?}", began.elapsed());
     assert_eq!(item(&aws, "aws:waking"), None);
+    // One that comes while a later one is on its way: a sweep all the same, and the later one's note stays.
+    let later = (now_ms() + 20_000).to_string();
+    aws.items.lock().unwrap().insert((TABLE.into(), "aws".into(), "aws:waking".into()), json!({ "p": { "S": "aws" }, "k": { "S": "aws:waking" }, "v": { "S": later } }));
+    assert_eq!(runtime.invoke(json!({ "superci": "wake", "at": now_ms() })).1, json!({ "swept": true }));
+    assert_eq!(item(&aws, "aws:waking"), Some(later));
     // A run from a computer's runner, its job taken, asks for a message: none, said after eight seconds (each answer
     // held keeps a function busy), not the twenty the control plane allows.
     let token = "a-job-of-a-run-from-a-computer";

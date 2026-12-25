@@ -313,6 +313,15 @@ fn cut_off(since: u64, now: u64, runs_for: u64) -> bool { now.saturating_sub(sin
 /// Where a sweep that is on its way is noted (when it is for, ms). One still there well after its time never came.
 const WAKING: &str = "aws:waking";
 
+impl Scheduled<'_> {
+    /// The sweep asked for at `at` has come: another may be asked for. A note of a later one stays (a sooner sweep came
+    /// before this one, and asked for the next): taken away here, both would ask for the next sweep, and each of those
+    /// for two more, until sweeps ran without a pause while a job waited for room.
+    async fn woke(&self, at: u64) {
+        if self.store.get(WAKING).await.ok().flatten().and_then(|v| v.parse::<u64>().ok()).is_none_or(|noted| noted <= at) { let _ = self.store.delete(WAKING).await; }
+    }
+}
+
 #[async_trait(?Send)]
 impl Timer for Scheduled<'_> {
     async fn wake_in(&self, ms: u64) -> io::Result<()> {
@@ -504,7 +513,7 @@ fn main() {
             if event["superci"] == "wake" {
                 let at = event["at"].as_u64().unwrap_or(0);
                 std::thread::sleep(Duration::from_millis(at.saturating_sub(now_ms()).min(SOON_MS)));
-                let _ = block_on(store.delete(WAKING));
+                block_on(timer.woke(at));
                 return sweep()
             }
             Ok(response(block_on(plane.handle(request(&event)))))
@@ -674,6 +683,38 @@ mod tests {
         let began = Instant::now();
         block_on(timer.pause(30));
         assert!(began.elapsed() >= Duration::from_millis(30));
+    }
+
+    /// A job that waits for room asks for a sweep in thirty seconds, and the sweep that tried it for one in twenty:
+    /// two calls. Each comes, and asks for the same again: never more than those two and the two they lead to are on their
+    /// way, however long it waits.
+    #[test]
+    fn a_job_that_waits_never_has_more_sweeps_coming_than_it_asked_for() {
+        let fake = FakeDynamo::default();
+        fake.items.borrow_mut().insert(("layout".into(), "layout".into()), json!({ "p": { "S": "layout" }, "k": { "S": "layout" }, "v": { "S": "kinds" } }));
+        let s = store(&fake);
+        let (lambda, later) = (Lambda::default(), RefCell::new(vec![]));
+        let timer = Scheduled { http: &lambda, store: &s, region: "us-east-1", function: "superci-plane-t", later: &later };
+        let waits = || { block_on(timer.wake_in(30_000)).unwrap(); block_on(timer.wake_in(20_000)).unwrap() };
+        let (mut coming, mut seen, mut most) = (Vec::<u64>::new(), 0, 0);
+        waits();
+        for _ in 0..12 {
+            coming.extend(lambda.called.borrow()[seen..].iter().map(|c| serde_json::from_slice::<Value>(&c.body).unwrap()["at"].as_u64().unwrap()));
+            seen = lambda.called.borrow().len();
+            most = most.max(coming.len());
+            // (The time until the soonest comes goes by: what is on its way, and the note, are that much nearer.)
+            coming.sort();
+            let passed = coming[0].saturating_sub(now_ms());
+            coming.iter_mut().for_each(|at| *at -= passed);
+            if let Some(noted) = block_on(s.get(WAKING)).unwrap() { block_on(s.put(WAKING, (noted.parse::<u64>().unwrap() - passed).to_string())).unwrap() }
+            block_on(timer.woke(coming.remove(0)));
+            waits();
+        }
+        assert_eq!((most, seen <= 14), (3, true), "{most} at once, {seen} in all");
+        // One whose note is gone already (refused, or taken away by an earlier version): nothing to take away.
+        block_on(s.delete(WAKING)).unwrap();
+        block_on(timer.woke(1));
+        assert_eq!(block_on(s.get(WAKING)).unwrap(), None);
     }
 
     #[test]
