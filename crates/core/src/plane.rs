@@ -9614,7 +9614,6 @@ struct ContainerStart { place: String, name: String, job: String, minutes: u32, 
 
 /// Whether a job asks for GitHub's small image, itself or with one of a folder on it.
 fn small(spec: &Spec) -> bool { spec.machine_image() == Some("ubuntu-slim") || spec.base.as_deref() == Some("ubuntu-slim") }
-/// Where a provider's containers have it from.
 /// Whether a job on a computer of one's own has the cache there: not a GitLab job in Docker, whose runner has GitLab's;
 /// and only by an address nobody listens in on.
 fn has_cache(off: bool, gitlab: bool, on_machine: bool, plane_url: &str) -> bool { !off && (!gitlab || on_machine) && (plane_url.starts_with("https://") || crate::io::local_test_address(plane_url)) }
@@ -9626,6 +9625,7 @@ fn a_job_on_ones_own_computer_has_its_cache_where_it_can() {
     for not in [(true, false, false, safe), (false, true, false, safe), (false, false, false, open)] { assert!(!has_cache(not.0, not.1, not.2, not.3), "{not:?}") }
 }
 
+/// Where a provider's containers have GitHub's small image from.
 fn small_at(provider: &str) -> String { if provider == "cloudflare" { crate::ours::slim_in_pieces() } else { crate::ours::slim() } }
 
 /// How long a job on its way from one container to another is kept (sealed).
