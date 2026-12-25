@@ -8455,12 +8455,14 @@ fn vendor_free(x: &'static superci_core::vendors::Vendor) -> String {
 }
 
 /// What an organization has left of a runner service's free amount, as its control plane counts it: minutes (`of`: how
-/// many it had), or dollars at one that would go on and charge; one that stops by itself is not counted.
+/// many it had), or dollars at one that would go on and charge; not counted: one that stops by itself, or at a limit
+/// set there.
 fn vendor_left(x: &'static superci_core::vendors::Vendor, counted: &serde_json::Value, of: &str) -> String {
     match (counted["left"].as_f64(), counted["credit_left"].as_f64()) {
         (Some(l), _) => format!("{}{of} free minutes left{}", thousands(l.max(0.0)), if superci_core::vendors::given_once(x, now_ms()) { "" } else { " this month" }),
         (None, Some(c)) => format!("{} left of {}", usd(c.max(0.0)), vendor_free(x)),
         (None, None) if superci_core::vendors::nothing_free(x, now_ms()) => "nothing free".into(),
+        (None, None) if superci_core::vendors::limit_set_there(x, now_ms()) => format!("{}, past that it may charge: set a limit there", vendor_free(x).to_lowercase()),
         (None, None) => format!("{}, it stops by itself", vendor_free(x).to_lowercase()),
     }
 }
@@ -8469,7 +8471,11 @@ fn vendor_left(x: &'static superci_core::vendors::Vendor, counted: &serde_json::
 fn vendor_spend_note(x: &'static superci_core::vendors::Vendor, past: f64) -> String {
     let so_far = if past > 0.0 { format!(" (≈ {} so far)", usd(past)) } else { String::new() };
     if superci_core::vendors::nothing_free(x, now_ms()) { return format!("It has nothing free, so free only sends it no jobs. Up to: what its jobs may cost in a month{so_far}.") }
-    format!("Free only: within its {}. Up to: what its jobs may cost past them in a month{so_far}.", vendor_free(x).to_lowercase())
+    // ("Your plan's included minutes", "a 30-day free trial", "3,000 free minutes a month".)
+    let free = vendor_free(x).to_lowercase();
+    let within = if free.starts_with("your ") { free } else { format!("its {}", free.strip_prefix("a ").unwrap_or(&free)) };
+    let there = if superci_core::vendors::limit_set_there(x, now_ms()) { " Past that it may charge: set a limit there." } else { "" };
+    format!("Free only: within {within}.{there} Up to: what its jobs may cost past them in a month{so_far}.")
 }
 
 /// A vendor's row as its control plane counts it: what is left this month in each organization, and what holds it
@@ -12328,7 +12334,8 @@ mod tests {
             { "vendor": "ubicloud", "name": "Ubicloud", "credit_left": 1.2, "running_usd": 0.12, "past_usd": 0.0, "free": "$2.50 a month" },
             { "vendor": "luxor", "name": "Luxor", "credit_left": 0.1, "running_usd": 0.24, "past_usd": 0.0, "free": "$100 once" },
             { "vendor": "xenobox", "name": "XenoBox", "past_usd": 3.0, "free": "none" },
-            { "vendor": "starsling", "name": "StarSling", "left": 100.0, "running": 60.0, "past_usd": 0.0, "free": "2000 minutes once" }] }] } });
+            { "vendor": "starsling", "name": "StarSling", "left": 100.0, "running": 60.0, "past_usd": 0.0, "free": "2000 minutes once" },
+            { "vendor": "depot", "name": "Depot", "past_usd": 0.0, "free": "the plan's included minutes" }] }] } });
         let (free, paying) = (pool("xenobox"), superci_core::plane::Pool { free: Some(false), monthly_usd: Some(5.0), ..pool("xenobox") });
         let charged = PlaneView { status: Some(charging(serde_json::json!({ "cloud": "xenobox" }))), ..view.clone() };
         let state = |p: &superci_core::plane::Pool| vendor_state(&charged, p, "M".into());
@@ -12340,11 +12347,16 @@ mod tests {
         assert!(menu.contains("Up to $5 a month<br>Nothing free<br>≈ $3.00 this month</span>"), "{menu}");
         assert_eq!([vendor_spend_note(x("xenobox"), 0.0), vendor_spend_note(x("xenobox"), 3.0), vendor_spend_note(x("ubicloud"), 0.0)], ["It has nothing free, so free only sends it no jobs. Up to: what its jobs may cost in a month.",
             "It has nothing free, so free only sends it no jobs. Up to: what its jobs may cost in a month (≈ $3.00 so far).", "Free only: within its $2.50 of free credit a month. Up to: what its jobs may cost past them in a month."]);
+        // Depot's plan is not seen, so not counted: only a limit set there stops it.
+        assert_eq!([vendor_spend_note(x("depot"), 0.0), vendor_spend_note(x("namespace"), 0.0)], ["Free only: within your plan's included minutes. Past that it may charge: set a limit there. Up to: what its jobs may cost past them in a month.",
+            "Free only: within its 30-day free trial. Up to: what its jobs may cost past them in a month."]);
+        assert_eq!(state(&pool("depot")).0, "M · your plan's included minutes, past that it may charge: set a limit there");
         let page = service_page(&charged, x("xenobox"), 2, &free, &HashMap::new(), None, None);
         assert!(plain(&page).contains("acme nothing free") && page.contains("What it cost") && !page.contains("Past its free amount") && page.contains("Nothing free"), "{}", plain(&page));
         let words = |xenobox: serde_json::Value| crate::commands::free_minutes_words(&charging(xenobox));
         assert_eq!(words(serde_json::json!({ "cloud": "xenobox" })), ["Ubicloud for acme: $1.20 of free credit left of $2.50 a month; free only", "Luxor for acme: $0.10 of free credit left of $100 once; free only",
-            "XenoBox for acme: nothing free, billed after use; free only, so it gets no jobs (`superci runners update xenobox --monthly-usd=N` lets it spend) (≈ $3.00 so far)", "StarSling for acme: 100 free minutes left of 2000 minutes once; free only"]);
+            "XenoBox for acme: nothing free, billed after use; free only, so it gets no jobs (`superci runners update xenobox --monthly-usd=N` lets it spend) (≈ $3.00 so far)", "StarSling for acme: 100 free minutes left of 2000 minutes once; free only",
+            "Depot for acme: the plan's included minutes (past that it may charge: set a limit there); free only"]);
         assert_eq!([words(serde_json::json!({ "cloud": "xenobox", "free": false, "monthly_usd": 5.0 })).remove(2), words(serde_json::json!({ "cloud": "xenobox", "free": false })).remove(2)],
             ["XenoBox for acme: nothing free, billed after use; up to $5 a month (≈ $3.00 so far)", "XenoBox for acme: nothing free, billed after use; no limit (≈ $3.00 so far)"]);
         // On Providers, a row each: one that something keeps from jobs (its jobs waiting), Not ready; one taken out, so;
