@@ -7156,6 +7156,201 @@ fn a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends
     }
 }
 
+/// GitHub and the machines of its runners, for jobs of one label: a runner whose machine is up takes one queued job,
+/// is busy until that job ends, and is gone then, its machine off by itself; or once it is taken back, which GitHub
+/// refuses while it is busy. A machine ended under its runner's job is noted.
+#[derive(Default)]
+struct Hub { runners: RefCell<Vec<HubRunner>>, jobs: RefCell<BTreeMap<u64, (&'static str, String)>>, broken: RefCell<Vec<String>>, silent: std::cell::Cell<bool> }
+struct HubRunner { name: String, up: bool, gone: bool, job: Option<u64> }
+impl Hub {
+    fn queued(&self, job: u64) { self.jobs.borrow_mut().insert(job, ("queued", String::new())); }
+    fn status(&self, job: u64) -> &'static str { self.jobs.borrow()[&job].0 }
+    /// The newest runner up that waits for a job.
+    fn idle(&self) -> Option<String> { self.runners.borrow().iter().rev().find(|r| r.up && !r.gone && r.job.is_none()).map(|r| r.name.clone()) }
+    /// Gives a job to a runner; whether that runner could take one.
+    fn gives(&self, job: u64, runner: &str) -> bool {
+        let mut runners = self.runners.borrow_mut();
+        let Some(r) = runners.iter_mut().find(|r| r.name == runner && r.up && !r.gone && r.job.is_none()) else { return false };
+        r.job = Some(job);
+        self.jobs.borrow_mut().insert(job, ("in_progress", runner.to_string()));
+        true
+    }
+    /// A job ends on its runner, which is named.
+    fn ends(&self, job: u64) -> String {
+        let runner = self.jobs.borrow()[&job].1.clone();
+        self.jobs.borrow_mut().insert(job, ("completed", runner.clone()));
+        for r in self.runners.borrow_mut().iter_mut().filter(|r| r.job == Some(job)) { (r.up, r.gone, r.job) = (false, true, None) }
+        runner
+    }
+    fn answer(&self, r: &Request, body: &str) -> Option<Response> {
+        let json = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
+        if r.url == "https://api.github.com/orgs/acme/actions/runners/generate-jitconfig" {
+            let name = serde_json::from_str::<serde_json::Value>(body).unwrap()["name"].as_str().unwrap().to_string();
+            let mut runners = self.runners.borrow_mut();
+            if runners.iter().any(|r| r.name == name && !r.gone) { return json(409, serde_json::json!({ "message": format!("Already exists - A runner with the name {name} already exists.") })) }
+            runners.push(HubRunner { name, up: false, gone: false, job: None });
+            return json(201, serde_json::json!({ "encoded_jit_config": "JITCONFIG+/=", "runner": { "id": 1000 + runners.len() } }))
+        }
+        if let Some(id) = r.url.strip_prefix("https://api.github.com/orgs/acme/actions/runners/").and_then(|id| id.parse::<usize>().ok()) {
+            if self.silent.get() { return json(502, serde_json::json!({ "message": "Server Error" })) }
+            let runner = &mut self.runners.borrow_mut()[id - 1001];
+            return match (r.method.as_str(), runner.gone, runner.job) {
+                (_, true, _) => json(404, serde_json::json!({ "message": "Not Found" })),
+                ("DELETE", _, Some(_)) => json(422, serde_json::json!({ "message": "Bad request - Runner is still running a job" })),
+                ("DELETE", ..) => { runner.gone = true; json(204, serde_json::Value::Null) }
+                (_, _, job) => json(200, serde_json::json!({ "id": id, "status": if runner.up { "online" } else { "offline" }, "busy": job.is_some() })),
+            }
+        }
+        let id: u64 = r.url.strip_prefix("https://api.github.com/repos/acme/app/actions/jobs/")?.parse().ok()?;
+        let (status, runner) = self.jobs.borrow().get(&id)?.clone();
+        json(200, serde_json::json!({ "id": id, "run_id": 3, "labels": ["superci"], "status": status, "conclusion": (status == "completed").then_some("success"), "runner_name": runner }))
+    }
+}
+#[async_trait(?Send)]
+impl Containers for Hub {
+    async fn start(&self, name: &str, _work: &superci_core::io::Work, _max: u32, _size: superci_core::spec::Size) -> io::Result<String> {
+        for r in self.runners.borrow_mut().iter_mut().filter(|r| r.name == name && !r.gone) { r.up = true }
+        Ok(name.to_string())
+    }
+    async fn stop(&self, id: &str) -> io::Result<()> {
+        for r in self.runners.borrow_mut().iter_mut().filter(|r| r.name == id && r.up) {
+            if let Some(job) = r.job { self.broken.borrow_mut().push(format!("{id} was ended while it ran job {job}")) }
+            r.up = false;
+        }
+        Ok(())
+    }
+}
+
+/// What the sweep of `machines_change_hands` finds: the machines' age, how long ago job 4 ended, whether GitHub fails to
+/// answer about runners once job 3 has begun, whether job 1 then begins on job 5's machine rather than on the newest
+/// one, and whether job 3 is over on GitHub by the time that its beginning is told.
+#[derive(Clone, Copy, Debug)]
+struct Hands { age: u64, over: u64, silent: bool, elsewhere: bool, short: bool }
+
+/// One run of the test below: job 3 begins at the sweep's step `first`, and the rest is told `second` steps after.
+/// Whether the sweep was still going at the one, and at the other; and what broke.
+fn machines_change_hands(the_app: &App, cache: &Cache, h: Hands, first: usize, second: usize) -> (bool, bool, Vec<String>) {
+    async fn begins(plane: &ControlPlane<'_>, hub: &Hub, job: u64, runner: &str) -> bool {
+        let given = hub.gives(job, runner);
+        if given { plane.handle(job_event("in_progress", job, "acme/app", Some(runner))).await; }
+        given
+    }
+    async fn ends(plane: &ControlPlane<'_>, hub: &Hub, job: u64) { plane.handle(concluded(job, &hub.ends(job), "success")).await; }
+    let (store, hub, wakes, gate) = (Mem::default(), Hub::default(), Wakes::default(), Gate::default());
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| hub.answer(r, body));
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(the_app.clone());
+    config.containers = true;
+    config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "cloudflare".into(), max_jobs: None, monthly_usd: None, free: None }];
+    let (stepped_store, stepped_http) = (SteppedStore(&store, &gate), SteppedHttp(&clouds, &gate));
+    let plane = ControlPlane { store: &stepped_store, http: &stepped_http, clock: &clock, timer: &wakes, config: &config, cache, containers: Some(&hub) };
+    let on = |n: u64| format!("superci-{PLANE_ID}-{n}");
+    let later = |ms: u64| clock.0.set(clock.0.get() + ms);
+    // Each job's machine is up. Job 2 runs on job 1's (job 2's is kept for job 1 then), job 4 on job 3's, and a job
+    // never told of on job 4's. Job 4 ends, job 3's machine with it: job 3 waits, and nothing is coming for it.
+    let jobs = if h.elsewhere { 5 } else { 4 };
+    block_on(async {
+        for job in 1..=jobs { hub.queued(job); plane.handle(job_event("queued", job, "acme/app", None)).await; }
+        for (job, n) in [(2, 1), (4, 3), (1004, 4)] { assert!(begins(&plane, &hub, job, &on(n)).await, "job {job} on runner {n}"); }
+        later(h.age - h.over);
+        ends(&plane, &hub, 4).await;
+        later(h.over);
+    });
+    let states: Vec<String> = (1..=jobs).map(|n| job(&store, n)["state"].as_str().unwrap().to_string()).collect();
+    assert_eq!(&states[..4], ["running", "launched", "done", "running"], "{:?}", job(&store, 2));
+
+    (gate.n.set(0), gate.at.set(first), gate.hit.set(false));
+    let (sweeping, reached) = (std::cell::Cell::new(true), std::cell::Cell::new((false, false)));
+    let sweep = async { plane.alarm().await.unwrap(); sweeping.set(false); gate.hit.set(true) };
+    let events = async {
+        Until(&gate.hit).await;
+        reached.set((sweeping.get(), false));
+        // GitHub gives job 3 the machine kept for job 1 (unless the sweep has just taken it back, or is replacing it).
+        if !hub.gives(3, &on(2)) { return }
+        hub.silent.set(h.silent);
+        let third = h.short.then(|| hub.ends(3));
+        plane.handle(job_event("in_progress", 3, "acme/app", Some(&on(2)))).await;
+        if second > 0 && sweeping.get() {
+            (gate.at.set(gate.n.get() + second), gate.hit.set(false));
+            Until(&gate.hit).await;
+        }
+        reached.set((reached.get().0, sweeping.get()));
+        if let Some(runner) = third { plane.handle(concluded(3, &runner, "success")).await; }
+        // Job 2 ends, and job 1 begins: on the machine started in place of the one that job 3 took, or on job 5's.
+        ends(&plane, &hub, 2).await;
+        let to = if h.elsewhere { Some(on(5)) } else { hub.idle() };
+        if let Some(runner) = to { begins(&plane, &hub, 1, &runner).await; }
+    };
+    block_on(futures::future::join(sweep, events));
+
+    // GitHub answers again. What still waits is given a machine as soon as one is up, and each job ends.
+    (gate.at.set(usize::MAX), hub.silent.set(false));
+    later(1_000);
+    block_on(plane.alarm()).unwrap();
+    for _ in 0..4 {
+        for job in (1..=jobs).filter(|job| hub.status(*job) == "queued") { if let Some(runner) = hub.idle() { block_on(begins(&plane, &hub, job, &runner)); } }
+        later(61_000);
+        block_on(plane.alarm()).unwrap();
+    }
+    let mut broke: Vec<String> = (1..=jobs).filter(|job| hub.status(*job) == "queued").map(|job| format!("job {job} was left with no machine")).collect();
+    for job in (1..=jobs).chain([1004]) { if hub.status(job) == "in_progress" { block_on(ends(&plane, &hub, job)); } }
+    for ms in [1_000, 61_000, 61_000, 600_000] { later(ms); block_on(plane.alarm()).unwrap(); }
+    broke.extend(hub.broken.borrow().iter().cloned());
+    broke.extend(hub.runners.borrow().iter().filter(|r| r.up).map(|r| format!("{} was left up", r.name)));
+    for n in 1..=jobs {
+        let j = job(&store, n);
+        if hub.status(n) == "completed" && (j["state"].as_str(), j["conclusion"].as_str()) != (Some("done"), Some("success")) { broke.push(format!("job {n} is kept as {j}")) }
+    }
+    (reached.get().0, reached.get().1, broke)
+}
+
+#[test]
+fn a_machine_that_goes_to_another_job_at_any_step_of_a_sweep_is_not_ended_by_what_the_sweep_read_before() {
+    // Seen live on 2026-12-25, with a matrix's jobs passing their machines around. A sweep had read job 2's record: its machine
+    // idle, kept for job 1, whose own ran job 2. As it asked GitHub about other jobs, job 3 began on that machine,
+    // another was started for job 1, job 2 ended and job 1 began on the new one. The sweep then heard that job 2's
+    // runner, as it had read it, was busy, and wrote job 2's record from what it had read; that record had ended
+    // meanwhile, so the machine that the copy named was ended, with job 3 on it: GitHub waited ten minutes and failed
+    // job 3. Here the same at every step of the sweep in turn, the second half at every step after: no machine is
+    // ended under a job, no job is left without one, and none is left up with nobody to end it.
+    let worlds = [
+        Hands { age: 90_000, over: 10_000, silent: false, elsewhere: false, short: false },
+        // The same sweep starts a machine for job 3, left without one long enough by then.
+        Hands { age: 90_000, over: 50_000, silent: false, elsewhere: false, short: false },
+        // Job 1 begins on a machine other than the one started for it, which is then for whoever waits.
+        Hands { age: 90_000, over: 10_000, silent: false, elsewhere: true, short: false },
+        // The machines are up for more than three minutes, and GitHub fails to say whether a runner is busy.
+        Hands { age: 200_000, over: 10_000, silent: true, elsewhere: false, short: false },
+        // Job 3 is over by the time its beginning is told.
+        Hands { age: 90_000, over: 10_000, silent: false, elsewhere: false, short: true },
+        Hands { age: 200_000, over: 10_000, silent: false, elsewhere: false, short: true },
+    ];
+    let the_app = app();
+    let reports: Vec<(String, usize)> = std::thread::scope(|sc| {
+        let handles: Vec<_> = worlds.into_iter().map(|h| { let the_app = the_app.clone(); std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(sc, move || {
+            let (cache, mut first, mut runs, mut broke, began) = (Cache::default(), 1, 0, Vec::<String>::new(), std::time::Instant::now());
+            loop {
+                let mut second = 0;
+                let during = loop {
+                    let (sweeping, still, found) = machines_change_hands(&the_app, &cache, h, first, second);
+                    runs += 1;
+                    broke.extend(found.into_iter().map(|f| format!("steps {first} and {second}: {f}")));
+                    if !still { break sweeping }
+                    second += 1;
+                };
+                if !during { break }
+                first += 1;
+            }
+            (format!("{h:?}: {first} steps, {runs} runs in {:?}, {} broke\n    {}", began.elapsed(), broke.len(), broke.iter().take(12).cloned().collect::<Vec<_>>().join("\n    ")), broke.len())
+        }).unwrap() }).collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let report = reports.iter().map(|r| r.0.as_str()).collect::<Vec<_>>().join("\n");
+    println!("{report}");
+    assert_eq!(reports.iter().map(|r| r.1).sum::<usize>(), 0, "\n{report}");
+}
+
 /// The plane as jobs 7 and 8 left it: both queued and each given a machine (i-1 with runner 7, i-2 with runner 8);
 /// job 8 began on runner 7, so runner 8 was for job 7; and job 7 was cancelled then, so runner 8 is idle, its machine
 /// for a job that waits no more. GitHub answers as such: job 7 cancelled, job 8 on runner 7, job 9 on runner 8.
@@ -13767,7 +13962,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_limit_on_jobs_at_once_holds_for_jobs_that_start_in_the_same_moment", "a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
-        "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at", "reassignment_holds_in_every_order_of_githubs_events", "a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends_that_machine_under_a_third", "a_machine_running_another_legs_job_is_not_ended_when_github_fails_one_answer", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
+        "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at", "reassignment_holds_in_every_order_of_githubs_events", "a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends_that_machine_under_a_third", "a_machine_running_another_legs_job_is_not_ended_when_github_fails_one_answer", "a_machine_that_goes_to_another_job_at_any_step_of_a_sweep_is_not_ended_by_what_the_sweep_read_before", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
         // (And one that measures, over a thousand jobs: a fault would only make it slower.)
         "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it", "a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time", "runs_all_begun_before_a_page_reads_go_on_from_where_its_reading_stopped"];
     let all: Vec<&str> = include_str!("plane.rs").split("#[test]\nfn ").skip(1).filter_map(|t| t.split('(').next()).collect();
