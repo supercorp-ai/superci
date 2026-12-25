@@ -12270,6 +12270,20 @@ fn a_runs_lines_come_in_parts_and_its_event_is_taken_up_to_its_limit() {
     assert!(!at.body_text().contains("its event's payload"), "{}", at.body_text());
 }
 
+/// The computers' list asked for as the store does not answer: said as a failure, never as no computers; whole at the next ask.
+#[test]
+fn the_computers_list_says_when_the_store_does_not_answer() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let ask = || block_on(plane.handle(get("/hosts").with_header("authorization", "Bearer dashboard-session-key-1")));
+    store.refusing("list", "host:", 0);
+    assert_eq!(ask().status, 500);
+    let whole = ask();
+    assert_eq!((whole.status, json(&whole)["hosts"].as_array().map(Vec::len)), (200, Some(0)));
+}
+
 #[test]
 fn a_job_claimed_as_the_store_fails_to_index_it_is_claimed_again_and_gets_its_machine() {
     // GitLab's job: its event answered with the store's failure; the look for jobs GitLab did not tell of finds it.
