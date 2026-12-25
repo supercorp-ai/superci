@@ -7840,8 +7840,9 @@ impl<'a> ControlPlane<'a> {
         // (Only with a runner of this control plane's: with none, it is none below.)
         let (mut on_anothers, mut ran_by, mut app_id) = (None, None, None);
         // The record that holds this runner's machine: the one its name is kept with, or, the name forgotten, the job's
-        // own while it says it runs on this runner. (Else a job whose machine an ended job's copy took with its name,
-        // as a sweep could before 0.28.1, would be shown running, its cost counted on, until its longest time.)
+        // own while it says it runs on this runner; else that job would be shown running, its cost counted on, until
+        // its longest time. (A sweep that took the runner back as idle, its short job over before GitHub told of its
+        // beginning; or, before 0.28.1, one that ended the machine by an ended job's copy.)
         let holding = match self.by_runner(runner).await? {
             Some(j) => Some(j),
             None => get_json::<Job>(self.store, &format!("job:{job_id}")).await?.filter(|o| (o.state.as_str(), o.runner.as_deref()) == ("running", runner)),

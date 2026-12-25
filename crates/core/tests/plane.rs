@@ -7348,7 +7348,7 @@ fn a_machine_that_goes_to_another_job_at_any_step_of_a_sweep_is_not_ended_by_wha
     // another was started for job 1, job 2 ended and job 1 began on the new one. The sweep then heard that job 2's
     // runner, as it had read it, was busy, and wrote job 2's record from what it had read; that record had ended
     // meanwhile, so the machine that the copy named was ended, with job 3 on it: GitHub waited ten minutes and failed
-    // job 3. Here the same at every step of the sweep in turn, the second half at every step after: no machine is
+    // job 3. Here the same at every step of the sweep in turn, the second half at steps ever further after: no machine is
     // ended under a job, no job is left without one, and none is left up with nobody to end it.
     let worlds = [
         Hands { age: 90_000, over: 10_000, silent: false, elsewhere: false, short: false },
@@ -7373,7 +7373,8 @@ fn a_machine_that_goes_to_another_job_at_any_step_of_a_sweep_is_not_ended_by_wha
                     runs += 1;
                     broke.extend(found.into_iter().map(|f| format!("steps {first} and {second}: {f}")));
                     if !still { break sweeping }
-                    second += 1;
+                    // (Right after, then ever further on: every step of the two together takes minutes.)
+                    second += 1 + second / 3;
                 };
                 if !during { break }
                 first += 1;
