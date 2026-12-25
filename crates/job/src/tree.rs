@@ -216,6 +216,10 @@ mod tests {
         let whole = packed(&archive(&[(".github/images/api/a", Text(&"x".repeat(100_000), false))]));
         let (_, at, tree) = job(vec![whole[..whole.len() - 20].to_vec()], false, 200);
         assert!(read(&at, &tree).is_err());
+        // (In the middle of a file, too.)
+        let many: String = (0..100_000u32).map(|n| char::from(b'a' + (n.wrapping_mul(2_654_435_761) >> 24) as u8 % 26)).collect();
+        let whole = packed(&archive(&[(".github/images/api/a", Text(&many, false))]));
+        assert_eq!(lay(&whole[..whole.len() / 2], &mut BTreeMap::new(), &mut BTreeMap::new()).unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
         for layered in [false, true] { assert_eq!(read(&format!("{}/", stands(|_, _| (425, ""))), &Tree { layered, ..tree }).unwrap_err(), "part 1 of 1 was answered with 425") }
         let (held, ..) = job(vec![], false, 200);
         let (broken, ..) = job(vec![b"no archive".to_vec()], false, 200);

@@ -16694,9 +16694,9 @@ mod rest_tests {
         assert!(!d.workflow_setup(&norepo, "nope").is_empty());
         let queueless = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [], "queues": [] }));
         assert!(d.workflow_setup(&queueless, "nope").contains("runs-on"), "{}", plain(&d.workflow_setup(&queueless, "nope")));
-        // No control plane, signed in: Usage is Overview's.
+        // No control plane, signed in: Usage and Images are Overview's.
         let signed = super::tests::with_cloudflare(&[("a1", "Acme")]);
-        assert_eq!(signed.render_page("usage", &[], None), signed.render_page("overview", &[], None));
+        for page in ["usage", "images"] { assert_eq!(signed.render_page(page, &[], None), signed.render_page("overview", &[], None), "{page}") }
         // Deployments: a runner not ready counted, two jobs waiting said as jobs.
         let waiting = |id: u64| serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "waiting", "at_ms": t });
         let mut busy = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [waiting(1), waiting(2)], "routing": { "order": [{ "cloud": "blacksmith" }] },

@@ -107,6 +107,8 @@ impl PlanePy {
                 "wake" => json!({}),
                 "sandbox_start" => json!({ "id": format!("sb-{}", self.asked.len()) }),
                 "sandbox_stop" => json!({}),
+                "sandbox_snapshot" => json!({ "id": format!("disk-of-{}", q["id"].as_str().unwrap()) }),
+                "job_program" => json!({ "program": STANDARD.encode(b"ELF") }),
                 other => panic!("plane.py has no {other}"),
             };
             self.send(&a);
@@ -471,4 +473,57 @@ fn a_function_and_a_sandbox_from_an_image_of_its_own_are_started_by_plane_py() {
     assert!(starts.iter().all(|q| q["image"] == "ghcr.io/acme/ci:1" && q["image_secret"] == "ghcr-read"), "{starts:?}");
     assert!(starts[0]["function"] == true && starts[0]["notice"].as_str().is_some_and(|n| n.contains("/interrupted?runner=")), "{}", starts[0]);
     assert!(starts[1].get("function").is_none(), "{}", starts[1]);
+}
+
+/// A job with an image of its repository's own: its sandbox is asked for with its order (again later, while Modal fetches
+/// what it starts from), has `superci-job` from plane.py, and its disk is kept once the image is made; the next job's
+/// sandbox starts from that disk. A disk Modal does not keep is said.
+#[test]
+fn a_job_with_an_image_of_its_own_starts_from_the_disk_kept_of_the_last() {
+    let aws = aws();
+    let gh = aws.github.lock().unwrap().clone().unwrap();
+    let secrets = json!({ "CONTAINERS": "on", "GITHUB_APP": GitHub::app().to_string() });
+    let mut py = PlanePy::start(&aws);
+    let queue = |py: &mut PlanePy| {
+        let (id, hook) = gh.queue("build", "acmeci/os=ubuntu-slim/image=api", now_ms());
+        py.deliver(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": hook.1 }), &hook.0, &secrets)).unwrap();
+        let q = py.asked.iter().rfind(|q| q["op"] == "sandbox_start").expect("a sandbox asked for").clone();
+        let order: Value = serde_json::from_str(q["order"].as_str().expect("its order")).unwrap();
+        let link = order["link"].as_str().and_then(|l| l.find("/cache/").map(|at| l[at..].to_string())).expect("its link");
+        (id, q, link)
+    };
+    let asked = |py: &mut PlanePy, method: &str, path: &str, given: &Value| { let a = py.deliver(request(method, path, json!({}), given.to_string().as_bytes(), &secrets)).unwrap(); (a["status"].as_u64(), body(&a)) };
+    // Modal is fetching the small image, for the first time: the job waits, and says so.
+    py.answers.insert("sandbox_start".into(), json!({ "fetching": true }));
+    let (id, ..) = queue(&mut py);
+    assert!(py.dict[&format!("job:{id}")].contains("waiting: Modal is fetching the image this job starts from"), "{}", py.dict[&format!("job:{id}")]);
+
+    let (_, q, link) = queue(&mut py);
+    assert_eq!((q["image"].as_str(), q["from"].is_null()), (Some(superci_core::ours::slim().as_str()), true), "{q}");
+    q["start"].as_str().expect("its start script");
+    // The program: none where plane.py cannot read it, or says none.
+    let program = format!("{link}/image-program");
+    for none in [json!({ "error": "FileNotFoundError: /opt/superci/superci-job" }), json!({})] {
+        py.answers.insert("job_program".into(), none);
+        assert_eq!(asked(&mut py, "GET", &program, &Value::Null).0, Some(404));
+    }
+    assert_eq!(asked(&mut py, "GET", &program, &Value::Null), (Some(200), "ELF".to_string()));
+    // Its disk: not kept, said why; still being kept; kept, and what the next one starts from.
+    let made = |py: &mut PlanePy, link: &str| {
+        let (_, said) = asked(py, "POST", &format!("{link}/image"), &json!({ "fingerprints": ["a".repeat(64)], "name": "api", "repo": "acme/app", "fork": null, "has": 0 }));
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(said["go"], "here", "{said}");
+        json!({ "key": said["key"] })
+    };
+    let snap = |py: &mut PlanePy, link: &str, key: &Value| serde_json::from_str::<Value>(&asked(py, "POST", &format!("{link}/image-snap"), key).1).unwrap();
+    let key = made(&mut py, &link);
+    py.answers.insert("sandbox_snapshot".into(), json!({ "error": "the disk is too large" }));
+    assert_eq!(snap(&mut py, &link, &key), json!({ "ok": false, "why": "the disk is too large" }));
+    let (_, q, link) = queue(&mut py);
+    assert!(q["from"].is_null(), "{q}");
+    let key = made(&mut py, &link);
+    py.answers.insert("sandbox_snapshot".into(), json!({ "id": null }));
+    assert_eq!([snap(&mut py, &link, &key)["done"].as_bool(), snap(&mut py, &link, &key)["done"].as_bool()], [Some(false), Some(true)]);
+    let (_, q, _) = queue(&mut py);
+    assert_eq!(q["from"].as_str().map(|f| &f[..8]), Some("disk-of-"), "{q}");
 }

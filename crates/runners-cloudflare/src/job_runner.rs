@@ -55,7 +55,7 @@ impl JobRunner {
             storage.put(DISK, serde_json::json!({})).await?;
             let options = Object::new();
             set(&options, "name", &"superci".into());
-            let kept = operation(container, "snapshotContainer").call1(container.as_ref(), &options).map_err(|e| Error::RustError(js_message(&e)))?.dyn_into::<js_sys::Promise>()?;
+            let kept = js_sys::Promise::resolve(&operation(container, "snapshotContainer").call1(container.as_ref(), &options).map_err(|e| Error::RustError(js_message(&e)))?);
             let to = self.state.storage();
             self.state.wait_until(async move {
                 let said = match wasm_bindgen_futures::JsFuture::from(kept).await {
