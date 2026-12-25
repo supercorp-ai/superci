@@ -294,7 +294,7 @@ fn a_job_in_a_vm_gets_its_config_once_the_internet_and_nothing_else() {
         "run": ["/check", "--exact", "in_the_vm", "--ignored", "--nocapture", "--test-threads=1"],
         "env": { "SUPERCI_VM_SERVER": server_at.to_string() },
     });
-    let network = Network::new(&dir, Settings { config: config.to_string().into_bytes(), resolvers: vec![resolver_at], own: vec![here], allow: vec![server_at], forward: vec![] });
+    let network = Network::new(&dir, Settings { config: config.to_string().into_bytes(), resolvers: vec![resolver_at], own: vec![here], allow: vec![server_at], ..Settings::default() });
 
     let start = Instant::now();
     let lines = network.boot(&kit, &dir, &root);
@@ -339,7 +339,7 @@ fn a_job_in_a_vm_linked_over_a_vsock_gets_its_config_the_internet_and_nothing_el
         "run": ["/check", "--exact", "in_the_vm", "--ignored", "--nocapture", "--test-threads=1"],
         "env": { "SUPERCI_VM_SERVER": server_at.to_string() },
     });
-    let (socket, stacks) = linked(&dir, Settings { config: config.to_string().into_bytes(), resolvers: vec![resolver_at], own: vec![here], allow: vec![server_at], forward: vec![] });
+    let (socket, stacks) = linked(&dir, Settings { config: config.to_string().into_bytes(), resolvers: vec![resolver_at], own: vec![here], allow: vec![server_at], ..Settings::default() });
     let start = Instant::now();
     let lines = boot(&kit, &dir, &root, None, &Given { vsock: Some(socket), ..Given::default() });
     assert!(said(&lines, "link: modules: vsock") && said(&lines, &format!("eth0 carried over vsock port {LINK_PORT}")), "{lines:#?}");
@@ -601,7 +601,7 @@ fn an_images_disk_is_made_from_its_layers_and_a_job_runs_on_it() {
     let here = own_addresses().into_iter().find(|a| !a.is_loopback()).expect("an address besides loopback");
     let at = layers(here, image_layers(&std::fs::read(&mke2fs).unwrap()));
     let (image, own) = (disk(&dir, "image.raw", 128), disk(&dir, "own.raw", 128));
-    let network = Network::new(&dir, Settings { config: image_config(at).into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
+    let network = Network::new(&dir, Settings { config: image_config(at).into_bytes(), own: vec![here], allow: vec![at], ..Settings::default() });
     let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own.clone(), true)], env: vec![], most_s: 0, bare: false, rosetta: None, vsock: None });
     network.stack.stop();
     for s in ["layer 3 of 3 unpacked", "build: /dev/vda made, 31 files", "root: /dev/vda under /dev/vdb", "running /sbin/tool", "ended: exit status: 0", "power off"] {
@@ -661,7 +661,7 @@ fn make(name: &str, served: Vec<(&'static str, Vec<u8>)>, config: impl Fn(Socket
     let here = own_addresses().into_iter().find(|a| !a.is_loopback()).expect("an address besides loopback");
     let at = layers(here, served);
     let (image, own) = (disk(&dir, "image.raw", 256), disk(&dir, "own.raw", 64));
-    let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
+    let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), own: vec![here], allow: vec![at], ..Settings::default() });
     let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own, true)], env, most_s: 0, bare: false, rosetta: None, vsock: None });
     network.stack.stop();
     assert!(said(&lines, "power off"), "{lines:#?}");
@@ -822,6 +822,10 @@ fn a_disk_not_made_or_a_root_not_switched_to_is_said_and_the_vm_ends() {
         ("own-not-a-disk", vec![("/1.tar.gz", layer(&[("x", 'f', b"x")]))], Box::new(|at| { let mut c = build(at, &["/1.tar.gz"]); c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/null" }); c }), "root: /dev/null not formatted"),
         ("no-build-disk", vec![("/1.tar.gz", layer(&[("x", 'f', b"x")]))], Box::new(|at| { let mut c = build(at, &["/1.tar.gz"]); c["build"]["disk"] = serde_json::json!("/dev/vdz"); c }), "/dev/vdz did not appear"),
         ("half", vec![], Box::new(|_| serde_json::json!({ "root": { "base": "/dev/vda" } })), r#"no job: {"root""#),
+        // (An image made on another's: its own disk, or the one its job runs on it with, not there or no disk.)
+        ("no-layer", vec![("/1.tar.gz", layer(&[("x", 'f', b"x")]))], Box::new(|at| { let mut c = build(at, &["/1.tar.gz"]); c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb", "layer": "/dev/vdz" }); c }), "root: /dev/vdz did not appear"),
+        ("layer-not-a-disk", vec![("/1.tar.gz", layer(&[("x", 'f', b"x")]))], Box::new(|at| { let mut c = build(at, &["/1.tar.gz"]); c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb", "layer": "/dev/null" }); c }), "root: /dev/null not mounted at /layer"),
+        ("image-not-a-disk", vec![("/1.tar.gz", layer(&[("x", 'f', b"x")]))], Box::new(|at| { let mut c = build(at, &["/1.tar.gz"]); c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/null", "image": "new" }); c }), "root: /dev/null not formatted"),
     ];
     if kit().is_none() || mke2fs().is_none() { return }
     by_four(cases, |(name, served, config, says)| {
@@ -878,14 +882,31 @@ fn by_four<T: Send + 'static>(items: Vec<T>, each: impl Fn(T) + Send + Sync + 's
 /// VM ends all the same.
 #[test]
 fn each_step_of_making_a_disk_and_switching_to_it_failing_is_said() {
+    each_step_failing_is_said("steps", |tool| image_layers(tool), |at| serde_json::from_str(&image_config(at)).unwrap());
+}
+
+/// The same where an image is made on another's: its own disk, on that one's and the disk between them (here the first
+/// again, which has the folder such a disk keeps its files in).
+#[test]
+fn each_step_of_switching_to_an_image_being_made_failing_is_said() {
+    each_step_failing_is_said("image-steps", |tool| vec![("/1.tar.gz", layer(&[("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("sbin/tool", 'x', tool), ("data/", 'd', b""), ("data/made", 'f', b"made")]))], |at| {
+        let mut c = build(at, &["/1.tar.gz"]);
+        c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb", "layer": "/dev/vda", "image": "new" });
+        c["run"] = serde_json::json!(["/sbin/tool", "-V"]);
+        c
+    });
+}
+
+/// Each step a VM given `config` takes that can fail, failing in turn, said by its place.
+fn each_step_failing_is_said(name: &'static str, served: fn(&[u8]) -> Vec<(&'static str, Vec<u8>)>, config: fn(SocketAddrV4) -> serde_json::Value) {
     let Some(mke2fs) = mke2fs() else { return };
     let tool = std::fs::read(&mke2fs).unwrap();
-    let Some((lines, _)) = make("steps", image_layers(&tool), |at| serde_json::from_str(&image_config(at)).unwrap(), vec!["SUPERCI_INIT_FAULTS=1".into()]) else { return };
+    let Some((lines, _)) = make(name, served(&tool), config, vec!["SUPERCI_INIT_FAULTS=1".into()]) else { return };
     // (Read from the console mended: a step's line the kernel broke into is not passed over.)
     let steps: Vec<String> = mended(&lines).lines().filter_map(|l| l.split_once("superci-init step ").map(|(_, s)| s.trim().to_string())).collect();
     assert!(steps.len() > 20 && said(&lines, "ended: exit status: 0"), "{lines:#?}");
     by_four(steps.into_iter().enumerate().collect(), move |(n, step)| {
-        let (lines, _) = make(&format!("step-{n}"), image_layers(&tool), |at| serde_json::from_str(&image_config(at)).unwrap(), vec![format!("SUPERCI_INIT_FAULT={step}")]).unwrap();
+        let (lines, _) = make(&format!("{name}-{n}"), served(&tool), config, vec![format!("SUPERCI_INIT_FAULT={step}")]).unwrap();
         assert!(said(&lines, &format!("{step} failed, as the test asked")), "{step}: {lines:#?}");
     });
 }
@@ -997,7 +1018,7 @@ fn an_x64_job_by_rosetta_gets_its_root_and_services_made_for_rosetta() {
         "env": { "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root" },
         "boot": "systemd",
     });
-    let network = Network::new(&dir, Settings { config: config.to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
+    let network = Network::new(&dir, Settings { config: config.to_string().into_bytes(), own: vec![here], allow: vec![at], ..Settings::default() });
     let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(base, true), (own, true)], most_s: 240, rosetta: Some((rosetta, true)), ..Given::default() });
     network.stack.stop();
     for s in ["rosetta: registered", "rosetta in the root: registered", "twins: registered", "systemd from here on",
@@ -1052,7 +1073,7 @@ fn a_job_on_an_image_with_systemd_runs_as_githubs_runner_boots() {
         "boot": "systemd",
         "docker": { "registry-mirrors": ["http://169.254.169.254:83"], "insecure-registries": ["169.254.169.254:83"] },
     });
-    let network = Network::new(&dir, Settings { config: config.to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
+    let network = Network::new(&dir, Settings { config: config.to_string().into_bytes(), own: vec![here], allow: vec![at], ..Settings::default() });
     let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(base, true), (own, true)], env: vec![], most_s: 240, bare: false, rosetta: None, vsock: None });
     network.stack.stop();
     let nested = ["/sys/module/kvm_intel/parameters/nested", "/sys/module/kvm_amd/parameters/nested"].iter().any(|f| std::fs::read_to_string(f).is_ok_and(|v| matches!(v.trim(), "Y" | "1")));
@@ -1077,6 +1098,48 @@ fn a_job_on_an_image_with_systemd_runs_as_githubs_runner_boots() {
         took.strip_suffix("ms").map_or_else(|| took.strip_suffix('s')?.parse::<f64>().ok(), |ms| ms.parse::<f64>().ok().map(|ms| ms / 1000.0))
     }).unwrap_or(0.0);
     assert!(ran - handed - compiling < 10.0, "the job started {:.2} s after systemd did, {compiling:.2} s of it AppArmor's compiling: {lines:#?}", ran - handed);
+}
+
+/// An image made on another's, as a computer makes one of a repository's folder: a VM on the first's disk (only read)
+/// with a disk for what its lines change, no journal on it, Docker not started and the image's own disk at hand
+/// (`/run/superci/disk`); another VM goes on from it, what the first left in the folder for temporary files still there;
+/// then a job runs on the two (both only read) with a disk of its own and its own Docker.
+#[test]
+fn an_image_made_on_anothers_is_a_disk_of_its_own_and_a_job_runs_on_the_two() {
+    let (Some(kit), Some(mke2fs), Some(image)) = (kit(), mke2fs(), systemd_image()) else { return };
+    let dir = folder("on-anothers");
+    let root = disk_root(&dir, &mke2fs);
+    let here = own_addresses().into_iter().find(|a| !a.is_loopback()).expect("an address besides loopback");
+    let at = layers(here, [vec![("/1.tar.gz", image)], kernel_layers(&kit).0].concat());
+    let (base, made, own) = (disk(&dir, "image.raw", 4096), disk(&dir, "made.raw", 2048), disk(&dir, "own.raw", 2048));
+    let vm = |root_said: serde_json::Value, build: bool, script: &str, disks: Vec<(PathBuf, bool)>| {
+        let url = |p: &str| serde_json::json!({ "url": format!("http://{at}{p}") });
+        let mut config = serde_json::json!({
+            "root": root_said,
+            "run": ["/bin/bash", "-c", script],
+            "env": { "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root" },
+            "boot": "systemd",
+        });
+        if build { config["build"] = serde_json::json!({ "disk": "/dev/vda", "layers": [url("/1.tar.gz"), url("/kernel.deb"), url("/modules.deb")] }) }
+        let network = Network::new(&dir, Settings { config: config.to_string().into_bytes(), own: vec![here], allow: vec![at], ..Settings::default() });
+        let lines = network.boot_given(&kit, &dir, &root, &Given { disks, most_s: 240, ..Given::default() });
+        network.stack.stop();
+        assert!(said(&lines, "ended: exit status: 0") && said(&lines, "power off"), "{lines:#?}");
+        lines
+    };
+    // Its first lines: a file, one gone, one changed, and what the next needs in the folder for temporary files.
+    let lines = vm(serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb", "image": "new" }), true, "echo one > /made-one; rm /etc/hello-gone 2>/dev/null; rm /etc/sysctl.d/99-github.conf; echo changed >> /etc/issue; echo kept > /tmp/next; \
+        echo \"docker=$(systemctl show -p LoadState --value docker.service docker.socket containerd.service tmp.mount | grep . | tr '\\n' ,) disk=$(ls /run/superci/disk | tr '\\n' ,) mnt=$([ -d /mnt ] && echo yes) work=$([ -e /home/runner/work ] && echo there || echo none)\"", vec![(base.clone(), true), (made.clone(), true)]);
+    for s in ["root: /dev/vda under /dev/vdb", "docker=masked,masked,masked,masked, disk=data,lost+found,tmp,work, mnt=yes work=none"] { assert!(said(&lines, s), "{s}: {lines:#?}"); }
+    // The next, on the same disk: all of that there.
+    let lines = vm(serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb", "image": "more" }), false, "echo \"one=$(cat /made-one) next=$(cat /tmp/next) pam=$(grep -c pam_env.so /etc/pam.d/runuser)\"; echo two > /made-two", vec![(base.clone(), false), (made.clone(), true)]);
+    assert!(said(&lines, "one=one next=kept pam=1"), "{lines:#?}");
+    let features = e2fs("dumpe2fs").arg("-h").arg(&made).output().unwrap();
+    assert!(String::from_utf8_lossy(&features.stdout).lines().any(|l| l.starts_with("Filesystem features:") && !l.contains("has_journal")), "{features:?}");
+    // A job on the two: what both lines left, what they took away gone, its own Docker, and the disks as they were.
+    let lines = vm(serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb", "layer": "/dev/vdc" }), false, "echo \"made=$(cat /made-one /made-two | tr '\\n' ,) gone=$([ -e /etc/sysctl.d/99-github.conf ] && echo there || echo gone) issue=$(tail -1 /etc/issue) tmp=$(ls /tmp | grep -c next) disk=$([ -e /run/superci/disk ] && echo there || echo none) work=$([ -d /home/runner/work ] && echo yes) docker=$(systemctl show -p LoadState --value docker.service)\"; echo three > /made-three; rm /made-one", vec![(base, false), (own.clone(), true), (made.clone(), false)]);
+    for s in ["root: /dev/vda and /dev/vdc under /dev/vdb", "made=one,two, gone=gone issue=changed tmp=0 disk=none work=yes docker=loaded"] { assert!(said(&lines, s), "{s}: {lines:#?}"); }
+    assert_eq!((debugfs(&made, "cat /data/made-one"), debugfs(&made, "cat /data/made-three"), debugfs(&own, "cat /data/made-three")), ("one\n".into(), String::new(), "three\n".into()));
 }
 
 /// Asked to boot with systemd where the image has none: said, and the job runs as without it.
@@ -1118,7 +1181,7 @@ fn each_step_of_handing_over_to_systemd_failing_is_said_and_the_job_runs_without
     let (kit, root) = (kit().unwrap(), disk_root(&dir, &mke2fs));
     let here = own_addresses().into_iter().find(|a| !a.is_loopback()).unwrap();
     let at = layers(here, served('x'));
-    let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
+    let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), own: vec![here], allow: vec![at], ..Settings::default() });
     let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(disk(&dir, "image.raw", 64), true), (disk(&dir, "own.raw", 64), true)], env: vec!["SUPERCI_INIT_FAULTS=1".into()], most_s: 30, bare: false, rosetta: None, vsock: None });
     network.stack.stop();
     assert!(said(&lines, "systemd from here on") && !said(&lines, "running /sbin/tool"), "{lines:#?}");
@@ -1163,7 +1226,7 @@ fn an_x64_jobs_steps_on_an_image_without_what_they_change_each_failing_is_said()
         let (kit, root) = (kit().unwrap(), disk_root(&dir, &mke2fs));
         let here = own_addresses().into_iter().find(|a| !a.is_loopback()).unwrap();
         let at = layers(here, served_as(bare));
-        let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), resolvers: vec![], own: vec![here], allow: vec![at], forward: vec![] });
+        let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), own: vec![here], allow: vec![at], ..Settings::default() });
         let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(disk(&dir, "image.raw", 64), true), (disk(&dir, "own.raw", 64), true)], env, most_s: 30, bare: false, rosetta: rosetta.map(|r| (r, true)), vsock: None });
         network.stack.stop();
         let mended = mended(&lines);

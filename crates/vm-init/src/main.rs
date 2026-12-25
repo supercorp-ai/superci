@@ -1021,7 +1021,7 @@ ExecStart=/run/superci/superci-init memory
         // (The memory reports too: ending at once where the VM has no second console for them.)
         write(root, "/run/systemd/system/superci-memory.service", &format!("{MEMORY_UNIT}{measured}"))?;
         std::os::unix::fs::symlink("../superci-memory.service", at("/run/systemd/system/multi-user.target.wants/superci-memory.service")).step().map_err(|e| format!("its unit: {e}"))?;
-        let more = if Path::new("/run/superci/disk").is_dir() && root == Path::new("/") { MASKED_IN_IMAGES } else { &[] };
+        let more = if at("/run/superci/disk").is_dir() { MASKED_IN_IMAGES } else { &[] };
         for unit in MASKED.iter().chain(more) { std::os::unix::fs::symlink("/dev/null", at(&format!("{MASKS}/{unit}"))).step().map_err(|e| format!("{unit}: {e}"))? }
         // (Docker's settings merged into the image's own, before docker.service reads them.)
         if let Some(settings) = docker.as_object().filter(|d| !d.is_empty()) {
