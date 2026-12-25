@@ -560,6 +560,8 @@ pub struct Free {
     /// Dollars of usage by plan (GitHub's included usage).
     #[serde(default)] pub credit_usd_by_plan: Option<BTreeMap<String, String>>,
     #[serde(default)] pub credit_usd: Option<String>,
+    /// With less than this left of the credit, a card on file is charged for more, unless that is turned off there.
+    #[serde(default)] pub reload_under_usd: Option<String>,
     /// Credit in another currency (Scaleway's euros): the amount and its currency, kept, not built in.
     #[serde(default)] pub credit: Option<String>,
     #[serde(default)] pub currency: Option<String>,
@@ -909,6 +911,9 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         };
         if !whole { return Err(on(format!("a {} amount says how much", x.kind))) }
         if x.kind != "credit" && (x.credit.is_some() || x.currency.is_some()) { return Err(on("credit and currency are a credit's".into())) }
+        if let Some(r) = &x.reload_under_usd {
+            if nano(r).map_err(on)? >= x.credit_usd.as_deref().map_or(Ok(0), nano).map_err(on)? { return Err(on("reload_under_usd is less than its credit_usd".into())) }
+        }
         for k in x.minutes_by_plan.iter().flat_map(|p| p.keys()) { plan(k).map_err(on)?; }
         for i in &x.included { meter(&i.meter).map_err(on)?; if !MORE_PERS.contains(&i.per.as_str()) { one_of("per", &i.per, &PERS).map_err(on)?; } nano(&i.amount).map_err(on)?; if i.quantity == Some(0) { return Err(on("quantity is above 0".into())) } }
         if let Some(r) = &x.resets { if !MORE_RESETS.contains(&r.as_str()) { one_of("resets", r, &RESETS).map_err(on)?; } }
@@ -1104,7 +1109,8 @@ pub fn rust(all: &[(File, Option<String>)], currencies: &Currencies) -> String {
                     format!("(Meter::{}, Per::{}, {})", camel(m), camel(&i.per), (nano(&i.amount).unwrap_or(0) as f64 * f).round() as u64) })),
                 _ => "Free::None".into(),
             };
-            format!("FreeRow {{ free: {amount}, resets: Resets::{}, per: Holder::{}, offerings: &[{}], at: {}, from_ms: {}, until_ms: {}, source: {} }}",
+            format!("FreeRow {{ free: {amount}, reload_under: {}, resets: Resets::{}, per: Holder::{}, offerings: &[{}], at: {}, from_ms: {}, until_ms: {}, source: {} }}",
+                x.reload_under_usd.as_deref().map_or(0, |u| nano(u).unwrap_or(0)),
                 camel(x.resets.as_deref().unwrap_or(if x.kind == "trial" || x.kind == "credit" { "never" } else { "month" })), camel(x.per.as_deref().unwrap_or("organization")),
                 list(&x.offerings, |o| s(o)), where_rust(&x.at), day_ms(&x.from).unwrap_or(0), day(&x.until), s(&x.source))
         });
@@ -1246,7 +1252,7 @@ mod tests {
             json!({ "where": { "region": "eu" }, "meter": "machine", "per": "hour", "amount": "0.0096", "currency": "EUR", "cap_per_month": "5.99", "cap_hours_per_month": 672, "tax": "excluded" }),
             json!({ "meter": "ipv4", "per": "hour", "amount": "0.005", "quantity": 1 })] { prices.push(r(x)); }
         f["billing"].as_array_mut().unwrap().push(r(json!({ "where": { "runner": "hosted" }, "increment_seconds": 60, "rounding": "down", "scope": "month", "minimum_charge": "0.01", "boot_billed_up_to_seconds": 120, "stopped_billed": true, "basis": "stated" })));
-        f["free"].as_array_mut().unwrap().push(r(json!({ "kind": "credit", "credit_usd": "300", "valid_days": 90, "requires": ["card"], "on_exceed": "refuse", "resets": "never", "per": "account" })));
+        f["free"].as_array_mut().unwrap().push(r(json!({ "kind": "credit", "credit_usd": "300", "reload_under_usd": "5", "valid_days": 90, "requires": ["card"], "on_exceed": "refuse", "resets": "never", "per": "account" })));
         f["free"].as_array_mut().unwrap().push(r(json!({ "kind": "included", "included": [{ "meter": "storage_gb", "per": "month", "amount": "10" }], "resets": "day", "per": "repository", "where": { "plan": "pro" } })));
         f["limits"].as_array_mut().unwrap().push(r(json!({ "where": { "plan": "pro" }, "concurrent_memory_gb": 500, "largest_cpus": 16, "largest_memory_gb": 64, "repositories": 10, "seats": 3,
             "starts_per_minute": 12, "starts_per_hour": 60, "starts_per_day": 200, "on_exceed": "queue" })));
@@ -1356,6 +1362,8 @@ mod tests {
             (Box::new(|f| { f["free"][5].as_object_mut().unwrap().remove("currency"); }), "says how much"),
             (Box::new(|f| f["free"][5]["credit_usd"] = json!("5")), "says how much"),
             (Box::new(|f| f["free"][4]["currency"] = json!("EUR")), "are a credit's"),
+            (Box::new(|f| f["free"][5]["reload_under_usd"] = json!("5")), "less than its credit_usd"),
+            (Box::new(|f| f["free"][5]["reload_under_usd"] = json!("some")), "not a decimal"),
             (Box::new(|f| f["free"][3]["included"][0]["per"] = json!("fortnight")), "per"),
             (Box::new(|f| f["limits"][2]["largest_disk_gb"] = json!(0)), "memory and disk limits are above 0"),
             (Box::new(|f| f["limits"][2]["named"][0]["what"] = json!("")), "says what it is"),

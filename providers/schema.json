@@ -933,6 +933,10 @@
         "credit_usd": {
           "$ref": "#/$defs/decimal"
         },
+        "reload_under_usd": {
+          "$ref": "#/$defs/decimal",
+          "description": "With less than this left, a card on file is charged for more credit, unless that is turned off there."
+        },
         "trial_days": {
           "type": "integer"
         },

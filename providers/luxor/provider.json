@@ -321,6 +321,7 @@
     {
       "kind": "credit",
       "credit_usd": "100",
+      "reload_under_usd": "5",
       "resets": "never",
       "per": "account",
       "requires": [

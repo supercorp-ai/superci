@@ -63,7 +63,8 @@ may hold; editors check against it.
   bill or not jobs failing by the provider's fault, and bill at least `minimum_cpus` and `minimum_memory_gib`.
 - `free` may also reset each `day`, `week` or `year`, be each `repository`'s, `project`'s, `workspace`'s, `user`'s or
   `machine`'s, last `valid_days`, `require` a card, an application, a credit balance or a promotion code, grow `per_seat`, be `pooled`
-  with the provider's other services, be a `credit` in another `currency`, have an included amount for a `quantity` (25,000 of a million), and say what happens past it (`on_exceed`:
+  with the provider's other services, be a `credit` in another `currency` or one whose card is charged for more before
+  it is gone (`reload_under_usd`), have an included amount for a `quantity` (25,000 of a million), and say what happens past it (`on_exceed`:
   jobs queue, are refused, billed, or the account pauses).
 - `limits` may also say the largest machine (`largest_cpus`, `largest_memory_gb` or `_gib`, `largest_disk_gb`), memory,
   disk and GPUs at once, `repositories`, `seats`, machines started a minute, hour or day, a spend limit and alert

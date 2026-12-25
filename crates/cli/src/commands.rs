@@ -2596,17 +2596,14 @@ pub fn free_minutes_words(st: &Value) -> Vec<String> {
     for o in st["label_rows"]["owners"].as_array().into_iter().flatten() {
         for v in o["vendors"].as_array().into_iter().flatten() {
             let word = v["vendor"].as_str().unwrap_or_default();
-            // (Nothing free, and billed after use: it gets no jobs while its row is free only. Or only a limit set there
-            // keeps it from charging.)
+            // (Nothing free, and billed after use: it gets no jobs while its row is free only.)
             let x = superci_core::vendors::vendor(word);
             let never = x.is_some_and(|x| superci_core::vendors::nothing_free(x, now_ms()));
-            let there = x.is_some_and(|x| superci_core::vendors::limit_set_there(x, now_ms()));
             let left = match (v["left"].as_f64(), v["credit_left"].as_f64()) {
                 (Some(l), _) => format!("{:.0} free minutes left of {}", l.max(0.0), v["free"].as_str().unwrap_or_default()),
                 (None, Some(c)) => format!("${:.2} of free credit left of {}", c.max(0.0), v["free"].as_str().unwrap_or_default()),
                 (None, None) if never => "nothing free, billed after use".to_string(),
-                (None, None) if there => format!("{} (past that it may charge: set a limit there)", v["free"].as_str().unwrap_or_default()),
-                (None, None) => format!("{} (it stops by itself)", match v["free"].as_str() { Some("none") => "nothing free", f => f.unwrap_or_default() }),
+                (None, None) => format!("{} ({})", match v["free"].as_str() { Some("none") => "nothing free", f => f.unwrap_or_default() }, x.map_or("not counted", |x| superci_core::vendors::past_it(x, now_ms()))),
             };
             let mut line = format!("{} for {}: {left}", v["name"].as_str().unwrap_or_default(), o["owner"].as_str().unwrap_or_default());
             if v["installed"] == false { line.push_str(&format!("; its App is not installed: {}", v["app"].as_str().unwrap_or_default())) }

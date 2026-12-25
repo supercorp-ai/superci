@@ -13984,10 +13984,12 @@ fn a_service_that_would_charge_past_what_it_gives_free_is_kept_within_it_by_supe
     config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
     let ask = |config: &Config, r: Request| block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.handle(r));
     let next = std::cell::Cell::new(1u64);
-    // Where a route sends a job of this label with these rows in the order (none: refused), and what it says of it.
+    // Where a route sends a job of this label with these rows in the order (none: refused), and what it says of it. (A
+    // row alone: no cloud connected that would take the job after it.)
     let route_to = |order: &[Pool], label: &str| {
         let id = next.replace(next.get() + 1);
-        let config = Config { routing: Routing { order: order.to_vec(), ..config.routing.clone() }, ..config.clone() };
+        let launchers = if order.len() > 1 { config.launchers.clone() } else { vec![] };
+        let config = Config { routing: Routing { order: order.to_vec(), ..config.routing.clone() }, launchers, ..config.clone() };
         route_lists(&format!("job: {label}"));
         assert_eq!(ask(&config, labelled("queued", id, "acme/app", None, "superci/route")).status, 202);
         let r: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("route:{id}")]).unwrap();
@@ -14020,20 +14022,26 @@ fn a_service_that_would_charge_past_what_it_gives_free_is_kept_within_it_by_supe
     let (place, said) = route_to(&[Pool::of("ubicloud")], "superci");
     assert!(place.is_empty() && said.contains("Ubicloud has no free credit left for another job, and its row is free only (`superci runners update ubicloud --monthly-usd=N` lets it spend)"), "{said}");
     assert_eq!(goes(paying("ubicloud")), "ubicloud");
-    // Luxor's $100, once: what every month before cost, added up once in a month and kept, with this month's.
+    // Avrea's $12 a month: past it a card there is charged, and with none there its jobs are cancelled.
+    cost("avrea", "2026-12", 11.9);
+    assert_eq!(goes(Pool::of("avrea")), "avrea");
+    cost("avrea", "2026-12", 12.0);
+    assert_eq!((goes(Pool::of("avrea")), counted("avrea")), ("cloudflare".to_string(), (Some(0.0), 0.0, 0.0)));
+    // Luxor's $100, once, up to the last $5, under which it charges a card there for more: what every month before
+    // cost, added up once in a month and kept, with this month's.
     cost("luxor", "2026-10", 20.0);
-    cost("luxor", "2026-11", 70.0);
+    cost("luxor", "2026-11", 65.0);
     cost("luxor", "2026-12", 9.0);
     assert_eq!(goes(Pool::of("luxor")), "luxor");
-    assert_eq!(store.0.borrow().get("vendor-before:acme:luxor:2026-12").map(String::as_str), Some("[0.0,90.0]"));
+    assert_eq!(store.0.borrow().get("vendor-before:acme:luxor:2026-12").map(String::as_str), Some("[0.0,85.0]"));
     assert_eq!(counted("luxor"), (Some(1.0), 0.0, 0.0));
     cost("luxor", "2026-12", 10.0);
     assert_eq!(goes(Pool::of("luxor")), "cloudflare");
-    cost("luxor", "2026-12", 13.0);
-    assert_eq!(counted("luxor"), (Some(-3.0), 3.0, 0.0));
+    cost("luxor", "2026-12", 18.0);
+    assert_eq!(counted("luxor"), (Some(-8.0), 3.0, 0.0));
     // (The next month: all of it before, none of it this month's.)
     clock.0.set(1_799_000_000_000);
-    assert_eq!(counted("luxor"), (Some(-3.0), 0.0, 0.0));
+    assert_eq!(counted("luxor"), (Some(-8.0), 0.0, 0.0));
     assert_eq!(goes(Pool::of("luxor")), "cloudflare");
     // StarSling's 2,000 minutes, once as well: every month's count against them, with an hour kept for each job there.
     let minutes = |month: &str, n: f64| store.0.borrow_mut().insert(format!("vendor-used:acme:starsling:{month}:1"), n.to_string());

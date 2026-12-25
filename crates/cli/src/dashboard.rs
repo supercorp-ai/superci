@@ -8462,8 +8462,7 @@ fn vendor_left(x: &'static superci_core::vendors::Vendor, counted: &serde_json::
         (Some(l), _) => format!("{}{of} free minutes left{}", thousands(l.max(0.0)), if superci_core::vendors::given_once(x, now_ms()) { "" } else { " this month" }),
         (None, Some(c)) => format!("{} left of {}", usd(c.max(0.0)), vendor_free(x)),
         (None, None) if superci_core::vendors::nothing_free(x, now_ms()) => "nothing free".into(),
-        (None, None) if superci_core::vendors::limit_set_there(x, now_ms()) => format!("{}, past that it may charge: set a limit there", vendor_free(x).to_lowercase()),
-        (None, None) => format!("{}, it stops by itself", vendor_free(x).to_lowercase()),
+        (None, None) => format!("{}, {}", vendor_free(x).to_lowercase(), superci_core::vendors::past_it(x, now_ms())),
     }
 }
 
@@ -8474,7 +8473,12 @@ fn vendor_spend_note(x: &'static superci_core::vendors::Vendor, past: f64) -> St
     // ("Your plan's included minutes", "a 30-day free trial", "3,000 free minutes a month".)
     let free = vendor_free(x).to_lowercase();
     let within = if free.starts_with("your ") { free } else { format!("its {}", free.strip_prefix("a ").unwrap_or(&free)) };
-    let there = if superci_core::vendors::limit_set_there(x, now_ms()) { " Past that it may charge: set a limit there." } else { "" };
+    // (A card there charged past it, or before it is gone.)
+    let there = match superci_core::vendors::reload_under(x, now_ms()) {
+        Some(left) => format!(" With less than {} left it charges your card for more, so no job goes there then.", superci_core::plane::dollars(left)),
+        None if superci_core::vendors::limit_set_there(x, now_ms()) => " Past that it may charge: set a limit there.".into(),
+        None => String::new(),
+    };
     format!("Free only: within {within}.{there} Up to: what its jobs may cost past them in a month{so_far}.")
 }
 
@@ -12309,7 +12313,7 @@ mod tests {
         let state = |w: &str| vendor_state(&view, &superci_core::plane::Pool::of(w), "M".into());
         assert_eq!(state("blacksmith"), ("M · 2,900 of 3,000 free minutes left this month".to_string(), String::new()));
         assert!(state("groundbox").1.contains(r#"href="https://github.com/apps/groundbox-app""#) && state("groundbox").1.contains("Install its App"));
-        assert_eq!(state("namespace").0, "M · a 30-day free trial, it stops by itself");
+        assert_eq!(state("namespace").0, "M · a 30-day free trial, it stops by itself unless you pay there");
         assert!(state("namespace").1.contains("Jobs wait") && state("monkci").1.contains("Used up") && state("monkci").0.contains("0 free minutes left"));
         assert_eq!(state("github").0, "M · acme: 20 free minutes left this month · beta: 1,500 free minutes left this month");
         assert_eq!(state("github").1, "", "one organization with room is room");
@@ -12331,10 +12335,10 @@ mod tests {
         // `superci runners list` says the same.
         let words = crate::commands::free_minutes_words(&status);
         assert_eq!(words[0], "blacksmith for acme: 2900 free minutes left of 3000 minutes a month; free only");
-        assert!(words[1].contains("its App is not installed: https://github.com/apps/groundbox-app;") && words[2].contains("(it stops by itself); its jobs wait without starting"), "{words:?}");
+        assert!(words[1].contains("its App is not installed: https://github.com/apps/groundbox-app;") && words[2].contains("(it stops by itself unless you pay there); its jobs wait without starting"), "{words:?}");
         assert!(crate::commands::free_minutes_words(&serde_json::json!({})).is_empty());
         assert_eq!(crate::commands::free_minutes_words(&serde_json::json!({ "label_rows": { "owners": [{ "owner": "beta", "vendors": [] }, { "owner": "gamma", "vendors": [{ "vendor": "celesto", "name": "celesto", "free": "$5 once" }, { "vendor": "macci", "name": "MacCI", "free": "none" }] }] } })),
-            ["celesto for gamma: $5 once (it stops by itself); free only", "MacCI for gamma: nothing free (it stops by itself); free only"]);
+            ["celesto for gamma: $5 once (it stops by itself unless you pay there); free only", "MacCI for gamma: nothing free (jobs use the credit you buy there); free only"]);
         // One that would go on past its free credit and charge: what SuperCI counts is left of it, and used up once
         // that is no more than its running jobs could still cost. One with nothing free, billed after use: no job
         // while its row is free only. Minutes given once are not this month's.
@@ -12358,6 +12362,8 @@ mod tests {
         // Depot's plan is not seen, so not counted: only a limit set there stops it.
         assert_eq!([vendor_spend_note(x("depot"), 0.0), vendor_spend_note(x("namespace"), 0.0)], ["Free only: within your plan's included minutes. Past that it may charge: set a limit there. Up to: what its jobs may cost past them in a month.",
             "Free only: within its 30-day free trial. Up to: what its jobs may cost past them in a month."]);
+        // Luxor charges a card there for more before its credit is gone.
+        assert_eq!(vendor_spend_note(x("luxor"), 0.0), "Free only: within its $100 of free credit, once. With less than $5 left it charges your card for more, so no job goes there then. Up to: what its jobs may cost past them in a month.");
         assert_eq!(state(&pool("depot")).0, "M · your plan's included minutes, past that it may charge: set a limit there");
         // What its jobs came to: billed, past a credit, or at its prices where a trial may still take it.
         let came_to = |w: &str, usd: f64| {

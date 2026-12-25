@@ -172,15 +172,29 @@ pub fn past_free_usd(v: &'static Vendor, plan: &str, used: f64, usd: f64, at_ms:
 /// free only sends it no jobs. (One paid ahead stops by itself with the credit bought there.)
 pub fn nothing_free(v: &'static Vendor, at_ms: u64) -> bool { v.cap == Cap::Counted && v.free_words(at_ms) == "none" }
 
-/// The free credit of a vendor that goes on past it and charges, in dollars: SuperCI keeps a free-only row within it by
-/// its own count. None: its free amount is counted in minutes, or it stops by itself.
+/// The free credit of a vendor that goes on past it and charges, in dollars, as far as it goes before a card there is
+/// charged (see `reload_under`): SuperCI keeps a free-only row within it by its own count. None: its free amount is
+/// counted in minutes, or it stops by itself.
 pub fn counted_credit(v: &'static Vendor, at_ms: u64) -> Option<f64> {
-    match v.free(&Ctx::default(), at_ms) { Free::Credit { usd } if v.cap == Cap::Counted => Some(catalog::usd(usd)), _ => None }
+    let row = v.free_row(&Ctx::default(), at_ms).filter(|_| v.cap == Cap::Counted)?;
+    if let Free::Credit { usd } = row.free { Some(catalog::usd(usd - row.reload_under)) } else { None }
 }
+
+/// With less than this left of a vendor's credit, in dollars, it charges a card on file for more, unless that is turned
+/// off there (None: not before it is gone).
+pub fn reload_under(v: &'static Vendor, at_ms: u64) -> Option<f64> { v.free_row(&Ctx::default(), at_ms).map(|r| catalog::usd(r.reload_under)).filter(|u| *u > 0.0) }
 
 /// Whether only a limit set at the vendor keeps it from charging past its free amount: no count of SuperCI's does (a
 /// plan it cannot see, prepaid credit bought again by itself).
 pub fn limit_set_there(v: &'static Vendor, at_ms: u64) -> bool { v.cap == Cap::Budget && minutes_left(v, "free", 0.0, at_ms).is_none() }
+
+/// What happens past a vendor's free amount where SuperCI counts none of it, in words: jobs use what was paid there (or
+/// the plan), else it stops.
+pub fn past_it(v: &'static Vendor, at_ms: u64) -> &'static str {
+    if limit_set_there(v, at_ms) { "past that it may charge: set a limit there" }
+    else if v.free_words(at_ms) == "none" { "jobs use the credit you buy there" }
+    else { "it stops by itself unless you pay there" }
+}
 
 /// Whether SuperCI can tell what went past a vendor's free amount (minutes it counts, a credit). Not where a trial by
 /// days or a plan's minutes may still take it: only what its jobs come to at its prices is known there.
@@ -449,9 +463,13 @@ mod tests {
         // bought there.
         let of = |w: &str| (nothing_free(vendor(w).unwrap(), T), counted_credit(vendor(w).unwrap(), T), room(vendor(w).unwrap(), "free", 0.0, 0.0, false, true, None, T));
         // (WarpBuild's credit needs a code entered there, which SuperCI cannot see: not counted on.)
-        assert_eq!(["ubicloud", "luxor", "xenobox", "warpbuild", "craci", "macci", "celesto"].map(of), [(false, Some(2.5), Room::Credit(2.5)), (false, Some(100.0), Room::Credit(100.0)), (true, None, Room::Nothing), (true, None, Room::Nothing),
+        assert_eq!(["ubicloud", "avrea", "xenobox", "warpbuild", "craci", "macci", "celesto"].map(of), [(false, Some(2.5), Room::Credit(2.5)), (false, Some(12.0), Room::Credit(12.0)), (true, None, Room::Nothing), (true, None, Room::Nothing),
             (false, None, Room::Decided(true)), (false, None, Room::Decided(true)), (false, None, Room::Decided(true))]);
         assert_eq!((room(vendor("xenobox").unwrap(), "free", 0.0, 0.0, false, false, Some(5.0), T), counted_credit(bs, T)), (Room::Budget(5.0), None));
+        // Luxor and BlinkVM charge a card there for more once $5 is left: a free-only row's jobs stop before that.
+        assert_eq!(["luxor", "blinkvm"].map(of), [(false, Some(95.0), Room::Credit(95.0)), (false, Some(5.0), Room::Credit(5.0))]);
+        assert_eq!(["luxor", "blinkvm", "avrea", "blacksmith"].map(|w| reload_under(vendor(w).unwrap(), T)), [Some(5.0), Some(5.0), None, None]);
+        assert_eq!(["compilerdev", "macci", "namespace", "celesto"].map(|w| past_it(vendor(w).unwrap(), T)), ["past that it may charge: set a limit there", "jobs use the credit you buy there", "it stops by itself unless you pay there", "it stops by itself unless you pay there"]);
         // Given once, StarSling's minutes and Luxor's credit: not anew each month as Blacksmith's and Ubicloud's; a
         // trial's end, and one that stops by itself, are the vendor's.
         assert_eq!(["starsling", "luxor", "blacksmith", "ubicloud", "craci", "latchkey"].map(|w| given_once(vendor(w).unwrap(), T)), [true, true, false, false, false, false]);
@@ -518,7 +536,7 @@ mod tests {
         assert_eq!(first.iter().filter(|v| matches!(free(v), Free::Plan(_) | Free::PlanCredit(_))).count(), 1);
         assert_eq!((plan_minutes(vendor("github").unwrap(), Free::None, "free", T), plan_minutes(vendor("github").unwrap(), free(vendor("github").unwrap()), "team", T), github_free_minutes("pro", T)), (0, 3000, 3000));
         assert!(matches!(free(vendor("monkci").unwrap()), Free::Trial { minutes: 5000, days: 14 }) && free(vendor("avrea").unwrap()) == Free::Credit { usd: 12_000_000_000 });
-        assert_eq!(first.iter().filter(|v| v.cap == Cap::Counted).map(|v| v.word).collect::<Vec<_>>(), ["blacksmith"]);
+        assert_eq!(first.iter().filter(|v| v.cap == Cap::Counted).map(|v| v.word).collect::<Vec<_>>(), ["blacksmith", "avrea"]);
         assert_eq!(first.iter().map(|v| v.free_words(T)).collect::<Vec<_>>(), ["the plan's included usage", "3000 minutes a month", "a 30-day trial", "3000 minutes a month", "5000 minutes over a 14-day trial", "$5 once", "$12 a month"]);
     }
 }
