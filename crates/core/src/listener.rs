@@ -356,7 +356,7 @@ pub async fn recipe(http: &dyn Http, taken: &Taken, image: &Named) -> std::resul
 pub async fn read(from_: &dyn Source, image: &Named) -> std::result::Result<Recipe, Stop> {
     let mut next = match image {
         Named::Ready(r) => return Ok(Recipe { base: r.clone(), day: None, parts: vec![] }),
-        Named::Own(name) => from_.own(name).await?,
+        Named::Own(name) => { free(name).map_err(Stop::new)?; from_.own(name).await? }
         Named::Shared(s) => from_.shared(s).await?,
     };
     let mut parts: Vec<Part> = vec![];
@@ -368,11 +368,15 @@ pub async fn read(from_: &dyn Source, image: &Named) -> std::result::Result<Reci
         if parts.len() > DEEPEST { return Err(last.stop(last.file.from_at, &format!("an image is made on at most {DEEPEST} others: put some of them together"))) }
         next = match base {
             Base::Ready(base, day) => { parts.reverse(); return Ok(Recipe { base, day, parts }) }
-            Base::Folder(name) => from_.beside(last, &name).await,
+            Base::Folder(name) => match free(&name) { Ok(()) => from_.beside(last, &name).await, Err(why) => Err(Stop::new(why)) },
             Base::Shared(s) => from_.shared(&s).await,
         }.map_err(|s| from(&parts, s))?;
     }
 }
+
+/// A folder is not called as SuperCI's own images are, now or to come: an image SuperCI adds later (`windows-2028`) would
+/// be what its jobs start from in its place, with no word of it.
+fn free(name: &str) -> std::result::Result<(), String> { crate::job_image::own_name_refused(name).map_or(Ok(()), Err) }
 
 impl Folder {
     /// The folder beside one that was read.
@@ -553,6 +557,11 @@ mod tests {
     #[test]
     fn what_an_image_is_made_of_is_read_down_to_one_of_ours_and_never_in_a_circle() {
         let of = |folders: &'static [(&'static str, &'static str)], name: &str| run(super::read(&Folders(folders), &named(name).unwrap()));
+        // A folder called as SuperCI may call an image of its own one day: neither a job's nor what one is made on.
+        let ours = "windows-tools begins with windows, which SuperCI keeps for its own images: choose another.";
+        let refused = of(&[("windows-tools", "FROM superci/windows-2025")], "windows-tools").unwrap_err();
+        assert_eq!((refused.file, refused.why.as_str()), (None, ours));
+        assert!(of(&[("ios", "FROM windows-tools"), ("windows-tools", "FROM superci/windows-2025")], "ios").unwrap_err().why.ends_with(ours));
         let r = of(&[("ios", "FROM tools"), ("tools", "FROM acme/images/base@v1"), ("acme/images/base@v1", "# made here\nFROM superci/xcode-27:20261201")], "ios").unwrap();
         assert_eq!((r.base.name.as_str(), r.day.as_deref(), r.parts.iter().map(|p| p.path.as_str()).collect::<Vec<_>>()), ("xcode-27", Some("20261201"), vec!["base", ".github/images/tools", ".github/images/ios"]));
         assert_eq!(r.fingerprints("xcode-27 7", "arm64").len(), 3);
