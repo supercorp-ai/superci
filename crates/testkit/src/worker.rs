@@ -363,10 +363,17 @@ pub fn each_way_a_container_goes(w: &Worker) {
     assert_eq!(w.runner("own", "start", own(None)).0, 200);
     w.containers_are(json!({ "throwSnapshot": "not on this account" }));
     assert_eq!(w.runner("own", "snapshot", json!({})).0, 500);
-    // One that takes longer than is waited for: said without one, to ask again. Its storage failing meanwhile: failed.
+    // One that takes longer than is waited for: said without one, to ask again, and found then, kept once.
     w.containers_are(json!({ "slowSnapshot": true }));
     assert_eq!(w.runner("own", "start", own(None)).0, 200);
+    let asked = w.containers.ops("snapshot").len();
     assert_eq!(w.runner("own", "snapshot", json!({})), (200, "{}".to_string()));
+    w.containers_are(json!({}));
+    let (status, kept) = w.runner("own", "snapshot", json!({}));
+    assert_eq!((status, kept.contains("\"snapshot\":\"disk-of-"), w.containers.ops("snapshot").len() - asked), (200, true, 1), "{kept}");
+    // Its storage failing meanwhile: failed.
+    w.containers_are(json!({ "slowSnapshot": true }));
+    assert_eq!(w.runner("own", "start", own(None)).0, 200);
     let failed = std::thread::scope(|s| {
         let asked = s.spawn(|| w.runner("own", "snapshot", json!({})).0);
         std::thread::sleep(Duration::from_secs(1));
