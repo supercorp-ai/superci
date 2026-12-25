@@ -106,7 +106,22 @@ struct ThisMacPage: View {
     }
 
     /// An Xcode that jobs are held up for, and the way to get it. (One whose jobs went elsewhere is on Images & cache.)
+    /// One that is here now, with jobs stopped before it was: they are run again when the person says so.
     @ViewBuilder func xcodes(_ s: Status) -> some View {
+        ForEach(s.xcodes?.ready ?? [], id: \.version) { x in
+            HStack(spacing: 10) {
+                Image(systemName: "hammer.fill").foregroundStyle(.secondary).font(.system(size: 13))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Xcode \(s.xcodes?.on(x.version) ?? x.version) is on this Mac now").font(.inter(12.5, .semibold))
+                    Text("\(jobsSaid((x.stopped ?? []).count)) stopped for want of it").font(.inter(12)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 12)
+                Button((x.stopped ?? []).count == 1 ? "Run it…" : "Run them…") { act.getXcode(x.version) }.buttonStyle(SoftButton())
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
+            .padding(.top, 12)
+        }
         ForEach((s.xcodes?.missing ?? []).filter(\.pressing), id: \.version) { x in
             HStack(spacing: 10) {
                 Image(systemName: "hammer.fill").foregroundStyle(Color.warn).font(.system(size: 13))

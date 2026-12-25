@@ -35,6 +35,20 @@ final class XcodesTests: XCTestCase {
         XCTAssertFalse(try status(#"{"here":[],"wanted":[{"version":"26.3","went_week":1}]}"#).first)
     }
 
+    func testOneInApplicationsIsFoundWhicheverWayItCameAndForANameWithNoNumber() throws {
+        let x = try status("""
+        {"here":[{"version":"27.9","at":"a"},{"version":"27.10","at":"b"},{"version":"27.11_beta","at":"c"},{"version":"26.3","at":"d"},{"version":"28.0_beta","at":"e"}],"wanted":[
+          {"version":"27","went_week":2,"waiting":[],"stopped":[{},{}]},{"version":"27","waiting":[],"stopped":[{}]},{"version":"26.3","waiting":[],"stopped":[{}]},
+          {"version":"26","went_week":1,"waiting":[],"stopped":[]},{"version":"28","waiting":[{}],"stopped":[]},{"version":"26.4","waiting":[],"stopped":[{}]}]}
+        """)
+        XCTAssertEqual(["27", "26", "26.3", "26.4", "28", "2", "27.11_beta"].map(x.on), ["27.10", "26.3", "26.3", nil, nil, nil, "27.11_beta"])
+        XCTAssertEqual(x.missing.map(\.version), ["28", "26.4"], "a beta is asked for by its name")
+        XCTAssertEqual(x.ready.map(\.version), ["27", "26.3"])
+        XCTAssertEqual([x.ready[0].stopped?.count, x.stopped("27")], [3, 3])
+        XCTAssertNil(try status("{}").on("27"))
+        XCTAssertEqual([1, 3].map(runStopped), ["Run the stopped job", "Run the 3 stopped jobs"])
+    }
+
     func testTheFileIsKnownByApplesNameForItsVersion() {
         for name in ["Xcode_26.3.xip", "Xcode_26.3_Apple_silicon.xip", "Xcode_26.3_Universal.xip", "Xcode_26.3 (1).xip", "Xcode_26.3-1.xip", "Xcode_26.3_Release_Candidate.xip"] { XCTAssertTrue(XcodeList.isFile(name, of: "26.3"), name) }
         for name in ["Xcode_26.3.1.xip", "Xcode_26.31.xip", "Xcode_26.3_beta_2.xip", "Xcode_26.3.xip.download", "Xcode_26.3.dmg", "Xcode_27.3.xip", "notes.txt"] { XCTAssertFalse(XcodeList.isFile(name, of: "26.3"), name) }

@@ -82,10 +82,10 @@ fn xcodes(got: &serde_json::Value) -> String {
     let wanted = list(&got["wanted"]);
     let mut rows: String = wanted.iter().map(|w| {
         let (version, lack, have, stopped) = (text(w, "version"), list(&w["lack"]), list(&w["have"]), list(&w["stopped"]).len());
-        let mut said = if lack.is_empty() { format!("On {}", names(&have)) } else { format!("Missing on {}", names(&lack)) };
+        let mut said = match (have.is_empty(), lack.is_empty()) { (true, true) => "On none of your Macs".into(), (true, _) => format!("Missing on {}", names(&lack)), (_, true) => format!("On {}", names(&have)), _ => format!("On {}, missing on {}", names(&have), names(&lack)) };
         let held = superci_core::xcodes::held_up(w);
         if !held.is_empty() { said.push_str(" · "); said.push_str(&held) }
-        let again = if stopped > 0 && !have.is_empty() { format!(r#"<form method="post" action="/xcodes/again"><input type="hidden" name="version" value="{}"><button class="button primary sm">Run {} again</button></form>"#, esc(version), if stopped == 1 { "it".into() } else { format!("{stopped} jobs") }) } else { String::new() };
+        let again = if stopped > 0 && !have.is_empty() { format!(r#"<form method="post" action="/xcodes/again"><input type="hidden" name="version" value="{}"><button class="button primary sm">Run {}</button></form>"#, esc(version), if stopped == 1 { "the stopped job".into() } else { format!("the {stopped} stopped jobs") }) } else { String::new() };
         let get = if lack.is_empty() { String::new() } else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Get it</a>"#, esc(text(w, "page"))) };
         row(version, said, format!("{again}{get}"))
     }).collect();

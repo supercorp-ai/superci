@@ -145,7 +145,7 @@ pub fn xcodes(got: &Value) -> Vec<String> {
     let wanted = list(&got["wanted"]);
     let mut all: Vec<String> = wanted.iter().map(|w| {
         let (lack, have, held) = (list(&w["lack"]), list(&w["have"]), superci_core::xcodes::held_up(w));
-        let at = if lack.is_empty() { format!("on {}", names(&have)) } else { format!("missing on {}{}", names(&lack), if have.is_empty() { String::new() } else { format!(", on {}", names(&have)) }) };
+        let at = if lack.is_empty() { format!("on {}", if have.is_empty() { "none of your Macs".into() } else { names(&have) }) } else { format!("missing on {}{}", names(&lack), if have.is_empty() { String::new() } else { format!(", on {}", names(&have)) }) };
         let version = w["version"].as_str().unwrap_or_default();
         let next = if !have.is_empty() && !list(&w["stopped"]).is_empty() { format!(". `superci xcodes retry {version}` runs the stopped ones again") } else if lack.is_empty() { String::new() } else { format!(". Get it: {}", w["page"].as_str().unwrap_or_default()) };
         format!("{version:<12} {at}{}{next}", if held.is_empty() { String::new() } else { format!(": {held}") })
@@ -227,6 +227,8 @@ mod tests {
         let macs = json!([{ "name": "studio", "xcodes": ["27.3", "26.6"] }, { "name": "mini", "xcodes": ["27.3"] }]);
         let got = json!({ "macs": macs, "wanted": [{ "version": "26.6", "page": "p6", "have": [macs[0]], "lack": [macs[1]], "stopped": [{}], "waiting": [], "went_week": 0 }, { "version": "26.3", "page": "p3", "have": [], "lack": macs, "stopped": [], "waiting": [{}, {}], "went_week": 1 }] });
         assert_eq!(super::xcodes(&got), ["26.6         missing on mini, on studio: 1 job stopped. `superci xcodes retry 26.6` runs the stopped ones again", "26.3         missing on studio, mini: 2 jobs waiting, 1 job ran elsewhere this week. Get it: p3", "27.3         on studio, mini"]);
+        // (The Mac that stopped a job for it is gone.)
+        assert_eq!(super::xcodes(&json!({ "macs": macs, "wanted": [{ "version": "26.1", "page": "p1", "have": [], "lack": [], "stopped": [{}] }] }))[0], "26.1         on none of your Macs: 1 job stopped");
         // (A newer one that only one Mac has is a word at the end.)
         let ahead = json!({ "macs": macs, "behind": [{ "version": "26.7", "name": "mini", "on": ["studio"], "stays": null }] });
         assert_eq!(super::xcodes(&ahead).last().map(String::as_str), Some("studio has Xcode 26.7, mini not. A job that names no number gets another one on each until they have one in common."));
