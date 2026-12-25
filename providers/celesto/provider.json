@@ -11,8 +11,8 @@
   "sources": {
     "prices": {
       "url": "https://celesto.ai/ci",
-      "read_on": "2026-12-21",
-      "quote": "Celesto doesn’t cap how long a running job can take."
+      "read_on": "2026-12-25",
+      "quote": "Usage is counted in whole seconds, with no per-minute rounding or minimum charge … Celesto doesn’t cap how long a running job can take."
     },
     "pricing": {
       "url": "https://celesto.ai/pricing",
@@ -166,6 +166,15 @@
       "from": "2026-12-05",
       "source": "prices",
       "notes": "Its page says billing starts when the computer starts, not how it rounds: whole minutes, the most any bills."
+    },
+    {
+      "increment_seconds": 1.0,
+      "scope": "job",
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-25",
+      "source": "prices",
+      "notes": "Whole seconds, from when GitHub starts the job on its runner until it finishes; waiting, the runner's start and cleanup are free."
     }
   ],
   "free": [
