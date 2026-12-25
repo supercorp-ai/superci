@@ -898,7 +898,7 @@ fn each_step_of_making_a_disk_and_switching_to_it_failing_is_said() {
 /// The same where an image is made on another's: its own disk, on that one's and a disk made earlier between the two.
 #[test]
 fn each_step_of_switching_to_an_image_being_made_failing_is_said() {
-    each_step_failing_is_said("image-steps", |tool| vec![("/1.tar.gz", layer(&[("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("sbin/tool", 'x', tool)]))], |at| {
+    each_step_failing_is_said("image-steps", |tool| image_layers(tool).into_iter().take(1).collect(), |at| {
         let mut c = build(at, &["/1.tar.gz"]);
         c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb", "layer": "/dev/vdc", "image": "new" });
         c["run"] = serde_json::json!(["/sbin/tool", "-V"]);
