@@ -32,8 +32,9 @@ const STARTS_WITHIN: u32 = 60;
 /// unless Daytona raised it, 2026-12-24). Each is a container of `UBUNTU`: its own machines are Debian.
 const DAYTONA: &[(&str, u32, u32, u32)] = &[("", 2, 4, 8), ("", 4, 8, 10)];
 /// What is put on Ubuntu 24.04 where a provider makes the machine's image for us: what the runner's start needs, Docker,
-/// and what jobs expect to find.
-const PACKAGES: &str = "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl sudo git jq xz-utils zstd zip unzip wget build-essential pkg-config iptables docker.io docker-buildx docker-compose-v2";
+/// and what jobs expect to find: ssh for private repositories, time zones, a Python, and the libraries the Pythons of
+/// actions/setup-python load (without them Django's own tests failed on Daytona, 2026-12-25).
+const PACKAGES: &str = "apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl sudo git openssh-client gnupg jq xz-utils zstd zip unzip wget rsync file tzdata build-essential pkg-config python3 python3-pip python3-venv libsqlite3-0 libreadline8t64 iptables docker.io docker-buildx docker-compose-v2";
 /// (The runner's newest release fetched into its user's home; made its user's, its version beside it.)
 macro_rules! fetched { () => { r#"v=$(curl -fsSI https://github.com/actions/runner/releases/latest | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v||p') && arch=$([ "$(uname -m)" = aarch64 ] && echo arm64 || echo x64) && curl -fsSL -o /tmp/runner.tgz "https://github.com/actions/runner/releases/download/v$v/actions-runner-linux-$arch-$v.tar.gz" && tar -xzf /tmp/runner.tgz -C /home/runner && rm /tmp/runner.tgz"# } }
 macro_rules! placed { () => { r#"chown -R runner:runner /home/runner && echo "$v" > /opt/superci-runner"# } }
