@@ -7230,8 +7230,12 @@ struct Hands { age: u64, over: u64, silent: bool, elsewhere: bool, short: bool }
 /// One run of the test below: job 3 begins at the sweep's step `first`, and the rest is told `second` steps after.
 /// Whether the sweep was still going at the one, and at the other; and what broke.
 fn machines_change_hands(the_app: &App, cache: &Cache, h: Hands, first: usize, second: usize) -> (bool, bool, Vec<String>) {
-    async fn begins(plane: &ControlPlane<'_>, hub: &Hub, job: u64, runner: &str) -> bool {
-        let given = hub.gives(job, runner);
+    // (A machine takes seconds to boot: its start has long written it down by the time that its runner takes a job.)
+    fn gives(store: &Mem, hub: &Hub, job: u64, runner: &str) -> bool {
+        store.0.borrow().iter().any(|(k, v)| k.starts_with("job:") && v.contains(&format!(r#""machine_id":"{runner}""#))) && hub.gives(job, runner)
+    }
+    async fn begins(plane: &ControlPlane<'_>, store: &Mem, hub: &Hub, job: u64, runner: &str) -> bool {
+        let given = gives(store, hub, job, runner);
         if given { plane.handle(job_event("in_progress", job, "acme/app", Some(runner))).await; }
         given
     }
@@ -7252,7 +7256,7 @@ fn machines_change_hands(the_app: &App, cache: &Cache, h: Hands, first: usize, s
     let jobs = if h.elsewhere { 5 } else { 4 };
     block_on(async {
         for job in 1..=jobs { hub.queued(job); plane.handle(job_event("queued", job, "acme/app", None)).await; }
-        for (job, n) in [(2, 1), (4, 3), (1004, 4)] { assert!(begins(&plane, &hub, job, &on(n)).await, "job {job} on runner {n}"); }
+        for (job, n) in [(2, 1), (4, 3), (1004, 4)] { assert!(begins(&plane, &store, &hub, job, &on(n)).await, "job {job} on runner {n}"); }
         later(h.age - h.over);
         ends(&plane, &hub, 4).await;
         later(h.over);
@@ -7267,7 +7271,7 @@ fn machines_change_hands(the_app: &App, cache: &Cache, h: Hands, first: usize, s
         Until(&gate.hit).await;
         reached.set((sweeping.get(), false));
         // GitHub gives job 3 the machine kept for job 1 (unless the sweep has just taken it back, or is replacing it).
-        if !hub.gives(3, &on(2)) { return }
+        if !gives(&store, &hub, 3, &on(2)) { return }
         hub.silent.set(h.silent);
         let third = h.short.then(|| hub.ends(3));
         plane.handle(job_event("in_progress", 3, "acme/app", Some(&on(2)))).await;
@@ -7280,7 +7284,7 @@ fn machines_change_hands(the_app: &App, cache: &Cache, h: Hands, first: usize, s
         // Job 2 ends, and job 1 begins: on the machine started in place of the one that job 3 took, or on job 5's.
         ends(&plane, &hub, 2).await;
         let to = if h.elsewhere { Some(on(5)) } else { hub.idle() };
-        if let Some(runner) = to { begins(&plane, &hub, 1, &runner).await; }
+        if let Some(runner) = to { begins(&plane, &store, &hub, 1, &runner).await; }
     };
     block_on(futures::future::join(sweep, events));
 
@@ -7289,7 +7293,7 @@ fn machines_change_hands(the_app: &App, cache: &Cache, h: Hands, first: usize, s
     later(1_000);
     block_on(plane.alarm()).unwrap();
     for _ in 0..4 {
-        for job in (1..=jobs).filter(|job| hub.status(*job) == "queued") { if let Some(runner) = hub.idle() { block_on(begins(&plane, &hub, job, &runner)); } }
+        for job in (1..=jobs).filter(|job| hub.status(*job) == "queued") { if let Some(runner) = hub.idle() { block_on(begins(&plane, &store, &hub, job, &runner)); } }
         later(61_000);
         block_on(plane.alarm()).unwrap();
     }
