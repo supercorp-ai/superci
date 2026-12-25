@@ -912,7 +912,7 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         if !whole { return Err(on(format!("a {} amount says how much", x.kind))) }
         if x.kind != "credit" && (x.credit.is_some() || x.currency.is_some()) { return Err(on("credit and currency are a credit's".into())) }
         if let Some(r) = &x.reload_under_usd {
-            if nano(r).map_err(on)? >= x.credit_usd.as_deref().map_or(Ok(0), nano).map_err(on)? { return Err(on("reload_under_usd is less than its credit_usd".into())) }
+            if nano(r).map_err(on)? >= x.credit_usd.as_deref().map_or(0, |u| nano(u).unwrap_or(0)) { return Err(on("reload_under_usd is less than its credit_usd".into())) }
         }
         for k in x.minutes_by_plan.iter().flat_map(|p| p.keys()) { plan(k).map_err(on)?; }
         for i in &x.included { meter(&i.meter).map_err(on)?; if !MORE_PERS.contains(&i.per.as_str()) { one_of("per", &i.per, &PERS).map_err(on)?; } nano(&i.amount).map_err(on)?; if i.quantity == Some(0) { return Err(on("quantity is above 0".into())) } }
