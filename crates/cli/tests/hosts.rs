@@ -196,8 +196,8 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
         r["notes"] = serde_json::json!([note]);
         assert_eq!(ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": r, "running": [] })).0, 400, "{note:?}");
     }
-    // Its image's Ubuntu: one or both of the two there are, or refused.
-    for (images, status) in [(serde_json::json!(["ubuntu26"]), 200), (serde_json::json!(["ubuntu24", "ubuntu26"]), 200), (serde_json::json!([]), 400), (serde_json::json!(["ubuntu24", "ubuntu26", "ubuntu24"]), 400), (serde_json::json!(["debian"]), 400)] {
+    // Its image's Ubuntu: the two there are; one this control plane does not know is left out, the computer kept.
+    for (images, status) in [(serde_json::json!(["ubuntu26"]), 200), (serde_json::json!(["ubuntu24", "ubuntu26"]), 200), (serde_json::json!([]), 200), (serde_json::json!(["ubuntu24", "ubuntu26", "ubuntu24"]), 400), (serde_json::json!(["debian"]), 200)] {
         let mut r = room.clone();
         r["images"] = images.clone();
         assert_eq!(ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": r, "running": [] })).0, status, "{images}");

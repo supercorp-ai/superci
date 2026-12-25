@@ -8,11 +8,13 @@ use worker::*;
 /// A Durable Object's id (64 hex digits), not a name.
 pub fn is_object_id(s: &str) -> bool { s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) }
 
+/// (`starts`: how many times its container was started, so that what an earlier one's disk became is not taken for
+/// this one's.)
 #[durable_object]
-pub struct JobRunner { state: State }
+pub struct JobRunner { state: State, starts: std::rc::Rc<std::cell::Cell<u64>> }
 
 impl DurableObject for JobRunner {
-    fn new(state: State, _env: Env) -> Self { JobRunner { state } }
+    fn new(state: State, _env: Env) -> Self { JobRunner { state, starts: Default::default() } }
 
     async fn fetch(&self, mut req: Request) -> Result<Response> {
         let container = self.state.container().ok_or("no container for this runner")?;
@@ -29,6 +31,7 @@ impl DurableObject for JobRunner {
         let name = body["name"].as_str().unwrap_or_default();
         // A start is always a fresh runner: one left from a start that failed half-way goes first.
         if container.running() { let _ = container.destroy(Some("starting again")).await; }
+        self.starts.set(self.starts.get() + 1);
         self.state.storage().delete(DISK).await?;
         if let Err(e) = start_runner(&container, jit, &body).await { console_error!("{e}"); return Response::error(e.to_string(), 502) }
         let minutes = body["max_minutes"].as_u64().unwrap_or(70);
@@ -56,7 +59,7 @@ impl JobRunner {
             let options = Object::new();
             set(&options, "name", &"superci".into());
             let kept = js_sys::Promise::resolve(&operation(container, "snapshotContainer").call1(container.as_ref(), &options).map_err(|e| Error::RustError(js_message(&e)))?);
-            let to = self.state.storage();
+            let (to, starts, of) = (self.state.storage(), self.starts.clone(), self.starts.get());
             self.state.wait_until(async move {
                 let said = match wasm_bindgen_futures::JsFuture::from(kept).await {
                     Ok(s) => {
@@ -65,7 +68,8 @@ impl JobRunner {
                     }
                     Err(e) => serde_json::json!({ "error": js_message(&e) }),
                 };
-                let _ = to.put(DISK, said).await;
+                // (Started again meanwhile: a word on the earlier container's disk.)
+                if starts.get() == of { let _ = to.put(DISK, said).await; }
             });
         }
         for _ in 0..60 {

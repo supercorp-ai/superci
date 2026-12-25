@@ -2595,14 +2595,28 @@ pub fn free_minutes_words(st: &Value) -> Vec<String> {
     let mut said = vec![];
     for o in st["label_rows"]["owners"].as_array().into_iter().flatten() {
         for v in o["vendors"].as_array().into_iter().flatten() {
-            let left = match v["left"].as_f64() { Some(l) => format!("{:.0} free minutes left of {}", l.max(0.0), v["free"].as_str().unwrap_or_default()), None => format!("{} (it stops by itself)", match v["free"].as_str() { Some("none") => "nothing free", f => f.unwrap_or_default() }) };
+            let word = v["vendor"].as_str().unwrap_or_default();
+            // (Nothing free, and billed after use: it gets no jobs while its row is free only.)
+            let x = superci_core::vendors::vendor(word);
+            let never = x.is_some_and(|x| superci_core::vendors::nothing_free(x, now_ms()));
+            let left = match (v["left"].as_f64(), v["credit_left"].as_f64()) {
+                (Some(l), _) => format!("{:.0} free minutes left of {}", l.max(0.0), v["free"].as_str().unwrap_or_default()),
+                (None, Some(c)) => format!("${:.2} of free credit left of {}{}", c.max(0.0), v["free"].as_str().unwrap_or_default(), x.map_or("", |x| superci_core::vendors::until_charged(x, now_ms()))),
+                (None, None) if never => "nothing free, billed after use".to_string(),
+                (None, None) => format!("{} ({})", match v["free"].as_str() { Some("none") => "nothing free", f => f.unwrap_or_default() }, x.map_or("not counted", |x| superci_core::vendors::past_it(x, now_ms()))),
+            };
             let mut line = format!("{} for {}: {left}", v["name"].as_str().unwrap_or_default(), o["owner"].as_str().unwrap_or_default());
             if v["installed"] == false { line.push_str(&format!("; its App is not installed: {}", v["app"].as_str().unwrap_or_default())) }
             if v["stalled"] == true { line.push_str("; its jobs wait without starting, so it is passed over") }
             // What it may spend past its free amount, and what it has (free only unless set).
-            let word = v["vendor"].as_str().unwrap_or_default();
             let pool = st["routing"]["order"].as_array().into_iter().flatten().filter_map(|p| serde_json::from_value::<superci_core::plane::Pool>(p.clone()).ok()).find(|p| p.cloud == word).unwrap_or_else(|| superci_core::plane::Pool::of(word));
-            line.push_str(&match (pool.free_only(), pool.monthly_usd) { (true, _) => "; free only".to_string(), (false, Some(cap)) => format!("; up to {} a month past its free amount", superci_core::plane::dollars(cap)), (false, None) => "; no limit past its free amount".to_string() });
+            let past = if never { "" } else { " past its free amount" };
+            line.push_str(&match (pool.free_only(), pool.monthly_usd) {
+                (true, _) if never => format!("; free only, so it gets no jobs (`superci runners update {word} --monthly-usd=N` lets it spend)"),
+                (true, _) => "; free only".to_string(),
+                (false, Some(cap)) => format!("; up to {} a month{past}", superci_core::plane::dollars(cap)),
+                (false, None) => format!("; no limit{past}"),
+            });
             if let Some(past) = v["past_usd"].as_f64().filter(|p| *p > 0.0) { line.push_str(&format!(" (≈ ${past:.2} so far)")) }
             said.push(line);
         }

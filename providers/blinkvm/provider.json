@@ -7,7 +7,7 @@
   "notes": "Auto-reload is on once a card is saved: $20 when the balance falls under $5, unless turned off on its Billing page.",
   "github_app": "blinkvm",
   "runs_from_a_computer": false,
-  "spend_cap": "provider-stops",
+  "spend_cap": "superci-counts",
   "sources": {
     "labels": {
       "url": "https://blinkvm.dev/docs/runners/labels.md",
@@ -16,8 +16,8 @@
     },
     "pricing": {
       "url": "https://blinkvm.dev/pricing.md",
-      "read_on": "2026-12-23",
-      "quote": "A new team adds a card to start, and you pay nothing until you use it. The one-time $10 starter credit comes with a GitHub account or a saved card, once per GitHub account and once per card."
+      "read_on": "2026-12-25",
+      "quote": "A new team adds a card to start, and you pay nothing until you use it. The one-time $10 starter credit comes with a GitHub account or a saved card, once per GitHub account and once per card. … Auto-reload is on by default once a card is saved: it adds $20 when the balance falls below $5, starter credit included."
     }
   },
   "offerings": [
@@ -126,6 +126,7 @@
     {
       "kind": "credit",
       "credit_usd": "10",
+      "reload_under_usd": "5",
       "resets": "never",
       "per": "account",
       "requires": [

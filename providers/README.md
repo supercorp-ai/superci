@@ -62,8 +62,9 @@ may hold; editors check against it.
   `minimum_charge` in money, bill setting a machine up only to `boot_billed_up_to_seconds`, bill `stopped` machines,
   bill or not jobs failing by the provider's fault, and bill at least `minimum_cpus` and `minimum_memory_gib`.
 - `free` may also reset each `day`, `week` or `year`, be each `repository`'s, `project`'s, `workspace`'s, `user`'s or
-  `machine`'s, last `valid_days`, `require` a card, an application or a credit balance, grow `per_seat`, be `pooled`
-  with the provider's other services, be a `credit` in another `currency`, have an included amount for a `quantity` (25,000 of a million), and say what happens past it (`on_exceed`:
+  `machine`'s, last `valid_days`, `require` a card, an application, a credit balance or a promotion code, grow `per_seat`, be `pooled`
+  with the provider's other services, be a `credit` in another `currency` or one whose card is charged for more before
+  it is gone (`reload_under_usd`), have an included amount for a `quantity` (25,000 of a million), and say what happens past it (`on_exceed`:
   jobs queue, are refused, billed, or the account pauses).
 - `limits` may also say the largest machine (`largest_cpus`, `largest_memory_gb` or `_gib`, `largest_disk_gb`), memory,
   disk and GPUs at once, `repositories`, `seats`, machines started a minute, hour or day, a spend limit and alert
@@ -80,7 +81,7 @@ may hold; editors check against it.
 SuperCI prices jobs by machines' time. Its tables take the rows that do that and nothing it does not know: a price in a
 meter it prices by, billing rounded up a job or machine at a time, free amounts and limits whose `where` names only what
 it knows. A tiered price is taken at its first tier, a price for many as one's. The rest (fees, plans, packs,
-discounts, multipliers, requests, storage, surcharges, spend limits, and rows for a plan's use beyond its amount, for
+discounts, multipliers, requests, storage, surcharges, spend limits, a free amount that needs a promotion code, and rows for a plan's use beyond its amount, for
 self-hosted runners or for any `where` key above it does not know) is kept for what it says: the site's compare pages and calculator, and a whole bill.
 
 Each value is written once. A price change is a new row with its day; a mistake is put right in place, and git keeps

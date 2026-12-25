@@ -13965,6 +13965,104 @@ fn route_github(r: &Request, body: &str) -> Option<Response> {
     }
 }
 
+/// Free only, as a runner service's row is unless set, at one that goes on past its free amount and charges: within its
+/// credit by SuperCI's own count (every month's jobs together, of one given once), and no job at all where nothing is free.
+#[test]
+fn a_service_that_would_charge_past_what_it_gives_free_is_kept_within_it_by_supercis_own_count() {
+    let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| match (r.method.as_str(), r.url.split('?').next().unwrap_or_default()) {
+        ("POST", u) if u.ends_with("/acquirejob") => answer(200, route_job_message("acme/app", true)),
+        _ if route_github(r, body).is_some() => route_github(r, body),
+        ("DELETE", u) if u.contains("/actions/runners/") => Some(Response::new(204, "application/json", "")),
+        _ => None,
+    });
+    // (The day after Christmas: these services' rows of the registry have begun.)
+    let (store, wakes, cache, clock) = (Mem::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(1_798_300_000_000)));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+    let ask = |config: &Config, r: Request| block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.handle(r));
+    let next = std::cell::Cell::new(1u64);
+    // Where a route sends a job of this label with these rows in the order (none: refused), and what it says of it. (A
+    // row alone: no cloud connected that would take the job after it.)
+    let route_to = |order: &[Pool], label: &str| {
+        let id = next.replace(next.get() + 1);
+        let launchers = if order.len() > 1 { config.launchers.clone() } else { vec![] };
+        let config = Config { routing: Routing { order: order.to_vec(), ..config.routing.clone() }, launchers, ..config.clone() };
+        route_lists(&format!("job: {label}"));
+        assert_eq!(ask(&config, labelled("queued", id, "acme/app", None, "superci/route")).status, 202);
+        let r: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("route:{id}")]).unwrap();
+        (r["routes"][0]["place"].as_str().unwrap_or_default().to_string(), r.to_string())
+    };
+    // (This row first and Cloudflare after it; or alone.)
+    let goes = |first: Pool| route_to(&[first, Pool::of("cloudflare")], "superci").0;
+    let paying = |word: &str| Pool { free: Some(false), monthly_usd: Some(5.0), ..Pool::of(word) };
+    // What a service's jobs that ended in a month cost, and one running there now, at this price a minute.
+    let cost = |word: &str, month: &str, usd: f64| store.0.borrow_mut().insert(format!("vendor-usd:acme:{word}:{month}:1"), usd.to_string());
+    let runs = |word: &str, usd_min: f64| store.0.borrow_mut().insert(format!("vendor-live:acme:{word}:2"), serde_json::json!({ "queued_ms": 1_798_300_000_000u64, "factor": 1.0, "usd_min": usd_min }).to_string());
+    let counted = |word: &str| {
+        let config = Config { routing: Routing { order: vec![Pool::of(word)], ..config.routing.clone() }, ..config.clone() };
+        let status = json(&ask(&config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
+        let v = status["label_rows"]["owners"][0]["vendors"][0].clone();
+        (v["credit_left"].as_f64().map(|l| (l * 100.0).round() / 100.0), (v["past_usd"].as_f64().unwrap() * 100.0).round() / 100.0, (v["running_usd"].as_f64().unwrap() * 100.0).round() / 100.0)
+    };
+    // Ubicloud's $2.50 a month: while it covers what its jobs cost and an hour of each one running; last month's not
+    // counted.
+    cost("ubicloud", "2026-11", 9.0);
+    cost("ubicloud", "2026-12", 2.3);
+    assert_eq!(goes(Pool::of("ubicloud")), "ubicloud");
+    runs("ubicloud", 0.004);
+    assert_eq!(counted("ubicloud"), (Some(0.2), 0.0, 0.24));
+    assert_eq!(goes(Pool::of("ubicloud")), "cloudflare");
+    store.0.borrow_mut().remove("vendor-live:acme:ubicloud:2");
+    cost("ubicloud", "2026-12", 2.5);
+    assert_eq!(goes(Pool::of("ubicloud")), "cloudflare");
+    // (With no row after it, why; an amount allowed past the credit, held to that.)
+    let (place, said) = route_to(&[Pool::of("ubicloud")], "superci");
+    assert!(place.is_empty() && said.contains("Ubicloud has no free credit left for another job, and its row is free only (`superci runners update ubicloud --monthly-usd=N` lets it spend)"), "{said}");
+    assert_eq!(goes(paying("ubicloud")), "ubicloud");
+    // Avrea's $12 a month: past it a card there is charged, and with none there its jobs are cancelled.
+    cost("avrea", "2026-12", 11.9);
+    assert_eq!(goes(Pool::of("avrea")), "avrea");
+    cost("avrea", "2026-12", 12.0);
+    assert_eq!((goes(Pool::of("avrea")), counted("avrea")), ("cloudflare".to_string(), (Some(0.0), 0.0, 0.0)));
+    // Luxor's $100, once, up to the last $5, under which it charges a card there for more: what every month before
+    // cost, added up once in a month and kept, with this month's.
+    cost("luxor", "2026-10", 20.0);
+    cost("luxor", "2026-11", 65.0);
+    cost("luxor", "2026-12", 9.0);
+    assert_eq!(goes(Pool::of("luxor")), "luxor");
+    assert_eq!(store.0.borrow().get("vendor-before:acme:luxor:2026-12").map(String::as_str), Some("[0.0,85.0]"));
+    assert_eq!(counted("luxor"), (Some(1.0), 0.0, 0.0));
+    cost("luxor", "2026-12", 10.0);
+    assert_eq!(goes(Pool::of("luxor")), "cloudflare");
+    cost("luxor", "2026-12", 18.0);
+    assert_eq!(counted("luxor"), (Some(-8.0), 3.0, 0.0));
+    // (The next month: all of it before, none of it this month's.)
+    clock.0.set(1_799_000_000_000);
+    assert_eq!(counted("luxor"), (Some(-8.0), 0.0, 0.0));
+    assert_eq!(goes(Pool::of("luxor")), "cloudflare");
+    // StarSling's 2,000 minutes, once as well: every month's count against them, with an hour kept for each job there.
+    let minutes = |month: &str, n: f64| store.0.borrow_mut().insert(format!("vendor-used:acme:starsling:{month}:1"), n.to_string());
+    minutes("2026-12", 1900.0);
+    minutes("2027-01", 99.0);
+    assert_eq!(goes(Pool::of("starsling")), "starsling");
+    minutes("2027-01", 100.0);
+    assert_eq!(goes(Pool::of("starsling")), "cloudflare");
+    // (What January's minutes past them cost, at their price: 300 of its 400.)
+    minutes("2027-01", 400.0);
+    cost("starsling", "2026-12", 7.6);
+    cost("starsling", "2027-01", 1.6);
+    store.0.borrow_mut().remove("vendor-before:acme:starsling:2027-01");
+    assert_eq!(counted("starsling"), (None, 1.2, 0.0));
+    // XenoBox bills a card after use, with nothing free: no job until its row may spend, said so; then as any other's.
+    let (place, said) = route_to(&[Pool::of("xenobox")], "superci/os=macos");
+    assert!(place.is_empty() && said.contains("XenoBox has nothing free, and its row is free only (`superci runners update xenobox --monthly-usd=N` lets it spend)"), "{said}");
+    assert_eq!(route_to(&[paying("xenobox")], "superci/os=macos").0, "xenobox");
+    assert_eq!(counted("xenobox"), (None, 0.0, 0.0));
+}
+
 /// Auto in a route: each job's rows ranked for it, by what it would come to on each; why said with its route.
 #[test]
 fn a_route_with_auto_ranks_each_jobs_runners_and_says_why() {
@@ -14704,6 +14802,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         online_only_public_documents_and_a_yes_no_health,
         a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_through_its_carrier,
         a_route_placed_each_job_its_list_names_by_the_order_one_after_another,
+        a_service_that_would_charge_past_what_it_gives_free_is_kept_within_it_by_supercis_own_count,
         a_job_the_runner_group_leaves_out_waits_with_no_machine_until_it_is_let_in,
         a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be,
         a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_its_repositorys_carrier,

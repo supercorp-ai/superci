@@ -81,13 +81,14 @@ impl Keep {
             match heard {
                 Some(Ok(h)) => {
                     last = Instant::now();
-                    if h.cancelled || h.gone { self.cancel(GONE) }
+                    // (Over first: whoever waits for the one finds the other said.)
                     if h.gone { self.word().over = true }
+                    if h.cancelled || h.gone { self.cancel(GONE) }
                 }
                 Some(Err(e)) => {
                     eprintln!("superci-job: the job's log at GitLab: {e}");
                     self.word().log.get_or_insert_default().new.insert_str(0, &new);
-                    if last.elapsed() > LOST { self.cancel(GONE); self.word().over = true }
+                    if last.elapsed() > LOST { self.word().over = true; self.cancel(GONE) }
                 }
                 None => {}
             }

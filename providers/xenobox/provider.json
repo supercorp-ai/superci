@@ -17,7 +17,7 @@
     "runner": {
       "url": "https://docs.xenobox.dev/mac-runner.md",
       "read_on": "2026-12-25",
-      "quote": "A job can run on any Mac that is online. Every Mac is Apple silicon, and a job gets 7 or 10 vCPU and 11 to 22 GB of memory. … Xcode 27.2 and 26.6 are on every Mac."
+      "quote": "A job can run on any Mac that is online. Every Mac is Apple silicon, and a job gets 7 or 10 vCPU and 11 to 22 GB of memory. … XenoBox provides macOS runners only."
     },
     "pricing": {
       "url": "https://docs.xenobox.dev/reference/pricing.md",

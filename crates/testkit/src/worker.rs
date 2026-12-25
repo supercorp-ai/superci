@@ -376,9 +376,12 @@ pub fn each_way_a_container_goes(w: &Worker) {
     assert_eq!(failed, 500);
     // (Nor is a disk taken for kept, or for one of this start, where that cannot be written down.)
     assert_eq!(w.runner("own", "snapshot", json!({})).0, 500);
-    w.containers_are(json!({}));
+    // Started again while its disk is still being kept: what that becomes, said after, is not this start's.
+    w.containers_are(json!({ "slowSnapshot": true }));
     assert_eq!(w.runner("own", "start", json!({ "order": "{\"image\":\"api\"}", "start": "echo begin" })).0, 200);
     assert_eq!(w.containers.ops("start").pop().unwrap()["options"]["env"].get("SUPERCI_IMAGE"), None, "no image to read a piece at a time");
+    w.containers_are(json!({}));
+    std::thread::sleep(Duration::from_millis(500));
     w.containers_are(json!({ "failStorage": ["put"] }));
     assert_eq!(w.runner("own", "snapshot", json!({})).0, 500);
     w.containers_are(json!({ "failStorage": ["delete"] }));
