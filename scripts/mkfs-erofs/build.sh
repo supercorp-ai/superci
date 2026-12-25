@@ -1,8 +1,9 @@
 #!/bin/sh
-# Builds mkfs.erofs (erofs-utils 1.9.4, with lz4 1.10.0) as one static program for Linux arm64, for the layer store's
-# converter (the AWS control plane's second function), from sources pinned by their SHA-256: zig's C compiler, no
-# configure (config.h says what the build has). Writes it and its licenses to the folder given.
-#   scripts/mkfs-erofs/build.sh OUT
+# Builds mkfs.erofs (erofs-utils 1.9.4, with lz4 1.10.0) as one static program for Linux, arm64 unless told, for the layer
+# store's converter (the AWS control plane's second function) and for superci-job (what an image's lines changed), from
+# sources pinned by their SHA-256: zig's C compiler, no configure (config.h says what the build has). Writes it and its
+# licenses to the folder given.
+#   scripts/mkfs-erofs/build.sh OUT [aarch64|x86_64]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(mkdir -p "$1" && cd "$1" && pwd)
@@ -28,7 +29,7 @@ for f in config.c io.c cache.c super.c inode.c xattr.c exclude.c namei.c data.c 
   files="$files $E/lib/$f"
 done
 # shellcheck disable=SC2086
-zig cc -target aarch64-linux-musl -O2 -static -s -include "$here/config.h" -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -I"$here" -I"$E/include" -I"$E/lib" -I"$L" \
+zig cc -target "${2:-aarch64}-linux-musl" -O2 -static -s -include "$here/config.h" -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64 -I"$here" -I"$E/include" -I"$E/lib" -I"$L" \
   -o "$out/mkfs.erofs" "$E/mkfs/main.c" $files "$L/lz4.c" "$L/lz4hc.c" -lpthread
 # erofs-utils: its library GPL-2.0+ OR MIT (taken as MIT), mkfs MIT; lz4: its library BSD-2-Clause.
 { echo "mkfs.erofs: erofs-utils 1.9.4 (https://github.com/erofs/erofs-utils), with lz4 1.10.0 (https://github.com/lz4/lz4)."; echo

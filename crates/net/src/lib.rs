@@ -47,6 +47,9 @@ const DNS: SocketAddrV4 = SocketAddrV4::new(GATEWAY, 53);
 const BUFFER: usize = 256 << 10;
 const CONNECT: Duration = Duration::from_secs(10);
 const UDP_IDLE: Duration = Duration::from_secs(60);
+/// How long a VM may say nothing on a connection before it is let go: longer than smoltcp's longest wait between two
+/// asks whether the VM reads again (60 s).
+const QUIET: Duration = Duration::from_secs(150);
 /// Ranges no connection reaches: this network, private, CGNAT, loopback, link-local, IETF, benchmarking, multicast,
 /// reserved and broadcast.
 const REFUSED: [(Ipv4Addr, u32); 11] = [
@@ -63,11 +66,17 @@ const REFUSED: [(Ipv4Addr, u32); 11] = [
     (Ipv4Addr::new(240, 0, 0, 0), 4),
 ];
 
+/// What is made of a config as the VM reads it.
+pub type AsRead = fn(&[u8]) -> Vec<u8>;
+
 /// What a job's network is given.
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
     /// What the VM reads from the metadata address, once (none: never, its asks answered as already taken).
     pub config: Vec<u8>,
+    /// What is made of it as the VM reads it (the time it is then, say: a VM resumed from a saved state asks some
+    /// seconds after it was given).
+    pub as_read: Option<AsRead>,
     /// Where the VM's DNS questions go: the computer's own resolvers (the first).
     pub resolvers: Vec<SocketAddr>,
     /// The computer's own addresses, refused as the private ranges are.
@@ -77,12 +86,14 @@ pub struct Settings {
     /// Ports of the metadata address that reach a place on the computer: the VM's connections to
     /// 169.254.169.254:PORT go to it (what the computer hands the VM, an image's layers say, at its own pace).
     pub forward: Vec<(u16, SocketAddr)>,
+    /// How long a VM that is gone keeps its connections (none: the usual, `QUIET`).
+    pub quiet: Option<Duration>,
 }
 
 impl Settings {
     /// A job's network with this config, the computer's resolvers and its own addresses.
     pub fn new(config: Vec<u8>) -> Settings {
-        Settings { config, resolvers: computer_resolvers(), own: own_addresses(), allow: vec![], forward: vec![] }
+        Settings { config, as_read: None, resolvers: computer_resolvers(), own: own_addresses(), allow: vec![], forward: vec![], quiet: None }
     }
 }
 
@@ -456,7 +467,7 @@ impl Net {
             let n = s.recv_slice(&mut b).unwrap_or(0);
             a.said.extend_from_slice(&b[..n]);
             if a.left.is_none() && s.may_send() && a.said.windows(4).any(|w| w == b"\r\n\r\n") {
-                a.left = Some(answer(&a.said, &mut self.config));
+                a.left = Some(answer(&a.said, &mut self.config, self.settings.as_read));
             }
             // (Given as the socket takes it: a config bigger than its buffer arrives whole, then the socket closes.)
             if let Some(left) = a.left.as_mut().filter(|l| !l.is_empty()) {
@@ -560,7 +571,11 @@ impl Net {
     fn listen(&mut self, at: SocketAddrV4) -> SocketHandle {
         let mut s = tcp::Socket::new(tcp::SocketBuffer::new(vec![0; BUFFER]), tcp::SocketBuffer::new(vec![0; BUFFER]));
         let _ = s.listen(IpListenEndpoint { addr: Some(IpAddress::Ipv4(*at.ip())), port: at.port() });
-        s.set_timeout(Some(Span::from_secs(60)));
+        // (A connection nothing is said on stays, as on any network: the VM's kernel is asked now and then, and answers
+        // for it. Only that of a VM that answers no more ends.)
+        let quiet = Span::from(self.settings.quiet.unwrap_or(QUIET));
+        s.set_timeout(Some(quiet));
+        s.set_keep_alive(Some(quiet / 5));
         s.set_nagle_enabled(false);
         self.sockets.add(s)
     }
@@ -670,9 +685,9 @@ fn udp_flow(key: Key, far: SocketAddr, events: Sender<Event>) -> Option<Udp> {
 }
 
 /// The answer at the metadata address: the config once, then that it was taken.
-fn answer(said: &[u8], config: &mut Option<Vec<u8>>) -> Vec<u8> {
+fn answer(said: &[u8], config: &mut Option<Vec<u8>>, as_read: Option<AsRead>) -> Vec<u8> {
     let (status, body) = match said.starts_with(format!("GET {CONFIG_PATH} ").as_bytes()) {
-        true => config.take().map_or(("410 Gone", b"Already taken.\n".to_vec()), |c| ("200 OK", c)),
+        true => config.take().map_or(("410 Gone", b"Already taken.\n".to_vec()), |c| ("200 OK", as_read.map_or_else(|| c.clone(), |f| f(&c)))),
         false => ("404 Not Found", b"Not here.\n".to_vec()),
     };
     [format!("HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).into_bytes(), body].concat()

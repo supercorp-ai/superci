@@ -876,10 +876,10 @@ fn job_table(jobs: &[serde_json::Value]) -> String {
         let wait = if started.is_some() || state == "waiting" { span(started.unwrap_or(stop).saturating_sub(at)) } else { "—".into() };
         let run = started.map(|s| span(stop.saturating_sub(s))).unwrap_or_else(|| "—".into());
         let cost = job_cost(j).filter(|c| *c > 0.0).map(|c| cost_text(j, c)).unwrap_or_else(|| if started.is_some() { "$0.00".into() } else { "—".into() });
-        let why = if (kind == "bad" || state == "waiting") && !plain_reason(j).is_empty() { format!(r#"<small class="jt-why {kind}" title="{0}">{0}</small>"#, esc(&plain_reason(j))) }
+        let why = if (kind == "bad" || state == "waiting") && !plain_reason(j).is_empty() { format!(r#"<small class="jt-why {kind}" title="{0}">{0}</small>"#, esc(&runs_view::brief(&plain_reason(j)))) }
             else { off_spot(j).map(|(why, _)| format!(r#"<small class="jt-why open">{}</small>"#, esc(&why)))
                 // (Or that its machine was not the first choice: quietly, it is no fault.)
-                .or_else(|| choice_said(j).map(|said| format!(r#"<small class="jt-why held">{}</small>"#, esc(&said)))).unwrap_or_default() };
+                .or_else(|| choice_said(j).map(|said| format!(r#"<small class="jt-why held">{}</small>"#, esc(&runs_view::brief(&said))))).unwrap_or_default() };
         let find = esc(&format!("{} {} {} {}", j["name"].as_str().unwrap_or_default(), j["workflow"].as_str().unwrap_or_default(), j["repo"].as_str().unwrap_or_default(), j["queue"].as_str().unwrap_or_default()).to_lowercase());
         format!(r#"<a class="jl-row" href="{}" data-find="{find}" title="{word}"><span class="jl-job">{}<span><strong>{}</strong>{why}</span></span><span class="jl-wf"><strong>{}</strong><small>{host}{}</small></span><span class="jl-prov">{provider}</span><span class="jl-q">{}</span><span class="fig">{wait}</span><span class="fig">{run}</span><span class="fig">{cost}</span><span class="fig faint">{}</span><span class="j-open"><span class="open-job">Open job{}</span></span></a>"#,
             esc(&job_page_link(j)), runs_view::state_icon(kind), esc(&name), esc(&workflow), esc(repo), esc(j["queue"].as_str().filter(|q| !q.is_empty()).unwrap_or("—")), ago(at), icon("ArrowRight", false))
@@ -2302,7 +2302,7 @@ impl Dashboard {
     }
 
     /// Every AWS account signed in to, in one order (by account) whichever is in hand.
-    fn aws_accounts(&self) -> Vec<aws::Session> {
+    pub fn aws_accounts(&self) -> Vec<aws::Session> {
         let mut all: Vec<aws::Session> = self.aws.iter().chain(&self.aws_others).cloned().collect();
         all.sort_by(|a, b| a.account_id.cmp(&b.account_id));
         all
@@ -4901,6 +4901,19 @@ impl Dashboard {
                 let attempt: u64 = field("attempt").parse().unwrap_or(0);
                 Ok(Response::redirect(&format!("/?p=run&repo={repo}&id={id}&attempt={attempt}")))
             }
+            // An image's kept versions forgotten everywhere: the next job that names it makes it again.
+            ("POST", "/images/forget") => {
+                let plane = self.plane()?;
+                cloudflare::plane_post(plane.url(), self.key(), "/images/forget", &serde_json::json!({ "name": field("name"), "repo": field("repo") }))?;
+                Ok(Response::redirect(&if field("then") == "list" { "/?p=images".to_string() } else { format!("/?p=images&image={}&repo={}", url_part(field("name").as_ref()), url_part(field("repo").as_ref())) }))
+            }
+            // The jobs a Mac stopped for want of an Xcode it has now: run again.
+            ("POST", "/xcodes/again") => {
+                let plane = self.plane()?;
+                let got = cloudflare::plane_post(plane.url(), self.key(), "/xcodes/again", &serde_json::json!({ "version": field("version") }))?;
+                if let Some(why) = got["refused"][0]["why"].as_str() { return Err(format!("{} of these jobs could not be run again: {why}", got["refused"].as_array().map_or(1, Vec::len))) }
+                Ok(Response::redirect("/?p=images"))
+            }
             // A repository's cache entries taken out (all of them, or one key's).
             ("POST", "/caches/delete") => {
                 let plane = self.plane()?;
@@ -4936,7 +4949,7 @@ function superciWfIdle(){var b=main.querySelector('[data-wf-idle]');if(!b||b.sup
 function superciLogs(){main.querySelectorAll('[data-view]').forEach(function(el){if(el.superci)return;el.superci={open:{}};var s=el.querySelector('[data-log-search]'),t=el.querySelector('[data-log-times]');s.addEventListener('input',function(){superciLogFind(el)});t.addEventListener('click',function(){el.classList.toggle('times');t.classList.toggle('on')});var tb=el.querySelector('[data-log-tests]');if(tb)tb.addEventListener('click',function(){var on=tb.getAttribute('aria-pressed')!=='true',p=el.querySelector('.log-tests'),st=el.querySelector('[data-log-steps]');tb.setAttribute('aria-pressed',on?'true':'false');tb.lastChild.textContent=on?'Log':'Tests';tb.querySelector('.ic-tests').hidden=on;tb.querySelector('.ic-log').hidden=!on;p.hidden=!on;st.hidden=on;el.classList.toggle('tests-on',on);if(on&&!p.dataset.read){p.dataset.read='1';fetch(superciHere(p.dataset.tests),{credentials:'same-origin'}).then(function(r){if(!r.ok)throw r.status;return r.text()}).then(function(h){p.innerHTML=h}).catch(function(){p.dataset.read='';p.innerHTML='<div class="t-none">Test results unavailable</div>'})}});var eb=el.querySelector('[data-log-err]');if(eb)eb.addEventListener('click',function(){var d=el.querySelector('details.lstep.failure');if(!d)return;if(!d.open){d.prog=true;d.open=true;superciLogLines(el,d)}var x=d.querySelector('.ll.ke')||d;x.scrollIntoView({block:'center',behavior:'smooth'})});el.addEventListener('click',function(e){var b=e.target.closest('.lcopy');if(!b)return;e.preventDefault();e.stopPropagation();var d=b.closest('details'),s=el.superci.v&&el.superci.v.steps[d.step];if(!s)return;var t=s.lines.filter(function(l){return l[1]!='x'}).map(function(l){return l[2].replace(/<[^>]*>/g,'').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&')}).join('\n');navigator.clipboard.writeText(t).then(function(){b.classList.add('done');setTimeout(function(){b.classList.remove('done')},1200)})});superciLog(el)})}
 function superciLog(el){if(!document.body.contains(el))return;var u=new URL(el.dataset.view,location.href);if(qp('w'))u.searchParams.set('w',qp('w'));if(cc())u.searchParams.set('c',cc());fetch(u.pathname+u.search,{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(v){superciLogDraw(el,v);if(v.going)setTimeout(function(){superciLog(el)},2500)}).catch(function(){setTimeout(function(){superciLog(el)},5000)})}
 function superciEstimates(es){var c=document.querySelector('[data-estimates]');if(!c||!es||!es.length)return;var rows=c.querySelector('[data-estimates-rows]'),ran=c.dataset.ranRow||'',cpu=+(c.dataset.ranCpu||0);function tw(ms){var s=Math.round(ms/1000);return s<60?s+'s':Math.floor(s/60)+'m '+('0'+s%60).slice(-2)+'s'}function usd(x){return x==null?'—':x===0?'$0.00':'$'+(x<0.01?x.toFixed(4):x.toFixed(x<1?3:2))}var isRan=function(e){return e.row===ran&&(!cpu||+e.cpu===cpu)};var f=es.filter(function(e){return e.finish_ms!=null}).map(function(e){return e.finish_ms}),k=es.filter(function(e){return e.usd!=null}).map(function(e){return e.usd});var top=Math.max.apply(null,f.concat([1])),fast=f.length>1?Math.min.apply(null,f):null,cheap=k.length>1?Math.min.apply(null,k):null;var list=es.slice().sort(function(a,b){return isRan(b)-isRan(a)});rows.textContent='';list.forEach(function(e,i){var d=document.createElement('div');d.className='dec-row'+(isRan(e)?' ran':'');d.title=e.text;var n=document.createElement('span');n.className='dec-name';n.textContent=e.name;var b=document.createElement('span');b.className='dec-bar';if(e.finish_ms!=null){var bi=document.createElement('i');bi.style.width=Math.max(3,e.finish_ms/top*100)+'%';b.appendChild(bi)}var t=document.createElement('span');t.className='fig';t.textContent=e.finish_ms!=null?tw(e.finish_ms):'—';var u=document.createElement('span');u.className='fig';u.textContent=e.usd!=null?usd(e.usd):e.usd_per_minute!=null?usd(e.usd_per_minute)+'/min':'—';var g=document.createElement('span');g.className='fig';var w=isRan(e)?'Ran here':e.fits===false?'Too small':(fast!=null&&e.finish_ms===fast)?'Fastest':(cheap!=null&&e.usd===cheap)?'Cheapest':'';if(w){var tag=document.createElement('span');tag.className='dec-tag'+(isRan(e)?' on':'');tag.textContent=w;g.appendChild(tag)}[n,b,t,u,g].forEach(function(x){d.appendChild(x)});rows.appendChild(d);if(isRan(e)&&list.length>1){var h=document.createElement('div');h.className='dec-also';h.textContent='Also weighed';rows.appendChild(h)}});c.hidden=false}
-function superciLogDraw(el,v){el.superci.v=v;var box=el.querySelector('[data-log-steps]'),st=el.superci,end=(window.innerHeight+window.scrollY)>=document.body.scrollHeight-80,sub=el.querySelector('[data-log-sub]'),b=[];var ns=v.steps.filter(function(s){return !s.child}).length;if(ns)b.push(ns+(ns==1?' step':' steps'));if(v.mixed)b.push('steps ran side by side: their lines are in the order they came until the run ends');var eb=el.querySelector('[data-log-err]');if(eb){eb.hidden=!v.errors;eb.querySelector('span').textContent=v.errors+(v.errors==1?' error':' errors')}superciEstimates(v.estimates);if(v.truncated)b.push(v.older?'its start is not shown: update the control plane to see it whole':'its start is not shown: Raw log has it whole');sub.textContent=b.join(' · ');sub.className='card-sub';var none=!v.steps.length;if(none){var w=v.error?v.error:(v.going?'No lines yet.':'No log.');box.innerHTML='<p class="note"></p>';box.firstChild.textContent=w;return}var n=box.querySelector(':scope>p.note');if(n)n.remove();var dur=function(ms){var s=Math.round(ms/1000);return s<60?s+'s':Math.floor(s/60)+'m '+(s%60)+'s'};v.steps.forEach(function(s,i){var d=box.children[i];if(!d||d.dataset.name!==s.name){d=document.createElement('details');d.dataset.name=s.name;d.innerHTML='<summary><i class="ls"></i><span class="lsn"></span><span class="lsb"></span><span class="lse"></span><span class="lsm"></span><button type="button" class="lcopy" title="Copy output" aria-label="Copy output"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M216 32H88a8 8 0 0 0-8 8v40H40a8 8 0 0 0-8 8v128a8 8 0 0 0 8 8h128a8 8 0 0 0 8-8v-40h40a8 8 0 0 0 8-8V40a8 8 0 0 0-8-8Zm-56 176H48V96h112Zm48-48h-32V88a8 8 0 0 0-8-8H96V48h112Z"/></svg></button></summary><div class="lines"></div>';d.shown=0;d.num=0;d.addEventListener('toggle',function(){if(d.prog){d.prog=false}else{st.open[d.step]=d.open}if(d.open)superciLogLines(el,d);if(d.classList.contains('lgroup'))superciLogFold(box)});if(box.children[i])box.insertBefore(d,box.children[i]);else box.appendChild(d)}d.step=i;d.className='lstep '+s.state+(s.child?' lchild':'')+(s.group!=null?' lgroup':'')+(d.classList.contains('nohit')?' nohit':'');d.querySelector('.lsn').textContent=s.name;var tg=function(x){return '<span class="tag">'+x+'</span>'},bh=(s.bg?tg('background'):'')+(s.group!=null?tg('parallel')+'<span class="lst">· '+s.group+(s.group==1?' step':' steps')+'</span>':'')+(s.control?tg(s.control=='wait-all'?'wait all':s.control)+(s.targets&&s.targets.length?'<span class="lst lsw"></span>':''):''),lb=d.querySelector('.lsb');if(lb.dataset.h!==bh){lb.innerHTML=bh;lb.dataset.h=bh;var lw=lb.querySelector('.lsw');if(lw)lw.textContent=s.targets.join(', ')}d.querySelector('.lsm').textContent=s.ms!=null?dur(s.ms):'';var ec=0;s.lines.forEach(function(l){if(l[1]=='e')ec++});d.querySelector('.lse').textContent=ec?ec+(ec==1?' error':' errors'):'';if(s.state=='failure'&&st.open[i]===undefined&&!st.auto&&!d.open){st.auto=1;d.prog=true;d.open=true}if(s.lines.length<d.shown){d.querySelector('.lines').innerHTML='';d.shown=0;d.num=0}if(d.open)superciLogLines(el,d);});while(box.children.length>v.steps.length)box.lastChild.remove();superciLogFold(box);if(end&&v.going&&box.querySelector('details.running[open]'))window.scrollTo(0,document.body.scrollHeight);superciLogFind(el)}
+function superciLogDraw(el,v){el.superci.v=v;var box=el.querySelector('[data-log-steps]'),st=el.superci,end=(window.innerHeight+window.scrollY)>=document.body.scrollHeight-80,sub=el.querySelector('[data-log-sub]'),b=[];var ns=v.steps.filter(function(s){return !s.child}).length;if(ns)b.push(ns+(ns==1?' step':' steps'));if(v.mixed)b.push('steps ran side by side: their lines are in the order they came until the run ends');var eb=el.querySelector('[data-log-err]');if(eb){eb.hidden=!v.errors;eb.querySelector('span').textContent=v.errors+(v.errors==1?' error':' errors')}superciEstimates(v.estimates);var hp=el.querySelector('[data-log-hint]');if(hp){hp.hidden=!v.hint;hp.textContent=v.hint||''}if(v.truncated)b.push(v.older?'its start is not shown: update the control plane to see it whole':'its start is not shown: Raw log has it whole');sub.textContent=b.join(' · ');sub.className='card-sub';var none=!v.steps.length;if(none){var w=v.error?v.error:(v.going?'No lines yet.':'No log.');box.innerHTML='<p class="note"></p>';box.firstChild.textContent=w;return}var n=box.querySelector(':scope>p.note');if(n)n.remove();var dur=function(ms){var s=Math.round(ms/1000);return s<60?s+'s':Math.floor(s/60)+'m '+(s%60)+'s'};v.steps.forEach(function(s,i){var d=box.children[i];if(!d||d.dataset.name!==s.name){d=document.createElement('details');d.dataset.name=s.name;d.innerHTML='<summary><i class="ls"></i><span class="lsn"></span><span class="lsb"></span><span class="lse"></span><span class="lsm"></span><button type="button" class="lcopy" title="Copy output" aria-label="Copy output"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M216 32H88a8 8 0 0 0-8 8v40H40a8 8 0 0 0-8 8v128a8 8 0 0 0 8 8h128a8 8 0 0 0 8-8v-40h40a8 8 0 0 0 8-8V40a8 8 0 0 0-8-8Zm-56 176H48V96h112Zm48-48h-32V88a8 8 0 0 0-8-8H96V48h112Z"/></svg></button></summary><div class="lines"></div>';d.shown=0;d.num=0;d.addEventListener('toggle',function(){if(d.prog){d.prog=false}else{st.open[d.step]=d.open}if(d.open)superciLogLines(el,d);if(d.classList.contains('lgroup'))superciLogFold(box)});if(box.children[i])box.insertBefore(d,box.children[i]);else box.appendChild(d)}d.step=i;d.className='lstep '+s.state+(s.child?' lchild':'')+(s.group!=null?' lgroup':'')+(d.classList.contains('nohit')?' nohit':'');d.querySelector('.lsn').textContent=s.name;var tg=function(x){return '<span class="tag">'+x+'</span>'},bh=(s.bg?tg('background'):'')+(s.group!=null?tg('parallel')+'<span class="lst">· '+s.group+(s.group==1?' step':' steps')+'</span>':'')+(s.control?tg(s.control=='wait-all'?'wait all':s.control)+(s.targets&&s.targets.length?'<span class="lst lsw"></span>':''):''),lb=d.querySelector('.lsb');if(lb.dataset.h!==bh){lb.innerHTML=bh;lb.dataset.h=bh;var lw=lb.querySelector('.lsw');if(lw)lw.textContent=s.targets.join(', ')}d.querySelector('.lsm').textContent=s.ms!=null?dur(s.ms):'';var ec=0;s.lines.forEach(function(l){if(l[1]=='e')ec++});d.querySelector('.lse').textContent=ec?ec+(ec==1?' error':' errors'):'';if(s.state=='failure'&&st.open[i]===undefined&&!st.auto&&!d.open){st.auto=1;d.prog=true;d.open=true}if(s.lines.length<d.shown){d.querySelector('.lines').innerHTML='';d.shown=0;d.num=0}if(d.open)superciLogLines(el,d);});while(box.children.length>v.steps.length)box.lastChild.remove();superciLogFold(box);if(end&&v.going&&box.querySelector('details.running[open]'))window.scrollTo(0,document.body.scrollHeight);superciLogFind(el)}
 function superciLogLine(l,n,hit){return '<div class="ll'+(l[1]?' k'+l[1]:'')+(hit?' hit':'')+'"><span class="ln">'+n+'</span><span class="lt">'+l[0]+'</span><span class="lx">'+l[2]+'</span></div>'}
 function superciLogFold(box){var shut=false;for(var c=box.firstElementChild;c;c=c.nextElementSibling){if(c.classList.contains('lgroup'))shut=!c.open;else if(c.classList.contains('lchild'))c.classList.toggle('lhid',shut);else shut=false}}
 function superciLogLines(el,d,more){var st=el.superci,s=st.v&&st.v.steps[d.step];if(!s||st.q)return;var ls=d.querySelector('.lines'),old=ls.querySelector(':scope>.ll-more');if(old)old.remove();if(more)d.limit=(d.limit||2000)+4000;var lim=s.state=='running'?Infinity:(d.limit||(d.limit=2000)),hs=[],k=d.shown||0;d.num=d.num||0;for(;k<s.lines.length&&d.num<lim;k++){var l=s.lines[k];if(l[1]=='x')continue;d.num++;hs.push(superciLogLine(l,d.num))}d.shown=k;var c=ls.lastElementChild;if(c&&c.classList.contains('lc')&&c.childElementCount<200){var f=200-c.childElementCount;c.insertAdjacentHTML('beforeend',hs.splice(0,f).join(''))}var h='';for(var j=0;j<hs.length;j+=200)h+='<div class="lc">'+hs.slice(j,j+200).join('')+'</div>';if(h)ls.insertAdjacentHTML('beforeend',h);var left=s.lines.length-k;if(left>0){ls.insertAdjacentHTML('beforeend','<button type="button" class="chip ll-more">Show '+Math.min(left,4000).toLocaleString()+' more of '+left.toLocaleString()+' lines</button>');ls.querySelector(':scope>.ll-more').onclick=function(){superciLogLines(el,d,true)}}if(!s.lines.length&&s.state=='running'&&el.dataset.host=='github'&&!ls.firstChild)ls.innerHTML='<p class="note">GitHub gives its lines once the job has ended.</p>'}
@@ -5332,6 +5345,7 @@ mark();load()})();</script>"#;
             "move" => (self.move_page(views), false),
             "changes" => (changes_page(views, &views.get(view::in_use(views)).map(|v| self.aws_lacks(v)).unwrap_or_default()), false),
             "workflows" => (self.workflows_page(current), false),
+            "images" => (match current { Some(v) => images_view::page(v, &cloudflare::plane_get(v.plane.url(), &self.status_key, "/images"), &self.aws_image_regions(v)), None => self.overview_page(current).0 }, false),
             "settings" => (self.settings_page(current), false),
             "repos" => (self.repos_page(current), false),
             "gitlab" => (self.gitlab_page(current), false),
@@ -5361,8 +5375,8 @@ mark();load()})();</script>"#;
         // (Named also as a label: in the narrow rail only the mark shows, its name on hover.)
         let link = |id: &str, label: &str, glyph: &str, after: &str| format!(r#"<a href="/?p={id}" aria-current="{}" aria-label="{label}">{}<span>{label}</span>{after}</a>"#, current == id, icon(glyph, current == id));
         // (Routing next to Overview: where jobs go is what is changed most.)
-        let nav = format!(r#"<nav class="nav">{}{}{}{}</nav><nav class="nav second">{}{}{}</nav>"#, link("overview", "Overview", "SquaresFour", ""), link("routing", "Routing", "SlidersHorizontal", ""), link("runs", "Runs", "PlayCircle", ""),
-            link("usage", "Usage", "ChartBar", ""), link("repos", "Repositories", "BookBookmark", ""), link("workflows", "Workflows", "TreeStructure", ""), link("providers", "Providers", "Cloud", ""));
+        let nav = format!(r#"<nav class="nav">{}{}{}{}</nav><nav class="nav second">{}{}{}{}</nav>"#, link("overview", "Overview", "SquaresFour", ""), link("routing", "Routing", "SlidersHorizontal", ""), link("runs", "Runs", "PlayCircle", ""),
+            link("usage", "Usage", "ChartBar", ""), link("repos", "Repositories", "BookBookmark", ""), link("workflows", "Workflows", "TreeStructure", ""), link("images", "Images", "Package", ""), link("providers", "Providers", "Cloud", ""));
         // At the bottom: an update for the control plane, when it needs one (filled in by the page's live part), the
         // control plane itself, its settings (and signing SuperCI out on this computer), and what is new, with the
         // version of SuperCI on this computer.
@@ -6433,6 +6447,16 @@ jobs:
         format!(r#"{bar}{tabs}<div class="cards set-page">{}{}</div>"#, self.keys_card(keys.as_ref()), secrets_card(secrets.as_ref()))
     }
 
+    /// The regions AWS's machines have the runner image in, of those the account this CI runs in may use, each with
+    /// whether it is the account's own copy: as the last look at the account said. None where it was not looked at.
+    fn aws_image_regions(&self, v: &PlaneView) -> Vec<(String, bool)> {
+        let account = aws_account(v).filter(|_| v.aws).unwrap_or_default();
+        let Some((_, look)) = self.aws_looks.get(&account) else { return vec![] };
+        // (An older copy is known as one: SuperCI looked for the newer build of it.)
+        let copies: Vec<&str> = self.aws_behind.get(&account).into_iter().flatten().map(|b| b.0.as_str()).collect();
+        look.usable_regions().into_iter().map(|r| (r.to_string(), copies.contains(&r))).collect()
+    }
+
     /// The keys this CI takes: each computer's that looks after it (which one, when it was made and last used) and
     /// those that only read or start runs, each with Remove (this computer's own is taken out by signing out). Nothing
     /// from a control plane from before that cannot say.
@@ -6530,7 +6554,7 @@ jobs:
         let link = job_link(&j);
         let at = if link.is_empty() { r#"<small class="faint">Run from a computer: it has no page at GitHub.</small>"#.to_string() }
             else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}{} job</a>"#, esc(&link), crate::logos::bare(if j["provider"] == "gitlab" { "gitlab" } else { "github" }, 15), if j["provider"] == "gitlab" { "GitLab" } else { "GitHub" }) };
-        let why = { let w = plain_reason(&j); if (kind == "bad" || j["state"] == "waiting") && !w.is_empty() { format!(r#"<small class="jt-why {kind}">{}</small>"#, esc(&w)) } else { String::new() } };
+        let why = { let w = plain_reason(&j); if (kind == "bad" || j["state"] == "waiting") && !w.is_empty() { format!(r#"<small class="jt-why {kind}">{}</small>"#, runs_view::linked(&w)) } else { String::new() } };
         // A job refused for being in a public repository not allowed here: allowing it is one press, back to this page.
         let allow = match (j["error"].as_str() == Some(superci_core::plane::PUBLIC_REFUSED), j["repo"].as_str()) {
             (true, Some(repo)) => format!(r#"<form method="post" action="/routing" class="why-do"><input type="hidden" name="action" value="public_add"><input type="hidden" name="repo" value="{r}"><input type="hidden" name="job" value="{id}"><button class="button primary sm">Allow {r}</button><small class="faint">Its next jobs run here. Pull requests from forks never do.</small></form>"#, r = esc(repo), id = j["job_id"].as_u64().unwrap_or_default()),
@@ -6566,7 +6590,7 @@ jobs:
         let over = !["launching", "launched", "running", "waiting", "starting"].contains(&j["state"].as_str().unwrap_or_default());
         let (tests, tests_part) = if over { (format!(r#"<button type="button" class="button secondary sm" data-log-tests aria-pressed="false"><span class="ic-tests">{}</span><span class="ic-log" hidden>{}</span><span>Tests</span></button>"#, superci_core::icons::icon("TestTube", false), superci_core::icons::icon("TerminalWindow", false)),
             format!(r#"<div class="log-tests" data-tests="/job/tests?id={id}&amp;gl={gl}" hidden><span class="t-none">Reading its tests…</span></div>"#)) } else { (String::new(), String::new()) };
-        let log = format!(r#"<section class="card log-card" data-keep="log-{id}-{gl}" data-view="/job/view?id={id}&amp;gl={gl}" data-host="{host}"><div class="card-head"><h2>Job log</h2><span class="card-sub" data-log-sub></span><div class="head-actions log-tools"><button type="button" class="button secondary sm err-btn" data-log-err hidden title="Jump to the first error">{}<span></span></button><label class="lt-find">{}<input type="search" placeholder="Search log" aria-label="Search the log" data-log-search></label>{tests}<button type="button" class="button secondary sm" data-log-times>{}Times</button><a class="button secondary sm" href="/job/raw?id={id}&amp;gl={gl}">{}Raw log</a></div></div><div class="log-steps" data-log-steps>{}<span class="loading-note">Reading the log…</span></div>{tests_part}</section>"#, superci_core::icons::icon("WarningCircle", false), superci_core::icons::icon("MagnifyingGlass", false), superci_core::icons::icon("Clock", false), superci_core::icons::icon("DownloadSimple", false), sk_steps());
+        let log = format!(r#"<section class="card log-card" data-keep="log-{id}-{gl}" data-view="/job/view?id={id}&amp;gl={gl}" data-host="{host}"><div class="card-head"><h2>Job log</h2><span class="card-sub" data-log-sub></span><div class="head-actions log-tools"><button type="button" class="button secondary sm err-btn" data-log-err hidden title="Jump to the first error">{}<span></span></button><label class="lt-find">{}<input type="search" placeholder="Search log" aria-label="Search the log" data-log-search></label>{tests}<button type="button" class="button secondary sm" data-log-times>{}Times</button><a class="button secondary sm" href="/job/raw?id={id}&amp;gl={gl}">{}Raw log</a></div></div><p class="note log-hint" data-log-hint hidden></p><div class="log-steps" data-log-steps>{}<span class="loading-note">Reading the log…</span></div>{tests_part}</section>"#, superci_core::icons::icon("WarningCircle", false), superci_core::icons::icon("MagnifyingGlass", false), superci_core::icons::icon("Clock", false), superci_core::icons::icon("DownloadSimple", false), sk_steps());
         // (The new design: back to its run, its links; its name and how it stands, where it is from; one line of where
         // it ran and how long; its details a press away; then its log.)
         let ico = superci_core::icons::icon;
@@ -6603,7 +6627,7 @@ jobs:
             format!(r#"<section class="wait-state"><div class="wait-art"><span class="plane-mark">{MARK}</span><span class="wait-prov">{}<i>{}</i></span></div><h2>Waiting for {}</h2><p>{}</p>{}</section>"#,
                 if cloud.is_empty() { superci_core::icons::icon("Cpu", false) } else { logo(&runs_view::logo_key(&j), 30) }, ico("Clock", true),
                 if prov.is_empty() { "a runner".to_string() } else { format!("{} runner", esc(&prov)) },
-                if reason.is_empty() { "Every runner in its queue is busy. It starts when one has room.".to_string() } else { esc(&reason) },
+                if reason.is_empty() { "Every runner in its queue is busy. It starts when one has room.".to_string() } else { runs_view::linked(&reason) },
                 // (Its repository left out of the organization's runner group: GitHub's page to change that.)
                 j["runner_group"].as_str().map(|page| format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Open runner group ↗</a>"#, esc(page))).unwrap_or_default())
         };
@@ -7696,6 +7720,7 @@ const PROVIDER_NAMES: [(&str, &str); 10] = [
 mod keys_view;
 pub(crate) use keys_view::read_by as key_read_by;
 mod runs_view;
+mod images_view;
 mod usage_view;
 mod search_view;
 
@@ -7762,8 +7787,8 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
         (true, Some(n)) => Some(format!("Room for {n} macOS {}", if n == 1 { "job" } else { "jobs" })),
         _ => None,
     };
-    // What it keeps: its images, its jobs' caches and Docker Hub's layers.
-    let images = |h: &serde_json::Value| h["stored"]["images"].as_u64().unwrap_or(0);
+    // What it keeps: its images (this CI's own too), its jobs' caches and Docker Hub's layers.
+    let images = |h: &serde_json::Value| h["stored"]["images"].as_u64().unwrap_or(0) + h["stored"]["own_images"].as_u64().unwrap_or(0);
     let kept = |h: &serde_json::Value| h["stored"]["caches"].as_u64().unwrap_or(0) + h["stored"]["layers"].as_u64().unwrap_or(0);
     let stored = |h: &serde_json::Value| if h["stored"].as_object().is_none_or(|o| o.is_empty()) { "—".to_string() } else { size_words(images(h) + kept(h)) };
     // Why it takes no jobs, or no macOS jobs, in its own words (its image could not be made), the step of each image it
@@ -7931,6 +7956,7 @@ fn skeleton(section: &str, title: &str) -> String {
         "settings" => format!("{}{}{}", tools("seg"), sec(rows(3, 2)), sec(rows(3, 2))),
         "planes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}{}"#, sec(rows(4, 2)), sec(rows(3, 2))),
         "workflows" => format!("{}{}", tools("wide"), rows(6, 4)),
+        "images" => format!("{LOADING}{}{}", rows(4, 5), sec(rows(2, 5))),
         "repos" | "gitlab" => format!("{LOADING}{}{}", sec(rows(2, 2)), sec(rows(4, 2))),
         "changes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}"#, rows(8, 3)),
         "providers" | "plane" => format!("{LOADING}{}", rows(5, 4)),
@@ -7952,7 +7978,7 @@ const DEPLOYMENTS: &str = "/?p=planes&inspect=deployments";
 
 fn section_name(section: &str) -> &str {
     match section {
-        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "settings", "jobs", "job", "runs", "run", "usage", "repos", "gitlab"].contains(&s) => s,
+        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "images", "settings", "jobs", "job", "runs", "run", "usage", "repos", "gitlab"].contains(&s) => s,
         _ => "overview",
     }
 }
@@ -7980,8 +8006,8 @@ fn last_good_ms() -> u64 {
 }
 
 /// Each section's title (any other: the overview).
-const SECTION_TITLES: [(&str, &str); 18] = [
-    ("queue", "Queue"), ("move", "Move the control plane"),
+const SECTION_TITLES: [(&str, &str); 19] = [
+    ("images", "Images"), ("queue", "Queue"), ("move", "Move the control plane"),
     ("plane", "Set up a control plane"), ("planes", "Control plane"), ("changes", "Changelog"), ("usage", "Usage"), ("providers", "Providers"), ("provider", "Provider"), ("routing", "Routing"),
     ("workflows", "Workflows"), ("settings", "Settings"), ("all", "Control planes"), ("jobs", "Runs"), ("runs", "Runs"), ("job", "Job"), ("run", "Run"), ("repos", "Repositories"), ("gitlab", "GitLab"),
 ];
@@ -9445,7 +9471,7 @@ fn machines_card(v: &PlaneView) -> (String, String) {
     if let Some(d) = m.disk_gb { parts.push(format!("{d} GB disk")) }
     match m.disk_mibs { Some(superci_core::spec::DISK_MIBS_INCLUDED) => parts.push("standard disk speed".into()), Some(s) => parts.push(format!("{s} MiB/s disk")), None => {} }
     parts.push(m.arch().into());
-    parts.push(match (m.os(), m.image.as_deref()) { ("windows", _) => "Windows".into(), ("macos", _) => "macOS".into(), (_, Some("ubuntu26")) => "Ubuntu 26.04".into(), (_, Some("ubuntu24")) => "Ubuntu 24.04".into(), _ => "Linux".into() });
+    parts.push(match (m.os(), m.machine_image()) { ("windows", _) => "Windows".into(), ("macos", _) => "macOS".into(), (_, Some("ubuntu26")) => "Ubuntu 26.04".into(), (_, Some("ubuntu24")) => "Ubuntu 24.04".into(), _ => "Linux".into() });
     parts.push(if m.on_demand() { "no spot machines".into() } else { "spot".into() });
     // (What only a command sets for every job: where its files are kept, its machine families, its provider.)
     if let Some(scratch) = m.scratch.as_deref() { parts.push(if scratch == "ramdisk" { "RAM disk".into() } else { "local disk".into() }) }
@@ -10645,6 +10671,7 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
             // Overview's period, from its link (the page itself, its live part, and the shapes drawn while it loads).
             if ["", "overview", "usage"].contains(&q("p")) { *lock(&USAGE_SHOWN) = match q("usage") { u @ ("week" | "month") => u.to_string(), _ => "day".to_string() } }
             if q("p") == "usage" { *lock(&USAGE_BY) = q("by").to_string() }
+            if q("p") == "images" { *lock(&images_view::SHOWN) = (q("image").chars().take(300).collect(), q("repo").chars().take(200).collect()) }
             // (Routing shows one queue at a time: the one picked stays picked across its forms' round trips.)
             if q("p") == "settings" && !q("tab").is_empty() { *lock(settings_tab()) = q("tab").chars().filter(|c| c.is_ascii_lowercase()).take(12).collect() }
             if q("p") == "move" { *lock(move_to()) = q("to").chars().filter(|c| c.is_ascii_alphanumeric() || "-_.:".contains(*c)).take(120).collect() }
@@ -11588,6 +11615,10 @@ mod tests {
             "Spot CPUs in Ohio ↗<small>32 now</small>",
         ] { assert!(section.contains(said), "{said}\n\n{section}"); }
         assert!(!section.contains("<dt>Runner image</dt>"), "each region's line says where the image is: {section}");
+        // The Images page names the regions AWS's machines have GitHub's image in, and where that is the account's own copy.
+        assert_eq!(d.aws_image_regions(&PlaneView { aws: false, ..view.clone() }), vec![]);
+        d.aws_behind.insert("111111111111".into(), vec![("us-east-2".into(), "20261006080949".into(), "20261020070000".into(), false)]);
+        assert_eq!(d.aws_image_regions(&view), [("us-east-1".to_string(), false), ("us-east-2".into(), true)]);
         // Without a control plane beside it (setting one up), as before.
         assert!(d.aws_account_section().contains("<dt>Regions</dt><dd>N. Virginia, Ohio, Stockholm<small>"));
         // Frankfurt, which AWS answered with an error, is not offered; unless AWS answered for no region at all.
@@ -11687,6 +11718,68 @@ mod tests {
         let gated = if fragment.contains("data-gated") { r#"<script>document.body.classList.add('gated')</script>"# } else { "" };
         let gated = format!(r#"{gated}<script>var c=document.querySelector('[data-called]');if(c){{document.querySelector('.brand span').textContent=document.title=c.getAttribute('data-called')}}var u=document.querySelector('[data-side]');if(u){{document.getElementById('side-update').innerHTML=u.innerHTML;u.remove()}}document.querySelectorAll('form.picker').forEach(superciPick)</script>"#);
         std::fs::write(format!("{dir}/{name}.html"), format!(r#"{a}data-static>{fragment}{rest}{gated}"#)).unwrap();
+    }
+
+    #[test]
+    fn the_images_page_lists_each_image_and_shows_one() {
+        let view = PlaneView { github: true, ..rest_tests::seen_as(rest_tests::aws_plane("p0", rest_tests::NOWHERE), serde_json::json!({ "label": "superci", "jobs": [] })) };
+        let macs = serde_json::json!([{ "id": "h1", "name": "Mac studio", "runner": "macs", "on": true, "xcodes": ["27.3", "26.6"] }, { "id": "h2", "name": "Mac mini", "runner": "macs", "on": true, "xcodes": ["27.3"] }]);
+        let wanted = serde_json::json!([
+            { "version": "26.6", "page": "https://superci.dev/xcode/26.6", "have": [macs[0]], "lack": [macs[1]], "went_week": 0, "waiting": [], "stopped": [{}, {}, {}] },
+            { "version": "26.3", "page": "https://superci.dev/xcode/26.3", "have": [], "lack": [macs[0], macs[1]], "went_week": 8, "waiting": [{}], "stopped": [] }]);
+        let got = |images: serde_json::Value| Ok(serde_json::json!({ "images": images, "xcodes": ["27.3"], "macs": macs, "wanted": wanted, "now_ms": 100 * 86_400_000u64 }));
+        let show = |name: &str, repo: &str, got: &Result<serde_json::Value>, aws: &[(String, bool)]| { *lock(&images_view::SHOWN) = (name.into(), repo.into()); images_view::page(&view, got, aws) };
+        let day = 86_400_000u64;
+        let none = show("", "", &got(serde_json::json!([])), &[]);
+        preview("images-none", &none);
+        assert!(none.contains("No images of your own yet") && none.contains("FROM superci/xcode-27") && !none.contains("SuperCI's own"));
+        let bare = |macs: serde_json::Value| show("", "", &Ok(serde_json::json!({ "images": [], "macs": macs })), &[]);
+        assert!(!bare(serde_json::json!([])).contains("Xcodes on your Macs") && bare(serde_json::json!([{ "name": "mini", "xcodes": [] }])).contains("None on mini. Jobs that need none run there"));
+        let all = got(serde_json::json!([
+            { "name": "api", "repo": "acme/app", "ours": false, "bytes": 1_840_000_000u64, "used_ms": 100 * day - 240_000, "at": [
+                { "place": "aws", "whereabouts": "us-east-1", "versions": 2, "bytes": 700_000_000u64, "made_ms": 98 * day, "used_ms": 100 * day - 240_000 },
+                { "place": "cloudflare", "whereabouts": "", "versions": 1, "bytes": 540_000_000u64, "made_ms": 97 * day, "used_ms": 99 * day, "has": { "files": "f1", "installed": { "npm eslint": "10.1.0", "apt jq": "1.8.1-2" } } },
+                { "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 600_000_000u64, "made_ms": 98 * day, "seconds": 11, "commit": "0123456789", "used_ms": 99 * day, "has": { "files": "f1", "installed": { "npm eslint": "10.2.0", "apt jq": "1.8.1-2" } } }],
+                "differs": [{ "name": "npm eslint", "at": [{ "place": "cloudflare", "whereabouts": "", "version": "10.1.0" }, { "place": "computers", "whereabouts": "Mac studio", "host": "h1", "version": "10.2.0" }] }] },
+            { "name": "ios", "repo": "acme/app", "ours": false, "bytes": 0, "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 0, "bytes": 0, "making": { "line": 2, "of": 3, "said": "RUN brew install <swiftlint>" } }] },
+            { "name": "acme/images/ios@v2", "repo": "", "ours": false, "bytes": 21_000_000_000u64, "used_ms": 96 * day, "at": [{ "place": "computers", "whereabouts": "Mac mini", "host": "h2", "versions": 1, "bytes": 21_000_000_000u64, "made_ms": 90 * day }] },
+            { "name": "xcode-27", "repo": "", "ours": true, "bytes": 20_000_000_000u64, "used_ms": 100 * day, "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 20_000_000_000u64, "made_ms": 90 * day }] }]));
+        let list = show("", "", &all, &[("us-east-1".into(), false), ("eu-north-1".into(), true)]);
+        preview("images", &list);
+        assert!(list.contains(r#"href="/?p=images&amp;image=api&amp;repo=acme%2Fapp""#) && list.contains("AWS N. Virginia, Cloudflare, Mac studio") && list.contains("Being made · line 2 of 3") && list.contains(r#"data-refresh="5""#), "{list}");
+        assert!(list.contains("AWS N. Virginia, Stockholm (your copy)") && list.find("xcode-27").unwrap() > list.find("SuperCI's own").unwrap());
+        // The Macs' Xcodes: what one lacks, what that holds up, and where to get it.
+        let part = &list[list.find(r#"id="xcodes""#).unwrap()..];
+        assert!(part.contains("Missing on Mac mini · 3 jobs stopped") && part.contains("Run 3 jobs again") && part.contains("Missing on Mac studio, Mac mini · 1 job waiting, 8 jobs ran elsewhere this week") && part.matches("Run ").count() == 1, "{part}");
+        assert!(part.contains(r#"href="https://superci.dev/xcode/26.3""#) && part.contains("On Mac studio, Mac mini"), "{part}");
+        let api = show("api", "acme/app", &all, &[]);
+        preview("image", &api);
+        assert!(api.contains("From acme/app") && api.contains("2 versions · made 2 days ago · used 4 min ago") && api.contains("Made 2 days ago in 11.0 s · from 0123456") && api.contains(r#"action="/images/forget""#) && api.contains("superci images shell api"), "{api}");
+        assert!(api.contains("Not the same everywhere") && api.contains("10.1.0 on Cloudflare, 10.2.0 on Mac studio") && api.contains("jq      1.8.1-2  apt\neslint  10.2.0   npm"), "{api}");
+        let ios = show("ios", "acme/app", &all, &[]);
+        preview("image-made", &ios);
+        assert!(ios.contains("RUN brew install &lt;swiftlint&gt;") && ios.contains(r#"data-refresh="3""#));
+        let ours = show("xcode-27", "", &all, &[]);
+        preview("image-ours", &ours);
+        assert!(ours.contains("COPY --from=mac Xcode_27.3.app") && !ours.contains("/images/forget"));
+        assert!(show("gone", "acme/app", &all, &[]).contains("Nothing of it is kept now"));
+        let shared = show("acme/images/ios@v2", "", &all, &[]);
+        assert!(shared.contains("Shared by another repository") && shared.contains("/images/forget") && !shared.contains("superci images build"), "{shared}");
+        // Each Mac has it now: what was stopped for it runs again when asked. And a newer one that one Mac has not.
+        let there = show("", "", &Ok(serde_json::json!({ "images": [{ "name": "api", "repo": "acme/app", "at": [{ "place": "modal", "whereabouts": "", "versions": 1 }] }], "macs": macs,
+            "wanted": [{ "version": "25.4", "page": "p", "have": [], "lack": [macs[1]], "stopped": [{}, {}], "waiting": [] }, { "version": "26.3", "page": "p", "have": [macs[0]], "lack": [], "stopped": [{}], "waiting": [] }, { "version": "26.1", "page": "p", "have": [macs[0]], "lack": [], "stopped": [], "waiting": [] }],
+            "behind": [{ "version": "26.6", "name": "Mac mini", "on": ["Mac studio"], "stays": "26.3" }, { "version": "27.3", "name": "old", "on": [], "stays": null }] })), &[]);
+        assert!(there.contains("On Mac studio · 1 job stopped") && there.contains("Run it again") && !there.contains("Run 2 jobs") && there.matches("Get it").count() == 1 && there.contains("<small>On Mac studio</small>"), "{there}");
+        assert!(there.contains("On Mac studio · not on Mac mini, so jobs that name no number stay on 26.3") && there.contains("On Mac studio, Mac mini · not on old<"), "{there}");
+        let api = show("api", "acme/app", &Ok(serde_json::json!({ "images": [{ "name": "api", "repo": "acme/app", "at": [{ "place": "modal", "whereabouts": "", "versions": 1 }] }] })), &[]);
+        assert!(api.contains("<strong>Modal</strong><small></small>"), "{api}");
+        // On a CI of GitLab's, its folder and its tag.
+        let gitlab = PlaneView { github: false, gitlab: true, ..view.clone() };
+        *lock(&images_view::SHOWN) = Default::default();
+        let none = images_view::page(&gitlab, &got(serde_json::json!([])), &[]);
+        assert!(none.contains(".gitlab/images/ios/Dockerfile") && none.contains("tags: [superci/os=macos/image=ios]"), "{none}");
+        assert!(show("", "", &Err("HTTP 404".into()), &[]).contains("Update your control plane first") && show("", "", &Err("it did not answer".into()), &[]).contains("it did not answer"));
+        show("", "", &all, &[]);
     }
 
     #[test]
@@ -13989,7 +14082,7 @@ mod rest_tests {
     }
 
     /// Where nothing answers (the discard port: refused at once).
-    const NOWHERE: &str = "http://127.0.0.1:9";
+    pub(super) const NOWHERE: &str = "http://127.0.0.1:9";
 
     /// Each small saying at its edges: seconds and waits in words, a request for pools of none, a price of nothing,
     /// a start's steps from times of nothing or a day long, a first choice as dear as what was got, the jobs an
@@ -14083,7 +14176,7 @@ mod rest_tests {
     /// The same job, as another one that ran.
     fn both_ran(j: &serde_json::Value) -> serde_json::Value { let mut o = j.clone(); o["job_id"] = (j["job_id"].as_u64().unwrap() + 100).into(); o }
 
-    fn aws_plane(id: &str, url: &str) -> Plane { Plane::Aws { account_id: "123456789012".into(), region: "us-east-1".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
+    pub(super) fn aws_plane(id: &str, url: &str) -> Plane { Plane::Aws { account_id: "123456789012".into(), region: "us-east-1".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
     fn cf_plane(id: &str, url: &str) -> Plane { Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme".into(), script: "superci".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
     fn modal_plane(id: &str, url: &str) -> Plane { Plane::Modal { workspace: "acme".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
     fn seen_plane(id: &str, url: &str) -> Plane { Plane::Seen { url: url.into(), plane_id: id.into() } }
@@ -14218,6 +14311,14 @@ mod rest_tests {
         assert_eq!(runner_text(&serde_json::json!({ "cloud": "cloudflare", "machine_type": "4cpu-12tb" })).1, "Cloudflare");
         // One of your own computers: which, by its name.
         assert_eq!(choice_said(&serde_json::json!({ "computer_note": "No computer had room" })).as_deref(), Some("No computer had room"));
+        // An Xcode it lacked: the way to get it is a link on the job's page, and left out in a row that is one itself.
+        let link = |v: &str| format!(r#"<a href="https://superci.dev/xcode/{v}" target="_blank" rel="noopener">Get Xcode {v}</a>"#);
+        for (said, page, row) in [
+            ("Not the first choice: studio has no Xcode 26.3 (https://superci.dev/xcode/26.3)", format!("Not the first choice: studio has no Xcode 26.3. {}", link("26.3")), "Not the first choice: studio has no Xcode 26.3"),
+            ("x <b> (https://superci.dev/xcode/27.4_beta_2). Auto: AWS first", format!("x &lt;b&gt;. {}. Auto: AWS first", link("27.4_beta_2")), "x <b>. Auto: AWS first"),
+            ("This Mac has no Xcode 26.3. Get it: https://superci.dev/xcode/26.3", format!("This Mac has no Xcode 26.3. {}", link("26.3")), "This Mac has no Xcode 26.3"),
+            ("No computer had room", "No computer had room".into(), "No computer had room"),
+        ] { assert_eq!((runs_view::linked(said), runs_view::brief(said)), (page, row.to_string())); }
         // (Runner services passed over for want of a route: said first, with what else it passed over.)
         assert_eq!(choice_said(&serde_json::json!({ "route_note": "Blacksmith passed over: it takes a job through a route job", "computer_note": "No computer had room" })).as_deref(), Some("Blacksmith passed over: it takes a job through a route job. No computer had room"));
         assert_eq!(choice_said(&serde_json::json!({ "route_note": "Blacksmith passed over: x" })).as_deref(), Some("Blacksmith passed over: x"));
@@ -14466,7 +14567,7 @@ mod rest_tests {
     }
 
     /// A control plane's view as a page has it: online at this version, answering with `status`.
-    fn seen_as(plane: Plane, status: serde_json::Value) -> PlaneView {
+    pub(super) fn seen_as(plane: Plane, status: serde_json::Value) -> PlaneView {
         PlaneView { plane, online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, moved_to: None, standby: false, version: Some(DASHBOARD_VERSION.into()), status: Some(status) }
     }
 
@@ -16570,7 +16671,7 @@ mod rest_tests {
         assert!(access.contains("set-tabs") && !access.contains("NPM_TOKEN"), "{}", plain(&access));
         *lock(settings_tab()) = String::new();
         // No control plane: Usage as Overview, Providers its way to add one.
-        assert!(!d.render_page("usage", &[], None).is_empty() && !d.providers_page(None).is_empty());
+        assert!(["usage", "images"].iter().all(|p| !d.render_page(p, &[], None).is_empty()) && !d.providers_page(None).is_empty());
         // An AWS row on a Cloudflare control plane whose AWS account is not said: no number.
         let mut cf = seen_as(cf_plane("p3", NOWHERE), serde_json::json!({ "jobs": [], "routing": { "order": [{ "cloud": "aws" }] } }));
         cf.aws = true;
@@ -16593,9 +16694,9 @@ mod rest_tests {
         assert!(!d.workflow_setup(&norepo, "nope").is_empty());
         let queueless = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [], "queues": [] }));
         assert!(d.workflow_setup(&queueless, "nope").contains("runs-on"), "{}", plain(&d.workflow_setup(&queueless, "nope")));
-        // No control plane, signed in: Usage is Overview's.
+        // No control plane, signed in: Usage and Images are Overview's.
         let signed = super::tests::with_cloudflare(&[("a1", "Acme")]);
-        assert_eq!(signed.render_page("usage", &[], None), signed.render_page("overview", &[], None));
+        for page in ["usage", "images"] { assert_eq!(signed.render_page(page, &[], None), signed.render_page("overview", &[], None), "{page}") }
         // Deployments: a runner not ready counted, two jobs waiting said as jobs.
         let waiting = |id: u64| serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "waiting", "at_ms": t });
         let mut busy = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [waiting(1), waiting(2)], "routing": { "order": [{ "cloud": "blacksmith" }] },

@@ -26,7 +26,7 @@ env:
   OPENVMM_COMMIT: f5fbeb5b0eacb8540bdf2a7103d747e756260b65
 
 jobs:
-  # What a job's VM starts with (Linux programs): superci-init, mke2fs and superci-cache, as ./build.sh makes them.
+  # What a job's VM starts with (Linux programs): superci-init, mke2fs, superci-cache and superci-job, as ./build.sh makes them.
   vm-programs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -48,9 +48,9 @@ jobs:
           tool: cargo-zigbuild
       - name: The VM's programs
         run: |
-          cargo zigbuild --release --target x86_64-unknown-linux-musl -p superci-init -p superci-cache
+          cargo zigbuild --release --target x86_64-unknown-linux-musl -p superci-init -p superci-cache -p superci-job
           scripts/mke2fs/build.sh x86_64 target/vm/x86_64
-          cp target/x86_64-unknown-linux-musl/release/superci-init target/x86_64-unknown-linux-musl/release/superci-cache target/vm/x86_64/
+          cp target/x86_64-unknown-linux-musl/release/superci-init target/x86_64-unknown-linux-musl/release/superci-cache target/x86_64-unknown-linux-musl/release/superci-job target/vm/x86_64/
           ls -l target/vm/x86_64
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -112,8 +112,9 @@ jobs:
         with:
           name: openvmm
           path: openvmm
-      - name: Lint (the host, its network, the app model)
-        run: cargo clippy -p superci-host -p superci-net -p superci-app-model -- -D warnings
+      # (They alone, --no-deps: the host has superci-core among what it is made of, which this does not look at.)
+      - name: Lint (the host, its network, the job's program, the app model)
+        run: cargo clippy --no-deps -p superci-host -p superci-net -p superci-job -p superci-app-model -- -D warnings
       - name: superci-net, the app model, and the host's updates of SuperCI for Windows
         run: |
           cargo test -p superci-net -p superci-app-model

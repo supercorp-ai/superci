@@ -293,7 +293,7 @@ fn ask(client: &mut Client, flow_id: &str, wait_secret: &str, seconds: f32) -> R
 /// Each Modal deployment is a single Python file. Use the same runner command in all three.
 fn runner_source(source: &str) -> String {
     let command = include_str!("modal_runner.py").replace("__SETUP_INFO__", superci_core::github::SETUP_INFO);
-    source.replace("# __RUNNER_COMMAND__", &command)
+    source.replace("# __RUNNER_COMMAND__", &command).replace("# __OWN_IMAGES__", include_str!("modal_images.py"))
 }
 
 /// Deploys the launcher for one control plane (Modal's `modal deploy`, run in a sandbox in your workspace) and
@@ -303,7 +303,7 @@ pub fn deploy_runners(session: &Session, plane_url: &str, plane_id: &str, keys: 
     let trust = serde_json::json!({ "issuer": plane_url, "subject": format!("plane:{plane_id}"), "keys": keys });
     use base64::Engine;
     let launcher = runner_source(include_str!("modal_launcher.py")).replace("__TRUST__", &base64::engine::general_purpose::STANDARD.encode(trust.to_string())).replace("__NAME__", &name).replace("__IMAGE_BUILDER__", IMAGE_BUILDER);
-    let suffix = modal_deploy(session, &launcher, None)?;
+    let suffix = modal_deploy(session, &launcher)?;
     Ok(format!("https://{}--{name}.{suffix}", session.workspace))
 }
 
@@ -314,7 +314,7 @@ pub fn deploy_jobs(session: &Session, plane_id: &str, images: &std::collections:
     use base64::Engine;
     let images: Vec<(&str, Option<&str>)> = images.values().map(|i| (i.reference.as_str(), i.modal_secret.as_deref())).collect();
     let script = runner_source(include_str!("modal_jobs.py")).replace("__NAME__", &functions_app(plane_id)).replace("__IMAGE_BUILDER__", IMAGE_BUILDER).replace("__IMAGES__", &base64::engine::general_purpose::STANDARD.encode(serde_json::json!(images).to_string()));
-    modal_deploy(session, &script, None).map(|_| ())
+    modal_deploy(session, &script).map(|_| ())
 }
 
 /// A control plane's jobs as Modal Functions: their app's name in each workspace that runs them (apart from its
@@ -322,7 +322,10 @@ pub fn deploy_jobs(session: &Session, plane_id: &str, images: &std::collections:
 pub fn functions_app(plane_id: &str) -> String { format!("superci-functions-{plane_id}") }
 
 /// The control plane program a Modal control plane runs (Linux x86_64), handed to `modal deploy` with plane.py.
-const PLANE_BINARY: &[u8] = superci_programs_cache::PLANE_MODAL;
+const PLANE_BINARY: &[u8] = superci_programs_layers::PLANE_MODAL;
+
+/// What does a job with an image of its own, as its sandbox runs it: the control plane gives it to them.
+fn job_program() -> &'static [u8] { superci_programs_cache::JOB.iter().find(|(arch, _)| *arch == "x86_64").map_or(&[], |(_, p)| p) }
 
 /// What deploying a control plane to Modal does, in order, as the dashboard shows it.
 pub const DEPLOY_STEPS: [&str; 3] = ["Building its images in your workspace", "Deploying it, with its check for waiting jobs and leftover machines every minute", "Waiting for it to answer"];
@@ -341,7 +344,7 @@ pub fn deploy_plane(session: &Session, plane_id: &str, label: &str, recreate: bo
         // (4: Modal said no sandbox runs in its app. Anything else, a failure to ask among it: side by side.)
         format!(r#"{{ python3 -c "import modal, sys; app = modal.App.lookup('{name}'); sys.exit(3 if any(True for _ in modal.Sandbox.list(app_id=app.app_id)) else 4)"; if [ $? -eq 4 ]; then modal deploy --strategy=recreate app.py; else echo 'Jobs run in its own app still: deployed side by side.'; modal deploy app.py; fi; }}"#)
     } else { "modal deploy app.py".to_string() };
-    let suffix = modal_run(session, &deploy, &script, Some(PLANE_BINARY))?;
+    let suffix = modal_run(session, &deploy, &script, &[("superci-plane", PLANE_BINARY), ("superci-job", job_program())])?;
     step(1);
     Ok(format!("https://{}--{name}.{suffix}", session.workspace))
 }
@@ -430,7 +433,7 @@ fn pickle_str(s: &str) -> Result<Vec<u8>> {
 /// Modal's own client in a sandbox. Safe to repeat.
 pub fn delete_plane(session: &Session, plane_id: &str) -> Result<()> {
     let app = plane_app(plane_id);
-    modal_run(session, &format!("modal app stop --yes {app} || true; modal dict delete --yes {app}-state || true; modal dict delete --yes {app}-settings || true; {}; modal app stop --yes superci-runners-{plane_id} || true; {}", kinds_deleted(&app), stop_jobs(plane_id)), "", None).map(|_| ())
+    modal_run(session, &format!("modal app stop --yes {app} || true; modal dict delete --yes {app}-state || true; modal dict delete --yes {app}-settings || true; {}; modal app stop --yes superci-runners-{plane_id} || true; {}", kinds_deleted(&app), stop_jobs(plane_id)), "", &[]).map(|_| ())
 }
 
 /// What deletes a control plane's Dict of each kind of record (`APP-k-KIND`: see modal_plane.py's `kind_of`), found by
@@ -441,20 +444,18 @@ fn kinds_deleted(app: &str) -> String {
 
 /// Deletes the launcher made for a control plane elsewhere (and its jobs' Functions, if any).
 pub fn delete_runners(session: &Session, plane_id: &str) -> Result<()> {
-    modal_run(session, &format!("modal app stop --yes superci-runners-{plane_id} || true; {}", stop_jobs(plane_id)), "", None).map(|_| ())
+    modal_run(session, &format!("modal app stop --yes superci-runners-{plane_id} || true; {}", stop_jobs(plane_id)), "", &[]).map(|_| ())
 }
 
 /// What stops a control plane's jobs' Functions in a workspace, and deletes the Dict of their starts.
 fn stop_jobs(plane_id: &str) -> String { let (jobs, functions) = (jobs_app(plane_id), functions_app(plane_id)); format!("modal app stop --yes {jobs} || true; modal app stop --yes {functions} || true; modal dict delete --yes {functions}-starts || true") }
 
-fn modal_deploy(session: &Session, script: &str, file: Option<&[u8]>) -> Result<String> {
-    modal_run(session, "modal deploy app.py", script, file)
-}
+fn modal_deploy(session: &Session, script: &str) -> Result<String> { modal_run(session, "modal deploy app.py", script, &[]) }
 
 /// Runs a command of Modal's client (`modal …`) in a sandbox in the workspace, with `script` as /tmp/app.py and
-/// `file` as /tmp/superci-plane. Both come on the sandbox's standard input (Modal takes 16 KB of variables in all):
-/// the script's base64 on the first line, the file's after it.
-fn modal_run(session: &Session, command: &str, script: &str, file: Option<&[u8]>) -> Result<String> {
+/// `files` beside it, by name. All come on the sandbox's standard input (Modal takes 16 KB of variables in all): the
+/// script's base64 on the first line, then the files', one after the other, cut apart there by their sizes.
+fn modal_run(session: &Session, command: &str, script: &str, files: &[(&str, &[u8])]) -> Result<String> {
     let mut c = Client::new(Some(session.clone()))?;
     let env: pb::EnvironmentGetOrCreateResponse = c.unary("EnvironmentGetOrCreate", pb::EnvironmentGetOrCreateRequest { deployment_name: String::new() })?;
     let settings = env.metadata.and_then(|m| m.settings).unwrap_or_default();
@@ -483,14 +484,19 @@ fn modal_run(session: &Session, command: &str, script: &str, file: Option<&[u8]>
     vars.insert("MODAL_TOKEN_ID".to_string(), session.token_id.clone());
     vars.insert("MODAL_TOKEN_SECRET".to_string(), session.token_secret.clone());
     vars.insert("MODAL_IMAGE_BUILDER_VERSION".to_string(), IMAGE_BUILDER.to_string());
-    let receive = if file.is_some() { "base64 -d > /tmp/superci-plane && " } else { "" };
+    let mut receive = String::new();
+    if !files.is_empty() {
+        receive.push_str("base64 -d > /tmp/files && ");
+        let mut at = 1;
+        files.iter().for_each(|(name, bytes)| { receive.push_str(&format!("tail -c +{at} /tmp/files | head -c {} > /tmp/{name} && ", bytes.len())); at += bytes.len() });
+    }
     let sandbox: pb::SandboxCreateResponse = c.unary("SandboxCreate", pb::SandboxCreateRequest { app_id: app.app_id, definition: Some(pb::Sandbox {
         entrypoint_args: vec!["sh".into(), "-c".into(), format!("IFS= read -r script && printf %s \"$script\" | base64 -d > /tmp/app.py && {receive}cd /tmp && {command}")],
         image_id: image.image_id, resources: Some(pb::Resources { memory_mb: 1024, milli_cpu: 1000 }), timeout_secs: 900,
         environment_variables: Some(pb::StringMap { contents: vars }),
     }) })?;
     let mut input = format!("{}\n", b64.encode(script)).into_bytes();
-    if let Some(bytes) = file { input.extend(b64.encode(bytes).into_bytes()) }
+    if !files.is_empty() { input.extend(b64.encode(files.iter().flat_map(|(_, b)| b.iter().copied()).collect::<Vec<u8>>()).into_bytes()) }
     let chunks: Vec<&[u8]> = input.chunks(512 * 1024).collect();
     chunks.iter().enumerate().try_for_each(|(i, chunk)| {
         c.unary::<_, pb::Empty>("SandboxStdinWrite", pb::SandboxStdinWriteRequest { sandbox_id: sandbox.sandbox_id.clone(), input: chunk.to_vec(), index: i as u32 + 1, eof: i + 1 == chunks.len() }).map(|_| ())
@@ -721,7 +727,7 @@ mod answers {
             ("SandboxStdinWrite", says(vec![kept(&pb::Empty {})]))]);
         let aws = modal(given);
         // (The script on the sandbox's input, an empty file after it.)
-        let said = with(&aws.url, || modal_run(&session(), "modal deploy app.py", "", Some(b""))).unwrap_err();
+        let said = with(&aws.url, || modal_run(&session(), "modal deploy app.py", "", &[("superci-plane", b"")])).unwrap_err();
         assert!(said.contains("still running") && said.contains("deploying"), "{said}");
     }
 }

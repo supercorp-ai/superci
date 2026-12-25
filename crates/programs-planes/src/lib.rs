@@ -1,4 +1,4 @@
-//! The control planes SuperCI puts in a cloud (AWS, Cloudflare; Modal's is in superci-programs-cache) and its launcher for Cloudflare, built, for the superci program to carry.
+//! The control planes SuperCI puts in a cloud (AWS, Cloudflare; Modal's is in superci-programs-layers) and its launcher for Cloudflare, built, for the superci program to carry.
 
 /// Cloudflare's control plane (a Worker): its script.
 pub const WORKER_JS: &[u8] = include_bytes!(env!("WORKER_JS"));

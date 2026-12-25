@@ -26,13 +26,17 @@
 # repository. It places the jobs one after another by your runners' order, each where there is room for it after the
 # ones before it: a runner service's own label (GitHub's, Blacksmith's), so the job starts there directly, or the
 # label itself, for a machine SuperCI starts. A label that can never run fails the route job, saying why.
+#
+# A job with an image of its own runs on machines SuperCI starts and on your own computers. `or` names a runner of
+# GitHub's it may go to as well, by your runners' order: `ios: { runs-on: superci/os=macos/image=ios, or: macos-26 }`.
+# There its first step makes the image (`uses: supercorp-ai/superci/image@v0`), which does nothing where it is there.
 name: SuperCI route
 
 on:
   workflow_call:
     inputs:
       jobs:
-        description: "The jobs it routes, a line per job: its label (`build: superci`), or for a matrix's legs `e2e: { runs-on: superci/cpu=4, count: 3 }`."
+        description: "The jobs it routes, a line per job: its label (`build: superci`), or for a matrix's legs `e2e: { runs-on: superci/cpu=4, count: 3 }`. `or: macos-26` in the braces lets one with an image of its own go to that runner of GitHub's too."
         type: string
         required: true
       label:

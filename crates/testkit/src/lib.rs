@@ -1328,6 +1328,12 @@ impl Runner {
     /// The job is over.
     pub fn finish(&self, result: &str) -> u16 { self.post("/FinishJob/scope/hub/plan", json!({ "result": result }).to_string().into_bytes()) }
 
+    /// Its machine ends the job before its steps, as its image `name` could not be made: why, at a line of its file.
+    pub fn no_image(&self, name: &str, why: &str, line: u64) -> u16 {
+        let of = Runner { at: self.at.trim_end_matches("/_apis/v1").into() };
+        of.post("/completejob", json!({ "conclusion": "failed", "annotations": [{ "title": format!("The image {name}"), "message": why, "path": format!(".github/images/{name}/Dockerfile"), "startLine": line }] }).to_string().into_bytes())
+    }
+
     /// The job is over, with its outputs (as its `outputs:` made them).
     pub fn finish_with(&self, result: &str, outputs: &[(&str, &str)]) -> u16 {
         let outputs: serde_json::Map<String, Value> = outputs.iter().map(|(k, v)| (k.to_string(), json!({ "value": v }))).collect();

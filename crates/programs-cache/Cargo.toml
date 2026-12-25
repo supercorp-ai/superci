@@ -1,6 +1,6 @@
 [package]
 name = "superci-programs-cache"
-description = "superci-cache, built for AWS machines (Linux by architecture, and Windows), and the control plane SuperCI puts in Modal, for the superci program to carry"
+description = "superci-cache and superci-job, built for AWS machines (Linux by architecture, and Windows), for the superci program to carry"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

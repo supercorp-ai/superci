@@ -101,6 +101,8 @@ fn tar_of(root: &Path, files: &[Vec<u8>], compress: bool) -> Result<Vec<u8>> {
 /// What this computer last kept as a base for a repository's runs on a control plane: its name and each file's hash.
 /// Each run's changes are kept as a layer on what came before: at most this many layers, then all of it again.
 const MOST_LAYERS: usize = 8;
+/// How often it is said how far what a job's image is made on has come, in seconds (sooner in tests).
+const AGAIN_S: u64 = if cfg!(debug_assertions) { 3 } else { 30 };
 
 /// How long a run is followed with no answer from its control plane before giving up (it goes on there).
 fn lost_s() -> u64 {
@@ -478,6 +480,8 @@ fn follow(plane: &str, key: &str, run: &str, how: Follow, began: std::time::Inst
     };
     let mut lost: Option<std::time::Instant> = None;
     let (mut after, mut last): (Vec<u64>, Vec<String>) = (vec![], vec![]);
+    // (Each job's image, as last said: the line it is at, and when.)
+    let mut images: Vec<(String, Option<std::time::Instant>)> = vec![];
     let mut logs: Vec<Lines> = vec![];
     let mut ended_at: Vec<Option<std::time::Instant>> = vec![];
     // (Jobs whose end was said without all their steps' lines: the summary does not wait for those again.)
@@ -502,6 +506,7 @@ fn follow(plane: &str, key: &str, run: &str, how: Follow, began: std::time::Inst
         let jobs = st["jobs"].as_array().cloned().unwrap_or_default();
         after.resize(jobs.len(), 0);
         last.resize(jobs.len(), String::new());
+        images.resize(jobs.len(), Default::default());
         logs.resize_with(jobs.len(), Lines::default);
         ended_at.resize(jobs.len(), None);
         said_without.resize(jobs.len(), false);
@@ -533,6 +538,12 @@ fn follow(plane: &str, key: &str, run: &str, how: Follow, began: std::time::Inst
                 *last = state
             };
             if !ended { said_state(say, state.clone(), &mut last[i]) }
+            // Its image being made, before its first step: each line as it begins, and how far a long one is, now and then.
+            if let Some(made) = crate::commands::image_said(&json!({ "running": !ended, "image": j["image"] })) {
+                let line = format!("{} {}", j["image"]["image"], j["image"]["line"]);
+                let (at, when) = &mut images[i];
+                if *at != line || (j["image"]["line"].as_u64().unwrap_or(0) == 0 && when.is_none_or(|w| w.elapsed().as_secs() >= AGAIN_S)) { say(&format!("{mark}{made}")); (*at, *when) = (line, Some(std::time::Instant::now())) }
+            }
             // Its lines as GitHub shows them (a group's heading is a line, its end is nothing), each step's whole: what
             // the runner sent as it went while nothing is missing, then the rest from the step's own log once it ends
             // (the runner drops lines it cannot send as fast as they come).
@@ -579,14 +590,14 @@ fn follow(plane: &str, key: &str, run: &str, how: Follow, began: std::time::Inst
                 say(&format!("{}{}{} ({}{}{}): {}", crate::commands::JOB_LINE, j["name"].as_str().unwrap_or("job"), j["job_id"].as_str().map(|id| format!(" · job {id}")).unwrap_or_default(), j["machine"].as_str().unwrap_or("no machine"),
                     j["took_ms"].as_u64().map(|ms| format!(", {}", span(ms / 1000))).unwrap_or_default(), j["usd"].as_f64().map(|u| format!(", ${u:.3}")).unwrap_or_default(),
                     match (j["result"].as_str().unwrap_or("?"), j["error"].as_str().filter(|e| !e.is_empty())) { (r, Some(e)) => format!("{r} ({e})"), (r, None) => r.to_string() }));
-                // Started again: said, with its first attempt (its artifacts are kept anew by this one).
                 // What it had from the cache's Docker images and pulled (what was kept, once its machine has: `jobs retrieve`).
                 match crate::dashboard::images_said(&j["start"]) {
                     Some(i) => say(&format!("{}  Docker images: {i}.", crate::commands::JOB_LINE)),
                     None if j["start"]["keeps"] == true && j["start"]["images"].is_null() => if let Some(id) = j["job_id"].as_str() { say(&format!("{}  Docker images: not said yet by its machine (`superci jobs retrieve {id}` says them once it has).", crate::commands::JOB_LINE)) },
                     None => {}
                 }
-                if let Some(first) = j["restarted"]["job_id"].as_str() { say(&format!("{}  Started again further down the order: {} (its first attempt was job {first}).", crate::commands::JOB_LINE, j["restarted"]["why"].as_str().unwrap_or("its machine ended"))) }
+                // Started again: said, with its first attempt (its artifacts are kept anew by this one).
+                if let Some(first) = j["restarted"]["job_id"].as_str() { say(&format!("{}  Started again: {} (its first attempt was job {first}).", crate::commands::JOB_LINE, j["restarted"]["why"].as_str().unwrap_or("its machine ended"))) }
                 let mut steps: Vec<&Value> = j["steps"].as_array().into_iter().flatten().collect();
                 steps.sort_by_key(|s| s["order"].as_u64().unwrap_or(0));
                 // Each step's whole log is read for its tests (its own log, else what its machine sent of it).

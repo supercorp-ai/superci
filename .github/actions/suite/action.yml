@@ -91,3 +91,7 @@ runs:
       if: runner.arch == 'ARM64'
       shell: bash
       run: sudo sh crates/layers/e2e/apt-install.sh erofs-utils
+    # (The debug build of superci-job carries it, so its test of a cloud's machine keeps an image and has it back.)
+    - name: mkfs.erofs, for the programs the tests build
+      shell: bash
+      run: echo "SUPERCI_MKFS_EROFS=$(command -v mkfs.erofs)" >> "$GITHUB_ENV"

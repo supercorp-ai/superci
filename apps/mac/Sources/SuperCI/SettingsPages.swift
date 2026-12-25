@@ -139,6 +139,7 @@ struct ResourcesPage: View {
 struct ImagesPage: View {
     @ObservedObject var model: MenuModel
     @ObservedObject var w: WindowModel
+    var getXcode: (String) -> Void = { _ in }
 
     var body: some View {
         PageFrame(title: "Images & cache") {
@@ -157,6 +158,10 @@ struct ImagesPage: View {
                 row("macOS jobs", "About 60 GB for the image · 100 GB per job", w.draft.macosJobs > 0 ? s?.macos_image : nil) {
                     Picker("", selection: $w.draft.macosJobs) { Text("Off").tag(0); Text("1").tag(1); Text("2").tag(2) }.pickerStyle(.segmented).labelsHidden().frame(width: 130)
                 }
+            }
+            if w.draft.macosJobs > 0, let x = s?.xcodes {
+                SectionHead("Xcodes")
+                XcodesCard(xcodes: x, get: getXcode)
             }
             SectionHead("Caches & artifacts")
             HStack(spacing: 8) {

@@ -218,6 +218,9 @@ pub enum Work {
     /// A runner that takes a job and fails it at once, before any of its steps: `why` is the line it prints (base64,
     /// so any text is safe on a command line), a GitHub `::error::` saying why SuperCI could not run it.
     Fail { jit: String, why: String },
+    /// A job with an image of its own in a container (see `snapshots`): `order` is what its `superci-job` is told,
+    /// `start` the script that fetches and starts that, `from` the kept disk its container starts from.
+    Image { order: String, start: String, from: Option<String> },
 }
 
 impl Work {
@@ -232,6 +235,7 @@ impl Work {
             },
             Work::GitLab { url, token } => serde_json::json!({ "gitlab": { "url": url, "token": token } }),
             Work::Fail { jit, why } => serde_json::json!({ "jit": jit, "fail": why }),
+            Work::Image { order, start, from } => serde_json::json!({ "order": order, "start": start, "from": from }),
         }
     }
 }
@@ -253,6 +257,11 @@ pub trait Containers {
         Err("these containers run no Modal Functions".into())
     }
     async fn stop(&self, id: &str) -> Result<()>;
+    /// Has a container's whole disk kept (see `snapshots`): the kept disk's id and size, or None while it is still being
+    /// kept (asked again then).
+    async fn snapshot(&self, _id: &str) -> Result<Option<(String, u64)>> { Err("these containers' disks are not kept".into()) }
+    /// `superci-job` for them, where the control plane has it with it.
+    async fn program(&self) -> Option<Vec<u8>> { None }
 }
 
 pub trait Clock {

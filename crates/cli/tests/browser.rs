@@ -11657,6 +11657,33 @@ mod runs_in_browser {
         assert!(at(&line(4)) < has("Ended: success"), "{said}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// A job in an image of its own: how far that is, each line once as it begins, then why there is none.
+    #[test]
+    fn a_run_from_a_computer_says_how_far_its_jobs_image_is_and_why_there_is_none() {
+        let served = serve(|_| {});
+        let dir = checkout();
+        let cli = superci(&served, &dir, &["runs", "create", "--workflow=.github/workflows/ci.yml"]).spawn().unwrap();
+        let run = run_of(&served);
+        let runner = loop { if let Some(r) = Runner::of_run(&served, &run) { break r } std::thread::sleep(std::time::Duration::from_millis(50)) };
+        runner.take();
+        let id = served.store.under("job:").into_iter().next().unwrap().1["job_id"].as_u64().unwrap();
+        for (line, said) in [(0, "Downloading macOS: 16%"), (0, "Downloading macOS: 40%"), (2, "COPY setup.sh /tmp/"), (3, "RUN /tmp/setup.sh")] {
+            served.store.0.lock().unwrap().insert(format!("imagesaid:job:{id}"), serde_json::json!({ "image": "api", "line": line, "of": 3, "said": said, "log": "setup: no space left", "over": false }).to_string());
+            std::thread::sleep(std::time::Duration::from_millis(3500));
+        }
+        assert_eq!(runner.no_image("api", "it ended with code 1", 3), 200);
+        let out = cli.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+        let once = |s: &str| assert_eq!(said.matches(s).count(), 1, "{s} once:\n{said}");
+        for far in ["16%", "40%"] { assert!(said.contains(&format!("Its image api is being made. Downloading macOS: {far}")), "{said}") }
+        once("Its image api is being made: line 2 of 3, COPY setup.sh /tmp/");
+        once("Its image api is being made: line 3 of 3, RUN /tmp/setup.sh");
+        once("setup: no space left");
+        once("##[error]The image api (.github/images/api/Dockerfile line 3): it ended with code 1");
+        assert!(!out.status.success() && said.contains("✗ The image api") && said.contains("The run ended: failure"), "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A job that passed with a step whose result and log never came: its end is said once its lines are waited for,
     /// and its run's summary at once after it, not a minute later.
     #[test]
@@ -13186,10 +13213,10 @@ mod gitlab_in_browser {
 
     #[test]
     fn a_gitlab_job_asking_for_windows_or_only_modal_is_said_to_have_nowhere_to_run() {
-        // Modal's sandboxes beside Cloudflare's containers: neither runs Docker for GitLab on Windows, and Modal runs none.
+        // Modal's sandboxes beside Cloudflare's containers: neither has Windows, and Modal runs no Docker.
         let served = serve(|c| { c.containers = true; c.launchers = vec![superci_core::plane::Launcher { cloud: "modal".into(), url: "https://acme--superci-runners.modal.run".into() }]; });
         served.connect_gitlab();
-        for (tags, why) in [(&["superci/os=windows"][..], "runs no GitLab jobs on Windows"), (&["superci/provider=modal"], "Modal runs no Docker")] {
+        for (tags, why) in [(&["superci/os=windows"][..], "runs Linux only"), (&["superci/provider=modal"], "Modal runs no Docker")] {
             let (id, pending) = served.gitlab.pending("test", tags, served.now_ms());
             assert!(served.gitlab_webhook(pending) < 300);
             let job = served.store.under(&format!("job:gl{id}")).into_iter().next().map(|(_, j)| j).unwrap_or_default();
@@ -14685,7 +14712,7 @@ mod runs_suite_in_browser {
         assert!(out.status.success() && said.contains("The run ended: success"), "{said}");
         // Its summary says it was started again, and which job its first attempt was.
         let first_id = first_job["job_id"].to_string();
-        assert!(said.contains(&format!("Started again further down the order: AWS took back its spot machine (its first attempt was job {first_id}).")), "{said}");
+        assert!(said.contains(&format!("Started again: AWS took back its spot machine (its first attempt was job {first_id}).")), "{said}");
         let _ = std::fs::remove_dir_all(&dir);
         super::seen_in_browser(&served);
     }
@@ -18689,7 +18716,8 @@ fn each_kind_of_machine_gets_the_cache_in_its_start_script_unless_it_is_turned_o
     // That machine's own link: the layer store's script, program and index, and what it asks of the store.
     let script_now = script();
     let link = script_now.split("plane.acme.test/cache/").nth(1).unwrap().split(|c: char| c == '\'' || c == '"' || c == '/' || c.is_whitespace()).next().unwrap().to_string();
-    let agent = ureq::Agent::config_builder().http_status_as_error(false).build().new_agent();
+    // (Where it is sent on to is AWS itself, which no test asks.)
+    let agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).max_redirects_will_error(false).build().new_agent();
     for what in ["layers", "layers-program", "layers.json", "cache", "program"] {
         let status = agent.get(&format!("{}/cache/{link}/{what}", served.url)).call().map(|r| r.status().as_u16()).unwrap_or(0);
         assert!(status < 500, "{what}: {status}");

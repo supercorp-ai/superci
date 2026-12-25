@@ -37,7 +37,10 @@ Keep the job's size as `key=value` pairs after the label. Memory follows CPUs at
 | `ubuntu-24.04-arm`, `ubuntu-22.04-arm` | `superci/arch=arm64` |
 | GitHub larger runner with N cores (name chosen by its owner, e.g. `ubuntu-24.04-16core`) | `superci/cpu=N` |
 | `windows-latest`, `windows-2025` | `superci/os=windows` (AWS) |
-| `macos-latest`, `macos-15` on GitHub | `superci/os=macos`, only with one of the user's Apple silicon Macs connected and no need for full Xcode or a simulator (see step 5) |
+| `macos-26` | `superci/image=macos-26`: macOS 26 with the newest Xcode 26 the user's Macs have. Only with one of their Apple silicon Macs connected |
+| `xcode-27` | `superci/image=xcode-27`, the same with Xcode 27 |
+| `macos-latest`, `macos-15`, with full Xcode or a simulator | `superci/image=macos-26`, or the Xcode the workflow selects: `superci/image=xcode-26.3` |
+| `macos-latest`, `macos-15`, without either | `superci/os=macos`: small, with Xcode's Command Line Tools |
 | A job that starts VMs (`/dev/kvm`: Android's emulator, Firecracker) | `superci/nested-virt=true`, only with Cloudflare or a computer of the user's that has KVM |
 | `blacksmith-Nvcpu-ubuntu-2404`, `buildjet-Nvcpu-ubuntu-2204` (`-arm`) | `superci/cpu=N` (`/arch=arm64`) |
 | `depot-ubuntu-24.04` (`-arm`) (`-N`) | `superci/cpu=2`, or `superci/cpu=N` (`/arch=arm64`) |
@@ -50,7 +53,11 @@ Keep the job's size as `key=value` pairs after the label. Memory follows CPUs at
 
 https://superci.dev/docs/labels.md lists every key (`disk=`, `image=ubuntu26`, `provider=aws`, ...). A label SuperCI does not understand fails the job at once, saying why.
 
-A job that installs the same tools at each run can start from an image that has them, on Modal: an image `FROM ghcr.io/actions/actions-runner`, named once with `superci runner_images create NAME --reference=REGISTRY/IMAGE:TAG` (a tag of its own for each build, or a digest), then `runs-on: superci/image=NAME`. A new build: `superci runner_images update NAME --reference=REGISTRY/IMAGE:NEWTAG`, one change, never a delete and a create. Only Modal runs it; on AWS or Cloudflare, keep the install steps.
+A job that installs the same tools at each run can start from an image that has them. Move its install steps into `.github/images/NAME/Dockerfile` (GitLab: `.gitlab/images/NAME/`), whose first line is `FROM superci/ubuntu-26.04` (`superci/xcode-26.3`, `superci/windows-2025`), and write `runs-on: superci/image=NAME` (`superci/os=macos/image=NAME`). A pull request that changes the file runs in the changed image. `superci images build NAME` tries it before a push, on a Mac or Linux computer. The file: `FROM`, `RUN`, `COPY`, `ENV`, `WORKDIR`, one stage; no secrets in it. https://superci.dev/docs/images.md has the rest.
+
+`superci xcodes list` says which Xcodes the user's Macs have and which jobs wait for one. A missing one is Apple's to give, to a person who signs in there: give the user the link it prints.
+
+On Modal a job can also start from an image in a registry: one `FROM ghcr.io/actions/actions-runner`, named once with `superci runner_images create NAME --reference=REGISTRY/IMAGE:TAG` (a tag of its own for each build, or a digest), then `runs-on: superci/image=NAME`. A new build: `superci runner_images update NAME --reference=REGISTRY/IMAGE:NEWTAG`, one change, never a delete and a create. Only Modal runs it; on AWS or Cloudflare, keep the install steps.
 
 `provider=modal` (or `aws`, `cloudflare`) means every runner of that provider, in the order's order: a CI may have several accounts of one provider, and a workflow does not name which. Do not add one to a label to pick an account.
 
@@ -97,12 +104,12 @@ On AWS, `actions/cache` and Docker's `type=gha` reach a cache in the user's own 
 
 Leave these jobs alone, each with a `# stays on GitHub: <why>` (or `# stays on GitLab: <why>`) comment:
 
-- macOS jobs, when no Mac of the user's is connected, or the job needs full Xcode or a simulator (SuperCI's macOS image has Xcode's Command Line Tools), and every macOS job on GitLab;
+- macOS jobs, when no Mac of the user's is connected;
 - npm publishing with provenance (it needs a GitHub-hosted runner);
 - jobs that need KVM, when nothing in the user's order has it (AWS and Modal never do);
 - on a public repository, fork pull requests and `pull_request_target`, which SuperCI refuses: `runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'superci' }}`. A public repository also has to be allowed first (`superci public_repos create OWNER/REPO`).
 
-For GitLab, tag jobs `superci` (replacing `saas-linux-*`, or once in `default: tags`): `superci/cpu=4` for medium, `superci/cpu=8` for large, `superci/cpu=16` for xlarge, `superci/arch=arm64` for arm64. Keep `image:` and `services:`. GitLab jobs run in Docker, so not on Modal.
+For GitLab, tag jobs `superci` (replacing `saas-linux-*`, or once in `default: tags`): `superci/cpu=4` for medium, `superci/cpu=8` for large, `superci/cpu=16` for xlarge, `superci/arch=arm64` for arm64. Keep `image:` and `services:`. Those jobs run in Docker, so not on Modal. A tag that names a system or an image runs the job on that machine itself, without Docker: `superci/os=windows`, `superci/image=xcode-27` in place of `image: macos-27-xcode-27` on `saas-macos-*`.
 
 ## 6. Run it before pushing
 
@@ -128,6 +135,6 @@ One pull request (one merge request on GitLab) with a before → after table of 
 - `npx @superci/cli deliveries list`: what GitHub says it sent to the control plane.
 - `npx @superci/cli jobs retrieve JOB_ID`: how one job's start went, step by step. `npx @superci/cli jobs list` says why a job failed.
 
-The usual reasons are at https://superci.dev/docs/troubleshooting.md: a repository the App is not installed on, a public repository not allowed yet, no Mac online for `os=macos`, or a machine nothing in the order can run.
+The usual reasons are at https://superci.dev/docs/troubleshooting.md: a repository the App is not installed on, a public repository not allowed yet, no Mac online for `os=macos`, no Mac with the Xcode a job needs (`superci xcodes list`), or a machine nothing in the order can run.
 
 Docs: https://superci.dev/docs (each page also as Markdown, e.g. https://superci.dev/docs/labels.md).

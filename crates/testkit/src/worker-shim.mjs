@@ -24,8 +24,10 @@ globalThis.fetch = (input, init) => {
 
 // How the containers are, as the test sets them (`POST /__test/containers`): none at all (a Worker without its
 // container application), no runner image named, starts or keep-alives answered at once rather than as a promise, or
-// refused at once (thrown, `throwStart`, `throwKeep`); and the Durable Objects' storage operations named in
-// `failStorage` failing (as Cloudflare's storage fails one: the promise rejected).
+// refused at once (thrown, `throwStart`, `throwKeep`); the Durable Objects' storage operations named in `failStorage`
+// failing (as Cloudflare's storage fails one: the promise rejected); `superci-job` as a deploy puts it beside the Worker
+// (`program`: what is in it); and the address the Worker is asked at (`address`: Cloudflare's, `https://…`, not this
+// computer's).
 let mode = {};
 
 // What the test says of a container operation: `{}` (done), `{"throw": "why"}` (thrown as an Error; with `"as"`:
@@ -60,6 +62,14 @@ function container(id) {
       if (mode.syncKeep) { told("keep", { id, ms }).catch(() => {}); return undefined }
       return told("keep", { id, ms });
     },
+    // (Its whole disk kept: Cloudflare answers with the kept disk's id and size, `slowSnapshot` not before that is over.)
+    snapshotContainer(options) {
+      if (mode.throwSnapshot) throw new Error(mode.throwSnapshot);
+      return told("snapshot", { id, options }).then(async (kept) => {
+        while (mode.slowSnapshot) await new Promise((over) => setTimeout(over, 50));
+        return kept ?? { id: `disk-of-${id}`, size: 4096 };
+      });
+    },
   };
 }
 
@@ -87,7 +97,11 @@ export default class extends built.default {
     const url = new URL(request.url);
     // (Whether it answers at all: the module loaded, nothing done.)
     if (url.pathname === "/__test/ready") return new Response("ok");
-    if (url.pathname === "/__test/containers") { mode = await request.json(); return new Response("ok") }
+    if (url.pathname === "/__test/containers") {
+      mode = await request.json();
+      globalThis.SUPERCI_JOB = mode.program && new TextEncoder().encode(mode.program).buffer;
+      return new Response("ok");
+    }
     if (url.pathname === "/__test/plane-alarm") return this.env.PLANE.get(this.env.PLANE.idFromName("plane")).fetch("https://plane/__test/alarm");
     if (url.pathname === "/__test/runner-alarm") {
       const name = url.searchParams.get("name");
@@ -100,7 +114,7 @@ export default class extends built.default {
       return this.env.RUNNER.get(this.env.RUNNER.idFromName(name)).fetch(`https://runner/${what}`, { method: "POST", body: await request.text() });
     }
     if (url.pathname === "/__test/legacy") return this.env.LEGACY.get(this.env.LEGACY.idFromName("old")).fetch("https://runner/start", { method: "POST", body: "{}" });
-    return super.fetch(request);
+    return super.fetch(mode.address ? new Request(mode.address + url.pathname + url.search, request) : request);
   }
 }
 // (The control plane's own Durable Object, left out for a Worker that has none: the launcher's.)

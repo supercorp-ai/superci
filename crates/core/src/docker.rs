@@ -145,7 +145,7 @@ exec "$real" "$@"
 /// want of tools, without saying why): what was set up is taken down, and the job fails at once saying so (`SUPERCI_FAIL`,
 /// as for a job nothing can run).
 const FULL_IMAGE: &str = r#"full_image() {
-  local img=/mnt/image root=/mnt/image/merged pin="${SUPERCI_IMAGE##*/}" why="" want dev blobs="" token=""
+  local img=/mnt/image root=/mnt/image/merged pin="${SUPERCI_IMAGE##*/}" why="" want dev blobs="" token="" build=""
   case "$pin" in *[!0-9a-f]*) pin="" ;; esac
   [ ${#pin} -ge 16 ] || pin=""
   local at="$SUPERCI_IMAGE"
@@ -167,7 +167,6 @@ const FULL_IMAGE: &str = r#"full_image() {
     [ "$code" = 200 ]
   }
   up() {
-    sudo mkdir -p $img/file $img/lower $img/cache $img/up $img/work $root $img/docker || { why="no room for it on this machine"; return 1; }
     # (A tag: the index it names today, the address from here on.)
     if [ -n "$blobs" ] && [ -z "$pin" ]; then
       fetch "$at" /tmp/image-manifest.json 15 application/vnd.oci.image.manifest.v1+json || { why="its tag could not be read"; return 1; }
@@ -177,7 +176,11 @@ const FULL_IMAGE: &str = r#"full_image() {
       echo "superci: GitHub's full image, $at" >&2
     fi
     fetch "$( [ -n "$blobs" ] && echo "$at" || echo "$at/index.json")" /tmp/image-index.json 15 || { why="its index could not be fetched"; return 1; }
-    if [ -n "$pin" ]; then case "$(sha256sum /tmp/image-index.json | cut -d' ' -f1)" in "$pin"*) ;; *) why="its index is not the one the address names"; return 1 ;; esac; fi
+    build=$(sha256sum /tmp/image-index.json | cut -d' ' -f1)
+    if [ -n "$pin" ]; then case "$build" in "$pin"*) ;; *) why="its index is not the one the address names"; return 1 ;; esac; fi
+    # (A disk kept from an earlier container has what was changed in the build it had, which is worth nothing on another.)
+    [ "$(cat $img/build 2>/dev/null)" = "$build" ] || sudo rm -rf $img/up $img/work $img/docker $img/cache $img/build
+    sudo mkdir -p $img/file $img/lower $img/cache $img/up $img/work $root $img/docker && echo "$build" | sudo tee $img/build >/dev/null || { why="no room for it on this machine"; return 1; }
     want=$(tr -d ' \n' < /tmp/image-index.json | grep -o '"x86_64":"[0-9a-f]\{64\}"' | cut -d'"' -f4)
     fetch "$( [ -n "$blobs" ] && echo "${blobs}sha256:$want" || echo "$at/reader-x86_64")" /tmp/image-reader 30 && chmod +x /tmp/image-reader || { why="its reader program could not be fetched"; return 1; }
     if [ -n "$pin" ] || [ -n "$want" ]; then [ "$(sha256sum /tmp/image-reader | cut -d' ' -f1)" = "$want" ] || { why="its reader program is not the one its index names"; return 1; }; fi
@@ -203,11 +206,13 @@ const FULL_IMAGE: &str = r#"full_image() {
   }
   local hook=""
   if up; then
+    [ -n "$SUPERCI_ORDER" ] && own_image "$root" "$build"
     exec sudo chroot $root /usr/bin/sudo -u runner -H bash -c 'while IFS= read -r l; do k=${l%%=*}; v=${l#*=}; v=${v#\"}; v=${v%\"}; case "$k" in ""|[0-9]*|*[!A-Za-z0-9_]*) ;; *) [ "$k" != "$l" ] && export "$k=$v" ;; esac; done < /etc/environment; export LANG="${LANG:-C.UTF-8}"; [ -n "$1" ] && export ACTIONS_RUNNER_HOOK_JOB_STARTED=$1; cd /opt/actions-runner && exec ./run.sh --jitconfig "$0"' "$SUPERCI_JIT" "$hook"
   fi
   sudo umount -R -l $root >/dev/null 2>&1; sudo umount -l $img/lower >/dev/null 2>&1
   sudo kill "$(cat /tmp/image-reader.pid 2>/dev/null)" >/dev/null 2>&1; sudo umount -l $img/file >/dev/null 2>&1
   echo "superci: GitHub's full image could not be loaded from $SUPERCI_IMAGE: $why" >&2
+  [ -n "$SUPERCI_ORDER" ] && own_image "" "" "GitHub's image could not be loaded from $SUPERCI_IMAGE: $why"
   SUPERCI_FAIL=$(printf '::error title=SuperCI could not run this job::The full image could not be loaded from %s: %s. Try the job again; if it keeps happening, check the address in the SuperCI dashboard (Runners, Cloudflare).' "$SUPERCI_IMAGE" "$why" | base64 | tr -d '\n')
 }
 [ -n "$SUPERCI_IMAGE" ] && [ -z "$SUPERCI_FAIL" ] && full_image
@@ -220,6 +225,16 @@ const FULL_IMAGE: &str = r#"full_image() {
 pub fn start() -> String {
     // The full image bind-mounts this directory at /opt/actions-runner.
     format!("(root=\"${{SUPERCI_RUNNER_DIR:-/home/runner}}\"; machine=\"Cloudflare, ${{SUPERCI_SIZE:-4 CPU, 12 GB}}\"\n{})\nunset SUPERCI_SIZE\n{KVM}{FULL_IMAGE}{PLAIN}", crate::github::SETUP_INFO)
+}
+
+/// What starts a job with an image of its own in a container of `cloud`'s (see `container.sh`): `machine` is what the
+/// job's log says it runs on, `program` where the container fetches its `superci-job`. Cloudflare's is in an image read
+/// a piece at a time, as `FULL_IMAGE` has it.
+pub fn start_image(cloud: &str, machine: &str, program: &str) -> String {
+    let plain = |s: &str| s.chars().filter(|c| *c != '\'').collect::<String>();
+    let (setup, own) = (crate::github::SETUP_INFO, include_str!("container.sh"));
+    let (docker, ends) = if cloud == "cloudflare" { ("", format!("{KVM}{FULL_IMAGE}")) } else { ("docker='none in Modal'\n", "own_image \"\" \"$SUPERCI_BUILD\"\n".to_string()) };
+    format!("root=/home/runner machine='{}' program='{}'\n{own}{docker}{setup}\n{ends}", plain(machine), plain(program))
 }
 
 /// A container's `/dev/kvm` is root's alone; GitHub's runner opens it to every user (its udev rule, mode 0666), so a
@@ -332,5 +347,16 @@ esac
         assert!(run().success());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "existing");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_container_for_an_image_of_ones_own_starts_superci_job() {
+        for (cloud, its, other) in [("cloudflare", "/usr/local/bin/docker", "none in Modal"), ("modal", "none in Modal", "image-reader")] {
+            let s = super::start_image(cloud, "Its 4 CPU, 8 GB", "https://plane.example/cache/x/image-program");
+            assert!(s.starts_with("root=/home/runner machine='Its 4 CPU, 8 GB' program='https://plane.example/cache/x/image-program'\n") && s.contains(its) && !s.contains(other), "{s}");
+            let bash = std::process::Command::new("bash").args(["-n", "-c", &s]).output().unwrap();
+            assert!(bash.status.success(), "{}", String::from_utf8_lossy(&bash.stderr));
+        }
+        assert!(super::start_image("modal", "a'b", "c").contains("machine='ab'"));
     }
 }

@@ -111,8 +111,12 @@ impl Sandboxes<'_> {
         // (As every machine is told it: the runner's configuration, and why it fails or the hook that checks its job.)
         let told = work.json();
         let mut q = json!({ "op": "sandbox_start", "name": name, "jit": told["jit"], "fail": told["fail"], "check": told["check"], "max_minutes": max_minutes, "cpu": size.cpu, "cores": superci_core::plane::modal_cores(if notice.is_some() { "functions" } else { "sandbox" }, size.cpu, now_ms()), "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "gpu": size.gpu.map(str::to_uppercase), "image": image, "image_secret": secret });
+        if let Work::Image { order, start, from } = work { (q["order"], q["start"], q["from"]) = (order.as_str().into(), start.as_str().into(), json!(from)) }
         if let Some(n) = notice { q["function"] = true.into(); q["notice"] = n.into() }
+        // (This program answers one request at a time: an image being fetched is asked for again, not waited for.)
+        q["waits"] = 3.into();
         let a = self.0.ask(q)?;
+        if a["fetching"] == true { return Err(format!("{}Modal", superci_core::plane::FETCHING)) }
         a["id"].as_str().map(str::to_string).ok_or_else(|| "no sandbox id".to_string())
     }
 }
@@ -125,6 +129,8 @@ impl Containers for Sandboxes<'_> {
         self.sandbox(name, work, max_minutes, size, image.map(|i| i.0), image.and_then(|i| i.1), Some(notice))
     }
     async fn stop(&self, id: &str) -> io::Result<()> { self.0.ask(json!({ "op": "sandbox_stop", "id": id })).map(|_| ()) }
+    async fn snapshot(&self, id: &str) -> io::Result<Option<(String, u64)>> { Ok(self.0.ask(json!({ "op": "sandbox_snapshot", "id": id }))?["id"].as_str().map(|s| (s.to_string(), 0))) }
+    async fn program(&self) -> Option<Vec<u8>> { STANDARD.decode(self.0.ask(json!({ "op": "job_program" })).ok()?["program"].as_str()?).ok() }
 }
 
 /// The client: one that follows redirects, and one that gives them back as they are (asked of a request for where

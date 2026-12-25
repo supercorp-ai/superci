@@ -2244,6 +2244,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2473,10 +2484,12 @@ dependencies = [
  "futures",
  "getrandom 0.2.17",
  "hmac",
+ "miniz_oxide",
  "p256",
  "rsa",
  "serde",
  "serde_json",
+ "sha1",
  "sha2",
  "superci-providers 0.28.0",
  "url",
@@ -2502,6 +2515,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "superci-core 0.28.0",
+ "superci-job",
  "superci-net",
  "superci-testkit",
  "tar",
@@ -2519,6 +2533,26 @@ dependencies = [
  "serde_json",
  "superci-net",
  "tar",
+]
+
+[[package]]
+name = "superci-job"
+version = "0.28.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "flate2",
+ "futures",
+ "libc",
+ "miniz_oxide",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "superci-core 0.28.0",
+ "tar",
+ "ureq",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

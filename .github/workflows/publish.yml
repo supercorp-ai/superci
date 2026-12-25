@@ -136,6 +136,9 @@ jobs:
             target/aarch64-unknown-linux-musl/release/superci-cache
             target/aarch64-unknown-linux-musl/release/superci-layers
             target/x86_64-pc-windows-gnu/release/superci-cache.exe
+            target/x86_64-unknown-linux-musl/release/superci-job
+            target/aarch64-unknown-linux-musl/release/superci-job
+            target/x86_64-pc-windows-gnu/release/superci-job.exe
             target/vm
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -239,14 +242,14 @@ jobs:
           tool: cargo-zigbuild
       - name: superci-host for ${{ matrix.target }}
         run: |
-          # (On a Mac it carries macOS's superci-cache too, for its macOS jobs.)
-          if [ "${{ matrix.zig }}" != true ]; then cargo build --release --target ${{ matrix.target }} -p superci-cache && cp target/${{ matrix.target }}/release/superci-cache target/vm/aarch64/superci-cache-macos; fi
+          # (On a Mac it carries macOS's superci-cache and superci-job too, for its macOS jobs.)
+          if [ "${{ matrix.zig }}" != true ]; then cargo build --release --target ${{ matrix.target }} -p superci-cache -p superci-job && cp target/${{ matrix.target }}/release/superci-cache target/vm/aarch64/superci-cache-macos && cp target/${{ matrix.target }}/release/superci-job target/vm/aarch64/superci-job-macos; fi
           if [ "${{ matrix.zig }}" = true ]; then cargo zigbuild --release --target ${{ matrix.target }} -p superci-host; else cargo build --release --target ${{ matrix.target }} -p superci-host; fi
           mkdir -p host && cp target/${{ matrix.target }}/release/superci-host host/${{ matrix.file }}
           if [ "${{ matrix.zig }}" != true ]; then codesign --force -s - --entitlements crates/host/virtualization.entitlements host/${{ matrix.file }}; fi
           # (It carries the VM's programs: a build without them would say so on every computer.)
           arch=$(echo ${{ matrix.target }} | cut -d- -f1)
-          carried=$(cat target/vm/$arch/superci-init target/vm/$arch/mke2fs $([ "${{ matrix.zig }}" = true ] || echo target/vm/$arch/superci-cache-macos) | wc -c)
+          carried=$(cat target/vm/$arch/superci-init target/vm/$arch/mke2fs $([ "${{ matrix.zig }}" = true ] || echo target/vm/$arch/superci-cache-macos target/vm/$arch/superci-job-macos) | wc -c)
           size=$(wc -c < host/${{ matrix.file }}); [ "$size" -gt "$carried" ] || { echo "superci-host is $size bytes, less than the $carried of target/vm/$arch it carries" >&2; exit 1; }
           (cd host && shasum -a 256 ${{ matrix.file }} > ${{ matrix.file }}.sha256 && cat ${{ matrix.file }}.sha256)
       - name: Linux packages of it (.deb, .rpm)

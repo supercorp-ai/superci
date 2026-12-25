@@ -94,21 +94,39 @@ struct DoTimer<'a>(&'a State);
 /// The Worker's bindings, where containers start, and where GitHub's full image is published (if set).
 struct Runners<'a>(&'a Env, String, Option<String>);
 
-#[async_trait(?Send)]
-impl Containers for Runners<'_> {
-    async fn start(&self, name: &str, work: &Work, max_minutes: u32, size: Size) -> io::Result<String> {
+impl Runners<'_> {
+    async fn begin(&self, name: &str, work: &Work, max_minutes: u32, size: Size, image: Option<&str>) -> io::Result<String> {
         let mut body = serde_json::json!({ "max_minutes": max_minutes, "cpu": size.cpu, "ram_gb": size.ram_gb, "disk_gb": size.disk_gb });
         body.as_object_mut().expect("an object, just made").extend(work.json().as_object().cloned().unwrap_or_default());
-        if let Some(i) = &self.2 { body["image_url"] = i.clone().into() }
+        if let Some(i) = image.or(self.2.as_deref()) { body["image_url"] = i.into() }
         // Its id is its Durable Object's: Cloudflare's usage analytics count each container by it (`instanceId`).
         self.call(name, "start", body).await
     }
+}
+
+#[async_trait(?Send)]
+impl Containers for Runners<'_> {
+    async fn start(&self, name: &str, work: &Work, max_minutes: u32, size: Size) -> io::Result<String> { self.begin(name, work, max_minutes, size, None).await }
+    /// (Cloudflare's own registry has only the runner image: any other is read a piece at a time from its address.)
+    async fn start_from(&self, name: &str, work: &Work, max_minutes: u32, size: Size, image: &str, _secret: Option<&str>) -> io::Result<String> { self.begin(name, work, max_minutes, size, Some(image)).await }
     async fn stop(&self, id: &str) -> io::Result<()> { self.call(id, "stop", serde_json::json!({})).await.map(|_| ()) }
+    async fn snapshot(&self, id: &str) -> io::Result<Option<(String, u64)>> {
+        let (_, v) = self.ask(id, "snapshot", serde_json::json!({})).await?;
+        Ok(v["snapshot"].as_str().map(|s| (s.to_string(), v["bytes"].as_u64().unwrap_or(0))))
+    }
+    /// It comes with the Worker, as a file of its own beside the program (see the CLI's `cloudflare::with_job`).
+    async fn program(&self) -> Option<Vec<u8>> {
+        let bytes = js_sys::Reflect::get(&js_sys::global(), &"SUPERCI_JOB".into()).ok().filter(|b| !b.is_undefined())?;
+        Some(js_sys::Uint8Array::new(&bytes).to_vec())
+    }
 }
 
 impl Runners<'_> {
     /// One runner's Durable Object, by its name or (once started) its id; the object's id.
-    async fn call(&self, name: &str, what: &str, body: serde_json::Value) -> io::Result<String> {
+    async fn call(&self, name: &str, what: &str, body: serde_json::Value) -> io::Result<String> { self.ask(name, what, body).await.map(|(id, _)| id) }
+
+    /// The same, with what it says.
+    async fn ask(&self, name: &str, what: &str, body: serde_json::Value) -> io::Result<(String, serde_json::Value)> {
         let namespace = self.0.durable_object("RUNNER").map_err(|e| e.to_string())?;
         // Where its container starts (a hint, used when the object is made): as set, or where Cloudflare chooses.
         let location = &self.1;
@@ -123,7 +141,7 @@ impl Runners<'_> {
         let req = Request::new_with_init(&format!("https://runner/{what}"), &init).expect("a request to a runner");
         let mut r = stub.fetch_with_request(req).await.map_err(|e| e.to_string())?;
         if r.status_code() >= 300 { return Err(format!("runner container: {} {}", r.status_code(), r.text().await.unwrap_or_default())); }
-        Ok(id)
+        Ok((id, r.json().await.unwrap_or_default()))
     }
 }
 

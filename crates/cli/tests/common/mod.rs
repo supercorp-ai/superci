@@ -139,7 +139,11 @@ pub fn dashboard_heard(home: &std::path::Path, envs: &[(&str, &str)]) -> (Dashbo
     let mut child = command(home).args(["dashboard", "--no-browser", "--workspace=default"]).env("SUPERCI_PORT", "0").envs(envs.iter().copied())
         .stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map_while(Result::ok);
-    let link = lines.find_map(|l| l.split_whitespace().find(|w| w.starts_with("http://localhost")).map(str::to_string)).expect("the dashboard's link");
+    let link = lines.find_map(|l| l.split_whitespace().find(|w| w.starts_with("http://localhost")).map(str::to_string)).unwrap_or_else(|| {
+        let mut said = String::new();
+        let _ = std::io::Read::read_to_string(child.stderr.as_mut().unwrap(), &mut said);
+        panic!("the dashboard gave no link: {said}")
+    });
     std::thread::spawn(move || lines.for_each(drop));
     let heard = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
     let kept = heard.clone();

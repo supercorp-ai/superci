@@ -206,7 +206,7 @@ struct MainView: View {
             case .thisMac: ThisMacPage(model: model, w: w, act: act)
             case .recent: RecentJobsPage(model: model, w: w)
             case .resources: ResourcesPage(model: model, w: w)
-            case .images: ImagesPage(model: model, w: w)
+            case .images: ImagesPage(model: model, w: w, getXcode: act.getXcode)
             case .workspaces: WorkspacesPage(model: model, w: w, act: act)
             case .general: GeneralPage(model: model, w: w, act: act)
             }
