@@ -1589,7 +1589,8 @@ fn a_jobs_tests_are_read_by_process_from_lines_that_only_look_like_a_runners_and
     let times = |j: &mut serde_json::Value, asked: u64, ended: u64| for (k, ms) in [("at_ms", asked), ("started_ms", asked + 10), ("ended_ms", ended)] { j[k] = (from + ms).into() };
     edit(job_id, &|j| times(j, 0, 100));
     edit(lint, &|j| { j["run_id"] = run.clone(); j["machine_id"] = serde_json::Value::Null; times(j, 20, 200); });
-    edit(again, &|j| { j["run_id"] = run.clone(); j["attempt"] = 2.into(); for k in ["cpu", "machine_type", "usd_per_hour", "waiting_usd_per_hour", "machine_id"] { j[k] = serde_json::Value::Null; } j["cloud"] = "".into(); j["state"] = "queued".into(); });
+    // (Asked for a second later: listed after the first, however long the test took to come here.)
+    edit(again, &|j| { j["run_id"] = run.clone(); j["at_ms"] = (from + 1_000).into(); j["attempt"] = 2.into(); for k in ["cpu", "machine_type", "usd_per_hour", "waiting_usd_per_hour", "machine_id"] { j[k] = serde_json::Value::Null; } j["cloud"] = "".into(); j["state"] = "queued".into(); });
     let said = String::from_utf8_lossy(&superci(&home, &["runs", "retrieve", &run.to_string(), "--tests"]).stdout).into_owned();
     let lines: Vec<&str> = said.lines().collect();
     assert!(lines[0].ends_with("(2 jobs · 0s · $0.000 · Last to end: lint, 0s)") && lines.iter().any(|l| l.contains("lint · app") && l.contains("passed")), "{said}");
