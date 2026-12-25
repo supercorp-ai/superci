@@ -141,6 +141,8 @@ pub struct Worker { child: Child, pub url: String, dir: PathBuf, pub aws: Aws, p
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        // (Where supercov measures the run it reads what the Worker ran every so often: what its last requests ran too.)
+        std::thread::sleep(Duration::from_secs(3 * u64::from(measured())));
         // (wrangler and the workerd it started, as one group.)
         unsafe { libc::kill(-(self.child.id() as i32), libc::SIGTERM); }
         crate::within(Duration::from_secs(5), || matches!(self.child.try_wait(), Ok(Some(_))));
