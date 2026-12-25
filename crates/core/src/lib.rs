@@ -37,6 +37,7 @@ pub mod filter;
 pub mod records;
 pub mod route;
 pub mod route_lines;
+pub mod rules;
 pub mod runner_service;
 pub mod sandboxes;
 pub mod secrets;

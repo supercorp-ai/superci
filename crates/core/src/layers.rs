@@ -287,10 +287,17 @@ impl ControlPlane<'_> {
 
     /// The converter given a layer (see `convert` in the AWS control plane): only a control plane on AWS has one.
     async fn convert(&self, region: &str, digest: &str, size: u64, source: Value, now: u64) -> Result<()> {
-        let (Some((_, home)), Some(creds)) = (&self.config.aws_own, &self.config.aws_own_creds) else { return Err("only a control plane on AWS converts layers".into()) };
+        let (home, creds) = match (&self.config.aws_own, &self.config.aws_own_creds) {
+            (Some((_, home)), Some(creds)) => (home.clone(), creds.clone()),
+            // (Elsewhere: the one in the account its jobs run in, called with the role it has there.)
+            _ => match self.aws_connection().await?.filter(|_| self.config.aws_converter) {
+                Some(a) => { let creds = self.aws_creds(&self.address(""), &a).await?; (a.region, creds) }
+                None => return Err("only a control plane on AWS converts layers".into()),
+            },
+        };
         let (erofs_key, blob_key, done_key) = files(digest);
         let job = json!({ "digest": digest, "size": size, "region": region, "bucket": cache::bucket(&self.config.plane_id, region), "source": source, "erofs_key": erofs_key, "blob_key": blob_key, "done_key": done_key });
-        aws::invoke_later(self.http, home, &format!("superci-plane-{}-convert", self.config.plane_id), &job, creds, now).await
+        aws::invoke_later(self.http, &home, &format!("superci-plane-{}-convert", self.config.plane_id), &job, &creds, now).await
     }
 
     /// A layer converted now when the region has room (its record of being converted made), else queued; `converting`
@@ -331,7 +338,7 @@ impl ControlPlane<'_> {
         let (ns, granted) = self.layer_reader(machine).await?;
         // (Only a control plane on AWS has a converter: elsewhere the store keeps what it has, and takes nothing new.
         // On AWS, its credentials are there: `creds` are those.)
-        let converts = self.config.aws_own.is_some();
+        let converts = self.config.aws_own.is_some() || self.config.aws_converter;
         let proposed: Vec<Proposed> = proposed.into_iter().filter(|p| is_digest(&p.digest)).take(PROPOSED_MOST).collect();
         let keys: Vec<String> = proposed.iter().map(|p| layer_key(&machine.region, &p.digest)).collect();
         let records = self.store.get_many(&keys).await?;

@@ -54,6 +54,9 @@ pub const PUBLIC_REFUSED: &str = "a public repository: allow it in the dashboard
 #[derive(Clone)]
 pub struct Config {
     pub plane_id: String,
+    /// Where it is reached, when that is not the root of a host (`https://ci.example.com/superci`: a proxy that gives it
+    /// a path and takes that path off what it passes on). None: the host each request came to.
+    pub public_url: Option<String>,
     /// The label workflows name (`runs-on: superci`), and the ones it also answers to: a label changed in the
     /// dashboard keeps the one before working until that is removed, so no workflow has to change the same day.
     pub label: String,
@@ -116,6 +119,11 @@ pub struct Config {
     /// A control plane in AWS whose AWS runners were removed (`AWS_RUNNERS=off`): it starts no machines there.
     pub aws_runners_off: bool,
     pub aws_own_creds: Option<Credentials>,
+    /// The AWS account this control plane, itself elsewhere, runs jobs in has the layer store's converter, in the
+    /// connection's region, and the control plane's role there may call it.
+    pub aws_converter: bool,
+    /// Rules over it from outside it, which nothing in it changes (see `rules`).
+    pub rules: std::rc::Rc<dyn crate::rules::Rules>,
     pub image_owner: String,
     pub image_name: String,
     pub instance_types: Vec<String>,
@@ -134,7 +142,7 @@ pub const BUILD: Option<&str> = option_env!("SUPERCI_BUILD_ID");
 #[path = "label_rows.rs"]
 mod label_rows;
 #[path = "route_jobs.rs"]
-mod route_jobs;
+pub mod route_jobs;
 pub use route_jobs::Route;
 pub use label_rows::{month_of, Usage, CARRIER_FILE, CARRIER_PS1, CARRIER_SH, CARRIER_YML, MARGIN_MIN, STALL_MS};
 
@@ -274,6 +282,9 @@ impl Config {
             aws_own: None,
             aws_runners_off: false,
             aws_own_creds: None,
+            public_url: None,
+            aws_converter: false,
+            rules: std::rc::Rc::new(crate::rules::NoRules),
             // RunsOn's public GitHub-compatible Ubuntu 24.04 image: its snapshot is warm, so machines start in seconds.
             image_owner: "135269210855".into(),
             image_name: "runs-on-v2.2-ubuntu24-full-x64-*".into(),
@@ -291,6 +302,11 @@ impl Config {
     pub fn sandbox_key(&self, provider: &str) -> Option<(crate::sandboxes::Sandboxes, &str)> { self.sandbox_keys.iter().find(|(s, _)| s.word() == provider).map(|(s, k)| (*s, k.as_str())) }
 
     pub fn gitlabs(&self) -> impl Iterator<Item = &GitLab> { self.gitlab.iter().chain(self.more_gitlabs.iter()) }
+}
+
+/// A job among the live ones, as it is now.
+fn put_live(live: &mut Vec<(String, Job)>, key: &str, j: &Job) {
+    match live.iter_mut().find(|(k, _)| k == key) { Some((_, kept)) => *kept = j.clone(), None => live.push((key.to_string(), j.clone())) }
 }
 
 /// What a sweep read once (see `Cache::sweeping`).
@@ -330,6 +346,12 @@ pub struct Cache {
     /// Within one request (a webhook, a command): the live jobs as first read, with each job it has written since. A
     /// launch weighs them several times (its place, limits, quotas, spot endings): each was a read of every live job.
     live: RefCell<Option<Vec<(String, Job)>>>,
+    /// Whether this process alone writes the store (a Durable Object). Then the live jobs are read once and kept as each
+    /// write leaves them, and read anew by each round, not each request: hundreds of events at once had a copy each.
+    pub alone: std::cell::Cell<bool>,
+    /// While they are read for that (by how many): the jobs written meanwhile, which what was read may not have.
+    reading: std::cell::Cell<usize>,
+    missed: RefCell<Vec<(String, Job)>>,
     /// Runners' links known to be a job's (`rjob:<token>`), until when; and a count for posts of lines in one
     /// millisecond (see `ControlPlane::lines_in`).
     runner_links: RefCell<HashMap<String, u64>>,
@@ -1719,7 +1741,7 @@ impl Allow {
 }
 
 /// Whether a repository is one a queue's pattern names (`acme/app`, `acme/*`, `acme/eu-*`), whatever the case.
-fn repo_like(pattern: &str, repo: &str) -> bool { glob(&pattern.to_ascii_lowercase(), &repo.to_ascii_lowercase()) }
+pub(crate) fn repo_like(pattern: &str, repo: &str) -> bool { glob(&pattern.to_ascii_lowercase(), &repo.to_ascii_lowercase()) }
 
 /// Whether a name matches a pattern where `*` stands for anything (`v*`, `release/*`, `*`).
 fn glob(pattern: &str, name: &str) -> bool {
@@ -1816,7 +1838,8 @@ enum Runner { Aws(AwsConnection), Launcher(Launcher), Sandbox(crate::sandboxes::
 
 /// Where a job goes: a place now, later (every place that could run it is full, over its limit or offline), or nowhere
 /// (no connected place can run its machine), each with why. A place comes with the machine it starts for the job.
-enum Placement { Run(Vec<(String, Runner, Size)>, Passed), Wait(String), Fail(String) }
+/// (`Refused`: a rule over the CI keeps this job's repository from it, and not each other repository's.)
+enum Placement { Run(Vec<(String, Runner, Size)>, Passed), Wait(String), Fail(String), Refused(String) }
 
 /// What a placed job passed over first: why the first computer row could not run it, and the runner services in its
 /// order it skipped as it names SuperCI's label itself (they take a job through a route job).
@@ -2278,6 +2301,10 @@ pub fn role_arn(account_id: &str, plane_id: &str) -> String {
 }
 
 impl<'a> ControlPlane<'a> {
+    /// Its own address, as machines, GitHub and AWS reach it: as set (`Config::public_url`), else the host this request
+    /// came to.
+    pub(crate) fn address(&self, url: &str) -> String { self.config.public_url.as_deref().map_or_else(|| origin(url), |u| u.trim_end_matches('/').to_string()) }
+
     /// The control plane's signing key: made once, kept in its storage; only the public half is ever served.
     async fn identity(&self) -> Result<Identity> {
         if let Some(i) = get_json::<Identity>(self.store, "identity").await? { return Ok(i); }
@@ -2288,7 +2315,9 @@ impl<'a> ControlPlane<'a> {
 
     pub async fn handle(&self, req: Request) -> Response {
         // (Each request reads the live jobs afresh: see `Cache::live`.)
-        *self.cache.live.borrow_mut() = None;
+        // (Those of a store that others write too. Moved in or out, it is written past them.)
+        let anew = !self.cache.alone.get() || req.url.contains("/move/");
+        if anew { *self.cache.live.borrow_mut() = None }
         // (The status and a write of settings see one just made; the rest a read of the last ten seconds.)
         let fresh = url::Url::parse(&req.url).is_ok_and(|u| ["/status", "/settings"].contains(&u.path()));
         let answered = match self.settled(fresh).await {
@@ -2296,7 +2325,7 @@ impl<'a> ControlPlane<'a> {
             Ok(None) => self.route(req).await,
             Err(e) => Err(e),
         };
-        *self.cache.live.borrow_mut() = None;
+        if anew { *self.cache.live.borrow_mut() = None }
         match answered {
             Ok(r) => r,
             Err(e) => Response::text(500, &e.chars().take(300).collect::<String>()),
@@ -2428,7 +2457,7 @@ impl<'a> ControlPlane<'a> {
 
     async fn route(&self, req: Request) -> Result<Response> {
         let url = url::Url::parse(&req.url).map_err(|e| e.to_string())?;
-        let plane_url = origin(&req.url);
+        let plane_url = self.address(&req.url);
         if self.cache.plane_url.borrow().as_deref() != Some(plane_url.as_str()) {
             if get_json::<String>(self.store, "plane_url").await?.as_deref() != Some(plane_url.as_str()) { put_json(self.store, "plane_url", &plane_url).await? }
             *self.cache.plane_url.borrow_mut() = Some(plane_url.clone());
@@ -3803,6 +3832,7 @@ impl<'a> ControlPlane<'a> {
         let repo = said.get("repo").map(String::as_str).unwrap_or_default();
         if repo.split('/').count() != 2 || !repo.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b)) { return Some("its runner did not say the job's repository".into()) }
         if let Some(why) = self.config.pinned_elsewhere(&queue.name, repo) { return Some(why) }
+        if let Some(why) = self.config.ruled_out(Some(repo), &j.cloud, j.region.as_deref(), j.cpu) { return Some(why) }
         let Some(run) = said.get("run").and_then(|r| r.parse::<u64>().ok()) else { return Some("its runner did not say the job's run".into()) };
         let facts = match self.github_for(j).await {
             Some((app, token)) => github::run_facts(self.http, &app.api(), &token, repo, run).await,
@@ -3821,6 +3851,7 @@ impl<'a> ControlPlane<'a> {
         if own.queue.is_empty() { return Ok(None) }
         let queue = match self.config.queue_for(Some(&own.queue)) { Ok(q) => q, Err(why) => return Ok(Some(why)) };
         if let Some(why) = self.config.pinned_elsewhere(&queue.name, &ev.project) { return Ok(Some(why)) }
+        if let Some(why) = self.config.ruled_out(Some(&ev.project), &own.cloud, own.region.as_deref(), own.cpu) { return Ok(Some(why)) }
         if !queue.allow.has_rules() && queue.allow.forks { return Ok(None) }
         Ok(match gitlab::job_facts(self.http, gl, ev.project_id, ev.job_id).await {
             Ok((f, tag)) => queue.allow.refuses(&queue.name, &ev.project, &f, Some(tag)),
@@ -3924,13 +3955,31 @@ impl<'a> ControlPlane<'a> {
     /// Credentials for the connected role: a token this control plane signs as its own identity provider, exchanged with STS.
     pub(crate) async fn aws_creds(&self, plane_url: &str, a: &AwsConnection) -> Result<Credentials> {
         if a.role_arn.is_empty() { return self.config.aws_own_creds.clone().ok_or_else(|| "no AWS credentials in this runtime".to_string()); }
+        self.aws_role(plane_url, &a.region, &a.role_arn, "plane", &runner_prefix(self.config.name(), &self.config.plane_id)).await
+    }
+
+    /// Credentials for one of the roles in an account connected from the web. For a person: `superci-plane-<id>-settings`,
+    /// with which what they change in the account from the pages (its networks and buckets, copies of the image, its
+    /// budget) is done, never by the control plane itself. For none: the role jobs' machines are started with. Each takes
+    /// a token with a subject of its own, so neither can be used as the other.
+    pub async fn aws_creds_for(&self, account_id: &str, region: &str, person: Option<&str>) -> Result<Credentials> {
+        let (role, here) = (role_arn(account_id, &self.config.plane_id), self.address(""));
+        match person {
+            Some(p) => self.aws_role(&here, region, &format!("{role}-settings"), "settings", p).await,
+            None => self.aws_role(&here, region, &role, "plane", &runner_prefix(self.config.name(), &self.config.plane_id)).await,
+        }
+    }
+
+    async fn aws_role(&self, plane_url: &str, region: &str, role: &str, subject: &str, session: &str) -> Result<Credentials> {
         let now = self.clock.now_ms();
-        if let Some(c) = self.cache.creds.borrow().get(&a.role_arn) { if before(now + 300_000, c.expires_at_ms) { return Ok(c.clone()); } }
+        // (A person's own session each, so that the account's log says whose change it was.)
+        let kept = if subject == "plane" { role.to_string() } else { format!("{role} {session}") };
+        if let Some(c) = self.cache.creds.borrow().get(&kept) { if before(now + 300_000, c.expires_at_ms) { return Ok(c.clone()); } }
         let signing = self.identity().await?.signing;
         let secs = now / 1000;
-        let token = signing.jwt(&serde_json::json!({ "iss": plane_url, "sub": format!("plane:{}", self.config.plane_id), "aud": AUDIENCE, "iat": secs, "exp": secs + 300 }))?;
-        let creds = aws::assume_role_with_web_identity(self.http, &a.region, &a.role_arn, &token, &runner_prefix(self.config.name(), &self.config.plane_id), now).await?;
-        self.cache.creds.borrow_mut().insert(a.role_arn.clone(), creds.clone());
+        let token = signing.jwt(&serde_json::json!({ "iss": plane_url, "sub": format!("{subject}:{}", self.config.plane_id), "aud": AUDIENCE, "iat": secs, "exp": secs + 300 }))?;
+        let creds = aws::assume_role_with_web_identity(self.http, region, role, &token, session, now).await?;
+        self.cache.creds.borrow_mut().insert(kept, creds.clone());
         Ok(creds)
     }
 
@@ -4624,7 +4673,7 @@ impl<'a> ControlPlane<'a> {
         let spec = Spec { gitlab: j.on_gitlab(), ..self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default() };
         // (Its queue gone meanwhile: none of its rows, and it is said as any job lost is.)
         let queue = self.config.queue_for(spec.queue.as_deref()).unwrap_or_default();
-        match self.place(&queue, &spec, j.on_gitlab(), true, &SpotOut::default(), false, &[], None, (!j.on_gitlab()).then_some(j.public), false).await {
+        match self.place((j.provider != "local").then_some(j.repo.as_str()), &queue, &spec, j.on_gitlab(), true, &SpotOut::default(), false, &[], None, (!j.on_gitlab()).then_some(j.public), false).await {
             Ok(Placement::Run(places, _)) if places.iter().any(|(c, _, _)| self.config.records.aws_spot(c)) => "on a spot machine again as nothing else in the order can run it",
             _ => again,
         }
@@ -4786,7 +4835,8 @@ impl<'a> ControlPlane<'a> {
         Ok(())
     }
 
-    async fn place(&self, queue: &Queue, spec: &Spec, gitlab: bool, no_spot: bool, out: &SpotOut, no_function: bool, failed_at: &[String], carry: Option<(&str, bool)>, public: Option<bool>, route: bool) -> Result<Placement> {
+    /// (`whose`: the job's repository, by which it is held to the rules over this CI; none for a run from a computer.)
+    async fn place(&self, whose: Option<&str>, queue: &Queue, spec: &Spec, gitlab: bool, no_spot: bool, out: &SpotOut, no_function: bool, failed_at: &[String], carry: Option<(&str, bool)>, public: Option<bool>, route: bool) -> Result<Placement> {
         let aws = self.aws_connection().await?.filter(|a| a.connected);
         let routing = &self.config.routing;
         let connected = self.connected_places().await?;
@@ -4822,6 +4872,21 @@ impl<'a> ControlPlane<'a> {
         };
         if candidates.is_empty() { return Ok(Placement::Fail(format!("no cloud connected for jobs: connect one in the {} dashboard", self.config.name()))) }
         let Spent { month: spend, today, queue_month, queue_today } = self.spend().await?;
+        // The rules over this CI: what they let it spend, the size its label asks for, and, for a job GitHub could give to
+        // any runner of its queue, that all of those are where it may run.
+        let rules = &self.config.rules;
+        let own = rules.is_own(whose);
+        let no = |why: String| if own { Placement::Refused(why) } else { Placement::Fail(why) };
+        if let Some(why) = rules.spent(spend.values().sum(), today.values().sum(), 0.0) { return Ok(Placement::Fail(why)) }
+        if let Some(why) = rules.refuses_label(whose, spec) { return Ok(no(why)) }
+        if let Some(repo) = whose.filter(|_| !gitlab && rules.asks()) {
+            // (A runner service's machines have the service's own labels, which only a route job gives.)
+            let rows: Vec<(String, Vec<String>)> = candidates.iter().filter(|c| connected.contains(c) && crate::vendors::vendor(c).is_none()).filter(|c| !(default && routing.pool(c).is_some_and(|p| p.off))).map(|c| {
+                let connection = if matches!(c.as_str(), "aws" | AWS_ON_DEMAND) { aws.as_ref() } else { further.iter().find(|a| a.name == self.config.records.account_of(c)) };
+                (self.config.records.provider_of(c).to_string(), connection.map(|a| self.place_regions(a, c, spec.region.as_deref())).unwrap_or_default())
+            }).collect();
+            if let Some(why) = rules.refuses_queue(repo, &queue.name, &rows) { return Ok(no(why)) }
+        }
         let jobs: Vec<Job> = self.live_jobs().await?.into_iter().map(|(_, j)| j).collect();
         // The whole CI's limit for the month: at it nothing is started, wherever.
         if let Some(cap) = routing.monthly_usd {
@@ -4846,12 +4911,14 @@ impl<'a> ControlPlane<'a> {
             if jobs.iter().filter(|j| (j.queue == queue.name || queue.was.contains(&j.queue)) && active(j)).count() as u32 >= max { return Ok(Placement::Wait(format!("waiting: the queue {} runs {max} at once", queue.name))) }
         }
         let (mut later, mut never, mut places) = (vec![], vec![], vec![]);
+        let mut by_rule = false;
         let (mut computer_note, mut no_xcode) = (None, None);
         let mut route_passed: Vec<&str> = vec![];
         let mut each = candidates.iter();
         loop {
             let Some(cloud) = each.next() else { break };
             let name = cloud_name(cloud);
+            if let Some(why) = self.config.ruled_out(whose, cloud, None, None) { by_rule = true; if !never.contains(&why) { never.push(why) } continue }
             let runner = match cloud.as_str() {
                 "aws" | AWS_ON_DEMAND => aws.clone().map(|a| (Some(Capacity::aws()), Runner::Aws(a))),
                 c if self.config.records.provider_of(c) == "aws" => further.iter().find(|a| a.name == self.config.records.account_of(c)).filter(|_| self.config.records.runners.iter().any(|r| r.name == c && !r.gone)).map(|a| (Some(Capacity::aws()), Runner::Aws(a.clone()))),
@@ -4877,6 +4944,7 @@ impl<'a> ControlPlane<'a> {
                 if !route && !v.carrier { never.push(format!("{} takes no runs from a computer: it ties each machine to the job GitHub gave it", v.name)); continue }
                 let own = spec.on_github.filter(|_| v.word == "github" && spec.folder).and_then(crate::vendors::of_label).map(|(_, m)| *m);
                 let Some(m) = own.or_else(|| v.carrier_machine(spec, public, self.clock.now_ms())) else { never.push(format!("{} has no machine for {}", v.name, spec.describe())); continue };
+                if let Some(why) = self.config.ruled_out(whose, cloud, None, Some(m.cpu)) { by_rule = true; never.push(why); continue }
                 if !route && !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier (`superci repositories update` in its checkout, then commit the workflow)", v.name)); continue }
                 // (Its jobs at once: those carried here, or for a route, those GitHub says it has.)
                 if let Some(max) = pool.and_then(|p| p.max_jobs) {
@@ -4970,6 +5038,12 @@ impl<'a> ControlPlane<'a> {
                     }
                 },
             };
+            if let Some(why) = self.config.ruled_out(whose, cloud, None, Some(size.cpu)) { by_rule = true; if !never.contains(&why) { never.push(why) } continue }
+            // (At AWS: in the regions they allow, and no others.)
+            if let Runner::Aws(a) = &mut runner {
+                a.regions = rules.regions(whose, self.aws_regions(a));
+                if a.regions.is_empty() { by_rule = true; never.push(format!("{name} is set up in no region its account's rules allow")); continue }
+            }
             // What its machine could cost over the longest job its queue allows must fit in what is left of each limit
             // for the day (the CI's, its account's, its queue's): one start never crosses one. (AWS's: as on-demand, the
             // most it is; its GPUs at Modal's list prices, near AWS's.)
@@ -4981,6 +5055,7 @@ impl<'a> ControlPlane<'a> {
             };
             let minutes = self.machine_minutes(cloud, &queue.name);
             let most = usd_per_hour * minutes as f64 / 60.0;
+            if let Some(why) = rules.spent(spend.values().sum(), today.values().sum(), most) { if !never.contains(&why) { never.push(why) } continue }
             let account = self.config.records.account_of(cloud);
             let limits = [
                 (routing.daily_usd, today.values().sum::<f64>(), format!("{}'s", self.config.name()), "`superci limits update --daily-usd=N`".to_string()),
@@ -5022,7 +5097,8 @@ impl<'a> ControlPlane<'a> {
             else {
                 // (A name that may be a registry's image, which this control plane was not told of.)
                 let given = spec.own_image().filter(|i| spec.folder && !i.contains('/') && spec.os() == "linux").map(|i| format!(". If {i} is a container image, give it to this control plane: `superci runner_images create {i} --reference=REGISTRY/IMAGE:TAG`"));
-                Placement::Fail(format!("nowhere to run {}: {}{}", spec.describe(), never.join("; "), given.unwrap_or_default()))
+                let why = format!("nowhere to run {}: {}{}", spec.describe(), never.join("; "), given.unwrap_or_default());
+                if by_rule { no(why) } else { Placement::Fail(why) }
             })
     }
 
@@ -5237,6 +5313,28 @@ impl<'a> ControlPlane<'a> {
         done
     }
 
+    /// `live_jobs` where this process alone writes them (see `Cache::alone`).
+    async fn live_kept(&self) -> Result<Vec<(String, Job)>> {
+        if let Some(live) = self.cache.live.borrow().as_ref() { return Ok(live.clone()) }
+        // (Dropped half way, as when its request goes, it is no longer reading.)
+        struct Reading<'a>(&'a Cache);
+        impl Drop for Reading<'_> {
+            fn drop(&mut self) {
+                self.0.reading.set(self.0.reading.get() - 1);
+                if self.0.reading.get() == 0 { self.0.missed.borrow_mut().clear() }
+            }
+        }
+        self.cache.reading.set(self.cache.reading.get() + 1);
+        let _reading = Reading(self.cache);
+        let keys: Vec<String> = self.store.list("live:").await?.into_iter().map(|(k, _)| format!("job:{}", &k["live:".len()..])).collect();
+        let mut live: Vec<(String, Job)> = keys.iter().cloned().zip(self.store.get_many(&keys).await?).filter_map(|(k, v)| Some((k, serde_json::from_str::<Job>(&v?).ok()?))).collect();
+        // (Read by another meanwhile, and kept since: that one.)
+        if let Some(kept) = self.cache.live.borrow().as_ref() { return Ok(kept.clone()) }
+        for (key, j) in self.cache.missed.borrow().iter() { put_live(&mut live, key, j) }
+        *self.cache.live.borrow_mut() = Some(live.clone());
+        Ok(live)
+    }
+
     /// The jobs the sweep still cares for (see `needs_care`), each with its key, as they are kept now.
     /// Whether a job refused spot at the account's limit in a region where SuperCI ended a spot machine in the last two
     /// minutes (AWS still counts one while it ends it).
@@ -5250,6 +5348,7 @@ impl<'a> ControlPlane<'a> {
     }
 
     async fn live_jobs(&self) -> Result<Vec<(String, Job)>> {
+        if self.cache.alone.get() && self.indexed().await { return self.live_kept().await }
         if let Some(s) = self.cache.sweeping.borrow().as_ref() { return Ok(s.jobs.clone()) }
         if let Some(live) = self.cache.live.borrow().as_ref() { return Ok(live.clone()) }
         let now = self.clock.now_ms();
@@ -5464,8 +5563,10 @@ impl<'a> ControlPlane<'a> {
         let now = self.clock.now_ms();
         // (This request weighs what it has written as it now is: see `Cache::live`.)
         // One at a runner service is never among the live ones.
-        if let Some(live) = self.cache.live.borrow_mut().as_mut().filter(|_| !j.there) {
-            match live.iter_mut().find(|(k, _)| k == key) { Some((_, kept)) => *kept = j.clone(), None => live.push((key.to_string(), j.clone())) }
+        if !j.there {
+            if let Some(live) = self.cache.live.borrow_mut().as_mut() { put_live(live, key, j) }
+            // (Being read just now: put among them once they are.)
+            else if self.cache.reading.get() > 0 { self.cache.missed.borrow_mut().push((key.to_string(), j.clone())) }
         }
         let id = key.trim_start_matches("job:");
         let mut records = vec![];
@@ -5847,7 +5948,7 @@ impl<'a> ControlPlane<'a> {
 
     async fn later_settled(&self, url: &str, what: &str) -> Result<()> {
         // (After a sweep there was no request: the control plane's own address, as it last saw it.)
-        let base = match origin(url) { o if o.starts_with("http") => o, _ => get_json::<String>(self.store, "plane_url").await?.unwrap_or_default() };
+        let base = match self.address(url) { o if o.starts_with("http") => o, _ => get_json::<String>(self.store, "plane_url").await?.unwrap_or_default() };
         // A launch template whose one use is over (see `aws::fleet`).
         if let Some((region, name)) = what.strip_prefix("template ").and_then(|t| t.split_once(' ')) {
             // (Its account's word after its name, a further one's.)
@@ -5958,7 +6059,7 @@ impl<'a> ControlPlane<'a> {
             // GitHub hands a waiting job to any idle runner with its label, whoever's job it is: in a queue that does
             // not take every run, a runner asks before the job it was given runs (its job-started hook).
             // (And every queue's, while any pins repositories: a runner of another queue must not take a pinned one's job.)
-            let checked = queue.allow.has_rules() || !queue.allow.forks || self.config.queues().iter().any(|q| !q.pins.is_empty());
+            let checked = queue.allow.has_rules() || !queue.allow.forks || self.config.queues().iter().any(|q| !q.pins.is_empty()) || self.config.rules.asks();
             let largest = Routing { max_cpu: queue.max_cpu.or(self.config.routing.max_cpu), ..Default::default() };
             if let Some(why) = largest.too_large(&spec) { intrinsic = true; return Err(why) }
             let image = match self.config.routing.image_of(&spec) { Ok(i) => i, Err(why) => { intrinsic = true; return Err(why) } };
@@ -5979,7 +6080,8 @@ impl<'a> ControlPlane<'a> {
                 turn = true;
             }
             let places = loop {
-                let places = match self.place(&queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
+                let whose = (job.provider != "local").then(|| job.repo.clone());
+                let places = match self.place(whose.as_deref(), &queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
                     Placement::Run(p, passed) => {
                         (job.computer_note, job.route_note, job.no_xcode) = (passed.computer, passed.route, passed.xcode.map(|(v, _)| v));
                         let (p, why, predicted) = self.auto_order(&queue, job, &spec, p, |(c, _, _)| c.as_str()).await;
@@ -5994,6 +6096,14 @@ impl<'a> ControlPlane<'a> {
                         return self.timer.wake_in(20_000).await;
                     }
                     Placement::Fail(why) => { intrinsic = true; return Err(why) }
+                    // (Its run is cancelled at GitHub: left waiting there, any runner with its label could be given it,
+                    // and a failing runner (see `fail_fast`) could be given another repository's job.)
+                    Placement::Refused(why) => {
+                        if gitlab { refused_gitlab = true; return Err(why) }
+                        if job.provider == "local" { return Err(why) }
+                        let cancelled = match self.github_for(job).await { Some((app, token)) => github::cancel_run(self.http, &app.api(), &token, &job.repo, job.run_id).await.is_ok(), None => false };
+                        return Err(format!("{why}; {}", if cancelled { "its run was cancelled at GitHub" } else { "GitHub drops it after a day" }))
+                    }
                 };
                 if turn || !self.limited(&queue, &places[0].0) { break places }
                 self.turn().await;
@@ -6584,7 +6694,7 @@ impl<'a> ControlPlane<'a> {
                     // limit not letting its machine start: a job larger than that limit would wait for room that
                     // never comes, when the spot limit it ran under a moment ago is free. A spot machine is asked
                     // for again (the pool that took one back is asked last, see `pools_to_avoid`).
-                    if at_limit && !tried_spot && !job.spot_again && matches!(self.place(&queue, &spec, gitlab, false, &SpotOut::default(), job.no_spot, &job.failed_at, None, public, false).await, Ok(Placement::Run(p, _)) if p.iter().any(|(c, _, _)| self.config.records.aws_spot(c))) {
+                    if at_limit && !tried_spot && !job.spot_again && matches!(self.place((job.provider != "local").then_some(job.repo.as_str()), &queue, &spec, gitlab, false, &SpotOut::default(), job.no_spot, &job.failed_at, None, public, false).await, Ok(Placement::Run(p, _)) if p.iter().any(|(c, _, _)| self.config.records.aws_spot(c))) {
                         return Err(format!("{BACK_ON_SPOT}{}", answers.join("; ")))
                     }
                     if at_limit { return Err(format!("{AT_LIMIT}{}", answers.join("; "))) }
@@ -6768,7 +6878,21 @@ impl<'a> ControlPlane<'a> {
         // (And each further AWS account's.)
         places.extend(self.further_aws().await.unwrap_or_default().into_iter().filter(|a| a.connected).map(Place::Aws));
         places.extend(self.config.sandbox_keys.iter().map(|(s, k)| Place::Sandbox(*s, k.clone())));
-        if places.is_empty() { return }
+        // (Not where a rule over the CI keeps any repository off: GitHub gives it whichever job has the label, secrets and all.
+        // With nowhere left, the run is cancelled at GitHub rather than left waiting a day.)
+        let had = !places.is_empty();
+        places = places.into_iter().filter_map(|p| {
+            let cloud = match &p { Place::Own => "cloudflare".to_string(), Place::Launcher(a) => a.cloud.clone(), Place::Aws(a) => a.account().to_string(), Place::Sandbox(s, _) => s.word().to_string() };
+            if self.config.ruled_out(None, &cloud, None, None).is_some() { return None }
+            match p {
+                Place::Aws(mut a) => { a.regions = self.config.rules.regions(None, self.aws_regions(&a)); (!a.regions.is_empty()).then_some(Place::Aws(a)) }
+                p => Some(p),
+            }
+        }).collect();
+        if places.is_empty() {
+            if had { if let Some((app, token)) = self.github_for(job).await { let _ = github::cancel_run(self.http, &app.api(), &token, &job.repo, job.run_id).await; } }
+            return
+        }
         let Some(app) = self.app_of(job) else { return };
         let owner = Self::owner_of(app);
         let Ok(token) = self.installation_token(app, job.installation_id).await else { return };
@@ -8284,7 +8408,7 @@ impl<'a> ControlPlane<'a> {
     /// Every minute while machines are up: ends machines whose runner never got a job (10 min), orphans, and machines
     /// past the job time bound (they also power themselves off).
     pub async fn alarm(&self) -> Result<()> {
-        *self.cache.live.borrow_mut() = None;
+        *self.cache.live.borrow_mut() = None; // (Kept or not: read anew once a minute, so nothing missed stays so.)
         match self.settled(false).await? {
             Some(config) => ControlPlane { config: &config, ..*self }.alarm_settled().await,
             None => self.alarm_settled().await,
@@ -8344,7 +8468,12 @@ impl<'a> ControlPlane<'a> {
         let first = (now / 60_000) as usize * HELD_ASKED % held.max(1);
         for (key, mut j) in kept {
             // Nothing more to do for it (time has passed since it was written): no longer among the live ones.
-            if self.indexed().await && !needs_care(&j, now) { self.store.delete(&format!("live:{}", key.trim_start_matches("job:"))).await?; continue }
+            if self.indexed().await && !needs_care(&j, now) {
+                self.store.delete(&format!("live:{}", key.trim_start_matches("job:"))).await?;
+                // (Unless it was written again since.)
+                if let Some(live) = self.cache.live.borrow_mut().as_mut() { live.retain(|(k, j)| *k != key || needs_care(j, now)) }
+                continue
+            }
             // Waiting for room: try again (GitHub keeps a job queued for up to a day). As it stands now, not as it
             // was listed a moment ago: it may have been cancelled, or started by another request, since.
             if j.state == "waiting" {
