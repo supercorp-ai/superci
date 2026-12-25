@@ -2,6 +2,7 @@
 //! what goes on beside it (a job's sign of life) is a thread of its own.
 use std::time::Duration;
 use superci_core::io::{Http, Request, Response, Result};
+use ureq::unversioned::{resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver}, transport::{time::Duration as Due, DefaultConnector, NextTimeout}};
 
 /// How long one answer may take: GitHub's broker holds a question for fifty seconds when it has nothing to say.
 const LONGEST: Duration = Duration::from_secs(100);
@@ -18,7 +19,20 @@ impl Default for Net {
 }
 
 pub fn agent(longest: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(longest)).timeout_connect(Some(Duration::from_secs(20))).build().into()
+    let config = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(longest)).timeout_connect(Some(Duration::from_secs(20))).build();
+    ureq::Agent::with_parts(config, DefaultConnector::default(), Names::default())
+}
+
+/// Each name is looked up by the thread that asks. ureq starts one for it where there is a time to keep, and panics where
+/// the system gives none: to a job that uses up its machine's processes, or to this program as it becomes another. What
+/// keeps the job alive at its site would be over with that. (The system's own lookup ends by itself.)
+#[derive(Debug, Default)]
+struct Names(DefaultResolver);
+
+impl Resolver for Names {
+    fn resolve(&self, uri: &ureq::http::Uri, config: &ureq::config::Config, timeout: NextTimeout) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
+        self.0.resolve(uri, config, NextTimeout { after: Due::NotHappening, ..timeout })
+    }
 }
 
 #[async_trait::async_trait(?Send)]
@@ -60,6 +74,14 @@ fn a_question_that_cannot_be_asked_or_is_not_answered_whole_says_of_whom() {
     assert!(asks("http://a b/").starts_with("a b: "));
     assert!(asks("http://127.0.0.1:1/x").starts_with("127.0.0.1:1: "));
     assert!(asks(&format!("http://{at}/x")).starts_with(&format!("{at}: ")));
+}
+
+/// A name is looked up with no thread started for it, so with no time kept: one long over is no reason not to.
+#[test]
+fn a_name_is_looked_up_by_the_thread_that_asks() {
+    let over = NextTimeout { after: Due::from_secs(0), reason: ureq::Timeout::Global };
+    let found = Names::default().resolve(&"http://127.0.0.1:81/x".parse().unwrap(), &ureq::config::Config::default(), over).unwrap();
+    assert_eq!(found[..], ["127.0.0.1:81".parse().unwrap()]);
 }
 
 /// The other end of the web, for a test: every question answered as `says` has it (its method and address, and what it
