@@ -13581,6 +13581,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         logs_and_trees_kept_in_a_bucket_this_control_plane_can_no_longer_reach_are_passed_over_or_said,
         a_github_jobs_pages_without_whole_lines_or_times_that_are_no_times_are_read_as_they_are,
         a_job_claimed_as_the_store_fails_to_index_it_is_claimed_again_and_gets_its_machine,
+        the_computers_list_says_when_the_store_does_not_answer,
         a_runs_cancelling_passes_over_what_its_record_lacks_and_a_runner_that_ends_before_it_takes_its_job_is_heard,
         machines_whose_jobs_went_elsewhere_hand_themselves_on_or_end_as_github_and_gitlab_say,
         launchers_and_failing_runners_start_where_they_can_and_say_what_they_could_not,
