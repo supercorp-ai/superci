@@ -47,16 +47,19 @@ pub enum Said {
 /// What GitLab's runner is asked for by.
 pub const RUNNER: &str = "gitlab-runner";
 
-type Xcode = dyn Fn(&str) -> Result<Box<dyn Read + Send>, String> + Send + Sync;
+/// Gives an Xcode by its version, as an app in a tar.
+pub type Xcode = dyn Fn(&str) -> Result<Box<dyn Read + Send>, String> + Send + Sync;
+/// What the VM said, and where the answer to it goes.
+pub type Saying = (Said, Sender<Result<(), String>>);
 
-struct Room { word: String, program: &'static [u8], work: Mutex<Option<Work>>, files: Option<PathBuf>, keep: Keep, xcode: Box<Xcode>, says: Mutex<Sender<(Said, Sender<Result<(), String>>)>>, shells: Mutex<Sender<TcpStream>> }
+struct Room { word: String, program: &'static [u8], work: Mutex<Option<Work>>, files: Option<PathBuf>, keep: Keep, xcode: Box<Xcode>, says: Mutex<Sender<Saying>>, shells: Mutex<Sender<TcpStream>> }
 
 pub struct Served {
     pub at: SocketAddr,
     /// What comes after the address (`http://169.254.169.254:84/WORD`).
     pub word: String,
     /// What the VM says, each with where its answer goes.
-    pub hears: Receiver<(Said, Sender<Result<(), String>>)>,
+    pub hears: Receiver<Saying>,
     /// The connection of the shell it was started for: what the shell says comes on it as it is, and what it is told
     /// goes on it in pieces (`typed`, `sized`).
     pub shell: Receiver<TcpStream>,

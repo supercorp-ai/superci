@@ -65,9 +65,9 @@ pub fn etc_environment(text: &str) -> Vec<(String, String)> {
 
 /// What a program of a job's finds in its environment on this machine as it is now (a line may have changed it).
 pub fn environment(user: &User) -> BTreeMap<String, String> {
-    let mut env = user.env.clone().unwrap_or_else(|| system(user));
+    let env = user.env.clone().unwrap_or_else(|| system(user));
     #[cfg(not(windows))]
-    env.extend([("HOME", user.home.to_string_lossy().into_owned()), ("USER", user.name.clone()), ("LOGNAME", user.name.clone())].map(|(k, v)| (k.to_string(), v)));
+    let env = env.into_iter().chain([("HOME", user.home.to_string_lossy().into_owned()), ("USER", user.name.clone()), ("LOGNAME", user.name.clone())].map(|(k, v)| (k.to_string(), v))).collect();
     env
 }
 

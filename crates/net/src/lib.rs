@@ -66,6 +66,9 @@ const REFUSED: [(Ipv4Addr, u32); 11] = [
     (Ipv4Addr::new(240, 0, 0, 0), 4),
 ];
 
+/// What is made of a config as the VM reads it.
+pub type AsRead = fn(&[u8]) -> Vec<u8>;
+
 /// What a job's network is given.
 #[derive(Clone, Debug, Default)]
 pub struct Settings {
@@ -73,7 +76,7 @@ pub struct Settings {
     pub config: Vec<u8>,
     /// What is made of it as the VM reads it (the time it is then, say: a VM resumed from a saved state asks some
     /// seconds after it was given).
-    pub as_read: Option<fn(&[u8]) -> Vec<u8>>,
+    pub as_read: Option<AsRead>,
     /// Where the VM's DNS questions go: the computer's own resolvers (the first).
     pub resolvers: Vec<SocketAddr>,
     /// The computer's own addresses, refused as the private ranges are.
@@ -682,7 +685,7 @@ fn udp_flow(key: Key, far: SocketAddr, events: Sender<Event>) -> Option<Udp> {
 }
 
 /// The answer at the metadata address: the config once, then that it was taken.
-fn answer(said: &[u8], config: &mut Option<Vec<u8>>, as_read: Option<fn(&[u8]) -> Vec<u8>>) -> Vec<u8> {
+fn answer(said: &[u8], config: &mut Option<Vec<u8>>, as_read: Option<AsRead>) -> Vec<u8> {
     let (status, body) = match said.starts_with(format!("GET {CONFIG_PATH} ").as_bytes()) {
         true => config.take().map_or(("410 Gone", b"Already taken.\n".to_vec()), |c| ("200 OK", as_read.map_or_else(|| c.clone(), |f| f(&c)))),
         false => ("404 Not Found", b"Not here.\n".to_vec()),

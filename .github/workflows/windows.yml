@@ -112,8 +112,9 @@ jobs:
         with:
           name: openvmm
           path: openvmm
-      - name: Lint (the host, its network, the app model)
-        run: cargo clippy -p superci-host -p superci-net -p superci-app-model -- -D warnings
+      # (They alone, --no-deps: the host has superci-core among what it is made of, which this does not look at.)
+      - name: Lint (the host, its network, the job's program, the app model)
+        run: cargo clippy --no-deps -p superci-host -p superci-net -p superci-job -p superci-app-model -- -D warnings
       - name: superci-net, the app model, and the host's updates of SuperCI for Windows
         run: |
           cargo test -p superci-net -p superci-app-model

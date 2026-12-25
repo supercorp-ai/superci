@@ -91,6 +91,13 @@ impl Still {
             disk: std::fs::File::open(DISK).ok().filter(|f| unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(f), FREEZE as _, 0) } == 0),
         }
     }
+
+    /// The machine goes off with its disk still, so nothing is half written on it: only the kernel is asked. (Of one
+    /// with no such disk, nothing: superci-init ends it.)
+    fn end(self) {
+        #[cfg(target_os = "linux")]
+        if self.disk.is_some() { unsafe { libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF); } }
+    }
 }
 
 /// `FIFREEZE` and `FITHAW` (linux/fs.h).
@@ -147,10 +154,7 @@ pub fn run(at: &str, user: &str, runner: &Path, leaving: fn() -> bool) -> Result
             home.say(Said::Has(Image::read(Path::new(image::FILE)).has())).step()?;
             let still = Still::hold();
             home.say(Said::Made).step()?;
-            // (The machine goes off with its disk still, so nothing is half written on it: only the kernel is asked.)
-            #[cfg(target_os = "linux")]
-            if still.disk.is_some() { unsafe { libc::reboot(libc::LINUX_REBOOT_CMD_POWER_OFF); } }
-            drop(still);
+            still.end();
             Ok(())
         }
         Work::Shell { term, size } => shell(at, &user, &term, size),

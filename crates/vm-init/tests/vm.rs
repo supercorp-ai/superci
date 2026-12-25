@@ -661,8 +661,18 @@ fn make(name: &str, served: Vec<(&'static str, Vec<u8>)>, config: impl Fn(Socket
     let here = own_addresses().into_iter().find(|a| !a.is_loopback()).expect("an address besides loopback");
     let at = layers(here, served);
     let (image, own) = (disk(&dir, "image.raw", 256), disk(&dir, "own.raw", 64));
-    let network = Network::new(&dir, Settings { config: config(at).to_string().into_bytes(), own: vec![here], allow: vec![at], ..Settings::default() });
-    let lines = network.boot_given(&kit, &dir, &root, &Given { disks: vec![(image.clone(), true), (own, true)], env, most_s: 0, bare: false, rosetta: None, vsock: None });
+    let config = config(at).to_string();
+    let mut disks = vec![(image.clone(), true), (own, true)];
+    // (A third where it asks for one: what another image's lines changed, in `data/`, as such a disk has it.)
+    if config.contains("/dev/vdc") {
+        let (made, files) = (disk(&dir, "made.raw", 64), dir.join("made"));
+        std::fs::create_dir_all(files.join("data")).unwrap();
+        std::fs::write(files.join("data/made"), "made").unwrap();
+        assert!(e2fs("mke2fs").args(["-q", "-F", "-t", "ext4", "-d"]).arg(&files).arg(&made).status().unwrap().success());
+        disks.push((made, false));
+    }
+    let network = Network::new(&dir, Settings { config: config.into_bytes(), own: vec![here], allow: vec![at], ..Settings::default() });
+    let lines = network.boot_given(&kit, &dir, &root, &Given { disks, env, most_s: 0, bare: false, rosetta: None, vsock: None });
     network.stack.stop();
     assert!(said(&lines, "power off"), "{lines:#?}");
     Some((lines, image))
@@ -885,13 +895,12 @@ fn each_step_of_making_a_disk_and_switching_to_it_failing_is_said() {
     each_step_failing_is_said("steps", |tool| image_layers(tool), |at| serde_json::from_str(&image_config(at)).unwrap());
 }
 
-/// The same where an image is made on another's: its own disk, on that one's and the disk between them (here the first
-/// again, which has the folder such a disk keeps its files in).
+/// The same where an image is made on another's: its own disk, on that one's and a disk made earlier between the two.
 #[test]
 fn each_step_of_switching_to_an_image_being_made_failing_is_said() {
-    each_step_failing_is_said("image-steps", |tool| vec![("/1.tar.gz", layer(&[("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("sbin/tool", 'x', tool), ("data/", 'd', b""), ("data/made", 'f', b"made")]))], |at| {
+    each_step_failing_is_said("image-steps", |tool| vec![("/1.tar.gz", layer(&[("etc/passwd", 'f', b"root:x:0:0:root:/root:/bin/sh\n"), ("sbin/tool", 'x', tool)]))], |at| {
         let mut c = build(at, &["/1.tar.gz"]);
-        c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb", "layer": "/dev/vda", "image": "new" });
+        c["root"] = serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb", "layer": "/dev/vdc", "image": "new" });
         c["run"] = serde_json::json!(["/sbin/tool", "-V"]);
         c
     });
@@ -1101,8 +1110,8 @@ fn a_job_on_an_image_with_systemd_runs_as_githubs_runner_boots() {
 }
 
 /// An image made on another's, as a computer makes one of a repository's folder: a VM on the first's disk (only read)
-/// with a disk for what its lines change, no journal on it, Docker not started and the image's own disk at hand
-/// (`/run/superci/disk`); another VM goes on from it, what the first left in the folder for temporary files still there;
+/// with a disk for what its lines change, no journal on it, Docker not started and a folder of that disk at hand
+/// (`/run/superci/disk`, to hold it still by); another VM goes on from it, what the first left in the folder for temporary files still there;
 /// then a job runs on the two (both only read) with a disk of its own and its own Docker.
 #[test]
 fn an_image_made_on_anothers_is_a_disk_of_its_own_and_a_job_runs_on_the_two() {
@@ -1129,8 +1138,8 @@ fn an_image_made_on_anothers_is_a_disk_of_its_own_and_a_job_runs_on_the_two() {
     };
     // Its first lines: a file, one gone, one changed, and what the next needs in the folder for temporary files.
     let lines = vm(serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb", "image": "new" }), true, "echo one > /made-one; rm /etc/hello-gone 2>/dev/null; rm /etc/sysctl.d/99-github.conf; echo changed >> /etc/issue; echo kept > /tmp/next; \
-        echo \"docker=$(systemctl show -p LoadState --value docker.service docker.socket containerd.service tmp.mount | grep . | tr '\\n' ,) disk=$(ls /run/superci/disk | tr '\\n' ,) mnt=$([ -d /mnt ] && echo yes) work=$([ -e /home/runner/work ] && echo there || echo none)\"", vec![(base.clone(), true), (made.clone(), true)]);
-    for s in ["root: /dev/vda under /dev/vdb", "docker=masked,masked,masked,masked, disk=data,lost+found,tmp,work, mnt=yes work=none"] { assert!(said(&lines, s), "{s}: {lines:#?}"); }
+        echo \"docker=$(systemctl show -p LoadState --value docker.service docker.socket containerd.service tmp.mount | grep . | tr '\\n' ,) disk=$(findmnt -n -o SOURCE /run/superci/disk) mnt=$([ -d /mnt ] && echo yes) work=$([ -e /home/runner/work ] && echo there || echo none)\"", vec![(base.clone(), true), (made.clone(), true)]);
+    for s in ["root: /dev/vda under /dev/vdb", "docker=masked,masked,masked,masked, disk=/dev/vdb[/tmp] mnt=yes work=none"] { assert!(said(&lines, s), "{s}: {lines:#?}"); }
     // The next, on the same disk: all of that there.
     let lines = vm(serde_json::json!({ "base": "/dev/vda", "own": "/dev/vdb", "image": "more" }), false, "echo \"one=$(cat /made-one) next=$(cat /tmp/next) pam=$(grep -c pam_env.so /etc/pam.d/runuser)\"; echo two > /made-two", vec![(base.clone(), false), (made.clone(), true)]);
     assert!(said(&lines, "one=one next=kept pam=1"), "{lines:#?}");

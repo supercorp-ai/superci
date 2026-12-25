@@ -7,7 +7,7 @@
 //!   a disk of the job's own (`own`, formatted now), one root through overlayfs, switched to before the job starts.
 //!   `"layer": "/dev/vdb"`: an image made on that one, a disk with what its lines changed (`data/`), between the two.
 //!   `"image": "new"` (or `"more"`, on a disk that has some of it): `own` is such an image's disk, being made: kept as
-//!   it is after the VM, and reached at `/run/superci/disk`.
+//!   it is after the VM, and a folder of it is at `/run/superci/disk`, for who makes the image to hold the disk still by.
 //! - `"build": {"disk": "/dev/vda", "layers": [{"url": …, "only": "home/runner/"}]}`: the VM makes an image's disk:
 //!   `disk` formatted, each layer (a tar, gzipped or not, or a Debian package's files, read over HTTP from the
 //!   computer, `only` the files under a folder when said) unpacked on it in order as root, OCI's whiteouts applied.

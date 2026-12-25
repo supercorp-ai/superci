@@ -493,7 +493,7 @@ impl Vms {
     fn folder(&self) -> &Path { self.jobs.parent().unwrap_or(&self.jobs) }
 
     /// The macOS its jobs run on, once it is made.
-    fn mac_image(&self) -> Option<PathBuf> { self.macos.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().and_then(std::result::Result::ok).map(PathBuf::from) }
+    fn mac_image(&self) -> Option<PathBuf> { self.macos.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().and_then(std::result::Result::ok) }
 
     /// The images of one's own being made that no job here waits for any more: their CPUs, memory and system.
     fn making(&self) -> Vec<(u32, u64, bool)> { images::at_work(&self.images(), &|job| self.running.contains_key(job)) }

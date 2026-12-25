@@ -205,9 +205,7 @@ fn numbers(v: &str) -> Vec<u32> { v.split('.').map(|p| p.parse().unwrap_or(0)).c
 fn add(folder: &Path, apps: &Path, file: &Path, say: &mut dyn FnMut(&str)) -> Result<String, String> {
     let file = file.canonicalize().map_err(|_| format!("{} is not there", file.display()))?;
     let kind = file.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    if kind == "xip" && file.is_file() { }
-    else if kind == "app" && file.is_dir() { }
-    else { return Err(format!("{} is no Xcode: it is the file from Apple, such as Xcode_26.3.xip, or an Xcode.app", file.display())) }
+    if !(kind == "xip" && file.is_file() || kind == "app" && file.is_dir()) { return Err(format!("{} is no Xcode: it is the file from Apple, such as Xcode_26.3.xip, or an Xcode.app", file.display())) }
     let work = copies(folder).join(format!("adding-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).step().map_err(|e| format!("{}: {e}", work.display()))?;
@@ -286,7 +284,7 @@ impl Read for Tar {
 impl Drop for Tar { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
 
 /// An Xcode of this computer's for whoever makes an image here (`mac`: none but a Mac has one).
-pub fn gives(mac: bool, folder: &Path) -> Box<dyn Fn(&str) -> Result<Box<dyn Read + Send>, String> + Send + Sync> {
+pub fn gives(mac: bool, folder: &Path) -> Box<superci_job::serve::Xcode> {
     let folder = folder.to_path_buf();
     Box::new(move |v| if mac { kept(&folder, v).and_then(|a| tar(&a)) } else { Err(format!("Xcode {v} is copied from a Mac, and this computer is none")) })
 }
