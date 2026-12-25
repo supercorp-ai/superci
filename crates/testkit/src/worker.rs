@@ -55,10 +55,10 @@ pub fn http(url: &str, method: &str, path: &str, headers: &[(&str, &str)], body:
     s.write_all(body).unwrap();
     // (To its end as its head says it: wrangler may keep the connection open for seconds after.)
     let (mut out, mut piece) = (Vec::new(), [0; 16_384]);
-    while !whole(&out) {
+    loop {
         let n = s.read(&mut piece).unwrap_or(0);
-        if n == 0 { break }
         out.extend_from_slice(&piece[..n]);
+        if n == 0 || whole(&out) { break }
     }
     let out = String::from_utf8_lossy(&out).into_owned();
     let status = out.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(0);
