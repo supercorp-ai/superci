@@ -311,14 +311,14 @@ mod tests {
     }
 
     /// The order as shown: as kept, then the places connected that it never had; one taken out of it (known to the
-    /// control plane) not put back, though still connected.
+    /// control plane) though still connected is shown as out, so that it can be put back.
     #[test]
-    fn the_order_shown_leaves_out_a_place_taken_out_of_it() {
-        let words = |status: Value| { let mut v = seen(Some(status)); v.aws = true; v.order().into_iter().map(|p| p.cloud).collect::<Vec<_>>() };
+    fn the_order_shown_says_a_place_taken_out_of_it_is_out() {
+        let words = |status: Value| { let mut v = seen(Some(status)); v.aws = true; v.order().into_iter().map(|p| if p.off { format!("{} out", p.cloud) } else { p.cloud }).collect::<Vec<_>>() };
         let launchers = serde_json::json!([{ "cloud": "modal", "url": "https://modal.example" }]);
         assert_eq!(words(serde_json::json!({ "routing": { "order": [{ "cloud": "modal" }] }, "launchers": launchers })), ["modal", "aws", "aws-on-demand"]);
-        assert_eq!(words(serde_json::json!({ "routing": { "order": [{ "cloud": "modal" }], "known": ["modal", "aws", "aws-on-demand"] }, "launchers": launchers })), ["modal"]);
-        assert_eq!(words(serde_json::json!({ "routing": { "order": [{ "cloud": "modal" }], "known": ["modal", "aws"] }, "launchers": launchers })), ["modal", "aws-on-demand"]);
+        assert_eq!(words(serde_json::json!({ "routing": { "order": [{ "cloud": "modal" }], "known": ["modal", "aws", "aws-on-demand"] }, "launchers": launchers })), ["modal", "aws out", "aws-on-demand out"]);
+        assert_eq!(words(serde_json::json!({ "routing": { "order": [{ "cloud": "modal" }], "known": ["modal", "aws"] }, "launchers": launchers })), ["modal", "aws out", "aws-on-demand"]);
     }
 
     /// A release comes after its candidates, a later candidate after an earlier one, and numbers count as numbers.

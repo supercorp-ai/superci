@@ -16979,6 +16979,50 @@ mod commands_dashboard_in_browser {
         super::seen_in_browser(&served);
     }
 
+    /// A place connected but in the order no more (its row gone from the settings, whoever wrote them) is shown as out,
+    /// and is put back alone. A runner service alone is a provider like any other: Providers lists it.
+    #[test]
+    fn a_connected_place_the_order_no_longer_has_is_shown_as_out_and_put_back() {
+        let served = serve(|c| {
+            c.containers = true;
+            c.launchers = vec![superci_core::plane::Launcher { cloud: "modal".into(), url: "https://modal.example".into() }];
+        });
+        let home = common::signed_in(&served);
+        let (code, _) = json(&home, &["runners", "order", "cloudflare", "modal"]);
+        assert_eq!(code, 0);
+        let order = || serde_json::from_str::<serde_json::Value>(&served.store.0.lock().unwrap()["settings"]).unwrap()["routing"]["order"].as_array().unwrap().iter()
+            .map(|p| format!("{}{}", p["cloud"].as_str().unwrap(), if p["off"] == true { " out" } else { "" })).collect::<Vec<_>>();
+        let orders = |clouds: &[&str]| {
+            let mut store = served.store.0.lock().unwrap();
+            let mut settings: serde_json::Value = serde_json::from_str(&store["settings"]).unwrap();
+            settings["routing"]["order"] = clouds.iter().map(|c| serde_json::json!({ "cloud": c })).collect();
+            settings["routing"]["known"] = serde_json::json!(["cloudflare", "modal", "blacksmith"]);
+            store.insert("settings".into(), settings.to_string());
+        };
+        orders(&["cloudflare"]);
+        let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+        let part = |path: &str| common::part(&link, path).1;
+        assert!(part("/?p=routing&fragment=1").contains(r#"value="put_back"><input type="hidden" name="cloud" value="modal""#), "{}", common::words(&part("/?p=routing&fragment=1")));
+        let (status, _, said) = common::post(&link, "/routing", &[("action", "put_back"), ("cloud", "modal"), ("current", "cloudflare,modal")]);
+        assert!(status < 400, "{}", common::words(&said));
+        assert_eq!(order(), ["cloudflare", "modal"]);
+        // With two out, the one alone.
+        orders(&["blacksmith"]);
+        let (status, _, said) = common::post(&link, "/routing", &[("action", "put_back"), ("cloud", "modal"), ("current", "blacksmith,modal,cloudflare")]);
+        assert!(status < 400, "{}", common::words(&said));
+        assert_eq!(order(), ["blacksmith", "modal", "cloudflare out"]);
+        // A runner service alone, no cloud connected.
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&home);
+        let served = serve(|c| c.routing.order = vec![superci_core::plane::Pool::of("blacksmith")]);
+        let home = common::signed_in(&served);
+        let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+        let page = common::words(&common::part(&link, "/?p=providers&fragment=1").1);
+        assert!(page.contains("Blacksmith") && !page.contains("No providers yet"), "{page}");
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn an_aws_accounts_look_is_said_by_the_cli_and_on_add_runners_as_aws_answered_each_kind_of_account() {
         // Each kind as a real account answered (`fixtures/aws/…/look.jsonl`): what the CLI says, and what Add runners shows.
