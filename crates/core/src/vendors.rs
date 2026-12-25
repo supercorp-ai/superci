@@ -182,6 +182,10 @@ pub fn counted_credit(v: &'static Vendor, at_ms: u64) -> Option<f64> {
 /// plan it cannot see, prepaid credit bought again by itself).
 pub fn limit_set_there(v: &'static Vendor, at_ms: u64) -> bool { v.cap == Cap::Budget && minutes_left(v, "free", 0.0, at_ms).is_none() }
 
+/// Whether SuperCI can tell what went past a vendor's free amount (minutes it counts, a credit). Not where a trial by
+/// days or a plan's minutes may still take it: only what its jobs come to at its prices is known there.
+pub fn past_known(v: &'static Vendor, at_ms: u64) -> bool { minutes_left(v, "free", 0.0, at_ms).is_some() || matches!(v.free(&Ctx::default(), at_ms), Free::Credit { .. }) }
+
 /// Whether what a vendor gives before it charges (minutes, a credit) is given once: what its jobs used in every month
 /// before counts against it too.
 pub fn given_once(v: &'static Vendor, at_ms: u64) -> bool {
@@ -453,6 +457,7 @@ mod tests {
         assert_eq!(["starsling", "luxor", "blacksmith", "ubicloud", "craci", "latchkey"].map(|w| given_once(vendor(w).unwrap(), T)), [true, true, false, false, false, false]);
         // Depot (its plan not seen) and compiler.dev go by a limit set there; GitHub's plan is known, and counted.
         assert_eq!(["depot", "compilerdev", "github", "celesto"].map(|w| limit_set_there(vendor(w).unwrap(), T)), [true, true, false, false]);
+        assert_eq!(["blacksmith", "ubicloud", "github", "namespace", "depot", "latchkey"].map(|w| past_known(vendor(w).unwrap(), T)), [true, true, true, false, false, false]);
         assert_eq!(["ubicloud", "luxor", "starsling", "blacksmith"].map(|w| vendor(w).unwrap().free_words(T)), ["$2.50 a month", "$100 once", "2000 minutes once", "3000 minutes a month"]);
     }
 
