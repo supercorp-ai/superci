@@ -9,7 +9,7 @@ use superci_testkit::{serve, sweep_with_outages, Fault, Outcome, Served};
 
 /// A dashboard signed in to the control plane's AWS account, its GitHub connected, reading afresh on every request
 /// (no views kept), and each line it wrote to its errors.
-struct Board { home: std::path::PathBuf, _child: common::Dashboard, link: String, heard: Arc<Mutex<Vec<String>>> }
+struct Board { home: std::path::PathBuf, child: Mutex<common::Dashboard>, link: String, heard: Arc<Mutex<Vec<String>>> }
 
 impl Drop for Board { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.home); } }
 
@@ -21,7 +21,7 @@ fn board(setup: impl Fn(&Served, &std::path::Path)) -> (Served, Board) {
     let home = common::signed_in(&served);
     setup(&served, &home);
     let (child, link, heard) = common::dashboard_heard(&home, &[("SUPERCI_VIEWS_S", "0"), ("SUPERCI_PAUSE_MS", "20")]);
-    let b = Board { home, _child: child, link, heard };
+    let b = Board { home, child: child.into(), link, heard };
     let _ = ask(&b, "GET", "/?p=overview&fragment=1", &[]);
     (served, b)
 }
@@ -69,7 +69,10 @@ fn kept_answering(out: &Outcome, b: &Board) {
     let heard = b.heard.lock().unwrap().clone();
     out.check(!heard.iter().any(|l| l.contains("panicked")), || format!("the dashboard panicked: {}", heard.join("\n")));
     let (status, _) = ask(b, "GET", "/?p=overview&fragment=1", &[]);
-    out.check(status == 200, || format!("the dashboard no longer answers a page ({status})"));
+    out.check(status == 200, || {
+        let how = b.child.lock().unwrap().how();
+        format!("the dashboard no longer answers a page ({status}); {how}; it said: {}", b.heard.lock().unwrap().join("\n"))
+    });
 }
 
 /// A page's live part opened with one call or store operation failing: answered, with words; then, nothing failing,

@@ -2517,7 +2517,9 @@ impl Dashboard {
             let hub = hub.clone();
             std::thread::spawn(move || listener.incoming().flatten().for_each(|mut stream| {
                 let hub = hub.clone();
-                std::thread::spawn(move || {
+                // (No thread for it, the computer being short of them for a moment: that one connection is closed. The
+                // next ones are answered, where a panic here would end this thread, and the dashboard with it.)
+                let _ = std::thread::Builder::new().spawn(move || {
                     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
                     match read_request(&mut stream) {
                         Some(Ok(req)) => write_response(&mut stream, &respond(&hub, &req)),
