@@ -64,8 +64,11 @@ if [ "${1:-}" = "--dry-run" ]; then
   rm -rf target/debug/.fingerprint/superci-* target/debug/build/superci target/debug/build/superci-*
   cargo package $(for c in $crates; do printf -- '-p %s ' "$c"; done) --allow-dirty
   ls -l target/package/*-"$version".crate
-  # (crates.io takes 10 MB a crate.)
-  for f in target/package/*-"$version".crate; do [ "$(wc -c < "$f")" -lt 10000000 ] || { echo "$f is over crates.io's 10 MB" >&2; exit 1; }; done
+  # (crates.io takes 10 MB a crate. A pull request's check builds with quicker settings than a release (test.yml), which
+  # make these programs up to half as large again: 14 MB there is 9.5 MB released. The release's own build is held to
+  # what crates.io takes, before anything of it is published.)
+  most=10; [ "${CARGO_PROFILE_RELEASE_LTO:-}" != false ] || most=14
+  for f in target/package/*-"$version".crate; do [ "$(wc -c < "$f")" -lt $((most * 1000000)) ] || { echo "$f is over $most MB (crates.io takes 10 MB a crate, as released)" >&2; exit 1; }; done
   exit 0
 fi
 
