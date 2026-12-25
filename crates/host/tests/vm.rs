@@ -166,8 +166,9 @@ fn a_job_runs_its_machines_script_as_root_in_the_runner_image_and_ends_with_its_
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(120)), "The job image's disk is made.");
     line_with(&rx, "Making the job image's disk", Duration::from_secs(30));
     assert_eq!(line_with(&rx, "The job image's disk", Duration::from_secs(120)), "The job image's disk is made.");
-    std::fs::remove_dir_all(folder.join("blobs")).unwrap();
-    std::fs::write(folder.join("blobs"), "").unwrap();
+    // (The next is being made already and may put a file there as they go: again, then.)
+    let blobs = folder.join("blobs");
+    until(Duration::from_secs(60), "its downloads' folder stays", || { let _ = std::fs::remove_dir_all(&blobs); std::fs::write(&blobs, "").is_ok() }, String::new);
     // (One looked for just before is made still: the next is not.)
     while line_with(&rx, "The job image's disk", Duration::from_secs(120)) == "The job image's disk is made." {}
     // (Looked for again: the one that could not be made was let go of, and the one in use kept.)
