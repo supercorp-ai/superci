@@ -4803,7 +4803,8 @@ impl<'a> ControlPlane<'a> {
                     if running >= max { later.push(format!("{} runs {max} at once", v.name)); continue }
                 }
                 // (GitHub's own machines for a public repository: free, whatever its minutes.)
-                if !(public && v.word == "github") && !self.vendor_has_room(repo, v).await? { never.push(format!("{} has no room left this month (its free minutes or budget)", v.name)); continue }
+                let no_room = if public && v.word == "github" { None } else { self.vendor_no_room(repo, v).await? };
+                if let Some(why) = no_room { never.push(why); continue }
                 places.push((cloud.clone(), Runner::Carrier(v, m), Size { cpu: m.cpu, ram_gb: m.ram_gb, disk_gb: 0, gpu: None }));
                 continue
             }

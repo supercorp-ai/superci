@@ -74,7 +74,10 @@ pub const STATES: [&str; 2] = ["running", "stopped"];
 pub const PRICE_BASES: [&str; 3] = ["used", "provisioned", "idle"];
 pub const TAXES: [&str; 2] = ["excluded", "included"];
 pub const PROGRAMS: [&str; 5] = ["open-source", "nonprofit", "education", "startup", "personal"];
-pub const REQUIRES: [&str; 6] = ["card", "card-validation", "application", "linked-subscription", "backlink", "credit-balance"];
+pub const REQUIRES: [&str; 7] = ["card", "card-validation", "application", "linked-subscription", "backlink", "credit-balance", CODE];
+/// A free amount an account has once its promotion code is entered: whether it was, no one else can see, so it is kept,
+/// not built in (a runner kept free only would be charged in an account without it).
+pub const CODE: &str = "promotion-code";
 pub const ACCOUNTS: [&str; 2] = ["personal", "organization"];
 /// What a multiplier multiplies: a price, or how many of the provider's units a minute uses.
 pub const MULTIPLIES: [&str; 2] = ["price", "units"];
@@ -415,7 +418,7 @@ impl Billing {
 impl Free {
     /// Whether the program's tables take it.
     pub fn built_in(&self) -> bool {
-        self.at.built_in() && !self.pooled && !self.per_seat && self.resets.as_deref().is_none_or(|r| RESETS.contains(&r)) && self.per.as_deref().is_none_or(|p| HOLDERS.contains(&p))
+        self.at.built_in() && !self.pooled && !self.per_seat && !self.requires.iter().any(|r| r == CODE) && self.resets.as_deref().is_none_or(|r| RESETS.contains(&r)) && self.per.as_deref().is_none_or(|p| HOLDERS.contains(&p))
             && self.included.iter().all(|i| table_meter(&i.meter).is_some() && PERS.contains(&i.per.as_str()) && i.quantity.is_none()) && self.credit.is_none()
     }
 }
@@ -568,7 +571,7 @@ pub struct Free {
     #[serde(default)] pub offerings: Vec<String>,
     /// For how many days from when the account is made (a trial's credit).
     #[serde(default)] pub valid_days: Option<u32>,
-    /// What it needs first: a card, an application, a linked subscription, a link back.
+    /// What it needs first: a card, an application, a linked subscription, a link back, a promotion code.
     #[serde(default)] pub requires: Vec<String>,
     /// What happens past it: jobs wait, are refused, are billed, the account pauses.
     #[serde(default)] pub on_exceed: Option<String>,
@@ -1301,7 +1304,7 @@ mod tests {
         let free = Free { included: vec![item("minute", None)], ..file.free.iter().find(|x| x.built_in()).unwrap().clone() };
         assert!(free.built_in());
         for x in [Free { per_seat: true, ..free.clone() }, Free { per: Some("project".into()), ..free.clone() }, Free { credit: Some("5".into()), ..free.clone() },
-            Free { included: vec![item("day", None)], ..free.clone() }, Free { included: vec![item("minute", Some(1000))], ..free.clone() }] { assert!(!x.built_in(), "{x:?}") }
+            Free { requires: vec![CODE.into()], ..free.clone() }, Free { included: vec![item("day", None)], ..free.clone() }, Free { included: vec![item("minute", Some(1000))], ..free.clone() }] { assert!(!x.built_in(), "{x:?}") }
         let limits = file.limits.iter().find(|l| l.built_in()).unwrap().clone();
         for l in [Limits { per_seat: true, ..limits.clone() }, Limits { spend_limit_usd: Some("5".into()), ..limits.clone() }, Limits { spend_alert_usd: Some("5".into()), ..limits.clone() }] { assert!(!l.built_in(), "{l:?}") }
     }

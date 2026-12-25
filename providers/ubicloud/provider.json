@@ -6,7 +6,7 @@
   "website": "https://www.ubicloud.com",
   "github_app": "ubicloud-managed-runners",
   "runs_from_a_computer": false,
-  "spend_cap": "provider-budget",
+  "spend_cap": "superci-counts",
   "sources": {
     "pricing": {
       "url": "https://www.ubicloud.com/docs/about/pricing",

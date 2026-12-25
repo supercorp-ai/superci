@@ -8358,7 +8358,7 @@ fn pool_state(v: &PlaneView, p: &Pool, what: String, look: Option<&aws::Look>) -
     // Modal's Functions: their preemptions this month (all of Modal's together), with what it is.
     let preempted = v.status.as_ref().and_then(|s| s["preempted"]["month"].as_u64()).unwrap_or(0);
     let what = if v.records().modal_function(&p.cloud) && preempted > 0 { format!("{what} · {preempted} preempted · {} run again", v.status.as_ref().and_then(|s| s["preempted"]["rerun"].as_u64()).unwrap_or(0)) } else { what };
-    if let Some(x) = superci_core::vendors::vendor(&p.cloud) { let (counted, state) = vendor_state(v, &p.cloud, vendor_machines(x)); return (if counted == vendor_machines(x) { what } else { counted }, state) }
+    if let Some(x) = superci_core::vendors::vendor(&p.cloud) { let (counted, state) = vendor_state(v, p, vendor_machines(x)); return (if counted == vendor_machines(x) { what } else { counted }, state) }
     match no_spot {
         Some(whose) => (format!("Spot machines are not allowed by {whose}: its jobs go to the next provider in the order"), pill("open", "not allowed")),
         None => (what, String::new()),
@@ -8411,7 +8411,7 @@ fn service_page(v: &PlaneView, x: &'static superci_core::vendors::Vendor, i: usi
     // What there is to know: each organization's minutes and App; what it cost past its free amount; its machines.
     let st = v.status.clone().unwrap_or_default();
     let orgs: String = st["label_rows"]["owners"].as_array().into_iter().flatten().filter_map(|o| o["vendors"].as_array().and_then(|xs| xs.iter().find(|y| y["vendor"] == x.word)).map(|y| (o["owner"].as_str().unwrap_or_default().to_string(), y.clone()))).map(|(owner, y)| {
-        let left = y["left"].as_f64().map(|l| format!("{} free minutes left this month", thousands(l.max(0.0)))).unwrap_or_else(|| format!("{}, it stops by itself", vendor_free(x).to_lowercase()));
+        let left = vendor_left(x, &y, "");
         let app = match y["installed"].as_bool() { Some(false) => format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Install its App ↗</a>"#, esc(y["app"].as_str().unwrap_or_default())), Some(true) => pill("good", "App installed"), None => String::new() };
         folded_fact(&owner, &esc(&left), "", &app)
     }).collect();
@@ -8421,16 +8421,16 @@ fn service_page(v: &PlaneView, x: &'static superci_core::vendors::Vendor, i: usi
     let machines = format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Machines</strong><small>{}</small></span><span class="qsec-open">Show</span></summary><div class="qsec-body"><table class="mtable"><tr><th>Label</th><th>Size</th><th>System</th><th class="mprice">A minute past free</th></tr>{machine_rows}</table><p class="note">Prices as its own pricing page says them.</p></div></details>"#, esc(&vendor_machines(x)));
     let facts = format!(r#"<div class="qsecs">{}{orgs}{}{}{}</div>"#,
         folded_fact("Free amount", &esc(&vendor_free(x)), "", ""),
-        folded_fact("Past its free amount", &esc(&if past > 0.0 { format!("≈ {} this month", usd(past)) } else { "Nothing this month".to_string() }), "Its jobs' time as it bills it, times each machine's price, as its pricing page says them.", ""),
+        folded_fact(if superci_core::vendors::nothing_free(x, now_ms()) { "What it cost" } else { "Past its free amount" }, &esc(&if past > 0.0 { format!("≈ {} this month", usd(past)) } else { "Nothing this month".to_string() }), "Its jobs' time as it bills it, times each machine's price, as its pricing page says them.", ""),
         machines,
         folded_fact("Runs from a computer", if x.carrier { "Through a repository's carrier" } else { "Passed over: it takes no carried jobs" }, "", ""));
     // Its spend, a line opened in place; removing it, last.
     let spend = format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Monthly spend</strong><small>{}</small></span><span class="qsec-open">Change</span></summary><form method="post" action="/routing" class="qsec-body"><input type="hidden" name="provider" value="{}"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}">{}<div class="qsec-foot"><button type="button" class="button secondary sm" onclick="this.closest('details').open=false">Cancel</button><button class="button primary sm">Save</button></div></form></details>"#,
-        esc(&spend_said(&p)), x.word, x.word, esc(&current), spend_field(true, p.free_only(), p.monthly_usd, &format!("Free only: within its {}. Up to: what its jobs may cost past them in a month.", vendor_free(x).to_lowercase())));
+        esc(&spend_said(&p)), x.word, x.word, esc(&current), spend_field(true, p.free_only(), p.monthly_usd, &vendor_spend_note(x, 0.0)));
     let remove = format!(r#"<div class="qsec flat"><span class="qsec-main"><strong>Remove this provider</strong><small>Its runner leaves every queue; its jobs go to the others in each.</small></span><form method="post" action="/routing" onsubmit="return confirm('Remove {}? Its jobs go to the other providers in each queue.')"><input type="hidden" name="action" value="vendor_remove"><input type="hidden" name="cloud" value="{}"><button class="button danger sm">Remove…</button></form></div>"#, esc(x.name), x.word);
     // (How jobs reach it, right after its runner: the workflow's route; then its carriers, for runs from a computer.)
     let carriers = format!("{}{}", route_card(v, x), if x.carrier { carriers_card(v, x, repos) } else { String::new() });
-    let (_, top_state) = vendor_state(v, x.word, String::new());
+    let (_, top_state) = vendor_state(v, &p, String::new());
     let top_state = if top_state.is_empty() { pill("good", "Connected") } else { top_state };
     format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar">{}<h1 class="page-title">{}</h1>{top_state}</div><div class="q-sub"><span class="note">{}</span></div>
 <div class="cards"><section class="card"><div class="card-head"><h2>Runners</h2><a class="button secondary sm" href="/?p=routing">Routing</a></div><p class="note">What this provider gives jobs. Which queues use it is set in Routing.</p><ol class="pools route-list">{row}</ol></section>{carriers}<section class="card"><div class="card-head"><h2>About it</h2></div>{facts}</section><section class="card"><div class="card-head"><h2>Settings</h2></div><div class="qsecs">{spend}{remove}</div></section></div>{dialogs}"#,
@@ -8443,19 +8443,39 @@ fn vendor_free(x: &'static superci_core::vendors::Vendor) -> String {
     let monthly = x.free_row(&Default::default(), now_ms()).is_some_and(|r| r.resets != superci_core::catalog::Resets::Never);
     match x.free(&Default::default(), now_ms()) {
         Free::None | Free::Included(_) => "Nothing free".into(),
-        Free::Minutes(n) => format!("{} free minutes a month", thousands(n as f64)),
+        Free::Minutes(n) if monthly => format!("{} free minutes a month", thousands(n as f64)),
+        Free::Minutes(n) => format!("{} free minutes, once", thousands(n as f64)),
         Free::Plan(_) => "Your plan's included minutes".into(),
         Free::PlanCredit(_) => "Your plan's included usage".into(),
         Free::Trial { minutes: 0, days } => format!("A {days}-day free trial"),
         Free::Trial { minutes, days } => format!("{} free minutes over a {days}-day trial", thousands(minutes as f64)),
-        Free::Credit { usd } if monthly => format!("${} of free credit a month", superci_core::catalog::usd(usd)),
-        Free::Credit { usd } => format!("${} of free credit, once", superci_core::catalog::usd(usd)),
+        Free::Credit { usd } if monthly => format!("{} of free credit a month", superci_core::plane::dollars(superci_core::catalog::usd(usd))),
+        Free::Credit { usd } => format!("{} of free credit, once", superci_core::plane::dollars(superci_core::catalog::usd(usd))),
     }
 }
 
+/// What an organization has left of a runner service's free amount, as its control plane counts it: minutes (`of`: how
+/// many it had), or dollars at one that would go on and charge; one that stops by itself is not counted.
+fn vendor_left(x: &'static superci_core::vendors::Vendor, counted: &serde_json::Value, of: &str) -> String {
+    match (counted["left"].as_f64(), counted["credit_left"].as_f64()) {
+        (Some(l), _) => format!("{}{of} free minutes left{}", thousands(l.max(0.0)), if superci_core::vendors::given_once(x, now_ms()) { "" } else { " this month" }),
+        (None, Some(c)) => format!("{} left of {}", usd(c.max(0.0)), vendor_free(x)),
+        (None, None) if superci_core::vendors::nothing_free(x, now_ms()) => "nothing free".into(),
+        (None, None) => format!("{}, it stops by itself", vendor_free(x).to_lowercase()),
+    }
+}
+
+/// What each choice of a runner service's monthly spend means for it (`past`: what it cost past its free amount so far).
+fn vendor_spend_note(x: &'static superci_core::vendors::Vendor, past: f64) -> String {
+    let so_far = if past > 0.0 { format!(" (≈ {} so far)", usd(past)) } else { String::new() };
+    if superci_core::vendors::nothing_free(x, now_ms()) { return format!("It has nothing free, so free only sends it no jobs. Up to: what its jobs may cost in a month{so_far}.") }
+    format!("Free only: within its {}. Up to: what its jobs may cost past them in a month{so_far}.", vendor_free(x).to_lowercase())
+}
+
 /// A vendor's row as its control plane counts it: what is left this month in each organization, and what holds it
-/// (its App not installed, its jobs waiting, its minutes used up).
-fn vendor_state(v: &PlaneView, word: &str, what: String) -> (String, String) {
+/// (its App not installed, its jobs waiting, its free amount used up, nothing free and its row free only).
+fn vendor_state(v: &PlaneView, p: &Pool, what: String) -> (String, String) {
+    let word = p.cloud.as_str();
     let st = v.status.clone().unwrap_or_default();
     let each: Vec<(String, serde_json::Value)> = st["label_rows"]["owners"].as_array().into_iter().flatten()
         .filter_map(|o| o["vendors"].as_array().and_then(|x| x.iter().find(|x| x["vendor"] == word)).map(|x| (o["owner"].as_str().unwrap_or_default().to_string(), x.clone()))).collect();
@@ -8464,15 +8484,18 @@ fn vendor_state(v: &PlaneView, word: &str, what: String) -> (String, String) {
     // (Its free amount said once, the counts against it: "2,998 of 3,000 free minutes left this month".)
     let x0 = superci_core::vendors::vendor(word).unwrap_or(&superci_core::vendors::VENDORS[0]);
     let of = match x0.free(&Default::default(), now_ms()) { superci_core::vendors::Free::Minutes(n) => format!(" of {}", thousands(n as f64)), _ => String::new() };
-    // (A trial or credit it stops by itself at: no count of SuperCI's, its own end said.)
-    let left = |x: &serde_json::Value| x["left"].as_f64().map(|l| format!("{}{of} free minutes left this month", thousands(l.max(0.0)))).unwrap_or_else(|| format!("{}, it stops by itself", vendor_free(x0).to_lowercase()));
+    let never = superci_core::vendors::nothing_free(x0, now_ms());
+    let left = |x: &serde_json::Value| vendor_left(x0, x, &of);
     let counts: Vec<String> = each.iter().map(|(o, x)| if several { format!("{o}: {}", left(x)) } else { left(x) }).collect();
     let past = vendor_past_usd(v, word);
-    let what = format!("{what} · {}{}", counts.join(" · "), if past > 0.0 { format!(" · ≈ {} past them", usd(past)) } else { String::new() });
+    let what = format!("{what} · {}{}", counts.join(" · "), if past > 0.0 { format!(" · ≈ {} {}", usd(past), if never { "this month" } else { "past them" }) } else { String::new() });
+    // (Used up: no more left than what its running jobs could still use.)
+    let gone = |x: &serde_json::Value, left: &str, running: &str| x[left].as_f64().is_some_and(|l| l - x[running].as_f64().unwrap_or(0.0) <= 0.0);
     let state = if let Some((_, x)) = each.iter().find(|(_, x)| x["installed"] == false) {
         format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Install its App ↗</a>"#, esc(x["app"].as_str().unwrap_or_default()))
     } else if each.iter().any(|(_, x)| x["stalled"] == true) { pill("bad", "Jobs wait") }
-    else if each.iter().all(|(_, x)| x["left"].as_f64().is_some_and(|l| l - x["running"].as_f64().unwrap_or(0.0) <= 0.0)) { pill("open", "Used up") }
+    else if never && p.free_only() { pill("open", "Nothing free") }
+    else if each.iter().all(|(_, x)| gone(x, "left", "running") || gone(x, "credit_left", "running_usd")) { pill("open", "Used up") }
     else { String::new() };
     (what, state)
 }
@@ -8495,7 +8518,7 @@ fn vendor_past_usd(v: &PlaneView, word: &str) -> f64 {
 /// A runner's spend in a few words: free only, up to an amount a month (past its free amount, for a runner service),
 /// or no limit.
 fn spend_said(p: &superci_core::plane::Pool) -> String {
-    let past = if superci_core::vendors::vendor(&p.cloud).is_some() { " past its free amount" } else { "" };
+    let past = if superci_core::vendors::vendor(&p.cloud).is_some_and(|x| !superci_core::vendors::nothing_free(x, now_ms())) { " past its free amount" } else { "" };
     match (p.free_only(), p.monthly_usd) {
         (true, _) => "Free only".into(),
         (false, Some(cap)) => format!("Up to {} a month{past}", superci_core::plane::dollars(cap)),
@@ -8698,7 +8721,8 @@ fn step_menu(v: &PlaneView, p: &Pool, dialog: Option<usize>, name: &str, remove:
         let remove = if remove.is_empty() { String::new() } else { format!("<hr>{remove}") };
         let settings = dialog.map(|i| format!(r#"<button type="button" onclick="this.closest('details').open=false;document.getElementById('pool-{i}').showModal()">Settings…</button>"#)).unwrap_or_default();
         let past = vendor_past_usd(v, x.word);
-        let past = if past > 0.0 { format!("<br>≈ {} past its free amount this month", usd(past)) } else { String::new() };
+        let of = if superci_core::vendors::nothing_free(x, now_ms()) { "" } else { " past its free amount" };
+        let past = if past > 0.0 { format!("<br>≈ {}{of} this month", usd(past)) } else { String::new() };
         return format!(r#"<details class="menu step-menu"><summary class="icon-btn" aria-label="{} settings">{ICON_GEAR}</summary><div class="menu-pop"><span class="menu-note">{}<br>{}{past}</span>{settings}{remove}</div></details>"#, esc(name), esc(&spend_said(p)), esc(&vendor_free(x)))
     }
     let spent = v.spend(&p.cloud);
@@ -8800,7 +8824,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
         // A runner service's: only what it may spend past its free amount.
         if let Some(x) = superci_core::vendors::vendor(&p.cloud) {
             let past = vendor_past_usd(v, x.word);
-            let field = spend_field(true, p.free_only(), p.monthly_usd, &format!("Free only: within its {}. Up to: what its jobs may cost past them in a month{}.", vendor_free(x).to_lowercase(), if past > 0.0 { format!(" (≈ {} so far)", usd(past)) } else { String::new() }));
+            let field = spend_field(true, p.free_only(), p.monthly_usd, &vendor_spend_note(x, past));
             dialogs.push_str(&format!(r#"<dialog class="dlg" id="pool-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><div class="dlg-head">{}<span><strong>{}</strong><small>{}</small></span>{close}</div>{field}<div class="dlg-foot">{take_out}<button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#,
                 esc(&p.cloud), esc(&current), logo(&logo_key, 36), esc(&name), esc(&what)));
             return
@@ -12262,13 +12286,13 @@ mod tests {
         let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status: Some(status.clone()) };
         let x = |w: &str| vendor(w).unwrap();
         // What each gives, and its machines, in a few words.
-        assert_eq!(["blacksmith", "github", "namespace", "monkci", "avrea", "celesto"].map(|w| vendor_free(x(w))),
-            ["3,000 free minutes a month", "Your plan's included usage", "A 30-day free trial", "5,000 free minutes over a 14-day trial", "$12 of free credit a month", "$5 of free credit, once"]);
+        assert_eq!(["blacksmith", "starsling", "github", "namespace", "monkci", "avrea", "celesto"].map(|w| vendor_free(x(w))),
+            ["3,000 free minutes a month", "2,000 free minutes, once", "Your plan's included usage", "A 30-day free trial", "5,000 free minutes over a 14-day trial", "$12 of free credit a month", "$5 of free credit, once"]);
         assert_eq!([vendor_machines(x("github")), vendor_machines(x("namespace")), vendor_machines(x("groundbox"))], ["2–3 CPU · Linux, Arm, Windows, macOS", "4 CPU · Linux, Arm", "2–16 CPU · Linux"]);
         assert_eq!(service_what(x("github")), "GitHub's own machines · 2–3 CPU · Linux, Arm, Windows, macOS · your plan's included usage");
         assert_eq!([thousands(1_234_567.0), thousands(5.0), thousands(999.0)], ["1,234,567", "5", "999"]);
         // Its row: its minutes this month as the control plane counts them, and what keeps it from jobs.
-        let state = |w: &str| vendor_state(&view, w, "M".into());
+        let state = |w: &str| vendor_state(&view, &superci_core::plane::Pool::of(w), "M".into());
         assert_eq!(state("blacksmith"), ("M · 2,900 of 3,000 free minutes left this month".to_string(), String::new()));
         assert!(state("groundbox").1.contains(r#"href="https://github.com/apps/groundbox-app""#) && state("groundbox").1.contains("Install its App"));
         assert_eq!(state("namespace").0, "M · a 30-day free trial, it stops by itself");
@@ -12295,8 +12319,34 @@ mod tests {
         assert_eq!(words[0], "blacksmith for acme: 2900 free minutes left of 3000 minutes a month; free only");
         assert!(words[1].contains("its App is not installed: https://github.com/apps/groundbox-app;") && words[2].contains("(it stops by itself); its jobs wait without starting"), "{words:?}");
         assert!(crate::commands::free_minutes_words(&serde_json::json!({})).is_empty());
-        assert_eq!(crate::commands::free_minutes_words(&serde_json::json!({ "label_rows": { "owners": [{ "owner": "beta", "vendors": [] }, { "owner": "gamma", "vendors": [{ "vendor": "celesto", "name": "celesto", "free": "$5 once" }, { "vendor": "xenobox", "name": "XenoBox", "free": "none" }] }] } })),
-            ["celesto for gamma: $5 once (it stops by itself); free only", "XenoBox for gamma: nothing free (it stops by itself); free only"]);
+        assert_eq!(crate::commands::free_minutes_words(&serde_json::json!({ "label_rows": { "owners": [{ "owner": "beta", "vendors": [] }, { "owner": "gamma", "vendors": [{ "vendor": "celesto", "name": "celesto", "free": "$5 once" }, { "vendor": "macci", "name": "MacCI", "free": "none" }] }] } })),
+            ["celesto for gamma: $5 once (it stops by itself); free only", "MacCI for gamma: nothing free (it stops by itself); free only"]);
+        // One that would go on past its free credit and charge: what SuperCI counts is left of it, and used up once
+        // that is no more than its running jobs could still cost. One with nothing free, billed after use: no job
+        // while its row is free only. Minutes given once are not this month's.
+        let charging = |xenobox: serde_json::Value| serde_json::json!({ "routing": { "order": [{ "cloud": "ubicloud" }, { "cloud": "luxor" }, xenobox, { "cloud": "starsling" }] }, "label_rows": { "owners": [{ "owner": "acme", "vendors": [
+            { "vendor": "ubicloud", "name": "Ubicloud", "credit_left": 1.2, "running_usd": 0.12, "past_usd": 0.0, "free": "$2.50 a month" },
+            { "vendor": "luxor", "name": "Luxor", "credit_left": 0.1, "running_usd": 0.24, "past_usd": 0.0, "free": "$100 once" },
+            { "vendor": "xenobox", "name": "XenoBox", "past_usd": 3.0, "free": "none" },
+            { "vendor": "starsling", "name": "StarSling", "left": 100.0, "running": 60.0, "past_usd": 0.0, "free": "2000 minutes once" }] }] } });
+        let (free, paying) = (pool("xenobox"), superci_core::plane::Pool { free: Some(false), monthly_usd: Some(5.0), ..pool("xenobox") });
+        let charged = PlaneView { status: Some(charging(serde_json::json!({ "cloud": "xenobox" }))), ..view.clone() };
+        let state = |p: &superci_core::plane::Pool| vendor_state(&charged, p, "M".into());
+        assert_eq!(state(&pool("ubicloud")), ("M · $1.20 left of $2.50 of free credit a month".to_string(), String::new()));
+        assert!(state(&pool("luxor")).0 == "M · $0.10 left of $100 of free credit, once" && state(&pool("luxor")).1.contains("Used up"), "{:?}", state(&pool("luxor")));
+        assert_eq!(state(&pool("starsling")), ("M · 100 of 2,000 free minutes left".to_string(), String::new()));
+        assert!(state(&free).0 == "M · nothing free · ≈ $3.00 this month" && state(&free).1.contains("Nothing free") && state(&paying).1.is_empty(), "{:?}", state(&free));
+        let menu = step_menu(&charged, &paying, None, "XenoBox", "");
+        assert!(menu.contains("Up to $5 a month<br>Nothing free<br>≈ $3.00 this month</span>"), "{menu}");
+        assert_eq!([vendor_spend_note(x("xenobox"), 0.0), vendor_spend_note(x("xenobox"), 3.0), vendor_spend_note(x("ubicloud"), 0.0)], ["It has nothing free, so free only sends it no jobs. Up to: what its jobs may cost in a month.",
+            "It has nothing free, so free only sends it no jobs. Up to: what its jobs may cost in a month (≈ $3.00 so far).", "Free only: within its $2.50 of free credit a month. Up to: what its jobs may cost past them in a month."]);
+        let page = service_page(&charged, x("xenobox"), 2, &free, &HashMap::new(), None, None);
+        assert!(plain(&page).contains("acme nothing free") && page.contains("What it cost") && !page.contains("Past its free amount") && page.contains("Nothing free"), "{}", plain(&page));
+        let words = |xenobox: serde_json::Value| crate::commands::free_minutes_words(&charging(xenobox));
+        assert_eq!(words(serde_json::json!({ "cloud": "xenobox" })), ["Ubicloud for acme: $1.20 of free credit left of $2.50 a month; free only", "Luxor for acme: $0.10 of free credit left of $100 once; free only",
+            "XenoBox for acme: nothing free, billed after use; free only, so it gets no jobs (`superci runners update xenobox --monthly-usd=N` lets it spend) (≈ $3.00 so far)", "StarSling for acme: 100 free minutes left of 2000 minutes once; free only"]);
+        assert_eq!([words(serde_json::json!({ "cloud": "xenobox", "free": false, "monthly_usd": 5.0 })).remove(2), words(serde_json::json!({ "cloud": "xenobox", "free": false })).remove(2)],
+            ["XenoBox for acme: nothing free, billed after use; up to $5 a month (≈ $3.00 so far)", "XenoBox for acme: nothing free, billed after use; no limit (≈ $3.00 so far)"]);
         // On Providers, a row each: one that something keeps from jobs (its jobs waiting), Not ready; one taken out, so;
         // AWS's spot and on-demand runners, one account's row.
         let rows = Dashboard::new().providers_page(Some(&view));
@@ -12331,7 +12381,7 @@ mod tests {
         assert!(step_menu(&view, &pool("cloudflare", Some(true), None), Some(0), "Cloudflare", "").contains("this month · free only"));
         let menu = step_menu(&view, &pool("blacksmith", Some(false), Some(20.0)), Some(2), "Blacksmith", "");
         assert!(menu.contains("≈ $0.34 past its free amount this month") && menu.contains("pool-2") && menu.contains("Up to $20 a month past its free amount"), "{menu}");
-        assert!(vendor_state(&view, "blacksmith", "M".into()).0.ends_with("· ≈ $0.34 past them"));
+        assert!(vendor_state(&view, &pool("blacksmith", None, None), "M".into()).0.ends_with("· ≈ $0.34 past them"));
         // And `superci runners list`: what each may spend, and what it cost past its free amount so far.
         let words = crate::commands::free_minutes_words(&status);
         assert!(words[0].ends_with("; up to $20 a month past its free amount (≈ $0.34 so far)") && words[1].contains("its App is not installed") && words[1].ends_with("; no limit past its free amount") && words[2].ends_with("; free only"), "{words:?}");

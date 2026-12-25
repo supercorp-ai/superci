@@ -1,8 +1,9 @@
 //! Label rows at the control plane: runner services' machines (Blacksmith, GitHub's own, …), reached by their labels.
 //! A job on SuperCI's label whose first row with room for it is a runner service's is carried there: the repository's
 //! carrier (`superci.yml`, see `CARRIER_YML`) is started on the service's label and runs the job's own runner.
-//! Each vendor's free minutes are counted from GitHub's own job events, per organization (each has its own free
-//! amount), and a vendor is given jobs only while what is left covers the jobs it runs now.
+//! Each vendor's free minutes, or its credit where it would charge past it, are counted from GitHub's own job events,
+//! per organization (each has its own free amount), and a vendor is given jobs only while what is left covers the jobs
+//! it runs now.
 //! (A submodule of `plane`: it uses the control plane's own.)
 
 use super::*;
@@ -21,6 +22,10 @@ const VENDOR_USED: &str = "vendor-used:";
 /// What a vendor's job that ended cost, in dollars (`vendor-usd:<owner>:<vendor>:<YYYY-MM>:<job id>`): its whole
 /// minutes times its machine's price, whether or not its free amount covered it.
 const VENDOR_USD: &str = "vendor-usd:";
+/// What a vendor's jobs used of its minutes and cost in dollars in all the months before one
+/// (`vendor-before:<owner>:<vendor>:<YYYY-MM>`), added up once in it: for what is given free once (see
+/// `vendors::given_once`).
+const VENDOR_BEFORE: &str = "vendor-before:";
 /// A vendor's job queued or running (`vendor-live:<owner>:<vendor>:<job id>`): when queued, when begun, its factor.
 const VENDOR_LIVE: &str = "vendor-live:";
 /// GitHub's own minutes this month as its billing said (`vendor-billed:<owner>:<YYYY-MM>`), read at most hourly.
@@ -231,9 +236,19 @@ pub fn month_of(ms: u64) -> String { let (y, m, _) = civil((ms / 86_400_000) as 
 struct Live { queued_ms: u64, #[serde(default)] started_ms: Option<u64>, factor: f64, #[serde(default)] usd_min: f64 }
 
 /// What a vendor has used this month for an owner (its minutes, and what its jobs cost in dollars), and what its
-/// running jobs could still use (minutes, dollars).
+/// running jobs could still use (minutes, dollars). Where what is free is given once, what every month before used too
+/// (`before`: its minutes, which `used` has in it, and dollars, which `usd` has not).
 #[derive(Debug, Default, Clone, PartialEq)]
-pub struct Usage { pub used: f64, pub running: f64, pub stalled: bool, pub usd: f64, pub running_usd: f64 }
+pub struct Usage { pub used: f64, pub running: f64, pub stalled: bool, pub usd: f64, pub running_usd: f64, pub before: (f64, f64) }
+
+impl Usage {
+    /// What this month's jobs cost past the vendor's free amount, in dollars (of a credit given once: past what the
+    /// earlier months left of it).
+    fn past_free_usd(&self, v: &'static Vendor, plan: &str, at_ms: u64) -> f64 {
+        let (minutes, usd) = self.before;
+        vendors::past_free_usd(v, plan, self.used, usd + self.usd, at_ms) - vendors::past_free_usd(v, plan, minutes, usd, at_ms)
+    }
+}
 
 impl<'a> ControlPlane<'a> {
     /// A `workflow_job` event on a vendor's label (one of GitHub's own on a private repository: public ones are free):
@@ -277,13 +292,28 @@ impl<'a> ControlPlane<'a> {
         let billed = if v.word == "github" { get_json::<f64>(self.store, &format!("{VENDOR_BILLED}{owner}:{month}")).await?.unwrap_or(0.0) } else { 0.0 };
         let live: Vec<Live> = self.store.list(&format!("{VENDOR_LIVE}{owner}:{}:", v.word)).await?.iter().filter_map(|(_, l)| serde_json::from_str(l).ok()).collect();
         let usd: f64 = self.store.list(&format!("{VENDOR_USD}{owner}:{}:{month}:", v.word)).await?.iter().filter_map(|(_, u)| u.parse::<f64>().ok()).sum();
+        let before = if vendors::given_once(v, now) { self.vendor_before(&owner, v, &month).await? } else { (0.0, 0.0) };
         Ok(Usage {
-            used: counted.max(billed),
+            before,
+            used: before.0 + counted.max(billed),
             running: live.iter().map(|l| l.factor * MARGIN_MIN).sum(),
             stalled: live.iter().any(|l| l.started_ms.is_none() && now.saturating_sub(l.queued_ms) > STALL_MS),
             usd,
             running_usd: live.iter().map(|l| l.usd_min * MARGIN_MIN).sum(),
         })
+    }
+
+    /// What a vendor's jobs used of its minutes and cost in dollars for an owner in all the months before this one.
+    async fn vendor_before(&self, owner: &str, v: &'static Vendor, month: &str) -> Result<(f64, f64)> {
+        let kept = format!("{VENDOR_BEFORE}{owner}:{}:{month}", v.word);
+        if let Some(before) = get_json(self.store, &kept).await? { return Ok(before) }
+        let mut before = (0.0, 0.0);
+        for (what, sum) in [(VENDOR_USED, &mut before.0), (VENDOR_USD, &mut before.1)] {
+            let all = format!("{what}{owner}:{}:", v.word);
+            *sum = self.store.list(&all).await?.iter().filter(|(k, _)| &k[all.len()..] < month).filter_map(|(_, n)| n.parse::<f64>().ok()).sum();
+        }
+        put_json(self.store, &kept, &before).await?;
+        Ok(before)
     }
 
     /// What the CI's jobs on a vendor cost past its free amount this month, every organization's together.
@@ -292,21 +322,29 @@ impl<'a> ControlPlane<'a> {
             let owner = app.owner.to_ascii_lowercase();
             let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await?;
             let u = self.vendor_usage(&owner, v).await?;
-            Ok(vendors::past_free_usd(v, plan.as_deref().unwrap_or("free"), u.used, u.usd, self.clock.now_ms()))
+            Ok(u.past_free_usd(v, plan.as_deref().unwrap_or("free"), self.clock.now_ms()))
         })).await.into_iter().sum()
     }
 
-    /// Whether a vendor may be given jobs now for an owner (see `vendors::room`), by its row's spend: free only (as
-    /// a runner service's is unless set), or up to its monthly budget past the free amount, or no limit.
-    pub(super) async fn has_room(&self, owner: &str, plan: &str, v: &'static Vendor) -> Result<bool> {
+    /// Why a vendor may be given no job now for an owner (see `vendors::room`), by its row's spend: free only (as a
+    /// runner service's is unless set), or up to its monthly budget past the free amount, or no limit. None: it may.
+    async fn no_room(&self, owner: &str, plan: &str, v: &'static Vendor) -> Result<Option<String>> {
         let u = self.vendor_usage(owner, v).await?;
         // (Unset: a runner service is free only.)
         let (free_only, budget) = self.config.routing.pool(v.word).map_or((true, None), |p| (p.free_only(), p.monthly_usd));
         // (What the CI spent past the free amount is read only when that is what decides.)
-        Ok(match vendors::room(v, plan, u.used, u.running, u.stalled, free_only, budget, self.clock.now_ms()) {
-            vendors::Room::Decided(d) => d,
-            vendors::Room::Budget(b) => self.vendor_past_free(v).await? + u.running_usd < b,
-        })
+        let (room, free) = match vendors::room(v, plan, u.used, u.running, u.stalled, free_only, budget, self.clock.now_ms()) {
+            vendors::Room::Decided(d) => (d, None),
+            vendors::Room::Budget(b) => (self.vendor_past_free(v).await? + u.running_usd < b, None),
+            // (This owner's own: each organization's account there has its credit.)
+            vendors::Room::Credit(c) => (u.before.1 + u.usd + u.running_usd < c, Some("no free credit left for another job")),
+            vendors::Room::Nothing => (false, Some("nothing free")),
+        };
+        if room { return Ok(None) }
+        Ok(Some(match free {
+            Some(has) => format!("{} has {has}, and its row is free only (`superci runners update {} --monthly-usd=N` lets it spend)", v.name, v.word),
+            None => format!("{} has no room left this month (its free minutes or budget)", v.name),
+        }))
     }
 
     /// How many of a repository's owner's jobs a vendor has queued or running, as GitHub told of them: for its row's
@@ -316,12 +354,12 @@ impl<'a> ControlPlane<'a> {
         Ok(self.store.list(&format!("{VENDOR_LIVE}{owner}:{}:", v.word)).await?.len() as u32)
     }
 
-    /// Whether a runner service may be given one of a repository's jobs now (see `has_room`), by its owner's plan as
-    /// GitHub last said it (none read: Free's).
-    pub(super) async fn vendor_has_room(&self, repo: &str, v: &'static Vendor) -> Result<bool> {
+    /// Why a runner service may be given none of a repository's jobs now (see `no_room`; None: it may), by its owner's
+    /// plan as GitHub last said it (none read: Free's).
+    pub(super) async fn vendor_no_room(&self, repo: &str, v: &'static Vendor) -> Result<Option<String>> {
         let owner = repo.split('/').next().unwrap_or_default().to_ascii_lowercase();
         let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await?.unwrap_or_else(|| "free".into());
-        self.has_room(&owner, &plan, v).await
+        self.no_room(&owner, &plan, v).await
     }
 
     /// What a runner service's price is worth to Auto now, for a repository's owner (see `vendors::paced`).
@@ -522,7 +560,8 @@ impl<'a> ControlPlane<'a> {
                 let left = vendors::minutes_left(v, plan.as_deref().unwrap_or("free"), u.used, self.clock.now_ms());
                 let installed = match v.app { None => Some(true), Some(slug) => apps.as_ref().map(|a| a.iter().any(|s| s == slug)) };
                 serde_json::json!({ "vendor": v.word, "name": v.name, "used": u.used, "left": left, "running": u.running, "stalled": u.stalled, "installed": installed,
-                    "usd": u.usd, "past_usd": vendors::past_free_usd(v, plan.as_deref().unwrap_or("free"), u.used, u.usd, self.clock.now_ms()),
+                    "usd": u.usd, "running_usd": u.running_usd, "past_usd": u.past_free_usd(v, plan.as_deref().unwrap_or("free"), self.clock.now_ms()),
+                    "credit_left": vendors::counted_credit(v, self.clock.now_ms()).map(|credit| credit - u.before.1 - u.usd),
                     "app": v.app.map(|slug| format!("{}/apps/{slug}", github::web_base(app.host.as_deref()))), "free": v.free_words(self.clock.now_ms()) })
             })).await;
             owners.push(serde_json::json!({ "owner": app.owner, "plan": plan, "vendors": each, "month": month_of(self.clock.now_ms()) }));
