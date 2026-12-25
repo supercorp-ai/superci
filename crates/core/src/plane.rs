@@ -753,6 +753,16 @@ const DAY_KEPT_MS: u64 = 400 * 86_400_000;
 /// Whether a job is over: no machine of its may still be coming or running, and it waits for nothing.
 pub fn over(j: &Job) -> bool { !["waiting", "launching", "launched", "running", "orphan", "pending"].contains(&j.state.as_str()) }
 
+/// Over what a job's record is written (see `ControlPlane::write_job`).
+enum Over<'a> {
+    /// Whatever another request wrote since the copy was read: the two together.
+    Any,
+    /// The record as the copy was read, and no other.
+    AsRead,
+    /// A record that still holds this machine (or still none).
+    Machine(Option<&'a str>),
+}
+
 /// Whether GitHub still has a job of its own queued as far as it told: not begun on any runner, nor ended, failed here
 /// or to be run again, and no older than GitHub keeps one queued.
 fn queued_still(j: &Job, now: u64) -> bool {
@@ -3555,13 +3565,13 @@ impl<'a> ControlPlane<'a> {
     /// A job whose machine never began it: its runner registration is withdrawn and it is placed again (elsewhere, or
     /// waiting for room).
     async fn again(&self, plane_url: &str, key: &str, j: &mut Job, why: &str) -> Result<()> {
-        self.unplace(key, j, why).await?;
-        self.start(plane_url, j).await
+        if self.unplace(key, j, why).await? { self.start(plane_url, j).await } else { Ok(()) }
     }
 
     /// A job taken off its machine (ended already) to wait for another, saying why: its runner withdrawn, and what the
-    /// machine cost kept in its cost.
-    async fn unplace(&self, key: &str, j: &mut Job, why: &str) -> Result<()> {
+    /// machine cost kept in its cost. Whether it was: not once its record holds another machine (see `keep_of_machine`).
+    async fn unplace(&self, key: &str, j: &mut Job, why: &str) -> Result<bool> {
+        let its = j.machine_id.clone();
         // What its machine cost until now stays in the job's cost (the next machine's is counted from its own start).
         if j.machine_id.is_some() {
             let now = self.clock.now_ms();
@@ -3587,8 +3597,9 @@ impl<'a> ControlPlane<'a> {
         j.state = "waiting".into();
         j.error = Some(format!("waiting: {why}"));
         // (As `keep_own`, for what another request wrote of the job; what it wrote of the machine went with that.)
-        if let (_, Some(merged)) = self.write_job(key, &*j, false).await? { (j.for_job, j.began) = (merged.for_job, merged.began) }
-        Ok(())
+        let (written, merged) = self.write_job(key, &*j, Over::Machine(its.as_deref())).await?;
+        if let Some(merged) = merged { (j.for_job, j.began) = (merged.for_job, merged.began) }
+        Ok(written)
     }
 
     /// The GitHub App a job's event came through (jobs from before there could be several: the first), and the
@@ -4252,10 +4263,13 @@ impl<'a> ControlPlane<'a> {
     /// while the runner is running a job. GitHub gives a waiting job to any idle runner with its label at any moment,
     /// also after it was asked whether this one was busy, the event that says so still on its way; once taken back,
     /// it gives it nothing more. True: the machine may be ended (taken back, or GitHub knows the runner no more, or it
-    /// is no GitHub runner). False: GitHub refused, as the runner is running a job. An error: GitHub could not be asked.
+    /// is no GitHub runner). False: GitHub refused, as the runner is running a job; or another job began on it since
+    /// this copy was read, whose record holds the machine now (see `started`). An error: GitHub could not be asked.
     async fn let_go(&self, j: &mut Job) -> Result<bool> {
         let (Some(app), Some(runner_id)) = (self.app_of(j), j.runner_id) else { return Ok(true) };
         if !j.provider.is_empty() { return Ok(true) }
+        let whose = self.store.get(&format!("runner:{}", j.runner.as_deref().unwrap_or_default())).await.ok().flatten();
+        if whose.is_some_and(|id| id != j.job_id.to_string()) { return Ok(false) }
         let token = self.installation_token(app, j.installation_id).await?;
         match github::delete_runner(self.http, &app.api(), &token, &Self::owner_of(app), &j.repo, runner_id).await {
             Err(e) if e.contains(": 422 ") => Ok(false),
@@ -5482,23 +5496,28 @@ impl<'a> ControlPlane<'a> {
         Ok(())
     }
 
-    async fn keep(&self, key: &str, job: &Job) -> Result<()> { self.write_job(key, job, false).await.map(|_| ()) }
+    async fn keep(&self, key: &str, job: &Job) -> Result<()> { self.write_job(key, job, Over::Any).await.map(|_| ()) }
 
     /// `keep`, for a copy that is written again (a start writes its job's record several times): what another request
     /// wrote since is in this copy too from here on, as it is in the record. (Only in the record, the next write, which
     /// finds none newer than its own, dropped it: a job whose runner this one's job took was left with no machine.)
     async fn keep_own(&self, key: &str, job: &mut Job) -> Result<()> {
-        if let (_, Some(merged)) = self.write_job(key, job, false).await? { *job = merged }
+        if let (_, Some(merged)) = self.write_job(key, job, Over::Any).await? { *job = merged }
         Ok(())
     }
 
     /// A job's record written only if it is still as this copy was read (none written since, see `Job::rev`), in the
     /// same step as the write: false, and nothing written, once another request has written it. For a write decided
     /// on what was read, where `keep`'s merge would put the copy's state and machine over newer ones.
-    async fn keep_unchanged(&self, key: &str, job: &Job) -> Result<bool> { Ok(self.write_job(key, job, true).await?.0) }
+    async fn keep_unchanged(&self, key: &str, job: &Job) -> Result<bool> { Ok(self.write_job(key, job, Over::AsRead).await?.0) }
+
+    /// `keep`, for what was found out about the machine this copy holds (its runner is busy, say, or was taken back):
+    /// written only while the record still holds that one. Asking takes a while, and a job may begin on the machine
+    /// meanwhile, whose record holds it then, another coming in its place (see `started`): that one stands.
+    async fn keep_of_machine(&self, key: &str, job: &Job) -> Result<()> { self.write_job(key, job, Over::Machine(job.machine_id.as_deref())).await.map(|_| ()) }
 
     /// (Whether it was written; and as it was, when it was another request's record and this copy together.)
-    async fn write_job(&self, key: &str, job: &Job, unchanged_only: bool) -> Result<(bool, Option<Job>)> {
+    async fn write_job(&self, key: &str, job: &Job, over: Over<'_>) -> Result<(bool, Option<Job>)> {
         // (Written over exactly what was read, see `Store::swap`: changed in between, it is read and weighed again.)
         let mut tries = 0;
         loop {
@@ -5506,7 +5525,12 @@ impl<'a> ControlPlane<'a> {
             tries += 1;
             let was = self.store.get(key).await.ok().flatten();
             let kept = was.as_deref().and_then(|v| serde_json::from_str::<Job>(v).ok()).filter(|kept| kept.rev != job.rev);
-            if unchanged_only && (kept.is_some() || was.is_none()) { return Ok((false, None)) }
+            let refused = match over {
+                Over::Any => false,
+                Over::AsRead => kept.is_some() || was.is_none(),
+                Over::Machine(its) => kept.as_ref().is_some_and(|k| k.machine_id.as_deref() != its),
+            };
+            if refused { return Ok((false, None)) }
             let counted = was.as_deref().and_then(|v| serde_json::from_str::<Job>(v).ok()).and_then(|k| k.counted_usd);
             // (#200) Its job began meanwhile on another job's runner, whose machine is its machine now (see `started`:
             // that runner is known by this job). A copy read before, with a machine it has just started, is not
@@ -5534,12 +5558,20 @@ impl<'a> ControlPlane<'a> {
                     }
                     return Ok((true, None))
                 }
+                // Over meanwhile (cancelled while its machine was started, say): what the copy holds that the record does not
+                // goes with it. Not a machine that runs a job (see `let_go`): a copy read before its machine went to
+                // another job ended it under that one.
                 Some(kept) if kept.ended_ms.is_some() => {
-                    if job.machine_id.is_some() && job.machine_id != kept.machine_id {
-                        let plane_url = get_json::<String>(self.store, "plane_url").await.ok().flatten().unwrap_or_default();
-                        self.stop_machine(&plane_url, job).await;
+                    if job.machine_id != kept.machine_id || job.runner != kept.runner || job.runner_id != kept.runner_id {
+                        let mut copy = job.clone();
+                        if !matches!(self.let_go(&mut copy).await, Ok(false)) {
+                            if job.machine_id != kept.machine_id {
+                                let plane_url = get_json::<String>(self.store, "plane_url").await.ok().flatten().unwrap_or_default();
+                                self.stop_machine(&plane_url, job).await;
+                            }
+                            self.withdraw_runner(&copy).await;
+                        }
                     }
-                    if job.machine_id != kept.machine_id || job.runner != kept.runner || job.runner_id != kept.runner_id { self.withdraw_runner(job).await }
                     return Ok((true, None))
                 }
                 Some(kept) => {
@@ -7807,7 +7839,15 @@ impl<'a> ControlPlane<'a> {
         }
         // (Only with a runner of this control plane's: with none, it is none below.)
         let (mut on_anothers, mut ran_by, mut app_id) = (None, None, None);
-        if let (Some(name), Some(mut j)) = (runner, self.by_runner(runner).await?) {
+        // The record that holds this runner's machine: the one its name is kept with, or, the name forgotten, the job's
+        // own while it says it runs on this runner; else that job would be shown running, its cost counted on, until
+        // its longest time. (A sweep that took the runner back as idle, its short job over before GitHub told of its
+        // beginning; or, before 0.28.1, one that ended the machine by an ended job's copy.)
+        let holding = match self.by_runner(runner).await? {
+            Some(j) => Some(j),
+            None => get_json::<Job>(self.store, &format!("job:{job_id}")).await?.filter(|o| (o.state.as_str(), o.runner.as_deref()) == ("running", runner)),
+        };
+        if let (Some(name), Some(mut j)) = (runner, holding) {
             // (Another's: its machine ran this job, its beginning maybe never told. Its row lists this job.)
             if j.job_id != job_id { (on_anothers, ran_by, app_id, j.ran) = (Some(j.for_job.unwrap_or(j.job_id)), Some(j.job_id), j.app_id, Some(job_id)) }
             // Only the machine this runner is on: a record whose machine was put back under it (a start under way, from
@@ -8030,6 +8070,10 @@ impl<'a> ControlPlane<'a> {
                 if j.state == "waiting" { waiting += 1 }
                 continue;
             }
+            // A machine still coming, or up with nothing begun: as its record stands now, not as it was listed. (The jobs
+            // before it were each asked about: a job may have begun on this machine meanwhile, whose record holds it
+            // now, and another be coming in its place, see `started`.)
+            if ["launching", "launched"].contains(&j.state.as_str()) { j = get_json::<Job>(self.store, &key).await?.unwrap_or(j) }
             // A start cut off midway (the runtime stopped while it waited on a cloud): placed again, twice at most.
             if j.state == "launching" {
                 if now.saturating_sub(j.launched_ms.unwrap_or(j.at_ms)) < 120_000 { active += 1; continue }
@@ -8097,8 +8141,7 @@ impl<'a> ControlPlane<'a> {
                     j.retries += 1;
                     // (Its start cleared what failed it before: this runner is the one.)
                     j.failed_at.push(j.cloud.clone());
-                    self.unplace(&key, &mut j, &format!("{runner}: {why}; placed again")).await?;
-                    self.start(&plane_url, &mut j).await?;
+                    self.again(&plane_url, &key, &mut j, &format!("{runner}: {why}; placed again")).await?;
                     active += 1;
                     continue;
                 }
@@ -8196,7 +8239,7 @@ impl<'a> ControlPlane<'a> {
                             (j.seen_in_progress, j.for_job) = (true, None);
                             j.state = "running".into();
                             j.started_ms.get_or_insert(now);
-                            self.keep(&key, &j).await?;
+                            self.keep_of_machine(&key, &j).await?;
                             active += 1;
                             continue;
                         }
@@ -8226,7 +8269,7 @@ impl<'a> ControlPlane<'a> {
                             j.for_job = Some(next).filter(|n| *n != j.job_id);
                             gone = false;
                             if !late {
-                                self.keep(&key, &j).await?;
+                                self.keep_of_machine(&key, &j).await?;
                                 active += 1;
                                 continue;
                             }
@@ -8239,7 +8282,7 @@ impl<'a> ControlPlane<'a> {
                                 (j.seen_in_progress, j.for_job) = (true, None);
                                 j.state = "running".into();
                                 j.started_ms.get_or_insert(now);
-                                self.keep(&key, &j).await?;
+                                self.keep_of_machine(&key, &j).await?;
                                 active += 1;
                                 continue;
                             }
@@ -8254,7 +8297,7 @@ impl<'a> ControlPlane<'a> {
                         j.for_job = None;
                         j.ended_ms.get_or_insert(now);
                         self.settle(&plane_url, &mut j).await;
-                        self.keep(&key, &j).await?;
+                        self.keep_of_machine(&key, &j).await?;
                         continue;
                     }
                     if late {
@@ -8333,7 +8376,7 @@ impl<'a> ControlPlane<'a> {
                 (j.seen_in_progress, j.for_job) = (true, None);
                 j.state = "running".into();
                 j.started_ms.get_or_insert(now);
-                self.keep(&key, &j).await?;
+                self.keep_of_machine(&key, &j).await?;
                 active += 1;
                 continue;
             }
@@ -8440,7 +8483,8 @@ impl<'a> ControlPlane<'a> {
     /// gets one again, once GitHub says that it still waits; before, it was left queued until GitHub gave it up, a day
     /// later. How many wait for room now, and how many have a machine coming.
     async fn left_without(&self, plane_url: &str, now: u64) -> Result<(usize, usize)> {
-        let live = self.live_jobs().await?;
+        // (The sweep's own list, with what it has written since.)
+        let live = self.cache.sweeping.borrow().as_ref().map(|s| s.jobs.clone()).unwrap_or_default();
         let left = |j: &Job| j.provider.is_empty() && queued_still(j, now) && j.state == "done";
         // The machines still to come: which runners they are, and the job each is for.
         let coming: Vec<(String, u64)> = live.iter().filter(|(_, j)| j.provider.is_empty() && ["waiting", "launching", "launched"].contains(&j.state.as_str()) && !j.seen_in_progress)
@@ -9570,5 +9614,24 @@ mod keep_tests {
         }
         assert_eq!(written(job(json!({ "rev": 1, "state": "running", "seen_in_progress": true }))), None, "begun: let go");
         assert_eq!(written(job(json!({ "rev": 1, "state": "done", "ended_ms": 1_790_000_000_000u64 }))), None, "ended: let go");
+    }
+
+    /// A sweep that takes a job for left by its machine (its start cut off, it seems) and places it again, while that
+    /// start goes on after all and writes the machine it got: the job keeps that one, and none is started beside it.
+    #[test]
+    fn a_job_placed_again_by_what_was_read_before_it_got_another_machine_keeps_that_one() {
+        let job = |rev: u64, machine: Option<&str>, state: &str| -> Job {
+            serde_json::from_value(json!({ "job_id": 2, "run_id": 3, "repo": "acme/app", "state": state, "at_ms": 1_789_999_000_000u64, "installation_id": 42, "cloud": "", "seen_in_progress": false, "label": "superci",
+                "rev": rev, "machine_id": machine })).unwrap()
+        };
+        let (config, cache) = (Config::new("p".into()), Cache::default());
+        for (holds, stands) in [(Some("new"), true), (None, false)] {
+            let store = Mem::default();
+            let was = serde_json::to_string(&job(3, holds, "launched")).unwrap();
+            store.0.borrow_mut().insert("job:2".into(), was.clone());
+            let plane = ControlPlane { store: &store, http: &Nowhere, clock: &At, timer: &Never, config: &config, cache: &cache, containers: None };
+            futures::executor::block_on(plane.again("https://plane.example", "job:2", &mut job(1, None, "launching"), "its machine's start was cut off; trying again")).unwrap();
+            assert_eq!(store.0.borrow()["job:2"] == was, stands, "holding {holds:?}: {}", store.0.borrow()["job:2"]);
+        }
     }
 }
