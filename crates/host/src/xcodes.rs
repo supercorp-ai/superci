@@ -189,9 +189,10 @@ fn list(folder: &Path) {
     if there.is_empty() { println!("No Xcode in Applications. macOS jobs run without one; those that need one go elsewhere, or wait.") }
     for a in &there { println!("{:<12} {}", a.version, a.at.display()) }
     let status: Value = std::fs::read(folder.join("status.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let has: Vec<String> = there.iter().map(|a| a.version.clone()).collect();
     // (As its service heard it a minute ago at most.)
     for w in status["xcodes"]["wanted"].as_array().into_iter().flatten() {
-        let Some(v) = w["version"].as_str().filter(|v| superci_core::xcodes::valid(v) && !there.iter().any(|a| a.version == *v)) else { continue };
+        let Some(v) = w["version"].as_str().filter(|v| superci_core::xcodes::valid(v) && !superci_core::xcodes::there(v, &has)) else { continue };
         println!("{v:<12} missing: {}. Get it: {}", superci_core::xcodes::held_up(w), page(v));
     }
     for b in status["xcodes"]["behind"].as_array().into_iter().flatten().filter(|b| !there.iter().any(|a| b["version"] == a.version.as_str())) { println!("{}", superci_core::xcodes::behind_said(b, "this Mac")) }

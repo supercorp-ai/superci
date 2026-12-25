@@ -11792,7 +11792,7 @@ mod tests {
         assert!(list.contains("AWS N. Virginia, Stockholm (your copy)") && list.find("xcode-27").unwrap() > list.find("SuperCI's own").unwrap());
         // The Macs' Xcodes: what one lacks, what that holds up, and where to get it.
         let part = &list[list.find(r#"id="xcodes""#).unwrap()..];
-        assert!(part.contains("Missing on Mac mini · 3 jobs stopped") && part.contains("Run 3 jobs again") && part.contains("Missing on Mac studio, Mac mini · 1 job waiting, 8 jobs ran elsewhere this week") && part.matches("Run ").count() == 1, "{part}");
+        assert!(part.contains("On Mac studio, missing on Mac mini · 3 jobs stopped") && part.contains("Run the 3 stopped jobs") && part.contains("Missing on Mac studio, Mac mini · 1 job waiting, 8 jobs ran elsewhere this week") && part.matches("Run ").count() == 1, "{part}");
         assert!(part.contains(r#"href="https://superci.dev/xcode/26.3""#) && part.contains("On Mac studio, Mac mini"), "{part}");
         let api = show("api", "acme/app", &all, &[]);
         preview("image", &api);
@@ -11811,8 +11811,11 @@ mod tests {
         let there = show("", "", &Ok(serde_json::json!({ "images": [{ "name": "api", "repo": "acme/app", "at": [{ "place": "modal", "whereabouts": "", "versions": 1 }] }], "macs": macs,
             "wanted": [{ "version": "25.4", "page": "p", "have": [], "lack": [macs[1]], "stopped": [{}, {}], "waiting": [] }, { "version": "26.3", "page": "p", "have": [macs[0]], "lack": [], "stopped": [{}], "waiting": [] }, { "version": "26.1", "page": "p", "have": [macs[0]], "lack": [], "stopped": [], "waiting": [] }],
             "behind": [{ "version": "26.6", "name": "Mac mini", "on": ["Mac studio"], "stays": "26.3" }, { "version": "27.3", "name": "old", "on": [], "stays": null }] })), &[]);
-        assert!(there.contains("On Mac studio · 1 job stopped") && there.contains("Run it again") && !there.contains("Run 2 jobs") && there.matches("Get it").count() == 1 && there.contains("<small>On Mac studio</small>"), "{there}");
+        assert!(there.contains("On Mac studio · 1 job stopped") && there.contains("Run the stopped job<") && !there.contains("2 stopped jobs") && there.matches("Get it").count() == 1 && there.contains("<small>On Mac studio</small>"), "{there}");
         assert!(there.contains("On Mac studio · not on Mac mini, so jobs that name no number stay on 26.3") && there.contains("On Mac studio, Mac mini · not on old<"), "{there}");
+        // (Asked for, and the Mac that stopped a job for it is gone.)
+        let gone = show("", "", &Ok(serde_json::json!({ "images": [], "macs": macs, "wanted": [{ "version": "26.3", "page": "p", "have": [], "lack": [], "stopped": [{}], "waiting": [] }] })), &[]);
+        assert!(gone.contains("On none of your Macs · 1 job stopped") && !gone.contains("the stopped job<"), "{gone}");
         let api = show("api", "acme/app", &Ok(serde_json::json!({ "images": [{ "name": "api", "repo": "acme/app", "at": [{ "place": "modal", "whereabouts": "", "versions": 1 }] }] })), &[]);
         assert!(api.contains("<strong>Modal</strong><small></small>"), "{api}");
         // On a CI of GitLab's, its folder and its tag.

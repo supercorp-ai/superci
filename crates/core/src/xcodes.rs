@@ -62,8 +62,8 @@ pub fn of(spec: &Spec) -> Option<String> {
     match r.xcode { Xcode::None => None, Xcode::Exact(v) => Some(v), Xcode::Newest(_) => Some(r.version.to_string()) }
 }
 
-/// Whether one of these is what is asked for.
-fn there(version: &str, has: &[String]) -> bool { has.iter().any(|x| x == version || (!version.contains('.') && !x.contains('_') && x.split('.').next() == Some(version))) }
+/// Whether one of these is what is asked for: that very one, or for a major version alone any of it that is no beta.
+pub fn there(version: &str, has: &[String]) -> bool { has.iter().any(|x| x == version || (!version.contains('.') && !x.contains('_') && x.split('.').next() == Some(version))) }
 
 /// Whether a Mac makes images on the macOS an Xcode is used on, so that the Xcode is all it lacks.
 fn could(h: &Host, version: &str) -> bool {

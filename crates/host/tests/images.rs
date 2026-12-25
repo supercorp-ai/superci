@@ -935,11 +935,13 @@ fn an_xcode_is_put_in_applications_and_the_jobs_that_waited_for_it_run_again() {
 
     // Those it has, and those jobs wait for; one done without is asked for no more.
     let mut status: Value = serde_json::from_slice(&std::fs::read(w.folder.join("status.json")).unwrap()).unwrap();
-    status["xcodes"] = json!({ "wanted": [{ "version": "26.1", "waiting": [{}], "stopped": [], "went_week": 0 }, { "version": "26.3", "waiting": [{}] }, { "version": "../x", "waiting": [{}] }], "behind": [{ "version": "27.5", "on": ["studio"], "stays": "27.3" }] });
+    status["xcodes"] = json!({ "wanted": [{ "version": "26.1", "waiting": [{}], "stopped": [], "went_week": 0 }, { "version": "26.3", "waiting": [{}] }, { "version": "27", "stopped": [{}] }, { "version": "../x", "waiting": [{}] }], "behind": [{ "version": "27.5", "on": ["studio"], "stays": "27.3" }] });
     std::fs::write(w.folder.join("status.json"), status.to_string()).unwrap();
     let (ok, all) = xcodes(&["list"]);
     let of = |v: &str| all.lines().find(|l| l.starts_with(v)).unwrap_or_default();
     assert!(ok && of("26.1").contains("missing: 1 job waiting. Get it: https://superci.dev/xcode/26.1") && of("26.3").ends_with("Xcode_26.3.app") && all.contains("27.5") && !all.contains("../x"), "{all}");
+    // (A name with no number is there with any of its own: 27.3 is.)
+    assert_eq!(all.matches("missing").count(), 1, "{all}");
     // (No folder of its own: none said, or a file in its place.)
     let (ok, none) = said(w.command(&["xcodes", "list"]).env_remove("HOME").env_remove("SUPERCI_HOME").spawn().unwrap());
     assert!(!ok && none.contains("Say the folder"), "{none}");

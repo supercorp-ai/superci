@@ -27,6 +27,8 @@ struct WantedXcode: Decodable, Equatable {
 }
 
 func jobsSaid(_ n: Int) -> String { "\(n) job\(n == 1 ? "" : "s")" }
+/// What the button says that runs them again.
+func runStopped(_ n: Int) -> String { n == 1 ? "Run the stopped job" : "Run the \(n) stopped jobs" }
 
 /// An Xcode other Macs of the CI have and this one has not: jobs that name no number stay on the one before for it.
 struct BehindXcode: Decodable, Equatable {
@@ -51,14 +53,27 @@ struct Xcodes: Decodable, Equatable {
     /// Those other Macs have that no job here is held up for: a quiet line each.
     var late: [BehindXcode] {
         var all: [BehindXcode] = []
-        for b in behind ?? [] where !(here ?? []).contains(where: { $0.version == b.version }) && !missing.contains(where: { $0.version == b.version }) && !all.contains(where: { $0.version == b.version }) { all.append(b) }
+        for b in behind ?? [] where self.on(b.version) == nil && !missing.contains(where: { $0.version == b.version }) && !all.contains(where: { $0.version == b.version }) { all.append(b) }
         return all
     }
 
+    /// The one here that is what is asked for: that very one, or for a major version alone ("27", as xcode-27 asks) the
+    /// newest of it that is no beta.
+    func on(_ version: String) -> String? {
+        let all = (here ?? []).map(\.version)
+        if all.contains(version) { return version }
+        guard !version.contains(".") else { return nil }
+        return all.filter { !$0.contains("_") && $0.split(separator: ".").first.map(String.init) == version }.max { $0.compare($1, options: .numeric) == .orderedAscending }
+    }
+
     /// Those jobs ask for and this Mac has not, each once (this Mac may be in several workspaces).
-    var missing: [WantedXcode] {
+    var missing: [WantedXcode] { each { on($0.version) == nil } }
+    /// Those it has now (put in Applications by any way), with jobs it stopped before that are still to be run again.
+    var ready: [WantedXcode] { each { on($0.version) != nil && !($0.stopped ?? []).isEmpty } }
+
+    private func each(_ which: (WantedXcode) -> Bool) -> [WantedXcode] {
         var all: [WantedXcode] = []
-        for w in wanted ?? [] where !(here ?? []).contains(where: { $0.version == w.version }) {
+        for w in wanted ?? [] where which(w) {
             if let i = all.firstIndex(where: { $0.version == w.version }) {
                 let a = all[i]
                 all[i] = WantedXcode(version: a.version, went_week: (a.went_week ?? 0) + (w.went_week ?? 0), waiting: (a.waiting ?? []) + (w.waiting ?? []), stopped: (a.stopped ?? []) + (w.stopped ?? []), runner: a.runner)
@@ -217,7 +232,7 @@ final class GuideModel: ObservableObject {
 
     func retry() {
         asking = true
-        HostProgram.follow(["xcodes", "retry", exact], line: { _ in }, done: { _, said in self.asking = false; self.again = said })
+        HostProgram.follow(["xcodes", "retry", version], line: { _ in }, done: { _, said in self.asking = false; self.again = said })
     }
 }
 
@@ -229,15 +244,15 @@ struct XcodeGuide: View {
     let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
     @Kept private var over = false
 
-    /// It came by another way meanwhile (the App Store): the same as done here.
-    private var here: Bool { (model.status?.xcodes?.here ?? []).contains { $0.version == g.exact } }
-    private var done: Bool { g.phase == .done || (here && g.phase != .start) || (here && g.phase == .start && g.release?.store == true) }
-    private var stopped: Int { model.status?.xcodes?.stopped(g.exact) ?? 0 }
+    /// It is in Applications, by whatever way it came there: the same as done here.
+    private var here: String? { model.status?.xcodes.flatMap { $0.on(g.exact) ?? $0.on(g.version) } }
+    private var done: Bool { g.phase == .done || here != nil }
+    private var stopped: Int { model.status?.xcodes?.stopped(g.version) ?? 0 }
     private var wanted: WantedXcode? { model.status?.xcodes?.missing.first { $0.version == g.version } }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(done ? "Xcode \(g.exact) is on this Mac" : "Get Xcode \(g.exact)").font(.inter(19, .semibold)).tracking(-0.3).padding(.top, 34)
+            Text(done ? "Xcode \(here ?? g.exact) is on this Mac" : "Get Xcode \(g.exact)").font(.inter(19, .semibold)).tracking(-0.3).padding(.top, 34)
             Text(done ? "Jobs that need it run here from now on." : why).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
             if done { finished.padding(.top, 20) } else { steps.padding(.top, 20) }
         }
@@ -266,7 +281,7 @@ struct XcodeGuide: View {
                         .buttonStyle(SoftButton(primary: g.phase == .start && !g.tooNew)).disabled(g.tooNew).opacity(g.tooNew ? 0.5 : 1)
                 }
                 Divider().padding(.vertical, 12)
-                step(2, "SuperCI finds it in Downloads", found, state: { switch g.phase { case .start: return .later; case .looking: return .now; default: return g.file == nil ? .later : .done } }()) {
+                step(2, "SuperCI finds it", found, state: { switch g.phase { case .start: return .later; case .looking: return .now; default: return g.file == nil ? .later : .done } }()) {
                     Button("Choose…", action: choose).buttonStyle(SoftButton()).disabled(adding)
                 }
                 Divider().padding(.vertical, 12)
@@ -287,8 +302,8 @@ struct XcodeGuide: View {
     private var adding: Bool { if case .adding = g.phase { return true }; return false }
     private var found: String {
         switch g.phase {
-        case .start: return "Or drop the file on this window."
-        case .looking: return "Looking for it… Leave this window open, or drop the file here."
+        case .start: return "In Downloads or Applications. Or drop the file here."
+        case .looking: return "Looking in Downloads and Applications. Leave this window open, or drop the file here."
         default: return g.file?.lastPathComponent ?? "Or drop the file on this window."
         }
     }
@@ -301,7 +316,7 @@ struct XcodeGuide: View {
             }
             HStack(spacing: 8) {
                 if stopped > 0, g.again == nil {
-                    Button(g.asking ? "Asking…" : "Run \(jobsSaid(stopped)) again") { g.retry() }.buttonStyle(SoftButton(primary: true)).disabled(g.asking)
+                    Button(g.asking ? "Asking…" : runStopped(stopped)) { g.retry() }.buttonStyle(SoftButton(primary: true)).disabled(g.asking)
                 }
                 if let f = g.file, FileManager.default.fileExists(atPath: f.path) {
                     Button("Move the download to the Trash") { NSWorkspace.shared.recycle([f]) { _, _ in DispatchQueue.main.async { g.file = nil } } }.buttonStyle(SoftButton())
