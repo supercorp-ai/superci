@@ -17009,10 +17009,10 @@ fn rules_from_outside_a_ci_hold_whatever_its_settings_say() {
         assert!(said(&j).0 == "failed" && said(&j).2.contains(why), "{why}: {j}");
     }
     // In its regions alone: none left at AWS, its machines are not started there, a failing runner's included.
-    let aws_only = |c: &mut Config| c.routing.order = vec![Pool::of("aws")];
+    let aws_only = |c: &mut Config| { c.routing.order = vec![Pool::of("aws")]; c.launchers.clear() };
     let (j, ..) = ran(House { only_region: Some("us-east-1"), ..House::default() }, &aws_only, 1, "acme/app", "superci");
     assert_eq!((said(&j).0.as_str(), j["region"].as_str()), ("launched", Some("us-east-1")), "{j}");
-    let (j, cancelled, started) = ran(House { only_region: Some("eu-west-1"), ..House::default() }, &|c: &mut Config| { aws_only(c); c.launchers.clear() }, 1, "acme/app", "superci");
+    let (j, cancelled, started) = ran(House { only_region: Some("eu-west-1"), ..House::default() }, &aws_only, 1, "acme/app", "superci");
     assert!(said(&j).0 == "failed" && said(&j).2.contains("in no region its account's rules allow") && (cancelled, started) == (1, 0), "{j} {cancelled} {started}");
     // One repository's rule: no job of its is run in a queue with a place it may not be on, and its run is cancelled at
     // GitHub. Another's runs there.
