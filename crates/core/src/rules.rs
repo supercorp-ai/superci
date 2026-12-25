@@ -9,7 +9,7 @@ use crate::spec::Spec;
 
 /// `repo` is the job's repository, everywhere: none for a run from a computer, whose repository is only what that computer
 /// says. What is said (`Some`) is why not, as people read it.
-pub trait Rules {
+pub trait Rules: Send + Sync {
     /// Why a job may not be on a machine of a provider's (`aws`, `machine`: your own computers), if so. A region (AWS's)
     /// or CPUs not given yet are not judged.
     fn refuses(&self, _repo: Option<&str>, _provider: &str, _region: Option<&str>, _cpu: Option<u32>) -> Option<String> { None }

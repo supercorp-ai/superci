@@ -122,9 +122,8 @@ impl Budgets<'_> {
         Ok(())
     }
 
-    /// The rule, the role AWS Budgets puts it on with, and the action that does so at 100% of the budget.
-    fn add_stop(&self, email: Option<&str>) -> Result<()> {
-        let to = match email.filter(|e| !e.is_empty()) { Some(e) => e.to_string(), None => self.email()?.ok_or("An address for AWS's emails is needed: --email=you@example.com.")? };
+    /// The rule, and the role AWS Budgets puts it on with (see `place::make_rule`).
+    pub fn make_rule(&self) -> Result<()> {
         let exists = |r: Result<String>| match r { Err(e) if e.starts_with("EntityAlreadyExists") => Ok(()), Err(e) => Err(e), Ok(_) => Ok(()) };
         exists(self.iam("CreatePolicy", json!({ "PolicyName": aws::stop_policy_name(self.plane_id), "PolicyDocument": stop_policy().to_string(),
             "Description": "No new machines: put on a SuperCI control plane's role by the account's budget at its limit, and taken off when the next month begins." })))?;
@@ -136,7 +135,21 @@ impl Budgets<'_> {
             "Tags": { "member": [{ "Key": "superci-plane", "Value": self.plane_id }] } })))?;
         let may = json!({ "Version": "2012-10-17", "Statement": [{ "Effect": "Allow", "Action": ["iam:AttachRolePolicy", "iam:DetachRolePolicy"],
             "Resource": format!("arn:aws:iam::{}:role/{}", self.account, self.plane_role()), "Condition": { "ArnEquals": { "iam:PolicyARN": self.policy_arn() } } }] });
-        self.iam("PutRolePolicy", json!({ "RoleName": aws::budget_role_name(self.plane_id), "PolicyName": "put-the-rule", "PolicyDocument": may.to_string() }))?;
+        self.iam("PutRolePolicy", json!({ "RoleName": aws::budget_role_name(self.plane_id), "PolicyName": "put-the-rule", "PolicyDocument": may.to_string() })).map(|_| ())
+    }
+
+    /// Both taken away.
+    pub fn delete_rule(&self) -> Result<()> {
+        let gone = |r: Result<String>| match r { Err(e) if e.starts_with("NoSuchEntity") => Ok(()), Err(e) => Err(e), Ok(_) => Ok(()) };
+        gone(self.iam("DeleteRolePolicy", json!({ "RoleName": aws::budget_role_name(self.plane_id), "PolicyName": "put-the-rule" })))?;
+        gone(self.iam("DeleteRole", json!({ "RoleName": aws::budget_role_name(self.plane_id) })))?;
+        gone(self.iam("DeletePolicy", json!({ "PolicyArn": self.policy_arn() })))
+    }
+
+    /// The rule, the role AWS Budgets puts it on with, and the action that does so at 100% of the budget.
+    fn add_stop(&self, email: Option<&str>) -> Result<()> {
+        let to = match email.filter(|e| !e.is_empty()) { Some(e) => e.to_string(), None => self.email()?.ok_or("An address for AWS's emails is needed: --email=you@example.com.")? };
+        crate::place::make_rule(self)?;
         let action = json!({ "BudgetName": self.name(), "NotificationType": "ACTUAL", "ActionType": "APPLY_IAM_POLICY", "ApprovalModel": "AUTOMATIC",
             "ActionThreshold": { "ActionThresholdValue": 100, "ActionThresholdType": "PERCENTAGE" },
             "Definition": { "IamActionDefinition": { "PolicyArn": self.policy_arn(), "Roles": [self.plane_role()] } },
@@ -187,7 +200,6 @@ impl Budgets<'_> {
     /// Removes the action, its role and the rule (the rule is taken off the control plane's role first). The budget
     /// and its emails stay.
     fn remove_stop(&self) -> Result<()> {
-        let gone = |r: Result<String>| match r { Err(e) if e.starts_with("NoSuchEntity") => Ok(()), Err(e) => Err(e), Ok(_) => Ok(()) };
         for (id, status) in self.actions()? {
             if status == "EXECUTION_SUCCESS" {
                 self.budgets("ExecuteBudgetAction", json!({ "BudgetName": self.name(), "ActionId": id, "ExecutionType": "REVERSE_BUDGET_ACTION" }))?;
@@ -196,9 +208,7 @@ impl Budgets<'_> {
             match self.budgets("DeleteBudgetAction", json!({ "BudgetName": self.name(), "ActionId": id })) { Err(e) if !e.starts_with("NotFoundException") => return Err(e), _ => {} }
         }
         self.off_the_role()?;
-        gone(self.iam("DeleteRolePolicy", json!({ "RoleName": aws::budget_role_name(self.plane_id), "PolicyName": "put-the-rule" })))?;
-        gone(self.iam("DeleteRole", json!({ "RoleName": aws::budget_role_name(self.plane_id) })))?;
-        gone(self.iam("DeletePolicy", json!({ "PolicyArn": self.policy_arn() })))
+        crate::place::delete_rule(self)
     }
 
     /// Removes everything made here for this control plane: the action with its role and rule, then the budget.

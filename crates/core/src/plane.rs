@@ -123,7 +123,7 @@ pub struct Config {
     /// connection's region, and the control plane's role there may call it.
     pub aws_converter: bool,
     /// Rules over it from outside it, which nothing in it changes (see `rules`).
-    pub rules: std::rc::Rc<dyn crate::rules::Rules>,
+    pub rules: std::sync::Arc<dyn crate::rules::Rules>,
     pub image_owner: String,
     pub image_name: String,
     pub instance_types: Vec<String>,
@@ -284,7 +284,7 @@ impl Config {
             aws_own_creds: None,
             public_url: None,
             aws_converter: false,
-            rules: std::rc::Rc::new(crate::rules::NoRules),
+            rules: std::sync::Arc::new(crate::rules::NoRules),
             // RunsOn's public GitHub-compatible Ubuntu 24.04 image: its snapshot is warm, so machines start in seconds.
             image_owner: "135269210855".into(),
             image_name: "runs-on-v2.2-ubuntu24-full-x64-*".into(),

@@ -29,6 +29,7 @@ use crate::aws_plane;
 use crate::cloudflare::{self, Cloudflare, oauth_port};
 use crate::logos::{icon, logo};
 use crate::modal;
+use crate::place;
 use crate::plane::Plane;
 use crate::store::{Kept, Key, Store};
 use crate::view::{self, PlaneView, DASHBOARD_VERSION};
@@ -1289,7 +1290,16 @@ impl Dashboard {
     pub fn signed_in(store: Option<Store>) -> Self {
         let mut d = Dashboard::new();
         let Some(store) = store else { return d };
-        let kept = store.read();
+        d.with(store.read());
+        d.about = store.about();
+        d.store = Some(store);
+        d.kept_as = serde_json::to_string(&d.kept()).unwrap_or_default();
+        d
+    }
+
+    /// Sign-ins kept, as they were read, taken in hand.
+    fn with(&mut self, kept: Kept) {
+        let d = self;
         if d.cf.is_none() { d.cf = kept.cloudflare }
         // Every AWS account kept; in hand, the kept control plane's own (else the first).
         let mut accounts: Vec<aws::Session> = kept.aws.into_iter().chain(kept.aws_more).collect();
@@ -1318,10 +1328,6 @@ impl Dashboard {
         if let Some(p) = &kept.plane { d.planes.push(p.clone()); d.preloaded = Some(p.plane_id().to_string()) }
         for p in kept.planes_more { if !d.planes.iter().any(|x| x.plane_id() == p.plane_id()) { d.planes.push(p) } }
         d.kept_plane = kept.plane;
-        d.about = store.about();
-        d.store = Some(store);
-        d.kept_as = serde_json::to_string(&d.kept()).unwrap_or_default();
-        d
     }
 
     /// A dashboard opened for one thing a person does in the browser.
@@ -3380,7 +3386,7 @@ impl Dashboard {
                     let mut left = vec![];
                     match &creds {
                         Some(creds) => {
-                            if let Err(e) = aws::disconnect_runners(creds, &id, plane.url(), &plane_id) { left.push(format!("its role ({e})")) }
+                            if let Err(e) = place::disconnect_runners(creds, &id, plane.url(), &plane_id) { left.push(format!("its role ({e})")) }
                             if let Err(e) = aws::delete_further_networks(creds, &plane_id, &REGIONS).or_else(|_| aws::delete_further_networks(creds, &plane_id, &REGIONS)) { left.push(format!("its machines' network ({e})")) }
                         }
                         None => left.push(format!("in AWS account {id}: the role superci-plane-{plane_id}, and its machines' network (none cost anything)")),
@@ -3472,7 +3478,7 @@ impl Dashboard {
                         // machine started meanwhile.
                         let gone = match &plane {
                             Plane::Aws { region, .. } => aws_plane::delete_runner_policy(creds, region, &id),
-                            _ => aws::disconnect_runners(creds, account.as_deref().unwrap_or_default(), plane.url(), &id),
+                            _ => place::disconnect_runners(creds, account.as_deref().unwrap_or_default(), plane.url(), &id),
                         };
                         if let Err(e) = gone { left.push(format!("its role ({e})")) }
                         // Its budget in AWS itself, with the rule and the role made for it, if there was one.
@@ -4156,7 +4162,7 @@ impl Dashboard {
                 let session = self.aws.as_mut().ok_or("Sign in with AWS first")?;
                 let creds = session.credentials()?;
                 let account_id = session.account_id.clone();
-                let role_arn = aws::connect_runners(&creds, &account_id, plane.url(), plane.plane_id(), AUDIENCE)?;
+                let role_arn = place::connect_runners(&creds, &account_id, plane.url(), plane.plane_id(), AUDIENCE)?;
                 // The control plane accepts the connection with a one-time token it holds.
                 let token = random_token(24);
                 self.put_secret(&plane, "AWS_CONNECT", &serde_json::json!({ "region": region, "token": token }).to_string())?;
@@ -4193,7 +4199,7 @@ impl Dashboard {
                 let word = match runner_word("aws", "AWS account", "\0", &[], &records, true, &account_id, &account_id, &field("name")) { Ok(word) => word, Err(e) => return Ok(message(400, "That word cannot be this runner's", &esc(&e))) };
                 let on_demand = format!("{word}-on-demand");
                 let creds = self.aws_creds()?;
-                aws::connect_runners(&creds, &account_id, plane.url(), plane.plane_id(), AUDIENCE)?;
+                place::connect_runners(&creds, &account_id, plane.url(), plane.plane_id(), AUDIENCE)?;
                 let regions: Vec<String> = std::iter::once(region.as_str()).chain(nearby_regions(&region).iter().copied()).map(str::to_string).collect();
                 aws::make_further_networks(&creds, plane.plane_id(), &regions)?;
                 // One cache for a CI, in its first account: there in these regions too, when that one is signed in to.
@@ -6144,7 +6150,6 @@ impl Dashboard {
         // GitHub: create the App, install it, then where it is. One App per organization (a private App belongs to one
         // account): the first, then any added; each a card, and one button to connect another.
         // Connecting is a dialog of three steps (`github_dialog`, `gitlab_dialog`); a row's button opens it.
-        let opens = |id: &str, label: &str| format!(r#"<button type="button" class="button primary sm" onclick="document.getElementById('{id}').showModal()">{label}</button>"#);
         let note = match &self.flash { Some(f) => format!(r#"<div class="notice">{}<span>{}</span></div>"#, icon("check"), esc(f)), None => String::new() };
         let gls = v.gitlabs();
         let host = |u: &str| u.trim_start_matches("https://").to_string();
@@ -6153,7 +6158,7 @@ impl Dashboard {
         if !v.github && !on_its_way && gls.is_empty() {
             let row = |key: &str, title: &str, what: &str, end: &str| format!(r#"<div class="pick act">{}<span><strong>{}</strong><small>{}</small></span><span class="pick-end">{end}</span></div>"#, logo(key, 36), esc(title), esc(what));
             let sources = format!(r#"<section class="card"><div class="card-head"><h2>Where jobs come from</h2></div><p class="note">Your code hosts send their jobs to your control plane; the ones that ask for your label run on your runners (<a href="/?p=workflows">in your workflows</a>).</p><div class="picks">{}{}<span id="gitlab"></span>{}{}{}</div></section>"#,
-                row("github", "GitHub", "A private App in your organization: it registers runners and reads job events, never your code", &opens("gh-add", "Connect")), github_dialog(false, &v.plane.place()),
+                row("github", "GitHub", place::GITHUB_IS, &place::github_connect()), place::github_connected_by(false, &v.plane.place()),
                 row("gitlab", "GitLab", "gitlab.com or your own GitLab: jobs from the projects you turn on", &opens("gl-add", "Connect")), gitlab_dialog(false), more_rows("More code hosts", &soon(|c| c.code_host)));
             return format!(r#"{bar}{note}<div class="cards">{sources}</div>"#)
         }
@@ -6213,7 +6218,7 @@ impl Dashboard {
             None => format!(r#"<div class="pick soon">{}<span><strong>{}</strong><small>{}</small></span></div>"#, logo(key, 36), esc(title), esc(what)),
         };
         let picks = [
-            if !v.github { pick("github", "GitHub", "A private App in your organization: it registers runners and reads job events, never your code", Some("gh-add")) }
+            if !v.github { pick("github", "GitHub", place::GITHUB_IS, Some("gh-add")) }
             // (Its Apps not listed: an older control plane, or not read yet; another is added once they are.)
             else if apps.is_empty() { String::new() }
             else if gh_old { pick("github", "Another GitHub organization", "Update the control plane first: several organizations need 0.9.31 or newer", None) }
@@ -6224,7 +6229,7 @@ impl Dashboard {
         ].concat();
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
         let dialog = format!(r#"<dialog class="dlg" id="connect-host" style="width:min(620px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a code host</strong><small>Its jobs that ask for your label run on your runners</small></span>{close}</div><div class="picks">{picks}{}</div></div></dialog>{}{}"#,
-            more_rows("More code hosts", &soon(|c| c.code_host)), if gh_old { String::new() } else { github_dialog(v.github, &v.plane.place()) }, if gl_old { String::new() } else { gitlab_dialog(!gls.is_empty()) });
+            more_rows("More code hosts", &soon(|c| c.code_host)), if gh_old { String::new() } else { place::github_connected_by(v.github, &v.plane.place()) }, if gl_old { String::new() } else { gitlab_dialog(!gls.is_empty()) });
         if !*lock(repos_manage()) { return format!("{note}{}{dialog}", repos_overview(v)) }
         format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=repos">{}Repositories</a></div><div class="bar"><h1 class="page-title">Code hosts</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{ICON_PLUS} Connect a code host</button></span></div>{note}<div class="set-page hosts">{}{}{}</div>{dialog}"#, superci_core::icons::icon("ArrowLeft", false),
             if github.is_empty() { String::new() } else { format!(r#"<h2 class="list-title set-h top">GitHub App</h2><div class="set-rows">{github}</div>"#) },
@@ -6848,7 +6853,7 @@ jobs:
             match aws_all.iter().find(|(s, _)| s == id) {
                 Some((_, creds)) => {
                     if let Err(e) = aws::delete_further_networks(creds, plane.plane_id(), &REGIONS) { left.push(format!("Its machines' network in AWS account {id} ({e}).")) }
-                    let _ = aws::disconnect_runners(creds, id, plane.url(), plane.plane_id());
+                    let _ = place::disconnect_runners(creds, id, plane.url(), plane.plane_id());
                 }
                 None => left.push(format!("Its role in AWS account {id} (sign in with AWS to remove it).")),
             }
@@ -6876,7 +6881,7 @@ jobs:
                     let creds = a.credentials()?;
                     if let Err(e) = aws::delete_networks(&creds, plane.plane_id(), &REGIONS) { left.push(format!("Its machines' network in AWS account {acc} ({e}).")) }
                     if !status["routing"]["aws_budget"].is_null() { if let Err(e) = crate::aws_budget::with(&creds, acc, plane.plane_id(), |b| b.remove()) { left.push(format!("Its budget in AWS account {acc} ({e}).")) } }
-                    let _ = aws::disconnect_runners(&creds, acc, plane.url(), plane.plane_id());
+                    let _ = place::disconnect_runners(&creds, acc, plane.url(), plane.plane_id());
                 }
                 _ => left.push(format!("Its role in AWS account {account} (sign in with AWS to remove it).")),
             }
@@ -7466,8 +7471,11 @@ pub fn owner_note(org: &str, place: &str) -> String {
     format!("We are setting up our CI to run on our own cloud account with SuperCI (superci.dev). It needs a private GitHub App owned by {org}, with these permissions: {needs}. It registers runners and reads job events, never code. Only an owner of {org} can create it. Could you either make me an owner for a few minutes, or run `npx @superci/cli dashboard`, sign in where our control plane is ({place}), and under Repositories connect {org} and install the App on our repositories?")
 }
 
+/// A button that opens a dialog of its page.
+pub fn opens(id: &str, label: &str) -> String { format!(r#"<button type="button" class="button primary sm" onclick="document.getElementById('{id}').showModal()">{label}</button>"#) }
+
 /// Connecting GitHub (the first organization, or another): where it is, whose jobs, then GitHub makes the App.
-fn github_dialog(another: bool, place: &str) -> String {
+pub fn github_dialog(another: bool, place: &str) -> String {
     // "Not an owner?": copies the note with the name typed (or "our organization"), and says so.
     let note = esc(&owner_note("{org}", place));
     let copy = format!(r##" Not an owner? <a href="#" data-note="{note}" onclick="var o=this.closest('form').querySelector('[name=login]').value.trim()||'our organization';navigator.clipboard.writeText(this.dataset.note.split('{{org}}').join(o));this.textContent='Copied: send it to an owner';return false">Copy a note for one</a>"##);
@@ -10986,7 +10994,7 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
         let word = a["name"].as_str().unwrap_or_default();
         match w.aws_all.iter().find(|(s, _)| s == id) {
             Some((_, creds)) => {
-                aws::connect_runners(creds, id, to.url(), to.plane_id(), AUDIENCE)?;
+                place::connect_runners(creds, id, to.url(), to.plane_id(), AUDIENCE)?;
                 let regions: Vec<String> = a["regions"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(str::to_string)).collect();
                 aws::make_further_networks(creds, to.plane_id(), &regions)?;
                 aws_after.push(serde_json::json!({ "name": word, "accountId": id, "region": a["region"], "regions": regions }));
@@ -10998,7 +11006,7 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
     // sign-in of the account its runners are in, taken before the move started: given only when they come to one there.)
     if let Some((account, creds)) = &aws_runners {
         let region = old["aws"]["region"].as_str().unwrap_or("us-east-1").to_string();
-        let role_arn = aws::connect_runners(creds, &account, to.url(), to.plane_id(), AUDIENCE)?;
+        let role_arn = place::connect_runners(creds, &account, to.url(), to.plane_id(), AUDIENCE)?;
         aws::make_networks(creds, to.plane_id(), &status_regions(&old))?;
         let token = random_token(24);
         w.put(to, "AWS_CONNECT", &serde_json::json!({ "region": region, "token": token }).to_string())?;

@@ -16981,7 +16981,7 @@ fn rules_from_outside_a_ci_hold_whatever_its_settings_say() {
         (config.aws_own, config.aws_own_creds) = own_aws();
         config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
         config.routing.order = vec![Pool::of("cloudflare"), Pool::of("aws")];
-        config.rules = std::rc::Rc::new(house);
+        config.rules = std::sync::Arc::new(house);
         change(&mut config);
         block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.handle(labelled("queued", id, repo, None, label)));
         let j = job(&store, id);
@@ -17054,9 +17054,9 @@ fn a_routes_jobs_are_held_to_the_rules_and_go_last_where_their_run_was_to_leave(
     assert_eq!(routed(&config, 2)["routes"][0]["place"], "cloudflare", "{}", store.0.borrow()["route:2"]);
     store.0.borrow_mut().remove(&format!("avoid:{run_id}"));
     // Kept off it by a rule: the same; off both: it fails, saying why.
-    config.rules = std::rc::Rc::new(House { no_place: vec![("acme/app", "blacksmith")], ..House::default() });
+    config.rules = std::sync::Arc::new(House { no_place: vec![("acme/app", "blacksmith")], ..House::default() });
     assert_eq!(routed(&config, 3)["routes"][0]["place"], "cloudflare", "{}", store.0.borrow()["route:3"]);
-    config.rules = std::rc::Rc::new(House { no_place: vec![("acme/app", "blacksmith"), ("acme/app", "cloudflare")], ..House::default() });
+    config.rules = std::sync::Arc::new(House { no_place: vec![("acme/app", "blacksmith"), ("acme/app", "cloudflare")], ..House::default() });
     let r = routed(&config, 4);
     assert!(r.to_string().contains("a rule keeps it off blacksmith"), "{r}");
     route_lists("build: superci");

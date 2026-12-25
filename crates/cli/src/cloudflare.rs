@@ -413,6 +413,7 @@ pub fn oauth_port() -> u16 {
 
 pub fn oauth_redirect() -> String { format!("http://localhost:{}/oauth/callback", oauth_port()) }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Pending { verifier: String, pub state: String }
 
 /// A sign-in with Cloudflare: its token, when that ends, and what renews it (kept with SuperCI's sign-ins: store.rs).
