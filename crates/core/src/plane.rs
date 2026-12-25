@@ -10133,6 +10133,39 @@ mod keep_tests {
         assert_eq!(written(job(json!({ "rev": 1, "state": "done", "ended_ms": 1_790_000_000_000u64 }))), None, "ended: let go");
     }
 
+    /// GitHub, which answers everything with one status, and what it was asked.
+    struct GitHub(u16, RefCell<Vec<String>>);
+    #[async_trait::async_trait(?Send)]
+    impl Http for GitHub { async fn send(&self, r: Request) -> Result<Response> { self.1.borrow_mut().push(format!("{} {}", r.method, r.url)); Ok(Response::text(self.0, "")) } }
+
+    /// A job that was over before the machine started for it was written down (cancelled as it started, say): that
+    /// machine is ended. Not once it runs another job, as its runner's name says here, or GitHub, which takes back no
+    /// runner that runs one: it was ended under that job.
+    #[test]
+    fn a_machine_started_for_a_job_that_is_over_by_then_is_ended_unless_it_runs_another() {
+        let job = |more: serde_json::Value| -> Job {
+            let mut j = json!({ "job_id": 2, "run_id": 3, "repo": "acme/app", "at_ms": 1_789_999_000_000u64, "installation_id": 42, "cloud": "", "seen_in_progress": false, "label": "superci" });
+            j.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(j).unwrap()
+        };
+        let mut config = Config::new("p".into());
+        config.app = Some(App { id: 1, slug: "acme".into(), pem: String::new(), webhook_secret: String::new(), owner: "acme".into(), owner_is_org: true, host: None });
+        let over = serde_json::to_string(&job(json!({ "state": "cancelled", "ended_ms": 1_789_999_900_000u64, "rev": 3 }))).unwrap();
+        let started = job(json!({ "state": "launched", "cloud": "machine", "machine_id": "mac/one", "runner": "superci-p-2", "runner_id": 5, "rev": 1 }));
+        // (Its machine, on a computer: an offer there, gone once it is stopped.)
+        let offer = json!({ "name": "one", "job": "2", "work": {}, "cpu": 2, "ram_gb": 4, "disk_gb": 8, "at_ms": 1, "counted_mb": 4096 }).to_string();
+        for (runs, github, asked, left) in [("7", 204, 0, true), ("2", 422, 1, true), ("2", 204, 1, false)] {
+            let store = Mem::default();
+            for (k, v) in [("job:2", over.as_str()), ("runner:superci-p-2", runs), ("hwork:mac:one", offer.as_str())] { store.0.borrow_mut().insert(k.into(), v.into()); }
+            let (cache, http) = (Cache::default(), GitHub(github, RefCell::default()));
+            cache.tokens.borrow_mut().insert(42, ("t".into(), 1_800_000_000_000));
+            let plane = ControlPlane { store: &store, http: &http, clock: &At, timer: &Never, config: &config, cache: &cache, containers: None };
+            futures::executor::block_on(plane.keep("job:2", &started)).unwrap();
+            assert_eq!((http.1.borrow().len(), store.0.borrow().contains_key("hwork:mac:one")), (asked, left), "its runner known by job {runs}, GitHub answering {github}: {:?}", http.1.borrow());
+            assert_eq!(store.0.borrow()["job:2"], over, "the ended job's record stays as it is");
+        }
+    }
+
     /// A sweep that takes a job for left by its machine (its start cut off, it seems) and places it again, while that
     /// start goes on after all and writes the machine it got: the job keeps that one, and none is started beside it.
     #[test]
