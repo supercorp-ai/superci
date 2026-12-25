@@ -8483,7 +8483,8 @@ impl<'a> ControlPlane<'a> {
     /// gets one again, once GitHub says that it still waits; before, it was left queued until GitHub gave it up, a day
     /// later. How many wait for room now, and how many have a machine coming.
     async fn left_without(&self, plane_url: &str, now: u64) -> Result<(usize, usize)> {
-        let live = self.live_jobs().await?;
+        // (The sweep's own list, with what it has written since.)
+        let live = self.cache.sweeping.borrow().as_ref().map(|s| s.jobs.clone()).unwrap_or_default();
         let left = |j: &Job| j.provider.is_empty() && queued_still(j, now) && j.state == "done";
         // The machines still to come: which runners they are, and the job each is for.
         let coming: Vec<(String, u64)> = live.iter().filter(|(_, j)| j.provider.is_empty() && ["waiting", "launching", "launched"].contains(&j.state.as_str()) && !j.seen_in_progress)
