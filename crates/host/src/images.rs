@@ -997,7 +997,7 @@ pub fn tidy(images: &Path, most: u64, given: Option<u64>) {
 mod tests {
     use super::*;
 
-    /// What a computer tells a CI it keeps: macOS itself, and that CI's images with SuperCI's own; nothing of another's.
+    /// What an older macOS is at as it is made: its step, and nothing of what its screens show.
     #[test]
     fn an_older_macos_says_its_step_and_not_what_is_on_its_screens() {
         let made = std::env::temp_dir().join(format!("superci-step-{}", std::process::id()));
@@ -1009,6 +1009,7 @@ mod tests {
         std::fs::remove_dir_all(&made).unwrap();
     }
 
+    /// What a computer tells a CI it keeps: macOS itself, and that CI's images with SuperCI's own; nothing of another's.
     #[test]
     fn a_ci_is_told_what_its_own_images_take() {
         let top = std::env::temp_dir().join(format!("superci-images-kept-{}", std::process::id()));
@@ -1028,7 +1029,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&top);
     }
 
-    /// What two files share on the disk is counted once, whichever way their parts lie.
+    /// What is written of a making is passed on in whole lines, from where it was to where it is, in the build and beside
+    /// the image after.
     #[test]
     fn what_a_making_says_is_followed_in_whole_lines_to_its_end() {
         let dir = std::env::temp_dir().join(format!("superci-tail-{}", std::process::id()));
@@ -1058,6 +1060,7 @@ mod tests {
         assert_eq!(["", " \n", "a b", "aB3\n"].map(secret), [None, None, None, Some("aB3")]);
     }
 
+    /// What two files share on the disk is counted once, whichever way their parts lie.
     #[test]
     fn what_copies_share_is_counted_once() {
         let mut t = Together::default();
