@@ -2059,8 +2059,11 @@ fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_on
     let failed = |tries: u64| ("waiting".to_string(), "waiting: starting its machine failed, trying again (Freestyle: 502 no host for it)".to_string(), tries);
     assert_eq!((state(6), soon(), later()), (failed(1), before + 1, then));
     sweep_after(2_000);
-    // (The second twenty is the sweep's own, as a job waits.)
-    assert_eq!((state(6), soon(), later()), (failed(2), before + 1, then + 2));
+    // (That twenty is the sweep's own, as a job waits. Not answering twice, it is waited for, no try counted.)
+    let away = ("waiting".to_string(), "waiting: what starts its machine does not answer now, trying again (Freestyle: 502 no host for it)".to_string(), 1);
+    assert_eq!((state(6), soon(), later()), (away, before + 1, then + 1));
+    // (Spread by job over the last seconds before twenty.)
+    assert!(wakes.0.borrow().contains(&18_500));
 
     // Full again, with a job there that has ended and one elsewhere besides those that run there: it waits for these.
     broken.set(false);
@@ -14469,7 +14472,7 @@ fn a_route_with_auto_ranks_each_jobs_runners_and_says_why() {
     store.0.borrow_mut().insert(format!("vendor-used:acme:blacksmith:{}:x", "2026-09"), "2990".into());
     assert_eq!(run(&config, labelled("queued", 3, "acme/app", None, "superci/route")).status, 202);
     let r: serde_json::Value = serde_json::from_str(&store.0.borrow()["route:3"]).unwrap();
-    assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, $0.004) before Cloudflare · 2 CPU (1m 18s, $0.004), $0.002 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
+    assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, $0.004) before Cloudflare · 2 CPU (1m 18s, $0.004), $0.003 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
 }
 
 #[test]
@@ -16904,7 +16907,7 @@ fn a_job_a_route_sent_to_a_runner_service_is_kept_among_the_jobs() {
     tell(service_event("queued", 28, "build", two, "other/app", none.clone()));
     assert_eq!([24, 25, 26, 27, 28].map(has), [false; 5]);
     // One of SuperCI's own kept under that id is left as it is.
-    p.mem.0.borrow_mut().insert("job:29".into(), serde_json::json!({ "job_id": 29, "run_id": 9, "installation_id": 42, "at_ms": 1_790_000_000_000u64, "state": "launched", "label": "superci", "repo": "acme/app" }).to_string());
+    p.mem.0.borrow_mut().insert("job:29".into(), serde_json::json!({ "job_id": 29, "run_id": 9, "installation_id": 42, "at_ms": 1_790_000_000_000u64, "cloud": "aws", "seen_in_progress": false, "state": "launched", "label": "superci", "repo": "acme/app" }).to_string());
     tell(service_event("in_progress", 29, "build", two, "acme/app", began.clone()));
     assert_eq!(job(&p.mem, 29)["state"], "launched");
 
