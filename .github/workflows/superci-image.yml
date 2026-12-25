@@ -5,7 +5,8 @@ name: SuperCI image
 # With each amd64 one, the same files for Cloudflare's containers (`full-<its tag>`, `full-ubuntu26`, `full-ubuntu24`):
 # one squashfs file in pieces, read a piece at a time (see the full job below).
 # And GitHub's small image (`ubuntu-slim-<GitHub's build>`, `full-ubuntu-slim-<build>`), built from the files GitHub
-# publishes of it (see the slim job).
+# publishes of it (see the slim job), and on Docker Hub too (`superci/ubuntu-slim`), where a plain `docker build` looks for
+# the name a Dockerfile starts from.
 on:
   schedule:
     - cron: "17 5 * * *"
@@ -235,6 +236,18 @@ jobs:
           python3 .github/superci-image/squash.py "$REPO" "$TAG" /mnt/full/hot-paths.txt "/mnt/full/$TAG.sqsh" /mnt/full/hot.json
           $reader pack "/mnt/full/$TAG.sqsh" /mnt/full/packed --hot /mnt/full/hot.json --reader $reader
           python3 .github/superci-image/push-pieces.py /mnt/full/packed/* "$REPO" "full-$TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+      # (Last, as no job of SuperCI's waits for it. Copied as it is, and only when it is not there. A repository without
+      # the token, as a fork, passes it by.)
+      - name: On Docker Hub too
+        env: { BUILD: "${{ steps.build.outputs.build }}", GH_TOKEN: "${{ github.token }}", HUB_TOKEN: "${{ secrets.DOCKERHUB_TOKEN }}", HUB: docker.io/superci/ubuntu-slim }
+        run: |
+          [ -n "$HUB_TOKEN" ] || { echo "No DOCKERHUB_TOKEN here: not copied."; exit 0; }
+          made=$(skopeo inspect --retry-times 5 --creds "x:$GH_TOKEN" --format '{{.Digest}}' "docker://$REPO:ubuntu-slim-$BUILD")
+          for tag in "$BUILD" latest; do
+            there=$(skopeo inspect --creds "superci:$HUB_TOKEN" --format '{{.Digest}}' "docker://$HUB:$tag" 2> /dev/null || :)
+            if [ "$there" = "$made" ]; then echo "$HUB:$tag is there already"; continue; fi
+            skopeo copy --retry-times 5 --preserve-digests --src-creds "x:$GH_TOKEN" --dest-creds "superci:$HUB_TOKEN" "docker://$REPO:ubuntu-slim-$BUILD" "docker://$HUB:$tag"
+          done
   # (Both architectures under one name: the newest of each.)
   name:
     needs: [superci, copy]
