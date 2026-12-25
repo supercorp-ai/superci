@@ -5782,6 +5782,115 @@ fn a_machine_nobody_waits_for_is_ended_at_the_first_sweep_after_it_had_time_to_c
 }
 
 #[test]
+fn a_job_whose_machine_ran_another_and_is_over_gets_one_again_while_github_still_has_it_queued() {
+    // What GitHub says of each job ("queued" unless said), and what happens as it is asked.
+    let said: RefCell<BTreeMap<u64, serde_json::Value>> = RefCell::default();
+    let asked: RefCell<Vec<u64>> = RefCell::default();
+    let store = Mem::default();
+    let meanwhile = std::cell::Cell::new(None::<u64>);
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        let id: u64 = r.url.strip_prefix("https://api.github.com/repos/acme/app/actions/jobs/")?.parse().ok()?;
+        asked.borrow_mut().push(id);
+        if meanwhile.get() == Some(id) {
+            let mut j = job(&store, id);
+            (j["rev"], j["began"]) = ((j["rev"].as_u64().unwrap_or(0) + 1).into(), true.into());
+            store.0.borrow_mut().insert(format!("job:{id}"), j.to_string());
+        }
+        Some(Response::new(200, "application/json", said.borrow().get(&id).cloned().unwrap_or(serde_json::json!({ "status": "queued" })).to_string()))
+    });
+    let (wakes, cache, own) = (Wakes::default(), Cache::default(), OwnContainers::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.containers = true;
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+    let run = |r: Request| block_on(plane.handle(r));
+    let sweep_after = |ms: u64| { clock.0.set(clock.0.get() + ms); asked.borrow_mut().clear(); block_on(plane.alarm()).unwrap() };
+    let starts = || own.0.borrow().iter().filter(|c| c.starts_with("start")).count();
+    let runner = |job: u64| format!("superci-{PLANE_ID}-{job}");
+    let says = |id: u64, v: serde_json::Value| { said.borrow_mut().insert(id, v); };
+    // Job `a`'s runner takes job `b`, whose machine, coming for job `a` then, takes one this control plane was never
+    // told of. Job `b` ends, `a`'s machine with it: `a` waits, and nothing is coming for it.
+    let leave = |a: u64, b: u64| {
+        for id in [a, b] { run(job_event("queued", id, "acme/app", None)); }
+        run(job_event("in_progress", b, "acme/app", Some(&runner(a))));
+        run(job_event("in_progress", b + 1000, "acme/app", Some(&runner(b))));
+        clock.0.set(clock.0.get() + 60_000);
+        run(concluded(b, &runner(a), "success"));
+        assert_eq!((job(&store, a)["state"].as_str(), job(&store, a)["ran"].as_u64(), job(&store, a).get("began")), (Some("done"), Some(b), None));
+    };
+
+    // A moment later nothing is done (what says that it began elsewhere may be on its way): looked at again in time.
+    leave(1, 2);
+    sweep_after(15_000);
+    assert_eq!((starts(), asked.borrow().contains(&1), wakes.0.borrow().contains(&30_000)), (2, false, true), "{:?}", wakes.0.borrow());
+    // Then GitHub says that it waits, and it gets a machine again, its runner under a name of its own. What the first
+    // one cost stays in its cost.
+    let spent = superci_core::plane::job_usd(&serde_json::from_value(job(&store, 1)).unwrap(), clock.0.get());
+    sweep_after(30_000);
+    let one = job(&store, 1);
+    assert_eq!((starts(), one["state"].as_str(), one.get("ran"), one["ended_ms"].as_u64(), one["started_ms"].as_u64()), (3, Some("launched"), None, None, None), "{one}");
+    assert!(one["runner"].as_str().unwrap().starts_with(&format!("{}-b", runner(1))) && spent > 0.0 && (one["earlier_usd"].as_f64().unwrap() - spent).abs() < 1e-12, "{one}");
+    // It runs there, and no other is started for it.
+    let again = one["runner"].as_str().unwrap().to_string();
+    run(job_event("in_progress", 1, "acme/app", Some(&again)));
+    run(concluded(1, &again, "success"));
+    sweep_after(60_000);
+    assert_eq!((starts(), job(&store, 1)["state"].as_str(), job(&store, 1)["conclusion"].as_str()), (3, Some("done"), Some("success")));
+
+    // GitHub holds it back from every runner, or does not say: left, and asked about again.
+    leave(11, 12);
+    says(11, serde_json::json!({ "status": "waiting" }));
+    sweep_after(60_000);
+    assert_eq!((starts(), job(&store, 11)["state"].as_str(), asked.borrow().contains(&11)), (5, Some("done"), true));
+    says(11, serde_json::json!({}));
+    sweep_after(60_000);
+    assert_eq!((starts(), job(&store, 11)["state"].as_str(), job(&store, 11).get("began")), (5, Some("done"), None));
+    // It is over, or began, what said so lost: no machine, and not asked about as one that waits again.
+    says(11, serde_json::json!({ "status": "in_progress", "runner_name": "someone-elses" }));
+    sweep_after(60_000);
+    assert_eq!((starts(), job(&store, 11)["state"].as_str(), job(&store, 11)["began"].as_bool()), (5, Some("done"), Some(true)));
+    // It begins just as GitHub is asked: what that event wrote stands, and nothing is started over it.
+    leave(21, 22);
+    meanwhile.set(Some(21));
+    sweep_after(60_000);
+    assert_eq!((starts(), job(&store, 21)["state"].as_str(), job(&store, 21)["began"].as_bool()), (7, Some("done"), Some(true)));
+
+    // A machine is coming for it (job 32's, whose own job ran on job 31's), or one comes that nobody waits for any
+    // more (job 42's: GitHub gives it to job 41 as it is, or the sweep does): none is started beside it.
+    for id in [31, 32] { run(job_event("queued", id, "acme/app", None)); }
+    run(job_event("in_progress", 32, "acme/app", Some(&runner(31))));
+    run(concluded(32, &runner(31), "success"));
+    sweep_after(50_000);
+    assert_eq!((starts(), job(&store, 32)["for_job"].as_u64(), asked.borrow().contains(&31)), (9, Some(31), false));
+    run(job_event("in_progress", 31, "acme/app", Some(&runner(32))));
+    run(concluded(31, &runner(32), "success"));
+    leave(41, 42);
+    run(job_event("queued", 43, "acme/app", None));
+    let mut spare = job(&store, 43);
+    (spare["began"], spare["for_job"]) = (true.into(), 42.into());
+    store.0.borrow_mut().insert("job:43".into(), spare.to_string());
+    let before = starts();
+    sweep_after(50_000);
+    assert_eq!((starts(), asked.borrow().contains(&41)), (before, false));
+    // (Up for a minute with nobody to wait for, it is job 41's.)
+    says(42, serde_json::json!({ "status": "completed" }));
+    sweep_after(20_000);
+    assert_eq!((starts(), job(&store, 43)["for_job"].as_u64()), (before, Some(41)));
+    // One for another label's jobs is none of its: a machine is started, whichever else is on its way.
+    run(job_event("in_progress", 41, "acme/app", Some(&runner(43))));
+    run(concluded(41, &runner(43), "success"));
+    leave(51, 52);
+    block_on(plane.handle(labelled("queued", 53, "acme/app", None, "superci/cpu=8")));
+    let mut other = job(&store, 53);
+    (other["began"], other["for_job"]) = (true.into(), 52.into());
+    store.0.borrow_mut().insert("job:53".into(), other.to_string());
+    let before = starts();
+    sweep_after(50_000);
+    assert_eq!((starts(), job(&store, 51)["state"].as_str()), (before + 1, Some("launched")), "{}", job(&store, 51));
+}
+
+#[test]
 fn an_aws_machines_disk_is_as_fast_as_its_size_deserves_unless_said_and_a_label_can_ask_for_memory_or_a_local_disk() {
     let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
     let mut config = Config::new(PLANE_ID.into());
@@ -14466,6 +14575,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_launch_aws_refuses_for_its_request_rate_is_asked_again_in_place,
         a_job_that_began_on_anothers_runner_gets_no_machine_again_and_an_ended_machine_stays_in_the_books,
         a_machine_nobody_waits_for_is_ended_at_the_first_sweep_after_it_had_time_to_come_up,
+        a_job_whose_machine_ran_another_and_is_over_gets_one_again_while_github_still_has_it_queued,
         an_aws_machines_disk_is_as_fast_as_its_size_deserves_unless_said_and_a_label_can_ask_for_memory_or_a_local_disk,
         a_spot_machine_is_asked_for_where_it_costs_least_for_its_speed_and_never_where_its_type_is_not_offered,
         every_spot_pool_is_asked_before_an_on_demand_machine_and_none_twice_in_a_minute,

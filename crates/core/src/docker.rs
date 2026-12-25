@@ -3,7 +3,8 @@
 //! runner's `docker` is this wrapper (installed ahead of /usr/bin/docker): Docker starts the first time a job uses it;
 //! a job's network is only a name, and its containers use the machine's network; services' ports are their own (what
 //! `docker port` says, for `job.services.<name>.ports`); service names point at 127.0.0.1 in the machine and in the
-//! job's container. Everything else goes to Docker unchanged. Two services on one port would collide.
+//! job's container. An image's build has the machine's network as well. Everything else goes to Docker unchanged. Two
+//! services on one port would collide.
 
 /// The wrapper, installed at /usr/local/bin/docker in the runner's container.
 pub const WRAPPER: &str = r#"#!/bin/bash
@@ -20,6 +21,39 @@ if ! "$real" info >/dev/null 2>&1; then
     fi
   ) 9>"$state/lock"
 fi
+# A build's steps get the machine's network too, unless the build says which: on Docker's bridge they reach nothing here.
+# Docker's own builder is told so for each build. One made for the job (docker/setup-buildx-action's) is made to give it.
+case "$1 $2" in
+  "build "*|"buildx build"|"buildx b"|"builder build"|"image build")
+    n=2; [ "$1" != build ] || n=1
+    said=; which=(); last=
+    for a in "${@:n+1}"; do
+      case "$a" in --network|--network=*) said=1 ;; --builder=*) which=("$a") ;; esac
+      [ "$last" != --builder ] || which=(--builder "$a")
+      last="$a"
+    done
+    if [ -z "$said" ] && "$real" buildx inspect "${which[@]}" 2>/dev/null | grep -q '^Driver: *docker$'; then exec "$real" "${@:1:n}" --network host "${@:n+1}"; fi ;;
+  "buildx create")
+    ours=1; flags=; last=
+    for a in "${@:3}"; do
+      case "$last" in
+        --driver) [ "$a" = docker-container ] || ours= ;;
+        --driver-opt) case "$a" in *network=*) ours= ;; esac ;;
+        --buildkitd-flags) flags="$a" ;;
+        --name|--node|--platform|--timeout|--config|--buildkitd-config) ;;
+        # (A builder of another kind, on another machine, or with a network of its own: as it was asked for.)
+        *) case "$a" in
+          --driver=docker-container) ;;
+          --driver=*|--driver-opt=*network=*|--leave) ours= ;;
+          --buildkitd-flags=*) flags="${a#*=}" ;;
+          -*) ;;
+          *) ours= ;;
+        esac ;;
+      esac
+      last="$a"
+    done
+    [ -z "$ours" ] || exec "$real" "$@" --driver-opt network=host --buildkitd-flags "${flags:+$flags }--oci-worker-net=host" ;;
+esac
 # Service names in the job's containers (once all are known, before its first step).
 hosts() {
   [ -s "$state/aliases" ] || return 0
@@ -222,6 +256,64 @@ exec /home/runner/run.sh --jitconfig "$SUPERCI_JIT""#;
 
 #[cfg(all(test, unix))]
 mod tests {
+    /// A build has the machine's network, in Docker's own builder and in one made for the job, unless it or its builder
+    /// has another; all else goes to Docker as it was asked. (Docker here says what it was asked.)
+    #[test]
+    fn a_build_has_the_machines_network_unless_another_is_named() {
+        let dir = std::env::temp_dir().join(format!("superci-build-{}", crate::crypto::random_id(10)));
+        std::fs::create_dir(&dir).unwrap();
+        let program = |name: &str, body: &str| {
+            let f = dir.join(name);
+            std::fs::write(&f, body).unwrap();
+            std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            f.display().to_string()
+        };
+        let real = program("real", r#"#!/bin/bash
+case "$1 $2 $*" in
+  "info "*) ;;
+  "buildx inspect "*gone*) exit 1 ;;
+  "buildx inspect "*mine*) printf 'Name:   mine\nDriver: docker-container\n' ;;
+  "buildx inspect "*) printf 'Name:   default\nDriver: docker\n' ;;
+  *) printf '%s|' "$@" ;;
+esac
+"#);
+        let docker = program("docker", &super::WRAPPER.replace("real=/usr/bin/docker\n", &format!("real={real}\n")).replace("state=/tmp/superci-docker\n", &format!("state={}/state\n", dir.display())));
+        let asked = |args: &[&str]| {
+            let o = std::process::Command::new(&docker).args(args).output().unwrap();
+            assert!(o.status.success() && o.stderr.is_empty(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8(o.stdout).unwrap()
+        };
+        let host = "--driver-opt|network=host|--buildkitd-flags|";
+        for (args, as_asked) in [
+            (&["build", "-t", "a", "."][..], "build|--network|host|-t|a|.|".to_string()),
+            (&["buildx", "build", "--push", "."], "buildx|build|--network|host|--push|.|".into()),
+            (&["buildx", "b", "."], "buildx|b|--network|host|.|".into()),
+            (&["image", "build", "a b"], "image|build|--network|host|a b|".into()),
+            (&["builder", "build", "--builder", "default", "."], "builder|build|--network|host|--builder|default|.|".into()),
+            // A network of its own, a builder of its own, no builder found: as asked.
+            (&["build", "--network", "none", "."], "build|--network|none|.|".into()),
+            (&["build", "--network=none", "."], "build|--network=none|.|".into()),
+            (&["buildx", "build", "--builder", "mine", "."], "buildx|build|--builder|mine|.|".into()),
+            (&["buildx", "build", "--builder=mine", "."], "buildx|build|--builder=mine|.|".into()),
+            (&["build", "--builder=gone", "."], "build|--builder=gone|.|".into()),
+            // A builder made for the job, as docker/setup-buildx-action asks for one.
+            (&["buildx", "create"], format!("buildx|create|{host}--oci-worker-net=host|")),
+            (&["buildx", "create", "--name", "b", "--driver", "docker-container", "--buildkitd-flags", "--debug", "--use"], format!("buildx|create|--name|b|--driver|docker-container|--buildkitd-flags|--debug|--use|{host}--debug --oci-worker-net=host|")),
+            (&["buildx", "create", "--driver=docker-container", "--driver-opt", "image=x", "--buildkitd-flags=--debug"], format!("buildx|create|--driver=docker-container|--driver-opt|image=x|--buildkitd-flags=--debug|{host}--debug --oci-worker-net=host|")),
+            // One elsewhere, of another kind, with its own network, or taken apart: as asked.
+            (&["buildx", "create", "--driver", "remote", "tcp://a"], "buildx|create|--driver|remote|tcp://a|".into()),
+            (&["buildx", "create", "--driver=kubernetes"], "buildx|create|--driver=kubernetes|".into()),
+            (&["buildx", "create", "--name", "b", "ssh://a"], "buildx|create|--name|b|ssh://a|".into()),
+            (&["buildx", "create", "--driver-opt", "image=x,network=y"], "buildx|create|--driver-opt|image=x,network=y|".into()),
+            (&["buildx", "create", "--driver-opt=network=y"], "buildx|create|--driver-opt=network=y|".into()),
+            (&["buildx", "create", "--leave", "--node", "n"], "buildx|create|--leave|--node|n|".into()),
+            (&["buildx", "ls"], "buildx|ls|".into()),
+            (&["compose", "build"], "compose|build|".into()),
+            (&["ps"], "ps|".into()),
+        ] { assert_eq!(asked(args), as_asked, "{args:?}") }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn github_sees_the_container_size_and_cpu_even_before_the_full_image_starts() {
         let dir = std::env::temp_dir().join(format!("superci-setup-{}", crate::crypto::random_id(10)));
