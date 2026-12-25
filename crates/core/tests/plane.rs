@@ -15159,6 +15159,13 @@ macro_rules! tests { ($($t:ident),* $(,)?) => { &[$((stringify!($t), $t as fn())
 fn every_test_here_holds_with_each_call_and_store_operation_failing() {
     let tests: &[Swept] = tests![
         online_only_public_documents_and_a_yes_no_health,
+        rules_from_outside_a_ci_hold_whatever_its_settings_say,
+        a_routes_jobs_are_held_to_the_rules_and_go_last_where_their_run_was_to_leave,
+        a_control_plane_under_a_path_says_its_whole_address,
+        a_call_as_an_app_whose_key_is_kept_elsewhere_goes_out_unsigned_and_says_which_app,
+        the_roles_of_a_connected_account_each_have_a_token_of_their_own,
+        a_store_one_process_alone_writes_has_its_live_jobs_read_once_a_round,
+        layers_are_converted_in_the_account_a_control_plane_elsewhere_runs_jobs_in,
         a_place_connected_anew_is_in_the_order_again,
         a_queue_that_could_run_nothing_before_holds_up_no_other_change,
         a_job_a_route_sent_to_a_runner_service_is_kept_among_the_jobs,
