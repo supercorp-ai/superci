@@ -157,9 +157,9 @@ fn back(notice: &Option<String>) -> Arc<AtomicBool> {
     });
     said
 }
-/// Counts as that word, to rehearse it (the start script's own).
 /// How often a spot machine asks AWS whether it is taken back.
 const LOOKS: Duration = Duration::from_secs(if cfg!(debug_assertions) { 1 } else { 5 });
+/// Counts as that word, to rehearse it (the start script's own).
 const FILE_BACK: &str = "/tmp/superci-interrupted";
 
 /// Where a machine of AWS's asks about itself; in a debug build a test's own.
