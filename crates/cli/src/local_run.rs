@@ -590,14 +590,14 @@ fn follow(plane: &str, key: &str, run: &str, how: Follow, began: std::time::Inst
                 say(&format!("{}{}{} ({}{}{}): {}", crate::commands::JOB_LINE, j["name"].as_str().unwrap_or("job"), j["job_id"].as_str().map(|id| format!(" · job {id}")).unwrap_or_default(), j["machine"].as_str().unwrap_or("no machine"),
                     j["took_ms"].as_u64().map(|ms| format!(", {}", span(ms / 1000))).unwrap_or_default(), j["usd"].as_f64().map(|u| format!(", ${u:.3}")).unwrap_or_default(),
                     match (j["result"].as_str().unwrap_or("?"), j["error"].as_str().filter(|e| !e.is_empty())) { (r, Some(e)) => format!("{r} ({e})"), (r, None) => r.to_string() }));
-                // Started again: said, with its first attempt (its artifacts are kept anew by this one).
                 // What it had from the cache's Docker images and pulled (what was kept, once its machine has: `jobs retrieve`).
                 match crate::dashboard::images_said(&j["start"]) {
                     Some(i) => say(&format!("{}  Docker images: {i}.", crate::commands::JOB_LINE)),
                     None if j["start"]["keeps"] == true && j["start"]["images"].is_null() => if let Some(id) = j["job_id"].as_str() { say(&format!("{}  Docker images: not said yet by its machine (`superci jobs retrieve {id}` says them once it has).", crate::commands::JOB_LINE)) },
                     None => {}
                 }
-                if let Some(first) = j["restarted"]["job_id"].as_str() { say(&format!("{}  Started again further down the order: {} (its first attempt was job {first}).", crate::commands::JOB_LINE, j["restarted"]["why"].as_str().unwrap_or("its machine ended"))) }
+                // Started again: said, with its first attempt (its artifacts are kept anew by this one).
+                if let Some(first) = j["restarted"]["job_id"].as_str() { say(&format!("{}  Started again: {} (its first attempt was job {first}).", crate::commands::JOB_LINE, j["restarted"]["why"].as_str().unwrap_or("its machine ended"))) }
                 let mut steps: Vec<&Value> = j["steps"].as_array().into_iter().flatten().collect();
                 steps.sort_by_key(|s| s["order"].as_u64().unwrap_or(0));
                 // Each step's whole log is read for its tests (its own log, else what its machine sent of it).
