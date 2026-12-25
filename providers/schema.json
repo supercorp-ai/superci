@@ -474,9 +474,11 @@
           "enum": [
             "ubuntu22",
             "ubuntu24",
-            "ubuntu26"
+            "ubuntu26",
+            "macos-26",
+            "xcode-27"
           ],
-          "description": "GitHub's runner image it runs, by its Ubuntu (a runner service's Linux machines)."
+          "description": "GitHub's runner image it runs, by its Ubuntu (a runner service's Linux machines); a Mac's by GitHub's name for it, where it is one."
         },
         "cpu": {
           "oneOf": [
@@ -608,7 +610,8 @@
               "type": "array",
               "items": {
                 "type": "string"
-              }
+              },
+              "description": "The Xcodes on it by version, the one its jobs start with first."
             }
           }
         },
@@ -930,6 +933,10 @@
         "credit_usd": {
           "$ref": "#/$defs/decimal"
         },
+        "reload_under_usd": {
+          "$ref": "#/$defs/decimal",
+          "description": "With less than this left, a card on file is charged for more credit, unless that is turned off there."
+        },
         "trial_days": {
           "type": "integer"
         },
@@ -1029,7 +1036,8 @@
               "application",
               "linked-subscription",
               "backlink",
-              "credit-balance"
+              "credit-balance",
+              "promotion-code"
             ]
           }
         },

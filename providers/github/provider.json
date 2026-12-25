@@ -132,6 +132,51 @@
       "from": "2026-01-01"
     },
     {
+      "id": "macos-26",
+      "label": "macos-26",
+      "os": "macos",
+      "arch": "arm64",
+      "image": "macos-26",
+      "cpu": 3,
+      "ram_gb": 7,
+      "units_per_minute": 10.3333,
+      "capabilities": {
+        "xcode": [
+          "26.6",
+          "26.5",
+          "26.4.1",
+          "26.3",
+          "26.2",
+          "26.1.1",
+          "26.0.1"
+        ]
+      },
+      "source": "sizes",
+      "notes": "Its Xcodes as github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md has them on 2026-12-24, the one its jobs start with first.",
+      "from": "2026-01-01"
+    },
+    {
+      "id": "xcode-27",
+      "label": "xcode-27",
+      "os": "macos",
+      "arch": "arm64",
+      "image": "xcode-27",
+      "cpu": 3,
+      "ram_gb": 7,
+      "units_per_minute": 10.3333,
+      "capabilities": {
+        "xcode": [
+          "27.1",
+          "27.3",
+          "27.2",
+          "27.0"
+        ]
+      },
+      "source": "sizes",
+      "notes": "Its Xcodes as github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md has them on 2026-12-24, the one its jobs start with first.",
+      "from": "2026-10-15"
+    },
+    {
       "id": "larger-linux-x64",
       "os": "linux",
       "arch": "x64",
@@ -558,6 +603,26 @@
     },
     {
       "where": {
+        "offering": "macos-26"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.062",
+      "from": "2026-01-01",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
+        "offering": "xcode-27"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.062",
+      "from": "2026-10-15",
+      "source": "prices-and-billing"
+    },
+    {
+      "where": {
         "os": "windows",
         "arch": "x64",
         "cpu": 96
@@ -758,6 +823,28 @@
     },
     {
       "where": {
+        "offering": "macos-26",
+        "repos": "public"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0",
+      "from": "2026-01-01",
+      "source": "sizes"
+    },
+    {
+      "where": {
+        "offering": "xcode-27",
+        "repos": "public"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0",
+      "from": "2026-10-15",
+      "source": "sizes"
+    },
+    {
+      "where": {
         "offering": "ubuntu-slim",
         "repos": "public"
       },
@@ -854,6 +941,8 @@
         "ubuntu-26.04-arm",
         "windows-2025",
         "macos-15",
+        "macos-26",
+        "xcode-27",
         "ubuntu-slim",
         "windows-arm64"
       ],

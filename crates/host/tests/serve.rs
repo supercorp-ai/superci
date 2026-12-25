@@ -826,9 +826,10 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
         std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
         let exe = folder.join("superci-host");
         std::fs::copy(env!("CARGO_BIN_EXE_superci-host"), &exe).unwrap();
+        // (On a Mac without macOS jobs: their image, Apple's own download, would be made before it looks for an update.)
         // (Started again while Linux says the copy is busy: another test's process, forked meanwhile, held it open for
         // writing till its own exec.)
-        let o = (0..100).find_map(|_| match Command::new(&exe).args(["serve", &format!("--folder={}", folder.display())]).env("SUPERCI_HOST_EVERY_MS", "20").env("SUPERCI_HOST_KIT", "/nowhere").env("SUPERCI_HOST_RELEASES", releases).env("SUPERCI_HOST_SIGNED_BY", signer()).envs(envs.iter().copied()).output() {
+        let o = (0..100).find_map(|_| match Command::new(&exe).args(["serve", &format!("--folder={}", folder.display())]).args(cfg!(target_os = "macos").then_some("--macos-jobs=0")).env("SUPERCI_HOST_EVERY_MS", "20").env("SUPERCI_HOST_KIT", "/nowhere").env("SUPERCI_HOST_RELEASES", releases).env("SUPERCI_HOST_SIGNED_BY", signer()).envs(envs.iter().copied()).output() {
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => { std::thread::sleep(std::time::Duration::from_millis(20)); None }
             o => Some(o.unwrap()),
         }).expect("the copy stayed busy");

@@ -476,6 +476,18 @@ fn ask(g: &GitHub, method: &str, url: &str, body: &[u8]) -> (u16, String) {
     (res.status, String::from_utf8_lossy(&res.body).into_owned())
 }
 
+/// An event asked for again is sent once, as it was first sent and signed anew; with its first id, where that is asked.
+#[test]
+fn github_sends_again_each_event_it_is_asked_for_once() {
+    let g = GitHub::default();
+    let first = serde_json::json!({ "action": "queued", "workflow_job": { "id": 7 } });
+    for (payload, status) in [(&first, 503), (&serde_json::json!({ "action": "completed" }), 503)] { g.delivered(payload.to_string().as_bytes(), status, "", "https://plane.example.com/webhook", 1_790_000_000_000) }
+    assert_eq!(g.to_send_again(), []);
+    let again = || ask(&g, "POST", "https://api.github.com/app/hook/deliveries/40000000001/attempts", b"").0;
+    assert_eq!((again(), g.to_send_again(), g.to_send_again()), (202, vec![g.signed(&first)], vec![]));
+    assert_eq!((again(), g.due_again()), (202, vec![("0b989ba4-242f-11e5-81e1-0009502f9001".to_string(), g.signed(&first))]));
+}
+
 #[test]
 fn github_answers_only_for_what_it_has() {
     let g = GitHub::default();
@@ -702,4 +714,22 @@ fn a_run_that_skips_nothing_has_chrome_and_the_cloudflare_control_plane() {
     assert!(Browser::open(800, 600).is_some(), "Chrome");
     let plane = serve_cloudflare().expect("the Cloudflare control plane");
     assert!(plane.url.starts_with("http://"), "{}", plane.url);
+}
+
+/// A route job's runner, each with an id of its own, and the job it is handed: the route job's own run, whatever else is
+/// queued, in the repository it is in.
+#[test]
+fn a_route_jobs_runner_is_handed_the_route_job_and_no_other() {
+    let gh = GitHub::default();
+    let (route, _) = gh.queue("route", "superci/route", 0);
+    gh.queue("build", "superci", 0);
+    let post = |url: &str, body: Value| {
+        let r = futures::executor::block_on(gh.send(Request::new("POST", url).with_body(body.to_string().into_bytes()))).unwrap();
+        serde_json::from_slice::<Value>(&r.body).unwrap()
+    };
+    let runner = || post(&format!("https://api.github.com/orgs/{OWNER}/actions/runners/generate-jitconfig"), json!({ "labels": ["superci/route"] }))["runner"]["id"].as_u64().unwrap();
+    assert_eq!((runner(), runner()), (23, 24));
+    let given = post("https://run-actions-3-azure-eastus.actions.githubusercontent.com/156/acquirejob", json!({}));
+    let said = |k: &str| given["contextData"]["github"]["d"].as_array().unwrap().iter().filter(|e| e["k"] == k).map(|e| e["v"].clone()).collect::<Vec<_>>();
+    assert_eq!((said("repository"), said("run_id")), (vec![json!(REPO)], vec![json!(gh.job(route)["run_id"].to_string())]));
 }

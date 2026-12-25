@@ -56,6 +56,7 @@ impl Store for Bridge {
     async fn put_until(&self, key: &str, value: String, until_ms: u64) -> io::Result<()> {
         self.ask(json!({ "op": "put", "key": key, "value": value, "until": until_ms })).map(|_| ())
     }
+    async fn put_many(&self, records: Vec<(String, String, Option<u64>)>) -> io::Result<()> { self.ask(json!({ "op": "put_many", "records": records })).map(|_| ()) }
     async fn put_if_absent(&self, key: &str, value: String) -> io::Result<bool> {
         Ok(self.ask(json!({ "op": "put_if_absent", "key": key, "value": value }))?["created"] == true)
     }
@@ -110,8 +111,12 @@ impl Sandboxes<'_> {
         // (As every machine is told it: the runner's configuration, and why it fails or the hook that checks its job.)
         let told = work.json();
         let mut q = json!({ "op": "sandbox_start", "name": name, "jit": told["jit"], "fail": told["fail"], "check": told["check"], "max_minutes": max_minutes, "cpu": size.cpu, "cores": superci_core::plane::modal_cores(if notice.is_some() { "functions" } else { "sandbox" }, size.cpu, now_ms()), "ram_gb": size.ram_gb, "disk_gb": size.disk_gb, "gpu": size.gpu.map(str::to_uppercase), "image": image, "image_secret": secret });
+        if let Work::Image { order, start, from } = work { (q["order"], q["start"], q["from"]) = (order.as_str().into(), start.as_str().into(), json!(from)) }
         if let Some(n) = notice { q["function"] = true.into(); q["notice"] = n.into() }
+        // (This program answers one request at a time: an image being fetched is asked for again, not waited for.)
+        q["waits"] = 3.into();
         let a = self.0.ask(q)?;
+        if a["fetching"] == true { return Err(format!("{}Modal", superci_core::plane::FETCHING)) }
         a["id"].as_str().map(str::to_string).ok_or_else(|| "no sandbox id".to_string())
     }
 }
@@ -124,6 +129,8 @@ impl Containers for Sandboxes<'_> {
         self.sandbox(name, work, max_minutes, size, image.map(|i| i.0), image.and_then(|i| i.1), Some(notice))
     }
     async fn stop(&self, id: &str) -> io::Result<()> { self.0.ask(json!({ "op": "sandbox_stop", "id": id })).map(|_| ()) }
+    async fn snapshot(&self, id: &str) -> io::Result<Option<(String, u64)>> { Ok(self.0.ask(json!({ "op": "sandbox_snapshot", "id": id }))?["id"].as_str().map(|s| (s.to_string(), 0))) }
+    async fn program(&self) -> Option<Vec<u8>> { STANDARD.decode(self.0.ask(json!({ "op": "job_program" })).ok()?["program"].as_str()?).ok() }
 }
 
 /// The client: one that follows redirects, and one that gives them back as they are (asked of a request for where
@@ -132,15 +139,24 @@ struct Blocking(ureq::Agent, ureq::Agent);
 
 #[async_trait(?Send)]
 impl Http for Blocking {
+    /// On a thread of its own, so that requests asked for side by side are made so.
     async fn send(&self, r: Request) -> io::Result<Response> {
-        // (In a test, the clouds' stand-in: see `io::stand_in`.)
-        let url = io::stand_in(&r.url);
-        let builder = r.headers.iter().fold(ureq::http::Request::builder().method(r.method.as_str()).uri(url.as_str()), |b, (k, v)| b.header(k.as_str(), v.as_str()));
-        let request = builder.body(r.body.clone()).map_err(|e| e.to_string())?;
-        let mut response = if r.no_follow { &self.1 } else { &self.0 }.run(request).map_err(|e| format!("{} {}: {e}", r.method, r.url))?;
-        let headers = response.headers().iter().filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string()))).collect();
-        Ok(Response { status: response.status().as_u16(), headers, body: response.body_mut().read_to_vec().map_err(|e| e.to_string())? })
+        let agent = if r.no_follow { &self.1 } else { &self.0 }.clone();
+        let (done, answer) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || done.send(sent(&agent, &r)));
+        answer.await.expect("a request's thread answers")
     }
+}
+
+/// A request's answer.
+fn sent(agent: &ureq::Agent, r: &Request) -> io::Result<Response> {
+    // (In a test, the clouds' stand-in: see `io::stand_in`.)
+    let url = io::stand_in(&r.url);
+    let builder = r.headers.iter().fold(ureq::http::Request::builder().method(r.method.as_str()).uri(url.as_str()), |b, (k, v)| b.header(k.as_str(), v.as_str()));
+    let request = builder.body(r.body.clone()).map_err(|e| e.to_string())?;
+    let mut response = agent.run(request).map_err(|e| format!("{} {}: {e}", r.method, r.url))?;
+    let headers = response.headers().iter().filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string()))).collect();
+    Ok(Response { status: response.status().as_u16(), headers, body: response.body_mut().read_to_vec().map_err(|e| e.to_string())? })
 }
 
 struct SystemClock;
@@ -160,7 +176,7 @@ fn config(secrets: &Value) -> Config {
 
 fn main() {
     let bridge = Bridge::new();
-    let agent = |redirects: u32| ureq::Agent::config_builder().http_status_as_error(false).max_redirects(redirects).timeout_global(Some(Duration::from_secs(25))).build().into();
+    let agent = |redirects: u32| ureq::Agent::config_builder().http_status_as_error(false).max_redirects(redirects).timeout_global(Some(Duration::from_secs(25))).max_idle_connections(64).max_idle_connections_per_host(16).build().into();
     let http = Blocking(agent(10), agent(0));
     let cache = Cache::default();
     while let Some(msg) = bridge.read() {

@@ -265,6 +265,54 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A time the runner writes, as the milliseconds it is: across a day, a month and a leap year.
+    #[test]
+    fn a_time_the_runner_writes_is_that_moment() {
+        assert_eq!([ms("2026-12-22T16:12:05.7963687Z"), ms("2026-12-22T16:12:05Z"), ms("2028-02-29T23:59:58.9Z")], [Some(1_797_955_925_796), Some(1_797_955_925_000), Some(1_835_481_598_900)]);
+    }
+
+    /// Two steps side by side: the one whose end is told first is the one begun when that says, not the last begun. A
+    /// line of the very moment the last step ended is that step's; `Complete job` begins after it.
+    #[test]
+    fn a_steps_end_is_its_own_and_the_last_lines_go_to_the_step_they_were_in() {
+        let worker = "[2026-12-22 16:20:10Z INFO] Processing step: DisplayName='a'\n[2026-12-22 16:20:12Z INFO] Processing step: DisplayName='b'\n\
+            [2026-12-22 16:20:13Z INFO] Publish step telemetry for current step {\n\"startTime\": \"2026-12-22T16:20:10Z\", \"finishTime\": \"2026-12-22T16:20:13Z\", \"result\": \"failed\"\n}.\n\
+            [2026-12-22 16:20:14Z INFO] Publish step telemetry for current step {\n\"startTime\": \"2026-12-22T16:20:12Z\", \"finishTime\": \"2026-12-22T16:20:14Z\"\n}.\n";
+        assert_eq!(told(worker).into_iter().map(|t| (t.name, t.state, t.finish.map(|f| f - t.start))).collect::<Vec<_>>(), [("a".to_string(), Some("failure"), Some(3000)), ("b".to_string(), Some("success"), Some(2000))]);
+        let log = "2026-12-22T16:20:12.0000000Z b's\n2026-12-22T16:20:14.0000000Z b's last\n2026-12-22T16:20:14.5000000Z after\n";
+        let after = log.find("2026-12-22T16:20:14.5").unwrap();
+        let all = steps(worker, log.as_bytes());
+        let of = |i: usize| (all[i]["name"].as_str().unwrap(), &log[all[i]["from"].as_u64().unwrap() as usize..all[i]["to"].as_u64().unwrap() as usize], all[i]["ms"].as_u64());
+        assert_eq!((all.len(), of(2), of(3)), (4, ("b", &log[..after], Some(2000)), ("Complete job", &log[after..], Some(500))));
+    }
+
+    /// The pages' room together: a page is counted once, with what it has already.
+    #[test]
+    fn a_page_counts_once_in_the_room_all_have_and_its_own_length_counts() {
+        let dir = temp("room");
+        take(&dir, "1.log", 0, b"x").unwrap();
+        let page = |len: u64| std::fs::OpenOptions::new().write(true).open(dir.join("1.log")).unwrap().set_len(len).unwrap();
+        let len = || std::fs::metadata(dir.join("1.log")).unwrap().len();
+        page(MOST / 2 + 10);
+        take(&dir, "1.log", MOST / 2 + 10, b"more").unwrap();
+        assert_eq!(len(), MOST / 2 + 14);
+        page(MOST - 2);
+        take(&dir, "1.log", MOST - 2, b"more").unwrap();
+        assert_eq!(len(), MOST - 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_short_log_is_told_again_each_time_the_runners_own_grows() {
+        let dir = temp("again");
+        let line = |name: &str| format!("[2026-12-22 16:20:10Z INFO] Processing step: DisplayName='{name}'\n");
+        take(&dir, "1.log", 0, b"2026-12-22T16:20:10.1000000Z a line\n").unwrap();
+        take(&dir, "worker.log", 0, line("a").as_bytes()).unwrap();
+        take(&dir, "worker.log", line("a").len() as u64, line("b").as_bytes()).unwrap();
+        assert_eq!(json_of(&dir)["steps"].as_array().unwrap().last().unwrap()["name"], "b");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn the_oldest_jobs_lines_go_first_past_the_most_kept() {
         let logs = temp("kept");
@@ -282,7 +330,7 @@ mod tests {
         assert!(file.is_file() && job.join("steps.json").exists());
         std::fs::remove_dir_all(job).unwrap();
         // (A job that kept no steps: none made for it.)
-        keep(&logs.join("none"), &logs, "none", 25);
+        keep(&logs.join("none"), &logs, "none", 20);
         assert!(!logs.join("none.steps").exists() && !logs.join("old.steps").exists() && logs.join("mid.steps").exists() && logs.join("new.steps").exists());
         std::fs::remove_dir_all(logs).unwrap();
     }

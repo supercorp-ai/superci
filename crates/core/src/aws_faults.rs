@@ -233,6 +233,31 @@ fn the_cache_bucket_made_filled_and_deleted_holds_with_each_call_failing() {
     futures::executor::block_on(delete_bucket(&Aws { answer: gone, fail: None, n: Cell::new(0), calls: RefCell::default() }, "us-east-1", &creds(), "p1", &|| 0)).unwrap();
 }
 
+/// The rules a bucket is given, as S3 reads them: each with where it holds and what it does.
+#[test]
+fn a_buckets_rules_take_what_is_old_and_never_the_programs_machines_fetch() {
+    let given = std::rc::Rc::new(RefCell::new(String::new()));
+    let kept = given.clone();
+    let answer: Answer = Box::new(move |w, r| { if w.ends_with("?lifecycle") { *kept.borrow_mut() = String::from_utf8(r.body.clone()).unwrap() } (200, String::new()) });
+    // (A bucket that is there already, as an older version made it: given these in place of its own.)
+    futures::executor::block_on(make_bucket(&Aws { answer, fail: None, n: Cell::new(0), calls: RefCell::default() }, "us-east-1", &creds(), "p1", 0)).unwrap();
+    let given = given.borrow();
+    let between = |s: &str, tag: &str| s.split(&format!("<{tag}>")).nth(1).and_then(|s| s.split(&format!("</{tag}>")).next()).map(str::to_string);
+    let rules: Vec<(String, Option<u32>)> = given.split("<Rule>").skip(1).map(|r| (between(r, "Prefix").unwrap(), between(r, "Expiration").map(|e| between(&e, "Days").unwrap().parse().unwrap()))).collect();
+    // (As S3 has it: of the rules that hold for an object, the one that removes it soonest.)
+    let gone_after = |key: &str| rules.iter().filter(|(p, _)| key.starts_with(p.as_str())).filter_map(|(_, days)| *days).min();
+    for arch in ["x86_64", "aarch64", "x86_64-windows"] {
+        assert_eq!(gone_after(&crate::cache::program_key(arch)), None, "{given}");
+        assert_eq!(gone_after(&crate::cache::layers_key(arch)), None, "{given}");
+    }
+    let (erofs, blob, done) = crate::layers::files(&format!("sha256:{}", "a".repeat(64)));
+    for key in ["c/gh1/abc/0", &erofs, &blob, &done, "runs/abc/log-0001-0000", "live/1/log-0000000000000", "bases/abcdefgh.tar.gz"] {
+        assert_eq!(gone_after(key), Some(crate::cache::BUCKET_DAYS), "{key}: {given}");
+    }
+    assert_eq!(gone_after(&format!("{}abc", crate::layers::STAGING)), Some(1));
+    assert_eq!(given.matches("<AbortIncompleteMultipartUpload>").count(), 1, "what was begun and never finished, the whole bucket's: {given}");
+}
+
 /// Prices as EC2 and the Price List answer them.
 fn prices() -> Answer {
     Box::new(|w, r| {
@@ -265,7 +290,7 @@ fn prices_images_and_quotas_read_hold_with_each_call_failing() {
     assert_eq!(swept(prices, |aws| futures::executor::block_on(cpu_quota(aws, "us-east-1", &creds(), SPOT_CPU_QUOTA, 0))), 5);
     let types = vec!["m7a.large".to_string(), "c7a.large".to_string()];
     assert_eq!(swept(prices, |aws| futures::executor::block_on(offered_types(aws, "us-east-1", &creds(), &types, 0))), ["m7a.large"]);
-    assert_eq!(swept(prices, |aws| futures::executor::block_on(image_for(aws, "us-east-1", &creds(), "1", "n-*", None, 0))), ("ami-2".to_string(), 0, None));
+    assert_eq!(swept(prices, |aws| futures::executor::block_on(image_for(aws, "us-east-1", &creds(), "1", "n-*", None, 0))), ("ami-2".to_string(), 0, None, String::new()));
     // A copy of an image: asked for where none of its name is, found where one is, and removed.
     use crate::images::{copies, remove, want, Wanted};
     assert_eq!(swept(prices, |aws| futures::executor::block_on(want(aws, "eu-north-1", &creds(), ("us-east-1", "ami-1"), "m", 0))), Wanted::Asked(Some("ami-copy".into())));

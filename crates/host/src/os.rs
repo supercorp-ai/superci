@@ -21,6 +21,68 @@ pub fn executable(p: &Path) -> std::io::Result<()> {
     { let _ = p; Ok(()) }
 }
 
+/// The columns and rows of this process's terminal, where it has one.
+pub fn screen() -> Option<(u16, u16)> {
+    #[cfg(unix)]
+    {
+        let mut s: libc::winsize = unsafe { std::mem::zeroed() };
+        // SAFETY: a size of this function's own.
+        (unsafe { libc::ioctl(1, libc::TIOCGWINSZ as _, &mut s) } == 0).then_some((s.ws_col, s.ws_row)).filter(|s| s.0 > 0)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::{GetConsoleScreenBufferInfo, GetStdHandle, CONSOLE_SCREEN_BUFFER_INFO, STD_OUTPUT_HANDLE};
+        let mut s: CONSOLE_SCREEN_BUFFER_INFO = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        (unsafe { GetConsoleScreenBufferInfo(GetStdHandle(STD_OUTPUT_HANDLE), &mut s) } != 0).then(|| ((s.srWindow.Right - s.srWindow.Left + 1) as u16, (s.srWindow.Bottom - s.srWindow.Top + 1) as u16))
+    }
+}
+
+/// This process's terminal as it was, put back when this goes.
+pub struct Raw {
+    #[cfg(unix)]
+    was: Option<libc::termios>,
+    #[cfg(windows)]
+    was: [Option<u32>; 2],
+}
+
+/// Has each key come here as it is pressed, and nothing of it shown by the terminal itself.
+pub fn raw() -> Raw {
+    #[cfg(unix)]
+    {
+        let mut t: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: settings of this function's own, read from and given to its own terminal.
+        if unsafe { libc::tcgetattr(0, &mut t) } != 0 { return Raw { was: None } }
+        let was = t;
+        unsafe { libc::cfmakeraw(&mut t); libc::tcsetattr(0, libc::TCSANOW, &t); }
+        Raw { was: Some(was) }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Console::*;
+        let set = |which, to: &dyn Fn(u32) -> u32| {
+            let (h, mut was) = (unsafe { GetStdHandle(which) }, 0);
+            // SAFETY: this process's own console.
+            (unsafe { GetConsoleMode(h, &mut was) } != 0).then(|| { unsafe { SetConsoleMode(h, to(was)); } was })
+        };
+        Raw { was: [
+            set(STD_INPUT_HANDLE, &|m| (m & !(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT)) | ENABLE_VIRTUAL_TERMINAL_INPUT),
+            set(STD_OUTPUT_HANDLE, &|m| m | ENABLE_VIRTUAL_TERMINAL_PROCESSING | ENABLE_PROCESSED_OUTPUT),
+        ] }
+    }
+}
+
+impl Drop for Raw {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(t) = &self.was { unsafe { libc::tcsetattr(0, libc::TCSANOW, t); } }
+        #[cfg(windows)]
+        for (which, was) in [windows_sys::Win32::System::Console::STD_INPUT_HANDLE, windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE].into_iter().zip(self.was) {
+            if let Some(m) = was { unsafe { windows_sys::Win32::System::Console::SetConsoleMode(windows_sys::Win32::System::Console::GetStdHandle(which), m); } }
+        }
+    }
+}
+
 /// Started apart from this process, so it outlives it (an update, a restart) and is ended whole: in a process group of
 /// its own; on Windows, out of any job object this one is in (the Task Scheduler's), where that is allowed, with no
 /// window of its own.
@@ -111,6 +173,34 @@ pub fn on_disk(path: &Path, meta: &std::fs::Metadata) -> u64 {
     }
 }
 
+/// Where a file's bytes are on its disk, each part with its length: a Mac's copies share what both hold, so what they
+/// take together is what these cover together. None where its disk does not say.
+#[cfg(target_os = "macos")]
+pub fn parts(path: &Path) -> Option<Vec<(u64, u64)>> {
+    use std::os::fd::AsRawFd;
+    /// `struct log2phys` (sys/fcntl.h), packed as there.
+    #[repr(C, packed(4))]
+    struct Place { flags: u32, long: i64, at: i64 }
+    let f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len() as i64;
+    let (mut all, mut at) = (vec![], 0i64);
+    while at < len {
+        // SAFETY: an open file's descriptor, and room for what is answered.
+        let (from, to) = unsafe { let from = libc::lseek(f.as_raw_fd(), at, libc::SEEK_DATA); (from, if from < 0 { -1 } else { libc::lseek(f.as_raw_fd(), from, libc::SEEK_HOLE) }) };
+        // (Nothing written from here on.)
+        if from < 0 { break }
+        let to = if to < 0 { len } else { to };
+        at = from;
+        while at < to {
+            let mut p = Place { flags: 0, long: to - at, at };
+            if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_LOG2PHYS_EXT, &raw mut p) } < 0 || p.long <= 0 { return None }
+            all.push((p.at as u64, p.long as u64));
+            at += p.long;
+        }
+    }
+    Some(all)
+}
+
 /// A new file this long, sparse (what is not written takes no room: so on Linux and a Mac already; on Windows, marked so
 /// before its length is set).
 pub fn sparse(path: &Path, len: u64) -> std::io::Result<std::fs::File> {
@@ -125,6 +215,73 @@ pub fn sparse(path: &Path, len: u64) -> std::io::Result<std::fs::File> {
     }
     f.set_len(len).step()?;
     Ok(f)
+}
+
+/// A copy of a sparse file, as sparse as it is, taken at once where the disk can share what both hold (APFS, Btrfs,
+/// XFS); else its written parts are copied. Never half there: put in place whole.
+pub fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    let part = to.with_extension("copy");
+    let _ = std::fs::remove_file(&part);
+    #[cfg(target_os = "macos")]
+    {
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap_or_default();
+        // SAFETY: two NUL-ended paths.
+        if unsafe { libc::clonefile(c(from).as_ptr(), c(&part).as_ptr(), 0) } == 0 { return std::fs::rename(&part, to) }
+    }
+    let source = std::fs::File::open(from).step()?;
+    let len = source.metadata().step()?.len();
+    let target = sparse(&part, len).step()?;
+    // (On Linux by the system itself, which shares them where the disk can.)
+    let copied = written(&source, len).and_then(|parts| parts.into_iter().try_for_each(|(at, n)| copy_part(&source, &target, at, n)));
+    drop(target);
+    copied.and_then(|()| std::fs::rename(&part, to)).inspect_err(|_| { let _ = std::fs::remove_file(&part); })
+}
+
+/// The parts of a sparse file that were written: where each begins, and how long it is.
+fn written(f: &std::fs::File, len: u64) -> std::io::Result<Vec<(u64, u64)>> {
+    let mut parts = vec![];
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        // SAFETY: lseek(2) on an open file.
+        let seek = |at: u64, how| match unsafe { libc::lseek(f.as_raw_fd(), at as libc::off_t, how) } { -1 => Err(std::io::Error::last_os_error()), n => Ok(n as u64) };
+        let mut at = 0;
+        while at < len {
+            // (No more of it: "no such device or address".)
+            let begins = match seek(at, libc::SEEK_DATA).step() { Ok(b) => b, Err(e) if e.raw_os_error() == Some(libc::ENXIO) => break, Err(e) => return Err(e) };
+            let ends = seek(begins, libc::SEEK_HOLE).step()?;
+            parts.push((begins, ends - begins));
+            at = ends;
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::Ioctl::{FILE_ALLOCATED_RANGE_BUFFER as Range, FSCTL_QUERY_ALLOCATED_RANGES};
+        let mut at = 0;
+        while at < len {
+            let asked = Range { FileOffset: at as i64, Length: (len - at) as i64 };
+            let mut got = [Range { FileOffset: 0, Length: 0 }; 256];
+            let (mut n, size) = (0u32, std::mem::size_of::<Range>() as u32);
+            // SAFETY: a range asked, and room for 256 to be filled.
+            let ok = unsafe { windows_sys::Win32::System::IO::DeviceIoControl(f.as_raw_handle(), FSCTL_QUERY_ALLOCATED_RANGES, (&raw const asked).cast(), size, got.as_mut_ptr().cast(), size * 256, &mut n, std::ptr::null_mut()) } != 0;
+            let e = std::io::Error::last_os_error();
+            // (More of them than there was room for (ERROR_MORE_DATA): asked again from the last.)
+            if !ok && e.raw_os_error() != Some(234) { return Err(e) }
+            let got = &got[..(n / size) as usize];
+            parts.extend(got.iter().map(|r| (r.FileOffset as u64, (r.Length as u64).min(len - r.FileOffset as u64))));
+            match got.last() { Some(r) if !ok => at = (r.FileOffset + r.Length) as u64, _ => break }
+        }
+    }
+    Ok(parts)
+}
+
+fn copy_part(from: &std::fs::File, to: &std::fs::File, at: u64, len: u64) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let (mut from, mut to) = (from, to);
+    from.seek(SeekFrom::Start(at)).step()?;
+    to.seek(SeekFrom::Start(at)).step()?;
+    std::io::copy(&mut std::io::BufReader::with_capacity(1 << 20, from.take(len)), &mut to).step().map(|_| ())
 }
 
 /// This program started again in this process's place, with the same arguments (an update): on Linux and a Mac in
@@ -188,4 +345,38 @@ pub fn memory_mb() -> Option<u64> {
 pub fn wide(p: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     p.as_os_str().encode_wide().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Seek, SeekFrom, Write};
+
+    /// A sparse file's copy has what was written, where it was, and takes no more room; one of nothing is one of nothing.
+    #[test]
+    fn a_copy_is_whole_and_as_sparse_as_what_it_is_of() {
+        let dir = std::env::temp_dir().join(format!("superci-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("from.img"), dir.join("to.img"));
+        let mut f = sparse(&from, 64 << 20).unwrap();
+        // (More than one piece of a copy at its start, a little in the middle, and nothing from there on.)
+        let parts: [(u64, Vec<u8>); 2] = [(0, (0..3u32 << 18).flat_map(u32::to_le_bytes).collect()), (40 << 20, vec![7; 4096])];
+        for (at, what) in &parts { f.seek(SeekFrom::Start(*at)).unwrap(); f.write_all(what).unwrap() }
+        drop(f);
+        std::fs::write(dir.join("to.copy"), "left by one cut short").unwrap();
+        copy(&from, &to).unwrap();
+        assert!(std::fs::read(&from).unwrap() == std::fs::read(&to).unwrap());
+        let room = |p: &Path| on_disk(p, &p.metadata().unwrap());
+        assert!(room(&to) <= 8 << 20 && !dir.join("to.copy").exists(), "{} of {}", room(&to), room(&from));
+        // (As where a disk can share nothing: what was written, part by part.)
+        let source = std::fs::File::open(&from).unwrap();
+        let all = written(&source, 64 << 20).unwrap();
+        assert!(all.len() >= 2 && all.iter().map(|p| p.1).sum::<u64>() < 8 << 20, "{all:?}");
+        let piece = sparse(&dir.join("piece.img"), 64 << 20).unwrap();
+        all.iter().for_each(|(at, long)| copy_part(&source, &piece, *at, *long).unwrap());
+        assert!(std::fs::read(&from).unwrap() == std::fs::read(dir.join("piece.img")).unwrap());
+        assert_eq!(written(&source, 0).unwrap(), []);
+        assert!(copy(&dir.join("none"), &to).is_err() && to.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

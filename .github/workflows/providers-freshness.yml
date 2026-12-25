@@ -1,12 +1,12 @@
 name: Providers freshness
 
-# Whether each provider's pages still say what providers/ took from them, every week and when the registry changes
+# Whether each provider's pages still say what providers/ took from them, every day and when the registry changes
 # (scripts/providers-freshness.py): a page gone, a quoted price no longer on it, or a source read over 120 days ago.
 # Providers change their prices without SuperCI changing: a failed run lists the pages to read again. No sign-in: it
 # reads the providers' public pages only.
 on:
   schedule:
-    - cron: "41 6 * * 1"
+    - cron: "41 6 * * *"
   workflow_dispatch:
   pull_request:
     paths:
@@ -30,5 +30,5 @@ jobs:
     runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).fresh }}
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: python3 -I scripts/providers-freshness.py

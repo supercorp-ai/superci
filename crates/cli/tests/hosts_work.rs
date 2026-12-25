@@ -417,6 +417,157 @@ fn a_job_not_taken_in_time_goes_to_the_next_runner_and_one_on_a_computer_lost_ru
     assert_eq!(job(&served, id)["cloud"], "cloudflare");
 }
 
+/// A run from a computer has only its control plane to notice that a job's computer is gone (GitHub notices a runner of
+/// its own): the job is over at once and started again, once, saying why. Its computer lost, or back without the job; one
+/// at its longest time is ended, and not started again.
+#[test]
+fn a_run_from_a_computers_job_whose_computer_is_lost_or_runs_it_no_more_is_started_again_once() {
+    let served = with_order_and(&["computers"], |c| c.routing.max_minutes = Some(20));
+    let (key, _) = joined(&served, "x64");
+    let made = || {
+        let workflow = "jobs:\n  build:\n    runs-on: superci\n    steps:\n      - run: make\n";
+        let (status, said) = ask(&served, "/runs", Some(&served.run_key), json!({ "workflow": workflow, "path": ".github/workflows/ci.yml", "repository": "acme/app", "ref": "refs/heads/main", "sha": "0".repeat(40), "actor": "someone", "event_name": "push" }));
+        assert_eq!(status, 200, "{said}");
+        format!("run:{}", said["run_id"].as_str().unwrap())
+    };
+    let first = |run: &str| served.store.under(run).into_iter().find(|(k, _)| k == run).map(|(_, v)| v["jobs"][0].clone()).unwrap();
+    let id = |j: &Value| j["job_id"].as_str().unwrap_or_default().parse::<u64>().unwrap_or_default();
+    // Its computer takes it and its runner begins it, as a real one does; its machine's name.
+    let begins = |run: &str| {
+        let taken = hello(&served, &key, room(2), &[])["work"][0]["name"].as_str().unwrap().to_string();
+        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+        for line in include_str!("../../core/tests/fixtures/runner/runner-requests.jsonl").lines().take(20) {
+            let r: Value = serde_json::from_str(line).unwrap();
+            let path = r["path"].as_str().unwrap().trim_start_matches("/runner/server");
+            let at = ureq::http::Request::builder().method(r["method"].as_str().unwrap()).uri(format!("{}/runner/{}{path}", served.url, first(run)["token"].as_str().unwrap()));
+            agent.run(at.body(r["request"].as_str().unwrap().to_string()).unwrap()).unwrap();
+        }
+        let j = job(&served, id(&first(run)));
+        assert!(j["state"] == "running" && j["seen_in_progress"] == true && j["runner"] == *taken, "{j}");
+        taken
+    };
+
+    // Not heard from for three minutes in the middle of its job: over, and started again; told to stop it once back.
+    hello(&served, &key, room(2), &[]);
+    let run = made();
+    let (was, name) = (id(&first(&run)), begins(&run));
+    served.later(150_000);
+    served.upkeep();
+    assert_eq!(job(&served, was)["state"], "running");
+    served.later(31_000);
+    served.upkeep();
+    let (j, again) = (job(&served, was), first(&run));
+    assert!(j["state"] == "failed" && j["ended_ms"].is_u64() && j["error"] == "its computer stopped answering; SuperCI starts the job again by itself, where the order says", "{j}");
+    assert!(again["state"] == "started" && id(&again) != was && again["restarted"] == json!({ "job_id": was.to_string(), "why": "its computer stopped answering" }), "{again}");
+    assert_eq!(hello(&served, &key, room(1), &[&name])["stop"], json!([name]));
+    served.upkeep();
+
+    // Back at once, and without it (started again, or its machine died): the same, but for a job started again already.
+    let name = begins(&run);
+    served.later(16_000);
+    hello(&served, &key, room(2), &[&name]);
+    served.upkeep();
+    assert_eq!(first(&run)["state"], "started");
+    hello(&served, &key, room(2), &[]);
+    served.upkeep();
+    assert!(first(&run)["state"] == "done" && first(&run)["result"] == "failure", "{}", first(&run));
+    let run = made();
+    let was = id(&first(&run));
+    begins(&run);
+    served.later(16_000);
+    hello(&served, &key, room(2), &[]);
+    served.upkeep();
+    assert!(id(&first(&run)) != was && first(&run)["restarted"]["why"] == "its computer does not run it any more", "{}", first(&run));
+
+    // Ended by its computer at its longest time: over soon after, saying that, and not started again.
+    hello(&served, &key, room(2), &[]);
+    let run = made();
+    let (was, name) = (id(&first(&run)), begins(&run));
+    for _ in 0..10 { served.later(120_000); hello(&served, &key, room(2), &[&name]); }
+    hello(&served, &key, room(2), &[]);
+    served.upkeep();
+    assert!(job(&served, was)["state"] == "running" && id(&first(&run)) == was, "{}", job(&served, was));
+    served.later(301_000);
+    hello(&served, &key, room(2), &[]);
+    served.upkeep();
+    assert!(job(&served, was)["error"] == "it ran past its longest time (20 minutes), and its machine was ended" && first(&run)["result"] == "failure" && id(&first(&run)) == was, "{} {}", job(&served, was), first(&run));
+}
+
+/// `image=ios` names a folder of the job's repository, which the computer reads and makes itself: the job goes to one
+/// that makes images on what the job runs on, first to one that has this image, and is told as such: the runner's
+/// config beside the script and not in it, and the queue's check asked by the computer before anything runs.
+#[test]
+fn a_job_with_an_image_of_its_repository_goes_to_a_computer_that_makes_images() {
+    let served = with_order(&["computers"]);
+    let (old, _) = joined(&served, "x64");
+    let makes = |on: &[&str]| { let mut r = room(2); r["own_images"] = json!(on); r };
+    let said = |key: &str, room: Value, images: Value| { let (status, v) = ask(&served, "/hosts/hello", Some(key), json!({ "room": room, "running": [], "images": images })); assert_eq!(status, 200, "{v}"); v };
+    // A computer whose superci-host makes none (an earlier version, or no space for one): the job has nowhere to run.
+    hello(&served, &old, room(2), &[]);
+    let none = queued(&served, "superci/image=ios");
+    let j = job(&served, none);
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap().contains("no images made from a repository's folder (image=ios)"), "{j}");
+    // (What this control plane knows no such base by is left out of its room.)
+    let (new, host) = joined(&served, "x64");
+    said(&new, makes(&["ubuntu-26.04", "ubuntu-99.04"]), json!([]));
+    let kept = served.store.under(&format!("host:{host}"))[0].1.clone();
+    assert_eq!(kept["room"]["own_images"], json!(["ubuntu-26.04"]));
+    // On another Ubuntu than the computer's: not there.
+    let other = queued(&served, "superci/image=ios/os=ubuntu-24.04");
+    assert!(job(&served, other)["error"].as_str().unwrap().contains("no images made on ubuntu"), "{}", job(&served, other));
+    // The computer that makes them is given it.
+    let id = queued(&served, "superci/image=ios");
+    let name = job(&served, id)["runner"].as_str().unwrap().to_string();
+    assert_eq!(said(&old, room(2), json!([]))["work"], json!([]));
+    let work = said(&new, makes(&["ubuntu-26.04"]), json!([]))["work"][0].clone();
+    let (told, script) = (&work["work"], work["work"]["script"].as_str().unwrap());
+    let jit = told["jit"].as_str().unwrap();
+    assert!(work["name"] == name.as_str() && told["image"] == "ios" && told["repo"].is_string() && told.get("check").is_none(), "{work}");
+    assert!(script.contains("superci-job") && script.contains("$SUPERCI_JOB") && !script.contains("run.sh --jitconfig") && !script.contains(jit), "{script}");
+
+    // Two that make images, one of which has this one already, of this repository: that one, though the other joined first.
+    let (third, there) = joined(&served, "x64");
+    let ios = json!([{ "name": "ios", "repo": told["repo"], "commit": "0f1e", "id": "aa11", "made_ms": 5, "seconds": 90, "bytes": 1024 }]);
+    said(&third, makes(&["ubuntu-26.04"]), ios.clone());
+    let id = queued(&served, "superci/image=ios");
+    assert!(job(&served, id)["machine_id"].as_str().unwrap().starts_with(&format!("{there}/")), "{}", job(&served, id));
+    let list = common_list(&served).1;
+    assert_eq!(list["hosts"].as_array().unwrap().iter().filter_map(|h| h.get("images")).collect::<Vec<_>>(), [&ios]);
+    // Another repository's image by the same name is not this one: placed as with none.
+    said(&third, makes(&["ubuntu-26.04"]), json!([{ "name": "ios", "repo": "acme/other", "id": "bb22", "making": { "line": 2, "of": 5, "said": "RUN brew install xcodegen" } }]));
+    let kept = served.store.under(&format!("host:{there}"))[0].1.clone();
+    assert_eq!((kept["images"][0]["making"]["line"].as_u64(), kept["images"][0]["repo"].as_str()), (Some(2), Some("acme/other")));
+}
+
+/// A computer that makes images, but none just now (it was just started, or has too little disk for one): the job waits
+/// for it and says why, and is given to it once one can be made.
+#[test]
+fn a_job_with_an_image_waits_for_a_computer_that_can_make_none_just_now() {
+    let makes = |wait: Value| { let mut r = room(2); (r["own_images"], r["images_wait"]) = (json!(["ubuntu-26.04"]), wait); r };
+    let served = with_order(&["computers"]);
+    let (key, _) = joined(&served, "x64");
+    let said = |served: &Served, key: &str, room: Value| { let (status, v) = ask(served, "/hosts/hello", Some(key), json!({ "room": room, "running": [], "making": if room["images_wait"]["ubuntu-26.04"] == 0 { json!({ "image": "Pulling" }) } else { json!({}) } })); assert_eq!(status, 200, "{v}"); v };
+    for (wait, why) in [(json!({ "ubuntu-26.04": 0 }), "the image its jobs start from is being made"), (json!({ "ubuntu-26.04": 12 }), "an image needs 12 GB more, on its disk or in what jobs may use of it")] {
+        said(&served, &key, makes(wait.clone()));
+        let id = queued(&served, "superci/image=ios");
+        let j = job(&served, id);
+        assert!(j["state"] == "waiting" && j["computer_note"].as_str().unwrap().ends_with(why), "{j}");
+        // (A job on the image as it is has nothing to wait for.)
+        let plain = queued(&served, "superci");
+        assert!(job(&served, plain)["runner"].is_string(), "{}", job(&served, plain));
+        assert_eq!(said(&served, &key, makes(wait))["work"].as_array().unwrap().len(), 1);
+        said(&served, &key, makes(json!({})));
+        served.upkeep();
+        let work = said(&served, &key, makes(json!({})))["work"].clone();
+        assert!(work[0]["work"]["image"] == "ios" && work[0]["name"] == job(&served, id)["runner"], "{work}");
+    }
+    // Offered, and then none can be made any more: not taken, till one can be.
+    let id = queued(&served, "superci/image=ios");
+    assert!(job(&served, id)["runner"].is_string());
+    assert_eq!(said(&served, &key, makes(json!({ "ubuntu-26.04": 3 })))["work"], json!([]));
+    assert_eq!(said(&served, &key, makes(json!({})))["work"][0]["work"]["image"], "ios");
+}
+
 #[test]
 fn a_computer_says_its_room_or_is_refused() {
     let served = with_order(&["computers"]);
@@ -470,7 +621,7 @@ fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
     let said = hello(&served, &mac, mac_room(2, 2), &[]);
     let work = &said["work"][0]["work"];
     let script = work["script"].as_str().unwrap();
-    assert!(work["os"] == "macos" && script.contains("cd /Users/runner/actions-runner && sudo -u runner -H env \"PATH=$PATH:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin\" ./run.sh --jitconfig ") && script.contains("shutdown -h now")
+    assert!(work["os"] == "macos" && script.contains("cd /Users/runner/actions-runner && sudo -u runner -H env \"PATH=$PATH:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin\" LANG=en_US.UTF-8 ./run.sh --jitconfig ") && script.contains("shutdown -h now")
         && script.contains("c='http://169.254.169.254:82/cache/") && script.contains("SUPERCI_CACHE_LISTEN=127.0.0.1 $f serve $e"), "{said}");
     // On main, in a repository no job of which needed its runner's word (see `aws::ref_hook`): not asked for it, so the
     // job has no step more than it had.

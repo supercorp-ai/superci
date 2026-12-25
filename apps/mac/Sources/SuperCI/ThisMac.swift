@@ -7,6 +7,8 @@ struct ThisMacPage: View {
     @ObservedObject var model: MenuModel
     @ObservedObject var w: WindowModel
     let act: MenuActions
+    /// Whether the offer of a first Xcode was put away.
+    @AppStorage("xcodeLater") private var xcodeLater = false
 
     private let mac = Resources.machine
 
@@ -16,6 +18,8 @@ struct ThisMacPage: View {
             if model.joined, model.fresh, let s = model.status {
                 if let r = s.room { allocated(r, s.running ?? [], image: s.image).padding(.top, 12) }
                 notes(s)
+                xcodes(s)
+                firstXcode(s)
                 SectionHead(title: (s.running ?? []).isEmpty ? "Last job" : "Active jobs") {
                     Button { w.page = .recent } label: { HStack(spacing: 5) { Text("Recent jobs"); Image(systemName: "arrow.right") } }.buttonStyle(QuietButton())
                 }
@@ -101,6 +105,44 @@ struct ThisMacPage: View {
         }
     }
 
+    /// An Xcode that jobs are held up for, and the way to get it. (One whose jobs went elsewhere is on Images & cache.)
+    @ViewBuilder func xcodes(_ s: Status) -> some View {
+        ForEach((s.xcodes?.missing ?? []).filter(\.pressing), id: \.version) { x in
+            HStack(spacing: 10) {
+                Image(systemName: "hammer.fill").foregroundStyle(Color.warn).font(.system(size: 13))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Xcode \(x.version) is missing").font(.inter(12.5, .semibold))
+                    Text(x.held).font(.inter(12)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 12)
+                Button("Get Xcode \(x.version)") { act.getXcode(x.version) }.buttonStyle(SoftButton())
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.warn.opacity(0.08)))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.warn.opacity(0.25)))
+            .padding(.top, 12)
+        }
+    }
+
+    /// The first Xcode, offered once macOS jobs are on: they run without one, but nothing is built for Apple's systems.
+    @ViewBuilder func firstXcode(_ s: Status) -> some View {
+        if let x = s.xcodes, x.first, w.draft.macosJobs > 0, !xcodeLater {
+            HStack(spacing: 10) {
+                Image(systemName: "hammer").foregroundStyle(.secondary).font(.system(size: 13))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("No Xcode on this Mac").font(.inter(12.5, .semibold))
+                    Text("Jobs that build apps need it. Install the newest from the App Store.").font(.inter(12)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 12)
+                Button("Later") { xcodeLater = true }.buttonStyle(QuietButton())
+                Button("App Store") { NSWorkspace.shared.open(XcodeList.store) }.buttonStyle(SoftButton())
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.primary.opacity(0.1)))
+            .padding(.top, 12)
+        }
+    }
+
     /// The jobs running here, or the last one finished.
     @ViewBuilder func active(_ s: Status) -> some View {
         let running = s.running ?? []
@@ -116,7 +158,7 @@ struct ThisMacPage: View {
                 VStack(spacing: 0) {
                     ForEach(Array(running.enumerated()), id: \.offset) { i, j in
                         if i > 0 { Divider() }
-                        jobRow(icon: AnyView(Spinner()), title: j.title?.isEmpty == false ? j.title! : j.name, sub: j.repo ?? j.runner ?? "",
+                        jobRow(icon: AnyView(Spinner()), title: j.title?.isEmpty == false ? j.title! : j.name, sub: j.making ?? j.repo ?? j.runner ?? "",
                                spec: "\(j.os == "macos" ? "macOS" : "Linux") · \(j.cpu) CPU · \(j.memory_mb / 1024) GB", time: j.started_ms.map { since($0, now: t.date) } ?? "") { if let of = LogOf.running(j) { w.show(of) } else { w.page = .recent } }
                     }
                 }

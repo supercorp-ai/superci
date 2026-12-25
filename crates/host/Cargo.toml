@@ -19,6 +19,8 @@ p256.workspace = true
 base64.workspace = true
 libc = "0.2"
 superci-net = { path = "../net" }
+superci-job = { path = "../job" }
+superci-core = { path = "../core" }
 tar = "0.4"
 flate2 = "1"
 
@@ -37,5 +39,4 @@ objc2-core-graphics = "0.3"
 
 [dev-dependencies]
 superci-testkit = { path = "../testkit" }
-superci-core = { path = "../core" }
 ureq = { version = "3", features = ["json"] }

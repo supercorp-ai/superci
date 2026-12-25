@@ -1,0 +1,36 @@
+[package]
+name = "superci-job"
+description = "A job in an image of its own, on a SuperCI machine: makes the image by its file's lines, then has GitHub's worker do the job in it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "superci-job"
+path = "src/main.rs"
+
+[lib]
+name = "superci_job"
+path = "src/lib.rs"
+
+[dependencies]
+superci-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+sha2.workspace = true
+base64.workspace = true
+ring = "0.17"
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+futures = { version = "0.3", default-features = false, features = ["executor"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation"] }

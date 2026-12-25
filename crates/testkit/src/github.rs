@@ -196,13 +196,16 @@ impl GitHub {
 
     /// The deliveries asked to be sent again since this was last asked, each as GitHub sends it again (its payload,
     /// signed): for a test to deliver, as GitHub does.
-    pub fn to_send_again(&self) -> Vec<(Vec<u8>, String)> {
+    pub fn to_send_again(&self) -> Vec<(Vec<u8>, String)> { self.due_again().into_iter().map(|(_, event)| event).collect() }
+
+    /// The same, each with the id GitHub gave its first sending, which it is sent again under.
+    pub fn due_again(&self) -> Vec<(String, (Vec<u8>, String))> {
         let mut h = self.hub.lock().unwrap();
         let asked: Vec<u64> = h.attempts[h.resent..].to_vec();
         h.resent = h.attempts.len();
-        let payloads: Vec<Value> = asked.iter().filter_map(|id| h.deliveries.iter().find(|d| d["id"] == *id).map(|d| d["request"]["payload"].clone())).collect();
+        let due: Vec<(String, Value)> = asked.iter().filter_map(|id| h.deliveries.iter().find(|d| d["id"] == *id).map(|d| (d["guid"].as_str().unwrap_or_default().to_string(), d["request"]["payload"].clone()))).collect();
         drop(h);
-        payloads.iter().map(|p| self.signed(p)).collect()
+        due.iter().map(|(guid, p)| (guid.clone(), self.signed(p))).collect()
     }
 
     /// The runners registered here (by the control plane), by name.

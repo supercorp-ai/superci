@@ -73,6 +73,14 @@ impl PlanePy {
                 "get" => json!({ "value": self.dict.get(&key) }),
                 "get_many" => json!({ "values": q["keys"].as_array().unwrap().iter().map(|k| self.dict.get(k.as_str().unwrap())).collect::<Vec<_>>() }),
                 "put" => { self.dict.insert(key.clone(), q["value"].as_str().unwrap().into()); self.end(&key, q["until"].as_u64()); json!({}) }
+                "put_many" => {
+                    for r in q["records"].as_array().unwrap() {
+                        let key = r[0].as_str().unwrap();
+                        self.dict.insert(key.into(), r[1].as_str().unwrap().into());
+                        self.end(key, r[2].as_u64());
+                    }
+                    json!({})
+                }
                 "put_if_absent" => {
                     let created = !self.dict.contains_key(&key);
                     if created { self.dict.insert(key.clone(), q["value"].as_str().unwrap().into()); self.end(&key, None) }
@@ -99,6 +107,8 @@ impl PlanePy {
                 "wake" => json!({}),
                 "sandbox_start" => json!({ "id": format!("sb-{}", self.asked.len()) }),
                 "sandbox_stop" => json!({}),
+                "sandbox_snapshot" => json!({ "id": format!("disk-of-{}", q["id"].as_str().unwrap()) }),
+                "job_program" => json!({ "program": STANDARD.encode(b"ELF") }),
                 other => panic!("plane.py has no {other}"),
             };
             self.send(&a);
@@ -191,12 +201,19 @@ fn the_control_plane_answers_plane_py_keeps_its_dict_and_starts_sandboxes_as_mod
     py.deliver(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": gh.start(id).1 }), &gh.start(id).0, &secrets)).unwrap();
     let fin = gh.finish(id, "success", "ok", now_ms());
     py.deliver(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": fin.1 }), &fin.0, &secrets)).unwrap();
-    // One cancelled at GitHub before its runner took it: its sandbox stopped.
+    // One cancelled at GitHub before its runner took it: its sandbox kept a moment for the next job, then stopped.
     let (cancelled, hook) = gh.queue("lint", "acmeci", now_ms());
     py.deliver(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": hook.1 }), &hook.0, &secrets)).unwrap();
     let fin = gh.finish(cancelled, "cancelled", "", now_ms());
     py.deliver(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": fin.1 }), &fin.0, &secrets)).unwrap();
-    assert!(py.ops().iter().any(|o| o == "sandbox_stop"), "{:?}", py.ops());
+    let stops = |py: &PlanePy| py.ops().iter().filter(|o| *o == "sandbox_stop").count();
+    let before = stops(&py);
+    let key = format!("job:{cancelled}");
+    let mut kept: Value = serde_json::from_str(&py.dict[&key]).unwrap();
+    kept["idle_since"] = json!(kept["idle_since"].as_u64().unwrap() - 21_000);
+    py.dict.insert(key, kept.to_string());
+    py.exchange(json!({ "kind": "alarm", "secrets": secrets })).unwrap();
+    assert_eq!(stops(&py), before + 1, "{:?}", py.ops());
     // A list from the Dict with entries that are not a name and a value: left out; one not made.
     py.answers.insert("list".into(), json!({ "items": [[1, "x"], ["k", 2], "neither"] }));
     py.answers.insert("put_if_absent".into(), json!({ "error": "the Dict is busy" }));
@@ -229,6 +246,30 @@ fn the_control_plane_answers_plane_py_keeps_its_dict_and_starts_sandboxes_as_mod
     let last = py.line().unwrap();
     assert_eq!((last["status"].as_u64(), body(&last).as_str()), (Some(500), "plane.py went away"));
     assert_eq!(py.line(), None);
+}
+
+/// AWS connected to a control plane in Modal, as to one elsewhere: by the one-time token among its settings, never by
+/// another; then a job for AWS gets a machine there, not a sandbox.
+#[test]
+fn aws_is_connected_by_the_token_in_its_settings_and_starts_a_jobs_machine() {
+    let aws = aws();
+    let gh = aws.github.lock().unwrap().clone().unwrap();
+    let mut secrets = json!({ "CONTAINERS": "on", "GITHUB_APP": GitHub::app().to_string() });
+    let mut py = PlanePy::start(&aws);
+    let report = |token: &str, secrets: &Value| request("POST", "/aws/callback", json!({ "content-type": "application/json" }),
+        json!({ "token": token, "accountId": "123456789012", "region": "us-east-1", "roleArn": format!("arn:aws:iam::123456789012:role/superci-plane-{PLANE}") }).to_string().as_bytes(), secrets);
+    let none = py.exchange(report("connect-token-0123456789", &secrets)).unwrap();
+    assert_eq!((none["status"].as_u64(), body(&none).as_str()), (Some(409), "no AWS connection in progress"));
+    secrets["AWS_CONNECT"] = json!({ "region": "us-east-1", "token": "connect-token-0123456789" }).to_string().into();
+    assert_eq!(py.exchange(report("another-token-0123456789", &secrets)).unwrap()["status"], 403);
+    let connected = py.exchange(report("connect-token-0123456789", &secrets)).unwrap();
+    let said: Value = serde_json::from_str(&body(&connected)).unwrap();
+    assert_eq!((connected["status"].as_u64(), &said["connected"]), (Some(200), &json!(true)), "{said}");
+    let (_, hook) = gh.queue("build", "acmeci/provider=aws", now_ms());
+    py.deliver(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": hook.1 }), &hook.0, &secrets)).unwrap();
+    assert!(!py.ops().iter().any(|o| o == "sandbox_start"), "{:?}", py.ops());
+    let asked = aws.asked.lock().unwrap().iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    assert!(asked.iter().any(|a| a.contains("CreateFleet") || a.contains("RunInstances")), "{asked:?}");
 }
 
 /// A line that is not a message, or not even text, ends it, as plane.py going away does.
@@ -397,6 +438,23 @@ fn what_plane_py_refuses_is_said_as_the_control_planes_error() {
     assert!(done["type"] == "done" && py.ops().iter().filter(|o| *o == "expire").count() == 1, "{done} {:?}", py.ops());
 }
 
+/// A new job's indexes are written with one question (each write is a call to Modal's API, made side by side by
+/// plane.py): among the live jobs, the recent ones and its run's.
+#[test]
+fn a_new_jobs_indexes_are_one_question() {
+    let aws = aws();
+    let gh = aws.github.lock().unwrap().clone().unwrap();
+    let secrets = json!({ "CONTAINERS": "on", "GITHUB_APP": GitHub::app().to_string() });
+    let mut py = PlanePy::start(&aws);
+    let (_, hook) = gh.queue("build", "acmeci", now_ms());
+    py.exchange(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": hook.1 }), &hook.0, &secrets)).unwrap();
+    let kind = |r: &Value| r[0].as_str().unwrap().split(':').next().unwrap().to_string();
+    let first = py.asked.iter().find(|q| q["op"] == "put_many").unwrap()["records"].as_array().unwrap();
+    assert_eq!(first.iter().map(kind).collect::<Vec<_>>(), ["live", "recent", "runjob"], "{first:?}");
+    assert!(first[0][2].is_null() && first[1][2].as_u64() > Some(now_ms()), "{first:?}");
+    assert!(first.iter().all(|r| py.dict.contains_key(r[0].as_str().unwrap())), "{first:?}");
+}
+
 /// Modal's Functions put in the order, and an image of the control plane's own: a job gets a Function from that image,
 /// told its link; one asking for no preemptible machine, a sandbox from it.
 #[test]
@@ -415,4 +473,57 @@ fn a_function_and_a_sandbox_from_an_image_of_its_own_are_started_by_plane_py() {
     assert!(starts.iter().all(|q| q["image"] == "ghcr.io/acme/ci:1" && q["image_secret"] == "ghcr-read"), "{starts:?}");
     assert!(starts[0]["function"] == true && starts[0]["notice"].as_str().is_some_and(|n| n.contains("/interrupted?runner=")), "{}", starts[0]);
     assert!(starts[1].get("function").is_none(), "{}", starts[1]);
+}
+
+/// A job with an image of its repository's own: its sandbox is asked for with its order (again later, while Modal fetches
+/// what it starts from), has `superci-job` from plane.py, and its disk is kept once the image is made; the next job's
+/// sandbox starts from that disk. A disk Modal does not keep is said.
+#[test]
+fn a_job_with_an_image_of_its_own_starts_from_the_disk_kept_of_the_last() {
+    let aws = aws();
+    let gh = aws.github.lock().unwrap().clone().unwrap();
+    let secrets = json!({ "CONTAINERS": "on", "GITHUB_APP": GitHub::app().to_string() });
+    let mut py = PlanePy::start(&aws);
+    let queue = |py: &mut PlanePy| {
+        let (id, hook) = gh.queue("build", "acmeci/os=ubuntu-slim/image=api", now_ms());
+        py.deliver(request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": hook.1 }), &hook.0, &secrets)).unwrap();
+        let q = py.asked.iter().rfind(|q| q["op"] == "sandbox_start").expect("a sandbox asked for").clone();
+        let order: Value = serde_json::from_str(q["order"].as_str().expect("its order")).unwrap();
+        let link = order["link"].as_str().and_then(|l| l.find("/cache/").map(|at| l[at..].to_string())).expect("its link");
+        (id, q, link)
+    };
+    let asked = |py: &mut PlanePy, method: &str, path: &str, given: &Value| { let a = py.deliver(request(method, path, json!({}), given.to_string().as_bytes(), &secrets)).unwrap(); (a["status"].as_u64(), body(&a)) };
+    // Modal is fetching the small image, for the first time: the job waits, and says so.
+    py.answers.insert("sandbox_start".into(), json!({ "fetching": true }));
+    let (id, ..) = queue(&mut py);
+    assert!(py.dict[&format!("job:{id}")].contains("waiting: Modal is fetching the image this job starts from"), "{}", py.dict[&format!("job:{id}")]);
+
+    let (_, q, link) = queue(&mut py);
+    assert_eq!((q["image"].as_str(), q["from"].is_null()), (Some(superci_core::ours::slim().as_str()), true), "{q}");
+    q["start"].as_str().expect("its start script");
+    // The program: none where plane.py cannot read it, or says none.
+    let program = format!("{link}/image-program");
+    for none in [json!({ "error": "FileNotFoundError: /opt/superci/superci-job" }), json!({})] {
+        py.answers.insert("job_program".into(), none);
+        assert_eq!(asked(&mut py, "GET", &program, &Value::Null).0, Some(404));
+    }
+    assert_eq!(asked(&mut py, "GET", &program, &Value::Null), (Some(200), "ELF".to_string()));
+    // Its disk: not kept, said why; still being kept; kept, and what the next one starts from.
+    let made = |py: &mut PlanePy, link: &str| {
+        let (_, said) = asked(py, "POST", &format!("{link}/image"), &json!({ "fingerprints": ["a".repeat(64)], "name": "api", "repo": "acme/app", "fork": null, "has": 0 }));
+        let said: Value = serde_json::from_str(&said).unwrap();
+        assert_eq!(said["go"], "here", "{said}");
+        json!({ "key": said["key"] })
+    };
+    let snap = |py: &mut PlanePy, link: &str, key: &Value| serde_json::from_str::<Value>(&asked(py, "POST", &format!("{link}/image-snap"), key).1).unwrap();
+    let key = made(&mut py, &link);
+    py.answers.insert("sandbox_snapshot".into(), json!({ "error": "the disk is too large" }));
+    assert_eq!(snap(&mut py, &link, &key), json!({ "ok": false, "why": "the disk is too large" }));
+    let (_, q, link) = queue(&mut py);
+    assert!(q["from"].is_null(), "{q}");
+    let key = made(&mut py, &link);
+    py.answers.insert("sandbox_snapshot".into(), json!({ "id": null }));
+    assert_eq!([snap(&mut py, &link, &key)["done"].as_bool(), snap(&mut py, &link, &key)["done"].as_bool()], [Some(false), Some(true)]);
+    let (_, q, _) = queue(&mut py);
+    assert_eq!(q["from"].as_str().map(|f| &f[..8]), Some("disk-of-"), "{q}");
 }

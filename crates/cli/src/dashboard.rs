@@ -876,10 +876,10 @@ fn job_table(jobs: &[serde_json::Value]) -> String {
         let wait = if started.is_some() || state == "waiting" { span(started.unwrap_or(stop).saturating_sub(at)) } else { "—".into() };
         let run = started.map(|s| span(stop.saturating_sub(s))).unwrap_or_else(|| "—".into());
         let cost = job_cost(j).filter(|c| *c > 0.0).map(|c| cost_text(j, c)).unwrap_or_else(|| if started.is_some() { "$0.00".into() } else { "—".into() });
-        let why = if (kind == "bad" || state == "waiting") && !plain_reason(j).is_empty() { format!(r#"<small class="jt-why {kind}" title="{0}">{0}</small>"#, esc(&plain_reason(j))) }
+        let why = if (kind == "bad" || state == "waiting") && !plain_reason(j).is_empty() { format!(r#"<small class="jt-why {kind}" title="{0}">{0}</small>"#, esc(&runs_view::brief(&plain_reason(j)))) }
             else { off_spot(j).map(|(why, _)| format!(r#"<small class="jt-why open">{}</small>"#, esc(&why)))
                 // (Or that its machine was not the first choice: quietly, it is no fault.)
-                .or_else(|| choice_said(j).map(|said| format!(r#"<small class="jt-why held">{}</small>"#, esc(&said)))).unwrap_or_default() };
+                .or_else(|| choice_said(j).map(|said| format!(r#"<small class="jt-why held">{}</small>"#, esc(&runs_view::brief(&said))))).unwrap_or_default() };
         let find = esc(&format!("{} {} {} {}", j["name"].as_str().unwrap_or_default(), j["workflow"].as_str().unwrap_or_default(), j["repo"].as_str().unwrap_or_default(), j["queue"].as_str().unwrap_or_default()).to_lowercase());
         format!(r#"<a class="jl-row" href="{}" data-find="{find}" title="{word}"><span class="jl-job">{}<span><strong>{}</strong>{why}</span></span><span class="jl-wf"><strong>{}</strong><small>{host}{}</small></span><span class="jl-prov">{provider}</span><span class="jl-q">{}</span><span class="fig">{wait}</span><span class="fig">{run}</span><span class="fig">{cost}</span><span class="fig faint">{}</span><span class="j-open"><span class="open-job">Open job{}</span></span></a>"#,
             esc(&job_page_link(j)), runs_view::state_icon(kind), esc(&name), esc(&workflow), esc(repo), esc(j["queue"].as_str().filter(|q| !q.is_empty()).unwrap_or("—")), ago(at), icon("ArrowRight", false))
@@ -2302,7 +2302,7 @@ impl Dashboard {
     }
 
     /// Every AWS account signed in to, in one order (by account) whichever is in hand.
-    fn aws_accounts(&self) -> Vec<aws::Session> {
+    pub fn aws_accounts(&self) -> Vec<aws::Session> {
         let mut all: Vec<aws::Session> = self.aws.iter().chain(&self.aws_others).cloned().collect();
         all.sort_by(|a, b| a.account_id.cmp(&b.account_id));
         all
@@ -3790,8 +3790,8 @@ impl Dashboard {
                 if let Plane::Aws { account_id, .. } = &to { self.aws_creds_of(account_id)?; }
                 // (Its AWS runners' account's sign-in, when they come along to a Cloudflare control plane: one AWS does
                 // not renew now stops the move here, before anything moves.)
-                let aws_runners = match (plan.contains(&Carry::Comes("aws")), &to, aws_account) {
-                    (true, Plane::Cloudflare { .. }, Some(account)) => { let creds = self.aws_creds_of(&account)?; Some((account, creds)) }
+                let aws_runners = match (plan.contains(&Carry::Comes("aws")), matches!(to, Plane::Aws { .. }), aws_account) {
+                    (true, false, Some(account)) => { let creds = self.aws_creds_of(&account)?; Some((account, creds)) }
                     _ => None,
                 };
                 let writer = Writer { cf: if self.cf.is_some() { Some(self.cf_client()?) } else { None }, aws: self.aws.as_mut().and_then(|s| s.credentials().ok()), modal: self.modal.clone(), modals: self.modal_accounts(), aws_all: self.aws_all(), own: self.own() };
@@ -4901,6 +4901,19 @@ impl Dashboard {
                 let attempt: u64 = field("attempt").parse().unwrap_or(0);
                 Ok(Response::redirect(&format!("/?p=run&repo={repo}&id={id}&attempt={attempt}")))
             }
+            // An image's kept versions forgotten everywhere: the next job that names it makes it again.
+            ("POST", "/images/forget") => {
+                let plane = self.plane()?;
+                cloudflare::plane_post(plane.url(), self.key(), "/images/forget", &serde_json::json!({ "name": field("name"), "repo": field("repo") }))?;
+                Ok(Response::redirect(&if field("then") == "list" { "/?p=images".to_string() } else { format!("/?p=images&image={}&repo={}", url_part(field("name").as_ref()), url_part(field("repo").as_ref())) }))
+            }
+            // The jobs a Mac stopped for want of an Xcode it has now: run again.
+            ("POST", "/xcodes/again") => {
+                let plane = self.plane()?;
+                let got = cloudflare::plane_post(plane.url(), self.key(), "/xcodes/again", &serde_json::json!({ "version": field("version") }))?;
+                if let Some(why) = got["refused"][0]["why"].as_str() { return Err(format!("{} of these jobs could not be run again: {why}", got["refused"].as_array().map_or(1, Vec::len))) }
+                Ok(Response::redirect("/?p=images"))
+            }
             // A repository's cache entries taken out (all of them, or one key's).
             ("POST", "/caches/delete") => {
                 let plane = self.plane()?;
@@ -4936,7 +4949,7 @@ function superciWfIdle(){var b=main.querySelector('[data-wf-idle]');if(!b||b.sup
 function superciLogs(){main.querySelectorAll('[data-view]').forEach(function(el){if(el.superci)return;el.superci={open:{}};var s=el.querySelector('[data-log-search]'),t=el.querySelector('[data-log-times]');s.addEventListener('input',function(){superciLogFind(el)});t.addEventListener('click',function(){el.classList.toggle('times');t.classList.toggle('on')});var tb=el.querySelector('[data-log-tests]');if(tb)tb.addEventListener('click',function(){var on=tb.getAttribute('aria-pressed')!=='true',p=el.querySelector('.log-tests'),st=el.querySelector('[data-log-steps]');tb.setAttribute('aria-pressed',on?'true':'false');tb.lastChild.textContent=on?'Log':'Tests';tb.querySelector('.ic-tests').hidden=on;tb.querySelector('.ic-log').hidden=!on;p.hidden=!on;st.hidden=on;el.classList.toggle('tests-on',on);if(on&&!p.dataset.read){p.dataset.read='1';fetch(superciHere(p.dataset.tests),{credentials:'same-origin'}).then(function(r){if(!r.ok)throw r.status;return r.text()}).then(function(h){p.innerHTML=h}).catch(function(){p.dataset.read='';p.innerHTML='<div class="t-none">Test results unavailable</div>'})}});var eb=el.querySelector('[data-log-err]');if(eb)eb.addEventListener('click',function(){var d=el.querySelector('details.lstep.failure');if(!d)return;if(!d.open){d.prog=true;d.open=true;superciLogLines(el,d)}var x=d.querySelector('.ll.ke')||d;x.scrollIntoView({block:'center',behavior:'smooth'})});el.addEventListener('click',function(e){var b=e.target.closest('.lcopy');if(!b)return;e.preventDefault();e.stopPropagation();var d=b.closest('details'),s=el.superci.v&&el.superci.v.steps[d.step];if(!s)return;var t=s.lines.filter(function(l){return l[1]!='x'}).map(function(l){return l[2].replace(/<[^>]*>/g,'').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&')}).join('\n');navigator.clipboard.writeText(t).then(function(){b.classList.add('done');setTimeout(function(){b.classList.remove('done')},1200)})});superciLog(el)})}
 function superciLog(el){if(!document.body.contains(el))return;var u=new URL(el.dataset.view,location.href);if(qp('w'))u.searchParams.set('w',qp('w'));if(cc())u.searchParams.set('c',cc());fetch(u.pathname+u.search,{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(v){superciLogDraw(el,v);if(v.going)setTimeout(function(){superciLog(el)},2500)}).catch(function(){setTimeout(function(){superciLog(el)},5000)})}
 function superciEstimates(es){var c=document.querySelector('[data-estimates]');if(!c||!es||!es.length)return;var rows=c.querySelector('[data-estimates-rows]'),ran=c.dataset.ranRow||'',cpu=+(c.dataset.ranCpu||0);function tw(ms){var s=Math.round(ms/1000);return s<60?s+'s':Math.floor(s/60)+'m '+('0'+s%60).slice(-2)+'s'}function usd(x){return x==null?'—':x===0?'$0.00':'$'+(x<0.01?x.toFixed(4):x.toFixed(x<1?3:2))}var isRan=function(e){return e.row===ran&&(!cpu||+e.cpu===cpu)};var f=es.filter(function(e){return e.finish_ms!=null}).map(function(e){return e.finish_ms}),k=es.filter(function(e){return e.usd!=null}).map(function(e){return e.usd});var top=Math.max.apply(null,f.concat([1])),fast=f.length>1?Math.min.apply(null,f):null,cheap=k.length>1?Math.min.apply(null,k):null;var list=es.slice().sort(function(a,b){return isRan(b)-isRan(a)});rows.textContent='';list.forEach(function(e,i){var d=document.createElement('div');d.className='dec-row'+(isRan(e)?' ran':'');d.title=e.text;var n=document.createElement('span');n.className='dec-name';n.textContent=e.name;var b=document.createElement('span');b.className='dec-bar';if(e.finish_ms!=null){var bi=document.createElement('i');bi.style.width=Math.max(3,e.finish_ms/top*100)+'%';b.appendChild(bi)}var t=document.createElement('span');t.className='fig';t.textContent=e.finish_ms!=null?tw(e.finish_ms):'—';var u=document.createElement('span');u.className='fig';u.textContent=e.usd!=null?usd(e.usd):e.usd_per_minute!=null?usd(e.usd_per_minute)+'/min':'—';var g=document.createElement('span');g.className='fig';var w=isRan(e)?'Ran here':e.fits===false?'Too small':(fast!=null&&e.finish_ms===fast)?'Fastest':(cheap!=null&&e.usd===cheap)?'Cheapest':'';if(w){var tag=document.createElement('span');tag.className='dec-tag'+(isRan(e)?' on':'');tag.textContent=w;g.appendChild(tag)}[n,b,t,u,g].forEach(function(x){d.appendChild(x)});rows.appendChild(d);if(isRan(e)&&list.length>1){var h=document.createElement('div');h.className='dec-also';h.textContent='Also weighed';rows.appendChild(h)}});c.hidden=false}
-function superciLogDraw(el,v){el.superci.v=v;var box=el.querySelector('[data-log-steps]'),st=el.superci,end=(window.innerHeight+window.scrollY)>=document.body.scrollHeight-80,sub=el.querySelector('[data-log-sub]'),b=[];var ns=v.steps.filter(function(s){return !s.child}).length;if(ns)b.push(ns+(ns==1?' step':' steps'));if(v.mixed)b.push('steps ran side by side: their lines are in the order they came until the run ends');var eb=el.querySelector('[data-log-err]');if(eb){eb.hidden=!v.errors;eb.querySelector('span').textContent=v.errors+(v.errors==1?' error':' errors')}superciEstimates(v.estimates);if(v.truncated)b.push(v.older?'its start is not shown: update the control plane to see it whole':'its start is not shown: Raw log has it whole');sub.textContent=b.join(' · ');sub.className='card-sub';var none=!v.steps.length;if(none){var w=v.error?v.error:(v.going?'No lines yet.':'No log.');box.innerHTML='<p class="note"></p>';box.firstChild.textContent=w;return}var n=box.querySelector(':scope>p.note');if(n)n.remove();var dur=function(ms){var s=Math.round(ms/1000);return s<60?s+'s':Math.floor(s/60)+'m '+(s%60)+'s'};v.steps.forEach(function(s,i){var d=box.children[i];if(!d||d.dataset.name!==s.name){d=document.createElement('details');d.dataset.name=s.name;d.innerHTML='<summary><i class="ls"></i><span class="lsn"></span><span class="lsb"></span><span class="lse"></span><span class="lsm"></span><button type="button" class="lcopy" title="Copy output" aria-label="Copy output"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M216 32H88a8 8 0 0 0-8 8v40H40a8 8 0 0 0-8 8v128a8 8 0 0 0 8 8h128a8 8 0 0 0 8-8v-40h40a8 8 0 0 0 8-8V40a8 8 0 0 0-8-8Zm-56 176H48V96h112Zm48-48h-32V88a8 8 0 0 0-8-8H96V48h112Z"/></svg></button></summary><div class="lines"></div>';d.shown=0;d.num=0;d.addEventListener('toggle',function(){if(d.prog){d.prog=false}else{st.open[d.step]=d.open}if(d.open)superciLogLines(el,d);if(d.classList.contains('lgroup'))superciLogFold(box)});if(box.children[i])box.insertBefore(d,box.children[i]);else box.appendChild(d)}d.step=i;d.className='lstep '+s.state+(s.child?' lchild':'')+(s.group!=null?' lgroup':'')+(d.classList.contains('nohit')?' nohit':'');d.querySelector('.lsn').textContent=s.name;var tg=function(x){return '<span class="tag">'+x+'</span>'},bh=(s.bg?tg('background'):'')+(s.group!=null?tg('parallel')+'<span class="lst">· '+s.group+(s.group==1?' step':' steps')+'</span>':'')+(s.control?tg(s.control=='wait-all'?'wait all':s.control)+(s.targets&&s.targets.length?'<span class="lst lsw"></span>':''):''),lb=d.querySelector('.lsb');if(lb.dataset.h!==bh){lb.innerHTML=bh;lb.dataset.h=bh;var lw=lb.querySelector('.lsw');if(lw)lw.textContent=s.targets.join(', ')}d.querySelector('.lsm').textContent=s.ms!=null?dur(s.ms):'';var ec=0;s.lines.forEach(function(l){if(l[1]=='e')ec++});d.querySelector('.lse').textContent=ec?ec+(ec==1?' error':' errors'):'';if(s.state=='failure'&&st.open[i]===undefined&&!st.auto&&!d.open){st.auto=1;d.prog=true;d.open=true}if(s.lines.length<d.shown){d.querySelector('.lines').innerHTML='';d.shown=0;d.num=0}if(d.open)superciLogLines(el,d);});while(box.children.length>v.steps.length)box.lastChild.remove();superciLogFold(box);if(end&&v.going&&box.querySelector('details.running[open]'))window.scrollTo(0,document.body.scrollHeight);superciLogFind(el)}
+function superciLogDraw(el,v){el.superci.v=v;var box=el.querySelector('[data-log-steps]'),st=el.superci,end=(window.innerHeight+window.scrollY)>=document.body.scrollHeight-80,sub=el.querySelector('[data-log-sub]'),b=[];var ns=v.steps.filter(function(s){return !s.child}).length;if(ns)b.push(ns+(ns==1?' step':' steps'));if(v.mixed)b.push('steps ran side by side: their lines are in the order they came until the run ends');var eb=el.querySelector('[data-log-err]');if(eb){eb.hidden=!v.errors;eb.querySelector('span').textContent=v.errors+(v.errors==1?' error':' errors')}superciEstimates(v.estimates);var hp=el.querySelector('[data-log-hint]');if(hp){hp.hidden=!v.hint;hp.textContent=v.hint||''}if(v.truncated)b.push(v.older?'its start is not shown: update the control plane to see it whole':'its start is not shown: Raw log has it whole');sub.textContent=b.join(' · ');sub.className='card-sub';var none=!v.steps.length;if(none){var w=v.error?v.error:(v.going?'No lines yet.':'No log.');box.innerHTML='<p class="note"></p>';box.firstChild.textContent=w;return}var n=box.querySelector(':scope>p.note');if(n)n.remove();var dur=function(ms){var s=Math.round(ms/1000);return s<60?s+'s':Math.floor(s/60)+'m '+(s%60)+'s'};v.steps.forEach(function(s,i){var d=box.children[i];if(!d||d.dataset.name!==s.name){d=document.createElement('details');d.dataset.name=s.name;d.innerHTML='<summary><i class="ls"></i><span class="lsn"></span><span class="lsb"></span><span class="lse"></span><span class="lsm"></span><button type="button" class="lcopy" title="Copy output" aria-label="Copy output"><svg viewBox="0 0 256 256" aria-hidden="true"><path d="M216 32H88a8 8 0 0 0-8 8v40H40a8 8 0 0 0-8 8v128a8 8 0 0 0 8 8h128a8 8 0 0 0 8-8v-40h40a8 8 0 0 0 8-8V40a8 8 0 0 0-8-8Zm-56 176H48V96h112Zm48-48h-32V88a8 8 0 0 0-8-8H96V48h112Z"/></svg></button></summary><div class="lines"></div>';d.shown=0;d.num=0;d.addEventListener('toggle',function(){if(d.prog){d.prog=false}else{st.open[d.step]=d.open}if(d.open)superciLogLines(el,d);if(d.classList.contains('lgroup'))superciLogFold(box)});if(box.children[i])box.insertBefore(d,box.children[i]);else box.appendChild(d)}d.step=i;d.className='lstep '+s.state+(s.child?' lchild':'')+(s.group!=null?' lgroup':'')+(d.classList.contains('nohit')?' nohit':'');d.querySelector('.lsn').textContent=s.name;var tg=function(x){return '<span class="tag">'+x+'</span>'},bh=(s.bg?tg('background'):'')+(s.group!=null?tg('parallel')+'<span class="lst">· '+s.group+(s.group==1?' step':' steps')+'</span>':'')+(s.control?tg(s.control=='wait-all'?'wait all':s.control)+(s.targets&&s.targets.length?'<span class="lst lsw"></span>':''):''),lb=d.querySelector('.lsb');if(lb.dataset.h!==bh){lb.innerHTML=bh;lb.dataset.h=bh;var lw=lb.querySelector('.lsw');if(lw)lw.textContent=s.targets.join(', ')}d.querySelector('.lsm').textContent=s.ms!=null?dur(s.ms):'';var ec=0;s.lines.forEach(function(l){if(l[1]=='e')ec++});d.querySelector('.lse').textContent=ec?ec+(ec==1?' error':' errors'):'';if(s.state=='failure'&&st.open[i]===undefined&&!st.auto&&!d.open){st.auto=1;d.prog=true;d.open=true}if(s.lines.length<d.shown){d.querySelector('.lines').innerHTML='';d.shown=0;d.num=0}if(d.open)superciLogLines(el,d);});while(box.children.length>v.steps.length)box.lastChild.remove();superciLogFold(box);if(end&&v.going&&box.querySelector('details.running[open]'))window.scrollTo(0,document.body.scrollHeight);superciLogFind(el)}
 function superciLogLine(l,n,hit){return '<div class="ll'+(l[1]?' k'+l[1]:'')+(hit?' hit':'')+'"><span class="ln">'+n+'</span><span class="lt">'+l[0]+'</span><span class="lx">'+l[2]+'</span></div>'}
 function superciLogFold(box){var shut=false;for(var c=box.firstElementChild;c;c=c.nextElementSibling){if(c.classList.contains('lgroup'))shut=!c.open;else if(c.classList.contains('lchild'))c.classList.toggle('lhid',shut);else shut=false}}
 function superciLogLines(el,d,more){var st=el.superci,s=st.v&&st.v.steps[d.step];if(!s||st.q)return;var ls=d.querySelector('.lines'),old=ls.querySelector(':scope>.ll-more');if(old)old.remove();if(more)d.limit=(d.limit||2000)+4000;var lim=s.state=='running'?Infinity:(d.limit||(d.limit=2000)),hs=[],k=d.shown||0;d.num=d.num||0;for(;k<s.lines.length&&d.num<lim;k++){var l=s.lines[k];if(l[1]=='x')continue;d.num++;hs.push(superciLogLine(l,d.num))}d.shown=k;var c=ls.lastElementChild;if(c&&c.classList.contains('lc')&&c.childElementCount<200){var f=200-c.childElementCount;c.insertAdjacentHTML('beforeend',hs.splice(0,f).join(''))}var h='';for(var j=0;j<hs.length;j+=200)h+='<div class="lc">'+hs.slice(j,j+200).join('')+'</div>';if(h)ls.insertAdjacentHTML('beforeend',h);var left=s.lines.length-k;if(left>0){ls.insertAdjacentHTML('beforeend','<button type="button" class="chip ll-more">Show '+Math.min(left,4000).toLocaleString()+' more of '+left.toLocaleString()+' lines</button>');ls.querySelector(':scope>.ll-more').onclick=function(){superciLogLines(el,d,true)}}if(!s.lines.length&&s.state=='running'&&el.dataset.host=='github'&&!ls.firstChild)ls.innerHTML='<p class="note">GitHub gives its lines once the job has ended.</p>'}
@@ -5332,6 +5345,7 @@ mark();load()})();</script>"#;
             "move" => (self.move_page(views), false),
             "changes" => (changes_page(views, &views.get(view::in_use(views)).map(|v| self.aws_lacks(v)).unwrap_or_default()), false),
             "workflows" => (self.workflows_page(current), false),
+            "images" => (match current { Some(v) => images_view::page(v, &cloudflare::plane_get(v.plane.url(), &self.status_key, "/images"), &self.aws_image_regions(v)), None => self.overview_page(current).0 }, false),
             "settings" => (self.settings_page(current), false),
             "repos" => (self.repos_page(current), false),
             "gitlab" => (self.gitlab_page(current), false),
@@ -5361,8 +5375,8 @@ mark();load()})();</script>"#;
         // (Named also as a label: in the narrow rail only the mark shows, its name on hover.)
         let link = |id: &str, label: &str, glyph: &str, after: &str| format!(r#"<a href="/?p={id}" aria-current="{}" aria-label="{label}">{}<span>{label}</span>{after}</a>"#, current == id, icon(glyph, current == id));
         // (Routing next to Overview: where jobs go is what is changed most.)
-        let nav = format!(r#"<nav class="nav">{}{}{}{}</nav><nav class="nav second">{}{}{}</nav>"#, link("overview", "Overview", "SquaresFour", ""), link("routing", "Routing", "SlidersHorizontal", ""), link("runs", "Runs", "PlayCircle", ""),
-            link("usage", "Usage", "ChartBar", ""), link("repos", "Repositories", "BookBookmark", ""), link("workflows", "Workflows", "TreeStructure", ""), link("providers", "Providers", "Cloud", ""));
+        let nav = format!(r#"<nav class="nav">{}{}{}{}</nav><nav class="nav second">{}{}{}{}</nav>"#, link("overview", "Overview", "SquaresFour", ""), link("routing", "Routing", "SlidersHorizontal", ""), link("runs", "Runs", "PlayCircle", ""),
+            link("usage", "Usage", "ChartBar", ""), link("repos", "Repositories", "BookBookmark", ""), link("workflows", "Workflows", "TreeStructure", ""), link("images", "Images", "Package", ""), link("providers", "Providers", "Cloud", ""));
         // At the bottom: an update for the control plane, when it needs one (filled in by the page's live part), the
         // control plane itself, its settings (and signing SuperCI out on this computer), and what is new, with the
         // version of SuperCI on this computer.
@@ -6433,6 +6447,16 @@ jobs:
         format!(r#"{bar}{tabs}<div class="cards set-page">{}{}</div>"#, self.keys_card(keys.as_ref()), secrets_card(secrets.as_ref()))
     }
 
+    /// The regions AWS's machines have the runner image in, of those the account this CI runs in may use, each with
+    /// whether it is the account's own copy: as the last look at the account said. None where it was not looked at.
+    fn aws_image_regions(&self, v: &PlaneView) -> Vec<(String, bool)> {
+        let account = aws_account(v).filter(|_| v.aws).unwrap_or_default();
+        let Some((_, look)) = self.aws_looks.get(&account) else { return vec![] };
+        // (An older copy is known as one: SuperCI looked for the newer build of it.)
+        let copies: Vec<&str> = self.aws_behind.get(&account).into_iter().flatten().map(|b| b.0.as_str()).collect();
+        look.usable_regions().into_iter().map(|r| (r.to_string(), copies.contains(&r))).collect()
+    }
+
     /// The keys this CI takes: each computer's that looks after it (which one, when it was made and last used) and
     /// those that only read or start runs, each with Remove (this computer's own is taken out by signing out). Nothing
     /// from a control plane from before that cannot say.
@@ -6530,7 +6554,7 @@ jobs:
         let link = job_link(&j);
         let at = if link.is_empty() { r#"<small class="faint">Run from a computer: it has no page at GitHub.</small>"#.to_string() }
             else { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">{}{} job</a>"#, esc(&link), crate::logos::bare(if j["provider"] == "gitlab" { "gitlab" } else { "github" }, 15), if j["provider"] == "gitlab" { "GitLab" } else { "GitHub" }) };
-        let why = { let w = plain_reason(&j); if (kind == "bad" || j["state"] == "waiting") && !w.is_empty() { format!(r#"<small class="jt-why {kind}">{}</small>"#, esc(&w)) } else { String::new() } };
+        let why = { let w = plain_reason(&j); if (kind == "bad" || j["state"] == "waiting") && !w.is_empty() { format!(r#"<small class="jt-why {kind}">{}</small>"#, runs_view::linked(&w)) } else { String::new() } };
         // A job refused for being in a public repository not allowed here: allowing it is one press, back to this page.
         let allow = match (j["error"].as_str() == Some(superci_core::plane::PUBLIC_REFUSED), j["repo"].as_str()) {
             (true, Some(repo)) => format!(r#"<form method="post" action="/routing" class="why-do"><input type="hidden" name="action" value="public_add"><input type="hidden" name="repo" value="{r}"><input type="hidden" name="job" value="{id}"><button class="button primary sm">Allow {r}</button><small class="faint">Its next jobs run here. Pull requests from forks never do.</small></form>"#, r = esc(repo), id = j["job_id"].as_u64().unwrap_or_default()),
@@ -6566,7 +6590,7 @@ jobs:
         let over = !["launching", "launched", "running", "waiting", "starting"].contains(&j["state"].as_str().unwrap_or_default());
         let (tests, tests_part) = if over { (format!(r#"<button type="button" class="button secondary sm" data-log-tests aria-pressed="false"><span class="ic-tests">{}</span><span class="ic-log" hidden>{}</span><span>Tests</span></button>"#, superci_core::icons::icon("TestTube", false), superci_core::icons::icon("TerminalWindow", false)),
             format!(r#"<div class="log-tests" data-tests="/job/tests?id={id}&amp;gl={gl}" hidden><span class="t-none">Reading its tests…</span></div>"#)) } else { (String::new(), String::new()) };
-        let log = format!(r#"<section class="card log-card" data-keep="log-{id}-{gl}" data-view="/job/view?id={id}&amp;gl={gl}" data-host="{host}"><div class="card-head"><h2>Job log</h2><span class="card-sub" data-log-sub></span><div class="head-actions log-tools"><button type="button" class="button secondary sm err-btn" data-log-err hidden title="Jump to the first error">{}<span></span></button><label class="lt-find">{}<input type="search" placeholder="Search log" aria-label="Search the log" data-log-search></label>{tests}<button type="button" class="button secondary sm" data-log-times>{}Times</button><a class="button secondary sm" href="/job/raw?id={id}&amp;gl={gl}">{}Raw log</a></div></div><div class="log-steps" data-log-steps>{}<span class="loading-note">Reading the log…</span></div>{tests_part}</section>"#, superci_core::icons::icon("WarningCircle", false), superci_core::icons::icon("MagnifyingGlass", false), superci_core::icons::icon("Clock", false), superci_core::icons::icon("DownloadSimple", false), sk_steps());
+        let log = format!(r#"<section class="card log-card" data-keep="log-{id}-{gl}" data-view="/job/view?id={id}&amp;gl={gl}" data-host="{host}"><div class="card-head"><h2>Job log</h2><span class="card-sub" data-log-sub></span><div class="head-actions log-tools"><button type="button" class="button secondary sm err-btn" data-log-err hidden title="Jump to the first error">{}<span></span></button><label class="lt-find">{}<input type="search" placeholder="Search log" aria-label="Search the log" data-log-search></label>{tests}<button type="button" class="button secondary sm" data-log-times>{}Times</button><a class="button secondary sm" href="/job/raw?id={id}&amp;gl={gl}">{}Raw log</a></div></div><p class="note log-hint" data-log-hint hidden></p><div class="log-steps" data-log-steps>{}<span class="loading-note">Reading the log…</span></div>{tests_part}</section>"#, superci_core::icons::icon("WarningCircle", false), superci_core::icons::icon("MagnifyingGlass", false), superci_core::icons::icon("Clock", false), superci_core::icons::icon("DownloadSimple", false), sk_steps());
         // (The new design: back to its run, its links; its name and how it stands, where it is from; one line of where
         // it ran and how long; its details a press away; then its log.)
         let ico = superci_core::icons::icon;
@@ -6603,7 +6627,7 @@ jobs:
             format!(r#"<section class="wait-state"><div class="wait-art"><span class="plane-mark">{MARK}</span><span class="wait-prov">{}<i>{}</i></span></div><h2>Waiting for {}</h2><p>{}</p>{}</section>"#,
                 if cloud.is_empty() { superci_core::icons::icon("Cpu", false) } else { logo(&runs_view::logo_key(&j), 30) }, ico("Clock", true),
                 if prov.is_empty() { "a runner".to_string() } else { format!("{} runner", esc(&prov)) },
-                if reason.is_empty() { "Every runner in its queue is busy. It starts when one has room.".to_string() } else { esc(&reason) },
+                if reason.is_empty() { "Every runner in its queue is busy. It starts when one has room.".to_string() } else { runs_view::linked(&reason) },
                 // (Its repository left out of the organization's runner group: GitHub's page to change that.)
                 j["runner_group"].as_str().map(|page| format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Open runner group ↗</a>"#, esc(page))).unwrap_or_default())
         };
@@ -6881,11 +6905,10 @@ jobs:
             let account = st["aws"]["account_id"].as_str().unwrap_or_default().to_string();
             plan.push(match &to.plane {
                 Plane::Aws { account_id, .. } if *account_id == account => Carry::Comes("aws"),
-                // (Signed in to the account its runners are in, whichever is in hand.)
-                Plane::Cloudflare { .. } if self.aws_accounts().iter().any(|a| a.account_id == account) => Carry::Comes("aws"),
-                Plane::Cloudflare { .. } => Carry::NeedsSignIn("aws"),
                 Plane::Aws { .. } => Carry::Cannot("aws", "AWS runners stay with their account: add AWS again on the new one"),
-                _ => Carry::Cannot("aws", "a Modal control plane cannot start AWS machines yet"),
+                // (One elsewhere, signed in to the account its runners are in, whichever is in hand.)
+                _ if self.aws_accounts().iter().any(|a| a.account_id == account) => Carry::Comes("aws"),
+                _ => Carry::NeedsSignIn("aws"),
             });
         }
         plan
@@ -7697,6 +7720,7 @@ const PROVIDER_NAMES: [(&str, &str); 10] = [
 mod keys_view;
 pub(crate) use keys_view::read_by as key_read_by;
 mod runs_view;
+mod images_view;
 mod usage_view;
 mod search_view;
 
@@ -7763,8 +7787,8 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
         (true, Some(n)) => Some(format!("Room for {n} macOS {}", if n == 1 { "job" } else { "jobs" })),
         _ => None,
     };
-    // What it keeps: its images, its jobs' caches and Docker Hub's layers.
-    let images = |h: &serde_json::Value| h["stored"]["images"].as_u64().unwrap_or(0);
+    // What it keeps: its images (this CI's own too), its jobs' caches and Docker Hub's layers.
+    let images = |h: &serde_json::Value| h["stored"]["images"].as_u64().unwrap_or(0) + h["stored"]["own_images"].as_u64().unwrap_or(0);
     let kept = |h: &serde_json::Value| h["stored"]["caches"].as_u64().unwrap_or(0) + h["stored"]["layers"].as_u64().unwrap_or(0);
     let stored = |h: &serde_json::Value| if h["stored"].as_object().is_none_or(|o| o.is_empty()) { "—".to_string() } else { size_words(images(h) + kept(h)) };
     // Why it takes no jobs, or no macOS jobs, in its own words (its image could not be made), the step of each image it
@@ -7932,6 +7956,7 @@ fn skeleton(section: &str, title: &str) -> String {
         "settings" => format!("{}{}{}", tools("seg"), sec(rows(3, 2)), sec(rows(3, 2))),
         "planes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}{}"#, sec(rows(4, 2)), sec(rows(3, 2))),
         "workflows" => format!("{}{}", tools("wide"), rows(6, 4)),
+        "images" => format!("{LOADING}{}{}", rows(4, 5), sec(rows(2, 5))),
         "repos" | "gitlab" => format!("{LOADING}{}{}", sec(rows(2, 2)), sec(rows(4, 2))),
         "changes" => format!(r#"<div class="sk hero-sk"></div>{LOADING}{}"#, rows(8, 3)),
         "providers" | "plane" => format!("{LOADING}{}", rows(5, 4)),
@@ -7953,7 +7978,7 @@ const DEPLOYMENTS: &str = "/?p=planes&inspect=deployments";
 
 fn section_name(section: &str) -> &str {
     match section {
-        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "settings", "jobs", "job", "runs", "run", "usage", "repos", "gitlab"].contains(&s) => s,
+        s if ["plane", "planes", "move", "all", "changes", "routing", "providers", "provider", "queue", "workflows", "images", "settings", "jobs", "job", "runs", "run", "usage", "repos", "gitlab"].contains(&s) => s,
         _ => "overview",
     }
 }
@@ -7981,8 +8006,8 @@ fn last_good_ms() -> u64 {
 }
 
 /// Each section's title (any other: the overview).
-const SECTION_TITLES: [(&str, &str); 18] = [
-    ("queue", "Queue"), ("move", "Move the control plane"),
+const SECTION_TITLES: [(&str, &str); 19] = [
+    ("images", "Images"), ("queue", "Queue"), ("move", "Move the control plane"),
     ("plane", "Set up a control plane"), ("planes", "Control plane"), ("changes", "Changelog"), ("usage", "Usage"), ("providers", "Providers"), ("provider", "Provider"), ("routing", "Routing"),
     ("workflows", "Workflows"), ("settings", "Settings"), ("all", "Control planes"), ("jobs", "Runs"), ("runs", "Runs"), ("job", "Job"), ("run", "Run"), ("repos", "Repositories"), ("gitlab", "GitLab"),
 ];
@@ -8333,7 +8358,7 @@ fn pool_state(v: &PlaneView, p: &Pool, what: String, look: Option<&aws::Look>) -
     // Modal's Functions: their preemptions this month (all of Modal's together), with what it is.
     let preempted = v.status.as_ref().and_then(|s| s["preempted"]["month"].as_u64()).unwrap_or(0);
     let what = if v.records().modal_function(&p.cloud) && preempted > 0 { format!("{what} · {preempted} preempted · {} run again", v.status.as_ref().and_then(|s| s["preempted"]["rerun"].as_u64()).unwrap_or(0)) } else { what };
-    if let Some(x) = superci_core::vendors::vendor(&p.cloud) { let (counted, state) = vendor_state(v, &p.cloud, vendor_machines(x)); return (if counted == vendor_machines(x) { what } else { counted }, state) }
+    if let Some(x) = superci_core::vendors::vendor(&p.cloud) { let (counted, state) = vendor_state(v, p, vendor_machines(x)); return (if counted == vendor_machines(x) { what } else { counted }, state) }
     match no_spot {
         Some(whose) => (format!("Spot machines are not allowed by {whose}: its jobs go to the next provider in the order"), pill("open", "not allowed")),
         None => (what, String::new()),
@@ -8386,7 +8411,7 @@ fn service_page(v: &PlaneView, x: &'static superci_core::vendors::Vendor, i: usi
     // What there is to know: each organization's minutes and App; what it cost past its free amount; its machines.
     let st = v.status.clone().unwrap_or_default();
     let orgs: String = st["label_rows"]["owners"].as_array().into_iter().flatten().filter_map(|o| o["vendors"].as_array().and_then(|xs| xs.iter().find(|y| y["vendor"] == x.word)).map(|y| (o["owner"].as_str().unwrap_or_default().to_string(), y.clone()))).map(|(owner, y)| {
-        let left = y["left"].as_f64().map(|l| format!("{} free minutes left this month", thousands(l.max(0.0)))).unwrap_or_else(|| format!("{}, it stops by itself", vendor_free(x).to_lowercase()));
+        let left = vendor_left(x, &y, "");
         let app = match y["installed"].as_bool() { Some(false) => format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Install its App ↗</a>"#, esc(y["app"].as_str().unwrap_or_default())), Some(true) => pill("good", "App installed"), None => String::new() };
         folded_fact(&owner, &esc(&left), "", &app)
     }).collect();
@@ -8396,16 +8421,16 @@ fn service_page(v: &PlaneView, x: &'static superci_core::vendors::Vendor, i: usi
     let machines = format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Machines</strong><small>{}</small></span><span class="qsec-open">Show</span></summary><div class="qsec-body"><table class="mtable"><tr><th>Label</th><th>Size</th><th>System</th><th class="mprice">A minute past free</th></tr>{machine_rows}</table><p class="note">Prices as its own pricing page says them.</p></div></details>"#, esc(&vendor_machines(x)));
     let facts = format!(r#"<div class="qsecs">{}{orgs}{}{}{}</div>"#,
         folded_fact("Free amount", &esc(&vendor_free(x)), "", ""),
-        folded_fact("Past its free amount", &esc(&if past > 0.0 { format!("≈ {} this month", usd(past)) } else { "Nothing this month".to_string() }), "Its jobs' time as it bills it, times each machine's price, as its pricing page says them.", ""),
+        folded_fact(past_said(x)[2], &esc(&if past > 0.0 { format!("≈ {} this month", usd(past)) } else { "Nothing this month".to_string() }), "Its jobs' time as it bills it, times each machine's price, as its pricing page says them.", ""),
         machines,
         folded_fact("Runs from a computer", if x.carrier { "Through a repository's carrier" } else { "Passed over: it takes no carried jobs" }, "", ""));
     // Its spend, a line opened in place; removing it, last.
     let spend = format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Monthly spend</strong><small>{}</small></span><span class="qsec-open">Change</span></summary><form method="post" action="/routing" class="qsec-body"><input type="hidden" name="provider" value="{}"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}">{}<div class="qsec-foot"><button type="button" class="button secondary sm" onclick="this.closest('details').open=false">Cancel</button><button class="button primary sm">Save</button></div></form></details>"#,
-        esc(&spend_said(&p)), x.word, x.word, esc(&current), spend_field(true, p.free_only(), p.monthly_usd, &format!("Free only: within its {}. Up to: what its jobs may cost past them in a month.", vendor_free(x).to_lowercase())));
+        esc(&spend_said(&p)), x.word, x.word, esc(&current), spend_field(true, p.free_only(), p.monthly_usd, &vendor_spend_note(x, 0.0)));
     let remove = format!(r#"<div class="qsec flat"><span class="qsec-main"><strong>Remove this provider</strong><small>Its runner leaves every queue; its jobs go to the others in each.</small></span><form method="post" action="/routing" onsubmit="return confirm('Remove {}? Its jobs go to the other providers in each queue.')"><input type="hidden" name="action" value="vendor_remove"><input type="hidden" name="cloud" value="{}"><button class="button danger sm">Remove…</button></form></div>"#, esc(x.name), x.word);
     // (How jobs reach it, right after its runner: the workflow's route; then its carriers, for runs from a computer.)
     let carriers = format!("{}{}", route_card(v, x), if x.carrier { carriers_card(v, x, repos) } else { String::new() });
-    let (_, top_state) = vendor_state(v, x.word, String::new());
+    let (_, top_state) = vendor_state(v, &p, String::new());
     let top_state = if top_state.is_empty() { pill("good", "Connected") } else { top_state };
     format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar">{}<h1 class="page-title">{}</h1>{top_state}</div><div class="q-sub"><span class="note">{}</span></div>
 <div class="cards"><section class="card"><div class="card-head"><h2>Runners</h2><a class="button secondary sm" href="/?p=routing">Routing</a></div><p class="note">What this provider gives jobs. Which queues use it is set in Routing.</p><ol class="pools route-list">{row}</ol></section>{carriers}<section class="card"><div class="card-head"><h2>About it</h2></div>{facts}</section><section class="card"><div class="card-head"><h2>Settings</h2></div><div class="qsecs">{spend}{remove}</div></section></div>{dialogs}"#,
@@ -8418,19 +8443,49 @@ fn vendor_free(x: &'static superci_core::vendors::Vendor) -> String {
     let monthly = x.free_row(&Default::default(), now_ms()).is_some_and(|r| r.resets != superci_core::catalog::Resets::Never);
     match x.free(&Default::default(), now_ms()) {
         Free::None | Free::Included(_) => "Nothing free".into(),
-        Free::Minutes(n) => format!("{} free minutes a month", thousands(n as f64)),
+        Free::Minutes(n) if monthly => format!("{} free minutes a month", thousands(n as f64)),
+        Free::Minutes(n) => format!("{} free minutes, once", thousands(n as f64)),
         Free::Plan(_) => "Your plan's included minutes".into(),
         Free::PlanCredit(_) => "Your plan's included usage".into(),
         Free::Trial { minutes: 0, days } => format!("A {days}-day free trial"),
         Free::Trial { minutes, days } => format!("{} free minutes over a {days}-day trial", thousands(minutes as f64)),
-        Free::Credit { usd } if monthly => format!("${} of free credit a month", superci_core::catalog::usd(usd)),
-        Free::Credit { usd } => format!("${} of free credit, once", superci_core::catalog::usd(usd)),
+        Free::Credit { usd } if monthly => format!("{} of free credit a month", superci_core::plane::dollars(superci_core::catalog::usd(usd))),
+        Free::Credit { usd } => format!("{} of free credit, once", superci_core::plane::dollars(superci_core::catalog::usd(usd))),
     }
 }
 
+/// What an organization has left of a runner service's free amount, as its control plane counts it: minutes (`of`: how
+/// many it had), or dollars at one that would go on and charge; not counted: one that stops by itself, or at a limit
+/// set there.
+fn vendor_left(x: &'static superci_core::vendors::Vendor, counted: &serde_json::Value, of: &str) -> String {
+    match (counted["left"].as_f64(), counted["credit_left"].as_f64()) {
+        (Some(l), _) => format!("{}{of} free minutes left{}", thousands(l.max(0.0)), if superci_core::vendors::given_once(x, now_ms()) { "" } else { " this month" }),
+        (None, Some(c)) => format!("{} left of {}{}", usd(c.max(0.0)), vendor_free(x), superci_core::vendors::until_charged(x, now_ms())),
+        (None, None) if superci_core::vendors::nothing_free(x, now_ms()) => "nothing free".into(),
+        (None, None) => format!("{}, {}", vendor_free(x).to_lowercase(), superci_core::vendors::past_it(x, now_ms())),
+    }
+}
+
+/// What each choice of a runner service's monthly spend means for it (`past`: what it cost past its free amount so far).
+fn vendor_spend_note(x: &'static superci_core::vendors::Vendor, past: f64) -> String {
+    let so_far = if past > 0.0 { format!(" (≈ {} so far)", usd(past)) } else { String::new() };
+    if superci_core::vendors::nothing_free(x, now_ms()) { return format!("It has nothing free, so free only sends it no jobs. Up to: what its jobs may cost in a month{so_far}.") }
+    // ("Your plan's included minutes", "a 30-day free trial", "3,000 free minutes a month".)
+    let free = vendor_free(x).to_lowercase();
+    let within = if free.starts_with("your ") { free } else { format!("its {}", free.strip_prefix("a ").unwrap_or(&free)) };
+    // (A card there charged past it, or before it is gone.)
+    let there = match superci_core::vendors::reload_under(x, now_ms()) {
+        Some(left) => format!(" With less than {} left it charges your card for more, so no job goes there then.", superci_core::plane::dollars(left)),
+        None if superci_core::vendors::limit_set_there(x, now_ms()) => " Past that it may charge: set a limit there.".into(),
+        None => String::new(),
+    };
+    format!("Free only: within {within}.{there} Up to: what its jobs may cost past them in a month{so_far}.")
+}
+
 /// A vendor's row as its control plane counts it: what is left this month in each organization, and what holds it
-/// (its App not installed, its jobs waiting, its minutes used up).
-fn vendor_state(v: &PlaneView, word: &str, what: String) -> (String, String) {
+/// (its App not installed, its jobs waiting, its free amount used up, nothing free and its row free only).
+fn vendor_state(v: &PlaneView, p: &Pool, what: String) -> (String, String) {
+    let word = p.cloud.as_str();
     let st = v.status.clone().unwrap_or_default();
     let each: Vec<(String, serde_json::Value)> = st["label_rows"]["owners"].as_array().into_iter().flatten()
         .filter_map(|o| o["vendors"].as_array().and_then(|x| x.iter().find(|x| x["vendor"] == word)).map(|x| (o["owner"].as_str().unwrap_or_default().to_string(), x.clone()))).collect();
@@ -8439,15 +8494,18 @@ fn vendor_state(v: &PlaneView, word: &str, what: String) -> (String, String) {
     // (Its free amount said once, the counts against it: "2,998 of 3,000 free minutes left this month".)
     let x0 = superci_core::vendors::vendor(word).unwrap_or(&superci_core::vendors::VENDORS[0]);
     let of = match x0.free(&Default::default(), now_ms()) { superci_core::vendors::Free::Minutes(n) => format!(" of {}", thousands(n as f64)), _ => String::new() };
-    // (A trial or credit it stops by itself at: no count of SuperCI's, its own end said.)
-    let left = |x: &serde_json::Value| x["left"].as_f64().map(|l| format!("{}{of} free minutes left this month", thousands(l.max(0.0)))).unwrap_or_else(|| format!("{}, it stops by itself", vendor_free(x0).to_lowercase()));
+    let never = superci_core::vendors::nothing_free(x0, now_ms());
+    let left = |x: &serde_json::Value| vendor_left(x0, x, &of);
     let counts: Vec<String> = each.iter().map(|(o, x)| if several { format!("{o}: {}", left(x)) } else { left(x) }).collect();
     let past = vendor_past_usd(v, word);
-    let what = format!("{what} · {}{}", counts.join(" · "), if past > 0.0 { format!(" · ≈ {} past them", usd(past)) } else { String::new() });
+    let what = format!("{what} · {}{}", counts.join(" · "), if past > 0.0 { format!(" · ≈ {} {}", usd(past), past_said(x0)[1]) } else { String::new() });
+    // (Used up: no more left than what its running jobs could still use.)
+    let gone = |x: &serde_json::Value, left: &str, running: &str| x[left].as_f64().is_some_and(|l| l - x[running].as_f64().unwrap_or(0.0) <= 0.0);
     let state = if let Some((_, x)) = each.iter().find(|(_, x)| x["installed"] == false) {
         format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Install its App ↗</a>"#, esc(x["app"].as_str().unwrap_or_default()))
     } else if each.iter().any(|(_, x)| x["stalled"] == true) { pill("bad", "Jobs wait") }
-    else if each.iter().all(|(_, x)| x["left"].as_f64().is_some_and(|l| l - x["running"].as_f64().unwrap_or(0.0) <= 0.0)) { pill("open", "Used up") }
+    else if never && p.free_only() { pill("open", "Nothing free") }
+    else if each.iter().all(|(_, x)| gone(x, "left", "running") || gone(x, "credit_left", "running_usd")) { pill("open", "Used up") }
     else { String::new() };
     (what, state)
 }
@@ -8467,10 +8525,19 @@ fn vendor_past_usd(v: &PlaneView, word: &str) -> f64 {
     v.status.as_ref().map(|s| s["label_rows"]["owners"].as_array().into_iter().flatten().flat_map(|o| o["vendors"].as_array().into_iter().flatten()).filter(|x| x["vendor"] == word).filter_map(|x| x["past_usd"].as_f64()).sum()).unwrap_or(0.0)
 }
 
+/// How that figure is said in its menu, after its count and as a line of its page: past its free amount, where that is
+/// known; what it cost, where nothing is free; at its prices, where a trial or a plan SuperCI cannot see may still take
+/// it.
+fn past_said(x: &'static superci_core::vendors::Vendor) -> [&'static str; 3] {
+    if superci_core::vendors::nothing_free(x, now_ms()) { return ["this month", "this month", "What it cost"] }
+    if superci_core::vendors::past_known(x, now_ms()) { return ["past its free amount this month", "past them", "Past its free amount"] }
+    ["this month at its prices", "this month at its prices", "At its prices"]
+}
+
 /// A runner's spend in a few words: free only, up to an amount a month (past its free amount, for a runner service),
 /// or no limit.
 fn spend_said(p: &superci_core::plane::Pool) -> String {
-    let past = if superci_core::vendors::vendor(&p.cloud).is_some() { " past its free amount" } else { "" };
+    let past = if superci_core::vendors::vendor(&p.cloud).is_some_and(|x| !superci_core::vendors::nothing_free(x, now_ms())) { " past its free amount" } else { "" };
     match (p.free_only(), p.monthly_usd) {
         (true, _) => "Free only".into(),
         (false, Some(cap)) => format!("Up to {} a month{past}", superci_core::plane::dollars(cap)),
@@ -8662,7 +8729,7 @@ fn route_step(v: &PlaneView, p: &Pool, dialog: Option<usize>, logo_key: &str, na
     let short = if what.contains("any size") { "Any size".to_string() } else { what.split([':', '·']).next().unwrap_or_default().trim().trim_end_matches(',').to_string() };
     let shown = latest.as_deref().unwrap_or(&short);
     format!(r#"<li class="pool step" draggable="true" data-cloud="{}" data-ready="{}"><div class="step-top"><span class="grip" title="Drag to reorder">{ICON_GRIP}</span><span class="step-num"></span>{}<span class="step-main"><span><strong>{}</strong></span></span><span class="step-what" title="{4}">{7}</span><span class="step-state"><span class="for-manual">{state}</span><span class="est-track for-auto" data-est-bar><i></i><b></b></span></span><span class="fig step-est" data-est-finish>—</span><span class="fig step-est" data-est-cost>—</span><span class="step-pick" data-pick>{5}</span>{menu}</div><template data-big>{6}</template></li>"#,
-        esc(&p.cloud), ready, logo(logo_key, 22), esc(name), esc(what), if ready { "" } else { "Busy" }, logo(logo_key, 49), esc(shown))
+        esc(&p.cloud), ready, logo(logo_key, 22), esc(name), esc(what), if ready { "" } else { "Skipped" }, logo(logo_key, 49), esc(shown))
 }
 
 /// A runner's gear: what holds it (its jobs at once, its spend this month against its budget), its settings
@@ -8673,7 +8740,7 @@ fn step_menu(v: &PlaneView, p: &Pool, dialog: Option<usize>, name: &str, remove:
         let remove = if remove.is_empty() { String::new() } else { format!("<hr>{remove}") };
         let settings = dialog.map(|i| format!(r#"<button type="button" onclick="this.closest('details').open=false;document.getElementById('pool-{i}').showModal()">Settings…</button>"#)).unwrap_or_default();
         let past = vendor_past_usd(v, x.word);
-        let past = if past > 0.0 { format!("<br>≈ {} past its free amount this month", usd(past)) } else { String::new() };
+        let past = if past > 0.0 { format!("<br>≈ {} {}", usd(past), past_said(x)[0]) } else { String::new() };
         return format!(r#"<details class="menu step-menu"><summary class="icon-btn" aria-label="{} settings">{ICON_GEAR}</summary><div class="menu-pop"><span class="menu-note">{}<br>{}{past}</span>{settings}{remove}</div></details>"#, esc(name), esc(&spend_said(p)), esc(&vendor_free(x)))
     }
     let spent = v.spend(&p.cloud);
@@ -8775,7 +8842,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
         // A runner service's: only what it may spend past its free amount.
         if let Some(x) = superci_core::vendors::vendor(&p.cloud) {
             let past = vendor_past_usd(v, x.word);
-            let field = spend_field(true, p.free_only(), p.monthly_usd, &format!("Free only: within its {}. Up to: what its jobs may cost past them in a month{}.", vendor_free(x).to_lowercase(), if past > 0.0 { format!(" (≈ {} so far)", usd(past)) } else { String::new() }));
+            let field = spend_field(true, p.free_only(), p.monthly_usd, &vendor_spend_note(x, past));
             dialogs.push_str(&format!(r#"<dialog class="dlg" id="pool-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><div class="dlg-head">{}<span><strong>{}</strong><small>{}</small></span>{close}</div>{field}<div class="dlg-foot">{take_out}<button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#,
                 esc(&p.cloud), esc(&current), logo(&logo_key, 36), esc(&name), esc(&what)));
             return
@@ -8817,7 +8884,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
     // (The default queue's card, when there are several: its name, what it takes and its page, in place of the title.)
     let (head, note) = as_queue.unwrap_or_else(|| (r#"<h2>Runner providers</h2><span class="order-note" id="order-note" aria-live="polite"></span>"#.to_string(),
         "Each provider starts a fresh runner for every job. A job goes to the first that can run its machine and has room; when that one cannot start it (no spot machine, a failure), to the next. When all are full, it waits. Drag to reorder.".to_string()));
-    let job_history = r#"<div class="route-note"><small class="faint"><span class="for-manual">Estimates exclude busy runners</span><span class="for-auto">Estimated wait and run time</span></small><a class="button secondary sm" href="/?p=jobs&filter=queue:{QN}">Job history{ARROW}</a></div>"#.replace("{QN}", &esc(&default_name)).replace("{ARROW}", &superci_core::icons::icon("ArrowRight", false));
+    let job_history = r#"<div class="route-note"><small class="faint"><span class="for-manual">Estimates leave out skipped runners</span><span class="for-auto">Estimated wait and run time</span></small><a class="button secondary sm" href="/?p=jobs&filter=queue:{QN}">Job history{ARROW}</a></div>"#.replace("{QN}", &esc(&default_name)).replace("{ARROW}", &superci_core::icons::icon("ArrowRight", false));
     format!(r#"{note}<section class="route-runners"><div class="sec-head">{head}</div>{waiting}<div class="route-cols"><span>Runner</span><span>Machine</span><span><span class="for-manual">Availability</span><span class="for-auto">Est. wait and run</span></span><span class="fig">Est. finish</span><span class="fig">Est. cost</span><span class="fig">Preview</span></div><ol class="pools route-list" data-order="{}">{rows}</ol>{job_history}{}{dialogs}</section>"#, esc(&shown),
         // (Runners taken out, added back from its Add dialog, as another queue's are; and the vendors not in it, each
         // added at the end with a click, while the queue has no rules to keep its jobs from them.)
@@ -9109,7 +9176,7 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
         let limits = row("Limits", if limit_said.is_empty() { "No limits of its own" } else { &limit_said },
             // (The queue's own limits, on its page, opened there: the whole CI's are in Settings.)
             format!(r#"<a class="button secondary sm" href="/?p=queue&name={}#q-limits">Edit limits</a>"#, esc(&q.name)));
-        let notes = format!(r#"<div class="pv-notes" id="pv-{}" hidden>{recorded}{machine}{limits}<p class="faint">Estimates use current prices and this job's recorded runs. Busy runners are left out.</p></div>"#, esc(&q.name));
+        let notes = format!(r#"<div class="pv-notes" id="pv-{}" hidden>{recorded}{machine}{limits}<p class="faint">Estimates use current prices and this job's recorded runs. Skipped runners are left out.</p></div>"#, esc(&q.name));
         let toggle = format!(r#"<button type="button" class="button secondary sm" onclick="var p=document.getElementById('pv-{}');p.hidden=!p.hidden;this.textContent=p.hidden?'Preview details':'Hide details'">Preview details</button>"#, esc(&q.name));
         let preview = match like { Some(j) => format!(r#" data-preview="{}" data-preview-cpu="{}""#, esc(&job_page_link(j).replace("/?p=job&", "/job/view?")), j["cpu"].as_u64().unwrap_or(0)), None => String::new() };
         let stage = format!(r#"<section class="route-stage" data-mode="{}" data-minute="{}"{preview}><div class="strategy-bar">{strategy}{sample}</div><div class="flow"><canvas data-weave aria-hidden="true"></canvas>{job_node}{core}{pick}</div><div class="route-foot">{toggle}<span class="faint">{}</span><span class="pick-end">{method}</span></div>{notes}</section>"#,
@@ -9176,7 +9243,7 @@ fn own_queue_card(v: &PlaneView, look: Option<&aws::Look>, q: &superci_core::pla
         add_tile("/queue", &fields, &logo(&logo_key, 36), &name, &what)
     }).collect();
     let add = add_runner(&format!("add-{name_q}"), &q.name, &more);
-    let job_history = r#"<div class="route-note"><small class="faint"><span class="for-manual">Estimates exclude busy runners</span><span class="for-auto">Estimated wait and run time</span></small><a class="button secondary sm" href="/?p=jobs&filter=queue:{QN}">Job history{ARROW}</a></div>"#.replace("{QN}", &name_q).replace("{ARROW}", &superci_core::icons::icon("ArrowRight", false));
+    let job_history = r#"<div class="route-note"><small class="faint"><span class="for-manual">Estimates leave out skipped runners</span><span class="for-auto">Estimated wait and run time</span></small><a class="button secondary sm" href="/?p=jobs&filter=queue:{QN}">Job history{ARROW}</a></div>"#.replace("{QN}", &name_q).replace("{ARROW}", &superci_core::icons::icon("ArrowRight", false));
     format!(r#"{note}<section class="route-runners" id="{}"><div class="sec-head">{head}</div>{list}{job_history}{add}</section>"#, if to_runners { format!("queue-{name_q}") } else { "queue-runners".to_string() })
 }
 
@@ -9446,7 +9513,7 @@ fn machines_card(v: &PlaneView) -> (String, String) {
     if let Some(d) = m.disk_gb { parts.push(format!("{d} GB disk")) }
     match m.disk_mibs { Some(superci_core::spec::DISK_MIBS_INCLUDED) => parts.push("standard disk speed".into()), Some(s) => parts.push(format!("{s} MiB/s disk")), None => {} }
     parts.push(m.arch().into());
-    parts.push(match (m.os(), m.image.as_deref()) { ("windows", _) => "Windows".into(), ("macos", _) => "macOS".into(), (_, Some("ubuntu26")) => "Ubuntu 26.04".into(), (_, Some("ubuntu24")) => "Ubuntu 24.04".into(), _ => "Linux".into() });
+    parts.push(match (m.os(), m.machine_image()) { ("windows", _) => "Windows".into(), ("macos", _) => "macOS".into(), (_, Some("ubuntu26")) => "Ubuntu 26.04".into(), (_, Some("ubuntu24")) => "Ubuntu 24.04".into(), _ => "Linux".into() });
     parts.push(if m.on_demand() { "no spot machines".into() } else { "spot".into() });
     // (What only a command sets for every job: where its files are kept, its machine families, its provider.)
     if let Some(scratch) = m.scratch.as_deref() { parts.push(if scratch == "ramdisk" { "RAM disk".into() } else { "local disk".into() }) }
@@ -10646,6 +10713,7 @@ fn respond_in(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
             // Overview's period, from its link (the page itself, its live part, and the shapes drawn while it loads).
             if ["", "overview", "usage"].contains(&q("p")) { *lock(&USAGE_SHOWN) = match q("usage") { u @ ("week" | "month") => u.to_string(), _ => "day".to_string() } }
             if q("p") == "usage" { *lock(&USAGE_BY) = q("by").to_string() }
+            if q("p") == "images" { *lock(&images_view::SHOWN) = (q("image").chars().take(300).collect(), q("repo").chars().take(200).collect()) }
             // (Routing shows one queue at a time: the one picked stays picked across its forms' round trips.)
             if q("p") == "settings" && !q("tab").is_empty() { *lock(settings_tab()) = q("tab").chars().filter(|c| c.is_ascii_lowercase()).take(12).collect() }
             if q("p") == "move" { *lock(move_to()) = q("to").chars().filter(|c| c.is_ascii_alphanumeric() || "-_.:".contains(*c)).take(120).collect() }
@@ -10923,8 +10991,8 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
             None => left.push(format!("{word} stayed behind: sign in to AWS account {id} (`superci login aws --add`) and add it again.")),
         }
     }
-    // AWS: a Cloudflare control plane assumes its own role in the account (one in AWS uses its own). (With the sign-in
-    // of the account its runners are in, taken before the move started: given only when they come to a Cloudflare one.)
+    // AWS: a control plane in Cloudflare or Modal assumes its own role in the account (one in AWS uses its own). (With the
+    // sign-in of the account its runners are in, taken before the move started: given only when they come to one there.)
     if let Some((account, creds)) = &aws_runners {
         let region = old["aws"]["region"].as_str().unwrap_or("us-east-1").to_string();
         let role_arn = aws::connect_runners(creds, &account, to.url(), to.plane_id(), AUDIENCE)?;
@@ -11589,6 +11657,10 @@ mod tests {
             "Spot CPUs in Ohio ↗<small>32 now</small>",
         ] { assert!(section.contains(said), "{said}\n\n{section}"); }
         assert!(!section.contains("<dt>Runner image</dt>"), "each region's line says where the image is: {section}");
+        // The Images page names the regions AWS's machines have GitHub's image in, and where that is the account's own copy.
+        assert_eq!(d.aws_image_regions(&PlaneView { aws: false, ..view.clone() }), vec![]);
+        d.aws_behind.insert("111111111111".into(), vec![("us-east-2".into(), "20261006080949".into(), "20261020070000".into(), false)]);
+        assert_eq!(d.aws_image_regions(&view), [("us-east-1".to_string(), false), ("us-east-2".into(), true)]);
         // Without a control plane beside it (setting one up), as before.
         assert!(d.aws_account_section().contains("<dt>Regions</dt><dd>N. Virginia, Ohio, Stockholm<small>"));
         // Frankfurt, which AWS answered with an error, is not offered; unless AWS answered for no region at all.
@@ -11688,6 +11760,68 @@ mod tests {
         let gated = if fragment.contains("data-gated") { r#"<script>document.body.classList.add('gated')</script>"# } else { "" };
         let gated = format!(r#"{gated}<script>var c=document.querySelector('[data-called]');if(c){{document.querySelector('.brand span').textContent=document.title=c.getAttribute('data-called')}}var u=document.querySelector('[data-side]');if(u){{document.getElementById('side-update').innerHTML=u.innerHTML;u.remove()}}document.querySelectorAll('form.picker').forEach(superciPick)</script>"#);
         std::fs::write(format!("{dir}/{name}.html"), format!(r#"{a}data-static>{fragment}{rest}{gated}"#)).unwrap();
+    }
+
+    #[test]
+    fn the_images_page_lists_each_image_and_shows_one() {
+        let view = PlaneView { github: true, ..rest_tests::seen_as(rest_tests::aws_plane("p0", rest_tests::NOWHERE), serde_json::json!({ "label": "superci", "jobs": [] })) };
+        let macs = serde_json::json!([{ "id": "h1", "name": "Mac studio", "runner": "macs", "on": true, "xcodes": ["27.3", "26.6"] }, { "id": "h2", "name": "Mac mini", "runner": "macs", "on": true, "xcodes": ["27.3"] }]);
+        let wanted = serde_json::json!([
+            { "version": "26.6", "page": "https://superci.dev/xcode/26.6", "have": [macs[0]], "lack": [macs[1]], "went_week": 0, "waiting": [], "stopped": [{}, {}, {}] },
+            { "version": "26.3", "page": "https://superci.dev/xcode/26.3", "have": [], "lack": [macs[0], macs[1]], "went_week": 8, "waiting": [{}], "stopped": [] }]);
+        let got = |images: serde_json::Value| Ok(serde_json::json!({ "images": images, "xcodes": ["27.3"], "macs": macs, "wanted": wanted, "now_ms": 100 * 86_400_000u64 }));
+        let show = |name: &str, repo: &str, got: &Result<serde_json::Value>, aws: &[(String, bool)]| { *lock(&images_view::SHOWN) = (name.into(), repo.into()); images_view::page(&view, got, aws) };
+        let day = 86_400_000u64;
+        let none = show("", "", &got(serde_json::json!([])), &[]);
+        preview("images-none", &none);
+        assert!(none.contains("No images of your own yet") && none.contains("FROM superci/xcode-27") && !none.contains("SuperCI's own"));
+        let bare = |macs: serde_json::Value| show("", "", &Ok(serde_json::json!({ "images": [], "macs": macs })), &[]);
+        assert!(!bare(serde_json::json!([])).contains("Xcodes on your Macs") && bare(serde_json::json!([{ "name": "mini", "xcodes": [] }])).contains("None on mini. Jobs that need none run there"));
+        let all = got(serde_json::json!([
+            { "name": "api", "repo": "acme/app", "ours": false, "bytes": 1_840_000_000u64, "used_ms": 100 * day - 240_000, "at": [
+                { "place": "aws", "whereabouts": "us-east-1", "versions": 2, "bytes": 700_000_000u64, "made_ms": 98 * day, "used_ms": 100 * day - 240_000 },
+                { "place": "cloudflare", "whereabouts": "", "versions": 1, "bytes": 540_000_000u64, "made_ms": 97 * day, "used_ms": 99 * day, "has": { "files": "f1", "installed": { "npm eslint": "10.1.0", "apt jq": "1.8.1-2" } } },
+                { "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 600_000_000u64, "made_ms": 98 * day, "seconds": 11, "commit": "0123456789", "used_ms": 99 * day, "has": { "files": "f1", "installed": { "npm eslint": "10.2.0", "apt jq": "1.8.1-2" } } }],
+                "differs": [{ "name": "npm eslint", "at": [{ "place": "cloudflare", "whereabouts": "", "version": "10.1.0" }, { "place": "computers", "whereabouts": "Mac studio", "host": "h1", "version": "10.2.0" }] }] },
+            { "name": "ios", "repo": "acme/app", "ours": false, "bytes": 0, "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 0, "bytes": 0, "making": { "line": 2, "of": 3, "said": "RUN brew install <swiftlint>" } }] },
+            { "name": "acme/images/ios@v2", "repo": "", "ours": false, "bytes": 21_000_000_000u64, "used_ms": 96 * day, "at": [{ "place": "computers", "whereabouts": "Mac mini", "host": "h2", "versions": 1, "bytes": 21_000_000_000u64, "made_ms": 90 * day }] },
+            { "name": "xcode-27", "repo": "", "ours": true, "bytes": 20_000_000_000u64, "used_ms": 100 * day, "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 20_000_000_000u64, "made_ms": 90 * day }] }]));
+        let list = show("", "", &all, &[("us-east-1".into(), false), ("eu-north-1".into(), true)]);
+        preview("images", &list);
+        assert!(list.contains(r#"href="/?p=images&amp;image=api&amp;repo=acme%2Fapp""#) && list.contains("AWS N. Virginia, Cloudflare, Mac studio") && list.contains("Being made · line 2 of 3") && list.contains(r#"data-refresh="5""#), "{list}");
+        assert!(list.contains("AWS N. Virginia, Stockholm (your copy)") && list.find("xcode-27").unwrap() > list.find("SuperCI's own").unwrap());
+        // The Macs' Xcodes: what one lacks, what that holds up, and where to get it.
+        let part = &list[list.find(r#"id="xcodes""#).unwrap()..];
+        assert!(part.contains("Missing on Mac mini · 3 jobs stopped") && part.contains("Run 3 jobs again") && part.contains("Missing on Mac studio, Mac mini · 1 job waiting, 8 jobs ran elsewhere this week") && part.matches("Run ").count() == 1, "{part}");
+        assert!(part.contains(r#"href="https://superci.dev/xcode/26.3""#) && part.contains("On Mac studio, Mac mini"), "{part}");
+        let api = show("api", "acme/app", &all, &[]);
+        preview("image", &api);
+        assert!(api.contains("From acme/app") && api.contains("2 versions · made 2 days ago · used 4 min ago") && api.contains("Made 2 days ago in 11.0 s · from 0123456") && api.contains(r#"action="/images/forget""#) && api.contains("superci images shell api"), "{api}");
+        assert!(api.contains("Not the same everywhere") && api.contains("10.1.0 on Cloudflare, 10.2.0 on Mac studio") && api.contains("jq      1.8.1-2  apt\neslint  10.2.0   npm"), "{api}");
+        let ios = show("ios", "acme/app", &all, &[]);
+        preview("image-made", &ios);
+        assert!(ios.contains("RUN brew install &lt;swiftlint&gt;") && ios.contains(r#"data-refresh="3""#));
+        let ours = show("xcode-27", "", &all, &[]);
+        preview("image-ours", &ours);
+        assert!(ours.contains("COPY --from=mac Xcode_27.3.app") && !ours.contains("/images/forget"));
+        assert!(show("gone", "acme/app", &all, &[]).contains("Nothing of it is kept now"));
+        let shared = show("acme/images/ios@v2", "", &all, &[]);
+        assert!(shared.contains("Shared by another repository") && shared.contains("/images/forget") && !shared.contains("superci images build"), "{shared}");
+        // Each Mac has it now: what was stopped for it runs again when asked. And a newer one that one Mac has not.
+        let there = show("", "", &Ok(serde_json::json!({ "images": [{ "name": "api", "repo": "acme/app", "at": [{ "place": "modal", "whereabouts": "", "versions": 1 }] }], "macs": macs,
+            "wanted": [{ "version": "25.4", "page": "p", "have": [], "lack": [macs[1]], "stopped": [{}, {}], "waiting": [] }, { "version": "26.3", "page": "p", "have": [macs[0]], "lack": [], "stopped": [{}], "waiting": [] }, { "version": "26.1", "page": "p", "have": [macs[0]], "lack": [], "stopped": [], "waiting": [] }],
+            "behind": [{ "version": "26.6", "name": "Mac mini", "on": ["Mac studio"], "stays": "26.3" }, { "version": "27.3", "name": "old", "on": [], "stays": null }] })), &[]);
+        assert!(there.contains("On Mac studio · 1 job stopped") && there.contains("Run it again") && !there.contains("Run 2 jobs") && there.matches("Get it").count() == 1 && there.contains("<small>On Mac studio</small>"), "{there}");
+        assert!(there.contains("On Mac studio · not on Mac mini, so jobs that name no number stay on 26.3") && there.contains("On Mac studio, Mac mini · not on old<"), "{there}");
+        let api = show("api", "acme/app", &Ok(serde_json::json!({ "images": [{ "name": "api", "repo": "acme/app", "at": [{ "place": "modal", "whereabouts": "", "versions": 1 }] }] })), &[]);
+        assert!(api.contains("<strong>Modal</strong><small></small>"), "{api}");
+        // On a CI of GitLab's, its folder and its tag.
+        let gitlab = PlaneView { github: false, gitlab: true, ..view.clone() };
+        *lock(&images_view::SHOWN) = Default::default();
+        let none = images_view::page(&gitlab, &got(serde_json::json!([])), &[]);
+        assert!(none.contains(".gitlab/images/ios/Dockerfile") && none.contains("tags: [superci/os=macos/image=ios]"), "{none}");
+        assert!(show("", "", &Err("HTTP 404".into()), &[]).contains("Update your control plane first") && show("", "", &Err("it did not answer".into()), &[]).contains("it did not answer"));
+        show("", "", &all, &[]);
     }
 
     #[test]
@@ -12170,16 +12304,16 @@ mod tests {
         let view = PlaneView { plane, online: true, github: true, installed: true, aws: true, runners: true, gitlab: false, moved_to: None, standby: false, version: None, status: Some(status.clone()) };
         let x = |w: &str| vendor(w).unwrap();
         // What each gives, and its machines, in a few words.
-        assert_eq!(["blacksmith", "github", "namespace", "monkci", "avrea", "celesto"].map(|w| vendor_free(x(w))),
-            ["3,000 free minutes a month", "Your plan's included usage", "A 30-day free trial", "5,000 free minutes over a 14-day trial", "$12 of free credit a month", "$5 of free credit, once"]);
+        assert_eq!(["blacksmith", "starsling", "github", "namespace", "monkci", "avrea", "celesto"].map(|w| vendor_free(x(w))),
+            ["3,000 free minutes a month", "2,000 free minutes, once", "Your plan's included usage", "A 30-day free trial", "5,000 free minutes over a 14-day trial", "$12 of free credit a month", "$5 of free credit, once"]);
         assert_eq!([vendor_machines(x("github")), vendor_machines(x("namespace")), vendor_machines(x("groundbox"))], ["2–3 CPU · Linux, Arm, Windows, macOS", "4 CPU · Linux, Arm", "2–16 CPU · Linux"]);
         assert_eq!(service_what(x("github")), "GitHub's own machines · 2–3 CPU · Linux, Arm, Windows, macOS · your plan's included usage");
         assert_eq!([thousands(1_234_567.0), thousands(5.0), thousands(999.0)], ["1,234,567", "5", "999"]);
         // Its row: its minutes this month as the control plane counts them, and what keeps it from jobs.
-        let state = |w: &str| vendor_state(&view, w, "M".into());
+        let state = |w: &str| vendor_state(&view, &superci_core::plane::Pool::of(w), "M".into());
         assert_eq!(state("blacksmith"), ("M · 2,900 of 3,000 free minutes left this month".to_string(), String::new()));
         assert!(state("groundbox").1.contains(r#"href="https://github.com/apps/groundbox-app""#) && state("groundbox").1.contains("Install its App"));
-        assert_eq!(state("namespace").0, "M · a 30-day free trial, it stops by itself");
+        assert_eq!(state("namespace").0, "M · a 30-day free trial, it stops by itself unless you pay there");
         assert!(state("namespace").1.contains("Jobs wait") && state("monkci").1.contains("Used up") && state("monkci").0.contains("0 free minutes left"));
         assert_eq!(state("github").0, "M · acme: 20 free minutes left this month · beta: 1,500 free minutes left this month");
         assert_eq!(state("github").1, "", "one organization with room is room");
@@ -12201,10 +12335,57 @@ mod tests {
         // `superci runners list` says the same.
         let words = crate::commands::free_minutes_words(&status);
         assert_eq!(words[0], "blacksmith for acme: 2900 free minutes left of 3000 minutes a month; free only");
-        assert!(words[1].contains("its App is not installed: https://github.com/apps/groundbox-app;") && words[2].contains("(it stops by itself); its jobs wait without starting"), "{words:?}");
+        assert!(words[1].contains("its App is not installed: https://github.com/apps/groundbox-app;") && words[2].contains("(it stops by itself unless you pay there); its jobs wait without starting"), "{words:?}");
         assert!(crate::commands::free_minutes_words(&serde_json::json!({})).is_empty());
-        assert_eq!(crate::commands::free_minutes_words(&serde_json::json!({ "label_rows": { "owners": [{ "owner": "beta", "vendors": [] }, { "owner": "gamma", "vendors": [{ "vendor": "celesto", "name": "celesto", "free": "$5 once" }, { "vendor": "xenobox", "name": "XenoBox", "free": "none" }] }] } })),
-            ["celesto for gamma: $5 once (it stops by itself); free only", "XenoBox for gamma: nothing free (it stops by itself); free only"]);
+        assert_eq!(crate::commands::free_minutes_words(&serde_json::json!({ "label_rows": { "owners": [{ "owner": "beta", "vendors": [] }, { "owner": "gamma", "vendors": [{ "vendor": "celesto", "name": "celesto", "free": "$5 once" }, { "vendor": "macci", "name": "MacCI", "free": "none" }] }] } })),
+            ["celesto for gamma: $5 once (it stops by itself unless you pay there); free only", "MacCI for gamma: nothing free (jobs use the credit you buy there); free only"]);
+        // One that would go on past its free credit and charge: what SuperCI counts is left of it, and used up once
+        // that is no more than its running jobs could still cost. One with nothing free, billed after use: no job
+        // while its row is free only. Minutes given once are not this month's.
+        let charging = |xenobox: serde_json::Value| serde_json::json!({ "routing": { "order": [{ "cloud": "ubicloud" }, { "cloud": "luxor" }, xenobox, { "cloud": "starsling" }] }, "label_rows": { "owners": [{ "owner": "acme", "vendors": [
+            { "vendor": "ubicloud", "name": "Ubicloud", "credit_left": 1.2, "running_usd": 0.12, "past_usd": 0.0, "free": "$2.50 a month" },
+            { "vendor": "luxor", "name": "Luxor", "credit_left": 0.1, "running_usd": 0.24, "past_usd": 0.0, "free": "$100 once" },
+            { "vendor": "xenobox", "name": "XenoBox", "past_usd": 3.0, "free": "none" },
+            { "vendor": "starsling", "name": "StarSling", "left": 100.0, "running": 60.0, "past_usd": 0.0, "free": "2000 minutes once" },
+            { "vendor": "depot", "name": "Depot", "past_usd": 0.0, "free": "the plan's included minutes" }] }] } });
+        let (free, paying) = (pool("xenobox"), superci_core::plane::Pool { free: Some(false), monthly_usd: Some(5.0), ..pool("xenobox") });
+        let charged = PlaneView { status: Some(charging(serde_json::json!({ "cloud": "xenobox" }))), ..view.clone() };
+        let state = |p: &superci_core::plane::Pool| vendor_state(&charged, p, "M".into());
+        assert_eq!(state(&pool("ubicloud")), ("M · $1.20 left of $2.50 of free credit a month".to_string(), String::new()));
+        assert!(state(&pool("luxor")).0 == "M · $0.10 left of $100 of free credit, once, before your card is charged" && state(&pool("luxor")).1.contains("Used up"), "{:?}", state(&pool("luxor")));
+        assert_eq!(state(&pool("starsling")), ("M · 100 of 2,000 free minutes left".to_string(), String::new()));
+        assert!(state(&free).0 == "M · nothing free · ≈ $3.00 this month" && state(&free).1.contains("Nothing free") && state(&paying).1.is_empty(), "{:?}", state(&free));
+        let menu = step_menu(&charged, &paying, None, "XenoBox", "");
+        assert!(menu.contains("Up to $5 a month<br>Nothing free<br>≈ $3.00 this month</span>"), "{menu}");
+        assert_eq!([vendor_spend_note(x("xenobox"), 0.0), vendor_spend_note(x("xenobox"), 3.0), vendor_spend_note(x("ubicloud"), 0.0)], ["It has nothing free, so free only sends it no jobs. Up to: what its jobs may cost in a month.",
+            "It has nothing free, so free only sends it no jobs. Up to: what its jobs may cost in a month (≈ $3.00 so far).", "Free only: within its $2.50 of free credit a month. Up to: what its jobs may cost past them in a month."]);
+        // Depot's plan is not seen, so not counted: only a limit set there stops it.
+        assert_eq!([vendor_spend_note(x("depot"), 0.0), vendor_spend_note(x("namespace"), 0.0)], ["Free only: within your plan's included minutes. Past that it may charge: set a limit there. Up to: what its jobs may cost past them in a month.",
+            "Free only: within its 30-day free trial. Up to: what its jobs may cost past them in a month."]);
+        // Luxor charges a card there for more before its credit is gone.
+        assert_eq!(vendor_spend_note(x("luxor"), 0.0), "Free only: within its $100 of free credit, once. With less than $5 left it charges your card for more, so no job goes there then. Up to: what its jobs may cost past them in a month.");
+        assert_eq!(state(&pool("depot")).0, "M · your plan's included minutes, past that it may charge: set a limit there");
+        // What its jobs came to: billed, past a credit, or at its prices where a trial may still take it.
+        let came_to = |w: &str, usd: f64| {
+            let mut v = view.clone();
+            v.status.as_mut().unwrap()["label_rows"]["owners"] = serde_json::json!([{ "owner": "acme", "vendors": [{ "vendor": w, "past_usd": usd }] }]);
+            let page = plain(&service_page(&v, x(w), 2, &pool(w), &HashMap::new(), None, None));
+            (step_menu(&v, &pool(w), None, w, ""), vendor_state(&v, &pool(w), "M".into()).0, page)
+        };
+        for (w, menu, state, page) in [("xenobox", "≈ $0.50 this month</span>", "≈ $0.50 this month", "What it cost"), ("ubicloud", "≈ $0.50 past its free amount this month</span>", "≈ $0.50 past them", "Past its free amount"),
+            ("namespace", "≈ $0.50 this month at its prices</span>", "≈ $0.50 this month at its prices", "At its prices")] {
+            let said = came_to(w, 0.5);
+            assert!(said.0.contains(menu) && said.1.ends_with(state) && said.2.contains(page), "{w}: {said:?}");
+            assert!(!came_to(w, 0.0).0.contains('≈'), "{w}: nothing yet");
+        }
+        let page = service_page(&charged, x("xenobox"), 2, &free, &HashMap::new(), None, None);
+        assert!(plain(&page).contains("acmenothing free") && page.contains("What it cost") && !page.contains("Past its free amount") && page.contains("Nothing free"), "{}", plain(&page));
+        let words = |xenobox: serde_json::Value| crate::commands::free_minutes_words(&charging(xenobox));
+        assert_eq!(words(serde_json::json!({ "cloud": "xenobox" })), ["Ubicloud for acme: $1.20 of free credit left of $2.50 a month; free only", "Luxor for acme: $0.10 of free credit left of $100 once, before your card is charged; free only",
+            "XenoBox for acme: nothing free, billed after use; free only, so it gets no jobs (`superci runners update xenobox --monthly-usd=N` lets it spend) (≈ $3.00 so far)", "StarSling for acme: 100 free minutes left of 2000 minutes once; free only",
+            "Depot for acme: the plan's included minutes (past that it may charge: set a limit there); free only"]);
+        assert_eq!([words(serde_json::json!({ "cloud": "xenobox", "free": false, "monthly_usd": 5.0 })).remove(2), words(serde_json::json!({ "cloud": "xenobox", "free": false })).remove(2)],
+            ["XenoBox for acme: nothing free, billed after use; up to $5 a month (≈ $3.00 so far)", "XenoBox for acme: nothing free, billed after use; no limit (≈ $3.00 so far)"]);
         // On Providers, a row each: one that something keeps from jobs (its jobs waiting), Not ready; one taken out, so;
         // AWS's spot and on-demand runners, one account's row.
         let rows = Dashboard::new().providers_page(Some(&view));
@@ -12239,7 +12420,7 @@ mod tests {
         assert!(step_menu(&view, &pool("cloudflare", Some(true), None), Some(0), "Cloudflare", "").contains("this month · free only"));
         let menu = step_menu(&view, &pool("blacksmith", Some(false), Some(20.0)), Some(2), "Blacksmith", "");
         assert!(menu.contains("≈ $0.34 past its free amount this month") && menu.contains("pool-2") && menu.contains("Up to $20 a month past its free amount"), "{menu}");
-        assert!(vendor_state(&view, "blacksmith", "M".into()).0.ends_with("· ≈ $0.34 past them"));
+        assert!(vendor_state(&view, &pool("blacksmith", None, None), "M".into()).0.ends_with("· ≈ $0.34 past them"));
         // And `superci runners list`: what each may spend, and what it cost past its free amount so far.
         let words = crate::commands::free_minutes_words(&status);
         assert!(words[0].ends_with("; up to $20 a month past its free amount (≈ $0.34 so far)") && words[1].contains("its App is not installed") && words[1].ends_with("; no limit past its free amount") && words[2].ends_with("; free only"), "{words:?}");
@@ -13990,7 +14171,7 @@ mod rest_tests {
     }
 
     /// Where nothing answers (the discard port: refused at once).
-    const NOWHERE: &str = "http://127.0.0.1:9";
+    pub(super) const NOWHERE: &str = "http://127.0.0.1:9";
 
     /// Each small saying at its edges: seconds and waits in words, a request for pools of none, a price of nothing,
     /// a start's steps from times of nothing or a day long, a first choice as dear as what was got, the jobs an
@@ -14084,7 +14265,7 @@ mod rest_tests {
     /// The same job, as another one that ran.
     fn both_ran(j: &serde_json::Value) -> serde_json::Value { let mut o = j.clone(); o["job_id"] = (j["job_id"].as_u64().unwrap() + 100).into(); o }
 
-    fn aws_plane(id: &str, url: &str) -> Plane { Plane::Aws { account_id: "123456789012".into(), region: "us-east-1".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
+    pub(super) fn aws_plane(id: &str, url: &str) -> Plane { Plane::Aws { account_id: "123456789012".into(), region: "us-east-1".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
     fn cf_plane(id: &str, url: &str) -> Plane { Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme".into(), script: "superci".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
     fn modal_plane(id: &str, url: &str) -> Plane { Plane::Modal { workspace: "acme".into(), url: url.into(), plane_id: id.into(), label: "superci".into() } }
     fn seen_plane(id: &str, url: &str) -> Plane { Plane::Seen { url: url.into(), plane_id: id.into() } }
@@ -14219,6 +14400,14 @@ mod rest_tests {
         assert_eq!(runner_text(&serde_json::json!({ "cloud": "cloudflare", "machine_type": "4cpu-12tb" })).1, "Cloudflare");
         // One of your own computers: which, by its name.
         assert_eq!(choice_said(&serde_json::json!({ "computer_note": "No computer had room" })).as_deref(), Some("No computer had room"));
+        // An Xcode it lacked: the way to get it is a link on the job's page, and left out in a row that is one itself.
+        let link = |v: &str| format!(r#"<a href="https://superci.dev/xcode/{v}" target="_blank" rel="noopener">Get Xcode {v}</a>"#);
+        for (said, page, row) in [
+            ("Not the first choice: studio has no Xcode 26.3 (https://superci.dev/xcode/26.3)", format!("Not the first choice: studio has no Xcode 26.3. {}", link("26.3")), "Not the first choice: studio has no Xcode 26.3"),
+            ("x <b> (https://superci.dev/xcode/27.4_beta_2). Auto: AWS first", format!("x &lt;b&gt;. {}. Auto: AWS first", link("27.4_beta_2")), "x <b>. Auto: AWS first"),
+            ("This Mac has no Xcode 26.3. Get it: https://superci.dev/xcode/26.3", format!("This Mac has no Xcode 26.3. {}", link("26.3")), "This Mac has no Xcode 26.3"),
+            ("No computer had room", "No computer had room".into(), "No computer had room"),
+        ] { assert_eq!((runs_view::linked(said), runs_view::brief(said)), (page, row.to_string())); }
         // (Runner services passed over for want of a route: said first, with what else it passed over.)
         assert_eq!(choice_said(&serde_json::json!({ "route_note": "Blacksmith passed over: it takes a job through a route job", "computer_note": "No computer had room" })).as_deref(), Some("Blacksmith passed over: it takes a job through a route job. No computer had room"));
         assert_eq!(choice_said(&serde_json::json!({ "route_note": "Blacksmith passed over: x" })).as_deref(), Some("Blacksmith passed over: x"));
@@ -14467,7 +14656,7 @@ mod rest_tests {
     }
 
     /// A control plane's view as a page has it: online at this version, answering with `status`.
-    fn seen_as(plane: Plane, status: serde_json::Value) -> PlaneView {
+    pub(super) fn seen_as(plane: Plane, status: serde_json::Value) -> PlaneView {
         PlaneView { plane, online: true, github: false, installed: false, aws: false, runners: false, gitlab: false, moved_to: None, standby: false, version: Some(DASHBOARD_VERSION.into()), status: Some(status) }
     }
 
@@ -14753,6 +14942,9 @@ mod rest_tests {
         let v = PlaneView { aws: true, ..seen_as(modal_plane("p2", NOWHERE), serde_json::json!({})) };
         assert!(clouds_card(&v, &[]).contains("<strong>AWS</strong>"));
         assert!(!clouds_card(&seen_as(modal_plane("p2", NOWHERE), serde_json::json!({})), &[]).contains("pool still"));
+        // What starts a provider's sandboxes: the control plane, with its key; Modal's, a launcher there.
+        let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "sandboxes": ["freestyle"] }));
+        assert_eq!(["freestyle", "modal"].map(|c| account_parts(&v, c).1), ["Your control plane starts the sandboxes", "Its launcher starts the sandboxes"]);
         // The default machine, in words.
         for (machine, said) in [(serde_json::json!({ "disk_mibs": superci_core::spec::DISK_MIBS_INCLUDED, "image": "ubuntu24", "docker_cache": false }), ["standard disk speed", "Ubuntu 24.04", "no Docker image cache"]),
             (serde_json::json!({ "image": "ubuntu26", "docker_cache": true }), ["Ubuntu 26.04", "Docker image cache from the start", "spot"]),
@@ -15128,6 +15320,14 @@ mod rest_tests {
         assert!(page(&modal).contains("Paste the key") && page(&modal).contains(who), "{}", page(&modal));
         let elsewhere = page(&of(cf_plane("p2", NOWHERE), serde_json::json!([])));
         assert!(elsewhere.contains("Paste the key") && !elsewhere.contains(who), "{elsewhere}");
+        // (Daytona's says what its first tiers keep a job from.)
+        assert!(!elsewhere.contains("the sites Daytona allows"), "{elsewhere}");
+        let daytona = { let mut d = Dashboard::new(); d.provider_shown = "daytona".into(); plain(&d.provider_page(Some(&of(cf_plane("p2", NOWHERE), serde_json::json!([]))))) };
+        assert!(daytona.contains("Below its Tier 3, a job there reaches only the sites Daytona allows."), "{daytona}");
+        // Its AWS runners come along to one in Modal, as to one in Cloudflare: with a sign-in to their account.
+        let mut on_aws = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "aws": { "account_id": "123456789012" } }));
+        on_aws.aws = true;
+        for to in [&modal, &of(cf_plane("p2", NOWHERE), serde_json::json!([]))] { assert_eq!(Dashboard::new().carry_plan(&on_aws, to), vec![Carry::NeedsSignIn("aws")]) }
         let from = of(aws_plane("p0", NOWHERE), serde_json::json!(["e2b", "nothing-known"]));
         for to in [modal, of(cf_plane("p2", NOWHERE), serde_json::json!([]))] {
             assert_eq!(d.carry_plan(&from, &to), vec![Carry::Comes("e2b")]);
@@ -16563,7 +16763,7 @@ mod rest_tests {
         assert!(access.contains("set-tabs") && !access.contains("NPM_TOKEN"), "{}", plain(&access));
         *lock(settings_tab()) = String::new();
         // No control plane: Usage as Overview, Providers its way to add one.
-        assert!(!d.render_page("usage", &[], None).is_empty() && !d.providers_page(None).is_empty());
+        assert!(["usage", "images"].iter().all(|p| !d.render_page(p, &[], None).is_empty()) && !d.providers_page(None).is_empty());
         // An AWS row on a Cloudflare control plane whose AWS account is not said: no number.
         let mut cf = seen_as(cf_plane("p3", NOWHERE), serde_json::json!({ "jobs": [], "routing": { "order": [{ "cloud": "aws" }] } }));
         cf.aws = true;
@@ -16572,6 +16772,10 @@ mod rest_tests {
         // Your computers' page.
         let mine = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [], "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] }));
         assert_eq!(d.provider_said(&mine, "computers").0, "Your own computers");
+        // One reached with its key, and one through its launcher.
+        assert_eq!(["freestyle", "modal"].map(|c| d.provider_said(&mine, c)), [("Freestyle".to_string(), "Sandboxes, started with your API key".to_string()), ("Modal".into(), "Sandboxes, through a small launcher in your Modal workspace".into())]);
+        // The set-up page's few logos, and how many more kinds there are.
+        assert_eq!((runner_kinds().matches(r#"class="logo""#).count(), plain(&runner_kinds())), (7, format!("+{} more", superci_core::sandboxes::KEYED.len() + superci_core::vendors::VENDORS.len() - 3)));
         // A job with no repository: in no repository's row.
         let t = now_ms() - 60_000;
         let mut norepo = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [{ "job_id": 1, "run_id": 1, "repo": "", "state": "done", "at_ms": t }, { "job_id": 2, "run_id": 2, "repo": "acme/app", "state": "done", "at_ms": t }] }));
@@ -16582,9 +16786,9 @@ mod rest_tests {
         assert!(!d.workflow_setup(&norepo, "nope").is_empty());
         let queueless = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [], "queues": [] }));
         assert!(d.workflow_setup(&queueless, "nope").contains("runs-on"), "{}", plain(&d.workflow_setup(&queueless, "nope")));
-        // No control plane, signed in: Usage is Overview's.
+        // No control plane, signed in: Usage and Images are Overview's.
         let signed = super::tests::with_cloudflare(&[("a1", "Acme")]);
-        assert_eq!(signed.render_page("usage", &[], None), signed.render_page("overview", &[], None));
+        for page in ["usage", "images"] { assert_eq!(signed.render_page(page, &[], None), signed.render_page("overview", &[], None), "{page}") }
         // Deployments: a runner not ready counted, two jobs waiting said as jobs.
         let waiting = |id: u64| serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "waiting", "at_ms": t });
         let mut busy = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [waiting(1), waiting(2)], "routing": { "order": [{ "cloud": "blacksmith" }] },

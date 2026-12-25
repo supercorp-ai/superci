@@ -34,10 +34,6 @@ fn every_provider() -> (Served, World) {
         let settings = aws.worker_settings("superci");
         c.read_settings(&settings);
         c.containers = settings.iter().any(|(k, v)| k == "CONTAINERS" && v == "on");
-        if let Some(v) = settings.iter().find(|(k, _)| k == "AWS_CONNECT").and_then(|(_, v)| serde_json::from_str::<serde_json::Value>(v).ok()) {
-            c.aws_region = v["region"].as_str().map(str::to_string);
-            c.aws_connect_token = v["token"].as_str().map(str::to_string);
-        }
     });
     cf.aws.params.lock().unwrap().remove("/superci/cfplane00004/CONTAINERS");
     {

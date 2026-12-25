@@ -17,17 +17,65 @@ pub fn view(job: &Value, got: &Value, going: bool) -> Value {
     let steps = match job["provider"].as_str().unwrap_or_default() {
         "local" => local(got),
         "gitlab" => gitlab(log, going, job["conclusion"].as_str().unwrap_or_default()),
+        // (An image of the repository's own is made before the job begins: GitHub has no log of that, nor steps.)
+        _ if got["image"].is_object() => image(job, got, log, going).into_iter().chain(github(got, "")).collect(),
         _ => github(got, log),
     };
     let count = |k: &str| steps.iter().map(|s| s.lines.iter().filter(|l| l.1 == k).count()).sum::<usize>();
     let (errors, warnings) = (count("e"), count("w"));
     let shaped = shaped(steps, got["shape"].as_array().map(Vec::as_slice).unwrap_or_default());
-    json!({ "going": going, "truncated": got["truncated"], "error": got["error"], "errors": errors, "warnings": warnings, "facts": facts(got), "estimates": estimates(got),
+    json!({ "going": going, "truncated": got["truncated"], "error": got["error"], "errors": errors, "warnings": warnings, "facts": facts(got), "estimates": estimates(got), "hint": hint(job, log),
         "steps": shaped.iter().map(|(s, shape)| {
             let mut v = json!({ "name": s.name, "state": s.state, "ms": s.ms, "lines": s.lines.iter().map(|(t, k, h)| json!([t, k, h])).collect::<Vec<_>>() });
             if let Some(o) = shape.as_object() { for (k, x) in o { v[k] = x.clone() } }
             v
         }).collect::<Vec<_>>() })
+}
+
+/// What to do about a failed job, where its log says enough: a step picked an Xcode the job's image has not
+/// (`xcode-select`, `DEVELOPER_DIR`, setup-xcode), and how the job gets that one. Only words: no job goes elsewhere for it.
+pub fn hint(job: &Value, log: &str) -> Option<String> {
+    use superci_core::job_image::{named, ready, Named, Xcode};
+    if !["failure", "failed"].contains(&job["conclusion"].as_str().unwrap_or_default()) { return None }
+    let asked = |l: &str| -> Option<String> {
+        let l = plain(l);
+        let rest = if l.contains("invalid developer directory") || l.contains("missing DEVELOPER_DIR") || l.contains("No such file or directory") { l.split_once("/Applications/Xcode")?.1.trim_start_matches(['_', '-']) }
+            else { l.split_once("Could not find Xcode version that satisfied version spec:")?.1.trim().trim_matches(['\'', '"', '^', '~', '=']) };
+        let v: String = rest.chars().take_while(|c| c.is_ascii_digit() || *c == '.').collect();
+        let v = v.trim_end_matches('.');
+        // (`26.3.0` is Apple's 26.3.)
+        let v = if v.split('.').count() == 3 { v.strip_suffix(".0").unwrap_or(v) } else { v };
+        (v.contains('.') && superci_core::xcodes::valid(v)).then(|| v.to_string())
+    };
+    let v = log.lines().rev().find_map(asked)?;
+    let word = job["label"].as_str().unwrap_or_default().split('/').find_map(|p| p.strip_prefix("image=")).unwrap_or_default();
+    let ours = ready(&format!("xcode-{v}")).is_some();
+    Some(match named(word) {
+        // (The whole of a shared image's name is more than one word of the label.)
+        _ if word.is_empty() && ours => format!("This job's machine has no Xcode {v}. Write image=xcode-{v} in its label."),
+        Ok(Named::Ready(r)) if r.xcode != Xcode::None && ours => format!("{word} has another Xcode here. For {v} use image=xcode-{v}."),
+        Ok(Named::Ready(_)) if ours => format!("{word} has no Xcode. For {v} use image=xcode-{v}."),
+        _ => format!("{} has no Xcode {v}. An image of your own gets it from the Mac: COPY --from=mac Xcode_{v}.app /Applications/Xcode_{v}.app", if word.is_empty() { "This job's machine" } else { word }),
+    })
+}
+
+/// A line without its colours.
+fn plain(l: &str) -> String {
+    let mut parts = l.split("\u{1b}[");
+    let first = parts.next().unwrap_or_default().to_string();
+    parts.fold(first, |all, p| all + p.split_once('m').map_or(p, |(_, rest)| rest))
+}
+
+/// The making of a job's image, as its machine says it, before the steps GitHub has: the lines of its file, each with
+/// what it said and the time it took.
+fn image(job: &Value, got: &Value, log: &str, going: bool) -> Vec<Step> {
+    let i = &got["image"];
+    let state = if i["over"] != true && going { "running" } else if !going && job["conclusion"] != "success" { "failure" } else { "success" };
+    let at = |l: &str| l.get(..19).and_then(|t| seconds(&format!("{t}Z")));
+    let ms = match (log.lines().find_map(at), log.lines().rev().find_map(at)) { (Some(a), Some(b)) if state != "running" => Some(b.saturating_sub(a) * 1000), _ => None };
+    // (Which of its file's lines it is on, while it is made.)
+    let on = match (crate::images::line(i, ", "), i["said"].as_str()) { _ if state != "running" => String::new(), (l, Some(said)) if l.is_empty() && !said.is_empty() => format!(": {said}"), (l, _) => l };
+    vec![Step { name: format!("Image {}{on}", i["image"].as_str().unwrap_or_default()), state: state.into(), ms, lines: log.lines().map(line).collect() }]
 }
 
 /// What a job's record says besides its steps (see the control plane's `history`): how long it waited for its start,
@@ -77,7 +125,7 @@ pub fn estimates(got: &Value) -> Vec<Value> {
 }
 
 /// A time in words: tenths of seconds under a minute, else minutes and seconds.
-fn time_words(ms: u64) -> String { if ms < 60_000 { format!("{:.1} s", ms as f64 / 1000.0) } else { format!("{}m {:02}s", ms / 60_000, ms % 60_000 / 1000) } }
+pub fn time_words(ms: u64) -> String { if ms < 60_000 { format!("{:.1} s", ms as f64 / 1000.0) } else { format!("{}m {:02}s", ms / 60_000, ms % 60_000 / 1000) } }
 
 /// The steps with their shape (`bg`: runs in the background; `child`: a step of the parallel group just before it;
 /// `group`: a parallel group's own row, with how many steps it has; `control`: `wait`, `wait-all` or `cancel`, with
@@ -355,6 +403,45 @@ pub fn ansi_html(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A step that picks an Xcode its image has not: how the job gets it, from what the tools write.
+    #[test]
+    fn a_step_that_picks_an_xcode_that_is_not_there_is_told_where_to_get_it() {
+        use serde_json::json;
+        let of = |label: &str, log: &str| super::hint(&json!({ "conclusion": "failure", "label": label }), log);
+        let select = "2026-12-23T20:15:40Z xcode-select: error: invalid developer directory '/Applications/Xcode_26.3.app/Contents/Developer'\nmore";
+        assert_eq!(of("superci/os=macos/image=macos-26", select).as_deref(), Some("macos-26 has another Xcode here. For 26.3 use image=xcode-26.3."));
+        assert_eq!(of("superci/os=macos", select).as_deref(), Some("This job's machine has no Xcode 26.3. Write image=xcode-26.3 in its label."));
+        assert_eq!(of("superci/image=macos-27-base", "xcrun: error: missing DEVELOPER_DIR path: /Applications/Xcode-26.3.0.app/Contents/Developer").as_deref(), Some("macos-27-base has no Xcode. For 26.3 use image=xcode-26.3."));
+        let setup = "\u{1b}[31mCould not find Xcode version that satisfied version spec: '^26.4.1'\u{1b}[0m";
+        assert_eq!(of("superci/image=ios", setup).as_deref(), Some("ios has no Xcode 26.4.1. An image of your own gets it from the Mac: COPY --from=mac Xcode_26.4.1.app /Applications/Xcode_26.4.1.app"));
+        assert_eq!(of("superci/image=xcode-26.3", "Could not find Xcode version that satisfied version spec: '16.4'").as_deref().map(|h| h.starts_with("xcode-26.3 has no Xcode 16.4. An image of your own")), Some(true));
+        // (One of a macOS SuperCI has no image of: by an image of one's own, whatever the job named.)
+        let old = "cd: /Applications/Xcode_9.4.app: No such file or directory";
+        for (label, who) in [("superci/os=macos", "This job's machine"), ("superci/image=macos-27", "macos-27"), ("superci/image=macos-27-base", "macos-27-base")] { assert!(of(label, old).is_some_and(|h| h.starts_with(&format!("{who} has no Xcode 9.4. An image of your own"))), "{label}: {:?}", of(label, old)) }
+        for odd in ["No such file or directory", "missing DEVELOPER_DIR path: /Applications/Xcode-1.2.3.4.5.6.7.8.9.10.11.app"] { assert_eq!(of("superci/os=macos", odd), None, "{odd}") }
+        // Another failure, one that names no version, and a job that passed: nothing to say.
+        for (c, log) in [("failure", "error: build failed\n/Applications/Xcode_26.3.app is used"), ("failure", "cd: /Applications/Xcode.app: No such file or directory"), ("success", select)] { assert_eq!(super::hint(&json!({ "conclusion": c, "label": "superci/os=macos" }), log), None, "{log}") }
+    }
+
+    /// An image is made before its job's steps: a step of its own, first, until GitHub has the job's log.
+    #[test]
+    fn the_making_of_a_jobs_image_is_its_first_step() {
+        use serde_json::json;
+        let log = "2026-12-23T20:15:40.0000000Z api 1/2  RUN make\n2026-12-23T20:15:47.0000000Z made";
+        let shown = |over: bool, going: bool, conclusion: &str| super::view(&json!({ "conclusion": conclusion }), &json!({ "log": log, "image": { "image": "api", "line": 1, "of": 2, "over": over } }), going);
+        let going = shown(false, true, "");
+        assert_eq!((&going["steps"][0]["name"], &going["steps"][0]["state"], &going["steps"][0]["ms"], going["steps"][0]["lines"].as_array().unwrap().len()), (&json!("Image api, line 1 of 2"), &json!("running"), &json!(null), 2));
+        assert_eq!(["success", "failure"].map(|c| shown(true, false, c)["steps"][0]["state"].clone()), ["success", "failure"]);
+        assert_eq!((shown(true, true, "")["steps"][0]["state"].clone(), shown(true, false, "failure")["steps"][0]["ms"].clone()), (json!("success"), json!(7000)));
+        // (Before its first line, what is being fetched for it; and the end of one that never began.)
+        let begun = |said: &str, going: bool| super::view(&json!({ "conclusion": "failure" }), &json!({ "log": log, "image": { "image": "macos-26", "line": 0, "of": 0, "said": said } }), going)["steps"][0]["name"].clone();
+        let at = super::view(&json!({}), &json!({ "log": log, "image": { "image": "api", "line": 1, "of": 2, "said": "RUN make" } }), true);
+        assert_eq!(at["steps"][0]["name"], "Image api, line 1 of 2");
+        assert_eq!((begun("Downloading macOS: 16%", true), begun("", true), begun("Downloading macOS: 16%", false)), (json!("Image macos-26: Downloading macOS: 16%"), json!("Image macos-26"), json!("Image macos-26")));
+        let with = super::view(&json!({}), &json!({ "log": log, "image": { "image": "api" }, "steps": [{ "name": "Set up job", "status": "in_progress" }] }), true);
+        assert_eq!(with["steps"].as_array().unwrap().iter().map(|s| s["name"].clone()).collect::<Vec<_>>(), ["Image api", "Set up job"]);
+    }
+
 
     /// Each row's estimate in a few words: a sure one without its range (and one whose range is the same in words), a
     /// free one, a row's price a minute when its time is not known (free there too), and a row too small for it.

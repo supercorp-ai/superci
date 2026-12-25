@@ -53,14 +53,29 @@ pub fn http(url: &str, method: &str, path: &str, headers: &[(&str, &str)], body:
     let extra: String = headers.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
     s.write_all(format!("{method} {path} HTTP/1.1\r\nhost: {host}\r\n{extra}content-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).unwrap();
     s.write_all(body).unwrap();
-    let mut out = Vec::new();
-    let _ = s.read_to_end(&mut out);
+    // (To its end as its head says it: wrangler may keep the connection open for seconds after.)
+    let (mut out, mut piece) = (Vec::new(), [0; 16_384]);
+    loop {
+        let n = s.read(&mut piece).unwrap_or(0);
+        out.extend_from_slice(&piece[..n]);
+        if n == 0 || whole(&out) { break }
+    }
     let out = String::from_utf8_lossy(&out).into_owned();
     let status = out.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(0);
     let (head, body) = out.split_once("\r\n\r\n").unwrap_or((&out, ""));
     // (Chunked, as workerd sends a body it streams: its chunks put together.)
     let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { unchunk(body) } else { body.to_string() };
     (status, body)
+}
+
+/// Whether an answer is there to its end: as long as its head says, or with its last chunk.
+fn whole(got: &[u8]) -> bool {
+    let Some(head) = got.windows(4).position(|w| w == b"\r\n\r\n") else { return false };
+    let said = String::from_utf8_lossy(&got[..head]).to_ascii_lowercase();
+    match said.split("content-length:").nth(1) {
+        Some(n) => got.len() >= head + 4 + n.trim_start().split(|c: char| !c.is_ascii_digit()).next().and_then(|n| n.parse().ok()).unwrap_or(0),
+        None => got.ends_with(b"\r\n0\r\n\r\n"),
+    }
 }
 
 fn unchunk(mut s: &str) -> String {
@@ -126,6 +141,8 @@ pub struct Worker { child: Child, pub url: String, dir: PathBuf, pub aws: Aws, p
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        // (Where supercov measures the run it reads what the Worker ran every so often: what its last requests ran too.)
+        std::thread::sleep(Duration::from_secs(3 * u64::from(measured())));
         // (wrangler and the workerd it started, as one group.)
         unsafe { libc::kill(-(self.child.id() as i32), libc::SIGTERM); }
         crate::within(Duration::from_secs(5), || matches!(self.child.try_wait(), Ok(Some(_))));
@@ -322,6 +339,54 @@ pub fn each_way_a_container_goes(w: &Worker) {
     let start = w.containers.ops("start").pop().unwrap();
     assert_eq!(start["options"]["env"]["GL_TOKEN"], "glrt-0123");
     start["options"]["env"]["GL_RUNNER_FLAGS"].as_str().expect("its flags");
+    // A job with an image of its own: its order and its own start script, from the runner image or from a kept disk
+    // (which says itself what it was made on).
+    let own = |from: Option<&str>| json!({ "order": "{\"image\":\"api\"}", "start": "echo begin", "from": from, "image_url": "https://images.example.com/full/0123456789abcdef", "max_minutes": 30, "cpu": 2, "ram_gb": 8, "disk_gb": 20 });
+    assert_eq!(w.runner("own", "start", own(None)).0, 200);
+    let options = w.containers.ops("start").pop().unwrap()["options"].clone();
+    assert_eq!((options["entrypoint"][2].as_str(), options["env"]["SUPERCI_ORDER"].as_str(), options["containerSnapshot"].is_null()), (Some("echo begin"), Some("{\"image\":\"api\"}"), true), "{options}");
+    options["image"].as_str().expect("the image it is made from");
+    ["SUPERCI_IMAGE", "SUPERCI_DOCKER"].iter().for_each(|k| { options["env"][*k].as_str().expect(k); });
+    // Its disk kept, once however often asked, and said again; started again, it is another's; one Cloudflare does not
+    // keep: said why, at once or later.
+    let (status, kept) = w.runner("own", "snapshot", json!({}));
+    let said: Value = serde_json::from_str(&kept).unwrap();
+    let id = said["snapshot"].as_str().map(String::from);
+    assert_eq!((status, id.as_deref().map(|i| &i[..8]), said["bytes"].as_u64()), (200, Some("disk-of-"), Some(4096)), "{kept}");
+    assert_eq!((w.runner("own", "snapshot", json!({})).1, w.containers.ops("snapshot").len()), (kept, 1));
+    assert_eq!(w.runner("own", "start", own(id.as_deref())).0, 200);
+    let options = w.containers.ops("start").pop().unwrap()["options"].clone();
+    assert_eq!((options["containerSnapshot"]["id"].as_str(), options["image"].is_null()), (id.as_deref(), true), "{options}");
+    w.containers.answer("snapshot", json!({ "throw": "the disk is too large" }));
+    refused(w.runner("own", "snapshot", json!({})), &["the disk was not kept: the disk is too large"]);
+    assert_eq!(w.containers.ops("snapshot").len(), 2);
+    assert_eq!(w.runner("own", "start", own(None)).0, 200);
+    w.containers_are(json!({ "throwSnapshot": "not on this account" }));
+    assert_eq!(w.runner("own", "snapshot", json!({})).0, 500);
+    // One that takes longer than is waited for: said without one, to ask again. Its storage failing meanwhile: failed.
+    w.containers_are(json!({ "slowSnapshot": true }));
+    assert_eq!(w.runner("own", "start", own(None)).0, 200);
+    assert_eq!(w.runner("own", "snapshot", json!({})), (200, "{}".to_string()));
+    let failed = std::thread::scope(|s| {
+        let asked = s.spawn(|| w.runner("own", "snapshot", json!({})).0);
+        std::thread::sleep(Duration::from_secs(1));
+        w.containers_are(json!({ "slowSnapshot": true, "failStorage": ["get"] }));
+        asked.join().unwrap()
+    });
+    assert_eq!(failed, 500);
+    // (Nor is a disk taken for kept, or for one of this start, where that cannot be written down.)
+    assert_eq!(w.runner("own", "snapshot", json!({})).0, 500);
+    // Started again while its disk is still being kept: what that becomes, said after, is not this start's.
+    w.containers_are(json!({ "slowSnapshot": true }));
+    assert_eq!(w.runner("own", "start", json!({ "order": "{\"image\":\"api\"}", "start": "echo begin" })).0, 200);
+    assert_eq!(w.containers.ops("start").pop().unwrap()["options"]["env"].get("SUPERCI_IMAGE"), None, "no image to read a piece at a time");
+    w.containers_are(json!({}));
+    std::thread::sleep(Duration::from_millis(500));
+    w.containers_are(json!({ "failStorage": ["put"] }));
+    assert_eq!(w.runner("own", "snapshot", json!({})).0, 500);
+    w.containers_are(json!({ "failStorage": ["delete"] }));
+    assert_eq!(w.runner("own", "start", own(None)).0, 500);
+    w.containers_are(json!({}));
     // A start Cloudflare refuses, however it says so: said, with what it said.
     [(json!({ "throw": "image not found" }), "image not found"), (json!({ "throw": "quota", "as": "string" }), "quota"),
         (json!({ "throw": "x", "as": "object" }), "\"said\""), (json!({ "throw": "x", "as": "nothing" }), "an error without a message")].into_iter().for_each(|(answer, said)| {
@@ -385,6 +450,14 @@ mod tests {
         let containers = Containers::serve(aws.faults.clone());
         let child = Command::new("sh").args(["-c", sh]).process_group(0).spawn().unwrap();
         Worker { child, url: "http://127.0.0.1:1".into(), dir, aws, github: GitHub::default(), containers }
+    }
+
+    #[test]
+    fn an_answer_is_read_to_its_end_and_no_further() {
+        let to = |got: &str| whole(got.as_bytes());
+        for all in ["HTTP/1.1 200 OK\r\nContent-Length: 2\r\nx: 9\r\n\r\nok", "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n", "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n"] {
+            assert!(to(all) && !to(&all[..all.len() - 1]) && !to(&all[..20]), "{all}");
+        }
     }
 
     #[test]

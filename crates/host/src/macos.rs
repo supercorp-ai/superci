@@ -48,24 +48,33 @@ pub fn dir(folder: &Path, build: &str) -> PathBuf { folder.join("macos").join(fo
 /// The image the newest supported macOS makes, made in the folder where it is not yet (or found made); its folder.
 /// What it does is said on stderr, line by line (as `disk` does).
 pub fn image(folder: &Path) -> Result<PathBuf, String> {
-    let mtm = MainThreadMarker::new().ok_or("not on the program's first thread")?;
     let (url, build) = latest()?;
     let at = dir(folder, &build);
-    if at.join("ready").is_file() { return Ok(at) }
+    base(&url, &at)?;
+    Ok(at)
+}
+
+/// The image of the macOS at `url`, made at `at` (`<folder>/<build>-<setup>`) where it is not yet; the others beside it
+/// go then.
+pub fn base(url: &str, at: &Path) -> Result<(), String> {
+    let mtm = MainThreadMarker::new().ok_or("not on the program's first thread")?;
+    if at.join("ready").is_file() { return Ok(()) }
+    let (all, name) = (at.parent().unwrap_or(at), at.file_name().unwrap_or_default().to_string_lossy().into_owned());
+    let build = name.split('-').next().unwrap_or_default();
     // (A half-made image is made again from its start, or from its setup once installed; the restore image is kept
     // until the install is done.)
-    let making = folder.join("macos").join(format!("{build}-{SETUP}.making"));
+    let making = all.join(format!("{name}.making"));
     if !making.join("installed").is_file() {
         let _ = std::fs::remove_dir_all(&making);
         std::fs::create_dir_all(&making).map_err(|e| format!("{}: {e}", making.display()))?;
-        let restore = folder.join("macos").join(format!("{build}.ipsw"));
+        let restore = all.join(format!("{build}.ipsw"));
         // (Room for Apple's download and the disk beside it, besides what is kept free: else none is started.)
         let free = crate::free_gb(&making).unwrap_or(u64::MAX);
         if free < MAKING_GB + crate::DISK_KEPT_GB && !restore.exists() {
             let _ = std::fs::remove_dir_all(&making);
             return Err(format!("their image needs about {MAKING_GB} GB here while it is made, with {} GB kept free, and {free} GB is free. Free some room, or --macos-jobs=0", crate::DISK_KEPT_GB))
         }
-        download(&url, &restore)?;
+        download(url, &restore)?;
         install(&restore, &making)?;
         std::fs::write(making.join("installed"), "").map_err(|e| e.to_string())?;
         // (Its disk as installed, for a setup tried again: an APFS clone, no room taken until they differ.)
@@ -80,13 +89,13 @@ pub fn image(folder: &Path) -> Result<PathBuf, String> {
     setup(mtm, &making)?;
     for f in ["installed", "installed.img", "installed-aux.img"] { let _ = std::fs::remove_file(making.join(f)); }
     std::fs::write(making.join("ready"), "").map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_dir_all(&at);
-    std::fs::rename(&making, &at).map_err(|e| e.to_string())?;
-    // (Images of older builds go once no job uses them: a job's clones are its own.)
-    for e in std::fs::read_dir(folder.join("macos")).into_iter().flatten().flatten() {
-        if e.path() != at { let _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) }; }
+    let _ = std::fs::remove_dir_all(at);
+    std::fs::rename(&making, at).map_err(|e| e.to_string())?;
+    // (Images of older builds go once no job uses them: a job's clones are its own. What makes this one stays: `images`.)
+    for e in std::fs::read_dir(all).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p != at && !p.extension().is_some_and(|e| e == "make" || e == "lock")) {
+        let _ = if e.is_dir() { std::fs::remove_dir_all(&e) } else { std::fs::remove_file(&e) };
     }
-    Ok(at)
+    Ok(())
 }
 
 /// The newest restore image Apple's framework supports on this Mac: its address and build.
@@ -119,34 +128,68 @@ fn finished(most: Duration, call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSEr
     wait_for(&got, most).unwrap_or_else(|| Err("no answer".into()))
 }
 
+/// How long a download goes on trying while nothing comes: a network away for some minutes ends no image, nor the jobs
+/// that wait for it.
+const AWAY: Duration = Duration::from_secs(600);
+
 /// Apple's restore image, downloaded to `to` (where a download stopped, it goes on).
 fn download(url: &str, to: &Path) -> Result<(), String> {
-    use std::io::{Read, Write};
     if !url.starts_with("https://") { return Err(format!("{url} is not an https address")) }
+    fetch(url, to, AWAY, Duration::from_secs(5))
+}
+
+/// `url` fetched to `to`, a part at a time, each within the body's time: a connection that went silent is let go of,
+/// with what it brought kept. Asked again every `pause` until nothing came for `away`; an answer that will not change
+/// (a 404) is not.
+fn fetch(url: &str, to: &Path, away: Duration, pause: Duration) -> Result<(), String> {
+    use std::io::{Read, Write};
+    const PART: u64 = 64 << 20;
     let part = to.with_extension("ipsw.part");
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_recv_body(None).timeout_recv_response(Some(Duration::from_secs(30))).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_connect(Some(Duration::from_secs(10))).timeout_recv_body(Some(Duration::from_secs(300))).timeout_recv_response(Some(Duration::from_secs(30))).build().into();
     let size = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
-    let whole = agent.head(url).call().map_err(|e| format!("{url}: {e}"))?.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).ok_or_else(|| format!("{url}: no size"))?;
+    // (When something last came, and whether it was said since that nothing does.)
+    let (mut came, mut said) = (Instant::now(), false);
+    let mut again = |why: String, came: Instant| {
+        if came.elapsed() >= away { return Err(format!("{url}: {why}")) }
+        if !std::mem::replace(&mut said, true) { eprintln!("  {why}; going on."); }
+        std::thread::sleep(pause);
+        Ok(())
+    };
+    let passing = |s: ureq::http::StatusCode| s.is_server_error() || s == 429 || s == 408;
+    let whole = loop {
+        match agent.head(url).call() {
+            Ok(r) if r.status() == 200 => break r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok()).ok_or_else(|| format!("{url}: no size"))?,
+            Ok(r) if !passing(r.status()) => return Err(format!("{url}: {}", r.status())),
+            Ok(r) => again(r.status().to_string(), came)?,
+            Err(e) => again(e.to_string(), came)?,
+        }
+    };
     if size(to) == whole { return Ok(()) }
     let gb = whole.div_ceil(1 << 30);
-    eprintln!("Downloading macOS from Apple: {}% of {gb} GB.", size(&part) * 100 / whole);
-    let mut tries = 0;
-    while size(&part) < whole {
+    let mut percent = size(&part) * 100 / whole;
+    eprintln!("Downloading macOS from Apple: {percent}% of {gb} GB.");
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
         let from = size(&part);
-        let r = agent.get(url).header("range", &format!("bytes={from}-")).call().map_err(|e| e.to_string());
-        let mut r = match r { Ok(r) if r.status() == 206 => r, Ok(r) => return Err(format!("{url}: {}", r.status())), Err(e) if tries < 5 => { tries += 1; eprintln!("  {e}; going on."); std::thread::sleep(Duration::from_secs(5)); continue } Err(e) => return Err(format!("{url}: {e}")) };
+        if from >= whole { break }
+        let mut r = match agent.get(url).header("range", &format!("bytes={from}-{}", (from + PART).min(whole) - 1)).call() {
+            Ok(r) if r.status() == 206 => r,
+            Ok(r) if !passing(r.status()) => return Err(format!("{url}: {}", r.status())),
+            Ok(r) => { again(r.status().to_string(), came)?; continue }
+            Err(e) => { again(e.to_string(), came)?; continue }
+        };
         let mut out = std::fs::OpenOptions::new().create(true).append(true).open(&part).map_err(|e| e.to_string())?;
-        let mut body = r.body_mut().with_config().limit(whole - from + 1).reader();
-        let (mut buf, mut said) = (vec![0u8; 1 << 20], from * 100 / whole);
-        loop {
+        let mut body = r.body_mut().with_config().limit(u64::MAX).reader();
+        let mut done = from;
+        let why = loop {
             match body.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => { out.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", part.display()))?; }
-                Err(e) => { if tries >= 5 { return Err(format!("{url}: {e}")) } tries += 1; eprintln!("  {e}; going on."); break }
+                Ok(0) => break "nothing came".to_string(),
+                Ok(n) => { out.write_all(&buf[..n]).map_err(|e| format!("{}: {e}", part.display()))?; done += n as u64; came = Instant::now(); }
+                Err(e) => break e.to_string(),
             }
-            let done = size(&part) * 100 / whole;
-            if done > said { said = done; eprintln!("Downloading macOS from Apple: {done}% of {gb} GB."); }
-        }
+            if done * 100 / whole > percent { percent = done * 100 / whole; eprintln!("Downloading macOS from Apple: {percent}% of {gb} GB."); }
+        };
+        if done == from { again(why, came)?; }
     }
     std::fs::rename(&part, to).map_err(|e| e.to_string())
 }
@@ -381,6 +424,14 @@ impl Screen {
         }
     }
 
+    /// The pointer brought there, as a menu wants it before one of its lines is pressed.
+    fn point(&self, at: NSPoint) {
+        for x in [-12.0, 0.0] {
+            if let Some(e) = self.event(NSEventType::MouseMoved, NSPoint::new(at.x + x, at.y), NSEventModifierFlags::empty()) { self.view.mouseMoved(&e) }
+            pump(Duration::from_millis(150));
+        }
+    }
+
     /// One key (a virtual key code), with Shift or Command held. (The device's own modifier bits as well as the
     /// general ones: without them the VM sees no Shift.)
     fn key(&self, code: u16, chars: &str, shift: bool, command: bool) {
@@ -468,10 +519,17 @@ fn setup(mtm: MainThreadMarker, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether a text on the screen is these words, alone or with the picture before them, which is read as a letter or
+/// a sign ("© Sign in Later in Settings", in macOS 26's menu).
+fn says(text: &str, words: &str) -> bool {
+    let text = text.trim();
+    text == words || text.strip_suffix(words).is_some_and(|before| before.ends_with(' ') && before.trim().chars().count() == 1)
+}
+
 /// Setup Assistant, screen by screen, until the desktop (its menu bar's Finder) shows.
 fn assistant(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(), String> {
     let (until, mut last, mut since, mut account) = (Instant::now() + SETUP_MOST, String::new(), Instant::now(), false);
-    let (mut last_enter, mut country, mut started) = (Instant::now(), false, false);
+    let (mut last_enter, mut country, mut started, mut later) = (Instant::now(), false, false, 0);
     loop {
         if Instant::now() > until { return Err("Setup Assistant took more than 20 minutes".into()) }
         if unsafe { vm.state() } != VZVirtualMachineState::Running { return Err("its VM stopped during Setup Assistant".into()) }
@@ -482,13 +540,14 @@ fn assistant(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(),
         if seen != last { eprintln!("  screen: {}", seen); last = seen.clone(); since = Instant::now() }
         if since.elapsed() > STUCK { return Err(format!("Setup Assistant stayed on one screen ({})", last.chars().take(120).collect::<String>())) }
         let has = |s: &str| texts.iter().any(|t| t.text.contains(s));
-        let exactly = |s: &str| texts.iter().find(|t| t.text.trim() == s).cloned();
+        let exactly = |s: &str| texts.iter().find(|t| says(&t.text, s)).cloned();
         // The desktop: Finder's menu bar, and no assistant window.
         if exactly("Finder").is_some() && !has("Continue") && texts.iter().any(|t| t.text.trim() == "Go") { return Ok(()) }
         // Or the welcome's Get Started answered, its screen gone (the menu bar comes later at times).
         if started && exactly("Get Started").is_none() { pump(Duration::from_secs(5)); return Ok(()) }
         // The language list (chosen by the greeting it was left on): English, then on.
-        if has("English (UK)") && has("Deutsch") {
+        // Some releases list regional English variants before German, pushing Deutsch below the fold.
+        if has("English (UK)") && (has("Deutsch") || exactly("Language").is_some()) {
             // English chosen once the list's own title says so; then its arrow, at the window's bottom right
             // (Return would take the greeting's language).
             if exactly("Language").is_some() { screen.click(screen.at(0.754, 0.20)); pump(Duration::from_secs(5)) }
@@ -530,8 +589,16 @@ fn assistant(screen: &Screen, vm: &VZVirtualMachine, secret: &str) -> Result<(),
             if !last.contains("[unchecked]") { screen.click(NSPoint::new(t.at.x - (t.text.len() as f64 * 3.5) - 14.0, t.at.y)); last.push_str(" [unchecked]"); }
         }
         // The Apple Account: its other options' menu (read with its chevron), then signing in later.
-        if has("Sign In to Your Apple Account") && exactly("Sign in Later in Settings").is_none() && exactly("Skip").is_none() {
-            if let Some(o) = texts.iter().find(|t| t.text.starts_with("Other Sign-In Options")) { screen.click(o.at); pump(Duration::from_secs(1)) }
+        if has("Sign In to Your Apple Account") && exactly("Skip").is_none() {
+            let line = exactly("Sign in Later in Settings");
+            let menu = texts.iter().find(|t| t.text.starts_with("Other Sign-In Options"));
+            match (line, menu) {
+                // (macOS 26's menu closes at times with nothing chosen: then its line is typed.)
+                (Some(l), Some(_)) if later % 2 == 1 => { eprintln!("  typed: {}", l.text); screen.typed("Sign in L"); pump(Duration::from_millis(300)); screen.enter(); later += 1 }
+                (Some(l), _) => { eprintln!("  pressed: {}", l.text); screen.point(l.at); screen.click(l.at); later += 1 }
+                (None, Some(o)) => { eprintln!("  pressed: {}", o.text); screen.click(o.at); pump(Duration::from_secs(1)) }
+                (None, None) => {}
+            }
             continue
         }
         // A confirmation over the screen: its own answer (the screen's buttons still show behind it).
@@ -597,16 +664,56 @@ pub struct Boot { pub image: PathBuf, pub dir: PathBuf, pub cpus: u32, pub memor
 /// macOS job this Mac runs at once (each a machine of its own: two VMs of one machine identifier do not run at once).
 fn saved_dir(image: &Path, cpus: u32, memory_mb: u64) -> PathBuf { image.join("saved").join(format!("{cpus}x{memory_mb}")) }
 
-/// Saved states for jobs of a size, one per place, made (or found made) in the image's folder.
-pub fn save(image: &Path, cpus: u32, memory_mb: u64, places: u32) -> Result<(), String> {
-    (0..places.min(crate::MACOS_AT_ONCE)).try_for_each(|place| save_one(image, cpus, memory_mb, place).map(|_| ()))
+/// Saved states for jobs of a size, one per place, made (or found made) in the image's folder. `first`: whether the
+/// machine does what a job would wait for before it is saved (`FIRST`: an image of one's own).
+pub fn save(image: &Path, cpus: u32, memory_mb: u64, places: u32, first: bool) -> Result<(), Unsaved> {
+    (0..places.min(crate::MACOS_AT_ONCE)).try_for_each(|place| save_one(image, cpus, memory_mb, place, first).map(|_| ()))
 }
 
+/// Why a machine was not saved: it did not come up at all, or something about the saving (jobs boot it then).
+#[derive(Debug)]
+pub enum Unsaved { Silent, Other(String) }
+impl From<String> for Unsaved { fn from(e: String) -> Self { Unsaved::Other(e) } }
+impl From<&str> for Unsaved { fn from(e: &str) -> Self { Unsaved::Other(e.into()) } }
+impl std::fmt::Display for Unsaved { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str(match self { Unsaved::Silent => "it did not start again once it was made", Unsaved::Other(e) => e }) } }
+
+/// The first thing a machine of an image of one's own does before it is saved, in place of a job's script: `runner` is
+/// signed in, and Xcode's simulators are looked up once (the first look takes a minute or two, whoever takes it, and a
+/// machine saved before it takes it in each job). Then it says so, and asks for a job's script as its LaunchDaemon does.
+const FIRST: &str = r#"#!/bin/bash
+u=$(id -u runner)
+if defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser >/dev/null 2>&1; then
+  for i in $(seq 120); do launchctl print gui/$u >/dev/null 2>&1 && break; sleep 0.5; done
+fi
+sudo -u runner -H xcrun simctl list runtimes </dev/null >/dev/null 2>&1
+curl -s --max-time 10 http://169.254.169.254:PORT/ready >/dev/null
+for i in $(seq 600); do
+  if curl -sf --max-time 1 -o /var/root/superci-next.sh http://169.254.169.254/superci/config; then exec /bin/bash /var/root/superci-next.sh; fi
+  sleep 0.2
+done
+shutdown -h now
+"#;
+/// How long that may take.
+const FIRST_MOST: Duration = Duration::from_secs(8 * 60);
+
+/// Where a machine says that it is ready: heard once.
+fn hears() -> Result<(std::net::SocketAddr, std::sync::Arc<std::sync::atomic::AtomicBool>), String> {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let (at, heard) = (l.local_addr().map_err(|e| e.to_string())?, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+    let h = heard.clone();
+    std::thread::spawn(move || if let Ok((mut c, _)) = l.accept() {
+        let _ = c.read(&mut [0; 1024]);
+        let _ = c.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+        h.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    Ok((at, heard))
+}
 
 /// A saved state for jobs of a size: the image booted once at that size on a machine of its own, until its
 /// LaunchDaemon asks for a job's script (none given), then paused and saved with clones of its disk and auxiliary
 /// storage as they were. A job of that size resumes from it in about 4 s, where a boot takes about 10; its folder.
-fn save_one(image: &Path, cpus: u32, memory_mb: u64, place: u32) -> Result<PathBuf, String> {
+fn save_one(image: &Path, cpus: u32, memory_mb: u64, place: u32, first: bool) -> Result<PathBuf, Unsaved> {
     use superci_net::{pair, Settings, Stack};
     let at = saved_dir(image, cpus, memory_mb).join(place.to_string());
     if at.join("ready").is_file() { return Ok(at) }
@@ -622,13 +729,26 @@ fn save_one(image: &Path, cpus: u32, memory_mb: u64, place: u32) -> Result<PathB
     let machine = Machine::kept(&making)?;
     let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
     // (No script at the metadata address: its LaunchDaemon goes on asking, and asks again once resumed.)
-    let stack = Stack::start(stack_end, Settings::new(vec![]));
+    let ready = if first { Some(hears()?) } else { None };
+    let stack = match &ready {
+        Some((at, _)) => Stack::start(stack_end, Settings { forward: vec![(crate::images::PORT, *at)], ..Settings::new(fresh(FIRST.replace("PORT", &crate::images::PORT.to_string()).as_bytes())) }),
+        None => Stack::start(stack_end, Settings::new(vec![])),
+    };
     let went = (|| {
         let config = machine.config(cpus as usize, memory_mb, Some(&vm_end))?;
         let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
         finished(Duration::from_secs(60), |b| unsafe { vm.startWithCompletionHandler(b) }).map_err(|e| format!("its VM did not start: {e}"))?;
-        pump(SAVED_AFTER);
-        if unsafe { vm.state() } != VZVirtualMachineState::Running { return Err("its VM stopped before it was saved".to_string()) }
+        let running = || unsafe { vm.state() } == VZVirtualMachineState::Running;
+        match &ready {
+            None => pump(SAVED_AFTER),
+            Some((_, heard)) => {
+                let until = Instant::now() + FIRST_MOST;
+                while !heard.load(std::sync::atomic::Ordering::Relaxed) && running() && Instant::now() < until { pump(Duration::from_millis(200)) }
+                if !heard.load(std::sync::atomic::Ordering::Relaxed) { let _ = finished(Duration::from_secs(10), |b| unsafe { vm.stopWithCompletionHandler(b) }); return Err(Unsaved::Silent) }
+                pump(Duration::from_secs(3));
+            }
+        }
+        if !running() { return Err("its VM stopped before it was saved".into()) }
         finished(Duration::from_secs(30), |b| unsafe { vm.pauseWithCompletionHandler(b) }).map_err(|e| format!("its VM was not paused: {e}"))?;
         let state = NSURL::fileURLWithPath(&NSString::from_str(&making.join("state.vzvmsave").to_string_lossy()));
         finished(Duration::from_secs(120), |b| unsafe { vm.saveMachineStateToURL_completionHandler(&state, b) }).map_err(|e| format!("its state was not saved: {e}"))?;
@@ -663,10 +783,10 @@ fn fresh(script: &[u8]) -> Vec<u8> {
 }
 
 /// Runs a macOS job's VM to its end, from clones of the image's disk and auxiliary storage (removed after): resumed
-/// from its size's saved state where there is one, else booted. Its console: the script's own log is in the VM;
-/// here, what the VM did.
+/// from its size's saved state where there is one, else booted, as also when macOS here resumes that state no more (one
+/// saved before the Mac's own update). Its console: the script's own log is in the VM; here, what the VM did.
 pub fn run(boot: Boot) -> Result<crate::vm::Ended, String> {
-    use superci_net::{pair, Settings, Stack};
+    if let Some(ended) = crate::vm::stood_in(&boot.dir, &boot.script, &[&boot.image], &boot.forward, boot.most) { return ended }
     // A saved state of its size no other job is resumed from now (held while it runs), else a boot.
     let held = (0..crate::MACOS_AT_ONCE).map(|p| saved_dir(&boot.image, boot.cpus, boot.memory_mb).join(p.to_string())).filter(|d| d.join("ready").is_file()).find_map(|d| {
         let lock = std::fs::File::open(d.join("ready")).ok()?;
@@ -675,29 +795,54 @@ pub fn run(boot: Boot) -> Result<crate::vm::Ended, String> {
     });
     let resume = held.is_some();
     let saved = held.as_ref().map_or_else(PathBuf::new, |(d, _)| d.clone());
-    let from = Machine::kept(if resume { &saved } else { &boot.image })?;
     std::fs::create_dir_all(&boot.dir).map_err(|e| e.to_string())?;
     let (disk, aux, state) = (boot.dir.join("disk.img"), boot.dir.join("aux.img"), boot.dir.join("state.vzvmsave"));
-    clone(&from.disk, &disk)?;
-    clone(&from.aux, &aux)?;
-    if resume { clone(&saved.join("state.vzvmsave"), &state)? }
-    let machine = Machine { hardware: from.hardware, aux: aux.clone(), disk: disk.clone(), identity: from.identity };
-    let script = if resume { fresh(&boot.script) } else { boot.script.clone() };
+    let own = |from: &Path| -> Result<Machine, String> {
+        let from = Machine::kept(from)?;
+        clone(&from.disk, &disk)?;
+        clone(&from.aux, &aux)?;
+        Ok(Machine { hardware: from.hardware, aux: aux.clone(), disk: disk.clone(), identity: from.identity })
+    };
+    let went = (|| {
+        if resume {
+            let machine = own(&saved)?;
+            clone(&saved.join("state.vzvmsave"), &state)?;
+            match turn(&machine, &boot, true, Some(&state))? { Turn::Ended(e) => return Ok(e), Turn::NotStarted(e) => println!("Its saved state is not resumed ({e}): it boots.") }
+        }
+        turn(&own(&boot.image)?, &boot, false, None).map(Turn::over)
+    })();
+    for f in [&disk, &aux, &state] { let _ = std::fs::remove_file(f); }
+    went
+}
+
+/// Runs a VM on an image's folder itself, which keeps what it writes: what an image is made in.
+pub fn make(boot: Boot) -> Result<crate::vm::Ended, String> { turn(&Machine::kept(&boot.image)?, &boot, true, None).map(Turn::over) }
+
+/// How a VM's run went: whether it began at all.
+enum Turn { Ended(crate::vm::Ended), NotStarted(String) }
+impl Turn { fn over(self) -> crate::vm::Ended { match self { Turn::Ended(e) => e, Turn::NotStarted(e) => crate::vm::Ended { status: format!("did not start ({e})"), over: false, console: String::new() } } } }
+
+/// A VM on a machine as it is, from its start (or from the saved `state`, which goes then) to its end. `clock`: its
+/// script sets the time it is when the VM reads it (`fresh`).
+fn turn(machine: &Machine, boot: &Boot, clock: bool, state: Option<&Path>) -> Result<Turn, String> {
+    use superci_net::{pair, Settings, Stack};
     let (vm_end, stack_end) = pair().map_err(|e| e.to_string())?;
-    let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), ..Settings::new(script) });
+    let stack = Stack::start(stack_end, Settings { forward: boot.forward.clone(), as_read: clock.then_some(fresh as fn(&[u8]) -> Vec<u8>), ..Settings::new(boot.script.clone()) });
     let ended = (|| {
         let config = machine.config(boot.cpus as usize, boot.memory_mb, Some(&vm_end))?;
         let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
-        let went = match resume {
-            true => {
+        let asked = Instant::now();
+        let went = match state {
+            Some(state) => {
                 let url = NSURL::fileURLWithPath(&NSString::from_str(&state.to_string_lossy()));
                 finished(Duration::from_secs(120), |b| unsafe { vm.restoreMachineStateFromURL_completionHandler(&url, b) })
                     .and_then(|()| finished(Duration::from_secs(30), |b| unsafe { vm.resumeWithCompletionHandler(b) }))
             }
-            false => finished(Duration::from_secs(60), |b| unsafe { vm.startWithCompletionHandler(b) }),
+            None => finished(Duration::from_secs(60), |b| unsafe { vm.startWithCompletionHandler(b) }),
         };
-        let _ = std::fs::remove_file(&state);
-        if let Err(e) = went { return Ok(crate::vm::Ended { status: format!("did not start ({e})"), over: false, console: String::new() }) }
+        if let Some(s) = state { let _ = std::fs::remove_file(s); }
+        if let Err(e) = went { return Ok(Turn::NotStarted(e)) }
+        println!("Its machine {} in {:.1} s.", if state.is_some() { "came back as it was saved" } else { "began" }, asked.elapsed().as_secs_f64());
         let started = Instant::now();
         let mut over = false;
         let status = loop {
@@ -710,11 +855,10 @@ pub fn run(boot: Boot) -> Result<crate::vm::Ended, String> {
                 unsafe { vm.stopWithCompletionHandler(&block2::RcBlock::new(|_: *mut NSError| {})) };
             }
         };
-        Ok::<_, String>(crate::vm::Ended { status, over, console: String::new() })
+        Ok::<_, String>(Turn::Ended(crate::vm::Ended { status, over, console: String::new() }))
     })();
     stack.stop();
     drop(vm_end);
-    for f in [&disk, &aux, &state] { let _ = std::fs::remove_file(f); }
     ended
 }
 
@@ -732,6 +876,74 @@ fn clone(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_button_is_known_with_its_picture_read_as_a_letter_before_it() {
+        for t in ["Sign in Later in Settings", " Sign in Later in Settings", "© Sign in Later in Settings", "D Sign in Later in Settings"] { assert!(says(t, "Sign in Later in Settings"), "{t}") }
+        for t in ["Do not Sign in Later in Settings", "XSign in Later in Settings", "Sign in Later in Settings…"] { assert!(!says(t, "Sign in Later in Settings"), "{t}") }
+        assert!(says("Continue", "Continue") && !says("You can Continue", "Continue") && !says("Customize Settings", "Settings"));
+    }
+
+    /// A server of one file, that does to each request in turn what `acts` says ("cut": half of what was asked, then
+    /// gone; "empty": an answer with nothing in it; "drop": no answer; a status: that), and serves the ones after them.
+    /// Its address, and what it was asked.
+    fn serving(file: Vec<u8>, acts: &'static [&'static str]) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{BufRead, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (url, asked) = (format!("http://{}/x.ipsw", server.local_addr().unwrap()), std::sync::Arc::new(std::sync::Mutex::new(vec![])));
+        let all = asked.clone();
+        std::thread::spawn(move || for c in server.incoming() {
+            let mut c = c.unwrap();
+            let lines: Vec<String> = std::io::BufReader::new(c.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+            let head = lines[0].starts_with("HEAD");
+            let range = lines.iter().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_string)).unwrap_or_default();
+            let n = { let mut all = all.lock().unwrap(); all.push(if head { "HEAD".into() } else { range.clone() }); all.len() - 1 };
+            let (from, to) = range.split_once('-').map_or((0, file.len() - 1), |(a, b)| (a.parse().unwrap(), b.parse().unwrap()));
+            let part = if head { &[][..] } else { &file[from..=to] };
+            let (status, long, given) = match acts.get(n).copied().unwrap_or("serve") {
+                "drop" => continue,
+                "serve" => (if head { "200 OK" } else { "206 Partial Content" }, to - from + 1, part),
+                "cut" => ("206 Partial Content", part.len(), &part[..part.len() / 2]),
+                "empty" => ("206 Partial Content", 0, &[][..]),
+                s => (s, 0, &[][..]),
+            };
+            let _ = write!(c, "HTTP/1.1 {status}\r\ncontent-length: {long}\r\nconnection: close\r\n\r\n").and_then(|()| c.write_all(given));
+        });
+        (url, asked)
+    }
+
+    #[test]
+    fn a_download_goes_on_where_it_stopped_when_the_network_was_away() {
+        let dir = std::env::temp_dir().join(format!("superci-host-ipsw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file: Vec<u8> = (0..100_000u32).map(|n| (n % 251) as u8).collect();
+        let (pause, long) = (Duration::from_millis(1), Duration::from_secs(60));
+        // Its size not said at first, a part cut in the middle, then nothing in it, no answer and a busy server: whole
+        // in the end, and never asked again for what it has.
+        let (url, asked) = serving(file.clone(), &["drop", "503 Busy", "serve", "cut", "empty", "drop", "429 Slow down", "serve"]);
+        let to = dir.join("a.ipsw");
+        fetch(&url, &to, long, pause).unwrap();
+        assert!(std::fs::read(&to).unwrap() == file && !dir.join("a.ipsw.part").exists());
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!((&asked[..4], &asked[4..]), (&["HEAD", "HEAD", "HEAD", "0-99999"].map(String::from)[..], &["50000-99999"; 4].map(String::from)[..]));
+        // There already: only its size is asked. One stopped before: gone on with.
+        let (url, asked) = serving(file.clone(), &[]);
+        fetch(&url, &to, long, pause).unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["HEAD"]);
+        std::fs::write(dir.join("b.ipsw.part"), &file[..99_999]).unwrap();
+        fetch(&url, &dir.join("b.ipsw"), long, pause).unwrap();
+        assert!(std::fs::read(dir.join("b.ipsw")).unwrap() == file && asked.lock().unwrap().last().unwrap() == "99999-99999");
+        // Nothing for too long, or an answer that will not change: said, and what came is kept.
+        let to = dir.join("c.ipsw");
+        assert!(fetch("http://127.0.0.1:1/x", &to, Duration::ZERO, pause).unwrap_err().starts_with("http://127.0.0.1:1/x: "));
+        let (url, _) = serving(file.clone(), &["404 Not Found", "serve", "cut", "403 Forbidden"]);
+        assert_eq!(fetch(&url, &to, long, pause).unwrap_err(), format!("{url}: 404 Not Found"));
+        assert_eq!(fetch(&url, &to, long, pause).unwrap_err(), format!("{url}: 403 Forbidden"));
+        assert!(!to.exists() && std::fs::read(dir.join("c.ipsw.part")).unwrap() == file[..50_000]);
+        assert_eq!(download("http://127.0.0.1:1/x", &to).unwrap_err(), "http://127.0.0.1:1/x is not an https address");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_us_keyboard_types_letters_digits_and_a_command_line() {

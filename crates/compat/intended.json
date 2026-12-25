@@ -1,4 +1,22 @@
 {
+  "plane · *.rev": {
+    "was": "*",
+    "now": "*",
+    "why": "How many times a job's record was written (rev): once more for each place with a limit on jobs at once it is placed in. Its place is written before the next job counts what runs there, so that jobs that start in the same moment do not pass the limit.",
+    "users": "none: a count the control plane keeps to see whether a record changed under it"
+  },
+  "plane · * · rev": {
+    "was": "*",
+    "now": "*",
+    "why": "How many times a job's record was written (rev): once more for each place with a limit on jobs at once it is placed in. Its place is written before the next job counts what runs there, so that jobs that start in the same moment do not pass the limit.",
+    "users": "none: a count the control plane keeps to see whether a record changed under it"
+  },
+  "cli reads · *.rev": {
+    "was": "*",
+    "now": "*",
+    "why": "How many times a job's record was written (rev): once more for each place with a limit on jobs at once it is placed in. Its place is written before the next job counts what runs there, so that jobs that start in the same moment do not pass the limit.",
+    "users": "none: a count the control plane keeps to see whether a record changed under it"
+  },
   "plane · * · calls to GET https://api.github.<random>": {
     "was": "*",
     "now": "*",
@@ -19,9 +37,9 @@
   },
   "plane · github down · calls to POST https://api.github.<random>": {
     "was": 18,
-    "now": 22,
-    "why": "With GitHub not answering, the run number read first asks for the App's token for the run's repository, once: it fails, and no run number is asked for a minute (runnum-wait). The runner group read (see plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups) asks for the token too, at most once a minute for a repository.",
-    "users": "none: four more token requests while GitHub is down, a minute's pause after each"
+    "now": 27,
+    "why": "With GitHub not answering, the run number read first asks for the App's token for the run's repository, once: it fails, and no run number is asked for a minute (runnum-wait). The runner group read (see plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups) asks for the token too, at most once a minute for a repository. And the upkeep asks, once in five minutes for an installation, to see whether jobs running for that long still do: the event that said they ended may have been lost. And a start that failed for good asks whether its job still waits, one more each, before it is failed there.",
+    "users": "none: nine more token requests while GitHub is down, a minute's pause or more after each"
   },
   "plane · github down · calls to POST https://api.github.<random> · * · aws": {
     "was": null,
@@ -34,6 +52,12 @@
     "now": {},
     "why": "The token requests for the run number and runner group reads (see plane · github down · calls to POST https://api.github.<random>): an empty body, as each token request has.",
     "users": "none: four more token requests while GitHub is down"
+  },
+  "program · crates/plane-modal/src": {
+    "was": "v0.26.0",
+    "now": "changed",
+    "why": "A new job's index records are asked of plane.py with one question (put_many), which writes them side by side; the records are the same. The program and plane.py are always deployed together, so neither meets an older other. And a request to a cloud or GitHub is sent from a thread of its own, so that some asked for together (each AWS region's prices) are made side by side; each request is the same as before.",
+    "users": "none: the same records in the same Dicts, readable by an earlier control plane"
   },
   "program · crates/vm-init/src": {
     "was": "v0.26.0",
@@ -285,16 +309,28 @@
     "why": "xenobox added to the registry: its machine for each label, none before.",
     "users": "none: xenobox runs a job only once its row is put in a queue's order"
   },
+  "program · docker wrapper": {
+    "was": "*",
+    "now": "*",
+    "why": "On Cloudflare, an image's build has the machine's network, as containers of services: do: Docker's own network reaches nothing there, so a step that downloads something failed. docker build is given --network host in Docker's own builder, and a builder made for the job (docker/setup-buildx-action) is made with it.",
+    "users": "none: a build whose steps download nothing runs as before, and one that names a network (or a builder on another machine) is asked for as it was; one that downloads passes instead of failing"
+  },
   "program · crates/plane-cloudflare/src": {
     "was": "v0.26.0",
     "now": "changed",
     "why": "The Worker hands its Durable Object the secrets named SANDBOX_KEY_* too: the API keys of Daytona, E2B and Freestyle, for the machines jobs there run on.",
     "users": "none: until such a provider is connected, a control plane without those secrets is handed what it was"
   },
+  "plane · *computers · POST /hosts/hello #* · answer · body.work[*].work.script": {
+    "was": "*",
+    "now": "*",
+    "why": "A Linux job's runner leaves the control group of the service that starts it: a job that used all of its machine's memory had the runner stopped with the process at fault, and its later steps never ran.",
+    "users": "none: a job that uses all of the memory still does not pass, and is said to have failed, not to be cancelled; every other job runs as it did"
+  },
   "plane · computers · POST /hosts/hello #* · answer · body.work[0].work.script": {
     "was": "sha256:3f8ef257e8b4",
-    "now": "sha256:40c981f4904f",
-    "why": "A macOS job's runner is started with Homebrew's folders and /usr/local/bin after the PATH launchd gives it, so what a job installs there is found. And Turbo, Nx and Bazel are told where their computer's cache is (Turbo and Nx in the runner's environment, Bazel in its system-wide settings), as in a Linux job.",
+    "now": "sha256:979fe22a2297",
+    "why": "A macOS job's runner is started with Homebrew's folders and /usr/local/bin after the PATH launchd gives it, so what a job installs there is found. And Turbo, Nx and Bazel are told where their computer's cache is (Turbo and Nx in the runner's environment, Bazel in its system-wide settings), as in a Linux job. And its programs are told that text is UTF-8 (LANG), as on GitHub's Macs.",
     "users": "none: the system's folders stay first, so what a job finds today it finds as before; what it did not find, it does. A workflow's own Turbo, Nx or Bazel settings still come first, and a Vercel token still goes to Vercel; with none, builds are kept between jobs"
   },
   "plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups": {
@@ -320,5 +356,171 @@
     "now": "*",
     "why": "A Linux machine on AWS sends what its runner writes in fewer pieces (at once after ten quiet seconds, else each ten seconds; every two while someone reads it, for a run from a computer, and once AWS takes the machine back), holds each page by a second name until it is sent whole, and names its own link once (superci_h). Four lines of its script; the rest as it was.",
     "users": "none: every line is still sent, to the same address in the same form, and a control plane put back takes it as before"
+  },
+  "superci/image=ghcr.io/acme/ci:1 · parsed": {
+    "was": "*",
+    "now": {
+      "refused": "ghcr.io/acme/ci:1 is a registry's address, which a label does not take: run the job in it with container:, or give it a name (`superci runner_images create NAME --reference=ghcr.io/acme/ci:1`) (runs-on: superci/image=ghcr.io/acme/ci:1)"
+    },
+    "why": "A registry's address in a label was refused and is still; the words say what to do instead, now that a label can hold an image's name with slashes (another repository's, acme/images/ios@v2).",
+    "users": "none: the job was refused before, too"
+  },
+  "plane · every label*error": {
+    "was": "image is ubuntu26 or ubuntu24, or the name of an image of your own (`superci runner_images`), not “ubuntu22” (runs-on: superci/image=ubuntu22)",
+    "now": "SuperCI has no image ubuntu22. An image is one of SuperCI's (ubuntu-26.04, macos-26, xcode-27, xcode-26.3), a folder of your repository's images (ios), or one another repository shares, with its version (acme/images/ios@v2) (runs-on: superci/image=ubuntu22)",
+    "why": "An image that is none was refused and is still; the words name what an image can be now: one of SuperCI's by GitHub's name, a folder of the repository, or another repository's.",
+    "users": "none: the job was refused before, too"
+  },
+  "plane · every label* · *error": {
+    "was": "image is ubuntu26 or ubuntu24, or the name of an image of your own (`superci runner_images`), not “docker.io” (runs-on: superci/image=docker.io/library/ubuntu:24.04)",
+    "now": "docker.io/library/ubuntu:24.04 is a registry's address, which a label does not take: run the job in it with container:, or give it a name (`superci runner_images create NAME --reference=docker.io/library/ubuntu:24.04`) (runs-on: superci/image=docker.io/library/ubuntu:24.04)",
+    "why": "As above, for a registry's address in a label: refused as before, and told what to do instead.",
+    "users": "none: the job was refused before, too"
+  },
+  "plane · * · calls to POST https://acme--superci-runners.modal.run/launch · * · body.waits": {
+    "was": null,
+    "now": 15,
+    "why": "How long the program in the user's Modal account waits for Modal to fetch the image a machine starts from, before it says that Modal is fetching it (the job then waits, and is asked for again). Modal's first fetch of an image takes minutes, longer than a control plane waits for an answer: a job was failed for that before.",
+    "users": "none: a program from before this reads no such field and waits as it did"
+  },
+  "program · crates/runners-cloudflare/src": {
+    "was": "v0.26.0",
+    "now": "changed",
+    "why": "A job whose label names an image of its own starts from that image's kept disk, or in a start script the control plane writes, and /snapshot keeps a container's disk. Any other launch starts what it did, the same way.",
+    "users": "none: a launch without an order reads as before; the Worker is replaced with the control plane's update"
+  },
+  "program · crates/plane-modal/src": {
+    "was": "v0.26.0",
+    "now": "changed",
+    "why": "A job whose label names an image of its own: its order, its start and the kept disk it starts from handed on, a machine's disk kept, and superci-job served. An image Modal still fetches is said as that and asked for again.",
+    "users": "none: a launch of any other job is handed on as it was"
+  },
+  "program · cloudflare container start": {
+    "was": "sha256:0ef53208c760",
+    "now": "sha256:31da5f93146c",
+    "why": "GitHub's image is made ready as before, and a job whose label names an image of its own has that one's lines done in it. What a kept disk has from another build of GitHub's image is taken away before it is used.",
+    "users": "none: a new container has nothing kept, so its jobs start in what they did"
+  },
+  "superci/image=ubuntu26 · cloudflare size": {
+    "was": {
+      "refused": "no ubuntu26 image (only ubuntu24)"
+    },
+    "now": {
+      "refused": "no ubuntu26 image (only ubuntu24, ubuntu-slim)"
+    },
+    "why": "GitHub's small image (ubuntu-slim) starts there too, and the refusal names every image there is.",
+    "users": "none: the job is refused as before, only the words name one image more"
+  },
+  "superci/image=ubuntu26 · modal size": {
+    "was": {
+      "refused": "no ubuntu26 image (only ubuntu24)"
+    },
+    "now": {
+      "refused": "no ubuntu26 image (only ubuntu24, ubuntu-slim)"
+    },
+    "why": "GitHub's small image (ubuntu-slim) starts there too, and the refusal names every image there is.",
+    "users": "none: the job is refused as before, only the words name one image more"
+  },
+  "program · crates/plane-aws/src": {
+    "was": "v0.26.0",
+    "now": "changed",
+    "why": "A request to a cloud or GitHub is sent from a thread of its own, so that some asked for together (each AWS region's machine types and spot prices, a region's image and network) are made side by side; each request is the same as before, with the same time limit. And what one answer leaves to do after it (a run from a computer: a start for each of its jobs) is done four at once, as GitHub's events arriving together are. A runner of a run from a computer that asks for a message when there is none is answered after 8 seconds, not 20 (it asks again).",
+    "users": "none: the same requests and the same choices, sooner"
+  },
+  "plane · time *ended_ms": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · events *ended_ms": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "cli reads · time *ended_ms": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "cli reads · events *ended_ms": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · time *calls to POST https://monitoring.us-east-1.amazonaws.com/*": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · events *calls to POST https://monitoring.us-east-1.amazonaws.com/*": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · time *aws.EndTime": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · time *kept denied:aws:Prices · at_ms": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · events *kept denied:aws:Prices · at_ms": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · events *aws.EndTime": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "cli reads · time github slow · the last release's CLI on this control plane · runs *": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "cli reads · events · the last release's CLI on this control plane · runs *": {
+    "was": "*",
+    "now": "*",
+    "why": "The machine of a job cancelled before any runner took it is kept 20 seconds for the next push's job, then ended (it was ended at once): its end is said by the sweep that ends it, and what AWS is asked of that machine's traffic up to then.",
+    "users": "none: the job is shown as cancelled at once, as before, and takes no place in a limit"
+  },
+  "plane · * · calls to DELETE https://api.github.<random>": {
+    "was": "*",
+    "now": "*",
+    "why": "The small runner that fails a job at GitHub (nothing here can run it) is taken back when the job ends before that runner took it, a cancelled job: GitHub gave it any job waiting for the label, so the newer push's.",
+    "users": "none: a job that runner did fail names it as it ends, and nothing is taken back; the runner is SuperCI's own"
+  },
+  "plane · * · calls to DELETE https://api.github.<random> · * · aws": {
+    "was": null,
+    "now": null,
+    "why": "The small runner that fails a job at GitHub (nothing here can run it) is taken back when the job ends before that runner took it, a cancelled job: GitHub gave it any job waiting for the label, so the newer push's.",
+    "users": "none: a job that runner did fail names it as it ends, and nothing is taken back; the runner is SuperCI's own"
+  },
+  "plane · * · calls to DELETE https://api.github.<random> · * · body": {
+    "was": null,
+    "now": "",
+    "why": "The small runner that fails a job at GitHub (nothing here can run it) is taken back when the job ends before that runner took it, a cancelled job: GitHub gave it any job waiting for the label, so the newer push's.",
+    "users": "none: a job that runner did fail names it as it ends, and nothing is taken back; the runner is SuperCI's own"
+  },
+  "plane · *kept runner:superci-*-x": {
+    "was": "*",
+    "now": null,
+    "why": "The small runner that fails a job at GitHub (nothing here can run it) is taken back when the job ends before that runner took it, a cancelled job: GitHub gave it any job waiting for the label, so the newer push's.",
+    "users": "none: a job that runner did fail names it as it ends, and nothing is taken back; the runner is SuperCI's own"
   }
 }

@@ -17,6 +17,8 @@ pub const SPEND_CAPS: [&str; 3] = ["provider-stops", "provider-budget", "superci
 pub const OSES: [&str; 3] = ["linux", "windows", "macos"];
 pub const ARCHES: [&str; 2] = ["x64", "arm64"];
 pub const IMAGES: [&str; 3] = ["ubuntu22", "ubuntu24", "ubuntu26"];
+/// GitHub's macOS images by the names jobs ask for them by, for a machine that is one of them.
+pub const MAC_IMAGES: [&str; 2] = ["macos-26", "xcode-27"];
 /// What a price is counted by: a machine's time; the provider's own unit (GitLab's compute minutes, by each machine's
 /// `units_per_minute`); vCPUs, physical cores (Modal's: one CPU a job sees, two vCPUs as Modal bills them; see `CpuUnit`), memory (GB or GiB), disk, GPUs or public IPv4 addresses over time; data sent.
 pub const METERS: [&str; 10] = ["machine", "unit", "cpu", "core", "memory_gb", "memory_gib", "disk_gb", "gpu", "ipv4", "data_sent_gb"];
@@ -72,7 +74,10 @@ pub const STATES: [&str; 2] = ["running", "stopped"];
 pub const PRICE_BASES: [&str; 3] = ["used", "provisioned", "idle"];
 pub const TAXES: [&str; 2] = ["excluded", "included"];
 pub const PROGRAMS: [&str; 5] = ["open-source", "nonprofit", "education", "startup", "personal"];
-pub const REQUIRES: [&str; 6] = ["card", "card-validation", "application", "linked-subscription", "backlink", "credit-balance"];
+pub const REQUIRES: [&str; 7] = ["card", "card-validation", "application", "linked-subscription", "backlink", "credit-balance", CODE];
+/// A free amount an account has once its promotion code is entered: whether it was, no one else can see, so it is kept,
+/// not built in (a runner kept free only would be charged in an account without it).
+pub const CODE: &str = "promotion-code";
 pub const ACCOUNTS: [&str; 2] = ["personal", "organization"];
 /// What a multiplier multiplies: a price, or how many of the provider's units a minute uses.
 pub const MULTIPLIES: [&str; 2] = ["price", "units"];
@@ -223,6 +228,7 @@ pub struct Capabilities {
     #[serde(default)] pub ipv6: Option<bool>,
     #[serde(default)] pub fixed_outbound_address: Option<bool>,
     #[serde(default)] pub macos: Option<String>,
+    /// The Xcodes on it by version, the one its jobs start with first.
     #[serde(default)] pub xcode: Vec<String>,
 }
 
@@ -412,7 +418,7 @@ impl Billing {
 impl Free {
     /// Whether the program's tables take it.
     pub fn built_in(&self) -> bool {
-        self.at.built_in() && !self.pooled && !self.per_seat && self.resets.as_deref().is_none_or(|r| RESETS.contains(&r)) && self.per.as_deref().is_none_or(|p| HOLDERS.contains(&p))
+        self.at.built_in() && !self.pooled && !self.per_seat && !self.requires.iter().any(|r| r == CODE) && self.resets.as_deref().is_none_or(|r| RESETS.contains(&r)) && self.per.as_deref().is_none_or(|p| HOLDERS.contains(&p))
             && self.included.iter().all(|i| table_meter(&i.meter).is_some() && PERS.contains(&i.per.as_str()) && i.quantity.is_none()) && self.credit.is_none()
     }
 }
@@ -554,6 +560,8 @@ pub struct Free {
     /// Dollars of usage by plan (GitHub's included usage).
     #[serde(default)] pub credit_usd_by_plan: Option<BTreeMap<String, String>>,
     #[serde(default)] pub credit_usd: Option<String>,
+    /// With less than this left of the credit, a card on file is charged for more, unless that is turned off there.
+    #[serde(default)] pub reload_under_usd: Option<String>,
     /// Credit in another currency (Scaleway's euros): the amount and its currency, kept, not built in.
     #[serde(default)] pub credit: Option<String>,
     #[serde(default)] pub currency: Option<String>,
@@ -565,7 +573,7 @@ pub struct Free {
     #[serde(default)] pub offerings: Vec<String>,
     /// For how many days from when the account is made (a trial's credit).
     #[serde(default)] pub valid_days: Option<u32>,
-    /// What it needs first: a card, an application, a linked subscription, a link back.
+    /// What it needs first: a card, an application, a linked subscription, a link back, a promotion code.
     #[serde(default)] pub requires: Vec<String>,
     /// What happens past it: jobs wait, are refused, are billed, the account pauses.
     #[serde(default)] pub on_exceed: Option<String>,
@@ -751,7 +759,8 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
             (Some(i), true) => one_of("image", i, &IMAGES).map_err(on)?,
             (None, true) if !service => {}
             (None, false) => {}
-            _ => return Err(on("an image for a runner service's Linux machines, none for others".into())),
+            (Some(i), false) if o.os == "macos" => one_of("image", i, &MAC_IMAGES).map_err(on)?,
+            _ => return Err(on("an image for a runner service's Linux machines, or its macOS by GitHub's name, none for others".into())),
         }
         if let Some(s) = &o.source { source(s).map_err(on)?; }
         let fixed = matches!(o.cpu, Amount::One(_));
@@ -902,6 +911,9 @@ pub fn read(folder: &Folder, currencies: &BTreeSet<String>) -> Result<File, Stri
         };
         if !whole { return Err(on(format!("a {} amount says how much", x.kind))) }
         if x.kind != "credit" && (x.credit.is_some() || x.currency.is_some()) { return Err(on("credit and currency are a credit's".into())) }
+        if let Some(r) = &x.reload_under_usd {
+            if nano(r).map_err(on)? >= x.credit_usd.as_deref().map_or(0, |u| nano(u).unwrap_or(0)) { return Err(on("reload_under_usd is less than its credit_usd".into())) }
+        }
         for k in x.minutes_by_plan.iter().flat_map(|p| p.keys()) { plan(k).map_err(on)?; }
         for i in &x.included { meter(&i.meter).map_err(on)?; if !MORE_PERS.contains(&i.per.as_str()) { one_of("per", &i.per, &PERS).map_err(on)?; } nano(&i.amount).map_err(on)?; if i.quantity == Some(0) { return Err(on("quantity is above 0".into())) } }
         if let Some(r) = &x.resets { if !MORE_RESETS.contains(&r.as_str()) { one_of("resets", r, &RESETS).map_err(on)?; } }
@@ -1097,7 +1109,8 @@ pub fn rust(all: &[(File, Option<String>)], currencies: &Currencies) -> String {
                     format!("(Meter::{}, Per::{}, {})", camel(m), camel(&i.per), (nano(&i.amount).unwrap_or(0) as f64 * f).round() as u64) })),
                 _ => "Free::None".into(),
             };
-            format!("FreeRow {{ free: {amount}, resets: Resets::{}, per: Holder::{}, offerings: &[{}], at: {}, from_ms: {}, until_ms: {}, source: {} }}",
+            format!("FreeRow {{ free: {amount}, reload_under: {}, resets: Resets::{}, per: Holder::{}, offerings: &[{}], at: {}, from_ms: {}, until_ms: {}, source: {} }}",
+                x.reload_under_usd.as_deref().map_or(0, |u| nano(u).unwrap_or(0)),
                 camel(x.resets.as_deref().unwrap_or(if x.kind == "trial" || x.kind == "credit" { "never" } else { "month" })), camel(x.per.as_deref().unwrap_or("organization")),
                 list(&x.offerings, |o| s(o)), where_rust(&x.at), day_ms(&x.from).unwrap_or(0), day(&x.until), s(&x.source))
         });
@@ -1239,7 +1252,7 @@ mod tests {
             json!({ "where": { "region": "eu" }, "meter": "machine", "per": "hour", "amount": "0.0096", "currency": "EUR", "cap_per_month": "5.99", "cap_hours_per_month": 672, "tax": "excluded" }),
             json!({ "meter": "ipv4", "per": "hour", "amount": "0.005", "quantity": 1 })] { prices.push(r(x)); }
         f["billing"].as_array_mut().unwrap().push(r(json!({ "where": { "runner": "hosted" }, "increment_seconds": 60, "rounding": "down", "scope": "month", "minimum_charge": "0.01", "boot_billed_up_to_seconds": 120, "stopped_billed": true, "basis": "stated" })));
-        f["free"].as_array_mut().unwrap().push(r(json!({ "kind": "credit", "credit_usd": "300", "valid_days": 90, "requires": ["card"], "on_exceed": "refuse", "resets": "never", "per": "account" })));
+        f["free"].as_array_mut().unwrap().push(r(json!({ "kind": "credit", "credit_usd": "300", "reload_under_usd": "5", "valid_days": 90, "requires": ["card"], "on_exceed": "refuse", "resets": "never", "per": "account" })));
         f["free"].as_array_mut().unwrap().push(r(json!({ "kind": "included", "included": [{ "meter": "storage_gb", "per": "month", "amount": "10" }], "resets": "day", "per": "repository", "where": { "plan": "pro" } })));
         f["limits"].as_array_mut().unwrap().push(r(json!({ "where": { "plan": "pro" }, "concurrent_memory_gb": 500, "largest_cpus": 16, "largest_memory_gb": 64, "repositories": 10, "seats": 3,
             "starts_per_minute": 12, "starts_per_hour": 60, "starts_per_day": 200, "on_exceed": "queue" })));
@@ -1297,7 +1310,7 @@ mod tests {
         let free = Free { included: vec![item("minute", None)], ..file.free.iter().find(|x| x.built_in()).unwrap().clone() };
         assert!(free.built_in());
         for x in [Free { per_seat: true, ..free.clone() }, Free { per: Some("project".into()), ..free.clone() }, Free { credit: Some("5".into()), ..free.clone() },
-            Free { included: vec![item("day", None)], ..free.clone() }, Free { included: vec![item("minute", Some(1000))], ..free.clone() }] { assert!(!x.built_in(), "{x:?}") }
+            Free { requires: vec![CODE.into()], ..free.clone() }, Free { included: vec![item("day", None)], ..free.clone() }, Free { included: vec![item("minute", Some(1000))], ..free.clone() }] { assert!(!x.built_in(), "{x:?}") }
         let limits = file.limits.iter().find(|l| l.built_in()).unwrap().clone();
         for l in [Limits { per_seat: true, ..limits.clone() }, Limits { spend_limit_usd: Some("5".into()), ..limits.clone() }, Limits { spend_alert_usd: Some("5".into()), ..limits.clone() }] { assert!(!l.built_in(), "{l:?}") }
     }
@@ -1349,6 +1362,8 @@ mod tests {
             (Box::new(|f| { f["free"][5].as_object_mut().unwrap().remove("currency"); }), "says how much"),
             (Box::new(|f| f["free"][5]["credit_usd"] = json!("5")), "says how much"),
             (Box::new(|f| f["free"][4]["currency"] = json!("EUR")), "are a credit's"),
+            (Box::new(|f| f["free"][5]["reload_under_usd"] = json!("5")), "less than its credit_usd"),
+            (Box::new(|f| f["free"][5]["reload_under_usd"] = json!("some")), "not a decimal"),
             (Box::new(|f| f["free"][3]["included"][0]["per"] = json!("fortnight")), "per"),
             (Box::new(|f| f["limits"][2]["largest_disk_gb"] = json!(0)), "memory and disk limits are above 0"),
             (Box::new(|f| f["limits"][2]["named"][0]["what"] = json!("")), "says what it is"),
@@ -1573,6 +1588,8 @@ mod tests {
         for (k, v) in [("cpu", json!({ "choices": [2, 4] })), ("ram_gb_per_cpu", json!(4))] { assert_eq!(spoiled(|f| f["offerings"][1][k] = v.clone()), "", "{k}") }
         assert_eq!(spoiled(|f| f["offerings"][0]["units_per_minute"] = json!(2)), "");
         assert!(spoiled(|f| f["offerings"][0]["os"] = json!("macos")).contains("image"));
+        assert_eq!(spoiled(|f| { f["offerings"][0]["os"] = json!("macos"); f["offerings"][0]["image"] = json!("macos-26"); }), "");
+        assert!(spoiled(|f| f["offerings"][0]["os"] = json!("windows")).contains("none for others"));
         assert_eq!(spoiled(|f| { f["offerings"][0]["os"] = json!("macos"); f["offerings"][0].as_object_mut().unwrap().remove("image"); }), "");
         assert_eq!(spoiled(|f| f["offerings"][0]["in_public_repos"] = json!({ "cpu": 4, "ram_gb": 16 })), "");
         for kind in [json!({ "kind": "none" }), json!({ "kind": "plan_minutes", "minutes_by_plan": { "free": 1 } }), json!({ "kind": "credit", "credit_usd": "5", "resets": "never", "per": "account" }),

@@ -22,9 +22,9 @@ done
 
 # What each crate carries: its folder, then the files (built where, put in embedded/ as what).
 carried() {
-  echo "crates/programs-planes crates/plane-cloudflare/build/index.js:plane-cloudflare.js crates/plane-cloudflare/build/index_bg.wasm:plane-cloudflare.wasm crates/runners-cloudflare/build/index.js:runners-cloudflare.js crates/runners-cloudflare/build/index_bg.wasm:runners-cloudflare.wasm crates/plane-aws/build/bootstrap.zip:plane-aws.zip crates/plane-modal/build/superci-plane:plane-modal"
-  echo "crates/programs-cache target/x86_64-unknown-linux-musl/release/superci-cache:cache-x86_64 target/aarch64-unknown-linux-musl/release/superci-cache:cache-aarch64 target/x86_64-pc-windows-gnu/release/superci-cache.exe:cache-windows.exe"
-  echo "crates/programs-layers target/x86_64-unknown-linux-musl/release/superci-layers:layers-x86_64 target/aarch64-unknown-linux-musl/release/superci-layers:layers-aarch64"
+  echo "crates/programs-planes crates/plane-cloudflare/build/index.js:plane-cloudflare.js crates/plane-cloudflare/build/index_bg.wasm:plane-cloudflare.wasm crates/runners-cloudflare/build/index.js:runners-cloudflare.js crates/runners-cloudflare/build/index_bg.wasm:runners-cloudflare.wasm crates/plane-aws/build/bootstrap.zip:plane-aws.zip"
+  echo "crates/programs-cache target/x86_64-unknown-linux-musl/release/superci-cache:cache-x86_64 target/aarch64-unknown-linux-musl/release/superci-cache:cache-aarch64 target/x86_64-pc-windows-gnu/release/superci-cache.exe:cache-windows.exe target/x86_64-unknown-linux-musl/release/superci-job:job-x86_64 target/aarch64-unknown-linux-musl/release/superci-job:job-aarch64 target/x86_64-pc-windows-gnu/release/superci-job.exe:job-windows.exe"
+  echo "crates/programs-layers target/x86_64-unknown-linux-musl/release/superci-layers:layers-x86_64 target/aarch64-unknown-linux-musl/release/superci-layers:layers-aarch64 crates/plane-modal/build/superci-plane:plane-modal"
   echo "crates/cli CHANGELOG.md:CHANGELOG.md"
   # (Core's build script reads the provider files: in a packed crate, from its embedded/.)
   echo "crates/core $(for f in providers/currencies.json providers/benchmarks.json providers/*/provider.json providers/*/logo.*; do printf '%s:%s ' "$f" "${f#providers/}"; done)"
@@ -64,8 +64,11 @@ if [ "${1:-}" = "--dry-run" ]; then
   rm -rf target/debug/.fingerprint/superci-* target/debug/build/superci target/debug/build/superci-*
   cargo package $(for c in $crates; do printf -- '-p %s ' "$c"; done) --allow-dirty
   ls -l target/package/*-"$version".crate
-  # (crates.io takes 10 MB a crate.)
-  for f in target/package/*-"$version".crate; do [ "$(wc -c < "$f")" -lt 10000000 ] || { echo "$f is over crates.io's 10 MB" >&2; exit 1; }; done
+  # (crates.io takes 10 MB a crate. A pull request's check builds with quicker settings than a release (test.yml), which
+  # make these programs up to half as large again: 14 MB there is 9.5 MB released. The release's own build is held to
+  # what crates.io takes, before anything of it is published.)
+  most=10; [ "${CARGO_PROFILE_RELEASE_LTO:-}" != false ] || most=14
+  for f in target/package/*-"$version".crate; do [ "$(wc -c < "$f")" -lt $((most * 1000000)) ] || { echo "$f is over $most MB (crates.io takes 10 MB a crate, as released)" >&2; exit 1; }; done
   exit 0
 fi
 

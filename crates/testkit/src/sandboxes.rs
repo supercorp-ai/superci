@@ -18,6 +18,8 @@ struct Kept {
     building: u32,
     /// It says making it failed.
     broken: bool,
+    /// The machines Freestyle keeps to start others from, by name.
+    snapshots: Vec<String>,
     failing: Vec<(String, String, u16)>,
 }
 
@@ -84,6 +86,14 @@ impl Sandboxes {
             "POST" if path.ends_with("/process/execute") => ok(200, json!({ "exitCode": 0, "result": "" })),
             "POST" if host.ends_with(".bl.run") => ok(200, json!({ "status": "completed", "exitCode": 0, "stdout": "", "stderr": "" })),
             "POST" if path.ends_with("/exec-await") => ok(200, json!({ "statusCode": 0, "stdout": "", "stderr": "" })),
+            // (Started from its own images or one kept there; a name is one's alone.)
+            "POST" if path == "/v5/vms" && !asks["snapshotId"].as_str().is_some_and(|s| s.starts_with("freestyle/") || kept.snapshots.iter().any(|k| k == s)) => ok(400, json!({ "message": "snapshot does not exist" })),
+            "POST" if path.ends_with("/snapshot") => {
+                let slug = asks["slug"].as_str().unwrap_or_default().to_string();
+                if kept.snapshots.contains(&slug) { return ok(409, json!({ "message": "slug taken" })) }
+                kept.snapshots.push(slug);
+                ok(200, json!({ "snapshotId": "sh-1", "snapshot": {} }))
+            }
             "POST" => {
                 let name = asks["labels"]["superci"].as_str().or(asks["metadata"]["superci"].as_str()).or(asks["metadata"]["labels"]["superci"].as_str()).unwrap_or_default().to_string();
                 kept.next += 1;
@@ -123,5 +133,27 @@ mod tests {
             machine(json!({ "templateID": "superci-runner-2cpu" })), machine(json!({ "templateID": "superci-runner-2cpu", "cpuCount": 2 })),
             machine(json!({ "templateID": "base" })), machine(json!({})),
         ], [200, 404, 404, 404]);
+    }
+
+    /// A machine of Freestyle's starts from one of its images, or from one kept before; a name is kept once.
+    #[test]
+    fn freestyle_starts_from_its_own_images_and_from_what_was_kept() {
+        let boxes = Sandboxes::default();
+        let ask = |path: &str, asks: Value| boxes.answer(&Request::new("POST", &format!("https://api.freestyle.sh/v5/vms{path}")).with_header("authorization", &format!("Bearer {KEY}")).with_body(asks.to_string().into_bytes())).unwrap().status;
+        let (own, kept) = (json!({ "snapshotId": "freestyle/ubuntu" }), json!({ "snapshotId": "superci-ubuntu" }));
+        assert_eq!([ask("", json!({})), ask("", kept.clone()), ask("", own)], [400, 400, 200]);
+        assert_eq!([ask("/freestyle1/snapshot", json!({ "slug": "superci-ubuntu" })), ask("/freestyle1/snapshot", json!({ "slug": "superci-ubuntu" })), ask("", kept)], [200, 409, 200]);
+        assert_eq!(boxes.machines("freestyle").len(), 2);
+    }
+
+    /// A template built is no machine; a machine's id is the provider's own, or, at Blaxel alone, the name it is given.
+    #[test]
+    fn a_machine_is_made_by_its_own_request_alone_and_has_its_providers_id() {
+        let boxes = Sandboxes::default();
+        let ask = |url: &str, asks: Value| boxes.answer(&Request::new("POST", url).with_header("authorization", &format!("Bearer {KEY}")).with_body(asks.to_string().into_bytes())).unwrap().status;
+        assert_eq!((ask("https://api.e2b.app/v2/templates/tpl1/builds/bld1", json!({})), boxes.machines("e2b")), (202, vec![]));
+        let name = "superci-abc-1";
+        assert_eq!((ask("https://api.blaxel.ai/v0/sandboxes", json!({ "metadata": { "labels": { "superci": name } } })), boxes.machines("blaxel")), (200, vec![(name.to_string(), name.to_string())]));
+        assert_eq!((ask("https://app.daytona.io/api/sandbox", json!({ "labels": { "superci": name } })), boxes.machines("daytona")), (200, vec![("daytona2".to_string(), name.to_string())]));
     }
 }

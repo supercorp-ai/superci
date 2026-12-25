@@ -601,7 +601,8 @@ fn steps(s: &Scenario) -> Vec<Asked> {
     }
     for (i, label) in s.labels.iter().enumerate() {
         let job = 10 + i as u64;
-        let runner = format!("superci-{PLANE_ID}-{job}");
+        // (Named by the CI's name, as its runners are.)
+        let runner = format!("{}-{PLANE_ID}-{job}", if s.name == "named settings" { "acmeci" } else { "superci" });
         // (GitHub's own runners take a public repository's jobs: free.)
         let private = !matches!(s.name, "github passed over" | "route public");
         out.push(webhook("queued", job, label, None, private));
@@ -1115,6 +1116,13 @@ fn read_by_each(s: &Scenario, old_cli: &str, new_cli: &str, intended: &BTreeMap<
         scene(s);
         let all = steps(s);
         let (w, n) = (was::run(&s.settings, first_store(s), &all), now::run(&s.settings, first_store(s), &all));
+        // (What either made at random, by its field: one token in thousands has no digit or no capital to be told by. A
+        // value both have is not random.)
+        let (rw, rn) = (made_at_random(&w), made_at_random(&n));
+        let one_has = |a: &[String], b: &[String]| a.iter().filter(|t| t.len() >= 16 && !b.contains(t)).cloned().collect::<Vec<_>>();
+        let mut random = [one_has(&rw, &rn), one_has(&rn, &rw)].concat();
+        random.sort_by_key(|t| std::cmp::Reverse(t.len()));
+        RANDOM.with(|r| *r.borrow_mut() = random);
         // (A job it kept, and its run, to read by id.)
         // (GitLab's are by their own ids: `jobs retrieve` reads GitHub's.)
         let kept = w.store.iter().find(|(k, _)| k.strip_prefix("job:").is_some_and(|id| id.bytes().all(|b| b.is_ascii_digit()))).and_then(|(_, v)| serde_json::from_str::<Value>(v).ok());

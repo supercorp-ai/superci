@@ -84,6 +84,43 @@ fn a_github_job_runs_in_a_container_of_its_own() {
     w.until("its container ended", || !w.containers.ops("destroy").is_empty());
 }
 
+/// A job with an image of its repository's own, as Cloudflare runs it: its container starts on the small image it is made
+/// from, has `superci-job` from the Worker (a file of its own beside it, as a deploy puts it), and its disk is kept once
+/// the image is made; the next job's container starts from that disk. A disk Cloudflare does not keep is said.
+#[test]
+fn a_job_with_an_image_of_its_own_starts_from_the_disk_kept_of_the_last() {
+    let Some(w) = start(&deployed()) else { return };
+    let address = format!("https://superci-plane-{PLANE}.acme.workers.dev");
+    w.containers_are(json!({ "address": address }));
+    let started = |n: usize| {
+        assert_eq!(w.webhook(w.github.queue("build", "superci/os=ubuntu-slim/image=api", now_ms()).1) / 100, 2, "{}", w.log());
+        w.until("its container started", || w.containers.ops("start").len() == n && w.containers.ops("keep").len() == n);
+        let options = w.containers.ops("start").pop().unwrap()["options"].clone();
+        let order: Value = serde_json::from_str(options["env"]["SUPERCI_ORDER"].as_str().expect("its order")).unwrap();
+        let link = order["link"].as_str().and_then(|l| l.strip_prefix(&address)).expect("its link").to_string();
+        (options, link)
+    };
+    let ask = |link: &str, what: &str, body: Value| { let (status, said) = w.call("POST", &format!("{link}/{what}"), &[], body.to_string().as_bytes()); assert_eq!(status, 200, "{what}: {said}"); serde_json::from_str::<Value>(&said).unwrap() };
+    let image = json!({ "fingerprints": ["a".repeat(64)], "name": "api", "repo": "acme/app", "fork": null, "has": 0 });
+
+    let (options, link) = started(1);
+    assert_eq!((options["env"]["SUPERCI_IMAGE"].as_str(), options["containerSnapshot"].is_null()), (Some(superci_core::ours::slim_in_pieces().as_str()), true), "{options}");
+    // The program: not there in a Worker deployed without it.
+    assert_eq!(w.get(&format!("{link}/image-program")).0, 404);
+    w.containers_are(json!({ "address": address, "program": "ELF" }));
+    assert_eq!(w.get(&format!("{link}/image-program")), (200, "ELF".to_string()));
+    // Its disk: not kept, said why; kept, and what the next one starts from.
+    let kept = |link: &str| { let made = ask(link, "image", image.clone()); assert_eq!(made["go"], "here", "{made}"); ask(link, "image-snap", json!({ "key": made["key"] })) };
+    w.containers.answer("snapshot", json!({ "throw": "the disk is too large" }));
+    let said = kept(&link);
+    assert_eq!((said["ok"].as_bool(), said["why"].as_str().map(|y| y.ends_with("the disk was not kept: the disk is too large"))), (Some(false), Some(true)), "{said}");
+    let (options, link) = started(2);
+    assert!(options["containerSnapshot"].is_null(), "{options}");
+    assert_eq!(kept(&link)["done"], true);
+    let (options, _) = started(3);
+    assert_eq!(options["containerSnapshot"]["id"].as_str().map(|i| &i[..8]), Some("disk-of-"), "{options}");
+}
+
 /// What the dashboard keeps in the Worker's secrets is read as the other control planes read their settings: its
 /// device keys listed by name, the secrets kept for runs from a computer listed (without their values).
 #[test]

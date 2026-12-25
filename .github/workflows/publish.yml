@@ -34,7 +34,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Ask npm about each package
         run: |
           id=$(curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=npm:registry.npmjs.org" | jq -r .value)
@@ -73,7 +73,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Require the requested version to be the one this commit carries
         env:
           RELEASE_VERSION: ${{ inputs.version }}
@@ -83,18 +83,19 @@ jobs:
           grep -q "^## $RELEASE_VERSION " CHANGELOG.md || { echo "CHANGELOG.md has no entry for $RELEASE_VERSION." >&2; exit 1; }
           for app in apps/linux/Cargo.toml apps/windows/native/Cargo.toml; do grep -q "^version = \"$RELEASE_VERSION\"" "$app" || { echo "$app carries another version than $RELEASE_VERSION." >&2; exit 1; }; done
           grep -q "<Version>$RELEASE_VERSION</Version>" apps/windows/SuperCI.csproj || { echo "SuperCI for Windows carries another version than $RELEASE_VERSION." >&2; exit 1; }
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: aarch64-unknown-linux-musl,x86_64-unknown-linux-musl,x86_64-pc-windows-gnu,wasm32-unknown-unknown
       # What was compiled before (dependencies above all), kept between releases: the same release build, sooner.
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: publish-programs
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.16.0
           use-cache: false
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-zigbuild
       - name: worker-build
@@ -120,7 +121,7 @@ jobs:
         run: cargo test --workspace
       - name: The crates pack and build as crates.io would get them
         run: ./scripts/crates-publish.sh --dry-run
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: programs
           retention-days: 7
@@ -135,8 +136,11 @@ jobs:
             target/aarch64-unknown-linux-musl/release/superci-cache
             target/aarch64-unknown-linux-musl/release/superci-layers
             target/x86_64-pc-windows-gnu/release/superci-cache.exe
+            target/x86_64-unknown-linux-musl/release/superci-job
+            target/aarch64-unknown-linux-musl/release/superci-job
+            target/x86_64-pc-windows-gnu/release/superci-job.exe
             target/vm
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: embedded
           path: |
@@ -164,30 +168,31 @@ jobs:
     env:
       SUPERCI_STALE_OK: "1"
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: publish-${{ matrix.target }}
       # (After the Rust cache: what it restores of target/ would take the programs' place.)
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: programs
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         if: matrix.zig
         with:
           version: 0.16.0
           use-cache: false
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         if: matrix.zig
         with:
           tool: cargo-zigbuild
       - name: The program for ${{ matrix.target }}
         run: |
           if [ "${{ matrix.zig }}" = true ]; then cargo zigbuild --release --target ${{ matrix.target }} -p superci; else cargo build --release --target ${{ matrix.target }} -p superci; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: bin-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/superci${{ contains(matrix.target, 'windows') && '.exe' || '' }}
@@ -214,36 +219,37 @@ jobs:
     env:
       SUPERCI_STALE_OK: "1"
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: publish-host-${{ matrix.target }}
       # (After the Rust cache, as the program's own build.)
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: programs
-      - uses: mlugg/setup-zig@v2
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         if: matrix.zig
         with:
           version: 0.16.0
           use-cache: false
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         if: matrix.zig
         with:
           tool: cargo-zigbuild
       - name: superci-host for ${{ matrix.target }}
         run: |
-          # (On a Mac it carries macOS's superci-cache too, for its macOS jobs.)
-          if [ "${{ matrix.zig }}" != true ]; then cargo build --release --target ${{ matrix.target }} -p superci-cache && cp target/${{ matrix.target }}/release/superci-cache target/vm/aarch64/superci-cache-macos; fi
+          # (On a Mac it carries macOS's superci-cache and superci-job too, for its macOS jobs.)
+          if [ "${{ matrix.zig }}" != true ]; then cargo build --release --target ${{ matrix.target }} -p superci-cache -p superci-job && cp target/${{ matrix.target }}/release/superci-cache target/vm/aarch64/superci-cache-macos && cp target/${{ matrix.target }}/release/superci-job target/vm/aarch64/superci-job-macos; fi
           if [ "${{ matrix.zig }}" = true ]; then cargo zigbuild --release --target ${{ matrix.target }} -p superci-host; else cargo build --release --target ${{ matrix.target }} -p superci-host; fi
           mkdir -p host && cp target/${{ matrix.target }}/release/superci-host host/${{ matrix.file }}
           if [ "${{ matrix.zig }}" != true ]; then codesign --force -s - --entitlements crates/host/virtualization.entitlements host/${{ matrix.file }}; fi
           # (It carries the VM's programs: a build without them would say so on every computer.)
           arch=$(echo ${{ matrix.target }} | cut -d- -f1)
-          carried=$(cat target/vm/$arch/superci-init target/vm/$arch/mke2fs $([ "${{ matrix.zig }}" = true ] || echo target/vm/$arch/superci-cache-macos) | wc -c)
+          carried=$(cat target/vm/$arch/superci-init target/vm/$arch/mke2fs $([ "${{ matrix.zig }}" = true ] || echo target/vm/$arch/superci-cache-macos target/vm/$arch/superci-job-macos) | wc -c)
           size=$(wc -c < host/${{ matrix.file }}); [ "$size" -gt "$carried" ] || { echo "superci-host is $size bytes, less than the $carried of target/vm/$arch it carries" >&2; exit 1; }
           (cd host && shasum -a 256 ${{ matrix.file }} > ${{ matrix.file }}.sha256 && cat ${{ matrix.file }}.sha256)
       - name: Linux packages of it (.deb, .rpm)
@@ -305,7 +311,7 @@ jobs:
             openssl dgst -sha256 -sign "$k" host/SuperCI-mac.zip | base64 | tr -d '\n' > host/SuperCI-mac.zip.sig
           fi
           rm "$k"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: host-${{ matrix.target }}
           path: host/
@@ -322,13 +328,13 @@ jobs:
       # OpenVMM 0.6.0 (microsoft/openvmm, tag openvmm-v0.6.0), by its commit: the Windows workflow's.
       OPENVMM_COMMIT: f5fbeb5b0eacb8540bdf2a7103d747e756260b65
     steps:
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         id: built
         with:
           path: openvmm.exe
           key: openvmm-${{ env.OPENVMM_COMMIT }}-release
       - if: steps.built.outputs.cache-hit != 'true'
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: microsoft/openvmm
           ref: ${{ env.OPENVMM_COMMIT }}
@@ -342,7 +348,7 @@ jobs:
           cargo build --release -p openvmm
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Copy-Item target\release\openvmm.exe ..\openvmm.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: openvmm
           retention-days: 7
@@ -359,19 +365,21 @@ jobs:
     env:
       SUPERCI_STALE_OK: "1"
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: publish-host-windows
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: programs
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: openvmm
           path: target/vm/x86_64
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           dotnet-version: 10.0.x
       - name: superci-host for Windows
@@ -421,7 +429,7 @@ jobs:
             openssl dgst -sha256 -sign "$k" "$f" | base64 | tr -d '\n' > "$f.sig"
           done
           rm "$k"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: host-windows
           path: host/
@@ -440,14 +448,16 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends libgtk-4-dev libadwaita-1-dev libdbus-1-dev pkg-config rpm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: publish-app-linux-${{ matrix.deb }}
           workspaces: apps/linux
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: host-*-linux-musl
           path: built
@@ -466,7 +476,7 @@ jobs:
           sudo apt-get install -yq ./host/superci-app_*.deb
           [ "$(/usr/lib/superci/superci-host --version)" = "superci-host $RELEASE_VERSION" ]
           test -x /usr/bin/superci-app
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: host-app-linux-${{ matrix.deb }}
           path: host/
@@ -478,12 +488,12 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
           package-manager-cache: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: bin-*
           path: bins
@@ -499,7 +509,7 @@ jobs:
           mkdir "$RUNNER_TEMP/try" && cd "$RUNNER_TEMP/try" && npm init -y > /dev/null
           npm install "$GITHUB_WORKSPACE"/target/npm/superci-cli-darwin-arm64-*.tgz "$GITHUB_WORKSPACE"/target/npm/superci-cli-[0-9]*.tgz
           [ "$(npx superci --version)" = "superci $RELEASE_VERSION" ]
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: npm
           path: target/npm/*.tgz
@@ -516,11 +526,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
           package-manager-cache: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: npm
           path: npm
@@ -550,13 +560,13 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: npm
           path: target/npm
@@ -586,7 +596,7 @@ jobs:
         run: |
           ./scripts/providers-bundle.sh "$RELEASE_VERSION" "$GITHUB_SHA" > "$RUNNER_TEMP/providers.json"
           gh release upload "v$RELEASE_VERSION" "$RUNNER_TEMP/providers.json" --clobber
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: host-*
           path: host
@@ -620,9 +630,11 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: embedded
           path: crates
@@ -645,7 +657,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Point the tap at this release
         env:
           TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
@@ -682,7 +694,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - env:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |

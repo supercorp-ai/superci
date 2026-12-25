@@ -40,6 +40,20 @@ fn plan_minutes(v: &'static Vendor, free: Free, plan: &str, at_ms: u64) -> u32 {
     }
 }
 
+/// Whether a Mac of a service's has the Xcode a job names by its number (`image=xcode-26.3`): GitHub's `macos-26` has
+/// several. One newer than any it is known to have may be there by now: it is not held to be missing.
+fn has_xcode(s: &Spec, m: &Machine) -> bool {
+    let Some(crate::job_image::Ready { os: "macos", version, xcode: crate::job_image::Xcode::Exact(v), .. }) = s.ready_image() else { return false };
+    let of = |x: &str| x.split('.').next() == Some(version);
+    m.caps.xcode.iter().any(|x| of(x)) && (m.caps.xcode.contains(&v.as_str()) || m.caps.xcode.iter().all(|x| crate::ours::newer(&v, x).is_gt()))
+}
+
+/// Which Xcode a job starts with on a service's Mac, where that is another than the one it names by its number.
+pub fn other_xcode(s: &Spec, m: &Machine) -> Option<&'static str> {
+    if !has_xcode(s, m) { return None }
+    m.caps.xcode.first().copied().filter(|x| s.ready_image().is_some_and(|r| r.xcode != crate::job_image::Xcode::Exact(x.to_string())))
+}
+
 /// Why a machine can only run on SuperCI's own clouds, if it can: what it names is theirs alone (one of them, a region,
 /// machine family, GPU, an image of the control plane's own, disk speed, scratch space, Docker's image cache).
 pub fn pinned(s: &Spec) -> Option<&'static str> {
@@ -47,7 +61,7 @@ pub fn pinned(s: &Spec) -> Option<&'static str> {
     if s.region.is_some() { return Some("it names a region") }
     if !s.families.is_empty() { return Some("it names machine families") }
     if s.gpu.is_some() { return Some("it asks for a GPU") }
-    if s.own_image().is_some() { return Some("it runs an image of the control plane's own") }
+    if s.own_image().is_some() { return Some(if s.folder { "its image is made from a repository's folder" } else { "it runs an image of the control plane's own" }) }
     if s.disk_mibs.is_some() || s.disk_iops.is_some() { return Some("it sets its disk's speed") }
     if s.scratch.is_some() { return Some("it asks for scratch space") }
     if s.docker_cache.is_some() { return Some("it sets Docker's image cache") }
@@ -65,7 +79,7 @@ impl Vendor {
         let nested = |m: &&Machine| !s.nested_virt || m.nested_virt();
         // (A machine no longer offered is not chosen.)
         let offered = |m: &&Machine| m.until_ms.is_none_or(|u| u > at_ms);
-        let fits = |m: &&Machine| m.os == s.os() && m.arch == s.arch() && s.image.as_deref().is_none_or(|u| u == m.ubuntu) && s.ram_gb.is_none_or(|r| m.ram_gb >= r) && nested(m) && offered(m);
+        let fits = |m: &&Machine| m.os == s.os() && m.arch == s.arch() && s.machine_image().is_none_or(|u| u == m.ubuntu || has_xcode(s, m)) && s.ram_gb.is_none_or(|r| m.ram_gb >= r) && nested(m) && offered(m);
         let size = |m: &&Machine| s.cpu.is_none_or(|c| m.cpu == c || (bigger && m.cpu > c));
         let mut found: Vec<&'static Machine> = self.picked().filter(fits).filter(size).collect();
         // (No size named: as GitHub's own. On Arm, whose `-arm` labels each name an Ubuntu, the service's first.)
@@ -89,13 +103,14 @@ impl Vendor {
         let monthly = self.free_row(&Ctx::default(), at_ms).is_some_and(|r| r.resets != Resets::Never);
         match self.free(&Ctx::default(), at_ms) {
             Free::None | Free::Included(_) => "none".into(),
-            Free::Minutes(n) => format!("{n} minutes a month"),
+            Free::Minutes(n) if monthly => format!("{n} minutes a month"),
+            Free::Minutes(n) => format!("{n} minutes once"),
             Free::Plan(_) => "the plan's included minutes".into(),
             Free::PlanCredit(_) => "the plan's included usage".into(),
             Free::Trial { minutes: 0, days } => format!("a {days}-day trial"),
             Free::Trial { minutes, days } => format!("{minutes} minutes over a {days}-day trial"),
-            Free::Credit { usd } if monthly => format!("${} a month", catalog::usd(usd)),
-            Free::Credit { usd } => format!("${} once", catalog::usd(usd)),
+            Free::Credit { usd } if monthly => format!("{} a month", crate::plane::dollars(catalog::usd(usd))),
+            Free::Credit { usd } => format!("{} once", crate::plane::dollars(catalog::usd(usd))),
         }
     }
 
@@ -110,9 +125,10 @@ impl Vendor {
     pub fn usd_min(&'static self, m: &Machine, at_ms: u64) -> f64 { catalog::usd(self.machine_usd(m, m.cpu, at_ms)) }
 }
 
-/// A vendor's free minutes left this month, by its rule: `used` as counted (its free amount's own unit), `plan` the
-/// organization's on GitHub (GitHub's amount follows it). None: not counted by minutes (a trial by days, credit in
-/// dollars): such a vendor stops by itself, and is moved past when its jobs wait.
+/// A vendor's free minutes left this month (ever, where they are given once: see `given_once`), by its rule: `used` as
+/// counted (its free amount's own unit), `plan` the organization's on GitHub (GitHub's amount follows it). None: not
+/// counted by minutes (a trial by days, credit in dollars, nothing free): such a vendor stops by itself, and is moved
+/// past when its jobs wait, or its credit is counted in dollars (see `counted_credit`).
 pub fn minutes_left(v: &'static Vendor, plan: &str, used: f64, at_ms: u64) -> Option<f64> {
     match v.free(&Ctx::default(), at_ms) {
         Free::Minutes(n) => Some(n as f64 - used),
@@ -152,6 +168,47 @@ pub fn past_free_usd(v: &'static Vendor, plan: &str, used: f64, usd: f64, at_ms:
     }
 }
 
+/// Whether a vendor gives nothing for free and charges for what is used (a card on file, billed after use): a row kept
+/// free only sends it no jobs. (One paid ahead stops by itself with the credit bought there.)
+pub fn nothing_free(v: &'static Vendor, at_ms: u64) -> bool { v.cap == Cap::Counted && v.free_words(at_ms) == "none" }
+
+/// The free credit of a vendor that goes on past it and charges, in dollars, as far as it goes before a card there is
+/// charged (see `reload_under`): SuperCI keeps a free-only row within it by its own count. None: its free amount is
+/// counted in minutes, or it stops by itself.
+pub fn counted_credit(v: &'static Vendor, at_ms: u64) -> Option<f64> {
+    let row = v.free_row(&Ctx::default(), at_ms).filter(|_| v.cap == Cap::Counted)?;
+    if let Free::Credit { usd } = row.free { Some(catalog::usd(usd - row.reload_under)) } else { None }
+}
+
+/// With less than this left of a vendor's credit, in dollars, it charges a card on file for more, unless that is turned
+/// off there (None: not before it is gone).
+pub fn reload_under(v: &'static Vendor, at_ms: u64) -> Option<f64> { v.free_row(&Ctx::default(), at_ms).map(|r| catalog::usd(r.reload_under)).filter(|u| *u > 0.0) }
+
+/// Said after what is left of a vendor's credit, where a card there is charged before it is gone.
+pub fn until_charged(v: &'static Vendor, at_ms: u64) -> &'static str { if reload_under(v, at_ms).is_some() { ", before your card is charged" } else { "" } }
+
+/// Whether only a limit set at the vendor keeps it from charging past its free amount: no count of SuperCI's does (a
+/// plan it cannot see, prepaid credit bought again by itself).
+pub fn limit_set_there(v: &'static Vendor, at_ms: u64) -> bool { v.cap == Cap::Budget && minutes_left(v, "free", 0.0, at_ms).is_none() }
+
+/// What happens past a vendor's free amount where SuperCI counts none of it, in words: jobs use what was paid there (or
+/// the plan), else it stops.
+pub fn past_it(v: &'static Vendor, at_ms: u64) -> &'static str {
+    if limit_set_there(v, at_ms) { "past that it may charge: set a limit there" }
+    else if v.free_words(at_ms) == "none" { "jobs use the credit you buy there" }
+    else { "it stops by itself unless you pay there" }
+}
+
+/// Whether SuperCI can tell what went past a vendor's free amount (minutes it counts, a credit). Not where a trial by
+/// days or a plan's minutes may still take it: only what its jobs come to at its prices is known there.
+pub fn past_known(v: &'static Vendor, at_ms: u64) -> bool { minutes_left(v, "free", 0.0, at_ms).is_some() || matches!(v.free(&Ctx::default(), at_ms), Free::Credit { .. }) }
+
+/// Whether what a vendor gives before it charges (minutes, a credit) is given once: what its jobs used in every month
+/// before counts against it too.
+pub fn given_once(v: &'static Vendor, at_ms: u64) -> bool {
+    v.cap == Cap::Counted && v.free_row(&Ctx::default(), at_ms).is_some_and(|r| r.resets == Resets::Never && matches!(r.free, Free::Minutes(_) | Free::Credit { .. }))
+}
+
 /// Whether a vendor may be given a job now, or what decides it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Room {
@@ -160,16 +217,26 @@ pub enum Room {
     /// While what the CI's jobs there cost past the free amount and what its running jobs could still cost stay
     /// under this budget (USD a month).
     Budget(f64),
+    /// While what the owner's jobs there cost and what its running jobs could still cost stay under this free credit
+    /// (USD; see `counted_credit`).
+    Credit(f64),
+    /// Never while its row is free only: nothing is free there (see `nothing_free`).
+    Nothing,
 }
 
 /// Whether a vendor may be given a job now: never while its jobs stall; while its free minutes cover its running
-/// jobs (`running`, in its minutes); free only, while it stops by itself at its free amount (a trial, a credit);
-/// else by its `budget` (none: no limit). (What it cost is read only when the budget decides.)
+/// jobs (`running`, in its minutes); free only, while it stops by itself at its free amount (a trial, a credit), or
+/// within its free credit where it would go on and charge (never, where nothing is free); else by its `budget` (none: no
+/// limit). (What it cost past its free amount is read only when the budget decides.)
 pub fn room(v: &'static Vendor, plan: &str, used: f64, running: f64, stalled: bool, free_only: bool, budget: Option<f64>, at_ms: u64) -> Room {
     if stalled { return Room::Decided(false) }
     match minutes_left(v, plan, used, at_ms) {
         Some(left) if left - running > 0.0 => Room::Decided(true),
-        None if free_only => Room::Decided(true),
+        None if free_only => match counted_credit(v, at_ms) {
+            Some(usd) => Room::Credit(usd),
+            None if nothing_free(v, at_ms) => Room::Nothing,
+            None => Room::Decided(true),
+        },
         _ if free_only => Room::Decided(false),
         _ => budget.map_or(Room::Decided(true), Room::Budget),
     }
@@ -291,6 +358,9 @@ mod tests {
         // (A size or an Ubuntu named, or Arm: as before.)
         assert_eq!([given("celesto", "superci/cpu=1"), given("buildpulse", "superci/cpu=2"), given("buildpulse", "superci/image=ubuntu24"), given("buildpulse", "superci/arch=arm64")], [Some((1, "ubuntu24")), Some((2, "ubuntu24")), Some((2, "ubuntu24")), Some((2, "ubuntu24"))]);
         assert_eq!(bs.machine(&spec("superci"), false, T).map(|m| m.label), Some("blacksmith-2vcpu-ubuntu-2404"));
+        // Ubicloud's x64 jobs are billed as premium unless its account turns that off: counted so; its Arm has one price.
+        let ubicloud = vendor("ubicloud").unwrap();
+        assert_eq!(["superci/cpu=2", "superci/cpu=2/arch=arm64"].map(|l| ubicloud.usd_min(ubicloud.machine(&spec(l), false, at).unwrap(), at)), [0.002, 0.00125]);
         // No 6-CPU machine: none, or the next size up when a bigger one is allowed.
         assert_eq!(bs.machine(&spec("superci/cpu=6"), false, T), None);
         assert_eq!(bs.machine(&spec("superci/cpu=6"), true, T).map(|m| m.label), Some("blacksmith-8vcpu-ubuntu-2404"));
@@ -303,6 +373,12 @@ mod tests {
         assert_eq!(bs.machine(&spec("superci/os=windows"), true, T), None);
         let gh = vendor("github").unwrap();
         assert_eq!(gh.machine(&spec("superci/os=macos"), true, T).map(|m| m.label), Some("macos-15"));
+        // One of its macOS images by name: that one, and none in its place.
+        assert_eq!([gh.machine(&spec("superci/image=macos-26"), true, T).map(|m| m.label), gh.machine(&spec("superci/image=xcode-27"), true, T).map(|m| m.label), gh.machine(&spec("superci/image=macos-26-base"), true, T).map(|m| m.label)], [Some("macos-26"), Some("xcode-27"), None]);
+        // One by its Xcode's number: the image that has it (one newer than all it is known to have may be there by now),
+        // and which its jobs start with, when that is another.
+        let by = |x: &str| gh.machine(&spec(&format!("superci/image=xcode-{x}")), true, T).map(|m| (m.label, other_xcode(&spec(&format!("superci/image=xcode-{x}")), m)));
+        assert_eq!([by("26.3"), by("26.6"), by("26.4"), by("26.7"), by("27.3"), by("27.4")], [Some(("macos-26", Some("26.6"))), Some(("macos-26", None)), None, Some(("macos-26", Some("26.6"))), Some(("xcode-27", Some("27.1"))), Some(("xcode-27", Some("27.1")))]);
         assert_eq!(gh.machine(&spec("superci/os=windows"), false, T).map(|m| m.label), Some("windows-2025"));
         // GitHub's Ubuntu: `ubuntu-latest`'s 26.04 when none is named, 24.04 when that is (and on Arm, 24.04 by default).
         assert_eq!([gh.machine(&spec("superci"), false, T), gh.machine(&spec("superci/image=ubuntu24"), false, T), gh.machine(&spec("superci/arch=arm64"), false, T), gh.machine(&spec("superci/arch=arm64/image=ubuntu26"), false, T)].map(|m| m.map(|m| m.label)), [Some("ubuntu-26.04"), Some("ubuntu-24.04"), Some("ubuntu-24.04-arm"), Some("ubuntu-26.04-arm")]);
@@ -370,7 +446,7 @@ mod tests {
         assert_eq!([past_free_usd(bs, "free", 2000.0, 8.0, T), past_free_usd(bs, "free", 4000.0, 16.0, T), past_free_usd(celesto, "free", 0.0, 7.5, T), past_free_usd(celesto, "free", 0.0, 3.0, T), past_free_usd(ns, "free", 0.0, 2.0, T)],
             [0.0, 4.0, 2.5, 0.0, 2.0]);
         assert_eq!(past_free_usd(monk, "free", 6000.0, 24.0, T), 4.0);
-        let has = |r: Room, past: f64, running_usd: f64| match r { Room::Decided(d) => d, Room::Budget(b) => past + running_usd < b };
+        let has = |r: Room, past: f64, running_usd: f64| r == Room::Decided(true) || matches!(r, Room::Budget(b) if past + running_usd < b);
         // Never while its jobs stall; while its free minutes cover what runs, whatever its spend.
         assert!(!has(room(bs, "free", 0.0, 0.0, true, false, None, T), 0.0, 0.0));
         assert!(has(room(bs, "free", 2000.0, 60.0, false, true, Some(1.0), T), 99.0, 9.0));
@@ -385,6 +461,25 @@ mod tests {
         assert!(has(room(ns, "free", 0.0, 0.0, false, false, Some(10.0), T), 2.0, 1.0));
         assert!(!has(room(ns, "free", 0.0, 0.0, false, false, Some(10.0), T), 9.5, 1.0));
         assert!(!has(room(ns, "free", 0.0, 0.0, false, false, Some(10.0), T), 9.0, 1.0));
+        // One that goes on past its free amount and charges, free only: within its credit, as it is counted; where
+        // nothing is free, never; a trial's end is the vendor's to know. One paid ahead stops by itself with what was
+        // bought there.
+        let of = |w: &str| (nothing_free(vendor(w).unwrap(), T), counted_credit(vendor(w).unwrap(), T), room(vendor(w).unwrap(), "free", 0.0, 0.0, false, true, None, T));
+        // (WarpBuild's credit needs a code entered there, which SuperCI cannot see: not counted on.)
+        assert_eq!(["ubicloud", "avrea", "xenobox", "warpbuild", "craci", "macci", "celesto"].map(of), [(false, Some(2.5), Room::Credit(2.5)), (false, Some(12.0), Room::Credit(12.0)), (true, None, Room::Nothing), (true, None, Room::Nothing),
+            (false, None, Room::Decided(true)), (false, None, Room::Decided(true)), (false, None, Room::Decided(true))]);
+        assert_eq!((room(vendor("xenobox").unwrap(), "free", 0.0, 0.0, false, false, Some(5.0), T), counted_credit(bs, T)), (Room::Budget(5.0), None));
+        // Luxor and BlinkVM charge a card there for more once $5 is left: a free-only row's jobs stop before that.
+        assert_eq!(["luxor", "blinkvm"].map(of), [(false, Some(95.0), Room::Credit(95.0)), (false, Some(5.0), Room::Credit(5.0))]);
+        assert_eq!(["luxor", "blinkvm", "avrea", "blacksmith"].map(|w| reload_under(vendor(w).unwrap(), T)), [Some(5.0), Some(5.0), None, None]);
+        assert_eq!(["compilerdev", "macci", "namespace", "celesto"].map(|w| past_it(vendor(w).unwrap(), T)), ["past that it may charge: set a limit there", "jobs use the credit you buy there", "it stops by itself unless you pay there", "it stops by itself unless you pay there"]);
+        // Given once, StarSling's minutes and Luxor's credit: not anew each month as Blacksmith's and Ubicloud's; a
+        // trial's end, and one that stops by itself, are the vendor's.
+        assert_eq!(["starsling", "luxor", "blacksmith", "ubicloud", "craci", "latchkey"].map(|w| given_once(vendor(w).unwrap(), T)), [true, true, false, false, false, false]);
+        // Depot (its plan not seen) and compiler.dev go by a limit set there; GitHub's plan is known, and counted.
+        assert_eq!(["depot", "compilerdev", "github", "celesto"].map(|w| limit_set_there(vendor(w).unwrap(), T)), [true, true, false, false]);
+        assert_eq!(["blacksmith", "ubicloud", "github", "namespace", "depot", "latchkey"].map(|w| past_known(vendor(w).unwrap(), T)), [true, true, true, false, false, false]);
+        assert_eq!(["ubicloud", "luxor", "starsling", "blacksmith"].map(|w| vendor(w).unwrap().free_words(T)), ["$2.50 a month", "$100 once", "2000 minutes once", "3000 minutes a month"]);
     }
 
     #[test]
@@ -431,7 +526,7 @@ mod tests {
             for m in v.labeled() {
                 assert_eq!(of_label(m.label).map(|(w, _)| w.word), Some(v.word));
                 assert!(["linux", "windows", "macos"].contains(&m.os) && ["x64", "arm64"].contains(&m.arch) && m.factor > 0.0 && v.usd_min(m, at) > 0.0, "{}", m.label);
-                assert_eq!(m.os == "linux", !m.ubuntu.is_empty(), "{}", m.label);
+                assert!(match m.os { "linux" => !m.ubuntu.is_empty(), "macos" => m.ubuntu.is_empty() || m.ubuntu == m.label, _ => m.ubuntu.is_empty() }, "{}", m.label);
             }
             assert_eq!(v.app.is_none(), v.word == "github");
         }
@@ -444,7 +539,7 @@ mod tests {
         assert_eq!(first.iter().filter(|v| matches!(free(v), Free::Plan(_) | Free::PlanCredit(_))).count(), 1);
         assert_eq!((plan_minutes(vendor("github").unwrap(), Free::None, "free", T), plan_minutes(vendor("github").unwrap(), free(vendor("github").unwrap()), "team", T), github_free_minutes("pro", T)), (0, 3000, 3000));
         assert!(matches!(free(vendor("monkci").unwrap()), Free::Trial { minutes: 5000, days: 14 }) && free(vendor("avrea").unwrap()) == Free::Credit { usd: 12_000_000_000 });
-        assert_eq!(first.iter().filter(|v| v.cap == Cap::Counted).map(|v| v.word).collect::<Vec<_>>(), ["blacksmith"]);
+        assert_eq!(first.iter().filter(|v| v.cap == Cap::Counted).map(|v| v.word).collect::<Vec<_>>(), ["blacksmith", "avrea"]);
         assert_eq!(first.iter().map(|v| v.free_words(T)).collect::<Vec<_>>(), ["the plan's included usage", "3000 minutes a month", "a 30-day trial", "3000 minutes a month", "5000 minutes over a 14-day trial", "$5 once", "$12 a month"]);
     }
 }

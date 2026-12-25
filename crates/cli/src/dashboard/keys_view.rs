@@ -46,8 +46,10 @@ pub(super) fn connect_page(v: &PlaneView, s: Sandboxes, back: &str) -> String {
         Some((title, why, step)) => format!(r#"<div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("lock"), title, why, step)),
         None => format!(r#"<section class="prov-acct"><div class="set-rows">{}</div></section>"#, key_form(&v.plane, s, false, None)),
     };
-    format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1></div><p class="note" style="margin-bottom:22px">A fresh sandbox for every job, up to {} CPU and {} GB{}. Ubuntu 24.04, with fewer tools on it than GitHub's runners have.</p>{body}"#,
-        logo(s.word(), 28), esc(s.name()), s.capacity_on(None).max_cpu, s.capacity_on(None).max_ram_gb, match s { Sandboxes::Freestyle => " (32 and 64 on its Pro plan)", Sandboxes::Blaxel => " (4 and 8 from its Tier 1)", _ => "" })
+    format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar prov-bar">{}<h1 class="page-title">{}</h1></div><p class="note" style="margin-bottom:22px">A fresh sandbox for every job, up to {} CPU and {} GB{}. Ubuntu 24.04, with fewer tools on it than GitHub's runners have.{}</p>{body}"#,
+        logo(s.word(), 28), esc(s.name()), s.capacity_on(None).max_cpu, s.capacity_on(None).max_ram_gb, match s { Sandboxes::Freestyle => " (32 and 64 on its Pro plan)", Sandboxes::Blaxel => " (4 and 8 from its Tier 1)", _ => "" },
+        // (Its docs, 2026-12-24, and tried: package registries, GitHub and the like, and little else.)
+        if s == Sandboxes::Daytona { r#" Below its Tier 3, a job there reaches only <a href="https://www.daytona.io/docs/en/network-limits" target="_blank" rel="noopener">the sites Daytona allows</a>."# } else { "" })
 }
 
 /// A connected one's key, a line opened in place: replaced, never shown.

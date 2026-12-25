@@ -19,27 +19,43 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     use serde_json::json;
     use std::time::Duration;
     let job: Value = std::fs::read_to_string(dir.join("job.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).ok_or("no job.json")?;
+    // A job with an image of its own: taken here, its image made unless it is there, before its VM is started; nothing
+    // more to do where that cannot be (GitHub was told why).
+    let ready = match job["own"].is_object() {
+        true => match crate::images::ready(&job, dir).step()? { Ok(r) => Some(r), Err(said) => return Ok(said) },
+        false => None,
+    };
+    // (What its VM asks for then: the job and its runner's registration, for GitHub's worker there.)
+    let served = ready.as_ref().map(|r| r.serve(&job)).transpose().step()?;
+    let script = match &served { Some((_, word)) => crate::images::told(job["script"].as_str().unwrap_or_default(), word), None => job["script"].as_str().unwrap_or_default().to_string() };
+    let asks = served.as_ref().map(|(at, _)| (crate::images::PORT, *at));
+    let done = |ended: Result<String, String>| ready.iter().fold(ended, |ended, r| r.done(ended));
     // A macOS job: in a macOS VM from its image, its script read at the metadata address.
     #[cfg(target_os = "macos")]
     if job["os"] == "macos" {
         // (Its cache node, as a Linux job's; no Docker, so no mirror.)
         let (text, gb) = (|k: &str| job[k].as_str().unwrap_or_default().to_string(), job["cache_gb"].as_u64().unwrap_or(20));
-        let forward = vec![(crate::cache::PORT, crate::cache::serve(&text("plane"), Path::new(&text("cache")), gb, true, &dir.join("steps")).step().map_err(|e| format!("its cache: {e}"))?)];
+        let mut forward = vec![(crate::cache::PORT, crate::cache::serve(&text("plane"), Path::new(&text("cache")), gb, true, &dir.join("steps")).step().map_err(|e| format!("its cache: {e}"))?)];
+        forward.extend(asks);
+        let image = ready.as_ref().map_or_else(|| job["image"].as_str().unwrap_or_default().into(), |r| r.image.clone());
         let ended = crate::macos::run(crate::macos::Boot {
             forward,
-            image: job["image"].as_str().unwrap_or_default().into(), dir: dir.to_path_buf(), cpus: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096),
-            script: crate::steps::watched(job["script"].as_str().unwrap_or_default(), true).into_bytes(), most: Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60),
-        }).step()?;
-        return Ok(if ended.over { "its longest time passed".to_string() } else { ended.status })
+            image, dir: dir.to_path_buf(), cpus: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096),
+            script: crate::steps::watched(&script, true).into_bytes(), most: Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60),
+        }).step();
+        return done(ended.map(|e| if e.over { "its longest time passed".to_string() } else { e.status }))
     }
     let kit = &crate::vm::Kit::find(kit).step()?;
     let own = dir.join("own.raw");
     crate::os::sparse(&own, job["disk_gb"].as_u64().unwrap_or(60) << 30).step().map_err(|e| format!("its disk: {e}"))?;
     let mut config = json!({
         "root": { "base": crate::vm::disk_device(0), "own": crate::vm::disk_device(1) },
-        "run": ["/bin/bash", "-c", crate::steps::watched(job["script"].as_str().unwrap_or_default(), false)],
+        "run": ["/bin/bash", "-c", crate::steps::watched(&script, false)],
         "env": { "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root" },
     });
+    // (Its image between the two, only read.)
+    let layer = ready.as_ref().map(|r| (r.image.clone(), true));
+    layer.iter().for_each(|_| config["root"]["layer"] = crate::vm::disk_device(2).into());
     // (A disk whose image boots with its own systemd: booted so, Docker's settings written in before it starts, as the
     // job's script writes them where superci-init alone runs it.)
     if crate::image::boots_systemd(job["disk"].as_str().unwrap_or_default()) {
@@ -48,22 +64,22 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     }
     // Its cache node and its Docker Hub mirror (the layers its jobs pulled, kept by digest), at the metadata address.
     let (text, gb) = (|k: &str| job[k].as_str().unwrap_or_default().to_string(), job["cache_gb"].as_u64().unwrap_or(20));
-    let forward = vec![
+    let mut forward = vec![
         (crate::cache::PORT, crate::cache::serve(&text("plane"), Path::new(&text("cache")), gb, false, &dir.join("steps")).step().map_err(|e| format!("its cache: {e}"))?),
         (crate::mirror::PORT, crate::mirror::serve(Path::new(&text("registry")), gb).step().map_err(|e| format!("its registry mirror: {e}"))?),
     ];
+    forward.extend(asks);
     let boot = crate::vm::Boot {
         cpus: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096),
         kernel: crate::kernel::beside(Path::new(job["disk"].as_str().unwrap_or_default())),
-        disks: vec![(job["disk"].as_str().unwrap_or_default().into(), true), (own.clone(), false)],
+        disks: [(job["disk"].as_str().unwrap_or_default().into(), true), (own.clone(), false)].into_iter().chain(layer).collect(),
         config: config.to_string().into_bytes(), forward, dir: dir.to_path_buf(),
         most: Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60),
         rosetta: job["x64"] == true,
     };
     let ended = crate::vm::run(kit, boot);
     let _ = std::fs::remove_file(&own);
-    let ended = ended.step()?;
-    Ok(if ended.over { "its longest time passed".to_string() } else { ended.status })
+    done(ended.step().map(|e| if e.over { "its longest time passed".to_string() } else { e.status }))
 }
 
 #[cfg(all(test, unix))]

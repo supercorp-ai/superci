@@ -9,6 +9,7 @@ fn main() {
     for (name, built, packed) in [
         ("LAYERS_X86_64", "../../target/x86_64-unknown-linux-musl/release/superci-layers", "layers-x86_64"),
         ("LAYERS_AARCH64", "../../target/aarch64-unknown-linux-musl/release/superci-layers", "layers-aarch64"),
+        ("PLANE_MODAL", "../plane-modal/build/superci-plane", "plane-modal"),
     ] {
         let elsewhere = std::env::var("SUPERCI_BUILT").ok().map(|root| Path::new(&root).join("crates/programs-layers").join(built));
         let (built, packed) = (here.join(built), here.join("embedded").join(packed));
@@ -16,7 +17,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", packed.display());
         println!("cargo:rerun-if-env-changed=SUPERCI_BUILT");
         println!("cargo:rerun-if-env-changed=SUPERCI_STALE_OK");
-        if built.exists() { fresh(&built, &["../layers", "../../Cargo.lock"], here) }
+        if built.exists() { if name == "PLANE_MODAL" { fresh(&built, &["../core", "../providers", "../plane-modal", "../../providers", "../../Cargo.lock"], here) } else { fresh(&built, &["../layers", "../../Cargo.lock"], here) } }
         let found = if built.exists() { built } else if packed.exists() { packed } else if let Some(e) = elsewhere.filter(|e| e.exists()) { e } else {
             panic!("{} is not built: run ./build.sh in the repository first (it builds what the program carries inside it)", built.display())
         };

@@ -1,0 +1,38 @@
+# Makes an image of your own on a runner that was not started from it: one of GitHub's, where a route job may send the
+# job or a fork's pull request, or a machine of SuperCI's whose label names no image. On a machine started from the
+# image it does nothing.
+#
+#   jobs:
+#     superci:
+#       uses: supercorp-ai/superci/.github/workflows/route.yml@v0
+#       with:
+#         jobs: |
+#           ios: { runs-on: superci/os=macos/image=ios, or: macos-26 }
+#     ios:
+#       needs: superci
+#       runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).ios }}
+#       steps:
+#         - uses: supercorp-ai/superci/image@v0
+#           with:
+#             image: ios
+#         - uses: actions/checkout@v5
+#         - run: xcodebuild test …
+name: SuperCI image
+description: Makes the image of your own that a job's label names, on a runner that was not started from it.
+author: SuperCI
+branding: { icon: box, color: blue }
+inputs:
+  image:
+    description: The image, as the label names it (`ios` for .github/images/ios, `acme/images/ios@v2` for a shared one).
+    required: true
+  token:
+    description: A token that may read the image's folder. The job's own reads this repository's; an image of another private repository needs one of yours.
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        SUPERCI_TOKEN: ${{ inputs.token }}
+      run: '"$GITHUB_ACTION_PATH/image.sh"'

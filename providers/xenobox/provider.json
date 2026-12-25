@@ -6,23 +6,28 @@
   "website": "https://xenobox.dev",
   "github_app": "xenobox-dev",
   "runs_from_a_computer": false,
-  "spend_cap": "provider-stops",
-  "notes": "Prepaid from $20 with nothing free since 2026-12-23, as its site and docs say; its llms.txt still says $10 of free credit with a card, then pay-as-you-go if turned on.",
+  "spend_cap": "superci-counts",
+  "notes": "Billed after use to a card, with nothing free and no limit that stops jobs, by its terms of 2026-12-25. On 2026-12-23 and 24 it was prepaid from $20; before that a card got $10 of free credit.",
   "sources": {
     "llms": {
       "url": "https://xenobox.dev/llms.txt",
-      "read_on": "2026-12-23",
-      "quote": "macOS jobs cost $0.03 per minute, billed by the second. … 25GB of Actions cache and 10GB of Sticky Disk are included."
+      "read_on": "2026-12-25",
+      "quote": "Payment comes after use through Dodo Payments, and there is no free credit and no trial. … Waiting for a Mac is not billed. … 25GB of Actions cache and 10GB of Sticky Disk are free for each organization."
     },
     "runner": {
       "url": "https://docs.xenobox.dev/mac-runner.md",
-      "read_on": "2026-12-23",
-      "quote": "A job can run on any Mac that is online: M5 Pro (7 vCPU, 11 GB) or M4 (10 vCPU, 14–22 GB). … 360 minutes (6 hours) per job."
+      "read_on": "2026-12-25",
+      "quote": "A job can run on any Mac that is online. Every Mac is Apple silicon, and a job gets 7 or 10 vCPU and 11 to 22 GB of memory. … XenoBox provides macOS runners only."
     },
     "pricing": {
       "url": "https://docs.xenobox.dev/reference/pricing.md",
-      "read_on": "2026-12-23",
-      "quote": "$0.03 per minute, charged by the second ($0.0005 per second). No 1-minute minimum, no monthly base fee … Add credit first. No Mac time is included for free … No limit. A job waits only when no Mac is free"
+      "read_on": "2026-12-25",
+      "quote": "Mac builds are $0.03 per minute, billed after use, with no monthly base fee. … No limit. A job waits only when no Mac is free … XenoBox has no spending limit that stops jobs … Max run time (6 hours per job, 360 minutes)"
+    },
+    "terms": {
+      "url": "https://docs.xenobox.dev/about/box-terms.md",
+      "read_on": "2026-12-25",
+      "quote": "The service is billed after use to the card an owner or admin adds on the Dodo Payments checkout. … charged $0.03 per minute for each second the Mac runs ($0.0005 per second), with no one-minute minimum."
     }
   },
   "offerings": [
@@ -65,8 +70,8 @@
       "provider_failures_billed": false,
       "basis": "stated",
       "from": "2026-12-23",
-      "source": "llms",
-      "notes": "Whole started minutes while the free credit lasts."
+      "source": "terms",
+      "notes": "Not billed: waiting, the Mac's start, saving a sticky disk after the job."
     }
   ],
   "free": [
@@ -78,6 +83,15 @@
       "from": "2026-12-23",
       "source": "pricing",
       "notes": "Prepaid: at least $20 before jobs run, and no trial. Organizations that joined earlier that day got $10 once, for a card on file."
+    },
+    {
+      "kind": "none",
+      "requires": [
+        "card"
+      ],
+      "from": "2026-12-25",
+      "source": "llms",
+      "notes": "No trial. A card is added before the first job and charged after use."
     },
     {
       "kind": "included",
@@ -102,7 +116,7 @@
       "longest_job_minutes": 360,
       "on_exceed": "queue",
       "from": "2026-12-23",
-      "source": "runner",
+      "source": "pricing",
       "notes": "No most jobs at once; a job no Mac takes within 24 hours is removed. Organizations' repositories only."
     }
   ],
@@ -113,8 +127,9 @@
       "auto_refill": true,
       "refundable": true,
       "from": "2026-12-23",
+      "until": "2026-12-25",
       "source": "pricing",
-      "notes": "Never expires; refunded only while none of it is used."
+      "notes": "Prepaid until 2026-12-25. Never expired; refunded only while none of it was used."
     }
   ]
 }

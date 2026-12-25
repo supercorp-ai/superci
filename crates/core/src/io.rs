@@ -100,6 +100,14 @@ pub trait Store {
     async fn list(&self, prefix: &str) -> Result<Vec<(String, String)>>;
     /// The same, kept until `until_ms` (ms since the epoch) and then removed.
     async fn put_until(&self, key: &str, value: String, until_ms: u64) -> Result<()> { let _ = until_ms; self.put(key, value).await }
+    /// Several records written, each with its end (none: kept), in turn, or side by side where the store makes each
+    /// write a call of its own (see Modal's). One not written: an error, whichever of the others were.
+    async fn put_many(&self, records: Vec<(String, String, Option<u64>)>) -> Result<()> {
+        for (key, value, until) in records {
+            match until { Some(until) => self.put_until(&key, value, until).await?, None => self.put(&key, value).await? }
+        }
+        Ok(())
+    }
     /// `swap`, with an end (none: kept).
     async fn swap_until(&self, key: &str, was: Option<&str>, value: String, until_ms: Option<u64>) -> Result<bool> { let _ = until_ms; self.swap(key, was, value).await }
     /// The last `n` records under `prefix`, by key, the last last (keys that sort by time: the newest).
@@ -145,6 +153,7 @@ impl<T: Store + ?Sized> Store for &T {
     async fn delete(&self, key: &str) -> Result<()> { (**self).delete(key).await }
     async fn list(&self, prefix: &str) -> Result<Vec<(String, String)>> { (**self).list(prefix).await }
     async fn put_until(&self, key: &str, value: String, until_ms: u64) -> Result<()> { (**self).put_until(key, value, until_ms).await }
+    async fn put_many(&self, records: Vec<(String, String, Option<u64>)>) -> Result<()> { (**self).put_many(records).await }
     async fn swap_until(&self, key: &str, was: Option<&str>, value: String, until_ms: Option<u64>) -> Result<bool> { (**self).swap_until(key, was, value, until_ms).await }
     async fn list_last(&self, prefix: &str, n: usize) -> Result<Vec<(String, String)>> { (**self).list_last(prefix, n).await }
     async fn get_many(&self, keys: &[String]) -> Result<Vec<Option<String>>> { (**self).get_many(keys).await }
@@ -209,6 +218,9 @@ pub enum Work {
     /// A runner that takes a job and fails it at once, before any of its steps: `why` is the line it prints (base64,
     /// so any text is safe on a command line), a GitHub `::error::` saying why SuperCI could not run it.
     Fail { jit: String, why: String },
+    /// A job with an image of its own in a container (see `snapshots`): `order` is what its `superci-job` is told,
+    /// `start` the script that fetches and starts that, `from` the kept disk its container starts from.
+    Image { order: String, start: String, from: Option<String> },
 }
 
 impl Work {
@@ -223,6 +235,7 @@ impl Work {
             },
             Work::GitLab { url, token } => serde_json::json!({ "gitlab": { "url": url, "token": token } }),
             Work::Fail { jit, why } => serde_json::json!({ "jit": jit, "fail": why }),
+            Work::Image { order, start, from } => serde_json::json!({ "order": order, "start": start, "from": from }),
         }
     }
 }
@@ -244,6 +257,11 @@ pub trait Containers {
         Err("these containers run no Modal Functions".into())
     }
     async fn stop(&self, id: &str) -> Result<()>;
+    /// Has a container's whole disk kept (see `snapshots`): the kept disk's id and size, or None while it is still being
+    /// kept (asked again then).
+    async fn snapshot(&self, _id: &str) -> Result<Option<(String, u64)>> { Err("these containers' disks are not kept".into()) }
+    /// `superci-job` for them, where the control plane has it with it.
+    async fn program(&self) -> Option<Vec<u8>> { None }
 }
 
 pub trait Clock {

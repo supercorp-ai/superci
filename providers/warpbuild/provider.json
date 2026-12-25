@@ -1339,6 +1339,9 @@
       "kind": "credit",
       "credit_usd": "50",
       "resets": "never",
+      "requires": [
+        "promotion-code"
+      ],
       "from": "2026-12-18",
       "source": "start",
       "notes": "With a promotion code (START50 on its start page; others on campaign pages), entered under Settings > Billing; not with AWS Marketplace billing. No credit card needed to sign up."

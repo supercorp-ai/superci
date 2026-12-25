@@ -231,10 +231,17 @@ impl Served {
     pub fn connect_github(&self) { self.aws.put(&format!("/superci/{}/GITHUB_APP", self.plane), &GitHub::app().to_string()) }
 
     /// A webhook GitHub sends (`GitHub::queue`, `start`, `finish`), as it sends it: the control plane's answer.
-    pub fn webhook(&self, (body, signature): (Vec<u8>, String)) -> u16 {
+    pub fn webhook(&self, event: (Vec<u8>, String)) -> u16 { self.webhook_as(event, None) }
+
+    /// The deliveries the control plane asked to be sent again since this was last asked, sent again as GitHub does: each
+    /// under the id it had, in the order asked. What the control plane answered.
+    pub fn webhooks_again(&self) -> Vec<u16> { self.github.due_again().into_iter().map(|(guid, event)| self.webhook_as(event, Some(&guid))).collect() }
+
+    fn webhook_as(&self, (body, signature): (Vec<u8>, String), again: Option<&str>) -> u16 {
+        let id = again.map(|g| format!("x-github-delivery: {g}\r\n")).unwrap_or_default();
         let host = self.url.trim_start_matches("http://");
         let mut s = TcpStream::connect(host).unwrap();
-        s.write_all(format!("POST /webhook HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\nx-github-event: workflow_job\r\nx-hub-signature-256: {signature}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).unwrap();
+        s.write_all(format!("POST /webhook HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\nx-github-event: workflow_job\r\n{id}x-hub-signature-256: {signature}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).unwrap();
         s.write_all(&body).unwrap();
         let mut out = String::new();
         let _ = s.read_to_string(&mut out);
@@ -1320,6 +1327,12 @@ impl Runner {
     pub fn log(&self, n: u64, text: &str) -> u16 { self.post(&format!("/Logfiles/scope/hub/plan/{n}"), text.as_bytes().to_vec()) }
     /// The job is over.
     pub fn finish(&self, result: &str) -> u16 { self.post("/FinishJob/scope/hub/plan", json!({ "result": result }).to_string().into_bytes()) }
+
+    /// Its machine ends the job before its steps, as its image `name` could not be made: why, at a line of its file.
+    pub fn no_image(&self, name: &str, why: &str, line: u64) -> u16 {
+        let of = Runner { at: self.at.trim_end_matches("/_apis/v1").into() };
+        of.post("/completejob", json!({ "conclusion": "failed", "annotations": [{ "title": format!("The image {name}"), "message": why, "path": format!(".github/images/{name}/Dockerfile"), "startLine": line }] }).to_string().into_bytes())
+    }
 
     /// The job is over, with its outputs (as its `outputs:` made them).
     pub fn finish_with(&self, result: &str, outputs: &[(&str, &str)]) -> u16 {

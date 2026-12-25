@@ -115,6 +115,17 @@ pub fn manifest_target(host: Option<&str>, owner: &Owner, state: &str) -> String
 }
 
 async fn gh(http: &dyn Http, api: &str, method: &str, path: &str, token: &str, body: Option<serde_json::Value>) -> Result<serde_json::Value> {
+    gh_said(path, &gh_sent(http, api, method, path, token, body).await?)
+}
+
+/// What GitHub answered, as JSON (null: nothing).
+fn gh_said(path: &str, r: &crate::io::Response) -> Result<serde_json::Value> {
+    if r.status == 204 || r.body.is_empty() { return Ok(serde_json::Value::Null); }
+    serde_json::from_slice(&r.body).map_err(|e| format!("GitHub {path}: {e}"))
+}
+
+/// GitHub asked, and its answer whole; a refusal is an error.
+async fn gh_sent(http: &dyn Http, api: &str, method: &str, path: &str, token: &str, body: Option<serde_json::Value>) -> Result<crate::io::Response> {
     let mut req = Request::new(method, &format!("{api}{path}"))
         .with_header("accept", "application/vnd.github+json")
         .with_header("user-agent", "superci-plane")
@@ -123,8 +134,7 @@ async fn gh(http: &dyn Http, api: &str, method: &str, path: &str, token: &str, b
     if let Some(b) = body { req = req.with_header("content-type", "application/json").with_body(b.to_string()); }
     let r = http.send(req).await?;
     if r.status >= 300 { return Err(format!("GitHub {method} {path}: {} {}", r.status, r.body_text().chars().take(300).collect::<String>())); }
-    if r.status == 204 || r.body.is_empty() { return Ok(serde_json::Value::Null); }
-    serde_json::from_slice(&r.body).map_err(|e| format!("GitHub {path}: {e}"))
+    Ok(r)
 }
 
 /// A call made with the App's own key (a JWT of it, good for minutes).
@@ -312,14 +322,37 @@ pub async fn jit_config(http: &dyn Http, api: &str, token: &str, owner: &Owner, 
     Ok((r["encoded_jit_config"].as_str().ok_or("no runner config")?.to_string(), r["runner"]["id"].as_u64().unwrap_or_default()))
 }
 
-/// Webhook deliveries that failed recently (the runtime was restarting, or timed out): their ids, for redelivery.
+/// How many pages of deliveries are read at most, and how new a whole page is for the one before it to be read too: a
+/// sweep comes each minute while jobs run, and many jobs at once are more than a page of events between two sweeps.
+const DELIVERY_PAGES: usize = 5;
+const DELIVERIES_BUSY_MS: u64 = 120_000;
+
+/// Whether what a host answered for a control plane says that it never had the event: nothing, or an error of its own
+/// (5xx); 408, as Modal answers while its containers get no requests; 429, as AWS does past the account's functions at
+/// once. (A control plane answers none of these to an event itself.)
+fn not_let_in(status: u64) -> bool { matches!(status, 0 | 408 | 429 | 500..) }
+
+/// Webhook deliveries that failed recently (the runtime was restarting, timed out, or was not let to by its host) and
+/// were not sent again: their ids, for redelivery, the oldest first (a job's events in the order they were).
 pub async fn failed_deliveries(http: &dyn Http, app: &App, since_ms: u64, now_ms: u64) -> Result<Vec<(u64, String)>> {
-    let r = as_app(http, app, "GET", "/app/hook/deliveries?per_page=100", now_ms, None).await?;
-    Ok(r.as_array().into_iter().flatten().filter(|d| {
-        let code = d["status_code"].as_u64().unwrap_or(0);
-        let at = d["delivered_at"].as_str().and_then(crate::aws::parse_iso_ms).unwrap_or(0);
-        d["event"] == "workflow_job" && (code == 0 || code >= 500) && d["redelivery"] != true && at >= since_ms
-    }).filter_map(|d| Some((d["id"].as_u64()?, d["guid"].as_str()?.to_string()))).collect())
+    let (mut all, mut cursor) = (vec![], String::new());
+    let at = |d: &serde_json::Value| d["delivered_at"].as_str().and_then(crate::aws::parse_iso_ms).unwrap_or(0);
+    for _ in 0..DELIVERY_PAGES {
+        let path = format!("/app/hook/deliveries?per_page=100{cursor}");
+        let r = gh_sent(http, &app.api(), "GET", &path, &app_jwt(app, now_ms)?, None).await?;
+        let page = gh_said(&path, &r)?.as_array().cloned().unwrap_or_default();
+        let busy = page.last().is_some_and(|d| at(d) + DELIVERIES_BUSY_MS >= now_ms);
+        all.extend(page);
+        match next_cursor(r.header("link")).filter(|_| busy) { Some(next) => cursor = format!("&cursor={next}"), None => break }
+    }
+    let again: std::collections::HashSet<&str> = all.iter().filter(|d| d["redelivery"] == true).filter_map(|d| d["guid"].as_str()).collect();
+    Ok(all.iter().rev().filter(|d| d["event"] == "workflow_job" && not_let_in(d["status_code"].as_u64().unwrap_or(0)) && d["redelivery"] != true && at(d) >= since_ms)
+        .filter_map(|d| Some((d["id"].as_u64()?, d["guid"].as_str().filter(|g| !again.contains(g))?.to_string()))).collect())
+}
+
+/// The next page's cursor, from an answer's `Link` header (docs.github.com/rest/apps/webhooks#list-deliveries-for-an-app-webhook).
+fn next_cursor(link: Option<&str>) -> Option<&str> {
+    link?.split(',').find(|l| l.contains("rel=\"next\""))?.split("cursor=").nth(1)?.split(['&', '>']).next()
 }
 
 /// A repository's jobs that wait for a runner, as GitHub lists them now (not as it told of them): each job as its
@@ -458,9 +491,14 @@ pub fn held(status: &str) -> bool { matches!(status, "waiting" | "pending" | "re
 /// A job's status ("queued", "in_progress", "completed", or one `held` names) and the runner it began on, if it has
 /// begun.
 pub async fn job_state(http: &dyn Http, api: &str, token: &str, repo: &str, job_id: u64) -> Result<(String, Option<String>)> {
-    let v = gh(http, api, "GET", &format!("/repos/{repo}/actions/jobs/{job_id}"), token, None).await?;
+    let v = job(http, api, token, repo, job_id).await?;
     let status = v["status"].as_str().ok_or("no job status")?.to_string();
     Ok((status, v["runner_name"].as_str().filter(|n| !n.is_empty()).map(str::to_string)))
+}
+
+/// A job as GitHub has it now, as its events carry it.
+pub async fn job(http: &dyn Http, api: &str, token: &str, repo: &str, job_id: u64) -> Result<serde_json::Value> {
+    gh(http, api, "GET", &format!("/repos/{repo}/actions/jobs/{job_id}"), token, None).await
 }
 
 /// Whether a runner is running a job now. One GitHub no longer knows (it removes a just-in-time runner once its job
@@ -682,6 +720,33 @@ mod tests {
         let failed = run(failed_deliveries(&Answers(|_| answer(200, serde_json::json!([{ "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }, { "id": 5, "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" },
             { "id": 6, "guid": "g-6", "event": "workflow_job", "status_code": 502, "delivered_at": "2026-09-21T00:00:00Z" }]))), &real, 0, 1_790_000_000_000)).unwrap();
         assert_eq!(failed, [(6, "g-6".to_string())]);
+        assert!(run(failed_deliveries(&Answers(|_| answer(200, serde_json::json!([]))), &app("not a key".into()), 0, 1_790_000_000_000)).is_err());
+        assert!(run(failed_deliveries(&Answers(|_| answer(502, serde_json::json!({ "message": "Server Error" }))), &real, 0, 1_790_000_000_000)).unwrap_err().contains("502"));
+        assert!(run(failed_deliveries(&Answers(|_| Ok(crate::io::Response::new(200, "application/json", "not json"))), &real, 0, 1_790_000_000_000)).unwrap_err().starts_with("GitHub /app/hook/deliveries?per_page=100: "));
+        // An answer with nothing in it is nothing, whichever way GitHub says that it did what was asked.
+        for (status, body) in [(204, ""), (202, ""), (204, "\n")] {
+            assert_eq!(gh_said("/x", &crate::io::Response::new(status, "application/json", body)), Ok(serde_json::Value::Null), "{status}");
+        }
+        // Many events at once: page after page while each is of the last two minutes, five at most; the oldest first.
+        // What the control plane's host did not let in is asked for (nothing, 408, 429, its own errors), what it refused
+        // itself is not, nor what was sent again already.
+        let busy = Answers(|r| {
+            let n: u64 = r.url.split("cursor=v1_").nth(1).map_or(0, |c| c.parse().unwrap());
+            let d = |id: u64, status: u64, again: bool, at: &str| serde_json::json!({ "id": id, "guid": format!("g-{}", id % 100), "event": "workflow_job", "status_code": status, "redelivery": again, "delivered_at": at });
+            // (Asked at 14:15:20: a page whose last is two minutes old to the second, then one a second older.)
+            let (first, last) = ("2026-09-21T14:14:00Z", if r.url.starts_with("https://busy.") { "2026-09-21T14:13:20Z" } else { "2026-09-21T14:13:19Z" });
+            let mut said = answer(200, serde_json::json!([d(n * 100 + 7, 408, false, first), d(n * 100 + 6, 202, false, first), d(n * 100 + 5, 400, false, first), d(900 + n, 502, true, first), d(n * 100 + n, 429, false, last)]))?;
+            said.headers.push(("link".into(), format!("<https://api.github.com/x?per_page=100&cursor=v1_9&x=1>; rel=\"prev\", <https://api.github.com/x?per_page=100&cursor=v1_{}>; rel=\"next\"", n + 1)));
+            Ok(said)
+        });
+        let now = 1_790_000_120_000;
+        assert_eq!(crate::aws::parse_iso_ms("2026-09-21T14:15:20Z"), Some(now));
+        let of = |host: &str, since: u64| run(failed_deliveries(&busy, &App { host: Some(host.into()), ..real.clone() }, since, now)).unwrap().into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(of("quiet.example.com", 0), [7]);
+        assert_eq!(of("busy.example.com", 0), [407, 307, 207, 107, 7]);
+        assert_eq!((of("quiet.example.com", now - 80_000), of("quiet.example.com", now - 79_999)), (vec![7], vec![]));
+        assert_eq!([0, 200, 202, 400, 407, 408, 409, 428, 429, 430, 499, 500, 503].map(not_let_in), [true, false, false, false, false, true, false, false, true, false, false, true, true]);
+        assert_eq!([None, Some("<https://a/x?cursor=v1_1>; rel=\"prev\""), Some("<https://a/x?page=2>; rel=\"next\""), Some("<https://a/x?cursor=v1_2>; rel=\"next\"")].map(next_cursor), [None, None, None, Some("v1_2")]);
         // What GitHub says of its deliveries, one and all; the App's webhook moved, an installation removed, a
         // delivery sent again.
         let deliveries_said = Answers(|r| answer(200, if r.url.ends_with("/deliveries/6") { serde_json::json!({ "id": 6, "request": { "payload": { "workflow_job": { "id": 7 } } } }) } else { serde_json::json!([{ "id": 6 }]) }));

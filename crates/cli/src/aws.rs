@@ -360,9 +360,10 @@ pub fn delete_further_networks(creds: &Credentials, plane_id: &str, regions: &[&
 
 fn make_cache(http: &Blocking, region: &str, creds: &Credentials, plane_id: &str) -> Result<()> {
     futures::executor::block_on(aws::make_bucket(http, region, creds, plane_id, now_ms()))?;
-    let put = |key: String, program: &[u8]| futures::executor::block_on(aws::put_once(http, region, creds, plane_id, &key, program, now_ms()));
-    CACHE_PROGRAMS.iter().try_for_each(|(arch, program)| put(superci_core::cache::program_key(arch), program))?;
-    superci_programs_layers::LAYERS.iter().try_for_each(|(arch, program)| put(superci_core::cache::layers_key(arch), program))
+    let cache = CACHE_PROGRAMS.iter().map(|(arch, program)| (superci_core::cache::program_key(arch), *program));
+    let job = superci_programs_cache::JOB.iter().map(|(arch, program)| (superci_core::cache::job_key(arch), *program));
+    let layers = superci_programs_layers::LAYERS.iter().map(|(arch, program)| (superci_core::cache::layers_key(arch), *program));
+    cache.chain(job).chain(layers).try_for_each(|(key, program)| futures::executor::block_on(aws::put_once(http, region, creds, plane_id, &key, program, now_ms())))
 }
 
 

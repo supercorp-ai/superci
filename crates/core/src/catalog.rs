@@ -186,9 +186,10 @@ pub struct Billing {
     pub boot_billed: Option<bool>, pub waiting_billed: Option<bool>, pub cancelled_billed: Option<bool>, pub basis: Basis, pub from_ms: u64, pub until_ms: Option<u64>, pub source: &'static str,
 }
 
-/// A free amount from a day on: how it resets, whose it is, the offerings it is for (none named: all).
+/// A free amount from a day on: how much of a credit is left when a card there is charged for more (0: not before it is
+/// gone), how it resets, whose it is, the offerings it is for (none named: all).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FreeRow { pub free: Free, pub resets: Resets, pub per: Holder, pub offerings: &'static [&'static str], pub at: Where, pub from_ms: u64, pub until_ms: Option<u64>, pub source: &'static str }
+pub struct FreeRow { pub free: Free, pub reload_under: Nano, pub resets: Resets, pub per: Holder, pub offerings: &'static [&'static str], pub at: Where, pub from_ms: u64, pub until_ms: Option<u64>, pub source: &'static str }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Limits { pub longest_job_minutes: Option<u32>, pub concurrent_jobs: Option<u32>, pub concurrent_cpus: Option<u32>, pub at: Where, pub from_ms: u64, pub until_ms: Option<u64>, pub source: &'static str }
@@ -592,7 +593,7 @@ mod tests {
         // (No machine named: a free amount for Linux x64 alone is still the provider's, whatever else it has; one with
         // no Linux x64 machine has none.)
         static MIXED: Provider = Provider { word: "mixed", machines: &[Machine { id: "mac", os: "macos", arch: "arm64", cpu: 1, ..M }, Machine { id: "arm", arch: "arm64", cpu: 1, ..M }, M],
-            free: &[FreeRow { free: Free::Minutes(3000), resets: Resets::Month, per: Holder::Account, offerings: &[], at: Where { os: Some("linux"), arch: Some("x64"), ..W }, from_ms: 0, until_ms: None, source: "s" }], ..BARE };
+            free: &[FreeRow { free: Free::Minutes(3000), reload_under: 0, resets: Resets::Month, per: Holder::Account, offerings: &[], at: Where { os: Some("linux"), arch: Some("x64"), ..W }, from_ms: 0, until_ms: None, source: "s" }], ..BARE };
         static MACS: Provider = Provider { word: "macs", machines: &[Machine { id: "mac", os: "macos", arch: "arm64", ..M }], ..MIXED };
         assert_eq!((MIXED.free(&Ctx::default(), 0), MIXED.free_row(&Ctx::default(), 0).map(|r| r.free)), (Free::Minutes(3000), Some(Free::Minutes(3000))));
         assert_eq!((MACS.free(&Ctx::default(), 0), MACS.free_row(&Ctx::default(), 0)), (Free::None, None));

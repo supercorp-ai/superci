@@ -6,7 +6,7 @@
   "website": "https://avrea.com",
   "github_app": "avrea-organizations",
   "runs_from_a_computer": false,
-  "spend_cap": "provider-stops",
+  "spend_cap": "superci-counts",
   "sources": {
     "prices": {
       "url": "https://avrea.com/pricing",
@@ -19,8 +19,8 @@
     },
     "billing": {
       "url": "https://docs.avrea.com/billing/",
-      "read_on": "2026-12-18",
-      "quote": "Free minutes are measured on a 2 vCPU Linux x86 runner."
+      "read_on": "2026-12-25",
+      "quote": "Organizations with no payment method on file run with lower limits … When their free monthly minutes run out, new and queued jobs are cancelled … Admins and Billing admins can cap what the organization spends each calendar month (UTC). Organizations have no limit by default. … Free minutes are measured on a 2 vCPU Linux x86 runner."
     }
   },
   "offerings": [
@@ -974,7 +974,7 @@
       "per": "organization",
       "from": "2026-12-05",
       "source": "prices",
-      "notes": "3,000 minutes of a 2-vCPU Linux x64 runner."
+      "notes": "3,000 minutes of a 2-vCPU Linux x64 runner. Past it, with a card on file jobs go on and are billed, with no limit unless one is set there; without one, new and queued jobs are cancelled."
     },
     {
       "kind": "included",

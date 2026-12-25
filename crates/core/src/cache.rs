@@ -11,7 +11,7 @@
 //! Entries are kept by repository (`ns`), scope, version (GitHub's hash of the paths and compression) and key, never
 //! changed once written. What is kept (see `Settings`): each repository so much at most, the least recently used
 //! going first; an entry not used for so many days goes; and one saved `MAX_AGE_DAYS` ago is taken as gone (the next
-//! job saves it anew), so the bucket's own rule, which drops anything older than `BUCKET_DAYS`, never takes one still
+//! job saves it anew), so the bucket's own rule, which drops what is older than `BUCKET_DAYS`, never takes one still
 //! in use from under the index.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -24,8 +24,13 @@ pub const SIZE_GB: u32 = 25;
 pub const UNUSED_DAYS: u32 = 7;
 /// An entry saved this many days ago is taken as gone, whatever its use: the next job saves it anew.
 pub const MAX_AGE_DAYS: u32 = 30;
-/// The bucket's own rule: any object older than this goes, whatever the control plane's index says.
+/// The bucket's own rule: any object under `BUCKET_GOES` older than this goes, whatever the control plane's index says.
 pub const BUCKET_DAYS: u32 = MAX_AGE_DAYS + 2;
+/// What of the bucket's goes by its rule: entries, layers, runs' files, logs as they are written, and working trees
+/// kept for later runs. Whatever else is put there needs a line here, or it is never removed. Not the programs
+/// machines fetch (`program_key`, `layers_key`, `job_key`): they are put there once a version, and without them no job
+/// has a cache, or an image of its own.
+pub const BUCKET_GOES: [&str; 5] = ["c/", "layers/", "runs/", "live/", "bases/"];
 
 /// When a saved entry's record goes by itself (eviction takes it sooner): as the bucket removes its pieces.
 fn entry_end(e: &Entry) -> u64 { e.made + BUCKET_DAYS as u64 * 86_400_000 }
@@ -69,6 +74,9 @@ pub fn program_key(arch: &str) -> String { format!("superci/cache-{}-{arch}", cr
 
 /// Where `superci-layers` for an architecture (`x86_64`, `aarch64`) of this version is in each bucket.
 pub fn layers_key(arch: &str) -> String { format!("superci/layers-{}-{arch}", crate::plane::VERSION) }
+
+/// Where `superci-job` for an architecture (as `superci-cache`'s) of this version is in each bucket.
+pub fn job_key(arch: &str) -> String { format!("superci/job-{}-{arch}", crate::plane::VERSION) }
 
 /// The disk a machine keeps the layer store's files on (GB, MiB a second): beside its own, only when the store is on.
 pub const STORE_DISK: (u32, u32) = (20, 500);
@@ -397,11 +405,18 @@ pub fn artifact_id(e: &Entry) -> u64 { u64::from_str_radix(&crate::crypto::sha25
 
 /// A machine's link to the cache: the region it runs in, its runner's name (which job it is on, as the control plane
 /// knows it), and until when the link works (its longest job).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Machine { pub region: String, pub arch: String, pub until: u64, #[serde(default)] pub runner: String,
     /// The record of the job it was started for (`job:…`): what it says after the job goes there (the runner's own
     /// record goes when the job ends).
-    #[serde(default, skip_serializing_if = "String::is_empty")] pub job: String }
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub job: String,
+    /// The link of what makes its job's image (`superci-job`), and nothing else's: it asks for images with it (see
+    /// `kept_images`), which the cache's own link, known to the job's tools, may not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub image: bool,
+    /// Such a link of a container's (see `snapshots`): the runner it was started on, by its word. `next`: it goes on with
+    /// a job that another took.
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub place: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub next: bool }
 
 /// What a job may do in the cache when it asks without a token of GitHub's (the tools on its machine: Turbo, Nx,
 /// Bazel), from what GitHub said of the job: its repository's entries, its branch's to write and read, then the

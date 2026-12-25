@@ -3,7 +3,8 @@
 //! runner's `docker` is this wrapper (installed ahead of /usr/bin/docker): Docker starts the first time a job uses it;
 //! a job's network is only a name, and its containers use the machine's network; services' ports are their own (what
 //! `docker port` says, for `job.services.<name>.ports`); service names point at 127.0.0.1 in the machine and in the
-//! job's container. Everything else goes to Docker unchanged. Two services on one port would collide.
+//! job's container. An image's build has the machine's network as well. Everything else goes to Docker unchanged. Two
+//! services on one port would collide.
 
 /// The wrapper, installed at /usr/local/bin/docker in the runner's container.
 pub const WRAPPER: &str = r#"#!/bin/bash
@@ -20,6 +21,39 @@ if ! "$real" info >/dev/null 2>&1; then
     fi
   ) 9>"$state/lock"
 fi
+# A build's steps get the machine's network too, unless the build says which: on Docker's bridge they reach nothing here.
+# Docker's own builder is told so for each build. One made for the job (docker/setup-buildx-action's) is made to give it.
+case "$1 $2" in
+  "build "*|"buildx build"|"buildx b"|"builder build"|"image build")
+    n=2; [ "$1" != build ] || n=1
+    said=; which=(); last=
+    for a in "${@:n+1}"; do
+      case "$a" in --network|--network=*) said=1 ;; --builder=*) which=("$a") ;; esac
+      [ "$last" != --builder ] || which=(--builder "$a")
+      last="$a"
+    done
+    if [ -z "$said" ] && "$real" buildx inspect "${which[@]}" 2>/dev/null | grep -q '^Driver: *docker$'; then exec "$real" "${@:1:n}" --network host "${@:n+1}"; fi ;;
+  "buildx create")
+    ours=1; flags=; last=
+    for a in "${@:3}"; do
+      case "$last" in
+        --driver) [ "$a" = docker-container ] || ours= ;;
+        --driver-opt) case "$a" in *network=*) ours= ;; esac ;;
+        --buildkitd-flags) flags="$a" ;;
+        --name|--node|--platform|--timeout|--config|--buildkitd-config) ;;
+        # (A builder of another kind, on another machine, or with a network of its own: as it was asked for.)
+        *) case "$a" in
+          --driver=docker-container) ;;
+          --driver=*|--driver-opt=*network=*|--leave) ours= ;;
+          --buildkitd-flags=*) flags="${a#*=}" ;;
+          -*) ;;
+          *) ours= ;;
+        esac ;;
+      esac
+      last="$a"
+    done
+    [ -z "$ours" ] || exec "$real" "$@" --driver-opt network=host --buildkitd-flags "${flags:+$flags }--oci-worker-net=host" ;;
+esac
 # Service names in the job's containers (once all are known, before its first step).
 hosts() {
   [ -s "$state/aliases" ] || return 0
@@ -111,7 +145,7 @@ exec "$real" "$@"
 /// want of tools, without saying why): what was set up is taken down, and the job fails at once saying so (`SUPERCI_FAIL`,
 /// as for a job nothing can run).
 const FULL_IMAGE: &str = r#"full_image() {
-  local img=/mnt/image root=/mnt/image/merged pin="${SUPERCI_IMAGE##*/}" why="" want dev blobs="" token=""
+  local img=/mnt/image root=/mnt/image/merged pin="${SUPERCI_IMAGE##*/}" why="" want dev blobs="" token="" build=""
   case "$pin" in *[!0-9a-f]*) pin="" ;; esac
   [ ${#pin} -ge 16 ] || pin=""
   local at="$SUPERCI_IMAGE"
@@ -133,7 +167,6 @@ const FULL_IMAGE: &str = r#"full_image() {
     [ "$code" = 200 ]
   }
   up() {
-    sudo mkdir -p $img/file $img/lower $img/cache $img/up $img/work $root $img/docker || { why="no room for it on this machine"; return 1; }
     # (A tag: the index it names today, the address from here on.)
     if [ -n "$blobs" ] && [ -z "$pin" ]; then
       fetch "$at" /tmp/image-manifest.json 15 application/vnd.oci.image.manifest.v1+json || { why="its tag could not be read"; return 1; }
@@ -143,7 +176,11 @@ const FULL_IMAGE: &str = r#"full_image() {
       echo "superci: GitHub's full image, $at" >&2
     fi
     fetch "$( [ -n "$blobs" ] && echo "$at" || echo "$at/index.json")" /tmp/image-index.json 15 || { why="its index could not be fetched"; return 1; }
-    if [ -n "$pin" ]; then case "$(sha256sum /tmp/image-index.json | cut -d' ' -f1)" in "$pin"*) ;; *) why="its index is not the one the address names"; return 1 ;; esac; fi
+    build=$(sha256sum /tmp/image-index.json | cut -d' ' -f1)
+    if [ -n "$pin" ]; then case "$build" in "$pin"*) ;; *) why="its index is not the one the address names"; return 1 ;; esac; fi
+    # (A disk kept from an earlier container has what was changed in the build it had, which is worth nothing on another.)
+    [ "$(cat $img/build 2>/dev/null)" = "$build" ] || sudo rm -rf $img/up $img/work $img/docker $img/cache $img/build
+    sudo mkdir -p $img/file $img/lower $img/cache $img/up $img/work $root $img/docker && echo "$build" | sudo tee $img/build >/dev/null || { why="no room for it on this machine"; return 1; }
     want=$(tr -d ' \n' < /tmp/image-index.json | grep -o '"x86_64":"[0-9a-f]\{64\}"' | cut -d'"' -f4)
     fetch "$( [ -n "$blobs" ] && echo "${blobs}sha256:$want" || echo "$at/reader-x86_64")" /tmp/image-reader 30 && chmod +x /tmp/image-reader || { why="its reader program could not be fetched"; return 1; }
     if [ -n "$pin" ] || [ -n "$want" ]; then [ "$(sha256sum /tmp/image-reader | cut -d' ' -f1)" = "$want" ] || { why="its reader program is not the one its index names"; return 1; }; fi
@@ -169,11 +206,13 @@ const FULL_IMAGE: &str = r#"full_image() {
   }
   local hook=""
   if up; then
+    [ -n "$SUPERCI_ORDER" ] && own_image "$root" "$build"
     exec sudo chroot $root /usr/bin/sudo -u runner -H bash -c 'while IFS= read -r l; do k=${l%%=*}; v=${l#*=}; v=${v#\"}; v=${v%\"}; case "$k" in ""|[0-9]*|*[!A-Za-z0-9_]*) ;; *) [ "$k" != "$l" ] && export "$k=$v" ;; esac; done < /etc/environment; export LANG="${LANG:-C.UTF-8}"; [ -n "$1" ] && export ACTIONS_RUNNER_HOOK_JOB_STARTED=$1; cd /opt/actions-runner && exec ./run.sh --jitconfig "$0"' "$SUPERCI_JIT" "$hook"
   fi
   sudo umount -R -l $root >/dev/null 2>&1; sudo umount -l $img/lower >/dev/null 2>&1
   sudo kill "$(cat /tmp/image-reader.pid 2>/dev/null)" >/dev/null 2>&1; sudo umount -l $img/file >/dev/null 2>&1
   echo "superci: GitHub's full image could not be loaded from $SUPERCI_IMAGE: $why" >&2
+  [ -n "$SUPERCI_ORDER" ] && own_image "" "" "GitHub's image could not be loaded from $SUPERCI_IMAGE: $why"
   SUPERCI_FAIL=$(printf '::error title=SuperCI could not run this job::The full image could not be loaded from %s: %s. Try the job again; if it keeps happening, check the address in the SuperCI dashboard (Runners, Cloudflare).' "$SUPERCI_IMAGE" "$why" | base64 | tr -d '\n')
 }
 [ -n "$SUPERCI_IMAGE" ] && [ -z "$SUPERCI_FAIL" ] && full_image
@@ -186,6 +225,16 @@ const FULL_IMAGE: &str = r#"full_image() {
 pub fn start() -> String {
     // The full image bind-mounts this directory at /opt/actions-runner.
     format!("(root=\"${{SUPERCI_RUNNER_DIR:-/home/runner}}\"; machine=\"Cloudflare, ${{SUPERCI_SIZE:-4 CPU, 12 GB}}\"\n{})\nunset SUPERCI_SIZE\n{KVM}{FULL_IMAGE}{PLAIN}", crate::github::SETUP_INFO)
+}
+
+/// What starts a job with an image of its own in a container of `cloud`'s (see `container.sh`): `machine` is what the
+/// job's log says it runs on, `program` where the container fetches its `superci-job`. Cloudflare's is in an image read
+/// a piece at a time, as `FULL_IMAGE` has it.
+pub fn start_image(cloud: &str, machine: &str, program: &str) -> String {
+    let plain = |s: &str| s.chars().filter(|c| *c != '\'').collect::<String>();
+    let (setup, own) = (crate::github::SETUP_INFO, include_str!("container.sh"));
+    let (docker, ends) = if cloud == "cloudflare" { ("", format!("{KVM}{FULL_IMAGE}")) } else { ("docker='none in Modal'\n", "own_image \"\" \"$SUPERCI_BUILD\"\n".to_string()) };
+    format!("root=/home/runner machine='{}' program='{}'\n{own}{docker}{setup}\n{ends}", plain(machine), plain(program))
 }
 
 /// A container's `/dev/kvm` is root's alone; GitHub's runner opens it to every user (its udev rule, mode 0666), so a
@@ -207,6 +256,64 @@ exec /home/runner/run.sh --jitconfig "$SUPERCI_JIT""#;
 
 #[cfg(all(test, unix))]
 mod tests {
+    /// A build has the machine's network, in Docker's own builder and in one made for the job, unless it or its builder
+    /// has another; all else goes to Docker as it was asked. (Docker here says what it was asked.)
+    #[test]
+    fn a_build_has_the_machines_network_unless_another_is_named() {
+        let dir = std::env::temp_dir().join(format!("superci-build-{}", crate::crypto::random_id(10)));
+        std::fs::create_dir(&dir).unwrap();
+        let program = |name: &str, body: &str| {
+            let f = dir.join(name);
+            std::fs::write(&f, body).unwrap();
+            std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            f.display().to_string()
+        };
+        let real = program("real", r#"#!/bin/bash
+case "$1 $2 $*" in
+  "info "*) ;;
+  "buildx inspect "*gone*) exit 1 ;;
+  "buildx inspect "*mine*) printf 'Name:   mine\nDriver: docker-container\n' ;;
+  "buildx inspect "*) printf 'Name:   default\nDriver: docker\n' ;;
+  *) printf '%s|' "$@" ;;
+esac
+"#);
+        let docker = program("docker", &super::WRAPPER.replace("real=/usr/bin/docker\n", &format!("real={real}\n")).replace("state=/tmp/superci-docker\n", &format!("state={}/state\n", dir.display())));
+        let asked = |args: &[&str]| {
+            let o = std::process::Command::new(&docker).args(args).output().unwrap();
+            assert!(o.status.success() && o.stderr.is_empty(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+            String::from_utf8(o.stdout).unwrap()
+        };
+        let host = "--driver-opt|network=host|--buildkitd-flags|";
+        for (args, as_asked) in [
+            (&["build", "-t", "a", "."][..], "build|--network|host|-t|a|.|".to_string()),
+            (&["buildx", "build", "--push", "."], "buildx|build|--network|host|--push|.|".into()),
+            (&["buildx", "b", "."], "buildx|b|--network|host|.|".into()),
+            (&["image", "build", "a b"], "image|build|--network|host|a b|".into()),
+            (&["builder", "build", "--builder", "default", "."], "builder|build|--network|host|--builder|default|.|".into()),
+            // A network of its own, a builder of its own, no builder found: as asked.
+            (&["build", "--network", "none", "."], "build|--network|none|.|".into()),
+            (&["build", "--network=none", "."], "build|--network=none|.|".into()),
+            (&["buildx", "build", "--builder", "mine", "."], "buildx|build|--builder|mine|.|".into()),
+            (&["buildx", "build", "--builder=mine", "."], "buildx|build|--builder=mine|.|".into()),
+            (&["build", "--builder=gone", "."], "build|--builder=gone|.|".into()),
+            // A builder made for the job, as docker/setup-buildx-action asks for one.
+            (&["buildx", "create"], format!("buildx|create|{host}--oci-worker-net=host|")),
+            (&["buildx", "create", "--name", "b", "--driver", "docker-container", "--buildkitd-flags", "--debug", "--use"], format!("buildx|create|--name|b|--driver|docker-container|--buildkitd-flags|--debug|--use|{host}--debug --oci-worker-net=host|")),
+            (&["buildx", "create", "--driver=docker-container", "--driver-opt", "image=x", "--buildkitd-flags=--debug"], format!("buildx|create|--driver=docker-container|--driver-opt|image=x|--buildkitd-flags=--debug|{host}--debug --oci-worker-net=host|")),
+            // One elsewhere, of another kind, with its own network, or taken apart: as asked.
+            (&["buildx", "create", "--driver", "remote", "tcp://a"], "buildx|create|--driver|remote|tcp://a|".into()),
+            (&["buildx", "create", "--driver=kubernetes"], "buildx|create|--driver=kubernetes|".into()),
+            (&["buildx", "create", "--name", "b", "ssh://a"], "buildx|create|--name|b|ssh://a|".into()),
+            (&["buildx", "create", "--driver-opt", "image=x,network=y"], "buildx|create|--driver-opt|image=x,network=y|".into()),
+            (&["buildx", "create", "--driver-opt=network=y"], "buildx|create|--driver-opt=network=y|".into()),
+            (&["buildx", "create", "--leave", "--node", "n"], "buildx|create|--leave|--node|n|".into()),
+            (&["buildx", "ls"], "buildx|ls|".into()),
+            (&["compose", "build"], "compose|build|".into()),
+            (&["ps"], "ps|".into()),
+        ] { assert_eq!(asked(args), as_asked, "{args:?}") }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn github_sees_the_container_size_and_cpu_even_before_the_full_image_starts() {
         let dir = std::env::temp_dir().join(format!("superci-setup-{}", crate::crypto::random_id(10)));
@@ -240,5 +347,16 @@ mod tests {
         assert!(run().success());
         assert_eq!(std::fs::read_to_string(path).unwrap(), "existing");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_container_for_an_image_of_ones_own_starts_superci_job() {
+        for (cloud, its, other) in [("cloudflare", "/usr/local/bin/docker", "none in Modal"), ("modal", "none in Modal", "image-reader")] {
+            let s = super::start_image(cloud, "Its 4 CPU, 8 GB", "https://plane.example/cache/x/image-program");
+            assert!(s.starts_with("root=/home/runner machine='Its 4 CPU, 8 GB' program='https://plane.example/cache/x/image-program'\n") && s.contains(its) && !s.contains(other), "{s}");
+            let bash = std::process::Command::new("bash").args(["-n", "-c", &s]).output().unwrap();
+            assert!(bash.status.success(), "{}", String::from_utf8_lossy(&bash.stderr));
+        }
+        assert!(super::start_image("modal", "a'b", "c").contains("machine='ab'"));
     }
 }

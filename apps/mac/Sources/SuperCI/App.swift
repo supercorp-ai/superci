@@ -4,6 +4,7 @@
 import AppKit
 import ServiceManagement
 import SwiftUI
+import UserNotifications
 
 @main
 enum Main {
@@ -21,7 +22,7 @@ enum Main {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     /// Pictures of its pages written to this folder, then it quits (`SUPERCI_APP_SNAP`, for looking at the design).
     let snap = ProcessInfo.processInfo.environment["SUPERCI_APP_SNAP"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
     lazy var item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -44,10 +45,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         act = MenuActions(pause: { [weak self] in self?.pause() }, start: { [weak self] in self?.start() }, copyCode: { [weak self] in self?.copyCode() },
                           showLog: close { [weak self] in self?.showLog() }, quit: { NSApp.terminate(nil) },
                           history: close { [weak self] in self?.open(.recent) }, settings: close { [weak self] in self?.open(.general) }, join: close { [weak self] in self?.pair() },
-                          thisMac: close { [weak self] in self?.open(.thisMac) }, keepRunning: { [weak self] in self?.keepRunning() })
+                          thisMac: close { [weak self] in self?.open(.thisMac) }, keepRunning: { [weak self] in self?.keepRunning() },
+                          getXcode: { [weak self] v in self?.getXcode(v) })
         if let snap { pictures(to: snap); return }
         popover.contentViewController = NSHostingController(rootView: MenuPopover(model: model, act: act).font(.inter(13)))
         popover.behavior = .transient
+        if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().delegate = self }
         item.button?.target = self
         item.button?.action = #selector(toggle)
         item.button?.imagePosition = .imageLeading
@@ -89,8 +92,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func settings() { open(.general) }
 
     /// superci://join?plane=https://… (the dashboard's "Add a computer"): the join window, its control plane given.
+    /// superci://xcode?version=26.3 (that Xcode's page on superci.dev): the window that helps to get it.
     @objc func url(_ event: NSAppleEventDescriptor, with reply: NSAppleEventDescriptor) {
-        guard let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let u = URLComponents(string: s), u.host == "join" else { return }
+        guard let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let u = URLComponents(string: s) else { return }
+        if u.host == "xcode", let v = u.queryItems?.first(where: { $0.name == "version" })?.value, XcodeList.valid(v) { getXcode(v); return }
+        guard u.host == "join" else { return }
         linked = u.queryItems?.first { $0.name == "plane" }?.value
         // (A pairing window already open takes the link's control plane too: made before, it had none or another.)
         if windows["join"] != nil { NotificationCenter.default.post(name: .pairLink, object: linked) }
@@ -114,6 +120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func refresh() {
         model.refresh()
         let s = model.status, fresh = model.fresh
+        if fresh, snap == nil, let x = s?.xcodes { XcodeNews.tell(x.missing) }
         let look: Mark.Look
         switch (model.joined, s?.state, fresh) {
         case (false, _, _) where model.joining != nil: look = .joining
@@ -256,6 +263,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         show(w, as: "join")
     }
 
+    /// Getting an Xcode this Mac lacks, in a window of its own (one per version).
+    func getXcode(_ version: String) {
+        if let w = windows["xcode-\(version)"] { w.makeKeyAndOrderFront(nil); NSApp.activate(); return }
+        let w = NSWindow(contentViewController: NSHostingController(rootView: XcodeGuide(g: GuideModel(version), model: model, close: { [weak self] in self?.windows["xcode-\(version)"]?.close() }).font(.inter(13))))
+        w.title = "Get Xcode \(version)"
+        w.styleMask = [.titled, .closable, .fullSizeContentView]
+        w.titlebarAppearsTransparent = true
+        w.titleVisibility = .hidden
+        w.isMovableByWindowBackground = true
+        w.isReleasedWhenClosed = false
+        w.center()
+        show(w, as: "xcode-\(version)")
+    }
+
+    /// A notification clicked: the window for its Xcode.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
+        if let v = r.notification.request.content.userInfo["xcode"] as? String, XcodeList.valid(v) { getXcode(v) }
+        done()
+    }
+
     func show(_ w: NSWindow, as which: String) {
         NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: w, queue: .main) { [weak self] _ in
             self?.windows[which] = nil
@@ -290,6 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let main = host(MainView(model: model, w: window, act: act), NSSize(width: 734, height: 538))
         let menu = host(MenuPopover(model: model, act: act).background(Color.page), NSSize(width: 334, height: 560))
+        let guide = host(XcodeGuide(g: GuideModel((model.status?.xcodes?.missing.first?.version) ?? "26.3"), model: model, close: {}), NSSize(width: 440, height: 420))
         let join = host(PairView(plane: linked ?? "https://2al4f2hwekqga77ypv6keqrvui0ahhjw.lambda-url.us-east-1.on.aws", close: {}), NSSize(width: 380, height: 420))
         var pages = Page.allCases
         // (Then a job's log: one running, when its host keeps its steps, and the latest that failed, else the latest.)
@@ -306,6 +334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 if let v = menu.contentView { v.setFrameSize(v.fittingSize); picture(v, "menu") }
                 if let v = join.contentView { v.setFrameSize(v.fittingSize); picture(v, "pair") }
+                if let v = guide.contentView { v.setFrameSize(v.fittingSize); picture(v, "xcode") }
                 NSApp.terminate(nil)
                 return
             }

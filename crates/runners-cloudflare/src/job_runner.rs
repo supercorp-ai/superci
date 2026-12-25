@@ -8,11 +8,13 @@ use worker::*;
 /// A Durable Object's id (64 hex digits), not a name.
 pub fn is_object_id(s: &str) -> bool { s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) }
 
+/// (`starts`: how many times its container was started, so that what an earlier one's disk became is not taken for
+/// this one's.)
 #[durable_object]
-pub struct JobRunner { state: State }
+pub struct JobRunner { state: State, starts: std::rc::Rc<std::cell::Cell<u64>> }
 
 impl DurableObject for JobRunner {
-    fn new(state: State, _env: Env) -> Self { JobRunner { state } }
+    fn new(state: State, _env: Env) -> Self { JobRunner { state, starts: Default::default() } }
 
     async fn fetch(&self, mut req: Request) -> Result<Response> {
         let container = self.state.container().ok_or("no container for this runner")?;
@@ -23,11 +25,14 @@ impl DurableObject for JobRunner {
             self.state.storage().delete_alarm().await?;
             return Response::from_json(&serde_json::json!({ "stopped": true }))
         }
+        if req.path() == "/snapshot" { return self.snapshot(&container).await }
         let jit = body["jit"].as_str().unwrap_or_default();
-        if jit.is_empty() && !body["gitlab"].is_object() { return Response::error("no runner configuration", 400) }
+        if jit.is_empty() && !body["gitlab"].is_object() && !body["order"].is_string() { return Response::error("no runner configuration", 400) }
         let name = body["name"].as_str().unwrap_or_default();
         // A start is always a fresh runner: one left from a start that failed half-way goes first.
         if container.running() { let _ = container.destroy(Some("starting again")).await; }
+        self.starts.set(self.starts.get() + 1);
+        self.state.storage().delete(DISK).await?;
         if let Err(e) = start_runner(&container, jit, &body).await { console_error!("{e}"); return Response::error(e.to_string(), 502) }
         let minutes = body["max_minutes"].as_u64().unwrap_or(70);
         self.state.storage().set_alarm(std::time::Duration::from_secs(minutes * 60)).await?;
@@ -38,6 +43,42 @@ impl DurableObject for JobRunner {
     async fn alarm(&self) -> Result<Response> {
         if let Some(c) = self.state.container() { if c.running() { c.destroy(Some("time bound")).await? } }
         Response::ok("ended")
+    }
+}
+
+/// Where what became of a container's disk is written down.
+const DISK: &str = "disk";
+
+impl JobRunner {
+    /// Has this container's whole disk kept for others to start from, and says its id; said without one while that goes
+    /// on (asked again then: a control plane waits for an answer less long than a large disk takes).
+    async fn snapshot(&self, container: &Container) -> Result<Response> {
+        let storage = self.state.storage();
+        if storage.get::<serde_json::Value>(DISK).await?.is_none() {
+            storage.put(DISK, serde_json::json!({})).await?;
+            let options = Object::new();
+            set(&options, "name", &"superci".into());
+            let kept = js_sys::Promise::resolve(&operation(container, "snapshotContainer").call1(container.as_ref(), &options).map_err(|e| Error::RustError(js_message(&e)))?);
+            let (to, starts, of) = (self.state.storage(), self.starts.clone(), self.starts.get());
+            self.state.wait_until(async move {
+                let said = match wasm_bindgen_futures::JsFuture::from(kept).await {
+                    Ok(s) => {
+                        let of = |k: &str| Reflect::get(&s, &k.into()).unwrap_or(JsValue::UNDEFINED);
+                        serde_json::json!({ "snapshot": of("id").as_string(), "bytes": of("size").as_f64().map(|n| n as u64) })
+                    }
+                    Err(e) => serde_json::json!({ "error": js_message(&e) }),
+                };
+                // (Started again meanwhile: a word on the earlier container's disk.)
+                if starts.get() == of { let _ = to.put(DISK, said).await; }
+            });
+        }
+        for _ in 0..60 {
+            let said = storage.get::<serde_json::Value>(DISK).await?.unwrap_or_default();
+            if let Some(e) = said["error"].as_str() { return Response::error(format!("the disk was not kept: {e}"), 502) }
+            if said["snapshot"].is_string() { return Response::from_json(&said) }
+            Delay::from(std::time::Duration::from_millis(250)).await
+        }
+        Response::from_json(&serde_json::json!({}))
     }
 }
 
@@ -55,7 +96,18 @@ async fn start_runner(container: &Container, jit: &str, body: &serde_json::Value
     let options = Object::new();
     let n = |k: &str, d: u64| body[k].as_u64().unwrap_or(d) as f64;
     let (cpu, ram) = (n("cpu", 4), n("ram_gb", 12));
+    let image = Reflect::get(container.as_ref(), &"images".into()).ok().filter(|i| i.is_object()).and_then(|i| Reflect::get(&i, &"runner".into()).ok()).filter(|i| !i.is_undefined());
+    let image = image.ok_or("this Worker names no runner image: update the control plane from the dashboard")?;
     if body["gitlab"].is_object() { gitlab_options(&options, body) }
+    else if let Some(order) = body["order"].as_str() {
+        // A job with an image of its own: its start script, which the control plane writes, has the rest.
+        set(&options, "entrypoint", &Array::of3(&"bash".into(), &"-c".into(), &body["start"].as_str().unwrap_or_default().into()));
+        let env = Object::new();
+        set(&env, "SUPERCI_ORDER", &order.into());
+        set(&env, "SUPERCI_DOCKER", &superci_core::docker::WRAPPER.into());
+        if let Some(i) = body["image_url"].as_str().and_then(superci_core::plane::image_address) { set(&env, "SUPERCI_IMAGE", &i.into()); }
+        set(&options, "env", &env);
+    }
     else {
         // GitHub's runner, with Docker that works here (see superci_core::docker).
         set(&options, "entrypoint", &Array::of3(&"bash".into(), &"-c".into(), &superci_core::docker::start().into()));
@@ -76,9 +128,11 @@ async fn start_runner(container: &Container, jit: &str, body: &serde_json::Value
         set(&options, "env", &env);
     }
     set(&options, "enableInternet", &JsValue::TRUE);
-    let image = Reflect::get(container.as_ref(), &"images".into()).ok().filter(|i| i.is_object()).and_then(|i| Reflect::get(&i, &"runner".into()).ok()).filter(|i| !i.is_undefined());
-    let image = image.ok_or("this Worker names no runner image: update the control plane from the dashboard")?;
-    set(&options, "image", &image);
+    // (Started from a kept disk, which says itself what it was made on; or from the image.)
+    match body["from"].as_str() {
+        Some(id) => { let kept = Object::new(); set(&kept, "id", &id.into()); set(&options, "containerSnapshot", &kept) }
+        None => set(&options, "image", &image),
+    }
     let instance = Object::new();
     set(&instance, "vcpu", &cpu.into());
     set(&instance, "memoryMib", &(ram * 1024.0).into());

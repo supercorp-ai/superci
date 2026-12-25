@@ -14,6 +14,7 @@ mod cloudflare;
 mod commands;
 mod dashboard;
 mod image;
+mod images;
 mod live;
 mod local_run;
 mod logos;

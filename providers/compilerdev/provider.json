@@ -10,8 +10,8 @@
   "sources": {
     "pricing": {
       "url": "https://compiler.dev/pricing",
-      "read_on": "2026-12-22",
-      "quote": "100 free minutes No charge until they run out. To keep going you add a card and set a monthly spending cap. … compiler-2cpu 2 $0.003 compiler-4cpu 4 $0.006 compiler-8cpu 8 $0.012 compiler-16cpu 16 $0.024 … Trial: 100 minutes on the default 8 vCPU runner ($1.20 of credit), Linux, 14 days, one per GitHub organization."
+      "read_on": "2026-12-24",
+      "quote": "100 free minutes No card needed, real jobs included. To keep going after them, you add a card and set a monthly spending limit, or buy credit. … With a saved card, we charge it $20 for prepaid credit once the free minutes you used have run out or 14 days have passed, and $20 again whenever credit falls under $1, within the monthly limit you set. … compiler-2cpu 2 $0.003 compiler-4cpu 4 $0.006 compiler-8cpu 8 $0.012 compiler-16cpu 16 $0.024 … Trial: 100 minutes on the default 8 vCPU runner ($1.20 of credit), Linux, 14 days, one per GitHub organization."
     },
     "docs": {
       "url": "https://compiler.dev/docs",
@@ -143,7 +143,7 @@
       "on_exceed": "queue",
       "from": "2026-12-22",
       "source": "pricing",
-      "notes": "Trial: 100 minutes of compiler-8cpu, Linux, 14 days, one per GitHub organization, no card. Past it, jobs wait until a card, a monthly cap and credit are added."
+      "notes": "Trial: 100 minutes of compiler-8cpu, Linux, 14 days, one per GitHub organization, no card (the GitHub account that installs the App more than 30 days old). Past it, jobs wait until credit is bought; a saved card is charged $20 of prepaid credit then, and again under $1, within a monthly limit you set."
     }
   ],
   "limits": [

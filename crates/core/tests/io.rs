@@ -47,6 +47,11 @@ async fn through<S: Store>(s: S) -> Vec<String> {
     said.push(format!("{}", s.put_if_absent("job:2", "b".into()).await.unwrap()));
     said.push(format!("{}", s.swap("job:2", Some("b"), "c".into()).await.unwrap()));
     s.put_until("job:3", "d".into(), 5).await.unwrap();
+    // Several at once, each with its end or none; none to write: nothing written.
+    s.put_many(vec![("many:1".into(), "x".into(), None), ("many:2".into(), "y".into(), Some(5))]).await.unwrap();
+    s.put_many(vec![]).await.unwrap();
+    said.push(format!("{:?}", s.list("many:").await.unwrap()));
+    for key in ["many:1", "many:2"] { s.delete(key).await.unwrap() }
     said.push(format!("{}", s.swap_until("job:3", Some("d"), "e".into(), Some(9)).await.unwrap()));
     said.push(format!("{:?}", s.list("job:").await.unwrap()));
     said.push(format!("{:?}", s.list_last("job:", 1).await.unwrap()));
@@ -61,13 +66,13 @@ async fn through<S: Store>(s: S) -> Vec<String> {
 fn a_store_lent_is_the_same_store_and_a_store_with_ends_lent_too() {
     let memory = Memory::default();
     assert_eq!(block_on(through(&memory)), [
-        r#"Some("a")"#, "true", "true", "true",
+        r#"Some("a")"#, "true", "true", r#"[("many:1", "x"), ("many:2", "y")]"#, "true",
         r#"[("job:1", "a"), ("job:2", "c"), ("job:3", "e")]"#, r#"[("job:3", "e")]"#, r#"[Some("c"), None]"#, "0", "true",
     ]);
     assert_eq!(memory.keys(), ["job:2", "job:3"]);
     // With ends kept beside: the record given an end is removed once it is due.
     let ending = Ending(Memory::default());
-    assert_eq!(block_on(through(&ending))[7], "1");
+    assert_eq!(block_on(through(&ending))[8], "1");
     assert_eq!(ending.0.keys(), ["job:2"]);
 }
 
@@ -111,6 +116,21 @@ fn failing_each_step<T: std::fmt::Debug>(given: impl Fn(&Ending<Memory>), what: 
         }
     }
     unreachable!()
+}
+
+/// A computer taken out, or its caches cleared, with the store failing at each step in turn: said each time, and done
+/// once none fails.
+#[test]
+fn a_computer_taken_out_or_its_caches_cleared_says_each_failed_step() {
+    use superci_core::hosts::{clear, delete};
+    let host = serde_json::json!({ "id": "h1", "runner": "office", "machine": { "name": "mini", "os": "linux", "arch": "x64", "cpus": 8, "memory_mb": 32768, "version": "0.28.0" }, "key_hash": "hash", "by": "a person", "joined_ms": 1, "last_ms": 1 });
+    let joined = |s: &Ending<Memory>| {
+        block_on(s.put("host:h1", host.to_string())).unwrap();
+        block_on(s.put("hkey:hash", "h1".into())).unwrap();
+    };
+    // (Read; its key and its record, each with its end; the change noted.)
+    assert_eq!(failing_each_step(joined, |s| block_on(delete(s, 5, "h1", "a person")).map(|r| assert_eq!(r.status, 200))), 7);
+    assert_eq!(failing_each_step(joined, |s| block_on(clear(s, 5, "h1", "a person")).map(|r| assert_eq!(r.status, 200))), 5);
 }
 
 #[test]

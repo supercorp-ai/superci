@@ -17,6 +17,7 @@ def plan(source, output):
     print(f"Planned {len(owners)} mutations on {len(matrix)} machines", file=sys.stderr)
     print("matrix=" + json.dumps(matrix))
     print("count=" + str(plan["count"]))
+    print("run=" + data["run"])
 
 def collect(source, folder, output):
     owners = json.loads(source.read_text())["shardPlan"]["owners"]
