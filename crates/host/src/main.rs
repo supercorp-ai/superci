@@ -940,6 +940,8 @@ fn macos_stand_in() -> Option<Result<()>> {
     let made = std::env::var_os("SUPERCI_HOST_MACOS_IMAGE")?;
     // (As a Mac without room for Apple's download says.)
     if let Some(free) = free_gb(Path::new(&made)).filter(|f| *f < 60) { return Some(Err(Fail::Failed(format!("their image needs about 60 GB here while it is made, and {free} GB is free. {SHORT}, or --macos-jobs=0")))) }
+    // (Being made for as long as a file beside it says so.)
+    while Path::new(&made).with_extension("later").exists() { std::thread::sleep(std::time::Duration::from_millis(20)) }
     // (A detail, set in as the real one's are: not kept as what it is doing.)
     eprintln!("  (made by a stand-in)");
     println!("{}", Path::new(&made).display());

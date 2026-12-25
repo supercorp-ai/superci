@@ -748,9 +748,14 @@ fn a_mac_tells_its_ci_what_its_images_can_be_made_on_and_makes_a_macos_jobs() {
     let w = World::new("mac-told", &[(".github/images/ios/Dockerfile", "FROM superci/macos-27-base\nRUN one\n")]);
     w.app(&w.top.join("Applications/Xcode.app"), "27.3");
     let site = Site::new(&w);
+    // (While its macOS is itself being made: its images wait for that, and it takes no macOS job.)
+    let later = w.mac().with_extension("later");
+    std::fs::write(&later, "").unwrap();
     let mut service = w.serve(&site, true);
     let hellos = || site.0.lock().unwrap().asked.iter().filter(|(a, _)| a == "/hosts/hello").map(|(_, v)| v.clone()).collect::<Vec<_>>();
     let log = || std::fs::read_to_string(w.at("serve")).unwrap_or_default();
+    waits("its images do not wait for its macOS", || hellos().last().is_some_and(|h| h["room"]["images_wait"]["macos-27"] == 0 && h["room"]["own_images"].as_array().is_some_and(|o| o.iter().any(|n| n == "macos-27")) && h["room"]["macos_jobs"] == 0));
+    std::fs::remove_file(&later).unwrap();
     waits("its macOS is not said", || hellos().last().is_some_and(|h| h["room"]["own_images"].as_array().is_some_and(|o| o.iter().any(|n| n == "macos-26")) && h["room"]["macos_jobs"] == 1));
     let room = hellos().pop().unwrap()["room"].clone();
     assert!(room["xcodes"] == json!(["27.3"]) && room["own_images"].as_array().unwrap().contains(&json!("macos-27")) && room["on_machine"] == true, "{room}");
