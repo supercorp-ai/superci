@@ -1741,7 +1741,7 @@ impl Allow {
 }
 
 /// Whether a repository is one a queue's pattern names (`acme/app`, `acme/*`, `acme/eu-*`), whatever the case.
-pub(crate) fn repo_like(pattern: &str, repo: &str) -> bool { glob(&pattern.to_ascii_lowercase(), &repo.to_ascii_lowercase()) }
+pub fn repo_like(pattern: &str, repo: &str) -> bool { glob(&pattern.to_ascii_lowercase(), &repo.to_ascii_lowercase()) }
 
 /// Whether a name matches a pattern where `*` stands for anything (`v*`, `release/*`, `*`).
 fn glob(pattern: &str, name: &str) -> bool {
