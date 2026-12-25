@@ -9606,4 +9606,23 @@ mod keep_tests {
         assert_eq!(written(job(json!({ "rev": 1, "state": "running", "seen_in_progress": true }))), None, "begun: let go");
         assert_eq!(written(job(json!({ "rev": 1, "state": "done", "ended_ms": 1_790_000_000_000u64 }))), None, "ended: let go");
     }
+
+    /// A sweep that takes a job for left by its machine (its start cut off, it seems) and places it again, while that
+    /// start goes on after all and writes the machine it got: the job keeps that one, and none is started beside it.
+    #[test]
+    fn a_job_placed_again_by_what_was_read_before_it_got_another_machine_keeps_that_one() {
+        let job = |rev: u64, machine: Option<&str>, state: &str| -> Job {
+            serde_json::from_value(json!({ "job_id": 2, "run_id": 3, "repo": "acme/app", "state": state, "at_ms": 1_789_999_000_000u64, "installation_id": 42, "cloud": "", "seen_in_progress": false, "label": "superci",
+                "rev": rev, "machine_id": machine })).unwrap()
+        };
+        let (config, cache) = (Config::new("p".into()), Cache::default());
+        for (holds, stands) in [(Some("new"), true), (None, false)] {
+            let store = Mem::default();
+            let was = serde_json::to_string(&job(3, holds, "launched")).unwrap();
+            store.0.borrow_mut().insert("job:2".into(), was.clone());
+            let plane = ControlPlane { store: &store, http: &Nowhere, clock: &At, timer: &Never, config: &config, cache: &cache, containers: None };
+            futures::executor::block_on(plane.again("https://plane.example", "job:2", &mut job(1, None, "launching"), "its machine's start was cut off; trying again")).unwrap();
+            assert_eq!(store.0.borrow()["job:2"] == was, stands, "holding {holds:?}: {}", store.0.borrow()["job:2"]);
+        }
+    }
 }

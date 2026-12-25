@@ -7094,8 +7094,9 @@ fn a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends
     // (each in turn) GitHub gives job 2 to job 1's idle runner. GitHub then gives job 3 to the machine just started
     // for job 2, and job 2 ends on job 1's runner: the machine job 3 runs on is not ended under it, whichever step.
     // In the second world GitHub refuses to take any runner back (it says each is busy): the machine started for job
-    // 2 is then left up, for whatever GitHub gives it.
-    for busy in [false, true] {
+    // 2 is then left up, for whatever GitHub gives it. In the third too, where job 2 is a short one, over as its own
+    // machine is still being started.
+    for (busy, short) in [(false, false), (true, false), (true, true)] {
     let (mut steps, mut at, cache) = (usize::MAX, 0, Cache::default());
     let runner = format!("superci-{PLANE_ID}-1");
     let mut broke = vec![];
@@ -7121,6 +7122,7 @@ fn a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends
         let taking = async {
             Until(&gate.hit).await;
             plane.handle(job_event("in_progress", 2, "acme/app", Some(&runner))).await;
+            if short { plane.handle(job_event("completed", 2, "acme/app", Some(&runner))).await; }
         };
         block_on(futures::future::join(sweep, taking));
         if at == 0 { steps = gate.n.get() }
@@ -7137,6 +7139,8 @@ fn a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends
         // The machines up now, other than job 1's (which runs job 2): GitHub gives job 3 to the newest one's runner.
         let stops = |own: &OwnContainers| own.0.borrow().iter().filter(|l| l.starts_with("stop ")).map(|l| l[5..].to_string()).collect::<Vec<_>>();
         let started: Vec<String> = own.0.borrow().iter().filter_map(|l| l.strip_prefix("start ").map(|r| r.split(' ').next().unwrap_or_default().to_string())).collect();
+        // (One that GitHub says runs a job is ended by nothing.)
+        if busy && stops(&own).iter().any(|n| n.contains("-2")) { broke.push(format!("job 2 taken at step {at} of {steps}: its own machine, busy, ended: {:?}", stops(&own))) }
         let Some(third) = started.iter().rev().find(|n| !n.ends_with("-1") && !stops(&own).contains(n)).cloned() else { at += 1; continue };
         block_on(plane.handle(job_event("queued", 3, "acme/app", None)));
         block_on(plane.handle(job_event("in_progress", 3, "acme/app", Some(&third))));
@@ -7152,7 +7156,7 @@ fn a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends
         if !busy && !stops(&own).contains(&third) { broke.push(format!("job 2 taken at step {at} of {steps}: {third} left up after job 3 ended")) }
         at += 1;
     }
-    assert!(broke.is_empty(), "busy {busy}: {} of {steps} steps:\n{}", broke.len(), broke.join("\n"));
+    assert!(broke.is_empty(), "busy {busy}, short {short}: {} of {steps} steps:\n{}", broke.len(), broke.join("\n"));
     }
 }
 
