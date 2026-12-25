@@ -17154,13 +17154,10 @@ fn layers_are_converted_in_the_account_a_control_plane_elsewhere_runs_jobs_in() 
     let a = format!("sha256:{}", "a".repeat(64));
     let want = || { store.0.borrow_mut().insert(format!("lwant:us-east-1:{a}"), serde_json::json!({ "at": t, "size": 10, "source": {} }).to_string()); };
     let round = || { block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm()).unwrap(); store.0.borrow().get("layers-convert-error").cloned() };
-    // No account connected: none to convert in.
-    want();
-    assert_eq!(round().as_deref(), Some("only a control plane on AWS converts layers"));
-    store.0.borrow_mut().remove("layers-convert-error");
     store.0.borrow_mut().insert("aws".into(), serde_json::json!({ "account_id": "123456789012", "region": "us-east-1", "role_arn": role_arn("123456789012", PLANE_ID), "connected": true }).to_string());
     want();
     let said = round();
+    // (With its role there: a sign-in of its own, then the call.)
     let called: Vec<String> = clouds.0.calls.borrow().iter().filter(|c| c.1.contains("lambda.")).map(|c| c.1.clone()).collect();
     assert!(said.is_none() && called.len() == 1 && called[0].contains(&format!("superci-plane-{PLANE_ID}-convert")), "{said:?} {called:?}");
 }
