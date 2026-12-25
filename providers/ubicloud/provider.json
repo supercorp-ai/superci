@@ -25,6 +25,11 @@
       "url": "https://www.ubicloud.com/docs/github-actions-integration/quickstart.md",
       "read_on": "2026-12-22",
       "quote": "Ubicloud requires an active, valid credit card on file before you can create resources."
+    },
+    "premium": {
+      "url": "https://www.ubicloud.com/docs/github-actions-integration/use-premium-runners",
+      "read_on": "2026-12-25",
+      "quote": "Premium Runners are enabled by default. If you haven't changed this setting, your jobs are already running on our premium fleet. … When the premium fleet is busy, jobs fall back to standard runners so they don't sit in the queue."
     }
   },
   "offerings": [
@@ -565,7 +570,8 @@
       "per": "minute",
       "amount": "0.00125",
       "from": "2026-12-18",
-      "source": "pricing"
+      "source": "pricing",
+      "notes": "With premium runners turned off in the account's settings, or while the premium fleet is busy."
     },
     {
       "where": {
@@ -577,7 +583,8 @@
       "per": "minute",
       "amount": "0.0025",
       "from": "2026-12-18",
-      "source": "pricing"
+      "source": "pricing",
+      "notes": "With premium runners turned off in the account's settings, or while the premium fleet is busy."
     },
     {
       "where": {
@@ -589,7 +596,8 @@
       "per": "minute",
       "amount": "0.005",
       "from": "2026-12-18",
-      "source": "pricing"
+      "source": "pricing",
+      "notes": "With premium runners turned off in the account's settings, or while the premium fleet is busy."
     },
     {
       "where": {
@@ -601,7 +609,8 @@
       "per": "minute",
       "amount": "0.01",
       "from": "2026-12-18",
-      "source": "pricing"
+      "source": "pricing",
+      "notes": "With premium runners turned off in the account's settings, or while the premium fleet is busy."
     },
     {
       "where": {
@@ -613,7 +622,173 @@
       "per": "minute",
       "amount": "0.01875",
       "from": "2026-12-18",
-      "source": "pricing"
+      "source": "pricing",
+      "notes": "With premium runners turned off in the account's settings, or while the premium fleet is busy."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-2"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-4"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-8"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-16"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-30"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.03",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-2-ubuntu-2604"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-4-ubuntu-2604"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-8-ubuntu-2604"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-16-ubuntu-2604"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-30-ubuntu-2604"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.03",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-2-ubuntu-2204"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-4-ubuntu-2204"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-8-ubuntu-2204"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-16-ubuntu-2204"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
+    },
+    {
+      "where": {
+        "offering": "ubicloud-standard-30-ubuntu-2204"
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.03",
+      "from": "2026-12-18",
+      "source": "premium",
+      "notes": "Billed as premium, which is on by default."
     },
     {
       "where": {

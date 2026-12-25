@@ -333,6 +333,9 @@ mod tests {
         // (A size or an Ubuntu named, or Arm: as before.)
         assert_eq!([given("celesto", "superci/cpu=1"), given("buildpulse", "superci/cpu=2"), given("buildpulse", "superci/image=ubuntu24"), given("buildpulse", "superci/arch=arm64")], [Some((1, "ubuntu24")), Some((2, "ubuntu24")), Some((2, "ubuntu24")), Some((2, "ubuntu24"))]);
         assert_eq!(bs.machine(&spec("superci"), false, T).map(|m| m.label), Some("blacksmith-2vcpu-ubuntu-2404"));
+        // Ubicloud's x64 jobs are billed as premium unless its account turns that off: counted so; its Arm has one price.
+        let ubicloud = vendor("ubicloud").unwrap();
+        assert_eq!(["superci/cpu=2", "superci/cpu=2/arch=arm64"].map(|l| ubicloud.usd_min(ubicloud.machine(&spec(l), false, at).unwrap(), at)), [0.002, 0.00125]);
         // No 6-CPU machine: none, or the next size up when a bigger one is allowed.
         assert_eq!(bs.machine(&spec("superci/cpu=6"), false, T), None);
         assert_eq!(bs.machine(&spec("superci/cpu=6"), true, T).map(|m| m.label), Some("blacksmith-8vcpu-ubuntu-2404"));
