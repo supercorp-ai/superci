@@ -19220,6 +19220,9 @@ fn a_modal_control_plane_is_deployed_given_sandboxes_and_deleted_from_the_dashbo
     kept["modal"] = serde_json::json!({ "token_id": "ak-modal-for-tests", "token_secret": "as-modal-for-tests", "workspace": "acmeorg" });
     std::fs::write(&file, kept.to_string()).unwrap();
     let step = |name: &str| served.aws.replaying(&std::fs::read_to_string(format!("{}/fixtures/modal/{name}.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap(), &[]);
+    // (What Modal lists in this recording is from before the deploy, so it is read with the first page: read after a
+    // deploy that is over in a moment, it would say of the new control plane that it is gone.)
+    step("02-deploy");
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_NEW_PLANE_ID", "mdplane00001"), ("SUPERCI_VIEWS_S", "0")]);
     b.goto(&link);
     let quiet = |b: &mut Browser| b.goto(&format!("{}/job/view?id=0", link.split("/?").next().unwrap()));
@@ -19235,8 +19238,8 @@ fn a_modal_control_plane_is_deployed_given_sandboxes_and_deleted_from_the_dashbo
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
     };
+    until_page(&mut b, "p=planes", "US East (N. Virginia)");
     // Deployed: its images built in the workspace, `modal deploy` run in a sandbox, answering.
-    step("02-deploy");
     quiet(&mut b);
     // (Its id given, as a second try gives it; pressed again while it is set up: the set-up under way, nothing more.)
     assert!(post(&mut b, "/plane/modal", &[("plane", "mdplane00001")]).0 < 400);
