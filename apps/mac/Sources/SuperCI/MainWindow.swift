@@ -76,14 +76,17 @@ enum AppVersion {
         return .current
     }
 
-    /// Opens the app again from its bundle once this one has quit (the host and its jobs go on).
+    /// Opens the app again from its bundle once this one has quit (the host and its jobs go on: see `Lifecycle.quit`).
     static func relaunch() {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
-        p.arguments = ["-c", "sleep 1; /usr/bin/open \"$0\"", Bundle.main.bundlePath]
-        try? p.run()
+        // (Opened while this one still runs, it would only come to the front, and be gone with it.)
+        p.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; exec /usr/bin/open \"$0\"", Bundle.main.bundlePath, "\(ProcessInfo.processInfo.processIdentifier)"]
+        guard (try? p.run()) != nil else { return }
+        restarting = true
         NSApp.terminate(nil)
     }
+    private(set) static var restarting = false
 }
 
 struct MainView: View {

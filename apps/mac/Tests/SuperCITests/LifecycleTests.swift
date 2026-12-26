@@ -28,6 +28,9 @@ final class LifecycleTests: XCTestCase {
         XCTAssertEqual(Lifecycle.quit(service: none, running: 0), .now(stop: false))
         XCTAssertEqual(Lifecycle.quit(service: HostService(service: false, byApp: true), running: 1), .now(stop: false))
         XCTAssertEqual(Lifecycle.quit(service: nil, running: 1), .now(stop: false))
+        // (Started again, for a version just installed: it serves on, and its jobs with it.)
+        XCTAssertEqual(Lifecycle.quit(service: app, running: 0, restarting: true), .now(stop: false))
+        XCTAssertEqual(Lifecycle.quit(service: app, running: 1, restarting: true), .now(stop: false))
     }
 
     func testTheQuestionAndTheWaitSayHowManyJobs() {

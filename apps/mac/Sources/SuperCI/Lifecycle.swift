@@ -24,11 +24,11 @@ enum Lifecycle {
     }
 
     /// What quitting does: quit at once (not the app's to stop, or nothing running: its service stopped then), or ask
-    /// about the jobs running here first.
+    /// about the jobs running here first. The app that starts again (`AppVersion.relaunch`) leaves its service as it is.
     enum Quit: Equatable { case now(stop: Bool), ask(running: Int) }
 
-    static func quit(service: HostService?, running: Int) -> Quit {
-        guard let service, service.service, service.byApp else { return .now(stop: false) }
+    static func quit(service: HostService?, running: Int, restarting: Bool = false) -> Quit {
+        guard !restarting, let service, service.service, service.byApp else { return .now(stop: false) }
         return running > 0 ? .ask(running: running) : .now(stop: true)
     }
 
