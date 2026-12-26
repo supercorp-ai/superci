@@ -56,7 +56,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         # (A download that stalls fails in minutes, never holds the queue for hours. Version 4 said nothing of one cut
         # off, and a share then read one part's run as the latest: actions/download-artifact#454.)
-        timeout-minutes: 10
+        timeout-minutes: 30
         with:
           name: coverage
           path: .supercov/runs
@@ -102,7 +102,7 @@ jobs:
         with:
           rust-cache: coverage-all
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        timeout-minutes: 10
+        timeout-minutes: 30
         with:
           name: coverage
           path: .supercov/runs
@@ -128,6 +128,10 @@ jobs:
           # itself goes, and what the share found with it. The tools GitHub has there that nothing here uses go first.)
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h / | tail -1
+          # (And one may take all the memory: the largest process is ended before the machine stops answering.)
+          sudo apt-get install -y --no-install-recommends earlyoom >/dev/null
+          sudo systemctl stop earlyoom
+          sudo earlyoom -m 6 -s 100 -r 0 --avoid '(^|/)(node|Runner|systemd|dockerd|sshd)' >&2 &
           (
             set +e
             while sleep 20; do
@@ -140,7 +144,7 @@ jobs:
             done
           ) >&2 &
           keeper=$!
-          trap 'kill "$keeper" 2>/dev/null || true' EXIT
+          trap 'kill "$keeper" 2>/dev/null || true; sudo pkill -x earlyoom || true' EXIT
           code=0
           npx -y supercov@latest runs "$RUN" mutants test "$@" -- cargo test --workspace --no-fail-fast > "share/summary-$SHARD.json" || code=$?
           # (What a share out of time reached, kept for a later pass.)

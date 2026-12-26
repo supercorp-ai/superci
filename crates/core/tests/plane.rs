@@ -9123,7 +9123,7 @@ fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
     // (Its link is that job's, and what its next machine is given is under that link alone.)
     let machine: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("cachem:{}", link.rsplit('/').next().unwrap())]).unwrap();
     assert_eq!((machine["job"].as_str(), machine["runner"].as_str()), (Some("job:7"), Some(format!("superci-{PLANE_ID}-7").as_str())), "{machine}");
-    assert!((30 * 60_000 + 1..=12 * 3_600_000).contains(&(machine["until"].as_u64().unwrap() - FixedClock.now_ms())), "{machine}");
+    assert!(machine["until"].as_u64() == Some(FixedClock.now_ms() + (360 + 30) * 60_000), "{machine}");
     let r = run(&config, get(&format!("{}/image-program", &link[PLANE_URL.len()..])));
     assert_eq!((r.status, r.header("location").is_some_and(|l| l.contains("us-east-1.amazonaws.com/superci/"))), (302, true), "{:?}", r.header("location"));
     // (Whether that bucket has it is asked once in ten minutes.)
@@ -9199,7 +9199,7 @@ fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
         // (With the region its bucket is in, for as long as the job may run.)
         if let Some(link) = superci_core::gitlab_job::cache_of(word) {
             let machine: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("cachem:{}", link.rsplit('/').next().unwrap())]).unwrap();
-            assert!(machine["region"].as_str().is_some_and(|r| r.starts_with("us-") || r.starts_with("eu-")) && machine["arch"] == "x86_64" && (30 * 60_000 + 1..=12 * 3_600_000).contains(&(machine["until"].as_u64().unwrap() - FixedClock.now_ms())), "{machine}");
+            assert!(machine["region"].as_str().is_some_and(|r| r.starts_with("us-") || r.starts_with("eu-")) && machine["arch"] == "x86_64" && machine["until"].as_u64() == Some(FixedClock.now_ms() + (360 + 30) * 60_000), "{machine}");
         }
         assert_eq!((superci_core::gitlab_job::of_ticket(word).unwrap().0.as_str(), superci_core::gitlab_job::cache_of(word).is_some_and(|l| l.starts_with(&format!("{PLANE_URL}/cache/")))), ("https://gitlab.example", !off), "{order}");
     }
