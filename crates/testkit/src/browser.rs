@@ -42,7 +42,9 @@ impl Browser {
         // (Ours are not handed on to Chrome; its two become its 3 and 4.)
         unsafe { libc::fcntl(our_out, libc::F_SETFD, libc::FD_CLOEXEC); libc::fcntl(our_in, libc::F_SETFD, libc::FD_CLOEXEC); }
         let mut cmd = std::process::Command::new(chrome);
-        cmd.args(["--headless=new", "--remote-debugging-pipe", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--mute-audio",
+        // (Not the Mac's keychain: a test has nothing to keep there, and one run with a home of its own has none, which
+        // macOS then asks the person about.)
+        cmd.args(["--headless=new", "--use-mock-keychain", "--remote-debugging-pipe", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--hide-scrollbars", "--mute-audio",
             &format!("--window-size={width},{height}"), &format!("--user-data-dir={}", profile.0.display()), "about:blank"])
             .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         unsafe { cmd.pre_exec(move || { libc::dup2(their_in, 3); libc::dup2(their_out, 4); Ok(()) }); }
