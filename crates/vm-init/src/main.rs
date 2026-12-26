@@ -986,6 +986,7 @@ ExecStart=/run/superci/superci-init memory
         if !Path::new(SYSTEMD).is_file() { return Err("the image has none".into()) }
         ready(argv, env, docker, Path::new("/"))?;
         println!("superci-init [{:.3}s] systemd from here on", uptime());
+        crate::faults::kept();
         let args = [c(SYSTEMD), c("--unit=multi-user.target"), c("--show-status=false")];
         let mut ptrs: Vec<*const libc::c_char> = args.iter().map(|a| a.as_ptr()).collect();
         ptrs.push(std::ptr::null());
