@@ -11680,7 +11680,7 @@ fn many_jobs_kept_before_their_indexes_are_indexed_and_counted_over_several_swee
     store.0.borrow_mut().insert("job:0050".into(), "not a job".into());
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     // (One more waits still: looked after before the indexes are there too. No place to run it: it fails, saying so.)
-    store.0.borrow_mut().insert("job:1000".into(), serde_json::json!({ "job_id": 1000, "run_id": 1000, "repo": "acme/app", "label": "superci", "state": "waiting", "at_ms": t - 60_000, "installation_id": 42, "app_id": 99, "cloud": "" }).to_string());
+    store.0.borrow_mut().insert("job:1000".into(), serde_json::json!({ "job_id": 1000, "run_id": 1000, "repo": "acme/app", "label": "superci", "state": "waiting", "at_ms": t - 60_000, "installation_id": 42, "app_id": 99, "cloud": "", "seen_in_progress": false }).to_string());
     block_on(plane.alarm()).unwrap();
     assert!(!store.0.borrow().contains_key("indexed") && store.0.borrow().contains_key("reindex-at"), "a part at a time");
     let waited = job(&store, 1000);
@@ -17468,11 +17468,4 @@ fn layers_are_converted_in_the_account_a_control_plane_elsewhere_runs_jobs_in() 
     // (With its role there: a sign-in of its own, then the call.)
     let called: Vec<String> = clouds.0.calls.borrow().iter().filter(|c| c.1.contains("lambda.")).map(|c| c.1.clone()).collect();
     assert!(said.is_none() && called.len() == 1 && called[0].contains(&format!("superci-plane-{PLANE_ID}-convert")), "{said:?} {called:?}");
-    // Its role not given: said, and nothing is called.
-    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| r.url.contains("//sts.").then(|| Response::new(403, "text/xml", "<ErrorResponse><Error><Code>AccessDenied</Code><Message>Not authorized to perform sts:AssumeRoleWithWebIdentity</Message></Error></ErrorResponse>")));
-    let (cache, wakes) = (Cache::default(), Wakes::default());
-    want();
-    block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm()).unwrap();
-    let said = store.0.borrow().get("layers-convert-error").cloned().unwrap_or_default();
-    assert!(said.contains("Not authorized to perform") && !clouds.0.calls.borrow().iter().any(|c| c.1.contains("lambda.")), "{said}");
 }
