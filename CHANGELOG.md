@@ -2,8 +2,11 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## Unreleased
+## 0.30.0
 
+More jobs at once on your own computers, and waiting jobs start sooner
+
+- **Jobs that wait for room start sooner.** When many wait, SuperCI now starts six machines side by side. It started one after another, about three seconds apart, and allowed machines stood empty meanwhile. Timed with simulated clouds, 40 jobs waiting and room for 20: all 20 were started in 14 seconds, 54 before. The oldest still go first, and every limit holds as before.
 - **The Mac app's Resources page shows more jobs as they start to fit.** Drag CPU or memory and a block appears for each job there is room for. One in outline has the CPUs and memory, and something else keeps it out: a line below says what, with a link to change it.
 - **On a newly paired Mac, only what you give jobs limits how many run.** There is no "Jobs at once" to set. A Mac paired before keeps its number until you remove it, on the same page.
 - **A Linux job's disk grows on a newly paired Mac.** Each job counts as 14 GB, what GitHub promises, so more fit at once, and may use up to 60 GB while the Mac has room. With less than 10 GB left on the Mac, the job furthest past its 14 GB is stopped, and its page and log say so. A job that asks for more in its label (`superci/disk=40`) has that kept for it. A Mac paired before has it once you set "Can grow to" in Advanced limits, and any computer with `superci-host serve --disk-gb=14 --disk-grow-gb=60`.
@@ -12,7 +15,6 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - **Your own computers run `image=ubuntu-slim`**, GitHub's small image, beside their default one: a job picks it with `superci/image=ubuntu-slim`, and the computer gets it (about 2 GB to download) the first time one does. It is x64 unless the label says `arch=arm64`, so a Mac with Apple silicon needs "Run x64 Linux jobs" on for the plain label. A computer above Modal or Cloudflare in your order now takes these jobs first.
 - **"Linux image" in the Mac app is now "Default Linux image"**: what a job runs on when its label names none.
 - Docker works in x64 jobs on a Mac from an image without `kmod`, as small images are: it was meant to be added as the image's disk is made, and was not under Rosetta.
-- **Jobs that wait for room start sooner.** When many wait, SuperCI now starts six machines side by side, where it started one after another, about three seconds apart, and allowed machines stood empty meanwhile. In a trial with 40 jobs waiting on Modal and room for 20, all 20 were started in 14 seconds instead of 54. The oldest still go first, and every limit holds as before.
 - The warnings in the Mac app's menu have room around them, and are said in fewer words.
 - The Mac app's switches are blue when on also while another window is in front, where macOS had them grey, on or off.
 - Saving in the Mac app no longer moves the job disks slider for a moment, and the dots of the menu in its sidebar are in the middle of their button.
