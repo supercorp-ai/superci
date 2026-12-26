@@ -1177,6 +1177,13 @@ pub fn refusal(e: &str) -> Option<Refusal> {
 pub fn budget_name(plane_id: &str) -> String { format!("superci-{plane_id}") }
 pub fn stop_policy_name(plane_id: &str) -> String { format!("superci-stop-{plane_id}") }
 pub fn budget_role_name(plane_id: &str) -> String { format!("superci-budget-{plane_id}") }
+/// The layer store's converter beside a control plane that runs jobs in AWS: its function's name and its role's.
+pub fn converter_name(plane_id: &str) -> String { format!("superci-plane-{plane_id}-convert") }
+/// Its memory (MB: the most every account may give, as new ones may give no more), its disk (MB: the most there is, as
+/// a blob and its EROFS file are there at once) and how long it may run (seconds: the longest a function may).
+pub const CONVERTER_MEMORY_MB: u32 = 3008;
+pub const CONVERTER_DISK_MB: u32 = 10240;
+pub const CONVERTER_SECONDS: u32 = 900;
 
 /// The one kind of machine the budget's rule lets through: the small one that takes a refused job at GitHub and
 /// fails it with the reason (see `plane::ControlPlane::fail_fast`), so that nobody waits for a runner that will not

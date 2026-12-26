@@ -6,6 +6,8 @@
 //! plane reports it as denied) until the permission is given.
 use serde_json::{json, Value};
 
+use crate::aws;
+
 /// One permission: its id (an AWS statement's Sid, a GitHub permission's name, a GitLab scope), what it allows, why
 /// SuperCI needs it, the version that first asked for it, and whether it changes anything (else it only reads).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -73,6 +75,43 @@ pub fn aws_runner_missing(have: Option<&Value>, account_id: &str, plane_id: &str
         let want = aws_statement(made, account_id, plane_id);
         !statements.iter().any(|s| s["Sid"] == n.id && same_statement(s, &want))
     }).map(|(n, _)| n).collect()
+}
+
+fn policy(statements: Value) -> Value { json!({ "Version": "2012-10-17", "Statement": statements }) }
+fn trusts(service: &str) -> Value { policy(json!([{ "Effect": "Allow", "Principal": { "Service": service }, "Action": "sts:AssumeRole" }])) }
+
+/// The rule AWS puts on the runner role at the limit of a budget: no new machine, by any way of asking for one. But
+/// for the one small kind that takes a refused job at GitHub and fails it with the reason (`aws::SAYS_WHY_TYPES`):
+/// without it a refused job would wait at GitHub for a runner that never comes, saying nothing.
+pub fn aws_stop_policy() -> Value {
+    policy(json!([
+        { "Sid": "NoNewMachinesButTheOneThatSaysWhy", "Effect": "Deny", "Action": "ec2:RunInstances", "Resource": "arn:aws:ec2:*:*:instance/*", "Condition": { "StringNotEquals": { "ec2:InstanceType": aws::SAYS_WHY_TYPES } } },
+        { "Sid": "NoOtherWayToStartOne", "Effect": "Deny", "Action": ["ec2:CreateFleet", "ec2:RequestSpotInstances", "ec2:RequestSpotFleet"], "Resource": "*" },
+    ]))
+}
+
+/// Who may use the role that rule is put on with: only AWS Budgets, for this account's budget.
+pub fn aws_budget_trust(account_id: &str, plane_id: &str) -> Value {
+    let mut trust = trusts("budgets.amazonaws.com");
+    trust["Statement"][0]["Condition"] = json!({ "StringEquals": { "aws:SourceAccount": account_id }, "ArnLike": { "aws:SourceArn": format!("arn:aws:budgets::{account_id}:budget/{}", aws::budget_name(plane_id)) } });
+    trust
+}
+
+/// What that role may do: put that one rule on that one role, and take it off.
+pub fn aws_budget_policy(account_id: &str, plane_id: &str) -> Value {
+    policy(json!([{ "Effect": "Allow", "Action": ["iam:AttachRolePolicy", "iam:DetachRolePolicy"], "Resource": format!("arn:aws:iam::{account_id}:role/superci-plane-{plane_id}"),
+        "Condition": { "ArnEquals": { "iam:PolicyARN": format!("arn:aws:iam::{account_id}:policy/{}", aws::stop_policy_name(plane_id)) } } }]))
+}
+
+/// Who may use the role of the layer store's converter: only its function.
+pub fn aws_converter_trust() -> Value { trusts("lambda.amazonaws.com") }
+
+/// What the converter may do: the layer store's part of this control plane's buckets, and its own logs.
+pub fn aws_converter_policy(account_id: &str, region: &str, plane_id: &str) -> Value {
+    policy(json!([
+        { "Sid": "LayerStore", "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"], "Resource": format!("arn:aws:s3:::superci-plane-{plane_id}-*/layers/*") },
+        { "Sid": "Logs", "Effect": "Allow", "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"], "Resource": format!("arn:aws:logs:{region}:{account_id}:log-group:/aws/lambda/{}:*", aws::converter_name(plane_id)) },
+    ]))
 }
 
 /// Not a permission but made with them, by the dashboard with the account's sign-in (the role cannot make networks):
@@ -167,6 +206,23 @@ mod tests {
         // Another control plane's policy is not this one's.
         assert_eq!(aws_runner_missing(Some(&full), "123456789012", "other").len(), 5, "its five statements naming the control plane");
         assert_eq!(aws_runner_missing(None, "123456789012", "abc").len(), AWS_RUNNER.len());
+    }
+
+    /// What else is made in an account, by the dashboard or by a stack its owner runs: each names this control plane's
+    /// things alone, and only the service it is for may use its role.
+    #[test]
+    fn a_budgets_rule_and_the_converter_are_held_to_their_own_control_plane() {
+        let (trust, may) = (aws_budget_trust("123456789012", "abc"), aws_budget_policy("123456789012", "abc"));
+        assert_eq!(trust["Statement"], json!([{ "Effect": "Allow", "Principal": { "Service": "budgets.amazonaws.com" }, "Action": "sts:AssumeRole",
+            "Condition": { "StringEquals": { "aws:SourceAccount": "123456789012" }, "ArnLike": { "aws:SourceArn": "arn:aws:budgets::123456789012:budget/superci-abc" } } }]));
+        assert_eq!(may["Statement"], json!([{ "Effect": "Allow", "Action": ["iam:AttachRolePolicy", "iam:DetachRolePolicy"], "Resource": "arn:aws:iam::123456789012:role/superci-plane-abc",
+            "Condition": { "ArnEquals": { "iam:PolicyARN": "arn:aws:iam::123456789012:policy/superci-stop-abc" } } }]));
+        assert_eq!(aws_converter_trust()["Statement"], json!([{ "Effect": "Allow", "Principal": { "Service": "lambda.amazonaws.com" }, "Action": "sts:AssumeRole" }]));
+        assert_eq!(aws_converter_policy("123456789012", "eu-west-1", "abc")["Statement"], json!([
+            { "Sid": "LayerStore", "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"], "Resource": "arn:aws:s3:::superci-plane-abc-*/layers/*" },
+            { "Sid": "Logs", "Effect": "Allow", "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"], "Resource": "arn:aws:logs:eu-west-1:123456789012:log-group:/aws/lambda/superci-plane-abc-convert:*" },
+        ]));
+        for p in [aws_stop_policy(), trust, may, aws_converter_trust()] { assert_eq!(p["Version"], "2012-10-17"); }
     }
 
     #[test]

@@ -8,7 +8,8 @@ use base64::Engine;
 use futures::executor::block_on;
 use serde_json::{json, Value};
 
-use superci_core::aws::{self, Credentials};
+use superci_core::aws::{self, converter_name, Credentials, CONVERTER_DISK_MB, CONVERTER_MEMORY_MB, CONVERTER_SECONDS};
+use superci_core::permissions;
 
 use crate::aws::Blocking;
 use crate::Result;
@@ -18,10 +19,6 @@ const BOOTSTRAP_ZIP: &[u8] = superci_programs_planes::PLANE_AWS;
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 
 pub fn name(plane_id: &str) -> String { format!("superci-plane-{plane_id}") }
-
-/// The layer store's converter beside it: its function and its role (which may only read and write the layer store's
-/// part of the buckets: it reads registries' and machines' blobs, and runs mkfs.erofs on them).
-pub fn converter_name(plane_id: &str) -> String { format!("superci-plane-{plane_id}-convert") }
 
 struct Api<'a> { http: Blocking, creds: &'a Credentials, region: String }
 
@@ -59,12 +56,6 @@ const TIMEOUT_S: u32 = 180;
 fn at_least(function: &Value, setting: &str, ours: u32) -> u32 {
     function["Configuration"][setting].as_u64().and_then(|n| u32::try_from(n).ok()).map_or(ours, |set| set.max(ours))
 }
-
-/// The converter's: the most every account may give (new accounts may give no more), its disk the most there is
-/// (a blob and its EROFS file at once), and the longest a function may run.
-const CONVERTER_MEMORY_MB: u32 = 3008;
-const CONVERTER_DISK_MB: u32 = 10240;
-const CONVERTER_SECONDS: u32 = 900;
 
 /// What a new control plane's deploy does, in order, as the dashboard shows it (the last step is the dashboard's own wait).
 pub const DEPLOY_STEPS: [&str; 6] = ["Creating its permissions (an IAM role)", "Creating its storage (a DynamoDB table)", "Uploading it (a Lambda function)", "Giving it its address", "Scheduling its check for waiting jobs and leftover machines, every minute", "Waiting for it to answer"];
@@ -168,14 +159,9 @@ pub fn deploy_with(creds: &Credentials, account_id: &str, region: &str, plane_id
 /// not tried again: the control plane asks again for what did not come.
 fn deploy_converter(a: &Api, account_id: &str, region: &str, plane_id: &str, zip: &str) -> Result<()> {
     let name = converter_name(plane_id);
-    let trust = json!({ "Version": "2012-10-17", "Statement": [{ "Effect": "Allow", "Principal": { "Service": "lambda.amazonaws.com" }, "Action": "sts:AssumeRole" }] });
-    ok_if(a.iam("CreateRole", json!({ "RoleName": name, "AssumeRolePolicyDocument": trust.to_string(), "Description": format!("Converts Docker layers for the SuperCI control plane {plane_id} (Lambda, {region})."),
+    ok_if(a.iam("CreateRole", json!({ "RoleName": name, "AssumeRolePolicyDocument": permissions::aws_converter_trust().to_string(), "Description": format!("Converts Docker layers for the SuperCI control plane {plane_id} (Lambda, {region})."),
         "Tags": { "member": [{ "Key": "superci-plane", "Value": plane_id }] } })), &["EntityAlreadyExists"])?;
-    let own = json!({ "Version": "2012-10-17", "Statement": [
-        { "Sid": "LayerStore", "Effect": "Allow", "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"], "Resource": format!("arn:aws:s3:::superci-plane-{plane_id}-*/layers/*") },
-        { "Sid": "Logs", "Effect": "Allow", "Action": ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"], "Resource": format!("arn:aws:logs:{region}:{account_id}:log-group:/aws/lambda/{name}:*") },
-    ] });
-    a.iam("PutRolePolicy", json!({ "RoleName": name, "PolicyName": "converter", "PolicyDocument": own.to_string() }))?;
+    a.iam("PutRolePolicy", json!({ "RoleName": name, "PolicyName": "converter", "PolicyDocument": permissions::aws_converter_policy(account_id, region, plane_id).to_string() }))?;
     let config = json!({ "MemorySize": CONVERTER_MEMORY_MB, "Timeout": CONVERTER_SECONDS, "EphemeralStorage": { "Size": CONVERTER_DISK_MB }, "Environment": { "Variables": { "SUPERCI_CONVERTER": "1" } } });
     if a.lambda("GET", &format!("/2015-03-31/functions/{name}"), None).is_ok() {
         a.lambda("PUT", &format!("/2015-03-31/functions/{name}/code"), Some(json!({ "ZipFile": zip, "Architectures": ["arm64"] })))?;

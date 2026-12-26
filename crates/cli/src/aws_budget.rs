@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 use superci_core::aws::{self, Credentials};
 use superci_core::io::Http;
+use superci_core::permissions;
 
 use crate::Result;
 
@@ -43,15 +44,6 @@ fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX
 
 /// A dollar amount as AWS Budgets takes it.
 fn amount_text(usd: f64) -> String { if usd.fract() == 0.0 { format!("{usd:.0}") } else { format!("{usd:.2}") } }
-
-/// The rule AWS puts on the control plane's role at the limit: no new machine, by any way of asking for one. But
-/// for the one small kind that takes a refused job at GitHub and fails it with the reason (`aws::SAYS_WHY_TYPES`):
-/// without it a refused job would wait at GitHub for a runner that never comes, saying nothing.
-pub fn stop_policy() -> Value {
-    json!({ "Version": "2012-10-17", "Statement": [
-        { "Sid": "NoNewMachinesButTheOneThatSaysWhy", "Effect": "Deny", "Action": "ec2:RunInstances", "Resource": "arn:aws:ec2:*:*:instance/*", "Condition": { "StringNotEquals": { "ec2:InstanceType": aws::SAYS_WHY_TYPES } } },
-        { "Sid": "NoOtherWayToStartOne", "Effect": "Deny", "Action": ["ec2:CreateFleet", "ec2:RequestSpotInstances", "ec2:RequestSpotFleet"], "Resource": "*" }] })
-}
 
 impl Budgets<'_> {
     fn name(&self) -> String { aws::budget_name(self.plane_id) }
@@ -125,17 +117,13 @@ impl Budgets<'_> {
     /// The rule, and the role AWS Budgets puts it on with (see `place::make_rule`).
     pub fn make_rule(&self) -> Result<()> {
         let exists = |r: Result<String>| match r { Err(e) if e.starts_with("EntityAlreadyExists") => Ok(()), Err(e) => Err(e), Ok(_) => Ok(()) };
-        exists(self.iam("CreatePolicy", json!({ "PolicyName": aws::stop_policy_name(self.plane_id), "PolicyDocument": stop_policy().to_string(),
+        exists(self.iam("CreatePolicy", json!({ "PolicyName": aws::stop_policy_name(self.plane_id), "PolicyDocument": permissions::aws_stop_policy().to_string(),
             "Description": "No new machines: put on a SuperCI control plane's role by the account's budget at its limit, and taken off when the next month begins." })))?;
         // Only AWS Budgets, for this account's budget, may use the role; it may put that one rule on that one role.
-        let trust = json!({ "Version": "2012-10-17", "Statement": [{ "Effect": "Allow", "Principal": { "Service": "budgets.amazonaws.com" }, "Action": "sts:AssumeRole",
-            "Condition": { "StringEquals": { "aws:SourceAccount": self.account }, "ArnLike": { "aws:SourceArn": format!("arn:aws:budgets::{}:budget/{}", self.account, self.name()) } } }] });
-        exists(self.iam("CreateRole", json!({ "RoleName": aws::budget_role_name(self.plane_id), "AssumeRolePolicyDocument": trust.to_string(),
+        exists(self.iam("CreateRole", json!({ "RoleName": aws::budget_role_name(self.plane_id), "AssumeRolePolicyDocument": permissions::aws_budget_trust(self.account, self.plane_id).to_string(),
             "Description": "AWS Budgets puts the no-new-machines rule on a SuperCI control plane's role with it, at the budget's limit.",
             "Tags": { "member": [{ "Key": "superci-plane", "Value": self.plane_id }] } })))?;
-        let may = json!({ "Version": "2012-10-17", "Statement": [{ "Effect": "Allow", "Action": ["iam:AttachRolePolicy", "iam:DetachRolePolicy"],
-            "Resource": format!("arn:aws:iam::{}:role/{}", self.account, self.plane_role()), "Condition": { "ArnEquals": { "iam:PolicyARN": self.policy_arn() } } }] });
-        self.iam("PutRolePolicy", json!({ "RoleName": aws::budget_role_name(self.plane_id), "PolicyName": "put-the-rule", "PolicyDocument": may.to_string() })).map(|_| ())
+        self.iam("PutRolePolicy", json!({ "RoleName": aws::budget_role_name(self.plane_id), "PolicyName": "put-the-rule", "PolicyDocument": permissions::aws_budget_policy(self.account, self.plane_id).to_string() })).map(|_| ())
     }
 
     /// Both taken away.
@@ -265,7 +253,7 @@ pub mod tests {
 
     #[test]
     fn the_rule_refuses_every_way_of_starting_a_machine_but_the_small_one_that_says_why() {
-        let p = stop_policy();
+        let p = permissions::aws_stop_policy();
         let statements = p["Statement"].as_array().unwrap();
         assert!(statements.len() == 2 && statements.iter().all(|s| s["Effect"] == "Deny"));
         // A machine of any kind but the two small ones is refused; those are what the runner that fails a refused
