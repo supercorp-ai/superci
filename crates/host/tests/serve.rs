@@ -1064,6 +1064,22 @@ fn a_mac_goes_on_with_its_made_macos_image_when_a_newer_cannot_be_made_and_takes
     assert_eq!(line_with(&rx, "image is made"), "The macOS jobs' image is made.");
     let _ = child.kill();
     let _ = child.wait();
+
+    // One made beside it, on a Mac that takes two at once: both places while Apple's download comes, one while its own
+    // VM is the other of Apple's two, and both again once it is made.
+    let step = made.with_extension("later");
+    std::fs::write(&step, "Downloading macOS from Apple: 1% of 25 GB.").unwrap();
+    let (mut child, _rx) = serving_with(&served, &folder, &["--macos-jobs=2", "--jobs=2"], &[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_VM", &stand_in), ("SUPERCI_HOST_MACOS_IMAGE", made.to_str().unwrap())]);
+    until("taking two while it downloads", &|h| h["room"]["macos_jobs"] == 2);
+    // (Written beside it and renamed over it: never read half written.)
+    let next = folder.join("step");
+    std::fs::write(&next, "Saving a booted macOS for jobs of 4 CPUs and 9 GB.").unwrap();
+    std::fs::rename(&next, &step).unwrap();
+    until("taking one beside its own VM", &|h| h["room"]["macos_jobs"] == 1);
+    std::fs::remove_file(&step).unwrap();
+    until("taking two once it is made", &|h| h["room"]["macos_jobs"] == 2);
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// A Mac with Apple silicon taking x64 jobs (this computer taken for one), its VMs a stand-in's: x64 jobs said as taken

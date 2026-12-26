@@ -30,6 +30,8 @@ Images of your own, for jobs on Macs, Linux and Windows
 - A job whose start was stopped by a store that did not answer for a moment is started again in a second, not two minutes later.
 - What a line of an image's Dockerfile said last is shown whole on a busy machine: its last words, often why it failed, could be missing.
 - `superci jobs retrieve --run=ID` of a run that was run again gives its job's last run. It asked which of two jobs of the same name was meant, which nothing could answer.
+- A Mac that takes two macOS jobs at once takes one while it makes a newer macOS ready for them, whose own VM is the other of the two Apple allows. A job was given to it then all the same, and its VM did not start. A VM refused because two run already, whoever runs them, is started once one has ended.
+- An image being made when `superci-host` was killed is no longer made twice at once in one folder: the second waits for the first.
 - GitHub's `macos-26` and `xcode-27` runners are known by name, at `macos-15`'s size and price.
 - What a Mac keeps, on its page and in `superci hosts retrieve`, counts macOS itself, which it left out.
 

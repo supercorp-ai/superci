@@ -124,8 +124,44 @@ fn wait_for<T>(slot: &Rc<RefCell<Option<T>>>, most: Duration) -> Option<T> {
 fn finished(most: Duration, call: impl FnOnce(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<(), String> {
     let got: Rc<RefCell<Option<Result<(), String>>>> = Default::default();
     let to = got.clone();
-    call(&block2::RcBlock::new(move |e: *mut NSError| { *to.borrow_mut() = Some(unsafe { e.as_ref() }.map_or(Ok(()), |e| Err(e.localizedDescription().to_string()))) }));
+    call(&block2::RcBlock::new(move |e: *mut NSError| {
+        *to.borrow_mut() = Some(unsafe { e.as_ref() }.map_or(Ok(()), |e| Err(why(e))))
+    }));
     wait_for(&got, most).unwrap_or_else(|| Err("no answer".into()))
+}
+
+/// Why the framework refused: its words, or `TWO_RUN` (said by its error, or by the one under it).
+fn why(e: &NSError) -> String {
+    let limit = |e: &NSError| e.code() == VZErrorCode::VirtualMachineLimitExceeded.0 && unsafe { VZErrorDomain }.is_some_and(|d| *e.domain() == *d);
+    if limit(e) || e.underlyingErrors().iter().any(|e| limit(&e)) { TWO_RUN.into() } else { e.localizedDescription().to_string() }
+}
+
+/// What a VM is refused with while two of macOS run on the Mac, whoever runs them.
+const TWO_RUN: &str = "this Mac runs two macOS VMs already, the most Apple allows at once";
+/// How long a job waits for one of them to end (one saved for jobs takes about a minute; its control plane gives a
+/// machine three to begin its job), and how long what makes the
+/// jobs' image does (jobs may be running: the Mac offers one place fewer meanwhile, so the next to end is its).
+const JOB_WAITS: Duration = Duration::from_secs(2 * 60);
+const IMAGE_WAITS: Duration = Duration::from_secs(6 * 3600);
+
+/// A framework call that starts a VM (`finished`), asked again each second for up to `waits` while two run already.
+fn placed(waits: Duration, most: Duration, call: impl Fn(&block2::DynBlock<dyn Fn(*mut NSError)>)) -> Result<(), String> {
+    waited(waits, || finished(most, &call))
+}
+
+/// What starts a VM, tried again each second for up to `waits` while two run already.
+fn waited(waits: Duration, try_it: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    let until = Instant::now() + waits;
+    let mut said = false;
+    loop {
+        match try_it() {
+            Err(e) if e == TWO_RUN && Instant::now() < until => {
+                if !std::mem::replace(&mut said, true) { eprintln!("  Waiting: {TWO_RUN}.") }
+                pump(Duration::from_secs(1));
+            }
+            went => return went,
+        }
+    }
 }
 
 /// How long a download goes on trying while nothing comes: a network away for some minutes ends no image, nor the jobs
@@ -274,21 +310,23 @@ fn install(restore: &Path, dir: &Path) -> Result<(), String> {
     let memory = SETUP_MEMORY_MB.max(unsafe { needs.minimumSupportedMemorySize() } >> 20);
     // (No network: Apple's installer reaches Apple through its own way; a network card here takes the guest's
     // requests and the install fails at its security update, "failed to install splat".)
-    let config = machine.config(cpus, memory, None)?;
     eprintln!("Installing macOS: 0%.");
-    let done: Rc<RefCell<Option<Result<(), String>>>> = Default::default();
-    let to = done.clone();
-    let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
-    let installer = unsafe { VZMacOSInstaller::initWithVirtualMachine_restoreImageURL(VZMacOSInstaller::alloc(), &vm, &url(restore)) };
-    unsafe { installer.installWithCompletionHandler(&block2::RcBlock::new(move |e: *mut NSError| { *to.borrow_mut() = Some(e.as_ref().map_or(Ok(()), |e| Err(e.localizedDescription().to_string()))) })) };
-    let (until, mut said) = (Instant::now() + Duration::from_secs(60 * 60), 0);
-    while done.borrow().is_none() && Instant::now() < until {
-        NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.5));
-        let part = (unsafe { installer.progress().fractionCompleted() } * 100.0) as u32;
-        if part > said { said = part; eprintln!("Installing macOS: {part}%."); }
-    }
-    let got = done.borrow_mut().take().ok_or("the install took more than an hour")?;
-    got.map_err(|e| format!("the install: {e}"))
+    waited(IMAGE_WAITS, || {
+        let config = machine.config(cpus, memory, None)?;
+        let done: Rc<RefCell<Option<Result<(), String>>>> = Default::default();
+        let to = done.clone();
+        let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
+        let installer = unsafe { VZMacOSInstaller::initWithVirtualMachine_restoreImageURL(VZMacOSInstaller::alloc(), &vm, &url(restore)) };
+        unsafe { installer.installWithCompletionHandler(&block2::RcBlock::new(move |e: *mut NSError| { *to.borrow_mut() = Some(e.as_ref().map_or(Ok(()), |e| Err(why(e)))) })) };
+        let (until, mut said) = (Instant::now() + Duration::from_secs(60 * 60), 0);
+        while done.borrow().is_none() && Instant::now() < until {
+            NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.5));
+            let part = (unsafe { installer.progress().fractionCompleted() } * 100.0) as u32;
+            if part > said { said = part; eprintln!("Installing macOS: {part}%."); }
+        }
+        let got = done.borrow_mut().take();
+        got.unwrap_or_else(|| Err("it took more than an hour".into()))
+    }).map_err(|e| format!("the install: {e}"))
 }
 
 /// The setup script the image's VM is handed at the metadata address, run with its own sudo: the runner's sudo
@@ -497,10 +535,7 @@ fn setup(mtm: MainThreadMarker, dir: &Path) -> Result<(), String> {
     let stack = Stack::start(stack_end, Settings::new(setup_script().into_bytes()));
     let config = machine.config(SETUP_CPUS, SETUP_MEMORY_MB, Some(&vm_end))?;
     let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
-    let started: Rc<RefCell<Option<Result<(), String>>>> = Default::default();
-    let to = started.clone();
-    unsafe { vm.startWithCompletionHandler(&block2::RcBlock::new(move |e: *mut NSError| { *to.borrow_mut() = Some(e.as_ref().map_or(Ok(()), |e| Err(e.localizedDescription().to_string()))) })) };
-    wait_for(&started, Duration::from_secs(60)).ok_or("its VM did not start")?.map_err(|e| format!("its VM did not start: {e}"))?;
+    placed(IMAGE_WAITS, Duration::from_secs(60), |b| unsafe { vm.startWithCompletionHandler(b) }).map_err(|e| format!("its VM did not start: {e}"))?;
     let screen = Screen::new(mtm, &vm);
     let secret = password();
     crate::os::private_file(&dir.join("password"), secret.as_bytes()).map_err(|e| e.to_string())?;
@@ -737,7 +772,7 @@ fn save_one(image: &Path, cpus: u32, memory_mb: u64, place: u32, first: bool) ->
     let went = (|| {
         let config = machine.config(cpus as usize, memory_mb, Some(&vm_end))?;
         let vm = unsafe { VZVirtualMachine::initWithConfiguration(VZVirtualMachine::alloc(), &config) };
-        finished(Duration::from_secs(60), |b| unsafe { vm.startWithCompletionHandler(b) }).map_err(|e| format!("its VM did not start: {e}"))?;
+        placed(IMAGE_WAITS, Duration::from_secs(60), |b| unsafe { vm.startWithCompletionHandler(b) }).map_err(|e| format!("its VM did not start: {e}"))?;
         let running = || unsafe { vm.state() } == VZVirtualMachineState::Running;
         match &ready {
             None => pump(SAVED_AFTER),
@@ -835,10 +870,10 @@ fn turn(machine: &Machine, boot: &Boot, clock: bool, state: Option<&Path>) -> Re
         let went = match state {
             Some(state) => {
                 let url = NSURL::fileURLWithPath(&NSString::from_str(&state.to_string_lossy()));
-                finished(Duration::from_secs(120), |b| unsafe { vm.restoreMachineStateFromURL_completionHandler(&url, b) })
-                    .and_then(|()| finished(Duration::from_secs(30), |b| unsafe { vm.resumeWithCompletionHandler(b) }))
+                placed(JOB_WAITS, Duration::from_secs(120), |b| unsafe { vm.restoreMachineStateFromURL_completionHandler(&url, b) })
+                    .and_then(|()| placed(JOB_WAITS, Duration::from_secs(30), |b| unsafe { vm.resumeWithCompletionHandler(b) }))
             }
-            None => finished(Duration::from_secs(60), |b| unsafe { vm.startWithCompletionHandler(b) }),
+            None => placed(JOB_WAITS, Duration::from_secs(60), |b| unsafe { vm.startWithCompletionHandler(b) }),
         };
         if let Some(s) = state { let _ = std::fs::remove_file(s); }
         if let Err(e) = went { return Ok(Turn::NotStarted(e)) }
@@ -876,6 +911,19 @@ fn clone(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_vm_refused_as_two_run_already_is_waited_for_and_one_refused_for_another_reason_is_not() {
+        let error = |domain: &NSString, code: isize| NSError::new(code, domain);
+        let (vz, other) = (unsafe { VZErrorDomain }.unwrap(), NSString::from_str("Other"));
+        assert_eq!(why(&error(vz, 6)), TWO_RUN);
+        for e in [error(vz, 1), error(&other, 6)] { assert_ne!(why(&e), TWO_RUN) }
+        let asked = &std::cell::Cell::new(0);
+        let two_then = |then: Result<(), String>| { asked.set(0); move || { asked.set(asked.get() + 1); if asked.get() < 3 { Err(TWO_RUN.to_string()) } else { then.clone() } } };
+        assert_eq!((waited(Duration::from_secs(60), two_then(Ok(()))), asked.get()), (Ok(()), 3));
+        assert_eq!((waited(Duration::from_secs(60), two_then(Err("no".into()))), asked.get()), (Err("no".into()), 3));
+        assert_eq!((waited(Duration::ZERO, two_then(Ok(()))), asked.get()), (Err(TWO_RUN.into()), 1));
+    }
 
     #[test]
     fn a_button_is_known_with_its_picture_read_as_a_letter_before_it() {

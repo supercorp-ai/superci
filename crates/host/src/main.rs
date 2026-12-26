@@ -347,7 +347,9 @@ impl Give {
         // the jobs it takes. An image that could not be made: no macOS jobs.)
         if self.macos_jobs > 0 && image != Some(false) {
             let running = (vms.running.values().filter(|v| v.macos).count() + making.iter().filter(|m| m.2).count()) as u32;
-            let places = self.macos_jobs.saturating_sub(running).min(room["jobs"].as_u64().unwrap_or(0) as u32);
+            // (Its own image's VM, a newer one's being made beside it, is one of the two.)
+            let own = u32::from(own_vm(&vms.macos_said.lock().unwrap_or_else(std::sync::PoisonError::into_inner)));
+            let places = self.macos_jobs.min(MACOS_AT_ONCE - own).saturating_sub(running).min(room["jobs"].as_u64().unwrap_or(0) as u32);
             room["macos_jobs"] = if macos { u64::from(places).min(space / MACOS_DISK_GB) } else { 0 }.into();
         }
         room
@@ -410,6 +412,10 @@ struct About { #[serde(default)] repo: String, #[serde(default)] title: String, 
 
 /// macOS VMs a Mac runs at once: Apple's limit.
 const MACOS_AT_ONCE: u32 = 2;
+
+/// Whether what makes the macOS jobs' image has a VM of macOS now, or is about to, by the step it says (none: it does
+/// not run): Apple's download is all it does without one.
+fn own_vm(step: &str) -> bool { !step.is_empty() && !step.starts_with("Downloading ") }
 
 /// How many macOS jobs at once (`--macos-jobs`, 0 to 2: Apple's limit), on a Mac only: one unless said (none for a
 /// stand-in's). Any makes their image first.
@@ -846,6 +852,7 @@ fn make_macos(jobs: u32, folder: &Path, size: (u32, u64), said: &Said) -> Disk {
             (Err(e), Some(r)) => println!("A newer macOS jobs' image was not made ({}); jobs go on with {}.", e.trim_end_matches('.'), r.display()),
             (Err(e), None) => println!("The macOS jobs' image was not made: {}.", e.trim_end_matches('.')),
         }
+        said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
         if got.is_ok() || ready.is_none() { *made.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(got) }
     });
     image
@@ -881,6 +888,7 @@ fn disk(args: &Args) -> Result<()> {
     let (parts, bundle) = image::parts(image, &sized, x64, runner.as_ref().map(|r| r.digest.as_str()), &kernel_digest).map_err(Fail::Failed).step()?;
     let boot = sized.boots;
     let parts: Vec<(&str, &str)> = parts.iter().map(|(d, only)| (d.as_str(), only.as_str())).collect();
+    let _alone = alone(&folder.join("disk.lock"));
     // (Disks of an earlier version, which no job of this one can boot, give back their room first; and before a new
     // disk is made, the disks of the images before it, which no new job boots.)
     image::unbootable(&folder.join("disks"), &top.join("jobs"));
@@ -933,6 +941,19 @@ fn macos_image(_: &Args) -> Result<()> {
     Err(Fail::Usage("The macOS jobs' image is made on a Mac only.".into()))
 }
 
+/// A hold on what one program at a time makes in a folder, until dropped: another making it there (one whose
+/// superci-host was killed goes on for a while) is waited for, and what it made is then found made. A folder without
+/// locks: none held.
+fn alone(at: &Path) -> Option<std::fs::File> {
+    let _ = std::fs::create_dir_all(at.parent().unwrap_or(at));
+    let lock = std::fs::File::create(at).ok()?;
+    if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
+        eprintln!("Waiting for another that makes it here.");
+        lock.lock().ok()?;
+    }
+    Some(lock)
+}
+
 /// The macOS jobs' image a test's stand-in says it made (`SUPERCI_HOST_MACOS_IMAGE`), on a Mac or on a Linux computer
 /// taken for one.
 #[cfg(debug_assertions)]
@@ -941,7 +962,13 @@ fn macos_stand_in() -> Option<Result<()>> {
     // (As a Mac without room for Apple's download says.)
     if let Some(free) = free_gb(Path::new(&made)).filter(|f| *f < 60) { return Some(Err(Fail::Failed(format!("their image needs about 60 GB here while it is made, and {free} GB is free. {SHORT}, or --macos-jobs=0")))) }
     // (Being made for as long as a file beside it says so.)
-    while Path::new(&made).with_extension("later").exists() { std::thread::sleep(std::time::Duration::from_millis(20)) }
+    // (The file says the step it is at.)
+    let later = Path::new(&made).with_extension("later");
+    let mut at = String::new();
+    while let Ok(step) = std::fs::read_to_string(&later) {
+        if step != at { eprintln!("{step}"); at = step }
+        std::thread::sleep(std::time::Duration::from_millis(20))
+    }
     // (A detail, set in as the real one's are: not kept as what it is doing.)
     eprintln!("  (made by a stand-in)");
     println!("{}", Path::new(&made).display());
@@ -955,6 +982,7 @@ fn macos_image(args: &Args) -> Result<()> {
     #[cfg(debug_assertions)]
     if let Some(said) = macos_stand_in() { return said }
     let folder = PathBuf::from(args.get("folder").ok_or_else(|| Fail::Usage("Say the folder: --folder=….".into())).step()?);
+    let _alone = alone(&folder.join("macos.lock"));
     let image = macos::image(&folder).map_err(Fail::Failed).step()?;
     // A saved state for jobs of the standard size (`--save=CPUSxMB`), so they resume rather than boot.
     if let Some((cpus, memory_mb)) = args.get("save").and_then(|s| s.split_once('x')).and_then(|(c, m)| Some((c.parse().ok()?, m.parse().ok()?))) {
@@ -1573,6 +1601,27 @@ fn main() {
 mod tests {
     /// A computer that was just started, or has too little disk, makes no images for a while: it says so of each of its
     /// systems, by what one there needs.
+    #[test]
+    fn one_at_a_time_makes_an_image_in_a_folder_and_the_next_waits_for_it() {
+        let dir = std::env::temp_dir().join(format!("superci-host-alone-{}", std::process::id()));
+        let at = dir.join("macos.lock");
+        let first = alone(&at).expect("a hold");
+        let (tell, told) = std::sync::mpsc::channel();
+        let next = { let at = at.clone(); std::thread::spawn(move || { let held = alone(&at); tell.send(()).unwrap(); held.is_some() }) };
+        assert!(told.recv_timeout(std::time::Duration::from_millis(300)).is_err());
+        drop(first);
+        told.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        assert!(next.join().unwrap());
+        // (Where no file can be made: none held, and it goes on.)
+        assert!(alone(&at.join("under-a-file")).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_macs_own_vm_is_known_by_the_step_its_image_is_at() {
+        for (step, has) in [("", false), ("Downloading macOS from Apple: 3% of 25 GB.", false), ("Installing macOS: 0%.", true), ("Setting macOS up (Setup Assistant, then the runner).", true), ("Saving a booted macOS for jobs of 4 CPUs and 9 GB.", true)] { assert_eq!(own_vm(step), has, "{step}") }
+    }
+
     #[test]
     fn an_image_waits_for_what_it_is_made_on_and_for_room() {
         let on = |all: &[(&str, Option<u64>)]| all.iter().map(|(n, gb)| (n.to_string(), *gb)).collect::<Vec<_>>();
