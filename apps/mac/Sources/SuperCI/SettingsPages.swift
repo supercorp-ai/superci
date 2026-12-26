@@ -169,6 +169,20 @@ struct ResourcesPage: View {
     }
 }
 
+/// A switch that is blue when on, whichever window is in front: macOS greys its own in every window but that one, and on
+/// then looks as off does. (A screen reader and the keyboard have macOS's.)
+struct OnOff: ToggleStyle {
+    func makeBody(configuration c: Configuration) -> some View {
+        Button { c.isOn.toggle() } label: {
+            Capsule().fill(c.isOn ? superBlue : Color.primary.opacity(0.16)).frame(width: 40, height: 23)
+                .overlay(alignment: c.isOn ? .trailing : .leading) { Circle().fill(.white).padding(2).shadow(color: .black.opacity(0.25), radius: 1, y: 0.5) }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain).animation(.easeOut(duration: 0.15), value: c.isOn)
+        .accessibilityRepresentation { Toggle(isOn: c.$isOn) { c.label } }
+    }
+}
+
 struct ImagesPage: View {
     @ObservedObject var model: MenuModel
     @ObservedObject var w: WindowModel
@@ -182,18 +196,18 @@ struct ImagesPage: View {
             Card {
                 // (Whatever it is, a job has another by naming it: `image=ubuntu-slim`, or one of its repository's.)
                 row("Default Linux image", w.draft.slim ? "For jobs that name none · Fewer tools, about 3 GB · Your own images need Full" : "For jobs that name none · GitHub’s tools, about 32 GB", s?.image) {
-                    Picker("", selection: $w.draft.slim) { Text("Full").tag(false); Text("Slim").tag(true) }.pickerStyle(.segmented).labelsHidden().frame(width: 110)
+                    Picker("", selection: $w.draft.slim) { Text("Full").tag(false); Text("Slim").tag(true) }.pickerStyle(.segmented).labelsHidden().frame(width: 110, alignment: .trailing)
                 }
                 Divider().padding(.vertical, 10)
                 row("Run x64 Linux jobs", "Rosetta · Another image, built for x64", w.draft.x64Jobs ? s?.x64_image : nil) {
-                    Toggle("", isOn: $w.draft.x64Jobs).toggleStyle(.switch).labelsHidden().tint(superBlue)
+                    Toggle("", isOn: $w.draft.x64Jobs).toggleStyle(OnOff())
                 }
                 Divider().padding(.vertical, 10)
                 row("macOS jobs", "About 60 GB for the image · 100 GB per job", w.draft.macosJobs > 0 ? s?.macos_image : nil) {
                     HStack(spacing: 12) {
                         // (Set to one before this was a switch: said, and let go of here.)
                         if w.draft.macosJobs == 1 { Button("One at once: allow two") { w.draft.macosJobs = 2 }.buttonStyle(.link).font(.inter(12)).help("Two run when the CPUs, memory and job disks have room for both.") }
-                        Toggle("", isOn: $w.draft.macosOn).toggleStyle(.switch).labelsHidden().tint(superBlue)
+                        Toggle("", isOn: $w.draft.macosOn).toggleStyle(OnOff())
                     }
                 }
             }
@@ -297,7 +311,7 @@ struct GeneralPage: View {
                 HStack {
                     RowText(title: "Open SuperCI at login")
                     Spacer()
-                    Toggle("", isOn: $w.atLogin).toggleStyle(.switch).labelsHidden().tint(superBlue)
+                    Toggle("", isOn: $w.atLogin).toggleStyle(OnOff())
                         .onChange(of: w.atLogin) { _, on in
                             do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { w.said = error.localizedDescription }
                         }
@@ -310,7 +324,7 @@ struct GeneralPage: View {
                 HStack {
                     RowText(title: "Automatic app updates", sub: "Install the host's version when this Mac is idle.")
                     Spacer()
-                    Toggle("", isOn: Binding(get: { w.autoUpdate }, set: { setAuto($0) })).toggleStyle(.switch).labelsHidden().tint(superBlue)
+                    Toggle("", isOn: Binding(get: { w.autoUpdate }, set: { setAuto($0) })).toggleStyle(OnOff())
                 }
             }
             SectionHead("Background Service")

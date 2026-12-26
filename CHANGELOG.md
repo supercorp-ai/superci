@@ -13,6 +13,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - **"Linux image" in the Mac app is now "Default Linux image"**: what a job runs on when its label names none.
 - Docker works in x64 jobs on a Mac from an image without `kmod`, as small images are: it was meant to be added as the image's disk is made, and was not under Rosetta.
 - The warnings in the Mac app's menu have room around them, and are said in fewer words.
+- The Mac app's switches are blue when on also while another window is in front, where macOS had them grey, on or off.
 - Saving in the Mac app no longer moves the job disks slider for a moment, and the dots of the menu in its sidebar are in the middle of their button.
 
 ## 0.29.0 — 2026-12-26
