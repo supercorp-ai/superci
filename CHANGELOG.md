@@ -29,6 +29,7 @@ Images of your own, for jobs on Macs, Linux and Windows
 - Of more than twenty jobs held for an approval at GitHub, twenty are asked about each minute, and any that GitHub says it let go at once.
 - A job whose start was stopped by a store that did not answer for a moment is started again in a second, not two minutes later.
 - What a line of an image's Dockerfile said last is shown whole on a busy machine: its last words, often why it failed, could be missing.
+- `superci jobs retrieve --run=ID` of a run that was run again gives its job's last run. It asked which of two jobs of the same name was meant, which nothing could answer.
 - GitHub's `macos-26` and `xcode-27` runners are known by name, at `macos-15`'s size and price.
 - What a Mac keeps, on its page and in `superci hosts retrieve`, counts macOS itself, which it left out.
 

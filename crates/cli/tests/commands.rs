@@ -2419,6 +2419,20 @@ fn a_job_asked_for_by_a_run_of_two_jobs_alone_asks_which_with_their_names() {
     let (code, v) = json(&home, &["jobs", "retrieve", &format!("--run={run}")]);
     let e = v["error"].as_str().unwrap_or_default();
     assert!(code == 2 && e.starts_with(&format!("Run {run} has several jobs: say which with --job=NAME")) && e.contains("tests") && e.contains("lint"), "{v}");
+    // The two one job, run again: its last, by the run alone or with its name.
+    {
+        let mut m = served.store.0.lock().unwrap();
+        for (id, attempt) in [(tests, 2), (lint, 1)] {
+            let k = format!("job:{id}");
+            let mut j: serde_json::Value = serde_json::from_str(&m[&k]).unwrap();
+            (j["name"], j["attempt"]) = ("tests".into(), attempt.into());
+            m.insert(k, j.to_string());
+        }
+    }
+    for by in [vec![], vec!["--job=tests"]] {
+        let (code, v) = json(&home, &[vec!["jobs", "retrieve", &format!("--run={run}")], by].concat());
+        assert_eq!((code, v["job"]["id"].as_u64()), (0, Some(tests)), "{v}");
+    }
     let _ = std::fs::remove_dir_all(&home);
 }
 

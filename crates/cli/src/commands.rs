@@ -575,7 +575,11 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let (v, key) = look(&mut d)?;
             let j = match by_run {
                 Some(run) => {
-                    let of_run: Vec<Value> = v.jobs().into_iter().filter(|j| j["run_id"].as_u64().is_some_and(|n| n.to_string() == run)).collect();
+                    let mut of_run: Vec<Value> = v.jobs().into_iter().filter(|j| j["run_id"].as_u64().is_some_and(|n| n.to_string() == run)).collect();
+                    // (Run again, a job is there once for each time, by one name: its last is meant.)
+                    of_run.sort_by_key(|j| std::cmp::Reverse(j["attempt"].as_u64()));
+                    let mut seen = std::collections::HashSet::new();
+                    of_run.retain(|j| seen.insert(j["name"].to_string()));
                     let names = || of_run.iter().filter_map(|j| j["name"].as_str()).collect::<Vec<_>>().join(", ");
                     match args.get("job") {
                         Some(name) => of_run.iter().find(|j| j["name"] == name).cloned().ok_or_else(|| if of_run.is_empty() { format!("No jobs of run {run} among the latest this control plane keeps (ids are in `superci runs list`).") } else { format!("Run {run} has no job {name} (its jobs: {}).", names()) })?,
