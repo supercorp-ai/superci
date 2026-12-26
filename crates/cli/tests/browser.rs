@@ -21468,6 +21468,31 @@ fn every_page_and_dialog_holds_together_at(width: u32, height: u32) {
     assert!(found.is_empty(), "{} findings:\n{}", found.len(), found.join("\n"));
 }
 
+/// The system goes from dark to light with a page open: what slides behind the tab picked has the new look's colour too,
+/// as on a page opened in it. (It kept the old one: black behind black words.)
+#[test]
+fn a_page_left_open_takes_the_systems_new_look_whole() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    let look = |b: &mut Browser, name: &str| { b.call("Emulation.setEmulatedMedia", serde_json::json!({ "features": [{ "name": "prefers-color-scheme", "value": name }] })).unwrap(); };
+    let behind = "[...document.querySelectorAll('.seg-thumb')].map(t => getComputedStyle(t).backgroundColor)";
+    let runs = format!("{}/?p=runs", link.split("/?k=").next().unwrap());
+    b.goto(&link);
+    let [light, dark] = ["light", "dark"].map(|name| {
+        look(&mut b, name);
+        b.goto(&runs);
+        b.wait("document.querySelector('main .seg-thumb') && !document.querySelector('main [data-loading]')");
+        b.eval(behind)
+    });
+    assert_ne!(light, dark);
+    look(&mut b, "light");
+    b.wait(&format!("JSON.stringify({behind}) === JSON.stringify({light})"));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn every_page_and_dialog_fits_reads_and_holds_together_on_a_desktop() { every_page_and_dialog_holds_together_at(1440, 900) }
 
