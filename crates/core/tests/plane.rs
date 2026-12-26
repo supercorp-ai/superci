@@ -17372,6 +17372,8 @@ fn a_store_one_process_alone_writes_has_its_live_jobs_read_once_a_round() {
         let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
         // (Its first jobs may come before its first round, which makes the indexes.)
         if first { block_on(plane.alarm()).unwrap() }
+        // (Said to be live with no record, and with one that cannot be read: passed over.)
+        if first { store.0.borrow_mut().extend([("live:98".to_string(), "1".to_string()), ("live:99".into(), "1".into()), ("job:99".into(), "{\"job_id\":".into())]); }
         for id in 1..=6 { block_on(plane.handle(job_event("queued", id, "acme/app", None))); }
         // One ended, and a job written past the control plane's own hand: met by the next round.
         let ran = job(&store, 1)["runner"].as_str().unwrap().to_string();
@@ -17466,4 +17468,11 @@ fn layers_are_converted_in_the_account_a_control_plane_elsewhere_runs_jobs_in() 
     // (With its role there: a sign-in of its own, then the call.)
     let called: Vec<String> = clouds.0.calls.borrow().iter().filter(|c| c.1.contains("lambda.")).map(|c| c.1.clone()).collect();
     assert!(said.is_none() && called.len() == 1 && called[0].contains(&format!("superci-plane-{PLANE_ID}-convert")), "{said:?} {called:?}");
+    // Its role not given: said, and nothing is called.
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| r.url.contains("//sts.").then(|| Response::new(403, "text/xml", "<ErrorResponse><Error><Code>AccessDenied</Code><Message>Not authorized to perform sts:AssumeRoleWithWebIdentity</Message></Error></ErrorResponse>")));
+    let (cache, wakes) = (Cache::default(), Wakes::default());
+    want();
+    block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm()).unwrap();
+    let said = store.0.borrow().get("layers-convert-error").cloned().unwrap_or_default();
+    assert!(said.contains("Not authorized to perform") && !clouds.0.calls.borrow().iter().any(|c| c.1.contains("lambda.")), "{said}");
 }

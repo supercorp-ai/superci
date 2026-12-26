@@ -4886,8 +4886,9 @@ impl<'a> ControlPlane<'a> {
         if let Some(why) = rules.spent(spend.values().sum(), today.values().sum(), 0.0) { return Ok(Placement::Fail(why)) }
         if let Some(why) = rules.refuses_label(whose, spec) { return Ok(no(why)) }
         if let Some(repo) = whose.filter(|_| !gitlab && rules.asks()) {
-            // (A runner service's machines have the service's own labels, which only a route job gives.)
-            let rows: Vec<(String, Vec<String>)> = candidates.iter().filter(|c| connected.contains(c) && crate::vendors::vendor(c).is_none()).filter(|c| !(default && routing.pool(c).is_some_and(|p| p.off))).map(|c| {
+            // (Not a runner service's, which is no place connected: its machines have the service's own labels, which only a
+            // route job gives.)
+            let rows: Vec<(String, Vec<String>)> = candidates.iter().filter(|c| connected.contains(c)).filter(|c| !(default && routing.pool(c).is_some_and(|p| p.off))).map(|c| {
                 let connection = if matches!(c.as_str(), "aws" | AWS_ON_DEMAND) { aws.as_ref() } else { further.iter().find(|a| a.name == self.config.records.account_of(c)) };
                 (self.config.records.provider_of(c).to_string(), connection.map(|a| self.place_regions(a, c, spec.region.as_deref())).unwrap_or_default())
             }).collect();
