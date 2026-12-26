@@ -15,23 +15,6 @@ Images of your own, for jobs on Macs, Linux and Windows
 - **GitLab jobs take images the same way**, with the folder in `.gitlab/images/`: `tags: [superci/os=macos/image=ios]`. With it, GitLab jobs run on macOS and Windows for the first time, and on Modal when their tag names an image. The names of GitLab's own Macs' images (`macos-27-xcode-27`) are taken too, in the tag. A Linux job without an image in its tag runs in Docker, as before.
 - **`superci images build ios` makes an image from the files on your disk**, before any push, on your own Mac or Linux computer, and `superci images shell ios` opens a shell in it, or in the build that failed. A run from your computer (`superci runs create`) has the image your files say, too.
 - **Images**, a new page of the dashboard, and `superci images list`: each image, where it is kept, its size, when it was last used, and what is being made now. An image's page lists the packages its lines installed, and says where two places have another version though the file is the same. An image is made again or deleted there, everywhere at once.
-- A job that waits for your computer says why that one takes none now, as when it is short of memory, paused, or still making the image its jobs start from, in place of "free slots 0".
-- A job that fails because a step picks an Xcode its machine does not have says so above its log, with the label that has it.
-- A macOS job on your own Mac reads and writes text as UTF-8, as on GitHub's Macs (`LANG=en_US.UTF-8`; a job's own `env:` comes before it). Ruby and others took it for ASCII. Found by [nathanpalmer](https://github.com/nathanpalmer) in [#206](https://github.com/supercorp-ai/superci/pull/206).
-- Making the macOS image no longer stops at Setup Assistant's list of languages on macOS 27.3, which shows more kinds of English before the others. By [nathanpalmer](https://github.com/nathanpalmer), from [#206](https://github.com/supercorp-ai/superci/pull/206).
-- Apple's download of macOS on your own Mac (19 GB for macOS 26, 24 GB for macOS 27) goes on when the network was away for a few minutes. It gave up within about a minute, and the job that waited for it failed.
-- **A connection a job says nothing on for a minute stays open on your own computers**, as it does on GitHub's machines. It was cut after 60 seconds: a request whose answer took longer failed with "Connection reset by peer", and so did a database's or an SSH connection left idle. The connections of a machine that is gone are still let go.
-- A macOS job on your own Mac starts after the Mac itself was updated. A machine saved before the update could not be resumed after it, and the job did not start; it is now started anew.
-- **A run from your computer (`superci runs create`) goes on when the computer that runs its job is lost**: turned off, away from the network for three minutes, or started again in the middle of the job. The job is started again, once. It stayed "running" until its time limit before, six hours unless set.
-- A run from your computer that was cancelled after its job's machine was lost is said to have failed. The list of runs showed it as "running" for good.
-- A job cancelled just as its machine was being asked for gets none. The cancelling was missed in that moment: a machine came up for nobody and was ended a minute or two later, and a job that waited for room on your own computer went on waiting, then started one.
-- GitHub's `macos-26` and `xcode-27` runners are known by name, at `macos-15`'s size and price.
-- What a Mac keeps, on its page and in `superci hosts retrieve`, counts macOS itself, which it left out.
-
-## 0.28.1
-
-A job's log inside the apps, step by step
-
 - **A job's log opens inside the app** on Mac, Windows and Linux, as it does in the dashboard: its steps, each with how it went and its time, and each step's lines with their colours, to search and copy. A failed job opens with the step that failed, and a running job's lines show as they come. Before, **Recent jobs** opened a text file in another program, and it held only what the job's machine said, not its steps.
 - superci-host keeps each job's steps on its computer (`logs/<job>.steps/`), its secrets masked by GitHub's runner as on GitHub: at most 100 MB a job and 500 MB in all, for its last 20 jobs. A job that ran before this release, and a GitLab job, shows what its machine said.
 - The Mac app is in the Dock and the app switcher while one of its windows is open, with Edit and Window menus, and in the menu bar alone once it is closed. Its window can be made larger.
@@ -84,6 +67,31 @@ A job's log inside the apps, step by step
 - A step's lines are no longer cut short in what its machine sent: GitHub's runner deletes a step's page a second after the step ends, often before it was read, and more than 4 MB written within two seconds was dropped. The page is held until it is sent whole, 3 MB at a time.
 - **Security:** the filter on the dashboard's Runs and Jobs lists keeps its period as data. Before, it was put into the page's script as the address had it, so a link made for that could run code in your dashboard once you applied a filter there.
 - **A control plane in AWS keeps its cache when it has not been updated for a month.** The bucket's rule that removes what is older than 32 days took the programs its machines fetch to use the cache too, and only an update put them back: jobs then ran without this cache, on GitHub's own, with nothing said. The rule now names what it removes, and those programs stay. Your next update sets it, and puts them back if they are gone; cache entries go when they did before.
+- A job that waits for your computer says why that one takes none now, as when it is short of memory, paused, or still making the image its jobs start from, in place of "free slots 0".
+- A job that fails because a step picks an Xcode its machine does not have says so above its log, with the label that has it.
+- A macOS job on your own Mac reads and writes text as UTF-8, as on GitHub's Macs (`LANG=en_US.UTF-8`; a job's own `env:` comes before it). Ruby and others took it for ASCII. Found by [nathanpalmer](https://github.com/nathanpalmer) in [#206](https://github.com/supercorp-ai/superci/pull/206).
+- Making the macOS image no longer stops at Setup Assistant's list of languages on macOS 27.3, which shows more kinds of English before the others. By [nathanpalmer](https://github.com/nathanpalmer), from [#206](https://github.com/supercorp-ai/superci/pull/206).
+- Apple's download of macOS on your own Mac (19 GB for macOS 26, 24 GB for macOS 27) goes on when the network was away for a few minutes. It gave up within about a minute, and the job that waited for it failed.
+- **A connection a job says nothing on for a minute stays open on your own computers**, as it does on GitHub's machines. It was cut after 60 seconds: a request whose answer took longer failed with "Connection reset by peer", and so did a database's or an SSH connection left idle. The connections of a machine that is gone are still let go.
+- A macOS job on your own Mac starts after the Mac itself was updated. A machine saved before the update could not be resumed after it, and the job did not start; it is now started anew.
+- A macOS job's machine has two minutes to start on a Mac that is busy with other work, not one: a job could fail there after three tries.
+- **A run from your computer (`superci runs create`) goes on when the computer that runs its job is lost**: turned off, away from the network for three minutes, or started again in the middle of the job. The job is started again, once. It stayed "running" until its time limit before, six hours unless set.
+- A run from your computer that was cancelled after its job's machine was lost is said to have failed. The list of runs showed it as "running" for good.
+- A job cancelled just as its machine was being asked for gets none. The cancelling was missed in that moment: a machine came up for nobody and was ended a minute or two later, and a job that waited for room on your own computer went on waiting, then started one.
+- **Many jobs that wait ask GitHub and AWS for no more than one does.** Each job that waited for room (on your own computer, for a spot machine, at your AWS account's limit) registered a runner at GitHub and took it out again every twenty seconds: with some fifteen of them waiting, that was more than the 5,000 requests an hour GitHub gives an App, and no job could start until the hour was over. Now a job for a computer with no room registers nothing, and of jobs that wait for the same machine on AWS one asks. A job whose wait has nothing new is not written again either, which was most of what a control plane wrote.
+- Of more than twenty jobs held for an approval at GitHub, twenty are asked about each minute, and any that GitHub says it let go at once.
+- A job whose start was stopped by a store that did not answer for a moment is started again in a second, not two minutes later.
+- What a line of an image's Dockerfile said last is shown whole on a busy machine: its last words, often why it failed, could be missing.
+- `superci jobs retrieve --run=ID` of a run that was run again gives its job's last run. It asked which of two jobs of the same name was meant, which nothing could answer.
+- The small runner that fails a job nothing can run is taken back from GitHub once nobody waits for it, also where GitHub gave it another job with the same label. One left over failed the next job with that label for up to ten minutes, also once a place that can run it was added.
+- **A job in a queue that does not take every run (one that refuses forks' pull requests, say) is no longer refused when GitHub gives it a machine started for another job.** It failed before its first step with "SuperCI could not ask its control plane whether this job may use its queue", most often after the other job was cancelled while its machine was starting.
+- The page of a job whose machine is on its way no longer says "It did not start" beside it.
+- A job that GitHub gave to the runner of another job says which of your computers it ran on. It said that no computer had room for it.
+- A Mac that takes two macOS jobs at once takes one while it makes a newer macOS ready for them, whose own VM is the other of the two Apple allows. A job was given to it then all the same, and its VM did not start. A VM refused because two run already, whoever runs them, is started once one has ended.
+- An image being made when `superci-host` was killed is no longer made twice at once in one folder: the second waits for the first.
+- A computer moved to a version whose program says it is another asks for it again in an hour, not every few seconds.
+- GitHub's `macos-26` and `xcode-27` runners are known by name, at `macos-15`'s size and price.
+- What a Mac keeps, on its page and in `superci hosts retrieve`, counts macOS itself, which it left out.
 
 ## 0.28.0 — 2026-12-22
 

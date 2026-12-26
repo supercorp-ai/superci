@@ -24,6 +24,8 @@ struct PlanePy {
     asked: Vec<Value>,
     /// What the next question of this op is answered with instead (an error, an answer without what it should say).
     answers: BTreeMap<String, Value>,
+    /// Questions it refuses each time, with what it says then.
+    refuses: BTreeMap<String, Value>,
 }
 
 impl Drop for PlanePy {
@@ -48,7 +50,7 @@ impl PlanePy {
         if let Some(l) = label { c.env("LABEL", l); }
         let mut child = c.spawn().unwrap();
         let (input, output) = (child.stdin.take(), BufReader::new(child.stdout.take().unwrap()));
-        PlanePy { child, input, output, dict: BTreeMap::new(), asked: vec![], answers: BTreeMap::new() }
+        PlanePy { child, input, output, dict: BTreeMap::new(), asked: vec![], answers: BTreeMap::new(), refuses: BTreeMap::new() }
     }
 
     fn line(&mut self) -> Option<Value> {
@@ -67,7 +69,7 @@ impl PlanePy {
             if q["type"] != "ask" { return Some(q) }
             self.asked.push(q.clone());
             let op = q["op"].as_str().unwrap().to_string();
-            if let Some(a) = self.answers.remove(&op) { self.send(&a); continue }
+            if let Some(a) = self.answers.remove(&op).or_else(|| self.refuses.get(&op).cloned()) { self.send(&a); continue }
             let key = q["key"].as_str().unwrap_or_default().to_string();
             let a = match op.as_str() {
                 "get" => json!({ "value": self.dict.get(&key) }),
@@ -427,10 +429,9 @@ fn what_plane_py_refuses_is_said_as_the_control_planes_error() {
     let msg = request("POST", "/webhook", json!({ "x-github-event": "workflow_job", "x-hub-signature-256": hook.1 }), &hook.0, &secrets);
     let answered = py.exchange(msg.clone()).unwrap();
     assert!(answered["later"].as_array().is_some_and(|l| !l.is_empty()), "{answered}");
-    py.answers.insert("get".into(), json!({ "error": "the Dict is not there" }));
+    py.refuses.insert("get".into(), json!({ "error": "the Dict is not there" }));
     let done = py.exchange(json!({ "kind": "later", "url": msg["url"], "what": answered["later"], "secrets": secrets })).unwrap();
     assert!(done["error"].as_str().is_some_and(|e| e.contains("the Dict is not there")), "{done}");
-    py.answers.clear();
     // A first upkeep (it takes out what passed its end), the Dict refusing that: it goes on, the refusal asked once.
     let mut py = PlanePy::start(&aws);
     py.answers.insert("expire".into(), json!({ "error": "the Dict is busy" }));

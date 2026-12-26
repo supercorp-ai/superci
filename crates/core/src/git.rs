@@ -550,6 +550,16 @@ pub(crate) mod tests {
         let good = pack(&[packed(3, &[], &b"x".repeat(5000))]);
         for (at, to) in [(0, b'Q'), (7, 3)] { let mut p = good.clone(); p[at] = to; assert_eq!(unpack(&p).err().unwrap().to_string(), "git's pack is broken") }
         assert_eq!(unpack(&pack(&[])).unwrap().len(), 0);
+        // (Its count is all four bytes: one that says more than there is.)
+        for at in 8..12 {
+            use sha1::{Digest, Sha1};
+            let mut p = pack(&[]);
+            p[at] = 1;
+            let body = p.len() - 20;
+            let sum = Sha1::digest(&p[..body]);
+            p[body..].copy_from_slice(&sum);
+            assert!(unpack(&p).is_err(), "{at}");
+        }
     }
 
     #[test]
@@ -561,6 +571,8 @@ pub(crate) mod tests {
         let how = [size.to_vec(), vec![5, 0x91, 1, 2, 3, b'a', b'b', b'c']].concat();
         assert_eq!(changed(&base, &how).as_deref(), Some(&b"bbabc"[..]));
         for cut in 0..how.len() { assert_eq!(changed(&base, &how[..cut]), None, "{cut}") }
+        assert_eq!(changed(&base, &[0x80; 12]), None, "a size of more digits than any has");
+        assert_eq!(changed(&base, &[size.to_vec(), vec![3, 5, b'a', b'b', b'c']].concat()), None, "less than it says it adds, though as long as it says it is");
         assert_eq!(changed(&base, &[size.to_vec(), vec![0xff, 0xff, 0xff, 0xff, 0x7f]].concat()), None, "more than an answer may hold");
         // Many small changes that would grow past it all the same: stopped.
         assert_eq!(changed(b"", &[0, 0]).as_deref(), Some(&b""[..]));
@@ -604,6 +616,8 @@ pub(crate) mod tests {
         assert_eq!(ask(is(200, format!("{}0007\x02hi", line("packfile")))).to_string(), "git's pack is broken");
         assert_eq!(ask(is(200, "nonsense")).to_string(), "git's answer is not in its protocol");
         assert_eq!(ask(is(200, "00ffshort")).to_string(), "git's answer ends too soon");
+        // (A line with nothing in it is one; a mark between two parts is none.)
+        assert_eq!(lines(b"0004000100000005a").unwrap(), [Some(&b""[..]), None, None, Some(b"a")]);
         assert_eq!(ask(is(500, "")).to_string(), "its site answered 500");
         assert_eq!(ask(is(200, vec![b'0'; MOST_BYTES + 1])).to_string(), "it is larger than 1 GB");
         assert_eq!(ask(is(404, "")).to_string(), "it cannot be read with this job's sign-in (404)");

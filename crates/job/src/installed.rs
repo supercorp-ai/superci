@@ -102,6 +102,16 @@ mod tests {
     /// Each kind of package is found where it writes itself down: what was asked for, not what came with it; and what
     /// the lines brought is what was not there before.
     #[test]
+    fn a_pattern_names_those_with_its_start_and_its_end_alone() {
+        let root = std::env::temp_dir().join(format!("superci-found-{}", std::process::id()));
+        for d in ["python3.13", "python3.14", "python2", "perl-and-others", "python3.14-x"] { std::fs::create_dir_all(root.join("lib").join(d)).unwrap() }
+        let of = |p: &str| found(&root, p).iter().map(|p| name(p)).collect::<Vec<_>>();
+        assert_eq!((of("lib/python3.1*-x"), of("lib/python3.1*14")), (vec!["python3.14-x".to_string()], vec![]), "its start and its end, one after the other");
+        assert_eq!((of("lib/python3.*"), of("lib/python3.1*4"), of("lib/none*")), (["python3.13", "python3.14", "python3.14-x"].map(String::from).to_vec(), vec!["python3.14".to_string()], vec![]));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn what_was_installed_is_read_from_where_each_kind_writes_it_down() {
         let root = std::env::temp_dir().join(format!("superci-installed-{}", std::process::id()));
         let put = |p: &str, text: &str| { let p = root.join(p); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, text).unwrap() };

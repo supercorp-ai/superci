@@ -19,7 +19,7 @@ release and at the newest). Read from there unless given. Exits 1, saying what m
   workspaces get it; SuperCI moves to it on purpose, with a client that knows it);
 - a release of the client is written anywhere but `MODAL_CLIENT`.
 """
-import json, re, sys, urllib.request
+import json, re, sys, time, urllib.error, urllib.request
 
 MODAL_RS = "crates/cli/src/modal.rs"
 PROTO_URL = "https://raw.githubusercontent.com/modal-labs/modal-client/main/modal_proto/api.proto"
@@ -51,8 +51,14 @@ SCALARS = {"string": {"string"}, "bytes": {"bytes"}, "bool": {"bool"}, "float": 
 
 
 def fetch(url):
-    with urllib.request.urlopen(url, timeout=60) as r:
-        return r.read().decode()
+    """What is there. A site too busy to answer (a 5xx, a 429, no connection) is asked four times in all, within a minute."""
+    for wait in (3, 10, 20, None):
+        try:
+            with urllib.request.urlopen(url, timeout=20) as r:
+                return r.read().decode()
+        except (urllib.error.URLError, TimeoutError) as e:
+            if wait is None or getattr(e, "code", 500) not in (429, *range(500, 600)): raise
+            time.sleep(wait)
 
 
 def ours(source):

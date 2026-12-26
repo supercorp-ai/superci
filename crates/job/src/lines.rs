@@ -335,24 +335,26 @@ fn watch(c: &mut std::process::Command, env: &BTreeMap<String, String>, dir: &Pa
     let mut tail: Vec<u8> = vec![];
     let log = std::cell::RefCell::new(Log::new(QUIET, ANEW));
     let pass = |text: String| if !text.is_empty() { place.output(&text) };
+    // (Whether it said something in that time; none once nothing more can come.)
     let mut hears = |wait: Duration| match hear.recv_timeout(wait) {
         Ok(b) => {
             pass(log.borrow_mut().hears(&b));
             tail.extend(&b);
             if tail.len() > 2 * TAIL { tail.drain(..tail.len() - TAIL); }
-            true
+            Some(true)
         }
-        Err(e) => { if e == std::sync::mpsc::RecvTimeoutError::Disconnected { std::thread::sleep(wait) } false }
+        Err(e) => (e == std::sync::mpsc::RecvTimeoutError::Timeout).then_some(false),
     };
     let ended = loop {
-        if !hears(Duration::from_millis(50)) { pass(log.borrow_mut().waits()) }
+        match hears(Duration::from_millis(50)) { Some(true) => {} quiet => { if quiet.is_none() { std::thread::sleep(Duration::from_millis(50)) } pass(log.borrow_mut().waits()) } }
         if place.stopped() { end(&mut child); let _ = child.wait(); return Err("stopped".into()) }
         if let Some(e) = child.try_wait().step().map_err(crate::report::said)? { break e }
     };
     end(&mut child);
-    // (What it said last; a program that got away with the pipe is not waited for.)
+    // (What it said last, to the pipe's end: on a busy machine it comes a while after the program ended, and is often
+    // why it failed. A program that got away with the pipe is not waited for.)
     let until = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < until && hears(Duration::from_millis(20)) {}
+    while Instant::now() < until && hears(Duration::from_millis(500)) == Some(true) {}
     pass(log.borrow_mut().ends());
     Ok((ended.code(), String::from_utf8_lossy(&tail).into_owned()))
 }
@@ -427,18 +429,23 @@ mod tests {
         // Lines as they are, whichever system's; one in parts is said once it is whole.
         assert_eq!((log.hears(b"one\ntwo\r\nth").as_str(), log.hears("r\u{e9}e\n".as_bytes()).as_str()), ("one\ntwo\n", "thr\u{e9}e\n"));
         assert_eq!((log.waits().as_str(), log.ends().as_str()), ("", ""));
+        // (One not ended waits while its program may say more of it.)
+        assert_eq!((log.hears(b"Pass").as_str(), log.waits().as_str(), log.hears(b"word?\n").as_str()), ("", "", "Password?\n"));
         // One that writes itself anew: its last word, and what was between now and then.
         assert_eq!(log.hears(b"10%\r20%\r30%\r\nthere\n"), "30%\nthere\n");
         assert_eq!((log.hears(b"10%\r20").as_str(), log.waits().as_str(), log.ends().as_str()), ("", "", "20\n"));
         log.anew = now;
         assert_eq!(log.hears(b"\r10%\r20%\r30"), "10%\n20%\n");
         assert_eq!((log.waits().as_str(), log.hears(b"%\r40%\n").as_str()), ("30", "%\n40%\n"));
-        // One not ended, once it is quiet; a letter cut in two waits for its other half.
+        // One not ended, once it is quiet; a letter cut in two waits for its other half. (Nothing said is no line.)
         log.quiet = now;
+        assert_eq!((log.waits().as_str(), log.ends().as_str()), ("", ""));
         assert_eq!((log.hears(b"Password? \xc3").as_str(), log.waits().as_str(), log.waits().as_str()), ("", "Password? ", ""));
         assert_eq!((log.hears(b"\xa9").as_str(), log.waits().as_str(), log.ends().as_str(), log.ends().as_str()), ("", "\u{e9}", "\n", ""));
         // (What is no text at all waits for nothing.)
-        assert_eq!((log.hears(b"\xff").as_str(), log.waits().as_str()), ("", "\u{fffd}"));
+        assert_eq!((log.hears(b"\xff").as_str(), log.waits().as_str(), log.ends().as_str()), ("", "\u{fffd}", "\n"));
+        // (What was said without an end has one when it is over.)
+        assert_eq!((log.hears(b"Sure? ").as_str(), log.waits().as_str(), log.ends().as_str()), ("", "Sure? ", "\n"));
     }
 
     /// Whoever has an image made here: the folder's files, the Xcodes it has (how each is read), and what it was told.
@@ -553,7 +560,8 @@ mod tests {
         assert!(done == Ok(()) && told.contains("Xcode 27.3: 0.0 GB copied\n") && to.join("Contents/version.plist").exists(), "{done:?} {told}");
         // The same line on a disk that has it by that line; on a machine that has it anyway; and there by another way.
         assert!(copies(&to, &me(), |_| {}).1.ends_with("Xcode 27.3 is there already\n"));
-        assert_eq!(copies(&top.0.join("none.app"), &me(), |d| d.here = true).0, Ok(()));
+        let anyway = copies(&top.0.join("none.app"), &me(), |d| d.here = true);
+        assert!(anyway.0 == Ok(()) && !anyway.1.contains("copied"), "{}", anyway.1);
         std::fs::remove_file(&kept).unwrap();
         assert!(copies(&to, &me(), |_| {}).1.contains("GB copied"));
         // None to be had, nowhere to put it, a line that goes dead, and a user there is not.
@@ -570,14 +578,40 @@ mod tests {
         Linux.output("");
     }
 
+    /// What the system had is written down before the first line of the first image alone.
+    #[test]
+    fn what_a_system_had_is_from_before_the_first_image() {
+        let top = Top::new("had");
+        let (folder, desk) = image(&[("Dockerfile", "FROM superci/ubuntu-26.04\nRUN true\n")]);
+        let kept = top.0.join("image.json");
+        make(&folder, 0, &desk, &me(), &kept).unwrap();
+        assert!(kept.with_extension("system").exists());
+        std::fs::write(kept.with_extension("system"), "as it was").unwrap();
+        make(&Folder { name: "next".into(), ..folder }, 0, &desk, &me(), &kept).unwrap();
+        assert_eq!((std::fs::read_to_string(kept.with_extension("system")).unwrap().as_str(), Image::read(&kept).parts.len()), ("as it was", 2));
+    }
+
+    /// What a line leaves running is ended with it.
+    #[test]
+    fn what_a_line_leaves_running_is_ended() {
+        let top = Top::new("left");
+        let (folder, desk) = image(&[("Dockerfile", &format!("FROM superci/ubuntu-26.04\nWORKDIR {}\nRUN sleep 60 & echo $! > left\n", top.0.display()))]);
+        assert_eq!(make(&folder, 0, &desk, &me(), &top.0.join("image.json")), Ok(()), "{}", desk.told.borrow());
+        let left = std::fs::read_to_string(top.0.join("left")).unwrap();
+        // (None of that number, or one that has ended and is not cleared away yet.)
+        let runs = || { let o = std::process::Command::new("ps").args(["-o", "stat=", "-p", left.trim()]).output().unwrap(); let s = String::from_utf8_lossy(&o.stdout).trim().to_string(); !s.is_empty() && !s.starts_with('Z') };
+        let until = Instant::now() + Duration::from_secs(10);
+        while runs() { assert!(Instant::now() < until, "{left} still runs"); std::thread::sleep(Duration::from_millis(50)) }
+    }
+
     /// (In a session of its own, which only a machine that made this program its parent ends.)
     #[test]
     fn a_program_that_gets_away_with_a_lines_output_is_not_waited_for() {
         let top = Top::new("away");
-        let (folder, desk) = image(&[("Dockerfile", &format!("FROM superci/ubuntu-26.04\nWORKDIR {}\nRUN <<EOF\n#!/usr/bin/env python3\nimport os, time\nif os.fork() == 0:\n  os.setsid()\n  t = time.time()\n  while time.time() < t + 4: os.write(1, b\"on\\n\"); time.sleep(0.002)\nEOF\n", top.0.display()))]);
+        let (folder, desk) = image(&[("Dockerfile", &format!("FROM superci/ubuntu-26.04\nWORKDIR {}\nRUN <<EOF\n#!/usr/bin/env python3\nimport os, time\nr, w = os.pipe()\nif os.fork() == 0:\n  os.setsid()\n  os.write(1, b\"on\\n\")\n  os.write(w, b\"x\")\n  t = time.time()\n  while time.time() < t + 12: os.write(1, b\"on\\n\"); time.sleep(0.002)\nelse: os.read(r, 1)\nEOF\n", top.0.display()))]);
         let began = Instant::now();
         assert_eq!(make(&folder, 0, &desk, &me(), &top.0.join("image.json")), Ok(()), "{}", desk.told.borrow());
-        assert!(began.elapsed() < Duration::from_secs(4) && desk.told.borrow().contains("on\n"));
+        assert!(began.elapsed() < Duration::from_secs(12) && desk.told.borrow().contains("on\n"));
     }
 
     #[test]
@@ -593,6 +627,13 @@ mod tests {
     #[test]
     fn the_error_in_what_a_program_said_is_found() {
         for (said, is) in [("a\nError: b\nc", Some("Error: b")), ("E: b\nc", Some("E: b")), ("fatal: b\nc", Some("fatal: b")), ("it failed\nc", Some("it failed")), ("a\nc\n", Some("c")), ("\n", None), ("\x1b[1;31mred\x1b[0m \x1bMup", Some("red up"))] { assert_eq!(error(said).as_deref(), is, "{said:?}") }
+    }
+
+    #[test]
+    fn a_long_error_is_cut_at_300_letters() {
+        // (A line that begins as an error's comes before a later one that has a word of one in it.)
+        for first in ["Error: a", "E: a", "fatal: a"] { assert_eq!(error(&format!("{first}\nit failed\n")).as_deref(), Some(first)) }
+        assert_eq!([300, 301].map(|n| error(&"x".repeat(n)).unwrap()), ["x".repeat(300), "x".repeat(300) + "\u{2026}"]);
     }
 
     #[test]

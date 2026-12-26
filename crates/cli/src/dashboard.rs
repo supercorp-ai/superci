@@ -1255,8 +1255,8 @@ fn plain_reason(j: &serde_json::Value) -> String {
             "swept" if j["conclusion"].is_null() => "Its machine never started the job".into(),
             "orphan" => "Cancelled while its machine came up; the machine is ended unless it takes another job".into(),
             "waiting" => "Waiting for a free runner".into(),
-            // It ran: its steps say how it went (a failed one in its log).
-            "done" | "running" | "swept" => String::new(),
+            // It ran: its steps say how it went (a failed one in its log). Or its machine is on its way.
+            "done" | "running" | "swept" | "launching" | "launched" => String::new(),
             _ => "It did not start".into(),
         }
     };

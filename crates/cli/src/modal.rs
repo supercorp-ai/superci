@@ -729,6 +729,16 @@ mod answers {
         // (The script on the sandbox's input, an empty file after it.)
         let said = with(&aws.url, || modal_run(&session(), "modal deploy app.py", "", &[("superci-plane", b"")])).unwrap_err();
         assert!(said.contains("still running") && said.contains("deploying"), "{said}");
+        // What goes beside the script comes after it.
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let _ = with(&aws.url, || modal_run(&session(), "modal deploy app.py", "app", &[("superci-plane", b"the control plane"), ("superci-job", b"another")]));
+        // (Each by where it begins in them.)
+        let asked = aws.asked.lock().unwrap().iter().rfind(|a| a["url"].as_str().unwrap().ends_with("SandboxCreate")).unwrap()["asked"].as_str().unwrap().to_string();
+        let started = String::from_utf8_lossy(&STANDARD.decode(&asked).unwrap()).to_string();
+        assert!(started.contains("tail -c +1 /tmp/files | head -c 17 > /tmp/superci-plane && tail -c +18 /tmp/files | head -c 7 > /tmp/superci-job"), "{started}");
+        let asked = aws.asked.lock().unwrap().iter().rfind(|a| a["url"].as_str().unwrap().ends_with("SandboxStdinWrite")).unwrap()["asked"].as_str().unwrap().to_string();
+        let input = String::from_utf8_lossy(&STANDARD.decode(&asked).unwrap()).to_string();
+        assert!(input.contains(&format!("{}\n{}", STANDARD.encode("app"), STANDARD.encode("the control planeanother"))), "{input}");
     }
 }
 
@@ -736,6 +746,13 @@ mod answers {
 mod tests {
     use super::runner_source;
     use super::{setup_image, IMAGE_BUILDER, MODAL_CLIENT};
+
+    #[test]
+    fn the_program_a_sandbox_does_its_job_with_is_for_the_machines_modal_has() {
+        let program = super::job_program();
+        assert!(program.starts_with(b"\x7fELF") && program[18] == 62 && program.len() > 1 << 20);
+    }
+
     /// The bytes Python's pickle (protocol 4, as Modal's client uses) gives a string, checked against Python if present.
     #[test]
     fn strings_pickle_as_modal_writes_them() {

@@ -441,6 +441,9 @@ mod tests {
             assert!(at == 3 && w.contains(said), "{line}: {at} {w}");
         }
         assert_eq!(why(&"x".repeat(MOST_BYTES + 1)).1, "The file is larger than 1 MB");
+        assert_ne!(why(&"x".repeat(MOST_BYTES)).1, "The file is larger than 1 MB");
+        // (A \\ is itself in single quotes, and takes the next with it anywhere else.)
+        assert_eq!(words(r#"a\ b 'c\' "d\" e" f"#, '\\'), [r"a\ b", r"'c\'", r#""d\" e""#, "f"]);
     }
 
     #[test]
@@ -464,6 +467,7 @@ mod tests {
         // Windows' folders are looked for in Windows' images, and where the mark is still Docker's own.
         assert_eq!(does("WORKDIR C:\\\\app").len() + does("RUN dir C:\\app").len(), 2);
         assert_eq!(does("ENV A=b:c D=C: E=C:/x").len(), 1);
+        assert_eq!((drive("dir C:\\ b"), drive("dir C:\\b").as_deref()), (None, Some("C:\\b")));
     }
 
     #[test]

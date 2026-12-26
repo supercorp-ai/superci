@@ -235,6 +235,9 @@ mod tests {
         assert_eq!((here.whereabouts.as_str(), here.host.as_deref(), here.versions, here.seconds, here.commit.as_deref()), ("Mac studio", Some("h1"), 1, Some(75), Some("abc")));
         assert_eq!(here.making.as_ref().map(|m| (m.line, m.of)), Some((2, 3)));
         assert_eq!((named(&all, "api").len(), named(&all, "Acme/Other:api").len(), named(&all, "acme/images/ios@v2").len(), named(&all, "none").len()), (2, 1, 1, 0));
+        assert!(named(&all, "x@acme/other:api").is_empty(), "a digest's or a version's colon parts no repository from a name");
+        let exact = [Image { name: "acme/images/ios@sha256:ab".into(), ..Default::default() }];
+        assert_eq!((named(&exact, "acme/images/ios@sha256:ab").len(), named(&exact, "ab").len()), (1, 0));
         assert_eq!((shown(&all)[0]["bytes"].as_u64(), shown(&all)[0]["used_ms"].as_u64(), shown(&all)[2]["at"][0].get("making")), (Some(1017), Some(NOW + 30), None));
 
         // Forgotten: that one alone, and the Mac is told which to delete, once.
@@ -277,5 +280,11 @@ mod tests {
         let image = |at: Vec<At>| Image { name: "api".into(), at, ..Image::default() };
         assert!(image(vec![at("aws", 2, json!({ "apt jq": "1.8" })), at("modal", 1, json!({ "apt curl": "8" }))]).differs().is_empty());
         assert!(image(vec![]).differs().is_empty() && image(vec![]).used_ms().is_none());
+        // One whose making has no time told has its commit all the same; the newest of several is what it says.
+        let store = Mem::default();
+        let said = |images: Value| { mac(&store, images); let at = listed(&store)[0].at[0].clone(); (at.versions, at.made_ms, at.commit) };
+        assert_eq!(said(json!([{ "name": "api", "repo": "acme/app", "commit": "abc", "id": "aa", "bytes": 1 }])), (1, None, Some("abc".into())));
+        let two = |a: u64, b: u64| said(json!([{ "name": "api", "repo": "acme/app", "commit": "one", "id": "aa", "made_ms": a, "bytes": 1 }, { "name": "api", "repo": "acme/app", "commit": "two", "id": "bb", "made_ms": b, "bytes": 1 }]));
+        assert_eq!((two(5, 9), two(9, 5)), ((2, Some(9), Some("two".into())), (2, Some(9), Some("one".into()))));
     }
 }

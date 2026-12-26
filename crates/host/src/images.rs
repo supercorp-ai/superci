@@ -774,7 +774,7 @@ impl Here<'_> {
         crate::os::private_dir(dir).step().map_err(|e| e.to_string())?;
         if self.macos {
             let script = mac_script(&address, None, true).into_bytes();
-            if let Some(ended) = crate::vm::stood_in(dir, &script, &[disk], &[(PORT, served.at)], longest() * 6) { return ended }
+            if let Some(ended) = crate::vm::stood_in(dir, &script, &[disk], &[(PORT, served.at)], longest() * 6, false) { return ended }
             #[cfg(target_os = "macos")]
             return crate::macos::run(crate::macos::Boot { image: disk.to_path_buf(), dir: dir.to_path_buf(), cpus: self.cpu, memory_mb: self.memory_mb, script, forward: vec![(PORT, served.at)], most: longest() * 6 });
             #[cfg(not(target_os = "macos"))]
@@ -800,7 +800,7 @@ fn vm(order: &Order, own: &Path, more: bool, address: &str, at: std::net::Socket
         // (Where it goes on from another image or a line, that was done there.)
         let kept = std::fs::read_to_string(order.base.join("password")).unwrap_or_default();
         let script = mac_script(address, secret(&kept).filter(|_| !more), false).into_bytes();
-        if let Some(ended) = crate::vm::stood_in(dir, &script, &[own], &[(PORT, at)], longest()) { return ended }
+        if let Some(ended) = crate::vm::stood_in(dir, &script, &[own], &[(PORT, at)], longest(), false) { return ended }
         #[cfg(target_os = "macos")]
         return crate::macos::make(crate::macos::Boot { image: own.to_path_buf(), dir: dir.to_path_buf(), cpus: order.cpu, memory_mb: order.memory_mb, script, forward: vec![(PORT, at)], most: longest() });
         #[cfg(not(target_os = "macos"))]
@@ -998,6 +998,16 @@ pub fn tidy(images: &Path, most: u64, given: Option<u64>) {
 mod tests {
     use super::*;
 
+    /// What is being made is looked for where images are made: not in another folder beside them, nor in a file.
+    #[test]
+    fn what_is_being_made_is_looked_for_in_the_images_folders_alone() {
+        let top = std::env::temp_dir().join(format!("superci-makes-{}", std::process::id()));
+        for d in ["images", "macos-26/ours.make", "macos-26/ours", "cache/not-ours.make"] { std::fs::create_dir_all(top.join(d)).unwrap() }
+        std::fs::write(top.join("macos-notes"), "").unwrap();
+        assert_eq!((older(&top.join("images")), makes(&top.join("images"))), (vec![top.join("macos-26")], vec![top.join("macos-26/ours.make")]));
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
     /// What an older macOS is at as it is made: its step, and nothing of what its screens show.
     #[test]
     fn an_older_macos_says_its_step_and_not_what_is_on_its_screens() {
@@ -1127,11 +1137,16 @@ mod tests {
         let goes = [folder(store.join("a.make"), 11), file(store.join("a.lock"), 11), folder(store.join("forks/7/b.make"), 11), file(store.join("lines/c.copy"), 121), folder(store.join("d.copy"), 121), file(mac.join("e.part"), 121), folder(mac.join("f.make"), 11)];
         let stays = [folder(store.join("g.make"), 9), folder(store.join("h.make"), 600), file(store.join("h.lock"), 600), file(store.join("lines/i.part"), 119), folder(mac.join("j.make"), 600), file(store.join("notes.txt"), 90_000), file(store.join("plain"), 90_000)];
         let held: Vec<_> = ["h1/h.make", "../macos-26/j.make"].iter().map(|p| { let f = std::fs::File::open(images.join(p).join("lock")).unwrap(); f.lock().unwrap(); f }).collect();
+        // (An Xcode's copy no image has: there while anything is made, which may be made with it.)
+        let copy = folder(top.join("xcodes/Xcode_26.1.app"), 25 * 60);
         tidy(&images, u64::MAX, None);
+        assert!(copy.exists());
         assert_eq!((goes.iter().filter(|p| p.exists()).collect::<Vec<_>>(), stays.iter().filter(|p| !p.exists()).collect::<Vec<_>>()), (vec![], vec![]));
         // One being made that has not said yet what it is, is told to nobody; what lies beside images is none.
         assert_eq!(said(&store), Vec::<Value>::new());
         drop(held);
+        tidy(&images, u64::MAX, None);
+        assert!(!copy.exists());
         // A CI this computer leaves: what is made for it ends, its forks' too, and all of it goes.
         #[cfg(unix)]
         {
@@ -1181,6 +1196,7 @@ mod tests {
         // (One whose word is gone is told to nobody.)
         std::fs::write(store.join("odd.img"), "").unwrap();
         assert_eq!(said(&store).iter().map(|i| i["id"].as_str().unwrap()).collect::<Vec<_>>(), ["new", "used", "old"], "the last used first");
+        assert!(said(&store).iter().all(|i| i["bytes"].as_u64().is_some_and(|b| b >= 1 << 20)), "{:?}", said(&store));
         assert!(hold(&store.join("odd.img")).is_none());
         std::fs::remove_file(store.join("odd.img")).unwrap();
         // (Nor is one had that is gone, though its word is there still.)
@@ -1190,6 +1206,12 @@ mod tests {
         // Room for two of them.
         tidy(&top, 5 << 19, None);
         assert_eq!(left(), ["new", "used"]);
+        // One too large for the room there is goes alone: an older one that fits beside the others stays.
+        all();
+        std::fs::write(store.join("used.img"), vec![7u8; 8 << 20]).unwrap();
+        std::fs::File::options().append(true).open(store.join("used.img")).unwrap().set_modified(ago(2)).unwrap();
+        tidy(&top, 7 << 19, None);
+        assert_eq!(left(), ["fresh", "new", "old"]);
         // The last used stays though alone it is larger, but not beyond what the owner gave; one a job runs on stays.
         all();
         tidy(&top, 1, None);

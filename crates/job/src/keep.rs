@@ -200,6 +200,9 @@ impl Keep {
 pub fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 
 #[test]
+fn now_is_this_day_and_not_1970() { assert!(now() > 1_798_000_000) }
+
+#[test]
 fn each_line_of_the_log_has_its_time_as_gitlabs_runner_writes_them() {
     let keep = |timed: bool| { let k = Keep::default(); k.word().log = Some(Log { timed, ..Log::default() }); k };
     let new = |k: &Keep| std::mem::take(&mut k.word().log.as_mut().unwrap().new);
@@ -285,6 +288,12 @@ fn a_log_is_waited_for_only_while_it_goes_and_is_no_longer_than_it_may_be() {
     let k = going.clone();
     std::thread::spawn(move || { std::thread::sleep(SOON); k.word().log.as_mut().unwrap().going = false; k.0 .1.notify_all() });
     quick(&going);
+    // (What is not on its way yet is waited for too.)
+    let (early, began) = (of(Log { new: more(), ..Log::default() }), Instant::now());
+    let k = early.clone();
+    std::thread::spawn(move || { std::thread::sleep(SOON); k.word().log.as_mut().unwrap().new.clear(); k.0 .1.notify_all() });
+    quick(&early);
+    assert!(began.elapsed() >= SOON);
     let long = of(Log::default());
     long.say(&"x".repeat(MOST));
     long.say("nothing of this");

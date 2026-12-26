@@ -336,6 +336,9 @@ mod tests {
         assert!(head.starts_with("patch /api/v4/jobs/5/trace?debug=0 ") && head.contains("content-range: 40-49") && head.contains("job-token: t") && head.contains("content-length: 10"), "{head}");
         assert!(body == "0123456789" && said.contains("range: 0-9\r\n") && said.contains("job-status: running"), "{said}");
         assert_eq!(*desk.end.lock().unwrap(), None);
+        // (Only its log is behind anything.)
+        ask("POST /api/v4/jobs/5/artifacts HTTP/1.1\r\ncontent-range: 0-9", "0123456789");
+        assert!(heard.recv().unwrap().0.contains("content-range: 0-9"));
         ask("PUT /api/v4/jobs/5 HTTP/1.1\r\ncontent-type: application/json", r#"{"state":"success","checksum":"x"}"#);
         assert_eq!((heard.recv().unwrap().1.as_str(), desk.end.lock().unwrap().as_deref()), (r#"{"state":"success"}"#, Some("success")));
         // What a job leaves (its artifacts) comes in pieces, and goes on as they come.

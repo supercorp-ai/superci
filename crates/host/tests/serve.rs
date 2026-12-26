@@ -54,6 +54,9 @@ fn temp(what: &str) -> std::path::PathBuf {
     dir
 }
 
+/// A file that says a computer has much room and memory, whatever the one this runs on has (`SUPERCI_HOST_FREE`).
+fn roomy(folder: &std::path::Path) -> String { let f = folder.join("free"); std::fs::write(&f, "900").unwrap(); f.display().to_string() }
+
 fn host(args: &[&str]) -> std::process::Output { Command::new(env!("CARGO_BIN_EXE_superci-host")).args(args).output().unwrap() }
 
 /// Approves a code as a person signed in does: with a device key, into the runner of computers (see `with_computers`).
@@ -91,7 +94,7 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("nested"), "N\n").unwrap();
     let nested = folder.join("nested").display().to_string();
-    let (mut child, rx) = serving_with(&served, &folder, &["--jobs=2", "--cpus=1", "--memory-gb=4"], &[("SUPERCI_HOST_VM", &program), ("SUPERCI_HOST_NESTED", &nested)]);
+    let (mut child, rx) = serving_with(&served, &folder, &["--jobs=2", "--cpus=1", "--memory-gb=4"], &[("SUPERCI_HOST_VM", &program), ("SUPERCI_HOST_NESTED", &nested), ("SUPERCI_HOST_FREE", &roomy(&folder))]);
     approve(&served, &code_in(&line_with(&rx, "Approve this computer")));
     line_with(&rx, "This computer is");
     // Its room said: two jobs, each at most 1 CPU and 4 GB.
@@ -106,7 +109,8 @@ fn each_job_runs_in_a_vm_of_its_own_taken_from_the_control_plane_and_ended_when_
     let available = host["machine"]["memory_mb"].as_u64().unwrap() / 2;
     assert_eq!(room["memory_mb"], available);
     assert!(room["job_cpus"] == 1 && room["job_memory_mb"] == available.min(4096) && room["job_disk_gb"] == 60, "{room}");
-    assert!(room.get("nested_virt").is_none(), "{room}");
+    // (A Mac's own chip says it, which nothing stands in for.)
+    assert!(room.get("nested_virt").is_none() || cfg!(target_os = "macos"), "{room}");
 
     // A job: its VM started with its runner's config; it ends, and the computer is told to end its VM.
     let label = if cfg!(target_arch = "aarch64") { "superci/arch=arm64" } else { "superci" };
@@ -170,7 +174,7 @@ fn a_computer_ends_a_vm_at_its_jobs_longest_time_or_when_told_says_one_it_cannot
         Some((401, REMOVED))]);
     let folder = temp("longest");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
-    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--jobs=2", "--cpus=4", "--memory-gb=8"], &[("SUPERCI_HOST_VM", &forever)]);
+    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--jobs=2", "--cpus=4", "--memory-gb=8"], &[("SUPERCI_HOST_VM", &forever), ("SUPERCI_HOST_FREE", &roomy(&folder))]);
     assert!(code == Some(1) && said.contains("Job a started.\nJob a ended.\nJob b started.\nJob b stopped.\nJob c started.") && !said.contains("nothere") && said.contains("removed from the CI"), "{said}");
     let asked = asked.join().unwrap();
     // What it says it has and runs, each time.
@@ -191,7 +195,7 @@ fn a_computer_ends_a_vm_at_its_jobs_longest_time_or_when_told_says_one_it_cannot
     let (plane, asked) = scripted(vec![Some((200, r#"{"work":[{"name":".x","work":{}},{"name":"a/b","work":{}},{"name":"","work":{}}]}"#)), Some((401, REMOVED))]);
     let folder = temp("badname");
     std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
-    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[("SUPERCI_HOST_VM", &forever), ("SUPERCI_HOST_OS", "macos")]);
+    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[("SUPERCI_HOST_VM", &forever), ("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_FREE", &roomy(&folder))]);
     let room: serde_json::Value = serde_json::from_str(asked.join().unwrap()[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert!(room["room"]["jobs"] == 2 && room["room"].get("macos_jobs").is_none(), "{room}");
     assert!(code == Some(1) && said.matches("not started: its name is not one this computer takes.").count() == 3 && !said.contains("started.\n"), "{said}");
@@ -301,6 +305,8 @@ fn its_room_is_a_number_of_each_within_what_a_computer_has() {
     // macOS jobs: on a Mac alone (here a Linux computer taken for one), Apple's two at once at most, one unless said.
     let mac = |flags: &[&str], os: &str| Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["serve", "--plane=http://127.0.0.1:9", &format!("--folder={}", folder.display())]).args(flags).env("SUPERCI_HOST_OS", os).env_remove("SUPERCI_HOST_VM").output().unwrap();
     for (flags, os, code, why) in [(&["--macos-jobs=1"][..], "linux", 2, "--macos-jobs is for Macs."), (&["--macos-jobs=3"], "macos", 2, "--macos-jobs is 0, 1 or 2"), (&[], "macos", 1, "did not answer")] {
+        // (A Mac this runs on is never taken for another system.)
+        if cfg!(target_os = "macos") && os == "linux" { continue }
         let o = mac(flags, os);
         assert!(o.status.code() == Some(code) && String::from_utf8_lossy(&o.stderr).contains(why), "{flags:?} {os}: {o:?}");
     }
@@ -311,6 +317,7 @@ fn its_room_is_a_number_of_each_within_what_a_computer_has() {
     for (flags, os, arm, code, why) in [(&["--x64-jobs=true"][..], "linux", true, 2, "--x64-jobs is for Macs with Apple silicon."), (&["--x64-jobs=yes"], "macos", true, 2, "--x64-jobs is true or false."),
         (&["--x64-jobs=true"], "macos", true, 1, "did not answer"), (&["--x64-jobs=false"], "linux", false, 1, "did not answer"),
         (&["--x64-jobs=true"], "macos", false, 2, "--x64-jobs is for Macs with Apple silicon: this one runs x64 jobs as they are.")] {
+        if cfg!(target_os = "macos") && os == "linux" { continue }
         let o = apple(flags, os, arm);
         assert!(o.status.code() == Some(code) && String::from_utf8_lossy(&o.stderr).contains(why), "{flags:?} {os} {arm}: {o:?}");
     }
@@ -875,6 +882,12 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
     let (plane, _) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"version":""}"#)), Some((200, r#"{"work":[],"stop":[],"version":"9.9/x"}"#)), Some((401, REMOVED))]);
     let (_, said, _) = run(&plane, "http://127.0.0.1:9");
     assert!(said.contains(r#"Not updated to : "" is not a version"#) && said.contains(r#""9.9/x" is not a version"#), "{said}");
+    // A release whose program says it is another version (here this one, started by it): moved to once, not at each round.
+    let same: &'static str = Box::leak(format!("#!/bin/sh\nexec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_superci-host")).into_boxed_str());
+    let (plane, _) = scripted(vec![Some((200, hello)), Some((200, hello)), Some((200, hello)), Some((401, REMOVED))]);
+    let (releases, _) = scripted(vec![Some((200, signature(same.as_bytes()))), Some((200, same))]);
+    let (code, said, _) = run(&plane, &releases);
+    assert!(code == Some(1) && said.matches("Updating to 9.9.9, ").count() == 1 && said.contains(&format!("The program of 9.9.9 says it is {}: it is asked for again later.", env!("CARGO_PKG_VERSION"))) && !said.contains("Not updated"), "{said}");
     // The OS refuses to start this signed file. The next service start must still run the old binary.
     let junk: &'static str = "#!/nowhere/sh\n";
     let junk_sum = signature(junk.as_bytes());
@@ -1062,6 +1075,22 @@ fn a_mac_goes_on_with_its_made_macos_image_when_a_newer_cannot_be_made_and_takes
     let made = folder.join("macos/25A400-2");
     let (mut child, rx) = serving_with(&served, &folder, &["--macos-jobs=1"], &[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_MACOS_IMAGE", made.to_str().unwrap())]);
     assert_eq!(line_with(&rx, "image is made"), "The macOS jobs' image is made.");
+    let _ = child.kill();
+    let _ = child.wait();
+
+    // One made beside it, on a Mac that takes two at once: both places while Apple's download comes, one while its own
+    // VM is the other of Apple's two, and both again once it is made.
+    let step = made.with_extension("later");
+    std::fs::write(&step, "Downloading macOS from Apple: 1% of 25 GB.").unwrap();
+    let (mut child, _rx) = serving_with(&served, &folder, &["--macos-jobs=2", "--jobs=2"], &[("SUPERCI_HOST_OS", "macos"), ("SUPERCI_HOST_VM", &stand_in), ("SUPERCI_HOST_MACOS_IMAGE", made.to_str().unwrap())]);
+    until("taking two while it downloads", &|h| h["room"]["macos_jobs"] == 2);
+    // (Written beside it and renamed over it: never read half written.)
+    let next = folder.join("step");
+    std::fs::write(&next, "Saving a booted macOS for jobs of 4 CPUs and 9 GB.").unwrap();
+    std::fs::rename(&next, &step).unwrap();
+    until("taking one beside its own VM", &|h| h["room"]["macos_jobs"] == 1);
+    std::fs::remove_file(&step).unwrap();
+    until("taking two once it is made", &|h| h["room"]["macos_jobs"] == 2);
     let _ = child.kill();
     let _ = child.wait();
 }

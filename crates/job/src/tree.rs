@@ -220,6 +220,9 @@ mod tests {
         let many: String = (0..100_000u32).map(|n| char::from(b'a' + (n.wrapping_mul(2_654_435_761) >> 24) as u8 % 26)).collect();
         let whole = packed(&archive(&[(".github/images/api/a", Text(&many, false))]));
         assert_eq!(lay(&whole[..whole.len() / 2], &mut BTreeMap::new(), &mut BTreeMap::new()).unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+        // (Not there yet: asked for again, by this alone.)
+        let (_, at, tree) = job(vec![packed(&archive(&[(".github/images/api/a", Text("1", false))]))], false, 425);
+        assert_eq!(read(&at, &tree).unwrap().0.len(), 1);
         for layered in [false, true] { assert_eq!(read(&format!("{}/", stands(|_, _| (425, ""))), &Tree { layered, ..tree }).unwrap_err(), "part 1 of 1 was answered with 425") }
         let (held, ..) = job(vec![], false, 200);
         let (broken, ..) = job(vec![b"no archive".to_vec()], false, 200);

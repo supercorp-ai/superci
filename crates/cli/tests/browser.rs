@@ -3841,6 +3841,10 @@ fn what_runners_and_workflows_refuse_is_said_in_the_browser_and_changes_nothing(
     let (status, _, said) = common::post(&link, "/machine", &[("os", "windows"), ("arch", "arm64")]);
     assert!(status == 400 && common::words(&said).contains("Windows machines are x64"), "{status} {}", common::words(&said));
     assert_eq!(setting("MACHINE"), None);
+    let (status, _, _) = common::post(&link, "/machine", &[("os", "windows"), ("arch", "x64")]);
+    assert!(status < 400, "{status}");
+    b.goto(&format!("{link}&p=settings"));
+    b.wait("[...document.querySelectorAll('.default-machine .dm-spec')].some((e) => e.textContent.includes('Windows'))");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -6678,6 +6682,10 @@ fn a_runs_page_and_a_jobs_page_show_their_own_among_other_repositories_and_attem
         for (n, repo, attempt) in [(1, "acme/app", 2), (2, "acme/other", 1)] {
             let mut j = job.clone();
             (j["job_id"], j["repo"], j["attempt"], j["at_ms"]) = ((id + n).into(), repo.into(), attempt.into(), (job["at_ms"].as_u64().unwrap() + n * 1000).into());
+            // (The later attempt's failed, as its steps say in its log.)
+            if n == 1 { (j["state"], j["conclusion"], j["started_ms"], j["ended_ms"]) = ("done".into(), "failure".into(), j["at_ms"].clone(), j["at_ms"].clone()) }
+            // (The other repository's was cancelled while its machine came up.)
+            if n == 2 { (j["state"], j["ended_ms"]) = ("orphan".into(), j["at_ms"].clone()) }
             m.insert(format!("job:{}", id + n), j.to_string());
         }
     }
@@ -6692,6 +6700,12 @@ fn a_runs_page_and_a_jobs_page_show_their_own_among_other_repositories_and_attem
     // The job's page names its own run (attempt 1), the later attempt listed first notwithstanding.
     let (_, html) = common::part(&link, &format!("/?p=job&id={id}&fragment=1"));
     assert!(html.contains(&format!("/?p=run&amp;repo=acme%2Fapp&amp;id={run}&amp;attempt=1")), "{}", common::words(&html));
+    // On its way, failed as its log says, or cancelled: no reason beside any.
+    let (_, off) = common::part(&link, &format!("/?p=job&id={}&fragment=1", id + 2));
+    assert!(common::words(&off).contains("Cancelled") && !off.contains("jt-why"), "{}", common::words(&off));
+    let (_, failed) = common::part(&link, &format!("/?p=job&id={}&fragment=1", id + 1));
+    assert!(common::words(&html).contains("Starting") && common::words(&failed).contains("Failed"), "{html} {failed}");
+    for html in [html, failed] { assert!(!html.contains("jt-why") && !html.contains("It did not start"), "{}", common::words(&html)) }
     // The same number asked for as a GitLab's job: not this one.
     assert!(page(&format!("p=job&id={id}&gl=gother")).contains("Not among the latest jobs"));
     // Cancelling it, and GitHub refusing: said, nothing else done.
@@ -11676,6 +11690,7 @@ mod runs_in_browser {
         let said = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
         let once = |s: &str| assert_eq!(said.matches(s).count(), 1, "{s} once:\n{said}");
         for far in ["16%", "40%"] { assert!(said.contains(&format!("Its image api is being made. Downloading macOS: {far}")), "{said}") }
+        assert!(said.matches("Downloading macOS: ").count() <= 3, "now and then, not at each look:\n{said}");
         once("Its image api is being made: line 2 of 3, COPY setup.sh /tmp/");
         once("Its image api is being made: line 3 of 3, RUN /tmp/setup.sh");
         once("setup: no space left");

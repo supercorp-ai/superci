@@ -655,6 +655,18 @@ pub fn promise(hosts: &mut [Host], spec: &Spec, now: u64, public: Option<bool>, 
     false
 }
 
+/// Whether any of these computers would be offered `spec` now (see `offer`), as their records were read.
+pub async fn room_for(store: &dyn Store, hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>, peak_mb: Option<u64>) -> Result<bool> {
+    let needs = needs(hosts, spec, now, &asked(store, spec).await?);
+    Ok(hosts.iter().any(|h| offered(h, spec, now, public, &needs, peak_mb).is_some()))
+}
+
+/// What a machine for `spec` is on a computer that is on, has the Xcodes it needs and has room for it now.
+fn offered(h: &Host, spec: &Spec, now: u64, public: Option<bool>, needs: &[String], peak_mb: Option<u64>) -> Option<Size> {
+    if !h.on(now) || !needs.iter().all(|x| crate::xcodes::there(x, &h.room.xcodes)) { return None }
+    h.fit_job(spec, public).ok().filter(|s| h.takes(spec, *s, h.room.counted_mb(*s, spec.os() == "macos", peak_mb)))
+}
+
 /// An early wake-up must not restart the entire heartbeat.
 pub fn wait_left_ms(now: u64, queued: u64) -> u64 {
     (ASK_S * 1000).saturating_sub(now.saturating_sub(queued))
@@ -737,7 +749,7 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
     for _ in 0..OFFER_TRIES {
         let all = of_runner(store, runner).await?;
         let needs = needs(&all, spec, now, &asked);
-        let mut hosts: Vec<(Host, Size)> = all.into_iter().filter(|h| h.on(now)).filter(|h| needs.iter().all(|x| crate::xcodes::there(x, &h.room.xcodes))).filter_map(|h| h.fit_job(spec, public).ok().filter(|s| h.takes(spec, *s, h.room.counted_mb(*s, macos, peak_mb))).map(|s| (h, s))).collect();
+        let mut hosts: Vec<(Host, Size)> = all.into_iter().filter_map(|h| offered(&h, spec, now, public, &needs, peak_mb).map(|s| (h, s))).collect();
         hosts.sort_by_key(|(h, _)| std::cmp::Reverse((h.room.jobs, h.room.cpus, h.room.memory_mb)));
         // Compare only like-for-like observations. With cold hosts use free capacity as before.
         if hosts.iter().all(|(h, _)| times.contains_key(&h.id)) {
@@ -883,6 +895,8 @@ mod tests {
         let now = 100 * day;
         let of = |hosts: &[super::Host]| super::common_xcodes(hosts, now).into_iter().collect::<Vec<_>>();
         // Which Mac holds a newer one back, and what jobs stay on for it.
+        // (One off for days counts still, a week at most.)
+        for (days, all) in [(6, "27.2"), (8, "27.3")] { assert_eq!(of(&[mac("a", &["macos-27"], &["27.2", "27.3"], now), mac("b", &["macos-27"], &["27.2"], now - days * 86_400_000)]), [("27".to_string(), all.to_string())], "{days}") }
         let late = super::behind(&[mac("a", &["macos-27"], &["27.3", "27.4"], now), mac("b", &["macos-27"], &["27.3"], now), mac("c", &["macos-27", "macos-26"], &["26.3"], now)], now);
         assert_eq!(late, vec![serde_json::json!({ "id": "b", "name": "b", "version": "27.4", "on": ["a"], "stays": "27.3" })]);
         assert_eq!(super::behind(&[mac("a", &["macos-27"], &["27.3"], now), mac("b", &["macos-27"], &["27.2"], now)], now)[0]["stays"], serde_json::Value::Null, "none that both have");
@@ -910,6 +924,8 @@ mod tests {
         assert_eq!((all.len(), all[0].repo.as_str(), all[0].xcodes.len(), all[0].making.as_ref().unwrap().said.len()), (super::IMAGES_KEPT, "acme/app", 1, 200));
         assert_eq!((all[super::HAS_KEPT - 1].has.is_empty(), all[super::HAS_KEPT].has.is_empty()), (false, true));
         assert_eq!(super::Image::all(&v!(null)), []);
+        let long = super::Image::all(&v!([{ "name": "n".repeat(300), "commit": "c".repeat(90), "id": format!("i\n{}", "i".repeat(90)) }]));
+        assert_eq!((long[0].name.len(), long[0].commit.len(), long[0].id.as_str()), (200, 64, "i".repeat(64).as_str()));
         // A room that is none, or on what this control plane knows nothing of.
         assert!(super::Room::of(&v!({ "jobs": "many" })).is_none());
         let r = super::Room::of(&v!({ "jobs": 1, "cpus": 2, "memory_mb": 4096, "job_cpus": 2, "job_memory_mb": 4096, "job_disk_gb": 20, "images": ["ubuntu28", "ubuntu26"], "own_images": ["macos-27", "plan9-4"], "images_wait": { "macos-27": 3, "plan9-4": 3 } })).unwrap();
@@ -1066,6 +1082,15 @@ mod tests {
         hosts[1].room.on_machine = true;
         assert!(super::fit(&hosts, &gitlab, 5, None).is_ok() && super::promise(&mut hosts, &gitlab, 5, None, &[]) && (hosts[0].room.jobs, hosts[1].room.jobs) == (2, 1));
         hosts[1].room.jobs = 2;
+        // (What files here asked for is looked up for such an image alone: a label that names its Xcode says it all.)
+        let store = Mem::default();
+        let wanted = crate::xcodes::Wanted { version: "26.3".into(), stopped: vec![Default::default()], ..Default::default() };
+        store.0.borrow_mut().insert("xcode:26.3".into(), serde_json::to_string(&wanted).unwrap());
+        let asked = |s: &crate::spec::Spec| futures::executor::block_on(super::asked(&store, s)).unwrap();
+        assert_eq!((asked(&spec("superci/os=macos/image=ios", true)), asked(&spec("superci/image=xcode-26.3", false))), (vec!["26.3".to_string()], vec![]));
+        // What a computer would be offered now: nothing while it is off, or without the Xcode.
+        let at = |now: u64, needs: &[&str]| super::offered(&hosts[0], &spec("superci/os=macos/image=ios", true), now, None, &needs.iter().map(|x| x.to_string()).collect::<Vec<_>>(), None).is_some();
+        assert_eq!((at(5, &[]), at(5 + super::ON_MS, &[]), at(5, &["11.1"])), (true, false, false));
         // A folder's image: which Xcode it needs is not known here. One that images here have, and only one Mac still: that Mac.
         let ios = spec("superci/os=macos/image=ios", true);
         assert_eq!(super::needs(&hosts, &ios, 5, &[]), Vec::<String>::new());

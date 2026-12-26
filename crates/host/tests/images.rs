@@ -27,6 +27,7 @@ fn a_vm() {
     println!("a VM of {}", given["disks"]);
     // (How each came up, for a test to see.)
     if let Ok(config) = serde_json::from_str::<Value>(script) { let _ = std::fs::OpenOptions::new().create(true).append(true).open(format!("{}.boots", std::env::var("SUPERCI_TEST_TOP").unwrap())).unwrap().write_all(format!("{}\n", config["boot"]).as_bytes()); }
+    let _ = std::fs::copy(dir.join("order.json"), format!("{}.order", std::env::var("SUPERCI_TEST_TOP").unwrap()));
     if script.contains("silent") || Path::new(&format!("{}.silent", std::env::var("SUPERCI_TEST_TOP").unwrap())).exists() { return }
     let address = "http://169.254.169.254:84";
     // (Its computer's program, at an address without a word: none in a build that carries none.)
@@ -39,6 +40,9 @@ fn a_vm() {
     let work: Value = serde_json::from_slice(&asked("GET", &format!("{home}/work"), b"").1).unwrap();
     say(json!("began"));
     if let Some(make) = work.get("make") {
+        // (Whether it is to sign its user in, a Mac's first thing.)
+        std::fs::OpenOptions::new().create(true).append(true).open(format!("{}.signs", std::env::var("SUPERCI_TEST_TOP").unwrap())).unwrap().write_all(format!("{}\n", given["given"].to_string().contains("autoLoginUser")).as_bytes()).unwrap();
+        std::fs::write(format!("{}.rosetta", std::env::var("SUPERCI_TEST_TOP").unwrap()), given["rosetta"].to_string()).unwrap();
         let disk = PathBuf::from(given["disks"].as_array().unwrap().last().unwrap().as_str().unwrap());
         let disk = if disk.is_dir() { disk.join("disk.img") } else { disk };
         let done = [make["done"][0].as_u64().unwrap() as usize, make["done"][1].as_u64().unwrap() as usize];
@@ -72,6 +76,8 @@ fn a_vm() {
         say(json!({ "has": { "files": "", "installed": { "apt": "jq 1.8" } } }));
         say(json!("made"));
     } else if let Some(shell) = work.get("shell") {
+        std::fs::write(format!("{}.own", std::env::var("SUPERCI_TEST_TOP").unwrap()), given["disks"][1].as_str().and_then(|d| std::fs::metadata(d).ok()).map_or(0, |m| m.len()).to_string()).unwrap();
+        std::fs::write(format!("{}.rosetta", std::env::var("SUPERCI_TEST_TOP").unwrap()), given["rosetta"].to_string()).unwrap();
         // A shell that says what it is, and each word typed, until its terminal's end.
         let mut c = std::net::TcpStream::connect(given["forward"]["84"].as_str().unwrap()).unwrap();
         write!(c, "POST /{word}/shell HTTP/1.1\r\ncontent-length: 0\r\n\r\nin {} at {} as {}\r\n", given["disks"], shell["size"], shell["term"].as_str().unwrap()).unwrap();
@@ -139,7 +145,7 @@ impl World {
         for (f, text) in [("disk.img", "macOS\n"), ("aux.img", "aux"), ("hardware", "none"), ("ready", ""), ("password", "aB3\n")] { std::fs::write(mac.join(f), text).unwrap() }
         std::fs::write(w.folder.join("ubuntu.ext4"), "").unwrap();
         std::fs::write(w.folder.join("status.json"), json!({ "makes": {
-            "linux": { "bases": { "ubuntu-26.04": w.folder.join("ubuntu.ext4") }, "cpu": 2, "memory_mb": 2048 },
+            "linux": { "bases": { "ubuntu-26.04": w.folder.join("ubuntu.ext4") }, "cpu": 3, "memory_mb": 3000 },
             "macos": { "bases": { "macos-27": mac, "macos-26": w.folder.join("macos/macos-26/25G83-2") }, "cpu": 2, "memory_mb": 4096, "places": 1 },
         } }).to_string()).unwrap();
         w
@@ -222,6 +228,9 @@ fn a_folder_is_made_an_image_by_hand_kept_and_mended_from_the_line_that_broke() 
     let w = World::new("by-hand", &api());
     let (ok, first) = w.says(&["build", "api"]);
     assert!(ok && first.contains("api 1/2  COPY tool.sh /opt/tool.sh\n") && first.contains("tool.sh: 200 echo tool\n") && first.contains("api is there (made in "), "{first}");
+    // (With what the service says an image has here.)
+    let order: Value = serde_json::from_slice(&std::fs::read(w.at("order")).unwrap()).unwrap();
+    assert_eq!((order["cpu"].as_u64(), order["memory_mb"].as_u64()), (Some(3), Some(3000)));
     let (ok, again) = w.says(&["build", "api"]);
     assert_eq!((ok, again.as_str()), (true, "api is there (made before, nothing in it changed).\n"));
     let all = w.list();
@@ -235,6 +244,8 @@ fn a_folder_is_made_an_image_by_hand_kept_and_mended_from_the_line_that_broke() 
     shell.stdin.take().unwrap().write_all(b"ls").unwrap();
     let (ok, looked) = said(shell);
     assert!(ok && looked.contains("api as line 4 left it when it failed") && looked.contains("own.raw") && looked.contains(" as vt100\r\ntyped ls\r\nno more is typed\r\n"), "{looked}");
+    // (With a disk of its own to write to.)
+    assert!(std::fs::read_to_string(w.at("own")).unwrap().parse::<u64>().unwrap() >= 1 << 30);
     // Mended: only its new line is done.
     w.put(".github/images/api/Dockerfile", &format!("{API}RUN make more\n"));
     let (ok, mended) = w.says(&["build", "api"]);
@@ -247,7 +258,12 @@ fn a_folder_is_made_an_image_by_hand_kept_and_mended_from_the_line_that_broke() 
     assert!(!gone.exists() && open.exists(), "{looked}");
     assert!(ok && looked.contains("nothing in it changed") && looked.contains("What you do here is thrown away; exit ends it.") && looked.contains("no more is typed"), "{looked}");
 
-    // A line the machine went off at, and a machine that said nothing at all.
+    // A line the machine went off at (of an image on another: in its own file), and a machine that said nothing at all.
+    w.put(".github/images/api/Dockerfile", API);
+    w.put(".github/images/top/Dockerfile", "FROM api\n# on it\n\nRUN goes off\n");
+    let (ok, off) = w.says(&["build", "top"]);
+    assert!(!ok && off.contains("line 4: the machine went off at this line (RUN goes off). A line cannot restart it"), "{off}");
+    std::fs::remove_dir_all(w.repo.join(".github/images/top")).unwrap();
     w.put(".github/images/api/Dockerfile", &format!("{API}RUN goes off\n"));
     let (ok, off) = w.says(&["build", "api"]);
     assert!(!ok && off.contains("line 4: the machine went off at this line (RUN goes off). A line cannot restart it"), "{off}");
@@ -343,6 +359,9 @@ fn a_shell_in_an_image_has_the_persons_terminal_and_leaves_it_as_it_was() {
     std::thread::sleep(Duration::from_secs(1));
     size(its, 122, 44);
     sees("now 122 by 44\r\n");
+    // (Each size once, not again and again while it stays.)
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(shown.lock().unwrap().matches("now 122 by 44").count(), 1);
     assert!(!shown.lock().unwrap().contains("now 0 by"));
     person.write_all(&[4]).unwrap();
     let mut ended = None;
@@ -421,12 +440,24 @@ fn a_macs_image_is_made_on_superics_own_with_the_xcode_this_mac_has() {
     assert!(ok && broke.contains("Xcode 27.3: 200 true\n") && !made.contains("Xcode 27.3: ") && made.contains("ios 1/1  RUN brew install xcbeautify\n") && made.contains("ios is there (made in "), "{made}");
     let all = w.list();
     assert!(all.len() == 3 && all.iter().any(|i| i["name"] == "ios") && all.iter().any(|i| i["xcodes"] == json!(["27.3"])), "{all:?}");
+    // (Its user is signed in once: what goes on from there has that done.)
+    let signs = std::fs::read_to_string(w.at("signs")).unwrap();
+    assert!(signs.starts_with("true\n") && signs.ends_with("false\n"), "{signs}");
     let own = std::fs::read_dir(w.folder.join("images/superci")).unwrap().flatten().find(|e| e.path().extension().is_some_and(|x| x == "img")).unwrap().path();
     assert!(std::fs::read_to_string(own.join("disk.img")).unwrap().starts_with("macOS\n1 of ") && std::fs::read_to_string(w.mac().join("disk.img")).unwrap() == "macOS\n");
     let (ok, ready) = w.says(&["build", "xcode-27.3"]);
     assert!(ok && ready.contains("xcode-27.3 is there (made before"), "{ready}");
     let (ok, looked) = w.says(&["shell", "ios"]);
     assert!(ok && looked.contains(".img") && looked.contains(" as vt100\r\n"), "{looked}");
+    // A line of the folder's broke once: made again, though SuperCI's own is to be made first again.
+    w.put(".github/images/ios/Dockerfile", "FROM superci/xcode-27\nRUN brew install another\n");
+    std::fs::write(w.at("breaks"), "install another").unwrap();
+    let (ok, broke) = w.says(&["build", "ios"]);
+    assert!(!ok && broke.contains("it ended with 1"), "{broke}");
+    std::fs::remove_file(w.at("breaks")).unwrap();
+    std::fs::remove_dir_all(w.folder.join("images/superci")).unwrap();
+    let (ok, made) = w.says(&["build", "ios"]);
+    assert!(ok && made.contains("ios is there (made in "), "{made}");
     // Another Xcode than it has; an older macOS is made on a Mac alone.
     let (ok, other) = w.says(&["build", "xcode-26.3"]);
     assert!(!ok && other.contains("This Mac has no Xcode 26.3 (it has 27.3). Get it: https://superci.dev/xcode/26.3"), "{other}");
@@ -553,14 +584,16 @@ impl World {
         self.command(&["job", &format!("--dir={}", dir.display())])
     }
     /// The computer's service, in the CI whose control plane is there, its lines written to a file.
-    fn serve(&self, site: &Site, mac: bool) -> Child {
+    fn serve(&self, site: &Site, mac: bool) -> Child { self.serve_as(site, if mac { Some(1) } else { cfg!(target_os = "macos").then_some(0) }) }
+    /// (`macos_jobs`: a Mac's, on whatever system this is.)
+    fn serve_as(&self, site: &Site, macos_jobs: Option<u32>) -> Child {
         let at = site.0.lock().unwrap().at.clone();
         std::fs::write(self.folder.join("host.json"), json!({ "joins": [{ "plane": at, "host": "h1", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
-        let mut c = self.command(&["serve", &format!("--folder={}", self.folder.display()), "--jobs=2", "--cpus=1", "--memory-gb=1", "--disk-gb=1"]);
+        let mut c = self.command(&["serve", &format!("--folder={}", self.folder.display()), "--jobs=2", "--cpus=1", "--memory-gb=1", "--disk-gb=1", "--total-disk-gb=300"]);
         // (A computer with room for jobs of both systems, whatever this one has.)
-        std::fs::write(self.at("free"), "400").unwrap();
-        c.args((mac || cfg!(target_os = "macos")).then_some(if mac { "--macos-jobs=1" } else { "--macos-jobs=0" })).env("SUPERCI_HOST_FREE", self.at("free")).env("SUPERCI_HOST_MACOS_IMAGE", self.mac()).env("SUPERCI_HOST_EVERY_MS", "50").env("SUPERCI_HOST_KIT", "/nowhere").env("SUPERCI_HOST_KVM", "/").env("SUPERCI_HOST_DISK", self.folder.join("ubuntu.ext4"));
-        if !mac && !cfg!(target_os = "macos") { c.env_remove("SUPERCI_HOST_OS"); }
+        if !self.at("free").exists() { std::fs::write(self.at("free"), "400").unwrap() }
+        c.args(macos_jobs.map(|n| format!("--macos-jobs={n}"))).env("SUPERCI_HOST_FREE", self.at("free")).env("SUPERCI_HOST_MACOS_IMAGE", self.mac()).env("SUPERCI_HOST_EVERY_MS", "50").env("SUPERCI_HOST_KIT", "/nowhere").env("SUPERCI_HOST_KVM", "/").env("SUPERCI_HOST_DISK", self.folder.join("ubuntu.ext4"));
+        if macos_jobs.is_none() { c.env_remove("SUPERCI_HOST_OS"); }
         let log = std::fs::File::create(self.at("serve")).unwrap();
         c.stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap()
     }
@@ -595,12 +628,18 @@ fn a_job_has_its_image_made_on_its_computer_and_the_next_one_finds_it() {
     assert!(w.task().to_string().contains("job-token"), "GitHub's worker is given the job whole");
     // (Its worker ended the job itself: nothing more is told of it.)
     assert_eq!(site.told("completejob"), "");
+    // (GitHub is told the runner's version its control plane gave, else the one this program knows.)
+    let whole = |s: &Site| s.0.lock().unwrap().asked.iter().map(|(a, b)| format!("{a} {b}\n")).collect::<String>();
+    assert!(whole(&site).contains(superci_core::route::RUNNER_VERSION), "{}", whole(&site));
+    let (ok, newer) = said(w.job_with(&site, "newer", "api", false, &|job| job["own"]["runner"] = json!("9.9.9")));
+    assert!(ok && whole(&site).contains("9.9.9") && !whole(&site).contains(superci_core::route::RUNNER_VERSION), "{newer} {}", whole(&site));
     let (ok, second) = said(w.job(&site, "two", "api", false));
     assert!(ok && second.contains("api is there.") && w.state("two")["progress"]["line"] == 0, "{second} {}", w.state("two"));
 
     // A machine that went off before its job was done, and one whose worker never began: GitHub is told why.
     w.ends("");
     let (_, off) = said(w.job(&site, "three", "api", false));
+    assert!(!first.contains("said last") && !off.contains("said last"), "it said nothing: {off}");
     assert!(off.contains("The job's VM ended.") && site.told("completejob").contains("The job's machine went off before the job was done (ended)"), "{off} {}", site.told("completejob"));
     w.ends("why");
     let (_, why) = said(w.job(&site, "four", "api", false));
@@ -632,6 +671,15 @@ fn a_job_whose_image_cannot_be_made_ends_with_the_line_and_what_a_fork_makes_is_
     assert!(state["state"] == "stopped" && state["progress"]["line"] == 2 && state["log"].as_str().is_some_and(|l| l.ends_with("log.txt")), "{state}");
     let told = site.told("completejob");
     assert!(told.contains(".github/images/api/Dockerfile") && told.contains("it ended with 1") && broke.contains("it ended with 1"), "{told} {broke}");
+    // (What there was of it goes: nobody looks into a job's.)
+    let left: Vec<_> = std::fs::read_dir(w.folder.join("images/h1")).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "make")).flat_map(|e| std::fs::read_dir(e.path()).unwrap().flatten().map(|f| f.file_name().into_string().unwrap())).collect();
+    assert!(!left.is_empty() && !left.iter().any(|f| f.starts_with("own")), "{left:?}");
+    // One on a Mac's system: another machine's, and nothing this one lacks.
+    w.put(".github/images/mac/Dockerfile", "FROM superci/macos-27-base\nRUN one\n");
+    let sha = w.commit();
+    site.set(|t| t.sha = sha);
+    let (_, mac) = said(w.job(&site, "mac", "mac", false));
+    assert!(mac.contains("macos-27") && !mac.contains("This Mac"), "{mac}");
     // On a system this computer has not: the label is what can ask for it.
     w.put(".github/images/old/Dockerfile", "FROM superci/ubuntu-24.04\nRUN one\n");
     let sha = w.commit();
@@ -663,6 +711,8 @@ fn a_job_whose_image_cannot_be_made_ends_with_the_line_and_what_a_fork_makes_is_
     let kept = |at: &str| std::fs::read_dir(w.folder.join(at)).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "img")).count();
     let forks: Vec<_> = std::fs::read_dir(w.folder.join("images/h1/forks")).into_iter().flatten().flatten().map(|e| format!("images/h1/forks/{}", e.file_name().to_string_lossy())).collect();
     assert!(fork.contains("api is there.") && kept("images/h1") == 1 && forks.len() == 1 && kept(&forks[0]) == 1, "{fork} {forks:?}");
+    let log = std::fs::read_dir(w.folder.join(&forks[0])).unwrap().flatten().find(|e| e.path().extension().is_some_and(|x| x == "log")).map(|e| std::fs::read_to_string(e.path()).unwrap()).unwrap();
+    assert!(log.contains("2 of \"api\"") && !log.contains("1 of \"api\""), "the line the others made is not made again: {log}");
 }
 
 #[test]
@@ -672,9 +722,10 @@ fn a_macs_job_waits_for_the_xcode_its_image_is_made_with_or_says_which_is_missin
     let (_, lacks) = said(w.job(&site, "one", "ios", true));
     let told = site.told("completejob");
     assert!(w.state("one")["xcode"] == "27" && told.contains("This Mac has no Xcode 27. Get it: https://superci.dev/xcode/27") && lacks.contains("no Xcode 27"), "{told} {lacks}");
+    // One it would be made with elsewhere is not here: with the one this Mac has.
     w.xcode("27.3");
     w.ends("100");
-    let (ok, ran) = said(w.job(&site, "two", "ios", true));
+    let (ok, ran) = said(w.job_with(&site, "two", "ios", true, &|job| job["own"]["xcodes"] = json!({ "27": "27.9" })));
     assert!(ok && ran.contains("ios is there.") && ran.contains("The job's VM ended."), "{ran}");
     if !cfg!(target_os = "macos") { return }
     let given: Value = serde_json::from_slice(&std::fs::read(w.folder.join("jobs/two/given.json")).unwrap()).unwrap();
@@ -690,6 +741,12 @@ fn a_computer_tells_its_ci_how_far_its_jobs_images_are_and_which_it_has() {
     // (What a CI it left has here goes; SuperCI's own and what was made by hand stay.)
     let there = |name: &str| w.folder.join("images").join(name).join("notes");
     for name in ["gone", "superci", "here"] { std::fs::create_dir_all(there(name).parent().unwrap()).unwrap(); std::fs::write(there(name), "").unwrap() }
+    // (Two made by hand, small beside the room there is: both stay.)
+    let by_hand = ["one", "two"].map(|n| w.folder.join("images/here").join(format!("{n}.img")));
+    for p in &by_hand {
+        std::fs::write(p, "x").unwrap();
+        std::fs::write(p.with_extension("json"), json!({ "name": "ios", "repo": "acme/app", "commit": "c", "made_ms": 1, "seconds": 1, "base": w.folder.join("ubuntu.ext4"), "xcodes": [], "has": {}, "lines": [] }).to_string()).unwrap();
+    }
     let mut service = w.serve(&site, false);
     let hellos = || site.0.lock().unwrap().asked.iter().filter(|(a, _)| a == "/hosts/hello").map(|(_, v)| v.clone()).collect::<Vec<_>>();
     let log = || std::fs::read_to_string(w.at("serve")).unwrap_or_default();
@@ -705,12 +762,24 @@ fn a_computer_tells_its_ci_how_far_its_jobs_images_are_and_which_it_has() {
     w.ends("100");
     give("superci-1", "api");
     waits("its job did not end", || log().contains("Job superci-1 ended."));
+    // (Its image may have what is free, no more.)
+    let order: Value = serde_json::from_slice(&std::fs::read(w.at("order")).unwrap()).unwrap();
+    assert!(order["most_gb"].as_u64().is_some_and(|gb| (1..400).contains(&gb)), "{order}");
     let said = |of: &str| hellos().iter().flat_map(|h| h["said"].as_array().cloned().unwrap_or_default()).filter(|s| s["name"] == of).collect::<Vec<_>>();
     waits("its image is not said", || hellos().last().is_some_and(|h| h["images"].is_array()));
     // (Its last word comes with the ask after the job ended.)
     waits("its image is not said to be there", || said("superci-1").last().is_some_and(|s| s["over"] == true));
     let (one, last) = (said("superci-1"), said("superci-1").pop().unwrap());
     assert!(one.iter().any(|s| s["over"] == false && s["line"] == 1 && s["of"] == 2 && s["said"] == "RUN one") && last["over"] == true && last["log"].as_str().is_some_and(|l| l.contains("2 of \"api\"")), "{one:?} {}", log());
+    // (What it runs and makes takes of the memory it has for jobs, till it is over.)
+    let memory: Vec<u64> = hellos().iter().filter_map(|h| h["room"]["memory_mb"].as_u64()).collect();
+    assert!(memory.iter().any(|m| m + 1024 <= memory[0]), "{memory:?}");
+    let cpus: Vec<u64> = hellos().iter().filter_map(|h| h["room"]["cpus"].as_u64()).collect();
+    assert!(cpus.iter().any(|c| c + 1 == cpus[0]), "{cpus:?}");
+    // (No Mac: nothing of macOS, with however much room.)
+    assert!(hellos().iter().all(|h| !h["room"]["own_images"].to_string().contains("macos")), "{:?}", hellos().last());
+    // (There is room for images: none waits for some.)
+    assert!(hellos().last().unwrap()["room"]["images_wait"].is_null(), "{:?}", hellos().last());
     let kept = hellos().pop().unwrap()["images"][0].clone();
     assert!(kept["name"] == "api" && kept["repo"] == "acme/app", "{kept}");
     // One that breaks: at which line, and why.
@@ -732,13 +801,44 @@ fn a_computer_tells_its_ci_how_far_its_jobs_images_are_and_which_it_has() {
     let held = std::fs::File::open(w.folder.join("images/h1").join(format!("{}.json", kept["id"].as_str().unwrap()))).unwrap();
     held.lock_shared().unwrap();
     let asked = hellos().len();
+    std::fs::write(w.folder.join("images/superci/notes.img"), "").unwrap();
     site.set(|t| t.next = Some(json!({ "drop_images": ["", "../superci/notes", "0a1b", kept["id"]] })));
     waits("it asks no more", || hellos().len() > asked + 3);
     assert!(hellos().last().is_some_and(|h| h["images"][0]["id"] == kept["id"]) && there("superci").exists());
     drop(held);
     waits("it is there still", || hellos().last().is_some_and(|h| h["images"].is_null()));
+    assert!(w.folder.join("images/superci/notes.img").exists(), "no name leads out of the CI's own folder");
+    assert!(by_hand.iter().all(|p| p.exists()));
     let _ = service.kill();
     let _ = service.wait();
+}
+
+/// A computer with little room left keeps the image used last, and none before it.
+#[test]
+fn a_computer_short_of_room_keeps_the_image_used_last() {
+    let w = World::new("short", &api());
+    w.put(".github/images/web/Dockerfile", API);
+    w.put(".github/images/web/tool.sh", "echo web\n  set in");
+    // (All that its lines say is shown, set in or not.)
+    for (name, says) in [("api", "tool.sh: 200 echo tool\n"), ("web", "tool.sh: 200 echo web\n  set in\n")] { let (ok, made) = w.says(&["build", name]); assert!(ok && made.contains(says), "{made}"); }
+    let site = Site::new(&w);
+    // (Made by hand, they are in no CI's own folder.)
+    let left = || {
+        let kept = std::fs::read_dir(w.folder.join("images/here")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json") && p.with_extension("img").exists());
+        let mut names: Vec<String> = kept.map(|p| serde_json::from_slice::<Value>(&std::fs::read(p).unwrap()).unwrap()["name"].as_str().unwrap().into()).collect();
+        names.sort();
+        names
+    };
+    let hellos = || site.0.lock().unwrap().asked.iter().filter(|(a, _)| a == "/hosts/hello").count();
+    for (free, stays) in [("400", vec!["api", "web"]), ("20", vec!["web"])] {
+        std::fs::write(w.at("free"), free).unwrap();
+        let before = hellos();
+        let mut service = w.serve(&site, false);
+        waits("it does not ask", || hellos() > before + 2);
+        let _ = service.kill();
+        let _ = service.wait();
+        assert_eq!(left(), stays, "{free}");
+    }
 }
 
 /// A Mac's service: which images it can make, on which macOS, with the Xcodes it has; a macOS job's is made there; and
@@ -759,6 +859,14 @@ fn a_mac_tells_its_ci_what_its_images_can_be_made_on_and_makes_a_macos_jobs() {
     waits("its macOS is not said", || hellos().last().is_some_and(|h| h["room"]["own_images"].as_array().is_some_and(|o| o.iter().any(|n| n == "macos-26")) && h["room"]["macos_jobs"] == 1));
     let room = hellos().pop().unwrap()["room"].clone();
     assert!(room["xcodes"] == json!(["27.3"]) && room["own_images"].as_array().unwrap().contains(&json!("macos-27")) && room["on_machine"] == true, "{room}");
+    // With too little room for a macOS image: it waits, saying how much is missing, and a small one of Linux does not.
+    let no_macos = || hellos().last().is_some_and(|h| h["room"]["notes"].as_array().is_some_and(|n| n.iter().any(|n| n.as_str().unwrap().starts_with("No macOS jobs: the disk of one can grow to 100 GB"))));
+    assert!(!no_macos());
+    std::fs::write(w.at("free"), "105").unwrap();
+    waits("it does not say why it takes no macOS job", no_macos);
+    waits("its macOS images do not wait for room", || hellos().last().is_some_and(|h| h["room"]["images_wait"]["macos-27"].as_u64().is_some_and(|gb| gb > 0) && h["room"]["images_wait"].as_object().unwrap().keys().all(|k| k.starts_with("macos"))));
+    std::fs::write(w.at("free"), "400").unwrap();
+    waits("they wait on", || hellos().last().is_some_and(|h| h["room"]["images_wait"]["macos-27"].is_null()));
     // An image being made that no job waits for any more has its share of the Mac.
     let made = w.folder.join("images/h1/zz.make");
     std::fs::create_dir_all(&made).unwrap();
@@ -836,13 +944,30 @@ fn a_gitlab_job_runs_on_its_computers_disk_with_gitlabs_own_runner() {
     let fetched = || site.0.lock().unwrap().asked.iter().filter(|(a, _)| a.contains("/binaries/gitlab-runner-")).count();
     let (ok, own) = of_gitlab("two", "api");
     assert!(ok && own.contains("api is there.") && runner() == "200 GitLab's runner" && fetched() == 1, "{own} {} {}", runner(), fetched());
-    // Its image's making is in the job's log at GitLab.
+    // Its image's making is in the job's log at GitLab, each line with its time.
     let log = site.0.lock().unwrap().log.clone();
-    assert!(log.contains("api 1/2  COPY tool.sh /opt/tool.sh") && log.contains("api is there."), "{log}");
+    assert!(log.lines().any(|l| l.starts_with("20") && l.contains("Z 00O ") && l.contains("api 1/2")), "{log}");
+    assert_eq!(log.matches("api 1/2  COPY tool.sh /opt/tool.sh").count(), 1, "each once: {log}");
+    assert!(log.contains("api 1/2  COPY tool.sh /opt/tool.sh") && log.contains("api is there.") && !log.contains("made first"), "{log}");
     let (ok, again) = of_gitlab("three", "api");
     assert!(ok && runner() == "200 GitLab's runner" && fetched() == 0, "{again} {} {}", runner(), fetched());
+    // One made on another of the repository's that is made first: what each says is there.
+    w.put(".gitlab/images/api/Dockerfile", &format!("{API}RUN more\n"));
+    w.put(".gitlab/images/top/Dockerfile", "FROM api\nRUN on it\n");
+    let sha = w.commit();
+    site.set(|t| { t.sha = sha; t.log.clear() });
+    let (ok, top) = of_gitlab("four", "top");
+    let log = site.0.lock().unwrap().log.clone();
+    assert!(ok && log.contains("3 of \"api\"") && log.contains("1 of \"top\""), "{top} {log}");
+    for line in ["api 3/3  RUN more", "top 1/1  RUN on it"] { assert_eq!(log.matches(line).count(), 1, "{line}: {log}") }
     let left = |f: String| tools.join(f).exists();
     assert_eq!((left(format!("{its}17.0.0")), left(format!("{its}9.part")), left("notes".into())), (false, true, true));
+    // A Mac without the Xcode an image is of: its own lack, not the job's, so GitLab may try elsewhere.
+    w.put(".gitlab/images/ios/Dockerfile", "FROM superci/xcode-26.1\nRUN one\n");
+    let sha = w.commit();
+    site.set(|t| t.sha = sha);
+    let (_, lacks) = of_gitlab_on("six", "ios", true);
+    assert!(lacks.contains("no Xcode 26.1") && site.told("jobs/5").contains("runner_system_failure"), "{lacks} {}", site.told("jobs/5"));
     // A tag with no image: the computer's own, a Mac's too.
     for (name, macos, has) in [("four", false, w.folder.join("ubuntu.ext4")), ("five", true, w.mac())] {
         let (ok, plain) = of_gitlab_on(name, "", macos);
@@ -906,6 +1031,12 @@ fn an_xcode_is_put_in_applications_and_the_jobs_that_waited_for_it_run_again() {
     std::fs::write(w.top.join("in/Xcode-newer.app/Contents/Info.plist"), list("LSMinimumSystemVersion", "26.4")).unwrap();
     let (ok, newer) = xcodes(&["add", &path("in/Xcode-newer.app")]);
     assert!(!ok && newer.contains("Xcode 28.1 needs macOS 26.4 or newer, and this Mac has 26.2. Update it first"), "{newer}");
+    // (One that needs just this one is taken.)
+    w.app(&w.top.join("in/Xcode-same.app"), "26.9");
+    std::fs::write(w.top.join("in/Xcode-same.app/Contents/Info.plist"), list("LSMinimumSystemVersion", "26.2")).unwrap();
+    let (ok, same) = xcodes(&["add", &path("in/Xcode-same.app")]);
+    assert!(ok, "{same}");
+    std::fs::remove_dir_all(apps.join("Xcode_26.9.app")).unwrap();
     // Files of the right name that are none.
     std::fs::create_dir_all(w.top.join("folder.xip")).unwrap();
     std::fs::write(w.top.join("in/file.app"), "").unwrap();
@@ -1023,6 +1154,11 @@ fn an_image_is_made_by_hand_on_a_computer_whose_service_never_ran() {
     std::fs::remove_file(w.folder.join("status.json")).unwrap();
     let build = |disk: &Path| said(w.images(&["build", "api", "--kit=/nowhere"]).env("SUPERCI_HOST_DISK", disk).spawn().unwrap());
     let (ok, made) = build(&w.folder.join("ubuntu.ext4"));
+    // (With half of this computer: nothing said how much of it.)
+    let order: Value = serde_json::from_slice(&std::fs::read(w.at("order")).unwrap()).unwrap();
+    let mb = if cfg!(target_os = "macos") { String::from_utf8(Command::new("sysctl").args(["-n", "hw.memsize"]).output().unwrap().stdout).unwrap().trim().parse::<u64>().unwrap() >> 20 } else { std::fs::read_to_string("/proc/meminfo").unwrap().split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() >> 10 };
+    assert!((1..=8).contains(&order["cpu"].as_u64().unwrap()) && order["memory_mb"].as_u64().unwrap() == (mb / 2).clamp(2048, 16 << 10), "{order} of {mb}");
+    assert_eq!(order["cpu"].as_u64().unwrap() as usize, (std::thread::available_parallelism().unwrap().get() / 2).clamp(1, 8));
     assert!(ok && made.contains("What images are made on is not on this computer yet: made first, once.") && made.contains("api is there"), "{made}");
     let (ok, none) = build(Path::new(""));
     assert!(!ok && none.contains("It could not be made."), "{none}");
@@ -1033,6 +1169,32 @@ fn an_image_is_made_by_hand_on_a_computer_whose_service_never_ran() {
     w.put(".github/images/ios/Dockerfile", "FROM superci/macos-27-base\nRUN one\n");
     let (ok, no) = w.says(&["build", "ios"]);
     assert!(!ok && no.contains("macOS images are made on a Mac. `superci runs create` runs the workflow"), "{no}");
+}
+
+/// A Mac that takes no macOS jobs makes no macOS images, though it could.
+#[test]
+fn a_mac_that_takes_no_macos_jobs_says_it_makes_no_macos_images() {
+    let w = World::new("none", &[]);
+    let site = Site::new(&w);
+    let mut service = w.serve_as(&site, Some(0));
+    let room = || site.0.lock().unwrap().asked.iter().rev().find(|(a, _)| a == "/hosts/hello").map(|(_, v)| v["room"].clone()).unwrap_or_default();
+    waits("no room said", || room()["own_images"].is_array());
+    let _ = (service.kill(), service.wait());
+    assert!(room()["own_images"].as_array().unwrap().iter().all(|i| i.as_str().unwrap().starts_with("ubuntu")), "{}", room());
+    // Nor one whose own macOS could not be made. And what was kept for a CI it is in no more goes: what a making of its
+    // left as its number, long over, is another program's by now, and that goes on.
+    let gone = w.folder.join("images/h9/0a.make");
+    std::fs::create_dir_all(&gone).unwrap();
+    let mut another = std::os::unix::process::CommandExt::process_group(Command::new("sleep").arg("60"), 0).spawn().unwrap();
+    std::fs::write(gone.join("pid"), another.id().to_string()).unwrap();
+    std::fs::write(w.at("free"), "50").unwrap();
+    site.set(|t| t.asked.clear());
+    let mut service = w.serve_as(&site, Some(1));
+    waits("its macOS is not said to have failed", || room()["notes"].to_string().contains("macOS"));
+    let there = (gone.exists(), another.try_wait().unwrap().is_none());
+    let _ = (service.kill(), service.wait(), another.kill(), another.wait());
+    assert_eq!(there, (false, true));
+    assert!(room()["own_images"].as_array().unwrap().iter().all(|i| i.as_str().unwrap().starts_with("ubuntu")), "{}", room());
 }
 
 /// What a making cannot do by itself, each said: the program that makes one, asked without its order.
@@ -1070,11 +1232,16 @@ fn an_image_is_made_on_another_of_ones_own_and_what_is_worth_it_is_kept() {
     let (ok, _) = build("much", &[]);
     let log = w.list().iter().find(|i| i["name"] == "much").map(|i| w.folder.join(format!("images/here/{}.log", i["id"].as_str().unwrap()))).unwrap();
     let long = log.metadata().unwrap().len();
-    assert!(ok && (19 << 20..21 << 20).contains(&long), "{long}");
+    assert!(ok && (19 << 20..=20 << 20).contains(&long), "{long}");
     let at = w.at("never");
     much(&format!("waits {}", at.display()));
     let (ok, over) = build("much", &[("SUPERCI_HOST_LONGEST_MS", "3000")]);
     assert!(!ok && at.exists() && over.contains("line 2: it was not done after two hours"), "{over}");
+    // One it is made on that is not there yet is made as part of it, and not kept by itself.
+    for (name, on) in [("low", "superci/ubuntu-26.04"), ("high", "low")] { w.put(&format!(".github/images/{name}/Dockerfile"), &format!("FROM {on}\nRUN {name} line\n")) }
+    let (ok, high) = build("high", &[]);
+    let names: Vec<_> = w.list().iter().map(|i| i["name"].as_str().unwrap().to_string()).collect();
+    assert!(ok && high.contains("low 1/1") && names.contains(&"high".into()) && !names.contains(&"low".into()), "{high} {names:?}");
     // On a disk whose Ubuntu starts as it does by itself, so does each of its machines.
     let disk = w.folder.join("ubuntu.systemd.ext4");
     std::fs::write(&disk, "").unwrap();
@@ -1082,6 +1249,8 @@ fn an_image_is_made_on_another_of_ones_own_and_what_is_worth_it_is_kept() {
     std::fs::remove_file(w.at("boots")).unwrap();
     let (ok, looked) = w.says(&["shell", "api"]);
     assert!(ok && std::fs::read_to_string(w.at("boots")).unwrap() == "\"systemd\"\n\"systemd\"\n", "{looked}");
+    // (An image is looked into on its own processor.)
+    assert_eq!(std::fs::read_to_string(w.at("rosetta")).unwrap(), "false");
 }
 
 /// A job this computer cannot do: what it lacks is said at GitHub, and nothing is made.
@@ -1134,9 +1303,12 @@ fn a_jobs_image_is_for_its_processor_and_its_machine_starts_as_its_disk_does() {
     let site = Site::new(&w);
     w.ends("100");
     let kept = || std::fs::read_dir(w.folder.join("images/h1")).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "img")).count();
-    assert!(said(w.job(&site, "one", "api", false)).1.contains("api is there."));
+    let rosetta = || std::fs::read_to_string(w.at("rosetta")).unwrap();
+    assert!(said(w.job(&site, "one", "api", false)).1.contains("api is there.") && rosetta() == "false");
     let (_, x64) = said(w.job_with(&site, "two", "api", false, &|job| job["x64"] = json!(true)));
     assert!(x64.contains("api is there.") && kept() == if cfg!(target_arch = "x86_64") { 1 } else { 2 }, "{x64}");
+    // (On another processor than its own, by Rosetta.)
+    assert_eq!(rosetta(), (!cfg!(target_arch = "x86_64")).to_string());
     let disk = w.folder.join("ubuntu.systemd.ext4");
     std::fs::write(&disk, "").unwrap();
     std::fs::remove_file(w.at("boots")).unwrap();
@@ -1148,7 +1320,7 @@ fn a_jobs_image_is_for_its_processor_and_its_machine_starts_as_its_disk_does() {
 /// A Mac's job whose image is on an older macOS: that is made first, its steps said, and then the image on it.
 #[test]
 fn a_macs_job_waits_for_the_older_macos_its_image_is_on() {
-    let w = World::new("job-older", &[(".github/images/old/Dockerfile", "FROM superci/macos-26-base\nRUN one\n")]);
+    let w = World::new("job-older", &[(".gitlab/images/old/Dockerfile", "FROM superci/macos-26-base\nRUN one\n")]);
     let site = Site::new(&w);
     let base = w.folder.join("macos/macos-26/25G83-2");
     let made = base.with_extension("make");
@@ -1156,8 +1328,9 @@ fn a_macs_job_waits_for_the_older_macos_its_image_is_on() {
     let held = std::fs::File::create(made.join("lock")).unwrap();
     held.lock().unwrap();
     w.ends("0");
-    let child = w.job(&site, "one", "old", true);
-    for (log, step) in [("Installing macOS: 10%.\n", "Installing macOS: 10%."), ("Installing macOS: 10%.\nSetting macOS up.\n  screen: Country\n", "Setting macOS up.")] {
+    let ticket = site.gitlab();
+    let child = w.job_with(&site, "one", "old", true, &|job| job["own"]["jit"] = json!(ticket));
+    for (log, step) in [("Installing macOS: 10%.\n", "Installing macOS: 10%."), ("Installing macOS: 10%.\nSetting macOS up.\n  screen: Country\n", "Setting macOS up."), ("Setting macOS up.\nPutting GitHub's tools in.\n", "Putting GitHub's tools in.")] {
         std::fs::write(made.join("make.log"), log).unwrap();
         waits(step, || w.state("one")["progress"]["said"] == step);
         assert_eq!((w.state("one")["state"].as_str(), w.state("one")["progress"]["image"].as_str()), (Some("making"), Some("macos-26")));
@@ -1170,6 +1343,9 @@ fn a_macs_job_waits_for_the_older_macos_its_image_is_on() {
     drop(held);
     let (ok, ran) = said(child);
     assert!(ok && ran.contains("old is there."), "{ran}");
+    // (In its log at GitLab, said once, however many steps there were.)
+    let log = site.0.lock().unwrap().log.clone();
+    assert_eq!(log.matches("macos-26 is being made first").count(), 1, "{log}");
     // One nobody knows how to make.
     std::fs::write(w.folder.join("status.json"), json!({ "makes": { "macos": { "bases": { "macos-26": w.folder.join("macos/macos-26/odd"), "macos-27": w.mac() }, "cpu": 2, "memory_mb": 4096, "places": 1 } } }).to_string()).unwrap();
     let (ok, odd) = w.says(&["build", "old"]);

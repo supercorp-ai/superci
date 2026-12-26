@@ -284,14 +284,18 @@ fn copy_part(from: &std::fs::File, to: &std::fs::File, at: u64, len: u64) -> std
     std::io::copy(&mut std::io::BufReader::with_capacity(1 << 20, from.take(len)), &mut to).step().map(|_| ())
 }
 
+/// The version an update started this program as: one that is another in fact is not put in place over and over.
+pub const STARTED_AS: &str = "SUPERCI_HOST_STARTED_AS";
+
 /// This program started again in this process's place, with the same arguments (an update): on Linux and a Mac in
 /// this very process (exec); on Windows a new process, apart, this one then ending (the new one waits for this one's
-/// hold on its folder: see `serve`). Returns only when it could not be.
-pub fn again(exe: &Path) -> std::io::Error {
+/// hold on its folder: see `serve`). It is told the version it was started as (`STARTED_AS`). Returns only when it
+/// could not be.
+pub fn again(exe: &Path, version: &str) -> std::io::Error {
     #[cfg(unix)]
-    { use std::os::unix::process::CommandExt; Command::new(exe).args(std::env::args_os().skip(1)).exec() }
+    { use std::os::unix::process::CommandExt; Command::new(exe).args(std::env::args_os().skip(1)).env(STARTED_AS, version).exec() }
     #[cfg(windows)]
-    match spawn_apart(Command::new(exe).args(std::env::args_os().skip(1))) {
+    match spawn_apart(Command::new(exe).args(std::env::args_os().skip(1)).env(STARTED_AS, version)) {
         Ok(_) => std::process::exit(0),
         Err(e) => e,
     }

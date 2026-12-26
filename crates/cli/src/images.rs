@@ -181,7 +181,7 @@ mod tests {
         assert!(said[1].ends_with("being made on Mac studio, line 2 of 3") && said[2].contains("SuperCI's"), "{said:?}");
         let one = whole(&all[0], 1_060_000);
         assert!(one[0] == "api  (acme/app)" && one[1].starts_with("  AWS us-east-1: 2 versions, 250 MB, made ") && one[2].contains("in 1m 15s, of 0123456"), "{one:?}");
-        let by_hand = json!({ "name": "api", "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "commit": superci_core::job_image::NOT_COMMITTED }] });
+        let by_hand = json!({ "name": "api", "at": [{ "place": "computers", "whereabouts": "Mac studio", "host": "h1", "versions": 1, "bytes": 0, "commit": superci_core::job_image::NOT_COMMITTED }] });
         assert_eq!(whole(&by_hand, 1)[1], "  Mac studio: of files not committed");
         assert_eq!(one[4..], ["  Installed by its file: jq 1.8.1-2 (apt), eslint 10.2.0 (npm)", "  Not the same everywhere: eslint is 10.1.0 on Modal, 10.2.0 on Mac studio and AWS us-east-1",
             "  Name a version in the file, or have it made again everywhere: `superci images update api`"]);

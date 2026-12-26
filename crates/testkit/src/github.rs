@@ -349,6 +349,9 @@ impl GitHub {
             [("status", json!("completed")), ("conclusion", json!(conclusion)), ("completed_at", json!(iso(now_ms))),
                 ("steps", json!([{ "name": "Set up job", "status": "completed", "conclusion": "success", "number": 1, "started_at": j["started_at"], "completed_at": iso(now_ms) },
                     { "name": "Run make test", "status": "completed", "conclusion": conclusion, "number": 2, "started_at": j["started_at"], "completed_at": iso(now_ms) }]))].into_iter().for_each(|(k, v)| j[k] = v);
+            // (One no runner took, cancelled while it was queued: GitHub says its runner's name empty and its number 0,
+            // where they were null, and no steps.)
+            if j["runner_name"].is_null() { [("runner_id", json!(0)), ("runner_name", json!("")), ("runner_group_id", json!(0)), ("runner_group_name", json!("")), ("steps", json!([]))].into_iter().for_each(|(k, v)| j[k] = v) }
             h.logs.insert(id, log.to_string());
         }
         self.event("completed", id)
