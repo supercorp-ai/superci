@@ -140,6 +140,9 @@ field · /routing · action=take_out · seen_plane
 field · /routing · action=vendor_add · cloud
 field · /routing · action=vendor_add · seen
 field · /routing · action=vendor_add · seen_plane
+field · /runners/key · action= · address
+field · /runners/key · action= · provider
+field · /runners/key · action= · token
 field · /runners/remove · action= · cloud
 field · /runners/remove · action= · only
 field · /runners/remove · action= · plane
@@ -190,6 +193,7 @@ form · POST /routing · action=pool
 form · POST /routing · action=put_back
 form · POST /routing · action=take_out
 form · POST /routing · action=vendor_add
+form · POST /runners/key · action=
 form · POST /runners/remove · action=
 form · POST /secrets/add · action=
 form · POST /signout · action=
@@ -200,6 +204,7 @@ link · /
 link · /job/raw
 page · changes
 page · gitlab
+page · images
 page · job
 page · jobs
 page · overview
