@@ -2,6 +2,16 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.30.0
+
+Jobs wait for a provider that is down for a moment
+
+- **A job waits for a provider that is down for a moment.** Its three tries were used up within seconds on a busy control plane, and it failed. While what starts its machine does not answer, it now waits, asked again every 20 seconds and then every minute, up to a quarter of an hour (an hour when it is GitHub itself).
+- **Jobs a route job sent to a runner service are in Runs and Overview**, with how they ended, how long they took and what they cost past the service's free amount, like any other job. SuperCI needs GitHub's job events for it, which its App gets already.
+- **A provider taken out of the order can be put back.** One still connected but in the order no more was not shown on Routing at all. A provider connected again goes back into the order.
+- A queue that could run nothing already no longer keeps other settings from being saved.
+- Providers lists a runner service that is the only one, and pages open sooner: what each cloud role still lacks is asked only on Control plane, where it is shown.
+
 ## 0.29.0 — 2026-12-26
 
 Images of your own, for jobs on Macs, Linux and Windows
@@ -32,11 +42,6 @@ Images of your own, for jobs on Macs, Linux and Windows
 - **A run from a computer with many jobs starts them sooner on a control plane in AWS or Modal**: four at once, not one after another.
 - **A limit on jobs at once holds for jobs that arrive in the same moment.** Each counted what was running before the others were written down, so a few more than the limit could start. They are now placed one at a time wherever such a limit applies.
 - **A control plane in Modal answers with more than 50 jobs running from a computer.** Each of their runners keeps a request open there, and past 50 nothing else got in: a job was marked as ended up to five minutes late, its machine paid for until then.
-- **A job waits for a provider that is down for a moment.** Its three tries were used up within seconds on a busy control plane, and it failed. While what starts its machine does not answer, it now waits, asked again every 20 seconds and then every minute, up to a quarter of an hour (an hour when it is GitHub itself).
-- **Jobs a route job sent to a runner service are in Runs and Overview**, with how they ended, how long they took and what they cost past the service's free amount, like any other job. SuperCI needs GitHub's job events for it, which its App gets already.
-- **A provider taken out of the order can be put back.** One still connected but in the order no more was not shown on Routing at all. A provider connected again goes back into the order.
-- A queue that could run nothing already no longer keeps other settings from being saved.
-- Providers lists a runner service that is the only one, and pages open sooner: what each cloud role still lacks is asked only on Control plane, where it is shown.
 - **A job that waits for room starts sooner.** It is looked at two seconds after another job left, where that took up to 20 seconds, and up to a minute on a control plane in Modal.
 - **GitHub's events a control plane's host did not let in are recovered.** On 24 December a control plane in Modal got none for 25 seconds: Modal answered GitHub itself, with 408. Such events were never asked for again, so jobs waited up to two minutes for a machine, and ended ones stayed listed as starting. The control plane now asks GitHub for them within a minute, as it did for events answered with an error of 500 or more. The same goes for 429, AWS's answer when an account runs as many functions as it may.
 - **A job whose end GitHub's events never told of is ended within ten minutes or so.** It was listed as running, and could keep its machine, until its longest time had passed (six hours). GitHub is now asked about jobs that have run five minutes or more, and about jobs whose machine is over with no word of their own end: one of those, run by another job's machine, stayed listed as starting.
