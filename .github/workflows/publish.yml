@@ -17,7 +17,7 @@ on:
 
 permissions:
   contents: read
-  # (Whether the Test workflow passed for this commit already: its tests are not run twice.)
+  # (Whether every test passed on this code already: they are not run twice.)
   actions: read
 
 concurrency:
@@ -75,7 +75,8 @@ jobs:
   programs:
     needs: trust
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # (Twenty minutes of building, then up to an hour's wait for Coverage or the tests here, which take more than 40.)
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Require the requested version to be the one this commit carries
@@ -110,16 +111,27 @@ jobs:
         run: ./scripts/worker-tools.sh
       - name: What the program carries
         run: SUPERCI_PROGRAMS_ONLY=1 ./build.sh
-      # (Only a run that ran every test counts: the Test workflow's on a push to main, or Coverage's of every test. Test
-      # on a pull request leaves the tests to Coverage, and passing there says nothing of them.)
+      # (Only a run that ran every test counts: Coverage's of this very code, by the mark it leaves; Coverage's of the push
+      # of this commit, which may have passed as text alone; or the Test workflow's on a push to main. One of named tests
+      # or of one suite, or Test on a pull request, says nothing of the rest. Coverage still running on the push is waited
+      # for, an hour at most: sooner than every test again here.)
       - name: Whether this commit's tests passed already
         id: tested
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test_push=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=test.yml --commit "$GITHUB_SHA" --event push --status success --json databaseId --jq length 2>/dev/null || echo 0)
-          coverage=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=coverage.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length 2>/dev/null || echo 0)
-          echo "passed=$([ "${test_push:-0}" -gt 0 ] || [ "${coverage:-0}" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          tree=$(git rev-parse 'HEAD^{tree}')
+          # This commit's runs of a workflow, by its push, that are as said: how many.
+          runs() { gh run list --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --event push --workflow="$1" --json status,conclusion --jq "[.[] | select($2)] | length" 2>/dev/null || echo 0; }
+          passed=false
+          for _ in $(seq 1 120); do
+            if [ -n "$(.github/tested.sh "$tree" || true)" ] || [ "$(runs coverage.yml '.conclusion == "success"')" -gt 0 ] || [ "$(runs test.yml '.conclusion == "success"')" -gt 0 ]; then passed=true; break; fi
+            [ "$(runs coverage.yml '.status != "completed"')" -gt 0 ] || break
+            echo "Coverage is still running on this commit: waited for."
+            sleep 30
+          done
+          echo "Passed already: $passed"
+          echo "passed=$passed" >> "$GITHUB_OUTPUT"
       - name: The tests
         if: steps.tested.outputs.passed != 'true'
         run: cargo test --workspace

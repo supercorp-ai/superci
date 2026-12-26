@@ -117,7 +117,6 @@ jobs:
           TREE: ${{ steps.tree.outputs.tree }}
         run: |
           git fetch -q --depth=1 origin "$BASE"
-          if [ "$(git rev-parse 'HEAD:.github')" != "$(git rev-parse "$BASE:.github")" ]; then echo "Its workflows are not its base's: tested in full."; exit 0; fi
           # Text alone (Markdown files at the top: the changelog, the security notes, the readme) changes nothing a
           # test measures: it passes at once.
           changed=$(git diff --name-only "$BASE" HEAD)
@@ -126,19 +125,13 @@ jobs:
             echo "by=text" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # (A run of this workflow that passed and kept the mark of this tree: see the last step of "100% coverage".)
-          # Slim has curl and jq. Keep this check independent of the GitHub CLI.
-          actions_api() {
-            curl -fsS --retry 2 -H "Authorization: Bearer $GH_TOKEN" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/$1"
-          }
-          runs=$(actions_api "artifacts?name=tested-$TREE&per_page=20" | jq -r '.artifacts[] | select(.expired | not) | .workflow_run.id')
-          for run in $runs; do
-            if actions_api "runs/$run" | jq -e --arg id "$run" '(.id | tostring) == $id and .conclusion == "success" and .path == ".github/workflows/coverage.yml"' >/dev/null; then
-              echo "Tested already, every test measured: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
-              echo "by=$run" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          done
+          # (A run of this workflow that passed and kept the mark of this tree, its workflows part of it.)
+          run=$(.github/tested.sh "$TREE")
+          if [ -n "$run" ]; then
+            echo "Tested already, every test measured: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "by=$run" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           echo "Not tested before: tested in full."
 
   # The programs built (or kept from before); for the browser suite or every end-to-end suite, the tests listed and
