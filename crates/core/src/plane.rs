@@ -5958,11 +5958,11 @@ impl<'a> ControlPlane<'a> {
             // machine that would not come (GitHub takes an App's calls only so often an hour: many jobs that wait, each
             // registered and taken out again at every try, left none for the others).
             let own: Vec<_> = places.iter().filter_map(|(place, r, _)| match r { Runner::Hosts(hosts) => Some((place, hosts)), _ => None }).collect();
-            if own.len() == places.len() {
+            if let (true, Some(((place, hosts), before))) = (own.len() == places.len(), own.split_last()) {
                 let peak = crate::history::memory_peak(self.store, &job.repo, &job.workflow, &job.name).await?;
-                let mut room = false;
-                for (_, hosts) in &own { room |= crate::hosts::room_for(self.store, hosts, &spec, now, public, peak).await? }
-                if let (false, Some((place, hosts))) = (room, own.last()) {
+                let mut room = crate::hosts::room_for(self.store, hosts, &spec, now, public, peak).await?;
+                for (_, hosts) in before { room |= crate::hosts::room_for(self.store, hosts, &spec, now, public, peak).await? }
+                if !room {
                     if job.no_xcode.is_none() { job.computer_note = Some(crate::hosts::no_room(place, hosts, &spec, now, public)) }
                     (job.cloud, job.on_demand) = (place.to_string(), false);
                     return Err(format!("{ROOM_TAKEN}{place}"))

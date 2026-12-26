@@ -3146,6 +3146,21 @@ fn a_job_goes_past_the_macs_that_lack_its_xcode_and_that_is_counted_for_them() {
     block_on(plane.handle(labelled("queued", 6, "acme/app", None, "superci/image=xcode-26.3")));
     let j = job(&store, 6);
     assert!(j["error"] == "waiting: shelf has no computer with room for it now" && j["no_xcode"] == "26.3" && j["computer_note"].as_str().is_some_and(|n| n.starts_with("Not the first choice: office Mac has no Xcode 26.3")), "{j}");
+    // One that any of them could take waits while all are full, and goes to the one that has room again, wherever in
+    // the order it is.
+    let room = |id: &str, jobs: u32| {
+        let mut host: superci_core::hosts::Host = serde_json::from_str(&store.0.borrow()[&format!("host:{id}")]).unwrap();
+        host.room.macos_jobs = Some(jobs);
+        store.0.borrow_mut().insert(format!("host:{id}"), serde_json::to_string(&host).unwrap());
+    };
+    for (id, free) in [(11, None), (12, Some("h1")), (13, Some("h2")), (14, Some("h3"))] {
+        for h in ["h1", "h2", "h3"] { room(h, 2 * u32::from(free == Some(h))) }
+        store.0.borrow_mut().retain(|k, _| !k.starts_with("hwork:"));
+        block_on(plane.handle(labelled("queued", id, "acme/app", None, "superci/os=macos/image=none")));
+        let j = job(&store, id);
+        let at = store.0.borrow().keys().find(|k| k.starts_with("hwork:")).map(|k| k.split(':').nth(1).unwrap().to_string());
+        assert_eq!((at.as_deref(), j["state"] == "waiting"), (free, free.is_none()), "{j}");
+    }
 }
 
 /// While AWS gives the control plane no sign-in, what a job's machine asks of its image, and people of the images, is
