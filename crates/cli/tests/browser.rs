@@ -3841,6 +3841,10 @@ fn what_runners_and_workflows_refuse_is_said_in_the_browser_and_changes_nothing(
     let (status, _, said) = common::post(&link, "/machine", &[("os", "windows"), ("arch", "arm64")]);
     assert!(status == 400 && common::words(&said).contains("Windows machines are x64"), "{status} {}", common::words(&said));
     assert_eq!(setting("MACHINE"), None);
+    let (status, _, _) = common::post(&link, "/machine", &[("os", "windows"), ("arch", "x64")]);
+    assert!(status < 400, "{status}");
+    b.goto(&format!("{link}&p=settings"));
+    b.wait("[...document.querySelectorAll('.default-machine .dm-spec')].some((e) => e.textContent.includes('Windows'))");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
