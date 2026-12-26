@@ -194,7 +194,7 @@ mod tests {
         assert_eq!((answer, ask.over), (Answer::Here { have: 1 }, true));
         assert_eq!(starts_from(&store, "modal", &["new"], NOW).as_deref(), Some("disk-a"));
         // (A job of no branch leaves none to start from.)
-        makes(&store, "four", "modal", "", &asks(&['a'], Some(1), None), "disk-a");
+        assert!(run(super::ask(&store, "four", &machine(false), "modal", "", &asks(&['a'], Some(1), None), NOW)).unwrap().is_some_and(|(ask, _)| ask.over));
         assert!(!store.1.borrow().contains_key(&last_at("modal", "acme/app", "api", "")));
         assert_eq!(run(list(&store)).unwrap().iter().map(|(place, s)| (place.as_str(), s.id.as_str(), s.bytes)).collect::<Vec<_>>(), [("modal", "disk-a", 7), ("modal", "disk-b", 7)]);
     }
