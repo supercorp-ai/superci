@@ -1248,7 +1248,7 @@ fn a_step_makes_the_image_on_the_runner_its_job_has() {
         }
         // (Git is asked for a sign-in of that site and repository, once it cannot be read as anyone.)
         let asked = w.1.join("asked");
-        std::fs::write(w.1.join("gitconfig"), format!("[credential]\n\tuseHttpPath = true\n\thelper = \"!f() {{ cat > {}; }}; f\"\n", asked.display())).unwrap();
+        std::fs::write(w.1.join("gitconfig"), format!("[credential]\n\tuseHttpPath = true\n\thelper = \"!f() {{ cat >> {}; }}; f\"\n", asked.display())).unwrap();
         assert!(read("acme/private/linux@v2").is_err());
         let asked = std::fs::read_to_string(asked).unwrap();
         assert!(asked.contains(&format!("host={}\n", at.trim_start_matches("http://"))) && asked.contains("path=acme/private.git\n"), "{asked}");

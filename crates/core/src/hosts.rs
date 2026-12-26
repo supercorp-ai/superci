@@ -1086,6 +1086,9 @@ mod tests {
         store.0.borrow_mut().insert("xcode:26.3".into(), serde_json::to_string(&wanted).unwrap());
         let asked = |s: &crate::spec::Spec| futures::executor::block_on(super::asked(&store, s)).unwrap();
         assert_eq!((asked(&spec("superci/os=macos/image=ios", true)), asked(&spec("superci/image=xcode-26.3", false))), (vec!["26.3".to_string()], vec![]));
+        // What a computer would be offered now: nothing while it is off, or without the Xcode.
+        let at = |now: u64, needs: &[&str]| super::offered(&hosts[0], &spec("superci/os=macos/image=ios", true), now, None, &needs.iter().map(|x| x.to_string()).collect::<Vec<_>>(), None).is_some();
+        assert_eq!((at(5, &[]), at(5 + super::ON_MS, &[]), at(5, &["11.1"])), (true, false, false));
         // A folder's image: which Xcode it needs is not known here. One that images here have, and only one Mac still: that Mac.
         let ios = spec("superci/os=macos/image=ios", true);
         assert_eq!(super::needs(&hosts, &ios, 5, &[]), Vec::<String>::new());

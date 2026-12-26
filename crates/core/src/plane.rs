@@ -1062,6 +1062,9 @@ const HELD_ASKED: usize = 20;
 /// Noted when GitHub queues a job it held.
 fn let_go_key(job_id: u64) -> String { format!("letgo:{job_id}") }
 
+/// A job claimed, and nothing asked for it yet: neither a runner nor a machine.
+fn as_claimed(j: &Job) -> bool { j.state == "launching" && j.machine_id.is_none() && j.runner.is_none() }
+
 /// What a job asks AWS for, for others that ask for just the same: its machine, where, and what it was refused before.
 fn asked_alike(job: &Job, spec: &Spec, places: &[&str]) -> String {
     crate::io::json(&(spec, places, spec.folder.then_some(&job.repo), job.public, job.no_spot, job.spot_again, job.spot_rounds, &job.failed_at))
@@ -5761,9 +5764,13 @@ impl<'a> ControlPlane<'a> {
     /// meanwhile gets none, see `gone_key`; one taken up by a sweep is that sweep's).
     pub async fn later(&self, url: &str, what: &str) -> Result<()> {
         // (A start that something stopped before it had asked for anything, as a store that did not answer: again in a
-        // moment. Left, the job had no machine until a sweep took its start for one cut off, two minutes on.)
+        // moment. Left, the job had no machine until a sweep took its start for one cut off, two minutes on. One that had
+        // asked for something is not made again: what stopped it is said.)
         for wait in [500, 2_000] {
-            match self.later_once(url, what).await { Err(_) if what.starts_with("start ") => self.timer.pause(wait).await, r => return r }
+            let Err(e) = self.later_once(url, what).await else { return Ok(()) };
+            let Some(key) = what.strip_prefix("start ") else { return Err(e) };
+            self.timer.pause(wait).await;
+            if get_json::<Job>(self.store, key).await.is_ok_and(|j| !j.is_some_and(|j| as_claimed(&j))) { return Err(e) }
         }
         self.later_once(url, what).await
     }
@@ -5788,7 +5795,7 @@ impl<'a> ControlPlane<'a> {
         if let Some(id) = what.strip_prefix("route ") { return self.take_route(&format!("route:{id}")).await }
         let Some(key) = what.strip_prefix("start ") else { return Ok(()) };
         let Some(mut job) = get_json::<Job>(self.store, key).await? else { return Ok(()) };
-        if job.state != "launching" || job.machine_id.is_some() || job.runner.is_some() { return Ok(()) }
+        if !as_claimed(&job) { return Ok(()) }
         self.start(&base, &mut job).await
     }
 
@@ -5950,13 +5957,14 @@ impl<'a> ControlPlane<'a> {
             // Nothing there for it now, as far as is known without asking: it waits on, and no runner is registered for a
             // machine that would not come (GitHub takes an App's calls only so often an hour: many jobs that wait, each
             // registered and taken out again at every try, left none for the others).
-            if places.iter().all(|(_, r, _)| matches!(r, Runner::Hosts(_))) {
+            let own: Vec<_> = places.iter().filter_map(|(place, r, _)| match r { Runner::Hosts(hosts) => Some((place, hosts)), _ => None }).collect();
+            if own.len() == places.len() {
                 let peak = crate::history::memory_peak(self.store, &job.repo, &job.workflow, &job.name).await?;
                 let mut room = false;
-                for (_, r, _) in &places { if let Runner::Hosts(hosts) = r { room = room || crate::hosts::room_for(self.store, hosts, &spec, now, public, peak).await? } }
-                if let (false, Some((place, Runner::Hosts(hosts), _))) = (room, places.last()) {
+                for (_, hosts) in &own { room |= crate::hosts::room_for(self.store, hosts, &spec, now, public, peak).await? }
+                if let (false, Some((place, hosts))) = (room, own.last()) {
                     if job.no_xcode.is_none() { job.computer_note = Some(crate::hosts::no_room(place, hosts, &spec, now, public)) }
-                    (job.cloud, job.on_demand) = (place.clone(), false);
+                    (job.cloud, job.on_demand) = (place.to_string(), false);
                     return Err(format!("{ROOM_TAKEN}{place}"))
                 }
             }

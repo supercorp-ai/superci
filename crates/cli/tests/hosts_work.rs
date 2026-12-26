@@ -649,7 +649,9 @@ fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
     // A computer that says more than two macOS jobs at once is refused.
     let (status, said) = ask(&served, "/hosts/hello", Some(&mac), json!({ "room": mac_room(4, 3), "running": [] }));
     assert!(status == 400 && said["error"].as_str().unwrap().contains("Say the computer's room"), "{said}");
-    // GitHub's answer that is no runner configuration: nothing offered to the Mac with it.
+    // GitHub's answer that is no runner configuration: nothing offered to a Mac with room for it.
+    let (free, _) = joined_as(&served, "macos", "arm64");
+    hello(&served, &free, mac_room(2, 2), &[]);
     served.github.answer_with("POST", "generate-jitconfig", 201, &[], &json!({ "runner": { "id": 91, "name": "superci-runner-91" }, "encoded_jit_config": "not a configuration!" }).to_string());
     let bad = queued(&served, "superci/os=macos");
     assert!(job(&served, bad)["error"].as_str().unwrap_or_default().contains("invalid runner config"), "{}", job(&served, bad));

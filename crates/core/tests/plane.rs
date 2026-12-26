@@ -15,22 +15,25 @@ use superci_core::plane::{role_arn, Launcher, Cache, Config, ControlPlane, Pool,
 use superci_core::io::{self, Clock, Containers, Http, Request, Response, Store, Timer};
 
 /// The store: kept in memory. `1`: what another request does meanwhile, run before each operation (its name and
-/// key), as a test sets it (see `meddling`); `2`: an operation it does not answer, once (see `refusing`).
+/// key), as a test sets it (see `meddling`); `2`: an operation it does not answer, once (see `refusing`), or from then on (`4`).
 #[derive(Default)]
-struct Mem(RefCell<BTreeMap<String, String>>, Meddle, RefCell<Option<(String, String, usize)>>, RefCell<BTreeMap<String, u64>>);
+struct Mem(RefCell<BTreeMap<String, String>>, Meddle, RefCell<Option<(String, String, usize)>>, RefCell<BTreeMap<String, u64>>, std::cell::Cell<bool>);
 type Meddler = Box<dyn FnMut(&str, &str, &mut BTreeMap<String, String>)>;
 #[derive(Default)]
 struct Meddle(RefCell<Option<Meddler>>);
 impl Mem {
     fn meddling(&self, f: impl FnMut(&str, &str, &mut BTreeMap<String, String>) + 'static) { *self.1 .0.borrow_mut() = Some(Box::new(f)) }
     /// An `op` of a key beginning with `prefix` not answered: the next one, or the one after `skip` of them.
-    fn refusing(&self, op: &str, prefix: &str, skip: usize) { *self.2.borrow_mut() = Some((op.into(), prefix.into(), skip)) }
+    fn refusing(&self, op: &str, prefix: &str, skip: usize) { *self.2.borrow_mut() = Some((op.into(), prefix.into(), skip)); self.4.set(false) }
+    /// The same, and each one after it, until `answering`.
+    fn refusing_on(&self, op: &str, prefix: &str, skip: usize) { self.refusing(op, prefix, skip); self.4.set(true) }
+    fn answering(&self) { *self.2.borrow_mut() = None }
     fn before(&self, op: &str, k: &str) -> io::Result<()> {
         faults::op()?;
         let refused = {
             let mut r = self.2.borrow_mut();
             match r.as_mut() {
-                Some((o, p, skip)) if o == op && k.starts_with(p.as_str()) => if *skip == 0 { *r = None; true } else { *skip -= 1; false },
+                Some((o, p, skip)) if o == op && k.starts_with(p.as_str()) => if *skip == 0 { if !self.4.get() { *r = None } true } else { *skip -= 1; false },
                 _ => false,
             }
         };
@@ -941,6 +944,41 @@ fn a_job_github_says_is_waiting_has_its_machine_ended_at_once_and_gets_one_once_
     assert_eq!((starts(), job(&store, 7)["state"].as_str(), job(&store, 7).get("held_by_github")), (2, Some("launched"), None));
 }
 
+/// Many jobs held for an approval: a sweep asks GitHub after twenty of them, the next after others, so that each is asked
+/// after in turn. One GitHub says it let go is asked after at once, whoever's turn it is.
+#[test]
+fn of_many_jobs_github_holds_a_few_are_asked_after_at_a_time_and_the_one_it_let_go_at_once() {
+    let let_go = std::cell::Cell::new(0);
+    let asked = RefCell::new(vec![]);
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        if r.method == "DELETE" && r.url.contains("/actions/runners/") { return Some(Response::new(204, "application/json", String::new())) }
+        let id = r.url.rsplit_once("/actions/jobs/").filter(|_| r.method == "GET")?.1.parse::<u64>().ok()?;
+        asked.borrow_mut().push(id);
+        Some(Response::new(200, "application/json", serde_json::json!({ "id": id, "status": if let_go.get() == id { "queued" } else { "waiting" }, "conclusion": null }).to_string()))
+    });
+    let (store, wakes, cache, own) = (Mem::default(), Wakes::default(), Cache::default(), OwnContainers::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.containers = true;
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+    for id in 1..=45 { for action in ["queued", "waiting"] { block_on(plane.handle(job_event(action, id, "acme/app", None))); } }
+    assert!((1..=45).all(|id| job(&store, id)["held_by_github"] == true));
+    let sweep = |later: u64| { clock.0.set(clock.0.get() + later); asked.borrow_mut().clear(); block_on(plane.alarm()).unwrap(); let mut a = asked.borrow().clone(); a.sort(); a };
+    // Twenty in each, and in three minutes every one.
+    let rounds = [60_000, 60_000, 60_000].map(sweep);
+    assert_eq!(rounds.each_ref().map(Vec::len), [20, 20, 20], "{rounds:?}");
+    let all: std::collections::BTreeSet<u64> = rounds.iter().flatten().copied().collect();
+    assert_eq!(all.len(), 45, "{rounds:?}");
+    // One let go that is not among this minute's: asked after too, and it has its machine.
+    let one = (1..=45).find(|id| !rounds[2].contains(id)).unwrap();
+    let_go.set(one);
+    block_on(plane.handle(job_event("queued", one, "acme/app", None)));
+    let now = sweep(1_000);
+    assert!(now.contains(&one) && now.len() == 21, "{one} {now:?}");
+    assert_eq!((job(&store, one)["state"].as_str(), (1..=45).filter(|id| job(&store, *id)["state"] == "waiting").count()), (Some("launched"), 44));
+}
+
 /// Job 7's kept record changed as `change` says, as another request would.
 fn changed(store: &Mem, change: impl FnOnce(&mut serde_json::Value)) {
     let mut kept = store.0.borrow_mut();
@@ -1464,6 +1502,15 @@ fn a_runner_that_takes_a_job_whose_machine_failed_leaves_its_own_job_a_new_machi
     // Job 7 finishing ends that runner's machine and is recorded as done; job 8 stays with its new machine.
     run(job_event("completed", 7, "acme/app", Some(&runner8)));
     assert_eq!((job(&store, 7)["state"].as_str(), job(&store, 8)["state"].as_str()), (Some("done"), Some("launched")));
+    // One that went past Macs without its Xcode says so still.
+    let mut eight = job(&store, 8);
+    eight["computer"] = "Mac studio".into();
+    store.0.borrow_mut().insert("job:8".into(), eight.to_string());
+    let mut nine = seven.clone();
+    (nine["job_id"], nine["no_xcode"], nine["computer_note"]) = (9.into(), "26.3".into(), "Not the first choice: mini has no Xcode 26.3".into());
+    store.0.borrow_mut().insert("job:9".into(), nine.to_string());
+    run(job_event("in_progress", 9, "acme/app", Some(job(&store, 8)["runner"].as_str().unwrap())));
+    assert_eq!((job(&store, 9)["computer"].as_str(), job(&store, 9)["computer_note"].as_str()), (Some("Mac studio"), Some("Not the first choice: mini has no Xcode 26.3")));
 }
 
 fn job(store: &Mem, id: u64) -> serde_json::Value { serde_json::from_str(&store.0.borrow()[&format!("job:{id}")]).unwrap() }
@@ -3092,6 +3139,13 @@ fn a_job_goes_past_the_macs_that_lack_its_xcode_and_that_is_counted_for_them() {
         let j = job(&store, id);
         assert!(j["error"].as_str().is_some_and(|e| e.contains(says) && !e.contains("is a container image")), "{label}: {j}");
     }
+    // That one full: the job waits there, and says still why not the first.
+    let mut full: serde_json::Value = serde_json::from_str(&store.0.borrow()["host:h3"]).unwrap();
+    full["room"]["macos_jobs"] = 0.into();
+    store.0.borrow_mut().insert("host:h3".into(), full.to_string());
+    block_on(plane.handle(labelled("queued", 6, "acme/app", None, "superci/image=xcode-26.3")));
+    let j = job(&store, 6);
+    assert!(j["error"] == "waiting: shelf has no computer with room for it now" && j["no_xcode"] == "26.3" && j["computer_note"].as_str().is_some_and(|n| n.starts_with("Not the first choice: office Mac has no Xcode 26.3")), "{j}");
 }
 
 /// While AWS gives the control plane no sign-in, what a job's machine asks of its image, and people of the images, is
@@ -6423,6 +6477,19 @@ fn failing_runners_that_took_each_others_jobs_are_taken_back_once_nobody_waits_f
     busy.set(0);
     for _ in 0..2 { run(concluded(8, &name(7), "failure")); }
     assert_eq!((gone.borrow().clone(), job(&store, 8)["failing"].is_null(), known(8)), (vec![103, 104, 105, 108], true, None));
+    // Each failed by its own: nothing to take back.
+    queued(9);
+    run(concluded(9, &name(9), "failure"));
+    assert_eq!((gone.borrow().len(), known(9)), (4, None));
+    // The job it was for began on another runner, or has a machine coming after all: it needs none that fails it.
+    for (first, change) in [(10, serde_json::json!({ "began": true })), (12, serde_json::json!({ "failed_fast": false }))] {
+        let (_, own) = (queued(first), queued(first + 1));
+        let mut j = job(&store, first);
+        for (k, v) in change.as_object().unwrap() { j[k] = v.clone() }
+        store.0.borrow_mut().insert(format!("job:{first}"), j.to_string());
+        run(concluded(first + 1, &name(first), "failure"));
+        assert_eq!((gone.borrow().last(), job(&store, first)["failing_name"].is_null(), known(first + 1)), (Some(&own), true, None), "{first}");
+    }
 }
 
 #[test]
@@ -7035,6 +7102,15 @@ fn a_queued_job_is_answered_at_once_and_its_machine_asked_for_after() {
     store.refusing("get", "job:9", 0);
     for what in left() { block_on(plane.later(&address, &what)).unwrap() }
     assert_eq!((job(&store, 9)["state"].as_str(), launches(&clouds).len(), timer.0 .1.borrow().contains(&500)), (Some("launched"), 2, true));
+    // Stopped once its runner was registered: not made again (the sweep's to look after), and what stopped it said.
+    block_on(plane.handle(job_event("queued", 11, "acme/app", None)));
+    let asked = || clouds.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count();
+    let before = asked();
+    let what = left();
+    store.refusing_on("swap", "job:11", 1);
+    assert!(block_on(plane.later(&address, &what[0])).is_err());
+    store.answering();
+    assert_eq!((job(&store, 11)["state"].as_str(), asked()), (Some("launching"), before + 1), "{}", job(&store, 11));
     // (One whose record can never be read: said, after three tries.)
     store.0.borrow_mut().insert("job:10".into(), "{".into());
     assert!(block_on(plane.later(&address, "start job:10")).unwrap_err().starts_with("job:10: "));
@@ -14934,6 +15010,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_machine_whose_runner_waits_while_github_keeps_its_job_queued_is_ended_and_the_job_held_then_given_one_again,
         a_job_github_holds_for_approval_waits_with_no_machine_and_gets_one_once_github_queues_it,
         a_job_github_says_is_waiting_has_its_machine_ended_at_once_and_gets_one_once_queued,
+        of_many_jobs_github_holds_a_few_are_asked_after_at_a_time_and_the_one_it_let_go_at_once,
         a_waiting_note_holds_only_a_job_whose_machine_waits_for_it,
         a_held_jobs_record_changed_while_its_runner_was_taken_back_is_left_as_it_stands,
         a_machine_kept_for_another_job_is_not_held_for_its_own,

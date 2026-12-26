@@ -949,7 +949,7 @@ fn alone(at: &Path) -> Option<std::fs::File> {
     let lock = std::fs::File::create(at).ok()?;
     if let Err(std::fs::TryLockError::WouldBlock) = lock.try_lock() {
         eprintln!("Waiting for another that makes it here.");
-        lock.lock().ok()?;
+        return lock.lock().is_ok().then_some(lock)
     }
     Some(lock)
 }
