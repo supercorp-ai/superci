@@ -10233,9 +10233,10 @@ fn a_run_from_a_computers_job_still_waiting_when_its_runs_records_go_gets_no_mac
     served.later(5 * 3_600_000);
     served.upkeep();
     assert!(served.store.under(&format!("run:{run}")).is_empty() && served.store.under("rjob:").is_empty() && b()["state"] == "waiting", "{}", b());
-    // Room again: no machine for b.
+    // Room again: no machine for b, at its next try.
     served.machines_refuse(None);
     let machines = served.machines.0.lock().unwrap().len();
+    served.later(60_000);
     served.upkeep();
     assert!(b()["state"] == "failed" && b()["error"].as_str().unwrap_or_default().contains("kept a day") && served.machines.0.lock().unwrap().len() == machines, "{}", b());
 }

@@ -2403,7 +2403,16 @@ impl<'a> ControlPlane<'a> {
             }
             // (A runner connected by this change, unless it says the order too: a CI brought here whole has its own.)
             if !asked.changes.iter().any(|c| matches!(c, crate::settings::Change::Set { path, .. } if path.first().is_some_and(|p| p == "routing"))) {
-                for l in next.launchers.iter().filter(|l| !now.launchers.iter().any(|b| b.cloud == l.cloud)) { next.routing.met_anew(&l.cloud) }
+                let anew: Vec<String> = next.launchers.iter().map(|l| l.cloud.clone()).filter(|w| !now.launchers.iter().any(|b| b.cloud == *w)).collect();
+                // (One the order had once is back in it at once, as its launcher is there; others as they are met, see
+                // `save_connected`.)
+                let again: Vec<String> = anew.iter().filter(|w| now.routing.known.contains(w)).cloned().collect();
+                for w in &anew { next.routing.met_anew(w) }
+                if let Some(order) = next.routing.with_connected(&again) {
+                    next.routing.order = order;
+                    let default = next.routing.default_queue.clone().unwrap_or_else(|| STANDARD.into());
+                    keep_default((&now.routing, &now.records), &mut next.routing, &mut next.records, &default);
+                }
                 for r in next.records.runners.iter().filter(|r| !r.gone && !now.records.runners.iter().any(|b| b.name == r.name && !b.gone)) { next.routing.met_anew(&r.name) }
             }
             let next = Stored { version: now.version + 1, routing: next.routing, launchers: next.launchers, records: next.records, taken: now.taken, copy: now.copy, other: now.other };

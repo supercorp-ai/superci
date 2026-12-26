@@ -16830,10 +16830,15 @@ fn a_place_connected_anew_is_in_the_order_again() {
         c.routing = on(&["cloudflare"], &["cloudflare", "modal", "studio"]);
     });
     let launcher = |cloud: &str| serde_json::json!({ "cloud": cloud, "url": format!("https://{cloud}.acme.dev") });
-    let known = || serde_json::from_str::<serde_json::Value>(&p.mem.0.borrow()["settings"]).unwrap()["routing"]["known"].as_array().cloned().unwrap_or_default().iter().map(|k| k.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let kept = || serde_json::from_str::<serde_json::Value>(&p.mem.0.borrow()["settings"]).unwrap();
+    let known = || kept()["routing"]["known"].as_array().cloned().unwrap_or_default().iter().map(|k| k.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let order = || kept()["routing"]["order"].as_array().cloned().unwrap_or_default().iter().map(|k| k["cloud"].as_str().unwrap().to_string()).collect::<Vec<_>>();
     let r = p.write(serde_json::json!([set(&["launchers", "modal"], launcher("modal"), None)]));
     assert_eq!(r.status, 200, "{}", r.body_text());
-    assert!(!known().contains(&"modal".to_string()) && known().contains(&"studio".to_string()), "{:?}", known());
+    // (At the end of it, in the same write; one it never had is met later, as any.)
+    assert!(known().contains(&"studio".to_string()) && order() == ["cloudflare", "modal"], "{:?} {:?}", known(), order());
+    let r = p.write(serde_json::json!([set(&["launchers", "acme-two"], launcher("acme-two"), None)]));
+    assert!(r.status == 200 && order() == ["cloudflare", "modal"] && !known().contains(&"acme-two".to_string()), "{} {:?}", r.body_text(), order());
 }
 
 /// A queue none of whose runners runs its machine is refused, but for one that was so already: another change, such as
