@@ -19,10 +19,18 @@ const ANEW: &str = "/run/nextroot";
 
 /// Runs `test` as root with folders of its own.
 fn alone(name: &str, test: impl FnOnce()) {
-    if std::env::var_os("SUPERCI_ALONE").is_some() { return test() }
-    let Some(o) = apart(name, &[]) else { return };
+    let own_network = name == GITLABS;
+    if std::env::var_os("SUPERCI_ALONE").is_some() {
+        if own_network { assert!(Command::new("ip").args(["link", "set", "lo", "up"]).status().unwrap().success()) }
+        return test()
+    }
+    let Some(o) = apart(name, if own_network { &[("SUPERCI_STAND_IN_NETWORK", "own")] } else { &[] }) else { return };
     assert!(o.status.success(), "{}\n{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
 }
+
+/// The test with a network of its own: GitLab's cache is at one address on every machine, where the one of a run before
+/// this may still answer.
+const GITLABS: &str = "a_gitlab_jobs_steps_are_done_by_gitlabs_own_runner";
 
 /// The test `name` of this very program so, with these in its environment; none where this machine does not let that be.
 fn apart(name: &str, envs: &[(&str, &str)]) -> Option<std::process::Output> {
@@ -193,7 +201,7 @@ impl World {
     }
 
     /// A container of a cloud's starts for this order; what it said.
-    fn container(&self, order: &Value) -> String { ended(self.program(&["--container"]).env("SUPERCI_ORDER", order.to_string()).env("SUDO_USER", "a").spawn().unwrap()) }
+    fn container(&self, order: &Value) -> String { ended(self.program(&["--container"]).env("SUPERCI_ORDER", order.to_string()).env("SUPERCI_ANOTHER", "a").env("SUDO_USER", "a").spawn().unwrap()) }
 }
 
 /// GitHub's worker: it reads its job from the pipe it is told of, writes down what it finds, and ends as it was told to.
@@ -400,7 +408,7 @@ fn an_image_is_made_and_kept_and_the_next_container_that_has_it_does_the_job_at_
         assert_eq!((w.read("kind.txt").trim(), w.read("who.txt").trim()), ("1", "runner"), "{said}");
         assert_eq!(serde_json::from_str::<Value>(&w.read("job.json")).unwrap()["jobId"], "job-1");
         let env = w.read("env.txt");
-        assert!(env.contains("TOOL=/usr/local/tool\n") && env.contains("PATH=/usr/local/tool:") && !env.contains("SUPERCI_ORDER") && !env.contains("SUDO_USER"), "{env}");
+        assert!(env.contains("TOOL=/usr/local/tool\n") && env.contains("PATH=/usr/local/tool:") && !env.contains("SUPERCI_ORDER") && !env.contains("SUPERCI_ANOTHER") && !env.contains("SUDO_USER"), "{env}");
         let info: Value = serde_json::from_str(&w.read(".setup_info")).unwrap();
         assert!(info[0]["group"].as_str().unwrap().starts_with("SuperCI image api (") && info[0]["detail"].as_str().unwrap().contains("RUN id -un > who.txt"), "{info}");
         // The disk was kept with what it has, before the job; and nobody ended the job but its worker.
@@ -977,7 +985,7 @@ curl -qsf -X PUT -H 'content-type: application/json' -d @state $at/api/v4/jobs/5
 /// a container with the control plane's cache, and on one that runs the lines for each job.
 #[test]
 fn a_gitlab_jobs_steps_are_done_by_gitlabs_own_runner() {
-    alone("a_gitlab_jobs_steps_are_done_by_gitlabs_own_runner", || {
+    alone(GITLABS, || {
         let w = World::new(&[(".gitlab/images/api/Dockerfile", "FROM superci/ubuntu-26.04\nENV TOOL=yes\nRUN true\n")]);
         let sum = superci_core::crypto::sha256_hex(GITLAB_RUNNER.as_bytes());
         let url = superci_core::gitlab_job::program("linux", if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }).unwrap().0;
