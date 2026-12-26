@@ -15170,6 +15170,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_store_one_process_alone_writes_has_its_live_jobs_read_once_a_round,
         layers_are_converted_in_the_account_a_control_plane_elsewhere_runs_jobs_in,
         a_place_connected_anew_is_in_the_order_again,
+        aws_connected_anew_is_in_the_order_again_and_connected_all_along_stays_as_it_is,
         a_queue_that_could_run_nothing_before_holds_up_no_other_change,
         a_job_a_route_sent_to_a_runner_service_is_kept_among_the_jobs,
         a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_through_its_carrier,
@@ -16780,6 +16781,9 @@ fn a_job_waits_for_a_provider_that_does_not_answer_and_no_sweep_uses_its_tries_u
     assert_eq!((state.as_str(), said[0].0.as_str(), said[0].1), ("launched", "waiting: starting its machine failed, trying again (modal launcher: 503 Service Unavailable)", 1));
     assert_eq!((said[1].0.as_str(), said[1].1), ("waiting: what starts its machine does not answer now, trying again (modal launcher: 503 Service Unavailable)", 1));
     assert!((240_000..=265_000).contains(&after) && (9..=13).contains(&starts), "{after} {starts}");
+    // Asked too often at once: no answer either.
+    let (state, _, _, said) = ran("modal launcher: 429 Too Many Requests", Some(60_000));
+    assert_eq!((state.as_str(), said[1].0.as_str(), said[1].1), ("launched", "waiting: what starts its machine does not answer now, trying again (modal launcher: 429 Too Many Requests)", 1));
     // Down for good: asked once a minute after the first five, and failed after a quarter of an hour, its second try used.
     let (state, after, starts, said) = ran("Connection refused", None);
     assert_eq!((state.as_str(), said.last().map(|s| (s.0.as_str(), s.1))), ("failed", Some(("Connection refused", 2))), "{said:?}");
@@ -16849,22 +16853,103 @@ fn a_place_connected_anew_is_in_the_order_again() {
     assert!(known().contains(&"studio".to_string()) && order() == ["cloudflare", "modal"], "{:?} {:?}", known(), order());
     let r = p.write(serde_json::json!([set(&["launchers", "acme-two"], launcher("acme-two"), None)]));
     assert!(r.status == 200 && order() == ["cloudflare", "modal"] && !known().contains(&"acme-two".to_string()), "{} {:?}", r.body_text(), order());
+    // Computers' runner: as it is made it is one the order never had, and once taken out of the order it stays out,
+    // whatever else is connected, until it is deleted and made again.
+    let write = |changes: serde_json::Value| { let r = p.write(changes); assert_eq!(r.status, 200, "{}", r.body_text()); known().contains(&"studio".to_string()) };
+    assert!(!write(serde_json::json!([set(&["accounts", "office"], serde_json::json!({ "name": "office", "provider": "machine" }), None), set(&["runners", "studio"], serde_json::json!({ "name": "studio", "account": "office" }), None)])));
+    write(serde_json::json!([set(&["routing", "order", "studio"], serde_json::json!({ "cloud": "studio" }), None)]));
+    assert!(write(serde_json::json!([set(&["routing", "order", "studio"], serde_json::Value::Null, None)])));
+    assert!(write(serde_json::json!([set(&["launchers", "acme-three"], launcher("acme-three"), None)])));
+    assert!(write(serde_json::json!([set(&["runners", "studio", "gone"], true.into(), None)])));
+    assert!(!write(serde_json::json!([set(&["runners", "studio", "gone"], serde_json::Value::Null, None)])));
 }
 
-/// A queue none of whose runners runs its machine is refused, but for one that was so already: another change, such as
-/// taking one of those runners away, is not held up by it.
+/// AWS connected anew is in the order again, over whatever else is changed at that moment. Connected all along (a stack
+/// made again), or not let in, it changes nothing there.
+#[test]
+fn aws_connected_anew_is_in_the_order_again_and_connected_all_along_stays_as_it_is() {
+    use superci_core::plane::Routing;
+    let (store, wakes, own) = (Mem::default(), Wakes::default(), OwnContainers::default());
+    let lets_in = std::cell::Cell::new(false);
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| (!lets_in.get() && r.url.contains("//sts.")).then(|| Response::new(403, "text/xml", "<ErrorResponse><Error><Code>AccessDenied</Code><Message>Not authorized to perform sts:AssumeRoleWithWebIdentity</Message></Error></ErrorResponse>")));
+    // (Its connect token is among its cloud's settings: another with each stack.)
+    let asked = |token: &str, r: Option<Request>| {
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        config.containers = true;
+        config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+        (config.aws_region, config.aws_connect_token) = (Some("us-east-1".into()), Some(token.into()));
+        config.routing = Routing { order: vec![Pool::of("cloudflare")], known: ["aws", "aws-on-demand", "cloudflare"].map(String::from).to_vec(), ..Default::default() };
+        let cache = Cache::default();
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+        match r { Some(r) => json(&block_on(plane.handle(r))), None => { block_on(plane.alarm()).unwrap(); serde_json::Value::Null } }
+    };
+    let post = |path: &str, body: serde_json::Value| asked("connect-token-0000", Some(Request::new("POST", &format!("{PLANE_URL}{path}")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(body.to_string())));
+    let connects = |token: &str| asked(token, Some(report(token, &role_arn("123456789012", PLANE_ID))))["connected"] == true;
+    let kept = || serde_json::from_str::<serde_json::Value>(&store.0.borrow()["settings"]).unwrap();
+    let knows = || kept()["routing"]["known"].as_array().unwrap().iter().any(|k| k == "aws");
+    let ordered = || kept()["routing"]["order"].as_array().unwrap().iter().any(|p| p["cloud"] == "aws");
+    let minutes = |n: u32| post("/settings", serde_json::json!({ "changes": [set(&["routing", "max_minutes"], n.into(), None)] }));
+    assert_eq!(minutes(90)["version"], 1);
+    // Not let in: nothing is connected, the settings are as they were, and the same stack may say so again.
+    assert!(!connects("connect-token-0001") && knows());
+    lets_in.set(true);
+    assert!(connects("connect-token-0001") && !knows() && !ordered());
+    asked("connect-token-0000", None);
+    assert!(knows() && ordered(), "{}", kept());
+    // Out of the order by hand: a stack made again leaves it out.
+    post("/settings", serde_json::json!({ "changes": [set(&["routing", "order", "aws"], serde_json::Value::Null, None)] }));
+    let before = kept();
+    assert!(connects("connect-token-0002"));
+    assert_eq!(kept(), before);
+    // Removed, then connected while somebody else changes the settings: over theirs.
+    let meanwhile = |times: usize| {
+        let left = std::cell::Cell::new(times);
+        store.meddling(move |op, k, kept| if (op, k) == ("swap", "settings") && left.get() > 0 {
+            left.set(left.get() - 1);
+            let mut theirs: serde_json::Value = serde_json::from_str(&kept["settings"]).unwrap();
+            theirs["routing"]["max_minutes"] = (30 + left.get()).into();
+            theirs["version"] = (theirs["version"].as_u64().unwrap() + 1).into();
+            kept.insert("settings".into(), theirs.to_string());
+        });
+    };
+    post("/aws/forget", serde_json::json!({}));
+    meanwhile(1);
+    assert!(connects("connect-token-0003"));
+    assert_eq!((knows(), kept()["routing"]["max_minutes"].as_u64()), (false, Some(30)));
+    // Changed by others all along: connected all the same, and in the order once a person puts it there.
+    asked("connect-token-0000", None);
+    post("/settings", serde_json::json!({ "changes": [set(&["routing", "order", "aws"], serde_json::Value::Null, None)] }));
+    post("/aws/forget", serde_json::json!({}));
+    meanwhile(100);
+    assert!(connects("connect-token-0004") && knows() && !ordered());
+}
+
+/// A queue none of whose runners runs its machine is refused, but for one that was so already: taking away the runner
+/// that did run it is not held up by that, nor is any change after it.
 #[test]
 fn a_queue_that_could_run_nothing_before_holds_up_no_other_change() {
-    let p = Settled::new(|c| {
-        c.containers = true;
-        c.records.queues = serde_json::from_value(serde_json::json!([{ "name": "standard" }, { "name": "big", "order": ["cloudflare"], "machine": { "cpu": 64 }, "allow": { "forks": true } }])).unwrap();
-        c.routing.order = vec![Pool::of("cloudflare")];
-    });
-    let r = p.write(serde_json::json!([set(&["routing", "max_cpu"], serde_json::json!(16), None)]));
-    assert_eq!(r.status, 200, "{}", r.body_text());
-    // Its machine changed, to one still too large: refused, as a new queue is.
-    let r = p.write(serde_json::json!([set(&["queues", "big"], serde_json::json!({ "name": "big", "order": ["cloudflare"], "machine": { "cpu": 32 }, "allow": { "forks": true } }), None)]));
-    assert!(r.status != 200 && r.body_text().contains("none of its runners runs its machine"), "{} {}", r.status, r.body_text());
+    let p = Settled::new(|c| c.routing.order = vec![Pool::of("cloudflare")]);
+    let big = |order: &[&str]| set(&["queues", "big"], serde_json::json!({ "name": "big", "order": order, "machine": { "cpu": 96 }, "allow": { "forks": true } }), None);
+    let taken = |changes: serde_json::Value| { let r = p.write(changes); assert_eq!(r.status, 200, "{}", r.body_text()) };
+    let refused = |changes: serde_json::Value| { let r = p.write(changes); assert!(r.status == 400 && r.body_text().starts_with("big: none of its runners runs its machine ("), "{} {}", r.status, r.body_text()) };
+    // New, on a runner that cannot: refused. Beside another AWS account's, which can: taken.
+    refused(serde_json::json!([big(&["cloudflare"])]));
+    taken(serde_json::json!([
+        set(&["accounts", "aws-acme"], serde_json::json!({ "name": "aws-acme", "provider": "aws", "cloud_id": "222222222222" }), None),
+        set(&["runners", "aws-acme"], serde_json::json!({ "name": "aws-acme", "account": "aws-acme" }), None),
+        set(&["routing", "order", "aws-acme"], serde_json::json!({ "cloud": "aws-acme" }), None),
+        big(&["aws-acme", "cloudflare"]),
+    ]));
+    // That one taken away, the queue is left with one that cannot; what is changed after it is taken too.
+    taken(serde_json::json!([set(&["runners", "aws-acme", "gone"], true.into(), None), set(&["routing", "order", "aws-acme"], serde_json::Value::Null, None)]));
+    let kept = || p.status()["queues"].as_array().unwrap().iter().find(|q| q["name"] == "big").map(|q| (q["order"].clone(), q["machine"]["cpu"].clone())).unwrap();
+    assert_eq!(kept(), (serde_json::json!(["cloudflare"]), 96.into()));
+    taken(serde_json::json!([set(&["routing", "max_minutes"], 90.into(), None)]));
+    // Its own runners or machine changed, to what still cannot: refused, as a new queue is.
+    refused(serde_json::json!([set(&["queues", "big", "order"], serde_json::json!(["cloudflare", "modal"]), None)]));
+    refused(serde_json::json!([set(&["queues", "big", "machine"], serde_json::json!({ "cpu": 80 }), None)]));
+    assert_eq!(kept(), (serde_json::json!(["cloudflare"]), 96.into()));
 }
 
 /// GitHub's event of a job on a runner service's label, of a run.
@@ -16898,11 +16983,13 @@ fn a_job_a_route_sent_to_a_runner_service_is_kept_among_the_jobs() {
     assert!(p.status()["jobs"].as_array().unwrap().iter().any(|j| j["job_id"] == 21));
     let began = serde_json::json!({ "runner_name": "blacksmith-1", "started_at": "2026-09-21T14:01:00Z" });
     tell(service_event("in_progress", 21, "build", two, "acme/app", began.clone()));
-    assert_eq!(job(&p.mem, 21)["state"], "running");
+    let going = || p.status()["queue_jobs"]["standard"]["running"].as_u64().unwrap_or(0);
+    assert_eq!((job(&p.mem, 21)["state"].as_str(), going()), (Some("running"), 1));
     let ended = |from: &str, to: &str, how: &str| serde_json::json!({ "runner_name": "blacksmith-1", "started_at": format!("2026-09-21T{from}Z"), "completed_at": format!("2026-09-21T{to}Z"), "conclusion": how });
     tell(service_event("completed", 21, "build", two, "acme/app", ended("14:01:00", "14:06:00", "success")));
     let j = job(&p.mem, 21);
     assert_eq!((j["state"].as_str(), j["conclusion"].as_str(), j["ended_ms"].as_u64().unwrap() - j["started_ms"].as_u64().unwrap(), j["cost_usd"].as_f64()), (Some("done"), Some("success"), 300_000, Some(0.0)), "within its free minutes: {j}");
+    assert_eq!(going(), 0);
     // Its end told first: it has ended, whatever is told after. A matrix's leg is its job's (`legs (1)`).
     tell(service_event("completed", 22, "legs (1)", four, "acme/app", ended("14:01:00", "14:02:00", "failure")));
     tell(service_event("in_progress", 22, "legs (1)", four, "acme/app", began.clone()));
