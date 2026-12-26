@@ -79,6 +79,75 @@ pub fn macs(newest: &Path) -> Vec<(String, PathBuf)> {
     std::iter::once((format!("macos-{v}"), newest.to_path_buf())).chain(older).collect()
 }
 
+/// GitHub's small image, by its name; what making it takes on the disk (its layers beside the disk made of them), in GB;
+/// and how it is made: made otherwise, it is made again.
+pub use superci_core::job_image::SLIM;
+const SLIM_GB: u64 = 10;
+const SLIM_SETUP: u32 = 1;
+/// The disk in its folder that VMs start from.
+const SLIM_DISK: &str = "disk.img";
+
+/// Where it is here, for jobs of `arch`: a folder, made when a job first asks for it, and taken away as an older macOS is
+/// once none has for a month. (No dots in its name: what is beside it is named by it.)
+pub fn slim(folder: &Path, arch: &str) -> PathBuf { folder.join(SLIM).join(format!("{}-{SLIM_SETUP}-{arch}", superci_core::ours::SLIM_BUILD.replace('.', "-"))) }
+
+/// The room there must be for a job on it, in GB, besides the job's own disk.
+pub fn before_slim(folder: &Path, x64: bool) -> u64 {
+    let archs = [crate::arch(), "x64"].into_iter().take(1 + usize::from(x64));
+    archs.filter(|a| !there(&slim(folder, a))).count() as u64 * SLIM_GB
+}
+
+/// The disk a Linux VM starts from, of what an image is made on.
+fn disk_of(base: &Path) -> PathBuf { if base.join("ready").is_file() { base.join(SLIM_DISK) } else { base.to_path_buf() } }
+
+/// Makes it, of GitHub's files: with GitHub's newest runner and its kernel, as the disk of the full image has them.
+fn make_slim(order: &Order) -> Result<String, String> {
+    let (at, arch) = (order.to.as_path(), if order.x64 { "x64" } else { crate::arch() });
+    let beside = at.parent().unwrap_or(at);
+    let free = crate::free_gb(beside).unwrap_or(u64::MAX);
+    if free < SLIM_GB { return Err(format!("{SLIM} needs about {SLIM_GB} GB while it is made, and {free} GB is free here")) }
+    // (Beside it, not in the folder it is made in: what was fetched stays for the next try.)
+    let (blobs, disks) = (beside.join(format!("layers-{arch}")), beside.join(format!("disks-{arch}")));
+    let made = slim_disk(order, &superci_core::ours::slim_on(arch), &blobs, &disks)?;
+    // (Not `.part`: what is known of it is written by way of that.)
+    let part = at.with_extension("copy");
+    let _ = std::fs::remove_dir_all(&part);
+    let said = |e: std::io::Error| e.to_string();
+    std::fs::create_dir_all(&part).step().map_err(said)?;
+    let disk = part.join(SLIM_DISK);
+    std::fs::rename(&made, &disk).step().map_err(said)?;
+    std::fs::rename(crate::kernel::beside(&made), crate::kernel::beside(&disk)).step().map_err(said)?;
+    std::fs::write(part.join("ready"), "").step().map_err(said)?;
+    write(&at.with_extension("json"), &Kept { name: SLIM.into(), repo: String::new(), commit: superci_core::ours::SLIM_BUILD.into(), made_ms: crate::now_ms(), seconds: 0, base: at.into(), xcodes: vec![], has: Has::default(), lines: vec![] });
+    let _ = std::fs::remove_dir_all(at);
+    std::fs::rename(&part, at).step().map_err(said)?;
+    for d in [&blobs, &disks] { let _ = std::fs::remove_dir_all(d); }
+    Ok(format!("{SLIM} is made"))
+}
+
+/// Its disk, its kernel beside it. (A test's, in a debug build where VMs are stood in for: any file is one.)
+fn slim_disk(order: &Order, image: &str, blobs: &Path, disks: &Path) -> Result<PathBuf, String> {
+    #[cfg(debug_assertions)]
+    if let Some(given) = std::env::var_os("SUPERCI_HOST_SLIM") {
+        let disk = disks.join("given");
+        let kernel = crate::kernel::beside(&disk);
+        eprintln!("Pulling {image}.");
+        return std::fs::create_dir_all(&kernel).and_then(|()| std::fs::copy(given, &disk)).map(|_| disk).map_err(|e| e.to_string())
+    }
+    if order.x64 { crate::image::amd64() }
+    let kit = crate::vm::Kit::find(order.kit.as_deref()).step()?;
+    let mut images = vec![];
+    for (image, only) in [(image, ""), (crate::RUNNER_IMAGE, "home/runner/")] {
+        eprintln!("Pulling {image}.");
+        images.push(crate::image::pull(image, only, blobs).step()?);
+    }
+    let kernel = crate::kernel::pin(Some(24));
+    images.push(crate::kernel::layers(&kernel, blobs).step()?);
+    eprintln!("Unpacking {} layers in a VM.", images.iter().map(|i| i.layers.len()).sum::<usize>());
+    // (Made to be a container, it has no modprobe, which its kernel loads what Docker needs by.)
+    crate::image::disk(&kit, &images, blobs, disks, &["kmod"], &kernel)
+}
+
 /// The room there must be to make an image on one of them, in GB, besides what the image may grow to.
 pub fn before(base: &Path) -> u64 { if base.join("ready").is_file() { 0 } else { OLDER_GB } }
 
@@ -142,6 +211,9 @@ pub struct Ready {
     /// The image, and the hold on it that keeps it from being tidied away.
     pub image: PathBuf,
     _held: std::fs::File,
+    /// The disk its VM starts from, where that is not the one of this computer's jobs, held likewise.
+    pub on: Option<PathBuf>,
+    _on: Option<std::fs::File>,
     /// How GitHub's worker ended, once it has.
     code: std::sync::Arc<std::sync::Mutex<Option<i32>>>,
     /// The end of its machine's log, where the job did not begin there.
@@ -189,7 +261,8 @@ pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
     let follow = || if let Some((_, t)) = output.borrow_mut().as_mut() { let more = t.lines(); if !more.is_empty() { keep.say(&more) } };
     // (A GitLab job whose tag names no image, or a system alone: the computer's own disk for that.)
     let plain = recipe.as_ref().map(|r| r.base.system()).filter(|_| !macos);
-    let found = match recipe.filter(|_| plain.as_ref().is_none_or(|p| p != word)) {
+    let small = plain.as_deref() == Some(SLIM);
+    let found = match recipe.filter(|_| small || plain.as_ref().is_none_or(|p| p != word)) {
         None => here.base(plain.as_deref()).map(Some),
         Some(recipe) => here.recipe(recipe, word).and_then(|recipe| here.made(&recipe, &mut |p, made| {
             *log.borrow_mut() = Some(made.join("log.txt"));
@@ -213,9 +286,12 @@ pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
             return Ok(Err(take::over(&taken, &keep, s)))
         }
     };
+    // (On GitHub's small image: its disk in place of this computer's own.)
+    let on = small.then(|| hold(&slim(&here.folder, arch))).flatten();
+    if small && on.is_none() { return Ok(Err(take::over(&taken, &keep, failed(format!("{SLIM} was taken away meanwhile"))))) }
     say("running", &last.borrow());
     if !word.is_empty() { println!("{word} is there."); keep.say(&format!("{word} is there.\n")) }
-    Ok(Ok(Ready { taken, keep, image, _held: held, code: Default::default(), why: Default::default() }))
+    Ok(Ok(Ready { taken, keep, image, _held: held, on: on.as_ref().map(|o| disk_of(&o.0)), _on: on.map(|o| o.1), code: Default::default(), why: Default::default() }))
 }
 
 /// Which processor a job is for: this computer's own, or x64 (by Rosetta, on a Mac).
@@ -246,7 +322,7 @@ pub struct Here<'a> {
 impl Here<'_> {
     /// The disk of one of the systems here as it is, or of the newest, and a hold on it.
     fn base(&self, system: Option<&str>) -> Result<(PathBuf, std::fs::File), superci_core::listener::Stop> {
-        let name = system.map(str::to_string).or_else(|| self.bases.keys().max().cloned()).unwrap_or_default();
+        let name = system.map(str::to_string).or_else(|| self.bases.keys().filter(|n| *n != SLIM).max().cloned()).unwrap_or_default();
         let at = self.bases.get(&name).and_then(Value::as_str).map(PathBuf::from).filter(|p| p.exists()).ok_or_else(|| superci_core::listener::Stop::machine("The job's machine", format!("this computer has no {}", if name.is_empty() { "system for it" } else { &name })))?;
         let held = std::fs::File::open(if at.is_dir() { at.join("ready") } else { at.clone() }).step().map_err(|e| failed(e.to_string()))?;
         Ok((at, held))
@@ -279,17 +355,17 @@ impl Here<'_> {
             }
         };
         if let Some(x) = recipe.xcodes().into_iter().find(|x| macos && !has.contains(x)) { return Err(lacks(&recipe, &x, &has)) }
-        if recipe.parts.is_empty() { return Err(Stop::new(format!("{word} is no image of one's own"))) }
+        if recipe.parts.is_empty() && recipe.base.name != SLIM { return Err(Stop::new(format!("{word} is no image of one's own"))) }
         Ok(recipe)
     }
 
-    /// What there must be for it, the lowest first: an older macOS, SuperCI's own images on it, and then the image itself.
+    /// What there must be for it, the lowest first: an older macOS or GitHub's small image, SuperCI's own images on it, and then the image itself.
     fn needs(&self, recipe: &superci_core::listener::Recipe) -> (PathBuf, Vec<Need>) {
         let base = PathBuf::from(self.bases.get(&recipe.base.system()).and_then(Value::as_str).unwrap_or_default());
         let prints = recipe.fingerprints(&base.file_name().unwrap_or_default().to_string_lossy(), self.arch);
         let shared = self.folder.join("images").join(SHARED);
         let mut needs = vec![];
-        if self.macos { needs.push(Need { image: recipe.base.system(), made: base.with_extension("make"), at: vec![base.clone()], recipe: None }) }
+        if self.macos || recipe.base.name == SLIM { needs.push(Need { image: recipe.base.system(), made: base.with_extension("make"), at: vec![base.clone()], recipe: None }) }
         needs.extend(prints.iter().enumerate().filter_map(|(n, print)| {
             // (SuperCI's own is of nothing but SuperCI's file: every CI here has the same one.)
             let its = matches!(recipe.parts[n].given, Some(superci_core::listener::Given::Text(_)));
@@ -313,7 +389,9 @@ impl Here<'_> {
         let mut said = Progress::default();
         let (mut on, mut tries) = (usize::MAX, 0);
         loop {
-            if let Some(found) = needs[last].at.iter().find_map(|p| hold(p)) { return Ok(Some(found)) }
+            // (A Mac's image has the macOS it was made on in it; one on GitHub's small image needs that there too.)
+            let under = self.macos || needs[..last].iter().all(|n| n.recipe.is_some() || n.there());
+            if let Some(found) = needs[last].at.iter().filter(|_| under).find_map(|p| hold(p)) { return Ok(Some(found)) }
             let (n, need) = needs.iter().enumerate().find(|(_, s)| !s.there()).unwrap_or((last, &needs[last]));
             if n != on { (on, tries) = (n, 0) }
             // (One is made at a time: whoever has its lock makes it, and all wait.)
@@ -325,7 +403,7 @@ impl Here<'_> {
                 }
                 if tries == 3 { return Err(Stop::new(format!("This computer could not make {}: {}", need.image, last_words(&need.made)))) }
                 tries += 1;
-                begins(need, || match &need.recipe { None => Ok(order_base(&base, &self.job)), Some(r) => order(&need.made, &need.at[0], r, &base, self) }).step()?;
+                begins(need, || match &need.recipe { None => Ok(Order { kit: self.kit.clone(), x64: self.arch != crate::arch(), ..order_base(&base, &self.job, self.macos) }), Some(r) => order(&need.made, &need.at[0], r, &base, self) }).step()?;
             }
             // (Another's: how it ends counts for this one as well, so ten jobs do not try the same broken line in turn.)
             tries = tries.max(1);
@@ -551,10 +629,13 @@ fn begins(need: &Need, order: impl FnOnce() -> Result<Order, superci_core::liste
     spawn(made).map_err(failed)
 }
 
-/// The same, of one of the older macOS that images are on (`macs`).
-fn order_base(base: &Path, job: &str) -> Order {
+/// The same, of what images are on that is made when one asks for it: one of the older macOS (`macs`), or GitHub's small
+/// image (`slim`).
+fn order_base(base: &Path, job: &str, macos: bool) -> Order {
+    // (What the VM that makes it has: see `image::disk`.)
+    let (cpu, memory_mb) = if macos { (4, 8192) } else { (2, 1024) };
     Order {
-        folders: vec![], keys: vec![], base: base.to_path_buf(), to: base.to_path_buf(), repo: String::new(), cpu: 4, memory_mb: 8192, kit: None, x64: false, macos: true, most_gb: 0, places: 0, folder: PathBuf::new(),
+        folders: vec![], keys: vec![], base: base.to_path_buf(), to: base.to_path_buf(), repo: String::new(), cpu, memory_mb, kit: None, x64: false, macos, most_gb: 0, places: 0, folder: PathBuf::new(),
         job: job.into(),
     }
 }
@@ -613,7 +694,7 @@ fn from(order: &Order) -> (Option<PathBuf>, (usize, usize)) {
 /// `progress.json`.
 pub fn make(dir: &Path) -> Result<String, String> {
     let order: Order = read(&dir.join("order.json")).ok_or("no order.json")?;
-    let Some(last) = order.folders.last() else { return base(&order.to) };
+    let Some(last) = order.folders.last() else { return if order.macos { base(&order.to) } else { make_slim(&order) } };
     let (began, name) = (Instant::now(), last.name.clone());
     let (start, done) = from(&order);
     let own = dir.join(if order.macos { "own" } else { "own.raw" });
@@ -765,7 +846,7 @@ impl Here<'_> {
     /// A VM started from an image's disk, only read (what is done there is gone after), for a shell on `terminal`: what
     /// becomes of the shell's connection is `then`'s. `dir`: a folder for this alone.
     pub fn shell(&self, system: &str, disk: &Path, term: &str, size: (u16, u16), dir: &Path, then: impl FnOnce(std::net::TcpStream) + Send + 'static) -> Result<crate::vm::Ended, String> {
-        let base = PathBuf::from(self.bases.get(system).and_then(Value::as_str).unwrap_or_default());
+        let base = disk_of(Path::new(self.bases.get(system).and_then(Value::as_str).unwrap_or_default()));
         let served = superci_job::serve::serve(Work::Shell { term: term.into(), size }, Keep::default(), crate::xcodes::gives(self.macos, &self.folder), program(self.macos)).step().map_err(|e| e.to_string())?;
         let address = format!("http://169.254.169.254:{PORT}/{}", served.word);
         let hears = served.hears;
@@ -811,9 +892,10 @@ fn vm(order: &Order, own: &Path, more: bool, address: &str, at: std::net::Socket
         "run": ["/bin/bash", "-c", script(address)],
         "env": { "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root" },
     });
-    if crate::image::boots_systemd(&order.base.to_string_lossy()) { config["boot"] = "systemd".into() }
+    let base = disk_of(&order.base);
+    if crate::image::boots_systemd(&base.to_string_lossy()) { config["boot"] = "systemd".into() }
     crate::vm::run(&crate::vm::Kit::find(order.kit.as_deref()).step()?, crate::vm::Boot {
-        cpus: order.cpu, memory_mb: order.memory_mb, kernel: crate::kernel::beside(&order.base), disks: vec![(order.base.clone(), true), (own.to_path_buf(), false)],
+        cpus: order.cpu, memory_mb: order.memory_mb, kernel: crate::kernel::beside(&base), disks: vec![(base, true), (own.to_path_buf(), false)],
         config: config.to_string().into_bytes(), forward: vec![(PORT, at)], dir: dir.to_path_buf(), most: longest(), rosetta: order.x64,
     })
 }
@@ -827,8 +909,8 @@ pub fn at_work(images: &Path, jobs: &dyn Fn(&str) -> bool) -> Vec<(u32, u64, boo
 /// The folders images are made in, of every CI and their forks, and those of a Mac's older macOS.
 fn makes(images: &Path) -> Vec<PathBuf> { stores(images).into_iter().chain(older(images)).flat_map(|s| list(&s)).filter(|p| p.extension().is_some_and(|e| e == "make")).collect() }
 
-/// The folders of the older macOS images are on (`macs`), beside the images' own.
-fn older(images: &Path) -> Vec<PathBuf> { list(images.parent().unwrap_or(images)).into_iter().filter(|p| p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("macos-"))).collect() }
+/// The folders of the older macOS images are on (`macs`), and of GitHub's small image (`slim`), beside the images' own.
+fn older(images: &Path) -> Vec<PathBuf> { list(images.parent().unwrap_or(images)).into_iter().filter(|p| p.is_dir() && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("macos-") || n == SLIM)).collect() }
 
 fn list(dir: &Path) -> Vec<PathBuf> { std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect() }
 
@@ -967,6 +1049,13 @@ pub fn tidy(images: &Path, most: u64, given: Option<u64>) {
             _ => {}
         }
     }
+    // (What was fetched of GitHub's small image for a try that failed, and none came after.)
+    let small = images.parent().unwrap_or(images).join(SLIM);
+    if list(&small).iter().all(|p| !crate::held(p)) {
+        for p in list(&small).into_iter().filter(|p| p.file_name().is_some_and(|n| ["layers-", "disks-"].iter().any(|b| n.to_string_lossy().starts_with(b)))) {
+            if p.metadata().and_then(|m| m.modified()).ok().and_then(|t| now.duration_since(t).ok()).is_some_and(|a| a > LONGEST) { let _ = remove(&p); }
+        }
+    }
     let (mut together, mut sum, mut stay, mut last) = (under(images), 0, vec![], true);
     for (at, p) in all(images) {
         // (What goes gives back what no other before it shares: so it is counted in this order.)
@@ -1069,7 +1158,7 @@ mod tests {
         let store = std::env::temp_dir().join(format!("superci-images-once-{}", std::process::id()));
         let (made, image) = (store.join("aa.make"), store.join("aa.img"));
         std::fs::create_dir_all(&made).unwrap();
-        write(&made.join("order.json"), &order_base(&store.join("base.raw"), "7"));
+        write(&made.join("order.json"), &order_base(&store.join("base.raw"), "7", true));
         let its = std::fs::File::create(made.join("lock")).unwrap();
         its.lock().unwrap();
         let making = || said(&store).iter().map(|i| i["making"].is_object()).collect::<Vec<_>>();

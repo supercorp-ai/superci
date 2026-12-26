@@ -5,7 +5,7 @@ name: SuperCI image
 # With each amd64 one, the same files for Cloudflare's containers (`full-<its tag>`, `full-ubuntu26`, `full-ubuntu24`):
 # one squashfs file in pieces, read a piece at a time (see the full job below).
 # And GitHub's small image (`ubuntu-slim-<GitHub's build>`, `full-ubuntu-slim-<build>`), built from the files GitHub
-# publishes of it (see the slim job), and on Docker Hub too (`superci/ubuntu-slim`), where a plain `docker build` looks for
+# publishes of it (see the slim job; for arm64 too, `ubuntu-slim-<build>-arm64`, for computers of one's own), and on Docker Hub too (`superci/ubuntu-slim`), where a plain `docker build` looks for
 # the name a Dockerfile starts from.
 on:
   schedule:
@@ -248,6 +248,42 @@ jobs:
             if [ "$there" = "$made" ]; then echo "$HUB:$tag is there already"; continue; fi
             skopeo copy --retry-times 5 --preserve-digests --src-creds "x:$GH_TOKEN" --dest-creds "superci:$HUB_TOKEN" "docker://$REPO:ubuntu-slim-$BUILD" "docker://$HUB:$tag"
           done
+  # The same for arm64, which GitHub has none of: its files with each program's own arm64 build in place of the x64 one
+  # (see slim/arm64.py), checked by GitHub's same test. An Apple silicon Mac's jobs, and other arm64 computers', start
+  # from it. (By a name of its own: what reads the x64 one finds it as it was.)
+  slim-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    permissions: { contents: read, packages: write }
+    steps:
+      - id: build
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          build=$(gh api "repos/actions/runner-images/releases?per_page=100" --jq '.[].tag_name | select(startswith("ubuntu-slim/"))' | sed 's|.*/||' | sort -V | tail -1)
+          [ -n "$build" ] || { echo "::error::GitHub's releases name no ubuntu-slim."; exit 1; }
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          had=$(skopeo inspect --retry-times 5 --creds "x:$GH_TOKEN" "docker://$REPO:ubuntu-slim-$build-arm64" 2> /dev/null | jq -r '.Labels["dev.superci.slim"] // ""')
+          if [ "$had" = "$SLIM" ]; then echo "have=1" >> "$GITHUB_OUTPUT"; echo "ubuntu-slim-$build-arm64 made already"; fi
+      - if: steps.build.outputs.have != '1'
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with: { sparse-checkout: .github/superci-image, persist-credentials: false }
+      - if: steps.build.outputs.have != '1'
+        name: GitHub's image for arm64, from its files
+        env: { BUILD: "${{ steps.build.outputs.build }}", GITHUB_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p /tmp/slim && curl -fsSL --retry 3 "https://codeload.github.com/actions/runner-images/tar.gz/refs/tags/ubuntu-slim/$BUILD" | tar -xz -C /tmp/slim --strip-components=3 --wildcards '*/images/ubuntu-slim'
+          python3 .github/superci-image/slim/arm64.py /tmp/slim
+          cd /tmp/slim
+          docker build -q --secret id=api_pat,env=GITHUB_TOKEN --build-arg "IMAGE_VERSION=$BUILD" -t github-slim .
+          bash test.sh github-slim
+      - if: steps.build.outputs.have != '1'
+        name: With its runner, to ghcr.io
+        env: { TAG: "ubuntu-slim-${{ steps.build.outputs.build }}-arm64", GH_TOKEN: "${{ github.token }}" }
+        run: |
+          docker build --build-arg GITHUB=github-slim --build-arg "SETUP=$SLIM" -t slim .github/superci-image/slim
+          docker run --rm --user runner slim bash -c 'sudo id && id && /home/runner/bin/Runner.Listener --version && git --version && docker --version; du -shx / 2> /dev/null || :'
+          docker rmi github-slim > /dev/null; docker builder prune -af > /dev/null; df -h / | tail -1
+          skopeo copy --retry-times 5 --format oci --dest-creds "x:$GH_TOKEN" docker-daemon:slim:latest "docker://$REPO:$TAG"
   # (Both architectures under one name: the newest of each.)
   name:
     needs: [superci, copy]

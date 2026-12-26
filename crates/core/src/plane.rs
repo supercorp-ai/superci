@@ -6407,13 +6407,15 @@ impl<'a> ControlPlane<'a> {
                         let minutes = self.machine_minutes(&place, &job.queue);
                         // (A job with an image of a repository's folder: taken by the computer itself, which asks before
                         // anything else whether it may run there, then reads the folder.)
-                        // (One of SuperCI's on macOS the same: its Mac makes it, with its Xcode.)
+                        // (One of SuperCI's on macOS the same: its Mac makes it, with its Xcode. And GitHub's small Ubuntu, which
+                        // a computer has once a job asked for it.)
                         let ready = spec.ready_image().filter(|r| r.os == "macos").map(|r| r.name);
-                        let own = spec.taken_image().or(ready.as_deref());
+                        let own = spec.taken_image().or(ready.as_deref()).or_else(|| spec.small().then_some(crate::job_image::SLIM));
                         let (work, asked) = match (&work, own) { (Work::GitHub { jit, check }, Some(_)) => (Work::GitHub { jit: jit.clone(), check: None }, check.clone()), _ => (work.clone(), None) };
                         let mut told = work.json();
                         told["max_minutes"] = minutes.into();
                         if let Some(i) = own { told["image"] = i.into() }
+                        if spec.small() { told["base"] = crate::job_image::SLIM.into() }
                         if let Some(link) = asked { told["check"] = link.into() }
                         // (What the computer's own app shows of it: its repository and job.)
                         told["repo"] = job.repo.clone().into();
@@ -9825,7 +9827,7 @@ fn local_id() -> u64 {
 struct ContainerStart { place: String, name: String, job: String, minutes: u32, size: Size, #[serde(default)] gpu: Option<String>, body: serde_json::Value, order: serde_json::Value, #[serde(default)] image: Option<String> }
 
 /// Whether a job asks for GitHub's small image, itself or with one of a folder on it.
-fn small(spec: &Spec) -> bool { spec.machine_image() == Some("ubuntu-slim") || spec.base.as_deref() == Some("ubuntu-slim") }
+fn small(spec: &Spec) -> bool { spec.small() }
 /// Whether a job on a computer of one's own has the cache there: not a GitLab job in Docker, whose runner has GitLab's;
 /// and only by an address nobody listens in on.
 fn has_cache(off: bool, gitlab: bool, on_machine: bool, plane_url: &str) -> bool { !off && (!gitlab || on_machine) && (plane_url.starts_with("https://") || crate::io::local_test_address(plane_url)) }

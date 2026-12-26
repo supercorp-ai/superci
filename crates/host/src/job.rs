@@ -53,12 +53,13 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
         "run": ["/bin/bash", "-c", crate::steps::watched(&script, false)],
         "env": { "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root" },
     });
-    // (Its image between the two, only read.)
-    let layer = ready.as_ref().map(|r| (r.image.clone(), true));
+    // (Its image between the two, only read; GitHub's small one is what the VM starts from itself, alone or under another.)
+    let disk = ready.as_ref().and_then(|r| r.on.clone()).unwrap_or_else(|| job["disk"].as_str().unwrap_or_default().into());
+    let layer = ready.as_ref().filter(|r| !r.image.is_dir()).map(|r| (r.image.clone(), true));
     layer.iter().for_each(|_| config["root"]["layer"] = crate::vm::disk_device(2).into());
     // (A disk whose image boots with its own systemd: booted so, Docker's settings written in before it starts, as the
     // job's script writes them where superci-init alone runs it.)
-    if crate::image::boots_systemd(job["disk"].as_str().unwrap_or_default()) {
+    if crate::image::boots_systemd(&disk.to_string_lossy()) {
         config["boot"] = "systemd".into();
         config["docker"] = json!({ "registry-mirrors": [format!("http://169.254.169.254:{}", crate::mirror::PORT)], "insecure-registries": [format!("169.254.169.254:{}", crate::mirror::PORT)], "max-concurrent-downloads": 16 });
     }
@@ -71,8 +72,8 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     forward.extend(asks);
     let boot = crate::vm::Boot {
         cpus: job["cpu"].as_u64().unwrap_or(2) as u32, memory_mb: job["memory_mb"].as_u64().unwrap_or(4096),
-        kernel: crate::kernel::beside(Path::new(job["disk"].as_str().unwrap_or_default())),
-        disks: [(job["disk"].as_str().unwrap_or_default().into(), true), (own.clone(), false)].into_iter().chain(layer).collect(),
+        kernel: crate::kernel::beside(&disk),
+        disks: [(disk, true), (own.clone(), false)].into_iter().chain(layer).collect(),
         config: config.to_string().into_bytes(), forward, dir: dir.to_path_buf(),
         most: Duration::from_secs(job["max_minutes"].as_u64().unwrap_or(360) * 60),
         rosetta: job["x64"] == true,

@@ -17,6 +17,7 @@
 //! (the record of changes: who, what, before, after).
 use crate::crypto::{random_bytes, random_id, safe_eq, sha256_hex};
 use crate::io::{Response, Result, Store};
+use crate::job_image::SLIM;
 use crate::kept_images::Has;
 use crate::spec::{Capacity, Size, Spec};
 use serde::{Deserialize, Serialize};
@@ -376,12 +377,14 @@ impl Host {
         // (A Mac's x64 jobs run by Rosetta in an arm64 VM: no x86 VMs of their own.)
         if spec.nested_virt && spec.arch() != self.machine.arch { return Err(format!("no nested virtualization for {} jobs", spec.arch())) }
         if spec.on_machine() && !self.room.on_machine { return Err(OLDER.into()) }
+        // (In Docker a GitLab job runs on the image its jobs run on here.)
+        if spec.small() && spec.gitlab && !spec.on_machine() { return Err(format!("no {SLIM} under a job in Docker (image={SLIM} runs it on the machine)")) }
         c.fit(spec)
     }
     /// Where `spec` names an image that is made here and none can be just now: how many GB more room that needs, or 0 while
     /// what it is made on is itself being made (see `Room::images_wait`).
     fn waits(&self, spec: &Spec) -> Option<u64> {
-        let on = |f: Vec<String>| Capacity { folders: f, ..self.capacity() }.fit(spec).is_ok();
+        let on = |f: Vec<String>| self.capacity_on(f).fit(spec).is_ok();
         let (wait, now): (Vec<String>, Vec<String>) = self.room.own_images.iter().cloned().partition(|f| self.room.images_wait.contains_key(f));
         if wait.is_empty() || on(now) { return None }
         wait.into_iter().filter_map(|f| { let gb = self.room.images_wait[&f]; on(vec![f]).then_some(gb) }).min()
@@ -416,12 +419,15 @@ impl Host {
     }
     /// What one job may be on it: a Linux VM of its architecture, at most its room for one job; as standard, 4 CPUs
     /// and 16 GB (GitHub's ubuntu-latest), or less where it gives less; macOS VMs too where it takes them.
-    pub fn capacity(&self) -> Capacity {
+    pub fn capacity(&self) -> Capacity { self.capacity_on(self.room.own_images.clone()) }
+    /// The same, were `folders` what images are made on here. (GitHub's small image is made there too, when a job first
+    /// asks for it: to run in as it is, or to make another on.)
+    fn capacity_on(&self, folders: Vec<String>) -> Capacity {
         let ram = (self.room.job_memory_mb / 1024) as u32;
         // (Its own architecture; x64 too on a Mac that runs x64 jobs by Rosetta.)
         let arch = if self.room.x64 && self.machine.arch != "x64" { vec![self.machine.arch.clone(), "x64".into()] } else { vec![self.machine.arch.clone()] };
         Capacity { max_cpu: self.room.job_cpus, max_ram_gb: ram, max_disk_gb: self.room.disk_most_gb.unwrap_or(0).max(self.room.job_disk_gb), arch, os: if self.machine.os == "macos" && self.room.macos_jobs.is_some() { vec!["linux".into(), "macos".into()] } else { vec!["linux".into()] }, on_demand: true,
-            images: self.room.images.clone().unwrap_or_else(|| vec!["ubuntu24".into()]), own_images: false, folders: self.room.own_images.clone(), xcodes: self.room.xcodes.clone(), std_cpu: self.room.job_cpus.min(4), std_ram_gb: ram.min(16), std_disk_gb: self.room.job_disk_gb.min(60),
+            images: self.room.images.clone().unwrap_or_else(|| vec!["ubuntu24".into()]).into_iter().chain(folders.iter().filter(|f| *f == SLIM).cloned()).collect(), own_images: false, folders, xcodes: self.room.xcodes.clone(), std_cpu: self.room.job_cpus.min(4), std_ram_gb: ram.min(16), std_disk_gb: self.room.job_disk_gb.min(60),
             ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: vec![], scratch: false, nested_virt: self.room.nested_virt }
     }
 }
@@ -597,7 +603,9 @@ pub async fn hello(store: &dyn Store, now: u64, given: &str, body: &[u8]) -> Res
         let macos = offer.work["os"] == "macos";
         let mb = offer.counted_mb;
         // (Nor one with an image of its own, once none can be made here any more.)
-        let waits = offer.work["image"].is_string() && room.own_images.iter().filter(|o| o.starts_with(if macos { "macos" } else { "ubuntu" })).all(|o| room.images_wait.contains_key(o));
+        // (GitHub's small image is made on by its name alone.)
+        let on = |o: &str| if offer.work["image"] == SLIM || offer.work["base"] == SLIM { o == SLIM } else { o != SLIM && o.starts_with(if macos { "macos" } else { "ubuntu" }) };
+        let waits = offer.work["image"].is_string() && room.own_images.iter().filter(|o| on(o)).all(|o| room.images_wait.contains_key(o));
         if offer.taken_ms.is_some() || now >= offer.at_ms + OFFER_MS || waits || !room.takes_mb(size, macos, mb) { continue }
         offer.taken_ms = Some(now);
         if !store.swap_until(key, Some(kept), crate::io::json(&offer), Some(now + WORK_KEPT_MS)).await? { continue }
@@ -1080,6 +1088,20 @@ mod tests {
         let own = crate::spec::Spec { folder: true, ..spec("superci/arch=arm64/os=ubuntu-24.04/image=api") };
         let said = super::fit(&[mac("none", &[], &[], now), mac("some", &["ubuntu-26.04"], &[], now)], &own, now, None).unwrap_err().1;
         assert!(said.contains("only on ubuntu-26.04"), "{said}");
+    }
+
+    #[test]
+    fn a_gitlab_job_in_docker_is_not_on_githubs_small_image() {
+        let spec = |l: &str| crate::spec::Spec { gitlab: true, ..crate::spec::Spec::parse(l, "superci").unwrap().unwrap() };
+        let mut host = mac("a", &["ubuntu-26.04", "ubuntu-slim"], &[], 5);
+        host.room.on_machine = true;
+        let fit = |l: &str| super::fit(std::slice::from_ref(&host), &spec(l), 5, None).map(|_| ()).map_err(|e| e.1);
+        assert_eq!((fit("superci/arch=arm64/image=ubuntu-slim"), fit("superci/arch=arm64/image=ubuntu24")), (Ok(()), Ok(())));
+        // (By its name on the machine itself, where the computer has none: said so.)
+        let mut without = mac("a", &["ubuntu-26.04"], &[], 5);
+        without.room.on_machine = true;
+        assert!(super::fit(&[without], &spec("superci/arch=arm64/image=ubuntu-slim"), 5, None).unwrap_err().1.contains("no ubuntu-slim image"));
+        assert_eq!(fit("superci/arch=arm64/os=ubuntu-slim"), Err("runs no ubuntu-slim under a job in Docker (image=ubuntu-slim runs it on the machine)".into()));
     }
 
     #[test]

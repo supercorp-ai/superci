@@ -539,6 +539,42 @@ fn a_job_with_an_image_of_its_repository_goes_to_a_computer_that_makes_images() 
     assert_eq!((kept["images"][0]["making"]["line"].as_u64(), kept["images"][0]["repo"].as_str()), (Some(2), Some("acme/other")));
 }
 
+/// GitHub's small image, on a computer that says it can have it: a job that names it goes there and is told as one with an
+/// image of its own is, by any way its label says it; one that names no image is not, and is on the computer's own.
+#[test]
+fn a_job_on_githubs_small_image_goes_to_a_computer_that_has_it() {
+    let served = with_order(&["computers"]);
+    let (key, _) = joined(&served, "x64");
+    let makes = |on: &[&str], wait: Value| { let mut r = room(4); (r["own_images"], r["images_wait"]) = (json!(on), wait); r };
+    let said = |room: Value| { let (status, v) = ask(&served, "/hosts/hello", Some(&key), json!({ "room": room, "running": [] })); assert_eq!(status, 200, "{v}"); v["work"].clone() };
+    // One whose superci-host knows nothing of it.
+    said(makes(&["ubuntu-26.04"], json!({})));
+    let none = queued(&served, "superci/image=ubuntu-slim");
+    assert!(job(&served, none)["error"].as_str().unwrap().contains("no ubuntu-slim image"), "{}", job(&served, none));
+    let both = ["ubuntu-26.04", "ubuntu-slim"];
+    for (label, image) in [("superci/image=ubuntu-slim", "ubuntu-slim"), ("superci/os=ubuntu-slim", "ubuntu-slim"), ("superci/os=ubuntu-slim/image=ios", "ios")] {
+        said(makes(&both, json!({})));
+        let id = queued(&served, label);
+        assert!(job(&served, id)["runner"].is_string(), "{label}: {}", job(&served, id));
+        // (Not taken while there is no room for it; that the other can be made on is no matter.)
+        assert_eq!(said(makes(&both, json!({ "ubuntu-slim": 4 }))), json!([]), "{label}");
+        let work = said(makes(&both, json!({ "ubuntu-26.04": 4 })))[0]["work"].clone();
+        assert!(work["image"] == image && work["base"] == "ubuntu-slim" && work["jit"].is_string() && work["script"].as_str().unwrap().contains("$SUPERCI_JOB"), "{label}: {work}");
+    }
+    // One that names none, and one of a folder that says nothing of the small one: on the computer's own Ubuntu alone.
+    said(makes(&both, json!({})));
+    queued(&served, "superci");
+    let work = said(makes(&both, json!({ "ubuntu-26.04": 4 })))[0]["work"].clone();
+    assert!(work["image"].is_null() && work["base"].is_null() && work["script"].as_str().unwrap().contains("run.sh --jitconfig"), "{work}");
+    said(makes(&["ubuntu-slim"], json!({})));
+    let ios = queued(&served, "superci/image=ios");
+    assert!(job(&served, ios)["error"].as_str().unwrap().contains("no images made on Linux, only on ubuntu-slim (image=ios)"), "{}", job(&served, ios));
+    // Too little room for it: the job waits, and says so.
+    said(makes(&both, json!({ "ubuntu-slim": 4 })));
+    let id = queued(&served, "superci/image=ubuntu-slim");
+    assert_eq!(job(&served, id)["error"], "waiting: build-box needs 4 GB more for an image, on its disk or in what jobs may use of it");
+}
+
 /// A computer that makes images, but none just now (it was just started, or has too little disk for one): the job waits
 /// for it and says why, and is given to it once one can be made.
 #[test]

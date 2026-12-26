@@ -40,7 +40,8 @@ fn signed() -> PathBuf {
 fn serving(program: &Path, plane: &str, folder: &Path) -> (Child, Receiver<String>) {
     let mut c = Command::new(program);
     c.args(["serve", &format!("--plane={plane}"), "--name=office-mac", &format!("--folder={}", folder.display())]).args(["--jobs=1", "--cpus=2", "--memory-gb=4", "--disk-gb=4", "--disk-grow-gb=12", "--image=ghcr.io/actions/actions-runner:latest"])
-        .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").env_remove("SUPERCI_HOST_KIT").stdout(Stdio::piped()).stderr(Stdio::piped());
+        // (SuperCI's folder its own too: this computer's says which folder its app and commands are about.)
+        .env("SUPERCI_HOME", folder.join("home")).env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").env_remove("SUPERCI_HOST_KIT").stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     for out in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {

@@ -1821,6 +1821,29 @@ fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
     });
 }
 
+/// GitHub's small image for a computer's jobs, as a job's process has it made: pulled with GitHub's runner and its kernel,
+/// made a disk, and kept in its folder; each step failing is said.
+#[cfg(target_os = "linux")]
+#[test]
+fn githubs_small_image_is_pulled_and_made_a_disk() {
+    let free = disk_test_space();
+    let tag = format!("ubuntu-slim-{}{}", superci_core::ours::SLIM_BUILD, if cfg!(target_arch = "aarch64") { "-arm64" } else { "" });
+    let reg = registry([image_routes("supercorp-ai/superci-image", &tag, &[(b"the small one", GZIP)], false), image_routes("actions/actions-runner", "latest", &[(b"the runner", GZIP)], false)].concat(), None, "");
+    let make = |kit: &std::path::Path, envs: &[(&str, &str)]| {
+        let top = temp("small");
+        let (at, made) = (top.join("ubuntu-slim/1-1-x"), top.join("ubuntu-slim/1-1-x.make"));
+        std::fs::create_dir_all(&made).unwrap();
+        std::fs::write(made.join("order.json"), serde_json::json!({ "folders": [], "keys": [], "base": at, "to": at, "repo": "", "cpu": 2, "memory_mb": 1024, "kit": kit, "x64": false, "macos": false, "most_gb": 0, "job": "a" }).to_string()).unwrap();
+        let envs = [&[("SUPERCI_HOST_REGISTRY", reg.as_str()), ("SUPERCI_HOST_FREE", free.as_str())], envs].concat();
+        (within(&["image", &format!("--dir={}", made.display())], &envs, std::time::Duration::from_secs(20)), at)
+    };
+    let kit = saying_kit("build: /dev/vda made, 2 files");
+    let (said, at) = make(&kit, &[]);
+    assert!(said.contains(&format!("Pulling ghcr.io/supercorp-ai/superci-image:{tag}.")) && said.contains("Pulling ghcr.io/actions/actions-runner:latest.") && said.contains("Unpacking 3 layers in a VM."), "{said}");
+    assert!(at.join("ready").is_file() && at.join("disk.img").is_file() && at.join("disk.img.kernel").is_dir(), "{said}");
+    sweep(&|envs| make(&kit, envs).0);
+}
+
 /// An image's disk not made for want of room is made by itself once there is more (no restart): jobs only then.
 /// A Linux computer taken for a Mac: the macOS jobs' image, not made for want of room, made once there is room.
 #[cfg(not(target_os = "macos"))]

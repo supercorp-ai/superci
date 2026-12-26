@@ -332,6 +332,8 @@ impl Give {
         // (Images of one's own: on its jobs' image, and on a Mac's macOS with the Xcodes it has. Each with the room there must
         // be for one, or none said while what it is made on is itself being made.)
         let mut on: Vec<(String, Option<u64>)> = vms.on.filter(|_| images::able(false)).map(|o| (o.to_string(), vms.ready().then_some(IMAGE_LEAST_GB))).into_iter().collect();
+        // (GitHub's small image: made when a job first asks for it, and as it is there from then on.)
+        if images::able(false) && vms.ready() { on.push((images::SLIM.into(), Some(images::before_slim(vms.folder(), self.x64_jobs)))) }
         if self.macos_jobs > 0 && image != Some(false) && images::able(true) {
             // (An older macOS: with the room to make that too.)
             on.extend(match vms.mac_image() {
@@ -590,7 +592,7 @@ impl Vms {
                 let cache_gb = cache_gb(self.free_gb(), all, cache_most).saturating_sub(all.saturating_sub(mine));
                 // (A job with an image of its own: its process takes the job, and makes the image unless it is there.)
                 let own_image = job["work"]["image"].as_str().map(|word| json!({ "word": word, "jit": job["work"]["jit"], "check": job["work"]["check"], "xcodes": job["work"]["xcodes"], "store": own(folder, "images", &k.host), "folder": folder, "places": self.places, "most_gb": self.image_gb(disk_gb, disk_left),
-                    "bases": if macos { images::macs(Path::new(&image)).into_iter().map(|(n, p)| (n, p.display().to_string().into())).collect() } else { self.on.map(|n| (n.to_string(), json!(image))).into_iter().collect::<serde_json::Map<String, Value>>() } }));
+                    "bases": if macos { images::macs(Path::new(&image)).into_iter().map(|(n, p)| (n, p.display().to_string().into())).collect() } else { by_hand::linux_bases(folder, &image, self.on, if x64 { "x64" } else { arch() }) } }));
                 let mut spec = if macos { json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": cache_gb }) }
                     else { json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": disk_gb.max(grow_gb.unwrap_or(0)), "disk_promised_gb": disk_gb, "max_minutes": minutes, "disk": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": cache_gb, "registry": registry, "x64": x64 }) };
                 if let Some(o) = own_image { (spec["own"], spec["kit"]) = (o, self.kit.clone().into()) }
@@ -1307,8 +1309,8 @@ fn serve(args: &Args) -> Result<()> {
         let makes = |vms: &Vms| {
             let there = |d: &Disk| d.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().and_then(std::result::Result::ok);
             let mut all = serde_json::Map::new();
-            if let Some(d) = there(&vms.disk).filter(|_| images::able(false)) { all.insert("linux".into(), by_hand::makes(false, Path::new(&d), vms.on, give.job_cpus, give.job_memory_mb, vms.kit.as_deref())); }
-            if let Some(m) = vms.mac_image().filter(|_| images::able(true)) { let mut v = by_hand::makes(true, &m, None, give.job_cpus, give.job_memory_mb, None); v["places"] = give.macos_jobs.into(); all.insert("macos".into(), v); }
+            if let Some(d) = there(&vms.disk).filter(|_| images::able(false)) { all.insert("linux".into(), by_hand::makes(false, &folder, Path::new(&d), vms.on, give.job_cpus, give.job_memory_mb, vms.kit.as_deref())); }
+            if let Some(m) = vms.mac_image().filter(|_| images::able(true)) { let mut v = by_hand::makes(true, &folder, &m, None, give.job_cpus, give.job_memory_mb, None); v["places"] = give.macos_jobs.into(); all.insert("macos".into(), v); }
             Value::Object(all)
         };
         let short = give.short_of_disk(&room_now(&vms));

@@ -180,7 +180,8 @@ struct ImagesPage: View {
         } content: {
             let s = model.fresh ? model.status : nil
             Card {
-                row("Linux image", w.draft.slim ? "Fewer tools · About 3 GB" : "GitHub tools · About 32 GB", s?.image) {
+                // (Whatever it is, a job has another by naming it: `image=ubuntu-slim`, or one of its repository's.)
+                row("Default Linux image", w.draft.slim ? "For jobs that name none · Fewer tools, about 3 GB · Your own images need Full" : "For jobs that name none · GitHub’s tools, about 32 GB", s?.image) {
                     Picker("", selection: $w.draft.slim) { Text("Full").tag(false); Text("Slim").tag(true) }.pickerStyle(.segmented).labelsHidden().frame(width: 110)
                 }
                 Divider().padding(.vertical, 10)
