@@ -1199,6 +1199,12 @@ fn serve(args: &Args) -> Result<()> {
     let exe = std::env::current_exe().ok();
     // (Versions that could not be moved to, and when.)
     let mut tried: std::collections::BTreeMap<String, std::time::Instant> = Default::default();
+    // (One just moved to whose program says it is another version, as a release built wrong would: asked for again in
+    // an hour, not at each round.)
+    if let Some(v) = std::env::var(os::STARTED_AS).ok().filter(|v| v != env!("CARGO_PKG_VERSION")) {
+        println!("The program of {v} says it is {}: it is asked for again later.", env!("CARGO_PKG_VERSION"));
+        tried.insert(v, std::time::Instant::now());
+    }
     #[cfg(any(target_os = "macos", windows))]
     let mut menu_check = None::<std::time::Instant>;
     #[cfg(any(target_os = "macos", windows))]
@@ -1375,7 +1381,7 @@ fn serve(args: &Args) -> Result<()> {
                                 if let Err(e) = app.rollback(env!("CARGO_PKG_VERSION"), &version) { println!("SuperCI for Mac could not roll back: {e}") }
                             }
                         }
-                        let e = os::again(exe);
+                        let e = os::again(exe, &version);
                         // It returns only on failure. Restore the running binary for the next service start.
                         let restored = restore_host(exe);
                         println!("Not started again on {version}: {e}. {restored}");

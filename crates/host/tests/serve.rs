@@ -875,6 +875,12 @@ fn a_computer_moves_to_its_control_planes_version_from_the_release_checked_by_it
     let (plane, _) = scripted(vec![Some((200, r#"{"work":[],"stop":[],"version":""}"#)), Some((200, r#"{"work":[],"stop":[],"version":"9.9/x"}"#)), Some((401, REMOVED))]);
     let (_, said, _) = run(&plane, "http://127.0.0.1:9");
     assert!(said.contains(r#"Not updated to : "" is not a version"#) && said.contains(r#""9.9/x" is not a version"#), "{said}");
+    // A release whose program says it is another version (here this one, started by it): moved to once, not at each round.
+    let same: &'static str = Box::leak(format!("#!/bin/sh\nexec '{}' \"$@\"\n", env!("CARGO_BIN_EXE_superci-host")).into_boxed_str());
+    let (plane, _) = scripted(vec![Some((200, hello)), Some((200, hello)), Some((200, hello)), Some((401, REMOVED))]);
+    let (releases, _) = scripted(vec![Some((200, signature(same.as_bytes()))), Some((200, same))]);
+    let (code, said, _) = run(&plane, &releases);
+    assert!(code == Some(1) && said.matches("Updating to 9.9.9, ").count() == 1 && said.contains(&format!("The program of 9.9.9 says it is {}: it is asked for again later.", env!("CARGO_PKG_VERSION"))) && !said.contains("Not updated"), "{said}");
     // The OS refuses to start this signed file. The next service start must still run the old binary.
     let junk: &'static str = "#!/nowhere/sh\n";
     let junk_sum = signature(junk.as_bytes());
