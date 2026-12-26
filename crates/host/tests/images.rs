@@ -176,7 +176,8 @@ impl World {
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
         if let Ok(at) = std::fs::read_to_string(self.at("site")) { c.env("SUPERCI_STAND_IN", at).env("SUPERCI_STAND_IN_SUM", std::fs::read_to_string(self.at("sum")).unwrap_or_else(|_| superci_core::crypto::sha256_hex(b"GitLab's runner"))); }
-        c.args(args).current_dir(&self.repo).env("SUPERCI_HOST_BOOT", self.top.join("vm")).env("SUPERCI_HOST_SLIM", self.at("slim")).env("SUPERCI_HOST_WORTH_MS", "0").env("SUPERCI_HOST_APPLICATIONS", self.top.join("Applications")).env("SUPERCI_HOST_OS", "macos")
+        // (SuperCI's folder its own too: serving says there which folder this computer serves from.)
+        c.args(args).current_dir(&self.repo).env("SUPERCI_HOME", self.top.join("home")).env("SUPERCI_HOST_BOOT", self.top.join("vm")).env("SUPERCI_HOST_SLIM", self.at("slim")).env("SUPERCI_HOST_WORTH_MS", "0").env("SUPERCI_HOST_APPLICATIONS", self.top.join("Applications")).env("SUPERCI_HOST_OS", "macos")
             .env("TERM", "vt100").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         c
     }
