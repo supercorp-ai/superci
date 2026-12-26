@@ -8476,8 +8476,7 @@ impl<'a> ControlPlane<'a> {
             // Nothing more to do for it (time has passed since it was written): no longer among the live ones.
             if self.indexed().await && !needs_care(&j, now) {
                 self.store.delete(&format!("live:{}", key.trim_start_matches("job:"))).await?;
-                // (Unless it was written again since.)
-                if let Some(live) = self.cache.live.borrow_mut().as_mut() { live.retain(|(k, j)| *k != key || needs_care(j, now)) }
+                if let Some(live) = self.cache.live.borrow_mut().as_mut() { live.retain(|(k, _)| *k != key) }
                 continue
             }
             // Waiting for room: try again (GitHub keeps a job queued for up to a day). As it stands now, not as it
