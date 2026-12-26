@@ -43,3 +43,4 @@ pub mod sandboxes;
 pub mod secrets;
 pub mod settings;
 pub mod vendors;
+pub mod ways;

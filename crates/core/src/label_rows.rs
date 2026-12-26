@@ -396,7 +396,7 @@ impl<'a> ControlPlane<'a> {
         };
         if room { return Ok(None) }
         Ok(Some(match free {
-            Some(has) => format!("{} has {has}, and its row is free only (`superci runners update {} --monthly-usd=N` lets it spend)", v.name, v.word),
+            Some(has) => format!("{} has {has}, and its row is free only ({} lets it spend)", v.name, way(To::Spend(Of::Runner(v.word), Within::Month))),
             None => format!("{} has no room left this month (its free minutes or budget)", v.name),
         }))
     }
@@ -469,7 +469,7 @@ impl<'a> ControlPlane<'a> {
                 if let Some(base) = parent.take() { branch = base; continue }
             }
             if error.contains(": 404 ") || error.contains(": 422 ") {
-                return Err(format!("{} needs .github/workflows/{CARRIER_FILE} on {branch} and its default branch. Run `superci repositories update` and commit the file.", job.repo))
+                return Err(format!("{} needs .github/workflows/{CARRIER_FILE} on {branch} and its default branch ({})", job.repo, way(To::Carrier)))
             }
             return Err(error)
         }

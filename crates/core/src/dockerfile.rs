@@ -4,6 +4,7 @@
 //! can be made no other way), which is where the reader's few own rules come from: one `FROM`, of SuperCI's images or
 //! made on them, and `COPY --from=mac` for the Xcodes installed on the Mac an image is made on.
 use crate::job_image::{self, Named, Ready, Shared};
+use crate::ways::{way, To};
 
 /// A file, read: what it is made on, then its lines in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -275,7 +276,7 @@ fn base(rest: &str) -> Result<Base, String> {
     if name.contains('$') { return Err("FROM takes a name as it is: no $NAME is filled in there".into()) }
     if let Some(ours) = name.strip_prefix("superci/").filter(|_| !name.contains('@')) {
         let (image, day) = ours.split_once(':').map_or((ours, None), |(i, d)| (i, Some(d)));
-        let Some(ready) = job_image::ready(image) else { return Err(match job_image::meant(image) { Some(say) => format!("SuperCI has no image {image}: {say}"), None => format!("SuperCI has no image {image}: `superci images list` says which it has") }) };
+        let Some(ready) = job_image::ready(image) else { return Err(match job_image::meant(image) { Some(say) => format!("SuperCI has no image {image}: {say}"), None => format!("SuperCI has no image {image}: {} says which it has", way(To::Images)) }) };
         if let Some(d) = day.filter(|d| d.len() != 8 || !d.bytes().all(|b| b.is_ascii_digit())) { return Err(format!("{name}: after the colon comes a day, as in superci/{image}:20261215, not “{d}”")) }
         return Ok(Base::Ready(ready, day.map(String::from)))
     }

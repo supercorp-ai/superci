@@ -21,6 +21,7 @@ use crate::gitlab::{self, GitLab};
 use crate::kept_images;
 use crate::io::{before, done, Containers, get_json, put_json, Clock, Http, Request, Response, Result, Store, Timer, Work};
 use crate::spec::{aws_instance_types, disk_speed, Capacity, Size, Spec, DISK_IOPS_INCLUDED, DISK_MIBS_INCLUDED};
+use crate::ways::{way, Of, To, Within};
 
 pub const AUDIENCE: &str = "superci";
 /// How long a job's machine lives in a cloud, in minutes: the longest a job may run as set (six hours unless set),
@@ -122,6 +123,10 @@ pub struct Config {
     /// The AWS account this control plane, itself elsewhere, runs jobs in has the layer store's converter, in the
     /// connection's region, and the control plane's role there may call it.
     pub aws_converter: bool,
+    /// Where the programs a job's machine fetches are for anyone to read, each at its key (`cache::job_key`), with no slash
+    /// after it: for a container whose control plane neither starts it nor runs in AWS. None: they are in the buckets of
+    /// the AWS account connected.
+    pub programs_at: Option<String>,
     /// Rules over it from outside it, which nothing in it changes (see `rules`).
     pub rules: std::sync::Arc<dyn crate::rules::Rules>,
     pub image_owner: String,
@@ -177,7 +182,7 @@ impl Config {
             if let Some(now) = queues.iter().find(|q| q.was.contains(&want)) { return Err(format!("the queue {want} was renamed {}: label its jobs queue={}", now.name, now.name)) }
             return Err(format!("queue={want} is no queue of {} (its queues: {})", self.name(), queues.iter().map(|q| q.name.as_str()).collect::<Vec<_>>().join(", ")))
         };
-        if !q.other.is_empty() || !q.allow.other.is_empty() { return Err(format!("the queue {want} has settings a newer SuperCI made: update the control plane (`superci planes update`) for its jobs to run")) }
+        if !q.other.is_empty() || !q.allow.other.is_empty() { return Err(format!("the queue {want} has settings a newer SuperCI made: update the control plane ({}) for its jobs to run", way(To::Update))) }
         Ok(q.clone())
     }
 
@@ -284,6 +289,7 @@ impl Config {
             aws_own_creds: None,
             public_url: None,
             aws_converter: false,
+            programs_at: None,
             rules: std::sync::Arc::new(crate::rules::NoRules),
             // RunsOn's public GitHub-compatible Ubuntu 24.04 image: its snapshot is warm, so machines start in seconds.
             image_owner: "135269210855".into(),
@@ -4567,7 +4573,7 @@ impl<'a> ControlPlane<'a> {
         let (id, gb, instead, name) = match aws::image_for(self.http, region, creds, &self.config.image_owner, &pattern, pinned, now).await {
             Err(e) if e.starts_with("no image ") => {
                 self.image_asked(&asked, account, region, kind, now).await;
-                return Err(format!("no {kind} runner image in {region}: `superci images create {region} --kind={kind}` copies it in"))
+                return Err(format!("no {kind} runner image in {region}: {} copies it in", way(To::CopyImage { region, kind })))
             }
             r => r?,
         };
@@ -4855,7 +4861,7 @@ impl<'a> ControlPlane<'a> {
             order = o.iter().map(|p| p.cloud.clone()).collect();
             let _ = self.save_connected(&connected).await;
         }
-        if kept && order.is_empty() { return Ok(Placement::Fail(format!("the queue {} has no runners yet: add one to it (`superci runners order aws --queue={}`, or its page in the dashboard)", queue.name, queue.name))) }
+        if kept && order.is_empty() { return Ok(Placement::Fail(format!("the queue {} has no runners yet: add one to it ({})", queue.name, way(To::FirstRunner(&queue.name))))) }
         // A label naming a provider means all of its runners, as the order has them.
         let candidates: Vec<String> = match &spec.cloud {
             Some(c) => {
@@ -4891,21 +4897,21 @@ impl<'a> ControlPlane<'a> {
         // The whole CI's limit for the month: at it nothing is started, wherever.
         if let Some(cap) = routing.monthly_usd {
             let spent: f64 = spend.values().sum::<f64>() + 0.0;
-            if spent >= cap { return Ok(Placement::Fail(format!("{} reached its limit of {} a month (${spent:.2} spent on machines): no job starts until next month, or until the limit is raised (Runners in the dashboard, or `superci limits update --monthly-usd=N`)", self.config.name(), dollars(cap)))) }
+            if spent >= cap { return Ok(Placement::Fail(format!("{} reached its limit of {} a month (${spent:.2} spent on machines): no job starts until next month, or until the limit is raised ({})", self.config.name(), dollars(cap), way(To::Spend(Of::Ci, Within::Month))))) }
         }
         // And for the day.
         if let Some(cap) = routing.daily_usd {
             let spent: f64 = today.values().sum::<f64>() + 0.0;
-            if spent >= cap { return Ok(Placement::Fail(format!("{} reached its limit of {} a day (${spent:.2} spent on machines today): no job starts until tomorrow (UTC), or until the limit is raised (Runners in the dashboard, or `superci limits update --daily-usd=N`)", self.config.name(), dollars(cap)))) }
+            if spent >= cap { return Ok(Placement::Fail(format!("{} reached its limit of {} a day (${spent:.2} spent on machines today): no job starts until tomorrow (UTC), or until the limit is raised ({})", self.config.name(), dollars(cap), way(To::Spend(Of::Ci, Within::Day))))) }
         }
         // Its queue's limits: a month's and a day's spend as the CI's (no job of it starts); jobs at once, it waits.
         if let Some(cap) = queue.monthly_usd {
             let spent = by_queue(&queue_month, queue);
-            if spent >= cap { return Ok(Placement::Fail(format!("the queue {} reached its limit of {} a month (${spent:.2} spent on machines): none of its jobs starts until next month, or until the limit is raised (`superci queues update {} --monthly-usd=N`)", queue.name, dollars(cap), queue.name))) }
+            if spent >= cap { return Ok(Placement::Fail(format!("the queue {} reached its limit of {} a month (${spent:.2} spent on machines): none of its jobs starts until next month, or until the limit is raised ({})", queue.name, dollars(cap), way(To::Spend(Of::Queue(&queue.name), Within::Month))))) }
         }
         if let Some(cap) = queue.daily_usd {
             let spent = by_queue(&queue_today, queue);
-            if spent >= cap { return Ok(Placement::Fail(format!("the queue {} reached its limit of {} a day (${spent:.2} spent on machines today): none of its jobs starts until tomorrow (UTC), or until the limit is raised (`superci queues update {} --daily-usd=N`)", queue.name, dollars(cap), queue.name))) }
+            if spent >= cap { return Ok(Placement::Fail(format!("the queue {} reached its limit of {} a day (${spent:.2} spent on machines today): none of its jobs starts until tomorrow (UTC), or until the limit is raised ({})", queue.name, dollars(cap), way(To::Spend(Of::Queue(&queue.name), Within::Day))))) }
         }
         if let Some(max) = queue.max_jobs {
             if jobs.iter().filter(|j| (j.queue == queue.name || queue.was.contains(&j.queue)) && active(j)).count() as u32 >= max { return Ok(Placement::Wait(format!("waiting: the queue {} runs {max} at once", queue.name))) }
@@ -4945,7 +4951,7 @@ impl<'a> ControlPlane<'a> {
                 let own = spec.on_github.filter(|_| v.word == "github" && spec.folder).and_then(crate::vendors::of_label).map(|(_, m)| *m);
                 let Some(m) = own.or_else(|| v.carrier_machine(spec, public, self.clock.now_ms())) else { never.push(format!("{} has no machine for {}", v.name, spec.describe())); continue };
                 if let Some(why) = self.config.ruled_out(whose, cloud, None, Some(m.cpu)) { by_rule = true; never.push(why); continue }
-                if !route && !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier (`superci repositories update` in its checkout, then commit the workflow)", v.name)); continue }
+                if !route && !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier ({})", v.name, way(To::Carrier))); continue }
                 // (Its jobs at once: those carried here, or for a route, those GitHub says it has.)
                 if let Some(max) = pool.and_then(|p| p.max_jobs) {
                     let running = if route { self.vendor_running(repo, v).await? } else { jobs.iter().filter(|j| j.cloud == *cloud && active(j)).count() as u32 };
@@ -4961,14 +4967,14 @@ impl<'a> ControlPlane<'a> {
             let account = self.config.records.account_of(cloud);
             if let Some(cap) = routing.account_usd.get(account) {
                 if self.config.records.account_spend(spend.iter().map(|(c, u)| (c.as_str(), *u)), account) >= *cap {
-                    let said = format!("the {} account reached its {} a month (`superci accounts update {account} --monthly-usd=N` raises it)", cloud_name(account), dollars(*cap));
+                    let said = format!("the {} account reached its {} a month ({} raises it)", cloud_name(account), dollars(*cap), way(To::Spend(Of::Account(account), Within::Month)));
                     if !never.contains(&said) { never.push(said) }
                     continue
                 }
             }
             if let Some(cap) = routing.account_daily_usd.get(account) {
                 if self.config.records.account_spend(today.iter().map(|(c, u)| (c.as_str(), *u)), account) >= *cap {
-                    let said = format!("the {} account reached its {} a day (`superci accounts update {account} --daily-usd=N` raises it)", cloud_name(account), dollars(*cap));
+                    let said = format!("the {} account reached its {} a day ({} raises it)", cloud_name(account), dollars(*cap), way(To::Spend(Of::Account(account), Within::Day)));
                     if !never.contains(&said) { never.push(said) }
                     continue
                 }
@@ -4976,13 +4982,13 @@ impl<'a> ControlPlane<'a> {
             // Free only (the runner, or its account): within what its cloud gives for free this month.
             if (pool.is_some_and(|p| p.free_only()) || routing.account_free.iter().any(|a| a == account)) && self.past_free(account, &spend).await? {
                 // (The runner's own, or its account's: said once for the account, with its own command.)
-                let said = if pool.is_some_and(|p| p.free_only()) { format!("{name} takes jobs only within its free usage, and this month's is used (`superci runners update {cloud} --monthly-usd=N` lets it spend)") }
-                    else { format!("the {} account takes jobs only within its free usage, and this month's is used (`superci accounts update {account} --monthly-usd=N` lets it spend)", cloud_name(account)) };
+                let said = if pool.is_some_and(|p| p.free_only()) { format!("{name} takes jobs only within its free usage, and this month's is used ({} lets it spend)", way(To::Spend(Of::Runner(cloud), Within::Month))) }
+                    else { format!("the {} account takes jobs only within its free usage, and this month's is used ({} lets it spend)", cloud_name(account), way(To::Spend(Of::Account(account), Within::Month))) };
                 if !never.contains(&said) { never.push(said) }
                 continue
             }
             if let Some(cap) = pool.and_then(|p| p.monthly_usd).filter(|_| !pool.is_some_and(|p| p.free_only())) {
-                if spend.get(cloud).copied().unwrap_or(0.0) >= cap { never.push(format!("{name} reached its {} a month (`superci runners update {cloud} --monthly-usd=N` raises it)", dollars(cap))); continue }
+                if spend.get(cloud).copied().unwrap_or(0.0) >= cap { never.push(format!("{name} reached its {} a month ({} raises it)", dollars(cap), way(To::Spend(Of::Runner(cloud), Within::Month)))); continue }
             }
             if let Some(max) = self.most_at_once(cloud).filter(|&max| at_place(jobs.iter(), cloud) >= max) {
                 // (Shared by the queues it is in: said so, when more than this one.)
@@ -5014,7 +5020,7 @@ impl<'a> ControlPlane<'a> {
             let size = match capacity {
                 Some(capacity) => match capacity.fit(spec) { Ok(size) => size, Err(why) => {
                     // (A larger plan of its provider's has it: how to say so.)
-                    let larger = crate::sandboxes::Sandboxes::of(cloud).filter(|s| s.capacity().fit(spec).is_ok()).map(|_| format!(" on its plan as set here (change it: superci accounts update {cloud} --plan=ID)"));
+                    let larger = crate::sandboxes::Sandboxes::of(cloud).filter(|s| s.capacity().fit(spec).is_ok()).map(|_| format!(" on its plan as set here (change it: {})", way(To::Plan(cloud))));
                     never.push(format!("{name} runs {why}{}", larger.unwrap_or_default()));
                     continue
                 } },
@@ -5058,13 +5064,13 @@ impl<'a> ControlPlane<'a> {
             if let Some(why) = rules.spent(spend.values().sum(), today.values().sum(), most) { if !never.contains(&why) { never.push(why) } continue }
             let account = self.config.records.account_of(cloud);
             let limits = [
-                (routing.daily_usd, today.values().sum::<f64>(), format!("{}'s", self.config.name()), "`superci limits update --daily-usd=N`".to_string()),
-                (routing.account_daily_usd.get(account).copied(), self.config.records.account_spend(today.iter().map(|(c, u)| (c.as_str(), *u)), account), format!("the {} account's", cloud_name(account)), format!("`superci accounts update {account} --daily-usd=N`")),
-                (queue.daily_usd, by_queue(&queue_today, queue), format!("the queue {}'s", queue.name), format!("`superci queues update {} --daily-usd=N`", queue.name)),
+                (routing.daily_usd, today.values().sum::<f64>(), format!("{}'s", self.config.name()), Of::Ci),
+                (routing.account_daily_usd.get(account).copied(), self.config.records.account_spend(today.iter().map(|(c, u)| (c.as_str(), *u)), account), format!("the {} account's", cloud_name(account)), Of::Account(account)),
+                (queue.daily_usd, by_queue(&queue_today, queue), format!("the queue {}'s", queue.name), Of::Queue(&queue.name)),
             ];
-            if let Some((cap, spent, whose, raise)) = limits.into_iter().find_map(|(cap, spent, whose, raise)| cap.filter(|cap| spent + most > *cap).map(|cap| (cap, spent, whose, raise))) {
-                never.push(format!("{name}'s machine (${usd_per_hour:.2} an hour) could cost ${most:.2} over the longest job {} allows ({}), more than is left of {whose} {} a day (${:.2}): a shorter longest job (`superci queues update {} --max-minutes=N`) or {raise} makes room",
-                    queue.name, minutes_said(minutes), dollars(cap), (cap - spent).max(0.0), queue.name));
+            if let Some((cap, spent, whose, of)) = limits.into_iter().find_map(|(cap, spent, whose, of)| cap.filter(|cap| spent + most > *cap).map(|cap| (cap, spent, whose, of))) {
+                never.push(format!("{name}'s machine (${usd_per_hour:.2} an hour) could cost ${most:.2} over the longest job {} allows ({}), more than is left of {whose} {} a day (${:.2}): a shorter longest job ({}) or a higher limit ({}) makes room",
+                    queue.name, minutes_said(minutes), dollars(cap), (cap - spent).max(0.0), way(To::Minutes(&queue.name)), way(To::Spend(of, Within::Day))));
                 continue
             }
             // Its label names an AWS region: AWS's runners that start machines there, and no others.
@@ -5096,7 +5102,7 @@ impl<'a> ControlPlane<'a> {
             else if !later.is_empty() { Placement::Wait(format!("waiting: {}", later.join("; "))) }
             else {
                 // (A name that may be a registry's image, which this control plane was not told of.)
-                let given = spec.own_image().filter(|i| spec.folder && !i.contains('/') && spec.os() == "linux").map(|i| format!(". If {i} is a container image, give it to this control plane: `superci runner_images create {i} --reference=REGISTRY/IMAGE:TAG`"));
+                let given = spec.own_image().filter(|i| spec.folder && !i.contains('/') && spec.os() == "linux").map(|i| format!(". If {i} is a container image, give it to this control plane: {}", way(To::NameImage { name: Some(i), reference: None })));
                 let why = format!("nowhere to run {}: {}{}", spec.describe(), never.join("; "), given.unwrap_or_default());
                 if by_rule { no(why) } else { Placement::Fail(why) }
             })
@@ -6548,14 +6554,14 @@ impl<'a> ControlPlane<'a> {
                             // (A further Modal workspace's is made again with `--account`.)
                             let records = &self.config.records;
                             let again = records.accounts.iter().find(|c| c.name == records.account_of(&a.cloud)).and_then(|c| c.cloud_id.as_ref()).map_or(a.cloud.clone(), |w| format!("modal --account={w}"));
-                            return Err(format!("the {} launcher is from before images of your own, and would start GitHub's runner image in place of {}: update it (`superci runners create {again}`)", cloud_name(&a.cloud), i.reference))
+                            return Err(format!("the {} launcher is from before images of your own, and would start GitHub's runner image in place of {}: update it ({})", cloud_name(&a.cloud), i.reference, way(To::Launcher(Some(&again)))))
                         }
                         // Nor one from before Functions, which starts a sandbox whatever it is told (it says so).
                         if function && v["kind"] != "function" {
                             let _ = self.launcher_call(plane_url, &a, "/stop", serde_json::json!({ "id": id })).await;
                             let records = &self.config.records;
                             let again = records.accounts.iter().find(|c| c.name == records.account_of(&a.cloud)).and_then(|c| c.cloud_id.as_ref()).map_or(a.cloud.clone(), |w| format!("modal --account={w}"));
-                            return Err(format!("the {} launcher is from before Functions, and would start a sandbox: update it (`superci runners create {again}`)", cloud_name(&a.cloud)))
+                            return Err(format!("the {} launcher is from before Functions, and would start a sandbox: update it ({})", cloud_name(&a.cloud), way(To::Launcher(Some(&again)))))
                         }
                         Ok(Tried::Started(id, v["kind"].as_str().unwrap_or_default().to_string()))
                     }.await,
@@ -9227,7 +9233,7 @@ impl<'a> ControlPlane<'a> {
     #[allow(clippy::too_many_arguments)]
     async fn with_image(&self, user_data: String, mut order: serde_json::Value, region: &str, spec: &Spec, creds: &Credentials, plane_url: &str, runner: &str, job: &str, now: u64) -> Result<String> {
         let arch = match (spec.os(), spec.arch()) { ("windows", _) => "x86_64-windows", (_, "arm64") => "aarch64", _ => "x86_64" };
-        if !self.in_bucket(region, cache::job_key(arch), creds, now).await { return Err("this region has no program for jobs with an image of their own yet: `superci planes update` puts it there".into()) }
+        if !self.in_bucket(region, cache::job_key(arch), creds, now).await { return Err(format!("this region has no program for jobs with an image of their own yet: {} puts it there", way(To::Programs))) }
         let token = crate::crypto::random_token(18);
         let until = now + (self.longest_minutes("aws") as u64 + 30) * 60_000;
         cache::add_machine(self.store, &token, &cache::Machine { region: region.to_string(), arch: arch.to_string(), until, runner: runner.to_string(), job: job.to_string(), image: true, ..Default::default() }).await?;
@@ -9263,7 +9269,10 @@ impl<'a> ControlPlane<'a> {
                 return said(serde_json::json!({ "ok": true }))
             }
             // (A control plane whose own runtime starts containers has the program with it.)
-            "image-program" if !machine.place.is_empty() => if let Some(c) = self.containers { if let Some(p) = c.program().await { return Ok(Response::new(200, "application/octet-stream", p)) } },
+            "image-program" if !machine.place.is_empty() => {
+                if let Some(c) = self.containers { if let Some(p) = c.program().await { return Ok(Response::new(200, "application/octet-stream", p)) } }
+                if let Some(at) = &self.config.programs_at { return Ok(Response::redirect(&format!("{at}/{}", cache::job_key(&machine.arch))).with_status(302)) }
+            }
             _ if !machine.place.is_empty() => return self.container_route(plane_url, token, &machine, what, &body, now).await,
             "image-kept" => return said(serde_json::json!({ "ok": kept_images::kept(self.store, token, &body).await? })),
             "image-lost" => return said(serde_json::json!({ "ok": kept_images::lost(self.store, token, &body, now).await? })),
@@ -9385,7 +9394,7 @@ impl<'a> ControlPlane<'a> {
         body["name"] = name.into();
         let v = self.launcher_call(plane_url, launcher, "/launch", with_work(body, work)).await.map_err(|e| {
             // (One from before these jobs looks for the runner's configuration.)
-            if ["no runner configuration", "no Docker for GitLab"].iter().any(|old| e.contains(old)) { format!("the {} launcher is from before images of a repository's own: update it (`superci planes update`)", cloud_name(&launch.place)) } else { e }
+            if ["no runner configuration", "no Docker for GitLab"].iter().any(|old| e.contains(old)) { format!("the {} launcher is from before images of a repository's own: update it ({})", cloud_name(&launch.place), way(To::Launcher(None))) } else { e }
         })?;
         started_id(&v, &launch.place)
     }

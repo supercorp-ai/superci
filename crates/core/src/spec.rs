@@ -6,6 +6,8 @@
 //! under the exact label the job used, so only jobs asking for the same can take it.
 use serde::{Deserialize, Serialize};
 
+use crate::ways::{way, To};
+
 /// A machine as asked for. Unset parts are the default machine's, then each cloud's standard machine.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Spec {
@@ -243,7 +245,7 @@ impl Spec {
                 self.families = named;
             }
             "scratch" => self.scratch = Some(one_of(&["ramdisk", "localdisk"])?),
-            "provider" => self.cloud = Some(if provider(value) { value.to_string() } else { return Err(format!("provider is one of yours by its word, as `superci runners list` has it (aws, modal, blacksmith, {COMPUTERS}), not “{value}”")) }),
+            "provider" => self.cloud = Some(if provider(value) { value.to_string() } else { return Err(format!("provider is one of yours by its word, as {} has it (aws, modal, blacksmith, {COMPUTERS}), not “{value}”", way(To::Runners))) }),
             "region" => self.region = Some(if aws_region(value) { value.to_string() } else { return Err(format!("region is an AWS region (us-east-1), not “{value}”")) }),
             "spot" => self.spot = Some(one_of(&["true", "false"])? == "true"),
             "docker-cache" => self.docker_cache = Some(one_of(&["true", "false"])? == "true"),

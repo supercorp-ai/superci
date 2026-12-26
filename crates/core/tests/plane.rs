@@ -2547,7 +2547,7 @@ fn limits_make_jobs_wait_or_move_down_the_order() {
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(job_event("queued", 62, "acme/app", None)));
     let e = job(&store, 62)["error"].as_str().unwrap_or_default().to_string();
-    assert!(job(&store, 62)["state"] == "failed" && e.contains("AWS's machine ($0.21 an hour) could cost $1.23 over the longest job standard allows (6 hours), more than is left of SuperCI's $3.50 a day ($0.50): a shorter longest job (`superci queues update standard --max-minutes=N`) or `superci limits update --daily-usd=N` makes room"), "{e}");
+    assert!(job(&store, 62)["state"] == "failed" && e.contains("AWS's machine ($0.21 an hour) could cost $1.23 over the longest job standard allows (6 hours), more than is left of SuperCI's $3.50 a day ($0.50): a shorter longest job (`superci queues update standard --max-minutes=N`) or a higher limit (Runners in the dashboard, or `superci limits update --daily-usd=N`) makes room"), "{e}");
     let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
     assert!(status["daily_limits"] == true && status["spend_today"]["aws"].as_f64().is_some_and(|t| t < 4.0) && status["spend"]["aws"].as_f64().is_some_and(|m| m > 50.0), "{}", status["spend_today"]);
 }
@@ -9229,6 +9229,9 @@ fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
         clock.0.set(FixedClock.now_ms() + minutes * 60_000);
         assert_eq!((run(&config, get(&format!("{}/image-program", &link[PLANE_URL.len()..]))).status, heads.get() - before), (302, more), "{minutes}");
     }
+    // (Where whoever runs the control plane keeps the programs for anyone to read: there, and no bucket is asked.)
+    let theirs = run(&Config { programs_at: Some("https://programs.acme.example".into()), ..config.clone() }, get(&format!("{}/image-program", &link[PLANE_URL.len()..])));
+    assert_eq!((theirs.status, theirs.header("location"), heads.get() - before), (302, Some(format!("https://programs.acme.example/{}", superci_core::cache::job_key(order["arch"].as_str().unwrap_or("x86_64"))).as_str()), 1));
     clock.0.set(FixedClock.now_ms());
     // Its disk is kept by the launcher too: still going on, then there. What it says went wrong is passed on, once.
     let key = call(&config, &link, "image", asks(Some(0)))["key"].clone();
