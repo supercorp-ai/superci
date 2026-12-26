@@ -1846,8 +1846,12 @@ fn githubs_small_image_is_pulled_and_made_a_disk() {
         (within(&["image", &format!("--dir={}", made.display())], &envs, std::time::Duration::from_secs(20)), at)
     };
     let kit = saying_kit("build: /dev/vda made, 2 files");
-    // (For x64 jobs where that is said, as a Mac's are; here the same as this computer's own.)
-    let (said, at) = make(&kit, cfg!(target_arch = "x86_64"), &[]);
+    // (For x64 jobs, as a Mac's are, by a stand-in for its Rosetta: on this x64 computer, the same as its own.)
+    let rosetta = temp("small-rosetta");
+    std::fs::write(rosetta.join("rosetta"), "").unwrap();
+    std::fs::write(rosetta.join("virtiofsd"), "#!/bin/sh\necho 'Waiting for vhost-user socket' >&2\nexec sleep 20\n").unwrap();
+    std::fs::set_permissions(rosetta.join("virtiofsd"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (said, at) = make(&kit, cfg!(target_arch = "x86_64"), &[("SUPERCI_HOST_ROSETTA", rosetta.to_str().unwrap())]);
     assert!(said.contains(&format!("Pulling ghcr.io/supercorp-ai/superci-image:{tag}.")) && said.contains("Pulling ghcr.io/actions/actions-runner:latest.") && said.contains("Unpacking 4 layers in a VM."), "{said}");
     assert!(at.join("ready").is_file() && at.join("disk.img").is_file() && at.join("disk.img.kernel").is_dir(), "{said}");
     sweep(&|envs| make(&kit, false, envs).0);
