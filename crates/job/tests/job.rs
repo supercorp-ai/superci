@@ -792,6 +792,7 @@ fn a_clouds_machine_starts_anew_in_its_jobs_image_and_the_next_one_has_it_at_onc
         w.machine();
         let said = w.starts(&w.order("api"));
         for part in ["The machine starts anew in it.", "api 5/5", "api is there.", "Listening for Jobs", "Job test completed with result: Succeeded"] { assert!(said.contains(part), "{part}: {said}") }
+        assert!(!said.contains("is kept: fetched"), "nothing was: {said}");
         assert_eq!((new("made.txt").as_str(), Path::new("/opt/app").exists(), Path::new("/tmp/left").exists()), ("made by the tool\n", false, false), "{said}");
         let env = w.read("env.txt");
         assert!(env.contains("TOOL=/opt/app\n") && w.read("who.txt").trim() == "runner", "{env}");
@@ -799,6 +800,15 @@ fn a_clouds_machine_starts_anew_in_its_jobs_image_and_the_next_one_has_it_at_onc
         // be kept whole, and started again.
         let asked = w.systemd();
         for part in ["kill -s KILL amazon-ssm-agent.service", "reset-failed cloud-init-local.service", "stop redis-server.service", "daemon-reload", "start --no-block docker.service", "start redis-server.service", "is-active docker.service"] { assert!(asked.contains(part), "{part}: {asked}") }
+        // (Waited for till it is up: asked again while it is on its way.)
+        assert!(asked.lines().filter(|l| l.starts_with("is-active")).count() > 1, "{asked}");
+        // The machine goes off once what is on its way to the bucket is there.
+        std::fs::write("/run/superci/sending.json", "{}").unwrap();
+        let mut waits = Command::new(env!("CARGO_BIN_EXE_superci-job")).arg("sent").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(waits.try_wait().unwrap().is_none());
+        std::fs::remove_file("/run/superci/sending.json").unwrap();
+        assert!(waits.wait().unwrap().success());
         // (The system's own that came up meanwhile are left alone.)
         assert!(!asked.contains("user@1001") && !asked.contains("timesyncd"), "{asked}");
         let unit = |n: &str| std::fs::read_link(Path::new("/run/systemd/system").join(n)).ok();

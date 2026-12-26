@@ -731,10 +731,14 @@ mod answers {
         assert!(said.contains("still running") && said.contains("deploying"), "{said}");
         // What goes beside the script comes after it.
         use base64::{engine::general_purpose::STANDARD, Engine};
-        let _ = with(&aws.url, || modal_run(&session(), "modal deploy app.py", "app", &[("superci-plane", b"the control plane")]));
+        let _ = with(&aws.url, || modal_run(&session(), "modal deploy app.py", "app", &[("superci-plane", b"the control plane"), ("superci-job", b"another")]));
+        // (Each by where it begins in them.)
+        let asked = aws.asked.lock().unwrap().iter().rfind(|a| a["url"].as_str().unwrap().ends_with("SandboxCreate")).unwrap()["asked"].as_str().unwrap().to_string();
+        let started = String::from_utf8_lossy(&STANDARD.decode(&asked).unwrap()).to_string();
+        assert!(started.contains("tail -c +1 /tmp/files | head -c 17 > /tmp/superci-plane && tail -c +18 /tmp/files | head -c 7 > /tmp/superci-job"), "{started}");
         let asked = aws.asked.lock().unwrap().iter().rfind(|a| a["url"].as_str().unwrap().ends_with("SandboxStdinWrite")).unwrap()["asked"].as_str().unwrap().to_string();
         let input = String::from_utf8_lossy(&STANDARD.decode(&asked).unwrap()).to_string();
-        assert!(input.contains(&format!("{}\n{}", STANDARD.encode("app"), STANDARD.encode("the control plane"))), "{input}");
+        assert!(input.contains(&format!("{}\n{}", STANDARD.encode("app"), STANDARD.encode("the control planeanother"))), "{input}");
     }
 }
 

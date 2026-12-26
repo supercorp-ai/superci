@@ -195,7 +195,10 @@ mod tests {
         assert!(of(&ubuntu, "ubuntu-26.04").unwrap_err().contains("it is Ubuntu 24.04."));
         assert!(of(&machine("windows", "2025", &apps), "ubuntu-26.04").unwrap_err().contains("it is Windows Server 2025."));
         // (An Xcode is there where the image puts it, or nowhere.)
-        let here = Here { files: apps.clone(), machine: &mac, name: Default::default(), line: Default::default(), out: &|_| {} };
+        let log = RefCell::new(String::new());
+        let here = Here { files: apps.clone(), machine: &mac, name: Default::default(), line: Default::default(), out: &|t| log.borrow_mut().push_str(t) };
+        here.output("what a line says\n");
+        assert_eq!(log.take(), "what a line says\n");
         assert_eq!([("26.3", "Xcode_26.3.app"), ("26.3", "another.app"), ("26.4", "Xcode_26.4.app")].map(|(v, to)| here.has_xcode(v, &apps.join(to))), [true, false, false]);
         assert!(here.xcode("26.4").err().unwrap().contains("no Xcode 26.4") && here.file("none").is_err());
         std::fs::remove_dir_all(&apps).unwrap();

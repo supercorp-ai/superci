@@ -6678,6 +6678,8 @@ fn a_runs_page_and_a_jobs_page_show_their_own_among_other_repositories_and_attem
         for (n, repo, attempt) in [(1, "acme/app", 2), (2, "acme/other", 1)] {
             let mut j = job.clone();
             (j["job_id"], j["repo"], j["attempt"], j["at_ms"]) = ((id + n).into(), repo.into(), attempt.into(), (job["at_ms"].as_u64().unwrap() + n * 1000).into());
+            // (The later attempt's failed, as its steps say in its log.)
+            if n == 1 { (j["state"], j["conclusion"], j["started_ms"], j["ended_ms"]) = ("done".into(), "failure".into(), j["at_ms"].clone(), j["at_ms"].clone()) }
             m.insert(format!("job:{}", id + n), j.to_string());
         }
     }
@@ -6692,6 +6694,10 @@ fn a_runs_page_and_a_jobs_page_show_their_own_among_other_repositories_and_attem
     // The job's page names its own run (attempt 1), the later attempt listed first notwithstanding.
     let (_, html) = common::part(&link, &format!("/?p=job&id={id}&fragment=1"));
     assert!(html.contains(&format!("/?p=run&amp;repo=acme%2Fapp&amp;id={run}&amp;attempt=1")), "{}", common::words(&html));
+    // On its way, or failed as its log says: no reason beside either.
+    let (_, failed) = common::part(&link, &format!("/?p=job&id={}&fragment=1", id + 1));
+    assert!(common::words(&html).contains("Starting") && common::words(&failed).contains("Failed"), "{html} {failed}");
+    for html in [html, failed] { assert!(!html.contains("jt-why") && !html.contains("It did not start"), "{}", common::words(&html)) }
     // The same number asked for as a GitLab's job: not this one.
     assert!(page(&format!("p=job&id={id}&gl=gother")).contains("Not among the latest jobs"));
     // Cancelling it, and GitHub refusing: said, nothing else done.

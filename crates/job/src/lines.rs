@@ -429,6 +429,8 @@ mod tests {
         // Lines as they are, whichever system's; one in parts is said once it is whole.
         assert_eq!((log.hears(b"one\ntwo\r\nth").as_str(), log.hears("r\u{e9}e\n".as_bytes()).as_str()), ("one\ntwo\n", "thr\u{e9}e\n"));
         assert_eq!((log.waits().as_str(), log.ends().as_str()), ("", ""));
+        // (One not ended waits while its program may say more of it.)
+        assert_eq!((log.hears(b"Pass").as_str(), log.waits().as_str(), log.hears(b"word?\n").as_str()), ("", "", "Password?\n"));
         // One that writes itself anew: its last word, and what was between now and then.
         assert_eq!(log.hears(b"10%\r20%\r30%\r\nthere\n"), "30%\nthere\n");
         assert_eq!((log.hears(b"10%\r20").as_str(), log.waits().as_str(), log.ends().as_str()), ("", "", "20\n"));
@@ -557,7 +559,8 @@ mod tests {
         assert!(done == Ok(()) && told.contains("Xcode 27.3: 0.0 GB copied\n") && to.join("Contents/version.plist").exists(), "{done:?} {told}");
         // The same line on a disk that has it by that line; on a machine that has it anyway; and there by another way.
         assert!(copies(&to, &me(), |_| {}).1.ends_with("Xcode 27.3 is there already\n"));
-        assert_eq!(copies(&top.0.join("none.app"), &me(), |d| d.here = true).0, Ok(()));
+        let anyway = copies(&top.0.join("none.app"), &me(), |d| d.here = true);
+        assert!(anyway.0 == Ok(()) && !anyway.1.contains("copied"), "{}", anyway.1);
         std::fs::remove_file(&kept).unwrap();
         assert!(copies(&to, &me(), |_| {}).1.contains("GB copied"));
         // None to be had, nowhere to put it, a line that goes dead, and a user there is not.
@@ -627,6 +630,8 @@ mod tests {
 
     #[test]
     fn a_long_error_is_cut_at_300_letters() {
+        // (A line that begins as an error's comes before a later one that has a word of one in it.)
+        for first in ["Error: a", "E: a", "fatal: a"] { assert_eq!(error(&format!("{first}\nit failed\n")).as_deref(), Some(first)) }
         assert_eq!([300, 301].map(|n| error(&"x".repeat(n)).unwrap()), ["x".repeat(300), "x".repeat(300) + "\u{2026}"]);
     }
 

@@ -571,6 +571,7 @@ pub(crate) mod tests {
         let how = [size.to_vec(), vec![5, 0x91, 1, 2, 3, b'a', b'b', b'c']].concat();
         assert_eq!(changed(&base, &how).as_deref(), Some(&b"bbabc"[..]));
         for cut in 0..how.len() { assert_eq!(changed(&base, &how[..cut]), None, "{cut}") }
+        assert_eq!(changed(&base, &[size.to_vec(), vec![3, 5, b'a', b'b', b'c']].concat()), None, "less than it says it adds, though as long as it says it is");
         assert_eq!(changed(&base, &[size.to_vec(), vec![0xff, 0xff, 0xff, 0xff, 0x7f]].concat()), None, "more than an answer may hold");
         // Many small changes that would grow past it all the same: stopped.
         assert_eq!(changed(b"", &[0, 0]).as_deref(), Some(&b""[..]));

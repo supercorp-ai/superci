@@ -670,6 +670,7 @@ mod tests {
     fn a_label_of_any_letters_is_read_or_refused() {
         // (A letter of two bytes where `image=` would end: said to be no key, not a trap to what reads it.)
         for l in ["superci/imageé/x", "superci/abcdeé/x", "superci/é/image=ios", "superci/image=é/x", "superci/\u{1f600}\u{1f600}/x"] { assert!(Spec::parse(l, "superci").unwrap().is_err(), "{l}") }
+        assert_eq!(["superci/image=API", "superci/image=acme/App/iOS@V2"].map(|l| Spec::parse(l, "superci").unwrap().unwrap().image.unwrap()), ["api", "acme/App/iOS@V2"]);
         assert_eq!(pairs_of("IMAGE=a/b/=c/1=2/os=macos/x"), ["IMAGE=a/b/=c/1=2", "os=macos", "x"]);
         // The default machine's image, not over a system the label names; its Ubuntu, not over an image that says one.
         let parse = |l: &str| Spec::parse(l, "superci").unwrap().unwrap();

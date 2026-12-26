@@ -136,7 +136,13 @@ fn what_a_missing_xcode_stopped_is_listed_and_run_again() {
     assert!(all.contains("api acme/app") && all.contains("Being made · line 2 of 3") && all.contains("Xcode 26.3 On studio, missing on mini · 1 job stopped") && all.contains("Run the stopped job"), "{all}");
     let (status, to, _) = post(&link, "/xcodes/again", &[("version", "26.3")]);
     assert!(status == 303 && to.starts_with("/?p=images"), "{status} {to}");
-    assert!(!page("/?p=images&fragment=1").contains("Run the stopped job"));
+    let after = page("/?p=images&fragment=1");
+    assert!(!after.contains("Run the stopped job"), "{after}");
+    // (Jobs went elsewhere for want of it, none was stopped: nothing to run again.)
+    let today = (served.now_ms() / DAY).to_string();
+    put(&served, "xcode:26.3", json!({ "version": "26.3", "went": { today: 3 }, "stopped": [], "last_ms": served.now_ms() }));
+    let went = page("/?p=images&fragment=1");
+    assert!(went.contains("3 jobs ran elsewhere this week") && !went.contains("stopped job"), "{went}");
     stopped(&["job:1"]);
     let (status, _, said) = post(&link, "/xcodes/again", &[("version", "26.3")]);
     assert!(status >= 400 && words(&said).contains("1 of these jobs could not be run again: its record is gone"), "{status} {said}");
