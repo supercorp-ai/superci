@@ -33,7 +33,7 @@ runs:
         save-if: ${{ inputs.save-rust-cache == 'true' }}
     # (After the Rust cache: restoring it takes away what else is in its target folder.)
     # (The programs, as prepare handed them to the run: see Coverage.)
-    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: programs
     - name: The programs unpacked
@@ -80,7 +80,7 @@ runs:
     # can have no timeout; the suites' modules are fetched as they are needed.)
     # (A tool cache the runner can keep a Go in: see the action.)
     - uses: ./.github/actions/tool-cache
-    - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: crates/layers/conformance/go.mod
         cache: false
