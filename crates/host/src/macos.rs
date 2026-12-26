@@ -985,6 +985,8 @@ mod tests {
         // Nothing for too long, or an answer that will not change: said, and what came is kept.
         let to = dir.join("c.ipsw");
         assert!(fetch("http://127.0.0.1:1/x", &to, Duration::ZERO, pause).unwrap_err().starts_with("http://127.0.0.1:1/x: "));
+        let (url, _) = serving(file.clone(), &["serve", "empty"]);
+        assert_eq!(fetch(&url, &to, Duration::ZERO, pause).unwrap_err(), format!("{url}: nothing came"));
         let (url, _) = serving(file.clone(), &["404 Not Found", "serve", "cut", "403 Forbidden"]);
         assert_eq!(fetch(&url, &to, long, pause).unwrap_err(), format!("{url}: 404 Not Found"));
         assert_eq!(fetch(&url, &to, long, pause).unwrap_err(), format!("{url}: 403 Forbidden"));
