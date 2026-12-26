@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.30.0
+## 0.30.0 — 2026-12-27
 
 More jobs at once on your own computers, and waiting jobs start sooner
 

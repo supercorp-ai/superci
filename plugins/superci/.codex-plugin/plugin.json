@@ -1,6 +1,6 @@
 {
   "name": "superci",
-  "version": "0.29.0",
+  "version": "0.30.0",
   "description": "Run GitHub Actions and GitLab CI jobs on your own computers, your cloud accounts and runner services. Move a repository's workflows, run them before pushing, and find out why a job did not start.",
   "author": {
     "name": "Supercorp",
