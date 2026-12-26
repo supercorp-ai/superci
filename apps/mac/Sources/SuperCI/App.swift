@@ -170,7 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if waitingToQuit { return .terminateNow }
         let running = model.fresh ? (model.status?.running ?? []).count : 0
-        switch Lifecycle.quit(service: HostProgram.joined ? HostProgram.service() : nil, running: running) {
+        switch Lifecycle.quit(service: HostProgram.joined && !AppVersion.restarting ? HostProgram.service() : nil, running: running, restarting: AppVersion.restarting) {
         case .now(let stop):
             if stop { HostProgram.stop() }
             return .terminateNow
