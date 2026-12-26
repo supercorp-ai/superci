@@ -7334,7 +7334,7 @@ impl<H: Http> Http for Unhurried<'_, H> {
         if !String::from_utf8_lossy(&r.body).contains(self.1) { return self.0.send(r).await }
         self.2.set(self.2.get() + 1);
         self.3.set(self.3.get().max(self.2.get()));
-        for _ in 0..200 { Once(false).await }
+        for _ in 0..60 { Once(false).await }
         self.2.set(self.2.get() - 1);
         self.0.send(r).await
     }
@@ -7396,15 +7396,15 @@ fn of_jobs_that_wait_for_the_same_spot_machine_one_is_asked_for_and_all_start_on
     gate.every.set(true);
     arrive(101);
     let of_one = asked();
-    for id in 102..=110 { arrive(id) }
-    let states = |state: &str| (101..=110).filter(|id| job(&store, *id)["state"] == state).count();
-    assert!(of_one > 0 && states("waiting") == 10, "{of_one} {}", job(&store, 101));
-    assert_eq!(asked(), of_one, "asked for one of the ten");
-    assert_eq!(states("waiting"), 10);
+    for id in 102..=107 { arrive(id) }
+    let states = |state: &str| (101..=107).filter(|id| job(&store, *id)["state"] == state).count();
+    assert!(of_one > 0 && states("waiting") == 7, "{of_one} {}", job(&store, 101));
+    assert_eq!(asked(), of_one, "asked for one of the seven");
+    assert_eq!(states("waiting"), 7);
     no_spot.set(false);
     slow.3.set(0);
     asked();
-    assert_eq!((states("launched"), slow.3.get()), (10, 6));
+    assert_eq!((states("launched"), slow.3.get()), (7, 6));
 }
 
 /// One place free on a computer of yours, and many jobs that wait for it: one gets it, and a runner is registered at
@@ -15525,6 +15525,9 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         jobs_a_gap_in_the_sweeps_left_out_of_the_run_index_are_put_in_it,
         a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_room_for,
         a_jobs_event_reads_the_live_jobs_once,
+        jobs_that_wait_start_side_by_side_the_oldest_first_and_no_more_than_there_is_room_for,
+        of_jobs_that_wait_for_the_same_spot_machine_one_is_asked_for_and_all_start_once_there_are_some,
+        of_many_jobs_that_wait_for_one_place_on_a_computer_one_registers_a_runner,
         every_job_that_ends_leaves_a_record_of_where_its_time_went,
         a_job_says_what_it_would_take_on_each_row_from_what_ended,
         a_route_with_auto_ranks_each_jobs_runners_and_says_why,
