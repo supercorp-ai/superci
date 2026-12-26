@@ -6421,7 +6421,7 @@ jobs:
                 Some(first) => (format!("In use: {}.", capitalized(&first)), r#"<button class="button secondary sm" disabled>Sign out</button>"#.to_string()),
                 None => ("Signed in on this computer. Signing out of it alone keeps the others; nothing in it is deleted.".to_string(), format!(r#"<form method="post" action="/signout"><input type="hidden" name="cloud" value="{cloud}"><input type="hidden" name="account" value="{}"><button class="button secondary sm">Sign out</button></form>"#, esc(&id))),
             };
-            rows.push(format!(r#"<div class="default-machine" data-sign-in="{cloud}">{}<span class="dm-main"><strong>{}</strong><small>{}</small></span>{button}</div>"#, crate::logos::logo(cloud, 36), esc(&which), esc(&said)));
+            rows.push(format!(r#"<div class="default-machine" data-sign-in="{cloud}">{}<span class="dm-main"><strong>{}</strong><small>{}</small></span>{button}</div>"#, crate::logos::logo(cloud, 36), esc(&which), change_html(&said)));
         }
         // With other workspaces beside it, this one can be forgotten here.
         if root.is_some_and(|r| crate::store::listed(&r, Some(&self.workspace())).len() > 1) {
