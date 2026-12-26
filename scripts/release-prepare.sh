@@ -13,6 +13,9 @@ was=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 [ "$was" != "$version" ] || { echo "This commit carries $version already." >&2; exit 1; }
 grep -Eq "^## $version( |\$)" CHANGELOG.md || { echo "CHANGELOG.md has no entry for $version (## $version)." >&2; exit 1; }
 python3 scripts/changelog-check.py >&2 || { echo "Make those links first." >&2; exit 1; }
+# What existing users have is what this release is compared with: the last release, not one before it.
+compared=$(sed -n 's/^released = .*version = "=\([^"]*\)".*/\1/p' crates/compat/Cargo.toml)
+[ "$compared" = "$was" ] || { echo "The compatibility suite compares with $compared, and the last release is $was: move it first (see crates/compat/Cargo.toml)." >&2; exit 1; }
 pinned=$(sed -n 's/^pub const IMAGE_RELEASE: &str = "\(.*\)";/\1/p' crates/core/src/aws.rs)
 grep -qx "$pinned" scripts/image-check.passed 2>/dev/null || { echo "The pinned image builds ($pinned) have not passed scripts/image-check.sh." >&2; exit 1; }
 # GitHub's small image, which containers start from: the newest build of it that is published for them (see

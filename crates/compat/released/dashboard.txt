@@ -47,6 +47,8 @@ field · /plane/aws · action= · account
 field · /plane/aws · action= · region
 field · /plane/leave · action= · confirm
 field · /plane/modal · action= · account
+field · /plane/update · action= · next
+field · /plane/update · action= · plane
 field · /queue · action=create · name
 field · /queue · action=default · name
 field · /queue · action=delete · name
@@ -147,6 +149,8 @@ field · /secrets/add · action= · name
 field · /secrets/add · action= · repo
 field · /secrets/add · action= · value
 field · /secrets/add · action= · workflow
+field · /workflows/check · action= · yaml
+field · /workspaces · action= · join
 field · /workspaces · action= · name
 field · /workspaces/rename · action= · id
 field · /workspaces/rename · action= · w
@@ -168,6 +172,7 @@ form · POST /name · action=
 form · POST /plane/aws · action=
 form · POST /plane/leave · action=
 form · POST /plane/modal · action=
+form · POST /plane/update · action=
 form · POST /queue · action=create
 form · POST /queue · action=default
 form · POST /queue · action=delete
@@ -188,6 +193,7 @@ form · POST /routing · action=vendor_add
 form · POST /runners/remove · action=
 form · POST /secrets/add · action=
 form · POST /signout · action=
+form · POST /workflows/check · action=
 form · POST /workspaces · action=
 form · POST /workspaces/rename · action=
 link · /
@@ -198,6 +204,8 @@ page · job
 page · jobs
 page · overview
 page · planes
+page · planes · inspect=deployments
+page · planes · inspect=permissions
 page · provider
 page · providers
 page · queue
@@ -206,4 +214,9 @@ page · routing
 page · run
 page · runs
 page · settings
+page · settings · tab=access
+page · settings · tab=cache
+page · settings · tab=general
+page · settings · tab=workspace
+page · usage
 page · workflows

@@ -36,10 +36,10 @@
     "users": "none: a read of GitHub's own run"
   },
   "plane · github down · calls to POST https://api.github.<random>": {
-    "was": 18,
+    "was": 19,
     "now": 27,
     "why": "With GitHub not answering, the run number read first asks for the App's token for the run's repository, once: it fails, and no run number is asked for a minute (runnum-wait). The runner group read (see plane · * · calls to GET https://api.github.com/orgs/acme/actions/runner-groups) asks for the token too, at most once a minute for a repository. And the upkeep asks, once in five minutes for an installation, to see whether jobs running for that long still do: the event that said they ended may have been lost. And a start that failed for good asks whether its job still waits, one more each, before it is failed there.",
-    "users": "none: nine more token requests while GitHub is down, a minute's pause or more after each"
+    "users": "none: eight more token requests while GitHub is down, a minute's pause or more after each"
   },
   "plane · github down · calls to POST https://api.github.<random> · * · aws": {
     "was": null,
@@ -56,8 +56,8 @@
   "program · crates/plane-modal/src": {
     "was": "v0.26.0",
     "now": "changed",
-    "why": "A new job's index records are asked of plane.py with one question (put_many), which writes them side by side; the records are the same. The program and plane.py are always deployed together, so neither meets an older other. And a request to a cloud or GitHub is sent from a thread of its own, so that some asked for together (each AWS region's prices) are made side by side; each request is the same as before.",
-    "users": "none: the same records in the same Dicts, readable by an earlier control plane"
+    "why": "A job whose label names an image of its own: its order, its start and the kept disk it starts from handed on, a machine's disk kept, and superci-job served. An image Modal still fetches is said as that and asked for again.",
+    "users": "none: a launch of any other job is handed on as it was"
   },
   "program · crates/vm-init/src": {
     "was": "v0.26.0",
@@ -65,21 +65,33 @@
     "why": "A job VM on your own computer gives the runner (uid 1001) GitHub's tool cache, /opt/hostedtoolcache and each tool's folder in it, as GitHub's runners leave it open to all: setup-go asked for a Go the image lacks failed with EACCES. And on a Mac's x64 job, Rosetta's and the twins' binfmt entries are put back when the job takes them away (a privileged container booting systemd emptied binfmt_misc, and no x64 program started).",
     "users": "none: a job that wrote nothing there runs as before; one that downloads a tool version now keeps it; an x64 job on a Mac whose container empties binfmt_misc goes on instead of failing"
   },
-  "plane · * · kept day:* · hours[*].waits[*]": {
-    "was": "*",
-    "now": "*",
-    "why": "A day's record keeps its jobs' waits as how many waited about so long, in steps of 10% (wait_steps), with the fastest and slowest (wait_fastest_ms, wait_slowest_ms): it listed every job's wait, grew past 100 KB on a busy day, and each change of a job's cost rewrote it whole, more than DynamoDB writes to one item a second. waits now lists one or two jobs' waits as they are, and more as their fastest, median and slowest, which the last release reads as the hour's.",
-    "users": "migration: a day's record kept before is moved to steps when a job's cost next changes it, every wait counted; the last release reads the new record's waits as the same fastest and slowest and a median within 5% (tests/planes.rs reads each version's store with the other)"
-  },
   "runner services": {
     "was": [
       "avrea",
       "blacksmith",
+      "buildpulse",
       "celesto",
+      "checklane",
+      "compilerdev",
+      "coreload",
+      "craci",
+      "depot",
+      "flockvm",
+      "getmac",
       "github",
       "groundbox",
+      "homemade",
+      "instabox",
+      "latchkey",
+      "macci",
+      "machinedev",
       "monkci",
-      "namespace"
+      "namespace",
+      "runloft",
+      "runnersio",
+      "sengi",
+      "starsling",
+      "vitko"
     ],
     "now": [
       "avrea",
@@ -120,14 +132,14 @@
       "warpbuild",
       "xenobox"
     ],
-    "why": "Twenty-six runner services added to the registry (providers/), each a row SuperCI can send jobs to once it is put in a queue's order.",
+    "why": "Twelve runner services added to the registry (providers/), each a row SuperCI can send jobs to once it is put in a queue's order.",
     "users": "none: a provider is off until its row is put in the order; an order made before lists none of them, so no job moves"
   },
   "* · buildpulse machine*": {
-    "was": null,
+    "was": "*",
     "now": "*",
-    "why": "buildpulse added to the registry: its machine for each label, none before.",
-    "users": "none: buildpulse runs a job only once its row is put in a queue's order"
+    "why": "A label that names no size gets 2 CPUs or more on Ubuntu 26.04 where the service has it, as GitHub's ubuntu-latest is: BuildPulse's smallest has 1, and a plain label was on Ubuntu 24.04 there.",
+    "users": "migration: once the control plane is updated, a job with a plain label on BuildPulse runs on 2 CPUs and Ubuntu 26.04 (24.04 on arm64, as before) and uses its minutes or credit as that machine does; superci/cpu=1 keeps the smaller, and image=ubuntu24 the older Ubuntu"
   },
   "* · celesto machine*": {
     "was": "celesto-micro",
@@ -135,107 +147,17 @@
     "why": "A label that names no size gets 2 CPUs, as GitHub's ubuntu-latest has: Celesto's smallest has 1.",
     "users": "migration: once the control plane is updated, a job with a plain label on Celesto runs on 2 CPUs and uses its credit as that machine does; superci/cpu=1 keeps the smaller"
   },
-  "* · checklane machine*": {
-    "was": null,
-    "now": "*",
-    "why": "checklane added to the registry: its machine for each label, none before.",
-    "users": "none: checklane runs a job only once its row is put in a queue's order"
-  },
-  "* · compilerdev machine*": {
-    "was": null,
-    "now": "*",
-    "why": "compilerdev added to the registry: its machine for each label, none before.",
-    "users": "none: compilerdev runs a job only once its row is put in a queue's order"
-  },
-  "* · coreload machine*": {
-    "was": null,
-    "now": "*",
-    "why": "coreload added to the registry: its machine for each label, none before.",
-    "users": "none: coreload runs a job only once its row is put in a queue's order"
-  },
-  "* · craci machine*": {
-    "was": null,
-    "now": "*",
-    "why": "craci added to the registry: its machine for each label, none before.",
-    "users": "none: craci runs a job only once its row is put in a queue's order"
-  },
-  "* · depot machine*": {
-    "was": null,
-    "now": "*",
-    "why": "depot added to the registry: its machine for each label, none before.",
-    "users": "none: depot runs a job only once its row is put in a queue's order"
-  },
-  "* · flockvm machine*": {
-    "was": null,
-    "now": "*",
-    "why": "flockvm added to the registry: its machine for each label, none before.",
-    "users": "none: flockvm runs a job only once its row is put in a queue's order"
-  },
-  "* · getmac machine*": {
-    "was": null,
-    "now": "*",
-    "why": "getmac added to the registry: its machine for each label, none before.",
-    "users": "none: getmac runs a job only once its row is put in a queue's order"
-  },
   "* · homemade machine*": {
-    "was": null,
-    "now": "*",
-    "why": "homemade added to the registry: its machine for each label, none before.",
-    "users": "none: homemade runs a job only once its row is put in a queue's order"
-  },
-  "* · instabox machine*": {
-    "was": null,
-    "now": "*",
-    "why": "instabox added to the registry: its machine for each label, none before.",
-    "users": "none: instabox runs a job only once its row is put in a queue's order"
-  },
-  "* · latchkey machine*": {
-    "was": null,
-    "now": "*",
-    "why": "latchkey added to the registry: its machine for each label, none before.",
-    "users": "none: latchkey runs a job only once its row is put in a queue's order"
-  },
-  "* · macci machine*": {
-    "was": null,
-    "now": "*",
-    "why": "macci added to the registry: its machine for each label, none before.",
-    "users": "none: macci runs a job only once its row is put in a queue's order"
-  },
-  "* · machinedev machine*": {
-    "was": null,
-    "now": "*",
-    "why": "machinedev added to the registry: its machine for each label, none before.",
-    "users": "none: machinedev runs a job only once its row is put in a queue's order"
-  },
-  "* · runloft machine*": {
-    "was": null,
-    "now": "*",
-    "why": "runloft added to the registry: its machine for each label, none before.",
-    "users": "none: runloft runs a job only once its row is put in a queue's order"
+    "was": "homemade-nano",
+    "now": "homemade-tiny",
+    "why": "A label that names no size gets 2 CPUs or more on Ubuntu 26.04 where the service has it, as GitHub's ubuntu-latest is: Homemade's smallest has 1.",
+    "users": "migration: once the control plane is updated, a job with a plain label on Homemade runs on 2 CPUs and uses its minutes or credit as that machine does; superci/cpu=1 keeps the smaller"
   },
   "* · runnersio machine*": {
-    "was": null,
+    "was": "*",
     "now": "*",
-    "why": "runnersio added to the registry: its machine for each label, none before.",
-    "users": "none: runnersio runs a job only once its row is put in a queue's order"
-  },
-  "* · sengi machine*": {
-    "was": null,
-    "now": "*",
-    "why": "sengi added to the registry: its machine for each label, none before.",
-    "users": "none: sengi runs a job only once its row is put in a queue's order"
-  },
-  "* · starsling machine*": {
-    "was": null,
-    "now": "*",
-    "why": "starsling added to the registry: its machine for each label, none before.",
-    "users": "none: starsling runs a job only once its row is put in a queue's order"
-  },
-  "* · vitko machine*": {
-    "was": null,
-    "now": "*",
-    "why": "vitko added to the registry: its machine for each label, none before.",
-    "users": "none: vitko runs a job only once its row is put in a queue's order"
+    "why": "A label that names no size gets 2 CPUs or more on Ubuntu 26.04 where the service has it, as GitHub's ubuntu-latest is: runners.io's smallest has 1, and a plain label was on Ubuntu 22.04 there.",
+    "users": "migration: once the control plane is updated, a job with a plain label on runners.io runs on 2 CPUs and Ubuntu 26.04 and uses its minutes or credit as that machine does; superci/cpu=1 keeps the smaller, and image=ubuntu24 an older Ubuntu"
   },
   "* · berrybox machine*": {
     "was": null,
@@ -388,12 +310,6 @@
     "now": "changed",
     "why": "A job whose label names an image of its own starts from that image's kept disk, or in a start script the control plane writes, and /snapshot keeps a container's disk. Any other launch starts what it did, the same way.",
     "users": "none: a launch without an order reads as before; the Worker is replaced with the control plane's update"
-  },
-  "program · crates/plane-modal/src": {
-    "was": "v0.26.0",
-    "now": "changed",
-    "why": "A job whose label names an image of its own: its order, its start and the kept disk it starts from handed on, a machine's disk kept, and superci-job served. An image Modal still fetches is said as that and asked for again.",
-    "users": "none: a launch of any other job is handed on as it was"
   },
   "program · cloudflare container start": {
     "was": "sha256:0ef53208c760",
