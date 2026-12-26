@@ -150,11 +150,12 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[derive(Default)]
-    struct Mem(RefCell<BTreeMap<String, String>>);
+    struct Mem(RefCell<BTreeMap<String, String>>, RefCell<BTreeMap<String, u64>>);
     #[async_trait::async_trait(?Send)]
     impl Store for Mem {
         async fn get(&self, key: &str) -> Result<Option<String>> { Ok(self.0.borrow().get(key).cloned()) }
         async fn put(&self, key: &str, value: String) -> Result<()> { self.0.borrow_mut().insert(key.into(), value); Ok(()) }
+        async fn put_until(&self, key: &str, value: String, until_ms: u64) -> Result<()> { self.1.borrow_mut().insert(key.into(), until_ms); self.put(key, value).await }
         async fn put_if_absent(&self, key: &str, value: String) -> Result<bool> { let mut m = self.0.borrow_mut(); if m.contains_key(key) { return Ok(false) } m.insert(key.into(), value); Ok(true) }
         async fn delete(&self, key: &str) -> Result<()> { self.0.borrow_mut().remove(key); Ok(()) }
         async fn list(&self, prefix: &str) -> Result<Vec<(String, String)>> { Ok(self.0.borrow().iter().filter(|(k, _)| k.starts_with(prefix)).map(|(k, v)| (k.clone(), v.clone())).collect()) }
@@ -186,6 +187,8 @@ mod tests {
         assert_eq!(makes(&store, "two", "modal", "new", &asks(&['b'], Some(0), None), "disk-b"), Answer::Here { have: 0 });
         assert_eq!([starts_from(&store, "modal", &["main", "main"], NOW), starts_from(&store, "modal", &["new", "main"], NOW), starts_from(&store, "modal", &["else", "main"], NOW), starts_from(&store, "modal", &["else", ""], NOW)],
             [Some("disk-a".into()), Some("disk-b".into()), Some("disk-a".into()), None]);
+        // (Which one a branch's was last is known for longer than any disk is counted on.)
+        assert_eq!(store.1.borrow().get(&last_at("modal", "acme/app", "api", "main")), Some(&(NOW + 2 * KEPT_MS)));
         // Back to what is kept already: the next starts from that, though nothing was made.
         let (ask, answer) = run(super::ask(&store, "three", &machine(false), "modal", "new", &asks(&['a'], Some(1), None), NOW)).unwrap().unwrap();
         assert_eq!((answer, ask.over), (Answer::Here { have: 1 }, true));

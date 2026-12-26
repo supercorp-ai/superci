@@ -9026,8 +9026,9 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
 #[test]
 fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
     let (started, disks, snaps, old) = (RefCell::new(Vec::<serde_json::Value>::new()), RefCell::new(Vec::<String>::new()), RefCell::new(Vec::<(u16, serde_json::Value)>::new()), std::cell::Cell::new(false));
+    let heads = std::cell::Cell::new(0);
     let http = With(FakeClouds::default(), |r: &Request, body: &str| {
-        if r.method == "HEAD" && r.url.contains(".amazonaws.com/") { return Some(Response::text(200, "")) }
+        if r.method == "HEAD" && r.url.contains(".amazonaws.com/") { heads.set(heads.get() + 1); return Some(Response::text(200, "")) }
         let at = r.url.strip_prefix("https://modal.acme.workers.dev").or(r.url.strip_prefix("https://cf.acme.workers.dev"))?;
         let body: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
         let (status, said) = match at {
@@ -9046,7 +9047,8 @@ fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
     (config.aws_own, config.aws_own_creds) = own_aws();
     config.launchers = [("modal", "https://modal.acme.workers.dev"), ("cloudflare", "https://cf.acme.workers.dev")].map(|(c, u)| Launcher { cloud: c.into(), url: u.into() }).to_vec();
     config.routing.order = vec![Pool::of("modal")];
-    let run = |config: &Config, r: Request| block_on(ControlPlane { store: &store, http: &http, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.handle(r));
+    let clock = MovingClock(std::cell::Cell::new(FixedClock.now_ms()));
+    let run = |config: &Config, r: Request| block_on(ControlPlane { store: &store, http: &http, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.handle(r));
     let call = |config: &Config, link: &str, what: &str, body: serde_json::Value| { let r = run(config, Request::new("POST", &format!("{link}/{what}")).with_body(body.to_string())); if r.status == 200 { json(&r) } else { serde_json::json!(r.status) } };
     let starts = |config: &Config, id: u64, label: &str| {
         run(config, labelled_on("queued", id, "acme/app", None, label, Some("main")));
@@ -9063,7 +9065,14 @@ fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
     let machine: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("cachem:{}", link.rsplit('/').next().unwrap())]).unwrap();
     assert_eq!((machine["job"].as_str(), machine["runner"].as_str()), (Some("job:7"), Some(format!("superci-{PLANE_ID}-7").as_str())), "{machine}");
     let r = run(&config, get(&format!("{}/image-program", &link[PLANE_URL.len()..])));
-    assert_eq!((r.status, r.header("location").is_some_and(|l| l.contains(".amazonaws.com/superci/"))), (302, true), "{:?}", r.header("location"));
+    assert_eq!((r.status, r.header("location").is_some_and(|l| l.contains("us-east-1.amazonaws.com/superci/"))), (302, true), "{:?}", r.header("location"));
+    // (Whether that bucket has it is asked once in ten minutes.)
+    let before = heads.get();
+    for (minutes, more) in [(0, 0), (9, 0), (11, 1), (12, 1)] {
+        clock.0.set(FixedClock.now_ms() + minutes * 60_000);
+        assert_eq!((run(&config, get(&format!("{}/image-program", &link[PLANE_URL.len()..]))).status, heads.get() - before), (302, more), "{minutes}");
+    }
+    clock.0.set(FixedClock.now_ms());
     // Its disk is kept by the launcher too: still going on, then there. What it says went wrong is passed on, once.
     let key = call(&config, &link, "image", asks(Some(0)))["key"].clone();
     snaps.borrow_mut().extend([(200, serde_json::json!({ "snapshot": "im-1", "bytes": 42 })), (200, serde_json::json!({ "snapshot": null }))]);

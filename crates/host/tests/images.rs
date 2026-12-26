@@ -27,6 +27,7 @@ fn a_vm() {
     println!("a VM of {}", given["disks"]);
     // (How each came up, for a test to see.)
     if let Ok(config) = serde_json::from_str::<Value>(script) { let _ = std::fs::OpenOptions::new().create(true).append(true).open(format!("{}.boots", std::env::var("SUPERCI_TEST_TOP").unwrap())).unwrap().write_all(format!("{}\n", config["boot"]).as_bytes()); }
+    let _ = std::fs::copy(dir.join("order.json"), format!("{}.order", std::env::var("SUPERCI_TEST_TOP").unwrap()));
     if script.contains("silent") || Path::new(&format!("{}.silent", std::env::var("SUPERCI_TEST_TOP").unwrap())).exists() { return }
     let address = "http://169.254.169.254:84";
     // (Its computer's program, at an address without a word: none in a build that carries none.)
@@ -556,14 +557,16 @@ impl World {
         self.command(&["job", &format!("--dir={}", dir.display())])
     }
     /// The computer's service, in the CI whose control plane is there, its lines written to a file.
-    fn serve(&self, site: &Site, mac: bool) -> Child {
+    fn serve(&self, site: &Site, mac: bool) -> Child { self.serve_as(site, if mac { Some(1) } else { cfg!(target_os = "macos").then_some(0) }) }
+    /// (`macos_jobs`: a Mac's, on whatever system this is.)
+    fn serve_as(&self, site: &Site, macos_jobs: Option<u32>) -> Child {
         let at = site.0.lock().unwrap().at.clone();
         std::fs::write(self.folder.join("host.json"), json!({ "joins": [{ "plane": at, "host": "h1", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
         let mut c = self.command(&["serve", &format!("--folder={}", self.folder.display()), "--jobs=2", "--cpus=1", "--memory-gb=1", "--disk-gb=1"]);
         // (A computer with room for jobs of both systems, whatever this one has.)
         std::fs::write(self.at("free"), "400").unwrap();
-        c.args((mac || cfg!(target_os = "macos")).then_some(if mac { "--macos-jobs=1" } else { "--macos-jobs=0" })).env("SUPERCI_HOST_FREE", self.at("free")).env("SUPERCI_HOST_MACOS_IMAGE", self.mac()).env("SUPERCI_HOST_EVERY_MS", "50").env("SUPERCI_HOST_KIT", "/nowhere").env("SUPERCI_HOST_KVM", "/").env("SUPERCI_HOST_DISK", self.folder.join("ubuntu.ext4"));
-        if !mac && !cfg!(target_os = "macos") { c.env_remove("SUPERCI_HOST_OS"); }
+        c.args(macos_jobs.map(|n| format!("--macos-jobs={n}"))).env("SUPERCI_HOST_FREE", self.at("free")).env("SUPERCI_HOST_MACOS_IMAGE", self.mac()).env("SUPERCI_HOST_EVERY_MS", "50").env("SUPERCI_HOST_KIT", "/nowhere").env("SUPERCI_HOST_KVM", "/").env("SUPERCI_HOST_DISK", self.folder.join("ubuntu.ext4"));
+        if macos_jobs.is_none() { c.env_remove("SUPERCI_HOST_OS"); }
         let log = std::fs::File::create(self.at("serve")).unwrap();
         c.stdout(log.try_clone().unwrap()).stderr(log).spawn().unwrap()
     }
@@ -695,6 +698,12 @@ fn a_computer_tells_its_ci_how_far_its_jobs_images_are_and_which_it_has() {
     // (What a CI it left has here goes; SuperCI's own and what was made by hand stay.)
     let there = |name: &str| w.folder.join("images").join(name).join("notes");
     for name in ["gone", "superci", "here"] { std::fs::create_dir_all(there(name).parent().unwrap()).unwrap(); std::fs::write(there(name), "").unwrap() }
+    // (Two made by hand, small beside the room there is: both stay.)
+    let by_hand = ["one", "two"].map(|n| w.folder.join("images/here").join(format!("{n}.img")));
+    for p in &by_hand {
+        std::fs::write(p, "x").unwrap();
+        std::fs::write(p.with_extension("json"), json!({ "name": "ios", "repo": "acme/app", "commit": "c", "made_ms": 1, "seconds": 1, "base": w.folder.join("ubuntu.ext4"), "xcodes": [], "has": {}, "lines": [] }).to_string()).unwrap();
+    }
     let mut service = w.serve(&site, false);
     let hellos = || site.0.lock().unwrap().asked.iter().filter(|(a, _)| a == "/hosts/hello").map(|(_, v)| v.clone()).collect::<Vec<_>>();
     let log = || std::fs::read_to_string(w.at("serve")).unwrap_or_default();
@@ -710,6 +719,9 @@ fn a_computer_tells_its_ci_how_far_its_jobs_images_are_and_which_it_has() {
     w.ends("100");
     give("superci-1", "api");
     waits("its job did not end", || log().contains("Job superci-1 ended."));
+    // (Its image may have what is free, no more.)
+    let order: Value = serde_json::from_slice(&std::fs::read(w.at("order")).unwrap()).unwrap();
+    assert!(order["most_gb"].as_u64().is_some_and(|gb| (1..400).contains(&gb)), "{order}");
     let said = |of: &str| hellos().iter().flat_map(|h| h["said"].as_array().cloned().unwrap_or_default()).filter(|s| s["name"] == of).collect::<Vec<_>>();
     waits("its image is not said", || hellos().last().is_some_and(|h| h["images"].is_array()));
     // (Its last word comes with the ask after the job ended.)
@@ -745,6 +757,7 @@ fn a_computer_tells_its_ci_how_far_its_jobs_images_are_and_which_it_has() {
     assert!(hellos().last().is_some_and(|h| h["images"][0]["id"] == kept["id"]) && there("superci").exists());
     drop(held);
     waits("it is there still", || hellos().last().is_some_and(|h| h["images"].is_null()));
+    assert!(by_hand.iter().all(|p| p.exists()));
     let _ = service.kill();
     let _ = service.wait();
 }
@@ -1039,6 +1052,9 @@ fn an_image_is_made_by_hand_on_a_computer_whose_service_never_ran() {
     std::fs::remove_file(w.folder.join("status.json")).unwrap();
     let build = |disk: &Path| said(w.images(&["build", "api", "--kit=/nowhere"]).env("SUPERCI_HOST_DISK", disk).spawn().unwrap());
     let (ok, made) = build(&w.folder.join("ubuntu.ext4"));
+    // (With half of this computer: nothing said how much of it.)
+    let order: Value = serde_json::from_slice(&std::fs::read(w.at("order")).unwrap()).unwrap();
+    assert!((1..=8).contains(&order["cpu"].as_u64().unwrap()) && (2048..=16 << 10).contains(&order["memory_mb"].as_u64().unwrap()), "{order}");
     assert!(ok && made.contains("What images are made on is not on this computer yet: made first, once.") && made.contains("api is there"), "{made}");
     let (ok, none) = build(Path::new(""));
     assert!(!ok && none.contains("It could not be made."), "{none}");
@@ -1049,6 +1065,18 @@ fn an_image_is_made_by_hand_on_a_computer_whose_service_never_ran() {
     w.put(".github/images/ios/Dockerfile", "FROM superci/macos-27-base\nRUN one\n");
     let (ok, no) = w.says(&["build", "ios"]);
     assert!(!ok && no.contains("macOS images are made on a Mac. `superci runs create` runs the workflow"), "{no}");
+}
+
+/// A Mac that takes no macOS jobs makes no macOS images, though it could.
+#[test]
+fn a_mac_that_takes_no_macos_jobs_says_it_makes_no_macos_images() {
+    let w = World::new("none", &[]);
+    let site = Site::new(&w);
+    let mut service = w.serve_as(&site, Some(0));
+    let room = || site.0.lock().unwrap().asked.iter().rev().find(|(a, _)| a == "/hosts/hello").map(|(_, v)| v["room"].clone()).unwrap_or_default();
+    waits("no room said", || room()["own_images"].is_array());
+    let _ = (service.kill(), service.wait());
+    assert!(room()["own_images"].as_array().unwrap().iter().all(|i| i.as_str().unwrap().starts_with("ubuntu")), "{}", room());
 }
 
 /// What a making cannot do by itself, each said: the program that makes one, asked without its order.

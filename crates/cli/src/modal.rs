@@ -736,6 +736,13 @@ mod answers {
 mod tests {
     use super::runner_source;
     use super::{setup_image, IMAGE_BUILDER, MODAL_CLIENT};
+
+    #[test]
+    fn the_program_a_sandbox_does_its_job_with_is_for_the_machines_modal_has() {
+        let program = super::job_program();
+        assert!(program.starts_with(b"\x7fELF") && program[18] == 62 && program.len() > 1 << 20);
+    }
+
     /// The bytes Python's pickle (protocol 4, as Modal's client uses) gives a string, checked against Python if present.
     #[test]
     fn strings_pickle_as_modal_writes_them() {

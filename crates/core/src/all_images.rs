@@ -278,5 +278,11 @@ mod tests {
         let image = |at: Vec<At>| Image { name: "api".into(), at, ..Image::default() };
         assert!(image(vec![at("aws", 2, json!({ "apt jq": "1.8" })), at("modal", 1, json!({ "apt curl": "8" }))]).differs().is_empty());
         assert!(image(vec![]).differs().is_empty() && image(vec![]).used_ms().is_none());
+        // One whose making has no time told has its commit all the same; the newest of several is what it says.
+        let store = Mem::default();
+        let said = |images: Value| { mac(&store, images); let at = listed(&store)[0].at[0].clone(); (at.versions, at.made_ms, at.commit) };
+        assert_eq!(said(json!([{ "name": "api", "repo": "acme/app", "commit": "abc", "id": "aa", "bytes": 1 }])), (1, None, Some("abc".into())));
+        let two = |a: u64, b: u64| said(json!([{ "name": "api", "repo": "acme/app", "commit": "one", "id": "aa", "made_ms": a, "bytes": 1 }, { "name": "api", "repo": "acme/app", "commit": "two", "id": "bb", "made_ms": b, "bytes": 1 }]));
+        assert_eq!((two(5, 9), two(9, 5)), ((2, Some(9), Some("two".into())), (2, Some(9), Some("one".into()))));
     }
 }

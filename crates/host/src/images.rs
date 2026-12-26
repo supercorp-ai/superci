@@ -1181,6 +1181,7 @@ mod tests {
         // (One whose word is gone is told to nobody.)
         std::fs::write(store.join("odd.img"), "").unwrap();
         assert_eq!(said(&store).iter().map(|i| i["id"].as_str().unwrap()).collect::<Vec<_>>(), ["new", "used", "old"], "the last used first");
+        assert!(said(&store).iter().all(|i| i["bytes"].as_u64().is_some_and(|b| b >= 1 << 20)), "{:?}", said(&store));
         assert!(hold(&store.join("odd.img")).is_none());
         std::fs::remove_file(store.join("odd.img")).unwrap();
         // (Nor is one had that is gone, though its word is there still.)
@@ -1190,6 +1191,12 @@ mod tests {
         // Room for two of them.
         tidy(&top, 5 << 19, None);
         assert_eq!(left(), ["new", "used"]);
+        // One too large for the room there is goes alone: an older one that fits beside the others stays.
+        all();
+        std::fs::write(store.join("used.img"), vec![7u8; 8 << 20]).unwrap();
+        std::fs::File::options().append(true).open(store.join("used.img")).unwrap().set_modified(ago(2)).unwrap();
+        tidy(&top, 7 << 19, None);
+        assert_eq!(left(), ["fresh", "new", "old"]);
         // The last used stays though alone it is larger, but not beyond what the owner gave; one a job runs on stays.
         all();
         tidy(&top, 1, None);

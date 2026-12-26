@@ -11676,6 +11676,7 @@ mod runs_in_browser {
         let said = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
         let once = |s: &str| assert_eq!(said.matches(s).count(), 1, "{s} once:\n{said}");
         for far in ["16%", "40%"] { assert!(said.contains(&format!("Its image api is being made. Downloading macOS: {far}")), "{said}") }
+        assert!(said.matches("Downloading macOS: ").count() <= 3, "now and then, not at each look:\n{said}");
         once("Its image api is being made: line 2 of 3, COPY setup.sh /tmp/");
         once("Its image api is being made: line 3 of 3, RUN /tmp/setup.sh");
         once("setup: no space left");

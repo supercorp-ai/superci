@@ -643,8 +643,6 @@ mod tests {
     use std::io::{Read, Write};
     use std::time::Instant;
 
-    /// A Cloudflare launcher (deployed for this check only, trusting a key made here) starts a runner with a
-    /// 3-minute bound; nobody stops it, and its container ends by itself (SUPERCI_CLOUDFLARE_TOKEN, SUPERCI_LIVE_CF_ACCOUNT).
     #[test]
     fn a_scripts_upload_has_its_metadata_and_modules_each_in_its_part() {
         for job in [false, true] {
@@ -653,6 +651,9 @@ mod tests {
             let at = |what: &[u8]| body.windows(what.len()).filter(|w| *w == what).count();
             assert_eq!((at(mark.as_bytes()), body.ends_with(format!("\r\n{mark}--\r\n").as_bytes())), (if job { 5 } else { 4 }, true));
             assert_eq!((at(b"{\"main_module\":\"index.js\"}"), at(b"filename=\"index.js\""), at(b"filename=\"index_bg.wasm\""), at(format!("filename=\"{JOB_FILE}\"").as_bytes())), (1, 1, 1, job as usize));
+            // (The program itself, for the machines Cloudflare has.)
+            assert_eq!(at(job_program()), job as usize);
+            assert!(job_program().starts_with(b"\x7fELF") && job_program()[18] == 62);
             assert_eq!((at(format!("import j from\"./{JOB_FILE}\";globalThis.SUPERCI_JOB=j;").as_bytes()), at(WORKER_JS) >= 1), (job as usize, true));
         }
     }
