@@ -165,5 +165,16 @@
   { "id": "crates/job/src/lines.rs:343:31-343:32:BinaryOperator:+", "reason": "how much of what a line said is kept in memory, of which the last is read" },
   { "id": "crates/job/src/lines.rs:467:46-467:87:FnValue:()", "reason": "a test's own folder, taken away after it" },
   { "id": "crates/job/src/tree.rs:109:21-109:22:BinaryOperator:>=", "reason": "images' folders of exactly the most they may hold" },
-  { "id": "crates/testkit/src/worker.rs:306:5-436:48:FnValue:()", "reason": "a test itself, which finds nothing where it looks at nothing" }
+  { "id": "crates/testkit/src/worker.rs:306:5-436:48:FnValue:()", "reason": "a test itself, which finds nothing where it looks at nothing" },
+  { "id": "crates/core/src/git.rs:283:33-283:34:BinaryOperator:==", "reason": "a change that says it makes more than 1 GB, refused at its end as well: it cannot hold that" },
+  { "id": "crates/core/src/label_rows.rs:338:90-338:91:BinaryOperator:<=", "reason": "a month's money spent to the last fraction of a cent" },
+  { "id": "crates/core/src/plane.rs:9015:178-9015:191:StructField:removed", "reason": "what the rest is without it is the same" },
+  { "id": "crates/host/src/macos.rs:145:53-145:54:BinaryOperator:+", "reason": "how long an image waits for one of Apple's two places: hours, longer than a test" },
+  { "id": "crates/core/src/git.rs:255:26-255:27:BinaryOperator:>=", "reason": "a repository of exactly 1 GB" },
+  { "id": "crates/host/src/main.rs:510:46-510:47:BinaryOperator:-", "reason": "how much its kept images take, in whole GB: a test's take less than one" },
+  { "id": "crates/core/src/git.rs:233:48-233:49:BinaryOperator:>=", "reason": "it goes up by seven from four, and is never 40" },
+  { "id": "crates/core/src/git.rs:274:125-274:126:BinaryOperator:^", "reason": "two flags of one bit each: the same" },
+  { "id": "crates/host/src/images.rs:38:36-38:73:FnValue:true", "reason": "what a build without the program that makes images says: the tests' own has what stands in" },
+  { "id": "crates/host/src/images.rs:166:105-166:106:BinaryOperator:/", "reason": "minutes, which a test does not wait" },
+  { "id": "crates/host/src/macos.rs:144:51-144:52:BinaryOperator:+", "reason": "how long a job waits for one of Apple's two places: minutes, longer than a test" }
 ]
