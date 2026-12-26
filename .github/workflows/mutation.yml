@@ -135,7 +135,7 @@ jobs:
           (
             set +e
             while sleep 20; do
-              sudo find /tmp -xdev -mindepth 1 -maxdepth 1 -name 'superci*' -mmin +30 -exec rm -rf {} + 2>/dev/null
+              sudo find /tmp -xdev -mindepth 1 -maxdepth 1 -name 'superci*' ! -name 'superci-released-*' -mmin +30 -exec rm -rf {} + 2>/dev/null
               if (( $(df --output=avail -BG / | tail -1 | tr -dc 0-9) < 6 )); then
                 echo "Little disk left: what is large in /tmp goes."
                 sudo du -xh --max-depth=2 /tmp 2>/dev/null | sort -h | tail -5
