@@ -16461,6 +16461,11 @@ fn a_control_plane_put_back_reads_an_hours_median_fastest_and_slowest_as_this_on
         sum.add(&read);
         sum.add(&read);
         assert_eq!(sum.wait_steps.values().sum::<u64>(), 2 * waits.len() as u64, "{waits:?}");
+        // One an older control plane wrote, each wait listed and no steps: added as the same waits are.
+        let listed: Hour = serde_json::from_value(serde_json::json!({ "waits": waits })).unwrap();
+        let mut older = Hour::default();
+        older.add(&listed);
+        assert_eq!((&older.wait_steps, older.wait_fastest_ms, older.wait_slowest_ms), (&h.wait_steps, h.wait_fastest_ms, h.wait_slowest_ms), "{waits:?}");
     }
 }
 
