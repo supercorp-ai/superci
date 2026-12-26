@@ -5041,6 +5041,7 @@ impl Http for Logs {
                 Ok(Response::new(200, "text/plain", format!("{}Error: 3 tests failed\n", "a line of the build, forty characters\n".repeat(80))))
             }
             "https://api.github.com/repos/acme/app/actions/jobs/2/logs" => Ok(Response::new(404, "application/json", "{}")),
+            "https://api.github.com/repos/acme/app/actions/jobs/3/logs" => Ok(Response::new(200, "text/plain", "")),
             // A run's number (#9162), asked for once; a run GitHub no longer has: none.
             "https://api.github.com/repos/acme/app/actions/runs/1" => {
                 assert_eq!(r.header("authorization"), Some("Bearer ghs_test"), "asked with the App's token for the run's repository");
@@ -5156,6 +5157,13 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     store.0.borrow_mut().insert("imagesaid:job:1".into(), serde_json::json!({ "image": "api", "said": "RUN x", "log": "making it\n", "over": true }).to_string());
     let whole = json(&ask("GET", "/job/log?id=1", dashboard));
     assert_eq!((whole["truncated"].as_bool(), whole["log"].as_str().map(str::len)), (Some(false), Some(80 * 38 + 22)));
+    // (Not to one with nothing in it: a job whose image could not be made.)
+    let mut third: serde_json::Value = serde_json::from_str(&store.0.borrow()["job:1"]).unwrap();
+    third["job_id"] = 3.into();
+    store.0.borrow_mut().insert("job:3".into(), third.to_string());
+    store.0.borrow_mut().insert("imagesaid:job:3".into(), serde_json::json!({ "image": "api", "said": "RUN x", "log": "making it\n", "over": true }).to_string());
+    assert_eq!(json(&ask("GET", "/job/log?id=3", agent))["log"], "making it\n");
+    store.0.borrow_mut().remove("job:3");
     // No log yet (the job still runs), no such job, and GitLab's trace.
     assert!(json(&ask("GET", "/job/log?id=2", agent))["error"].as_str().unwrap().starts_with("GitHub has no log for it yet"));
     assert!(json(&ask("GET", "/job/log?id=99", agent))["error"].as_str().unwrap().starts_with("This control plane has no such job"));
@@ -6012,9 +6020,20 @@ fn a_job_whose_machine_ran_another_and_is_over_gets_one_again_while_github_still
     says(42, serde_json::json!({ "status": "completed" }));
     sweep_after(20_000);
     assert_eq!((starts(), job(&store, 43)["for_job"].as_u64()), (before, Some(41)));
-    // One for another label's jobs is none of its: a machine is started, whichever else is on its way.
     run(job_event("in_progress", 41, "acme/app", Some(&runner(43))));
     run(concluded(41, &runner(43), "success"));
+    // Its own machine is over, and is not one on its way to it, though it was never told what that one ran.
+    leave(81, 82);
+    let mut untold = job(&store, 81);
+    untold["seen_in_progress"] = false.into();
+    store.0.borrow_mut().insert("job:81".into(), untold.to_string());
+    let before = starts();
+    sweep_after(50_000);
+    assert_eq!((starts(), job(&store, 81)["state"].as_str()), (before + 1, Some("launched")), "{}", job(&store, 81));
+    let again = job(&store, 81)["runner"].as_str().unwrap().to_string();
+    run(job_event("in_progress", 81, "acme/app", Some(&again)));
+    run(concluded(81, &again, "success"));
+    // One for another label's jobs is none of its: a machine is started, whichever else is on its way.
     leave(51, 52);
     block_on(plane.handle(labelled("queued", 53, "acme/app", None, "superci/cpu=8")));
     let mut other = job(&store, 53);

@@ -998,6 +998,16 @@ pub fn tidy(images: &Path, most: u64, given: Option<u64>) {
 mod tests {
     use super::*;
 
+    /// What is being made is looked for where images are made: not in another folder beside them, nor in a file.
+    #[test]
+    fn what_is_being_made_is_looked_for_in_the_images_folders_alone() {
+        let top = std::env::temp_dir().join(format!("superci-makes-{}", std::process::id()));
+        for d in ["images", "macos-26/ours.make", "macos-26/ours", "cache/not-ours.make"] { std::fs::create_dir_all(top.join(d)).unwrap() }
+        std::fs::write(top.join("macos-notes"), "").unwrap();
+        assert_eq!((older(&top.join("images")), makes(&top.join("images"))), (vec![top.join("macos-26")], vec![top.join("macos-26/ours.make")]));
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
     /// What an older macOS is at as it is made: its step, and nothing of what its screens show.
     #[test]
     fn an_older_macos_says_its_step_and_not_what_is_on_its_screens() {

@@ -313,6 +313,17 @@ mod tests {
         std::fs::write(at.join("Contents/Developer/usr/bin/xcodebuild"), "").unwrap();
     }
 
+    /// Of what is in a folder of apps, the Xcodes: no other app, and nothing else that is named after one.
+    #[test]
+    fn the_xcodes_among_a_macs_apps_are_its_xcodes_alone() {
+        let top = std::env::temp_dir().join(format!("superci-apps-{}", std::process::id()));
+        for d in ["Xcode.app", "Xcode_26.3.app", "Safari.app", "Xcode notes", "XcodeKit.txt"] { std::fs::create_dir_all(top.join(d)).unwrap() }
+        let mut found: Vec<String> = apps(&top).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        found.sort();
+        assert_eq!(found, ["Xcode.app", "Xcode_26.3.app"]);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
     #[test]
     fn an_xcode_is_known_by_its_own_files_and_a_betas_number_by_its_name() {
         let top = std::env::temp_dir().join(format!("superci-xcodes-{}", std::process::id()));

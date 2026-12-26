@@ -176,5 +176,13 @@
   { "id": "crates/core/src/git.rs:274:125-274:126:BinaryOperator:^", "reason": "two flags of one bit each: the same" },
   { "id": "crates/host/src/images.rs:38:36-38:73:FnValue:true", "reason": "what a build without the program that makes images says: the tests' own has what stands in" },
   { "id": "crates/host/src/images.rs:166:105-166:106:BinaryOperator:/", "reason": "minutes, which a test does not wait" },
-  { "id": "crates/host/src/macos.rs:144:51-144:52:BinaryOperator:+", "reason": "how long a job waits for one of Apple's two places: minutes, longer than a test" }
+  { "id": "crates/host/src/macos.rs:144:51-144:52:BinaryOperator:+", "reason": "how long a job waits for one of Apple's two places: minutes, longer than a test" },
+  { "id": "crates/core/src/all_images.rs:76:17-76:18:BinaryOperator:>=", "reason": "made in the very same millisecond" },
+  { "id": "crates/core/src/git.rs:235:18-235:19:BinaryOperator:>=", "reason": "a repository of exactly 1 GB" },
+  { "id": "crates/core/src/git.rs:241:99-241:100:BinaryOperator:^", "reason": "the bits under these are none: the same" },
+  { "id": "crates/core/src/git.rs:281:131-281:132:BinaryOperator:>=", "reason": "it goes up by seven from nothing, and is never 40" },
+  { "id": "crates/core/src/git.rs:283:33-283:34:BinaryOperator:>=", "reason": "a file of exactly 1 GB" },
+  { "id": "crates/core/src/git.rs:307:19-307:20:BinaryOperator:>=", "reason": "what stands for a large file is about 130 bytes, never exactly 1 KB" },
+  { "id": "crates/host/src/macos.rs:145:53-145:54:BinaryOperator:/", "reason": "how long an image waits for one of Apple's two places: hours, longer than a test" },
+  { "id": "crates/host/src/xcodes.rs:85:73-85:74:BinaryOperator:==", "reason": "which Xcodes are here, looked at again within half a minute or not: the same" }
 ]

@@ -106,6 +106,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("superci-found-{}", std::process::id()));
         for d in ["python3.13", "python3.14", "python2", "perl-and-others", "python3.14-x"] { std::fs::create_dir_all(root.join("lib").join(d)).unwrap() }
         let of = |p: &str| found(&root, p).iter().map(|p| name(p)).collect::<Vec<_>>();
+        assert_eq!((of("lib/python3.1*-x"), of("lib/python3.1*14")), (vec!["python3.14-x".to_string()], vec![]), "its start and its end, one after the other");
         assert_eq!((of("lib/python3.*"), of("lib/python3.1*4"), of("lib/none*")), (["python3.13", "python3.14", "python3.14-x"].map(String::from).to_vec(), vec!["python3.14".to_string()], vec![]));
         std::fs::remove_dir_all(&root).unwrap();
     }
