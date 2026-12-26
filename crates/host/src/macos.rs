@@ -873,7 +873,8 @@ fn turn(machine: &Machine, boot: &Boot, clock: bool, state: Option<&Path>) -> Re
                 placed(JOB_WAITS, Duration::from_secs(120), |b| unsafe { vm.restoreMachineStateFromURL_completionHandler(&url, b) })
                     .and_then(|()| placed(JOB_WAITS, Duration::from_secs(30), |b| unsafe { vm.resumeWithCompletionHandler(b) }))
             }
-            None => placed(JOB_WAITS, Duration::from_secs(60), |b| unsafe { vm.startWithCompletionHandler(b) }),
+            // (A Mac busy with other work answers late: as long as a saved one gets.)
+            None => placed(JOB_WAITS, Duration::from_secs(120), |b| unsafe { vm.startWithCompletionHandler(b) }),
         };
         if let Some(s) = state { let _ = std::fs::remove_file(s); }
         if let Err(e) = went { return Ok(Turn::NotStarted(e)) }
