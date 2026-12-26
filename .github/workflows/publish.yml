@@ -24,6 +24,10 @@ concurrency:
   group: publish
   cancel-in-progress: false
 
+env:
+  # (As in the Test and Coverage workflows: the browser suite runs past a test thread's 2 MB.)
+  RUST_MIN_STACK: "16777216"
+
 jobs:
   trust:
     # Before the long build: npm is asked whether it trusts this workflow for each package (the exchange a publish
