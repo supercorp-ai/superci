@@ -823,6 +823,8 @@ fn a_clouds_machine_starts_anew_in_its_jobs_image_and_the_next_one_has_it_at_onc
         assert_eq!((new("made.txt").as_str(), w.said("/plane/image-keep").len()), ("made by the tool\n", 0));
         assert_eq!(std::fs::metadata(Path::new(ANEW).join("opt/app/large.bin")).unwrap().len(), 40_000_000);
         assert!(!w.systemd().contains("daemon-reload") && w.read("env.txt").contains("TOOL=/opt/app\n"));
+        // (Docker is not held back, as nothing is made; and the key that would have sent it is gone.)
+        assert_eq!((unit("docker.service"), Path::new("/run/superci/key.json").exists()), (None, false));
 
         // One on it: that one's lines alone are run, and its own changes alone are kept.
         let more = w.1.join("app/.github/images/more");

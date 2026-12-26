@@ -177,6 +177,11 @@ fn what_a_vm_says_is_answered_as_its_computer_has_it() {
     let asks = |what: &str| of(agent.get(format!("{at}/{what}")).call());
     // (Another word as long as its own; and no program for its system.)
     assert_eq!([asks(&format!("{}/work", "x".repeat(served.word.len()))), asks("program")], [(404, String::new()), (404, String::new())]);
+    // (Its own with two letters in each other's place: what differs is the same at both.)
+    let mut near: Vec<char> = served.word.chars().collect();
+    let two = (1..near.len()).find(|n| near[*n] != near[0]).unwrap();
+    near.swap(0, two);
+    assert_eq!(asks(&format!("{}/work", near.iter().collect::<String>())).0, 404);
     let id = "a".repeat(40);
     std::fs::write(files.join(&id), "a file").unwrap();
     assert_eq!(asks(&format!("{}/file/{id}", served.word)), (200, "a file".into()));

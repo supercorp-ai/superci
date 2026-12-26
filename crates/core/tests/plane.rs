@@ -3161,6 +3161,22 @@ fn a_job_goes_past_the_macs_that_lack_its_xcode_and_that_is_counted_for_them() {
         let at = store.0.borrow().keys().find(|k| k.starts_with("hwork:")).map(|k| k.split(':').nth(1).unwrap().to_string());
         assert_eq!((at.as_deref(), j["state"] == "waiting"), (free, free.is_none()), "{j}");
     }
+    // Of two Macs of one row, the one that has the image, though the other has more room.
+    let host = |id: &str, but: &dyn Fn(&mut superci_core::hosts::Host)| {
+        let mut host: superci_core::hosts::Host = serde_json::from_str(&store.0.borrow()["host:h3"]).unwrap();
+        host.id = id.into();
+        but(&mut host);
+        store.0.borrow_mut().insert(format!("host:{id}"), serde_json::to_string(&host).unwrap());
+    };
+    host("h4", &|_| {});
+    host("h3", &|h| { h.room.jobs = 2; h.images = vec![serde_json::from_value(serde_json::json!({ "name": "superci/xcode-26.3", "id": "0a1b", "xcodes": ["26.3"] })).unwrap()] });
+    store.0.borrow_mut().retain(|k, _| !k.starts_with("hwork:"));
+    block_on(plane.handle(labelled("queued", 15, "acme/app", None, "superci/image=xcode-26.3")));
+    assert!(store.0.borrow().keys().any(|k| k.starts_with("hwork:h3:")), "{}", job(&store, 15));
+    // (Which Xcodes the Macs have is for a macOS image's making alone.)
+    host("h3", &|h| h.room.own_images = vec!["ubuntu-26.04".into()]);
+    block_on(plane.handle(labelled("queued", 16, "acme/app", None, "superci/arch=arm64/image=api")));
+    assert!(work(16)["image"] == "api" && work(16)["xcodes"].is_null() && work(15)["xcodes"].is_object(), "{}", job(&store, 16));
 }
 
 /// While AWS gives the control plane no sign-in, what a job's machine asks of its image, and people of the images, is
@@ -4833,6 +4849,15 @@ fn with_on_demand_turned_off_and_nothing_else_in_the_order_the_job_waits_for_a_s
     assert_eq!((j["state"].as_str(), j["retries"].as_u64().unwrap_or(0), j.get("on_demand")), (Some("waiting"), 0, None), "{j}");
     assert!(j["error"].as_str().unwrap().starts_with("waiting: AWS has no spot machine for it now, and nothing else in the order can run it (us-east-1: InsufficientInstanceCapacity"), "{}", j["error"]);
     assert!(wakes.0.borrow().contains(&30_000) && launches(&clouds.0).iter().all(|l| field(l, "InstanceMarketOptions.MarketType") == "spot"));
+    // One look asks AWS once for all that ask for the same, and for a job that asks for another machine by itself.
+    for (id, label) in [(17, "superci"), (18, "superci/cpu=8")] { block_on(plane.handle(labelled("queued", id, "acme/app", None, label))); }
+    let kinds = |from: usize| launches(&clouds.0)[from..].iter().map(|l| field(l, "InstanceType")).collect::<std::collections::BTreeSet<_>>();
+    let all = |id: u64| { let before = launches(&clouds.0).len(); block_on(plane.handle(labelled("queued", id, "acme/app", None, if id == 19 { "superci" } else { "superci/cpu=8" }))); kinds(before) };
+    let (small, large) = (all(19), all(20));
+    let before = launches(&clouds.0).len();
+    block_on(plane.alarm()).unwrap();
+    assert!(small.is_disjoint(&large) && kinds(before).is_superset(&small) && kinds(before).is_superset(&large), "{small:?} {large:?} {:?}", kinds(before));
+    store.0.borrow_mut().retain(|k, _| !["job:17", "job:18", "job:19", "job:20"].contains(&k.as_str()));
     // A spot machine is there again: the next look starts the job on it.
     no_spot.set(false);
     block_on(plane.alarm()).unwrap();
@@ -5102,6 +5127,8 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     let text = log["log"].as_str().unwrap();
     assert!(text.ends_with("Error: 3 tests failed\n") && text.starts_with("a line of the build") && text.len() <= 1000 && text.len() > 900);
     assert_eq!((log["truncated"].as_bool(), log["bytes"].as_u64()), (Some(true), Some(80 * 38 + 22)));
+    // (What was said of its image's making gives way to the job's own log.)
+    store.0.borrow_mut().insert("imagesaid:job:1".into(), serde_json::json!({ "image": "api", "said": "RUN x", "log": "making it\n", "over": true }).to_string());
     let whole = json(&ask("GET", "/job/log?id=1", dashboard));
     assert_eq!((whole["truncated"].as_bool(), whole["log"].as_str().map(str::len)), (Some(false), Some(80 * 38 + 22)));
     // No log yet (the job still runs), no such job, and GitLab's trace.
@@ -5971,6 +5998,17 @@ fn a_job_whose_machine_ran_another_and_is_over_gets_one_again_while_github_still
     let before = starts();
     sweep_after(50_000);
     assert_eq!((starts(), job(&store, 51)["state"].as_str()), (before + 1, Some("launched")), "{}", job(&store, 51));
+    // (That other label's own job over too.)
+    leave(61, 62);
+    let mut over = job(&store, 62);
+    (over["conclusion"], over["over"]) = ("success".into(), true.into());
+    store.0.borrow_mut().insert("job:62".into(), over.to_string());
+    let mut other = job(&store, 53);
+    other["for_job"] = 62.into();
+    store.0.borrow_mut().insert("job:53".into(), other.to_string());
+    let before = starts();
+    sweep_after(50_000);
+    assert_eq!((starts(), job(&store, 61)["state"].as_str()), (before + 1, Some("launched")), "{} {} {}", job(&store, 61), job(&store, 62), job(&store, 53));
 }
 
 #[test]
@@ -8821,6 +8859,9 @@ fn an_image_of_a_repositorys_folder_is_made_on_an_aws_machine_and_given_to_the_n
     let call = |link: &str, what: &str, body: serde_json::Value| { let r = run(Request::new("POST", &format!("{PLANE_URL}/cache/{link}/{what}")).with_body(body.to_string())); (r.status, if r.status == 404 { serde_json::Value::Null } else { json(&r) }) };
     let program = run(get(&format!("/cache/{link}/image-program")));
     assert!(program.status == 302 && program.header("location").unwrap().contains("/superci/job-") && program.header("location").unwrap().contains("-x86_64?"), "{:?}", program.header("location"));
+    // (Of the region its machine is in, not the first that has it.)
+    store.0.borrow_mut().insert("cachem:a-link-of-a-machine-in-oregon".into(), serde_json::json!({ "region": "us-west-2", "arch": "x86_64", "until": u64::MAX / 4, "runner": "r", "job": "job:7", "image": true }).to_string());
+    assert!(run(get("/cache/a-link-of-a-machine-in-oregon/image-program")).header("location").unwrap().contains("us-west-2"));
     // The cache's own link, which the job's tools know, asks for no image.
     let tools = script.split(&format!("c='{PLANE_URL}/cache/")).nth(1).unwrap().split('\'').next().unwrap();
     let asked = serde_json::json!({ "fingerprints": ["a".repeat(64)], "name": "api", "repo": "acme/app", "fork": null });
@@ -8854,7 +8895,7 @@ fn an_image_of_a_repositorys_folder_is_made_on_an_aws_machine_and_given_to_the_n
     // (Its link is there for as long as the job may run; and what is in the bucket is not looked for with each job.)
     let (_, _, link) = machine(12, "superci/image=api");
     let until = serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("cachem:{link}")]).unwrap()["until"].as_u64().unwrap();
-    assert!(until >= FixedClock.now_ms() + 60 * 60_000, "{until}");
+    assert!((60 * 60_000..=12 * 3_600_000).contains(&(until - FixedClock.now_ms())), "{until}");
     // On Windows the machine runs the lines for its job.
     let (script, order, link) = machine(10, "superci/os=windows/image=desktop");
     assert!(script.contains("& $j here") && order["base"] == "windows-2025" && run(get(&format!("/cache/{link}/image-program"))).header("location").unwrap().contains("-x86_64-windows?"), "{script}");
@@ -8958,6 +8999,9 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     assert_eq!((name.as_str(), from, order["next"].as_bool(), order["jit"].as_str()), (format!("superci-{PLANE_ID}-9-next").as_str(), None, Some(true), Some("")), "{order}");
     assert_eq!(call(&link, "image-next", serde_json::json!({})).1, serde_json::json!({ "ok": true, "key": null, "taken": false }));
     call(&next, "image-door", serde_json::json!({ "key": "public" }));
+    // (Kept for ten minutes.)
+    let door = store.3.borrow().iter().find(|(k, _)| k.starts_with("snapdoor:")).map(|(_, until)| until - FixedClock.now_ms());
+    assert_eq!(door, Some(600_000));
     assert_eq!(call(&link, "image-next", serde_json::json!({})).1["key"], "public");
     assert!(call(&next, "image-take", serde_json::json!({ "n": 0 })).1["piece"].is_null());
     call(&link, "image-give", serde_json::json!({ "n": 0, "of": 1, "from": "k", "data": "sealed" }));
@@ -9079,6 +9123,7 @@ fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
     // (Its link is that job's, and what its next machine is given is under that link alone.)
     let machine: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("cachem:{}", link.rsplit('/').next().unwrap())]).unwrap();
     assert_eq!((machine["job"].as_str(), machine["runner"].as_str()), (Some("job:7"), Some(format!("superci-{PLANE_ID}-7").as_str())), "{machine}");
+    assert!((30 * 60_000 + 1..=12 * 3_600_000).contains(&(machine["until"].as_u64().unwrap() - FixedClock.now_ms())), "{machine}");
     let r = run(&config, get(&format!("{}/image-program", &link[PLANE_URL.len()..])));
     assert_eq!((r.status, r.header("location").is_some_and(|l| l.contains("us-east-1.amazonaws.com/superci/"))), (302, true), "{:?}", r.header("location"));
     // (Whether that bucket has it is asked once in ten minutes.)
@@ -9154,7 +9199,7 @@ fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
         // (With the region its bucket is in, for as long as the job may run.)
         if let Some(link) = superci_core::gitlab_job::cache_of(word) {
             let machine: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("cachem:{}", link.rsplit('/').next().unwrap())]).unwrap();
-            assert!(machine["region"].as_str().is_some_and(|r| r.starts_with("us-") || r.starts_with("eu-")) && machine["arch"] == "x86_64" && machine["until"].as_u64().unwrap() > FixedClock.now_ms() + 30 * 60_000, "{machine}");
+            assert!(machine["region"].as_str().is_some_and(|r| r.starts_with("us-") || r.starts_with("eu-")) && machine["arch"] == "x86_64" && (30 * 60_000 + 1..=12 * 3_600_000).contains(&(machine["until"].as_u64().unwrap() - FixedClock.now_ms())), "{machine}");
         }
         assert_eq!((superci_core::gitlab_job::of_ticket(word).unwrap().0.as_str(), superci_core::gitlab_job::cache_of(word).is_some_and(|l| l.starts_with(&format!("{PLANE_URL}/cache/")))), ("https://gitlab.example", !off), "{order}");
     }
@@ -14586,7 +14631,7 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     // job with no such image has GitHub's machine of its label.
     let both = Config { routing: Routing { order: vec![Pool::of("blacksmith"), Pool::of("github")], ..macs.routing.clone() }, ..macs.clone() };
     queue_run(&both, 987, "acme/app", "ios: { runs-on: superci/os=macos/image=ios, or: macos-26 }\nmac: { runs-on: superci/image=macos-26, or: macos-15 }");
-    assert_eq!((out()["ios"].as_str(), route(987)["state"].as_str()), (Some("macos-26"), Some("routed")), "{}", route(987));
+    assert_eq!((out()["ios"].as_str(), out()["mac"].as_str(), route(987)["state"].as_str()), (Some("macos-26"), Some("macos-26"), Some("routed")), "{}", route(987));
     // GitHub's other news of a route job (in progress), or of one never queued here: nothing to do.
     run(&config, labelled("in_progress", 46, "acme/app", Some("x"), "superci/route"));
     run(&config, labelled("completed", 47, "acme/app", Some("x"), "superci/route"));

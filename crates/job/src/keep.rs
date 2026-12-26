@@ -200,6 +200,9 @@ impl Keep {
 pub fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 
 #[test]
+fn now_is_this_day_and_not_1970() { assert!(now() > 1_798_000_000) }
+
+#[test]
 fn each_line_of_the_log_has_its_time_as_gitlabs_runner_writes_them() {
     let keep = |timed: bool| { let k = Keep::default(); k.word().log = Some(Log { timed, ..Log::default() }); k };
     let new = |k: &Keep| std::mem::take(&mut k.word().log.as_mut().unwrap().new);

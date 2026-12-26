@@ -440,7 +440,9 @@ mod tests {
         assert_eq!((log.hears(b"Password? \xc3").as_str(), log.waits().as_str(), log.waits().as_str()), ("", "Password? ", ""));
         assert_eq!((log.hears(b"\xa9").as_str(), log.waits().as_str(), log.ends().as_str(), log.ends().as_str()), ("", "\u{e9}", "\n", ""));
         // (What is no text at all waits for nothing.)
-        assert_eq!((log.hears(b"\xff").as_str(), log.waits().as_str()), ("", "\u{fffd}"));
+        assert_eq!((log.hears(b"\xff").as_str(), log.waits().as_str(), log.ends().as_str()), ("", "\u{fffd}", "\n"));
+        // (What was said without an end has one when it is over.)
+        assert_eq!((log.hears(b"Sure? ").as_str(), log.waits().as_str(), log.ends().as_str()), ("", "Sure? ", "\n"));
     }
 
     /// Whoever has an image made here: the folder's files, the Xcodes it has (how each is read), and what it was told.
@@ -621,6 +623,11 @@ mod tests {
     #[test]
     fn the_error_in_what_a_program_said_is_found() {
         for (said, is) in [("a\nError: b\nc", Some("Error: b")), ("E: b\nc", Some("E: b")), ("fatal: b\nc", Some("fatal: b")), ("it failed\nc", Some("it failed")), ("a\nc\n", Some("c")), ("\n", None), ("\x1b[1;31mred\x1b[0m \x1bMup", Some("red up"))] { assert_eq!(error(said).as_deref(), is, "{said:?}") }
+    }
+
+    #[test]
+    fn a_long_error_is_cut_at_300_letters() {
+        assert_eq!([300, 301].map(|n| error(&"x".repeat(n)).unwrap()), ["x".repeat(300), "x".repeat(300) + "\u{2026}"]);
     }
 
     #[test]

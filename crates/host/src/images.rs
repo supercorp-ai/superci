@@ -774,7 +774,7 @@ impl Here<'_> {
         crate::os::private_dir(dir).step().map_err(|e| e.to_string())?;
         if self.macos {
             let script = mac_script(&address, None, true).into_bytes();
-            if let Some(ended) = crate::vm::stood_in(dir, &script, &[disk], &[(PORT, served.at)], longest() * 6) { return ended }
+            if let Some(ended) = crate::vm::stood_in(dir, &script, &[disk], &[(PORT, served.at)], longest() * 6, false) { return ended }
             #[cfg(target_os = "macos")]
             return crate::macos::run(crate::macos::Boot { image: disk.to_path_buf(), dir: dir.to_path_buf(), cpus: self.cpu, memory_mb: self.memory_mb, script, forward: vec![(PORT, served.at)], most: longest() * 6 });
             #[cfg(not(target_os = "macos"))]
@@ -800,7 +800,7 @@ fn vm(order: &Order, own: &Path, more: bool, address: &str, at: std::net::Socket
         // (Where it goes on from another image or a line, that was done there.)
         let kept = std::fs::read_to_string(order.base.join("password")).unwrap_or_default();
         let script = mac_script(address, secret(&kept).filter(|_| !more), false).into_bytes();
-        if let Some(ended) = crate::vm::stood_in(dir, &script, &[own], &[(PORT, at)], longest()) { return ended }
+        if let Some(ended) = crate::vm::stood_in(dir, &script, &[own], &[(PORT, at)], longest(), false) { return ended }
         #[cfg(target_os = "macos")]
         return crate::macos::make(crate::macos::Boot { image: own.to_path_buf(), dir: dir.to_path_buf(), cpus: order.cpu, memory_mb: order.memory_mb, script, forward: vec![(PORT, at)], most: longest() });
         #[cfg(not(target_os = "macos"))]

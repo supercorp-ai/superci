@@ -821,7 +821,7 @@ fn fresh(script: &[u8]) -> Vec<u8> {
 /// from its size's saved state where there is one, else booted, as also when macOS here resumes that state no more (one
 /// saved before the Mac's own update). Its console: the script's own log is in the VM; here, what the VM did.
 pub fn run(boot: Boot) -> Result<crate::vm::Ended, String> {
-    if let Some(ended) = crate::vm::stood_in(&boot.dir, &boot.script, &[&boot.image], &boot.forward, boot.most) { return ended }
+    if let Some(ended) = crate::vm::stood_in(&boot.dir, &boot.script, &[&boot.image], &boot.forward, boot.most, false) { return ended }
     // A saved state of its size no other job is resumed from now (held while it runs), else a boot.
     let held = (0..crate::MACOS_AT_ONCE).map(|p| saved_dir(&boot.image, boot.cpus, boot.memory_mb).join(p.to_string())).filter(|d| d.join("ready").is_file()).find_map(|d| {
         let lock = std::fs::File::open(d.join("ready")).ok()?;

@@ -186,7 +186,7 @@ pub struct Ended { pub status: String, pub over: bool, pub console: String }
 
 /// Runs a VM until it powers off (or its time is up).
 pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
-    if let Some(ended) = stood_in(&boot.dir, &boot.config, &boot.disks.iter().map(|d| d.0.as_path()).collect::<Vec<_>>(), &boot.forward, boot.most) { return ended }
+    if let Some(ended) = stood_in(&boot.dir, &boot.config, &boot.disks.iter().map(|d| d.0.as_path()).collect::<Vec<_>>(), &boot.forward, boot.most, boot.rosetta) { return ended }
     boots(kit, boot)
 }
 
@@ -194,10 +194,10 @@ pub fn run(kit: &Kit, boot: Boot) -> Result<Ended, String> {
 /// folder, where `given.json` has what the VM would be given (`given`: what it reads at the metadata address; `disks`;
 /// `forward`: that address's ports, and where each goes). What it writes is its console; its end, the VM's.
 #[cfg(debug_assertions)]
-pub fn stood_in(dir: &Path, given: &[u8], disks: &[&Path], forward: &[(u16, SocketAddr)], most: Duration) -> Option<Result<Ended, String>> {
+pub fn stood_in(dir: &Path, given: &[u8], disks: &[&Path], forward: &[(u16, SocketAddr)], most: Duration, rosetta: bool) -> Option<Result<Ended, String>> {
     let program = std::env::var_os("SUPERCI_HOST_BOOT").filter(|p| !p.is_empty())?;
     let forward: serde_json::Map<String, serde_json::Value> = forward.iter().map(|(p, at)| (p.to_string(), at.to_string().into())).collect();
-    let given = serde_json::json!({ "given": String::from_utf8_lossy(given), "disks": disks, "forward": forward });
+    let given = serde_json::json!({ "given": String::from_utf8_lossy(given), "disks": disks, "forward": forward, "rosetta": rosetta });
     let console = dir.join("console.log");
     Some((|| {
         let said = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(dir.join("given.json"), given.to_string())).and_then(|()| std::fs::File::create(&console)).step()?;
@@ -213,7 +213,7 @@ pub fn stood_in(dir: &Path, given: &[u8], disks: &[&Path], forward: &[(u16, Sock
     })().map_err(|e: std::io::Error| e.to_string()))
 }
 #[cfg(not(debug_assertions))]
-pub fn stood_in(_: &Path, _: &[u8], _: &[&Path], _: &[(u16, SocketAddr)], _: Duration) -> Option<Result<Ended, String>> { None }
+pub fn stood_in(_: &Path, _: &[u8], _: &[&Path], _: &[(u16, SocketAddr)], _: Duration, _: bool) -> Option<Result<Ended, String>> { None }
 
 /// A folder standing in for a Mac's Rosetta (`rosetta`, and the `virtiofsd` that shares it), in a debug build
 /// `SUPERCI_HOST_ROSETTA`: a test's x64 computer taken for a Mac with Apple silicon runs its x64 jobs' VMs with it.
