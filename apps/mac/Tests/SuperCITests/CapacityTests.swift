@@ -92,6 +92,26 @@ final class CapacityTests: XCTestCase {
         XCTAssertTrue(s.flags.contains("--memory-gb=24"))
     }
 
+    /// What CPUs and memory alone have room for, and what keeps jobs from it: the disk, or the jobs at once.
+    func testWhatKeepsJobsFromTheCPUsAndMemoryGivenIsSaid() {
+        var s = Settings(jobs: 2, cpus: 4, memoryGB: 12, diskGB: 60, macosJobs: 1, slim: false, total: Resources(cpus: 9, memoryGB: 15), totalDiskGB: 160)
+        XCTAssertEqual(s.capacity(freeGB: 122).githubJobs(publicRepo: false), 1)
+        XCTAssertEqual(s.capacity(freeGB: 122).roomFor(publicRepo: false), 3)
+        XCTAssertEqual(s.capacity(freeGB: 122).roomFor(publicRepo: true), 0)
+        XCTAssertEqual(s.held(freeGB: 122), "Disk has room for 1 Linux job at 60 GB each.")
+        s.diskGB = 30
+        XCTAssertEqual(s.held(freeGB: 122), "Set to 2 jobs at once.")
+        s.jobs = 3
+        XCTAssertNil(s.held(freeGB: 122))
+        XCTAssertEqual(s.capacity(freeGB: 122).githubJobs(publicRepo: false), 3)
+        s.total = mac
+        XCTAssertEqual(s.capacity(freeGB: 122).roomFor(publicRepo: false), 6)
+        XCTAssertEqual(s.capacity(freeGB: 122).roomFor(publicRepo: true), 3)
+        XCTAssertEqual(s.held(freeGB: 122), "Disk has room for 3 Linux jobs at 30 GB each.")
+        // (No room for one: said apart, as what to free.)
+        XCTAssertNil(s.held(freeGB: 20))
+    }
+
     func testDiskReserveAndJobCountLimitThePreview() {
         var s = Settings(jobs: 16, cpus: 4, memoryGB: 8, diskGB: 20, macosJobs: 0, slim: true, total: mac, totalDiskGB: 120)
         XCTAssertEqual(s.capacity(freeGB: 29).jobs, 0)

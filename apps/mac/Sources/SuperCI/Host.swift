@@ -309,6 +309,13 @@ struct Capacity {
         guard perJob.cpus >= cpu, perJob.memoryGB >= ram else { return 0 }
         return min(slots, available.cpus / cpu, available.memoryGB / counted(ram))
     }
+    /// The same by the CPUs and memory alone: what there would be room for with nothing else in the way.
+    func roomFor(publicRepo: Bool) -> Int {
+        let cpu = publicRepo ? 4 : 2
+        let ram = 4 * cpu
+        guard available.memoryGB >= ram else { return 0 }
+        return min(available.cpus / cpu, available.memoryGB / counted(ram))
+    }
     // Upper bounds for jobs with explicit resource requests, which can differ in size.
     var peak: Resources {
         Resources(cpus: min(available.cpus, slots * perJob.cpus),
@@ -335,10 +342,18 @@ struct Settings: Equatable {
     var valid: Bool { cpus <= total.cpus && memoryGB <= total.memoryGB && (14...16000).contains(totalDiskGB) }
     var linuxDiskGB: Int { min(diskGB, max(14, totalDiskGB)) }
 
+    /// How many Linux jobs' disks there is room for. Like Give::room, 10 GB stay free beyond the job disks.
+    func disks(freeGB: Int?) -> Int { max(0, min(totalDiskGB, freeGB.map { max(0, $0 - 10) } ?? totalDiskGB)) / linuxDiskGB }
+
+    /// What keeps Linux jobs from using all the CPUs and memory given, in a few words; nil when nothing does.
+    func held(freeGB: Int?) -> String? {
+        let plan = capacity(freeGB: freeGB), disks = disks(freeGB: freeGB)
+        guard disks > 0, [false, true].contains(where: { plan.githubJobs(publicRepo: $0) == plan.slots && plan.roomFor(publicRepo: $0) > plan.slots }) else { return nil }
+        return disks <= jobs ? "Disk has room for \(disks) Linux job\(disks == 1 ? "" : "s") at \(linuxDiskGB) GB each." : "Set to \(jobs) job\(jobs == 1 ? "" : "s") at once."
+    }
+
     func capacity(freeGB: Int?) -> Capacity {
-        // Like Give::room, keep 10 GB free beyond the job disks.
-        let space = min(totalDiskGB, freeGB.map { max(0, $0 - 10) } ?? totalDiskGB)
-        let slots = min(jobs, max(0, space) / linuxDiskGB)
+        let slots = min(jobs, disks(freeGB: freeGB))
         // Even a custom request needs at least one CPU and one GB per VM.
         return Capacity(slots: min(slots, total.cpus, total.memoryGB), available: total, perJob: Resources(cpus: cpus, memoryGB: memoryGB), grows: true)
     }

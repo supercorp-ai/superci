@@ -32,9 +32,16 @@ struct ResourcesPage: View {
                 Spacer()
                 Text("Max. at once").font(.inter(12)).foregroundStyle(.secondary)
             }.padding(.top, 14).padding(.bottom, 4)
-            capacityRow("Private Linux", "2 CPU · 8 GB", plan.githubJobs(publicRepo: false), linux: true)
-            capacityRow("Public Linux", "4 CPU · 16 GB", plan.githubJobs(publicRepo: true), linux: true)
+            capacityRow("Private Linux", "2 CPU · 8 GB", plan.githubJobs(publicRepo: false), of: plan.roomFor(publicRepo: false), linux: true)
+            capacityRow("Public Linux", "4 CPU · 16 GB", plan.githubJobs(publicRepo: true), of: plan.roomFor(publicRepo: true), linux: true)
             capacityRow("macOS", "100 GB disk", min(w.draft.macosJobs, w.draft.totalDiskGB / 100), linux: false)
+            if let held = w.draft.held(freeGB: freeGB) {
+                HStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 2.5).strokeBorder(superBlue.opacity(0.6), lineWidth: 1).frame(width: 11, height: 11)
+                    Text(held).foregroundStyle(.secondary)
+                    Button("Change") { w.advanced = true }.buttonStyle(.link)
+                }.font(.inter(12)).padding(.top, 8)
+            }
         } foot: {
             SaveFoot(w: w, fresh: model.status?.room?.github_sizing == true)
         }
@@ -100,18 +107,23 @@ struct ResourcesPage: View {
     }
     func warn(_ s: String) -> some View { Label(s, systemImage: "exclamationmark.triangle").foregroundStyle(Color.warn) }
 
-    /// A kind of job, its size, and how many fit at once (a square each).
-    func capacityRow(_ name: String, _ size: String, _ n: Int, linux: Bool) -> some View {
+    /// A kind of job, its size, and how many fit at once (a square each); in outline, those the CPUs and memory have
+    /// room for (`of`) that something else keeps out.
+    func capacityRow(_ name: String, _ size: String, _ n: Int, of room: Int = 0, linux: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: linux ? "terminal" : "apple.logo").frame(width: 16).foregroundStyle(.secondary)
             Text(name).frame(width: 140, alignment: .leading)
             Text(size).foregroundStyle(.secondary)
             Spacer()
-            HStack(spacing: 3) { ForEach(0..<min(n, 8), id: \.self) { _ in RoundedRectangle(cornerRadius: 2.5).fill(superBlue).frame(width: 11, height: 11) } }
+            HStack(spacing: 3) { ForEach(0..<min(max(n, room), 8), id: \.self) { i in
+                RoundedRectangle(cornerRadius: 2.5).fill(i < n ? superBlue : .clear)
+                    .overlay(RoundedRectangle(cornerRadius: 2.5).strokeBorder(superBlue.opacity(i < n ? 0 : 0.6), lineWidth: 1))
+                    .frame(width: 11, height: 11).transition(.scale.combined(with: .opacity))
+            } }
             Text(n == 0 ? "None" : "\(n) job\(n == 1 ? "" : "s")").font(.inter(12.5, .semibold)).monospacedDigit().frame(width: 52, alignment: .trailing)
         }
         .padding(.vertical, 6)
-        .animation(.quick, value: n)
+        .animation(.quick, value: [n, room])
     }
 
     /// Advanced limits: jobs at once, and each job's CPUs, memory and Linux disk.
