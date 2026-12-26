@@ -11679,21 +11679,22 @@ fn many_jobs_kept_before_their_indexes_are_indexed_and_counted_over_several_swee
     }
     store.0.borrow_mut().insert("job:0050".into(), "not a job".into());
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
-    // (One of them waits still: looked after before the indexes are there too. No place to run it: it fails, saying so.)
-    store.0.borrow_mut().insert("job:0100".into(), serde_json::json!({ "job_id": 100, "run_id": 100, "repo": "acme/app", "label": "superci", "state": "waiting", "at_ms": t - 60_000, "installation_id": 42, "app_id": 99, "cloud": "" }).to_string());
+    // (One more waits still: looked after before the indexes are there too. No place to run it: it fails, saying so.)
+    store.0.borrow_mut().insert("job:1000".into(), serde_json::json!({ "job_id": 1000, "run_id": 1000, "repo": "acme/app", "label": "superci", "state": "waiting", "at_ms": t - 60_000, "installation_id": 42, "app_id": 99, "cloud": "" }).to_string());
     block_on(plane.alarm()).unwrap();
     assert!(!store.0.borrow().contains_key("indexed") && store.0.borrow().contains_key("reindex-at"), "a part at a time");
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&store.0.borrow()["job:0100"]).unwrap()["state"], "failed", "{}", store.0.borrow()["job:0100"]);
+    let waited = job(&store, 1000);
+    assert!(waited["state"] == "failed" && waited["error"].as_str().is_some_and(|e| e.starts_with("no cloud connected for jobs")), "{waited}");
     block_on(plane.alarm()).unwrap();
     // Each of them, the one a part ended at too.
     assert!(store.0.borrow().contains_key("indexed"));
-    assert_eq!(store.0.borrow().keys().filter(|k| k.starts_with("recent:")).count(), 159);
+    assert_eq!(store.0.borrow().keys().filter(|k| k.starts_with("recent:")).count(), 160);
     // Their runs counted a part at a time too, each once.
     let marks = || store.0.borrow().keys().filter(|k| k.starts_with("counted-run:")).count();
     assert!(!store.0.borrow().contains_key("runs-counted"));
     block_on(plane.alarm()).unwrap();
     assert!(store.0.borrow().contains_key("runs-counted"));
-    assert_eq!(marks(), 159);
+    assert_eq!(marks(), 160);
     // An index that points at a job no longer kept, or at a damaged one, and a damaged index: passed over where read.
     store.0.borrow_mut().insert("live:9999".into(), String::new());
     store.0.borrow_mut().insert("live:0050".into(), String::new());
@@ -17179,7 +17180,8 @@ fn a_rule_over_a_queue_is_told_of_the_rows_its_runners_may_be_on() {
     let row = |provider: &str, regions: &[&str]| (provider.to_string(), regions.iter().map(|r| r.to_string()).collect::<Vec<_>>());
     let said = |queue: &str, rows: Rows| ("acme/app".to_string(), queue.to_string(), rows);
     assert_eq!(*told.0.lock().unwrap(), [
-        said("standard", vec![row("aws", &["us-west-2"]), row("cloudflare", &[])]),
+        // (The further account's, connected since: after those of the order.)
+        said("standard", vec![row("aws", &["us-west-2"]), row("cloudflare", &[]), row("aws", &["eu-west-1"])]),
         said("release", vec![row("aws", &["us-east-1", "us-west-2"]), row("aws", &["eu-west-1"]), row("cloudflare", &[])]),
         said("release", vec![row("aws", &[]), row("aws", &["eu-west-1"]), row("cloudflare", &[])]),
     ]);
