@@ -8893,6 +8893,8 @@ fn an_image_of_a_repositorys_folder_is_made_on_an_aws_machine_and_given_to_the_n
     assert!(program.status == 302 && program.header("location").unwrap().contains("/superci/job-") && program.header("location").unwrap().contains("-x86_64?"), "{:?}", program.header("location"));
     let its: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("cachem:{link}")]).unwrap();
     assert_eq!((its["runner"].as_str(), its["job"].as_str()), (Some(format!("superci-{PLANE_ID}-7").as_str()), Some("job:7")), "{its}");
+    // (Good for half an hour longer than the longest job.)
+    assert_eq!(its["until"].as_u64(), Some(FixedClock.now_ms() + (360 + 30) * 60_000), "{its}");
     // (From the bucket too where the control plane starts containers itself, and has the program for those.)
     let disks = Disks::default();
     assert!(block_on(disks.program()).is_some());
@@ -9046,6 +9048,8 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     assert_eq!((name.as_str(), from, order["next"].as_bool(), order["jit"].as_str()), (format!("superci-{PLANE_ID}-9-next").as_str(), None, Some(true), Some("")), "{order}");
     assert_eq!(call(&link, "image-next", serde_json::json!({})).1, serde_json::json!({ "ok": true, "key": null, "taken": false }));
     call(&next, "image-door", serde_json::json!({ "key": "public" }));
+    let its: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("cachem:{}", link.rsplit('/').next().unwrap())]).unwrap();
+    assert_eq!(its["arch"], "x86_64", "{its}");
     // (Kept for ten minutes, and each under its own link.)
     let kept_for = |what: &str| store.3.borrow().iter().find(|(k, _)| k.starts_with(what)).map(|(_, until)| until - FixedClock.now_ms());
     for its in ["snapnext", "snapbox"] { assert!(store.0.borrow().contains_key(&format!("{its}:{}", link.rsplit('/').next().unwrap())), "{its}") }

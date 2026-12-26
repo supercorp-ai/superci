@@ -258,7 +258,12 @@ fn a_folder_is_made_an_image_by_hand_kept_and_mended_from_the_line_that_broke() 
     assert!(!gone.exists() && open.exists(), "{looked}");
     assert!(ok && looked.contains("nothing in it changed") && looked.contains("What you do here is thrown away; exit ends it.") && looked.contains("no more is typed"), "{looked}");
 
-    // A line the machine went off at, and a machine that said nothing at all.
+    // A line the machine went off at (of an image on another: in its own file), and a machine that said nothing at all.
+    w.put(".github/images/api/Dockerfile", API);
+    w.put(".github/images/top/Dockerfile", "FROM api\n# on it\n\nRUN goes off\n");
+    let (ok, off) = w.says(&["build", "top"]);
+    assert!(!ok && off.contains("line 4: the machine went off at this line (RUN goes off). A line cannot restart it"), "{off}");
+    std::fs::remove_dir_all(w.repo.join(".github/images/top")).unwrap();
     w.put(".github/images/api/Dockerfile", &format!("{API}RUN goes off\n"));
     let (ok, off) = w.says(&["build", "api"]);
     assert!(!ok && off.contains("line 4: the machine went off at this line (RUN goes off). A line cannot restart it"), "{off}");
