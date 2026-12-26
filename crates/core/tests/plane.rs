@@ -6370,13 +6370,14 @@ fn a_cancelled_job_leaves_no_runner_at_github_that_fails_another_with_its_label(
 #[test]
 fn failing_runners_that_took_each_others_jobs_are_taken_back_once_nobody_waits_for_them() {
     // The ids of those taken back, in turn. (Each runner made gets the next id from 101.)
-    let (made, gone) = (std::cell::RefCell::new(vec![]), std::cell::RefCell::new(vec![]));
+    let (made, gone, busy) = (std::cell::RefCell::new(vec![]), std::cell::RefCell::new(vec![]), std::cell::Cell::new(0));
     let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
         if r.url.ends_with("/generate-jitconfig") {
             made.borrow_mut().push(body.to_string());
             return Some(Response::new(201, "application/json", serde_json::json!({ "runner": { "id": 100 + made.borrow().len() }, "encoded_jit_config": "aml0" }).to_string()))
         }
         let id = r.url.rsplit_once("/actions/runners/").filter(|_| r.method == "DELETE")?.1.parse::<u64>().unwrap();
+        if busy.get() == id { return Some(Response::new(422, "application/json", r#"{"message":"Runner is currently running a job and cannot be deleted."}"#)) }
         gone.borrow_mut().push(id);
         Some(Response::new(204, "application/json", String::new()))
     });
@@ -6411,6 +6412,17 @@ fn failing_runners_that_took_each_others_jobs_are_taken_back_once_nobody_waits_f
     store.0.borrow_mut().insert(format!("runner:{}", name(4)), "4".into());
     run(concluded(5, &name(4), "failure"));
     assert_eq!((gone.borrow().clone(), job(&store, 5)["failing"].is_null(), known(5)), (vec![103, 104, 105], true, None));
+    // Cancelled while its runner fails another job, which GitHub takes back from nobody then; and that one's has a third.
+    // Each one's own is taken back as its job ends, the last too; and told again, nothing more.
+    assert_eq!([6, 7, 8].map(queued), [106, 107, 108]);
+    busy.set(106);
+    run(concluded(6, "", "cancelled"));
+    busy.set(107);
+    run(concluded(7, &name(6), "failure"));
+    assert_eq!((gone.borrow().len(), job(&store, 7)["failing"].is_null()), (3, true));
+    busy.set(0);
+    for _ in 0..2 { run(concluded(8, &name(7), "failure")); }
+    assert_eq!((gone.borrow().clone(), job(&store, 8)["failing"].is_null(), known(8)), (vec![103, 104, 105, 108], true, None));
 }
 
 #[test]

@@ -6791,19 +6791,23 @@ impl<'a> ControlPlane<'a> {
     async fn failed_by_runner(&self, runner: &str, job_id: u64) -> Result<()> {
         let first = self.by_runner(Some(runner)).await?;
         self.store.delete(&format!("runner:{runner}")).await?;
-        let Some(mut first) = first.filter(|f| f.job_id != job_id) else { return Ok(()) };
+        if first.as_ref().is_some_and(|f| f.job_id == job_id) { return Ok(()) }
         let Some(mut taken) = get_json::<Job>(self.store, &format!("job:{job_id}")).await? else { return Ok(()) };
         // One that was failing here too: its own failing runner is the first's from now, by its name. The first over
-        // already, or running after all: that runner is for nobody, and is taken back, or it would fail the next job with
-        // the label, whatever was changed so that it can run.
+        // already, or running after all, or known no more (cancelled while its runner was busy with this one, which
+        // GitHub does not take back then): that runner is for nobody, and is taken back, or it would fail the next job
+        // with the label, whatever was changed so that it can run.
         if let Some((id, name)) = self.failing_of(&mut taken) {
             self.keep(&format!("job:{job_id}"), &taken).await?;
-            let waits = first.failed_fast && first.conclusion.is_none() && !first.began;
+            let Some(mut first) = first.filter(|f| f.failed_fast && f.conclusion.is_none() && !f.began) else {
+                self.withdraw_runner(&Job { runner_id: Some(id), runner: Some(name), ..taken }).await;
+                return Ok(())
+            };
             (first.failing, first.failing_name) = (Some(id), Some(name.clone()));
-            if !waits { self.fail_taken_back(&mut first).await; return Ok(()) }
             self.store.put_until(&format!("runner:{name}"), first.job_id.to_string(), self.clock.now_ms() + RUNNER_KEPT_MS).await?;
             return self.keep(&job_key(&first), &first).await.map(|_| ())
         }
+        let Some(mut first) = first else { return Ok(()) };
         // One whose own failing runner is still to come (it takes the first), or one whose machine is busy with
         // another job (its record is that machine's).
         if !(active(&taken) || taken.state == "waiting") || taken.seen_in_progress { return Ok(()) }
