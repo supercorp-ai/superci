@@ -1961,6 +1961,7 @@ fn a_job_waits_while_a_sandbox_providers_account_runs_no_more_and_starts_when_on
     // Asked again by one of them once in a while, for as long as it takes.
     for more in 1..=4 {
         sweep_after(20_000);
+        assert_eq!(wakes.0.borrow().last(), Some(&20_000), "jobs wait: looked at again soon");
         assert_eq!((state(2), state(3), asked()), (waits(), waits(), 3 + more));
     }
     // A provider after it in the order takes the job at once, and the full one is not held against it.
@@ -2998,6 +2999,7 @@ fn what_a_missing_xcode_holds_up_is_kept_said_and_run_again_when_asked() {
         ask("POST", "/hosts/hello", &format!("superci_host_key-of-{id}"), body)
     };
     for id in [41, 42] { run(labelled("queued", id, "acme/app", None, "superci/os=macos/image=ios")); }
+    for id in [41, 42] { let mut j = job(&store, id); j["name"] = format!("build {id}").into(); store.0.borrow_mut().insert(format!("job:{id}"), j.to_string()); }
     let at: Vec<String> = [41, 42].iter().map(|id| macs().iter().find(|k| k.ends_with(&format!("-{id}"))).unwrap_or_else(|| panic!("{:?}", macs())).split(':').nth(1).unwrap().to_string()).collect();
     for (id, mac) in [41, 42].iter().zip(&at) {
         let said = serde_json::json!({ "name": format!("superci-{PLANE_ID}-{id}"), "image": "ios", "line": 2, "of": 4, "said": "This Mac has no Xcode 26.3", "log": "", "over": true, "xcode": "26.3" });
@@ -3013,7 +3015,7 @@ fn what_a_missing_xcode_holds_up_is_kept_said_and_run_again_when_asked() {
     assert_eq!((said["image"].as_str(), said["line"].as_u64(), said["over"].as_bool()), (Some("ios"), Some(2), Some(true)), "{said}");
     // What the Mac is told when it asks, now and then: what it lacks, and what waits for that.
     let told = hello(&at[0], serde_json::json!({ "xcodes": true })).1["xcodes"].clone();
-    assert!(told[0]["version"] == "26.3" && told[0]["stopped"].as_array().is_some_and(|s| !s.is_empty()) && told[0]["waiting"].as_array().map(Vec::len) == Some(1), "{told}");
+    assert!(told[0]["version"] == "26.3" && told[0]["stopped"].as_array().is_some_and(|s| !s.is_empty() && s.iter().all(|s| s["name"].as_str().is_some_and(|n| n.starts_with("build 4")))) && told[0]["waiting"].as_array().map(Vec::len) == Some(1), "{told}");
     assert!(hello(&at[0], serde_json::json!({})).1.get("xcodes").is_none());
 
     // Put there: such jobs go to the Mac that has it, and the stopped ones are run again when somebody says so. GitHub takes
@@ -8965,6 +8967,9 @@ fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
     let (body, link, order) = starts(&config, 7, "superci/os=ubuntu-slim/image=api/cpu=2");
     assert_eq!((body["name"].as_str(), body["from"].is_null(), body["cpu"].as_u64(), order["image"].as_str(), order["base"].as_str()), (Some(format!("superci-{PLANE_ID}-7").as_str()), true, Some(2), Some("api"), Some("ubuntu-slim")), "{body}");
     assert!(body["image"].as_str().unwrap().contains(":ubuntu-slim-") && body["start"].as_str().unwrap().contains("/image-program") && body.get("jit").is_none(), "{body}");
+    // (Its link is that job's, and what its next machine is given is under that link alone.)
+    let machine: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("cachem:{}", link.rsplit('/').next().unwrap())]).unwrap();
+    assert_eq!((machine["job"].as_str(), machine["runner"].as_str()), (Some("job:7"), Some(format!("superci-{PLANE_ID}-7").as_str())), "{machine}");
     let r = run(&config, get(&format!("{}/image-program", &link[PLANE_URL.len()..])));
     assert_eq!((r.status, r.header("location").is_some_and(|l| l.contains(".amazonaws.com/superci/"))), (302, true), "{:?}", r.header("location"));
     // Its disk is kept by the launcher too: still going on, then there. What it says went wrong is passed on, once.

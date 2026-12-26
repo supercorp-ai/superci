@@ -207,6 +207,7 @@ mod tests {
     fn a_step_knows_its_job_and_gives_the_next_ones_what_the_image_sets() {
         let vars = |more: &[(&str, &str)]| Job::of([("GITHUB_ACTIONS", "true"), ("GITHUB_SERVER_URL", "https://github.com"), ("GITHUB_REPOSITORY", "acme/app"), ("GITHUB_SHA", "abc"), ("RUNNER_TEMP", "/tmp"), ("GITHUB_ENV", "/tmp/env"), ("PATH", "/bin"), ("SUPERCI_TOKEN", "t"), ("ACTIONS_RUNTIME_TOKEN", "secret"), ("SUDO_USER", "runner"), ("CI", "true")].iter().chain(more).map(|(k, v)| (k.to_string(), v.to_string())));
         let j = vars(&[]).unwrap();
+        assert_eq!((j.auth(), vars(&[("SUPERCI_TOKEN", "")]).unwrap().auth()), (Some(("x-access-token".into(), "t".into())), None));
         assert_eq!((j.env.into_iter().collect::<Vec<_>>(), j.token.as_str()), (vec![("PATH".to_string(), "/bin".to_string())], "t"));
         assert_eq!(vars(&[("SUPERCI_PATH", "/opt/mine:/bin")]).unwrap().env["PATH"], "/opt/mine:/bin", "sudo has another");
         for missing in ["GITHUB_ACTIONS", "GITHUB_SERVER_URL", "GITHUB_REPOSITORY", "GITHUB_SHA", "RUNNER_TEMP", "GITHUB_ENV"] { assert!(vars(&[(missing, "")]).is_none(), "{missing}") }

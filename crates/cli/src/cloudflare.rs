@@ -646,6 +646,18 @@ mod tests {
     /// A Cloudflare launcher (deployed for this check only, trusting a key made here) starts a runner with a
     /// 3-minute bound; nobody stops it, and its container ends by itself (SUPERCI_CLOUDFLARE_TOKEN, SUPERCI_LIVE_CF_ACCOUNT).
     #[test]
+    fn a_scripts_upload_has_its_metadata_and_modules_each_in_its_part() {
+        for job in [false, true] {
+            let (kind, body) = script_upload(&json!({ "main_module": "index.js" }), job);
+            let mark = format!("--{}", kind.strip_prefix("multipart/form-data; boundary=").unwrap());
+            let at = |what: &[u8]| body.windows(what.len()).filter(|w| *w == what).count();
+            assert_eq!((at(mark.as_bytes()), body.ends_with(format!("\r\n{mark}--\r\n").as_bytes())), (if job { 5 } else { 4 }, true));
+            assert_eq!((at(b"{\"main_module\":\"index.js\"}"), at(b"filename=\"index.js\""), at(b"filename=\"index_bg.wasm\""), at(format!("filename=\"{JOB_FILE}\"").as_bytes())), (1, 1, 1, job as usize));
+            assert!(body.windows(WORKER_WASM.len().max(1)).any(|w| w == WORKER_WASM));
+        }
+    }
+
+    #[test]
     fn a_control_planes_refusal_says_why_as_it_said_it() {
         assert_eq!(refusal_reason(r#"{"error":"a setting longer than 60 kB"}"#).as_deref(), Some("a setting longer than 60 kB"));
         assert_eq!(refusal_reason("release: no runner called nowhere\n").as_deref(), Some("release: no runner called nowhere"));

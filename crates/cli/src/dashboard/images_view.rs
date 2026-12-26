@@ -138,3 +138,13 @@ superci images shell {0}</pre>"#, esc(name)) };
     let live = if places(i).any(|a| a["making"].is_object()) { r#"<div data-refresh="3"></div>"# } else { "" };
     format!(r#"{live}{crumb}<div class="bar"><h1 class="page-title">{}</h1>{actions}</div><p class="note im-whose">{}</p><div class="cards set-page"><h2 class="list-title set-h top">Kept in</h2><div class="limits">{rows}</div>{other}{installed}{by_hand}{file}</div>"#, esc(name), esc(&whose))
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_rows_size_is_what_is_kept_and_none_where_it_is_not_known() {
+        let row = |bytes: u64| super::row(&serde_json::json!({ "name": "api", "repo": "acme/app", "bytes": bytes, "at": [{ "place": "modal" }] }), 0);
+        assert!(row(0).contains(r#"<span class="im-size"></span>"#), "{}", row(0));
+        assert!(row(1_300_000_000).contains(&format!(r#"<span class="im-size">{}</span>"#, super::size_words(1_300_000_000))), "{}", row(1_300_000_000));
+    }
+}

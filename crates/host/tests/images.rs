@@ -343,6 +343,9 @@ fn a_shell_in_an_image_has_the_persons_terminal_and_leaves_it_as_it_was() {
     std::thread::sleep(Duration::from_secs(1));
     size(its, 122, 44);
     sees("now 122 by 44\r\n");
+    // (Each size once, not again and again while it stays.)
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(shown.lock().unwrap().matches("now 122 by 44").count(), 1);
     assert!(!shown.lock().unwrap().contains("now 0 by"));
     person.write_all(&[4]).unwrap();
     let mut ended = None;

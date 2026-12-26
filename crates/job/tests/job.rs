@@ -1246,6 +1246,12 @@ fn a_step_makes_the_image_on_the_runner_its_job_has() {
             let why = read("acme/private/linux@v2").err().unwrap().why;
             assert!(why.starts_with("acme/private/linux@v2 cannot be read: "), "{why}");
         }
+        // (Git is asked for a sign-in of that site and repository, once it cannot be read as anyone.)
+        let asked = w.1.join("asked");
+        std::fs::write(w.1.join("gitconfig"), format!("[credential]\n\tuseHttpPath = true\n\thelper = \"!f() {{ cat > {}; }}; f\"\n", asked.display())).unwrap();
+        assert!(read("acme/private/linux@v2").is_err());
+        let asked = std::fs::read_to_string(asked).unwrap();
+        assert!(asked.contains(&format!("host={}\n", at.trim_start_matches("http://"))) && asked.contains("path=acme/private.git\n"), "{asked}");
         // A large file that is not on the disk, only its place holder.
         let recipe = read("api").unwrap();
         let why = superci_job::take::folders(&recipe, "b", "x64", &w.1.join("files"), 0).unwrap_err().why;

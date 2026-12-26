@@ -732,4 +732,5 @@ fn a_route_jobs_runner_is_handed_the_route_job_and_no_other() {
     let given = post("https://run-actions-3-azure-eastus.actions.githubusercontent.com/156/acquirejob", json!({}));
     let said = |k: &str| given["contextData"]["github"]["d"].as_array().unwrap().iter().filter(|e| e["k"] == k).map(|e| e["v"].clone()).collect::<Vec<_>>();
     assert_eq!((said("repository"), said("run_id")), (vec![json!(REPO)], vec![json!(gh.job(route)["run_id"].to_string())]));
+    assert_eq!((said("ref"), said("actor")), (vec![json!("refs/heads/main")], vec![json!("octocat")]), "the rest as it was recorded");
 }

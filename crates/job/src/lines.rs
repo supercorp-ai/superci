@@ -572,6 +572,19 @@ mod tests {
         Linux.output("");
     }
 
+    /// What a line leaves running is ended with it.
+    #[test]
+    fn what_a_line_leaves_running_is_ended() {
+        let top = Top::new("left");
+        let (folder, desk) = image(&[("Dockerfile", &format!("FROM superci/ubuntu-26.04\nWORKDIR {}\nRUN sleep 60 & echo $! > left\n", top.0.display()))]);
+        assert_eq!(make(&folder, 0, &desk, &me(), &top.0.join("image.json")), Ok(()), "{}", desk.told.borrow());
+        let left = std::fs::read_to_string(top.0.join("left")).unwrap();
+        // (None of that number, or one that has ended and is not cleared away yet.)
+        let runs = || { let o = std::process::Command::new("ps").args(["-o", "stat=", "-p", left.trim()]).output().unwrap(); let s = String::from_utf8_lossy(&o.stdout).trim().to_string(); !s.is_empty() && !s.starts_with('Z') };
+        let until = Instant::now() + Duration::from_secs(10);
+        while runs() { assert!(Instant::now() < until, "{left} still runs"); std::thread::sleep(Duration::from_millis(50)) }
+    }
+
     /// (In a session of its own, which only a machine that made this program its parent ends.)
     #[test]
     fn a_program_that_gets_away_with_a_lines_output_is_not_waited_for() {
