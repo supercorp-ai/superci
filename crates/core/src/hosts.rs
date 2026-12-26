@@ -388,6 +388,32 @@ impl Host {
     }
     /// Whether a machine of `size` for `spec` starts on it now, counted at `mb` of memory.
     fn takes(&self, spec: &Spec, size: Size, mb: u64) -> bool { self.room.takes_mb(size, spec.os() == "macos", mb) && self.waits(spec).is_none() }
+    /// Why a job of `size`, its memory counted at `mb`, does not start on it now, said right after its name.
+    fn short(&self, spec: &Spec, size: Size, mb: u64) -> String {
+        let (room, mac) = (&self.room, spec.os() == "macos");
+        let slots = if mac { room.macos_jobs.unwrap_or(0) } else { room.linux_jobs.unwrap_or(room.jobs) }.min(room.jobs);
+        // (With none for a reason of its own, as too little memory or a pause, it said which.)
+        if let Some(why) = room.notes.iter().find(|n| slots == 0 && ["No further jobs", "Paused", "No jobs", if mac { "No macOS jobs" } else { "No Linux jobs" }].iter().any(|b| n.starts_with(b))) {
+            return format!(": {}", why.trim_end_matches('.'))
+        }
+        // (What its jobs start from is being made, as when it has just been started; or there is no room for an image.)
+        match self.waits(spec) {
+            Some(gb) if gb > 0 => return format!(" needs {gb} GB more for an image, on its disk or in what jobs may use of it"),
+            w if w.is_some() || (slots == 0 && self.making.contains_key(if mac { "macos_image" } else { "image" })) => return " is making the image its jobs start from".into(),
+            _ => {}
+        }
+        // (Whole GB, what is left down and what is needed up: they never read the same.)
+        let mut short = Vec::new();
+        if room.cpus < size.cpu { short.push(format!("CPUs ({} left for jobs, {} needed)", room.cpus, size.cpu)) }
+        if room.memory_mb < mb { short.push(format!("memory ({} GB left for jobs, {} GB needed)", room.memory_mb / 1024, mb.div_ceil(1024))) }
+        if let Some(d) = room.disk_budget.filter(|d| d.after(size, mac).is_none()) {
+            short.push(format!("disk ({} GB left for jobs, {} GB needed)", d.left_gb, if mac { d.macos_gb } else { size.disk_gb.into() }))
+        }
+        if short.is_empty() {
+            return match (mac, room.jobs) { (true, _) => " runs as many macOS jobs as it may at once", (_, 0) => " runs as many jobs as it may at once", _ => " takes no Linux jobs just now" }.into()
+        }
+        format!(" is short of {}", short.join(" and "))
+    }
     /// What one job may be on it: a Linux VM of its architecture, at most its room for one job; as standard, 4 CPUs
     /// and 16 GB (GitHub's ubuntu-latest), or less where it gives less; macOS VMs too where it takes them.
     pub fn capacity(&self) -> Capacity {
@@ -675,35 +701,31 @@ pub fn wait_left_ms(now: u64, queued: u64) -> u64 {
     (ASK_S * 1000).saturating_sub(now.saturating_sub(queued))
 }
 
-/// Only explain a specific machine's limits if it was the sole compatible choice.
-/// Capacity can change between placement and reservation. Do not invent a bottleneck then.
-pub fn no_room(runner: &str, hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>) -> String {
-    let choices: Vec<_> = hosts.iter().filter(|h| h.on(now))
-        .filter_map(|h| Some((h, h.fit_job(spec, public).ok()?))).collect();
-    let generic = format!("No computer in {runner} had room for this job");
-    let [(host, size)] = choices.as_slice() else { return generic };
-    let room = &host.room;
+/// Why none of these computers has room for a job now, in a few words of each that could run it: what it is short of
+/// (what is left for jobs, and what this one needs, its memory as it is counted there: see `Room::counted_mb`), or what
+/// it said of itself. None when one of them has room after all (it can change between placement and reservation: no
+/// bottleneck is made up then), and for more than three, whose reasons would be a wall of words.
+pub fn short_of(hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>, peak_mb: Option<u64>) -> Option<String> {
     let mac = spec.os() == "macos";
-    let needed = room.counted_mb(*size, mac, None);
-    if host.takes(spec, *size, needed) { return generic }
-    let disk = room.disk_budget.map(|d| {
-        let need = if mac { d.macos_gb } else { u64::from(size.disk_gb) };
-        format!(" · {} GB disk available, {need} GB needed", d.left_gb)
-    }).unwrap_or_default();
-    let slots = if mac { room.macos_jobs.unwrap_or(0) } else { room.linux_jobs.unwrap_or(room.jobs) }.min(room.jobs);
-    // (With none for a reason of its own, as too little memory or a pause, it said which.)
-    if let Some(why) = room.notes.iter().find(|n| slots == 0 && (["No further jobs", "Paused"].iter().any(|b| n.starts_with(b)) || (mac && n.starts_with("No macOS jobs")))) {
-        return format!("{generic}. {}: {}", host.machine.name, why.trim_end_matches('.'))
+    let mut said = Vec::new();
+    for h in hosts.iter().filter(|h| h.on(now)) {
+        let Ok(size) = h.fit_job(spec, public) else { continue };
+        let needed = h.room.counted_mb(size, mac, peak_mb);
+        if h.takes(spec, size, needed) { return None }
+        said.push(format!("{}{}", h.machine.name, h.short(spec, size, needed)));
     }
-    // (What its jobs start from is being made, as when it has just been started; or there is no room for an image.)
-    let made = host.making.contains_key(if mac { "macos_image" } else { "image" });
-    match host.waits(spec) {
-        Some(gb) if gb > 0 => return format!("{generic}. {}: an image needs {gb} GB more, on its disk or in what jobs may use of it", host.machine.name),
-        w if w.is_some() || (slots == 0 && made) => return format!("{generic}. {}: the image its jobs start from is being made", host.machine.name),
-        _ => {}
-    }
-    format!("{generic}. {} · free slots {} · {} CPUs and {} MB available · needed {} CPUs and {needed} MB{disk}",
-        host.machine.name, slots, room.cpus, room.memory_mb, size.cpu)
+    (1..=3).contains(&said.len()).then(|| said.join("; "))
+}
+
+/// Why a job waits for room on them: the same, or only that they have none.
+pub fn waits_for(runner: &str, hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>, peak_mb: Option<u64>) -> String {
+    short_of(hosts, spec, now, public, peak_mb).unwrap_or_else(|| format!("{runner} has no computer with room for it now"))
+}
+
+/// The same as a job's note, when it goes on to the next in the order.
+pub fn no_room(runner: &str, hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>, peak_mb: Option<u64>) -> String {
+    let generic = format!("No computer in {runner} had room for this job");
+    match short_of(hosts, spec, now, public, peak_mb) { Some(why) => format!("{generic}: {why}"), None => generic }
 }
 
 /// No delay for a free computer, an image still being made, or a busy VM that has not been told to stop.
@@ -1044,16 +1066,16 @@ mod tests {
     fn why_a_computer_has_no_room_says_its_image_or_its_own_word_for_it() {
         let now = 1_000_000;
         let spec = |l: &str| crate::spec::Spec::parse(l, "superci").unwrap().unwrap();
-        let why = |label: &str, change: &dyn Fn(&mut super::Host)| { let mut h = mac("a", &["macos-27"], &["27.3"], now); h.room.jobs = 0; h.room.macos_jobs = Some(0); change(&mut h); super::no_room("computers", &[h], &spec(label), now, None) };
+        let why = |label: &str, change: &dyn Fn(&mut super::Host)| { let mut h = mac("a", &["macos-27"], &["27.3"], now); h.room.jobs = 0; h.room.macos_jobs = Some(0); change(&mut h); super::no_room("computers", &[h], &spec(label), now, None, None) };
         assert!(why("superci/image=xcode-27", &|h| h.room.notes = vec!["No macOS jobs: too little memory.".into()]).ends_with("a: No macOS jobs: too little memory"));
-        assert!(why("superci/arch=arm64", &|h| h.room.notes = vec!["No macOS jobs: too little memory.".into()]).contains("free slots 0"), "a Linux job's reason is not macOS's");
+        assert!(why("superci/arch=arm64", &|h| h.room.notes = vec!["No macOS jobs: too little memory.".into()]).ends_with("a runs as many jobs as it may at once"), "a Linux job's reason is not macOS's");
         assert!(why("superci/arch=arm64", &|h| h.room.notes = vec!["Paused by a person".into()]).ends_with("a: Paused by a person"));
-        assert!(why("superci/image=xcode-27", &|h| h.room.notes = vec!["No x64 jobs: its image is being made.".into()]).contains("free slots 0"), "another kind of jobs' reason");
-        assert!(why("superci/arch=arm64", &|h| { h.room.jobs = 1; h.room.cpus = 1; h.room.notes = vec!["Paused by a person".into()] }).contains("free slots 1"), "with room for some, no note stands for this one");
-        assert!(why("superci/image=xcode-27", &|h| { h.making.insert("macos_image".into(), "Installing".into()); }).ends_with("the image its jobs start from is being made"));
+        assert!(why("superci/image=xcode-27", &|h| h.room.notes = vec!["No x64 jobs: its image is being made.".into()]).ends_with("a runs as many macOS jobs as it may at once"), "another kind of jobs' reason");
+        assert!(why("superci/arch=arm64", &|h| { h.room.jobs = 1; h.room.cpus = 1; h.room.notes = vec!["Paused by a person".into()] }).contains(": a is short of CPUs (1 left for jobs, "), "with room for some, no note stands for this one");
+        assert!(why("superci/image=xcode-27", &|h| { h.making.insert("macos_image".into(), "Installing".into()); }).ends_with("a is making the image its jobs start from"));
         let waits = |gb: u64| why("superci/image=xcode-27", &|h| { (h.room.jobs, h.room.macos_jobs) = (1, Some(1)); h.room.images_wait.insert("macos-27".into(), gb); });
-        assert!(waits(20).ends_with("an image needs 20 GB more, on its disk or in what jobs may use of it"), "{}", waits(20));
-        assert!(waits(0).ends_with("the image its jobs start from is being made"));
+        assert!(waits(20).ends_with("a needs 20 GB more for an image, on its disk or in what jobs may use of it"), "{}", waits(20));
+        assert!(waits(0).ends_with("a is making the image its jobs start from"));
         // Why none can ever run it: of two, the one that makes images says more than the one that makes none.
         let own = crate::spec::Spec { folder: true, ..spec("superci/arch=arm64/os=ubuntu-24.04/image=api") };
         let said = super::fit(&[mac("none", &[], &[], now), mac("some", &["ubuntu-26.04"], &[], now)], &own, now, None).unwrap_err().1;
@@ -1133,33 +1155,42 @@ mod tests {
         h.room.job_memory_mb = 16384;
         assert_eq!(size(&h, Some(true)), Ok((4, 16)));
         assert!(!h.room.takes(h.fit_job(&spec, Some(true)).unwrap(), false));
-        let note = |hosts: &[super::Host], spec| super::no_room("computers", hosts, spec, 1, Some(true));
+        let note = |hosts: &[super::Host], spec| super::no_room("computers", hosts, spec, 1, Some(true), None);
         let generic = "No computer in computers had room for this job";
         assert_eq!(note(&[], &spec), generic);
-        assert!(note(&[h.clone()], &spec).contains("12288 MB available · needed 4 CPUs and 16384 MB"));
+        assert!(note(&[h.clone()], &spec).ends_with(": Mac is short of memory (12 GB left for jobs, 16 GB needed)"));
         // (A computer whose VMs give memory back: what such a job is counted at.)
         let mut growing = h.clone();
         (growing.room.grows, growing.room.memory_mb) = (true, 6000);
-        assert!(note(&[growing], &spec).contains("6000 MB available · needed 4 CPUs and 8192 MB"));
+        assert!(note(&[growing.clone()], &spec).ends_with(": Mac is short of memory (5 GB left for jobs, 8 GB needed)"));
+        // (Whose last runs used more than half: what they did, half again and 2 GB. It would fit at half.)
+        growing.room.memory_mb = 9000;
+        assert_eq!(super::short_of(&[growing.clone()], &spec, 1, Some(true), None), None);
+        assert_eq!(super::short_of(&[growing.clone()], &spec, 1, Some(true), Some(6000)).as_deref(), Some("Mac is short of memory (8 GB left for jobs, 11 GB needed)"));
+        // (Of a few computers, each; of many, none.)
+        let mut busy = h.clone();
+        (busy.machine.name, busy.room.cpus) = ("mini".into(), 1);
+        assert_eq!(super::waits_for("computers", &[h.clone(), busy.clone()], &spec, 1, Some(true), None), "Mac is short of memory (12 GB left for jobs, 16 GB needed); mini is short of CPUs (1 left for jobs, 4 needed) and memory (12 GB left for jobs, 16 GB needed)");
+        assert_eq!(super::waits_for("computers", &[h.clone(), busy.clone(), busy.clone(), busy], &spec, 1, Some(true), None), "computers has no computer with room for it now");
         let mut available = h.clone();
         available.room.memory_mb = 16384;
         assert_eq!(note(&[available.clone()], &spec), generic);
         assert_eq!(note(&[h.clone(), available.clone()], &spec), generic);
         available.room.disk_budget = Some(super::DiskBudget { left_gb: 10, macos_gb: 100 });
-        assert!(note(&[available.clone()], &spec).contains("10 GB disk available, 20 GB needed"));
+        assert!(note(&[available.clone()], &spec).ends_with(": Mac is short of disk (10 GB left for jobs, 20 GB needed)"));
         available.room.macos_jobs = Some(1);
         let mac_job = crate::spec::Spec { os: Some("macos".into()), ..spec.clone() };
-        assert!(note(&[available.clone()], &mac_job).contains("10 GB disk available, 100 GB needed"));
+        assert!(note(&[available.clone()], &mac_job).ends_with(": Mac is short of disk (10 GB left for jobs, 100 GB needed)"));
         // (With no slot at all for a reason of its own, that one; of macOS jobs alone, to those.)
         let said = |notes: &[&str], jobs: u32, spec: &crate::spec::Spec| {
             let mut h = available.clone();
             (h.room.notes, h.room.jobs, h.room.macos_jobs) = (notes.iter().map(|n| n.to_string()).collect(), jobs, Some(0));
-            super::no_room("computers", &[h], spec, 1, Some(true))
+            super::no_room("computers", &[h], spec, 1, Some(true), None)
         };
         // (Nothing to start from yet, as when it was just started; and an image that has to wait, with why.)
         let mut starting = available.clone();
         (starting.room.linux_jobs, starting.making) = (Some(0), [("image".to_string(), "Pulling".to_string())].into());
-        assert_eq!(note(&[starting], &spec), format!("{generic}. Mac: the image its jobs start from is being made"));
+        assert_eq!(note(&[starting], &spec), format!("{generic}: Mac is making the image its jobs start from"));
         let mut makes = h.clone();
         (makes.room.memory_mb, makes.room.own_images) = (65536, vec!["ubuntu-26.04".into(), "macos-26".into(), "macos-27".into()]);
         (makes.room.macos_jobs, makes.room.xcodes) = (Some(1), vec!["26.3".into(), "27.3".into()]);
@@ -1175,16 +1206,17 @@ mod tests {
             assert_eq!(h.waits(&of(label)), waits, "{label} {wait:?}");
             assert!(h.fit_job(&of(label), Some(true)).is_ok(), "{label}: {:?}", h.fit_job(&of(label), Some(true)));
             assert_eq!(super::promise(&mut [h.clone()], &of(label), 1, Some(true), &[]), waits.is_none(), "{label} {wait:?}");
-            if waits.is_some() { assert!(super::no_room("computers", &[h], &of(label), 1, Some(true)).starts_with(&format!("{generic}. Mac: an image needs ")), "{label}") }
+            if waits.is_some() { assert!(super::no_room("computers", &[h], &of(label), 1, Some(true), None).contains(" GB more for an image, on its disk"), "{label}") }
         }
         // (How much is missing moves as a disk does: what is kept stands till another image has to wait.)
         let mut kept = makes.room.clone();
         (kept.grows, kept.images_wait) = (true, [("macos-26".to_string(), 60)].into());
         assert!(kept.stands(&super::Room { images_wait: [("macos-26".to_string(), 41)].into(), ..kept.clone() }) && !kept.stands(&super::Room { images_wait: Default::default(), ..kept.clone() }));
         let short = "No further jobs while this Mac is short of memory.";
-        assert_eq!(said(&["The image is old.", short], 0, &spec), format!("{generic}. Mac: No further jobs while this Mac is short of memory"));
+        assert_eq!(said(&["The image is old.", short], 0, &spec), format!("{generic}: Mac: No further jobs while this Mac is short of memory"));
         assert!(said(&["No macOS jobs: the disk of one is large."], 1, &mac_job).ends_with(": No macOS jobs: the disk of one is large"));
-        assert!(said(&["No macOS jobs: the disk of one is large."], 0, &spec).contains(" · free slots 0 · "));
+        assert!(said(&["No macOS jobs: the disk of one is large."], 0, &spec).ends_with(": Mac is short of disk (10 GB left for jobs, 20 GB needed)"));
+        assert!(said(&["No Linux jobs: ghcr.io is down."], 0, &spec).ends_with(": Mac: No Linux jobs: ghcr.io is down"));
         let portable = crate::spec::Spec::parse("superci/arch=arm64/image=ubuntu26/disk=20", "superci").unwrap().unwrap();
         let mut vm = h.clone();
         vm.room.images = Some(vec!["ubuntu26".into()]);

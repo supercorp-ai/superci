@@ -3155,7 +3155,7 @@ fn a_job_goes_past_the_macs_that_lack_its_xcode_and_that_is_counted_for_them() {
     store.0.borrow_mut().insert("host:h3".into(), full.to_string());
     block_on(plane.handle(labelled("queued", 6, "acme/app", None, "superci/image=xcode-26.3")));
     let j = job(&store, 6);
-    assert!(j["error"] == "waiting: shelf has no computer with room for it now" && j["no_xcode"] == "26.3" && j["computer_note"].as_str().is_some_and(|n| n.starts_with("Not the first choice: office Mac has no Xcode 26.3")), "{j}");
+    assert!(j["error"] == "waiting: shelf Mac runs as many macOS jobs as it may at once" && j["no_xcode"] == "26.3" && j["computer_note"].as_str().is_some_and(|n| n.starts_with("Not the first choice: office Mac has no Xcode 26.3")), "{j}");
     // One that any of them could take waits while all are full, and goes to the one that has room again, wherever in
     // the order it is.
     let room = |id: &str, jobs: u32| {

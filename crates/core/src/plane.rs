@@ -5965,9 +5965,9 @@ impl<'a> ControlPlane<'a> {
                 let mut room = crate::hosts::room_for(self.store, hosts, &spec, now, public, peak).await?;
                 for (_, hosts) in before { room |= crate::hosts::room_for(self.store, hosts, &spec, now, public, peak).await? }
                 if !room {
-                    if job.no_xcode.is_none() { job.computer_note = Some(crate::hosts::no_room(place, hosts, &spec, now, public)) }
                     (job.cloud, job.on_demand) = (place.to_string(), false);
-                    return Err(format!("{ROOM_TAKEN}{place}"))
+                    let all: Vec<_> = own.iter().flat_map(|(_, hosts)| hosts.iter().cloned()).collect();
+                    return Err(format!("{ROOM_TAKEN}{}", crate::hosts::waits_for(place, &all, &spec, now, public, peak)))
                 }
             }
             let alike = asked_alike(job, &spec, &places.iter().map(|(p, _, _)| p.as_str()).collect::<Vec<_>>());
@@ -6460,8 +6460,8 @@ impl<'a> ControlPlane<'a> {
                             }
                             // (No computer with room: all busy, too little free disk, or the room taken a moment ago by another job.)
                             None => {
-                                if job.no_xcode.is_none() { job.computer_note = Some(crate::hosts::no_room(&place, &hosts, &spec, self.clock.now_ms(), public)) }
-                                last = format!("{ROOM_TAKEN}{place}");
+                                if job.no_xcode.is_none() { job.computer_note = Some(crate::hosts::no_room(&place, &hosts, &spec, self.clock.now_ms(), public, peak)) }
+                                last = format!("{ROOM_TAKEN}{}", crate::hosts::waits_for(&place, &hosts, &spec, self.clock.now_ms(), public, peak));
                                 Ok(Tried::NoRoom)
                             }
                         }
@@ -6637,7 +6637,9 @@ impl<'a> ControlPlane<'a> {
             // (Or for room on your own computers.)
             if e.starts_with(WAIT_FOR_SPOT) || e.starts_with(WAIT_FOR_SPOT_AT_LIMIT) || e.starts_with(ROOM_TAKEN) {
                 job.state = "waiting".into();
-                job.error = Some(match e.strip_prefix(ROOM_TAKEN) { Some(runner) => format!("waiting: {runner} has no computer with room for it now"), None => format!("{})", e.chars().take(280).collect::<String>()) });
+                // (Why it waits says what a note of the same computers would.)
+                if e.starts_with(ROOM_TAKEN) && job.no_xcode.is_none() { job.computer_note = None }
+                job.error = Some(match e.strip_prefix(ROOM_TAKEN) { Some(why) => format!("waiting: {why}"), None => format!("{})", e.chars().take(280).collect::<String>()) });
                 self.keep_own(&key, job).await?;
                 return self.timer.wake_in(30_000).await;
             }

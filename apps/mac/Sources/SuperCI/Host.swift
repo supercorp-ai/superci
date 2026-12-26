@@ -344,13 +344,26 @@ struct Settings: Equatable {
     var x64Jobs: Bool = false
 
     var valid: Bool { cpus <= total.cpus && memoryGB <= total.memoryGB && (14...16000).contains(totalDiskGB) }
+    /// macOS jobs, on or off: on, as many as there is room for, up to the two at once Apple allows. (One at once is what
+    /// a Mac set up before may have: it stays so there until two are allowed.)
+    var macosOn: Bool { get { macosJobs > 0 } set { if newValue != macosOn { macosJobs = newValue ? 2 : 0 } } }
+
+    /// How many macOS jobs there is room for at once: each keeps all its memory and a disk of 100 GB.
+    func macosRoom(freeGB: Int?) -> Int {
+        let each = capacity(freeGB: freeGB).standard
+        return min(macosJobs, diskRoom(freeGB: freeGB) / 100, total.cpus / max(1, each.cpus), total.memoryGB / max(1, each.memoryGB))
+    }
+
     var linuxDiskGB: Int { min(diskGB, max(14, totalDiskGB)) }
     var linuxDiskMostGB: Int { max(growGB, linuxDiskGB) }
     /// (superci-host takes 64 at most.)
     private var slots: Int { jobs == 0 ? 64 : jobs }
 
-    /// How many Linux jobs' disks there is room for. Like Give::room, 10 GB stay free beyond the job disks.
-    func disks(freeGB: Int?) -> Int { max(0, min(totalDiskGB, freeGB.map { max(0, $0 - 10) } ?? totalDiskGB)) / linuxDiskGB }
+    /// The disk jobs may take now. Like Give::room, 10 GB stay free beyond the job disks.
+    func diskRoom(freeGB: Int?) -> Int { max(0, min(totalDiskGB, freeGB.map { $0 - 10 } ?? totalDiskGB)) }
+
+    /// How many Linux jobs' disks there is room for.
+    func disks(freeGB: Int?) -> Int { diskRoom(freeGB: freeGB) / linuxDiskGB }
 
     /// What keeps Linux jobs from using all the CPUs and memory given, in a few words; nil when nothing does.
     func held(freeGB: Int?) -> String? {
@@ -388,7 +401,7 @@ struct Settings: Equatable {
         let jobs = min(16, max(0, int("jobs", joined ? 2 : 0)))
         let disk = min(1000, max(14, int("diskGB", joined ? 60 : 14)))
         let grow = min(1000, max(disk, int("growGB", joined || d.object(forKey: "diskGB") != nil ? disk : 60)))
-        let macos = min(2, max(0, int("macosJobs", 1)))
+        let macos = min(2, max(0, int("macosJobs", joined ? 1 : 2)))
         // Preserve the old maximum across all possible concurrent VMs on first use.
         let slots = min(jobs, total.cpus, total.memoryGB)
         let shared = jobs == 0 ? 160 : slots * disk + min(slots, macos) * max(0, 100 - disk)

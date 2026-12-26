@@ -34,7 +34,7 @@ struct ResourcesPage: View {
             }.padding(.top, 14).padding(.bottom, 4)
             capacityRow("Private Linux", "2 CPU · 8 GB", plan.githubJobs(publicRepo: false), of: plan.roomFor(publicRepo: false), linux: true)
             capacityRow("Public Linux", "4 CPU · 16 GB", plan.githubJobs(publicRepo: true), of: plan.roomFor(publicRepo: true), linux: true)
-            capacityRow("macOS", "100 GB disk", min(w.draft.macosJobs, w.draft.totalDiskGB / 100), linux: false)
+            capacityRow("macOS", "\(plan.standard.cpus) CPU · \(plan.standard.memoryGB) GB · 100 GB disk", w.draft.macosRoom(freeGB: freeGB), linux: false)
             if let held = w.draft.held(freeGB: freeGB) {
                 HStack(spacing: 5) {
                     RoundedRectangle(cornerRadius: 2.5).strokeBorder(superBlue.opacity(0.6), lineWidth: 1).frame(width: 11, height: 11)
@@ -189,7 +189,11 @@ struct ImagesPage: View {
                 }
                 Divider().padding(.vertical, 10)
                 row("macOS jobs", "About 60 GB for the image · 100 GB per job", w.draft.macosJobs > 0 ? s?.macos_image : nil) {
-                    Picker("", selection: $w.draft.macosJobs) { Text("Off").tag(0); Text("1").tag(1); Text("2").tag(2) }.pickerStyle(.segmented).labelsHidden().frame(width: 130)
+                    HStack(spacing: 12) {
+                        // (Set to one before this was a switch: said, and let go of here.)
+                        if w.draft.macosJobs == 1 { Button("One at once: allow two") { w.draft.macosJobs = 2 }.buttonStyle(.link).font(.inter(12)).help("Two run when the CPUs, memory and job disks have room for both.") }
+                        Toggle("", isOn: $w.draft.macosOn).toggleStyle(.switch).labelsHidden().tint(superBlue)
+                    }
                 }
             }
             if w.draft.macosJobs > 0, let x = s?.xcodes {

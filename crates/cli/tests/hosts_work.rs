@@ -287,7 +287,7 @@ fn a_job_waits_while_the_computers_are_off_or_busy_and_fails_when_none_could_run
     let (key, host) = joined(&served, "x64");
     hello(&served, &key, room(0), &[]);
     served.upkeep();
-    assert_eq!(job(&served, id)["error"], "waiting: computers has no computer with room for it now");
+    assert_eq!(job(&served, id)["error"], "waiting: build-box runs as many jobs as it may at once");
     served.later(61_000);
     served.upkeep();
     assert_eq!(job(&served, id)["error"], "waiting: computers has none of its computers on");
@@ -303,17 +303,17 @@ fn a_job_waits_while_the_computers_are_off_or_busy_and_fails_when_none_could_run
     hello(&served, &key, room(0), &[]);
     assert!(common_list(&served).1["hosts"][0].get("jobs_waiting").is_none());
     // Room for a job, but not CPUs or memory enough for its machine: busy all the same.
-    for short in [json!({ "jobs": 1, "cpus": 2, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }), json!({ "jobs": 1, "cpus": 8, "memory_mb": 8192, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 })] {
+    for (short, of) in [(json!({ "jobs": 1, "cpus": 2, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }), "CPUs (2 left for jobs, 4 needed)"), (json!({ "jobs": 1, "cpus": 8, "memory_mb": 8192, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }), "memory (8 GB left for jobs, 16 GB needed)")] {
         hello(&served, &key, short, &[]);
         served.upkeep();
-        assert_eq!(job(&served, id)["error"], "waiting: computers has no computer with room for it now");
+        assert_eq!(job(&served, id)["error"], format!("waiting: build-box is short of {of}"));
     }
     // Another computer, of another architecture, beside one busy: busy (not one that could never run it).
     let (arm, _) = joined(&served, "arm64");
     hello(&served, &arm, room(2), &[]);
     hello(&served, &key, room(0), &[]);
     served.upkeep();
-    assert_eq!(job(&served, id)["error"], "waiting: computers has no computer with room for it now");
+    assert_eq!(job(&served, id)["error"], "waiting: build-box runs as many jobs as it may at once");
     // On with room: it goes there.
     hello(&served, &key, room(2), &[]);
     served.upkeep();
@@ -348,7 +348,7 @@ fn a_job_waits_while_the_computers_are_off_or_busy_and_fails_when_none_could_run
     hello(&served, &key, room(1), &[]);
     served.upkeep();
     let second = queued(&served, "superci");
-    assert_eq!(job(&served, second)["error"], "waiting: computers has no computer with room for it now");
+    assert_eq!(job(&served, second)["error"], "waiting: build-box runs as many jobs as it may at once");
     // A computer whose take of its job crossed another request's write: takes it on its next ask.
     served.written_meanwhile("hwork:", 1, |v| v.map(|o| format!("{o} ")));
     assert_eq!(hello(&served, &key, room(1), &[])["work"], json!([]));
@@ -547,11 +547,11 @@ fn a_job_with_an_image_waits_for_a_computer_that_can_make_none_just_now() {
     let served = with_order(&["computers"]);
     let (key, _) = joined(&served, "x64");
     let said = |served: &Served, key: &str, room: Value| { let (status, v) = ask(served, "/hosts/hello", Some(key), json!({ "room": room, "running": [], "making": if room["images_wait"]["ubuntu-26.04"] == 0 { json!({ "image": "Pulling" }) } else { json!({}) } })); assert_eq!(status, 200, "{v}"); v };
-    for (wait, why) in [(json!({ "ubuntu-26.04": 0 }), "the image its jobs start from is being made"), (json!({ "ubuntu-26.04": 12 }), "an image needs 12 GB more, on its disk or in what jobs may use of it")] {
+    for (wait, why) in [(json!({ "ubuntu-26.04": 0 }), "is making the image its jobs start from"), (json!({ "ubuntu-26.04": 12 }), "needs 12 GB more for an image, on its disk or in what jobs may use of it")] {
         said(&served, &key, makes(wait.clone()));
         let id = queued(&served, "superci/image=ios");
         let j = job(&served, id);
-        assert!(j["state"] == "waiting" && j["computer_note"].as_str().unwrap().ends_with(why), "{j}");
+        assert!(j["state"] == "waiting" && j["error"] == format!("waiting: build-box {why}") && j["computer_note"].is_null(), "{j}");
         // (A job on the image as it is has nothing to wait for.)
         let plain = queued(&served, "superci");
         assert!(job(&served, plain)["runner"].is_string(), "{}", job(&served, plain));
@@ -606,7 +606,7 @@ fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
     let mac_room = |jobs: u32, macos: u32| { let mut r = room(jobs); r["macos_jobs"] = macos.into(); r };
     hello(&served, &mac, mac_room(2, 0), &[]);
     let id = queued(&served, "superci/os=macos");
-    assert_eq!(job(&served, id)["error"], "waiting: computers has no computer with room for it now");
+    assert_eq!(job(&served, id)["error"], "waiting: build-box runs as many macOS jobs as it may at once");
     // The Mac asleep, the Linux computer on: a job waits for the Mac, never refused for good.
     served.later(61_000);
     hello(&served, &linux, room(2), &[]);
@@ -640,7 +640,7 @@ fn a_macos_job_goes_to_a_mac_that_takes_macos_jobs_two_at_most() {
     // (One needed it since: these on main are asked, after the cache's link is known and before the runner starts.)
     let script = next["work"][0]["work"]["script"].as_str().unwrap();
     assert!(script.find("c='http").unwrap() < script.find("\"$c/hook\"|bash").unwrap() && script.find("\"$c/hook\"|bash").unwrap() < script.find("./run.sh").unwrap(), "{script}");
-    let waiting = [a, b].into_iter().filter(|i| job(&served, *i)["error"] == "waiting: computers has no computer with room for it now").count();
+    let waiting = [a, b].into_iter().filter(|i| job(&served, *i)["error"] == "waiting: build-box is short of CPUs (0 left for jobs, 4 needed) and memory (0 GB left for jobs, 16 GB needed)").count();
     assert_eq!(waiting, 1);
     // A Linux job beside them goes to Linux or the Mac as ever (the Mac's macOS room is not its room).
     let linux_job = queued(&served, "superci/arch=arm64");
@@ -669,7 +669,7 @@ fn a_mac_without_room_for_linux_jobs_takes_macos_jobs_still() {
     (r["macos_jobs"], r["linux_jobs"]) = (1.into(), 0.into());
     hello(&served, &mac, r.clone(), &[]);
     let linux_job = queued(&served, "superci/arch=arm64");
-    assert_eq!(job(&served, linux_job)["error"], "waiting: computers has no computer with room for it now");
+    assert_eq!(job(&served, linux_job)["error"], "waiting: build-box takes no Linux jobs just now");
     let (mac_job, _) = served.github.queue("build", "superci/os=macos", served.now_ms());
     served.github.set_commit(mac_job, "feature", "9fceb02d0ae598e95dc970b74767f19372d61af8");
     let wanted = format!("refwanted:{}", job(&served, linux_job)["repo_id"]);
@@ -691,14 +691,14 @@ fn a_mac_without_room_for_linux_jobs_takes_macos_jobs_still() {
 /// does not fit waits (here two 4-CPU, 16 GB jobs fit in 8 CPUs, or in 32 GB; the third does not).
 #[test]
 fn jobs_placed_on_a_computer_take_its_cpus_and_memory_until_the_next_does_not_fit() {
-    for short_of in [json!({ "jobs": 3, "cpus": 8, "memory_mb": 65536, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }),
-        json!({ "jobs": 3, "cpus": 16, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 })] {
+    for (short_of, said) in [(json!({ "jobs": 3, "cpus": 8, "memory_mb": 65536, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }), "CPUs (0 left for jobs, 4 needed)"),
+        (json!({ "jobs": 3, "cpus": 16, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 }), "memory (0 GB left for jobs, 16 GB needed)")] {
         let served = with_order(&["computers"]);
         let (key, _) = joined(&served, "x64");
         hello(&served, &key, short_of.clone(), &[]);
         let ids: Vec<u64> = (0..3).map(|_| queued(&served, "superci")).collect();
         assert!(job(&served, ids[0])["cloud"] == "computers" && job(&served, ids[1])["cloud"] == "computers", "{short_of}");
-        assert_eq!(job(&served, ids[2])["error"], "waiting: computers has no computer with room for it now", "{short_of}");
+        assert_eq!(job(&served, ids[2])["error"], format!("waiting: build-box is short of {said}"), "{short_of}");
         // (Its next ask says its room again: the two taken, and nothing for a third.)
         assert_eq!(hello(&served, &key, short_of.clone(), &[])["work"].as_array().map(Vec::len), Some(2), "{short_of}");
     }
@@ -717,7 +717,7 @@ fn a_job_is_counted_at_what_its_last_runs_used_where_vms_give_memory_back() {
     let first = queued(&served, "superci/arch=arm64");
     let second = queued(&served, "superci/arch=arm64");
     assert_eq!(job(&served, first)["cloud"], "computers", "{}", job(&served, first));
-    assert_eq!(job(&served, second)["error"], "waiting: computers has no computer with room for it now");
+    assert_eq!(job(&served, second)["error"], "waiting: build-box is short of memory (3 GB left for jobs, 8 GB needed)");
     // Its last run's VM said it used 1000 MB at most: counted at 3548 MB, so it fits in what is left.
     let j = job(&served, first);
     let at = superci_core::history::prefix(j["repo"].as_str().unwrap(), j["workflow"].as_str().unwrap(), j["name"].as_str().unwrap());
@@ -729,7 +729,7 @@ fn a_job_is_counted_at_what_its_last_runs_used_where_vms_give_memory_back() {
     served.upkeep();
     let third = queued(&served, "superci/arch=arm64");
     assert_eq!(job(&served, second)["cloud"], "computers", "{}", job(&served, second));
-    assert_eq!(job(&served, third)["error"], "waiting: computers has no computer with room for it now");
+    assert_eq!(job(&served, third)["error"], "waiting: build-box is short of memory (0 GB left for jobs, 4 GB needed)");
     let mut counted: Vec<Value> = served.store.under("hwork:").into_iter().map(|(_, o)| o["counted_mb"].clone()).collect();
     counted.sort_by_key(|c| c.as_u64());
     assert_eq!(counted, [json!(3548), json!(8192)]);
@@ -744,7 +744,7 @@ fn a_job_is_counted_at_what_its_last_runs_used_where_vms_give_memory_back() {
     served.store.0.lock().unwrap().insert(format!("{at}0000000000001-900"), json!({ "job_id": 900, "run_id": 1, "attempt": 1, "repo": j["repo"], "workflow": j["workflow"], "name": j["name"], "queued_ms": 0, "started_ms": 1, "ended_ms": 1 }).to_string());
     served.store.0.lock().unwrap().insert("peak:900".into(), "1000".into());
     let id = queued(&served, "superci/arch=arm64");
-    assert_eq!(job(&served, id)["error"], "waiting: computers has no computer with room for it now");
+    assert_eq!(job(&served, id)["error"], "waiting: build-box is short of memory (11 GB left for jobs, 16 GB needed)");
 }
 
 /// A computer says the most memory each of its ended jobs used (its VM's init said): kept with that job, for its record;
