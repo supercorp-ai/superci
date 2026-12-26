@@ -140,6 +140,9 @@ pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus
     /// Its free disk where its jobs' disks go (GB), when it says it: why it has no room, when that is too little.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub free_disk_gb: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub disk_budget: Option<DiskBudget>,
+    /// The most disk a Linux job may ask for, where that is more than the `job_disk_gb` one is promised and counted at
+    /// when it asks for none (its disk then grows past that while there is room). Unsaid: `job_disk_gb` is the most.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub disk_most_gb: Option<u32>,
     /// On a Mac with its macOS jobs' image made: how many further macOS jobs it takes now (Apple's limit is two
     /// macOS VMs at once on a Mac); none said, it takes no macOS jobs.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub macos_jobs: Option<u32>,
@@ -285,7 +288,7 @@ impl Room {
         r.images_wait.retain(|i, _| r.own_images.contains(i));
         r.xcodes = xcodes(r.xcodes);
         let r = r;
-        (r.jobs <= 64 && r.cpus <= 1024 && r.memory_mb <= 16 << 20 && (1..=1024).contains(&r.job_cpus) && (1024..=16 << 20).contains(&r.job_memory_mb) && (1..=16_000).contains(&r.job_disk_gb) && r.macos_jobs.is_none_or(|m| m <= MACOS_AT_ONCE) && r.linux_jobs.is_none_or(|l| l <= r.jobs)
+        (r.jobs <= 64 && r.cpus <= 1024 && r.memory_mb <= 16 << 20 && (1..=1024).contains(&r.job_cpus) && (1024..=16 << 20).contains(&r.job_memory_mb) && (1..=16_000).contains(&r.job_disk_gb) && r.disk_most_gb.is_none_or(|gb| (1..=16_000).contains(&gb)) && r.macos_jobs.is_none_or(|m| m <= MACOS_AT_ONCE) && r.linux_jobs.is_none_or(|l| l <= r.jobs)
             && r.notes.len() <= 4 && r.notes.iter().all(|n| (1..=400).contains(&n.chars().count()) && !n.chars().any(char::is_control))
             && r.images.as_ref().is_none_or(|i| i.len() <= 2)).then_some(r)
     }
@@ -391,7 +394,7 @@ impl Host {
         let ram = (self.room.job_memory_mb / 1024) as u32;
         // (Its own architecture; x64 too on a Mac that runs x64 jobs by Rosetta.)
         let arch = if self.room.x64 && self.machine.arch != "x64" { vec![self.machine.arch.clone(), "x64".into()] } else { vec![self.machine.arch.clone()] };
-        Capacity { max_cpu: self.room.job_cpus, max_ram_gb: ram, max_disk_gb: self.room.job_disk_gb, arch, os: if self.machine.os == "macos" && self.room.macos_jobs.is_some() { vec!["linux".into(), "macos".into()] } else { vec!["linux".into()] }, on_demand: true,
+        Capacity { max_cpu: self.room.job_cpus, max_ram_gb: ram, max_disk_gb: self.room.disk_most_gb.unwrap_or(0).max(self.room.job_disk_gb), arch, os: if self.machine.os == "macos" && self.room.macos_jobs.is_some() { vec!["linux".into(), "macos".into()] } else { vec!["linux".into()] }, on_demand: true,
             images: self.room.images.clone().unwrap_or_else(|| vec!["ubuntu24".into()]), own_images: false, folders: self.room.own_images.clone(), xcodes: self.room.xcodes.clone(), std_cpu: self.room.job_cpus.min(4), std_ram_gb: ram.min(16), std_disk_gb: self.room.job_disk_gb.min(60),
             ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: vec![], scratch: false, nested_virt: self.room.nested_virt }
     }
@@ -1186,6 +1189,13 @@ mod tests {
         let mut vm = h.clone();
         vm.room.images = Some(vec!["ubuntu26".into()]);
         assert_eq!(vm.fit_job(&portable, Some(true)).unwrap().disk_gb, 20);
+        // (Counted at 14 GB and growing to 60: a job that asks for none is promised 14, one may ask for up to 60, and
+        // what it asks for is counted whole.)
+        let mut growing = vm.clone();
+        (growing.room.job_disk_gb, growing.room.disk_most_gb, growing.room.disk_budget) = (14, Some(60), Some(super::DiskBudget { left_gb: 50, macos_gb: 100 }));
+        let of = |label: &str| growing.fit_job(&crate::spec::Spec::parse(label, "superci").unwrap().unwrap(), Some(true)).map(|s| (s.disk_gb, growing.room.disk_budget.unwrap().after(s, false).is_some()));
+        assert_eq!((of("superci/arch=arm64"), of("superci/arch=arm64/disk=40"), of("superci/arch=arm64/disk=60")), (Ok((14, true)), Ok((40, true)), Ok((60, false))));
+        assert_eq!(of("superci/arch=arm64/disk=61"), Err("at most 60 GB disk".into()));
         vm.room.job_disk_gb = 19;
         assert!(vm.fit_job(&portable, Some(true)).is_err());
         h.room.job_cpus = 3;

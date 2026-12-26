@@ -3382,8 +3382,10 @@ impl<'a> ControlPlane<'a> {
             }
         };
         // A job in an image of its own has no log until its image is there (nor ever, where that could not be made): what
-        // its machine says of the making.
-        let made = match &fetched { Ok(l) if !l.is_empty() => None, _ => get_json::<serde_json::Value>(self.store, &image_said_at(&key)).await? };
+        // its machine says of the making. (Said of no image: why its computer stopped it, after what its machine sent.)
+        let made = match &fetched { Ok(l) if !l.is_empty() && source != "what its machine sent" => None, _ => get_json::<serde_json::Value>(self.store, &image_said_at(&key)).await? };
+        let (made, stopped) = match made { Some(m) if m["image"] == "" => (None, m["log"].as_str().map(str::to_string)), m => (m.filter(|_| !matches!(&fetched, Ok(l) if !l.is_empty())), None) };
+        let fetched = match stopped { Some(why) => { source = "its computer's"; Ok([fetched.unwrap_or_default(), why.into_bytes()].concat()) } None => fetched };
         let fetched = match &made { Some(m) => { source = "the making of its image"; Ok(m["log"].as_str().unwrap_or_default().as_bytes().to_vec()) } None => fetched };
         let made = made.map(without_log);
         // Where its time went, once it has ended (a GitHub job's), and what its `superci-cache` moved (see `history`).

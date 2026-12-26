@@ -11,7 +11,7 @@ struct ResourcesPage: View {
     @ObservedObject var model: MenuModel
     @ObservedObject var w: WindowModel
     private let mac = Resources.machine
-    private var freeGB: Int? { model.fresh ? model.status?.room?.free_disk_gb : nil }
+    private var freeGB: Int? { model.freeGB }
 
     var body: some View {
         PageFrame(title: "Resources") {
@@ -39,7 +39,8 @@ struct ResourcesPage: View {
                 HStack(spacing: 5) {
                     RoundedRectangle(cornerRadius: 2.5).strokeBorder(superBlue.opacity(0.6), lineWidth: 1).frame(width: 11, height: 11)
                     Text(held).foregroundStyle(.secondary)
-                    Button("Change") { w.advanced = true }.buttonStyle(.link)
+                    if w.draft.jobsHold(freeGB: freeGB) { Button("Remove this limit") { w.draft.jobs = 0 }.buttonStyle(.link) }
+                    else { Button("Change") { w.advanced = true }.buttonStyle(.link) }
                 }.font(.inter(12)).padding(.top, 8)
             }
         } foot: {
@@ -126,25 +127,45 @@ struct ResourcesPage: View {
         .animation(.quick, value: [n, room])
     }
 
-    /// Advanced limits: jobs at once, and each job's CPUs, memory and Linux disk.
+    /// Advanced limits: each job's CPUs, memory and Linux disk; and how many at once, where that was limited before.
     var advanced: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Advanced limits").font(.inter(15, .semibold)).padding(.bottom, 4)
             Text("Per-job limits, inside the totals.").foregroundStyle(.secondary).padding(.bottom, 14)
             Card {
                 VStack(spacing: 10) {
-                    Stepper("Jobs at once: \(w.draft.jobs)", value: $w.draft.jobs, in: 1...16)
+                    if w.draft.jobs > 0 {
+                        limit("Jobs at once", "\(w.draft.jobs)", $w.draft.jobs, 1...16) {
+                            Button("Remove") { w.draft.jobs = 0 }.buttonStyle(.link).help("As many jobs as the CPUs, memory and disk have room for.")
+                        }
+                        Divider()
+                    }
+                    limit("CPUs per job", "\(w.draft.cpus)", $w.draft.cpus, 1...max(1, mac.cpus))
                     Divider()
-                    Stepper("CPUs per job: \(w.draft.cpus)", value: $w.draft.cpus, in: 1...max(1, mac.cpus))
+                    limit("Memory per job", "\(w.draft.memoryGB) GB", $w.draft.memoryGB, 2...max(2, mac.memoryGB))
                     Divider()
-                    Stepper("Memory per job: \(w.draft.memoryGB) GB", value: $w.draft.memoryGB, in: 2...max(2, mac.memoryGB))
+                    limit("Linux disk per job", "\(w.draft.diskGB) GB", $w.draft.diskGB, 14...1000)
                     Divider()
-                    Stepper("Linux disk per job: \(w.draft.diskGB) GB", value: $w.draft.diskGB, in: 14...1000)
+                    limit("Can grow to", w.draft.linuxDiskMostGB > w.draft.linuxDiskGB ? "\(w.draft.linuxDiskMostGB) GB" : "Doesn't grow",
+                          Binding(get: { w.draft.linuxDiskMostGB }, set: { w.draft.growGB = $0 }), w.draft.linuxDiskGB...1000, step: 10)
                 }.monospacedDigit()
             }
+            Text("A job's disk grows while this Mac has room. With less than 10 GB left, the job furthest past its share is stopped.")
+                .font(.inter(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 10)
             HStack { Spacer(); Button("Done") { w.advanced = false }.buttonStyle(SoftButton(primary: true)).keyboardShortcut(.defaultAction) }.padding(.top, 14)
         }
         .padding(20).frame(width: 380)
+    }
+
+    /// A limit's row: its name, then its value with the arrows that change it.
+    func limit(_ name: String, _ said: String, _ value: Binding<Int>, _ range: ClosedRange<Int>, step: Int = 1, @ViewBuilder _ also: () -> some View = { EmptyView() }) -> some View {
+        HStack(spacing: 8) {
+            Text(name)
+            Spacer()
+            also()
+            Text(said).font(.inter(12.5, .semibold))
+            Stepper(name, value: value, in: range, step: step).labelsHidden()
+        }
     }
 }
 

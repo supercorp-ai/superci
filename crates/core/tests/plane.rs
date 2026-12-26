@@ -5163,6 +5163,19 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     store.0.borrow_mut().insert("job:3".into(), third.to_string());
     store.0.borrow_mut().insert("imagesaid:job:3".into(), serde_json::json!({ "image": "api", "said": "RUN x", "log": "making it\n", "over": true }).to_string());
     assert_eq!(json(&ask("GET", "/job/log?id=3", agent))["log"], "making it\n");
+    // (Said of no image: why its computer stopped it, after the lines its machine sent, if any. What was said of an
+    // image gives way to those lines.)
+    let said = |image: &str| store.0.borrow_mut().insert("imagesaid:job:3".into(), serde_json::json!({ "image": image, "said": "", "log": "SuperCI stopped this job\n", "over": true }).to_string());
+    said("");
+    let log = json(&ask("GET", "/job/log?id=3", agent));
+    assert!(log["log"] == "SuperCI stopped this job\n" && log["source"] == "its computer's" && log["image"].is_null(), "{log}");
+    use base64::Engine;
+    let sent = base64::engine::general_purpose::STANDARD.encode("2026-10-15T10:00:01.0000000Z a line\n");
+    store.0.borrow_mut().insert("glive:3:page:0001".into(), serde_json::json!(sent).to_string());
+    assert_eq!(json(&ask("GET", "/job/log?id=3", agent))["log"], "2026-10-15T10:00:01.0000000Z a line\nSuperCI stopped this job\n");
+    said("api");
+    assert_eq!(json(&ask("GET", "/job/log?id=3", agent))["log"], "2026-10-15T10:00:01.0000000Z a line\n");
+    store.0.borrow_mut().remove("glive:3:page:0001");
     store.0.borrow_mut().remove("job:3");
     // No log yet (the job still runs), no such job, and GitLab's trace.
     assert!(json(&ask("GET", "/job/log?id=2", agent))["error"].as_str().unwrap().starts_with("GitHub has no log for it yet"));

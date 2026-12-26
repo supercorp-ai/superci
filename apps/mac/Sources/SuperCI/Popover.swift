@@ -12,12 +12,16 @@ final class MenuModel: ObservableObject {
     @Published var joining: Joining?
     @Published var paused = false
     @Published var lastFinished: RecentJob?
+    /// This Mac's free disk as the host last said it: it says none while it starts again (as after Save), and the
+    /// Resources page keeps to this meanwhile.
+    @Published var freeGB: Int?
     /// Waiting to quit until the jobs running here finish.
     @Published var quitting = false
 
     func refresh() {
         let (s, f) = HostProgram.status()
         status = s; fresh = f
+        if f, let gb = s?.room?.free_disk_gb { freeGB = gb }
         joined = HostProgram.joined; joining = HostProgram.joining(); paused = HostProgram.paused
     }
 }

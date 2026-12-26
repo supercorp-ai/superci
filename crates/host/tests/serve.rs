@@ -273,6 +273,44 @@ fn shared_disk_counts_running_jobs_before_they_write_and_releases_their_space() 
     assert_eq!(rooms, [(120, 6), (0, 0), (20, 1), (120, 6)]);
 }
 
+/// Disks that grow (`--disk-grow-gb`): a job is counted at what it is promised, what it has not used of that stays its
+/// own, and with too little left on the computer the job furthest past it is stopped, its control plane told why.
+#[test]
+fn a_job_past_its_promised_disk_is_stopped_when_the_computer_is_short_of_it() {
+    let folder = temp("disk-grows");
+    let forever = vm(&folder, false);
+    let free = folder.join("free");
+    std::fs::write(&free, "100").unwrap();
+    // Their disks, as their VMs would have made and filled them, and the computer nearly full: all while its second ask
+    // waits for its answer, so that each round after it finds them so.
+    let (at, full) = (folder.clone(), free.clone());
+    let fill = move |ask: usize| if ask == 1 {
+        for (name, gb, mb) in [("small", 60, 1), ("over", 60, 2), ("most", 60, 8), ("fixed", 1, 16)] {
+            use std::io::Write;
+            let mut f = std::fs::File::create(at.join("jobs").join(format!("habc-{name}")).join("own.raw")).unwrap();
+            f.write_all(&vec![1; mb << 20]).unwrap();
+            f.set_len(gb << 30).unwrap();
+            f.sync_all().unwrap();
+        }
+        std::fs::write(&full, "9").unwrap();
+    };
+    let (plane, asked) = scripted_as(vec![
+        Some((200, r#"{"work":[{"name":"small","disk_gb":14,"work":{}},{"name":"over","disk_gb":0,"work":{}},{"name":"most","disk_gb":0,"work":{}},{"name":"fixed","disk_gb":1,"work":{}}]}"#)),
+        Some((200, "{}")), Some((200, "{}")), Some((200, "{}")), Some((401, REMOVED))], fill);
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
+    let (_, said) = ended(&["serve", &format!("--folder={}", folder.display()), "--jobs=8", "--disk-gb=14", "--disk-grow-gb=60"],
+        &[("SUPERCI_HOST_VM", &forever), ("SUPERCI_HOST_FREE", free.to_str().unwrap())]);
+    // (Those past what they were promised, the furthest first; never one within it, or one whose disk does not grow.)
+    let stopped = said.lines().filter_map(|l| l.strip_prefix("Job ")?.split_once(" stopped: ")).map(|(n, _)| n).collect::<Vec<_>>();
+    assert_eq!(stopped, ["most", "over"], "{said}");
+    let bodies: Vec<serde_json::Value> = asked.join().unwrap().iter().map(|r| serde_json::from_str(r.split_once("\r\n\r\n").unwrap().1).unwrap()).collect();
+    assert!(bodies[0]["room"]["job_disk_gb"] == 14 && bodies[0]["room"]["disk_most_gb"] == 60 && bodies[0]["room"]["jobs"] == 8 && bodies[0]["room"]["disk_budget"].is_null(), "{}", bodies[0]);
+    let told: Vec<&serde_json::Value> = bodies.iter().flat_map(|b| b["said"].as_array().into_iter().flatten()).collect();
+    assert!(told.len() == 2 && told[0]["name"] == "most" && told[0]["over"] == true && told[0]["log"].as_str().unwrap().contains("this computer had 9 GB of disk left, and the job had used 1 GB, past the 0 GB it is promised"), "{told:?}");
+    let log = std::fs::read_dir(folder.join("logs")).unwrap().flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().contains("most")).expect("its log");
+    assert!(std::fs::read_to_string(log).unwrap().contains("SuperCI stopped this job:"));
+}
+
 #[test]
 fn shared_disk_survives_restarting_the_service_with_jobs_from_an_older_version() {
     let folder = temp("disk-adopt");
@@ -284,7 +322,8 @@ fn shared_disk_survives_restarting_the_service_with_jobs_from_an_older_version()
         std::fs::create_dir_all(&dir).unwrap();
         let job = locked_job(&dir);
         std::fs::write(dir.join("state.json"), serde_json::json!({ "name": name, "host": "habc", "pid": job.id(), "cpu": 1, "memory_mb": 1024, "until_ms": 4102444800000u64, "version": "0.23.5", "macos": macos }).to_string()).unwrap();
-        std::fs::write(dir.join("job.json"), r#"{"disk_gb":20}"#).unwrap();
+        // (One of them with a disk that grows: charged what it is promised.)
+        std::fs::write(dir.join("job.json"), if macos { r#"{"disk_gb":20}"# } else { r#"{"disk_gb":60,"disk_promised_gb":20}"# }).unwrap();
         children.push(job);
     }
     let _ = ended(&["serve", &format!("--folder={}", folder.display()), "--total-disk-gb=135"], &[("SUPERCI_HOST_VM", "/nowhere")]);
@@ -297,7 +336,7 @@ fn shared_disk_survives_restarting_the_service_with_jobs_from_an_older_version()
 #[test]
 fn its_room_is_a_number_of_each_within_what_a_computer_has() {
     let folder = temp("give");
-    for flag in ["--jobs=0", "--cpus=x", "--memory-gb=99999", "--disk-gb=0", "--total-cpus=0", "--total-memory-gb=x", "--total-disk-gb=0", "--cache-gb=0"] {
+    for flag in ["--jobs=0", "--cpus=x", "--memory-gb=99999", "--disk-gb=0", "--total-cpus=0", "--total-memory-gb=x", "--total-disk-gb=0", "--disk-grow-gb=0", "--cache-gb=0"] {
         let o = Command::new(env!("CARGO_BIN_EXE_superci-host")).args(["serve", "--plane=https://a.example", &format!("--folder={}", folder.display()), flag]).output().unwrap();
         let name = flag.trim_start_matches("--").split('=').next().unwrap();
         assert!(o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains(&format!("--{name} is a number from 1 to")), "{o:?}");
@@ -411,13 +450,16 @@ fn it_says_its_version_and_help_and_refuses_what_is_no_command() {
 /// What a control plane answers a computer it removed.
 const REMOVED: &str = r#"{"error":"removed","removed":true}"#;
 
-fn scripted(script: Vec<Option<(u16, &'static str)>>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+fn scripted(script: Vec<Option<(u16, &'static str)>>) -> (String, std::thread::JoinHandle<Vec<String>>) { scripted_as(script, |_| {}) }
+
+/// The same, `before` run with each ask's number (from 0) before it is answered.
+fn scripted_as(script: Vec<Option<(u16, &'static str)>>, before: impl Fn(usize) + Send + 'static) -> (String, std::thread::JoinHandle<Vec<String>>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let asked = std::thread::spawn(move || {
         let mut asked = vec![];
-        for answer in script {
+        for (n, answer) in script.into_iter().enumerate() {
             let (mut s, _) = listener.accept().unwrap();
             let mut got = vec![];
             let mut buf = [0u8; 4096];
@@ -432,6 +474,7 @@ fn scripted(script: Vec<Option<(u16, &'static str)>>) -> (String, std::thread::J
                 }
             }
             asked.push(String::from_utf8_lossy(&got).to_string());
+            before(n);
             if let Some((status, body)) = answer {
                 let _ = s.write_all(format!("HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).as_bytes());
             }

@@ -39,7 +39,7 @@ fn signed() -> PathBuf {
 /// `superci-host serve` on "this computer", asking every 50 ms, its lines read as they come.
 fn serving(program: &Path, plane: &str, folder: &Path) -> (Child, Receiver<String>) {
     let mut c = Command::new(program);
-    c.args(["serve", &format!("--plane={plane}"), "--name=office-mac", &format!("--folder={}", folder.display())]).args(["--jobs=1", "--cpus=2", "--memory-gb=4", "--disk-gb=4", "--image=ghcr.io/actions/actions-runner:latest"])
+    c.args(["serve", &format!("--plane={plane}"), "--name=office-mac", &format!("--folder={}", folder.display())]).args(["--jobs=1", "--cpus=2", "--memory-gb=4", "--disk-gb=4", "--disk-grow-gb=12", "--image=ghcr.io/actions/actions-runner:latest"])
         .env("SUPERCI_HOST_EVERY_MS", "50").env_remove("SUPERCI_HOST_VM").env_remove("SUPERCI_HOST_KIT").stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = c.spawn().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
@@ -112,6 +112,10 @@ fn a_macs_job_runs_its_machines_script_as_root_in_a_linux_vm_of_its_own_and_ends
     });
     until(Duration::from_secs(120), "the job's script did not start", || console().contains("root: /dev/vda under /dev/vdb"), console);
     until(Duration::from_secs(120), "the job's script said nothing", || console().lines().any(|l| l.starts_with("overlay ")), console);
+    // (Counted at 4 GB, its disk may grow to 12: that is what the job sees.)
+    let disk = console().lines().find(|l| l.starts_with("overlay ")).unwrap().to_string();
+    assert!(disk.split_whitespace().nth(1).and_then(|s| s.trim_end_matches('G').parse::<f64>().ok()).is_some_and(|gb| (11.0..=12.0).contains(&gb)), "{disk}");
+    assert!(served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["job_disk_gb"] == 4 && h["room"]["disk_most_gb"] == 12), "{:?}", served.store.under("host:"));
     // (The test kit's runner config is no runner GitHub knows: the runner ends at once, then the script, and the VM.)
     let ended = line_with(&rx, "Job ", Duration::from_secs(120));
     assert!(ended == format!("Job {name} ended.") || ended == format!("Job {name} stopped."), "{ended}: {}", console());

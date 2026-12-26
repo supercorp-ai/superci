@@ -1145,8 +1145,8 @@ mod tests {
         // One being made that has not said yet what it is, is told to nobody; what lies beside images is none.
         assert_eq!(said(&store), Vec::<Value>::new());
         drop(held);
-        tidy(&images, u64::MAX, None);
-        assert!(!copy.exists());
+        // (A program another test starts at that moment has these files open too, and so their locks, until it runs.)
+        assert!((0..200).any(|_| { tidy(&images, u64::MAX, None); let gone = !copy.exists(); if !gone { std::thread::sleep(Duration::from_millis(10)) } gone }));
         // A CI this computer leaves: what is made for it ends, its forks' too, and all of it goes.
         #[cfg(unix)]
         {

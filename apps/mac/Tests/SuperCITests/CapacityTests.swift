@@ -112,6 +112,41 @@ final class CapacityTests: XCTestCase {
         XCTAssertNil(s.held(freeGB: 20))
     }
 
+    /// No limit on jobs at once: as many as what they are given has room for.
+    func testWithNoJobsLimitOnlyWhatTheyAreGivenLimitsThem() {
+        var s = Settings(jobs: 0, cpus: 4, memoryGB: 16, diskGB: 14, macosJobs: 0, slim: false, total: mac, totalDiskGB: 160, growGB: 60)
+        XCTAssertEqual(s.capacity(freeGB: 122).githubJobs(publicRepo: false), 6)
+        XCTAssertEqual(s.capacity(freeGB: 122).githubJobs(publicRepo: true), 3)
+        XCTAssertNil(s.held(freeGB: 122))
+        XCTAssertTrue(s.flags.contains("--shared-jobs=64"))
+        XCTAssertTrue(s.flags.contains("--jobs=1"))
+        XCTAssertTrue(s.flags.contains("--disk-gb=14"))
+        XCTAssertTrue(s.flags.contains("--disk-grow-gb=60"))
+        s.jobs = 2
+        XCTAssertTrue(s.jobsHold(freeGB: 122))
+        XCTAssertEqual(s.held(freeGB: 122), "Set to 2 jobs at once.")
+        // (A disk that grows no further than what it is counted at does not grow.)
+        s.growGB = 14
+        XCTAssertFalse(s.flags.contains { $0.hasPrefix("--disk-grow-gb") })
+    }
+
+    /// A Mac not yet in a workspace starts with no jobs limit and disks that grow; one that is keeps what it had.
+    func testWhatAMacStartsWithAndWhatOneThatJoinedKeeps() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let old = Settings.load(defaults, machine: mac, joined: true)
+        XCTAssertEqual([old.jobs, old.diskGB, old.linuxDiskMostGB, old.totalDiskGB], [2, 60, 60, 160])
+        let new = Settings.load(defaults, machine: mac, joined: false)
+        XCTAssertEqual([new.jobs, new.diskGB, new.linuxDiskMostGB, new.totalDiskGB], [0, 14, 60, 160])
+        // (Kept as it pairs: the same once it has joined.)
+        new.save(defaults)
+        XCTAssertEqual(Settings.load(defaults, machine: mac, joined: true), new)
+        // (Saved before disks grew: they do not until that is chosen.)
+        defaults.removeObject(forKey: "growGB")
+        XCTAssertEqual(Settings.load(defaults, machine: mac, joined: false).linuxDiskMostGB, 14)
+    }
+
     func testDiskReserveAndJobCountLimitThePreview() {
         var s = Settings(jobs: 16, cpus: 4, memoryGB: 8, diskGB: 20, macosJobs: 0, slim: true, total: mac, totalDiskGB: 120)
         XCTAssertEqual(s.capacity(freeGB: 29).jobs, 0)
