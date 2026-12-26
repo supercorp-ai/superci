@@ -1950,9 +1950,13 @@ fn a_role_still_being_read_45_seconds_on_says_aws_did_not_answer_and_one_read_wi
     let served = serve(|_| {});
     let home = signed_in(&served);
     served.aws.fail("GetRolePolicy", 400, "<ErrorResponse xmlns=\"https://iam.amazonaws.com/doc/2010-05-08/\"><Error><Type>Sender</Type><Code>RequestExpired</Code><Message>Request has expired.</Message></Error><RequestId>00000000-0000-4000-8000-000000000001</RequestId></ErrorResponse>", Some(1));
+    let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let h = held.clone();
+    served.aws.during("GetRolePolicy", move || { let end = std::time::Instant::now() + std::time::Duration::from_secs(20); while h.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < end { std::thread::sleep(std::time::Duration::from_millis(20)) } });
     let (mut child, link) = dashboard(&home);
-    // (Once its read has begun: the first page may come before it.)
+    // (Held until a page said it is being read: read at once, it might be over before any page is looked at.)
     until("its role being read", || page_of(&link).contains("Checking its role"));
+    held.store(false, std::sync::atomic::Ordering::SeqCst);
     // (Never said, while it is read again or once it has been: AWS refuses one read alone.)
     for _ in 0..12 {
         let p = page_of(&link);
@@ -20984,7 +20988,7 @@ fn finding_control_planes_with_awss_sign_in_over_or_the_only_cloud_not_answering
     pages(&mut b, &link);
     let _ = child.kill();
     // Only Cloudflare, and it answers nothing.
-    let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    // (Written anew: with that sign-in over and no control plane, the dashboard keeps nothing, as soon as it has found so.)
     kept["aws"] = serde_json::Value::Null;
     kept["cloudflare"] = serde_json::json!({ "access": "cloudflare-access-for-tests", "expires_at_ms": 4102444800000u64, "refresh": "cloudflare-refresh-for-tests" });
     std::fs::write(&file, kept.to_string()).unwrap();
