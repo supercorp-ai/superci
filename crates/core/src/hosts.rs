@@ -895,6 +895,8 @@ mod tests {
         let now = 100 * day;
         let of = |hosts: &[super::Host]| super::common_xcodes(hosts, now).into_iter().collect::<Vec<_>>();
         // Which Mac holds a newer one back, and what jobs stay on for it.
+        // (One off for days counts still, a week at most.)
+        for (days, all) in [(6, "27.2"), (8, "27.3")] { assert_eq!(of(&[mac("a", &["macos-27"], &["27.2", "27.3"], now), mac("b", &["macos-27"], &["27.2"], now - days * 86_400_000)]), [("27".to_string(), all.to_string())], "{days}") }
         let late = super::behind(&[mac("a", &["macos-27"], &["27.3", "27.4"], now), mac("b", &["macos-27"], &["27.3"], now), mac("c", &["macos-27", "macos-26"], &["26.3"], now)], now);
         assert_eq!(late, vec![serde_json::json!({ "id": "b", "name": "b", "version": "27.4", "on": ["a"], "stays": "27.3" })]);
         assert_eq!(super::behind(&[mac("a", &["macos-27"], &["27.3"], now), mac("b", &["macos-27"], &["27.2"], now)], now)[0]["stays"], serde_json::Value::Null, "none that both have");

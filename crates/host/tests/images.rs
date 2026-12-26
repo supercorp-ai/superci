@@ -76,6 +76,7 @@ fn a_vm() {
         say(json!({ "has": { "files": "", "installed": { "apt": "jq 1.8" } } }));
         say(json!("made"));
     } else if let Some(shell) = work.get("shell") {
+        std::fs::write(format!("{}.own", std::env::var("SUPERCI_TEST_TOP").unwrap()), given["disks"][1].as_str().and_then(|d| std::fs::metadata(d).ok()).map_or(0, |m| m.len()).to_string()).unwrap();
         std::fs::write(format!("{}.rosetta", std::env::var("SUPERCI_TEST_TOP").unwrap()), given["rosetta"].to_string()).unwrap();
         // A shell that says what it is, and each word typed, until its terminal's end.
         let mut c = std::net::TcpStream::connect(given["forward"]["84"].as_str().unwrap()).unwrap();
@@ -243,6 +244,8 @@ fn a_folder_is_made_an_image_by_hand_kept_and_mended_from_the_line_that_broke() 
     shell.stdin.take().unwrap().write_all(b"ls").unwrap();
     let (ok, looked) = said(shell);
     assert!(ok && looked.contains("api as line 4 left it when it failed") && looked.contains("own.raw") && looked.contains(" as vt100\r\ntyped ls\r\nno more is typed\r\n"), "{looked}");
+    // (With a disk of its own to write to.)
+    assert!(std::fs::read_to_string(w.at("own")).unwrap().parse::<u64>().unwrap() >= 1 << 30);
     // Mended: only its new line is done.
     w.put(".github/images/api/Dockerfile", &format!("{API}RUN make more\n"));
     let (ok, mended) = w.says(&["build", "api"]);
@@ -810,8 +813,9 @@ fn a_computer_tells_its_ci_how_far_its_jobs_images_are_and_which_it_has() {
 fn a_computer_short_of_room_keeps_the_image_used_last() {
     let w = World::new("short", &api());
     w.put(".github/images/web/Dockerfile", API);
-    w.put(".github/images/web/tool.sh", "echo web");
-    for name in ["api", "web"] { let (ok, made) = w.says(&["build", name]); assert!(ok, "{made}"); }
+    w.put(".github/images/web/tool.sh", "echo web\n  set in");
+    // (All that its lines say is shown, set in or not.)
+    for (name, says) in [("api", "tool.sh: 200 echo tool\n"), ("web", "tool.sh: 200 echo web\n  set in\n")] { let (ok, made) = w.says(&["build", name]); assert!(ok && made.contains(says), "{made}"); }
     let site = Site::new(&w);
     // (Made by hand, they are in no CI's own folder.)
     let left = || {

@@ -9062,6 +9062,7 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     assert_eq!((call(&next, "image-taken", serde_json::json!({})).1["ok"].as_bool(), disks.ended.borrow().len()), (Some(false), 0));
     store.0.borrow_mut().insert("job:9".into(), whole);
     assert_eq!(call(&next, "image-taken", serde_json::json!({ "of": 1 })).1["ok"], true);
+    assert_eq!(kept_for("snapdoor:"), Some(600_000));
     assert_eq!((disks.ended.borrow().as_slice(), job(&store, 9)["machine_id"].as_str()), (&["box-3".to_string()][..], Some("box-4")));
     assert_eq!((call(&next, "image-taken", serde_json::json!({ "of": 1 })).1["ok"].as_bool(), disks.ended.borrow().len()), (Some(true), 1));
     assert!(call(&next, "image-take", serde_json::json!({ "n": 0 })).1["piece"].is_null());
@@ -12119,6 +12120,7 @@ fn a_run_from_a_computers_job_in_an_image_of_its_own_is_taken_from_the_control_p
     assert_eq!((ended["result"].as_str(), job["result"].as_str(), steps.len(), steps[0]["name"].as_str(), steps[0]["result"].as_str()), (Some("failure"), Some("failure"), 1, Some("The image api"), Some("failed")), "{ended}");
     let log = key(Request::new("GET", &format!("{PLANE_URL}/runs/{run}/log?job=0&log={}", steps[0]["log"]))).body_text();
     assert!(log.starts_with("make: no rule\n") && log.ends_with(" ##[error]The image api (.github/images/api/Dockerfile line 3): make ended with code 2\n"), "{log}");
+    assert_eq!(steps[0]["log"].as_u64(), Some(1), "{ended}");
     block_on(session.close(&web));
     // What its machine says with the job's end is the later: that, whatever it said before.
     let (run, session, held, link) = begun("tree-2123456789abcdef");
