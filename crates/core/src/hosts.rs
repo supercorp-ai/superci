@@ -1078,6 +1078,12 @@ mod tests {
         hosts[1].room.on_machine = true;
         assert!(super::fit(&hosts, &gitlab, 5, None).is_ok() && super::promise(&mut hosts, &gitlab, 5, None, &[]) && (hosts[0].room.jobs, hosts[1].room.jobs) == (2, 1));
         hosts[1].room.jobs = 2;
+        // (What files here asked for is looked up for such an image alone: a label that names its Xcode says it all.)
+        let store = Mem::default();
+        let wanted = crate::xcodes::Wanted { version: "26.3".into(), stopped: vec![Default::default()], ..Default::default() };
+        store.0.borrow_mut().insert("xcode:26.3".into(), serde_json::to_string(&wanted).unwrap());
+        let asked = |s: &crate::spec::Spec| futures::executor::block_on(super::asked(&store, s)).unwrap();
+        assert_eq!((asked(&spec("superci/os=macos/image=ios", true)), asked(&spec("superci/image=xcode-26.3", false))), (vec!["26.3".to_string()], vec![]));
         // A folder's image: which Xcode it needs is not known here. One that images here have, and only one Mac still: that Mac.
         let ios = spec("superci/os=macos/image=ios", true);
         assert_eq!(super::needs(&hosts, &ios, 5, &[]), Vec::<String>::new());

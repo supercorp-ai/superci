@@ -44,7 +44,11 @@ impl Store for Mem {
     async fn get(&self, k: &str) -> io::Result<Option<String>> { self.before("get", k)?; Ok(self.0.borrow().get(k).cloned()) }
     async fn put(&self, k: &str, v: String) -> io::Result<()> { self.before("put", k)?; self.0.borrow_mut().insert(k.into(), v); self.3.borrow_mut().remove(k); Ok(()) }
     /// (When each record written to go goes is kept in `3`, for a test to read: the store itself keeps it all.)
-    async fn put_until(&self, k: &str, v: String, until_ms: u64) -> io::Result<()> { self.put(k, v).await?; self.3.borrow_mut().insert(k.into(), until_ms); Ok(()) }
+    async fn put_until(&self, k: &str, v: String, until_ms: u64) -> io::Result<()> {
+        // (No clock here is before this, but those that begin at none: what is kept till an earlier time would be gone at
+        // once. A repository is kept from when it was last heard of, which may be long ago.)
+        assert!(until_ms > 1_790_000_000_000 || until_ms < 1_000_000_000 || k.starts_with("repo:"), "{k} is kept until {until_ms}, which is over");
+        self.put(k, v).await?; self.3.borrow_mut().insert(k.into(), until_ms); Ok(()) }
     async fn put_if_absent(&self, k: &str, v: String) -> io::Result<bool> { self.before("put_if_absent", k)?; let mut m = self.0.borrow_mut(); if m.contains_key(k) { return Ok(false) } m.insert(k.into(), v); Ok(true) }
     async fn swap(&self, k: &str, was: Option<&str>, v: String) -> io::Result<bool> {
         self.before("swap", k)?;
@@ -9020,6 +9024,11 @@ fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
         gitlab_job(&cloudflare, id, "superci/image=ubuntu-slim");
         let order: serde_json::Value = serde_json::from_str(started.borrow().last().unwrap()["order"].as_str().unwrap()).unwrap();
         let word = order["jit"].as_str().unwrap();
+        // (With the region its bucket is in, for as long as the job may run.)
+        if let Some(link) = superci_core::gitlab_job::cache_of(word) {
+            let machine: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("cachem:{}", link.rsplit('/').next().unwrap())]).unwrap();
+            assert!(machine["region"].as_str().is_some_and(|r| r.starts_with("us-") || r.starts_with("eu-")) && machine["arch"] == "x86_64" && machine["until"].as_u64().unwrap() > FixedClock.now_ms() + 30 * 60_000, "{machine}");
+        }
         assert_eq!((superci_core::gitlab_job::of_ticket(word).unwrap().0.as_str(), superci_core::gitlab_job::cache_of(word).is_some_and(|l| l.starts_with(&format!("{PLANE_URL}/cache/")))), ("https://gitlab.example", !off), "{order}");
     }
 }
