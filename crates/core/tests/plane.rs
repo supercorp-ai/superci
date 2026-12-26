@@ -293,6 +293,8 @@ fn labelled(action: &str, job: u64, repo: &str, runner: Option<&str>, label: &st
 }
 
 fn labelled_on(action: &str, job: u64, repo: &str, runner: Option<&str>, label: &str, branch: Option<&str>) -> Request {
+    // (As GitHub says of a job no runner took: its runner's name is null while it is queued, and empty once it has ended.)
+    let runner = if action == "completed" { Some(runner.unwrap_or_default()) } else { runner };
     let payload = serde_json::json!({ "action": action, "workflow_job": { "id": job, "head_branch": branch, "run_id": 3, "labels": [label], "runner_name": runner }, "repository": { "full_name": repo, "private": !repo.ends_with("-public") }, "installation": { "id": 42 } }).to_string();
     let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
     Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-hub-signature-256", &sig).with_body(payload)
@@ -6026,7 +6028,7 @@ fn a_machine_for_a_job_cancelled_before_any_runner_took_it_is_kept_a_moment_for_
     // (While job 9's machine is being asked for, its job is cancelled: the event arrives in another request.)
     let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
         if r.method == "DELETE" && r.url.contains("/actions/runners/") { return Some(if busy.get() { Response::new(422, "application/json", r#"{"message":"Runner is still running a job"}"#.to_string()) } else { Response::new(204, "application/json", String::new()) }) }
-        if over.get() && r.method == "GET" && r.url.contains("/actions/jobs/") { return Some(Response::new(200, "application/json", r#"{"status":"completed","runner_name":null}"#)) }
+        if over.get() && r.method == "GET" && r.url.contains("/actions/jobs/") { return Some(Response::new(200, "application/json", r#"{"status":"completed","runner_name":""}"#)) }
         if body.contains("Action=RunInstances") {
             // (And job 15's, whose job another machine ran meanwhile: its end is on its record, noted nowhere else.)
             if store.0.borrow().get("job:15").is_some_and(|j| j.contains(r#""state":"launching""#)) {
@@ -7097,7 +7099,7 @@ fn a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_
                     return Some(Response::new(200, "text/xml", "<TerminateInstancesResponse/>".to_string()))
                 }
                 // GitHub as it is: the job is queued until it is cancelled; its runner, never given a job, can be taken back.
-                if r.url == "https://api.github.com/repos/acme/app/actions/jobs/7" { return json(200, if cancelled.get() { serde_json::json!({ "status": "completed", "conclusion": "cancelled", "runner_name": null }) } else { serde_json::json!({ "status": "queued", "runner_name": null }) }) }
+                if r.url == "https://api.github.com/repos/acme/app/actions/jobs/7" { return json(200, if cancelled.get() { serde_json::json!({ "status": "completed", "conclusion": "cancelled", "runner_name": "" }) } else { serde_json::json!({ "status": "queued", "runner_name": null }) }) }
                 if r.url.contains("/actions/runners/") && r.method == "DELETE" { return Some(Response::new(204, "application/json", String::new())) }
                 if r.url.contains("/actions/runners/") && r.method == "GET" { return json(200, serde_json::json!({ "id": 5, "busy": false })) }
                 None
@@ -7131,8 +7133,7 @@ fn a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_
                 if at == 0 { return }
                 Until(&gate.hit).await;
                 cancelled.set(true);
-                // (As GitHub says of a job no runner took: its runner's name is there, and empty.)
-                plane.handle(job_event("completed", 7, "acme/app", Some(""))).await;
+                plane.handle(job_event("completed", 7, "acme/app", None)).await;
             };
             block_on(futures::future::join(under_test, cancelling));
             if at == 0 { steps = gate.n.get(); at = 1; assert!(steps > 5, "{way:?}: {steps} steps"); println!("{way:?}: {steps} steps"); continue }
@@ -7699,7 +7700,7 @@ fn an_idle_runner<'a>(started: &'a RefCell<Vec<String>>, ended: &'a RefCell<Vec<
         }
         let on = |n: u64| format!("superci-{PLANE_ID}-{n}");
         match r.url.as_str() {
-            "https://api.github.com/repos/acme/app/actions/jobs/7" => return json(serde_json::json!({ "status": "completed", "conclusion": "cancelled", "runner_name": null })),
+            "https://api.github.com/repos/acme/app/actions/jobs/7" => return json(serde_json::json!({ "status": "completed", "conclusion": "cancelled", "runner_name": "" })),
             "https://api.github.com/repos/acme/app/actions/jobs/8" => return json(serde_json::json!({ "status": "in_progress", "runner_name": on(7) })),
             "https://api.github.com/repos/acme/app/actions/jobs/9" => return json(serde_json::json!({ "status": "in_progress", "runner_name": on(8) })),
             _ => {}
@@ -7941,7 +7942,7 @@ fn model_run_failing(the_app: &App, setup: &[Ev], events: &[Ev], order: &[usize]
                 if fail.is_some() { LATE_CALLS.with(|c| c.set(faults::off().0)) }
             }
             Ev::C(j, None, c) => {
-                let payload = serde_json::json!({ "action": "completed", "workflow_job": { "id": j, "run_id": 3, "labels": ["superci"], "runner_name": null, "conclusion": c }, "repository": { "full_name": "acme/app", "private": true }, "installation": { "id": 42 } }).to_string();
+                let payload = serde_json::json!({ "action": "completed", "workflow_job": { "id": j, "run_id": 3, "labels": ["superci"], "runner_name": "", "conclusion": c }, "repository": { "full_name": "acme/app", "private": true }, "installation": { "id": 42 } }).to_string();
                 let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
                 block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-hub-signature-256", &sig).with_body(payload)));
             }
@@ -11536,7 +11537,7 @@ fn the_upkeep_ends_what_waited_too_long_or_was_cut_off_and_lets_go_of_failing_ru
         let (u, json) = (r.url.as_str(), |v: serde_json::Value| Some(Response::new(200, "application/json", v.to_string())));
         match u {
             "https://api.github.com/repos/acme/app/actions/jobs/5" => json(serde_json::json!({ "status": "in_progress" })),
-            "https://api.github.com/repos/acme/app/actions/jobs/8" => json(serde_json::json!({ "status": "completed", "runner_name": null })),
+            "https://api.github.com/repos/acme/app/actions/jobs/8" => json(serde_json::json!({ "status": "completed", "runner_name": "" })),
             "https://api.github.com/orgs/acme/actions/runners/66" if r.method == "DELETE" => Some(Response::new(204, "application/json", "")),
             // Waiting jobs GitHub lists: one without its id.
             "https://api.github.com/repos/acme/app/actions/runs?status=queued&per_page=10" => json(serde_json::json!({ "workflow_runs": [{ "id": 90 }] })),
@@ -15963,7 +15964,7 @@ fn a_machine_whose_runner_github_will_not_give_back_is_kept_running_a_job_by_eac
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
         let json = |v: serde_json::Value| Some(Response::new(200, "application/json", v.to_string()));
         match r.url.as_str() {
-            "https://api.github.com/repos/acme/app/actions/jobs/1" => return json(serde_json::json!({ "status": "completed", "conclusion": "cancelled", "runner_name": null })),
+            "https://api.github.com/repos/acme/app/actions/jobs/1" => return json(serde_json::json!({ "status": "completed", "conclusion": "cancelled", "runner_name": "" })),
             "https://api.github.com/repos/acme/app/actions/jobs/2" | "https://api.github.com/repos/acme/app/actions/jobs/3" => return json(serde_json::json!({ "status": "queued", "runner_name": null })),
             _ => {}
         }
