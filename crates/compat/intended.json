@@ -29,6 +29,18 @@
     "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting.",
     "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
   },
+  "plane · github down · *rev": {
+    "was": 4,
+    "now": 5,
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. Each write of a job's record is counted in it: one more try is one more.",
+    "users": "none: the count tells two writes of one record apart, and is shown nowhere"
+  },
+  "plane · github down · *kept over_asked_at": {
+    "was": "*",
+    "now": null,
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. GitHub is asked about jobs that are over with no word of their end from it: none is.",
+    "users": "none: it notes when GitHub was last asked about such jobs, and is shown nowhere"
+  },
   "plane · github down · *error": {
     "was": "*",
     "now": "waiting: what starts its machine does not answer now, trying again (GitHub POST <random>: 503 {\"message\":\"Service Unavailable\"})",
