@@ -396,7 +396,7 @@ mod tests {
         assert_eq!(said.into_inner().unwrap(), ["slow: call 1 failing (a call) still running after 0 s"]);
         // (Said by the sweep itself straight to stderr: a run of its own past a limit of none.)
         let at_once = Plan { limit: std::time::Duration::ZERO, threads: 1, ..plan(Some("call:1")) };
-        assert_eq!(swept_as("at once", false, at_once, |f| small(f, |_| true)).runs, 1);
+        assert_eq!(swept_as("at once", false, at_once, |f| { std::thread::sleep(std::time::Duration::from_millis(200)); small(f, |_| true) }).runs, 1);
         // (One within its limit: nothing said.)
         let said = Mutex::new(vec![]);
         let say = |s: String| said.lock().unwrap().push(s);
