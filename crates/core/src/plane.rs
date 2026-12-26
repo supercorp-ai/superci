@@ -6869,6 +6869,9 @@ impl<'a> ControlPlane<'a> {
                         other.cloud = j.cloud.clone();
                         other.region = j.region.clone();
                         other.cpu = j.cpu;
+                        // (On a computer: that one's name, and no longer that none had room.)
+                        other.computer = j.computer.take();
+                        if other.computer.is_some() && other.no_xcode.is_none() { other.computer_note = None }
                         other.usd_per_hour = j.usd_per_hour;
                         // The machine as it is: where it is, what it costs and since when, and what it says if AWS
                         // takes it back.
@@ -6886,6 +6889,8 @@ impl<'a> ControlPlane<'a> {
                         other.error = None;
                         other.started_ms = Some(now);
                         other.ended_ms = None;
+                        // (One that was to fail it at GitHub, as nothing could run it before, is for nobody now.)
+                        self.fail_taken_back(&mut other).await;
                         self.keep(&format!("job:{}", other.job_id), &other).await?;
                         self.store.put_until(&format!("runner:{name}"), other.job_id.to_string(), self.clock.now_ms() + RUNNER_KEPT_MS).await?;
                         // The job this runner was for: a machine of its own, again.

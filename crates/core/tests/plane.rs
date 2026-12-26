@@ -1445,9 +1445,12 @@ fn a_runner_that_takes_a_job_whose_machine_failed_leaves_its_own_job_a_new_machi
     run(job_event("queued", 7, "acme/app", None));
     run(job_event("queued", 8, "acme/app", None));
     // Job 7's machine failed; job 8's runner then takes job 7 (GitHub gives a waiting job to any runner with the label).
-    let mut seven = job(&store, 7);
-    seven["state"] = "failed".into();
+    // (Job 7 had found no room on a computer, and a runner was to fail it at GitHub; job 8's machine is on one.)
+    let (mut seven, mut eight) = (job(&store, 7), job(&store, 8));
+    (seven["state"], seven["computer_note"], seven["failing"]) = ("failed".into(), "No computer had room".into(), 555.into());
+    eight["computer"] = "Mac studio".into();
     store.0.borrow_mut().insert("job:7".into(), seven.to_string());
+    store.0.borrow_mut().insert("job:8".into(), eight.to_string());
     let starts = || own.0.borrow().iter().filter(|c| c.starts_with("start")).count();
     assert_eq!(starts(), 2);
     let runner8 = format!("superci-{PLANE_ID}-8");
@@ -1455,6 +1458,9 @@ fn a_runner_that_takes_a_job_whose_machine_failed_leaves_its_own_job_a_new_machi
     // Job 7 runs on that runner; job 8 gets a machine of its own again.
     assert_eq!((job(&store, 7)["state"].as_str(), job(&store, 7)["runner"].as_str()), (Some("running"), Some(runner8.as_str())));
     assert_eq!((job(&store, 8)["state"].as_str(), starts()), (Some("launched"), 3));
+    // The computer goes with the machine, and the runner that was to fail job 7 is taken back.
+    assert_eq!((job(&store, 7)["computer"].as_str(), job(&store, 7).get("computer_note"), job(&store, 8).get("computer"), job(&store, 7).get("failing")), (Some("Mac studio"), None, None, None));
+    assert_eq!(clouds.calls.borrow().iter().filter(|c| c.0 == "DELETE" && c.1.ends_with("/actions/runners/555")).count(), 1);
     // Job 7 finishing ends that runner's machine and is recorded as done; job 8 stays with its new machine.
     run(job_event("completed", 7, "acme/app", Some(&runner8)));
     assert_eq!((job(&store, 7)["state"].as_str(), job(&store, 8)["state"].as_str()), (Some("done"), Some("launched")));
