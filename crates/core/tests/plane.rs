@@ -7326,6 +7326,115 @@ fn a_limit_on_jobs_at_once_holds_for_jobs_that_start_in_the_same_moment() {
     }
 }
 
+/// Clouds that take their time: how many requests of a kind were being answered at once, at most.
+struct Unhurried<'a, H: Http>(&'a H, &'static str, std::cell::Cell<usize>, std::cell::Cell<usize>);
+#[async_trait(?Send)]
+impl<H: Http> Http for Unhurried<'_, H> {
+    async fn send(&self, r: Request) -> io::Result<Response> {
+        if !String::from_utf8_lossy(&r.body).contains(self.1) { return self.0.send(r).await }
+        self.2.set(self.2.get() + 1);
+        self.3.set(self.3.get().max(self.2.get()));
+        for _ in 0..60 { Once(false).await }
+        self.2.set(self.2.get() - 1);
+        self.0.send(r).await
+    }
+}
+
+/// Jobs that wait are started side by side by the sweep that has room for them, six at once: one after another, each
+/// some seconds of asking GitHub and a cloud, most of the machines allowed stood empty while they waited. The oldest go
+/// first, no more than there is room for, and one that cannot be started keeps none of the others from it.
+#[test]
+fn jobs_that_wait_start_side_by_side_the_oldest_first_and_no_more_than_there_is_room_for() {
+    let the_app = app();
+    for broken in [None, Some(103u64)] {
+        let (store, clouds, gate, timer, cache) = (Mem::default(), FakeClouds::default(), Gate::default(), Turns::default(), Cache::default());
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(the_app.clone());
+        (config.aws_own, config.aws_own_creds) = own_aws();
+        config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: Some(8), monthly_usd: None, free: None }];
+        config.routing.known = vec!["aws".into(), "aws-on-demand".into()];
+        store.0.borrow_mut().insert("plane_url".into(), serde_json::json!(PLANE_URL).to_string());
+        for id in 101..=112u64 {
+            let job = serde_json::json!({ "job_id": id, "run_id": 3, "repo": "acme/app", "state": "waiting", "label": "superci", "at_ms": 1_789_999_000_000u64 + id, "installation_id": 42, "app_id": 99, "cloud": "", "seen_in_progress": false });
+            store.0.borrow_mut().insert(format!("job:{id}"), job.to_string());
+            store.0.borrow_mut().insert(format!("live:{id}"), String::new());
+        }
+        let (stepped, slow) = (SteppedStore(&store, &gate), Unhurried(&clouds, "Action=RunInstances", Default::default(), Default::default()));
+        let plane = ControlPlane { store: &stepped, http: &slow, clock: &FixedClock, timer: &timer, config: &config, cache: &cache, containers: None };
+        gate.every.set(true);
+        if let Some(id) = broken { store.refusing_on("swap", &format!("job:{id}"), 0) }
+        let swept = block_on(plane.alarm());
+        store.answering();
+        assert_eq!(swept.is_err(), broken.is_some(), "{swept:?}");
+        let launched: Vec<u64> = (101..=112).filter(|id| job(&store, *id)["state"] == "launched").collect();
+        let first: Vec<u64> = (101..=112).filter(|id| Some(*id) != broken).take(8).collect();
+        assert_eq!(launched, first, "{broken:?} {} {}", job(&store, 101), job(&store, 112));
+        assert_eq!(slow.3.get(), 6, "machines asked for at once");
+        assert!(!store.0.borrow().contains_key("placing:turn"), "no turn left behind");
+    }
+}
+
+/// Of many jobs that wait for a spot machine and ask for just the same, a sweep asks AWS for one, side by side or not:
+/// AWS's no is the answer to them all, and once it has machines again all of them start in that one sweep.
+#[test]
+fn of_jobs_that_wait_for_the_same_spot_machine_one_is_asked_for_and_all_start_once_there_are_some() {
+    let no_spot = std::cell::Cell::new(true);
+    let clouds = With(FakeClouds::default(), |_: &Request, body: &str| (no_spot.get() && body.contains("Action=RunInstances")).then(|| aws_refuses("InsufficientInstanceCapacity")));
+    let (store, gate, timer, cache) = (Mem::default(), Gate::default(), Turns::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool::of("aws"), Pool { regions: vec![], off: true, cloud: "aws-on-demand".into(), max_jobs: None, monthly_usd: None, free: None }];
+    let (stepped, slow) = (SteppedStore(&store, &gate), Unhurried(&clouds, "Action=RunInstances", Default::default(), Default::default()));
+    let plane = ControlPlane { store: &stepped, http: &slow, clock: &FixedClock, timer: &timer, config: &config, cache: &cache, containers: None };
+    let arrive = |id: u64| {
+        block_on(plane.handle(job_event("queued", id, "acme/app", None)));
+        let left: Vec<String> = timer.0.1.borrow_mut().drain(..).collect();
+        for what in left { block_on(plane.later(&format!("{PLANE_URL}/webhook"), &what)).unwrap() }
+    };
+    let asked = || { let before = launches(&clouds.0).len(); block_on(plane.alarm()).unwrap(); launches(&clouds.0).len() - before };
+    gate.every.set(true);
+    arrive(101);
+    let of_one = asked();
+    for id in 102..=107 { arrive(id) }
+    let states = |state: &str| (101..=107).filter(|id| job(&store, *id)["state"] == state).count();
+    assert!(of_one > 0 && states("waiting") == 7, "{of_one} {}", job(&store, 101));
+    assert_eq!(asked(), of_one, "asked for one of the seven");
+    assert_eq!(states("waiting"), 7);
+    no_spot.set(false);
+    slow.3.set(0);
+    asked();
+    assert_eq!((states("launched"), slow.3.get()), (7, 6));
+}
+
+/// One place free on a computer of yours, and many jobs that wait for it: one gets it, and a runner is registered at
+/// GitHub for that one alone.
+#[test]
+fn of_many_jobs_that_wait_for_one_place_on_a_computer_one_registers_a_runner() {
+    let (store, clouds, gate, timer, cache) = (Mem::default(), FakeClouds::default(), Gate::default(), Turns::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.records.accounts = vec![superci_core::plane::Account { name: "office".into(), provider: "machine".into(), cloud_id: None }];
+    config.records.runners = vec![superci_core::plane::RunnerRecord { name: "office".into(), account: "office".into(), gone: false, on_demand: false, function: false }];
+    config.routing.order = vec![Pool::of("office")];
+    let room = serde_json::json!({ "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 });
+    let host: superci_core::hosts::Host = serde_json::from_value(serde_json::json!({ "id": "h1", "runner": "office", "machine": { "name": "studio", "os": "linux", "arch": "x64", "cpus": 8, "memory_mb": 32768, "version": "0.29.0" },
+        "key_hash": "k", "by": "octocat", "joined_ms": 1_789_000_000_000u64, "last_ms": 1_790_000_000_000u64, "room": room })).unwrap();
+    store.0.borrow_mut().insert("host:h1".into(), serde_json::to_string(&host).unwrap());
+    for id in 101..=108u64 {
+        let job = serde_json::json!({ "job_id": id, "run_id": 3, "repo": "acme/app", "state": "waiting", "label": "superci", "at_ms": 1_789_999_000_000u64 + id, "installation_id": 42, "app_id": 99, "cloud": "", "seen_in_progress": false });
+        store.0.borrow_mut().insert(format!("job:{id}"), job.to_string());
+        store.0.borrow_mut().insert(format!("live:{id}"), String::new());
+    }
+    let (stepped, http) = (SteppedStore(&store, &gate), SteppedHttp(&clouds, &gate));
+    let plane = ControlPlane { store: &stepped, http: &http, clock: &FixedClock, timer: &timer, config: &config, cache: &cache, containers: None };
+    gate.every.set(true);
+    block_on(plane.alarm()).unwrap();
+    let registered = clouds.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count();
+    let states: Vec<String> = (101..=108).map(|id| job(&store, id)["state"].as_str().unwrap_or_default().to_string()).collect();
+    assert_eq!((registered, states[0].as_str(), states[1..].iter().filter(|s| *s == "waiting").count()), (1, "launched", 7), "{states:?} {}", job(&store, 102));
+}
+
 /// A turn that never ended (its function was cut off): passed over after a hundred looks, and taken away.
 #[test]
 fn a_turn_left_behind_holds_no_job_up() {
@@ -15416,6 +15525,9 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         jobs_a_gap_in_the_sweeps_left_out_of_the_run_index_are_put_in_it,
         a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_room_for,
         a_jobs_event_reads_the_live_jobs_once,
+        jobs_that_wait_start_side_by_side_the_oldest_first_and_no_more_than_there_is_room_for,
+        of_jobs_that_wait_for_the_same_spot_machine_one_is_asked_for_and_all_start_once_there_are_some,
+        of_many_jobs_that_wait_for_one_place_on_a_computer_one_registers_a_runner,
         every_job_that_ends_leaves_a_record_of_where_its_time_went,
         a_job_says_what_it_would_take_on_each_row_from_what_ended,
         a_route_with_auto_ranks_each_jobs_runners_and_says_why,

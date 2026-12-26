@@ -12,7 +12,7 @@ publish = false
 # offered, `released/dashboard.txt` (see crates/cli/tests/released_surface.rs).)
 [dependencies]
 superci-core = { path = "../core" }
-released = { package = "superci-core", version = "=0.28.0" }
+released = { package = "superci-core", version = "=0.29.0" }
 serde_json.workspace = true
 
 [dev-dependencies]

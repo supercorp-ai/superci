@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "superci-app-model"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "base64",
  "serde",
@@ -92,7 +92,7 @@ dependencies = [
 
 [[package]]
 name = "superci-windows-native"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "superci-app-model",
  "windows-sys",

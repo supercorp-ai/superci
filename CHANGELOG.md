@@ -2,8 +2,11 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## Unreleased
+## 0.30.0 — 2026-12-27
 
+More jobs at once on your own computers, and waiting jobs start sooner
+
+- **Jobs that wait for room start sooner.** When many wait, SuperCI now starts six machines side by side. It started one after another, about three seconds apart, and allowed machines stood empty meanwhile. Timed with simulated clouds, 40 jobs waiting and room for 20: all 20 were started in 14 seconds, 54 before. The oldest still go first, and every limit holds as before.
 - **The Mac app's Resources page shows more jobs as they start to fit.** Drag CPU or memory and a block appears for each job there is room for. One in outline has the CPUs and memory, and something else keeps it out: a line below says what, with a link to change it.
 - **On a newly paired Mac, only what you give jobs limits how many run.** There is no "Jobs at once" to set. A Mac paired before keeps its number until you remove it, on the same page.
 - **A Linux job's disk grows on a newly paired Mac.** Each job counts as 14 GB, what GitHub promises, so more fit at once, and may use up to 60 GB while the Mac has room. With less than 10 GB left on the Mac, the job furthest past its 14 GB is stopped, and its page and log say so. A job that asks for more in its label (`superci/disk=40`) has that kept for it. A Mac paired before has it once you set "Can grow to" in Advanced limits, and any computer with `superci-host serve --disk-gb=14 --disk-grow-gb=60`.
