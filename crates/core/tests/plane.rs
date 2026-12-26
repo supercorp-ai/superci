@@ -8760,6 +8760,10 @@ fn an_image_of_a_repositorys_folder_is_made_on_an_aws_machine_and_given_to_the_n
     call(&third, "image-kept", serde_json::json!({ "key": said["key"] }));
     let listed = json(&run(get("/caches").with_header("authorization", "Bearer dashboard-session-key-1")));
     assert_eq!((listed["repos"].as_array().unwrap().len(), &listed["own_images"]), (0, &serde_json::json!({ "images": 1, "bytes": 9 })), "{listed}");
+    // (Its link is there for as long as the job may run; and what is in the bucket is not looked for with each job.)
+    let (_, _, link) = machine(12, "superci/image=api");
+    let until = serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("cachem:{link}")]).unwrap()["until"].as_u64().unwrap();
+    assert!(until >= FixedClock.now_ms() + 60 * 60_000, "{until}");
     // On Windows the machine runs the lines for its job.
     let (script, order, link) = machine(10, "superci/os=windows/image=desktop");
     assert!(script.contains("& $j here") && order["base"] == "windows-2025" && run(get(&format!("/cache/{link}/image-program"))).header("location").unwrap().contains("-x86_64-windows?"), "{script}");
@@ -14387,7 +14391,7 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
         queue_run(&config, id, "acme/app", "build: superci");
         assert_eq!(route(id)["state"], "routed", "{id}: {}", route(id));
         // (A refused acknowledgement said on the route, with GitHub's answer.)
-        assert_eq!(route(id)["note"].as_str() == Some("acknowledge: 500 no"), id == 80, "{id}: {}", route(id));
+        assert_eq!(route(id)["note"].as_str().filter(|n| n.starts_with("acknowledge")), (id == 80).then_some("acknowledge: 500 no"), "{id}: {}", route(id));
     }
     *once.borrow_mut() = vec![("POST", "/completejob", text(400, "no annotations"))];
     queue_run(&config, 85, "acme/app", "build: superci/cpu=999");

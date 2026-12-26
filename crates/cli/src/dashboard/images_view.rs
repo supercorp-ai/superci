@@ -145,6 +145,9 @@ mod tests {
     fn a_rows_size_is_what_is_kept_and_none_where_it_is_not_known() {
         let row = |bytes: u64| super::row(&serde_json::json!({ "name": "api", "repo": "acme/app", "bytes": bytes, "at": [{ "place": "modal" }] }), 0);
         assert!(row(0).contains(r#"<span class="im-size"></span>"#), "{}", row(0));
+        // (And on its own page, at each place.)
+        let page = |bytes: u64| super::one(Some(&serde_json::json!({ "name": "api", "repo": "acme/app", "at": [{ "place": "modal", "versions": 1, "bytes": bytes }] })), "api", &serde_json::json!({}), 0);
+        assert!(page(0).contains(r#"im-size"></span>"#) && page(2_000_000_000).contains(&format!(r#"im-size">{}</span>"#, super::size_words(2_000_000_000))), "{}", page(0));
         assert!(row(1_300_000_000).contains(&format!(r#"<span class="im-size">{}</span>"#, super::size_words(1_300_000_000))), "{}", row(1_300_000_000));
     }
 }

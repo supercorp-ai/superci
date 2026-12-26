@@ -441,6 +441,9 @@ mod tests {
             assert!(at == 3 && w.contains(said), "{line}: {at} {w}");
         }
         assert_eq!(why(&"x".repeat(MOST_BYTES + 1)).1, "The file is larger than 1 MB");
+        assert_ne!(why(&"x".repeat(MOST_BYTES)).1, "The file is larger than 1 MB");
+        // (A \\ is itself in single quotes, and takes the next with it anywhere else.)
+        assert_eq!(words(r#"a\ b 'c\' "d\" e" f"#, '\\'), [r"a\ b", r"'c\'", r#""d\" e""#, "f"]);
     }
 
     #[test]

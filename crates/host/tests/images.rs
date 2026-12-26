@@ -666,6 +666,8 @@ fn a_job_whose_image_cannot_be_made_ends_with_the_line_and_what_a_fork_makes_is_
     let kept = |at: &str| std::fs::read_dir(w.folder.join(at)).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "img")).count();
     let forks: Vec<_> = std::fs::read_dir(w.folder.join("images/h1/forks")).into_iter().flatten().flatten().map(|e| format!("images/h1/forks/{}", e.file_name().to_string_lossy())).collect();
     assert!(fork.contains("api is there.") && kept("images/h1") == 1 && forks.len() == 1 && kept(&forks[0]) == 1, "{fork} {forks:?}");
+    let log = std::fs::read_dir(w.folder.join(&forks[0])).unwrap().flatten().find(|e| e.path().extension().is_some_and(|x| x == "log")).map(|e| std::fs::read_to_string(e.path()).unwrap()).unwrap();
+    assert!(log.contains("2 of \"api\"") && !log.contains("1 of \"api\""), "the line the others made is not made again: {log}");
 }
 
 #[test]
@@ -714,6 +716,9 @@ fn a_computer_tells_its_ci_how_far_its_jobs_images_are_and_which_it_has() {
     waits("its image is not said to be there", || said("superci-1").last().is_some_and(|s| s["over"] == true));
     let (one, last) = (said("superci-1"), said("superci-1").pop().unwrap());
     assert!(one.iter().any(|s| s["over"] == false && s["line"] == 1 && s["of"] == 2 && s["said"] == "RUN one") && last["over"] == true && last["log"].as_str().is_some_and(|l| l.contains("2 of \"api\"")), "{one:?} {}", log());
+    // (What it runs and makes takes of the memory it has for jobs, till it is over.)
+    let memory: Vec<u64> = hellos().iter().filter_map(|h| h["room"]["memory_mb"].as_u64()).collect();
+    assert!(memory.iter().any(|m| m + 1024 <= memory[0]), "{memory:?}");
     let kept = hellos().pop().unwrap()["images"][0].clone();
     assert!(kept["name"] == "api" && kept["repo"] == "acme/app", "{kept}");
     // One that breaks: at which line, and why.
@@ -844,6 +849,14 @@ fn a_gitlab_job_runs_on_its_computers_disk_with_gitlabs_own_runner() {
     assert!(log.contains("api 1/2  COPY tool.sh /opt/tool.sh") && log.contains("api is there."), "{log}");
     let (ok, again) = of_gitlab("three", "api");
     assert!(ok && runner() == "200 GitLab's runner" && fetched() == 0, "{again} {} {}", runner(), fetched());
+    // One made on another of the repository's that is made first: what each says is there.
+    w.put(".gitlab/images/api/Dockerfile", &format!("{API}RUN more\n"));
+    w.put(".gitlab/images/top/Dockerfile", "FROM api\nRUN on it\n");
+    let sha = w.commit();
+    site.set(|t| { t.sha = sha; t.log.clear() });
+    let (ok, top) = of_gitlab("four", "top");
+    let log = site.0.lock().unwrap().log.clone();
+    assert!(ok && log.contains("3 of \"api\"") && log.contains("1 of \"top\""), "{top} {log}");
     let left = |f: String| tools.join(f).exists();
     assert_eq!((left(format!("{its}17.0.0")), left(format!("{its}9.part")), left("notes".into())), (false, true, true));
     // A tag with no image: the computer's own, a Mac's too.

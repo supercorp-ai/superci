@@ -572,6 +572,19 @@ mod tests {
         Linux.output("");
     }
 
+    /// What the system had is written down before the first line of the first image alone.
+    #[test]
+    fn what_a_system_had_is_from_before_the_first_image() {
+        let top = Top::new("had");
+        let (folder, desk) = image(&[("Dockerfile", "FROM superci/ubuntu-26.04\nRUN true\n")]);
+        let kept = top.0.join("image.json");
+        make(&folder, 0, &desk, &me(), &kept).unwrap();
+        assert!(kept.with_extension("system").exists());
+        std::fs::write(kept.with_extension("system"), "as it was").unwrap();
+        make(&Folder { name: "next".into(), ..folder }, 0, &desk, &me(), &kept).unwrap();
+        assert_eq!((std::fs::read_to_string(kept.with_extension("system")).unwrap().as_str(), Image::read(&kept).parts.len()), ("as it was", 2));
+    }
+
     /// What a line leaves running is ended with it.
     #[test]
     fn what_a_line_leaves_running_is_ended() {

@@ -550,6 +550,16 @@ pub(crate) mod tests {
         let good = pack(&[packed(3, &[], &b"x".repeat(5000))]);
         for (at, to) in [(0, b'Q'), (7, 3)] { let mut p = good.clone(); p[at] = to; assert_eq!(unpack(&p).err().unwrap().to_string(), "git's pack is broken") }
         assert_eq!(unpack(&pack(&[])).unwrap().len(), 0);
+        // (Its count is all four bytes: one that says more than there is.)
+        for at in 8..12 {
+            use sha1::{Digest, Sha1};
+            let mut p = pack(&[]);
+            p[at] = 1;
+            let body = p.len() - 20;
+            let sum = Sha1::digest(&p[..body]);
+            p[body..].copy_from_slice(&sum);
+            assert!(unpack(&p).is_err(), "{at}");
+        }
     }
 
     #[test]

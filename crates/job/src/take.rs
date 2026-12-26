@@ -208,6 +208,12 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
 
+    #[test]
+    fn a_machine_says_what_it_is_in_githubs_words() {
+        let of = |os: &str, arch: &str| { let m = me("2.330.0", os, arch); (m.version, m.os, m.arch) };
+        assert_eq!([of("macos", "arm64"), of("windows", "x64"), of("linux", "x64")], [("macOS", "ARM64"), ("Windows", "X64"), ("Linux", "X64")].map(|(o, a)| ("2.330.0".to_string(), o.to_string(), a.to_string())));
+    }
+
     /// Their site, where a question for a job is answered with the first of `says` still there (the last one stays), and
     /// what it was asked.
     fn site(says: &[(u16, &str)]) -> (String, Arc<Mutex<Vec<String>>>) {

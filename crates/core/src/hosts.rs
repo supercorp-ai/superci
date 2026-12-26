@@ -922,6 +922,8 @@ mod tests {
         assert_eq!((all.len(), all[0].repo.as_str(), all[0].xcodes.len(), all[0].making.as_ref().unwrap().said.len()), (super::IMAGES_KEPT, "acme/app", 1, 200));
         assert_eq!((all[super::HAS_KEPT - 1].has.is_empty(), all[super::HAS_KEPT].has.is_empty()), (false, true));
         assert_eq!(super::Image::all(&v!(null)), []);
+        let long = super::Image::all(&v!([{ "name": "n".repeat(300), "commit": "c".repeat(90), "id": format!("i\n{}", "i".repeat(90)) }]));
+        assert_eq!((long[0].name.len(), long[0].commit.len(), long[0].id.as_str()), (200, 64, "i".repeat(64).as_str()));
         // A room that is none, or on what this control plane knows nothing of.
         assert!(super::Room::of(&v!({ "jobs": "many" })).is_none());
         let r = super::Room::of(&v!({ "jobs": 1, "cpus": 2, "memory_mb": 4096, "job_cpus": 2, "job_memory_mb": 4096, "job_disk_gb": 20, "images": ["ubuntu28", "ubuntu26"], "own_images": ["macos-27", "plan9-4"], "images_wait": { "macos-27": 3, "plan9-4": 3 } })).unwrap();

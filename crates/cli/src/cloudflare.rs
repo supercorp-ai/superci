@@ -653,7 +653,7 @@ mod tests {
             let at = |what: &[u8]| body.windows(what.len()).filter(|w| *w == what).count();
             assert_eq!((at(mark.as_bytes()), body.ends_with(format!("\r\n{mark}--\r\n").as_bytes())), (if job { 5 } else { 4 }, true));
             assert_eq!((at(b"{\"main_module\":\"index.js\"}"), at(b"filename=\"index.js\""), at(b"filename=\"index_bg.wasm\""), at(format!("filename=\"{JOB_FILE}\"").as_bytes())), (1, 1, 1, job as usize));
-            assert!(body.windows(WORKER_WASM.len().max(1)).any(|w| w == WORKER_WASM));
+            assert_eq!((at(format!("import j from\"./{JOB_FILE}\";globalThis.SUPERCI_JOB=j;").as_bytes()), at(WORKER_JS) >= 1), (job as usize, true));
         }
     }
 
