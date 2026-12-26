@@ -1474,6 +1474,7 @@ fn settings_lists_each_account_signed_in_and_signs_out_of_one_alone_when_nothing
     // The control plane's account: its Sign out disabled, with why; Modal's workspace, holding nothing, to sign out of.
     assert_eq!(shown.len(), 2, "{shown:?} {}", common::words(&page()));
     assert!(shown[0].contains("AWS account 111111111111") && shown[0].contains("In use: The control plane (AWS · 111111111111 · us-east-1) runs there"), "{shown:?}");
+    assert!(page().contains("move it first (<code>superci planes move</code>), or delete it."), "{shown:?}");
     assert!(shown[1].contains("Modal workspace globex") && shown[1].contains("Signing out of it alone keeps the others"), "{shown:?}");
     // Refused for the control plane's account, said at the top; Modal's signed out of alone.
     let (status, to, _) = common::post(&link, "/signout", &[("cloud", "aws"), ("account", "111111111111")]);
