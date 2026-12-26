@@ -13,6 +13,7 @@ Jobs wait for a provider that is down for a moment
 - **SuperCI for Mac goes on serving when it restarts for a new version**, with the jobs that run on it. With a job running, it quit once that ended, and did not open again.
 - A queue that could run nothing already no longer keeps other settings from being saved.
 - Providers lists a runner service that is the only one, and pages open sooner: what each cloud role still lacks is asked only on Control plane, where it is shown.
+- When your system goes from dark to light with the dashboard open, its tabs go along. The one picked stayed black, with black words on it.
 
 ## 0.29.0 — 2026-12-26
 
