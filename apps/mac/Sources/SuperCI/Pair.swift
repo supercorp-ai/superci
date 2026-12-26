@@ -115,6 +115,8 @@ struct PairView: View {
 
     func join() {
         said = ""
+        // (What a Mac starts with, kept before it is in any workspace: see `Settings.load`.)
+        if !HostProgram.joined { Settings.saved.save() }
         joining = HostProgram.join(plane: plane.trimmingCharacters(in: .whitespaces), name: name) { ok, out in
             joining = nil
             code = nil

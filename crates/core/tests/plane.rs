@@ -3155,7 +3155,7 @@ fn a_job_goes_past_the_macs_that_lack_its_xcode_and_that_is_counted_for_them() {
     store.0.borrow_mut().insert("host:h3".into(), full.to_string());
     block_on(plane.handle(labelled("queued", 6, "acme/app", None, "superci/image=xcode-26.3")));
     let j = job(&store, 6);
-    assert!(j["error"] == "waiting: shelf has no computer with room for it now" && j["no_xcode"] == "26.3" && j["computer_note"].as_str().is_some_and(|n| n.starts_with("Not the first choice: office Mac has no Xcode 26.3")), "{j}");
+    assert!(j["error"] == "waiting: shelf Mac runs as many macOS jobs as it may at once" && j["no_xcode"] == "26.3" && j["computer_note"].as_str().is_some_and(|n| n.starts_with("Not the first choice: office Mac has no Xcode 26.3")), "{j}");
     // One that any of them could take waits while all are full, and goes to the one that has room again, wherever in
     // the order it is.
     let room = |id: &str, jobs: u32| {
@@ -5163,6 +5163,19 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     store.0.borrow_mut().insert("job:3".into(), third.to_string());
     store.0.borrow_mut().insert("imagesaid:job:3".into(), serde_json::json!({ "image": "api", "said": "RUN x", "log": "making it\n", "over": true }).to_string());
     assert_eq!(json(&ask("GET", "/job/log?id=3", agent))["log"], "making it\n");
+    // (Said of no image: why its computer stopped it, after the lines its machine sent, if any. What was said of an
+    // image gives way to those lines.)
+    let said = |image: &str| store.0.borrow_mut().insert("imagesaid:job:3".into(), serde_json::json!({ "image": image, "said": "", "log": "SuperCI stopped this job\n", "over": true }).to_string());
+    said("");
+    let log = json(&ask("GET", "/job/log?id=3", agent));
+    assert!(log["log"] == "SuperCI stopped this job\n" && log["source"] == "its computer's" && log["image"].is_null(), "{log}");
+    use base64::Engine;
+    let sent = base64::engine::general_purpose::STANDARD.encode("2026-10-15T10:00:01.0000000Z a line\n");
+    store.0.borrow_mut().insert("glive:3:page:0001".into(), serde_json::json!(sent).to_string());
+    assert_eq!(json(&ask("GET", "/job/log?id=3", agent))["log"], "2026-10-15T10:00:01.0000000Z a line\nSuperCI stopped this job\n");
+    said("api");
+    assert_eq!(json(&ask("GET", "/job/log?id=3", agent))["log"], "2026-10-15T10:00:01.0000000Z a line\n");
+    store.0.borrow_mut().remove("glive:3:page:0001");
     store.0.borrow_mut().remove("job:3");
     // No log yet (the job still runs), no such job, and GitLab's trace.
     assert!(json(&ask("GET", "/job/log?id=2", agent))["error"].as_str().unwrap().starts_with("GitHub has no log for it yet"));

@@ -34,8 +34,8 @@ mod macos;
 const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, each in a fresh VM of its own.
 
   superci-host serve [--plane=URL] [--name=NAME] [--folder=DIR] [--jobs=N] [--total-cpus=N] [--total-memory-gb=N] [--total-disk-gb=N]
-                     [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--cache-gb=N] [--image=REF] [--kit=DIR] [--macos-jobs=N]
-                     [--x64-jobs=true]
+                     [--cpus=N] [--memory-gb=N] [--disk-gb=N] [--disk-grow-gb=N] [--cache-gb=N] [--image=REF] [--kit=DIR]
+                     [--macos-jobs=N] [--x64-jobs=true]
   superci-host join --plane=URL [--name=NAME] [--folder=DIR]
   superci-host service create [serve's flags] [--by-app]
   superci-host service retrieve [--folder=DIR]
@@ -53,6 +53,8 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         own key, in --folder (else ~/.superci/host): no cloud or GitHub sign-in. With another --plane,
         it joins that CI too: it then runs the jobs of each, keeping each one's caches and jobs apart.
         --jobs limits jobs at once (2). --cpus, --memory-gb and --disk-gb limit each job (4, 16, 60).
+        --disk-grow-gb: a job is counted at --disk-gb of disk, and may use up to this much while there is room. When
+        this computer has less than 10 GB left, the job furthest past its --disk-gb is stopped, and says so.
         --total-cpus and --total-memory-gb limit all jobs together. Each defaults to half this computer's
         capacity. Using all of it can slow down this computer and its jobs.
         --total-disk-gb limits the combined virtual size of running job disks. Shared images and caches
@@ -250,7 +252,7 @@ const MACOS_DISK_GB: u64 = 100;
 
 /// Limits on concurrent jobs, each VM and all VMs together.
 #[derive(Clone, Debug, PartialEq)]
-struct Give { github_sizing: bool, jobs: u32, job_cpus: u32, job_memory_mb: u64, job_disk_gb: u32, total_disk_gb: Option<u64>, cpus: u32, memory_mb: u64, macos_jobs: u32,
+struct Give { github_sizing: bool, jobs: u32, job_cpus: u32, job_memory_mb: u64, job_disk_gb: u32, disk_grow_gb: Option<u64>, total_disk_gb: Option<u64>, cpus: u32, memory_mb: u64, macos_jobs: u32,
     /// x64 Linux jobs too, by Rosetta (`--x64-jobs=true`, a Mac with Apple silicon).
     x64_jobs: bool,
     /// The most its caches may keep, in GB (`--cache-gb`, SuperCI for Mac's setting); else as `cache_gb` says.
@@ -276,10 +278,11 @@ impl Give {
         };
         let total_disk_gb = args.get("total-disk-gb").map(|_| number("total-disk-gb", 0, 1_024_000)).transpose().step()?;
         Ok(Give { github_sizing: args.get("github-sizing") == Some("true"), total_disk_gb, jobs: number("shared-jobs", number("jobs", 2, 64).step()?, 64).step()? as u32, job_cpus: number("cpus", 4, 1024).step()?.min(cpus as u64) as u32, job_memory_mb: number("memory-gb", 16, 16_384).step()?.saturating_mul(1024).min(memory_mb),
-            job_disk_gb: number("disk-gb", 60, 16_000).step()? as u32, cpus, memory_mb, macos_jobs: macos_jobs(args).step()?, x64_jobs: x64_jobs(args).step()?,
+            job_disk_gb: number("disk-gb", 60, 16_000).step()? as u32, disk_grow_gb: args.get("disk-grow-gb").map(|_| number("disk-grow-gb", 0, 16_000)).transpose().step()?, cpus, memory_mb, macos_jobs: macos_jobs(args).step()?, x64_jobs: x64_jobs(args).step()?,
             cache_gb: args.get("cache-gb").map(|_| number("cache-gb", 0, 1_024_000)).transpose().step()? })
     }
-    // Sparse disks can fill up later. Charge their entire size until the VM ends.
+    // Sparse disks can fill up later. Charge all a job is promised until the VM ends (what it uses past that is no
+    // longer free: see `room`).
     fn disk_left(&self, vms: &Vms) -> Option<u64> {
         self.total_disk_gb.map(|total| vms.running.values().fold(total, |left, vm| left.saturating_sub(vm.disk_gb)))
     }
@@ -294,7 +297,9 @@ impl Give {
         // (A further job only while its whole disk would fit in what is free, 10 GB kept free besides.)
         let free = vms.free_gb();
         let left = self.disk_left(vms);
-        let space = free.map_or(u64::MAX, |gb| gb.saturating_sub(DISK_KEPT_GB)).min(left.unwrap_or(u64::MAX));
+        // (Where disks grow, what the jobs here were promised and have not used yet is theirs still.)
+        let owed = if self.disk_grow_gb.is_some() { vms.running.values().map(Vm::disk_owed).sum::<u64>().div_ceil(1 << 30) } else { 0 };
+        let space = free.map_or(u64::MAX, |gb| gb.saturating_sub(DISK_KEPT_GB + owed)).min(left.unwrap_or(u64::MAX));
         let fit = (space / u64::from(self.job_disk_gb)).min(u64::from(jobs)) as u32;
         let mut room = json!({ "jobs": jobs.saturating_sub((vms.running.len() + making.len()) as u32).min(fit), "cpus": self.cpus.saturating_sub(cpus), "memory_mb": self.memory_mb.saturating_sub(memory_mb),
             "job_cpus": self.job_cpus, "job_memory_mb": self.job_memory_mb, "job_disk_gb": self.job_disk_gb });
@@ -304,7 +309,8 @@ impl Give {
         #[cfg(target_os = "macos")]
         { room["grows"] = true.into() }
         if let Some(free) = free { room["free_disk_gb"] = free.into() }
-        if left.is_some() {
+        if let Some(most) = self.disk_grow_gb.filter(|gb| *gb > u64::from(self.job_disk_gb)) { room["disk_most_gb"] = most.into() }
+        if left.is_some() || (self.disk_grow_gb.is_some() && free.is_some()) {
             room["disk_budget"] = json!({ "left_gb": space, "macos_gb": MACOS_DISK_GB });
         }
         let mut notes = vms.notes(self.macos_jobs, self.x64_jobs);
@@ -326,6 +332,8 @@ impl Give {
         // (Images of one's own: on its jobs' image, and on a Mac's macOS with the Xcodes it has. Each with the room there must
         // be for one, or none said while what it is made on is itself being made.)
         let mut on: Vec<(String, Option<u64>)> = vms.on.filter(|_| images::able(false)).map(|o| (o.to_string(), vms.ready().then_some(IMAGE_LEAST_GB))).into_iter().collect();
+        // (GitHub's small image: made when a job first asks for it, and as it is there from then on.)
+        if images::able(false) && vms.ready() { on.push((images::SLIM.into(), Some(images::before_slim(vms.folder(), self.x64_jobs)))) }
         if self.macos_jobs > 0 && image != Some(false) && images::able(true) {
             // (An older macOS: with the room to make that too.)
             on.extend(match vms.mac_image() {
@@ -368,6 +376,19 @@ struct Vm { proc: Proc, disk_gb: u64, cpu: u32, memory_mb: u64, dir: PathBuf, un
 impl Vm {
     /// The memory it keeps now (MB): what its VM says it keeps (a Mac's Linux VM, by its balloon), else all it was given.
     fn kept_mb(&self) -> u64 { kept_of(&self.dir, self.memory_mb) }
+
+    /// What a Linux job's own disk is, and what it takes here now, in bytes (none yet, or a macOS job's: 0 of each).
+    fn disk(&self) -> (u64, u64) {
+        let at = self.dir.join("own.raw");
+        std::fs::metadata(&at).ok().filter(|_| !self.macos).map_or((0, 0), |m| (m.len(), os::on_disk(&at, &m)))
+    }
+    /// What it was promised of disk and has not used yet, in bytes.
+    fn disk_owed(&self) -> u64 { if self.macos { 0 } else { (self.disk_gb << 30).saturating_sub(self.disk().1) } }
+    /// How far past what it was promised its disk has grown, in bytes: only where its disk may grow at all.
+    fn disk_over(&self) -> u64 {
+        let (most, used) = self.disk();
+        if most > self.disk_gb << 30 { used.saturating_sub(self.disk_gb << 30) } else { 0 }
+    }
 }
 
 /// The most memory a VM's job used, as its folder's file says (`vm::PEAK_FILE`), when it says.
@@ -535,7 +556,7 @@ impl Vms {
 
     /// Starts a job's VM of the CI `k`, with its work; why not, when it could not. Its process is in a process group of
     /// its own, so it outlives this service (updated, or started again), and ends with its VM.
-    fn start(&mut self, job: &Value, k: &Kept, disk_left: Option<u64>, cache_most: Option<u64>) -> std::result::Result<String, String> {
+    fn start(&mut self, job: &Value, k: &Kept, disk_left: Option<u64>, grow_gb: Option<u64>, cache_most: Option<u64>) -> std::result::Result<String, String> {
         let name = job["name"].as_str().unwrap_or_default().to_string();
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) || name.starts_with('.') { return Err("its name is not one this computer takes".into()) }
         let (cpu, memory_mb) = (job["cpu"].as_u64().unwrap_or(1) as u32, job["ram_gb"].as_u64().unwrap_or(1) * 1024);
@@ -571,9 +592,9 @@ impl Vms {
                 let cache_gb = cache_gb(self.free_gb(), all, cache_most).saturating_sub(all.saturating_sub(mine));
                 // (A job with an image of its own: its process takes the job, and makes the image unless it is there.)
                 let own_image = job["work"]["image"].as_str().map(|word| json!({ "word": word, "jit": job["work"]["jit"], "check": job["work"]["check"], "xcodes": job["work"]["xcodes"], "store": own(folder, "images", &k.host), "folder": folder, "places": self.places, "most_gb": self.image_gb(disk_gb, disk_left),
-                    "bases": if macos { images::macs(Path::new(&image)).into_iter().map(|(n, p)| (n, p.display().to_string().into())).collect() } else { self.on.map(|n| (n.to_string(), json!(image))).into_iter().collect::<serde_json::Map<String, Value>>() } }));
+                    "bases": if macos { images::macs(Path::new(&image)).into_iter().map(|(n, p)| (n, p.display().to_string().into())).collect() } else { by_hand::linux_bases(folder, &image, self.on, if x64 { "x64" } else { arch() }) } }));
                 let mut spec = if macos { json!({ "os": "macos", "name": name, "cpu": cpu, "memory_mb": memory_mb, "max_minutes": minutes, "image": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": cache_gb }) }
-                    else { json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": disk_gb, "max_minutes": minutes, "disk": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": cache_gb, "registry": registry, "x64": x64 }) };
+                    else { json!({ "name": name, "cpu": cpu, "memory_mb": memory_mb, "disk_gb": disk_gb.max(grow_gb.unwrap_or(0)), "disk_promised_gb": disk_gb, "max_minutes": minutes, "disk": image, "script": job["work"]["script"], "plane": k.plane, "cache": cache, "cache_gb": cache_gb, "registry": registry, "x64": x64 }) };
                 if let Some(o) = own_image { (spec["own"], spec["kit"]) = (o, self.kit.clone().into()) }
                 job::write(&dir, &spec).step().map_err(|e| e.to_string())?;
                 (self.job_process(&dir, &name, &k.host, cpu, memory_mb, minutes, macos, &about).step()?, dir)
@@ -619,7 +640,7 @@ impl Vms {
                     // An unreadable size leaves no budget for more jobs while this one runs.
                     let disk_gb = if s.macos { MACOS_DISK_GB } else {
                         std::fs::read(dir.join("job.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-                            .and_then(|j| j["disk_gb"].as_u64()).unwrap_or(u64::MAX)
+                            .and_then(|j| j["disk_promised_gb"].as_u64().or(j["disk_gb"].as_u64())).unwrap_or(u64::MAX)
                     };
                     self.running.insert(job_key(&s.host, &s.name), Vm { disk_gb, proc: Proc::Adopted(s.pid, dir.clone()), cpu: s.cpu, memory_mb: s.memory_mb, dir, until, macos: s.macos, about: s.about, host: s.host, name: s.name });
                 }
@@ -650,6 +671,22 @@ impl Vms {
         if let Some(mb) = peak_of(&vm.dir) { self.peaks.entry(vm.host.clone()).or_default().insert(vm.name.clone(), mb.into()); }
         let _ = std::fs::remove_dir_all(&vm.dir);
         true
+    }
+
+    /// With less than `DISK_KEPT_GB` free here: stops the job whose disk has grown furthest past what it was promised (one
+    /// each round: what it took is free by the next), and says why, here, in its log and on its page. Its name and why.
+    fn make_room(&mut self, free: Option<u64>) -> Option<(String, String)> {
+        let free = free.filter(|gb| *gb < DISK_KEPT_GB)?;
+        let (key, vm) = self.running.iter().filter(|(_, vm)| vm.disk_over() > 0).max_by_key(|(_, vm)| vm.disk_over())?;
+        let (key, name, host) = (key.clone(), vm.name.clone(), vm.host.clone());
+        let why = format!("SuperCI stopped this job: this computer had {free} GB of disk left, and the job had used {} GB, past the {} GB it is promised. A job gets more only while there is room. Ask for what it needs in its label (as in superci/disk=40), or free some room on the computer.",
+            vm.disk().1.div_ceil(1 << 30), vm.disk_gb);
+        let log = std::fs::OpenOptions::new().create(true).append(true).open(vm.dir.join("job.log"));
+        // (Its log not written to: said where it still can be.)
+        let _ = log.and_then(|mut f| std::io::Write::write_all(&mut f, format!("{why}\n").as_bytes()));
+        self.stop(&key);
+        self.said.entry(host).or_default().insert(name.clone(), json!({ "name": name, "log": format!("{why}\n"), "over": true }));
+        Some((name, why))
     }
 
     /// The VMs that ended by themselves, or are past their job's longest time (ended now): forgotten; their runners'
@@ -1248,6 +1285,7 @@ fn serve(args: &Args) -> Result<()> {
             stored = joined.iter().map(|k| (k.host.clone(), { let (macos, theirs) = images::kept(&vms.images(), Some(&k.host)); json!({ "images": images + macos, "own_images": theirs, "caches": size_of(&own(&folder, "cache", &k.host)), "layers": size_of(&own(&folder, "registry", &k.host)) }) })).collect();
             measured = Some(std::time::Instant::now());
         }
+        if let Some((name, why)) = vms.make_room(free) { println!("Job {name} stopped: {why}") }
         let over = vms.ended();
         for name in &over { println!("Job {name} ended.") }
         if !over.is_empty() { old_kits(&folder) }
@@ -1271,8 +1309,8 @@ fn serve(args: &Args) -> Result<()> {
         let makes = |vms: &Vms| {
             let there = |d: &Disk| d.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone().and_then(std::result::Result::ok);
             let mut all = serde_json::Map::new();
-            if let Some(d) = there(&vms.disk).filter(|_| images::able(false)) { all.insert("linux".into(), by_hand::makes(false, Path::new(&d), vms.on, give.job_cpus, give.job_memory_mb, vms.kit.as_deref())); }
-            if let Some(m) = vms.mac_image().filter(|_| images::able(true)) { let mut v = by_hand::makes(true, &m, None, give.job_cpus, give.job_memory_mb, None); v["places"] = give.macos_jobs.into(); all.insert("macos".into(), v); }
+            if let Some(d) = there(&vms.disk).filter(|_| images::able(false)) { all.insert("linux".into(), by_hand::makes(false, &folder, Path::new(&d), vms.on, give.job_cpus, give.job_memory_mb, vms.kit.as_deref())); }
+            if let Some(m) = vms.mac_image().filter(|_| images::able(true)) { let mut v = by_hand::makes(true, &folder, &m, None, give.job_cpus, give.job_memory_mb, None); v["places"] = give.macos_jobs.into(); all.insert("macos".into(), v); }
             Value::Object(all)
         };
         let short = give.short_of_disk(&room_now(&vms));
@@ -1323,7 +1361,7 @@ fn serve(args: &Args) -> Result<()> {
                     for id in said["drop_images"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|i| !i.is_empty() && i.bytes().all(|b| b.is_ascii_alphanumeric())) { dropped.push(own(&folder, "images", &k.host).join(format!("{id}.img"))) }
                     for name in said["stop"].as_array().into_iter().flatten().filter_map(Value::as_str) { if vms.stop(&job_key(&k.host, name)) { println!("Job {name} stopped.") } }
                     for job in said["work"].as_array().into_iter().flatten() {
-                        match vms.start(job, k, give.disk_left(&vms), give.cache_gb) { Ok(name) => println!("Job {name} started."), Err(e) => println!("Job {} not started: {e}.", job["name"].as_str().unwrap_or_default()) }
+                        match vms.start(job, k, give.disk_left(&vms), give.disk_grow_gb, give.cache_gb) { Ok(name) => println!("Job {name} started."), Err(e) => println!("Job {} not started: {e}.", job["name"].as_str().unwrap_or_default()) }
                     }
                     if let Some(v) = said["version"].as_str() { versions.push(v.to_string()) }
                 }
@@ -1605,6 +1643,33 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// Where disks grow, what a running job was promised and has not used is not given to another; where they do not,
+    /// the room said is as it was.
+    #[test]
+    fn what_a_job_was_promised_and_has_not_used_is_kept_for_it_where_disks_grow() {
+        use super::*;
+        let folder = std::env::temp_dir().join(format!("superci-host-owed-{}", std::process::id()));
+        let dir = folder.join("jobs/h-a");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut vms = Vms::new(folder.join("jobs"), std::sync::Arc::new(std::sync::Mutex::new(Some(Ok(folder.join("disk"))))), None);
+        let give = |flags: &[(&str, &str)]| Give::of(&Args { words: vec![], flags: flags.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() }, 8, 32_768).ok().unwrap();
+        let grows = give(&[("disk-gb", "1"), ("disk-grow-gb", "2")]);
+        // (One that has used none of its 30 GB: as much less for others, give or take what this computer writes meanwhile.)
+        let left = |g: &Give, vms: &Vms| g.room(vms)["disk_budget"]["left_gb"].as_i64();
+        let before = left(&grows, &vms).unwrap();
+        vms.running.insert("h-a".into(), Vm { proc: Proc::Adopted(0, dir.clone()), disk_gb: 30, cpu: 1, memory_mb: 1024, dir: dir.clone(), until: std::time::Instant::now(), macos: false, about: About::default(), host: "h".into(), name: "a".into() });
+        if before >= 40 { assert!((before - left(&grows, &vms).unwrap() - 30).abs() <= 3) }
+        assert_eq!(vms.running["h-a"].disk_owed(), 30 << 30);
+        std::fs::write(dir.join("own.raw"), vec![1; 4 << 20]).unwrap();
+        std::fs::File::open(dir.join("own.raw")).unwrap().sync_all().unwrap();
+        assert!(vms.running["h-a"].disk_owed() < 30 << 30);
+        // (A macOS job's disk is another's to count.)
+        vms.running.get_mut("h-a").unwrap().macos = true;
+        assert_eq!((vms.running["h-a"].disk_owed(), vms.running["h-a"].disk_over()), (0, 0));
+        assert_eq!((left(&give(&[("disk-gb", "1")]), &vms), grows.room(&vms)["disk_most_gb"].as_u64(), give(&[("disk-gb", "2"), ("disk-grow-gb", "2")]).room(&vms)["disk_most_gb"].as_u64()), (None, Some(2), None));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     /// A computer that was just started, or has too little disk, makes no images for a while: it says so of each of its
     /// systems, by what one there needs.
     #[test]

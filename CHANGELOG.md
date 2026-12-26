@@ -2,6 +2,20 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+
+- **The Mac app's Resources page shows more jobs as they start to fit.** Drag CPU or memory and a block appears for each job there is room for. One in outline has the CPUs and memory, and something else keeps it out: a line below says what, with a link to change it.
+- **On a newly paired Mac, only what you give jobs limits how many run.** There is no "Jobs at once" to set. A Mac paired before keeps its number until you remove it, on the same page.
+- **A Linux job's disk grows on a newly paired Mac.** Each job counts as 14 GB, what GitHub promises, so more fit at once, and may use up to 60 GB while the Mac has room. With less than 10 GB left on the Mac, the job furthest past its 14 GB is stopped, and its page and log say so. A job that asks for more in its label (`superci/disk=40`) has that kept for it. A Mac paired before has it once you set "Can grow to" in Advanced limits, and any computer with `superci-host serve --disk-gb=14 --disk-grow-gb=60`.
+- **A job that waits for your own computers says what they are short of**: "MacBook Pro is short of memory (7 GB left for jobs, 11 GB needed)", or CPUs, disk, or the image still being made, in place of "no computer with room for it now". The memory needed is what the job's last runs used, with room to grow, where the computer keeps count of it.
+- **macOS jobs are a switch in the Mac app, on or off.** How many run at once, one or two (Apple's limit), follows from the CPUs, memory and disk you give, which the Resources page now counts for them as well. A Mac set to one before stays at one until you press "allow two" beside the switch.
+- **Your own computers run `image=ubuntu-slim`**, GitHub's small image, beside their default one: a job picks it with `superci/image=ubuntu-slim`, and the computer gets it (about 2 GB to download) the first time one does. It is x64 unless the label says `arch=arm64`, so a Mac with Apple silicon needs "Run x64 Linux jobs" on for the plain label. A computer above Modal or Cloudflare in your order now takes these jobs first.
+- **"Linux image" in the Mac app is now "Default Linux image"**: what a job runs on when its label names none.
+- Docker works in x64 jobs on a Mac from an image without `kmod`, as small images are: it was meant to be added as the image's disk is made, and was not under Rosetta.
+- The warnings in the Mac app's menu have room around them, and are said in fewer words.
+- The Mac app's switches are blue when on also while another window is in front, where macOS had them grey, on or off.
+- Saving in the Mac app no longer moves the job disks slider for a moment, and the dots of the menu in its sidebar are in the middle of their button.
+
 ## 0.29.0 — 2026-12-26
 
 Images of your own, for jobs on Macs, Linux and Windows

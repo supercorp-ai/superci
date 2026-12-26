@@ -151,6 +151,16 @@ impl World {
         w
     }
     fn mac(&self) -> PathBuf { self.folder.join("macos/macos-27/26C62-2") }
+    /// Where GitHub's small image is, for this computer's own jobs: said by its service too, as it says where it would be.
+    fn slim(&self) -> PathBuf {
+        let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
+        let at = self.folder.join("ubuntu-slim").join(format!("{}-1-{arch}", superci_core::ours::SLIM_BUILD.replace('.', "-")));
+        let mut status: Value = serde_json::from_slice(&std::fs::read(self.folder.join("status.json")).unwrap()).unwrap();
+        status["makes"]["linux"]["bases"]["ubuntu-slim"] = json!(at);
+        std::fs::write(self.folder.join("status.json"), status.to_string()).unwrap();
+        std::fs::write(self.at("slim"), "the small one").unwrap();
+        at
+    }
     fn put(&self, path: &str, text: &str) {
         let at = self.repo.join(path);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -166,7 +176,8 @@ impl World {
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
         if let Ok(at) = std::fs::read_to_string(self.at("site")) { c.env("SUPERCI_STAND_IN", at).env("SUPERCI_STAND_IN_SUM", std::fs::read_to_string(self.at("sum")).unwrap_or_else(|_| superci_core::crypto::sha256_hex(b"GitLab's runner"))); }
-        c.args(args).current_dir(&self.repo).env("SUPERCI_HOST_BOOT", self.top.join("vm")).env("SUPERCI_HOST_WORTH_MS", "0").env("SUPERCI_HOST_APPLICATIONS", self.top.join("Applications")).env("SUPERCI_HOST_OS", "macos")
+        // (SuperCI's folder its own too: serving says there which folder this computer serves from.)
+        c.args(args).current_dir(&self.repo).env("SUPERCI_HOME", self.top.join("home")).env("SUPERCI_HOST_BOOT", self.top.join("vm")).env("SUPERCI_HOST_SLIM", self.at("slim")).env("SUPERCI_HOST_WORTH_MS", "0").env("SUPERCI_HOST_APPLICATIONS", self.top.join("Applications")).env("SUPERCI_HOST_OS", "macos")
             .env("TERM", "vt100").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         c
     }
@@ -814,6 +825,85 @@ fn a_computer_tells_its_ci_how_far_its_jobs_images_are_and_which_it_has() {
 }
 
 /// A computer with little room left keeps the image used last, and none before it.
+/// GitHub's small image: made when a job first asks for it, and found by the next; one of a repository's folder is made
+/// on it; and it goes when nothing used it for long, or for room.
+#[test]
+fn githubs_small_image_is_made_when_a_job_first_asks_for_it() {
+    let w = World::new("small", &[(".github/images/tiny/Dockerfile", "FROM superci/ubuntu-slim\nRUN make tools\n"), api()[0], api()[1]]);
+    let site = Site::new(&w);
+    let at = w.slim();
+    w.ends("100");
+    let disks = |name: &str| serde_json::from_slice::<Value>(&std::fs::read(w.folder.join("jobs").join(name).join("given.json")).unwrap()).unwrap()["disks"].clone();
+    let own = |name: &str| w.folder.join("jobs").join(name).join("own.raw");
+    let (ok, first) = said(w.job(&site, "one", "ubuntu-slim", false));
+    assert!(ok && first.contains("its image is ubuntu-slim") && first.contains("ubuntu-slim is there.") && first.contains("The job's VM ended."), "{first}");
+    assert_eq!(disks("one"), json!([at.join("disk.img"), own("one")]), "its VM starts from it, and from nothing of this computer's own");
+    let made = || at.join("ready").metadata().unwrap().modified().unwrap();
+    let when = made();
+    assert_eq!(std::fs::read_to_string(at.join("disk.img")).unwrap(), "the small one");
+    let beside = || { let mut all: Vec<String> = std::fs::read_dir(at.parent().unwrap()).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.ends_with(".lock") && !n.ends_with(".make")).collect(); all.sort(); all };
+    let name = at.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(beside(), [name.clone(), format!("{name}.json")], "what it was made of is gone");
+    let (ok, next) = said(w.job(&site, "three", "ubuntu-slim", false));
+    assert!(ok && next.contains("ubuntu-slim is there.") && made() == when, "{next}");
+
+    // One of the repository's own, on it; and one on this computer's own Ubuntu, as ever.
+    let (ok, tiny) = said(w.job(&site, "four", "tiny", false));
+    assert!(ok && tiny.contains("tiny is there."), "{tiny}");
+    let on = disks("four");
+    assert!(on[0] == json!(at.join("disk.img")) && on[2].as_str().unwrap().contains("/images/h1/"), "{on}");
+    let (ok, api) = said(w.job(&site, "five", "api", false));
+    assert!(ok && disks("five")[0] == json!(w.folder.join("ubuntu.ext4")), "{api}");
+    // (Taken away under the other: made again first.)
+    std::fs::remove_dir_all(&at).unwrap();
+    std::fs::remove_file(at.with_extension("json")).unwrap();
+    let (ok, again) = said(w.job(&site, "six", "tiny", false));
+    assert!(ok && again.contains("tiny is there.") && at.join("ready").is_file() && disks("six") == json!([at.join("disk.img"), own("six"), on[2]]), "{again}");
+    // A GitLab job whose tag names it; and one that names no image has this computer's own Ubuntu.
+    std::fs::write(w.at("site"), site.0.lock().unwrap().at.clone()).unwrap();
+    w.ends("0");
+    for (name, image, disk) in [("seven", "ubuntu-slim", at.join("disk.img")), ("eight", "", w.folder.join("ubuntu.ext4"))] {
+        let ticket = site.gitlab();
+        let (ok, ran) = said(w.job_with(&site, name, image, false, &|job| job["own"]["jit"] = json!(ticket)));
+        assert!(ok && disks(name)[0] == json!(disk), "{name}: {ran} {}", disks(name));
+    }
+    // It could not be fetched: the job is told, and the next has it.
+    std::fs::remove_dir_all(&at).unwrap();
+    std::fs::remove_file(at.with_extension("json")).unwrap();
+    std::fs::remove_file(w.at("slim")).unwrap();
+    let (_, not) = said(w.job(&site, "nine", "ubuntu-slim", false));
+    assert!(not.contains("This computer could not make ubuntu-slim: ") && site.told("completejob").contains("could not make ubuntu-slim"), "{not} {}", site.told("completejob"));
+    std::fs::write(w.at("free"), "9").unwrap();
+    let (_, full) = said(w.job_command(&site, "ten", "ubuntu-slim", false, &|_| {}).env("SUPERCI_HOST_FREE", w.at("free")).spawn().unwrap());
+    assert!(full.contains("ubuntu-slim needs about 10 GB while it is made, and 9 GB is free here"), "{full}");
+    w.slim();
+    w.ends("100");
+    assert!(said(w.job(&site, "eleven", "ubuntu-slim", false)).1.contains("ubuntu-slim is there."));
+
+    // Its service says jobs can have it, unless there is no room for it; and takes away one that nothing used for a month, with
+    // what a try that failed left.
+    std::fs::write(w.at("free"), "400").unwrap();
+    let left = at.with_file_name("layers-x64");
+    std::fs::create_dir_all(&left).unwrap();
+    let long = std::time::SystemTime::now() - Duration::from_secs(40 * 86_400);
+    let ago = |p: &Path| std::fs::File::open(p).unwrap().set_modified(long).unwrap();
+    let hellos = || site.0.lock().unwrap().asked.iter().filter(|(a, _)| a == "/hosts/hello").map(|(_, v)| v.clone()).collect::<Vec<_>>();
+    ago(&left);
+    let mut service = w.serve(&site, false);
+    waits("it is not said", || hellos().last().is_some_and(|h| h["room"]["own_images"].as_array().is_some_and(|o| o.contains(&json!("ubuntu-slim")))));
+    assert!(hellos().last().unwrap()["room"]["images_wait"]["ubuntu-slim"].is_null() && at.exists() && !left.exists(), "{:?}", hellos().last());
+    let _ = service.kill();
+    let _ = service.wait();
+    for e in std::fs::read_dir(w.folder.join("images/h1")).unwrap().flatten().filter(|e| e.path().is_file()) { ago(&e.path()) }
+    ago(&at);
+    let mut service = w.serve(&site, false);
+    waits("it stays", || !at.exists() && !at.with_extension("json").exists());
+    std::fs::write(w.at("free"), "17").unwrap();
+    waits("the room it needs is not said", || hellos().last().is_some_and(|h| h["room"]["images_wait"]["ubuntu-slim"].as_u64().is_some_and(|gb| gb > 0)));
+    let _ = service.kill();
+    let _ = service.wait();
+}
+
 #[test]
 fn a_computer_short_of_room_keeps_the_image_used_last() {
     let w = World::new("short", &api());
@@ -1465,6 +1555,9 @@ fn every_step_of_an_images_making_failing_is_said_and_the_next_build_has_it() {
         w.ends("0");
         all += &run(w.job_command(&site, "two", "ubuntu-26.04", false, &|job| job["own"]["jit"] = json!(ticket)), faults);
         w.ends("100");
+        w.slim();
+        all += &run(w.job_command(&site, "small", "ubuntu-slim", false, &|_| {}), faults);
+        assert!(run(w.job_command(&site, "small-again", "ubuntu-slim", false, &|_| {}), &[]).contains("ubuntu-slim is there."), "{faults:?}: {all}");
         let next = run(w.job_command(&site, "three", "api", false, &|_| {}), &[]);
         assert!(next.contains("api is there.") && next.contains("The job's VM ended."), "{faults:?}: {next}\nbefore: {all}");
         all

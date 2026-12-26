@@ -309,6 +309,13 @@ struct Capacity {
         guard perJob.cpus >= cpu, perJob.memoryGB >= ram else { return 0 }
         return min(slots, available.cpus / cpu, available.memoryGB / counted(ram))
     }
+    /// The same by the CPUs and memory alone: what there would be room for with nothing else in the way.
+    func roomFor(publicRepo: Bool) -> Int {
+        let cpu = publicRepo ? 4 : 2
+        let ram = 4 * cpu
+        guard available.memoryGB >= ram else { return 0 }
+        return min(available.cpus / cpu, available.memoryGB / counted(ram))
+    }
     // Upper bounds for jobs with explicit resource requests, which can differ in size.
     var peak: Resources {
         Resources(cpus: min(available.cpus, slots * perJob.cpus),
@@ -318,6 +325,7 @@ struct Capacity {
 
 /// What this Mac gives jobs: superci-host serve's flags, kept in the app's defaults.
 struct Settings: Equatable {
+    /// The most jobs at once, where one was set; 0: as many as what they are given has room for.
     var jobs: Int
     var cpus: Int
     var memoryGB: Int
@@ -327,18 +335,48 @@ struct Settings: Equatable {
 
     var total: Resources
     var totalDiskGB: Int
+    /// How large a Linux job's disk may grow while there is room: it is counted at `diskGB`. (No more than that: it
+    /// does not grow.)
+    var growGB: Int = 0
     /// The most jobs' caches and artifacts may keep, in GB; 0: automatic (up to half the free disk, 30 GB left free).
     var cacheGB: Int = 0
     /// x64 Linux jobs too, run by Rosetta, on the image's x64 build (a disk of its own).
     var x64Jobs: Bool = false
 
     var valid: Bool { cpus <= total.cpus && memoryGB <= total.memoryGB && (14...16000).contains(totalDiskGB) }
+    /// macOS jobs, on or off: on, as many as there is room for, up to the two at once Apple allows. (One at once is what
+    /// a Mac set up before may have: it stays so there until two are allowed.)
+    var macosOn: Bool { get { macosJobs > 0 } set { if newValue != macosOn { macosJobs = newValue ? 2 : 0 } } }
+
+    /// How many macOS jobs there is room for at once: each keeps all its memory and a disk of 100 GB.
+    func macosRoom(freeGB: Int?) -> Int {
+        let each = capacity(freeGB: freeGB).standard
+        return min(macosJobs, diskRoom(freeGB: freeGB) / 100, total.cpus / max(1, each.cpus), total.memoryGB / max(1, each.memoryGB))
+    }
+
     var linuxDiskGB: Int { min(diskGB, max(14, totalDiskGB)) }
+    var linuxDiskMostGB: Int { max(growGB, linuxDiskGB) }
+    /// (superci-host takes 64 at most.)
+    private var slots: Int { jobs == 0 ? 64 : jobs }
+
+    /// The disk jobs may take now. Like Give::room, 10 GB stay free beyond the job disks.
+    func diskRoom(freeGB: Int?) -> Int { max(0, min(totalDiskGB, freeGB.map { $0 - 10 } ?? totalDiskGB)) }
+
+    /// How many Linux jobs' disks there is room for.
+    func disks(freeGB: Int?) -> Int { diskRoom(freeGB: freeGB) / linuxDiskGB }
+
+    /// What keeps Linux jobs from using all the CPUs and memory given, in a few words; nil when nothing does.
+    func held(freeGB: Int?) -> String? {
+        let plan = capacity(freeGB: freeGB), disks = disks(freeGB: freeGB)
+        guard disks > 0, [false, true].contains(where: { plan.githubJobs(publicRepo: $0) == plan.slots && plan.roomFor(publicRepo: $0) > plan.slots }) else { return nil }
+        return jobsHold(freeGB: freeGB) ? "Set to \(jobs) job\(jobs == 1 ? "" : "s") at once." : "Disk has room for \(disks) Linux job\(disks == 1 ? "" : "s") at \(linuxDiskGB) GB each."
+    }
+
+    /// Whether the jobs-at-once limit is what does, before the disk.
+    func jobsHold(freeGB: Int?) -> Bool { slots < disks(freeGB: freeGB) }
 
     func capacity(freeGB: Int?) -> Capacity {
-        // Like Give::room, keep 10 GB free beyond the job disks.
-        let space = min(totalDiskGB, freeGB.map { max(0, $0 - 10) } ?? totalDiskGB)
-        let slots = min(jobs, max(0, space) / linuxDiskGB)
+        let slots = min(slots, disks(freeGB: freeGB))
         // Even a custom request needs at least one CPU and one GB per VM.
         return Capacity(slots: min(slots, total.cpus, total.memoryGB), available: total, perJob: Resources(cpus: cpus, memoryGB: memoryGB), grows: true)
     }
@@ -351,28 +389,33 @@ struct Settings: Equatable {
         memoryGB = max(16, memoryGB)
     }
 
-    static var saved: Settings { load(.standard, machine: .machine) }
+    static var saved: Settings { load(.standard, machine: .machine, joined: HostProgram.joined) }
 
-    static func load(_ d: UserDefaults, machine: Resources) -> Settings {
+    /// The settings kept; for those never set, what a Mac starts with: no limit on jobs at once, each counted at the
+    /// 14 GB of disk GitHub promises, which grows to 60 GB while there is room. A Mac that `joined` before those were
+    /// so keeps what it had: two jobs at once, 60 GB each, that do not grow.
+    static func load(_ d: UserDefaults, machine: Resources, joined: Bool = true) -> Settings {
         func int(_ k: String, _ v: Int) -> Int { d.object(forKey: k) == nil ? v : d.integer(forKey: k) }
         let total = Resources(cpus: min(machine.cpus, max(1, int("totalCPUs", machine.half.cpus))),
                               memoryGB: min(machine.memoryGB, max(2, int("totalMemoryGB", machine.half.memoryGB))))
-        let jobs = min(16, max(1, int("jobs", 2)))
-        let disk = min(1000, max(14, int("diskGB", 60)))
-        let macos = min(2, max(0, int("macosJobs", 1)))
+        let jobs = min(16, max(0, int("jobs", joined ? 2 : 0)))
+        let disk = min(1000, max(14, int("diskGB", joined ? 60 : 14)))
+        let grow = min(1000, max(disk, int("growGB", joined || d.object(forKey: "diskGB") != nil ? disk : 60)))
+        let macos = min(2, max(0, int("macosJobs", joined ? 1 : 2)))
         // Preserve the old maximum across all possible concurrent VMs on first use.
         let slots = min(jobs, total.cpus, total.memoryGB)
-        let shared = slots * disk + min(slots, macos) * max(0, 100 - disk)
+        let shared = jobs == 0 ? 160 : slots * disk + min(slots, macos) * max(0, 100 - disk)
         return Settings(jobs: jobs,
                         cpus: min(total.cpus, max(1, int("cpus", 4))),
                         memoryGB: min(total.memoryGB, max(2, int("memoryGB", 16))),
                         diskGB: disk, macosJobs: macos, slim: d.bool(forKey: "slim"), total: total,
-                        totalDiskGB: min(16000, max(14, int("totalDiskGB", shared))),
+                        totalDiskGB: min(16000, max(14, int("totalDiskGB", shared))), growGB: grow,
                         cacheGB: min(1000, max(0, int("cacheGB", 0))), x64Jobs: d.bool(forKey: "x64Jobs"))
     }
 
     func save(_ d: UserDefaults = .standard) {
         d.set(totalDiskGB, forKey: "totalDiskGB")
+        d.set(growGB, forKey: "growGB")
         d.set(total.cpus, forKey: "totalCPUs")
         d.set(total.memoryGB, forKey: "totalMemoryGB")
         d.set(jobs, forKey: "jobs"); d.set(cpus, forKey: "cpus"); d.set(memoryGB, forKey: "memoryGB"); d.set(diskGB, forKey: "diskGB"); d.set(macosJobs, forKey: "macosJobs"); d.set(slim, forKey: "slim"); d.set(cacheGB, forKey: "cacheGB"); d.set(x64Jobs, forKey: "x64Jobs")
@@ -383,10 +426,10 @@ struct Settings: Equatable {
         // must be safe even when every job uses its largest allowed CPU, memory and disk allocation.
         let macSlots = min(macosJobs, totalDiskGB / 100)
         let disk = max(linuxDiskGB, macSlots > 0 ? 100 : 0)
-        let legacy = max(1, min(jobs, total.cpus / cpus, total.memoryGB / memoryGB, totalDiskGB / disk))
+        let legacy = max(1, min(slots, total.cpus / cpus, total.memoryGB / memoryGB, totalDiskGB / disk))
         return ["--github-sizing=true", "--total-cpus=\(total.cpus)", "--total-memory-gb=\(total.memoryGB)",
-                "--total-disk-gb=\(totalDiskGB)", "--jobs=\(legacy)", "--shared-jobs=\(jobs)",
+                "--total-disk-gb=\(totalDiskGB)", "--jobs=\(legacy)", "--shared-jobs=\(slots)",
                 "--cpus=\(cpus)", "--memory-gb=\(memoryGB)", "--disk-gb=\(linuxDiskGB)",
-                "--macos-jobs=\(macSlots)", "--image=\(slim ? "slim" : "full")"] + (cacheGB > 0 ? ["--cache-gb=\(cacheGB)"] : []) + (x64Jobs ? ["--x64-jobs=true"] : [])
+                "--macos-jobs=\(macSlots)", "--image=\(slim ? "slim" : "full")"] + (linuxDiskMostGB > linuxDiskGB ? ["--disk-grow-gb=\(linuxDiskMostGB)"] : []) + (cacheGB > 0 ? ["--cache-gb=\(cacheGB)"] : []) + (x64Jobs ? ["--x64-jobs=true"] : [])
     }
 }

@@ -11,7 +11,7 @@ struct ResourcesPage: View {
     @ObservedObject var model: MenuModel
     @ObservedObject var w: WindowModel
     private let mac = Resources.machine
-    private var freeGB: Int? { model.fresh ? model.status?.room?.free_disk_gb : nil }
+    private var freeGB: Int? { model.freeGB }
 
     var body: some View {
         PageFrame(title: "Resources") {
@@ -32,9 +32,17 @@ struct ResourcesPage: View {
                 Spacer()
                 Text("Max. at once").font(.inter(12)).foregroundStyle(.secondary)
             }.padding(.top, 14).padding(.bottom, 4)
-            capacityRow("Private Linux", "2 CPU · 8 GB", plan.githubJobs(publicRepo: false), linux: true)
-            capacityRow("Public Linux", "4 CPU · 16 GB", plan.githubJobs(publicRepo: true), linux: true)
-            capacityRow("macOS", "100 GB disk", min(w.draft.macosJobs, w.draft.totalDiskGB / 100), linux: false)
+            capacityRow("Private Linux", "2 CPU · 8 GB", plan.githubJobs(publicRepo: false), of: plan.roomFor(publicRepo: false), linux: true)
+            capacityRow("Public Linux", "4 CPU · 16 GB", plan.githubJobs(publicRepo: true), of: plan.roomFor(publicRepo: true), linux: true)
+            capacityRow("macOS", "\(plan.standard.cpus) CPU · \(plan.standard.memoryGB) GB · 100 GB disk", w.draft.macosRoom(freeGB: freeGB), linux: false)
+            if let held = w.draft.held(freeGB: freeGB) {
+                HStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 2.5).strokeBorder(superBlue.opacity(0.6), lineWidth: 1).frame(width: 11, height: 11)
+                    Text(held).foregroundStyle(.secondary)
+                    if w.draft.jobsHold(freeGB: freeGB) { Button("Remove this limit") { w.draft.jobs = 0 }.buttonStyle(.link) }
+                    else { Button("Change") { w.advanced = true }.buttonStyle(.link) }
+                }.font(.inter(12)).padding(.top, 8)
+            }
         } foot: {
             SaveFoot(w: w, fresh: model.status?.room?.github_sizing == true)
         }
@@ -100,39 +108,78 @@ struct ResourcesPage: View {
     }
     func warn(_ s: String) -> some View { Label(s, systemImage: "exclamationmark.triangle").foregroundStyle(Color.warn) }
 
-    /// A kind of job, its size, and how many fit at once (a square each).
-    func capacityRow(_ name: String, _ size: String, _ n: Int, linux: Bool) -> some View {
+    /// A kind of job, its size, and how many fit at once (a square each); in outline, those the CPUs and memory have
+    /// room for (`of`) that something else keeps out.
+    func capacityRow(_ name: String, _ size: String, _ n: Int, of room: Int = 0, linux: Bool) -> some View {
         HStack(spacing: 10) {
             Image(systemName: linux ? "terminal" : "apple.logo").frame(width: 16).foregroundStyle(.secondary)
             Text(name).frame(width: 140, alignment: .leading)
             Text(size).foregroundStyle(.secondary)
             Spacer()
-            HStack(spacing: 3) { ForEach(0..<min(n, 8), id: \.self) { _ in RoundedRectangle(cornerRadius: 2.5).fill(superBlue).frame(width: 11, height: 11) } }
+            HStack(spacing: 3) { ForEach(0..<min(max(n, room), 8), id: \.self) { i in
+                RoundedRectangle(cornerRadius: 2.5).fill(i < n ? superBlue : .clear)
+                    .overlay(RoundedRectangle(cornerRadius: 2.5).strokeBorder(superBlue.opacity(i < n ? 0 : 0.6), lineWidth: 1))
+                    .frame(width: 11, height: 11).transition(.scale.combined(with: .opacity))
+            } }
             Text(n == 0 ? "None" : "\(n) job\(n == 1 ? "" : "s")").font(.inter(12.5, .semibold)).monospacedDigit().frame(width: 52, alignment: .trailing)
         }
         .padding(.vertical, 6)
-        .animation(.quick, value: n)
+        .animation(.quick, value: [n, room])
     }
 
-    /// Advanced limits: jobs at once, and each job's CPUs, memory and Linux disk.
+    /// Advanced limits: each job's CPUs, memory and Linux disk; and how many at once, where that was limited before.
     var advanced: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Advanced limits").font(.inter(15, .semibold)).padding(.bottom, 4)
             Text("Per-job limits, inside the totals.").foregroundStyle(.secondary).padding(.bottom, 14)
             Card {
                 VStack(spacing: 10) {
-                    Stepper("Jobs at once: \(w.draft.jobs)", value: $w.draft.jobs, in: 1...16)
+                    if w.draft.jobs > 0 {
+                        limit("Jobs at once", "\(w.draft.jobs)", $w.draft.jobs, 1...16) {
+                            Button("Remove") { w.draft.jobs = 0 }.buttonStyle(.link).help("As many jobs as the CPUs, memory and disk have room for.")
+                        }
+                        Divider()
+                    }
+                    limit("CPUs per job", "\(w.draft.cpus)", $w.draft.cpus, 1...max(1, mac.cpus))
                     Divider()
-                    Stepper("CPUs per job: \(w.draft.cpus)", value: $w.draft.cpus, in: 1...max(1, mac.cpus))
+                    limit("Memory per job", "\(w.draft.memoryGB) GB", $w.draft.memoryGB, 2...max(2, mac.memoryGB))
                     Divider()
-                    Stepper("Memory per job: \(w.draft.memoryGB) GB", value: $w.draft.memoryGB, in: 2...max(2, mac.memoryGB))
+                    limit("Linux disk per job", "\(w.draft.diskGB) GB", $w.draft.diskGB, 14...1000)
                     Divider()
-                    Stepper("Linux disk per job: \(w.draft.diskGB) GB", value: $w.draft.diskGB, in: 14...1000)
+                    limit("Can grow to", w.draft.linuxDiskMostGB > w.draft.linuxDiskGB ? "\(w.draft.linuxDiskMostGB) GB" : "Doesn't grow",
+                          Binding(get: { w.draft.linuxDiskMostGB }, set: { w.draft.growGB = $0 }), w.draft.linuxDiskGB...1000, step: 10)
                 }.monospacedDigit()
             }
+            Text("A job's disk grows while this Mac has room. With less than 10 GB left, the job furthest past its share is stopped.")
+                .font(.inter(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 10)
             HStack { Spacer(); Button("Done") { w.advanced = false }.buttonStyle(SoftButton(primary: true)).keyboardShortcut(.defaultAction) }.padding(.top, 14)
         }
         .padding(20).frame(width: 380)
+    }
+
+    /// A limit's row: its name, then its value with the arrows that change it.
+    func limit(_ name: String, _ said: String, _ value: Binding<Int>, _ range: ClosedRange<Int>, step: Int = 1, @ViewBuilder _ also: () -> some View = { EmptyView() }) -> some View {
+        HStack(spacing: 8) {
+            Text(name)
+            Spacer()
+            also()
+            Text(said).font(.inter(12.5, .semibold))
+            Stepper(name, value: value, in: range, step: step).labelsHidden()
+        }
+    }
+}
+
+/// A switch that is blue when on, whichever window is in front: macOS greys its own in every window but that one, and on
+/// then looks as off does. (A screen reader and the keyboard have macOS's.)
+struct OnOff: ToggleStyle {
+    func makeBody(configuration c: Configuration) -> some View {
+        Button { c.isOn.toggle() } label: {
+            Capsule().fill(c.isOn ? superBlue : Color.primary.opacity(0.16)).frame(width: 40, height: 23)
+                .overlay(alignment: c.isOn ? .trailing : .leading) { Circle().fill(.white).padding(2).shadow(color: .black.opacity(0.25), radius: 1, y: 0.5) }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain).animation(.easeOut(duration: 0.15), value: c.isOn)
+        .accessibilityRepresentation { Toggle(isOn: c.$isOn) { c.label } }
     }
 }
 
@@ -147,16 +194,21 @@ struct ImagesPage: View {
         } content: {
             let s = model.fresh ? model.status : nil
             Card {
-                row("Linux image", w.draft.slim ? "Fewer tools · About 3 GB" : "GitHub tools · About 32 GB", s?.image) {
-                    Picker("", selection: $w.draft.slim) { Text("Full").tag(false); Text("Slim").tag(true) }.pickerStyle(.segmented).labelsHidden().frame(width: 110)
+                // (Whatever it is, a job has another by naming it: `image=ubuntu-slim`, or one of its repository's.)
+                row("Default Linux image", w.draft.slim ? "For jobs that name none · Fewer tools, about 3 GB · Your own images need Full" : "For jobs that name none · GitHub’s tools, about 32 GB", s?.image) {
+                    Picker("", selection: $w.draft.slim) { Text("Full").tag(false); Text("Slim").tag(true) }.pickerStyle(.segmented).labelsHidden().frame(width: 110, alignment: .trailing)
                 }
                 Divider().padding(.vertical, 10)
                 row("Run x64 Linux jobs", "Rosetta · Another image, built for x64", w.draft.x64Jobs ? s?.x64_image : nil) {
-                    Toggle("", isOn: $w.draft.x64Jobs).toggleStyle(.switch).labelsHidden().tint(superBlue)
+                    Toggle("", isOn: $w.draft.x64Jobs).toggleStyle(OnOff())
                 }
                 Divider().padding(.vertical, 10)
                 row("macOS jobs", "About 60 GB for the image · 100 GB per job", w.draft.macosJobs > 0 ? s?.macos_image : nil) {
-                    Picker("", selection: $w.draft.macosJobs) { Text("Off").tag(0); Text("1").tag(1); Text("2").tag(2) }.pickerStyle(.segmented).labelsHidden().frame(width: 130)
+                    HStack(spacing: 12) {
+                        // (Set to one before this was a switch: said, and let go of here.)
+                        if w.draft.macosJobs == 1 { Button("One at once: allow two") { w.draft.macosJobs = 2 }.buttonStyle(.link).font(.inter(12)).help("Two run when the CPUs, memory and job disks have room for both.") }
+                        Toggle("", isOn: $w.draft.macosOn).toggleStyle(OnOff())
+                    }
                 }
             }
             if w.draft.macosJobs > 0, let x = s?.xcodes {
@@ -259,7 +311,7 @@ struct GeneralPage: View {
                 HStack {
                     RowText(title: "Open SuperCI at login")
                     Spacer()
-                    Toggle("", isOn: $w.atLogin).toggleStyle(.switch).labelsHidden().tint(superBlue)
+                    Toggle("", isOn: $w.atLogin).toggleStyle(OnOff())
                         .onChange(of: w.atLogin) { _, on in
                             do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { w.said = error.localizedDescription }
                         }
@@ -272,7 +324,7 @@ struct GeneralPage: View {
                 HStack {
                     RowText(title: "Automatic app updates", sub: "Install the host's version when this Mac is idle.")
                     Spacer()
-                    Toggle("", isOn: Binding(get: { w.autoUpdate }, set: { setAuto($0) })).toggleStyle(.switch).labelsHidden().tint(superBlue)
+                    Toggle("", isOn: Binding(get: { w.autoUpdate }, set: { setAuto($0) })).toggleStyle(OnOff())
                 }
             }
             SectionHead("Background Service")

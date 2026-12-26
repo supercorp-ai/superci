@@ -3382,8 +3382,10 @@ impl<'a> ControlPlane<'a> {
             }
         };
         // A job in an image of its own has no log until its image is there (nor ever, where that could not be made): what
-        // its machine says of the making.
-        let made = match &fetched { Ok(l) if !l.is_empty() => None, _ => get_json::<serde_json::Value>(self.store, &image_said_at(&key)).await? };
+        // its machine says of the making. (Said of no image: why its computer stopped it, after what its machine sent.)
+        let made = match &fetched { Ok(l) if !l.is_empty() && source != "what its machine sent" => None, _ => get_json::<serde_json::Value>(self.store, &image_said_at(&key)).await? };
+        let (made, stopped) = match made { Some(m) if m["image"] == "" => (None, m["log"].as_str().map(str::to_string)), m => (m.filter(|_| !matches!(&fetched, Ok(l) if !l.is_empty())), None) };
+        let fetched = match stopped { Some(why) => { source = "its computer's"; Ok([fetched.unwrap_or_default(), why.into_bytes()].concat()) } None => fetched };
         let fetched = match &made { Some(m) => { source = "the making of its image"; Ok(m["log"].as_str().unwrap_or_default().as_bytes().to_vec()) } None => fetched };
         let made = made.map(without_log);
         // Where its time went, once it has ended (a GitHub job's), and what its `superci-cache` moved (see `history`).
@@ -5963,9 +5965,9 @@ impl<'a> ControlPlane<'a> {
                 let mut room = crate::hosts::room_for(self.store, hosts, &spec, now, public, peak).await?;
                 for (_, hosts) in before { room |= crate::hosts::room_for(self.store, hosts, &spec, now, public, peak).await? }
                 if !room {
-                    if job.no_xcode.is_none() { job.computer_note = Some(crate::hosts::no_room(place, hosts, &spec, now, public)) }
                     (job.cloud, job.on_demand) = (place.to_string(), false);
-                    return Err(format!("{ROOM_TAKEN}{place}"))
+                    let all: Vec<_> = own.iter().flat_map(|(_, hosts)| hosts.iter().cloned()).collect();
+                    return Err(format!("{ROOM_TAKEN}{}", crate::hosts::waits_for(place, &all, &spec, now, public, peak)))
                 }
             }
             let alike = asked_alike(job, &spec, &places.iter().map(|(p, _, _)| p.as_str()).collect::<Vec<_>>());
@@ -6405,13 +6407,15 @@ impl<'a> ControlPlane<'a> {
                         let minutes = self.machine_minutes(&place, &job.queue);
                         // (A job with an image of a repository's folder: taken by the computer itself, which asks before
                         // anything else whether it may run there, then reads the folder.)
-                        // (One of SuperCI's on macOS the same: its Mac makes it, with its Xcode.)
+                        // (One of SuperCI's on macOS the same: its Mac makes it, with its Xcode. And GitHub's small Ubuntu, which
+                        // a computer has once a job asked for it.)
                         let ready = spec.ready_image().filter(|r| r.os == "macos").map(|r| r.name);
-                        let own = spec.taken_image().or(ready.as_deref());
+                        let own = spec.taken_image().or(ready.as_deref()).or_else(|| spec.small().then_some(crate::job_image::SLIM));
                         let (work, asked) = match (&work, own) { (Work::GitHub { jit, check }, Some(_)) => (Work::GitHub { jit: jit.clone(), check: None }, check.clone()), _ => (work.clone(), None) };
                         let mut told = work.json();
                         told["max_minutes"] = minutes.into();
                         if let Some(i) = own { told["image"] = i.into() }
+                        if spec.small() { told["base"] = crate::job_image::SLIM.into() }
                         if let Some(link) = asked { told["check"] = link.into() }
                         // (What the computer's own app shows of it: its repository and job.)
                         told["repo"] = job.repo.clone().into();
@@ -6458,8 +6462,8 @@ impl<'a> ControlPlane<'a> {
                             }
                             // (No computer with room: all busy, too little free disk, or the room taken a moment ago by another job.)
                             None => {
-                                if job.no_xcode.is_none() { job.computer_note = Some(crate::hosts::no_room(&place, &hosts, &spec, self.clock.now_ms(), public)) }
-                                last = format!("{ROOM_TAKEN}{place}");
+                                if job.no_xcode.is_none() { job.computer_note = Some(crate::hosts::no_room(&place, &hosts, &spec, self.clock.now_ms(), public, peak)) }
+                                last = format!("{ROOM_TAKEN}{}", crate::hosts::waits_for(&place, &hosts, &spec, self.clock.now_ms(), public, peak));
                                 Ok(Tried::NoRoom)
                             }
                         }
@@ -6635,7 +6639,9 @@ impl<'a> ControlPlane<'a> {
             // (Or for room on your own computers.)
             if e.starts_with(WAIT_FOR_SPOT) || e.starts_with(WAIT_FOR_SPOT_AT_LIMIT) || e.starts_with(ROOM_TAKEN) {
                 job.state = "waiting".into();
-                job.error = Some(match e.strip_prefix(ROOM_TAKEN) { Some(runner) => format!("waiting: {runner} has no computer with room for it now"), None => format!("{})", e.chars().take(280).collect::<String>()) });
+                // (Why it waits says what a note of the same computers would.)
+                if e.starts_with(ROOM_TAKEN) && job.no_xcode.is_none() { job.computer_note = None }
+                job.error = Some(match e.strip_prefix(ROOM_TAKEN) { Some(why) => format!("waiting: {why}"), None => format!("{})", e.chars().take(280).collect::<String>()) });
                 self.keep_own(&key, job).await?;
                 return self.timer.wake_in(30_000).await;
             }
@@ -9821,7 +9827,7 @@ fn local_id() -> u64 {
 struct ContainerStart { place: String, name: String, job: String, minutes: u32, size: Size, #[serde(default)] gpu: Option<String>, body: serde_json::Value, order: serde_json::Value, #[serde(default)] image: Option<String> }
 
 /// Whether a job asks for GitHub's small image, itself or with one of a folder on it.
-fn small(spec: &Spec) -> bool { spec.machine_image() == Some("ubuntu-slim") || spec.base.as_deref() == Some("ubuntu-slim") }
+fn small(spec: &Spec) -> bool { spec.small() }
 /// Whether a job on a computer of one's own has the cache there: not a GitLab job in Docker, whose runner has GitLab's;
 /// and only by an address nobody listens in on.
 fn has_cache(off: bool, gitlab: bool, on_machine: bool, plane_url: &str) -> bool { !off && (!gitlab || on_machine) && (plane_url.starts_with("https://") || crate::io::local_test_address(plane_url)) }

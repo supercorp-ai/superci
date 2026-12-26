@@ -4,6 +4,7 @@
 //! `superci/disk=200/disk-speed=500/scratch=ramdisk`, `superci/family=m8a+r8a`, `superci/region=us-east-1`. One way to say each thing, and the
 //! same keys as `superci machine update` takes. Nothing has to be created first; the machine registers with GitHub
 //! under the exact label the job used, so only jobs asking for the same can take it.
+use crate::job_image::SLIM;
 use serde::{Deserialize, Serialize};
 
 /// A machine as asked for. Unset parts are the default machine's, then each cloud's standard machine.
@@ -86,7 +87,7 @@ pub fn aws_region(name: &str) -> bool {
 pub const UBUNTUS: [&str; 2] = ["ubuntu26", "ubuntu24"];
 
 /// GitHub's names for the Ubuntus a job can be on, as `os=` takes them, each with the machine that runs it.
-const UBUNTU_NAMES: [(&str, &str); 3] = [("ubuntu-26.04", "ubuntu26"), ("ubuntu-24.04", "ubuntu24"), ("ubuntu-slim", "ubuntu-slim")];
+const UBUNTU_NAMES: [(&str, &str); 3] = [("ubuntu-26.04", "ubuntu26"), ("ubuntu-24.04", "ubuntu24"), (SLIM, SLIM)];
 
 /// The Ubuntu machine a name means, by either way to write it (`ubuntu-24.04`, `ubuntu24`).
 fn ubuntu_named(name: &str) -> Option<&'static str> {
@@ -332,6 +333,8 @@ impl Spec {
     pub fn own_image(&self) -> Option<&str> { self.image.as_deref().filter(|i| ubuntu_named(i).is_none() && self.ready_image().is_none()) }
     /// The machine's image it asks for, however its label writes it: `ubuntu24` for `ubuntu-24.04`, else its name.
     pub fn machine_image(&self) -> Option<&str> { self.image.as_deref().map(|i| ubuntu_named(i).unwrap_or(i)).or_else(|| self.base.as_deref().and_then(ubuntu_named)) }
+    /// Whether it asks for GitHub's small image, itself or with one of a folder on it.
+    pub fn small(&self) -> bool { self.machine_image() == Some(SLIM) || self.base.as_deref() == Some(SLIM) }
     /// The image of SuperCI's it asks for by one of its names (`macos-26`, `ubuntu-24.04`; not `ubuntu24`, a machine's).
     pub fn ready_image(&self) -> Option<crate::job_image::Ready> { self.image.as_deref().and_then(crate::job_image::ready) }
     /// Whether it is a GitLab job whose steps run on the machine itself, not in Docker there: its tag names an image by
@@ -427,7 +430,7 @@ impl Capacity {
         if let Some(i) = s.own_image().filter(|_| s.folder) {
             // (Its label says what it is made on, or its system alone; its file has the last word, where the job runs.)
             // (GitHub's small Ubuntu only by its name: a label without one means the whole machine.)
-            let on = |f: &&String| f.starts_with(if s.os() == "linux" { "ubuntu" } else { s.os() }) && s.base.as_deref().and_then(ubuntu_named).map_or(f.as_str() != "ubuntu-slim", |b| ubuntu_named(f) == Some(b));
+            let on = |f: &&String| f.starts_with(if s.os() == "linux" { "ubuntu" } else { s.os() }) && s.base.as_deref().and_then(ubuntu_named).map_or(f.as_str() != SLIM, |b| ubuntu_named(f) == Some(b));
             if self.folders.is_empty() { return Err(format!("no images made from a repository's folder (image={i})")) }
             if !self.folders.iter().any(|f| on(&f)) { return Err(format!("no images made on {}, only on {} (image={i})", s.base.as_deref().unwrap_or(os_name(s.os())), self.folders.join(", "))) }
         }

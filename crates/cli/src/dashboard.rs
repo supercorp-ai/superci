@@ -1267,8 +1267,10 @@ fn plain_reason(j: &serde_json::Value) -> String {
     let e = e.split("JsValue(").next().unwrap_or(e).trim_end_matches([':', ' ']);
     let e = e.strip_prefix("runner container: ").unwrap_or(e);
     let e = e.trim_start_matches(|c: char| c.is_ascii_digit()).trim_start();
-    let mut out: String = e.chars().take(110).collect();
-    if e.chars().count() > 110 { out.push('…') }
+    // (A job that waits says what each of a few computers is short of.)
+    let most = if state == "waiting" { 300 } else { 110 };
+    let mut out: String = e.chars().take(most).collect();
+    if e.chars().count() > most { out.push('…') }
     let mut c = out.chars();
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }

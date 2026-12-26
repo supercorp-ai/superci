@@ -13,6 +13,9 @@ const LINUX_IMAGES: &str = "supercorp-ai/superci-image";
 
 /// It in a registry, as Modal's sandboxes start from it.
 pub fn slim() -> String { format!("ghcr.io/{LINUX_IMAGES}:ubuntu-slim-{SLIM_BUILD}") }
+/// It for a computer of one's own, whose VMs start from it: of `arch` ("x64", "arm64"). GitHub has it for x64 alone; the
+/// other is built from the same files (see the workflow).
+pub fn slim_on(arch: &str) -> String { if arch == "arm64" { format!("{}-arm64", slim()) } else { slim() } }
 /// It as Cloudflare's containers read it, a piece at a time (see `docker`).
 pub fn slim_in_pieces() -> String { format!("https://ghcr.io/v2/{LINUX_IMAGES}/manifests/full-ubuntu-slim-{SLIM_BUILD}") }
 

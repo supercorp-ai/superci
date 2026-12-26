@@ -146,8 +146,9 @@ struct MainView: View {
                     Button(model.joined ? "Add a Workspace…" : "Pair this Mac…", action: act.join)
                     Divider()
                     Button("Quit SuperCI", action: act.quit)
-                } label: { Image(systemName: "ellipsis") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 30, height: 27)
+                } label: { Image(systemName: "ellipsis").frame(width: 30, height: 27).contentShape(Rectangle()) }
+                // (Not .borderlessButton: it keeps room for its arrow though hidden, and the dots sit to the left.)
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).frame(width: 30, height: 27)
                 .background(RoundedRectangle(cornerRadius: 7).fill(Color.selection))
                 .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Color.line))
             }.padding(.horizontal, 4).padding(.bottom, 12)
