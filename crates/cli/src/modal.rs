@@ -729,6 +729,12 @@ mod answers {
         // (The script on the sandbox's input, an empty file after it.)
         let said = with(&aws.url, || modal_run(&session(), "modal deploy app.py", "", &[("superci-plane", b"")])).unwrap_err();
         assert!(said.contains("still running") && said.contains("deploying"), "{said}");
+        // What goes beside the script comes after it.
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let _ = with(&aws.url, || modal_run(&session(), "modal deploy app.py", "app", &[("superci-plane", b"the control plane")]));
+        let asked = aws.asked.lock().unwrap().iter().rfind(|a| a["url"].as_str().unwrap().ends_with("SandboxStdinWrite")).unwrap()["asked"].as_str().unwrap().to_string();
+        let input = String::from_utf8_lossy(&STANDARD.decode(&asked).unwrap()).to_string();
+        assert!(input.contains(&format!("{}\n{}", STANDARD.encode("app"), STANDARD.encode("the control plane"))), "{input}");
     }
 }
 

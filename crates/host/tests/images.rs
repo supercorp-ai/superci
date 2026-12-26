@@ -607,6 +607,7 @@ fn a_job_has_its_image_made_on_its_computer_and_the_next_one_finds_it() {
     // A machine that went off before its job was done, and one whose worker never began: GitHub is told why.
     w.ends("");
     let (_, off) = said(w.job(&site, "three", "api", false));
+    assert!(!first.contains("said last") && !off.contains("said last"), "it said nothing: {off}");
     assert!(off.contains("The job's VM ended.") && site.told("completejob").contains("The job's machine went off before the job was done (ended)"), "{off} {}", site.told("completejob"));
     w.ends("why");
     let (_, why) = said(w.job(&site, "four", "api", false));

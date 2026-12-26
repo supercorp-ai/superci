@@ -124,6 +124,23 @@ jobs:
           if [ "$MUTANTS" = changed ]; then set -- "$@" --diff "$SINCE"; fi
           for f in $FILES; do set -- "$@" --file "$f"; done
           mkdir -p share
+          # (A mutant may write without end, and one that breaks a test leaves its files: on a full disk the runner
+          # itself goes, and what the share found with it. The tools GitHub has there that nothing here uses go first.)
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h / | tail -1
+          (
+            set +e
+            while sleep 20; do
+              sudo find /tmp -xdev -mindepth 1 -maxdepth 1 -name 'superci*' -mmin +30 -exec rm -rf {} + 2>/dev/null
+              if (( $(df --output=avail -BG / | tail -1 | tr -dc 0-9) < 6 )); then
+                echo "Little disk left: what is large in /tmp goes."
+                sudo du -xh --max-depth=2 /tmp 2>/dev/null | sort -h | tail -5
+                sudo find /tmp -xdev -type f -size +100M -exec truncate -s 0 {} + 2>/dev/null
+              fi
+            done
+          ) >&2 &
+          keeper=$!
+          trap 'kill "$keeper" 2>/dev/null || true' EXIT
           code=0
           npx -y supercov@latest runs "$RUN" mutants test "$@" -- cargo test --workspace --no-fail-fast > "share/summary-$SHARD.json" || code=$?
           # (What a share out of time reached, kept for a later pass.)
