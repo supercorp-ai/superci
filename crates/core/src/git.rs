@@ -616,6 +616,8 @@ pub(crate) mod tests {
         assert_eq!(ask(is(200, format!("{}0007\x02hi", line("packfile")))).to_string(), "git's pack is broken");
         assert_eq!(ask(is(200, "nonsense")).to_string(), "git's answer is not in its protocol");
         assert_eq!(ask(is(200, "00ffshort")).to_string(), "git's answer ends too soon");
+        // (A line with nothing in it is one; a mark between two parts is none.)
+        assert_eq!(lines(b"0004000100000005a").unwrap(), [Some(&b""[..]), None, None, Some(b"a")]);
         assert_eq!(ask(is(500, "")).to_string(), "its site answered 500");
         assert_eq!(ask(is(200, vec![b'0'; MOST_BYTES + 1])).to_string(), "it is larger than 1 GB");
         assert_eq!(ask(is(404, "")).to_string(), "it cannot be read with this job's sign-in (404)");

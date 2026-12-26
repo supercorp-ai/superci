@@ -236,6 +236,8 @@ mod tests {
         assert_eq!(here.making.as_ref().map(|m| (m.line, m.of)), Some((2, 3)));
         assert_eq!((named(&all, "api").len(), named(&all, "Acme/Other:api").len(), named(&all, "acme/images/ios@v2").len(), named(&all, "none").len()), (2, 1, 1, 0));
         assert!(named(&all, "x@acme/other:api").is_empty(), "a digest's or a version's colon parts no repository from a name");
+        let exact = [Image { name: "acme/images/ios@sha256:ab".into(), ..Default::default() }];
+        assert_eq!((named(&exact, "acme/images/ios@sha256:ab").len(), named(&exact, "ab").len()), (1, 0));
         assert_eq!((shown(&all)[0]["bytes"].as_u64(), shown(&all)[0]["used_ms"].as_u64(), shown(&all)[2]["at"][0].get("making")), (Some(1017), Some(NOW + 30), None));
 
         // Forgotten: that one alone, and the Mac is told which to delete, once.

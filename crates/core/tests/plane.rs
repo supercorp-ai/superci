@@ -980,6 +980,13 @@ fn of_many_jobs_github_holds_a_few_are_asked_after_at_a_time_and_the_one_it_let_
     let now = sweep(1_000);
     assert!(now.contains(&one) && now.len() == 21, "{one} {now:?}");
     assert_eq!((job(&store, one)["state"].as_str(), (1..=45).filter(|id| job(&store, *id)["state"] == "waiting").count()), (Some("launched"), 44));
+    // (Said again of one that waits for room, not for GitHub: nothing was let go.)
+    let two = if one == 1 { 2 } else { 1 };
+    let mut waits = job(&store, two);
+    waits["held_by_github"] = false.into();
+    store.0.borrow_mut().insert(format!("job:{two}"), waits.to_string());
+    block_on(plane.handle(job_event("queued", two, "acme/app", None)));
+    assert!(!store.0.borrow().contains_key(&format!("letgo:{two}")));
 }
 
 /// Job 7's kept record changed as `change` says, as another request would.
