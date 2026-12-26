@@ -7719,7 +7719,7 @@ fn a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends
 
 #[test]
 fn a_job_whose_runners_name_was_forgotten_as_it_ran_ends_when_github_says_so() {
-    // Job 1 runs, and the note of which record holds its runner's machine is gone (before 0.28.1 a sweep could take it
+    // Job 1 runs, and the note of which record holds its runner's machine is gone (before 0.29.0 a sweep could take it
     // with an ended job's). Its end told, its record ends with it, its machine too. The word of it lost, or told before
     // now and its record left running all the same: GitHub is asked five minutes on, and it ends then.
     for (world, told, before) in [("told", true, false), ("never told", false, false), ("told before", false, true)] {
