@@ -30,6 +30,7 @@ Images of your own, for jobs on Macs, Linux and Windows
 - A job whose start was stopped by a store that did not answer for a moment is started again in a second, not two minutes later.
 - What a line of an image's Dockerfile said last is shown whole on a busy machine: its last words, often why it failed, could be missing.
 - `superci jobs retrieve --run=ID` of a run that was run again gives its job's last run. It asked which of two jobs of the same name was meant, which nothing could answer.
+- The small runner that fails a job nothing can run is taken back from GitHub once nobody waits for it, also where GitHub gave it another job with the same label. One left over failed the next job with that label for up to ten minutes, also once a place that can run it was added.
 - A Mac that takes two macOS jobs at once takes one while it makes a newer macOS ready for them, whose own VM is the other of the two Apple allows. A job was given to it then all the same, and its VM did not start. A VM refused because two run already, whoever runs them, is started once one has ended.
 - An image being made when `superci-host` was killed is no longer made twice at once in one folder: the second waits for the first.
 - A computer moved to a version whose program says it is another asks for it again in an hour, not every few seconds.

@@ -492,6 +492,8 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub failed_fast: bool,
     /// The runner that fails it, as GitHub knows it: taken back when its job is cancelled first (see `fail_taken_back`).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub failing: Option<u64>,
+    /// That runner's name, where it was started for another job, whose own took this one (see `failed_by_runner`).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub failing_name: Option<String>,
     /// Its job ended on another job's runner while its own machine had not begun anything: the machine is kept a
     /// while for that other job (still queued, its runner taken), and no new one is started for this one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub over: bool,
@@ -6765,8 +6767,14 @@ impl<'a> ControlPlane<'a> {
     /// A job cancelled before the runner that fails it took it: that runner is taken back from GitHub, which gives it
     /// any job waiting for its label, so the job of the push that replaced this one. (GitHub refuses while it runs one.)
     async fn fail_taken_back(&self, j: &mut Job) {
-        let Some(id) = j.failing.take() else { return };
-        self.withdraw_runner(&Job { runner_id: Some(id), runner: Some(format!("{}-{}{FAILING}", runner_prefix(self.config.name(), &self.config.plane_id), j.job_id)), ..j.clone() }).await;
+        let Some((id, name)) = self.failing_of(j) else { return };
+        self.withdraw_runner(&Job { runner_id: Some(id), runner: Some(name), ..j.clone() }).await;
+    }
+
+    /// The runner that fails a job, taken off its record: its id at GitHub and its name.
+    fn failing_of(&self, j: &mut Job) -> Option<(u64, String)> {
+        let name = j.failing_name.take().unwrap_or_else(|| format!("{}-{}{FAILING}", runner_prefix(self.config.name(), &self.config.plane_id), j.job_id));
+        j.failing.take().map(|id| (id, name))
     }
 
     /// A failing runner that could not be started now: the sweep tries again, each minute for half an hour, while
@@ -6785,7 +6793,18 @@ impl<'a> ControlPlane<'a> {
         self.store.delete(&format!("runner:{runner}")).await?;
         let Some(mut first) = first.filter(|f| f.job_id != job_id) else { return Ok(()) };
         let Some(mut taken) = get_json::<Job>(self.store, &format!("job:{job_id}")).await? else { return Ok(()) };
-        // One that was failing here too (its own failing runner takes the first), or one whose machine is busy with
+        // One that was failing here too: its own failing runner is the first's from now, by its name. The first over
+        // already, or running after all: that runner is for nobody, and is taken back, or it would fail the next job with
+        // the label, whatever was changed so that it can run.
+        if let Some((id, name)) = self.failing_of(&mut taken) {
+            self.keep(&format!("job:{job_id}"), &taken).await?;
+            let waits = first.failed_fast && first.conclusion.is_none() && !first.began;
+            (first.failing, first.failing_name) = (Some(id), Some(name.clone()));
+            if !waits { self.fail_taken_back(&mut first).await; return Ok(()) }
+            self.store.put_until(&format!("runner:{name}"), first.job_id.to_string(), self.clock.now_ms() + RUNNER_KEPT_MS).await?;
+            return self.keep(&job_key(&first), &first).await.map(|_| ())
+        }
+        // One whose own failing runner is still to come (it takes the first), or one whose machine is busy with
         // another job (its record is that machine's).
         if !(active(&taken) || taken.state == "waiting") || taken.seen_in_progress { return Ok(()) }
         let why = first.error.clone().unwrap_or_default();

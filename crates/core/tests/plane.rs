@@ -6352,6 +6352,55 @@ fn a_cancelled_job_leaves_no_runner_at_github_that_fails_another_with_its_label(
     assert_eq!((j["state"].as_str(), failing(8), j["error"].is_null()), (Some("cancelled"), 0, true), "{j}");
 }
 
+/// GitHub gives a failing runner any job with its label: the job it was for is left with the other's, which is taken back
+/// once that job is over. (Left there, it failed the next job with the label for ten minutes, also once a place that
+/// can run it was added.)
+#[test]
+fn failing_runners_that_took_each_others_jobs_are_taken_back_once_nobody_waits_for_them() {
+    // The ids of those taken back, in turn. (Each runner made gets the next id from 101.)
+    let (made, gone) = (std::cell::RefCell::new(vec![]), std::cell::RefCell::new(vec![]));
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+        if r.url.ends_with("/generate-jitconfig") {
+            made.borrow_mut().push(body.to_string());
+            return Some(Response::new(201, "application/json", serde_json::json!({ "runner": { "id": 100 + made.borrow().len() }, "encoded_jit_config": "aml0" }).to_string()))
+        }
+        let id = r.url.rsplit_once("/actions/runners/").filter(|_| r.method == "DELETE")?.1.parse::<u64>().unwrap();
+        gone.borrow_mut().push(id);
+        Some(Response::new(204, "application/json", String::new()))
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let run = |r: Request| block_on(plane.handle(r));
+    let name = |id: u64| format!("superci-{PLANE_ID}-{id}-x");
+    let known = |id: u64| store.0.borrow().get(&format!("runner:{}", name(id))).cloned();
+    // A macOS job where no Mac is: a runner fails it, one of its own.
+    let queued = |id: u64| {
+        run(labelled("queued", id, "acme/app", None, "superci/os=macos"));
+        let j = job(&store, id);
+        assert_eq!((j["state"].as_str(), j["failed_fast"].as_bool(), j["failing"].as_u64()), (Some("failed"), Some(true), Some(100 + made.borrow().len() as u64)), "{j}");
+        j["failing"].as_u64().unwrap()
+    };
+    let ids = [1, 2, 3, 4, 5].map(queued);
+    assert_eq!(ids, [101, 102, 103, 104, 105]);
+    // Job 1's took job 2, and job 2's (job 1's now) took job 3: job 1 is left with job 3's.
+    run(concluded(2, &name(1), "failure"));
+    assert_eq!((job(&store, 1)["failing"].as_u64(), job(&store, 1)["failing_name"].as_str(), job(&store, 2)["failing"].is_null(), known(2).as_deref()), (Some(102), Some(name(2).as_str()), true, Some("1")));
+    run(concluded(3, &name(2), "failure"));
+    assert_eq!((job(&store, 1)["failing"].as_u64(), known(2), known(3).as_deref(), gone.borrow().len()), (Some(103), None, Some("1"), 0));
+    // Cancelled before that took it: taken back.
+    run(concluded(1, "", "cancelled"));
+    assert_eq!((gone.borrow().clone(), job(&store, 1)["failing"].is_null(), job(&store, 1)["failing_name"].is_null(), known(3)), (vec![103], true, true, None));
+    // Told the other way round, the job over before what its runner took is known: the runner left is taken back then.
+    run(concluded(4, "", "cancelled"));
+    assert_eq!(*gone.borrow(), [103, 104]);
+    store.0.borrow_mut().insert(format!("runner:{}", name(4)), "4".into());
+    run(concluded(5, &name(4), "failure"));
+    assert_eq!((gone.borrow().clone(), job(&store, 5)["failing"].is_null(), known(5)), (vec![103, 104, 105], true, None));
+}
+
 #[test]
 fn a_jobs_start_is_kept_what_aws_was_asked_and_what_its_machine_said_of_itself() {
     // AWS has no spot machine of the first type in any zone; the second type starts.
@@ -14896,6 +14945,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_that_passed_as_the_notice_came_is_not_run_again_and_a_notice_follows_the_machine_to_the_job_it_took,
         several_jobs_of_one_run_taken_back_are_run_again_with_one_request,
         a_failing_runner_that_takes_another_job_is_said_on_it_and_that_jobs_machine_takes_the_first,
+        failing_runners_that_took_each_others_jobs_are_taken_back_once_nobody_waits_for_them,
         a_gitlab_job_whose_spot_machine_is_taken_back_is_run_again_on_demand,
         a_network_of_the_accounts_own_takes_the_machines_and_nothing_else_does_when_it_is_wrong,
         the_sweep_counts_a_machines_age_from_its_start_and_starts_none_again_for_a_job_github_no_longer_has_queued,
