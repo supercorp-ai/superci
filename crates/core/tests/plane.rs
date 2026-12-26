@@ -4795,6 +4795,21 @@ fn a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run() {
     for bad in ["run=3", "repo=acme&run=3", "repo=acme/app/x&run=3", "repo=acme/a%20b&run=3"] { assert_eq!(ask(&token, bad).1, "its runner did not say the job's repository", "{bad}") }
     assert_eq!(ask(&token, "repo=acme/app").1, "its runner did not say the job's run");
     assert!(ask(&token, "repo=acme/app&run=6").1.starts_with("could not read its run from GitHub"));
+    // GitHub gave another's runner a job that waits with no machine: the machine is that job's now, and what it asks
+    // with goes with it. Its own job gets another, which asks with a word of its own.
+    for id in [21, 22] { run(labelled("queued", id, "acme/app", None, "superci/queue=release")); }
+    let (word, taker) = (job(&store, 21)["check"].as_str().unwrap().to_string(), format!("superci-{PLANE_ID}-21"));
+    let mut waits = job(&store, 22);
+    for of_a_machine in ["check", "runner", "runner_id", "machine_id", "machine_type", "launched_ms"] { waits.as_object_mut().unwrap().remove(of_a_machine); }
+    waits["state"] = "waiting".into();
+    store.0.borrow_mut().insert("job:22".into(), waits.to_string());
+    run(labelled("in_progress", 22, "acme/app", Some(&taker), "superci/queue=release"));
+    let (own, took) = (job(&store, 21), job(&store, 22));
+    assert_eq!((took["runner"].as_str(), took["state"].as_str(), own["state"].as_str()), (Some(taker.as_str()), Some("running"), Some("launched")), "{own} {took}");
+    let asks = |runner: &str, t: &str| { let r = run(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner={runner}&t={t}")).with_body("repo=acme/app&run=3&ref_type=branch".to_string())); (r.status, String::from_utf8(r.body).unwrap()) };
+    assert_eq!(asks(&taker, &word), (200, "ok".into()), "{took}");
+    let anew = own["check"].as_str().unwrap();
+    assert!(anew != word && asks(own["runner"].as_str().unwrap(), anew) == (200, "ok".into()) && asks(own["runner"].as_str().unwrap(), &word).0 == 404, "{own}");
     // Asked after its queue was deleted, or with GitHub no longer connected: not taken, saying why.
     let mut gone = config.clone();
     gone.records.queues.retain(|q| q.name != "release");
@@ -4820,7 +4835,7 @@ fn a_runner_of_a_queue_with_rules_asks_whether_the_job_it_was_given_may_run() {
     assert_eq!(run(Request::new("POST", &format!("{PLANE_URL}/runner-check?runner=nobody&t={token}"))).status, 404);
     // A queue that takes every run: no hook, no token.
     run(labelled("queued", 2, "acme/app", None, "superci"));
-    assert!(job(&store, 2).get("check").is_none() && !user_data_of(&launches(&clouds.0)[1]).contains("superci-check.sh"));
+    assert!(job(&store, 2).get("check").is_none() && !user_data_of(launches(&clouds.0).last().unwrap()).contains("superci-check.sh"));
     // A Windows job: its runner's hook is PowerShell, with a link of its own.
     run(labelled("queued", 7, "acme/app", None, "superci/queue=release/os=windows"));
     let (j, launch) = (job(&store, 7), launches(&clouds.0).last().cloned().unwrap());

@@ -6895,6 +6895,9 @@ impl<'a> ControlPlane<'a> {
                         other.spot_refused = j.spot_refused.take();
                         // (Its machine's own link goes with it: what it sends of its log as it goes is this job's now.)
                         other.hello = j.hello.take();
+                        // (And what its runner asks with whether the job may use its queue: without it here, a job GitHub
+                        // gave this runner was refused before its first step.)
+                        other.check = j.check.take();
                         (other.cost_usd, other.cost_from, other.sent_gb, other.sent_own_gb, other.fail_pending, other.failed_fast) = (None, None, None, None, None, false);
                         other.state = "running".into();
                         (other.seen_in_progress, other.began) = (true, true);
