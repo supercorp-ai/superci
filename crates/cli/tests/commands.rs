@@ -1869,7 +1869,7 @@ fn workspaces_kept_signed_out_or_in_another_account_only_are_listed_as_they_stan
     // Sign-ins kept where a folder is: not removed, said.
     std::fs::create_dir_all(empty.join("workspaces/odd/sign-ins.json")).unwrap();
     let o = common::command(&empty).args(["logout", "--workspace=odd"]).output().unwrap();
-    assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains("workspaces/odd/sign-ins.json: Is a directory"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.code() == Some(1) && String::from_utf8_lossy(&o.stderr).contains(if cfg!(target_os = "macos") { "workspaces/odd/sign-ins.json: Operation not permitted" } else { "workspaces/odd/sign-ins.json: Is a directory" }), "{}", String::from_utf8_lossy(&o.stderr));
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&empty);
 }
@@ -2008,13 +2008,22 @@ fn the_runner_service_here_leaves_what_is_no_request_alone_and_serves_the_job() 
 fn a_secret_typed_at_a_terminal_is_kept_and_one_a_run_key_used_is_listed_as_used_by_that_key() {
     let served = serve(|_| {});
     let home = common::signed_in(&served);
-    // (A terminal of its own: `script` gives the command one, and types what is written to it.)
-    let mut typed = std::process::Command::new("script").args(["-qec", &format!("{} secrets create TYPED", env!("CARGO_BIN_EXE_superci")), "/dev/null"])
+    // (A terminal of its own: `script` gives the command one, and types what is written to it. A Mac's has other options.)
+    let line = format!("{} secrets create TYPED", env!("CARGO_BIN_EXE_superci"));
+    let options = if cfg!(target_os = "macos") { ["-q", "/dev/null", "sh", "-c", &line] } else { ["-q", "-e", "-c", &line, "/dev/null"] };
+    let mut typed = std::process::Command::new("script").args(options)
         .env("SUPERCI_HOME", &home).env("SUPERCI_STAND_IN", &served.aws.url).env_remove("SUPERCI_PLANE").env_remove("SUPERCI_KEY")
         .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
-    std::io::Write::write_all(typed.stdin.as_mut().unwrap(), b"s3cret-typed\n").unwrap();
+    // (Typed once it asks, as a person does, and the keyboard is there until it ends.)
+    let (mut said, mut stdout) = (vec![], typed.stdout.take().unwrap());
+    let mut one = [0];
+    while !said.ends_with(b"when done): ") && std::io::Read::read(&mut stdout, &mut one).unwrap() == 1 { said.push(one[0]) }
+    let mut keyboard = typed.stdin.take().unwrap();
+    std::io::Write::write_all(&mut keyboard, b"s3cret-typed\n").unwrap();
+    std::io::Read::read_to_end(&mut stdout, &mut said).unwrap();
     let out = typed.wait_with_output().unwrap();
-    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    drop(keyboard);
+    let said = String::from_utf8_lossy(&said).into_owned();
     assert!(out.status.success() && said.contains("TYPED's value (typed hidden; Enter when done): ") && said.contains("TYPED is kept for every run"), "{said}{}", String::from_utf8_lossy(&out.stderr));
     let o = common::command(&home).args(["secrets", "create", "TOKEN", "--value-env=THE_TOKEN"]).env("THE_TOKEN", "s3cret").output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
