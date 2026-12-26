@@ -828,6 +828,13 @@ mod tests {
         fixture(include_str!("../fixtures/modal/left-after.py"), "ok left after");
     }
 
+    /// What a Modal control plane does side by side it asks side by side: a slow answer, or one that fails, holds no other
+    /// up (see fixtures/modal/side-by-side.py).
+    #[test]
+    fn a_modal_control_plane_is_answered_each_question_as_soon_as_it_can_be() {
+        fixture(include_str!("../fixtures/modal/side-by-side.py"), "ok side by side");
+    }
+
     /// The sweep a Modal control plane asks for within the minute (a job waits for room) runs when asked for, not at the
     /// schedule's next minute, and never beside another (see fixtures/modal/plane-wake.py).
     #[test]

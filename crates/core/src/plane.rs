@@ -10,6 +10,8 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
+use futures::channel::oneshot;
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
 use crate::aws::{self, Credentials, Launch};
@@ -295,8 +297,10 @@ impl Config {
 
 /// What a sweep read once (see `Cache::sweeping`).
 /// `refused`: what AWS said when it had no machine for a job that waits, by what was asked for (see `asked_alike`), and
-/// where that was: the others that wait for the same are not asked for again in the same sweep.
-struct Sweeping { jobs: Vec<(String, Job)>, spend: Option<Spent>, refused: HashMap<String, (String, String, bool)> }
+/// where that was: the others that wait for the same are not asked for again in the same sweep. `asked`: what is being
+/// asked for such a job (see `Line::puts_off`).
+#[derive(Default)]
+struct Sweeping { jobs: Vec<(String, Job)>, spend: Option<Spent>, refused: HashMap<String, (String, String, bool)>, asked: std::collections::HashSet<String> }
 
 /// What machines cost this month and today, by place (see `place_of`), and by queue.
 #[derive(Clone, Default)]
@@ -1061,6 +1065,27 @@ const HELD_ASKED: usize = 20;
 
 /// Noted when GitHub queues a job it held.
 fn let_go_key(job_id: u64) -> String { format!("letgo:{job_id}") }
+
+/// How many waiting jobs a sweep starts side by side (see `start_waiting`): a start is seconds of asking GitHub and a
+/// cloud, and one after another, with many waiting, most of the machines allowed stood empty meanwhile. (A Cloudflare
+/// Worker has six connections open at once.)
+const STARTS_AT_ONCE: usize = 6;
+
+/// A waiting job's place in the line of those a sweep starts side by side.
+#[derive(Default)]
+struct Line {
+    /// Let go once it is placed (or its try has ended), which the next one waits for: they are placed in turn, the
+    /// oldest first, each knowing where those before it went.
+    placed: Option<oneshot::Sender<()>>,
+    /// What AWS refused it for before, it asks for again only once another that asks for just the same was answered:
+    /// it is then put off, until all are done.
+    puts_off: bool,
+    put_off: bool,
+}
+
+/// What came of a waiting job's look: it waits on; a machine is to come for it, or something else will tell; there is
+/// nothing more to do; or it is put off (see `Line`).
+enum Looked { Waits, Cared, Over, PutOff }
 
 /// A job claimed, and nothing asked for it yet: neither a runner nor a machine.
 fn as_claimed(j: &Job) -> bool { j.state == "launching" && j.machine_id.is_none() && j.runner.is_none() }
@@ -5836,7 +5861,10 @@ impl<'a> ControlPlane<'a> {
     /// One machine for a job, of the size the label asks for, in the first place in the order that can run it now, with
     /// its work: a just-in-time GitHub runner registration (under the job's own label), or a GitLab project runner for
     /// the job's tags.
-    async fn start(&self, plane_url: &str, job: &mut Job) -> Result<()> {
+    async fn start(&self, plane_url: &str, job: &mut Job) -> Result<()> { self.start_in(plane_url, job, &mut Line::default()).await }
+
+    /// The same, of one in a sweep's line.
+    async fn start_in(&self, plane_url: &str, job: &mut Job, line: &mut Line) -> Result<()> {
         let key = job_key(job);
         let gitlab = job.on_gitlab();
         let label = if job.label.is_empty() { self.config.label.clone() } else { job.label.clone() };
@@ -5976,6 +6004,10 @@ impl<'a> ControlPlane<'a> {
                 (job.cloud, job.on_demand) = (cloud, on_demand);
                 return Err(why)
             }
+            if waited && line.puts_off && self.cache.sweeping.borrow_mut().as_mut().is_some_and(|s| !s.asked.insert(alike.clone())) {
+                line.put_off = true;
+                return Ok(())
+            }
             asks = Some(alike);
             job.state = "launching".into();
             job.error = None;
@@ -5986,6 +6018,9 @@ impl<'a> ControlPlane<'a> {
                 self.turn_over().await;
                 turn = false;
             }
+            // (Placed: the next in line may be. On your own computers it is once one of them has it: the next would find
+            // the same room, and register a runner for a machine that is not to come.)
+            if !matches!(places[0].1, Runner::Hosts(_)) { line.placed = None }
             let mut name = format!("{}-{}{}{}", runner_prefix(self.config.name(), &self.config.plane_id), if gitlab { "gl" } else { "" }, if gitlab { gitlab::local(&job.gitlab, job.job_id) } else { job.job_id.to_string() }, job.runner_suffix);
             let work = if job.provider == "local" {
                 // A run from a computer: its runner takes the job from this control plane, at its own address.
@@ -6092,6 +6127,7 @@ impl<'a> ControlPlane<'a> {
                     self.turn_over().await;
                     turn = false;
                 }
+                if !matches!(runner, Runner::Hosts(_)) { line.placed = None }
                 // What only the place before had (a spot machine's notice, Cloudflare's price while waiting).
                 job.notice = None;
                 job.waiting_usd_per_hour = None;
@@ -8263,7 +8299,7 @@ impl<'a> ControlPlane<'a> {
         // The labels' map, as the order and vendors' room now say (after the jobs are read: a store that cannot list
         // fails the upkeep there, said, not in this best-effort part).
         let _ = self.refresh_label_rows().await;
-        *self.cache.sweeping.borrow_mut() = Some(Sweeping { jobs: kept.clone(), spend: None, refused: HashMap::new() });
+        *self.cache.sweeping.borrow_mut() = Some(Sweeping { jobs: kept.clone(), ..Default::default() });
         // GitHub's jobs that still wait as far as it has said (with the runners that can take them), and the jobs
         // that machines still coming are for.
         let (mut queued, mut aimed): (Vec<(String, u64, String)>, Vec<u64>) = (vec![], vec![]);
@@ -8272,59 +8308,21 @@ impl<'a> ControlPlane<'a> {
             if ["launching", "launched"].contains(&j.state.as_str()) && !j.seen_in_progress { aimed.push(j.for_job.unwrap_or(j.job_id)) }
             if queued_still(j, now) && ["launching", "launched", "running", "done"].contains(&j.state.as_str()) { queued.push((self.runners_of(j), j.job_id, j.repo.clone())) }
         }
-        let mut unsure: Vec<Job> = vec![];
+        let (mut unsure, mut waits): (Vec<Job>, Vec<(String, bool)>) = (vec![], vec![]);
         // Jobs GitHub holds are asked after a few at a time, in turn (see `HELD_ASKED`).
         let (held, mut nth) = (kept.iter().filter(|(_, j)| j.state == "waiting" && j.held_by_github).count(), 0);
         let first = (now / 60_000) as usize * HELD_ASKED % held.max(1);
+        // (One that cannot be looked at ends the look at the rest, but not the starts of the jobs that wait.)
+        let looked: Result<()> = async {
         for (key, mut j) in kept {
             // Nothing more to do for it (time has passed since it was written): no longer among the live ones.
             if self.indexed().await && !needs_care(&j, now) { self.store.delete(&format!("live:{}", key.trim_start_matches("job:"))).await?; continue }
-            // Waiting for room: try again (GitHub keeps a job queued for up to a day). As it stands now, not as it
-            // was listed a moment ago: it may have been cancelled, or started by another request, since.
+            // Waiting for room: tried again once the others were looked at (what ended made room), see `start_waiting`.
             if j.state == "waiting" {
-                match get_json::<Job>(self.store, &key).await? { Some(fresh) if fresh.state == "waiting" => j = fresh, _ => continue }
-                if now.saturating_sub(j.at_ms) > 24 * 3_600_000 {
-                    j.state = "failed".into();
-                    j.error = Some(if j.held_by_github { "waited a day for GitHub to queue it" } else if j.runner_group.is_some() { "waited a day for the runner group to include its repository" } else { "waited a day for room" }.into());
-                    self.keep(&key, &j).await?;
-                    continue
-                }
-                // Held while GitHub holds the job itself (see `held_by_github`): a machine only once GitHub queues it.
-                // Begun on another job's runner or ended meanwhile, the events that said so lost: over here too.
-                if j.held_by_github {
-                    let turn = held <= HELD_ASKED || (nth + held - first) % held < HELD_ASKED;
-                    nth += 1;
-                    if !turn && self.store.get(&let_go_key(j.job_id)).await?.is_none() { active += 1; continue }
-                    let status = match self.github_for(&j).await {
-                        Some((app, t)) => github::job_status(self.http, &app.api(), &t, &j.repo, j.job_id).await.ok(),
-                        None => None,
-                    };
-                    match status.as_deref() {
-                        // (Its hold cleared only over the record as read before GitHub was asked: a runner event that
-                        // began the job meanwhile wrote what stands, and no machine is started over it.)
-                        Some("queued") => {
-                            j.held_by_github = false;
-                            if !self.keep_unchanged(&key, &j).await? { active += 1; continue }
-                        }
-                        Some(s) if github::held(s) => { active += 1; continue }
-                        Some(s) => {
-                            j.state = if s == "in_progress" { "done" } else { "cancelled" }.into();
-                            (j.began, j.held_by_github) = (true, false);
-                            j.ended_ms.get_or_insert(now);
-                            // (Only over the record as read before GitHub was asked: a runner event that began the job
-                            // meanwhile wrote what stands, and its machine with it.)
-                            self.keep_unchanged(&key, &j).await?;
-                            continue
-                        }
-                        None => { active += 1; continue }
-                    }
-                }
-                // Held after GitHub kept it from a runner that waited for it: no machine yet (see `HELD_MS`).
-                if j.held_until_ms.is_some_and(|t| before(now, t)) { active += 1; continue }
-                j.held_until_ms = None;
-                self.start(&plane_url, &mut j).await?;
-                if j.state == "waiting" { waiting += 1 }
-                continue;
+                let asks = held <= HELD_ASKED || (nth + held - first) % held.max(1) < HELD_ASKED;
+                nth += usize::from(j.held_by_github);
+                waits.push((key, asks));
+                continue
             }
             // A machine still coming, or up with nothing begun: as its record stands now, not as it was listed. (The jobs
             // before it were each asked about: a job may have begun on this machine meanwhile, whose record holds it
@@ -8664,6 +8662,12 @@ impl<'a> ControlPlane<'a> {
             self.settle(&plane_url, &mut j).await;
             self.keep(&key, &j).await?;
         }
+        Ok(())
+        }.await;
+        let started = self.start_waiting(&plane_url, now, waits).await;
+        looked?;
+        let (still_waiting, cared) = started?;
+        (waiting, active) = (waiting + still_waiting, active + cared);
         let (left_waiting, left_active) = self.left_without(&plane_url, now).await?;
         (waiting, active) = (waiting + left_waiting, active + left_active);
         self.sweep_gitlab_runners(now).await?;
@@ -8747,6 +8751,83 @@ impl<'a> ControlPlane<'a> {
         // every five otherwise (redeliveries, jobs not told of).
         self.timer.wake_in(if waiting > 0 { 20_000 } else if active > 0 || moved_lately { 60_000 } else { 300_000 }).await?;
         Ok(())
+    }
+
+    /// Has the jobs that wait tried again, some side by side (`STARTS_AT_ONCE`), the oldest placed first. How many wait
+    /// on, and for how many something is to come. (`waits`: each job's record, and whether GitHub is asked after it this
+    /// time, should it hold it.)
+    async fn start_waiting(&self, plane_url: &str, now: u64, waits: Vec<(String, bool)>) -> Result<(usize, usize)> {
+        let (mut waiting, mut cared, mut failed) = (0, 0, Ok(()));
+        // (Those put off come after all others: what AWS says to one is known then.)
+        let mut line = waits;
+        for puts_off in [true, false] {
+            let mut before = None;
+            let tries: Vec<_> = std::mem::take(&mut line).into_iter().map(|(key, asks)| {
+                let (placed, next) = oneshot::channel();
+                (key, asks, before.replace(next), Line { placed: Some(placed), puts_off, put_off: false })
+            }).collect();
+            let mut done = futures::stream::iter(tries).map(async |(key, asks, before, at)| {
+                if let Some(before) = before { let _ = before.await; }
+                let looked = self.try_waiting(plane_url, now, &key, asks, at).await;
+                (key, asks, looked)
+            }).buffer_unordered(STARTS_AT_ONCE);
+            while let Some((key, asks, looked)) = done.next().await {
+                match looked {
+                    Ok(Looked::Waits) => waiting += 1,
+                    Ok(Looked::Cared) => cared += 1,
+                    Ok(Looked::Over) => {}
+                    Ok(Looked::PutOff) => line.push((key, asks)),
+                    // (The others are tried all the same.)
+                    Err(e) => failed = failed.and(Err(e)),
+                }
+            }
+        }
+        failed.map(|()| (waiting, cared))
+    }
+
+    /// A waiting job tried again (GitHub keeps a job queued for up to a day). As it stands now, not as it was listed a
+    /// moment ago: it may have been cancelled, or started by another request, since.
+    async fn try_waiting(&self, plane_url: &str, now: u64, key: &str, asks: bool, mut line: Line) -> Result<Looked> {
+        let Some(mut j) = get_json::<Job>(self.store, key).await?.filter(|j| j.state == "waiting") else { return Ok(Looked::Over) };
+        if now.saturating_sub(j.at_ms) > 24 * 3_600_000 {
+            j.state = "failed".into();
+            j.error = Some(if j.held_by_github { "waited a day for GitHub to queue it" } else if j.runner_group.is_some() { "waited a day for the runner group to include its repository" } else { "waited a day for room" }.into());
+            self.keep(key, &j).await?;
+            return Ok(Looked::Over)
+        }
+        // Held while GitHub holds the job itself (see `held_by_github`): a machine only once GitHub queues it.
+        // Begun on another job's runner or ended meanwhile, the events that said so lost: over here too.
+        if j.held_by_github {
+            if !asks && self.store.get(&let_go_key(j.job_id)).await?.is_none() { return Ok(Looked::Cared) }
+            let status = match self.github_for(&j).await {
+                Some((app, t)) => github::job_status(self.http, &app.api(), &t, &j.repo, j.job_id).await.ok(),
+                None => None,
+            };
+            match status.as_deref() {
+                // (Its hold cleared only over the record as read before GitHub was asked: a runner event that
+                // began the job meanwhile wrote what stands, and no machine is started over it.)
+                Some("queued") => {
+                    j.held_by_github = false;
+                    if !self.keep_unchanged(key, &j).await? { return Ok(Looked::Cared) }
+                }
+                Some(s) if github::held(s) => { return Ok(Looked::Cared) }
+                Some(s) => {
+                    j.state = if s == "in_progress" { "done" } else { "cancelled" }.into();
+                    (j.began, j.held_by_github) = (true, false);
+                    j.ended_ms.get_or_insert(now);
+                    // (Only over the record as read before GitHub was asked: a runner event that began the job
+                    // meanwhile wrote what stands, and its machine with it.)
+                    self.keep_unchanged(key, &j).await?;
+                    return Ok(Looked::Over)
+                }
+                None => { return Ok(Looked::Cared) }
+            }
+        }
+        // Held after GitHub kept it from a runner that waited for it: no machine yet (see `HELD_MS`).
+        if j.held_until_ms.is_some_and(|t| before(now, t)) { return Ok(Looked::Cared) }
+        j.held_until_ms = None;
+        self.start_in(plane_url, &mut j, &mut line).await?;
+        Ok(if line.put_off { Looked::PutOff } else if j.state == "waiting" { Looked::Waits } else { Looked::Over })
     }
 
     /// GitHub's jobs left with no machine: each one's own ran another job and is over, and none is coming for it. GitHub
