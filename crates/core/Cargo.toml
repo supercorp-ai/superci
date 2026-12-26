@@ -16,7 +16,7 @@ logos = []
 
 [dependencies]
 futures = { version = "0.3", default-features = false, features = ["alloc"] }
-superci-providers = { path = "../providers", version = "=0.28.0" }
+superci-providers = { path = "../providers", version = "=0.29.0" }
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
@@ -33,7 +33,7 @@ sha1 = "0.10"
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 
 [build-dependencies]
-superci-providers = { path = "../providers", version = "=0.28.0" }
+superci-providers = { path = "../providers", version = "=0.29.0" }
 serde.workspace = true
 serde_json.workspace = true
 

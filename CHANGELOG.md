@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.29.0
+## 0.29.0 — 2026-12-26
 
 Images of your own, for jobs on Macs, Linux and Windows
 
