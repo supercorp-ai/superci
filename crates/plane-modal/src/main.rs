@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use futures::channel::oneshot;
 use futures::executor::block_on;
 use serde_json::{json, Value};
 
@@ -20,12 +21,32 @@ use superci_core::spec::Size;
 
 fn now_ms() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 
-/// The line protocol with plane.py: a question out, its answer in; and what was left for after an answer (see
-/// `Timer::later`), given to plane.py with the answer.
-struct Bridge { input: RefCell<std::io::StdinLock<'static>>, output: RefCell<std::io::Stdout>, later: RefCell<Vec<String>> }
+/// The questions plane.py has not answered yet, by their numbers. None: it went away.
+type Asked = std::sync::Arc<std::sync::Mutex<Option<std::collections::HashMap<u64, oneshot::Sender<Value>>>>>;
+
+/// The line protocol with plane.py: a question out, its answer in, by the question's number (`n`), so that what is done
+/// side by side asks side by side; and what was left for after an answer (see `Timer::later`), given to plane.py with
+/// the answer.
+struct Bridge { messages: std::sync::mpsc::Receiver<Value>, asked: Asked, count: std::cell::Cell<u64>, output: RefCell<std::io::Stdout>, later: RefCell<Vec<String>> }
 
 impl Bridge {
-    fn new() -> Bridge { Bridge { input: RefCell::new(std::io::stdin().lock()), output: RefCell::new(std::io::stdout()), later: RefCell::new(vec![]) } }
+    fn new() -> Bridge {
+        let (message, messages) = std::sync::mpsc::channel();
+        let asked = Asked::new(std::sync::Mutex::new(Some(Default::default())));
+        let waiting = asked.clone();
+        // Reads what plane.py says: an answer to who asked, a message to `main`.
+        std::thread::spawn(move || {
+            for v in std::io::stdin().lock().lines().map_while(|l| serde_json::from_str::<Value>(&l.ok()?).ok()) {
+                // (An answer nobody waits for any more is no message.)
+                match v["n"].as_u64() {
+                    Some(n) => { let _ = waiting.lock().expect("the questions").as_mut().and_then(|w| w.remove(&n)).map(|who| who.send(v)); }
+                    None => { let _ = message.send(v); }
+                }
+            }
+            waiting.lock().expect("the questions").take();
+        });
+        Bridge { messages, asked, count: Default::default(), output: RefCell::new(std::io::stdout()), later: RefCell::new(vec![]) }
+    }
     /// What was left for after the answer, taken.
     fn left(&self) -> Vec<String> { std::mem::take(&mut *self.later.borrow_mut()) }
     fn send(&self, v: &Value) {
@@ -33,54 +54,52 @@ impl Bridge {
         let _ = writeln!(out, "{v}");
         let _ = out.flush();
     }
-    fn read(&self) -> Option<Value> {
-        let mut line = String::new();
-        if self.input.borrow_mut().read_line(&mut line).ok()? == 0 { return None }
-        serde_json::from_str(&line).ok()
-    }
     /// Asks plane.py for something only Modal's client can do.
-    fn ask(&self, mut q: Value) -> io::Result<Value> {
-        q["type"] = "ask".into();
+    async fn ask(&self, mut q: Value) -> io::Result<Value> {
+        let n = self.count.replace(self.count.get() + 1);
+        (q["type"], q["n"]) = ("ask".into(), n.into());
+        let (answer, answered) = oneshot::channel();
+        let _ = self.asked.lock().expect("the questions").as_mut().map(|asked| asked.insert(n, answer));
         self.send(&q);
-        let a = self.read().ok_or("plane.py went away")?;
+        let a = answered.await.map_err(|_| "plane.py went away")?;
         match a["error"].as_str() { Some(e) => Err(e.to_string()), None => Ok(a) }
     }
 }
 
 #[async_trait(?Send)]
 impl Store for Bridge {
-    async fn get(&self, key: &str) -> io::Result<Option<String>> { Ok(self.ask(json!({ "op": "get", "key": key }))?["value"].as_str().map(str::to_string)) }
+    async fn get(&self, key: &str) -> io::Result<Option<String>> { Ok(self.ask(json!({ "op": "get", "key": key })).await?["value"].as_str().map(str::to_string)) }
     // Ends kept by plane.py beside each record, as `io::Ending` keeps them (the same records), each write with its end
     // one question: plane.py makes the Dict's calls side by side, where `Ending` asked for each in turn.
-    async fn put(&self, key: &str, value: String) -> io::Result<()> { self.ask(json!({ "op": "put", "key": key, "value": value })).map(|_| ()) }
+    async fn put(&self, key: &str, value: String) -> io::Result<()> { self.ask(json!({ "op": "put", "key": key, "value": value })).await.map(|_| ()) }
     async fn put_until(&self, key: &str, value: String, until_ms: u64) -> io::Result<()> {
-        self.ask(json!({ "op": "put", "key": key, "value": value, "until": until_ms })).map(|_| ())
+        self.ask(json!({ "op": "put", "key": key, "value": value, "until": until_ms })).await.map(|_| ())
     }
-    async fn put_many(&self, records: Vec<(String, String, Option<u64>)>) -> io::Result<()> { self.ask(json!({ "op": "put_many", "records": records })).map(|_| ()) }
+    async fn put_many(&self, records: Vec<(String, String, Option<u64>)>) -> io::Result<()> { self.ask(json!({ "op": "put_many", "records": records })).await.map(|_| ()) }
     async fn put_if_absent(&self, key: &str, value: String) -> io::Result<bool> {
-        Ok(self.ask(json!({ "op": "put_if_absent", "key": key, "value": value }))?["created"] == true)
+        Ok(self.ask(json!({ "op": "put_if_absent", "key": key, "value": value })).await?["created"] == true)
     }
     async fn swap(&self, key: &str, was: Option<&str>, value: String) -> io::Result<bool> { self.swap_until(key, was, value, None).await }
     async fn swap_until(&self, key: &str, was: Option<&str>, value: String, until_ms: Option<u64>) -> io::Result<bool> {
-        Ok(self.ask(json!({ "op": "swap", "key": key, "was": was, "value": value, "until": until_ms }))?["swapped"] == true)
+        Ok(self.ask(json!({ "op": "swap", "key": key, "was": was, "value": value, "until": until_ms })).await?["swapped"] == true)
     }
-    async fn delete(&self, key: &str) -> io::Result<()> { self.ask(json!({ "op": "delete", "key": key })).map(|_| ()) }
-    async fn expire(&self, now_ms: u64) -> io::Result<usize> { Ok(self.ask(json!({ "op": "expire", "now_ms": now_ms }))?["gone"].as_u64().unwrap_or(0) as usize) }
+    async fn delete(&self, key: &str) -> io::Result<()> { self.ask(json!({ "op": "delete", "key": key })).await.map(|_| ()) }
+    async fn expire(&self, now_ms: u64) -> io::Result<usize> { Ok(self.ask(json!({ "op": "expire", "now_ms": now_ms })).await?["gone"].as_u64().unwrap_or(0) as usize) }
     /// A hundred at a time, read side by side by plane.py: one by one, each is a call to Modal's API, and the status a
     /// page shows asks for some 150 (over ten seconds).
     async fn get_many(&self, keys: &[String]) -> io::Result<Vec<Option<String>>> {
         let mut out = Vec::with_capacity(keys.len());
         for chunk in keys.chunks(100) {
-            let a = self.ask(json!({ "op": "get_many", "keys": chunk }))?;
+            let a = self.ask(json!({ "op": "get_many", "keys": chunk })).await?;
             let values = a["values"].as_array().filter(|v| v.len() == chunk.len()).ok_or("plane.py did not say each record asked for")?;
             out.extend(values.iter().map(|v| v.as_str().map(str::to_string)));
         }
         Ok(out)
     }
     /// What the old one Dict still holds, moved into each kind's (see `modal_plane.py`).
-    async fn migrate(&self, budget: usize) -> io::Result<bool> { Ok(self.ask(json!({ "op": "migrate", "budget": budget }))?["done"] == true) }
+    async fn migrate(&self, budget: usize) -> io::Result<bool> { Ok(self.ask(json!({ "op": "migrate", "budget": budget })).await?["done"] == true) }
     async fn list(&self, prefix: &str) -> io::Result<Vec<(String, String)>> {
-        let a = self.ask(json!({ "op": "list", "prefix": prefix }))?;
+        let a = self.ask(json!({ "op": "list", "prefix": prefix })).await?;
         Ok(a["items"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string()))).collect())
     }
 }
@@ -88,8 +107,13 @@ impl Store for Bridge {
 #[async_trait(?Send)]
 impl Timer for Bridge {
     /// The schedule calls the sweep every minute; plane.py runs it only when one is due.
-    async fn wake_in(&self, ms: u64) -> io::Result<()> { self.ask(json!({ "op": "wake", "at_ms": now_ms() + ms })).map(|_| ()) }
-    async fn pause(&self, ms: u64) { std::thread::sleep(std::time::Duration::from_millis(ms)) }
+    async fn wake_in(&self, ms: u64) -> io::Result<()> { self.ask(json!({ "op": "wake", "at_ms": now_ms() + ms })).await.map(|_| ()) }
+    /// On a thread of its own: what is done beside it goes on (a sweep starts some jobs side by side).
+    async fn pause(&self, ms: u64) {
+        let (done, waited) = oneshot::channel();
+        std::thread::spawn(move || { std::thread::sleep(Duration::from_millis(ms)); done.send(()) });
+        waited.await.expect("a wait ends")
+    }
     /// plane.py holds the answer itself, once it has let go of the program: the program answers one request at a time,
     /// and a runner asking for its messages would hold every other request behind it (its job's end too).
     async fn hold(&self, _ms: u64) {}
@@ -105,7 +129,7 @@ impl Sandboxes<'_> {
     /// One, from GitHub's runner image or an image of the control plane's own (`image`, with the Modal Secret for its
     /// registry).
     /// As a preemptible Modal Function in place of a sandbox when `notice` is given: the link it says a preemption with.
-    fn sandbox(&self, name: &str, work: &Work, max_minutes: u32, size: Size, image: Option<&str>, secret: Option<&str>, notice: Option<&str>) -> io::Result<String> {
+    async fn sandbox(&self, name: &str, work: &Work, max_minutes: u32, size: Size, image: Option<&str>, secret: Option<&str>, notice: Option<&str>) -> io::Result<String> {
         // Placement keeps GitLab jobs (Docker) away from Modal's sandboxes.
         if matches!(work, Work::GitLab { .. }) { return Err("Modal runs no Docker for GitLab jobs".into()) }
         // (As every machine is told it: the runner's configuration, and why it fails or the hook that checks its job.)
@@ -115,7 +139,7 @@ impl Sandboxes<'_> {
         if let Some(n) = notice { q["function"] = true.into(); q["notice"] = n.into() }
         // (This program answers one request at a time: an image being fetched is asked for again, not waited for.)
         q["waits"] = 3.into();
-        let a = self.0.ask(q)?;
+        let a = self.0.ask(q).await?;
         if a["fetching"] == true { return Err(format!("{}Modal", superci_core::plane::FETCHING)) }
         a["id"].as_str().map(str::to_string).ok_or_else(|| "no sandbox id".to_string())
     }
@@ -123,14 +147,14 @@ impl Sandboxes<'_> {
 
 #[async_trait(?Send)]
 impl Containers for Sandboxes<'_> {
-    async fn start(&self, name: &str, work: &Work, max_minutes: u32, size: Size) -> io::Result<String> { self.sandbox(name, work, max_minutes, size, None, None, None) }
-    async fn start_from(&self, name: &str, work: &Work, max_minutes: u32, size: Size, image: &str, secret: Option<&str>) -> io::Result<String> { self.sandbox(name, work, max_minutes, size, Some(image), secret, None) }
+    async fn start(&self, name: &str, work: &Work, max_minutes: u32, size: Size) -> io::Result<String> { self.sandbox(name, work, max_minutes, size, None, None, None).await }
+    async fn start_from(&self, name: &str, work: &Work, max_minutes: u32, size: Size, image: &str, secret: Option<&str>) -> io::Result<String> { self.sandbox(name, work, max_minutes, size, Some(image), secret, None).await }
     async fn start_function(&self, name: &str, work: &Work, max_minutes: u32, size: Size, image: Option<(&str, Option<&str>)>, notice: &str) -> io::Result<String> {
-        self.sandbox(name, work, max_minutes, size, image.map(|i| i.0), image.and_then(|i| i.1), Some(notice))
+        self.sandbox(name, work, max_minutes, size, image.map(|i| i.0), image.and_then(|i| i.1), Some(notice)).await
     }
-    async fn stop(&self, id: &str) -> io::Result<()> { self.0.ask(json!({ "op": "sandbox_stop", "id": id })).map(|_| ()) }
-    async fn snapshot(&self, id: &str) -> io::Result<Option<(String, u64)>> { Ok(self.0.ask(json!({ "op": "sandbox_snapshot", "id": id }))?["id"].as_str().map(|s| (s.to_string(), 0))) }
-    async fn program(&self) -> Option<Vec<u8>> { STANDARD.decode(self.0.ask(json!({ "op": "job_program" })).ok()?["program"].as_str()?).ok() }
+    async fn stop(&self, id: &str) -> io::Result<()> { self.0.ask(json!({ "op": "sandbox_stop", "id": id })).await.map(|_| ()) }
+    async fn snapshot(&self, id: &str) -> io::Result<Option<(String, u64)>> { Ok(self.0.ask(json!({ "op": "sandbox_snapshot", "id": id })).await?["id"].as_str().map(|s| (s.to_string(), 0))) }
+    async fn program(&self) -> Option<Vec<u8>> { STANDARD.decode(self.0.ask(json!({ "op": "job_program" })).await.ok()?["program"].as_str()?).ok() }
 }
 
 /// The client: one that follows redirects, and one that gives them back as they are (asked of a request for where
@@ -142,7 +166,7 @@ impl Http for Blocking {
     /// On a thread of its own, so that requests asked for side by side are made so.
     async fn send(&self, r: Request) -> io::Result<Response> {
         let agent = if r.no_follow { &self.1 } else { &self.0 }.clone();
-        let (done, answer) = futures::channel::oneshot::channel();
+        let (done, answer) = oneshot::channel();
         std::thread::spawn(move || done.send(sent(&agent, &r)));
         answer.await.expect("a request's thread answers")
     }
@@ -179,7 +203,7 @@ fn main() {
     let agent = |redirects: u32| ureq::Agent::config_builder().http_status_as_error(false).max_redirects(redirects).timeout_global(Some(Duration::from_secs(25))).max_idle_connections(64).max_idle_connections_per_host(16).build().into();
     let http = Blocking(agent(10), agent(0));
     let cache = Cache::default();
-    while let Some(msg) = bridge.read() {
+    while let Ok(msg) = bridge.messages.recv() {
         let config = config(&msg["secrets"]);
         let sandboxes = Sandboxes(&bridge);
         let store = &bridge;

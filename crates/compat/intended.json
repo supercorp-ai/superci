@@ -56,7 +56,7 @@
   "program · crates/plane-modal/src": {
     "was": "v0.26.0",
     "now": "changed",
-    "why": "A job whose label names an image of its own: its order, its start and the kept disk it starts from handed on, a machine's disk kept, and superci-job served. An image Modal still fetches is said as that and asked for again.",
+    "why": "A job whose label names an image of its own: its order, its start and the kept disk it starts from handed on, a machine's disk kept, and superci-job served. An image Modal still fetches is said as that and asked for again. Its questions to plane.py carry a number, and the answer the same one, so that jobs that wait are started some side by side: plane.py is deployed with it, always the two of one version.",
     "users": "none: a launch of any other job is handed on as it was"
   },
   "program · crates/vm-init/src": {

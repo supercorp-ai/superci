@@ -691,19 +691,33 @@ class Plane:
             p.stdin.write((json.dumps(obj) + "\n").encode())
             p.stdin.flush()
 
-        await asyncio.to_thread(write, message)
-        while True:
-            line = await asyncio.to_thread(p.stdout.readline)
-            if not line:
-                raise RuntimeError("the control plane stopped")
-            m = json.loads(line)
-            if m.get("type") != "ask":
-                return m
+        # (What the program does side by side it asks side by side: each question is answered as soon as it can be, with
+        # its number.)
+        answers, one_line = set(), asyncio.Lock()
+
+        async def answered(q):
             try:
-                a = await self.answer(m)
+                a = await self.answer(q)
             except Exception as e:  # what Modal said goes back to the control plane as its error
                 a = {"error": f"{type(e).__name__}: {e}"}
-            await asyncio.to_thread(write, a)
+            async with one_line:
+                await asyncio.to_thread(write, {**a, "n": q.get("n")})
+
+        await asyncio.to_thread(write, message)
+        try:
+            while True:
+                line = await asyncio.to_thread(p.stdout.readline)
+                if not line:
+                    raise RuntimeError("the control plane stopped")
+                m = json.loads(line)
+                if m.get("type") != "ask":
+                    return m
+                answer = asyncio.ensure_future(answered(m))
+                answers.add(answer)
+                answer.add_done_callback(answers.discard)
+        finally:
+            for answer in answers:
+                answer.cancel()
 
 
 plane = Plane()

@@ -61,6 +61,9 @@ impl PlanePy {
 
     fn send(&mut self, v: &Value) { let i = self.input.as_mut().unwrap(); writeln!(i, "{v}").unwrap(); i.flush().unwrap(); }
 
+    /// A question answered, by its number.
+    fn answer(&mut self, q: &Value, mut a: Value) { a["n"] = q["n"].clone(); self.send(&a) }
+
     /// A message given, its questions answered as plane.py answers them, until its answer (or the program's end).
     fn exchange(&mut self, msg: Value) -> Option<Value> {
         self.send(&msg);
@@ -69,7 +72,7 @@ impl PlanePy {
             if q["type"] != "ask" { return Some(q) }
             self.asked.push(q.clone());
             let op = q["op"].as_str().unwrap().to_string();
-            if let Some(a) = self.answers.remove(&op).or_else(|| self.refuses.get(&op).cloned()) { self.send(&a); continue }
+            if let Some(a) = self.answers.remove(&op).or_else(|| self.refuses.get(&op).cloned()) { self.answer(&q, a); continue }
             let key = q["key"].as_str().unwrap_or_default().to_string();
             let a = match op.as_str() {
                 "get" => json!({ "value": self.dict.get(&key) }),
@@ -113,7 +116,7 @@ impl PlanePy {
                 "job_program" => json!({ "program": STANDARD.encode(b"ELF") }),
                 other => panic!("plane.py has no {other}"),
             };
-            self.send(&a);
+            self.answer(&q, a);
         }
     }
 

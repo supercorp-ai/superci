@@ -12,6 +12,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - **Your own computers run `image=ubuntu-slim`**, GitHub's small image, beside their default one: a job picks it with `superci/image=ubuntu-slim`, and the computer gets it (about 2 GB to download) the first time one does. It is x64 unless the label says `arch=arm64`, so a Mac with Apple silicon needs "Run x64 Linux jobs" on for the plain label. A computer above Modal or Cloudflare in your order now takes these jobs first.
 - **"Linux image" in the Mac app is now "Default Linux image"**: what a job runs on when its label names none.
 - Docker works in x64 jobs on a Mac from an image without `kmod`, as small images are: it was meant to be added as the image's disk is made, and was not under Rosetta.
+- **Jobs that wait for room start sooner.** When many wait, SuperCI now starts six machines side by side, where it started one after another, about three seconds apart, and allowed machines stood empty meanwhile. In a trial with 40 jobs waiting on Modal and room for 20, all 20 were started in 14 seconds instead of 54. The oldest still go first, and every limit holds as before.
 - The warnings in the Mac app's menu have room around them, and are said in fewer words.
 - The Mac app's switches are blue when on also while another window is in front, where macOS had them grey, on or off.
 - Saving in the Mac app no longer moves the job disks slider for a moment, and the dots of the menu in its sidebar are in the middle of their button.
