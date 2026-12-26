@@ -74,6 +74,7 @@ fn a_vm() {
         say(json!({ "has": { "files": "", "installed": { "apt": "jq 1.8" } } }));
         say(json!("made"));
     } else if let Some(shell) = work.get("shell") {
+        std::fs::write(format!("{}.rosetta", std::env::var("SUPERCI_TEST_TOP").unwrap()), given["rosetta"].to_string()).unwrap();
         // A shell that says what it is, and each word typed, until its terminal's end.
         let mut c = std::net::TcpStream::connect(given["forward"]["84"].as_str().unwrap()).unwrap();
         write!(c, "POST /{word}/shell HTTP/1.1\r\ncontent-length: 0\r\n\r\nin {} at {} as {}\r\n", given["disks"], shell["size"], shell["term"].as_str().unwrap()).unwrap();
@@ -1166,6 +1167,8 @@ fn an_image_is_made_on_another_of_ones_own_and_what_is_worth_it_is_kept() {
     std::fs::remove_file(w.at("boots")).unwrap();
     let (ok, looked) = w.says(&["shell", "api"]);
     assert!(ok && std::fs::read_to_string(w.at("boots")).unwrap() == "\"systemd\"\n\"systemd\"\n", "{looked}");
+    // (An image is looked into on its own processor.)
+    assert_eq!(std::fs::read_to_string(w.at("rosetta")).unwrap(), "false");
 }
 
 /// A job this computer cannot do: what it lacks is said at GitHub, and nothing is made.

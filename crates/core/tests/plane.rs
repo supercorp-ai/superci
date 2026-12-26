@@ -3168,13 +3168,13 @@ fn a_job_goes_past_the_macs_that_lack_its_xcode_and_that_is_counted_for_them() {
         but(&mut host);
         store.0.borrow_mut().insert(format!("host:{id}"), serde_json::to_string(&host).unwrap());
     };
-    host("h4", &|_| {});
-    host("h3", &|h| { h.room.jobs = 2; h.images = vec![serde_json::from_value(serde_json::json!({ "name": "superci/xcode-26.3", "id": "0a1b", "xcodes": ["26.3"] })).unwrap()] });
+    host("h4", &|h| h.room.jobs = 8);
+    host("h3", &|h| { h.room.jobs = 1; h.images = vec![serde_json::from_value(serde_json::json!({ "name": "superci/xcode-26.3", "id": "0a1b", "xcodes": ["26.3"] })).unwrap()] });
     store.0.borrow_mut().retain(|k, _| !k.starts_with("hwork:"));
     block_on(plane.handle(labelled("queued", 15, "acme/app", None, "superci/image=xcode-26.3")));
     assert!(store.0.borrow().keys().any(|k| k.starts_with("hwork:h3:")), "{}", job(&store, 15));
     // (Which Xcodes the Macs have is for a macOS image's making alone.)
-    host("h3", &|h| h.room.own_images = vec!["ubuntu-26.04".into()]);
+    host("h3", &|h| (h.room.jobs, h.room.own_images) = (1, vec!["ubuntu-26.04".into()]));
     block_on(plane.handle(labelled("queued", 16, "acme/app", None, "superci/arch=arm64/image=api")));
     assert!(work(16)["image"] == "api" && work(16)["xcodes"].is_null() && work(15)["xcodes"].is_object(), "{}", job(&store, 16));
 }
