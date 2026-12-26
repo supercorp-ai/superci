@@ -906,6 +906,8 @@ fn a_clouds_machine_that_cannot_have_its_image_says_why_and_goes_off() {
         unsafe { std::env::set_var("SUPERCI_STAND_IN_METADATA", format!("{}/metadata", w.0.lock().unwrap().at)); }
         order["image"] = json!("slower");
         failed(&order, &|| {}, "AWS took this spot machine back while slower was being made");
+        // (Its first answer was that it is not.)
+        assert_eq!(w.0.lock().unwrap().asked.iter().filter(|(a, _)| a.contains("instance-action")).count(), 2);
         // Made for another system than this machine's.
         let mut other = w.order("good");
         other["base"] = json!("ubuntu-24.04");

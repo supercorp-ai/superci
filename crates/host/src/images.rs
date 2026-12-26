@@ -1127,11 +1127,16 @@ mod tests {
         let goes = [folder(store.join("a.make"), 11), file(store.join("a.lock"), 11), folder(store.join("forks/7/b.make"), 11), file(store.join("lines/c.copy"), 121), folder(store.join("d.copy"), 121), file(mac.join("e.part"), 121), folder(mac.join("f.make"), 11)];
         let stays = [folder(store.join("g.make"), 9), folder(store.join("h.make"), 600), file(store.join("h.lock"), 600), file(store.join("lines/i.part"), 119), folder(mac.join("j.make"), 600), file(store.join("notes.txt"), 90_000), file(store.join("plain"), 90_000)];
         let held: Vec<_> = ["h1/h.make", "../macos-26/j.make"].iter().map(|p| { let f = std::fs::File::open(images.join(p).join("lock")).unwrap(); f.lock().unwrap(); f }).collect();
+        // (An Xcode's copy no image has: there while anything is made, which may be made with it.)
+        let copy = folder(top.join("xcodes/Xcode_26.1.app"), 25 * 60);
         tidy(&images, u64::MAX, None);
+        assert!(copy.exists());
         assert_eq!((goes.iter().filter(|p| p.exists()).collect::<Vec<_>>(), stays.iter().filter(|p| !p.exists()).collect::<Vec<_>>()), (vec![], vec![]));
         // One being made that has not said yet what it is, is told to nobody; what lies beside images is none.
         assert_eq!(said(&store), Vec::<Value>::new());
         drop(held);
+        tidy(&images, u64::MAX, None);
+        assert!(!copy.exists());
         // A CI this computer leaves: what is made for it ends, its forks' too, and all of it goes.
         #[cfg(unix)]
         {

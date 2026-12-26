@@ -143,8 +143,11 @@ fn sign_in(site: &str, repo: &str) -> Option<(String, String)> {
     let host = site.split("://").last().unwrap_or(site);
     let mut c = Command::new("git").args(["credential", "fill"]).env("GIT_TERMINAL_PROMPT", "0").env("GCM_INTERACTIVE", "never").env("GIT_ASKPASS", "true").env("SSH_ASKPASS", "true").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().step().ok()?;
     let _ = c.stdin.take().expect("piped").write_all(format!("protocol=https\nhost={host}\npath={repo}.git\n\n").as_bytes());
-    // (One that has none says nothing.)
-    let text = c.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    signed(&c.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default())
+}
+
+/// The name and password git said. (Where it has none, it says none, or empty ones.)
+fn signed(text: &str) -> Option<(String, String)> {
     let of = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).filter(|v| !v.is_empty()).map(str::to_string);
     of("username=").zip(of("password="))
 }
@@ -189,6 +192,12 @@ mod tests {
     use superci_core::job_image::Named;
 
     fn run(at: &Path, args: &[&str]) { assert!(Command::new("git").arg("-C").arg(at).args(["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false"]).args(args).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap().success(), "git {args:?}") }
+
+    #[test]
+    fn a_sign_in_is_what_git_says_whole() {
+        assert_eq!(signed("protocol=https\nhost=github.com\nusername=me\npassword=key\n"), Some(("me".into(), "key".into())));
+        for none in ["", "username=me\n", "username=\npassword=\n", "username=me\npassword=\n"] { assert_eq!(signed(none), None, "{none:?}") }
+    }
 
     #[test]
     fn a_folder_on_the_disk_is_read_as_git_keeps_it() {

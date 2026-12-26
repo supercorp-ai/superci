@@ -963,6 +963,8 @@ fn of_many_jobs_github_holds_a_few_are_asked_after_at_a_time_and_the_one_it_let_
     config.containers = true;
     let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
     for id in 1..=45 { for action in ["queued", "waiting"] { block_on(plane.handle(job_event(action, id, "acme/app", None))); } }
+    // (Some that were cancelled while GitHub held them: in nobody's turn.)
+    for id in 101..=130 { for action in ["queued", "waiting"] { block_on(plane.handle(job_event(action, id, "acme/app", None))); } block_on(plane.handle(concluded(id, "", "cancelled"))); }
     assert!((1..=45).all(|id| job(&store, id)["held_by_github"] == true));
     let sweep = |later: u64| { clock.0.set(clock.0.get() + later); asked.borrow_mut().clear(); block_on(plane.alarm()).unwrap(); let mut a = asked.borrow().clone(); a.sort(); a };
     // Twenty in each, and in three minutes every one.
@@ -3268,7 +3270,7 @@ fn a_job_stopped_for_an_xcode_is_run_again_from_its_own_mac_or_says_why_not() {
         assert_eq!((said["ok"].as_bool(), said["again"].as_u64(), said["refused"].as_array().map(Vec::len)), if may { (Some(true), Some(1), Some(0)) } else { (Some(false), Some(0), Some(1)) }, "{said}");
         assert!(clouds.clouds.calls.borrow().iter().any(|c| c.1 == "https://api.github.com/repos/acme/app/actions/jobs/7/rerun"));
         let kept: superci_core::xcodes::Wanted = serde_json::from_str(&store.0.borrow()["xcode:26.3"]).unwrap();
-        assert_eq!((kept.stopped.len(), kept.stopped[0].again_ms.is_some(), kept.stopped[0].refused.is_some()), (1, may, !may), "{kept:?}");
+        assert_eq!((kept.stopped.len(), kept.stopped[0].at_ms, kept.stopped[0].again_ms.is_some(), kept.stopped[0].refused.is_some()), (1, FixedClock.now_ms(), may, !may), "{kept:?}");
     }
 }
 
@@ -8902,6 +8904,7 @@ fn an_image_of_a_repositorys_folder_is_made_on_an_aws_machine_and_given_to_the_n
     assert_eq!(call(&link, "image-said", serde_json::json!({ "image": "api", "line": 2, "of": 3, "said": "RUN x" })).0, 200);
     let at: serde_json::Value = serde_json::from_str(&block_on(store.get("imagesaid:job:7")).unwrap().unwrap()).unwrap();
     assert_eq!((at["line"].as_u64(), at["said"].as_str()), (Some(2), Some("RUN x")));
+    assert_eq!(store.3.borrow().get("imagesaid:job:7"), Some(&(FixedClock.now_ms() + 7 * 86_400_000)));
     let sum = "1".repeat(64);
     assert_eq!(call(&link, "image-keep", serde_json::json!({ "key": "guess", "pieces": [[9, sum]] })).1["ok"], false);
     let (_, keep) = call(&link, "image-keep", serde_json::json!({ "key": said["key"], "pieces": [[9, sum]] }));
@@ -9038,7 +9041,7 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     call(&next, "image-door", serde_json::json!({ "key": "public" }));
     // (Kept for ten minutes, and each under its own link.)
     let kept_for = |what: &str| store.3.borrow().iter().find(|(k, _)| k.starts_with(what)).map(|(_, until)| until - FixedClock.now_ms());
-    assert!(store.0.borrow().contains_key(&format!("snapnext:{}", link.rsplit('/').next().unwrap())));
+    for its in ["snapnext", "snapbox"] { assert!(store.0.borrow().contains_key(&format!("{its}:{}", link.rsplit('/').next().unwrap())), "{its}") }
     assert_eq!(kept_for("snapdoor:"), Some(600_000));
     assert_eq!(call(&link, "image-next", serde_json::json!({})).1["key"], "public");
     assert!(call(&next, "image-take", serde_json::json!({ "n": 0 })).1["piece"].is_null());
@@ -9097,6 +9100,10 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
     // On a GPU, as its label asks.
     let (_, _, order, _) = { run(labelled("queued", 17, "acme/app", None, "superci/os=ubuntu-slim/image=api/gpu=t4")); last() };
     assert_eq!((order["image"].as_str(), disks.gpus.borrow().last().copied().flatten()), (Some("api"), Some("t4")));
+    // (So is the one it hands the job to.)
+    let (link, n) = (last().3, disks.gpus.borrow().len());
+    assert_eq!(call(&link, "image", asks(&[&one], None)).0, 200);
+    assert_eq!((disks.gpus.borrow().len(), disks.gpus.borrow().last().copied().flatten()), (n + 1, Some("t4")));
     assert!(disks.image.borrow().starts_with("ghcr.io/supercorp-ai/superci-image:ubuntu-slim-"), "{}", disks.image.borrow());
     // The CI's images are listed for its people, and one is made anew when they ask.
     let ask = |method: &str, path: &str, key: &str, body: &str| run(Request::new(method, &format!("{PLANE_URL}{path}")).with_header("authorization", &format!("Bearer {key}")).with_body(body));
@@ -9124,11 +9131,12 @@ fn an_image_of_a_repositorys_folder_is_kept_as_a_containers_disk_and_a_job_goes_
 #[test]
 fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
     let (started, disks, snaps, old) = (RefCell::new(Vec::<serde_json::Value>::new()), RefCell::new(Vec::<String>::new()), RefCell::new(Vec::<(u16, serde_json::Value)>::new()), std::cell::Cell::new(false));
-    let heads = std::cell::Cell::new(0);
+    let (heads, whose) = (std::cell::Cell::new(0), RefCell::new(Vec::<(&str, String)>::new()));
     let http = With(FakeClouds::default(), |r: &Request, body: &str| {
         if r.method == "HEAD" && r.url.contains(".amazonaws.com/") { heads.set(heads.get() + 1); return Some(Response::text(200, "")) }
         let at = r.url.strip_prefix("https://modal.acme.workers.dev").or(r.url.strip_prefix("https://cf.acme.workers.dev"))?;
         let body: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+        whose.borrow_mut().push((if r.url.contains("//cf.") { "cloudflare" } else { "modal" }, at.to_string()));
         let (status, said) = match at {
             "/launch" if old.get() => (400, serde_json::json!({ "detail": if body["order"].as_str().is_some_and(|o| o.contains("gitlab")) { "no Docker for GitLab" } else { "no runner configuration" } })),
             "/launch" if body["from"].as_str().is_some_and(|f| !disks.borrow().iter().any(|d| d == f)) => (500, serde_json::json!({ "detail": "no such snapshot" })),
@@ -9177,6 +9185,7 @@ fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
     snaps.borrow_mut().extend([(200, serde_json::json!({ "snapshot": "im-1", "bytes": 42 })), (200, serde_json::json!({ "snapshot": null }))]);
     let snap = |config: &Config, link: &str, key: &serde_json::Value| call(config, link, "image-snap", serde_json::json!({ "key": key, "has": { "files": "f" } }));
     assert_eq!((snap(&config, &link, &key)["done"].as_bool(), snap(&config, &link, &key)["done"].as_bool()), (Some(false), Some(true)));
+    assert!(["/launch", "/snapshot"].iter().all(|at| whose.borrow().iter().any(|(_, a)| a == at)) && whose.borrow().iter().all(|(w, _)| *w == "modal"), "{:?}", whose.borrow());
     disks.borrow_mut().push("im-1".into());
     assert_eq!(starts(&config, 8, "superci/os=ubuntu-slim/image=api").0["from"], "im-1");
     // Gone in its cloud: from nothing.
@@ -9245,7 +9254,7 @@ fn an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts() {
         // (With the region its bucket is in, for as long as the job may run.)
         if let Some(link) = superci_core::gitlab_job::cache_of(word) {
             let machine: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("cachem:{}", link.rsplit('/').next().unwrap())]).unwrap();
-            assert!(machine["region"].as_str().is_some_and(|r| r.starts_with("us-") || r.starts_with("eu-")) && machine["arch"] == "x86_64" && machine["runner"].as_str().is_some_and(|r| r.starts_with("gl:")) && machine["until"].as_u64() == Some(FixedClock.now_ms() + (360 + 30) * 60_000), "{machine}");
+            assert!(machine["region"].as_str().is_some_and(|r| r.starts_with("us-") || r.starts_with("eu-")) && machine["arch"] == "x86_64" && machine["runner"].as_str().is_some_and(|r| r.starts_with("gl:")) && machine["job"].as_str().is_some_and(|j| j.starts_with("job:gl")) && machine["until"].as_u64() == Some(FixedClock.now_ms() + (360 + 30) * 60_000), "{machine}");
         }
         assert_eq!((superci_core::gitlab_job::of_ticket(word).unwrap().0.as_str(), superci_core::gitlab_job::cache_of(word).is_some_and(|l| l.starts_with(&format!("{PLANE_URL}/cache/")))), ("https://gitlab.example", !off), "{order}");
     }

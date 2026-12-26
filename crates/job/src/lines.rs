@@ -437,8 +437,9 @@ mod tests {
         log.anew = now;
         assert_eq!(log.hears(b"\r10%\r20%\r30"), "10%\n20%\n");
         assert_eq!((log.waits().as_str(), log.hears(b"%\r40%\n").as_str()), ("30", "%\n40%\n"));
-        // One not ended, once it is quiet; a letter cut in two waits for its other half.
+        // One not ended, once it is quiet; a letter cut in two waits for its other half. (Nothing said is no line.)
         log.quiet = now;
+        assert_eq!((log.waits().as_str(), log.ends().as_str()), ("", ""));
         assert_eq!((log.hears(b"Password? \xc3").as_str(), log.waits().as_str(), log.waits().as_str()), ("", "Password? ", ""));
         assert_eq!((log.hears(b"\xa9").as_str(), log.waits().as_str(), log.ends().as_str(), log.ends().as_str()), ("", "\u{e9}", "\n", ""));
         // (What is no text at all waits for nothing.)

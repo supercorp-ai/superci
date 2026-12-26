@@ -572,6 +572,7 @@ mod tests {
         assert_eq!(said(&[("ia", "FROM ib")], "ia"), ("The image ia".into(), "There is no ib".into(), at("ia")));
         assert_eq!(said(&[], "ia"), ("The job's image".into(), "There is no ia".into(), None));
         assert_eq!(said(&[("ia", "FROM ib"), ("ib", "FROM ic"), ("ic", "FROM id"), ("id", "FROM ie"), ("ie", "FROM if"), ("if", "FROM superci/xcode-27")], "ia").1, "an image is made on at most 5 others: put some of them together");
+        assert_eq!(of(&[("ib", "FROM ic"), ("ic", "FROM id"), ("id", "FROM ie"), ("ie", "FROM if"), ("if", "FROM superci/xcode-27")], "ib").unwrap().parts.len(), 5);
         // (One of another repository's has no line GitHub could show here: it is said in words. Nor is there a folder beside a repository's top.)
         assert_eq!(said(&[("acme/images/ios@v1", "FROM gone")], "acme/images/ios@v1"), ("The image acme/images/ios@v1".into(), "ios/Dockerfile line 1: There is no gone".into(), None));
         assert!(said(&[("acme/ios@v1", "FROM base")], "acme/ios@v1").1.contains("its file is at the top of its repository"));

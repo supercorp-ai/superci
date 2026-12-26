@@ -467,6 +467,7 @@ mod tests {
         // Windows' folders are looked for in Windows' images, and where the mark is still Docker's own.
         assert_eq!(does("WORKDIR C:\\\\app").len() + does("RUN dir C:\\app").len(), 2);
         assert_eq!(does("ENV A=b:c D=C: E=C:/x").len(), 1);
+        assert_eq!((drive("dir C:\\ b"), drive("dir C:\\b").as_deref()), (None, Some("C:\\b")));
     }
 
     #[test]

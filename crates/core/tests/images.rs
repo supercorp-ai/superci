@@ -195,6 +195,12 @@ fn a_missing_xcode_is_written_down_with_each_step_failing_and_with_others_writin
     block_on(went(&store)).unwrap();
     store.lose.set(0);
     assert_eq!(block_on(xcodes::one(&store, "26.3")).unwrap().unwrap().went_week(NOW), 1);
+    // (By the day, and none of those before the last two weeks.)
+    let days = |s: &Memory| block_on(xcodes::one(s, "26.3")).unwrap().unwrap().went.into_keys().collect::<Vec<_>>();
+    let day = NOW / 86_400_000;
+    assert_eq!(days(&store), [day]);
+    let later = Memory::default();
+    for d in [0, 13, 14] { block_on(xcodes::went(&later, "26.3", NOW + d * 86_400_000)).unwrap(); assert_eq!(days(&later), if d == 14 { vec![day + 13, day + 14] } else { [day, day + d].into_iter().collect::<std::collections::BTreeSet<_>>().into_iter().collect() }, "{d}"); }
     // A job stopped for want of it: one that is no record any more stops nothing. Run again, by its own name only.
     each_failure_is_said(&store, 0, async |s| xcodes::stopped(s, "26.3", "job:gone", "h1", NOW).await);
     assert!(block_on(xcodes::one(&store, "26.3")).unwrap().unwrap().stopped.is_empty());

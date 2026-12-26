@@ -90,4 +90,4 @@ pub fn took(seconds: f32) -> String {
 }
 
 #[test]
-fn a_time_is_said_as_a_person_says_it() { assert_eq!([took(1.24), took(10.0), took(59.0), took(75.0)], ["1.2 s", "10 s", "59 s", "1 min 15 s"]) }
+fn a_time_is_said_as_a_person_says_it() { assert_eq!([took(1.24), took(10.0), took(59.0), took(60.0), took(75.0)], ["1.2 s", "10 s", "59 s", "1 min 0 s", "1 min 15 s"]) }

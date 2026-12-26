@@ -620,6 +620,11 @@ fn a_job_has_its_image_made_on_its_computer_and_the_next_one_finds_it() {
     assert!(w.task().to_string().contains("job-token"), "GitHub's worker is given the job whole");
     // (Its worker ended the job itself: nothing more is told of it.)
     assert_eq!(site.told("completejob"), "");
+    // (GitHub is told the runner's version its control plane gave, else the one this program knows.)
+    let whole = |s: &Site| s.0.lock().unwrap().asked.iter().map(|(a, b)| format!("{a} {b}\n")).collect::<String>();
+    assert!(whole(&site).contains(superci_core::route::RUNNER_VERSION), "{}", whole(&site));
+    let (ok, newer) = said(w.job_with(&site, "newer", "api", false, &|job| job["own"]["runner"] = json!("9.9.9")));
+    assert!(ok && whole(&site).contains("9.9.9") && !whole(&site).contains(superci_core::route::RUNNER_VERSION), "{newer} {}", whole(&site));
     let (ok, second) = said(w.job(&site, "two", "api", false));
     assert!(ok && second.contains("api is there.") && w.state("two")["progress"]["line"] == 0, "{second} {}", w.state("two"));
 
@@ -763,6 +768,8 @@ fn a_computer_tells_its_ci_how_far_its_jobs_images_are_and_which_it_has() {
     assert!(memory.iter().any(|m| m + 1024 <= memory[0]), "{memory:?}");
     let cpus: Vec<u64> = hellos().iter().filter_map(|h| h["room"]["cpus"].as_u64()).collect();
     assert!(cpus.iter().any(|c| c + 1 == cpus[0]), "{cpus:?}");
+    // (No Mac: nothing of macOS, with however much room.)
+    assert!(hellos().iter().all(|h| !h["room"]["own_images"].to_string().contains("macos")), "{:?}", hellos().last());
     // (There is room for images: none waits for some.)
     assert!(hellos().last().unwrap()["room"]["images_wait"].is_null(), "{:?}", hellos().last());
     let kept = hellos().pop().unwrap()["images"][0].clone();
@@ -798,6 +805,33 @@ fn a_computer_tells_its_ci_how_far_its_jobs_images_are_and_which_it_has() {
     let _ = service.wait();
 }
 
+/// A computer with little room left keeps the image used last, and none before it.
+#[test]
+fn a_computer_short_of_room_keeps_the_image_used_last() {
+    let w = World::new("short", &api());
+    w.put(".github/images/web/Dockerfile", API);
+    w.put(".github/images/web/tool.sh", "echo web");
+    for name in ["api", "web"] { let (ok, made) = w.says(&["build", name]); assert!(ok, "{made}"); }
+    let site = Site::new(&w);
+    // (Made by hand, they are in no CI's own folder.)
+    let left = || {
+        let kept = std::fs::read_dir(w.folder.join("images/here")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json") && p.with_extension("img").exists());
+        let mut names: Vec<String> = kept.map(|p| serde_json::from_slice::<Value>(&std::fs::read(p).unwrap()).unwrap()["name"].as_str().unwrap().into()).collect();
+        names.sort();
+        names
+    };
+    let hellos = || site.0.lock().unwrap().asked.iter().filter(|(a, _)| a == "/hosts/hello").count();
+    for (free, stays) in [("400", vec!["api", "web"]), ("20", vec!["web"])] {
+        std::fs::write(w.at("free"), free).unwrap();
+        let before = hellos();
+        let mut service = w.serve(&site, false);
+        waits("it does not ask", || hellos() > before + 2);
+        let _ = service.kill();
+        let _ = service.wait();
+        assert_eq!(left(), stays, "{free}");
+    }
+}
+
 /// A Mac's service: which images it can make, on which macOS, with the Xcodes it has; a macOS job's is made there; and
 /// a Mac with too little room says so, and takes none.
 #[test]
@@ -817,7 +851,10 @@ fn a_mac_tells_its_ci_what_its_images_can_be_made_on_and_makes_a_macos_jobs() {
     let room = hellos().pop().unwrap()["room"].clone();
     assert!(room["xcodes"] == json!(["27.3"]) && room["own_images"].as_array().unwrap().contains(&json!("macos-27")) && room["on_machine"] == true, "{room}");
     // With too little room for a macOS image: it waits, saying how much is missing, and a small one of Linux does not.
-    std::fs::write(w.at("free"), "115").unwrap();
+    let no_macos = || hellos().last().is_some_and(|h| h["room"]["notes"].as_array().is_some_and(|n| n.iter().any(|n| n.as_str().unwrap().starts_with("No macOS jobs: the disk of one can grow to 100 GB"))));
+    assert!(!no_macos());
+    std::fs::write(w.at("free"), "105").unwrap();
+    waits("it does not say why it takes no macOS job", no_macos);
     waits("its macOS images do not wait for room", || hellos().last().is_some_and(|h| h["room"]["images_wait"]["macos-27"].as_u64().is_some_and(|gb| gb > 0) && h["room"]["images_wait"].as_object().unwrap().keys().all(|k| k.starts_with("macos"))));
     std::fs::write(w.at("free"), "400").unwrap();
     waits("they wait on", || hellos().last().is_some_and(|h| h["room"]["images_wait"]["macos-27"].is_null()));
@@ -898,8 +935,9 @@ fn a_gitlab_job_runs_on_its_computers_disk_with_gitlabs_own_runner() {
     let fetched = || site.0.lock().unwrap().asked.iter().filter(|(a, _)| a.contains("/binaries/gitlab-runner-")).count();
     let (ok, own) = of_gitlab("two", "api");
     assert!(ok && own.contains("api is there.") && runner() == "200 GitLab's runner" && fetched() == 1, "{own} {} {}", runner(), fetched());
-    // Its image's making is in the job's log at GitLab.
+    // Its image's making is in the job's log at GitLab, each line with its time.
     let log = site.0.lock().unwrap().log.clone();
+    assert!(log.lines().any(|l| l.starts_with("20") && l.contains("Z 00O ") && l.contains("api 1/2")), "{log}");
     assert_eq!(log.matches("api 1/2  COPY tool.sh /opt/tool.sh").count(), 1, "each once: {log}");
     assert!(log.contains("api 1/2  COPY tool.sh /opt/tool.sh") && log.contains("api is there.") && !log.contains("made first"), "{log}");
     let (ok, again) = of_gitlab("three", "api");
@@ -984,6 +1022,12 @@ fn an_xcode_is_put_in_applications_and_the_jobs_that_waited_for_it_run_again() {
     std::fs::write(w.top.join("in/Xcode-newer.app/Contents/Info.plist"), list("LSMinimumSystemVersion", "26.4")).unwrap();
     let (ok, newer) = xcodes(&["add", &path("in/Xcode-newer.app")]);
     assert!(!ok && newer.contains("Xcode 28.1 needs macOS 26.4 or newer, and this Mac has 26.2. Update it first"), "{newer}");
+    // (One that needs just this one is taken.)
+    w.app(&w.top.join("in/Xcode-same.app"), "26.9");
+    std::fs::write(w.top.join("in/Xcode-same.app/Contents/Info.plist"), list("LSMinimumSystemVersion", "26.2")).unwrap();
+    let (ok, same) = xcodes(&["add", &path("in/Xcode-same.app")]);
+    assert!(ok, "{same}");
+    std::fs::remove_dir_all(apps.join("Xcode_26.9.app")).unwrap();
     // Files of the right name that are none.
     std::fs::create_dir_all(w.top.join("folder.xip")).unwrap();
     std::fs::write(w.top.join("in/file.app"), "").unwrap();
