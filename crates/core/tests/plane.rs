@@ -6956,6 +6956,15 @@ fn a_queued_job_is_answered_at_once_and_its_machine_asked_for_after() {
     for what in left() { block_on(plane.later(&address, &what)).unwrap() }
     let j = job(&store, 8);
     assert_eq!((j["state"].as_str(), j["machine_id"].is_null(), launches(&clouds).len()), (Some("cancelled"), true, 1), "{j}");
+
+    // The store did not answer as its start was taken up: again in a moment, not left for a sweep to find two minutes on.
+    block_on(plane.handle(job_event("queued", 9, "acme/app", None)));
+    store.refusing("get", "job:9", 0);
+    for what in left() { block_on(plane.later(&address, &what)).unwrap() }
+    assert_eq!((job(&store, 9)["state"].as_str(), launches(&clouds).len(), timer.0 .1.borrow().contains(&500)), (Some("launched"), 2, true));
+    // (One whose record can never be read: said, after three tries.)
+    store.0.borrow_mut().insert("job:10".into(), "{".into());
+    assert!(block_on(plane.later(&address, "start job:10")).unwrap_err().starts_with("job:10: "));
 }
 
 /// Requests run side by side on a real runtime: while one waits on a cloud or on the store, another is answered
@@ -15097,7 +15106,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
     let stepping = ["a_limit_on_jobs_at_once_holds_for_jobs_that_start_in_the_same_moment", "a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
         "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at", "reassignment_holds_in_every_order_of_githubs_events", "a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends_that_machine_under_a_third", "a_machine_running_another_legs_job_is_not_ended_when_github_fails_one_answer", "a_machine_that_goes_to_another_job_at_any_step_of_a_sweep_is_not_ended_by_what_the_sweep_read_before", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
         // (And one that measures, over a thousand jobs: a fault would only make it slower.)
-        "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it", "a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time", "runs_all_begun_before_a_page_reads_go_on_from_where_its_reading_stopped"];
+        "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it", "a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time", "jobs_that_wait_for_hours_cost_little_whatever_they_wait_for_and_start_once_it_is_over", "runs_all_begun_before_a_page_reads_go_on_from_where_its_reading_stopped"];
     let all: Vec<&str> = include_str!("plane.rs").split("#[test]\nfn ").skip(1).filter_map(|t| t.split('(').next()).collect();
     let missing: Vec<&&str> = all.iter().filter(|t| !stepping.contains(t) && !tests.iter().any(|(n, _)| n == *t)).collect();
     assert!(missing.is_empty(), "tests not in the sweep: {missing:?}");
@@ -16249,4 +16258,111 @@ fn a_count_whose_day_is_written_and_its_queue_is_not_adds_only_the_queues_part_l
     assert_eq!(jobs(), 1, "the day's part not added again");
     let q = day("qday:").unwrap();
     assert!((q[j["queue"].as_str().unwrap()].as_f64().unwrap() - parked[0]["queue_usd"].as_f64().unwrap()).abs() < 1e-9, "{q}");
+}
+
+/// Jobs that wait for hours, whatever for: forty cost about what one does. GitHub takes an App's calls only so often an
+/// hour (5,000), and forty jobs registered and taken out again at each try were more than twice that. One wake-up is
+/// kept, the soonest asked for (as Cloudflare's and Modal's control planes do), and time goes by to it; then the cause
+/// ends, and every job gets its machine.
+#[test]
+fn jobs_that_wait_for_hours_cost_little_whatever_they_wait_for_and_start_once_it_is_over() {
+    const FOR_MS: u64 = 3_600_000;
+    let causes = ["room on a computer", "a computer that is off", "an Xcode", "a spot machine", "the AWS account's limit", "GitHub", "the runner group", "a sandbox account's room"];
+    for cause in causes {
+        let over = std::cell::Cell::new(false);
+        let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+            let json = |status, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
+            match cause {
+                "GitHub" if over.get() && r.method == "GET" && r.url.contains("/actions/jobs/") => json(200, serde_json::json!({ "status": "queued", "runner_name": null })),
+                "the runner group" if over.get() && r.url.contains("/runner-groups?visible_to_repository=") => json(200, serde_json::json!({ "runner_groups": [{ "id": 1 }] })),
+                _ if over.get() && !r.url.contains("api.freestyle.sh") => None,
+                "a spot machine" if body.contains("Action=RunInstances") && body.contains("MarketType=spot") => Some(aws_refuses("InsufficientInstanceCapacity")),
+                "the AWS account's limit" if body.contains("Action=RunInstances") => Some(aws_refuses(if body.contains("MarketType=spot") { "MaxSpotInstanceCountExceeded" } else { "VcpuLimitExceeded" })),
+                "GitHub" if r.method == "GET" && r.url.contains("/actions/jobs/") => json(200, serde_json::json!({ "status": "waiting", "runner_name": null })),
+                "the runner group" if r.url.contains("/runner-groups?visible_to_repository=") => json(200, serde_json::json!({ "runner_groups": [{ "id": 3 }] })),
+                "a sandbox account's room" if r.url.starts_with("https://api.freestyle.sh/v5/vms") => match (r.method.as_str(), r.url.ends_with("/vms")) {
+                    ("POST", true) if over.get() => json(200, serde_json::json!({ "id": "vm7", "state": "running" })),
+                    ("POST", true) => json(429, serde_json::json!({ "message": "Account resource limit exceeded" })),
+                    ("GET", _) => json(200, serde_json::json!({ "vms": [] })),
+                    _ => json(200, serde_json::json!({})),
+                },
+                _ => None,
+            }
+        });
+        let (store, wakes, cache, own) = (Mem::default(), Wakes::default(), Cache::default(), OwnContainers::default());
+        let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        let computers = ["room on a computer", "a computer that is off", "an Xcode"].contains(&cause);
+        match cause {
+            "a spot machine" => {
+                (config.aws_own, config.aws_own_creds) = own_aws();
+                config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "aws".into(), max_jobs: None, monthly_usd: None, free: None }, Pool { regions: vec![], off: true, cloud: "aws-on-demand".into(), max_jobs: None, monthly_usd: None, free: None }];
+            }
+            "the AWS account's limit" => (config.aws_own, config.aws_own_creds) = own_aws(),
+            "a sandbox account's room" => { config.read_settings(&[("SANDBOX_KEY_FREESTYLE".to_string(), "fs-key".to_string())]); config.app = Some(app()); config.routing.order = vec![Pool { max_jobs: Some(100), ..Pool::of("freestyle") }]; }
+            _ if computers => {
+                config.records.accounts = vec![superci_core::plane::Account { name: "office".into(), provider: "machine".into(), cloud_id: None }];
+                config.records.runners = vec![superci_core::plane::RunnerRecord { name: "office".into(), account: "office".into(), gone: false, on_demand: false, function: false }];
+                config.routing.order = vec![Pool::of("office")];
+            }
+            _ => {
+                config.containers = true;
+                config.routing.order = vec![Pool { max_jobs: Some(100), ..Pool::of("cloudflare") }];
+            }
+        }
+        // (The computer, as its last hello said of it: asked again at each sweep, as it asks every few seconds.)
+        let host = |now: u64| {
+            if !computers { return }
+            let (slots, xcode) = (if cause == "room on a computer" && !over.get() { 0 } else { 40 }, if over.get() { "26.3" } else { "27.3" });
+            let on = cause != "a computer that is off" || over.get();
+            let h = serde_json::json!({ "id": "h1", "runner": "office", "machine": { "name": "studio", "os": "macos", "arch": "arm64", "cpus": 32, "memory_mb": 131072, "version": "0.29.0" },
+                "key_hash": "k", "by": "octocat", "joined_ms": 1_789_000_000_000u64, "last_ms": if on { now } else { 1_789_000_000_000u64 },
+                "room": { "jobs": slots, "cpus": 200, "memory_mb": 1_310_720, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60, "macos_jobs": slots, "own_images": ["macos-26", "macos-27"], "xcodes": [xcode] } });
+            store.0.borrow_mut().insert("host:h1".into(), serde_json::to_string(&serde_json::from_value::<superci_core::hosts::Host>(h).unwrap()).unwrap());
+        };
+        let label = if cause == "an Xcode" { "superci/image=xcode-26.3" } else if computers { "superci/os=macos" } else { "superci" };
+        let ops = std::rc::Rc::new(RefCell::new(BTreeMap::<String, u64>::new()));
+        { let ops = ops.clone(); store.meddling(move |op, k, _| *ops.borrow_mut().entry(format!("{op} {}", k.split(':').next().unwrap())).or_default() += 1); }
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: Some(&own) };
+        host(clock.now_ms());
+        // (One of its own that runs all the while, where that is what the others wait for.)
+        if ["the AWS account's limit", "a sandbox account's room"].contains(&cause) {
+            over.set(true);
+            block_on(plane.handle(job_event("queued", 900, "acme/app", None)));
+            block_on(plane.handle(job_event("in_progress", 900, "acme/app", Some(&format!("superci-{PLANE_ID}-900")))));
+            over.set(false);
+        }
+        let ids: Vec<u64> = (1..=40).collect();
+        for id in &ids { let r = block_on(plane.handle(labelled("queued", *id, "acme/app", None, label))); assert_eq!(r.status, 202, "{cause}: {}", String::from_utf8_lossy(&r.body)); }
+        if cause == "GitHub" { for id in &ids { block_on(plane.handle(labelled("waiting", *id, "acme/app", None, label))); } }
+        let states = || ids.iter().map(|id| job(&store, *id)["state"].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>();
+        ops.borrow_mut().clear();
+        clouds.0.calls.borrow_mut().clear();
+        let (from, mut next) = (clock.now_ms(), None::<u64>);
+        let step = |next: &mut Option<u64>| {
+            let now = clock.now_ms();
+            for ms in wakes.0.borrow_mut().drain(..) { *next = Some(next.map_or(now + ms, |n| n.min(now + ms))) }
+            clock.0.set(next.take().unwrap_or_else(|| panic!("{cause}: a job that waits is looked at again: {}", job(&store, 1))).max(now + 1));
+            host(clock.now_ms());
+            block_on(plane.alarm()).unwrap();
+        };
+        while clock.now_ms() < from + FOR_MS { step(&mut next) }
+        assert!(states().iter().all(|s| s == "waiting"), "{cause}: {:?}", states());
+        // (But for the note that jobs with a limit at once take turns by.)
+        let writes: u64 = ops.borrow().iter().filter(|(k, _)| !k.ends_with(" placing") && ["put", "swap", "delete"].iter().any(|w| k.starts_with(w))).map(|(_, n)| n).sum();
+        let calls = |of: &str| clouds.0.calls.borrow().iter().filter(|c| c.1.contains(of)).count();
+        let (github, aws, sandbox) = (calls("api.github.com"), calls("ec2.us-east-1.amazonaws.com"), calls("api.freestyle.sh"));
+        assert!(github < 1_500 && aws < 2_000 && sandbox < 250 && writes < 3_000, "{cause}: an hour of forty jobs that wait: {github} calls to GitHub, {aws} to AWS, {sandbox} to Freestyle, {writes} writes");
+        over.set(true);
+        // (Of many GitHub holds, a sweep asks after some: the one GitHub just said it let go is among them.)
+        if cause == "GitHub" {
+            block_on(plane.handle(labelled("queued", 40, "acme/app", None, label)));
+            step(&mut next);
+            assert_eq!(states()[39], "launched");
+            assert!(states().iter().filter(|s| *s == "launched").count() < 40);
+        }
+        for _ in 0..40 { if states().iter().all(|s| s == "launched") { break } step(&mut next); }
+        assert!(states().iter().all(|s| s == "launched"), "{cause}, over: {:?}", states());
+    }
 }

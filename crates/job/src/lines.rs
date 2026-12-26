@@ -335,24 +335,26 @@ fn watch(c: &mut std::process::Command, env: &BTreeMap<String, String>, dir: &Pa
     let mut tail: Vec<u8> = vec![];
     let log = std::cell::RefCell::new(Log::new(QUIET, ANEW));
     let pass = |text: String| if !text.is_empty() { place.output(&text) };
+    // (Whether it said something in that time; none once nothing more can come.)
     let mut hears = |wait: Duration| match hear.recv_timeout(wait) {
         Ok(b) => {
             pass(log.borrow_mut().hears(&b));
             tail.extend(&b);
             if tail.len() > 2 * TAIL { tail.drain(..tail.len() - TAIL); }
-            true
+            Some(true)
         }
-        Err(e) => { if e == std::sync::mpsc::RecvTimeoutError::Disconnected { std::thread::sleep(wait) } false }
+        Err(e) => (e == std::sync::mpsc::RecvTimeoutError::Timeout).then_some(false),
     };
     let ended = loop {
-        if !hears(Duration::from_millis(50)) { pass(log.borrow_mut().waits()) }
+        match hears(Duration::from_millis(50)) { Some(true) => {} quiet => { if quiet.is_none() { std::thread::sleep(Duration::from_millis(50)) } pass(log.borrow_mut().waits()) } }
         if place.stopped() { end(&mut child); let _ = child.wait(); return Err("stopped".into()) }
         if let Some(e) = child.try_wait().step().map_err(crate::report::said)? { break e }
     };
     end(&mut child);
-    // (What it said last; a program that got away with the pipe is not waited for.)
+    // (What it said last, to the pipe's end: on a busy machine it comes a while after the program ended, and is often
+    // why it failed. A program that got away with the pipe is not waited for.)
     let until = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < until && hears(Duration::from_millis(20)) {}
+    while Instant::now() < until && hears(Duration::from_millis(500)) == Some(true) {}
     pass(log.borrow_mut().ends());
     Ok((ended.code(), String::from_utf8_lossy(&tail).into_owned()))
 }
@@ -574,10 +576,10 @@ mod tests {
     #[test]
     fn a_program_that_gets_away_with_a_lines_output_is_not_waited_for() {
         let top = Top::new("away");
-        let (folder, desk) = image(&[("Dockerfile", &format!("FROM superci/ubuntu-26.04\nWORKDIR {}\nRUN <<EOF\n#!/usr/bin/env python3\nimport os, time\nif os.fork() == 0:\n  os.setsid()\n  t = time.time()\n  while time.time() < t + 4: os.write(1, b\"on\\n\"); time.sleep(0.002)\nEOF\n", top.0.display()))]);
+        let (folder, desk) = image(&[("Dockerfile", &format!("FROM superci/ubuntu-26.04\nWORKDIR {}\nRUN <<EOF\n#!/usr/bin/env python3\nimport os, time\nr, w = os.pipe()\nif os.fork() == 0:\n  os.setsid()\n  os.write(1, b\"on\\n\")\n  os.write(w, b\"x\")\n  t = time.time()\n  while time.time() < t + 12: os.write(1, b\"on\\n\"); time.sleep(0.002)\nelse: os.read(r, 1)\nEOF\n", top.0.display()))]);
         let began = Instant::now();
         assert_eq!(make(&folder, 0, &desk, &me(), &top.0.join("image.json")), Ok(()), "{}", desk.told.borrow());
-        assert!(began.elapsed() < Duration::from_secs(4) && desk.told.borrow().contains("on\n"));
+        assert!(began.elapsed() < Duration::from_secs(12) && desk.told.borrow().contains("on\n"));
     }
 
     #[test]

@@ -655,6 +655,18 @@ pub fn promise(hosts: &mut [Host], spec: &Spec, now: u64, public: Option<bool>, 
     false
 }
 
+/// Whether any of these computers would be offered `spec` now (see `offer`), as their records were read.
+pub async fn room_for(store: &dyn Store, hosts: &[Host], spec: &Spec, now: u64, public: Option<bool>, peak_mb: Option<u64>) -> Result<bool> {
+    let needs = needs(hosts, spec, now, &asked(store, spec).await?);
+    Ok(hosts.iter().any(|h| offered(h, spec, now, public, &needs, peak_mb).is_some()))
+}
+
+/// What a machine for `spec` is on a computer that is on, has the Xcodes it needs and has room for it now.
+fn offered(h: &Host, spec: &Spec, now: u64, public: Option<bool>, needs: &[String], peak_mb: Option<u64>) -> Option<Size> {
+    if !h.on(now) || !needs.iter().all(|x| crate::xcodes::there(x, &h.room.xcodes)) { return None }
+    h.fit_job(spec, public).ok().filter(|s| h.takes(spec, *s, h.room.counted_mb(*s, spec.os() == "macos", peak_mb)))
+}
+
 /// An early wake-up must not restart the entire heartbeat.
 pub fn wait_left_ms(now: u64, queued: u64) -> u64 {
     (ASK_S * 1000).saturating_sub(now.saturating_sub(queued))
@@ -737,7 +749,7 @@ pub async fn offer(store: &dyn Store, now: u64, runner: &str, spec: &Spec, name:
     for _ in 0..OFFER_TRIES {
         let all = of_runner(store, runner).await?;
         let needs = needs(&all, spec, now, &asked);
-        let mut hosts: Vec<(Host, Size)> = all.into_iter().filter(|h| h.on(now)).filter(|h| needs.iter().all(|x| crate::xcodes::there(x, &h.room.xcodes))).filter_map(|h| h.fit_job(spec, public).ok().filter(|s| h.takes(spec, *s, h.room.counted_mb(*s, macos, peak_mb))).map(|s| (h, s))).collect();
+        let mut hosts: Vec<(Host, Size)> = all.into_iter().filter_map(|h| offered(&h, spec, now, public, &needs, peak_mb).map(|s| (h, s))).collect();
         hosts.sort_by_key(|(h, _)| std::cmp::Reverse((h.room.jobs, h.room.cpus, h.room.memory_mb)));
         // Compare only like-for-like observations. With cold hosts use free capacity as before.
         if hosts.iter().all(|(h, _)| times.contains_key(&h.id)) {

@@ -25,6 +25,10 @@ Images of your own, for jobs on Macs, Linux and Windows
 - **A run from your computer (`superci runs create`) goes on when the computer that runs its job is lost**: turned off, away from the network for three minutes, or started again in the middle of the job. The job is started again, once. It stayed "running" until its time limit before, six hours unless set.
 - A run from your computer that was cancelled after its job's machine was lost is said to have failed. The list of runs showed it as "running" for good.
 - A job cancelled just as its machine was being asked for gets none. The cancelling was missed in that moment: a machine came up for nobody and was ended a minute or two later, and a job that waited for room on your own computer went on waiting, then started one.
+- **Many jobs that wait ask GitHub and AWS for no more than one does.** Each job that waited for room (on your own computer, for a spot machine, at your AWS account's limit) registered a runner at GitHub and took it out again every twenty seconds: with some fifteen of them waiting, that was more than the 5,000 requests an hour GitHub gives an App, and no job could start until the hour was over. Now a job for a computer with no room registers nothing, and of jobs that wait for the same machine on AWS one asks. A job whose wait has nothing new is not written again either, which was most of what a control plane wrote.
+- Of more than twenty jobs held for an approval at GitHub, twenty are asked about each minute, and any that GitHub says it let go at once.
+- A job whose start was stopped by a store that did not answer for a moment is started again in a second, not two minutes later.
+- What a line of an image's Dockerfile said last is shown whole on a busy machine: its last words, often why it failed, could be missing.
 - GitHub's `macos-26` and `xcode-27` runners are known by name, at `macos-15`'s size and price.
 - What a Mac keeps, on its page and in `superci hosts retrieve`, counts macOS itself, which it left out.
 
