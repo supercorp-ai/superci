@@ -49,7 +49,7 @@ struct MenuPopover: View {
             if model.joined, model.fresh, let s = model.status {
                 Divider()
                 jobs(s).padding(.vertical, 12)
-                if let r = s.room { Divider(); resources(r, s.running ?? [], image: s.image).padding(.vertical, 12) }
+                if let r = s.room { Divider(); resources(r, image: s.image).padding(.vertical, 12) }
                 if let notes = s.room?.notes?.filter({ !$0.hasPrefix("Paused") }), !notes.isEmpty {
                     // (One line each, to This Mac, where it says what fixes it.)
                     VStack(spacing: 6) {
@@ -184,15 +184,15 @@ struct MenuPopover: View {
     }
 
     /// What running jobs take of what this Mac gives them: CPU and memory, as bars.
-    func resources(_ r: Room, _ running: [Job], image: Making? = nil) -> some View {
-        let cpu = running.reduce(0) { $0 + $1.cpu }, ram = running.reduce(0) { $0 + $1.memory_mb } / 1024
+    func resources(_ r: Room, image: Making? = nil) -> some View {
+        let total = Settings.saved.total, taken = r.taken(of: total)
         let free = r.linuxCount
         return VStack(alignment: .leading, spacing: 8) {
             Button(action: act.thisMac) { HStack { Text("Resources"); Spacer(); Image(systemName: "arrow.right") }.contentShape(Rectangle()) }
                 .buttonStyle(.plain).font(.inter(11.5)).foregroundStyle(.secondary)
             HStack(spacing: 16) {
-                meter("CPU", cpu, r.cpus, "")
-                meter("RAM", ram, r.memory_mb / 1024, " GB")
+                meter("CPU", taken.cpus, total.cpus, "")
+                meter("RAM", taken.memoryGB, total.memoryGB, " GB")
             }
             HStack {
                 Text(roomWords(free: free, image: image)).foregroundStyle(.secondary)

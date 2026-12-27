@@ -55,8 +55,7 @@ struct ThisMacPage: View {
 
     /// What running jobs take of what this Mac gives them, and the room left.
     func allocated(_ r: Room, _ running: [Job], image: Making? = nil) -> some View {
-        let cpu = running.reduce(0) { $0 + $1.cpu }, ram = running.reduce(0) { $0 + $1.memory_mb } / 1024
-        let saved = Settings.saved
+        let saved = Settings.saved, taken = r.taken(of: saved.total)
         let disk = running.reduce(0) { $0 + ($1.os == "macos" ? 100 : saved.linuxDiskGB) }
         let free = r.linuxCount
         return Card {
@@ -66,8 +65,9 @@ struct ThisMacPage: View {
                 Button { w.page = .resources } label: { HStack(spacing: 5) { Image(systemName: "gauge.with.dots.needle.33percent"); Text("Edit limits") } }.buttonStyle(QuietButton())
             }.padding(.bottom, 12)
             HStack(spacing: 18) {
-                Meter(name: "CPU", used: cpu, all: r.cpus)
-                Meter(name: "RAM", used: ram, all: r.memory_mb / 1024, unit: " GB")
+                Meter(name: "CPU", used: taken.cpus, all: saved.total.cpus)
+                Meter(name: "RAM", used: taken.memoryGB, all: saved.total.memoryGB, unit: " GB")
+                    .help("What running jobs hold now. They give back memory they don't use.")
                 Meter(name: "Job disks", used: disk, all: saved.totalDiskGB, unit: " GB")
             }
             if free == 0 && running.isEmpty && image?.state == "making" {
