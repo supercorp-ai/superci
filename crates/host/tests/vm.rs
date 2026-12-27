@@ -317,10 +317,10 @@ fn a_computer_with_too_little_free_disk_for_a_jobs_disk_takes_none_and_says_why(
     let said = line_with(&rx, "No room for a job", Duration::from_secs(30));
     assert!(said.contains("GB free here, and a job's disk is 16000 GB with 10 GB kept free (--disk-gb)."), "{said}");
     until(Duration::from_secs(20), "its free disk not said", || served.store.under("host:").first().is_some_and(|(_, h)| h["room"]["jobs"] == 0 && h["room"]["free_disk_gb"].as_u64().is_some_and(|f| f < 16_000)), || format!("{:?}", served.store.under("host:")));
-    // A job waits, and why is said: no computer with room.
+    // A job waits, and why is said: in the computer's own words.
     let (id, q) = served.github.queue("build", "superci", served.now_ms());
     served.webhook(q);
-    until(Duration::from_secs(30), "the job is not said to wait", || served.store.under(&format!("job:{id}")).iter().any(|(k, j)| *k == format!("job:{id}") && j["error"] == "waiting: computers has no computer with room for it now"), || format!("{:?}", served.store.under(&format!("job:{id}"))));
+    until(Duration::from_secs(30), "the job is not said to wait", || served.store.under(&format!("job:{id}")).iter().any(|(k, j)| *k == format!("job:{id}") && j["error"].as_str().is_some_and(|e| e.starts_with("waiting: ") && e.contains(": No further jobs: a job's disk is 16000 GB, with 10 GB kept free"))), || format!("{:?}", served.store.under(&format!("job:{id}"))));
     let _ = service.kill();
     let _ = service.wait();
 }

@@ -100,5 +100,17 @@
     "now": "*",
     "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. The last release's CLI says so: waiting, and why.",
     "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
+  },
+  "program · crates/plane-aws/src": {
+    "was": "v0.30.0",
+    "now": "changed",
+    "why": "A request carries the network it came from, as AWS itself says it (x-forwarded-for, whatever the caller wrote there put away): codes to join a computer with are counted by it, twenty from each network.",
+    "users": "none: a computer joins as before, also while a stranger asks for codes"
+  },
+  "program · crates/plane-cloudflare/src": {
+    "was": "v0.30.0",
+    "now": "changed",
+    "why": "A request carries the network it came from, as Cloudflare itself says it (x-forwarded-for, whatever the caller wrote there put away): codes to join a computer with are counted by it, twenty from each network.",
+    "users": "none: a computer joins as before, also while a stranger asks for codes"
   }
 }

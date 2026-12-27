@@ -19,13 +19,14 @@ compared=$(sed -n 's/^released = .*version = "=\([^"]*\)".*/\1/p' crates/compat/
 pinned=$(sed -n 's/^pub const IMAGE_RELEASE: &str = "\(.*\)";/\1/p' crates/core/src/aws.rs)
 grep -qx "$pinned" scripts/image-check.passed 2>/dev/null || { echo "The pinned image builds ($pinned) have not passed scripts/image-check.sh." >&2; exit 1; }
 # GitHub's small image, which containers start from: the newest build of it that is published for them (see
-# .github/workflows/superci-image.yml; its pieces are made last).
+# .github/workflows/superci-image.yml; its pieces are made last), and for arm64 computers' jobs (`-arm64`).
 token=$(curl -q -fsS -m 20 "https://ghcr.io/token?service=ghcr.io&scope=repository:supercorp-ai/superci-image:pull" | sed 's/.*"token":"\([^"]*\)".*/\1/')
-published() { [ "$(curl -q -sS -m 20 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" -H "Accept: application/vnd.oci.image.manifest.v1+json" "https://ghcr.io/v2/supercorp-ai/superci-image/manifests/full-ubuntu-slim-$1")" = 200 ]; }
+there() { [ "$(curl -q -sS -m 20 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" -H "Accept: application/vnd.oci.image.manifest.v1+json" "https://ghcr.io/v2/supercorp-ai/superci-image/manifests/$1")" = 200 ]; }
+published() { there "full-ubuntu-slim-$1" && there "ubuntu-slim-$1-arm64"; }
 slim=$(curl -q -fsS -m 20 "https://api.github.com/repos/actions/runner-images/releases?per_page=100" | sed -n 's|.*"tag_name": "ubuntu-slim/\([^"]*\)".*|\1|p' | sort -V | tail -1)
 if [ -n "$slim" ] && published "$slim"; then sed -i.bak "s/^pub const SLIM_BUILD: &str = \".*\";/pub const SLIM_BUILD: \&str = \"$slim\";/" crates/core/src/ours.rs && rm -f crates/core/src/ours.rs.bak; fi
 slim=$(sed -n 's/^pub const SLIM_BUILD: &str = "\(.*\)";/\1/p' crates/core/src/ours.rs)
-published "$slim" || { echo "GitHub's small image is not published for containers at its pinned build ($slim): run the SuperCI image workflow first." >&2; exit 1; }
+published "$slim" || { echo "GitHub's small image is not published at its pinned build ($slim), for containers and for arm64 computers: run the SuperCI image workflow first." >&2; exit 1; }
 # The version, and the CLI's pins of its own crates (exact: they are published together).
 sed -i.bak "s/^version = \"$was\"/version = \"$version\"/" Cargo.toml
 sed -i.bak "s/version = \"=$was\"/version = \"=$version\"/g" crates/cli/Cargo.toml crates/core/Cargo.toml

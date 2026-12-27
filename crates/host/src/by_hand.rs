@@ -66,7 +66,7 @@ fn here(args: &Args, folder: &Path, os: &str) -> Result<Here<'static>> {
         }).step().map_err(|e| Fail::Failed(e.to_string()))?;
         let at = if o.status.success() { String::from_utf8_lossy(&o.stdout).lines().last().unwrap_or_default().trim().to_string() } else { String::new() };
         if at.is_empty() { return Err(Fail::Failed("It could not be made.".into())) }
-        says = makes(macos, Path::new(&at), crate::github_name(crate::image_of(args)), 0, 0, args.get("kit"));
+        says = makes(macos, folder, Path::new(&at), crate::github_name(crate::image_of(args)), 0, 0, args.get("kit"));
     }
     let (cpus, memory_mb) = (std::thread::available_parallelism().map_or(2, |n| n.get()) as u32, crate::memory_mb());
     let free = crate::free_gb(folder).unwrap_or(0).saturating_sub(crate::DISK_KEPT_GB);
@@ -79,9 +79,15 @@ fn here(args: &Args, folder: &Path, os: &str) -> Result<Here<'static>> {
 }
 
 /// What a service says of how it makes images of a system (see `here`): `image`, its jobs' disk or Mac's image.
-pub fn makes(macos: bool, image: &Path, on: Option<&str>, cpu: u32, memory_mb: u64, kit: Option<&str>) -> Value {
-    let bases: serde_json::Map<String, Value> = if macos { images::macs(image).into_iter().map(|(n, p)| (n, p.display().to_string().into())).collect() } else { on.map(|n| (n.to_string(), image.display().to_string().into())).into_iter().collect() };
+pub fn makes(macos: bool, folder: &Path, image: &Path, on: Option<&str>, cpu: u32, memory_mb: u64, kit: Option<&str>) -> Value {
+    let bases: serde_json::Map<String, Value> = if macos { images::macs(image).into_iter().map(|(n, p)| (n, p.display().to_string().into())).collect() } else { linux_bases(folder, image, on, crate::arch()) };
     json!({ "bases": bases, "cpu": cpu, "memory_mb": memory_mb, "kit": kit })
+}
+
+/// What Linux images are made on here, by SuperCI's names: the disk of this computer's jobs (`on`: what that is of), and
+/// GitHub's small image, made when one asks for it.
+pub fn linux_bases(folder: &Path, image: &Path, on: Option<&str>, arch: &str) -> serde_json::Map<String, Value> {
+    [on.map(|n| (n, image.to_path_buf())), Some((images::SLIM, images::slim(folder, arch)))].into_iter().flatten().map(|(n, p)| (n.to_string(), p.display().to_string().into())).collect()
 }
 
 /// Reads what an image is: a folder's here, or one of SuperCI's own.

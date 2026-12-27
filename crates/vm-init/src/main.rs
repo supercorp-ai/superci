@@ -614,6 +614,9 @@ mod disks {
             })?;
             runner_user(Path::new("/image"))?;
             let packages: Vec<&str> = said["packages"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            // (Rosetta reads /proc/self/exe, so the image's x64 tools need /proc in its chroot: its apt as well.)
+            let rosetta = Path::new("/rosetta/rosetta").exists();
+            if rosetta { let _ = mount("proc", "/image/proc", "proc", 0, ""); }
             // (Kernel modules to index and no depmod to index them, nor modprobe to load them: Ubuntu's kmod, where the
             // image has apt, as GitHub's runner has it.)
             let image = Path::new("/image");
@@ -624,9 +627,6 @@ mod disks {
                 println!("kmod: from Ubuntu's archive");
                 if let Err(e) = install_packages(&["kmod"], 120) { println!("kmod not installed: {e}") }
             }
-            // (Rosetta reads /proc/self/exe, so the image's x64 tools need /proc in its chroot.)
-            let rosetta = Path::new("/rosetta/rosetta").exists();
-            if rosetta { let _ = mount("proc", "/image/proc", "proc", 0, ""); }
             index_modules(image)?;
             // (Every AppArmor profile may read and map Rosetta's file, which runs each x64 program.)
             if rosetta && image.join("etc/apparmor.d/abstractions").is_dir() {
@@ -986,6 +986,7 @@ ExecStart=/run/superci/superci-init memory
         if !Path::new(SYSTEMD).is_file() { return Err("the image has none".into()) }
         ready(argv, env, docker, Path::new("/"))?;
         println!("superci-init [{:.3}s] systemd from here on", uptime());
+        crate::faults::kept();
         let args = [c(SYSTEMD), c("--unit=multi-user.target"), c("--show-status=false")];
         let mut ptrs: Vec<*const libc::c_char> = args.iter().map(|a| a.as_ptr()).collect();
         ptrs.push(std::ptr::null());

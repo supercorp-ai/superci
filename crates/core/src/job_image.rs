@@ -72,8 +72,11 @@ const OURS: [&str; 4] = ["ubuntu", "macos", "xcode", "windows"];
 /// The macOS versions there are images of, each with its Xcode's major version: Apple numbers them alike since 26.
 const MACS: [(u32, &str); 2] = [(26, "26"), (27, "27")];
 
+/// GitHub's small Ubuntu, by its name. A job has it by that name alone: one that names none means the whole machine.
+pub const SLIM: &str = "ubuntu-slim";
+
 /// What images of one's own are made on where jobs run, by SuperCI's names: a system, whatever else its images have.
-pub const BASES: [&str; 5] = ["ubuntu-26.04", "ubuntu-24.04", "macos-26", "macos-27", "windows-2025"];
+pub const BASES: [&str; 6] = ["ubuntu-26.04", "ubuntu-24.04", SLIM, "macos-26", "macos-27", "windows-2025"];
 
 /// How an image can be named, for one that is not understood.
 pub const HOW: &str = "An image is one of SuperCI's (ubuntu-26.04, macos-26, xcode-27, xcode-26.3), a folder of your repository's images (ios), or one another repository shares, with its version (acme/images/ios@v2)";
@@ -90,7 +93,7 @@ pub fn ready(name: &str) -> Option<Ready> {
     match name {
         "ubuntu-26.04" => return of("linux", "26.04", Xcode::None),
         "ubuntu-24.04" => return of("linux", "24.04", Xcode::None),
-        "ubuntu-slim" => return of("linux", "slim", Xcode::None),
+        SLIM => return of("linux", "slim", Xcode::None),
         "windows-2025" => return of("windows", "2025", Xcode::None),
         // GitHub's names: its macOS 26 is `macos-26`, its macOS 27 is `xcode-27`.
         "macos-26" => return of("macos", "26", Xcode::Newest(26)),
