@@ -80,21 +80,27 @@ fn a_vm() {
         std::fs::write(format!("{}.rosetta", std::env::var("SUPERCI_TEST_TOP").unwrap()), given["rosetta"].to_string()).unwrap();
         // A shell that says what it is, and each word typed, until its terminal's end.
         let mut c = std::net::TcpStream::connect(given["forward"]["84"].as_str().unwrap()).unwrap();
-        write!(c, "POST /{word}/shell HTTP/1.1\r\ncontent-length: 0\r\n\r\nin {} at {} as {}\r\n", given["disks"], shell["size"], shell["term"].as_str().unwrap()).unwrap();
-        loop {
-            let mut head = [0; 3];
-            if c.read_exact(&mut head).is_err() { let _ = c.write_all(b"no more is typed\r\n"); break }
-            if head[0] == 1 {
-                let mut rows = [0; 2];
-                c.read_exact(&mut rows).unwrap();
-                write!(c, "now {} by {}\r\n", u16::from_be_bytes([head[1], head[2]]), u16::from_be_bytes(rows)).unwrap();
-                continue
+        // (Hung up on, by a terminal that went off: it ends, as a shell does.)
+        let ended = (|| -> std::io::Result<()> {
+            write!(c, "POST /{word}/shell HTTP/1.1\r\ncontent-length: 0\r\n\r\nin {} at {} as {}\r\n", given["disks"], shell["size"], shell["term"].as_str().unwrap())?;
+            loop {
+                let mut head = [0; 3];
+                if c.read_exact(&mut head).is_err() { let _ = c.write_all(b"no more is typed\r\n"); break }
+                if head[0] == 1 {
+                    let mut rows = [0; 2];
+                    c.read_exact(&mut rows)?;
+                    write!(c, "now {} by {}\r\n", u16::from_be_bytes([head[1], head[2]]), u16::from_be_bytes(rows))?;
+                    continue
+                }
+                let mut typed = vec![0; u16::from_be_bytes([head[1], head[2]]) as usize];
+                c.read_exact(&mut typed)?;
+                c.write_all(&[b"typed ", &typed[..], b"\r\n"].concat())?;
+                if typed == [4] { break }
             }
-            let mut typed = vec![0; u16::from_be_bytes([head[1], head[2]]) as usize];
-            c.read_exact(&mut typed).unwrap();
-            c.write_all(&[b"typed ", &typed[..], b"\r\n"].concat()).unwrap();
-            if typed == [4] { break }
-        }
+            Ok(())
+        })();
+        use std::io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+        assert!(ended.as_ref().err().is_none_or(|e| [BrokenPipe, ConnectionReset, UnexpectedEof].contains(&e.kind())), "{ended:?}");
     } else {
         // A job: its worker says it runs, and ends as the test wants it to.
         let top = std::env::var("SUPERCI_TEST_TOP").unwrap();
