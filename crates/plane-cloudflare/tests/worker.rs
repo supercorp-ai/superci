@@ -102,8 +102,11 @@ fn a_place_that_comes_free_while_a_container_starts_is_given_to_the_next_job() {
     w.containers_are(json!({ "slowStart": true }));
     w.webhook(w.github.finish(first, "success", "done\n", now_ms()));
     w.until("the third started", || starts() == 3);
-    // (Looked at each second meanwhile: nothing asks for another.)
+    // (Looked at each second meanwhile. Storage that does not say when the next sweep is due: none is begun for it.)
+    w.containers_are(json!({ "slowStart": true, "failStorage": ["getAlarm"] }));
     std::thread::sleep(std::time::Duration::from_millis(2_500));
+    assert_eq!(starts(), 3, "{}", w.log());
+    w.containers_are(json!({ "slowStart": true }));
     // (One more that waits: the control plane wants to look again, but not yet.)
     queue("five");
     std::thread::sleep(std::time::Duration::from_secs(3));
