@@ -231,6 +231,12 @@
     "why": "xenobox added to the registry: its machine for each label, none before.",
     "users": "none: xenobox runs a job only once its row is put in a queue's order"
   },
+  "* · zipline machine*": {
+    "was": null,
+    "now": "*",
+    "why": "zipline added to the registry: its machine for each label, none before.",
+    "users": "none: zipline runs a job only once its row is put in a queue's order"
+  },
   "program · docker wrapper": {
     "was": "*",
     "now": "*",
