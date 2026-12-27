@@ -303,7 +303,9 @@ fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-    f.write_all(bytes)
+    f.write_all(bytes)?;
+    // (On the disk before it takes the other's place: after a power cut there is the one or the other, never an empty one.)
+    f.sync_all()
 }
 
 /// On Windows a file in the user's own folder is the user's (and the administrators') by what it inherits.
