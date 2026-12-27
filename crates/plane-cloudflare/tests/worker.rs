@@ -84,6 +84,35 @@ fn a_github_job_runs_in_a_container_of_its_own() {
     w.until("its container ended", || !w.containers.ops("destroy").is_empty());
 }
 
+/// While a container takes long to start, the alarm that started it goes on, and the runtime runs no other beside it: a
+/// place that comes free meanwhile is given to the next job by that one. Not before it does.
+#[test]
+fn a_place_that_comes_free_while_a_container_starts_is_given_to_the_next_job() {
+    let mut settings = deployed();
+    settings.push(("ROUTING".into(), json!({ "order": [{ "cloud": "cloudflare", "max_jobs": 2 }] }).to_string()));
+    let Some(w) = start(&settings) else { return };
+    let starts = || w.containers.ops("start").len();
+    let queue = |name: &str| { let (id, queued) = w.github.queue(name, "superci", now_ms()); w.webhook(queued); id };
+    let (first, second) = (queue("one"), queue("two"));
+    w.until("two containers", || starts() == 2);
+    let runners = w.github.runner_names();
+    w.webhook(w.github.start_on(first, &runners[0]));
+    w.webhook(w.github.start_on(second, &runners[1]));
+    let _ = (queue("three"), queue("four"));
+    w.containers_are(json!({ "slowStart": true }));
+    w.webhook(w.github.finish(first, "success", "done\n", now_ms()));
+    w.until("the third started", || starts() == 3);
+    // (One more that waits: the control plane wants to look again, but not yet.)
+    queue("five");
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert_eq!(starts(), 3, "{}", w.log());
+    w.webhook(w.github.finish(second, "success", "done\n", now_ms()));
+    w.until("the fourth started, the third still starting", || starts() == 4);
+    w.containers_are(json!({}));
+    let states = || serde_json::from_str::<Value>(&w.dashboard("GET", "/status", "").1).unwrap_or_default()["jobs"].as_array().map(|jobs| jobs.iter().filter(|j| j["state"] == "launched").count());
+    w.until("both launched", || states() == Some(2));
+}
+
 /// A job with an image of its repository's own, as Cloudflare runs it: its container starts on the small image it is made
 /// from, has `superci-job` from the Worker (a file of its own beside it, as a deploy puts it), and its disk is kept once
 /// the image is made; the next job's container starts from that disk. A disk Cloudflare does not keep is said.

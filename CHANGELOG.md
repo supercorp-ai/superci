@@ -13,6 +13,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - **"Linux image" in the Mac app is now "Default Linux image"**: what a job runs on when its label names none.
 - Docker works in x64 jobs on a Mac from an image without `kmod`, as small images are: it was meant to be added as the image's disk is made, and was not under Rosetta.
 - **A machine that does not come up no longer holds up other jobs.** When a provider kept SuperCI waiting for a machine, up to a minute, no other job that waited was started meanwhile, even with room at another provider. Now the others start while it waits, and room that frees up in that time is used at once. Jobs that wait are also started six side by side, where it was one after another.
+- **Machines at E2B, Daytona, Freestyle and Blaxel no longer stay up after their job.** GitHub gives a job to any free runner, so a machine sometimes ran another job than the one it was started for. When that happened just as it came up, SuperCI lost track of it, and it stayed up until its time was over, up to an hour, paid for and taking one of the plan's places. Now it is deleted once its job is over.
 - The warnings in the Mac app's menu have room around them, and are said in fewer words.
 - The Mac app's switches are blue when on also while another window is in front, where macOS had them grey, on or off.
 - Saving in the Mac app no longer moves the job disks slider for a moment, and the dots of the menu in its sidebar are in the middle of their button.

@@ -328,7 +328,9 @@ const WAKING: &str = "aws:waking";
 impl Scheduled<'_> {
     /// Whether a sweep found another going since this was last asked (see `SWEEP_AGAIN`).
     async fn again(&self) -> bool {
-        self.store.get(SWEEP_AGAIN).await.is_ok_and(|noted| noted.is_some()) && self.store.delete(SWEEP_AGAIN).await.is_ok()
+        let noted = self.store.get(SWEEP_AGAIN).await.is_ok_and(|noted| noted.is_some());
+        if noted { let _ = self.store.delete(SWEEP_AGAIN).await; }
+        noted
     }
 
     /// The sweep asked for at `at` has come: another may be asked for. A note of a later one stays (a sooner sweep came

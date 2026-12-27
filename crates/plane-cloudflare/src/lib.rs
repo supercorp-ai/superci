@@ -234,7 +234,9 @@ impl Timer for DoTimer<'_> {
     async fn woken(&self) -> bool {
         let storage = self.0.storage();
         let Ok(Some(at)) = storage.get_alarm().await else { return false };
-        at as u64 <= Date::now().as_millis() && storage.set_alarm(std::time::Duration::from_secs(60)).await.is_ok()
+        if at as u64 > Date::now().as_millis() { return false }
+        let _ = storage.set_alarm(std::time::Duration::from_secs(60)).await;
+        true
     }
     async fn pause(&self, ms: u64) { worker::Delay::from(std::time::Duration::from_millis(ms)).await }
 }

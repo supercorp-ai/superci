@@ -1120,6 +1120,10 @@ const FULL_FOR_MS: u64 = 15_000;
 
 fn full_key(place: &str) -> String { format!("full:{place}") }
 
+/// Where a sandbox provider's machine is kept by its runner's name: which provider's, and its id there. (Such a machine
+/// stays up when its runner is over, where a container or an AWS machine goes off by itself.)
+fn machine_of_key(runner: &str) -> String { format!("machine-of:{runner}") }
+
 fn no_more(place: &str, said: &str) -> String { format!("{} runs no more at once on your plan there ({said})", cloud_name(place)) }
 
 /// How a try ends when every place AWS was asked refused for the account's own limits of running CPUs (followed by
@@ -5103,12 +5107,31 @@ impl<'a> ControlPlane<'a> {
         } else if let Some((s, k)) = self.config.sandbox_key(&j.cloud) {
             // (Not stopped now, it is found by the sweep, or ends by its time: see `sweep_sandboxes`.)
             let _ = s.stop(self.http, k, id).await;
+            let noted = machine_of_key(j.runner.as_deref().unwrap_or_default());
+            if self.store.get(&noted).await.ok().flatten() == Some(format!("{} {id}", s.word())) { let _ = self.store.delete(&noted).await; }
         }
+    }
+
+    /// A machine made at a sandbox provider, noted by its runner's name. GitHub may give the runner another job than the
+    /// one it was made for before the machine's id is known here: that job's record then never has it, and the runner's
+    /// end is what says that the machine is done with (see `end_sandbox_of`). Over already, it is deleted now.
+    async fn note_sandbox(&self, s: crate::sandboxes::Sandboxes, runner: &str, id: &str, minutes: u32) {
+        let _ = self.store.put_until(&machine_of_key(runner), format!("{} {id}", s.word()), self.clock.now_ms() + minutes as u64 * 60_000).await;
+        if matches!(self.store.get(&format!("runner:{runner}")).await, Ok(None)) { self.end_sandbox_of(runner).await }
+    }
+
+    /// A runner's one job is over: its machine at a sandbox provider, still noted (no job's record had it), is deleted.
+    async fn end_sandbox_of(&self, runner: &str) {
+        let noted = self.store.get(&machine_of_key(runner)).await.ok().flatten();
+        let Some((s, k, id)) = noted.as_deref().and_then(|n| n.split_once(' ')).and_then(|(word, id)| self.config.sandbox_key(word).map(|(s, k)| (s, k, id))) else { return };
+        // (Refused, its note stays: the sweep tries again.)
+        if s.stop(self.http, k, id).await.is_ok() { let _ = self.store.delete(&machine_of_key(runner)).await; }
     }
 
     /// Every ten minutes: machines at a sandbox provider whose job is over (stopping one failed, or its start was cut
     /// off before its id was kept) are deleted, rather than billed until their time. Only this control plane's own, by
-    /// the runner's name they carry; one whose job is not known here is left to its time. Not listed: the next time.
+    /// the runner's name they carry; one whose job is not known here is left to its time, unless its runner is known to be
+    /// over (see `note_sandbox`). Not listed: the next time.
     async fn sweep_sandboxes(&self, now: u64, s: crate::sandboxes::Sandboxes, k: &str) -> Result<()> {
         let swept = format!("sandboxes:swept:{}", s.word());
         if self.store.get(&swept).await?.and_then(|at| at.parse::<u64>().ok()).is_some_and(|at| before(now, at + 10 * 60_000)) { return Ok(()) }
@@ -5127,7 +5150,10 @@ impl<'a> ControlPlane<'a> {
                     get_json::<Job>(self.store, &format!("job:{id}")).await?.filter(|j| j.runner.as_deref() == Some(&name))
                 }
             };
-            if job.is_some_and(|j| over(&j)) { let _ = s.stop(self.http, k, &m.id).await; }
+            match job {
+                Some(j) => if over(&j) { let _ = s.stop(self.http, k, &m.id).await; },
+                None => self.end_sandbox_of(&name).await,
+            }
         }
         Ok(())
     }
@@ -5680,13 +5706,18 @@ impl<'a> ControlPlane<'a> {
                     Some(name) => get_json::<u64>(self.store, &format!("runner:{name}")).await.ok().flatten() == Some(k.job_id),
                     None => false,
                 },
+                // Its runner was given another job before this copy, which now has the machine, was written: the machine is that
+                // job's, or done with, and what the record says meanwhile (another machine coming, or a place waited for)
+                // stands. (Written over it, the job waited for a runner that was gone.)
+                Some(k) if k.ended_ms.is_none() && job.machine_id.is_some() && job.runner != k.runner =>
+                    matches!(get_json::<u64>(self.store, &format!("runner:{}", job.runner.as_deref().unwrap_or_default())).await, Ok(whose) if whose != Some(job.job_id)),
                 _ => false,
             };
             let merged = kept.is_some();
             let mut write = match kept {
                 None => { let fresh = job.clone(); fresh.rev.set(job.rev.get() + 1); fresh }
                 Some(_) if moved => {
-                    // (Refused, it runs a job after all: left to end by itself once it has.)
+                    // (Refused, it runs a job after all: left to end once it has.)
                     let mut copy = job.clone();
                     if !matches!(self.let_go(&mut copy).await, Ok(false)) {
                         let plane_url = get_json::<String>(self.store, "plane_url").await.ok().flatten().unwrap_or_default();
@@ -6017,11 +6048,9 @@ impl<'a> ControlPlane<'a> {
                 (job.cloud, job.on_demand) = (cloud, on_demand);
                 return Err(why)
             }
-            if waited && line.puts_off {
-                if let Some(s) = self.cache.sweeping.borrow_mut().as_mut() {
-                    if s.asked.contains_key(&alike) { line.put_off = true; return Ok(()) }
-                    s.asked.insert(alike.clone(), key.clone());
-                }
+            if waited && line.puts_off && self.cache.sweeping.borrow_mut().as_mut().is_some_and(|s| *s.asked.entry(alike.clone()).or_insert(key.clone()) != key) {
+                line.put_off = true;
+                return Ok(())
             }
             asks = Some(alike);
             job.state = "launching".into();
@@ -6446,7 +6475,10 @@ impl<'a> ControlPlane<'a> {
                         job.cpu = Some(size.cpu);
                         job.usd_per_hour = Some(sandbox_usd_per_hour(s, size, now));
                         match s.start_work(self.http, &k, &name, self.machine_minutes(&place, &job.queue), size, &work, self.timer).await {
-                            Ok(id) => Ok(Tried::Started(id, machine_name(size))),
+                            Ok(id) => {
+                                self.note_sandbox(s, &name, &id, self.machine_minutes(&place, &job.queue)).await;
+                                Ok(Tried::Started(id, machine_name(size)))
+                            }
                             Err(e) => match s.full(&e) { Some(said) => { full.push((place.clone(), e, said)); Ok(Tried::NoRoom) } None => Err(e) },
                         }
                     }.await,
@@ -8126,6 +8158,12 @@ impl<'a> ControlPlane<'a> {
     /// A finished job ends the machine that ran it, found by the runner's name (GitHub may hand a job to any idle runner
     /// with the label). A job cancelled before any runner took it leaves its own machine idle: marked for the sweep.
     async fn completed(&self, plane_url: &str, ev: &github::JobEvent) -> Result<()> {
+        let done = self.completed_there(plane_url, ev).await;
+        if !self.config.sandbox_keys.is_empty() { if let Some(name) = &ev.runner_name { self.end_sandbox_of(name).await } }
+        done
+    }
+
+    async fn completed_there(&self, plane_url: &str, ev: &github::JobEvent) -> Result<()> {
         let (job_id, runner) = (ev.job_id, ev.runner_name.as_deref());
         // (Ended on a runner of this control plane's, by its name, whether still known here or not: it ran.)
         let ran_here = runner.is_some_and(|r| r.starts_with(&format!("{}-", runner_prefix(self.config.name(), &self.config.plane_id))));
@@ -8154,7 +8192,7 @@ impl<'a> ControlPlane<'a> {
             // Only the machine this runner is on: a record whose machine was put back under it (a start under way, from
             // a copy read before its job began on another's runner, wrote the machine it started) holds a machine that
             // runs whatever GitHub gave it, and is not ended for this runner's job. This runner's own machine goes off
-            // by itself, its one job done. (#200)
+            // by itself, its one job done (#200); at a sandbox provider it is deleted (see `end_sandbox_of`).
             if j.runner.as_deref() != Some(name) {}
             // (One that keeps its job's images goes off by itself once it has: ended later only if it has not.)
             else if j.keeps && self.config.records.provider_of(&j.cloud) == "aws" {
