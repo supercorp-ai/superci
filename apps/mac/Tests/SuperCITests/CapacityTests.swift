@@ -203,6 +203,18 @@ final class CapacityTests: XCTestCase {
         XCTAssertEqual(try room(7, 12288).macCount, 1)
     }
 
+    func testTheBarsAreOfWhatTheMacGivesNotOfWhatIsLeft() throws {
+        // A Mac that gives 12 CPUs and 18 GB, with a job of 4 CPUs whose VM keeps 10 GB now: 8 of each are left.
+        func room(_ cpu: Int, _ mb: Int) throws -> Room {
+            try JSONDecoder().decode(Room.self, from: Data(#"{"jobs":6,"cpus":\#(cpu),"memory_mb":\#(mb),"job_cpus":4,"job_memory_mb":12288}"#.utf8))
+        }
+        let gives = Resources(cpus: 12, memoryGB: 18)
+        XCTAssertEqual(try room(8, 8192).taken(of: gives), Resources(cpus: 4, memoryGB: 10))
+        XCTAssertEqual(try room(12, 18432).taken(of: gives), Resources(cpus: 0, memoryGB: 0))
+        // (Limits just lowered, not yet read by the host: none taken, never less.)
+        XCTAssertEqual(try room(15, 24576).taken(of: gives), Resources(cpus: 0, memoryGB: 0))
+    }
+
     func testAMacsGrowingVMsCountAsTheControlPlaneDoes() throws {
         // His Mac idle: 12 CPUs, 16 GB for jobs, each job given GitHub's size. Linux jobs counted at half (as the
         // control plane counts a job whose runs never said their peak); a macOS VM at all it is given.
