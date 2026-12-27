@@ -9,13 +9,13 @@
     "was": "v0.29.0",
     "now": "changed",
     "why": "A look at the jobs that is waiting for a machine to start takes on what another look was asked for meanwhile, where that one was dropped and its jobs waited for the next: it leaves a note in the table (aws:sweep-again), read once and deleted, and the function calls itself once more when one is left at the end.",
-    "users": "none in what a job starts in: a job that waits is started sooner while another's machine is slow to come up"
+    "users": "none: what a job starts in is the same; a job that waits is started sooner while another's machine is slow to come up"
   },
   "program · crates/plane-cloudflare/src": {
     "was": "v0.29.0",
     "now": "changed",
     "why": "A look at the jobs that is waiting for a container to start sees that another look is due, and takes its jobs on itself: that alarm is put off a minute, so that one still comes should this look fail.",
-    "users": "none in what a job starts in: a job that waits is started sooner while another's container is slow to come up"
+    "users": "none: what a job starts in is the same; a job that waits is started sooner while another's container is slow to come up"
   },
   "program · crates/plane-modal/src": {
     "was": "v0.29.0",
