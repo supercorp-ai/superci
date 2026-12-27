@@ -229,6 +229,15 @@ impl Timer for DoTimer<'_> {
         if let Ok(Some(at)) = storage.get_alarm().await { if (at as u64) <= due { return Ok(()); } }
         storage.set_alarm(std::time::Duration::from_millis(ms)).await.map_err(|e| e.to_string())
     }
+    /// (An alarm set while this one's handler runs comes after it: put off a minute rather than taken out, so one still
+    /// comes should the sweep at hand fail.)
+    async fn woken(&self) -> bool {
+        let storage = self.0.storage();
+        let Ok(Some(at)) = storage.get_alarm().await else { return false };
+        if at as u64 > Date::now().as_millis() { return false }
+        let _ = storage.set_alarm(std::time::Duration::from_secs(60)).await;
+        true
+    }
     async fn pause(&self, ms: u64) { worker::Delay::from(std::time::Duration::from_millis(ms)).await }
 }
 

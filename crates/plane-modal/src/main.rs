@@ -108,6 +108,7 @@ impl Store for Bridge {
 impl Timer for Bridge {
     /// The schedule calls the sweep every minute; plane.py runs it only when one is due.
     async fn wake_in(&self, ms: u64) -> io::Result<()> { self.ask(json!({ "op": "wake", "at_ms": now_ms() + ms })).await.map(|_| ()) }
+    async fn woken(&self) -> bool { self.ask(json!({ "op": "woken" })).await.is_ok_and(|a| a["woken"] == true) }
     /// On a thread of its own: what is done beside it goes on (a sweep starts some jobs side by side).
     async fn pause(&self, ms: u64) {
         let (done, waited) = oneshot::channel();

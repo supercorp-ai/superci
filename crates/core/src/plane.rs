@@ -8,10 +8,12 @@
 //! - `GET /health`: whether GitHub and AWS are connected (yes/no only), for the setup page.
 //! Each job labelled for it runs on a spot machine in the connected AWS account.
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::pin::pin;
 
-use futures::channel::oneshot;
-use futures::StreamExt;
+use futures::channel::{mpsc, oneshot};
+use futures::future::{select, Either};
+use futures::stream::{FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use crate::aws::{self, Credentials, Launch};
@@ -298,9 +300,9 @@ impl Config {
 /// What a sweep read once (see `Cache::sweeping`).
 /// `refused`: what AWS said when it had no machine for a job that waits, by what was asked for (see `asked_alike`), and
 /// where that was: the others that wait for the same are not asked for again in the same sweep. `asked`: what is being
-/// asked for such a job (see `Line::puts_off`).
+/// asked for such a job, and which (see `Line::puts_off`).
 #[derive(Default)]
-struct Sweeping { jobs: Vec<(String, Job)>, spend: Option<Spent>, refused: HashMap<String, (String, String, bool)>, asked: std::collections::HashSet<String> }
+struct Sweeping { jobs: Vec<(String, Job)>, spend: Option<Spent>, refused: HashMap<String, (String, String, bool)>, asked: HashMap<String, String> }
 
 /// What machines cost this month and today, by place (see `place_of`), and by queue.
 #[derive(Clone, Default)]
@@ -1070,6 +1072,12 @@ fn let_go_key(job_id: u64) -> String { format!("letgo:{job_id}") }
 /// cloud, and one after another, with many waiting, most of the machines allowed stood empty meanwhile. (A Cloudflare
 /// Worker has six connections open at once.)
 const STARTS_AT_ONCE: usize = 6;
+/// A start still going after this long is not counted among those: it waits on its provider, and does nothing itself.
+const TAKES_LONG_MS: u64 = 10_000;
+/// How often a sweep whose starts are all begun looks whether another was asked for (see `Timer::woken`), and for how
+/// long it takes that one's jobs on: the rest of what a sweep does waits for its end.
+const LOOKS_AGAIN_MS: u64 = 1_000;
+const LOOKS_AGAIN_FOR_MS: u64 = 120_000;
 
 /// A waiting job's place in the line of those a sweep starts side by side.
 #[derive(Default)]
@@ -1111,6 +1119,10 @@ const PLACE_FULL: &str = "full: ";
 const FULL_FOR_MS: u64 = 15_000;
 
 fn full_key(place: &str) -> String { format!("full:{place}") }
+
+/// Where a sandbox provider's machine is kept by its runner's name: which provider's, and its id there. (Such a machine
+/// stays up when its runner is over, where a container or an AWS machine goes off by itself.)
+fn machine_of_key(runner: &str) -> String { format!("machine-of:{runner}") }
 
 fn no_more(place: &str, said: &str) -> String { format!("{} runs no more at once on your plan there ({said})", cloud_name(place)) }
 
@@ -5095,12 +5107,31 @@ impl<'a> ControlPlane<'a> {
         } else if let Some((s, k)) = self.config.sandbox_key(&j.cloud) {
             // (Not stopped now, it is found by the sweep, or ends by its time: see `sweep_sandboxes`.)
             let _ = s.stop(self.http, k, id).await;
+            let noted = machine_of_key(j.runner.as_deref().unwrap_or_default());
+            if self.store.get(&noted).await.ok().flatten() == Some(format!("{} {id}", s.word())) { let _ = self.store.delete(&noted).await; }
         }
+    }
+
+    /// A machine made at a sandbox provider, noted by its runner's name. GitHub may give the runner another job than the
+    /// one it was made for before the machine's id is known here: that job's record then never has it, and the runner's
+    /// end is what says that the machine is done with (see `end_sandbox_of`). Over already, it is deleted now.
+    async fn note_sandbox(&self, s: crate::sandboxes::Sandboxes, runner: &str, id: &str, minutes: u32) {
+        let _ = self.store.put_until(&machine_of_key(runner), format!("{} {id}", s.word()), self.clock.now_ms() + minutes as u64 * 60_000).await;
+        if matches!(self.store.get(&format!("runner:{runner}")).await, Ok(None)) { self.end_sandbox_of(runner).await }
+    }
+
+    /// A runner's one job is over: its machine at a sandbox provider, still noted (no job's record had it), is deleted.
+    async fn end_sandbox_of(&self, runner: &str) {
+        let noted = self.store.get(&machine_of_key(runner)).await.ok().flatten();
+        let Some((s, k, id)) = noted.as_deref().and_then(|n| n.split_once(' ')).and_then(|(word, id)| self.config.sandbox_key(word).map(|(s, k)| (s, k, id))) else { return };
+        // (Refused, its note stays: the sweep tries again.)
+        if s.stop(self.http, k, id).await.is_ok() { let _ = self.store.delete(&machine_of_key(runner)).await; }
     }
 
     /// Every ten minutes: machines at a sandbox provider whose job is over (stopping one failed, or its start was cut
     /// off before its id was kept) are deleted, rather than billed until their time. Only this control plane's own, by
-    /// the runner's name they carry; one whose job is not known here is left to its time. Not listed: the next time.
+    /// the runner's name they carry; one whose job is not known here is left to its time, unless its runner is known to be
+    /// over (see `note_sandbox`). Not listed: the next time.
     async fn sweep_sandboxes(&self, now: u64, s: crate::sandboxes::Sandboxes, k: &str) -> Result<()> {
         let swept = format!("sandboxes:swept:{}", s.word());
         if self.store.get(&swept).await?.and_then(|at| at.parse::<u64>().ok()).is_some_and(|at| before(now, at + 10 * 60_000)) { return Ok(()) }
@@ -5119,7 +5150,10 @@ impl<'a> ControlPlane<'a> {
                     get_json::<Job>(self.store, &format!("job:{id}")).await?.filter(|j| j.runner.as_deref() == Some(&name))
                 }
             };
-            if job.is_some_and(|j| over(&j)) { let _ = s.stop(self.http, k, &m.id).await; }
+            match job {
+                Some(j) => if over(&j) { let _ = s.stop(self.http, k, &m.id).await; },
+                None => self.end_sandbox_of(&name).await,
+            }
         }
         Ok(())
     }
@@ -5219,16 +5253,21 @@ impl<'a> ControlPlane<'a> {
     async fn live_jobs(&self) -> Result<Vec<(String, Job)>> {
         if let Some(s) = self.cache.sweeping.borrow().as_ref() { return Ok(s.jobs.clone()) }
         if let Some(live) = self.cache.live.borrow().as_ref() { return Ok(live.clone()) }
+        let live = self.read_live().await?;
+        *self.cache.live.borrow_mut() = Some(live.clone());
+        Ok(live)
+    }
+
+    /// The live jobs as they are kept now.
+    async fn read_live(&self) -> Result<Vec<(String, Job)>> {
         let now = self.clock.now_ms();
-        let live: Vec<(String, Job)> = if !self.indexed().await {
+        Ok(if !self.indexed().await {
             self.store.list("job:").await?.into_iter().filter_map(|(k, v)| Some((k, serde_json::from_str::<Job>(&v).ok()?))).filter(|(_, j)| needs_care(j, now)).collect()
         } else {
             // (The jobs themselves, read at once: an index says only which.)
             let keys: Vec<String> = self.store.list("live:").await?.into_iter().map(|(k, _)| format!("job:{}", &k["live:".len()..])).collect();
             keys.iter().cloned().zip(self.store.get_many(&keys).await?).filter_map(|(k, v)| Some((k, serde_json::from_str::<Job>(&v?).ok()?))).collect()
-        };
-        *self.cache.live.borrow_mut() = Some(live.clone());
-        Ok(live)
+        })
     }
 
     /// The newest `n` jobs, the newest first.
@@ -5667,13 +5706,19 @@ impl<'a> ControlPlane<'a> {
                     Some(name) => get_json::<u64>(self.store, &format!("runner:{name}")).await.ok().flatten() == Some(k.job_id),
                     None => false,
                 },
+                // Its runner was given another job before this copy, which now has the machine, was written: the machine is that
+                // job's, or done with, and what the record says meanwhile (another machine coming, or a place waited for)
+                // stands. (Written over it, the job waited for a runner that was gone. Not known whose it is, the record stands
+                // too: its machine is one of its own.)
+                Some(k) if k.ended_ms.is_none() && job.machine_id.is_some() && job.runner != k.runner =>
+                    get_json::<u64>(self.store, &format!("runner:{}", job.runner.as_deref().unwrap_or_default())).await.ok().flatten() != Some(job.job_id),
                 _ => false,
             };
             let merged = kept.is_some();
             let mut write = match kept {
                 None => { let fresh = job.clone(); fresh.rev.set(job.rev.get() + 1); fresh }
                 Some(_) if moved => {
-                    // (Refused, it runs a job after all: left to end by itself once it has.)
+                    // (Refused, it runs a job after all: left to end once it has.)
                     let mut copy = job.clone();
                     if !matches!(self.let_go(&mut copy).await, Ok(false)) {
                         let plane_url = get_json::<String>(self.store, "plane_url").await.ok().flatten().unwrap_or_default();
@@ -6004,7 +6049,7 @@ impl<'a> ControlPlane<'a> {
                 (job.cloud, job.on_demand) = (cloud, on_demand);
                 return Err(why)
             }
-            if waited && line.puts_off && self.cache.sweeping.borrow_mut().as_mut().is_some_and(|s| !s.asked.insert(alike.clone())) {
+            if waited && line.puts_off && self.cache.sweeping.borrow_mut().as_mut().is_some_and(|s| *s.asked.entry(alike.clone()).or_insert(key.clone()) != key) {
                 line.put_off = true;
                 return Ok(())
             }
@@ -6431,7 +6476,10 @@ impl<'a> ControlPlane<'a> {
                         job.cpu = Some(size.cpu);
                         job.usd_per_hour = Some(sandbox_usd_per_hour(s, size, now));
                         match s.start_work(self.http, &k, &name, self.machine_minutes(&place, &job.queue), size, &work, self.timer).await {
-                            Ok(id) => Ok(Tried::Started(id, machine_name(size))),
+                            Ok(id) => {
+                                self.note_sandbox(s, &name, &id, self.machine_minutes(&place, &job.queue)).await;
+                                Ok(Tried::Started(id, machine_name(size)))
+                            }
                             Err(e) => match s.full(&e) { Some(said) => { full.push((place.clone(), e, said)); Ok(Tried::NoRoom) } None => Err(e) },
                         }
                     }.await,
@@ -8111,6 +8159,12 @@ impl<'a> ControlPlane<'a> {
     /// A finished job ends the machine that ran it, found by the runner's name (GitHub may hand a job to any idle runner
     /// with the label). A job cancelled before any runner took it leaves its own machine idle: marked for the sweep.
     async fn completed(&self, plane_url: &str, ev: &github::JobEvent) -> Result<()> {
+        let done = self.completed_there(plane_url, ev).await;
+        if !self.config.sandbox_keys.is_empty() { if let Some(name) = &ev.runner_name { self.end_sandbox_of(name).await } }
+        done
+    }
+
+    async fn completed_there(&self, plane_url: &str, ev: &github::JobEvent) -> Result<()> {
         let (job_id, runner) = (ev.job_id, ev.runner_name.as_deref());
         // (Ended on a runner of this control plane's, by its name, whether still known here or not: it ran.)
         let ran_here = runner.is_some_and(|r| r.starts_with(&format!("{}-", runner_prefix(self.config.name(), &self.config.plane_id))));
@@ -8139,7 +8193,7 @@ impl<'a> ControlPlane<'a> {
             // Only the machine this runner is on: a record whose machine was put back under it (a start under way, from
             // a copy read before its job began on another's runner, wrote the machine it started) holds a machine that
             // runs whatever GitHub gave it, and is not ended for this runner's job. This runner's own machine goes off
-            // by itself, its one job done. (#200)
+            // by itself, its one job done (#200); at a sandbox provider it is deleted (see `end_sandbox_of`).
             if j.runner.as_deref() != Some(name) {}
             // (One that keeps its job's images goes off by itself once it has: ended later only if it has not.)
             else if j.keeps && self.config.records.provider_of(&j.cloud) == "aws" {
@@ -8664,7 +8718,7 @@ impl<'a> ControlPlane<'a> {
         }
         Ok(())
         }.await;
-        let started = self.start_waiting(&plane_url, now, waits).await;
+        let started = self.start_waiting(&plane_url, waits).await;
         looked?;
         let (still_waiting, cared) = started?;
         (waiting, active) = (waiting + still_waiting, active + cared);
@@ -8755,34 +8809,87 @@ impl<'a> ControlPlane<'a> {
 
     /// Has the jobs that wait tried again, some side by side (`STARTS_AT_ONCE`), the oldest placed first. How many wait
     /// on, and for how many something is to come. (`waits`: each job's record, and whether GitHub is asked after it this
-    /// time, should it hold it.)
-    async fn start_waiting(&self, plane_url: &str, now: u64, waits: Vec<(String, bool)>) -> Result<(usize, usize)> {
-        let (mut waiting, mut cared, mut failed) = (0, 0, Ok(()));
-        // (Those put off come after all others: what AWS says to one is known then.)
-        let mut line = waits;
-        for puts_off in [true, false] {
-            let mut before = None;
-            let tries: Vec<_> = std::mem::take(&mut line).into_iter().map(|(key, asks)| {
+    /// time, should it hold it.) Until the last start is over: one a provider keeps waiting (a machine that does not come
+    /// up is given a minute) keeps no other job from a machine. After ten seconds another is started beside it, and what
+    /// has room meanwhile is started here, as no other sweep runs beside this one.
+    async fn start_waiting(&self, plane_url: &str, waits: Vec<(String, bool)>) -> Result<(usize, usize)> {
+        let (mut came, mut failed) = (BTreeMap::<String, Looked>::new(), Ok(()));
+        // (Those put off come after all others, once what AWS says to the one that asks for the same is known.)
+        let (mut line, mut put_off): (VecDeque<(String, bool, bool)>, Vec<_>) = (waits.into_iter().map(|(key, asks)| (key, asks, true)).collect(), vec![]);
+        // Those being started; the ones among them that take long; and the last one's word that it is placed.
+        let (mut going, mut slow, mut last) = (HashSet::<String>::new(), HashSet::<String>::new(), None);
+        let (takes_long, mut long) = mpsc::unbounded::<String>();
+        let mut tries = FuturesUnordered::new();
+        let began = self.clock.now_ms();
+        loop {
+            let unanswered = self.cache.sweeping.borrow().as_ref().is_some_and(|s| s.asked.values().any(|key| going.contains(key)));
+            if line.is_empty() && going.len() == slow.len() && !unanswered { line.extend(std::mem::take(&mut put_off).into_iter().map(|(key, asks)| (key, asks, false))) }
+            while going.len() - slow.len() < STARTS_AT_ONCE {
+                let Some((key, asks, puts_off)) = line.pop_front() else { break };
+                going.insert(key.clone());
                 let (placed, next) = oneshot::channel();
-                (key, asks, before.replace(next), Line { placed: Some(placed), puts_off, put_off: false })
-            }).collect();
-            let mut done = futures::stream::iter(tries).map(async |(key, asks, before, at)| {
-                if let Some(before) = before { let _ = before.await; }
-                let looked = self.try_waiting(plane_url, now, &key, asks, at).await;
-                (key, asks, looked)
-            }).buffer_unordered(STARTS_AT_ONCE);
-            while let Some((key, asks, looked)) = done.next().await {
-                match looked {
-                    Ok(Looked::Waits) => waiting += 1,
-                    Ok(Looked::Cared) => cared += 1,
-                    Ok(Looked::Over) => {}
-                    Ok(Looked::PutOff) => line.push((key, asks)),
-                    // (The others are tried all the same.)
-                    Err(e) => failed = failed.and(Err(e)),
+                let (before, at, takes_long) = (last.replace(next), Line { placed: Some(placed), puts_off, put_off: false }, takes_long.clone());
+                tries.push(async move {
+                    let looked = async {
+                        if let Some(before) = before { let _ = before.await; }
+                        self.try_waiting(plane_url, self.clock.now_ms(), &key, asks, at).await
+                    };
+                    let looked = match select(pin!(looked), pin!(self.passed(TAKES_LONG_MS))).await {
+                        Either::Left((looked, _)) => looked,
+                        Either::Right(((), looked)) => { let _ = takes_long.unbounded_send(key.clone()); looked.await }
+                    };
+                    (key, asks, looked)
+                });
+            }
+            if going.is_empty() { break }
+            let all_begun = line.is_empty();
+            let more = pin!(async { if all_begun { self.passed(LOOKS_AGAIN_MS).await } else { std::future::pending().await } });
+            match select(tries.next(), select(long.next(), more)).await {
+                Either::Left((tried, _)) => {
+                    let (key, asks, looked) = tried.expect("one is going");
+                    going.remove(&key);
+                    slow.remove(&key);
+                    match looked {
+                        Ok(Looked::PutOff) => put_off.push((key, asks)),
+                        Ok(looked) => { came.insert(key, looked); }
+                        // (The others are tried all the same.)
+                        Err(e) => failed = failed.and(Err(e)),
+                    }
+                }
+                Either::Right((Either::Left((key, _)), _)) => { slow.extend(key.filter(|k| going.contains(k))); }
+                Either::Right((Either::Right(_), _)) => {
+                    if before(self.clock.now_ms(), began + LOOKS_AGAIN_FOR_MS) && self.timer.woken().await {
+                        // (Not known now: the next sweep looks.)
+                        if let Ok(now) = self.waiting_now(&going).await { (line, put_off) = (now, vec![]) }
+                    }
                 }
             }
         }
-        failed.map(|()| (waiting, cared))
+        let count = |of: fn(&Looked) -> bool| came.values().filter(|l| of(l)).count();
+        failed.map(|()| (count(|l| matches!(l, Looked::Waits)), count(|l| matches!(l, Looked::Cared))))
+    }
+
+    /// Over once `ms` have passed; never where the runtime cannot wait (its `pause` is over at once).
+    async fn passed(&self, ms: u64) {
+        let from = self.clock.now_ms();
+        self.timer.pause(ms).await;
+        // (Half of it is enough: the two clocks may differ a little.)
+        if before(self.clock.now_ms(), from + ms / 2) { std::future::pending().await }
+    }
+
+    /// The jobs that wait now, for a sweep still going (but those it is starting): read again, as what other requests wrote
+    /// since it began, jobs that ended among them, made room it does not know of.
+    async fn waiting_now(&self, going: &HashSet<String>) -> Result<VecDeque<(String, bool, bool)>> {
+        let read = self.read_live().await?;
+        let mut sweeping = self.cache.sweeping.borrow_mut();
+        let Sweeping { jobs: known, asked: known_asked, .. } = std::mem::take(&mut *sweeping).unwrap_or_default();
+        // (One this sweep wrote while the others were read stands as it wrote it.)
+        let jobs: Vec<(String, Job)> = read.into_iter().map(|(k, j)| match known.iter().find(|(known, _)| *known == k) { Some((_, mine)) if mine.rev.get() > j.rev.get() => (k, mine.clone()), _ => (k, j) }).collect();
+        let line = jobs.iter().filter(|(k, j)| j.state == "waiting" && !going.contains(k)).map(|(k, _)| (k.clone(), false, true)).collect();
+        // (What is being asked for one of those started now, still so.)
+        let asked = known_asked.into_iter().filter(|(_, key)| going.contains(key)).collect();
+        *sweeping = Some(Sweeping { jobs, asked, ..Default::default() });
+        Ok(line)
     }
 
     /// A waiting job tried again (GitHub keeps a job queued for up to a day). As it stands now, not as it was listed a

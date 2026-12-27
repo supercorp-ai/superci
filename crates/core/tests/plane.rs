@@ -7286,7 +7286,7 @@ struct Turns(Afterwards, std::cell::Cell<usize>);
 #[async_trait(?Send)]
 impl Timer for Turns {
     async fn wake_in(&self, ms: u64) -> io::Result<()> { self.0.wake_in(ms).await }
-    async fn pause(&self, _ms: u64) { self.1.set(self.1.get() + 1); Once(false).await }
+    async fn pause(&self, ms: u64) { self.1.set(self.1.get() + 1); for _ in 0..(ms / 5).max(1) { Once(false).await } }
     fn later(&self, what: &str) -> bool { self.0.later(what) }
 }
 
@@ -7372,6 +7372,204 @@ fn jobs_that_wait_start_side_by_side_the_oldest_first_and_no_more_than_there_is_
         assert_eq!(slow.3.get(), 6, "machines asked for at once");
         assert!(!store.0.borrow().contains_key("placing:turn"), "no turn left behind");
     }
+}
+
+/// Time that passes only while something waits for it: each look at a wait is ten milliseconds.
+struct Passing<'a> { now: std::cell::Cell<u64>, woken: &'a dyn Fn(u64) -> bool }
+impl Clock for Passing<'_> { fn now_ms(&self) -> u64 { self.now.get() } }
+#[async_trait(?Send)]
+impl Timer for Passing<'_> {
+    async fn wake_in(&self, _: u64) -> io::Result<()> { faults::op() }
+    async fn pause(&self, ms: u64) {
+        let until = self.now.get() + ms;
+        while self.now.get() < until { Once(false).await; self.now.set(self.now.get() + 10) }
+    }
+    async fn woken(&self) -> bool { (self.woken)(self.now.get()) }
+}
+
+/// A job's record another request wrote while its machine was being made, naming no runner, though the runner of that
+/// machine is still the job's: the machine is put on the record, not ended.
+#[test]
+fn a_machine_whose_runner_is_still_its_jobs_is_put_on_the_record_another_request_wrote() {
+    let store = Mem::default();
+    let first = format!("superci-{PLANE_ID}-1");
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| r.url.strip_prefix("https://api.freestyle.sh/v5/vms").map(|path| {
+        // (As its machine is asked for.)
+        if (r.method.as_str(), path) == ("POST", "") {
+            let mut now = job(&store, 1);
+            (now["runner"], now["rev"]) = (serde_json::Value::Null, (now["rev"].as_u64().unwrap() + 1).into());
+            store.0.borrow_mut().insert("job:1".into(), now.to_string());
+        }
+        Response::new(200, "application/json", serde_json::json!({ "id": "vm1", "state": "running", "statusCode": 0 }).to_string())
+    }));
+    let (wakes, cache) = (Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.read_settings(&[("SANDBOX_KEY_FREESTYLE".to_string(), "fs-key".to_string())]);
+    config.app = Some(app());
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(job_event("queued", 1, "acme/app", None)));
+    let now = job(&store, 1);
+    assert_eq!((now["state"].as_str(), now["runner"].as_str(), now["machine_id"].as_str()), (Some("launched"), Some(first.as_str()), Some("vm1")), "{now}");
+    assert!(!clouds.0.calls.borrow().iter().any(|(m, u, _)| m == "DELETE" && u.contains("freestyle")));
+}
+
+/// Machines a provider keeps waiting (Daytona's here: made, and not up for a minute) keep no job from another provider's:
+/// after ten seconds they are not counted among those started side by side, and what ends elsewhere meanwhile makes room
+/// for the next job at once. Seen live on 2026-12-27: ten places free at E2B for seventy seconds, the sweep waiting for
+/// two machines at Daytona.
+#[test]
+fn machines_that_do_not_come_up_keep_no_other_job_waiting() {
+    const START: u64 = 1_790_000_000_000;
+    let (store, cache, made, asked_again) = (Mem::default(), Cache::default(), RefCell::new(vec![]), std::cell::Cell::new(false));
+    // Half a minute on, a job at Freestyle ends (another request's doing), and a sweep is asked for.
+    let woken = |now: u64| {
+        if now < START + 30_000 || asked_again.replace(true) { return false }
+        let mut j = job(&store, 107);
+        (j["state"], j["ended_ms"], j["rev"]) = ("done".into(), now.into(), (j["rev"].as_u64().unwrap() + 1).into());
+        store.0.borrow_mut().insert("job:107".into(), j.to_string());
+        true
+    };
+    let time = Passing { now: std::cell::Cell::new(START), woken: &woken };
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+        let ok = |v: serde_json::Value| Some(Response::new(200, "application/json", v.to_string()));
+        if r.url.starts_with("https://app.daytona.io/api/sandbox") { return ok(serde_json::json!({ "id": "sb1", "state": "creating" })) }
+        if !r.url.starts_with("https://api.freestyle.sh/v5/vms") { return None }
+        if r.url.ends_with("/vms") && r.method == "POST" {
+            let name = serde_json::from_str::<serde_json::Value>(body).unwrap()["displayName"].as_str().unwrap().rsplit('-').next().unwrap().to_string();
+            made.borrow_mut().push((name, (time.now.get() - START) / 1000));
+        }
+        ok(serde_json::json!({ "id": "vm1", "state": "running", "statusCode": 0 }))
+    });
+    let mut config = Config::new(PLANE_ID.into());
+    config.read_settings(&[("SANDBOX_KEY_FREESTYLE", "fs-key"), ("SANDBOX_KEY_DAYTONA", "d-key")].map(|(n, v)| (n.to_string(), v.to_string())));
+    config.app = Some(app());
+    let pool = |cloud: &str, max_jobs| Pool { regions: vec![], off: false, cloud: cloud.into(), max_jobs: Some(max_jobs), monthly_usd: None, free: None };
+    config.routing.order = vec![pool("daytona", 10), pool("freestyle", 2)];
+    store.0.borrow_mut().insert("plane_url".into(), serde_json::json!(PLANE_URL).to_string());
+    for id in 101..=110u64 {
+        let label = format!("superci/provider={}", if id <= 106 { "daytona" } else { "freestyle" });
+        let job = serde_json::json!({ "job_id": id, "run_id": 3, "repo": "acme/app", "state": "waiting", "label": label, "at_ms": START - 60_000 + id, "installation_id": 42, "app_id": 99, "cloud": "", "seen_in_progress": false, "rev": 1 });
+        store.0.borrow_mut().insert(format!("job:{id}"), job.to_string());
+        store.0.borrow_mut().insert(format!("live:{id}"), String::new());
+    }
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &time, timer: &time, config: &config, cache: &cache, containers: None };
+    block_on(plane.alarm()).unwrap();
+    let states = |ids: std::ops::RangeInclusive<u64>| ids.map(|id| job(&store, id)["state"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(states(107..=110), ["done", "launched", "launched", "waiting"], "{:?} {}", made.borrow(), job(&store, 109));
+    let made = made.borrow();
+    let when = |id: &str| made.iter().find(|(n, _)| n == id).unwrap_or_else(|| panic!("no {id}: {made:?}")).1;
+    assert!(made.len() == 3 && (10..=12).contains(&when("107")) && (10..=12).contains(&when("108")) && (30..=33).contains(&when("109")), "{made:?}");
+    // Those that never came up: asked for again, as any start that failed, once the minute is over.
+    assert!(time.now.get() - START > 60_000 && states(101..=106).iter().all(|s| s == "waiting"), "{} {}", time.now.get() - START, job(&store, 101));
+}
+
+/// The same time, of a runtime that cannot tell whether another sweep was asked for.
+struct Unaware<'a>(&'a Passing<'a>);
+#[async_trait(?Send)]
+impl Timer for Unaware<'_> {
+    async fn wake_in(&self, ms: u64) -> io::Result<()> { self.0.wake_in(ms).await }
+    async fn pause(&self, ms: u64) { self.0.pause(ms).await }
+}
+
+/// Clouds of which some calls take their time (`1`: how long, in ms).
+struct TakesTime<'a, H: Http, F: Fn(&Request, &str) -> u64>(&'a H, F, &'a Passing<'a>);
+#[async_trait(?Send)]
+impl<H: Http, F: Fn(&Request, &str) -> u64> Http for TakesTime<'_, H, F> {
+    async fn send(&self, r: Request) -> io::Result<Response> {
+        let ms = (self.1)(&r, &String::from_utf8_lossy(&r.body));
+        if ms > 0 { self.2.pause(ms).await }
+        self.0.send(r).await
+    }
+}
+
+/// A store whose answers about several records at once come late: as they stood when asked for.
+struct Late<'a>(&'a Mem, &'a Passing<'a>);
+#[async_trait(?Send)]
+impl Store for Late<'_> {
+    async fn get(&self, k: &str) -> io::Result<Option<String>> { self.0.get(k).await }
+    async fn put(&self, k: &str, v: String) -> io::Result<()> { self.0.put(k, v).await }
+    async fn put_if_absent(&self, k: &str, v: String) -> io::Result<bool> { self.0.put_if_absent(k, v).await }
+    async fn swap(&self, k: &str, was: Option<&str>, v: String) -> io::Result<bool> { self.0.swap(k, was, v).await }
+    async fn delete(&self, k: &str) -> io::Result<()> { self.0.delete(k).await }
+    async fn list(&self, p: &str) -> io::Result<Vec<(String, String)>> { self.0.list(p).await }
+    async fn get_many(&self, keys: &[String]) -> io::Result<Vec<Option<String>>> {
+        let found = self.0.get_many(keys).await;
+        self.1.pause(3_000).await;
+        found
+    }
+}
+
+/// Six jobs being started, the first held up by GitHub before it has a place (five seconds), so that the others still wait
+/// for theirs: another sweep asked for meanwhile finds nothing more to start, and starts none of them again. The last is
+/// cancelled while that one reads the jobs (what it read says it waits): it gets no machine. The same where the runtime
+/// cannot tell that another was asked for.
+#[test]
+fn a_sweep_that_looks_again_starts_none_of_its_own_jobs_twice() {
+    const START: u64 = 1_790_000_000_000;
+    for told in [true, false] {
+        let (store, cache, asked, made) = (Mem::default(), Cache::default(), std::cell::Cell::new(0), RefCell::new(vec![]));
+        let woken = |_: u64| { asked.set(asked.get() + 1); true };
+        let time = Passing { now: std::cell::Cell::new(START), woken: &woken };
+        let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+            let ok = |v: serde_json::Value| Some(Response::new(200, "application/json", v.to_string()));
+            if r.method == "GET" && r.url.ends_with("/actions/jobs/201") { return ok(serde_json::json!({ "id": 201, "status": "queued", "runner_name": null })) }
+            if !r.url.starts_with("https://api.freestyle.sh/v5/vms") { return None }
+            if r.url.ends_with("/vms") && r.method == "POST" { made.borrow_mut().push(serde_json::from_str::<serde_json::Value>(body).unwrap()["displayName"].as_str().unwrap().rsplit('-').next().unwrap().to_string()) }
+            ok(serde_json::json!({ "id": format!("vm{}", made.borrow().len()), "state": "running", "statusCode": 0 }))
+        });
+        let slow = TakesTime(&clouds, |r: &Request, _: &str| if r.url.ends_with("/actions/jobs/201") { 5_000 } else if r.url.starts_with("https://api.freestyle.sh/") { 2_000 } else { 0 }, &time);
+        let (late, untold) = (Late(&store, &time), Unaware(&time));
+        let mut config = Config::new(PLANE_ID.into());
+        config.read_settings(&[("SANDBOX_KEY_FREESTYLE".to_string(), "fs-key".to_string())]);
+        config.app = Some(app());
+        store.0.borrow_mut().insert("plane_url".into(), serde_json::json!(PLANE_URL).to_string());
+        for id in 201..=206u64 {
+            let job = serde_json::json!({ "job_id": id, "run_id": 3, "repo": "acme/app", "state": "waiting", "label": "superci/provider=freestyle", "at_ms": START - 60_000 + id, "installation_id": 42, "app_id": 99, "cloud": "", "seen_in_progress": false, "held_by_github": id == 201, "rev": 1 });
+            store.0.borrow_mut().insert(format!("job:{id}"), job.to_string());
+            store.0.borrow_mut().insert(format!("live:{id}"), String::new());
+        }
+        let timer: &dyn Timer = if told { &time } else { &untold };
+        let plane = ControlPlane { store: &late, http: &slow, clock: &time, timer, config: &config, cache: &cache, containers: None };
+        let cancelled = async { time.pause(5_000).await; plane.handle(job_event("completed", 206, "acme/app", None)).await };
+        block_on(futures::future::join(plane.alarm(), cancelled)).0.unwrap();
+        let mut names = made.borrow().clone();
+        names.sort();
+        assert_eq!(names, ["201", "202", "203", "204", "205"]);
+        assert!(!job(&store, 206)["ended_ms"].is_null() && (201..=205).all(|id| job(&store, id)["state"] == "launched") && (asked.get() > 0) == told, "{} {}", asked.get(), job(&store, 202));
+    }
+}
+
+/// AWS taking two minutes and more over the one spot machine asked for: the job that asks for just the same waits for that
+/// answer, also when the sweep looks again meanwhile, and is started once AWS has given one. It looks again for two
+/// minutes and no longer: the rest of its work waits.
+#[test]
+fn a_job_alike_one_that_aws_is_slow_to_answer_waits_for_that_answer() {
+    const START: u64 = 1_790_000_000_000;
+    let (store, cache, last) = (Mem::default(), Cache::default(), std::cell::Cell::new(0));
+    let woken = |now: u64| { last.set(now - START); true };
+    let time = Passing { now: std::cell::Cell::new(START), woken: &woken };
+    let clouds = FakeClouds::default();
+    let asked = RefCell::new(vec![]);
+    let slow = TakesTime(&clouds, |_: &Request, body: &str| {
+        if !body.contains("Action=RunInstances") { return 0 }
+        asked.borrow_mut().push((time.now.get() - START) / 1000);
+        if asked.borrow().len() == 1 { 130_000 } else { 0 }
+    }, &time);
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool::of("aws"), Pool { regions: vec![], off: true, cloud: "aws-on-demand".into(), max_jobs: None, monthly_usd: None, free: None }];
+    store.0.borrow_mut().insert("plane_url".into(), serde_json::json!(PLANE_URL).to_string());
+    for id in 301..=302u64 {
+        let job = serde_json::json!({ "job_id": id, "run_id": 3, "repo": "acme/app", "state": "waiting", "label": "superci", "at_ms": START - 60_000 + id, "installation_id": 42, "app_id": 99, "cloud": "", "seen_in_progress": false, "rev": 1, "error": "waiting: AWS has no spot machine for it now, and nothing else in the order can run it (" });
+        store.0.borrow_mut().insert(format!("job:{id}"), job.to_string());
+        store.0.borrow_mut().insert(format!("live:{id}"), String::new());
+    }
+    let plane = ControlPlane { store: &store, http: &slow, clock: &time, timer: &time, config: &config, cache: &cache, containers: None };
+    block_on(plane.alarm()).unwrap();
+    assert_eq!((job(&store, 301)["state"].as_str(), job(&store, 302)["state"].as_str()), (Some("launched"), Some("launched")), "{:?} {}", asked.borrow(), job(&store, 302));
+    let asked = asked.borrow();
+    assert!(asked.len() == 2 && asked[0] < 5 && asked[1] >= 130 && (100_000..120_000).contains(&last.get()), "{asked:?} {}", last.get());
 }
 
 /// Of many jobs that wait for a spot machine and ask for just the same, a sweep asks AWS for one, side by side or not:
@@ -7765,6 +7963,85 @@ fn a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of
         at += 1;
     }
     }
+}
+
+/// A sandbox provider's machine stays up when its runner is over (a container goes off with it), and GitHub may give the
+/// runner another job before the control plane has the machine's id: deleted once that job is over all the same,
+/// whichever step of the start that was at, and whether that job ended meanwhile or later. (Seen live on 2026-12-27:
+/// three of a plan's ten machines at E2B were left up like this, an hour each.)
+#[test]
+fn a_sandbox_machine_given_another_job_as_it_starts_is_deleted_once_that_job_is_over() {
+    let mut broke = vec![];
+    for (short, room, unread) in [(false, 10, false), (true, 10, false), (false, 1, false), (true, 1, false), (false, 10, true)] {
+        let (mut steps, mut at) = (usize::MAX, 0);
+        while at <= steps.min(400) {
+            let (up, made) = (RefCell::new(BTreeMap::<String, String>::new()), std::cell::Cell::new(0));
+            let clouds = With(FakeClouds::default(), |r: &Request, body: &str| r.url.strip_prefix("https://api.freestyle.sh/v5/vms").map(|path| {
+                let ok = |v: serde_json::Value| Response::new(200, "application/json", v.to_string());
+                match (r.method.as_str(), path) {
+                    ("POST", "") => {
+                        made.set(made.get() + 1);
+                        let (id, asked) = (format!("vm{}", made.get()), serde_json::from_str::<serde_json::Value>(body).unwrap());
+                        up.borrow_mut().insert(id.clone(), asked["displayName"].as_str().unwrap().to_string());
+                        ok(serde_json::json!({ "id": id, "state": "running" }))
+                    }
+                    ("GET", _) => ok(serde_json::json!({ "vms": up.borrow().iter().map(|(id, name)| serde_json::json!({ "id": id, "metadata": { "superci": name } })).collect::<Vec<_>>() })),
+                    ("DELETE", path) => { up.borrow_mut().remove(&path[1..]); ok(serde_json::json!({})) }
+                    _ => ok(serde_json::json!({ "statusCode": 0 })),
+                }
+            }));
+            let (store, wakes, cache, gate) = (Mem::default(), Wakes::default(), Cache::default(), Gate::default());
+            let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+            let mut config = Config::new(PLANE_ID.into());
+            config.read_settings(&[("SANDBOX_KEY_FREESTYLE".to_string(), "fs-key".to_string())]);
+            config.app = Some(app());
+            config.routing.order = vec![Pool { regions: vec![], off: false, cloud: "freestyle".into(), max_jobs: Some(room), monthly_usd: None, free: None }];
+            // (Job 2 waits for room.)
+            let two = serde_json::json!({ "job_id": 2, "run_id": 3, "repo": "acme/app", "state": "waiting", "label": "superci", "at_ms": clock.now_ms() - 60_000, "installation_id": 42, "app_id": 99, "cloud": "", "seen_in_progress": false, "rev": 1 });
+            store.0.borrow_mut().insert("job:2".into(), two.to_string());
+            store.0.borrow_mut().insert("live:2".into(), String::new());
+            let (stepped_store, stepped_http) = (SteppedStore(&store, &gate), SteppedHttp(&clouds, &gate));
+            let plane = ControlPlane { store: &stepped_store, http: &stepped_http, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+            gate.at.set(if at == 0 { usize::MAX } else { at });
+            let first = format!("superci-{PLANE_ID}-1");
+            let is_up = |name: &str| up.borrow().values().any(|n| n == name);
+            let took = std::cell::Cell::new(false);
+            let starts = async { plane.handle(job_event("queued", 1, "acme/app", None)).await; gate.hit.set(true) };
+            let taking = async {
+                Until(&gate.hit).await;
+                // (A runner takes a job once its machine is up.)
+                if !is_up(&first) { return }
+                took.set(true);
+                plane.handle(job_event("in_progress", 2, "acme/app", Some(&first))).await;
+                if short { plane.handle(job_event("completed", 2, "acme/app", Some(&first))).await; }
+                // (Whose the runner is cannot be read for the rest of the start.)
+                if unread { store.refusing_on("get", &format!("runner:{first}"), 0) }
+            };
+            block_on(futures::future::join(starts, taking));
+            store.answering();
+            if at == 0 { steps = gate.n.get() }
+            gate.at.set(usize::MAX);
+            if took.get() {
+                if !short { block_on(plane.handle(job_event("completed", 2, "acme/app", Some(&first)))); }
+                // Job 1 runs on the machine that came for it then.
+                clock.0.set(clock.0.get() + 30_000);
+                block_on(plane.alarm()).unwrap();
+                let next = up.borrow().values().find(|n| **n != first).cloned();
+                match next.filter(|n| job(&store, 1)["runner"].as_str() == Some(n)) {
+                    Some(next) => {
+                        block_on(plane.handle(job_event("in_progress", 1, "acme/app", Some(&next))));
+                        block_on(plane.handle(job_event("completed", 1, "acme/app", Some(&next))));
+                    }
+                    None => broke.push(format!("room for {room}, job 2 {} at step {at} of {steps}: nothing comes for job 1: {:?} {}", if short { "over" } else { "taken" }, up.borrow(), job(&store, 1))),
+                }
+                // (What the sweep finds within a quarter of an hour goes too.)
+                for _ in 0..2 { clock.0.set(clock.0.get() + 8 * 60_000); block_on(plane.alarm()).unwrap(); }
+                if !up.borrow().is_empty() { broke.push(format!("room for {room}, job 2 {} at step {at} of {steps}: still up: {:?}", if short { "over" } else { "taken" }, up.borrow())) }
+            }
+            at += 1;
+        }
+    }
+    assert!(broke.is_empty(), "{} left:\n{}", broke.len(), broke.join("\n"));
 }
 
 #[test]
@@ -15526,6 +15803,10 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_room_for,
         a_jobs_event_reads_the_live_jobs_once,
         jobs_that_wait_start_side_by_side_the_oldest_first_and_no_more_than_there_is_room_for,
+        a_machine_whose_runner_is_still_its_jobs_is_put_on_the_record_another_request_wrote,
+        machines_that_do_not_come_up_keep_no_other_job_waiting,
+        a_sweep_that_looks_again_starts_none_of_its_own_jobs_twice,
+        a_job_alike_one_that_aws_is_slow_to_answer_waits_for_that_answer,
         of_jobs_that_wait_for_the_same_spot_machine_one_is_asked_for_and_all_start_once_there_are_some,
         of_many_jobs_that_wait_for_one_place_on_a_computer_one_registers_a_runner,
         every_job_that_ends_leaves_a_record_of_where_its_time_went,
@@ -15555,7 +15836,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_run_from_a_computers_job_in_an_image_of_its_own_is_taken_from_the_control_plane
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
-    let stepping = ["a_limit_on_jobs_at_once_holds_for_jobs_that_start_in_the_same_moment", "a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
+    let stepping = ["a_sandbox_machine_given_another_job_as_it_starts_is_deleted_once_that_job_is_over", "a_limit_on_jobs_at_once_holds_for_jobs_that_start_in_the_same_moment", "a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
         "a_job_that_runs_and_ends_at_any_step_of_a_sweep_stays_done", "a_machine_whose_job_went_elsewhere_and_whose_runner_takes_another_at_any_step_of_a_sweep_keeps_it", "a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of_a_sweep_it_was_taken_at", "reassignment_holds_in_every_order_of_githubs_events", "a_waiting_job_taken_by_another_runner_while_its_own_machine_starts_never_ends_that_machine_under_a_third", "a_machine_running_another_legs_job_is_not_ended_when_github_fails_one_answer", "a_machine_that_goes_to_another_job_at_any_step_of_a_sweep_is_not_ended_by_what_the_sweep_read_before", "a_gitlab_job_cancelled_at_any_step_of_its_start_leaves_no_machine_and_no_runner", "every_test_here_holds_with_each_call_and_store_operation_failing",
         // (And one that measures, over a thousand jobs: a fault would only make it slower.)
         "a_busy_request_costs_the_same_however_many_jobs_are_kept_and_fits_what_waits_for_it", "a_filter_few_jobs_hold_is_read_a_bounded_page_at_a_time", "jobs_that_wait_for_hours_cost_little_whatever_they_wait_for_and_start_once_it_is_over", "runs_all_begun_before_a_page_reads_go_on_from_where_its_reading_stopped"];

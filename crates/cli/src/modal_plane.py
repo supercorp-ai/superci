@@ -289,8 +289,7 @@ class Plane:
         # (From here on another may be asked for, and this one is not stopped any more.)
         self.waking = None
         try:
-            if await due():
-                await run_sweep()
+            await run_sweep()
         except Exception as e:
             print(f"superci: the sweep was not run ({e}): asked again in a minute")
             await state.put.aio("__wake_at", int(time.time() * 1000))
@@ -567,11 +566,11 @@ class Plane:
         if op == "expire":
             # What has passed its end, by its marks: taken out while the mark is still its end (written again since,
             # it keeps its newer one); each mark that is due goes.
-            due = []
+            past = []
             for mark, _ in (await self.answer({"op": "list", "prefix": "~x:"}))["items"]:
                 until, _, key = mark[3:].partition(":")
                 if until.isdigit() and key and int(until) <= q["now_ms"]:
-                    due.append((mark, int(until), key))
+                    past.append((mark, int(until), key))
 
             async def gone(mark, until, key):
                 ended = await self.get(f"~e:{key}") == str(until)
@@ -579,7 +578,7 @@ class Plane:
                     await asyncio.gather(self.drop(key), self.drop(f"~e:{key}"))
                 await self.drop(mark)
                 return ended
-            return {"gone": sum(await asyncio.gather(*(gone(*d) for d in due)))}
+            return {"gone": sum(await asyncio.gather(*(gone(*d) for d in past)))}
         if op == "list" and await self.remembers():
             name = kind_name(q["prefix"])
             k = self.kind(name)
@@ -616,11 +615,14 @@ class Plane:
             layout["kinds"] = True
             return {"done": True}
         if op == "wake":
-            due = await state.get.aio("__wake_at")
-            if due is None or q["at_ms"] < due:
+            asked = await state.get.aio("__wake_at")
+            if asked is None or q["at_ms"] < asked:
                 await state.put.aio("__wake_at", q["at_ms"])
             self.wake(q["at_ms"] / 1000)
             return {}
+        if op == "woken":
+            # A sweep still going takes on what the next one was asked for.
+            return {"woken": await due()}
         if op == "sandbox_start":
             if q.get("function"):
                 id, error = await start_function(FUNCTIONS, q, float(q["cores"]), int(q["ram_gb"]), int(q["max_minutes"]), q.get("gpu"))
@@ -768,8 +770,11 @@ async def due():
 
 
 async def run_sweep():
-    # (One at a time: two could each start a machine for the same waiting job.)
+    """The sweep, when one is due. (One at a time: two could each start a machine for the same waiting job. Whether it is
+    due is asked in its turn: the one before it may have done what it was for, see `woken`.)"""
     async with plane.one_sweep:
+        if not await due():
+            return
         m = await plane.run({"kind": "alarm"})
     await tell()
     if m.get("error"):
@@ -857,7 +862,9 @@ async def sweep():
         await keep_alive()
     except Exception as e:
         print(f"superci: its records were not kept alive ({e}): tried again in a minute")
-    if not await due():
+    # (Its note is left there: the sweep takes it as it begins.)
+    at = await state.get.aio("__wake_at")
+    if at is None or at > time.time() * 1000:
         return
     url, key = await web.get_web_url.aio(), await sweep_key()
     asked = urllib.request.Request(f"{url}/.superci/sweep", method="POST", headers={"x-superci-sweep": key})

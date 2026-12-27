@@ -24,7 +24,7 @@ globalThis.fetch = (input, init) => {
 
 // How the containers are, as the test sets them (`POST /__test/containers`): none at all (a Worker without its
 // container application), no runner image named, starts or keep-alives answered at once rather than as a promise, or
-// refused at once (thrown, `throwStart`, `throwKeep`); the Durable Objects' storage operations named in `failStorage`
+// refused at once (thrown, `throwStart`, `throwKeep`), or starts not over for as long as `slowStart` says so; the Durable Objects' storage operations named in `failStorage`
 // failing (as Cloudflare's storage fails one: the promise rejected); `superci-job` as a deploy puts it beside the Worker
 // (`program`: what is in it); and the address the Worker is asked at (`address`: Cloudflare's, `https://…`, not this
 // computer's).
@@ -54,7 +54,10 @@ function container(id) {
     start(options) {
       if (mode.throwStart) throw new Error(mode.throwStart);
       if (mode.syncStart) { running.set(id, true); told("start", { id, options }).catch(() => {}); return undefined }
-      return told("start", { id, options }).then(() => { running.set(id, true) });
+      return told("start", { id, options }).then(async () => {
+        while (mode.slowStart) await new Promise((over) => setTimeout(over, 50));
+        running.set(id, true);
+      });
     },
     destroy(reason) { return told("destroy", { id, reason: reason ?? null }).then(() => { running.set(id, false) }) },
     setInactivityTimeout(ms) {

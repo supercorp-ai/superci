@@ -15,7 +15,7 @@ keywords = ["ci", "github-actions", "gitlab", "runners"]
 logos = []
 
 [dependencies]
-futures = { version = "0.3", default-features = false, features = ["alloc"] }
+futures = { version = "0.3", default-features = false, features = ["std"] }
 superci-providers = { path = "../providers", version = "=0.30.0" }
 serde.workspace = true
 serde_json.workspace = true
