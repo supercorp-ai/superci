@@ -961,6 +961,8 @@ mod tests {
         assert_eq!((long[0].name.len(), long[0].commit.len(), long[0].id.as_str()), (200, 64, "i".repeat(64).as_str()));
         // A room that is none, or on what this control plane knows nothing of.
         assert!(super::Room::of(&v!({ "jobs": "many" })).is_none());
+        let grows = |gb: u32| super::Room::of(&v!({ "jobs": 1, "cpus": 2, "memory_mb": 4096, "job_cpus": 2, "job_memory_mb": 4096, "job_disk_gb": 14, "disk_most_gb": gb })).is_some();
+        assert_eq!([0, 1, 60, 16_000, 16_001].map(grows), [false, true, true, true, false]);
         let r = super::Room::of(&v!({ "jobs": 1, "cpus": 2, "memory_mb": 4096, "job_cpus": 2, "job_memory_mb": 4096, "job_disk_gb": 20, "images": ["ubuntu28", "ubuntu26"], "own_images": ["macos-27", "plan9-4"], "images_wait": { "macos-27": 3, "plan9-4": 3 } })).unwrap();
         assert_eq!((r.own_images, r.images_wait.len(), r.images), (vec!["macos-27".to_string()], 1, Some(vec!["ubuntu26".to_string()])));
         // None of its Ubuntus known: it is told so by getting no Linux job, not by being turned away.

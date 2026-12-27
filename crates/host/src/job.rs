@@ -55,7 +55,7 @@ pub fn run(dir: &Path, kit: Option<&str>) -> Result<String, String> {
     });
     // (Its image between the two, only read; GitHub's small one is what the VM starts from itself, alone or under another.)
     let disk = ready.as_ref().and_then(|r| r.on.clone()).unwrap_or_else(|| job["disk"].as_str().unwrap_or_default().into());
-    let layer = ready.as_ref().filter(|r| !r.image.is_dir()).map(|r| (r.image.clone(), true));
+    let layer = ready.as_ref().filter(|r| r.on.is_none() || !r.image.is_dir()).map(|r| (r.image.clone(), true));
     layer.iter().for_each(|_| config["root"]["layer"] = crate::vm::disk_device(2).into());
     // (A disk whose image boots with its own systemd: booted so, Docker's settings written in before it starts, as the
     // job's script writes them where superci-init alone runs it.)

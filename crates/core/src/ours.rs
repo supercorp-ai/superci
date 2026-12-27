@@ -104,6 +104,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn githubs_small_image_is_named_by_its_processor() {
+        assert_eq!((super::slim_on("x64"), super::slim_on("arm64")), (super::slim(), format!("{}-arm64", super::slim())));
+    }
+
+    #[test]
     fn a_macs_image_is_made_from_the_system_up_with_the_xcode_there_is() {
         let of = |name: &str, xcode: &str| Recipe { base: ready(name).unwrap(), day: None, parts: vec![] }.whole(Some(xcode));
         let r = of("xcode-27", "27.3");

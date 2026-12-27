@@ -333,7 +333,7 @@ impl Give {
         // be for one, or none said while what it is made on is itself being made.)
         let mut on: Vec<(String, Option<u64>)> = vms.on.filter(|_| images::able(false)).map(|o| (o.to_string(), vms.ready().then_some(IMAGE_LEAST_GB))).into_iter().collect();
         // (GitHub's small image: made when a job first asks for it, and as it is there from then on.)
-        if images::able(false) && vms.ready() { on.push((images::SLIM.into(), Some(images::before_slim(vms.folder(), self.x64_jobs)))) }
+        on.extend(Some(images::SLIM).filter(|_| images::able(false)).filter(|_| vms.ready()).map(|s| (s.to_string(), Some(images::before_slim(vms.folder(), self.x64_jobs)))));
         if self.macos_jobs > 0 && image != Some(false) && images::able(true) {
             // (An older macOS: with the room to make that too.)
             on.extend(match vms.mac_image() {

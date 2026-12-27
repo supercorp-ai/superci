@@ -561,6 +561,12 @@ fn a_job_on_githubs_small_image_goes_to_a_computer_that_has_it() {
         let work = said(makes(&both, json!({ "ubuntu-26.04": 4 })))[0]["work"].clone();
         assert!(work["image"] == image && work["base"] == "ubuntu-slim" && work["jit"].is_string() && work["script"].as_str().unwrap().contains("$SUPERCI_JOB"), "{label}: {work}");
     }
+    // One of a folder on the computer's own Ubuntu waits for that; the small one being there is no matter.
+    said(makes(&both, json!({})));
+    queued(&served, "superci/image=ios");
+    assert_eq!(said(makes(&both, json!({ "ubuntu-26.04": 4 }))), json!([]));
+    let work = said(makes(&both, json!({ "ubuntu-slim": 4 })))[0]["work"].clone();
+    assert!(work["image"] == "ios" && work["base"] != "ubuntu-slim", "{work}");
     // One that names none, and one of a folder that says nothing of the small one: on the computer's own Ubuntu alone.
     said(makes(&both, json!({})));
     queued(&served, "superci");

@@ -286,12 +286,13 @@ pub fn ready(job: &Value, dir: &Path) -> Result<Result<Ready, String>, String> {
             return Ok(Err(take::over(&taken, &keep, s)))
         }
     };
-    // (On GitHub's small image: its disk in place of this computer's own.)
-    let on = small.then(|| hold(&slim(&here.folder, arch))).flatten();
-    if small && on.is_none() { return Ok(Err(take::over(&taken, &keep, failed(format!("{SLIM} was taken away meanwhile"))))) }
+    // (On GitHub's small image: its disk in place of this computer's own. Taken away at this very moment, its VM says that
+    // its disk is not there.)
+    let on = small.then(|| slim(&here.folder, arch));
+    let its = on.as_deref().and_then(hold).map(|(_, held)| held);
     say("running", &last.borrow());
     if !word.is_empty() { println!("{word} is there."); keep.say(&format!("{word} is there.\n")) }
-    Ok(Ok(Ready { taken, keep, image, _held: held, on: on.as_ref().map(|o| disk_of(&o.0)), _on: on.map(|o| o.1), code: Default::default(), why: Default::default() }))
+    Ok(Ok(Ready { taken, keep, image, _held: held, on: on.as_deref().map(disk_of), _on: its, code: Default::default(), why: Default::default() }))
 }
 
 /// Which processor a job is for: this computer's own, or x64 (by Rosetta, on a Mac).
@@ -390,7 +391,7 @@ impl Here<'_> {
         let (mut on, mut tries) = (usize::MAX, 0);
         loop {
             // (A Mac's image has the macOS it was made on in it; one on GitHub's small image needs that there too.)
-            let under = self.macos || needs[..last].iter().all(|n| n.recipe.is_some() || n.there());
+            let under = self.macos || needs[..last].iter().all(Need::there);
             if let Some(found) = needs[last].at.iter().filter(|_| under).find_map(|p| hold(p)) { return Ok(Some(found)) }
             let (n, need) = needs.iter().enumerate().find(|(_, s)| !s.there()).unwrap_or((last, &needs[last]));
             if n != on { (on, tries) = (n, 0) }
@@ -1224,18 +1225,22 @@ mod tests {
         let file = |p: PathBuf, minutes: u64| { std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(&p, "x").unwrap(); aged(&p, minutes); p };
         // (One of each in a CI's own folder, a fork's, a line's, and an older macOS's.)
         let goes = [folder(store.join("a.make"), 11), file(store.join("a.lock"), 11), folder(store.join("forks/7/b.make"), 11), file(store.join("lines/c.copy"), 121), folder(store.join("d.copy"), 121), file(mac.join("e.part"), 121), folder(mac.join("f.make"), 11)];
-        let stays = [folder(store.join("g.make"), 9), folder(store.join("h.make"), 600), file(store.join("h.lock"), 600), file(store.join("lines/i.part"), 119), folder(mac.join("j.make"), 600), file(store.join("notes.txt"), 90_000), file(store.join("plain"), 90_000)];
-        let held: Vec<_> = ["h1/h.make", "../macos-26/j.make"].iter().map(|p| { let f = std::fs::File::open(images.join(p).join("lock")).unwrap(); f.lock().unwrap(); f }).collect();
+        // (What was fetched of GitHub's small image: there while one is made of it, and for a while after.)
+        let small = top.join(SLIM);
+        let (fetched, late) = (folder(small.join("layers-x64"), 121), folder(small.join("disks-x64"), 100));
+        let stays = [folder(store.join("g.make"), 9), folder(store.join("h.make"), 600), file(store.join("h.lock"), 600), file(store.join("lines/i.part"), 119), folder(mac.join("j.make"), 600), folder(small.join("k.make"), 600), file(store.join("notes.txt"), 90_000), file(store.join("plain"), 90_000)];
+        let held: Vec<_> = ["h1/h.make", "../macos-26/j.make", "../ubuntu-slim/k.make"].iter().map(|p| { let f = std::fs::File::open(images.join(p).join("lock")).unwrap(); f.lock().unwrap(); f }).collect();
         // (An Xcode's copy no image has: there while anything is made, which may be made with it.)
         let copy = folder(top.join("xcodes/Xcode_26.1.app"), 25 * 60);
         tidy(&images, u64::MAX, None);
-        assert!(copy.exists());
+        assert!(copy.exists() && fetched.exists() && late.exists());
         assert_eq!((goes.iter().filter(|p| p.exists()).collect::<Vec<_>>(), stays.iter().filter(|p| !p.exists()).collect::<Vec<_>>()), (vec![], vec![]));
         // One being made that has not said yet what it is, is told to nobody; what lies beside images is none.
         assert_eq!(said(&store), Vec::<Value>::new());
         drop(held);
         // (A program another test starts at that moment has these files open too, and so their locks, until it runs.)
         assert!((0..200).any(|_| { tidy(&images, u64::MAX, None); let gone = !copy.exists(); if !gone { std::thread::sleep(Duration::from_millis(10)) } gone }));
+        assert!((0..200).any(|_| { tidy(&images, u64::MAX, None); let gone = !fetched.exists(); if !gone { std::thread::sleep(Duration::from_millis(10)) } gone }) && late.exists());
         // A CI this computer leaves: what is made for it ends, its forks' too, and all of it goes.
         #[cfg(unix)]
         {
