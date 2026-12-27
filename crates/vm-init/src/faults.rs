@@ -38,3 +38,11 @@ fn failing(name: &str) -> bool {
     if std::env::var_os("SUPERCI_INIT_FAULTS").is_some() { println!("superci-init step {name}") }
     std::env::var("SUPERCI_INIT_FAULT").is_ok_and(|f| f == name)
 }
+
+/// In a debug build, what a measured run wrote so far is on the VM's disk before another program takes this one's
+/// place: a test's stand-in for systemd ends at once, the VM starts again, and what only its memory held was lost.
+pub fn kept() {
+    #[cfg(debug_assertions)]
+    // SAFETY: sync(2) takes nothing and always succeeds.
+    unsafe { libc::sync() };
+}

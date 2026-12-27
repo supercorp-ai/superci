@@ -12,12 +12,16 @@ final class MenuModel: ObservableObject {
     @Published var joining: Joining?
     @Published var paused = false
     @Published var lastFinished: RecentJob?
+    /// This Mac's free disk as the host last said it: it says none while it starts again (as after Save), and the
+    /// Resources page keeps to this meanwhile.
+    @Published var freeGB: Int?
     /// Waiting to quit until the jobs running here finish.
     @Published var quitting = false
 
     func refresh() {
         let (s, f) = HostProgram.status()
         status = s; fresh = f
+        if f, let gb = s?.room?.free_disk_gb { freeGB = gb }
         joined = HostProgram.joined; joining = HostProgram.joining(); paused = HostProgram.paused
     }
 }
@@ -45,19 +49,20 @@ struct MenuPopover: View {
             if model.joined, model.fresh, let s = model.status {
                 Divider()
                 jobs(s).padding(.vertical, 12)
-                if let r = s.room { Divider(); resources(r, s.running ?? [], image: s.image).padding(.vertical, 12) }
+                if let r = s.room { Divider(); resources(r, image: s.image).padding(.vertical, 12) }
                 if let notes = s.room?.notes?.filter({ !$0.hasPrefix("Paused") }), !notes.isEmpty {
                     // (One line each, to This Mac, where it says what fixes it.)
-                    VStack(spacing: 2) {
+                    VStack(spacing: 6) {
                         ForEach(notes.map { Issue($0, free: s.room?.free_disk_gb) }, id: \.self) { i in
                             Button(action: act.thisMac) {
                                 HStack(spacing: 8) {
                                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warn).font(.system(size: 11))
-                                    Text(i.title).fontWeight(.medium)
-                                    Text(i.detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
+                                    // (Words of a host's own that are long go on under each other, with room around them.)
+                                    Text(i.title).fontWeight(.medium).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).layoutPriority(1)
+                                    if !i.detail.isEmpty { Text(i.detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }
                                     Spacer(minLength: 4)
                                     Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
-                                }.font(.inter(11.5)).padding(.horizontal, 9).frame(height: 28)
+                                }.font(.inter(11.5)).padding(.horizontal, 10).padding(.vertical, 7).frame(minHeight: 30)
                                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.warn.opacity(0.1)))
                                 .contentShape(Rectangle())
                             }.buttonStyle(.plain)
@@ -179,15 +184,15 @@ struct MenuPopover: View {
     }
 
     /// What running jobs take of what this Mac gives them: CPU and memory, as bars.
-    func resources(_ r: Room, _ running: [Job], image: Making? = nil) -> some View {
-        let cpu = running.reduce(0) { $0 + $1.cpu }, ram = running.reduce(0) { $0 + $1.memory_mb } / 1024
+    func resources(_ r: Room, image: Making? = nil) -> some View {
+        let total = Settings.saved.total, taken = r.taken(of: total)
         let free = r.linuxCount
         return VStack(alignment: .leading, spacing: 8) {
             Button(action: act.thisMac) { HStack { Text("Resources"); Spacer(); Image(systemName: "arrow.right") }.contentShape(Rectangle()) }
                 .buttonStyle(.plain).font(.inter(11.5)).foregroundStyle(.secondary)
             HStack(spacing: 16) {
-                meter("CPU", cpu, r.cpus, "")
-                meter("RAM", ram, r.memory_mb / 1024, " GB")
+                meter("CPU", taken.cpus, total.cpus, "")
+                meter("RAM", taken.memoryGB, total.memoryGB, " GB")
             }
             HStack {
                 Text(roomWords(free: free, image: image)).foregroundStyle(.secondary)
@@ -281,6 +286,8 @@ struct Issue: Hashable {
 
     /// (`free`: the disk free now, which the shortfall is counted against: the note's own figure is from when it tried.)
     init(_ note: String, free: Int? = nil) {
+        // (The Mac short of memory: said as the others are, what stopped and then why.)
+        let note = note == "No further jobs while this Mac is short of memory." ? "No further jobs: short of memory." : note
         let head = note.range(of: ": ").map { String(note[..<$0.lowerBound]) }
         let rest = note.range(of: ": ").map { String(note[$0.upperBound...]) } ?? note
         title = head ?? note.trimmingCharacters(in: CharacterSet(charactersIn: "."))

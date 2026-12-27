@@ -17,7 +17,7 @@ on:
 
 permissions:
   contents: read
-  # (Whether the Test workflow passed for this commit already: its tests are not run twice.)
+  # (Whether every test passed on this code already: they are not run twice.)
   actions: read
 
 concurrency:
@@ -75,7 +75,8 @@ jobs:
   programs:
     needs: trust
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # (Twenty minutes of building, then up to an hour's wait for Coverage or the tests here, which take more than 40.)
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Require the requested version to be the one this commit carries
@@ -110,16 +111,27 @@ jobs:
         run: ./scripts/worker-tools.sh
       - name: What the program carries
         run: SUPERCI_PROGRAMS_ONLY=1 ./build.sh
-      # (Only a run that ran every test counts: the Test workflow's on a push to main, or Coverage's of every test. Test
-      # on a pull request leaves the tests to Coverage, and passing there says nothing of them.)
+      # (Only a run that ran every test counts: Coverage's of this very code, by the mark it leaves; Coverage's of the push
+      # of this commit, which may have passed as text alone; or the Test workflow's on a push to main. One of named tests
+      # or of one suite, or Test on a pull request, says nothing of the rest. Coverage still running on the push is waited
+      # for, an hour at most: sooner than every test again here.)
       - name: Whether this commit's tests passed already
         id: tested
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test_push=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=test.yml --commit "$GITHUB_SHA" --event push --status success --json databaseId --jq length 2>/dev/null || echo 0)
-          coverage=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow=coverage.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq length 2>/dev/null || echo 0)
-          echo "passed=$([ "${test_push:-0}" -gt 0 ] || [ "${coverage:-0}" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          tree=$(git rev-parse 'HEAD^{tree}')
+          # This commit's runs of a workflow, by its push, that are as said: how many.
+          runs() { gh run list --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --event push --workflow="$1" --json status,conclusion --jq "[.[] | select($2)] | length" 2>/dev/null || echo 0; }
+          passed=false
+          for _ in $(seq 1 120); do
+            if [ -n "$(.github/tested.sh "$tree" || true)" ] || [ "$(runs coverage.yml '.conclusion == "success"')" -gt 0 ] || [ "$(runs test.yml '.conclusion == "success"')" -gt 0 ]; then passed=true; break; fi
+            [ "$(runs coverage.yml '.status != "completed"')" -gt 0 ] || break
+            echo "Coverage is still running on this commit: waited for."
+            sleep 30
+          done
+          echo "Passed already: $passed"
+          echo "passed=$passed" >> "$GITHUB_OUTPUT"
       - name: The tests
         if: steps.tested.outputs.passed != 'true'
         run: cargo test --workspace
@@ -181,7 +193,7 @@ jobs:
         with:
           shared-key: publish-${{ matrix.target }}
       # (After the Rust cache: what it restores of target/ would take the programs' place.)
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: programs
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
@@ -232,7 +244,7 @@ jobs:
         with:
           shared-key: publish-host-${{ matrix.target }}
       # (After the Rust cache, as the program's own build.)
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: programs
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
@@ -376,10 +388,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: publish-host-windows
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: programs
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: openvmm
           path: target/vm/x86_64
@@ -461,7 +473,7 @@ jobs:
         with:
           shared-key: publish-app-linux-${{ matrix.deb }}
           workspaces: apps/linux
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: host-*-linux-musl
           path: built
@@ -497,7 +509,7 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: bin-*
           path: bins
@@ -534,7 +546,7 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm
           path: npm
@@ -570,7 +582,7 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: npm
           path: target/npm
@@ -600,7 +612,7 @@ jobs:
         run: |
           ./scripts/providers-bundle.sh "$RELEASE_VERSION" "$GITHUB_SHA" > "$RUNNER_TEMP/providers.json"
           gh release upload "v$RELEASE_VERSION" "$RUNNER_TEMP/providers.json" --clobber
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: host-*
           path: host
@@ -638,7 +650,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: embedded
           path: crates

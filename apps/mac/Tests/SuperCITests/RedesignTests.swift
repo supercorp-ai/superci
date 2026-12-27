@@ -24,8 +24,8 @@ final class RedesignTests: XCTestCase {
 
     func testOtherNotesKeepTheirFirstClauseAndOfferNoPage() {
         let memory = Issue("No further jobs while this Mac is short of memory.")
-        XCTAssertEqual(memory.title, "No further jobs while this Mac is short of memory")
-        XCTAssertEqual(memory.detail, "")
+        XCTAssertEqual(memory.title, "No further jobs")
+        XCTAssertEqual(memory.detail, "Short of memory")
         XCTAssertEqual(memory.fixes, [])
         let failed = Issue("No Linux jobs: could not get superci-image 0.25.3 from ghcr.io. It is tried again in an hour.")
         XCTAssertEqual(failed.detail, "Could not get superci-image 0.25.3 from ghcr.io")

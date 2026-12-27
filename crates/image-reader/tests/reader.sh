@@ -23,6 +23,9 @@ start_at() { # address, cache name, extra args
   timeout 60 mount -t squashfs -o loop,ro /mnt/$2/file/* /mnt/$2/lower 2>/mnt/$2/mounterr
 }
 start() { start_at "http://127.0.0.1:8000/$1/$PIN" "${@:2}"; } # root dir, cache name, extra args
+# (Lines a reader's log has that hold a pattern: asked for up to ten seconds, as it may still be at it when its image is
+# mounted; a busy machine takes longer.)
+said() { local n; for i in $(seq 1 100); do n=$(grep -cE "$2" /mnt/$1/log); [ "$n" != 0 ] && break; sleep 0.1; done; echo "$n"; }
 # (Unmounted: the reader ends, saying how.)
 # (Each step bounded: a hang ends, said, rather than holding the whole test.)
 finish() {
@@ -40,9 +43,9 @@ stat_of() { sleep 1.2; python3 -c "import json,sys; print(json.load(open('/mnt/$
 # 1. As published: every file reads as it was packed; each piece checked; the hot list fetched.
 start out a
 ok "files read as packed" "$(sums a | sha256sum)" "$(cat /t/expected.txt | sha256sum)"
-ok "each piece checked" "$(grep -c 'each checked' /mnt/a/log)" 1
+ok "each piece checked" "$(said a 'each checked')" 1
 # (The hot list's pieces that reads have not asked for already: some, or none left.)
-ok "hot list used" "$(grep -cE 'hot: [0-3] pieces' /mnt/a/log)" 1
+ok "hot list used" "$(said a 'hot: [0-3] pieces')" 1
 ok "nothing failed" "$(stat_of a failed)" 0
 # (Its folder shows the image alone: any other name is not there.)
 ok "no other file is there" "$( [ -e /mnt/a/file/nothing-else ] && echo there || echo not)" not
@@ -64,7 +67,7 @@ ok "an index that is not the pinned one stops it" "$code $(grep -c 'not the one 
 
 # 4. A hot list the index does not name: not used; the image still works.
 start hotroot d
-ok "another hot list is not used" "$(grep -c 'hot.json is not the one the index names' /mnt/d/log)" 1
+ok "another hot list is not used" "$(said d 'hot.json is not the one the index names')" 1
 ok "files still read" "$(sums d | sha256sum)" "$(cat /t/expected.txt | sha256sum)"
 
 # 5. A cache that may hold little: pieces are dropped and fetched again; everything still reads right, twice.
@@ -105,15 +108,15 @@ PY
 truncate -s 1000 /srv/plain-a/p/000020
 start_at http://localhost:8000/plain-a g --parallel 2 --ahead 1 --record /mnt/g/used.json
 sums g > /dev/null
-ok "an address that pins nothing is said" "$(grep -c 'the address pins nothing' /mnt/g/log)" 1
-ok "pieces unchecked is said" "$(grep -c 'unchecked (an index without checksums)' /mnt/g/log)" 1
+ok "an address that pins nothing is said" "$(said g 'the address pins nothing')" 1
+ok "pieces unchecked is said" "$(said g 'unchecked \(an index without checksums\)')" 1
 ok "a piece cut short is not used" "$(grep -c 'piece 20: 1000 bytes, expected 1048576' /mnt/g/log | sed 's/[1-9][0-9]*/some/')" some
-ok "the hot list, each piece once" "$(grep -c 'hot: [01] pieces' /mnt/g/log)" 1
+ok "the hot list, each piece once" "$(said g 'hot: [01] pieces')" 1
 ok "what was read, recorded" "$(sleep 1.2; python3 -c "import json; print(len(json.load(open('/mnt/g/used.json'))) > 3)")" True
 finish g > /mnt/g/ended
 ok "unmounted, it ends" "$(cat /mnt/g/ended)" 0
 for h in b c d; do start_at http://127.0.0.1:8000/plain-$h h$h; sleep 1; done
-ok "an empty hot list" "$(grep -c 'hot: 0 pieces' /mnt/hb/log)" 1
+ok "an empty hot list" "$(said hb 'hot: 0 pieces')" 1
 ok "a hot list that is none, or too big: not used" "$(cat /mnt/hc/log /mnt/hd/log | grep -c 'hot:')" 0
 ok "files read without one" "$(sums hc | sha256sum)" "$(cat /t/expected.txt | sha256sum)"
 for d in hb hc hd; do finish $d > /dev/null; done
@@ -126,7 +129,7 @@ ok "an index that is none stops it" "$(stops http://127.0.0.1:8000/plain-bad /mn
 NOHOT=$(/t/reader pack /t/small.sqsh /srv/nohot --piece 1048576 | sed -n 1p | xargs basename)
 echo '[0]' > /srv/nohot/$NOHOT/hot.json
 start_at http://127.0.0.1:8000/nohot/$NOHOT i; sleep 1
-ok "a hot list the pinned index does not name is not used" "$(grep -c 'hot.json is not named by the pinned index' /mnt/i/log)" 1
+ok "a hot list the pinned index does not name is not used" "$(said i 'hot.json is not named by the pinned index')" 1
 finish i > /dev/null
 
 # 11. A cache it cannot make: its folder, its file, its file's size; a mount point that is not there.
@@ -195,8 +198,8 @@ listening 8004
 INDEX=$(sha256sum /srv/out/$PIN/index.json | cut -d' ' -f1)
 start_at "http://127.0.0.1:8004/v2/r/blobs/sha256:$INDEX" r
 ok "from a registry: files read as packed" "$(sums r | sha256sum)" "$(cat /t/expected.txt | sha256sum)"
-ok "from a registry: each piece checked" "$(grep -c 'each checked' /mnt/r/log)" 1
-ok "from a registry: the hot list found by its checksum" "$(grep -cE 'hot: [0-3] pieces' /mnt/r/log)" 1
+ok "from a registry: each piece checked" "$(said r 'each checked')" 1
+ok "from a registry: the hot list found by its checksum" "$(said r 'hot: [0-3] pieces')" 1
 ok "from a registry: a token taken again when it ended" "$( [ "$(cat /srv/tokens.txt)" -ge 2 ] && echo yes)" yes
 ok "from a registry: nothing failed" "$(stat_of r failed)" 0
 finish r > /dev/null
