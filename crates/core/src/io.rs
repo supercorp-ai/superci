@@ -36,7 +36,8 @@ impl Request {
         self
     }
     /// The network whoever asks is in, by what passed the request on (`x-forwarded-for`): empty when nothing says so.
-    pub fn network(&self) -> String { self.header("x-forwarded-for").map(network).unwrap_or_default() }
+    /// (Written as one header or as several: what the last proxy wrote is at the end of them all.)
+    pub fn network(&self) -> String { network(&self.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("x-forwarded-for")).map(|(_, v)| v.as_str()).collect::<Vec<_>>().join(",")) }
 }
 
 /// The network of whoever asks, in what the proxies on the way wrote of it (`x-forwarded-for`: each adds at its end whom
@@ -372,6 +373,7 @@ mod tests {
         ] { assert_eq!(network(said), is, "{said}") }
         assert_eq!(Request::new("POST", "https://plane.dev/join").network(), "");
         assert_eq!(Request::new("POST", "https://plane.dev/join").with_header("X-Forwarded-For", "203.0.113.9").network(), "203.0.113.9");
+        assert_eq!(Request::new("POST", "https://plane.dev/join").with_header("x-forwarded-for", "198.51.100.1").with_header("x-forwarded-for", "203.0.113.9").network(), "203.0.113.9");
         for (a, is) in [("100.63.255.255", false), ("100.64.0.0", true), ("100.127.255.255", true), ("100.128.0.0", false), ("101.64.0.0", false), ("::ffff:10.0.0.1", true)] { assert_eq!(private(a.parse().unwrap()), is, "{a}") }
     }
 }
