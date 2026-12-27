@@ -145,6 +145,12 @@ struct Room: Decodable {
     let free_disk_gb: Int?
     let notes: [String]?
 
+    /// What jobs take of what this Mac gives them (`cpus` and `memory_mb` are what is left of it). Memory is what their
+    /// VMs keep now: they give back what their jobs do not use.
+    func taken(of total: Resources) -> Resources {
+        Resources(cpus: max(0, total.cpus - cpus), memoryGB: max(0, total.memoryGB - memory_mb / 1024))
+    }
+
     // The host has already taken running VMs, free disk and the slot limit into account.
     private var capacity: Capacity { capacity(grows: grows == true) }
     private func capacity(grows: Bool) -> Capacity {
