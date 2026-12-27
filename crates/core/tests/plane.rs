@@ -7387,6 +7387,32 @@ impl Timer for Passing<'_> {
     async fn woken(&self) -> bool { (self.woken)(self.now.get()) }
 }
 
+/// A job's record another request wrote while its machine was being made, naming no runner, though the runner of that
+/// machine is still the job's: the machine is put on the record, not ended.
+#[test]
+fn a_machine_whose_runner_is_still_its_jobs_is_put_on_the_record_another_request_wrote() {
+    let store = Mem::default();
+    let first = format!("superci-{PLANE_ID}-1");
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| r.url.strip_prefix("https://api.freestyle.sh/v5/vms").map(|path| {
+        // (As its machine is asked for.)
+        if (r.method.as_str(), path) == ("POST", "") {
+            let mut now = job(&store, 1);
+            (now["runner"], now["rev"]) = (serde_json::Value::Null, (now["rev"].as_u64().unwrap() + 1).into());
+            store.0.borrow_mut().insert("job:1".into(), now.to_string());
+        }
+        Response::new(200, "application/json", serde_json::json!({ "id": "vm1", "state": "running", "statusCode": 0 }).to_string())
+    }));
+    let (wakes, cache) = (Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.read_settings(&[("SANDBOX_KEY_FREESTYLE".to_string(), "fs-key".to_string())]);
+    config.app = Some(app());
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(job_event("queued", 1, "acme/app", None)));
+    let now = job(&store, 1);
+    assert_eq!((now["state"].as_str(), now["runner"].as_str(), now["machine_id"].as_str()), (Some("launched"), Some(first.as_str()), Some("vm1")), "{now}");
+    assert!(!clouds.0.calls.borrow().iter().any(|(m, u, _)| m == "DELETE" && u.contains("freestyle")));
+}
+
 /// Machines a provider keeps waiting (Daytona's here: made, and not up for a minute) keep no job from another provider's:
 /// after ten seconds they are not counted among those started side by side, and what ends elsewhere meanwhile makes room
 /// for the next job at once. Seen live on 2026-12-27: ten places free at E2B for seventy seconds, the sweep waiting for
@@ -7456,7 +7482,7 @@ impl<H: Http, F: Fn(&Request, &str) -> u64> Http for TakesTime<'_, H, F> {
     }
 }
 
-/// A store whose answers to what lists jobs come late: as they stood when asked for.
+/// A store whose answers about several records at once come late: as they stood when asked for.
 struct Late<'a>(&'a Mem, &'a Passing<'a>);
 #[async_trait(?Send)]
 impl Store for Late<'_> {
@@ -7465,17 +7491,18 @@ impl Store for Late<'_> {
     async fn put_if_absent(&self, k: &str, v: String) -> io::Result<bool> { self.0.put_if_absent(k, v).await }
     async fn swap(&self, k: &str, was: Option<&str>, v: String) -> io::Result<bool> { self.0.swap(k, was, v).await }
     async fn delete(&self, k: &str) -> io::Result<()> { self.0.delete(k).await }
-    async fn list(&self, p: &str) -> io::Result<Vec<(String, String)>> {
-        let found = self.0.list(p).await;
-        if ["job:", "live:"].contains(&p) { self.1.pause(3_000).await }
+    async fn list(&self, p: &str) -> io::Result<Vec<(String, String)>> { self.0.list(p).await }
+    async fn get_many(&self, keys: &[String]) -> io::Result<Vec<Option<String>>> {
+        let found = self.0.get_many(keys).await;
+        self.1.pause(3_000).await;
         found
     }
 }
 
 /// Six jobs being started, the first held up by GitHub before it has a place (five seconds), so that the others still wait
-/// for theirs: another sweep asked for meanwhile finds nothing more to start, and starts none of them again; nor does
-/// what it read before one had its machine, and has only after, undo that. The same where the runtime cannot tell that one
-/// was asked for.
+/// for theirs: another sweep asked for meanwhile finds nothing more to start, and starts none of them again. The last is
+/// cancelled while that one reads the jobs (what it read says it waits): it gets no machine. The same where the runtime
+/// cannot tell that another was asked for.
 #[test]
 fn a_sweep_that_looks_again_starts_none_of_its_own_jobs_twice() {
     const START: u64 = 1_790_000_000_000;
@@ -7503,11 +7530,12 @@ fn a_sweep_that_looks_again_starts_none_of_its_own_jobs_twice() {
         }
         let timer: &dyn Timer = if told { &time } else { &untold };
         let plane = ControlPlane { store: &late, http: &slow, clock: &time, timer, config: &config, cache: &cache, containers: None };
-        block_on(plane.alarm()).unwrap();
+        let cancelled = async { time.pause(5_000).await; plane.handle(job_event("completed", 206, "acme/app", None)).await };
+        block_on(futures::future::join(plane.alarm(), cancelled)).0.unwrap();
         let mut names = made.borrow().clone();
         names.sort();
-        assert_eq!(names, ["201", "202", "203", "204", "205", "206"]);
-        assert!((201..=206).all(|id| job(&store, id)["state"] == "launched") && (asked.get() > 0) == told, "{} {}", asked.get(), job(&store, 202));
+        assert_eq!(names, ["201", "202", "203", "204", "205"]);
+        assert!(!job(&store, 206)["ended_ms"].is_null() && (201..=205).all(|id| job(&store, id)["state"] == "launched") && (asked.get() > 0) == told, "{} {}", asked.get(), job(&store, 202));
     }
 }
 
@@ -7944,7 +7972,7 @@ fn a_job_whose_runner_took_one_waiting_for_its_machine_gets_one_whatever_step_of
 #[test]
 fn a_sandbox_machine_given_another_job_as_it_starts_is_deleted_once_that_job_is_over() {
     let mut broke = vec![];
-    for (short, room) in [(false, 10), (true, 10), (false, 1), (true, 1)] {
+    for (short, room, unread) in [(false, 10, false), (true, 10, false), (false, 1, false), (true, 1, false), (false, 10, true)] {
         let (mut steps, mut at) = (usize::MAX, 0);
         while at <= steps.min(400) {
             let (up, made) = (RefCell::new(BTreeMap::<String, String>::new()), std::cell::Cell::new(0));
@@ -7986,8 +8014,11 @@ fn a_sandbox_machine_given_another_job_as_it_starts_is_deleted_once_that_job_is_
                 took.set(true);
                 plane.handle(job_event("in_progress", 2, "acme/app", Some(&first))).await;
                 if short { plane.handle(job_event("completed", 2, "acme/app", Some(&first))).await; }
+                // (Whose the runner is cannot be read for the rest of the start.)
+                if unread { store.refusing_on("get", &format!("runner:{first}"), 0) }
             };
             block_on(futures::future::join(starts, taking));
+            store.answering();
             if at == 0 { steps = gate.n.get() }
             gate.at.set(usize::MAX);
             if took.get() {
@@ -15772,6 +15803,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_room_for,
         a_jobs_event_reads_the_live_jobs_once,
         jobs_that_wait_start_side_by_side_the_oldest_first_and_no_more_than_there_is_room_for,
+        a_machine_whose_runner_is_still_its_jobs_is_put_on_the_record_another_request_wrote,
         machines_that_do_not_come_up_keep_no_other_job_waiting,
         a_sweep_that_looks_again_starts_none_of_its_own_jobs_twice,
         a_job_alike_one_that_aws_is_slow_to_answer_waits_for_that_answer,

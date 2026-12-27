@@ -102,6 +102,8 @@ fn a_place_that_comes_free_while_a_container_starts_is_given_to_the_next_job() {
     w.containers_are(json!({ "slowStart": true }));
     w.webhook(w.github.finish(first, "success", "done\n", now_ms()));
     w.until("the third started", || starts() == 3);
+    // (Looked at each second meanwhile: nothing asks for another.)
+    std::thread::sleep(std::time::Duration::from_millis(2_500));
     // (One more that waits: the control plane wants to look again, but not yet.)
     queue("five");
     std::thread::sleep(std::time::Duration::from_secs(3));

@@ -5708,9 +5708,10 @@ impl<'a> ControlPlane<'a> {
                 },
                 // Its runner was given another job before this copy, which now has the machine, was written: the machine is that
                 // job's, or done with, and what the record says meanwhile (another machine coming, or a place waited for)
-                // stands. (Written over it, the job waited for a runner that was gone.)
+                // stands. (Written over it, the job waited for a runner that was gone. Not known whose it is, the record stands
+                // too: its machine is one of its own.)
                 Some(k) if k.ended_ms.is_none() && job.machine_id.is_some() && job.runner != k.runner =>
-                    matches!(get_json::<u64>(self.store, &format!("runner:{}", job.runner.as_deref().unwrap_or_default())).await, Ok(whose) if whose != Some(job.job_id)),
+                    get_json::<u64>(self.store, &format!("runner:{}", job.runner.as_deref().unwrap_or_default())).await.ok().flatten() != Some(job.job_id),
                 _ => false,
             };
             let merged = kept.is_some();
