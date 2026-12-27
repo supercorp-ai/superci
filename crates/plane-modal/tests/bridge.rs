@@ -61,60 +61,69 @@ impl PlanePy {
 
     fn send(&mut self, v: &Value) { let i = self.input.as_mut().unwrap(); writeln!(i, "{v}").unwrap(); i.flush().unwrap(); }
 
+    /// A question answered, by its number.
+    fn answer(&mut self, q: &Value, mut a: Value) { a["n"] = q["n"].clone(); self.send(&a) }
+
     /// A message given, its questions answered as plane.py answers them, until its answer (or the program's end).
     fn exchange(&mut self, msg: Value) -> Option<Value> {
         self.send(&msg);
         loop {
             let q = self.line()?;
             if q["type"] != "ask" { return Some(q) }
-            self.asked.push(q.clone());
-            let op = q["op"].as_str().unwrap().to_string();
-            if let Some(a) = self.answers.remove(&op).or_else(|| self.refuses.get(&op).cloned()) { self.send(&a); continue }
-            let key = q["key"].as_str().unwrap_or_default().to_string();
-            let a = match op.as_str() {
-                "get" => json!({ "value": self.dict.get(&key) }),
-                "get_many" => json!({ "values": q["keys"].as_array().unwrap().iter().map(|k| self.dict.get(k.as_str().unwrap())).collect::<Vec<_>>() }),
-                "put" => { self.dict.insert(key.clone(), q["value"].as_str().unwrap().into()); self.end(&key, q["until"].as_u64()); json!({}) }
-                "put_many" => {
-                    for r in q["records"].as_array().unwrap() {
-                        let key = r[0].as_str().unwrap();
-                        self.dict.insert(key.into(), r[1].as_str().unwrap().into());
-                        self.end(key, r[2].as_u64());
-                    }
-                    json!({})
-                }
-                "put_if_absent" => {
-                    let created = !self.dict.contains_key(&key);
-                    if created { self.dict.insert(key.clone(), q["value"].as_str().unwrap().into()); self.end(&key, None) }
-                    json!({ "created": created })
-                }
-                "swap" => {
-                    let swapped = self.dict.get(&key).map(String::as_str) == q["was"].as_str();
-                    if swapped { self.dict.insert(key.clone(), q["value"].as_str().unwrap().into()); self.end(&key, q["until"].as_u64()) }
-                    json!({ "swapped": swapped })
-                }
-                "delete" => { self.dict.remove(&key); self.dict.remove(&format!("~e:{key}")); json!({}) }
-                "expire" => {
-                    let now = q["now_ms"].as_u64().unwrap();
-                    let due: Vec<(String, u64, String)> = self.dict.keys().filter_map(|m| { let (u, k) = m.strip_prefix("~x:")?.split_once(':')?; Some((m.clone(), u.parse().ok()?, k.to_string())) }).filter(|(_, u, _)| *u <= now).collect();
-                    let mut gone = 0;
-                    for (mark, until, k) in due {
-                        if self.dict.get(&format!("~e:{k}")).map(String::as_str) == Some(until.to_string().as_str()) { self.dict.remove(&k); self.dict.remove(&format!("~e:{k}")); gone += 1 }
-                        self.dict.remove(&mark);
-                    }
-                    json!({ "gone": gone })
-                }
-                "list" => { let p = q["prefix"].as_str().unwrap(); json!({ "items": self.dict.iter().filter(|(k, _)| k.starts_with(p)).map(|(k, v)| json!([k, v])).collect::<Vec<_>>() }) }
-                "migrate" => json!({ "done": true }),
-                "wake" => json!({}),
-                "sandbox_start" => json!({ "id": format!("sb-{}", self.asked.len()) }),
-                "sandbox_stop" => json!({}),
-                "sandbox_snapshot" => json!({ "id": format!("disk-of-{}", q["id"].as_str().unwrap()) }),
-                "job_program" => json!({ "program": STANDARD.encode(b"ELF") }),
-                other => panic!("plane.py has no {other}"),
-            };
-            self.send(&a);
+            self.answered(q);
         }
+    }
+
+    /// One question answered as plane.py answers it.
+    fn answered(&mut self, q: Value) {
+        self.asked.push(q.clone());
+        let op = q["op"].as_str().unwrap().to_string();
+        if let Some(a) = self.answers.remove(&op).or_else(|| self.refuses.get(&op).cloned()) { return self.answer(&q, a) }
+        let key = q["key"].as_str().unwrap_or_default().to_string();
+        let a = match op.as_str() {
+            "get" => json!({ "value": self.dict.get(&key) }),
+            "get_many" => json!({ "values": q["keys"].as_array().unwrap().iter().map(|k| self.dict.get(k.as_str().unwrap())).collect::<Vec<_>>() }),
+            "put" => { self.dict.insert(key.clone(), q["value"].as_str().unwrap().into()); self.end(&key, q["until"].as_u64()); json!({}) }
+            "put_many" => {
+                for r in q["records"].as_array().unwrap() {
+                    let key = r[0].as_str().unwrap();
+                    self.dict.insert(key.into(), r[1].as_str().unwrap().into());
+                    self.end(key, r[2].as_u64());
+                }
+                json!({})
+            }
+            "put_if_absent" => {
+                let created = !self.dict.contains_key(&key);
+                if created { self.dict.insert(key.clone(), q["value"].as_str().unwrap().into()); self.end(&key, None) }
+                json!({ "created": created })
+            }
+            "swap" => {
+                let swapped = self.dict.get(&key).map(String::as_str) == q["was"].as_str();
+                if swapped { self.dict.insert(key.clone(), q["value"].as_str().unwrap().into()); self.end(&key, q["until"].as_u64()) }
+                json!({ "swapped": swapped })
+            }
+            "delete" => { self.dict.remove(&key); self.dict.remove(&format!("~e:{key}")); json!({}) }
+            "expire" => {
+                let now = q["now_ms"].as_u64().unwrap();
+                let due: Vec<(String, u64, String)> = self.dict.keys().filter_map(|m| { let (u, k) = m.strip_prefix("~x:")?.split_once(':')?; Some((m.clone(), u.parse().ok()?, k.to_string())) }).filter(|(_, u, _)| *u <= now).collect();
+                let mut gone = 0;
+                for (mark, until, k) in due {
+                    if self.dict.get(&format!("~e:{k}")).map(String::as_str) == Some(until.to_string().as_str()) { self.dict.remove(&k); self.dict.remove(&format!("~e:{k}")); gone += 1 }
+                    self.dict.remove(&mark);
+                }
+                json!({ "gone": gone })
+            }
+            "list" => { let p = q["prefix"].as_str().unwrap(); json!({ "items": self.dict.iter().filter(|(k, _)| k.starts_with(p)).map(|(k, v)| json!([k, v])).collect::<Vec<_>>() }) }
+            "migrate" => json!({ "done": true }),
+            "wake" => json!({}),
+            "woken" => json!({ "woken": self.asked.iter().filter(|q| q["op"] == "woken").count() == 1 }),
+            "sandbox_start" => json!({ "id": format!("sb-{}", self.asked.len()) }),
+            "sandbox_stop" => json!({}),
+            "sandbox_snapshot" => json!({ "id": format!("disk-of-{}", q["id"].as_str().unwrap()) }),
+            "job_program" => json!({ "program": STANDARD.encode(b"ELF") }),
+            other => panic!("plane.py has no {other}"),
+        };
+        self.answer(&q, a);
     }
 
     /// A record's end, as plane.py keeps it beside it (`~e:<key>`, and a mark `~x:<until>:<key>`); none: taken out.
@@ -437,6 +446,41 @@ fn what_plane_py_refuses_is_said_as_the_control_planes_error() {
     py.answers.insert("expire".into(), json!({ "error": "the Dict is busy" }));
     let done = py.exchange(json!({ "kind": "alarm", "secrets": secrets })).unwrap();
     assert!(done["type"] == "done" && py.ops().iter().filter(|o| *o == "expire").count() == 1, "{done} {:?}", py.ops());
+}
+
+/// While a sandbox takes long to start, the sweep that waits for it asks whether another was wanted, and has what waits
+/// now started beside it: plane.py runs no other sweep meanwhile.
+#[test]
+fn a_sweep_waiting_for_a_slow_sandbox_starts_the_job_that_came_meanwhile() {
+    let aws = aws();
+    let gh = aws.github.lock().unwrap().clone().unwrap();
+    let secrets = json!({ "CONTAINERS": "on", "GITHUB_APP": GitHub::app().to_string() });
+    let mut py = PlanePy::start(&aws);
+    let waits = |py: &mut PlanePy| {
+        let (id, _) = gh.queue("build", "acmeci", now_ms());
+        let job = json!({ "job_id": id, "run_id": 3, "repo": superci_testkit::github::REPO, "state": "waiting", "label": "acmeci", "at_ms": now_ms() - 60_000, "installation_id": superci_testkit::github::INSTALLATION, "app_id": superci_testkit::github::APP_ID, "cloud": "", "seen_in_progress": false });
+        py.dict.insert(format!("job:{id}"), job.to_string());
+        py.dict.insert(format!("live:{id}"), String::new());
+        id
+    };
+    py.dict.insert("plane_url".into(), json!("https://acme--superci-plane.modal.run").to_string());
+    let first = waits(&mut py);
+    let mut later = 0;
+    py.send(&json!({ "kind": "alarm", "secrets": secrets }));
+    // (The first sandbox is not up until the second is asked for.)
+    let mut held = None;
+    let done = loop {
+        let q = py.line().unwrap();
+        if q["type"] != "ask" { break q }
+        if q["op"] == "sandbox_start" && held.is_none() { held = Some(q); continue }
+        if q["op"] == "woken" && later == 0 { later = waits(&mut py) }
+        let second = q["op"] == "sandbox_start";
+        py.answered(q);
+        if second { py.answered(held.clone().unwrap()) }
+    };
+    assert_eq!(done, json!({ "type": "done", "error": null }));
+    let state = |id: u64| py.dict.get(&format!("job:{id}")).map(|j| serde_json::from_str::<Value>(j).unwrap()["state"].as_str().unwrap().to_string());
+    assert_eq!((state(first).as_deref(), state(later).as_deref()), (Some("launched"), Some("launched")), "{:?} {:?}", py.ops(), py.dict);
 }
 
 /// A new job's indexes are written with one question (each write is a call to Modal's API, made side by side by

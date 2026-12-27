@@ -56,7 +56,7 @@
   "program · crates/plane-modal/src": {
     "was": "v0.26.0",
     "now": "changed",
-    "why": "A job whose label names an image of its own: its order, its start and the kept disk it starts from handed on, a machine's disk kept, and superci-job served. An image Modal still fetches is said as that and asked for again.",
+    "why": "A job whose label names an image of its own: its order, its start and the kept disk it starts from handed on, a machine's disk kept, and superci-job served. An image Modal still fetches is said as that and asked for again. Its questions to plane.py carry a number, and the answer the same one, so that jobs that wait are started some side by side: plane.py is deployed with it, always the two of one version.",
     "users": "none: a launch of any other job is handed on as it was"
   },
   "program · crates/vm-init/src": {
@@ -342,6 +342,12 @@
     "now": "changed",
     "why": "A request to a cloud or GitHub is sent from a thread of its own, so that some asked for together (each AWS region's machine types and spot prices, a region's image and network) are made side by side; each request is the same as before, with the same time limit. And what one answer leaves to do after it (a run from a computer: a start for each of its jobs) is done four at once, as GitHub's events arriving together are. A runner of a run from a computer that asks for a message when there is none is answered after 8 seconds, not 20 (it asks again).",
     "users": "none: the same requests and the same choices, sooner"
+  },
+  "plane · time github slow · calls to POST https://ec2.us-east-1.amazonaws.com/ · *": {
+    "was": "*",
+    "now": "*",
+    "why": "A look at the jobs starts those that wait after it has looked at the others, so that the room of a machine it ends is theirs at once: the machine is ended first (and its price asked for), then the waiting job's is asked for. The same calls, none more and none less, in that order.",
+    "users": "none: a job that waits has the room of a machine that ended in the same look, not the next"
   },
   "plane · time *ended_ms": {
     "was": "*",
