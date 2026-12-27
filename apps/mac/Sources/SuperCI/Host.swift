@@ -350,9 +350,8 @@ struct Settings: Equatable {
     var x64Jobs: Bool = false
 
     var valid: Bool { cpus <= total.cpus && memoryGB <= total.memoryGB && (14...16000).contains(totalDiskGB) }
-    /// macOS jobs, on or off: on, as many as there is room for, up to the two at once Apple allows. (One at once is what
-    /// a Mac set up before may have: it stays so there until two are allowed.)
-    var macosOn: Bool { get { macosJobs > 0 } set { if newValue != macosOn { macosJobs = newValue ? 2 : 0 } } }
+    /// macOS jobs, on or off: on, as many as there is room for, up to the two at once Apple allows.
+    var macosOn: Bool { get { macosJobs > 0 } set { macosJobs = newValue ? 2 : 0 } }
 
     /// How many macOS jobs there is room for at once: each keeps all its memory and a disk of 100 GB.
     func macosRoom(freeGB: Int?) -> Int {
@@ -407,6 +406,7 @@ struct Settings: Equatable {
         let jobs = min(16, max(0, int("jobs", joined ? 2 : 0)))
         let disk = min(1000, max(14, int("diskGB", joined ? 60 : 14)))
         let grow = min(1000, max(disk, int("growGB", joined || d.object(forKey: "diskGB") != nil ? disk : 60)))
+        // (One at once is what a Mac set up before may have kept: on, like any other, as there is no such limit now.)
         let macos = min(2, max(0, int("macosJobs", joined ? 1 : 2)))
         // Preserve the old maximum across all possible concurrent VMs on first use.
         let slots = min(jobs, total.cpus, total.memoryGB)
@@ -414,10 +414,13 @@ struct Settings: Equatable {
         return Settings(jobs: jobs,
                         cpus: min(total.cpus, max(1, int("cpus", 4))),
                         memoryGB: min(total.memoryGB, max(2, int("memoryGB", 16))),
-                        diskGB: disk, macosJobs: macos, slim: d.bool(forKey: "slim"), total: total,
+                        diskGB: disk, macosJobs: macos > 0 ? 2 : 0, slim: d.bool(forKey: "slim"), total: total,
                         totalDiskGB: min(16000, max(14, int("totalDiskGB", shared))), growGB: grow,
                         cacheGB: min(1000, max(0, int("cacheGB", 0))), x64Jobs: d.bool(forKey: "x64Jobs"))
     }
+
+    /// Whether what is kept is still one macOS job at once, as a Mac set up before had: its service was started so.
+    static func keptOneMacosJob(_ d: UserDefaults, joined: Bool) -> Bool { joined && (d.object(forKey: "macosJobs") == nil || d.integer(forKey: "macosJobs") == 1) }
 
     func save(_ d: UserDefaults = .standard) {
         d.set(totalDiskGB, forKey: "totalDiskGB")

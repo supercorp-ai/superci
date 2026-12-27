@@ -204,11 +204,7 @@ struct ImagesPage: View {
                 }
                 Divider().padding(.vertical, 10)
                 row("macOS jobs", "About 60 GB for the image · 100 GB per job", w.draft.macosJobs > 0 ? s?.macos_image : nil) {
-                    HStack(spacing: 12) {
-                        // (Set to one before this was a switch: said, and let go of here.)
-                        if w.draft.macosJobs == 1 { Button("One at once: allow two") { w.draft.macosJobs = 2 }.buttonStyle(.link).font(.inter(12)).help("Two run when the CPUs, memory and job disks have room for both.") }
-                        Toggle("", isOn: $w.draft.macosOn).toggleStyle(OnOff())
-                    }
+                    Toggle("", isOn: $w.draft.macosOn).toggleStyle(OnOff())
                 }
             }
             if w.draft.macosJobs > 0, let x = s?.xcodes {
