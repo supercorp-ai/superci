@@ -2465,7 +2465,7 @@ impl<'a> ControlPlane<'a> {
             }
             ("GET", "/keys") if self.dashboard(&req) => self.keys().await,
             // Your own computers: joined by a code a person approves, then asking with their host keys.
-            ("POST", "/hosts/join") => crate::hosts::join(self.store, self.clock.now_ms(), &req.body).await,
+            ("POST", "/hosts/join") => crate::hosts::join(self.store, self.clock.now_ms(), &req.body, &req.network()).await,
             ("POST", "/hosts/join/poll") => crate::hosts::poll(self.store, self.clock.now_ms(), &req.body).await,
             ("POST", "/hosts/approve") if self.dashboard(&req) => {
                 let by = self.device_key_name(&req).unwrap_or_default();

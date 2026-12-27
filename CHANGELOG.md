@@ -10,6 +10,7 @@ Jobs wait for a provider that is down for a moment
 - **Jobs a route job sent to a runner service are in Runs and Overview**, with how they ended, how long they took and what they cost past the service's free amount, like any other job. SuperCI needs GitHub's job events for it, which its App gets already.
 - **A provider taken out of the order can be put back.** One still connected but in the order no more was not shown on Routing at all. A provider connected again goes back into the order.
 - **SuperCI for Mac goes on serving when it restarts for a new version**, with the jobs that run on it. With a job running, it quit once that ended, and did not open again.
+- **A stranger can no longer keep your computers from joining.** Anyone may ask a control plane for a code to join with, twenty at a time in all; it is twenty from each network now.
 - A queue that could run nothing already no longer keeps other settings from being saved.
 - Providers lists a runner service that is the only one, and pages open sooner: what each cloud role still lacks is asked only on Control plane, where it is shown.
 - When your system goes from dark to light with the dashboard open, its tabs go along. The one picked stayed black, with black words on it.

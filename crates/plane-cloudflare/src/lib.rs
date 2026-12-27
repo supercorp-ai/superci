@@ -37,6 +37,8 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> Result<Response> {
     let header = |r: Result<()>| r.expect("a header of the Worker's own");
     let headers = req.headers().clone();
     header(headers.delete(VOUCHED));
+    // (Who asks, as Cloudflare itself says it.)
+    header(headers.set("x-forwarded-for", &headers.get("cf-connecting-ip").expect("a header's name").unwrap_or_default()));
     // Only the Worker says what the settings are: anything of that name from outside is dropped.
     headers.keys().filter(|k| k.starts_with(SETTINGS)).collect::<Vec<_>>().iter().for_each(|name| header(headers.delete(name)));
     let mut settings: serde_json::Map<String, serde_json::Value> = SETTING_NAMES.iter().filter_map(|n| Some((n.to_string(), env.secret(n).ok()?.to_string().into()))).collect();

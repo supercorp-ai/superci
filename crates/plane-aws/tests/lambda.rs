@@ -366,6 +366,15 @@ fn its_settings_are_read_page_after_page_and_its_requests_as_lambda_gives_them()
     assert_eq!((kind.as_str(), answer["statusCode"].as_u64()), ("response", Some(200)), "{answer}");
     event.as_object_mut().unwrap().remove("rawQueryString");
     assert_eq!(runtime.invoke(event).1["statusCode"].as_u64(), Some(200));
+    // Who asks is as AWS says it, whatever they write of themselves: twenty at most of one's wait to join.
+    let machine = json!({ "name": "build-box", "os": "linux", "arch": "x64", "cpus": 16, "memory_mb": 65536, "version": "0.30.0" }).to_string();
+    let joins = |from: &str, says: String| {
+        let mut e = url_event("POST", "/hosts/join", json!({ "X-Forwarded-For": says }), &machine);
+        e["requestContext"]["http"]["sourceIp"] = json!(from);
+        runtime.invoke(e).1["statusCode"].as_u64().unwrap()
+    };
+    for i in 0..20 { assert_eq!(joins("203.0.113.9", format!("198.51.100.{i}")), 200) }
+    assert_eq!((joins("203.0.113.9", "198.51.100.99".into()), joins("192.0.2.1", String::new())), (429, 200));
     let reads = || aws.asked.lock().unwrap().iter().filter(|a| a["target"] == "AmazonSSM.GetParametersByPath").count();
     assert!(reads() >= 3, "every page: {}", reads());
     // (Fresh: at most every second.)
