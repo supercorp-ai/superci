@@ -2,6 +2,10 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+
+- **The Mac app shows how much of your limits jobs use.** "Allocated to jobs" on This Mac, and the bars in the menu, showed what was left as if it were all you give: 4 of 8 CPUs, where you give 12. Now it is 4 of 12, the same limits as on the Resources page. Memory is counted at what jobs hold now, as they give back what they do not use.
+
 ## 0.30.0 — 2026-12-27
 
 More jobs at once on your own computers, and waiting jobs start sooner
