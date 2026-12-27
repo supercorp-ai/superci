@@ -130,13 +130,10 @@ final class CapacityTests: XCTestCase {
         XCTAssertFalse(s.flags.contains { $0.hasPrefix("--disk-grow-gb") })
     }
 
-    /// macOS jobs are on or off: on, as many as fit, up to the two Apple allows. One, set before, stays until let go.
+    /// macOS jobs are on or off: on, as many as fit, up to the two Apple allows.
     func testMacosJobsAreOnOrOffAndLimitedByWhatTheyAreGiven() {
-        var s = Settings(jobs: 0, cpus: 4, memoryGB: 12, diskGB: 14, macosJobs: 1, slim: false, total: mac, totalDiskGB: 220)
+        var s = Settings(jobs: 0, cpus: 4, memoryGB: 12, diskGB: 14, macosJobs: 2, slim: false, total: mac, totalDiskGB: 220)
         XCTAssertTrue(s.macosOn)
-        s.macosOn = true
-        XCTAssertEqual(s.macosJobs, 1)
-        XCTAssertEqual(s.macosRoom(freeGB: nil), 1)
         s.macosOn = false
         XCTAssertEqual([s.macosJobs, s.macosRoom(freeGB: nil)], [0, 0])
         XCTAssertTrue(s.flags.contains("--macos-jobs=0"))
@@ -158,12 +155,21 @@ final class CapacityTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let old = Settings.load(defaults, machine: mac, joined: true)
-        XCTAssertEqual([old.jobs, old.diskGB, old.linuxDiskMostGB, old.totalDiskGB, old.macosJobs], [2, 60, 60, 160, 1])
+        XCTAssertEqual([old.jobs, old.diskGB, old.linuxDiskMostGB, old.totalDiskGB, old.macosJobs], [2, 60, 60, 160, 2])
+        XCTAssertTrue(Settings.keptOneMacosJob(defaults, joined: true) && !Settings.keptOneMacosJob(defaults, joined: false))
         let new = Settings.load(defaults, machine: mac, joined: false)
         XCTAssertEqual([new.jobs, new.diskGB, new.linuxDiskMostGB, new.totalDiskGB, new.macosJobs], [0, 14, 60, 160, 2])
         // (Kept as it pairs: the same once it has joined.)
         new.save(defaults)
+        XCTAssertFalse(Settings.keptOneMacosJob(defaults, joined: true))
         XCTAssertEqual(Settings.load(defaults, machine: mac, joined: true), new)
+        // (One at once, kept before: as many as fit, like any other. None stays none.)
+        defaults.set(1, forKey: "macosJobs")
+        XCTAssertTrue(Settings.keptOneMacosJob(defaults, joined: true))
+        XCTAssertEqual(Settings.load(defaults, machine: mac, joined: true), new)
+        defaults.set(0, forKey: "macosJobs")
+        XCTAssertFalse(Settings.keptOneMacosJob(defaults, joined: true))
+        XCTAssertEqual(Settings.load(defaults, machine: mac, joined: true).macosJobs, 0)
         // (Saved before disks grew: they do not until that is chosen.)
         defaults.removeObject(forKey: "growGB")
         XCTAssertEqual(Settings.load(defaults, machine: mac, joined: false).linuxDiskMostGB, 14)

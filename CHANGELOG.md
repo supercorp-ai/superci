@@ -10,6 +10,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - **For those who build a control plane on SuperCI's crates**: it can be under a path (`Config::public_url`), its GitHub App's key can be kept by a key service that signs and never gives it out (`App::pem` empty), rules over a CI can come from outside its settings (`rules::Rules`), what a message says to do can name a page in place of a command (`ways`), and an AWS account can be connected by a stack its owner runs, made of the same policies (`permissions`).
 - **SuperCI for Mac goes on serving when it restarts for a new version**, with the jobs that run on it. With a job running, it quit once that ended, and did not open again.
 - **A stranger can no longer keep your computers from joining.** Anyone may ask a control plane for a code to join with, twenty at a time in all; it is twenty from each network now.
+- **Two macOS jobs run at once on a Mac whenever there is room for both**, the most Apple allows. The Mac app has no "allow two" to press any more, a Mac set to one before runs two after its update, and `superci-host serve` starts with two where `--macos-jobs` does not say.
 - A queue that could run nothing already no longer keeps other settings from being saved.
 - Providers lists a runner service that is the only one, and pages open sooner: what each cloud role still lacks is asked only on Control plane, where it is shown.
 - When your system goes from dark to light with the dashboard open, its tabs go along. The one picked stayed black, with black words on it.
