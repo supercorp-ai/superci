@@ -119,11 +119,38 @@ struct RecentJob: Identifiable {
     }
 }
 
+/// What the jobs here would have cost on GitHub, and which of them that counts.
+struct GitHubCost: View {
+    let jobs: [RecentJob]
+    static let prices = URL(string: "https://docs.github.com/en/billing/reference/actions-runner-pricing")!
+    static func said(_ usd: Double) -> String { usd.formatted(.currency(code: "USD").precision(.fractionLength(3))) }
+    /// How many of the jobs the cost is of.
+    static func counted(_ jobs: [RecentJob]) -> String {
+        let n = jobs.filter { $0.githubEstimate != nil }.count
+        return "For \(n) of the \(jobs.count) job\(jobs.count == 1 ? "" : "s") here"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Up to \(Self.said(jobs.compactMap(\.githubEstimate).reduce(0, +))) on GitHub").font(.inter(13, .semibold))
+            Text(Self.counted(jobs)).font(.inter(12, .medium))
+            Text("Counted: Linux jobs of private repositories with 2 CPUs and 8 GB, at GitHub's price for its arm64 machine of that size, \(Self.said(0.005)) a minute. Minutes included in your GitHub plan may make it nothing.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Not counted: public repositories, and jobs of other sizes.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button { NSWorkspace.shared.open(Self.prices) } label: {
+                HStack(spacing: 5) { Text("GitHub's prices"); Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)) }
+            }.buttonStyle(SoftButton()).padding(.top, 4)
+        }.font(.inter(12)).padding(16).frame(width: 300, alignment: .leading)
+    }
+}
+
 /// Recent jobs: those running here, then the latest finished ones the host kept logs of, to search and open.
 struct RecentJobsPage: View {
     @ObservedObject var model: MenuModel
     @ObservedObject var w: WindowModel
     @Kept private var find = ""
+    @Kept private var showsCost = false
 
     var body: some View {
         if let of = w.log { JobLogPage(of: of) { w.log = nil }.id(of.steps) } else { list }
@@ -136,10 +163,14 @@ struct RecentJobsPage: View {
                 Spacer()
                 let estimate = w.jobs.compactMap(\.githubEstimate).reduce(0, +)
                 if estimate > 0 {
-                    HStack(spacing: 5) {
-                        Text("Up to \(estimate.formatted(.currency(code: "USD").precision(.fractionLength(3)))) on GitHub")
-                        Image(systemName: "info.circle").foregroundStyle(.secondary)
-                    }.help("Private Linux jobs at GitHub's standard 2-CPU arm64 rate, $0.005 a minute. Included minutes may make it nothing.")
+                    Button { showsCost.toggle() } label: {
+                        HStack(spacing: 5) {
+                            Text("Up to \(GitHubCost.said(estimate)) on GitHub")
+                            Image(systemName: "info.circle").foregroundStyle(.secondary)
+                        }.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).help("How this is counted")
+                    .popover(isPresented: $showsCost, arrowEdge: .bottom) { GitHubCost(jobs: w.jobs).font(.inter(12.5)) }
                 }
             }.padding(.bottom, 12)
             HStack(spacing: 7) {

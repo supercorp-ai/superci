@@ -319,6 +319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let menu = host(MenuPopover(model: model, act: act).background(Color.page), NSSize(width: 334, height: 560))
         let guide = host(XcodeGuide(g: GuideModel((model.status?.xcodes?.missing.first?.version) ?? "26.3"), model: model, close: {}), NSSize(width: 440, height: 420))
         let join = host(PairView(plane: linked ?? "https://2al4f2hwekqga77ypv6keqrvui0ahhjw.lambda-url.us-east-1.on.aws", close: {}), NSSize(width: 380, height: 420))
+        let cost = host(GitHubCost(jobs: RecentJob.read(from: hostFolder.appendingPathComponent("logs"))).background(Color.page), NSSize(width: 300, height: 300))
         var pages = Page.allCases
         // (Then a job's log: one running, when its host keeps its steps, and the latest that failed, else the latest.)
         var logs = (model.status?.running ?? []).compactMap(LogOf.running).prefix(1).map { ("Log-running", $0) }
@@ -341,6 +342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 }
                 if let v = menu.contentView { v.setFrameSize(v.fittingSize); picture(v, "menu") }
                 if let v = join.contentView { v.setFrameSize(v.fittingSize); picture(v, "pair") }
+                if let v = cost.contentView { v.setFrameSize(v.fittingSize); picture(v, "github-cost") }
                 if let v = guide.contentView { v.setFrameSize(v.fittingSize); picture(v, "xcode") }
                 NSApp.terminate(nil)
                 return
