@@ -299,10 +299,22 @@ const MUCH_SOONER_MS: u64 = 5_000;
 /// Where it may not call itself (a role from before), the schedule does it, as it did.
 struct Scheduled<'a> { http: &'a dyn Http, store: &'a Dynamo<'a>, region: &'a str, function: &'a str,
     /// What is to be done once the request at hand is answered (see `main`).
-    later: &'a std::cell::RefCell<Vec<String>> }
+    later: &'a std::cell::RefCell<Vec<String>>,
+    /// When this call ends, whatever it is doing (ms).
+    ends: u64 }
 
 /// Where a sweep that is going notes itself (when it began, ms).
 const SWEEPING: &str = "aws:sweeping";
+
+/// Where a sweep asked for in a moment, that found another going, says so: that one takes its jobs on while it still has
+/// starts to wait for (see `Timer::woken`), or has it run once it is over itself.
+const SWEEP_AGAIN: &str = "aws:sweep-again";
+
+/// The most a job's start takes: a sweep with less left takes no more on.
+const A_START_MS: u64 = 90_000;
+
+/// Asked for this soon, a sweep is for room just made.
+const IN_A_MOMENT_MS: u64 = 5_000;
 
 /// Whether a sweep noted as going since `since` was cut off: it began longer ago than a call may run (`runs_for`, this
 /// call's whole time: the function's own, as every call's), and half a minute more. Never sooner than a minute and a
@@ -314,6 +326,11 @@ fn cut_off(since: u64, now: u64, runs_for: u64) -> bool { now.saturating_sub(sin
 const WAKING: &str = "aws:waking";
 
 impl Scheduled<'_> {
+    /// Whether a sweep found another going since this was last asked (see `SWEEP_AGAIN`).
+    async fn again(&self) -> bool {
+        self.store.get(SWEEP_AGAIN).await.is_ok_and(|noted| noted.is_some()) && self.store.delete(SWEEP_AGAIN).await.is_ok()
+    }
+
     /// The sweep asked for at `at` has come: another may be asked for. A note of a later one stays (a sooner sweep came
     /// before this one, and asked for the next): taken away here, both would ask for the next sweep, and each of those
     /// for two more, until sweeps ran without a pause while a job waited for room.
@@ -334,7 +351,7 @@ impl Timer for Scheduled<'_> {
             if now_ms() < coming + SOON_MS && coming < at + MUCH_SOONER_MS { return Ok(()) }
             let _ = self.store.put(WAKING, at.to_string()).await;
         }
-        let body = json!({ "superci": "wake", "at": at }).to_string();
+        let body = json!({ "superci": "wake", "at": at, "soon": ms <= IN_A_MOMENT_MS }).to_string();
         let url = format!("https://lambda.{}.amazonaws.com/2015-03-31/functions/{}/invocations", self.region, self.function);
         let headers = vec![("content-type".to_string(), "application/json".to_string()), ("x-amz-invocation-type".to_string(), "Event".to_string())];
         let sent = match aws::sigv4("POST", &url, &headers, body.as_bytes(), &own_credentials(), self.region, "lambda", &aws::amz_date(now_ms())) {
@@ -343,6 +360,9 @@ impl Timer for Scheduled<'_> {
         };
         if !sent { let _ = self.store.delete(WAKING).await; }
         Ok(())
+    }
+    async fn woken(&self) -> bool {
+        superci_core::io::before(now_ms() + A_START_MS, self.ends) && self.again().await
     }
     /// On a thread of its own: what is done beside it goes on (see `LEFT_AT_ONCE`).
     async fn pause(&self, ms: u64) {
@@ -490,7 +510,7 @@ fn main() {
         let config = config(&secrets, &account_id);
         let store = Dynamo { http: &http, table: table.clone(), region: region.clone(), old: std::cell::Cell::new(None) };
         let later = std::cell::RefCell::new(vec![]);
-        let timer = Scheduled { http: &http, store: &store, region: &region, function: &function, later: &later };
+        let timer = Scheduled { http: &http, store: &store, region: &region, function: &function, later: &later, ends: now_ms() + runs_for };
         let plane = ControlPlane { store: &store, http: &http, clock: &SystemClock, timer: &timer, config: &config, cache: &cache, containers: None };
         let outcome: io::Result<Value> = (|| {
             refreshed?;
@@ -501,11 +521,15 @@ fn main() {
                 let now = now_ms();
                 if !block_on(store.put_if_absent(SWEEPING, now.to_string())).unwrap_or(true) {
                     let since = block_on(store.get(SWEEPING)).ok().flatten().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-                    if !cut_off(since, now, runs_for) { return Ok(json!({ "swept": false })) }
+                    if !cut_off(since, now, runs_for) {
+                        if event["soon"] == true { let _ = block_on(store.put(SWEEP_AGAIN, now.to_string())); }
+                        return Ok(json!({ "swept": false }))
+                    }
                     let _ = block_on(store.put(SWEEPING, now.to_string()));
                 }
                 let done = block_on(plane.alarm()).map(|_| json!({ "swept": true }));
                 let _ = block_on(store.delete(SWEEPING));
+                if block_on(timer.again()) { let _ = block_on(timer.wake_in(0)); }
                 done
             };
             if event["superci"] == "sweep" { return sweep() }
@@ -647,7 +671,7 @@ mod tests {
         fake.items.borrow_mut().insert(("layout".into(), "layout".into()), json!({ "p": { "S": "layout" }, "k": { "S": "layout" }, "v": { "S": "kinds" } }));
         let s = store(&fake);
         let (lambda, later) = (Lambda::default(), RefCell::new(vec![]));
-        let timer = Scheduled { http: &lambda, store: &s, region: "us-east-1", function: "superci-plane-t", later: &later };
+        let timer = Scheduled { http: &lambda, store: &s, region: "us-east-1", function: "superci-plane-t", later: &later, ends: now_ms() + 180_000 };
         // Later than half a minute: the schedule's minute does it.
         block_on(timer.wake_in(60_000)).unwrap();
         assert!(lambda.called.borrow().is_empty());
@@ -675,7 +699,7 @@ mod tests {
         block_on(timer.wake_in(1_000)).unwrap();
         assert_eq!(block_on(s.get(WAKING)).unwrap(), None);
         // A function with no name (not on Lambda) calls nothing; what is left for later is kept for after the answer.
-        let none = Scheduled { http: &lambda, store: &s, region: "us-east-1", function: "", later: &later };
+        let none = Scheduled { http: &lambda, store: &s, region: "us-east-1", function: "", later: &later, ends: now_ms() + 180_000 };
         block_on(none.wake_in(1_000)).unwrap();
         assert_eq!(lambda.called.borrow().len(), 4);
         assert!(timer.later("start job:1"));
@@ -694,7 +718,7 @@ mod tests {
         fake.items.borrow_mut().insert(("layout".into(), "layout".into()), json!({ "p": { "S": "layout" }, "k": { "S": "layout" }, "v": { "S": "kinds" } }));
         let s = store(&fake);
         let (lambda, later) = (Lambda::default(), RefCell::new(vec![]));
-        let timer = Scheduled { http: &lambda, store: &s, region: "us-east-1", function: "superci-plane-t", later: &later };
+        let timer = Scheduled { http: &lambda, store: &s, region: "us-east-1", function: "superci-plane-t", later: &later, ends: now_ms() + 180_000 };
         let waits = || { block_on(timer.wake_in(30_000)).unwrap(); block_on(timer.wake_in(20_000)).unwrap() };
         let (mut coming, mut seen, mut most) = (Vec::<u64>::new(), 0, 0);
         waits();
@@ -989,6 +1013,27 @@ mod tests {
         assert!(block_on(http.send(Request::new("POST", &closed))).unwrap_err().starts_with("POST http://127.0.0.1:"));
     }
 
+    /// A sweep still going takes on what another that found it going was asked for, once; not with too little of its call
+    /// left for a job's start (that sweep has another run once it is over).
+    #[test]
+    fn a_sweep_takes_on_what_another_was_asked_for_while_it_has_the_time() {
+        let fake = FakeDynamo::default();
+        fake.items.borrow_mut().insert(("layout".into(), "layout".into()), json!({ "p": { "S": "layout" }, "k": { "S": "layout" }, "v": { "S": "kinds" } }));
+        let s = store(&fake);
+        let (lambda, later) = (Lambda::default(), RefCell::new(vec![]));
+        let with = |left: u64| Scheduled { http: &lambda, store: &s, region: "us-east-1", function: "superci-plane-t", later: &later, ends: now_ms() + left };
+        assert!(!block_on(with(180_000).woken()));
+        block_on(s.put(SWEEP_AGAIN, now_ms().to_string())).unwrap();
+        assert!(!block_on(with(A_START_MS - 1_000).woken()));
+        assert_eq!((block_on(with(180_000).woken()), block_on(with(180_000).woken())), (true, false));
+        // Only one asked for in a moment is for room just made.
+        for (ms, soon) in [(IN_A_MOMENT_MS, true), (IN_A_MOMENT_MS + 1, false)] {
+            block_on(s.delete(WAKING)).unwrap();
+            block_on(with(180_000).wake_in(ms)).unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&lambda.called.borrow().last().unwrap().body).unwrap()["soon"], soon);
+        }
+    }
+
     /// A call to itself that cannot be signed (a region no address is made of): not sent, its note taken away.
     #[test]
     fn a_call_to_itself_that_cannot_be_signed_is_left_to_the_schedule() {
@@ -996,7 +1041,7 @@ mod tests {
         fake.items.borrow_mut().insert(("layout".into(), "layout".into()), json!({ "p": { "S": "layout" }, "k": { "S": "layout" }, "v": { "S": "kinds" } }));
         let s = store(&fake);
         let (lambda, later) = (Lambda::default(), RefCell::new(vec![]));
-        let timer = Scheduled { http: &lambda, store: &s, region: "us east-1", function: "superci-plane-t", later: &later };
+        let timer = Scheduled { http: &lambda, store: &s, region: "us east-1", function: "superci-plane-t", later: &later, ends: now_ms() + 180_000 };
         block_on(timer.wake_in(1_000)).unwrap();
         assert!(lambda.called.borrow().is_empty());
         assert_eq!(block_on(s.get(WAKING)).unwrap(), None);

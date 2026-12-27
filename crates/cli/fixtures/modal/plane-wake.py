@@ -59,10 +59,25 @@ async def all_of_it():
     await state.pop.aio("__wake_at")
     await asyncio.sleep(0.5)
     assert swept == [] and plane.waking is None
-    # One asked for while a sweep goes (the schedule's): after it, never beside it.
-    await asyncio.gather(ns["run_sweep"](), ask(0.0), ns["run_sweep"]())
+    # One asked for while a sweep goes (the schedule's): after it, never beside it, and once.
+    now = lambda: int(clock.time() * 1000)
+    await state.put.aio("__wake_at", now())
+    first = asyncio.ensure_future(ns["run_sweep"]())
+    await asyncio.sleep(0.05)
+    await asyncio.gather(first, ask(0.0), ns["run_sweep"]())
     await asyncio.sleep(0.5)
-    assert len(swept) == 3 and most == 1, (swept, most)
+    assert len(swept) == 2 and most == 1, (swept, most)
+    # Unless the one that goes takes it on, with starts still to wait for: nothing is left for another.
+    swept.clear()
+    await state.put.aio("__wake_at", now())
+    first = asyncio.ensure_future(ns["run_sweep"]())
+    await asyncio.sleep(0.03)
+    assert await plane.answer({"op": "woken"}) == {"woken": False}
+    await ask(0.0)
+    assert await plane.answer({"op": "woken"}) == {"woken": True} and await plane.answer({"op": "woken"}) == {"woken": False}
+    await first
+    await asyncio.sleep(0.3)
+    assert len(swept) == 1 and plane.waking is None, swept
     # A program that stopped: said, and asked for again.
     fails = True
     await ask(0.0)

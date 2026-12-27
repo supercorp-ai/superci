@@ -7286,7 +7286,7 @@ struct Turns(Afterwards, std::cell::Cell<usize>);
 #[async_trait(?Send)]
 impl Timer for Turns {
     async fn wake_in(&self, ms: u64) -> io::Result<()> { self.0.wake_in(ms).await }
-    async fn pause(&self, _ms: u64) { self.1.set(self.1.get() + 1); Once(false).await }
+    async fn pause(&self, ms: u64) { self.1.set(self.1.get() + 1); for _ in 0..(ms / 5).max(1) { Once(false).await } }
     fn later(&self, what: &str) -> bool { self.0.later(what) }
 }
 
@@ -7372,6 +7372,69 @@ fn jobs_that_wait_start_side_by_side_the_oldest_first_and_no_more_than_there_is_
         assert_eq!(slow.3.get(), 6, "machines asked for at once");
         assert!(!store.0.borrow().contains_key("placing:turn"), "no turn left behind");
     }
+}
+
+/// Time that passes only while something waits for it: each look at a wait is ten milliseconds.
+struct Passing<'a> { now: std::cell::Cell<u64>, woken: &'a dyn Fn(u64) -> bool }
+impl Clock for Passing<'_> { fn now_ms(&self) -> u64 { self.now.get() } }
+#[async_trait(?Send)]
+impl Timer for Passing<'_> {
+    async fn wake_in(&self, _: u64) -> io::Result<()> { faults::op() }
+    async fn pause(&self, ms: u64) {
+        let until = self.now.get() + ms;
+        while self.now.get() < until { Once(false).await; self.now.set(self.now.get() + 10) }
+    }
+    async fn woken(&self) -> bool { (self.woken)(self.now.get()) }
+}
+
+/// Machines a provider keeps waiting (Daytona's here: made, and not up for a minute) keep no job from another provider's:
+/// after ten seconds they are not counted among those started side by side, and what ends elsewhere meanwhile makes room
+/// for the next job at once. Seen live on 2026-12-27: ten places free at E2B for seventy seconds, the sweep waiting for
+/// two machines at Daytona.
+#[test]
+fn machines_that_do_not_come_up_keep_no_other_job_waiting() {
+    const START: u64 = 1_790_000_000_000;
+    let (store, cache, made, asked_again) = (Mem::default(), Cache::default(), RefCell::new(vec![]), std::cell::Cell::new(false));
+    // Half a minute on, a job at Freestyle ends (another request's doing), and a sweep is asked for.
+    let woken = |now: u64| {
+        if now < START + 30_000 || asked_again.replace(true) { return false }
+        let mut j = job(&store, 107);
+        (j["state"], j["ended_ms"], j["rev"]) = ("done".into(), now.into(), (j["rev"].as_u64().unwrap() + 1).into());
+        store.0.borrow_mut().insert("job:107".into(), j.to_string());
+        true
+    };
+    let time = Passing { now: std::cell::Cell::new(START), woken: &woken };
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+        let ok = |v: serde_json::Value| Some(Response::new(200, "application/json", v.to_string()));
+        if r.url.starts_with("https://app.daytona.io/api/sandbox") { return ok(serde_json::json!({ "id": "sb1", "state": "creating" })) }
+        if !r.url.starts_with("https://api.freestyle.sh/v5/vms") { return None }
+        if r.url.ends_with("/vms") && r.method == "POST" {
+            let name = serde_json::from_str::<serde_json::Value>(body).unwrap()["displayName"].as_str().unwrap().rsplit('-').next().unwrap().to_string();
+            made.borrow_mut().push((name, (time.now.get() - START) / 1000));
+        }
+        ok(serde_json::json!({ "id": "vm1", "state": "running", "statusCode": 0 }))
+    });
+    let mut config = Config::new(PLANE_ID.into());
+    config.read_settings(&[("SANDBOX_KEY_FREESTYLE", "fs-key"), ("SANDBOX_KEY_DAYTONA", "d-key")].map(|(n, v)| (n.to_string(), v.to_string())));
+    config.app = Some(app());
+    let pool = |cloud: &str, max_jobs| Pool { regions: vec![], off: false, cloud: cloud.into(), max_jobs: Some(max_jobs), monthly_usd: None, free: None };
+    config.routing.order = vec![pool("daytona", 10), pool("freestyle", 2)];
+    store.0.borrow_mut().insert("plane_url".into(), serde_json::json!(PLANE_URL).to_string());
+    for id in 101..=110u64 {
+        let label = format!("superci/provider={}", if id <= 106 { "daytona" } else { "freestyle" });
+        let job = serde_json::json!({ "job_id": id, "run_id": 3, "repo": "acme/app", "state": "waiting", "label": label, "at_ms": START - 60_000 + id, "installation_id": 42, "app_id": 99, "cloud": "", "seen_in_progress": false, "rev": 1 });
+        store.0.borrow_mut().insert(format!("job:{id}"), job.to_string());
+        store.0.borrow_mut().insert(format!("live:{id}"), String::new());
+    }
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &time, timer: &time, config: &config, cache: &cache, containers: None };
+    block_on(plane.alarm()).unwrap();
+    let states = |ids: std::ops::RangeInclusive<u64>| ids.map(|id| job(&store, id)["state"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(states(107..=110), ["done", "launched", "launched", "waiting"], "{:?} {}", made.borrow(), job(&store, 109));
+    let made = made.borrow();
+    let when = |id: &str| made.iter().find(|(n, _)| n == id).unwrap_or_else(|| panic!("no {id}: {made:?}")).1;
+    assert!(made.len() == 3 && (10..=12).contains(&when("107")) && (10..=12).contains(&when("108")) && (30..=33).contains(&when("109")), "{made:?}");
+    // Those that never came up: asked for again, as any start that failed, once the minute is over.
+    assert!(time.now.get() - START > 60_000 && states(101..=106).iter().all(|s| s == "waiting"), "{} {}", time.now.get() - START, job(&store, 101));
 }
 
 /// Of many jobs that wait for a spot machine and ask for just the same, a sweep asks AWS for one, side by side or not:
@@ -15526,6 +15589,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_sweep_reads_the_jobs_once_however_many_wait_and_starts_only_what_there_is_room_for,
         a_jobs_event_reads_the_live_jobs_once,
         jobs_that_wait_start_side_by_side_the_oldest_first_and_no_more_than_there_is_room_for,
+        machines_that_do_not_come_up_keep_no_other_job_waiting,
         of_jobs_that_wait_for_the_same_spot_machine_one_is_asked_for_and_all_start_once_there_are_some,
         of_many_jobs_that_wait_for_one_place_on_a_computer_one_registers_a_runner,
         every_job_that_ends_leaves_a_record_of_where_its_time_went,

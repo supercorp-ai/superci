@@ -8,10 +8,12 @@
 //! - `GET /health`: whether GitHub and AWS are connected (yes/no only), for the setup page.
 //! Each job labelled for it runs on a spot machine in the connected AWS account.
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::pin::pin;
 
-use futures::channel::oneshot;
-use futures::StreamExt;
+use futures::channel::{mpsc, oneshot};
+use futures::future::{select, Either};
+use futures::stream::{FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 
 use crate::aws::{self, Credentials, Launch};
@@ -298,9 +300,9 @@ impl Config {
 /// What a sweep read once (see `Cache::sweeping`).
 /// `refused`: what AWS said when it had no machine for a job that waits, by what was asked for (see `asked_alike`), and
 /// where that was: the others that wait for the same are not asked for again in the same sweep. `asked`: what is being
-/// asked for such a job (see `Line::puts_off`).
+/// asked for such a job, and which (see `Line::puts_off`).
 #[derive(Default)]
-struct Sweeping { jobs: Vec<(String, Job)>, spend: Option<Spent>, refused: HashMap<String, (String, String, bool)>, asked: std::collections::HashSet<String> }
+struct Sweeping { jobs: Vec<(String, Job)>, spend: Option<Spent>, refused: HashMap<String, (String, String, bool)>, asked: HashMap<String, String> }
 
 /// What machines cost this month and today, by place (see `place_of`), and by queue.
 #[derive(Clone, Default)]
@@ -1070,6 +1072,12 @@ fn let_go_key(job_id: u64) -> String { format!("letgo:{job_id}") }
 /// cloud, and one after another, with many waiting, most of the machines allowed stood empty meanwhile. (A Cloudflare
 /// Worker has six connections open at once.)
 const STARTS_AT_ONCE: usize = 6;
+/// A start still going after this long is not counted among those: it waits on its provider, and does nothing itself.
+const TAKES_LONG_MS: u64 = 10_000;
+/// How often a sweep whose starts are all begun looks whether another was asked for (see `Timer::woken`), and for how
+/// long it takes that one's jobs on: the rest of what a sweep does waits for its end.
+const LOOKS_AGAIN_MS: u64 = 1_000;
+const LOOKS_AGAIN_FOR_MS: u64 = 120_000;
 
 /// A waiting job's place in the line of those a sweep starts side by side.
 #[derive(Default)]
@@ -5219,16 +5227,21 @@ impl<'a> ControlPlane<'a> {
     async fn live_jobs(&self) -> Result<Vec<(String, Job)>> {
         if let Some(s) = self.cache.sweeping.borrow().as_ref() { return Ok(s.jobs.clone()) }
         if let Some(live) = self.cache.live.borrow().as_ref() { return Ok(live.clone()) }
+        let live = self.read_live().await?;
+        *self.cache.live.borrow_mut() = Some(live.clone());
+        Ok(live)
+    }
+
+    /// The live jobs as they are kept now.
+    async fn read_live(&self) -> Result<Vec<(String, Job)>> {
         let now = self.clock.now_ms();
-        let live: Vec<(String, Job)> = if !self.indexed().await {
+        Ok(if !self.indexed().await {
             self.store.list("job:").await?.into_iter().filter_map(|(k, v)| Some((k, serde_json::from_str::<Job>(&v).ok()?))).filter(|(_, j)| needs_care(j, now)).collect()
         } else {
             // (The jobs themselves, read at once: an index says only which.)
             let keys: Vec<String> = self.store.list("live:").await?.into_iter().map(|(k, _)| format!("job:{}", &k["live:".len()..])).collect();
             keys.iter().cloned().zip(self.store.get_many(&keys).await?).filter_map(|(k, v)| Some((k, serde_json::from_str::<Job>(&v?).ok()?))).collect()
-        };
-        *self.cache.live.borrow_mut() = Some(live.clone());
-        Ok(live)
+        })
     }
 
     /// The newest `n` jobs, the newest first.
@@ -6004,9 +6017,11 @@ impl<'a> ControlPlane<'a> {
                 (job.cloud, job.on_demand) = (cloud, on_demand);
                 return Err(why)
             }
-            if waited && line.puts_off && self.cache.sweeping.borrow_mut().as_mut().is_some_and(|s| !s.asked.insert(alike.clone())) {
-                line.put_off = true;
-                return Ok(())
+            if waited && line.puts_off {
+                if let Some(s) = self.cache.sweeping.borrow_mut().as_mut() {
+                    if s.asked.contains_key(&alike) { line.put_off = true; return Ok(()) }
+                    s.asked.insert(alike.clone(), key.clone());
+                }
             }
             asks = Some(alike);
             job.state = "launching".into();
@@ -8664,7 +8679,7 @@ impl<'a> ControlPlane<'a> {
         }
         Ok(())
         }.await;
-        let started = self.start_waiting(&plane_url, now, waits).await;
+        let started = self.start_waiting(&plane_url, waits).await;
         looked?;
         let (still_waiting, cared) = started?;
         (waiting, active) = (waiting + still_waiting, active + cared);
@@ -8755,34 +8770,87 @@ impl<'a> ControlPlane<'a> {
 
     /// Has the jobs that wait tried again, some side by side (`STARTS_AT_ONCE`), the oldest placed first. How many wait
     /// on, and for how many something is to come. (`waits`: each job's record, and whether GitHub is asked after it this
-    /// time, should it hold it.)
-    async fn start_waiting(&self, plane_url: &str, now: u64, waits: Vec<(String, bool)>) -> Result<(usize, usize)> {
-        let (mut waiting, mut cared, mut failed) = (0, 0, Ok(()));
-        // (Those put off come after all others: what AWS says to one is known then.)
-        let mut line = waits;
-        for puts_off in [true, false] {
-            let mut before = None;
-            let tries: Vec<_> = std::mem::take(&mut line).into_iter().map(|(key, asks)| {
+    /// time, should it hold it.) Until the last start is over: one a provider keeps waiting (a machine that does not come
+    /// up is given a minute) keeps no other job from a machine. After ten seconds another is started beside it, and what
+    /// has room meanwhile is started here, as no other sweep runs beside this one.
+    async fn start_waiting(&self, plane_url: &str, waits: Vec<(String, bool)>) -> Result<(usize, usize)> {
+        let (mut came, mut failed) = (BTreeMap::<String, Looked>::new(), Ok(()));
+        // (Those put off come after all others, once what AWS says to the one that asks for the same is known.)
+        let (mut line, mut put_off): (VecDeque<(String, bool, bool)>, Vec<_>) = (waits.into_iter().map(|(key, asks)| (key, asks, true)).collect(), vec![]);
+        // Those being started; the ones among them that take long; and the last one's word that it is placed.
+        let (mut going, mut slow, mut last) = (HashSet::<String>::new(), HashSet::<String>::new(), None);
+        let (takes_long, mut long) = mpsc::unbounded::<String>();
+        let mut tries = FuturesUnordered::new();
+        let began = self.clock.now_ms();
+        loop {
+            let unanswered = self.cache.sweeping.borrow().as_ref().is_some_and(|s| s.asked.values().any(|key| going.contains(key)));
+            if line.is_empty() && going.len() == slow.len() && !unanswered { line.extend(std::mem::take(&mut put_off).into_iter().map(|(key, asks)| (key, asks, false))) }
+            while going.len() - slow.len() < STARTS_AT_ONCE {
+                let Some((key, asks, puts_off)) = line.pop_front() else { break };
+                going.insert(key.clone());
                 let (placed, next) = oneshot::channel();
-                (key, asks, before.replace(next), Line { placed: Some(placed), puts_off, put_off: false })
-            }).collect();
-            let mut done = futures::stream::iter(tries).map(async |(key, asks, before, at)| {
-                if let Some(before) = before { let _ = before.await; }
-                let looked = self.try_waiting(plane_url, now, &key, asks, at).await;
-                (key, asks, looked)
-            }).buffer_unordered(STARTS_AT_ONCE);
-            while let Some((key, asks, looked)) = done.next().await {
-                match looked {
-                    Ok(Looked::Waits) => waiting += 1,
-                    Ok(Looked::Cared) => cared += 1,
-                    Ok(Looked::Over) => {}
-                    Ok(Looked::PutOff) => line.push((key, asks)),
-                    // (The others are tried all the same.)
-                    Err(e) => failed = failed.and(Err(e)),
+                let (before, at, takes_long) = (last.replace(next), Line { placed: Some(placed), puts_off, put_off: false }, takes_long.clone());
+                tries.push(async move {
+                    let looked = async {
+                        if let Some(before) = before { let _ = before.await; }
+                        self.try_waiting(plane_url, self.clock.now_ms(), &key, asks, at).await
+                    };
+                    let looked = match select(pin!(looked), pin!(self.passed(TAKES_LONG_MS))).await {
+                        Either::Left((looked, _)) => looked,
+                        Either::Right(((), looked)) => { let _ = takes_long.unbounded_send(key.clone()); looked.await }
+                    };
+                    (key, asks, looked)
+                });
+            }
+            if going.is_empty() { break }
+            let all_begun = line.is_empty();
+            let more = pin!(async { if all_begun { self.passed(LOOKS_AGAIN_MS).await } else { std::future::pending().await } });
+            match select(tries.next(), select(long.next(), more)).await {
+                Either::Left((tried, _)) => {
+                    let (key, asks, looked) = tried.expect("one is going");
+                    going.remove(&key);
+                    slow.remove(&key);
+                    match looked {
+                        Ok(Looked::PutOff) => put_off.push((key, asks)),
+                        Ok(looked) => { came.insert(key, looked); }
+                        // (The others are tried all the same.)
+                        Err(e) => failed = failed.and(Err(e)),
+                    }
+                }
+                Either::Right((Either::Left((key, _)), _)) => { slow.extend(key.filter(|k| going.contains(k))); }
+                Either::Right((Either::Right(_), _)) => {
+                    if before(self.clock.now_ms(), began + LOOKS_AGAIN_FOR_MS) && self.timer.woken().await {
+                        // (Not known now: the next sweep looks.)
+                        if let Ok(now) = self.waiting_now(&going).await { (line, put_off) = (now, vec![]) }
+                    }
                 }
             }
         }
-        failed.map(|()| (waiting, cared))
+        let count = |of: fn(&Looked) -> bool| came.values().filter(|l| of(l)).count();
+        failed.map(|()| (count(|l| matches!(l, Looked::Waits)), count(|l| matches!(l, Looked::Cared))))
+    }
+
+    /// Over once `ms` have passed; never where the runtime cannot wait (its `pause` is over at once).
+    async fn passed(&self, ms: u64) {
+        let from = self.clock.now_ms();
+        self.timer.pause(ms).await;
+        // (Half of it is enough: the two clocks may differ a little.)
+        if before(self.clock.now_ms(), from + ms / 2) { std::future::pending().await }
+    }
+
+    /// The jobs that wait now, for a sweep still going (but those it is starting): read again, as what other requests wrote
+    /// since it began, jobs that ended among them, made room it does not know of.
+    async fn waiting_now(&self, going: &HashSet<String>) -> Result<VecDeque<(String, bool, bool)>> {
+        let read = self.read_live().await?;
+        let mut sweeping = self.cache.sweeping.borrow_mut();
+        let Sweeping { jobs: known, asked: known_asked, .. } = std::mem::take(&mut *sweeping).unwrap_or_default();
+        // (One this sweep wrote while the others were read stands as it wrote it.)
+        let jobs: Vec<(String, Job)> = read.into_iter().map(|(k, j)| match known.iter().find(|(known, _)| *known == k) { Some((_, mine)) if mine.rev.get() > j.rev.get() => (k, mine.clone()), _ => (k, j) }).collect();
+        let line = jobs.iter().filter(|(k, j)| j.state == "waiting" && !going.contains(k)).map(|(k, _)| (k.clone(), false, true)).collect();
+        // (What is being asked for one of those started now, still so.)
+        let asked = known_asked.into_iter().filter(|(_, key)| going.contains(key)).collect();
+        *sweeping = Some(Sweeping { jobs, asked, ..Default::default() });
+        Ok(line)
     }
 
     /// A waiting job tried again (GitHub keeps a job queued for up to a day). As it stands now, not as it was listed a

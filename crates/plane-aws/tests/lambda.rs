@@ -165,9 +165,14 @@ fn the_control_plane_answers_its_url_sweeps_and_wakes_itself_as_lambda_runs_it()
     assert_eq!(item(&aws, "aws:sweeping"), None, "its note taken away once done");
     aws.items.lock().unwrap().insert((TABLE.into(), "aws".into(), "aws:sweeping".into()), json!({ "p": { "S": "aws" }, "k": { "S": "aws:sweeping" }, "v": { "S": now_ms().to_string() } }));
     assert_eq!(runtime.invoke(json!({ "superci": "sweep" })).1, json!({ "swept": false }));
+    // (One wanted in a moment says so: that one has another run once it is over.)
+    assert_eq!(item(&aws, "aws:sweep-again"), None);
+    assert_eq!(runtime.invoke(json!({ "superci": "wake", "at": now_ms(), "soon": true })).1, json!({ "swept": false }));
+    assert!(item(&aws, "aws:sweep-again").is_some() && item(&aws, "aws:waking").is_none());
     // One left by a sweep cut off long ago is not waited for.
     aws.items.lock().unwrap().insert((TABLE.into(), "aws".into(), "aws:sweeping".into()), json!({ "p": { "S": "aws" }, "k": { "S": "aws:sweeping" }, "v": { "S": (now_ms() - 600_000).to_string() } }));
     assert_eq!(runtime.invoke(json!({ "superci": "sweep" })).1, json!({ "swept": true }));
+    assert!(item(&aws, "aws:sweep-again").is_none() && item(&aws, "aws:waking").is_some());
     // Its own wake-up: the time waited out, then a sweep, its note gone.
     aws.items.lock().unwrap().insert((TABLE.into(), "aws".into(), "aws:waking".into()), json!({ "p": { "S": "aws" }, "k": { "S": "aws:waking" }, "v": { "S": now_ms().to_string() } }));
     let began = Instant::now();

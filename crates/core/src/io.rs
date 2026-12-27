@@ -279,6 +279,10 @@ pub fn done(status: u16) -> bool { (200..300).contains(&status) }
 pub trait Timer {
     /// Calls the control plane's `alarm` at the latest after `ms` (an earlier pending wake-up stays).
     async fn wake_in(&self, ms: u64) -> Result<()>;
+    /// Whether a wake-up asked for is due while the sweep at hand is still going (a runtime runs one at a time: it would
+    /// come after). It is then taken: the sweep at hand does what it was for. No where the runtime cannot tell, and
+    /// where a sweep has no time left for more.
+    async fn woken(&self) -> bool { false }
     /// Waits `ms` in place, the request being answered waiting with it, where the runtime can; at once where not.
     async fn pause(&self, _ms: u64) {}
     /// Holds an answer that says to wait (`x-superci-hold`: a runner asking for a message when there is none) `ms`
