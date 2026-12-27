@@ -10654,6 +10654,10 @@ fn a_job_started_after_a_sweep_gets_the_control_planes_own_links() {
     block_on(plane.handle(webhook("queued", None)));
     let left = leaves.0.borrow().clone();
     assert_eq!(left, ["start job:7"]);
+    // (Its own address cannot be read: no machine is started with links to nowhere, and the job is still to be started.)
+    let own = store.0.borrow_mut().insert("plane_url".into(), "not json".into()).expect("kept as it was asked");
+    assert!(block_on(plane.later("", &left[0])).is_err() && launches(&http.clouds).is_empty());
+    store.0.borrow_mut().insert("plane_url".into(), own);
     // A sweep has no request: the job's machine is started with what the runtime gives, which is no address.
     block_on(plane.later("", &left[0])).unwrap();
     let script = String::from_utf8(STANDARD.decode(field(&launches(&http.clouds).pop().unwrap(), "UserData")).unwrap()).unwrap();
@@ -17455,17 +17459,24 @@ fn jobs_written_while_one_process_reads_its_live_ones_are_among_them() {
 #[test]
 fn layers_are_converted_in_the_account_a_control_plane_elsewhere_runs_jobs_in() {
     let t = 1_790_000_000_000u64;
-    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
-    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| r.url.starts_with("https://lambda.us-east-1.amazonaws.com/").then(|| Response::new(202, "application/json", "")));
     let mut config = Config::new(PLANE_ID.into());
     config.aws_converter = true;
     let a = format!("sha256:{}", "a".repeat(64));
-    let want = || { store.0.borrow_mut().insert(format!("lwant:us-east-1:{a}"), serde_json::json!({ "at": t, "size": 10, "source": {} }).to_string()); };
-    let round = || { block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm()).unwrap(); store.0.borrow().get("layers-convert-error").cloned() };
-    store.0.borrow_mut().insert("aws".into(), serde_json::json!({ "account_id": "123456789012", "region": "us-east-1", "role_arn": role_arn("123456789012", PLANE_ID), "connected": true }).to_string());
-    want();
-    let said = round();
+    let round = |let_in: bool| {
+        let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+        let clouds = With(FakeClouds::default(), move |r: &Request, _: &str| if r.url.starts_with("https://lambda.us-east-1.amazonaws.com/") { Some(Response::new(202, "application/json", "")) }
+            else { (!let_in && r.url.starts_with("https://sts.")).then(|| Response::new(403, "text/xml", "<ErrorResponse><Error><Code>AccessDenied</Code><Message>Not authorized to perform sts:AssumeRoleWithWebIdentity</Message></Error></ErrorResponse>")) });
+        store.0.borrow_mut().insert("aws".into(), serde_json::json!({ "account_id": "123456789012", "region": "us-east-1", "role_arn": role_arn("123456789012", PLANE_ID), "connected": true }).to_string());
+        store.0.borrow_mut().insert(format!("lwant:us-east-1:{a}"), serde_json::json!({ "at": t, "size": 10, "source": {} }).to_string());
+        block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm()).unwrap();
+        let called: Vec<String> = clouds.0.calls.borrow().iter().filter(|c| c.1.contains("lambda.")).map(|c| c.1.clone()).collect();
+        let kept = store.0.borrow();
+        (kept.get("layers-convert-error").cloned(), called, kept.contains_key(&format!("lwant:us-east-1:{a}")))
+    };
     // (With its role there: a sign-in of its own, then the call.)
-    let called: Vec<String> = clouds.0.calls.borrow().iter().filter(|c| c.1.contains("lambda.")).map(|c| c.1.clone()).collect();
+    let (said, called, _) = round(true);
     assert!(said.is_none() && called.len() == 1 && called[0].contains(&format!("superci-plane-{PLANE_ID}-convert")), "{said:?} {called:?}");
+    // Not let in there: nothing is called, why is kept, and the layer is still wanted.
+    let (said, called, wanted) = round(false);
+    assert!(said.as_deref().is_some_and(|e| e.contains("AccessDenied") || e.contains("Not authorized")) && called.is_empty() && wanted, "{said:?} {called:?} {wanted}");
 }
