@@ -69,6 +69,12 @@ final class MemoryTests: XCTestCase {
         XCTAssertEqual(Memory.said(20 * gb), "20 GB")
     }
 
+    func testABarIsAShareOfTheMacsMemoryNotOfTheBiggestProgram() {
+        XCTAssertEqual(Memory.share(6 * gb, of: 24), 0.25)
+        XCTAssertEqual(Memory.share(30 * gb, of: 24), 1)
+        XCTAssertEqual(Memory.share(gb, of: 0), 0)
+    }
+
     func testThisMacsOwnProcessesAreRead() {
         let m = Memory.read()
         XCTAssertGreaterThan(m.total, 1 << 20)

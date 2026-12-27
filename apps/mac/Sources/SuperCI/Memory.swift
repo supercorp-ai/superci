@@ -91,6 +91,9 @@ struct Memory: Equatable {
         return gb < 9.95 ? "\((gb * 10).rounded() / 10) GB".replacingOccurrences(of: ".0 ", with: " ") : "\(Int(gb.rounded())) GB"
     }
 
+    /// How much of a Mac's memory that is, at most all of it (a program can hold more, with what macOS moved to disk).
+    static func share(_ bytes: UInt64, of gb: Int) -> Double { gb > 0 ? min(1, Double(bytes) / Double(gb) / 1_073_741_824) : 0 }
+
     /// Why no further job is taken, in the page's words: whose memory it is, and what comes next.
     func why(running: Int) -> (title: String, detail: String) {
         let next = running > 0 ? "More jobs start once it's free." : "Jobs start again once it's free."
@@ -151,21 +154,20 @@ struct MemoryPage: View {
 
     @ViewBuilder private func list(_ m: Memory) -> some View {
         let big = m.programs.filter { $0.bytes >= Self.least }, rest = m.programs.filter { $0.bytes < Self.least }
-        let most = big.first?.bytes ?? 1
         VStack(spacing: 0) {
             ForEach(big) { p in
-                row(icon: AnyView(ProgramIcon(kind: p.kind)), p.name, "\(p.processes) process\(p.processes == 1 ? "" : "es")", p.bytes, of: most)
+                row(icon: AnyView(ProgramIcon(kind: p.kind)), p.name, "\(p.processes) process\(p.processes == 1 ? "" : "es")", p.bytes)
                 Divider()
             }
             if !rest.isEmpty {
-                row(icon: AnyView(Image(systemName: "ellipsis").foregroundStyle(.secondary)), "\(rest.count) smaller programs", "Less than 100 MB each", rest.reduce(0) { $0 + $1.bytes }, of: most)
+                row(icon: AnyView(Image(systemName: "ellipsis").foregroundStyle(.secondary)), "\(rest.count) smaller programs", "Less than 100 MB each", rest.reduce(0) { $0 + $1.bytes })
             }
         }.padding(.top, 10)
-        Text("Each program is counted with its helpers and what it started. macOS's own system processes aren't listed.")
-            .font(.inter(11.5)).foregroundStyle(.secondary).padding(.top, 12)
+        Text("The bars are shares of this Mac's \(Resources.machine.memoryGB) GB. Each program is counted with its helpers and what it started. macOS's own system processes aren't listed.")
+            .font(.inter(11.5)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 12)
     }
 
-    private func row(icon: AnyView, _ name: String, _ sub: String, _ bytes: UInt64, of most: UInt64) -> some View {
+    private func row(icon: AnyView, _ name: String, _ sub: String, _ bytes: UInt64) -> some View {
         HStack(spacing: 11) {
             icon.frame(width: 26, height: 26)
             VStack(alignment: .leading, spacing: 2) {
@@ -175,8 +177,8 @@ struct MemoryPage: View {
             Spacer(minLength: 12)
             ZStack(alignment: .leading) {
                 Capsule().fill(Color.track)
-                Capsule().fill(superBlue).frame(width: max(4, 150 * min(1, CGFloat(bytes) / CGFloat(max(1, most)))))
-            }.frame(width: 150, height: 4)
+                Capsule().fill(superBlue).frame(width: max(4, 150 * Memory.share(bytes, of: Resources.machine.memoryGB)))
+            }.frame(width: 150, height: 4).help("Its share of this Mac's \(Resources.machine.memoryGB) GB")
             Text(Memory.said(bytes)).font(.inter(12.5, .semibold)).monospacedDigit().frame(width: 58, alignment: .trailing)
         }
         .padding(.vertical, 8)
