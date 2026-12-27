@@ -43,7 +43,8 @@ struct Memory: Equatable {
         let of = p.of.isEmpty ? p.path : p.of
         // (A job's VM is a process of macOS's own, working for the host or for the app that started the host.)
         let vm = p.path.hasSuffix("/com.apple.Virtualization.VirtualMachine")
-        if of.hasPrefix(home + "/") || p.path.hasPrefix(home + "/") || (vm && of.contains("/SuperCI.app/")) { return ("SuperCI's jobs", .jobs) }
+        // (The host by its name too: it may be kept elsewhere, as Homebrew does.)
+        if of.hasPrefix(home + "/") || p.path.hasPrefix(home + "/") || of.hasSuffix("/superci-host") || (vm && of.contains("/SuperCI.app/")) { return ("SuperCI's jobs", .jobs) }
         if of.contains("/CoreSimulator.framework/") || of.contains("/Simulator.app/") { return ("Simulator", .simulator) }
         if let app = of.range(of: ".app/") {
             let bundle = String(of[..<app.lowerBound])

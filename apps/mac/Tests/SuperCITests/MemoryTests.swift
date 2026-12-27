@@ -43,6 +43,7 @@ final class MemoryTests: XCTestCase {
         XCTAssertEqual(found.map(\.name), ["SuperCI's jobs", "Docker", "SuperCI"])
         XCTAssertEqual(found[0].bytes, 13 * gb)
         XCTAssertEqual(found[0].kind, .jobs)
+        XCTAssertEqual(programs([(vm, "/opt/homebrew/bin/superci-host", 8 * gb)]).map(\.kind), [.jobs], "a host kept elsewhere")
     }
 
     func testItSaysWhoseMemoryItIsAndWhatComesNext() {
