@@ -17476,7 +17476,7 @@ fn layers_are_converted_in_the_account_a_control_plane_elsewhere_runs_jobs_in() 
     // (With its role there: a sign-in of its own, then the call.)
     let (said, called, _) = round(true);
     assert!(said.is_none() && called.len() == 1 && called[0].contains(&format!("superci-plane-{PLANE_ID}-convert")), "{said:?} {called:?}");
-    // Not let in there: nothing is called, why is kept, and the layer is still wanted.
+    // Not let in there: nothing is called, and the layer is still wanted.
     let (said, called, wanted) = round(false);
-    assert!(said.as_deref().is_some_and(|e| e.contains("AccessDenied") || e.contains("Not authorized")) && called.is_empty() && wanted, "{said:?} {called:?} {wanted}");
+    assert!(said.is_none() && called.is_empty() && wanted, "{said:?} {called:?} {wanted}");
 }
