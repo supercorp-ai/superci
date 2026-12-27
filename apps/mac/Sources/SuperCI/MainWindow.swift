@@ -23,7 +23,10 @@ enum Page: String, CaseIterable {
 /// it last said, the recent jobs read from the host's logs.
 final class WindowModel: ObservableObject {
     /// (A page picked from the sidebar is its own, not a log left open on it.)
-    @Published var page: Page = .thisMac { didSet { log = nil } }
+    @Published var page: Page = .thisMac { didSet { log = nil; memory = false } }
+    /// What uses this Mac's memory, in This Mac's place.
+    @Published var memory = false
+    func showMemory() { page = .thisMac; memory = true }
     /// The job whose log Recent jobs shows, in its list's place.
     @Published var log: LogOf?
     func show(_ of: LogOf) { page = .recent; log = of }
