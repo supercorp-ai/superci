@@ -59,8 +59,8 @@ struct Memory: Equatable {
         let n = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
         let all = pids.prefix(max(0, n)).compactMap { pid -> Process? in
             guard pid > 0, let bytes = held(pid) else { return nil }
-            let path = path(pid)
-            let of = responsible.map { $0(pid) }.flatMap { $0 > 0 && $0 != pid ? Self.path($0) : nil } ?? path
+            let path: String = place(pid), owner: pid_t = responsible?(pid) ?? pid
+            let of: String = owner > 0 && owner != pid ? place(owner) : path
             return path.isEmpty && of.isEmpty ? nil : Process(path: path, of: of, bytes: bytes)
         }
         var swap = xsw_usage(), size = MemoryLayout<xsw_usage>.size
@@ -74,7 +74,7 @@ struct Memory: Equatable {
         return said == 0 ? u.ri_phys_footprint : nil
     }
 
-    private static func path(_ pid: pid_t) -> String {
+    private static func place(_ pid: pid_t) -> String {
         var b = [UInt8](repeating: 0, count: 4096)
         let n = Int(proc_pidpath(pid, &b, UInt32(b.count)))
         return n > 0 ? String(decoding: b.prefix(n), as: UTF8.self) : ""
