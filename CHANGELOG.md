@@ -5,6 +5,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 ## Unreleased
 
 - **The Mac app shows how much of your limits jobs use.** "Allocated to jobs" on This Mac, and the bars in the menu, showed what was left as if it were all you give: 4 of 8 CPUs, where you give 12. Now it is 4 of 12, the same limits as on the Resources page. Memory is counted at what jobs hold now, as they give back what they do not use.
+- **The Mac app says what uses your memory when it is short.** While a Mac is short of memory it takes no further jobs, and the warning said only that. Now it names the program that holds the most, such as "Most of all Safari (20 GB)". Click it, on This Mac or in the menu, for the list: every program with its icon and what it holds, its helpers and web pages counted with it.
 
 ## 0.30.0 — 2026-12-27
 

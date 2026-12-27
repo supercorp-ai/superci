@@ -45,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         act = MenuActions(pause: { [weak self] in self?.pause() }, start: { [weak self] in self?.start() }, copyCode: { [weak self] in self?.copyCode() },
                           showLog: close { [weak self] in self?.showLog() }, quit: { NSApp.terminate(nil) },
                           history: close { [weak self] in self?.open(.recent) }, settings: close { [weak self] in self?.open(.general) }, join: close { [weak self] in self?.pair() },
-                          thisMac: close { [weak self] in self?.open(.thisMac) }, keepRunning: { [weak self] in self?.keepRunning() },
+                          thisMac: close { [weak self] in self?.open(.thisMac) }, memory: close { [weak self] in self?.open(.thisMac); self?.window.showMemory() }, keepRunning: { [weak self] in self?.keepRunning() },
                           getXcode: { [weak self] v in self?.getXcode(v) })
         if let snap { pictures(to: snap); return }
         popover.contentViewController = NSHostingController(rootView: MenuPopover(model: model, act: act).font(.inter(13)))
@@ -324,8 +324,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         var logs = (model.status?.running ?? []).compactMap(LogOf.running).prefix(1).map { ("Log-running", $0) }
         let ran = RecentJob.read(from: hostFolder.appendingPathComponent("logs"))
         if let j = ran.first(where: { $0.result == .failed }) ?? ran.first { logs.append(("Log", .ended(j))) }
+        var memory = true
         func next() {
             guard !pages.isEmpty else {
+                if memory {
+                    memory = false
+                    window.showMemory()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { if let v = main.contentView { picture(v, "Memory") }; next() }
+                    return
+                }
                 if !logs.isEmpty {
                     let (name, of) = logs.removeFirst()
                     window.show(of)
