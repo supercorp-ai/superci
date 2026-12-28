@@ -165,6 +165,8 @@ impl World {
         status["makes"]["linux"]["bases"]["ubuntu-slim"] = json!(at);
         std::fs::write(self.folder.join("status.json"), status.to_string()).unwrap();
         std::fs::write(self.at("slim"), "the small one").unwrap();
+        // (Making it takes 10 GB: there is room, whatever the computer this runs on has.)
+        std::fs::write(self.at("room"), "400").unwrap();
         at
     }
     fn put(&self, path: &str, text: &str) {
@@ -182,6 +184,7 @@ impl World {
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
         if let Ok(at) = std::fs::read_to_string(self.at("site")) { c.env("SUPERCI_STAND_IN", at).env("SUPERCI_STAND_IN_SUM", std::fs::read_to_string(self.at("sum")).unwrap_or_else(|_| superci_core::crypto::sha256_hex(b"GitLab's runner"))); }
+        if self.at("room").exists() { c.env("SUPERCI_HOST_FREE", self.at("room")); }
         // (SuperCI's folder its own too: serving says there which folder this computer serves from.)
         c.args(args).current_dir(&self.repo).env("SUPERCI_HOME", self.top.join("home")).env("SUPERCI_HOST_BOOT", self.top.join("vm")).env("SUPERCI_HOST_SLIM", self.at("slim")).env("SUPERCI_HOST_WORTH_MS", "0").env("SUPERCI_HOST_APPLICATIONS", self.top.join("Applications")).env("SUPERCI_HOST_OS", "macos")
             .env("TERM", "vt100").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
