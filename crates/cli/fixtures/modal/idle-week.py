@@ -59,40 +59,53 @@ entries = len(left)
 assert reads <= entries * 9 + 2 * minutes + 50, f"{reads} reads for {entries} entries in eight days"
 assert sum(1 for d in dicts.values() for op, k in d.calls if op == "put" and k not in ("__kept_alive_at", "__keeping_alive")) <= len(kept) * 3 + 2, "kept alive by reading, never by writing back"
 
-# More entries than one run has time for (Modal stops it after ten minutes; a CI with tens of thousands of records had
-# twelve runs a night stopped, one beside another): each run stops in time, the next goes on where it stopped, no other
-# reads beside it, and the sweep a job waits for is asked for meanwhile.
-many = from_name(f"{NAME}-k-many")
-for i in range(5000):
-    asyncio.run(many.put.aio(f"many:{i}", "x"))
-clock.now += DAY
-for d in dicts.values():
-    d.calls.clear()
-slow = many._get
-async def takes_a_while(k, default=None):
-    clock.now += 0.2
-    return await slow(k, default)
-many.get.aio = takes_a_while
-state, asked = ns["state"], []
+# Tens of thousands of entries take Modal many minutes to list (some 120 a second), more than the schedule's function
+# has: it was stopped, a dozen times a night, each minute's beside the last. The reading is a function of its own: the
+# schedule only starts it, once, and asks for the sweep that jobs wait for meanwhile.
+state, started, asked = ns["state"], [], []
+async def start():
+    started.append(clock.now)
+ns["keep"].spawn = Aio(start)
 async def address():
     return "https://plane.modal.run"
 ns["web"].get_web_url = Aio(address)
 ns["urllib"].request.urlopen = lambda r, timeout: asked.append(r) or mock.MagicMock()
-asyncio.run(state.put.aio("__wake_at", int(clock.now * 1000)))
-runs, last = [], state.d["__kept_alive_at"]
-while state.d["__kept_alive_at"] == last:
-    began = clock.now
-    asyncio.run(ns["sweep"]())
-    assert len(asked) == len(runs) + 1, "the sweep that is due is asked for by each run"
-    runs.append(clock.now - began)
-    assert len(runs) < 20, "it comes to its end"
-assert len(runs) > 3 and max(runs) < 400, f"each run ends well before it is stopped: {runs}"
-assert sorted(k for op, k in many.calls if op == "get") == sorted(many.d), "each read, and once"
-
-# While one reads, another run of the schedule does not; one that was stopped midway is taken over once its time is over.
 clock.now += DAY
-state.d["__keeping_alive"] = (state.d["__kept_alive_at"], clock.now + 100, ("", ""))
-assert asyncio.run(ns["keep_alive"]()) == 0
-clock.now += 101
-assert asyncio.run(ns["keep_alive"]()) > 0
+asyncio.run(state.put.aio("__wake_at", int(clock.now * 1000)))
+for d in dicts.values():
+    d.calls.clear()
+for minute in range(4):
+    asyncio.run(ns["sweep"]())
+    clock.now += 60
+assert len(started) == 1, f"started once while it is at it: {started}"
+assert len(asked) == 4, "the sweep is asked for beside it"
+assert not [k for d in dicts.values() if d.name != state.name for op, k in d.calls], "the schedule itself reads none of them"
+
+# It says that it is at it for as long as it goes on; stopped midway, it is started again once that is over.
+ns["KEEP_ALIVE_SAID_EVERY"] = 0.01
+day = from_name(f"{NAME}-k-day")
+listing = day.keys.aio
+async def listed_slowly():
+    for _ in range(10):
+        clock.now += 0.04
+        await asyncio.sleep(0.03)
+        assert not await ns["keep_alive_due"](), "none starts beside it, however long it takes"
+    raise RuntimeError("stopped")
+    yield
+day.keys.aio = listed_slowly
+before = state.d["__kept_alive_at"]
+try:
+    asyncio.run(ns["keep"]())
+    raise SystemExit("a listing that failed is no day's reading")
+except RuntimeError as e:
+    assert str(e) == "stopped", e
+assert state.d["__kept_alive_at"] == before
+clock.now += 1
+day.keys.aio = listing
+asyncio.run(ns["sweep"]())
+assert len(started) == 2, "started again"
+read = asyncio.run(ns["keep_alive"]())
+assert read >= entries, f"{read} of {entries}"
+asyncio.run(ns["sweep"]())
+assert len(started) == 2, "and not again that day"
 print("ok idle week")

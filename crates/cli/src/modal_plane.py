@@ -189,44 +189,62 @@ async def read_settings(names=()):
 # written back, so what is taken out meanwhile stays out. Records with an end still go at their end (`expire`).
 KEEP_ALIVE_EVERY = 24 * 3600
 KEEP_ALIVE_SIDE_BY_SIDE = 32
-# How long one run of the schedule reads at most (it is stopped after ten minutes, and tens of thousands of entries take
-# longer): the next goes on where it stopped. And how many are read before it looks at the time.
-KEEP_ALIVE_FOR = 240
-KEEP_ALIVE_AT_ONCE = 512
+# Modal lists a Dict's entries one after another, some 120 a second: tens of thousands take minutes. So the reading has a
+# function of its own (`keep`), with hours to do it in, the Dicts side by side; it says each minute that it is at it, so
+# that no other starts beside it and one that was stopped is started again.
+KEEP_ALIVE_SAID_EVERY = 60
+# How many ends the sweep looks through itself; more are listed beside it (`ended`), jobs waiting for the sweep.
+ENDS_LISTED = 2000
 
 
 def ours(name):
     return name in (f"{NAME}-state", f"{NAME}-settings") or name.startswith(f"{NAME}-k-")
 
 
+def due_marks(marks, now_ms):
+    """The marks of `marks` (`~x:<until>:<key>`) that are due: each with its end and its record's key."""
+    due = []
+    for mark in marks:
+        until, _, key = mark[3:].partition(":")
+        if until.isdigit() and key and int(until) <= now_ms:
+            due.append((mark, int(until), key))
+    return due
+
+
+async def keep_alive_due():
+    """Whether a day has passed since every entry was read, and none is at it; the one that asks is then to."""
+    last, now = await state.get.aio("__kept_alive_at"), time.time()
+    if last is not None and now - float(last) < KEEP_ALIVE_EVERY:
+        return False
+    if now < float(await state.get.aio("__keeping_alive") or 0):
+        return False
+    await state.put.aio("__keeping_alive", str(now + 5 * KEEP_ALIVE_SAID_EVERY))
+    return True
+
+
 async def keep_alive():
-    """Reads every entry of this control plane's Dicts when a day has passed since the last time, some at each run of
-    the schedule and one run at a time; how many it read."""
-    last, began = await state.get.aio("__kept_alive_at"), time.time()
-    if last is not None and began - float(last) < KEEP_ALIVE_EVERY:
-        return 0
-    # (Where this time's reading is, by the Dicts' names and their keys in order, and until when a run is at it.)
-    at = await state.get.aio("__keeping_alive")
-    of, until, place = at if at and at[0] == last else (last, 0, ("", ""))
-    if began < until:
-        return 0
-    await state.put.aio("__keeping_alive", (of, began + KEEP_ALIVE_FOR + 60, place))
+    """Reads every entry of this control plane's Dicts; how many it read."""
     side_by_side = asyncio.Semaphore(KEEP_ALIVE_SIDE_BY_SIDE)
+
+    async def at_it():
+        while True:
+            await state.put.aio("__keeping_alive", str(time.time() + 5 * KEEP_ALIVE_SAID_EVERY))
+            await asyncio.sleep(KEEP_ALIVE_SAID_EVERY)
 
     async def read(d, k):
         async with side_by_side:
             await d.get.aio(k)
 
-    read_now = 0
-    for d in sorted((d for d in await modal.Dict.objects.list.aio() if ours(d.name) and d.name >= place[0]), key=lambda d: d.name):
-        keys = sorted([k async for k in d.keys.aio() if (d.name, k) > tuple(place)])
-        for i in range(0, len(keys), KEEP_ALIVE_AT_ONCE):
-            some = keys[i:i + KEEP_ALIVE_AT_ONCE]
-            await asyncio.gather(*(read(d, k) for k in some))
-            read_now += len(some)
-            if time.time() - began >= KEEP_ALIVE_FOR:
-                await state.put.aio("__keeping_alive", (of, 0, (d.name, some[-1])))
-                return read_now
+    async def read_all(d):
+        keys = [k async for k in d.keys.aio()]
+        await asyncio.gather(*(read(d, k) for k in keys))
+        return len(keys)
+
+    said = asyncio.create_task(at_it())
+    try:
+        read_now = sum(await asyncio.gather(*(read_all(d) for d in await modal.Dict.objects.list.aio() if ours(d.name))))
+    finally:
+        said.cancel()
     await state.put.aio("__kept_alive_at", str(time.time()))
     return read_now
 
@@ -580,19 +598,24 @@ class Plane:
             return {}
         if op == "expire":
             # What has passed its end, by its marks: taken out while the mark is still its end (written again since,
-            # it keeps its newer one); each mark that is due goes.
-            past = []
-            for mark, _ in (await self.answer({"op": "list", "prefix": "~x:"}))["items"]:
-                until, _, key = mark[3:].partition(":")
-                if until.isdigit() and key and int(until) <= q["now_ms"]:
-                    past.append((mark, int(until), key))
+            # it keeps its newer one); each mark that is due goes. (Many marks: those `ended` found since the last time,
+            # and it looks again. Taken out here all the same, where every write is made.)
+            many = not self.kind(kind_name("~x:")).whole and await kind_of("~x:").len.aio() > ENDS_LISTED
+            if many:
+                marks = await state.get.aio("__ended") or []
+                await ended.spawn.aio(q["now_ms"])
+            else:
+                marks = [mark for mark, _ in (await self.answer({"op": "list", "prefix": "~x:"}))["items"]]
+            past = due_marks(marks, q["now_ms"])
+            side_by_side = asyncio.Semaphore(KEEP_ALIVE_SIDE_BY_SIDE)
 
             async def gone(mark, until, key):
-                ended = await self.get(f"~e:{key}") == str(until)
-                if ended:
-                    await asyncio.gather(self.drop(key), self.drop(f"~e:{key}"))
-                await self.drop(mark)
-                return ended
+                async with side_by_side:
+                    over = await self.get(f"~e:{key}") == str(until)
+                    if over:
+                        await asyncio.gather(self.drop(key), self.drop(f"~e:{key}"))
+                    await self.drop(mark)
+                    return over
             return {"gone": sum(await asyncio.gather(*(gone(*d) for d in past)))}
         if op == "list" and await self.remembers():
             name = kind_name(q["prefix"])
@@ -865,6 +888,19 @@ def web():
     return api
 
 
+@app.function(image=image, timeout=6 * 3600, scaledown_window=2)
+async def keep():
+    """Every entry read, once a day (see `keep_alive`)."""
+    await keep_alive()
+
+
+@app.function(image=image, timeout=3600, scaledown_window=2)
+async def ended(now_ms):
+    """Finds the marks that are due where there are many, for the sweep's next `expire` to take their records out."""
+    marks = [k async for k in kind_of("~x:").keys.aio()]
+    await state.put.aio("__ended", [mark for mark, _, _ in due_marks(marks, now_ms)])
+
+
 # Its container goes as soon as it is done (2 s): with Modal's default (a minute) a sweep every minute kept one up
 # around the clock, a standing cost of about $5 a month.
 @app.function(image=image, schedule=modal.Period(minutes=1), timeout=600, scaledown_window=2)
@@ -872,16 +908,12 @@ async def sweep():
     """Has the control plane's sweep run when one is due (it asks for the next one itself): in the web container, where
     every request is answered, so the sweep's writes and the requests' are never made side by side by two containers
     (a Dict has no write over what was read). Not answered there: asked again at the next minute."""
-    # An idle CI still needs everything it keeps next week (see `keep_alive`). (Beside the sweep, which jobs wait for.)
-    async def kept():
-        try:
-            await keep_alive()
-        except Exception as e:
-            print(f"superci: its records were not kept alive ({e}): tried again in a minute")
-    await asyncio.gather(kept(), sweep_if_due())
-
-
-async def sweep_if_due():
+    # An idle CI still needs everything it keeps next week (see `keep_alive`).
+    try:
+        if await keep_alive_due():
+            await keep.spawn.aio()
+    except Exception as e:
+        print(f"superci: its records were not kept alive ({e}): tried again in a few minutes")
     # (Its note is left there: the sweep takes it as it begins.)
     at = await state.get.aio("__wake_at")
     if at is None or at > time.time() * 1000:
