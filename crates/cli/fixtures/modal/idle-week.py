@@ -57,5 +57,42 @@ assert asyncio.run(plane.secrets(fresh=True))["DEVICE_KEY_laptop"] == "k" * 32
 reads = sum(1 for d in dicts.values() for op, _ in d.calls if op == "get")
 entries = len(left)
 assert reads <= entries * 9 + 2 * minutes + 50, f"{reads} reads for {entries} entries in eight days"
-assert sum(1 for d in dicts.values() for op, _ in d.calls if op == "put") <= len(kept) * 3 + 10, "kept alive by reading, never by writing back"
+assert sum(1 for d in dicts.values() for op, k in d.calls if op == "put" and k not in ("__kept_alive_at", "__keeping_alive")) <= len(kept) * 3 + 2, "kept alive by reading, never by writing back"
+
+# More entries than one run has time for (Modal stops it after ten minutes; a CI with tens of thousands of records had
+# twelve runs a night stopped, one beside another): each run stops in time, the next goes on where it stopped, no other
+# reads beside it, and the sweep a job waits for is asked for meanwhile.
+many = from_name(f"{NAME}-k-many")
+for i in range(5000):
+    asyncio.run(many.put.aio(f"many:{i}", "x"))
+clock.now += DAY
+for d in dicts.values():
+    d.calls.clear()
+slow = many._get
+async def takes_a_while(k, default=None):
+    clock.now += 0.2
+    return await slow(k, default)
+many.get.aio = takes_a_while
+state, asked = ns["state"], []
+async def address():
+    return "https://plane.modal.run"
+ns["web"].get_web_url = Aio(address)
+ns["urllib"].request.urlopen = lambda r, timeout: asked.append(r) or mock.MagicMock()
+asyncio.run(state.put.aio("__wake_at", int(clock.now * 1000)))
+runs, last = [], state.d["__kept_alive_at"]
+while state.d["__kept_alive_at"] == last:
+    began = clock.now
+    asyncio.run(ns["sweep"]())
+    assert len(asked) == len(runs) + 1, "the sweep that is due is asked for by each run"
+    runs.append(clock.now - began)
+    assert len(runs) < 20, "it comes to its end"
+assert len(runs) > 3 and max(runs) < 400, f"each run ends well before it is stopped: {runs}"
+assert sorted(k for op, k in many.calls if op == "get") == sorted(many.d), "each read, and once"
+
+# While one reads, another run of the schedule does not; one that was stopped midway is taken over once its time is over.
+clock.now += DAY
+state.d["__keeping_alive"] = (state.d["__kept_alive_at"], clock.now + 100, ("", ""))
+assert asyncio.run(ns["keep_alive"]()) == 0
+clock.now += 101
+assert asyncio.run(ns["keep_alive"]()) > 0
 print("ok idle week")
