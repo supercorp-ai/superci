@@ -189,6 +189,10 @@ async def read_settings(names=()):
 # written back, so what is taken out meanwhile stays out. Records with an end still go at their end (`expire`).
 KEEP_ALIVE_EVERY = 24 * 3600
 KEEP_ALIVE_SIDE_BY_SIDE = 32
+# How long one run of the schedule reads at most (it is stopped after ten minutes, and tens of thousands of entries take
+# longer): the next goes on where it stopped. And how many are read before it looks at the time.
+KEEP_ALIVE_FOR = 240
+KEEP_ALIVE_AT_ONCE = 512
 
 
 def ours(name):
@@ -196,10 +200,17 @@ def ours(name):
 
 
 async def keep_alive():
-    """Reads every entry of this control plane's Dicts when a day has passed since the last time; how many it read."""
-    last = await state.get.aio("__kept_alive_at")
-    if last is not None and time.time() - float(last) < KEEP_ALIVE_EVERY:
+    """Reads every entry of this control plane's Dicts when a day has passed since the last time, some at each run of
+    the schedule and one run at a time; how many it read."""
+    last, began = await state.get.aio("__kept_alive_at"), time.time()
+    if last is not None and began - float(last) < KEEP_ALIVE_EVERY:
         return 0
+    # (Where this time's reading is, by the Dicts' names and their keys in order, and until when a run is at it.)
+    at = await state.get.aio("__keeping_alive")
+    of, until, place = at if at and at[0] == last else (last, 0, ("", ""))
+    if began < until:
+        return 0
+    await state.put.aio("__keeping_alive", (of, began + KEEP_ALIVE_FOR + 60, place))
     side_by_side = asyncio.Semaphore(KEEP_ALIVE_SIDE_BY_SIDE)
 
     async def read(d, k):
@@ -207,11 +218,15 @@ async def keep_alive():
             await d.get.aio(k)
 
     read_now = 0
-    for d in await modal.Dict.objects.list.aio():
-        if ours(d.name):
-            keys = [k async for k in d.keys.aio()]
-            await asyncio.gather(*(read(d, k) for k in keys))
-            read_now += len(keys)
+    for d in sorted((d for d in await modal.Dict.objects.list.aio() if ours(d.name) and d.name >= place[0]), key=lambda d: d.name):
+        keys = sorted([k async for k in d.keys.aio() if (d.name, k) > tuple(place)])
+        for i in range(0, len(keys), KEEP_ALIVE_AT_ONCE):
+            some = keys[i:i + KEEP_ALIVE_AT_ONCE]
+            await asyncio.gather(*(read(d, k) for k in some))
+            read_now += len(some)
+            if time.time() - began >= KEEP_ALIVE_FOR:
+                await state.put.aio("__keeping_alive", (of, 0, (d.name, some[-1])))
+                return read_now
     await state.put.aio("__kept_alive_at", str(time.time()))
     return read_now
 
@@ -857,11 +872,16 @@ async def sweep():
     """Has the control plane's sweep run when one is due (it asks for the next one itself): in the web container, where
     every request is answered, so the sweep's writes and the requests' are never made side by side by two containers
     (a Dict has no write over what was read). Not answered there: asked again at the next minute."""
-    # An idle CI still needs everything it keeps next week (see `keep_alive`).
-    try:
-        await keep_alive()
-    except Exception as e:
-        print(f"superci: its records were not kept alive ({e}): tried again in a minute")
+    # An idle CI still needs everything it keeps next week (see `keep_alive`). (Beside the sweep, which jobs wait for.)
+    async def kept():
+        try:
+            await keep_alive()
+        except Exception as e:
+            print(f"superci: its records were not kept alive ({e}): tried again in a minute")
+    await asyncio.gather(kept(), sweep_if_due())
+
+
+async def sweep_if_due():
     # (Its note is left there: the sweep takes it as it begins.)
     at = await state.get.aio("__wake_at")
     if at is None or at > time.time() * 1000:
