@@ -10,6 +10,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - **SuperCI for Mac goes on serving when it restarts for a new version**, with the jobs that run on it. With a job running, it quit once that ended, and did not open again.
 - **A stranger can no longer keep your computers from joining.** Anyone may ask a control plane for a code to join with, twenty at a time in all; it is twenty from each network now.
 - **Two macOS jobs run at once on a Mac whenever there is room for both**, the most Apple allows. The Mac app has no "allow two" to press any more, a Mac set to one before runs two after its update, and `superci-host serve` starts with two where `--macos-jobs` does not say.
+- After signing in to AWS, the browser could say "This Cloudflare sign-in has expired" though it had worked: AWS's answer had come twice. It says that you are signed in now.
 - A queue that could run nothing already no longer keeps other settings from being saved.
 - Providers lists a runner service that is the only one, and pages open sooner: what each cloud role still lacks is asked only on Control plane, where it is shown.
 - When your system goes from dark to light with the dashboard open, its tabs go along. The one picked stayed black, with black words on it.
