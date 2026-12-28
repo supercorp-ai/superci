@@ -3188,9 +3188,8 @@ impl<'a> ControlPlane<'a> {
     }
 
 
-    /// Whether a request may read: a dashboard session's key, or a key that only reads and has not expired.
+    /// Whether a request comes with a key that only reads (a run key is one too) and has not expired.
     fn reader(&self, req: &Request) -> bool {
-        if self.dashboard(req) { return true }
         let given = req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
         if given.len() < 16 { return false }
         let (hash, now) = (sha256_hex(given.as_bytes()), self.clock.now_ms());
@@ -3198,10 +3197,9 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// A run key the request comes with, one that may start runs from a computer (see `RunKey`), and
-    /// has not expired.
+    /// has not expired. (Of a request that may read: see `reader`.)
     fn run_key(&self, req: &Request) -> Option<RunKey> {
         let given = req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
-        if given.len() < 16 { return None }
         let (hash, now) = (sha256_hex(given.as_bytes()), self.clock.now_ms());
         self.config.read_keys.iter().filter(|(until, _, _)| before(now, *until)).find_map(|(_, name, kept)| {
             let (h, more) = kept.split_once(':')?;

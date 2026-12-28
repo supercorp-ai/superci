@@ -1895,6 +1895,8 @@ fn whoever_sets_it_up_takes_back_what_they_began() {
     assert_eq!(v.post("/setup/gitlab", &GROUP).to(), "/setup");
     assert_eq!(v.post("/setup/remove", &[("with", "gitlab")]).to(), "/setup");
     assert!(!Visitor::of(&t).get("/signin").words().contains("GitLab"));
+    // (The dashboard's own are answered meanwhile, as to whoever looks after it.)
+    assert_eq!((v.get("/job/tests").status, v.post("/workflows/check", &[("yaml", "jobs: {}")]).status), (400, 303));
     // (What a group is called now is for whoever is signed in to say: there is nobody yet.)
     assert_eq!(v.post("/setup/gitlab/group", &[("group", "acme")]).status, 404);
     let r = v.post("/setup/end", &[]);

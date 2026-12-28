@@ -817,6 +817,9 @@ impl Session {
     /// The same, its credentials good until `expires_at_ms` (renewed, say, by another SuperCI).
     pub fn for_test_until(account_id: &str, expires_at_ms: u64) -> Self { let mut s = Self::for_test(account_id); s.creds.expires_at_ms = expires_at_ms; s.refresh_token = format!("renewed-{expires_at_ms}"); s }
 
+    /// One whose own key cannot be read: it is not renewed now, which says nothing of its having ended.
+    pub fn for_test_not_renewed(account_id: &str) -> Self { let mut s = Self::for_test(account_id); s.dpop.private_b64 = "no key".into(); s }
+
     pub fn for_test(account_id: &str) -> Self {
         Session { region: "us-east-1".into(), account_id: account_id.into(), who: String::new(), refresh_token: String::new(), dpop: SigningKeyStore::generate(), client: None,
             creds: Credentials { access_key_id: String::new(), secret_access_key: String::new(), session_token: None, expires_at_ms: 0 } }

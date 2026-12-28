@@ -222,6 +222,10 @@ fn a_move_that_cannot_be_says_why_before_anything_is_changed() {
     b.own.aws.fail("/workers/subdomain", 200, r#"{"result":{"subdomain":"globex"},"success":true,"errors":[],"messages":[]}"#, None);
     assert_eq!(b.stops(true), "Its Cloudflare runners are in an account that this computer's Cloudflare sign-in does not reach. Run `superci login cloudflare`, then this again.");
     b.own.aws.fail_none();
+    // (The only one it reaches is the one they are in: they come along.)
+    accounts(&b, json!([{ "id": "1111111111111111111111111111111b", "name": "Initech" }]));
+    assert!(matches!(b.move_it(true, None), Ok(Came::Can { comes, .. }) if comes == ["Cloudflare"]));
+    b.own.aws.fail_none();
     b.own.aws.fail("/client/v4/accounts?", 403, &json!({ "success": false, "errors": [{ "code": 10000, "message": "Authentication error" }], "messages": [], "result": null }).to_string(), None);
     assert!(b.stops(true).contains("Authentication error"));
     // The sign-in is to another AWS account, or another Cloudflare account, than the control plane's.
