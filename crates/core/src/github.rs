@@ -51,6 +51,8 @@ pub struct Owner {
 pub struct App {
     pub id: u64,
     pub slug: String,
+    /// Its private key. Empty where the runtime keeps it elsewhere (a key service that signs and never gives it out):
+    /// what is asked as the App then goes to the runtime's `Http` with no authorization, which signs it.
     pub pem: String,
     pub webhook_secret: String,
     pub owner: String,
@@ -114,7 +116,7 @@ pub fn manifest_target(host: Option<&str>, owner: &Owner, state: &str) -> String
     format!("{base}?state={state}")
 }
 
-async fn gh(http: &dyn Http, api: &str, method: &str, path: &str, token: &str, body: Option<serde_json::Value>) -> Result<serde_json::Value> {
+pub async fn gh(http: &dyn Http, api: &str, method: &str, path: &str, token: &str, body: Option<serde_json::Value>) -> Result<serde_json::Value> {
     gh_said(path, &gh_sent(http, api, method, path, token, body).await?)
 }
 
@@ -129,8 +131,9 @@ async fn gh_sent(http: &dyn Http, api: &str, method: &str, path: &str, token: &s
     let mut req = Request::new(method, &format!("{api}{path}"))
         .with_header("accept", "application/vnd.github+json")
         .with_header("user-agent", "superci-plane")
-        .with_header("x-github-api-version", "2022-11-28")
-        .with_header("authorization", &format!("Bearer {token}"));
+        .with_header("x-github-api-version", "2022-11-28");
+    // (None: the App's own call, its key kept by the runtime, see `App::pem`.)
+    if !token.is_empty() { req = req.with_header("authorization", &format!("Bearer {token}")); }
     if let Some(b) = body { req = req.with_header("content-type", "application/json").with_body(b.to_string()); }
     let r = http.send(req).await?;
     if r.status >= 300 { return Err(format!("GitHub {method} {path}: {} {}", r.status, r.body_text().chars().take(300).collect::<String>())); }
@@ -139,7 +142,17 @@ async fn gh_sent(http: &dyn Http, api: &str, method: &str, path: &str, token: &s
 
 /// A call made with the App's own key (a JWT of it, good for minutes).
 async fn as_app(http: &dyn Http, app: &App, method: &str, path: &str, now_ms: u64, body: Option<serde_json::Value>) -> Result<serde_json::Value> {
-    gh(http, &app.api(), method, path, &app_jwt(app, now_ms)?, body).await
+    if !app.pem.is_empty() { return gh(http, &app.api(), method, path, &app_jwt(app, now_ms)?, body).await }
+    // (Unsigned, it says which App it is: a control plane may have several at the same GitHub.)
+    gh(&Named(http, app.id), &app.api(), method, path, "", body).await
+}
+
+/// Requests of an App whose key the runtime keeps, each with the App's id for whoever signs it.
+struct Named<'a>(&'a dyn Http, u64);
+
+#[async_trait::async_trait(?Send)]
+impl Http for Named<'_> {
+    async fn send(&self, req: Request) -> Result<crate::io::Response> { self.0.send(req.with_header("x-superci-app", &self.1.to_string())).await }
 }
 
 pub fn app_jwt(app: &App, now_ms: u64) -> Result<String> {
@@ -217,7 +230,7 @@ pub async fn installation_repos(http: &dyn Http, api: &str, token: &str) -> Resu
 }
 
 /// Every item of a list GitHub gives a hundred a page (in `field`, or the answer itself; ten pages at most: a thousand).
-async fn pages(http: &dyn Http, api: &str, token: &str, path: &str, field: Option<&str>) -> Result<Vec<serde_json::Value>> {
+pub async fn pages(http: &dyn Http, api: &str, token: &str, path: &str, field: Option<&str>) -> Result<Vec<serde_json::Value>> {
     let (mut out, mut page) = (vec![], 0);
     loop {
         page += 1;
@@ -459,6 +472,11 @@ pub async fn rerun_failed_jobs(http: &dyn Http, api: &str, token: &str, repo: &s
     gh(http, api, "POST", &format!("/repos/{repo}/actions/runs/{run_id}/rerun-failed-jobs"), token, Some(serde_json::json!({}))).await.map(|_| ())
 }
 
+/// Runs every job of a finished run again, as one new attempt: a route job among them routes anew.
+pub async fn rerun_run(http: &dyn Http, api: &str, token: &str, repo: &str, run_id: u64) -> Result<()> {
+    gh(http, api, "POST", &format!("/repos/{repo}/actions/runs/{run_id}/rerun"), token, Some(serde_json::json!({}))).await.map(|_| ())
+}
+
 /// A job's status at GitHub ("queued", "in_progress", "completed", …).
 /// A repository as GitHub gives it (its id, its default branch, …).
 pub async fn repository(http: &dyn Http, api: &str, token: &str, repo: &str) -> Result<serde_json::Value> {
@@ -475,9 +493,14 @@ pub async fn repository_by_id(http: &dyn Http, api: &str, token: &str, id: &str)
 /// A job's steps as GitHub has them now: each one's name, status ("queued", "in_progress", "completed"), conclusion,
 /// and when it began and ended.
 pub async fn job_steps(http: &dyn Http, api: &str, token: &str, repo: &str, job_id: u64) -> Result<Vec<serde_json::Value>> {
-    let v = gh(http, api, "GET", &format!("/repos/{repo}/actions/jobs/{job_id}"), token, None).await?;
+    let v = job_json(http, api, token, repo, job_id).await?;
     Ok(v["steps"].as_array().cloned().unwrap_or_default().into_iter().map(|s| serde_json::json!({ "name": s["name"], "status": s["status"], "conclusion": s["conclusion"], "number": s["number"],
         "started_at": s["started_at"], "completed_at": s["completed_at"] })).collect())
+}
+
+/// A job as GitHub has it now, all it says.
+pub async fn job_json(http: &dyn Http, api: &str, token: &str, repo: &str, job_id: u64) -> Result<serde_json::Value> {
+    gh(http, api, "GET", &format!("/repos/{repo}/actions/jobs/{job_id}"), token, None).await
 }
 
 pub async fn job_status(http: &dyn Http, api: &str, token: &str, repo: &str, job_id: u64) -> Result<String> {

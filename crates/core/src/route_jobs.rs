@@ -382,7 +382,9 @@ impl<'a> ControlPlane<'a> {
             // (The run it is part of, as a job's record says it, for its queue's rules.)
             // (Its workflow by name, as GitHub's job events say it: what its jobs' estimates are kept under.)
             let workflow = github["workflow"].as_str().unwrap_or_default().to_string();
-            let run = Job { repo, run_id, public, workflow, installation_id: r.installation_id, app_id: r.app_id, ..Default::default() };
+            // (The places a run started again was to leave, where its jobs waited too long: last, as those that failed it.)
+            let failed_at = crate::io::get_json::<Vec<String>>(self.store, &format!("{AVOID}{run_id}")).await.ok().flatten().unwrap_or_default();
+            let run = Job { repo, run_id, public, workflow, installation_id: r.installation_id, app_id: r.app_id, failed_at, ..Default::default() };
             let inputs = route::plain(&job["contextData"]["inputs"]);
             let (routes, out, fails, notices) = match listed(inputs["jobs"].as_str().unwrap_or_default()) {
                 Ok(list) => self.route_placed(&list, &run, app, gh).await,
@@ -477,6 +479,8 @@ impl<'a> ControlPlane<'a> {
             None => return Base::Fails(format!("{asked} is not this control plane's label")),
         };
         if let Some(why) = outside {
+            // (Unless a rule keeps this repository off it.)
+            if let Some(no) = self.config.ruled_out(Some(repo), "github", None, None) { return Base::Fails(format!("{why}, and {no}")) }
             let (github, now) = (crate::vendors::vendor("github").expect("GitHub is a row"), self.clock.now_ms());
             // (One GitHub has not: for Linux its `ubuntu-latest`; for another system its standard machine of that system,
             // never one of another.)
@@ -491,10 +495,10 @@ impl<'a> ControlPlane<'a> {
         let queue = match self.config.queue_for(spec.queue.as_deref()) { Ok(q) => q, Err(e) => return Base::Fails(e) };
         if let Some(why) = self.config.pinned_elsewhere(&queue.name, repo) { return same(why) }
         if let Some(why) = self.queue_refuses(&queue, run).await { return same(why) }
-        match self.place(&queue, &spec, false, false, &SpotOut::default(), false, &[], Some((repo, public)), Some(public), true).await {
+        match self.place(Some(repo), &queue, &spec, false, false, &SpotOut::default(), false, &run.failed_at, Some((repo, public)), Some(public), true).await {
             Ok(Placement::Run(p, passed)) => Base::Places(Box::new(spec), p.into_iter().map(|(row, runner, _)| (row, runner)).collect(), passed.xcode),
             Ok(Placement::Wait(w)) => same(w),
-            Ok(Placement::Fail(f)) => Base::Fails(f),
+            Ok(Placement::Fail(f) | Placement::Refused(f)) => Base::Fails(f),
             Err(e) => same(e),
         }
     }
@@ -544,6 +548,8 @@ impl<'a> ControlPlane<'a> {
 pub const ROUTED: &str = "routed:";
 /// The label a route's job asked for, by the runner service's label it was given (`sent:<run>:<label>:<key>`).
 pub const SENT: &str = "sent:";
+/// The places a run's jobs go to last (`avoid:<run>`), written by whoever starts a run again to have its jobs elsewhere.
+pub const AVOID: &str = "avoid:";
 pub const ROUTE_NAME: &str = "routename:";
 
 /// What a label of a route's list comes to (see `route_base`).

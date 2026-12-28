@@ -1,0 +1,91 @@
+//! A control plane whose people have pages and no commands: every message that says how something is done says it as whoever
+//! runs it does (`superci_core::ways`). In a file of its own, as that is said once for a whole program.
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use async_trait::async_trait;
+use futures::executor::block_on;
+use serde_json::{json, Value};
+use superci_core::crypto::{hex, hmac_sha256};
+use superci_core::io::{self, Clock, Http, Request, Response, Store, Timer};
+use superci_core::plane::{Cache, Config, ControlPlane, Pool};
+use superci_core::ways::{self, To, Ways};
+
+struct Pages;
+impl Ways for Pages { fn way(&self, to: To) -> String { format!("the page of {to:?}") } }
+
+#[derive(Default)]
+struct Memory(RefCell<BTreeMap<String, String>>);
+
+#[async_trait(?Send)]
+impl Store for Memory {
+    async fn get(&self, key: &str) -> io::Result<Option<String>> { Ok(self.0.borrow().get(key).cloned()) }
+    async fn put(&self, key: &str, value: String) -> io::Result<()> { self.0.borrow_mut().insert(key.into(), value); Ok(()) }
+    async fn put_if_absent(&self, key: &str, value: String) -> io::Result<bool> { Ok(self.0.borrow_mut().try_insert_(key, value)) }
+    async fn delete(&self, key: &str) -> io::Result<()> { self.0.borrow_mut().remove(key); Ok(()) }
+    async fn list(&self, prefix: &str) -> io::Result<Vec<(String, String)>> { Ok(self.0.borrow().iter().filter(|(k, _)| k.starts_with(prefix)).map(|(k, v)| (k.clone(), v.clone())).collect()) }
+}
+trait Absent { fn try_insert_(&mut self, key: &str, value: String) -> bool; }
+impl Absent for BTreeMap<String, String> {
+    fn try_insert_(&mut self, key: &str, value: String) -> bool { if self.contains_key(key) { return false } self.insert(key.into(), value); true }
+}
+
+/// GitHub and every cloud: nobody answers.
+struct Nowhere;
+#[async_trait(?Send)]
+impl Http for Nowhere { async fn send(&self, r: Request) -> io::Result<Response> { Err(format!("nobody at {}", r.url)) } }
+#[async_trait(?Send)]
+impl Timer for Nowhere { async fn wake_in(&self, _: u64) -> io::Result<()> { Ok(()) } }
+impl Clock for Nowhere { fn now_ms(&self) -> u64 { 1_790_000_000_000 } }
+
+/// What becomes of a job that comes to a control plane set as `with` says.
+fn job(label: &str, with: impl Fn(&mut Config)) -> String {
+    let (store, cache) = (Memory::default(), Cache::default());
+    let mut config = Config::new("abc123def456".into());
+    config.app = Some(serde_json::from_value(json!({ "id": 99, "slug": "superci-acme", "pem": "", "webhook_secret": "whsec", "owner": "acme", "owner_is_org": true })).unwrap());
+    (config.aws_own, config.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(serde_json::from_value(json!({ "access_key_id": "AK", "secret_access_key": "sk", "session_token": null, "expires_at_ms": 1_800_000_000_000u64 })).unwrap()));
+    config.routing.order = vec![Pool::of("aws")];
+    with(&mut config);
+    let body = json!({ "action": "queued", "workflow_job": { "id": 1, "run_id": 3, "name": "test", "labels": [label] }, "repository": { "full_name": "acme/app", "private": true }, "installation": { "id": 42 } }).to_string();
+    let signed = format!("sha256={}", hex(&hmac_sha256(b"whsec", body.as_bytes())));
+    let r = Request::new("POST", "https://plane.acme.example/webhook").with_header("x-github-event", "workflow_job").with_header("x-hub-signature-256", &signed).with_body(body);
+    let a = block_on(ControlPlane { store: &store, http: &Nowhere, clock: &Nowhere, timer: &Nowhere, config: &config, cache: &cache, containers: None }.handle(r));
+    let kept: Value = store.0.borrow().get("job:1").and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
+    format!("{} {} {}", a.status, a.body_text(), kept["error"].as_str().unwrap_or_default())
+}
+
+#[test]
+fn a_message_says_where_a_thing_is_done_as_whoever_runs_the_control_plane_does() {
+    ways::are(&Pages);
+    // (Once: what is said after changes nothing.)
+    ways::are(&ways::Commands);
+    let over = |said: String, has: &str| assert!(said.contains(has) && !said.contains("`superci"), "{said}\nhas not: {has}");
+    over(job("superci", |c| c.routing.monthly_usd = Some(0.0)), "or until the limit is raised (the page of Spend(Ci, Month))");
+    over(job("superci", |c| c.routing.daily_usd = Some(0.0)), "or until the limit is raised (the page of Spend(Ci, Day))");
+    over(job("superci", |c| c.routing.daily_usd = Some(0.01)), "a shorter longest job (the page of Minutes(\"standard\")) or a higher limit (the page of Spend(Ci, Day)) makes room");
+    over(job("superci/provider=gcp", |_| {}), "by its word, as the page of Runners has it");
+    over(job("superci/image=ghcr.io/acme/ci:1", |_| {}), "or give it a name (the page of NameImage { name: None, reference: Some(\"ghcr.io/acme/ci:1\") })");
+}
+
+/// No message names a command by itself, or whoever has none would read it: each is said by `ways`. (But those read
+/// beside the command they name: what a computer asks a cloud to be allowed, and what a team's own people are told.)
+#[test]
+fn every_command_a_message_names_is_said_by_ways() {
+    fn files(at: &std::path::Path, all: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(at).unwrap() { let p = e.unwrap().path(); if p.is_dir() { files(&p, all) } else if p.extension().is_some_and(|x| x == "rs") { all.push(p) } }
+    }
+    let mut all = vec![];
+    files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut all);
+    let mut named = vec![];
+    for p in &all {
+        let name = p.file_name().unwrap().to_str().unwrap();
+        if ["ways.rs", "permissions.rs", "people.rs"].contains(&name) { continue }
+        let text = std::fs::read_to_string(p).unwrap();
+        let said = text.split("#[cfg(test)]\nmod tests").next().unwrap();
+        // (A comment may name one: they begin a line, or follow its code.)
+        for l in said.lines().filter(|l| !l.trim_start().starts_with("//")) {
+            if let Some(i) = l.find("`superci ").filter(|i| l[..*i].matches('"').count() % 2 == 1) { named.push(format!("{name}: {}", &l[i..].chars().take(60).collect::<String>())) }
+        }
+    }
+    assert!(all.len() > 40 && named.is_empty(), "{named:#?}");
+}

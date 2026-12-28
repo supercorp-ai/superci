@@ -1,0 +1,78 @@
+//! How what a message tells its reader to do is done. SuperCI's own way is a command of its CLI, for whoever reads the
+//! message to run. Whoever runs control planes for people who have pages and no commands says once, at its start, where each
+//! is done there (`are`), and every message says that in the command's place.
+use std::sync::OnceLock;
+
+/// What a message tells its reader to do, each with the sentence it stands in (`…`). A command there is between backticks.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum To<'a> {
+    /// Raise what may be spent: "until the limit is raised (…)", "or a higher limit (…)", "(… raises it)", "(… lets it spend)".
+    Spend(Of<'a>, Within),
+    /// Change how long a queue's jobs may take: "a shorter longest job (…)".
+    Minutes(&'a str),
+    /// Give a queue its first runner: "add one to it (…)".
+    FirstRunner(&'a str),
+    /// Say an account is on a larger plan of its provider's: "on its plan as set here (change it: …)".
+    Plan(&'a str),
+    /// Copy GitHub's runner image of a kind into a region: "… copies it in".
+    CopyImage { region: &'a str, kind: &'a str },
+    /// Give a container image a name jobs ask for it by, where its name and its address are known: "or give it a name (…)",
+    /// "give it to this control plane: …".
+    NameImage { name: Option<&'a str>, reference: Option<&'a str> },
+    /// See which images SuperCI has: "… says which it has".
+    Images,
+    /// See which runners there are: "by its word, as … has it".
+    Runners,
+    /// Put SuperCI's workflow in a repository: "needs acme/app's carrier (…)".
+    Carrier,
+    /// Bring the control plane up to date: "update the control plane (…) for its jobs to run".
+    Update,
+    /// Put this version's programs in a region's bucket: "… puts it there".
+    Programs,
+    /// Bring a runner's launcher up to date, by what `superci runners create` calls it; or whichever is behind: "update it (…)".
+    Launcher(Option<&'a str>),
+}
+
+/// Whose spending it is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Of<'a> { Ci, Queue(&'a str), Account(&'a str), Runner(&'a str) }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Within { Month, Day }
+
+pub trait Ways: Sync {
+    fn way(&self, to: To) -> String;
+}
+
+/// SuperCI's own: its CLI's commands.
+pub struct Commands;
+
+impl Ways for Commands {
+    fn way(&self, to: To) -> String {
+        let per = |w: Within| match w { Within::Month => "--monthly-usd=N", Within::Day => "--daily-usd=N" };
+        let said = match to {
+            To::Spend(Of::Ci, w) => return format!("Runners in the dashboard, or `superci limits update {}`", per(w)),
+            To::FirstRunner(queue) => return format!("`superci runners order aws --queue={queue}`, or its page in the dashboard"),
+            To::Plan(account) => return format!("superci accounts update {account} --plan=ID"),
+            To::Carrier => return "`superci repositories update` in its checkout, then commit the workflow".into(),
+            To::Spend(Of::Queue(q), w) => format!("queues update {q} {}", per(w)),
+            To::Spend(Of::Account(a), w) => format!("accounts update {a} {}", per(w)),
+            To::Spend(Of::Runner(r), w) => format!("runners update {r} {}", per(w)),
+            To::Minutes(queue) => format!("queues update {queue} --max-minutes=N"),
+            To::CopyImage { region, kind } => format!("images create {region} --kind={kind}"),
+            To::NameImage { name, reference } => format!("runner_images create {} --reference={}", name.unwrap_or("NAME"), reference.unwrap_or("REGISTRY/IMAGE:TAG")),
+            To::Images => "images list".into(),
+            To::Runners => "runners list".into(),
+            To::Update | To::Programs | To::Launcher(None) => "planes update".into(),
+            To::Launcher(Some(runner)) => format!("runners create {runner}"),
+        };
+        format!("`superci {said}`")
+    }
+}
+
+static WAYS: OnceLock<&'static dyn Ways> = OnceLock::new();
+
+/// Says where each is done, before anything is asked of a control plane. (The first said holds.)
+pub fn are(ways: &'static dyn Ways) { let _ = WAYS.set(ways); }
+
+pub(crate) fn way(to: To) -> String { WAYS.get().copied().unwrap_or(&Commands).way(to) }

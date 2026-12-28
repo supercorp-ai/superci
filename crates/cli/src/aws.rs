@@ -360,6 +360,12 @@ pub fn delete_further_networks(creds: &Credentials, plane_id: &str, regions: &[&
 
 fn make_cache(http: &Blocking, region: &str, creds: &Credentials, plane_id: &str) -> Result<()> {
     futures::executor::block_on(aws::make_bucket(http, region, creds, plane_id, now_ms()))?;
+    crate::place::put_programs(http, region, creds, plane_id)
+}
+
+/// The programs a job's machine there fetches (the cache's, the job's own, the layer store's), for each kind of processor,
+/// put in a region's bucket (see `place`).
+pub fn put_programs(http: &Blocking, region: &str, creds: &Credentials, plane_id: &str) -> Result<()> {
     let cache = CACHE_PROGRAMS.iter().map(|(arch, program)| (superci_core::cache::program_key(arch), *program));
     let job = superci_programs_cache::JOB.iter().map(|(arch, program)| (superci_core::cache::job_key(arch), *program));
     let layers = superci_programs_layers::LAYERS.iter().map(|(arch, program)| (superci_core::cache::layers_key(arch), *program));
@@ -385,7 +391,7 @@ pub fn delete_networks(creds: &Credentials, plane_id: &str, regions: &[&str]) ->
                 done => done.map_err(|e| format!("{r}: {e}"))?,
             }
             // Its cache bucket there, with all it keeps.
-            match futures::executor::block_on(aws::delete_bucket(&http, r, creds, plane_id, &now_ms)) {
+            match crate::place::delete_bucket(&http, r, creds, plane_id) {
                 Err(e) if kept_out_by_organization(&e) => Ok(()),
                 done => done.map_err(|e| format!("{r}: the cache bucket: {e}")),
             }

@@ -285,23 +285,27 @@ impl ControlPlane<'_> {
         Ok(Response::json(&json!({ "layers": layers, "refresh": { "url": format!("{link}/layers-links"), "token": "" } })))
     }
 
-    /// The converter given a layer (see `convert` in the AWS control plane): only a control plane on AWS has one.
-    async fn convert(&self, region: &str, digest: &str, size: u64, source: Value, now: u64) -> Result<()> {
-        let (Some((_, home)), Some(creds)) = (&self.config.aws_own, &self.config.aws_own_creds) else { return Err("only a control plane on AWS converts layers".into()) };
+    /// The converter given a layer (see `convert` in the AWS control plane): the control plane's own on AWS, elsewhere the
+    /// one in the account its jobs run in, when that has one. `creds`: what the control plane works in that account with.
+    async fn convert(&self, region: &str, digest: &str, size: u64, source: Value, creds: &aws::Credentials, now: u64) -> Result<()> {
+        let home = match &self.config.aws_own {
+            Some((_, home)) => home.clone(),
+            None => self.aws_connection().await?.filter(|_| self.config.aws_converter).ok_or("only a control plane on AWS converts layers")?.region,
+        };
         let (erofs_key, blob_key, done_key) = files(digest);
         let job = json!({ "digest": digest, "size": size, "region": region, "bucket": cache::bucket(&self.config.plane_id, region), "source": source, "erofs_key": erofs_key, "blob_key": blob_key, "done_key": done_key });
-        aws::invoke_later(self.http, home, &format!("superci-plane-{}-convert", self.config.plane_id), &job, creds, now).await
+        aws::invoke_later(self.http, &home, &format!("superci-plane-{}-convert", self.config.plane_id), &job, creds, now).await
     }
 
     /// A layer converted now when the region has room (its record of being converted made), else queued; `converting`
     /// counts the region's conversions under way. Whether it is converting (else queued).
-    async fn convert_or_queue(&self, region: &str, digest: &str, w: Wanted, converting: &mut usize, now: u64) -> Result<bool> {
+    async fn convert_or_queue(&self, region: &str, digest: &str, w: Wanted, converting: &mut usize, creds: &aws::Credentials, now: u64) -> Result<bool> {
         if *converting < AT_ONCE {
             // (Its record first: a converter given a layer with no record of it here would be heard of by none.)
             let c = Converting { at: now, size: w.size, public: w.public.clone() };
             self.store.put_until(&converting_key(region, digest), crate::io::json(&c), now + CONVERT_MS * 2).await?;
             // (A converter that refuses the call: queued, as when it has enough at once.)
-            match self.convert(region, digest, w.size, w.source.clone(), now).await {
+            match self.convert(region, digest, w.size, w.source.clone(), creds, now).await {
                 Ok(()) => { *converting += 1; return Ok(true) }
                 Err(e) => { let _ = self.store.delete(&converting_key(region, digest)).await; let _ = self.store.put("layers-convert-error", e).await; }
             }
@@ -331,7 +335,7 @@ impl ControlPlane<'_> {
         let (ns, granted) = self.layer_reader(machine).await?;
         // (Only a control plane on AWS has a converter: elsewhere the store keeps what it has, and takes nothing new.
         // On AWS, its credentials are there: `creds` are those.)
-        let converts = self.config.aws_own.is_some();
+        let converts = self.config.aws_own.is_some() || self.config.aws_converter;
         let proposed: Vec<Proposed> = proposed.into_iter().filter(|p| is_digest(&p.digest)).take(PROPOSED_MOST).collect();
         let keys: Vec<String> = proposed.iter().map(|p| layer_key(&machine.region, &p.digest)).collect();
         let records = self.store.get_many(&keys).await?;
@@ -396,7 +400,7 @@ impl ControlPlane<'_> {
         }
         // Converted now, or once there is room (the staged blob stays a day).
         let mut converting = self.store.list(&format!("lconv:{}:", up.region)).await?.len();
-        self.convert_or_queue(&up.region, &up.digest, Wanted { at: now, size: up.size, source: json!({ "key": up.key }), public: up.public }, &mut converting, now).await?;
+        self.convert_or_queue(&up.region, &up.digest, Wanted { at: now, size: up.size, source: json!({ "key": up.key }), public: up.public }, &mut converting, creds, now).await?;
         // (Its record ends by itself too: one not taken out now is not asked again, the layer under way.)
         let _ = self.store.delete(&format!("lup:{id}")).await;
         Ok(Response::json(&json!({ "do": "converting" })))
@@ -480,7 +484,7 @@ impl ControlPlane<'_> {
         for (region, digest, w) in queued {
             let converting = match room.get_mut(&region) { Some(n) => n, None => { let n = self.store.list(&format!("lconv:{region}:")).await?.len(); room.entry(region.clone()).or_insert(n) } };
             if *converting >= AT_ONCE { continue }
-            if !self.convert_or_queue(&region, &digest, w, converting, now).await? { break }
+            if !self.convert_or_queue(&region, &digest, w, converting, &creds, now).await? { break }
             self.store.delete(&wanted_key(&region, &digest)).await?;
         }
         if hour { self.store.put("layers-swept", now.to_string()).await?; self.layers_upkeep(&creds, now).await?; }

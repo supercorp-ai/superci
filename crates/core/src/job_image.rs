@@ -5,6 +5,8 @@
 //! in an image is its file's to say, and that is read where the job runs, never by the control plane.
 use serde::{Deserialize, Serialize};
 
+use crate::ways::{way, To};
+
 /// An image by what its name says.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Named {
@@ -149,7 +151,7 @@ fn git_ref(at: &str) -> bool {
 fn shared(name: &str) -> Result<Shared, String> {
     // (A registry's address: a label names an image, it does not hold where one is.)
     if name.contains(':') || (!name.contains('@') && name.split('/').next().is_some_and(|host| host.contains('.'))) {
-        return Err(format!("{name} is a registry's address, which a label does not take: run the job in it with container:, or give it a name (`superci runner_images create NAME --reference={name}`)"))
+        return Err(format!("{name} is a registry's address, which a label does not take: run the job in it with container:, or give it a name ({})", way(To::NameImage { name: None, reference: Some(name) })))
     }
     let Some((path, at)) = name.split_once('@') else { return Err(format!("{name} is another repository's image, and says no version: name a tag, a branch or a commit after it ({name}@v2)")) };
     let part = |p: &str| (1..=100).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) && !p.starts_with('-') && !p.bytes().all(|b| b == b'.');

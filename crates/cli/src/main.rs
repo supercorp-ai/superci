@@ -21,6 +21,7 @@ mod logos;
 mod log_view;
 mod test_results;
 mod modal;
+mod place;
 mod plane;
 #[cfg(debug_assertions)]
 mod runner_local;
