@@ -1,100 +1,199 @@
-![SuperCI, the open-source CI router, sends 2 of 100 Linux jobs to your Mac, 20 to Cloudflare and 78 to AWS Spot.](https://raw.githubusercontent.com/supercorp-ai/superci/main/superci.jpg)
+<p>
+<a href="https://superci.dev">
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/router-still.webp">
+  <img alt="100 Linux jobs go through SuperCI, the open-source CI router. Your Mac takes 2, Cloudflare takes 20, and the other 78 go to AWS spot." src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/router.webp">
+</picture>
+</a>
+</p>
 
 # SuperCI
 
-OpenRouter for CI, and the cheapest way to run GitHub Actions: each job goes to the first cloud that can run it (AWS spot, Cloudflare, Modal, AWS on-demand when spot is full), in your own accounts at their prices with nothing added. On AWS spot, a 2 vCPU job costs $0.0008 a minute, against $0.006 on GitHub's runners. One command sets it up; there are no servers or Kubernetes to run. Free and open source (MIT), and an alternative to RunsOn, Blacksmith and Actions Runner Controller.
+**OpenRouter for CI.** List the places where your GitHub Actions and GitLab CI jobs may run: your own Mac, AWS spot, Cloudflare, Blacksmith, GitHub's runners and 40 more. Each job goes to the first one that has room.
 
-Jobs also go to your own computers, GitHub's runners, Avrea, Blacksmith, BuildPulse, Celesto, Checklane, compiler.dev, Coreload, CRACI, Depot, flockvm, GetMac, Groundbox, Homemade, InstaBox, Latchkey, macCI, machine.dev, Monk CI, Namespace, Runloft, runners.io, Sengi, StarSling and Vitko Runners, in the order you choose: [providers](https://superci.dev/docs/providers).
+You change one line in a workflow:
 
-It also runs GitLab CI jobs.
+```diff
+ jobs:
+   test:
+-    runs-on: ubuntu-latest
++    runs-on: superci
+```
+
+To send jobs to GitHub's runners, Blacksmith and others too, add a [route job](#route-jobs).
+
+- **7× cheaper on AWS spot.** 10,000 minutes cost $17 in your own AWS account and $120 on GitHub's runners.
+- **$0 on your own Mac.** It runs macOS, iOS and Linux jobs, each in a fresh VM.
+- **26,500 free minutes a month**, from ten services that ask for no card. When one runs out, jobs go to the next.
+- **CI before you push.** You or your coding agent run a workflow on the files as they are.
+- **In your own accounts.** No servers or Kubernetes to look after, no SuperCI account, nothing added to the price.
+
+## Start
 
 ```sh
 npx @superci/cli dashboard
 ```
 
-That opens your dashboard, on your own computer. Sign in with your cloud, put a control plane there with one click, connect a repository, and change one line in a workflow:
+This opens your dashboard, on your own computer. There you:
+
+1. Sign in to AWS, Cloudflare or Modal, and deploy your control plane to it.
+2. Connect GitHub or GitLab.
+3. Add the places your jobs may run, and put them in order.
+4. Change `runs-on` in a workflow, or add a [route job](#route-jobs). (In GitLab it's `tags: [superci]`.)
+
+Or give this to your coding agent:
+
+```text
+Set up SuperCI in this repo using https://superci.dev/llms.txt
+```
+
+No cloud account yet? [Start on Modal](https://superci.dev/docs/getting-started). Its Starter plan includes $30 of compute a month, once a card is on file.
+
+<p>
+<a href="https://superci.dev/demo">
+<picture>
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/dashboard-phone.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/dashboard-dark.webp">
+  <img alt="The dashboard: a day's runs, how long they took and waited, what they cost, and which provider each one ran on." src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/dashboard-light.webp">
+</picture>
+</a>
+</p>
+
+**[Click through this dashboard →](https://superci.dev/demo)**
+
+## What 10,000 minutes a month cost
+
+<p>
+<a href="https://superci.dev/calculator">
+<picture>
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/cost-phone.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/cost-dark.webp">
+  <img alt="GitHub $120, Depot $120, Blacksmith $80, WarpBuild $80, Ubicloud $25, AWS spot $17, your computer $0." src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/cost-light.webp">
+</picture>
+</a>
+</p>
+
+<sub>List prices of December 2026, for Linux on x64 with 4 CPUs. AWS spot is the machine `superci` gets, with 8 GB of memory, at N. Virginia's price of December 28, disk and address included. With 16 GB it's $18. Spot prices move from day to day.</sub>
+
+**[Work out your own month →](https://superci.dev/calculator)**
+
+## CI on your Mac
+
+<p>
+<a href="https://superci.dev/mac">
+<picture>
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/mac-phone.webp">
+  <img alt="The SuperCI app on a Mac, with an iOS build and a Linux test job running." src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/mac.webp">
+</picture>
+</a>
+</p>
+
+The app takes jobs while your Mac has room for them, and each one gets a fresh VM. GitHub charges $0.062 a minute for its Macs. Windows and Linux computers can take Linux jobs too.
+
+<p>
+<a href="https://github.com/supercorp-ai/superci/releases/latest/download/SuperCI-mac.zip"><img alt="Download for Mac" height="40" src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/download-mac.webp"></a> <a href="https://github.com/supercorp-ai/superci/releases/latest/download/SuperCI-windows-x64-setup.exe"><img alt="Download for Windows" height="40" src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/download-windows.webp"></a> <a href="https://superci.dev/docs/own-computers#add-a-computer"><img alt="Set up on Linux" height="40" src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/download-linux.webp"></a>
+</p>
+
+## Where jobs can run
+
+<p>
+<a href="https://superci.dev/docs/providers">
+<picture>
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-phone.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-dark.webp">
+  <img alt="Your computers, Avrea, AWS, bead, BerryBox, Blacksmith, Blaxel, BlinkVM, Boat, BuildPulse, Celesto, Checklane, Cloudflare, compiler.dev, Coreload, CRACI, Daytona, Depot, E2B, FFxF, FlameWill, flockvm, Freestyle, GetMac, GitHub, Groundbox, Homemade, InstaBox, Jog, Latchkey, Luxor, macCI, machine.dev, Modal, Monk CI, Namespace, Runloft, runners.io, Sengi, StarSling, tempus.build, Ubicloud, Vitko Runners, WarpBuild and XenoBox." src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-light.webp">
+</picture>
+</a>
+</p>
+
+You choose the order, and how many jobs or dollars each one may take.
+
+**[Compare their prices →](https://superci.dev/benchmarks/ci-prices)**
+
+### Route jobs
+
+`runs-on: superci` sends a job to your own computers, AWS, Cloudflare, Modal, Daytona, E2B, Freestyle or Blaxel. To send jobs to GitHub's runners, Blacksmith and all the others too, add a route job:
 
 ```yaml
 jobs:
+  superci:
+    uses: supercorp-ai/superci/.github/workflows/route.yml@v0
+    with:
+      jobs: |
+        test: superci
   test:
-    runs-on: superci
+    needs: superci
+    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).test }}
 ```
 
-No cloud account yet? Start on Modal, whose Starter plan includes $30 of compute a month (about 3,800 minutes on 2 CPUs): sign in with Modal in the dashboard. Modal runs no Docker and no Arm: GitLab jobs that run in Docker go to AWS or Cloudflare, Arm ones to AWS. A GitHub job that runs Docker itself fails on Modal, so give it `provider=aws` or `provider=cloudflare`.
+It tells each job where to run: the first place in your order that has room. SuperCI answers it without starting a machine, so it uses no minutes.
 
-Each job gets a machine of its own, of the size its label asks for (`superci/cpu=16`, `superci/arch=arm64`, `superci/gpu=any`, `superci/os=windows`), and the machine is gone when the job ends. You pay your cloud's prices; there is no service of ours in between.
+GitLab CI jobs run on your own computers, AWS and Cloudflare, and need no route job.
 
-A job can start from an image of your own, with its tools in it already: a folder in its repository with a `Dockerfile`, `.github/images/rust/`, that begins `FROM superci/ubuntu-26.04` (or `superci/xcode-27`, `superci/windows-2025`). Say `runs-on: superci/image=rust`. The first job makes it where it runs, the next ones start from what was kept, and each gets the image of its own commit. It is the same on your own Macs and computers, AWS, Cloudflare and Modal, and for GitLab ([Images](https://superci.dev/docs/images)).
+**[More on route jobs →](https://superci.dev/docs/route-jobs)**
 
-On Modal, a job can also start from an image in a registry: make it `FROM ghcr.io/actions/actions-runner`, name it once (`superci runner_images create rust-ci --reference=ghcr.io/acme/ci:2026-10`), and say `runs-on: superci/image=rust-ci`. Give each build a tag of its own or use its digest: Modal keeps an image by its address. Move the name to a new build in one step with `superci runner_images update rust-ci --reference=ghcr.io/acme/ci:2026-11`. For a private registry, add `--modal-secret=NAME`, a Secret with `REGISTRY_USERNAME` and `REGISTRY_PASSWORD` in each Modal workspace that runs jobs: a further workspace (`modal:WORKSPACE`) reads its own.
+## Run CI before you push
 
-Modal Functions are a row of their own in the order, as AWS's spot and on-demand are: preemptible, at a third of a sandbox's price, and taken out until you put them in: `superci runners order modal-functions modal`. Modal may preempt a Function; SuperCI then runs its job again by itself further down the order once its run has finished, and `superci status` counts the preemptions of the month.
+<p>
+<a href="https://superci.dev/agents">
+<picture>
+  <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/agents-phone.webp">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/agents-dark.webp">
+  <img alt="A coding agent runs CI with superci runs create. A test fails, the agent edits the file and runs CI again, and it passes. Nothing was pushed." src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/agents-light.webp">
+</picture>
+</a>
+</p>
 
-Daytona, E2B, Freestyle and Blaxel run jobs in sandboxes of theirs, with an API key of yours kept in your control plane: connect one under Providers, or `SUPERCI_FREESTYLE_KEY=… superci runners create freestyle`.
+```sh
+superci runs create --workflow=.github/workflows/ci.yml
+```
 
-One CI can run jobs in several AWS accounts, Cloudflare accounts or Modal workspaces, each its own runner with its own limits and spend: `superci login modal --add`, then `superci runners create modal --account=WORKSPACE`. Workflows do not change: `provider=modal` means every Modal runner, in the order's order.
+This runs the workflow on the files in front of you, with nothing pushed, and shows which step failed.
 
-Without Node, the same program installs as `superci`:
+To let your coding agent do it, add the [SuperCI plugin](plugins/superci/README.md) to Claude Code or Codex. For any other agent, add the skill:
+
+```sh
+npx skills add supercorp-ai/superci
+```
+
+## Pick a machine
+
+| `runs-on` | The job gets |
+|---|---|
+| `superci/cpu=16` | 16 CPUs |
+| `superci/arch=arm64` | Arm |
+| `superci/os=macos` | macOS |
+| `superci/os=windows` | Windows |
+| `superci/gpu=any` | a GPU |
+| `superci/image=rust` | your own image |
+| `superci/provider=aws` | AWS and nowhere else |
+
+[Every label](https://superci.dev/docs/labels), and [how to make an image](https://superci.dev/docs/images) from a Dockerfile in your repository.
+
+## How it works
+
+1. GitHub or GitLab tells your control plane that a job is waiting.
+2. The control plane starts a machine at the first place in your order that has room.
+3. The machine joins as a self-hosted runner, runs that one job, and is deleted.
+
+When a [route job](#route-jobs) sends a job to GitHub's runners, Blacksmith or another service, that service starts the machine.
+
+The control plane is one small function in your own AWS, Cloudflare or Modal account. [SECURITY.md](SECURITY.md) says what each part may do.
+
+## More
+
+- [Documentation](https://superci.dev/docs)
+- How it compares with [GitHub's own runners](https://superci.dev/compare/github-hosted-runners), [RunsOn](https://superci.dev/compare/runs-on), [Actions Runner Controller](https://superci.dev/compare/actions-runner-controller) and [other Blacksmith alternatives](https://superci.dev/compare/blacksmith-alternatives)
+- [What changed in each version](CHANGELOG.md)
+- [How it is put together, and how to build it](CONTRIBUTING.md)
+
+Without Node, install the same program as `superci`:
 
 ```sh
 brew install supercorp-ai/tap/superci           # Homebrew
 curl -fsSL https://superci.dev/install.sh | sh  # macOS and Linux, into ~/.local/bin
 cargo install superci                           # built from source by Rust
 ```
-
-Then `superci dashboard`.
-
-Documentation: [superci.dev/docs](https://superci.dev/docs).
-
-How it compares with [GitHub's own runners](https://superci.dev/compare/github-hosted-runners), [RunsOn](https://superci.dev/compare/runs-on), [Actions Runner Controller](https://superci.dev/compare/actions-runner-controller) and [the hosted services](https://superci.dev/compare/hosted-runner-services): [superci.dev/compare](https://superci.dev/compare), including [Blacksmith alternatives](https://superci.dev/compare/blacksmith-alternatives). What a month of your jobs would cost: [the calculator](https://superci.dev/calculator).
-
-To let a coding agent move a repository's jobs (from GitHub's runners, Blacksmith, Depot, Namespace, WarpBuild, Ubicloud, BuildJet or RunsOn) and run its workflows before a push, add the [plugin](plugins/superci/README.md). In Claude Code:
-
-```text
-/plugin marketplace add supercorp-ai/superci
-/plugin install superci@superci
-```
-
-In Codex:
-
-```sh
-codex plugin marketplace add supercorp-ai/superci
-codex plugin add superci@superci
-```
-
-In other agents, the skill alone: `npx skills add supercorp-ai/superci`.
-
-## Where did a GitHub job run?
-
-Open **Set up job** in the job's log. Its **Machine** group, as GitHub's own runners have, says what took the job (even when the first place in your order had no room) and the CPU the job sees:
-
-- `Cloudflare, 4 CPU, 12 GB` or `Modal, 2 CPU, 8 GB` for a container, `Modal Functions` for a Modal Function
-- `AWS c7i.xlarge, us-east-1` for an AWS machine
-- `your computer, 4 CPU, 16 GB` for a job on your own computers (never the computer's name: a log may be public)
-
-An image's own setup information is left as it is.
-
-## How it is put together
-
-- **The dashboard** (`crates/cli`) runs on your computer. It deploys and updates everything else with SuperCI's own sign-ins to your clouds, kept in `~/.superci` (it reads no other tool's credentials), by workspace when you look after several CIs from one computer; everything it does is also a command on the same sign-ins, for scripts and coding agents (`superci status --json`, `superci planes update`, `superci runners update aws --max-jobs=20`; `superci` alone lists them), and `superci logout` removes them.
-- **The control plane** (`crates/core`, with a thin runtime for each place it can live: `crates/plane-cloudflare`, `crates/plane-aws`, `crates/plane-modal`) runs in your cloud account. GitHub and GitLab tell it when a job is waiting, and it starts a machine for it at the first of your providers that can run it.
-- **Launchers** (`crates/runners-cloudflare`, and a Modal app in `crates/cli/src/modal_launcher.py`) start containers for a control plane that lives in another cloud.
-- **The cache program** (`crates/cache`) runs on each AWS machine and serves GitHub's cache to the job's actions, keeping it in a bucket of the control plane's in your account; it holds no keys.
-- **The image reader** (`crates/image-reader`) lets a Cloudflare container run jobs inside GitHub's full runner image without holding it on its disk.
-
-How it is built and where its trust lines are: [SECURITY.md](SECURITY.md). What changed in each version: [CHANGELOG.md](CHANGELOG.md).
-
-## Build from source
-
-```sh
-./build.sh        # the control planes and agents the program carries inside it, then the program
-cargo test --workspace
-target/release/superci
-```
-
-`build.sh` needs Rust, [worker-build](https://crates.io/crates/worker-build), zig with [cargo-zigbuild](https://crates.io/crates/cargo-zigbuild), and `zip`.
-
-The npm packages are packed with `./scripts/npm-pack.sh` (the program for macOS, Linux and Windows, and a launcher). A release is the workflow **Publish to npm** (`.github/workflows/publish.yml`), run by hand with the version: it builds, tests, tries the packages on macOS and Windows, publishes through npm's trusted publishing, and tags the release; then it publishes the crates (`scripts/crates-publish.sh`), writes the Homebrew formula into the tap (`scripts/brew-formula.sh`), and tries `install.sh`, all three from npm's files or the same source. A pull request is built and checked by `.github/workflows/test.yml` (main requires its build); once merged, every test is measured on main by `.github/workflows/coverage.yml` (passing at once when that exact code was measured already), and Test runs on main once a week.
 
 ## Contributors
 
