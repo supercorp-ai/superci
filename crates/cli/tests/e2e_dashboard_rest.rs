@@ -802,7 +802,9 @@ fn an_accounts_copy_is_looked_at_while_the_build_to_copy_cannot_be_read() {
     served.aws.replaying(include_str!("../fixtures/aws/images/05-update-newest.jsonl"), &[("20261006080844", "20250101000000"), ("ca-central-1", "us-east-1")]);
     served.github.answer_with("GET", "runner-images-for-aws/releases", 500, &[], r#"{"message":"Server Error"}"#);
     let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
-    until("the account looked at", || common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("AWS account"));
+    // (A new one is what is wanted, not the CI found in the account: Providers is its own page then.)
+    let _ = common::part(&link, "/?p=overview&new=1&fragment=1");
+    until("the account looked at", || common::words(&common::part(&link, "/?p=providers&fragment=1").1).contains("AWS account"));
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -822,8 +824,10 @@ fn an_image_of_a_kind_named_is_copied_in_beside_copies_of_other_kinds() {
     let (aws, with_copy) = (served.aws.clone(), listed(&image("ami-0b06a7f20e2ef116d", "ubuntu26-full-arm64", "pending")));
     served.aws.during("CopyImage", move || { aws.fail_none(); aws.fail("DescribeImages|tag%3Asuperci|ec2.ca-central-1.", 200, &with_copy, None) });
     let (_child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
-    until("the account looked at", || common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("AWS account"));
-    assert!(!common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("It is being copied in"), "a copy of another kind is not the image jobs run on");
+    // (A new one is what is wanted, not the CI found in the account: Providers is its own page then.)
+    let _ = common::part(&link, "/?p=overview&new=1&fragment=1");
+    until("the account looked at", || common::words(&common::part(&link, "/?p=providers&fragment=1").1).contains("AWS account"));
+    assert!(!common::words(&common::part(&link, "/?p=providers&fragment=1").1).contains("It is being copied in"), "a copy of another kind is not the image jobs run on");
     let (status, said) = sent(&link, "/aws/image", &[("region", "ca-central-1"), ("kind", "ubuntu12")]);
     assert!(status == 400 && said.contains("Choose a kind of image from the list"), "{status} {said}");
     let (status, said) = sent(&link, "/aws/image", &[("region", "ca-central-1"), ("kind", "ubuntu26-full-arm64")]);
@@ -928,7 +932,8 @@ fn aws_runners_for_a_control_plane_in_cloudflare_go_into_the_account_named_and_w
     let iam = || served.aws.callers.lock().unwrap().iter().filter(|c| c["what"].as_str().is_some_and(|w| w.contains("iam.amazonaws.com") && (w.contains("Action=CreateRole") || w.contains("Action=PutRolePolicy")))).count();
     assert_eq!(iam(), 0, "nothing made in AWS");
     // Named: its own AWS runners there (the first, so not a further account), with its sign-in.
-    let (status, said) = sent(&link, "/aws/connect", &[("region", "us-east-1"), ("account", "222222222222")]);
+    // (In the regions said; what is no region is none.)
+    let (status, said) = sent(&link, "/aws/connect", &[("region", "us-east-1"), ("account", "222222222222"), ("regions", "us-east-1,us-west-2,nowhere")]);
     assert!(status == 303, "{status} {said}");
     assert!(iam() > 0);
     // (Each change made there with its own sign-in: none with the first account's.)
@@ -1425,7 +1430,7 @@ fn a_change_on_a_providers_page_comes_back_to_it() {
     // (A provider's page asked for by a word that is none: its letters kept, and said to be no provider.)
     let (_, page) = common::part(&link, "/?p=provider&id=Nope_9-x&fragment=1");
     assert!(common::words(&page).contains("No such provider"), "{}", common::words(&page));
-    for (provider, to) in [("aws-2", "/?p=provider&id=aws-2"), ("Aws 2/../x?y", "/?p=provider&id=ws2xy"), ("", "/?p=settings")] {
+    for (provider, to) in [("aws-2", "/?p=provider&id=aws-2"), ("Aws 2/../x?y", "/?p=provider&id=ws2xy"), ("", "/?p=settings&tab=general")] {
         let (status, back, said) = common::post(&link, "/routing", &[("action", "max_cpu"), ("max_cpu", "16"), ("provider", provider)]);
         assert_eq!((status, back.as_str()), (303, to), "{provider:?}: {}", common::words(&said));
     }

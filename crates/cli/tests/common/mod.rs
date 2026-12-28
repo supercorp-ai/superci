@@ -110,6 +110,9 @@ pub fn played(served: &Served, dir: &std::path::Path) {
 pub struct Dashboard(std::process::Child);
 // (Waited for as it ends: one still ending can write its sign-ins over what a test writes next.)
 impl Dashboard { pub fn of(child: std::process::Child) -> Dashboard { Dashboard(child) } pub fn kill(&mut self) -> std::io::Result<()> { let _ = self.0.kill(); self.0.wait().map(|_| ()) }
+    /// Asked to stop, as what runs it as a service asks: how it ended then.
+    pub fn stops(&mut self) -> Option<i32> { unsafe { libc::kill(self.0.id() as libc::pid_t, libc::SIGTERM); } self.0.wait().ok().and_then(|ended| ended.code()) }
+    pub fn id(&self) -> u32 { self.0.id() }
     /// Whether it is still running.
     pub fn running(&mut self) -> bool { matches!(self.0.try_wait(), Ok(None)) }
     /// How it stands, for a test it did not answer: how it ended (its exit, or the signal), or that it runs still
@@ -360,16 +363,21 @@ pub fn crawled(link: &str) -> (BTreeSet<String>, Vec<String>) {
     let (base, key) = link.split_once("/?k=").unwrap();
     let cookie = format!("superci_local_{}={key}", base.rsplit(':').next().unwrap());
     let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).max_redirects(0).timeout_global(Some(std::time::Duration::from_secs(10))).build().into();
-    let get = |path: &str| agent.get(&format!("{base}{path}")).header("cookie", &cookie).header("sec-fetch-site", "same-origin").call()
-        .map(|mut r| r.body_mut().read_to_string().unwrap_or_default()).unwrap_or_else(|e| panic!("{path}: {e}"));
+    crawled_by(&|path| agent.get(&format!("{base}{path}")).header("cookie", &cookie).header("sec-fetch-site", "same-origin").call()
+        .map(|mut r| r.body_mut().read_to_string().unwrap_or_default()).unwrap_or_else(|e| panic!("{path}: {e}")))
+}
+
+/// The same, by whoever asks (`get`: a page of it, as they have it).
+pub fn crawled_by(get: &dyn Fn(&str) -> String) -> (BTreeSet<String>, Vec<String>) {
     let read = |path: &str| -> String {
         // (Read until it has read the control plane: the first look takes a moment.)
         let sep = if path.contains('?') { '&' } else { '?' };
-        // (The whole page holds the loader that says so until its part comes: only the part is waited for.)
+        // (The whole page holds the loader that says so until its part comes: only the part is waited for. A job's log is
+        // read by the page's own script: its loader stays.)
         let mut part = String::new();
         for _ in 0..40 {
             part = get(&format!("{path}{sep}fragment=1"));
-            if !part.contains(r#"class="loading-note""#) && !part.contains("data-loading=") { break }
+            if !part.contains(r#"<span class="mini-spin"></span>Reading your control plane…"#) && !part.contains("data-loading=") { break }
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
         get(path) + &part
@@ -473,3 +481,102 @@ pub fn everything(served: &superci_testkit::Served) -> (std::path::PathBuf, std:
     (home, checkout)
 }
 
+
+/// A team's own server (`superci server --url=…`) running for a test, asked as whatever takes https for it in front
+/// would ask: on its port here, by the name people open it at.
+pub struct Team { pub child: Dashboard, pub url: String, pub port: u16, heard: std::sync::Arc<std::sync::Mutex<Vec<String>>> }
+
+/// `home`'s workspace, served to a team at `url`.
+pub fn team(home: &std::path::Path, url: &str, envs: &[(&str, &str)]) -> Team {
+    // (Where nothing is in front of it, `http://localhost:PORT`: at that port.)
+    let listen = format!("--listen=127.0.0.1:{}", url.strip_prefix("http://localhost:").unwrap_or("0"));
+    let mut child = command(home).args(["server", &format!("--url={url}"), &listen, "--workspace=default"]).envs(envs.iter().copied()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+    for out in [Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>, Box::new(child.stderr.take().unwrap())] {
+        let kept = heard.clone();
+        std::thread::spawn(move || BufReader::new(out).lines().map_while(Result::ok).for_each(|l| { eprintln!("server: {l}"); kept.lock().unwrap().push(l) }));
+    }
+    let mut t = Team { child: Dashboard(child), url: url.into(), port: 0, heard };
+    let line = t.says("listening on ");
+    t.port = line.rsplit(':').next().unwrap().trim_end_matches([')', '.']).parse().unwrap();
+    // (Its last word as it starts: whom it serves, or its link.)
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while Visitor::of(&t).ask("GET", "/health", None).status != 200 { assert!(std::time::Instant::now() < end, "the server does not answer: {:?}", t.heard()); std::thread::sleep(std::time::Duration::from_millis(50)) }
+    t
+}
+
+impl Team {
+    /// Every line it said, so far.
+    pub fn heard(&self) -> Vec<String> { self.heard.lock().unwrap().clone() }
+    /// The first line it said, or says within twenty seconds, with these words.
+    pub fn says(&mut self, words: &str) -> String {
+        for _ in 0..400 {
+            if let Some(l) = self.heard().into_iter().find(|l| l.contains(words)) { return l }
+            if !self.child.running() { break }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("waited for the server to say {words:?}; {}; it said: {:?}", self.child.how(), self.heard())
+    }
+    /// The link to set it up with, as a page of it.
+    pub fn link(&mut self) -> String { let l = self.says("/setup?k="); l[l.find("/setup?k=").unwrap()..].trim().to_string() }
+}
+
+/// What it answered.
+pub struct Answered { pub status: u16, pub headers: Vec<(String, String)>, pub body: String }
+impl Answered {
+    pub fn header(&self, name: &str) -> &str { self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str()).unwrap_or_default() }
+    /// Where it sends the browser on to.
+    pub fn to(&self) -> &str { assert_eq!(self.status, 303, "it sends nobody on: {}", self.words()); self.header("location") }
+    pub fn json(&self) -> serde_json::Value { serde_json::from_str(&self.body).unwrap_or_else(|_| panic!("not JSON: {} {}", self.status, self.body)) }
+    /// What a person reads of it.
+    pub fn words(&self) -> String { words(&self.body) }
+}
+
+/// Somebody's browser at a team's server: what it holds, and what is added to each request on its way there (Tailscale's).
+pub struct Visitor { port: u16, host: String, url: String, cookies: std::cell::RefCell<BTreeMap<String, String>>, pub adds: Vec<(String, String)> }
+
+impl Visitor {
+    pub fn of(t: &Team) -> Visitor { Visitor::to(t.port, &t.url) }
+    /// At the server that listens on this port, by the address people open it at.
+    pub fn to(port: u16, url: &str) -> Visitor { Visitor { port, host: url.split("://").nth(1).unwrap().into(), url: url.into(), cookies: Default::default(), adds: vec![] } }
+    /// The same browser at the server started again.
+    pub fn at(&mut self, t: &Team) { self.port = t.port }
+    pub fn holds(&self) -> BTreeMap<String, String> { self.cookies.borrow().clone() }
+    pub fn hold(&self, name: &str, value: &str) { self.cookies.borrow_mut().insert(name.into(), value.into()); }
+
+    /// A request, with headers in place of those a page of the server's own would send.
+    pub fn asks(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Answered {
+        use std::io::{Read, Write};
+        let mut all: Vec<(String, String)> = [("host", self.host.as_str()), ("sec-fetch-site", "same-origin")].iter().filter(|(k, _)| !headers.iter().any(|(h, _)| h == k)).chain(headers).filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let held = self.cookies.borrow().iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("; ");
+        if !held.is_empty() { all.push(("cookie".into(), held)) }
+        all.extend(self.adds.clone());
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        let head: String = all.iter().map(|(k, v)| format!("{k}: {v}\r\n")).collect();
+        let _ = s.write_all(&[format!("{method} {path} HTTP/1.1\r\n{head}content-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes(), body].concat());
+        let mut out = vec![];
+        let _ = s.read_to_end(&mut out);
+        let out = String::from_utf8_lossy(&out).into_owned();
+        let (head, body) = out.split_once("\r\n\r\n").unwrap_or((&out, ""));
+        let headers: Vec<(String, String)> = head.lines().skip(1).filter_map(|l| l.split_once(':')).map(|(k, v)| (k.to_ascii_lowercase(), v.trim().to_string())).collect();
+        for c in headers.iter().filter(|(k, _)| k == "set-cookie").map(|(_, v)| v) {
+            let (name, value) = c.split(';').next().unwrap().split_once('=').unwrap();
+            if c.contains("Max-Age=0") { self.cookies.borrow_mut().remove(name); } else { self.cookies.borrow_mut().insert(name.into(), value.into()); }
+        }
+        Answered { status: head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0), headers, body: body.to_string() }
+    }
+    pub fn ask(&self, method: &str, path: &str, form: Option<&[(&str, &str)]>) -> Answered {
+        let body = form.map(|f| url::form_urlencoded::Serializer::new(String::new()).extend_pairs(f).finish()).unwrap_or_default();
+        self.asks(method, path, if form.is_some() { &[("content-type", "application/x-www-form-urlencoded")] } else { &[] }, body.as_bytes())
+    }
+    /// A page of it, or wherever an address of its own leads (GitHub's page sends the browser there from another site).
+    pub fn get(&self, path: &str) -> Answered { self.asks("GET", path.strip_prefix(&self.url).unwrap_or(path), &[("sec-fetch-site", if path.starts_with("http") { "cross-site" } else { "same-origin" })], b"") }
+    /// What a button of a page of it sends.
+    pub fn post(&self, path: &str, form: &[(&str, &str)]) -> Answered { self.ask("POST", path, Some(form)) }
+
+    /// Signs in with GitHub or GitLab as somebody there; how that ended.
+    pub fn signs_in(&self, served: &Served, with: &str, login: &str) -> Answered {
+        let to = self.get(&format!("/signin/{with}")).to().to_string();
+        self.get(&if with == "github" { served.github.signs_in(&to, login) } else { served.gitlab.signs_in(&to, login) })
+    }
+}

@@ -2,7 +2,7 @@ Modal did not answer (acme-two: Modal AuthTokenGet: the test kit's Modal has no 
 What is there is not shown; it is asked again on the next page.
 Modal did not answer (acmeorg: Modal AuthTokenGet: the test kit's Modal has no answer for it).
 What is there is not shown; it is asked again on the next page.
-Settings General Access Cache Workspaces Workspace Name What your CI is called.
+Settings General Access Cache Workspaces Workspace Name What your workspace is called.
 SuperCI Change Labels What workflows name in runs-on .
 superci Change Labels A workflow may name any of them in runs-on .
 superci Add Name Shown in the dashboard and on GitHub.

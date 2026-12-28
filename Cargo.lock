@@ -18,6 +18,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "android_system_properties"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "204ddd8b860c1ff4b89d3cef1d23180caa4d0c34d34c9c2b009bc441ffb94d0f"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -256,6 +265,22 @@ dependencies = [
  "time",
  "url",
 ]
+
+[[package]]
+name = "core-foundation"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2a6cd9ae233e7f62ba4e9353e81a88df7fc8a5987b8d445b4d90c879bd156f6"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
+
+[[package]]
+name = "core-foundation-sys"
+version = "0.8.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "773648b94d0e5d620f64f280777445740e61fe701025087ec8b57f45c791888b"
 
 [[package]]
 name = "cpufeatures"
@@ -964,7 +989,7 @@ dependencies = [
 
 [[package]]
 name = "image-reader"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "fuser",
  "libc",
@@ -1029,6 +1054,54 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+
+[[package]]
+name = "jni"
+version = "0.22.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4248e6ad2d64f22d2571c2797765524dd5b54edb4fa77179bdee2130d85baf34"
+dependencies = [
+ "android_system_properties",
+ "cfg-if",
+ "jni-macros",
+ "jni-sys",
+ "log",
+ "simd_cesu8",
+ "thiserror",
+ "windows-link 0.100.0",
+]
+
+[[package]]
+name = "jni-macros"
+version = "0.22.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "672258ce91341391d5c8d2cea722d54890592df5f63c388d8316d01814fb38f9"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "rustc_version",
+ "simd_cesu8",
+ "syn 3.0.6",
+]
+
+[[package]]
+name = "jni-sys"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c6377a88cb3910bee9b0fa88d4f42e1d2da8e79915598f65fb0c7ee14c878af2"
+dependencies = [
+ "jni-sys-macros",
+]
+
+[[package]]
+name = "jni-sys-macros"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "38c0b942f458fe50cdac086d2f946512305e5631e720728f2a61aabcd47a6264"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "jobserver"
@@ -1596,6 +1669,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "openssl-probe"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
+
+[[package]]
 name = "p256"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2087,6 +2166,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustc_version"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
+dependencies = [
+ "semver",
+]
+
+[[package]]
 name = "rustix"
 version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2115,6 +2203,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustls-native-certs"
+version = "0.8.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a073f5dc7469f984c52ad2752b63b0807745133b6de880b7b64c1ac4c48aec4"
+dependencies = [
+ "openssl-probe",
+ "rustls-pki-types",
+ "schannel",
+ "security-framework",
+]
+
+[[package]]
 name = "rustls-pki-types"
 version = "1.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2122,6 +2222,33 @@ checksum = "2f4925028c7eb5d1fcdaf196971378ed9d2c1c4efc7dc5d011256f76c99c0a96"
 dependencies = [
  "zeroize",
 ]
+
+[[package]]
+name = "rustls-platform-verifier"
+version = "0.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1167586491e2b18b8bfbb293e8180ec17c201c4f076d7cb3070ca964e7598f98"
+dependencies = [
+ "core-foundation",
+ "core-foundation-sys",
+ "jni",
+ "log",
+ "once_cell",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-platform-verifier-android",
+ "rustls-webpki",
+ "security-framework",
+ "security-framework-sys",
+ "webpki-root-certs",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rustls-platform-verifier-android"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eec689c0bc40ff2458a5977b6619cb718087084a18e02a131c599b62d05e1a5f"
 
 [[package]]
 name = "rustls-webpki"
@@ -2147,6 +2274,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "schannel"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
+
+[[package]]
 name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2166,6 +2299,35 @@ dependencies = [
  "subtle",
  "zeroize",
 ]
+
+[[package]]
+name = "security-framework"
+version = "3.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f4bc775c73d9a02cde8bf7b2ec4c9d12743edf609006c7facc23998404cd1d"
+dependencies = [
+ "bitflags 2.13.2",
+ "core-foundation",
+ "core-foundation-sys",
+ "libc",
+ "security-framework-sys",
+]
+
+[[package]]
+name = "security-framework-sys"
+version = "2.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ce2691df843ecc5d231c0b14ece2acc3efb62c0a398c7e1d875f3983ce020e3"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+]
+
+[[package]]
+name = "semver"
+version = "1.0.28"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
@@ -2298,6 +2460,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
 
 [[package]]
+name = "simd_cesu8"
+version = "1.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51d61a816cde498a2e06c57cadc42c3f2f149eadcaf9e18ab388d4190d683873"
+dependencies = [
+ "simdutf8",
+]
+
+[[package]]
+name = "simdutf8"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
 name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2394,21 +2571,24 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "superci"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "futures",
  "getrandom 0.2.17",
+ "http",
+ "http-body",
  "libc",
  "miniz_oxide",
  "open",
  "prost",
  "rpassword",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
- "superci-core 0.30.0",
+ "superci-core 0.31.0",
  "superci-programs-cache",
  "superci-programs-layers",
  "superci-programs-planes",
@@ -2422,7 +2602,7 @@ dependencies = [
 
 [[package]]
 name = "superci-app-model"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -2431,18 +2611,18 @@ dependencies = [
 
 [[package]]
 name = "superci-cache"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "getrandom 0.2.17",
  "serde_json",
- "superci-core 0.30.0",
+ "superci-core 0.31.0",
  "superci-testkit",
  "ureq",
 ]
 
 [[package]]
 name = "superci-compat"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2451,29 +2631,8 @@ dependencies = [
  "serde_json",
  "sha2",
  "superci-core 0.30.0",
- "superci-core 0.30.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "superci-core 0.31.0",
  "url",
-]
-
-[[package]]
-name = "superci-core"
-version = "0.30.0"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "futures",
- "getrandom 0.2.17",
- "hmac",
- "miniz_oxide",
- "p256",
- "rsa",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "superci-providers 0.30.0",
- "url",
- "yaml-rust2",
 ]
 
 [[package]]
@@ -2494,14 +2653,35 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
- "superci-providers 0.30.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "superci-providers 0.30.0",
+ "url",
+ "yaml-rust2",
+]
+
+[[package]]
+name = "superci-core"
+version = "0.31.0"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "futures",
+ "getrandom 0.2.17",
+ "hmac",
+ "miniz_oxide",
+ "p256",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "superci-providers 0.31.0",
  "url",
  "yaml-rust2",
 ]
 
 [[package]]
 name = "superci-host"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -2517,7 +2697,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "superci-core 0.30.0",
+ "superci-core 0.31.0",
  "superci-job",
  "superci-net",
  "superci-testkit",
@@ -2529,7 +2709,7 @@ dependencies = [
 
 [[package]]
 name = "superci-init"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "flate2",
  "libc",
@@ -2540,7 +2720,7 @@ dependencies = [
 
 [[package]]
 name = "superci-job"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2552,7 +2732,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "superci-core 0.30.0",
+ "superci-core 0.31.0",
  "tar",
  "ureq",
  "windows-sys 0.61.2",
@@ -2560,7 +2740,7 @@ dependencies = [
 
 [[package]]
 name = "superci-layers"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "base64 0.22.1",
  "hyper-util",
@@ -2584,7 +2764,7 @@ dependencies = [
 
 [[package]]
 name = "superci-net"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "ipconfig",
  "libc",
@@ -2600,7 +2780,7 @@ dependencies = [
 
 [[package]]
 name = "superci-plane-aws"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2610,7 +2790,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "superci-core 0.30.0",
+ "superci-core 0.31.0",
  "superci-testkit",
  "ureq",
  "zstd",
@@ -2618,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "superci-plane-cloudflare"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2626,7 +2806,7 @@ dependencies = [
  "js-sys",
  "libc",
  "serde_json",
- "superci-core 0.30.0",
+ "superci-core 0.31.0",
  "superci-testkit",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2635,37 +2815,29 @@ dependencies = [
 
 [[package]]
 name = "superci-plane-modal"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "futures",
  "libc",
  "serde_json",
- "superci-core 0.30.0",
+ "superci-core 0.31.0",
  "superci-testkit",
  "ureq",
 ]
 
 [[package]]
 name = "superci-programs-cache"
-version = "0.30.0"
+version = "0.31.0"
 
 [[package]]
 name = "superci-programs-layers"
-version = "0.30.0"
+version = "0.31.0"
 
 [[package]]
 name = "superci-programs-planes"
-version = "0.30.0"
-
-[[package]]
-name = "superci-providers"
-version = "0.30.0"
-dependencies = [
- "serde",
- "serde_json",
-]
+version = "0.31.0"
 
 [[package]]
 name = "superci-providers"
@@ -2678,13 +2850,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "superci-providers"
+version = "0.31.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "superci-runners-cloudflare"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "getrandom 0.2.17",
  "js-sys",
  "serde_json",
- "superci-core 0.30.0",
+ "superci-core 0.31.0",
  "superci-testkit",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2693,7 +2873,7 @@ dependencies = [
 
 [[package]]
 name = "superci-testkit"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2703,7 +2883,7 @@ dependencies = [
  "http",
  "libc",
  "serde_json",
- "superci-core 0.30.0",
+ "superci-core 0.31.0",
  "tokio",
  "url",
 ]
@@ -3115,6 +3295,7 @@ dependencies = [
  "percent-encoding",
  "rustls",
  "rustls-pki-types",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "ureq-proto",
@@ -3338,6 +3519,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "webpki-root-certs"
+version = "1.0.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "293198dcebfb821155b5092ab94b5a82ff180eddd7241df3bd6e66a4ffd1a585"
+dependencies = [
+ "rustls-pki-types",
+]
+
+[[package]]
 name = "webpki-roots"
 version = "1.0.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3379,6 +3569,12 @@ name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0805222e57f7521d6a62e36fa9163bc891acd422f971defe97d64e70d0a4fe5"
+
+[[package]]
+name = "windows-link"
+version = "0.100.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b39de7c7fe78858b0144c50c3fc000bab3be17d5e9b85b1053871693c7f7415"
 
 [[package]]
 name = "windows-link"

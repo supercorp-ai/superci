@@ -7,16 +7,16 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde_json::{json, Value};
 
+use crate::host::programs::{self, RUNNERS_JS, RUNNERS_WASM, WORKER_JS, WORKER_WASM};
+use crate::host::{net, thread, time};
 use crate::Result;
-
-use superci_programs_planes::{RUNNERS_JS, RUNNERS_WASM, WORKER_JS, WORKER_WASM};
 const API: &str = "https://api.cloudflare.com/client/v4";
 const COMPATIBILITY_DATE: &str = "2026-09-01";
 /// Durable Object classes: PlaneObject since v1; Runner (containers of one size) v2; JobRunner (containers sized per
 /// job, Cloudflare's per-container scheduling) in place of Runner since v3.
 const MIGRATION_TAG: &str = "v3";
 
-pub struct Cloudflare { agent: ureq::Agent, token: String }
+pub struct Cloudflare { agent: net::Agent, token: String }
 
 pub struct Deployed { pub url: String, pub plane_id: String }
 
@@ -46,8 +46,8 @@ pub fn new_plane_id() -> String {
     superci_core::crypto::random_id(12)
 }
 
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(120))).build().into()
+fn agent() -> net::Agent {
+    net::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(120))).build().into()
 }
 
 impl Cloudflare {
@@ -65,9 +65,9 @@ impl Cloudflare {
     pub fn find_planes(&self, accounts: &[(String, String)]) -> Result<Vec<crate::plane::Plane>> {
         // Every account at once; in each, its Workers and its workers.dev subdomain at once; then each candidate's id
         // and label from its own /health (quick), or from its settings when it does not answer.
-        let found: Vec<Result<Vec<crate::plane::Plane>>> = std::thread::scope(|s| {
+        let found: Vec<Result<Vec<crate::plane::Plane>>> = thread::scope(|s| {
             let hs: Vec<_> = accounts.iter().map(|(a, account_name)| s.spawn(move || -> Result<Vec<crate::plane::Plane>> {
-                let (scripts, sub) = std::thread::scope(|s| {
+                let (scripts, sub) = thread::scope(|s| {
                     let scripts = s.spawn(|| self.call("GET", &format!("/accounts/{a}/workers/scripts"), None));
                     let sub = s.spawn(|| self.call("GET", &format!("/accounts/{a}/workers/subdomain"), None));
                     (scripts.join().unwrap_or(Err("stopped".into())), sub.join().unwrap_or(Err("stopped".into())))
@@ -77,7 +77,7 @@ impl Cloudflare {
                     .filter_map(|s| s["id"].as_str().map(str::to_string)).collect();
                 if candidates.is_empty() { return Ok(vec![]) }
                 let sub = sub?["subdomain"].as_str().unwrap_or_default().to_string();
-                Ok(std::thread::scope(|s| {
+                Ok(thread::scope(|s| {
                     let hs: Vec<_> = candidates.iter().map(|script| { let sub = &sub; s.spawn(move || -> Option<crate::plane::Plane> {
                         let url = format!("https://{script}.{sub}.workers.dev");
                         let answered = health(&url).and_then(|h| Some((h["plane"].as_str()?.to_string(), h["label"].as_str().unwrap_or("superci").to_string())));
@@ -229,7 +229,7 @@ impl Cloudflare {
 
     /// GitHub's runner image in this account's registry, pinned by digest and prepared for containers to start from.
     pub fn runner_image(&self, a: &str) -> Result<String> {
-        let image = crate::image::copy_runner_image(self, a)?;
+        let image = crate::place::here().runner_image(self, a)?;
         // Cloudflare unpacks it once for its machines; the first time takes a few minutes.
         let mut attempt = 0;
         loop {
@@ -396,7 +396,7 @@ fn upload_parts(metadata: &Value, js: &[u8], wasm: &[u8], job: Option<&[u8]>) ->
 /// its containers: a file of the Worker's own, that the script's first line has there under a name.
 fn with_job(js: &[u8]) -> Vec<u8> { [format!("import j from\"./{JOB_FILE}\";globalThis.SUPERCI_JOB=j;").as_bytes(), js].concat() }
 const JOB_FILE: &str = "superci-job.bin";
-fn job_program() -> &'static [u8] { superci_programs_cache::JOB.iter().find(|(arch, _)| *arch == "x86_64").map_or(&[], |(_, p)| p) }
+fn job_program() -> &'static [u8] { programs::JOB.iter().find(|(arch, _)| *arch == "x86_64").map_or(&[], |(_, p)| p) }
 
 /// Cloudflare's browser sign-in. Cloudflare has no OAuth apps for other tools, so this is the public client `wrangler
 /// login` uses (its consent screen says Wrangler), with the one redirect it allows: http://localhost:8976/oauth/callback.
@@ -420,7 +420,7 @@ pub struct Pending { verifier: String, pub state: String }
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Session { access: String, refresh: Option<String>, expires_at_ms: u64 }
 
-fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
+fn now_ms() -> u64 { time::SystemTime::now().duration_since(time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 
 pub fn authorize() -> (String, Pending) {
     // What it needs, asked once (`permissions::CLOUDFLARE`): read which accounts you have and their usage, change
@@ -503,14 +503,14 @@ impl Session {
 
 /// The control plane's yes/no health: { github, installed, aws }.
 /// For looking at a control plane: a short time limit, so a page never waits long on one that does not answer.
-fn quick() -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(8))).build().into()
+fn quick() -> net::Agent {
+    net::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(8))).build().into()
 }
 
 pub fn health(plane_url: &str) -> Option<Value> {
     // One miss is not "not answering": a dropped connection or a passing error is asked again once, at once. (Not
     // after a time-out: a page never waits long on one that does not answer.)
-    let began = std::time::Instant::now();
+    let began = time::Instant::now();
     health_once(plane_url).or_else(|| (began.elapsed() < Duration::from_secs(3)).then(|| health_once(plane_url)).flatten())
 }
 
@@ -527,28 +527,50 @@ fn health_once(plane_url: &str) -> Option<Value> {
 pub const FOLDER_KEY: &str = "superci-folder-";
 
 pub fn plane_key(key: &str, plane_url: &str) -> String {
+    let key = asked_for(key, plane_url).0;
     if !key.starts_with(FOLDER_KEY) { return key.to_string() }
     superci_core::crypto::sha256_hex(format!("{key}\n{}", plane_url.trim_end_matches('/')).as_bytes())
 }
 
+/// What a dashboard asks with, as one text (`dashboard::Asks` writes it): the folder's key; after a `|`, for whom, where
+/// people sign in to that dashboard; after another, a key of its own for one control plane, and that one's address. The
+/// key for this control plane, and for whom (none: for itself).
+pub fn asked_for<'a>(with: &'a str, plane_url: &str) -> (&'a str, Option<&'a str>) {
+    let mut parts = with.splitn(3, '|');
+    let (folder, who, own) = (parts.next().unwrap_or_default(), parts.next().filter(|w| !w.is_empty()), parts.next().and_then(|o| o.split_once(' ')));
+    (own.filter(|(_, url)| *url == plane_url.trim_end_matches('/')).map_or(folder, |(key, _)| key), who)
+}
+
+/// A request to a control plane with the key it takes, and for whom it is (`superci_core::people::AS`: the control plane
+/// then does what they may, and no more).
+macro_rules! asking {
+    ($request:expr, $with:expr, $url:expr) => {{
+        let r = $request.header("authorization", &format!("Bearer {}", plane_key($with, $url)));
+        match asked_for($with, $url).1 { Some(who) => r.header(superci_core::people::AS, who), None => r }
+    }};
+}
+
+/// What somebody's role does not let them do, as the control plane says it (`superci_core::people`).
+fn may_not(status: u16, text: &str) -> Option<String> { if status == 403 { serde_json::from_str::<Value>(text).ok()?["error"].as_str().map(str::to_string) } else { None } }
+
 /// Something the control plane looks up for the dashboard (GitLab's projects), asked with this session's key.
 pub fn plane_get(plane_url: &str, key: &str, path: &str) -> Result<Value> {
-    let key = &plane_key(key, plane_url);
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(40))).build().into();
-    let mut r = agent.get(&crate::aws::stand_in(&format!("{plane_url}{path}"))).header("authorization", &format!("Bearer {key}")).call().map_err(|e| e.to_string())?;
+    let agent: net::Agent = net::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(40))).build().into();
+    let mut r = asking!(agent.get(&crate::aws::stand_in(&format!("{plane_url}{path}"))), key, plane_url).call().map_err(|e| e.to_string())?;
     let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
     // (409: what it cannot do as things stand, said as it is.)
     if r.status().as_u16() == 409 { return Err(format!("{}.", text.trim_end_matches('.'))) }
+    if let Some(no) = may_not(r.status().as_u16(), &text) { return Err(no) }
     if r.status().as_u16() != 200 { return Err(format!("the control plane answered {}: {}", r.status(), text.chars().take(200).collect::<String>())) }
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
 /// A change the control plane makes itself (no restart), asked with this session's key.
 pub fn plane_post(plane_url: &str, key: &str, path: &str, body: &Value) -> Result<Value> {
-    let key = &plane_key(key, plane_url);
-    let mut r = quick().post(&crate::aws::stand_in(&format!("{plane_url}{path}"))).header("authorization", &format!("Bearer {key}")).header("content-type", "application/json")
+    let mut r = asking!(quick().post(&crate::aws::stand_in(&format!("{plane_url}{path}"))), key, plane_url).header("content-type", "application/json")
         .send(body.to_string()).map_err(|e| e.to_string())?;
     let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    if let Some(no) = may_not(r.status().as_u16(), &text) { return Err(no) }
     // (With why, where it says that.)
     if r.status().as_u16() != 200 {
         let why = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["error"].as_str().map(|e| format!(": {e}"))).unwrap_or_default();
@@ -560,12 +582,12 @@ pub fn plane_post(plane_url: &str, key: &str, path: &str, body: &Value) -> Resul
 /// A request to the control plane with this session's key: its status and JSON (none when it is not); one it did not
 /// answer, 503 and why.
 pub fn plane_send(method: &str, plane_url: &str, key: &str, path: &str, body: &Value) -> (u16, Value) {
-    let key = &plane_key(key, plane_url);
     let url = crate::aws::stand_in(&format!("{plane_url}{path}"));
     let agent = quick();
     let r = match method {
-        "DELETE" => agent.delete(&url).header("authorization", &format!("Bearer {key}")).call(),
-        _ => agent.post(&url).header("authorization", &format!("Bearer {key}")).header("content-type", "application/json").send(body.to_string()),
+        "GET" => asking!(agent.get(&url), key, plane_url).call(),
+        "DELETE" => asking!(agent.delete(&url), key, plane_url).call(),
+        _ => asking!(agent.post(&url), key, plane_url).header("content-type", "application/json").send(body.to_string()),
     };
     match r {
         Ok(mut r) => (r.status().as_u16(), serde_json::from_str(&r.body_mut().read_to_string().unwrap_or_default()).unwrap_or_default()),
@@ -585,8 +607,7 @@ pub fn refusal_reason(text: &str) -> Option<String> {
 }
 
 pub fn plane_settings(plane_url: &str, key: &str, changes: &[superci_core::settings::Change]) -> Result<std::result::Result<(), Vec<superci_core::settings::Conflict>>> {
-    let key = &plane_key(key, plane_url);
-    let mut r = quick().post(&crate::aws::stand_in(&format!("{plane_url}/settings"))).header("authorization", &format!("Bearer {key}")).header("content-type", "application/json")
+    let mut r = asking!(quick().post(&crate::aws::stand_in(&format!("{plane_url}/settings"))), key, plane_url).header("content-type", "application/json")
         .send(serde_json::json!({ "changes": changes }).to_string()).map_err(|e| e.to_string())?;
     let status = r.status();
     let text = r.body_mut().read_to_string().unwrap_or_default();
@@ -595,6 +616,7 @@ pub fn plane_settings(plane_url: &str, key: &str, changes: &[superci_core::setti
     match status.as_u16() {
         200 => Ok(Ok(())),
         409 => Ok(Err(serde_json::from_value(body["conflicts"].clone()).unwrap_or_default())),
+        403 if body["error"].is_string() => Err(why.unwrap_or_default()),
         _ => Err(format!("the control plane answered {status}{}", why.map(|e| format!(": {e}")).unwrap_or_default())),
     }
 }
@@ -602,9 +624,8 @@ pub fn plane_settings(plane_url: &str, key: &str, changes: &[superci_core::setti
 /// A step of moving between control planes: with this session's key and the plane's one-time move token. Its status
 /// too (403: the token is not there yet, or was used).
 pub fn plane_move_call(plane_url: &str, key: &str, token: &str, path: &str, body: &Value) -> Result<(u16, Value)> {
-    let key = &plane_key(key, plane_url);
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(60))).build().into();
-    let mut r = agent.post(&crate::aws::stand_in(&format!("{plane_url}{path}"))).header("authorization", &format!("Bearer {key}")).header("x-move-token", token)
+    let agent: net::Agent = net::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(60))).build().into();
+    let mut r = asking!(agent.post(&crate::aws::stand_in(&format!("{plane_url}{path}"))), key, plane_url).header("x-move-token", token)
         .header("content-type", "application/json").send(body.to_string()).map_err(|e| e.to_string())?;
     let status = r.status().as_u16();
     let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
@@ -620,19 +641,17 @@ pub fn status_light(plane_url: &str, key: &str) -> Option<Value> { status_of(pla
 /// Why a control plane that answers gave no status for this key: its words when it said it does not take the key
 /// (401), else None (it answered otherwise, or not at all).
 pub fn refused(plane_url: &str, key: &str) -> Option<String> {
-    let key = &plane_key(key, plane_url);
-    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(10))).build().into();
-    let mut r = agent.get(&crate::aws::stand_in(&format!("{plane_url}/status?light=1"))).header("authorization", &format!("Bearer {key}")).call().ok()?;
+    let agent: net::Agent = net::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(10))).build().into();
+    let mut r = asking!(agent.get(&crate::aws::stand_in(&format!("{plane_url}/status?light=1"))), key, plane_url).call().ok()?;
     let text = r.body_mut().read_to_string().ok()?;
     match r.status().as_u16() { 401 | 404 => Some(text), _ => None }
 }
 
 fn status_of(plane_url: &str, key: &str, query: &str) -> Option<Value> {
-    let key = &plane_key(key, plane_url);
     // (Waited for longer than its health: a status is many reads of the control plane's store, and a busy one, or one
     // just started, takes more than `quick` allows. One that does not answer at all is told by its health.)
-    let reading: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(30))).build().into();
-    let mut r = reading.get(&crate::aws::stand_in(&format!("{plane_url}/status{query}"))).header("authorization", &format!("Bearer {key}")).call().ok()?;
+    let reading: net::Agent = net::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(30))).build().into();
+    let mut r = asking!(reading.get(&crate::aws::stand_in(&format!("{plane_url}/status{query}"))), key, plane_url).call().ok()?;
     if r.status().as_u16() != 200 { return None }
     serde_json::from_str(&r.body_mut().read_to_string().ok()?).ok()
 }
@@ -640,6 +659,18 @@ fn status_of(plane_url: &str, key: &str, query: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_control_plane_is_asked_with_its_own_key_and_for_whoever_is_signed_in() {
+        assert_eq!(asked_for("superci-folder-1", "https://a.example"), ("superci-folder-1", None));
+        assert_eq!(asked_for("superci-folder-1|gh:7", "https://a.example"), ("superci-folder-1", Some("gh:7")));
+        let whole = "superci-folder-1||superci_server_2 https://a.example";
+        assert_eq!((asked_for(whole, "https://a.example/"), asked_for(whole, "https://b.example")), (("superci_server_2", None), ("superci-folder-1", None)));
+        // (What is written into a control plane is the folder's key for it, whoever is signed in.)
+        assert_eq!(plane_key("superci-folder-1|gh:7", "https://b.example"), plane_key("superci-folder-1", "https://b.example"));
+        assert_eq!(plane_key(whole, "https://a.example"), "superci_server_2");
+    }
+
     use crate::live::{now_ms, watch, Idle};
     use std::io::{Read, Write};
     use std::time::Instant;
@@ -950,6 +981,11 @@ mod answers {
         assert!(plane_move_call(&plane, "k", "t", "/x", &json!({})).is_err());
         assert_eq!(refused(&plane, "k"), None);
         assert_eq!(status(&plane, "k"), None);
+        // (Nor where nothing answers, and what somebody may not do is said in its words; refused without any, as refused.)
+        assert!(plane_settings(&clouds::closed(), "k", &[]).is_err() && plane_move_call(&clouds::closed(), "k", "t", "/x", &json!({})).is_err());
+        let may_not = clouds::serve(|_, _, _| answer(403, r#"{"error":"Only an Admin can do this."}"#));
+        assert_eq!((plane_post(&may_not, "k", "/x", &json!({})).unwrap_err(), plane_settings(&may_not, "k", &[]).unwrap_err()), ("Only an Admin can do this.".to_string(), "Only an Admin can do this.".to_string()));
+        assert!(plane_settings(&clouds::serve(|_, _, _| answer(403, "no")), "k", &[]).unwrap_err().starts_with("the control plane answered 403"));
         let not_json = clouds::serve(|_, _, _| answer(200, "not json"));
         assert!(plane_get(&not_json, "k", "/x").is_err());
         assert!(plane_post(&not_json, "k", "/x", &json!({})).is_err());

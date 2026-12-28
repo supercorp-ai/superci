@@ -53,6 +53,24 @@ pub struct Kept {
     pub aws_ended_in: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modal_ended_in: Vec<String>,
+    /// A team's CI this workspace works in, as one of its people: then there is no sign-in to a cloud here, and `plane` is
+    /// that CI's control plane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined: Option<Joined>,
+}
+
+/// A team's CI joined from this computer (`superci join`): where, whose key it works with, and until when.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct Joined {
+    /// Where it was joined; and the team's dashboard, where there is one.
+    pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dashboard: Option<String>,
+    /// Who that is: their id among the CI's people, and their name.
+    pub id: String,
+    pub name: String,
+    pub key: String,
+    pub until_ms: u64,
 }
 
 /// What a workspace is called and looks like: what a list of workspaces says of each without asking its control
@@ -76,7 +94,7 @@ pub struct About {
 pub struct Key { pub name: String, pub value: String, pub planes: Vec<String> }
 
 impl Kept {
-    pub fn signed_in(&self) -> bool { self.cloudflare.is_some() || self.aws.is_some() || !self.aws_more.is_empty() || self.modal.is_some() || !self.modal_more.is_empty() }
+    pub fn signed_in(&self) -> bool { self.joined.is_some() || self.cloudflare.is_some() || self.aws.is_some() || !self.aws_more.is_empty() || self.modal.is_some() || !self.modal_more.is_empty() }
     /// Worth keeping: a sign-in, or what is left of one that ended (the control plane, and the key it is read with:
     /// what the dashboard keeps always has one).
     pub fn worth_keeping(&self) -> bool { self.signed_in() || ((self.aws_ended || self.cloudflare_ended || self.modal_ended || !self.aws_ended_in.is_empty() || !self.modal_ended_in.is_empty()) && self.plane.is_some()) }
@@ -268,13 +286,31 @@ impl Store {
 
     /// Writes what is kept: to a file beside it first, then moved over, so a stop midway leaves the last one whole.
     pub fn write(&self, kept: &Kept) -> crate::Result<()> {
-        let say = |e: std::io::Error| format!("could not keep the sign-in in {}: {e}", self.dir.display());
-        std::fs::create_dir_all(&self.dir).map_err(say)?;
-        self.owners_alone();
-        let tmp = self.dir.join(format!("sign-ins.json.{}", std::process::id()));
-        write_private(&tmp, &pretty(kept)).map_err(say)?;
-        std::fs::rename(&tmp, self.path()).map_err(say)
+        self.put("sign-ins.json", &pretty(kept)).map_err(|e| format!("could not keep the sign-in in {}: {e}", self.dir.display()))
     }
+
+    /// A file of the workspace's folder, the owner's alone, written whole or not at all.
+    fn put(&self, file: &str, bytes: &[u8]) -> std::io::Result<()> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        std::fs::create_dir_all(&self.dir)?;
+        self.owners_alone();
+        // (Each write's own: a team's server may write one while it writes it for somebody else.)
+        let tmp = self.dir.join(format!("{file}.{}.{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        write_private(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, self.dir.join(file))).inspect_err(|_| { let _ = std::fs::remove_file(&tmp); })
+    }
+
+    /// Something else kept beside the sign-ins, in a file of its own. None: there is none. (One that cannot be read is an
+    /// error: written over, what it holds would be lost.)
+    pub fn beside<T: serde::de::DeserializeOwned>(&self, file: &str) -> crate::Result<Option<T>> {
+        let at = self.dir.join(file);
+        match std::fs::read(&at) {
+            Ok(b) => serde_json::from_slice(&b).map(Some).map_err(|e| format!("{} cannot be read: {e}", at.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{} cannot be read: {e}", at.display())),
+        }
+    }
+
+    pub fn put_beside<T: Serialize>(&self, file: &str, what: &T) -> crate::Result<()> { self.put(file, &pretty(what)).map_err(|e| format!("could not write {}: {e}", self.dir.join(file).display())) }
 
     /// Removes what is kept. Whether there was anything.
     pub fn remove(&self) -> crate::Result<bool> {
@@ -351,6 +387,12 @@ mod tests {
             assert_eq!(std::fs::metadata(store.path()).unwrap().permissions().mode() & 0o777, 0o600);
             assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         }
+        // Something beside the sign-ins that is there and cannot be read is an error, and not nothing; so is a disk that is full.
+        std::fs::create_dir_all(dir.join("team.json")).unwrap();
+        assert!(store.beside::<serde_json::Value>("team.json").unwrap_err().contains("team.json cannot be read"));
+        assert_eq!(store.beside::<serde_json::Value>("nothing.json"), Ok(None));
+        #[cfg(target_os = "linux")]
+        assert_eq!(write_private(std::path::Path::new("/dev/full"), b"{}").unwrap_err().kind(), std::io::ErrorKind::StorageFull);
         // A file this version cannot read is nothing kept, not an error.
         std::fs::write(store.path(), b"{ not json").unwrap();
         assert!(!store.read().signed_in() && !store.read().worth_keeping());
@@ -443,11 +485,11 @@ mod tests {
         assert!(under_file.set_about(&About::default()).unwrap_err().starts_with("could not make"));
         assert!(under_file.write(&Kept::default()).unwrap_err().starts_with("could not keep the sign-in in"));
         assert!(under_file.renewing().is_none());
-        // Its file beside the sign-ins taken by a folder: the sign-ins cannot be written, and nothing is kept.
+        // Their place taken by a folder: they cannot be written, and nothing half written is left beside it.
         let store = Store::at(base.join("ws"));
-        std::fs::create_dir_all(base.join(format!("ws/sign-ins.json.{}", std::process::id()))).unwrap();
+        std::fs::create_dir_all(base.join("ws/sign-ins.json/kept")).unwrap();
         assert!(store.write(&Kept::default()).unwrap_err().starts_with("could not keep the sign-in in"));
-        assert!(!store.path().exists());
+        assert_eq!(std::fs::read_dir(base.join("ws")).unwrap().count(), 1);
         // Its lock's file taken by a folder: no lock; otherwise one.
         std::fs::create_dir_all(base.join("ws/.renewing")).unwrap();
         assert!(store.renewing().is_none());

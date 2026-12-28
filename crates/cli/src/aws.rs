@@ -9,20 +9,23 @@ use superci_core::images;
 use superci_core::crypto::{b64url, random_token, SigningKeyStore};
 use superci_core::io::{self, Http, Request, Response};
 
+use crate::host::{net, programs, thread, time};
 use crate::Result;
 
 /// AWS's public client for developer tools on the same machine as the browser.
 const CLIENT_ID: &str = "arn:aws:signin:::devtools/same-device";
+/// The same for a browser on another computer: AWS's page shows a code in place of coming back (as `aws login --remote`).
+const CLIENT_ID_APART: &str = "arn:aws:signin:::devtools/cross-device";
 
 fn signin_base(region: &str) -> String { format!("https://{region}.signin.aws.amazon.com") }
 
-fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
+fn now_ms() -> u64 { time::SystemTime::now().duration_since(time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 
 /// The blocking HTTP client behind core's async calls.
-pub struct Blocking(ureq::Agent);
+pub struct Blocking(net::Agent);
 
 impl Blocking {
-    pub fn new() -> Self { Blocking(ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(std::time::Duration::from_secs(60))).build().into()) }
+    pub fn new() -> Self { Blocking(net::Agent::config_builder().http_status_as_error(false).timeout_global(Some(std::time::Duration::from_secs(60))).build().into()) }
 }
 
 #[async_trait::async_trait(?Send)]
@@ -30,7 +33,7 @@ impl Http for Blocking {
     async fn send(&self, r: Request) -> io::Result<Response> {
         #[cfg(debug_assertions)]
         let r = to_stand_in(r);
-        let mut builder = ureq::http::Request::builder().method(r.method.as_str()).uri(r.url.as_str());
+        let mut builder = net::http::Request::builder().method(r.method.as_str()).uri(r.url.as_str());
         for (k, v) in &r.headers { builder = builder.header(k.as_str(), v.as_str()) }
         let request = builder.body(r.body.clone()).map_err(|e| e.to_string())?;
         let mut response = self.0.run(request).map_err(|e| format!("{} {}: {e}", r.method, r.url))?;
@@ -87,14 +90,14 @@ pub fn stand_in(url: &str) -> String { superci_core::io::stand_in(url) }
 pub fn pause(ms: u64) {
     #[cfg(debug_assertions)]
     let ms = std::env::var("SUPERCI_PAUSE_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(ms);
-    std::thread::sleep(std::time::Duration::from_millis(ms))
+    thread::sleep(std::time::Duration::from_millis(ms))
 }
 
 /// How an error starts when AWS says a sign-in is over (see `Session::credentials`).
 pub const ENDED: &str = "Your AWS sign-in has ended";
 
 /// A sign-in on its way: sent to AWS's page, waiting for its redirect back.
-pub struct Pending { verifier: String, pub state: String, key: SigningKeyStore, region: String, redirect: String }
+pub struct Pending { client: &'static str, verifier: String, pub state: String, key: SigningKeyStore, region: String, redirect: String }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Session {
@@ -105,19 +108,28 @@ pub struct Session {
     creds: Credentials,
     refresh_token: String,
     dpop: SigningKeyStore,
+    /// Whom AWS gave it to (only they may renew it): none said, SuperCI on the computer whose browser signed in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client: Option<String>,
 }
 
 /// AWS's sign-in page for this dashboard; it redirects back to `redirect` (http://127.0.0.1:<port>/oauth/callback).
-pub fn authorize(region: &str, redirect: &str) -> (String, Pending) {
+pub fn authorize(region: &str, redirect: &str) -> (String, Pending) { asked_as(CLIENT_ID, region, redirect) }
+
+/// The same where the browser is on another computer: its last page shows a code to bring back (base64 of a query with
+/// `state` and `code`).
+pub fn authorize_apart(region: &str) -> (String, Pending) { asked_as(CLIENT_ID_APART, region, &format!("{}/v1/sessions/confirmation", signin_base(region))) }
+
+fn asked_as(client: &'static str, region: &str, redirect: &str) -> (String, Pending) {
     // As the AWS CLI does: a 64-character verifier from the unreserved set, and a UUID for state.
     let verifier = random_token(48);
     let challenge = b64url(&Sha256::digest(verifier.as_bytes()));
     let state = uuid_v4();
     let q = url::form_urlencoded::Serializer::new(String::new()).extend_pairs([
-        ("response_type", "code"), ("client_id", CLIENT_ID), ("state", &state), ("code_challenge_method", "SHA-256"), ("scope", "openid"),
+        ("response_type", "code"), ("client_id", client), ("state", &state), ("code_challenge_method", "SHA-256"), ("scope", "openid"),
         ("redirect_uri", redirect), ("code_challenge", &challenge),
     ]).finish();
-    (format!("{}/v1/authorize?{q}", signin_base(region)), Pending { verifier, state: state.clone(), key: SigningKeyStore::generate(), region: region.into(), redirect: redirect.into() })
+    (format!("{}/v1/authorize?{q}", signin_base(region)), Pending { client, verifier, state: state.clone(), key: SigningKeyStore::generate(), region: region.into(), redirect: redirect.into() })
 }
 
 /// The same sign-in, by way of AWS's sign-out: AWS's sign-in answers "400 Bad Request" when the browser still holds a
@@ -173,14 +185,17 @@ fn session_from(region: &str, key: SigningKeyStore, v: &serde_json::Value, previ
         (None, None) => String::new(),
     };
     let account_id = who.split(':').nth(4).map(str::to_string).filter(|a| a.len() == 12).or_else(|| previous.map(|p| p.account_id.clone())).unwrap_or_default();
-    Ok(Session { region: region.into(), account_id, who, creds, refresh_token: s(v, "refreshToken").or_else(|_| previous.map(|p| p.refresh_token.clone()).ok_or("no refresh token"))?, dpop: key })
+    Ok(Session { region: region.into(), account_id, who, creds, refresh_token: s(v, "refreshToken").or_else(|_| previous.map(|p| p.refresh_token.clone()).ok_or("no refresh token"))?, dpop: key, client: previous.and_then(|p| p.client.clone()) })
 }
 
 /// The redirect's code becomes a session.
 pub fn exchange(p: Pending, code: &str) -> Result<Session> {
-    let v = token_call(&p.region, &p.key, serde_json::json!({ "clientId": CLIENT_ID, "grantType": "authorization_code", "code": code, "codeVerifier": p.verifier, "redirectUri": p.redirect }))?;
-    session_from(&p.region, p.key, &v, None)
+    let v = token_call(&p.region, &p.key, serde_json::json!({ "clientId": p.client, "grantType": "authorization_code", "code": code, "codeVerifier": p.verifier, "redirectUri": p.redirect }))?;
+    session_from(&p.region, p.key, &v, None).map(|s| Session { client: (p.client != CLIENT_ID).then(|| p.client.to_string()), ..s })
 }
+
+/// Why AWS refused a sign-in's last step, in its own words, as far as it said any.
+pub fn why_not(e: &str) -> String { e.split("\"message\":\"").nth(1).and_then(|m| m.split('"').next()).unwrap_or(e).trim_end_matches('.').to_string() }
 
 /// Whether AWS refused a call because the credentials it was made with are over. A sign-in lives as long as the
 /// AWS console session it was made from (twelve hours from when that one began, which may be most of them ago), and
@@ -190,6 +205,12 @@ pub fn expired(e: &str) -> bool {
 }
 
 impl Session {
+    /// An account reached with credentials given, not signed in to by anyone here (a role's, say): there is nothing to
+    /// renew them with.
+    pub fn given(account_id: &str, region: &str, creds: Credentials) -> Self {
+        Session { region: region.into(), account_id: account_id.into(), who: String::new(), creds, refresh_token: String::new(), dpop: SigningKeyStore { private_b64: String::new(), kid: String::new() }, client: None }
+    }
+
     /// The credentials in hand are taken as over (AWS said so): the next use renews them, or finds the sign-in ended.
     pub fn expire(&mut self) { self.creds.expires_at_ms = 0 }
 
@@ -199,7 +220,9 @@ impl Session {
     /// Credentials good for at least two more minutes, renewing them when needed.
     pub fn credentials(&mut self) -> Result<Credentials> {
         if self.due() {
-            let v = token_call(&self.region, &self.dpop, serde_json::json!({ "clientId": CLIENT_ID, "grantType": "refresh_token", "refreshToken": self.refresh_token }))
+            // (Given, with nothing to renew them with: over is over.)
+            if self.dpop.private_b64.is_empty() { return Err(format!("{ENDED} (what was given for account {} is over)", self.account_id)) }
+            let v = token_call(&self.region, &self.dpop, serde_json::json!({ "clientId": self.client.as_deref().unwrap_or(CLIENT_ID), "grantType": "refresh_token", "refreshToken": self.refresh_token }))
                 // AWS answering that the sign-in is over (its refresh token lasts as long as the console session, twelve
                 // hours at most) is said as that; AWS not answering leaves the sign-in as it is.
                 .map_err(|e| if e.starts_with("AWS sign-in: 4") || e.starts_with("AWS says") { format!("{ENDED} ({e})") } else { e })?;
@@ -258,13 +281,13 @@ pub fn give_runner_role(creds: &Credentials, account_id: &str, plane_id: &str, r
 }
 
 /// `superci-cache` for AWS machines (Linux by architecture, and Windows), put in each region's cache bucket.
-const CACHE_PROGRAMS: [(&str, &[u8]); 3] = superci_programs_cache::CACHE;
+const CACHE_PROGRAMS: [(&str, &[u8]); 3] = programs::CACHE;
 
 /// The control plane's own network in each region (`aws::make_network`), the regions at once, and its cache bucket
 /// there with this version's `superci-cache` (see `superci_core::cache`). Without the bucket (an account that may
 /// not make one) jobs use GitHub's own cache, as before: that is no reason for the rest not to be made.
 pub fn make_networks(creds: &Credentials, plane_id: &str, regions: &[String]) -> Result<()> {
-    let made: Vec<Result<()>> = std::thread::scope(|s| {
+    let made: Vec<Result<()>> = thread::scope(|s| {
         let each: Vec<_> = regions.iter().map(|r| s.spawn(move || {
             let http = Blocking::new();
             futures::executor::block_on(aws::make_network(&http, r, creds, plane_id, now_ms())).map_err(|e| format!("{r}: {e}"))?;
@@ -280,7 +303,7 @@ pub fn make_networks(creds: &Credentials, plane_id: &str, regions: &[String]) ->
 /// The control plane's own network in each region of a further account: no cache bucket there. A CI has one cache, in
 /// its first AWS account, and a bucket's name is the same in every account: one made here would keep the first out.
 pub fn make_further_networks(creds: &Credentials, plane_id: &str, regions: &[String]) -> Result<()> {
-    let made: Vec<Result<()>> = std::thread::scope(|s| {
+    let made: Vec<Result<()>> = thread::scope(|s| {
         let each: Vec<_> = regions.iter().map(|r| s.spawn(move || {
             futures::executor::block_on(aws::make_network(&Blocking::new(), r, creds, plane_id, now_ms())).map_err(|e| format!("{r}: {e}"))?;
             images_in(creds, r);
@@ -343,10 +366,10 @@ pub fn give_further_role(creds: &Credentials, account_id: &str, plane_id: &str, 
 
 /// Removes the control plane's machines and networks in a further account's regions (its cache is the first account's).
 pub fn delete_further_networks(creds: &Credentials, plane_id: &str, regions: &[&str]) -> Result<()> {
-    let sleep = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let sleep = |ms: u64| thread::sleep(std::time::Duration::from_millis(ms));
     let others: Vec<String> = connected_planes(creds)?.into_iter().map(|p| p.plane_id).filter(|p| p != plane_id).collect();
     let others = &others;
-    let done: Vec<Result<()>> = std::thread::scope(|s| {
+    let done: Vec<Result<()>> = thread::scope(|s| {
         let each: Vec<_> = regions.iter().map(|r| s.spawn(move || {
             match futures::executor::block_on(aws::delete_network(&Blocking::new(), r, creds, plane_id, others, &now_ms, &sleep)) {
                 Err(e) if kept_out_by_organization(&e) => Ok(()),
@@ -360,15 +383,15 @@ pub fn delete_further_networks(creds: &Credentials, plane_id: &str, regions: &[&
 
 fn make_cache(http: &Blocking, region: &str, creds: &Credentials, plane_id: &str) -> Result<()> {
     futures::executor::block_on(aws::make_bucket(http, region, creds, plane_id, now_ms()))?;
-    crate::place::put_programs(http, region, creds, plane_id)
+    crate::place::here().put_programs(http, region, creds, plane_id)
 }
 
 /// The programs a job's machine there fetches (the cache's, the job's own, the layer store's), for each kind of processor,
 /// put in a region's bucket (see `place`).
 pub fn put_programs(http: &Blocking, region: &str, creds: &Credentials, plane_id: &str) -> Result<()> {
     let cache = CACHE_PROGRAMS.iter().map(|(arch, program)| (superci_core::cache::program_key(arch), *program));
-    let job = superci_programs_cache::JOB.iter().map(|(arch, program)| (superci_core::cache::job_key(arch), *program));
-    let layers = superci_programs_layers::LAYERS.iter().map(|(arch, program)| (superci_core::cache::layers_key(arch), *program));
+    let job = programs::JOB.iter().map(|(arch, program)| (superci_core::cache::job_key(arch), *program));
+    let layers = programs::LAYERS.iter().map(|(arch, program)| (superci_core::cache::layers_key(arch), *program));
     cache.chain(job).chain(layers).try_for_each(|(key, program)| futures::executor::block_on(aws::put_once(http, region, creds, plane_id, &key, program, now_ms())))
 }
 
@@ -378,12 +401,12 @@ pub fn put_programs(http: &Blocking, region: &str, creds: &Credentials, plane_id
 /// region the account's organization keeps it out of has nothing of the control plane's (nothing could be made
 /// there), and is no network left behind.
 pub fn delete_networks(creds: &Credentials, plane_id: &str, regions: &[&str]) -> Result<()> {
-    let sleep = |ms: u64| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let sleep = |ms: u64| thread::sleep(std::time::Duration::from_millis(ms));
     // The network SuperCI's control planes share goes once none of the others in the account uses it (one elsewhere
     // whose machines run here has a role here too).
     let others: Vec<String> = connected_planes(creds)?.into_iter().map(|p| p.plane_id).filter(|p| p != plane_id).collect();
     let others = &others;
-    let done: Vec<Result<()>> = std::thread::scope(|s| {
+    let done: Vec<Result<()>> = thread::scope(|s| {
         let each: Vec<_> = regions.iter().map(|r| s.spawn(move || {
             let http = Blocking::new();
             match futures::executor::block_on(aws::delete_network(&http, r, creds, plane_id, others, &now_ms, &sleep)) {
@@ -391,7 +414,7 @@ pub fn delete_networks(creds: &Credentials, plane_id: &str, regions: &[&str]) ->
                 done => done.map_err(|e| format!("{r}: {e}"))?,
             }
             // Its cache bucket there, with all it keeps.
-            match crate::place::delete_bucket(&http, r, creds, plane_id) {
+            match crate::place::here().delete_bucket(&http, r, creds, plane_id) {
                 Err(e) if kept_out_by_organization(&e) => Ok(()),
                 done => done.map_err(|e| format!("{r}: the cache bucket: {e}")),
             }
@@ -544,7 +567,7 @@ pub fn look_with<H: Http>(http: &(dyn Fn() -> H + Sync), creds: &Credentials) ->
         Ok(listed) => account_regions(&listed),
         Err(_) => (superci_core::page::REGIONS.iter().map(|r| r.to_string()).collect(), vec![]),
     };
-    let regions: Vec<(String, Answer)> = std::thread::scope(|s| {
+    let regions: Vec<(String, Answer)> = thread::scope(|s| {
         let each: Vec<_> = asked.iter().map(|r| s.spawn(move || {
             let read = futures::executor::block_on(aws::ec2(&http(), r, creds, "DescribeVpcs", serde_json::json!({ "MaxResults": 5 }), now_ms())).map(|_| ());
             (r.clone(), Answer::of(read))
@@ -561,7 +584,7 @@ pub fn look_with<H: Http>(http: &(dyn Fn() -> H + Sync), creds: &Credentials) ->
     // The image jobs run on (see `default_image`), in each region allowed.
     let image = default_image();
     let allowed: Vec<String> = look.allowed_regions().into_iter().map(str::to_string).collect();
-    let found: Vec<(String, Result<String>)> = std::thread::scope(|s| {
+    let found: Vec<(String, Result<String>)> = thread::scope(|s| {
         let each: Vec<_> = allowed.iter().map(|r| { let (config, image) = (&config, &image); s.spawn(move || (r.clone(), futures::executor::block_on(aws::latest_image(&http(), r, creds, &config.image_owner, image, now_ms())))) }).collect();
         each.into_iter().filter_map(|h| h.join().ok()).collect()
     });
@@ -579,7 +602,7 @@ pub fn look_with<H: Http>(http: &(dyn Fn() -> H + Sync), creds: &Credentials) ->
     };
     look.asked_in = Some(region.clone());
     let Some(image) = image else { return look };
-    std::thread::scope(|s| {
+    thread::scope(|s| {
         let spot = s.spawn(|| Answer::of(futures::executor::block_on(aws::could_run(&http(), &region, creds, &image, &kind, true, now_ms()))));
         let on_demand = s.spawn(|| Answer::of(futures::executor::block_on(aws::could_run(&http(), &region, creds, &image, &kind, false, now_ms()))));
         let spot_cpus = s.spawn(|| futures::executor::block_on(aws::cpu_quota(&http(), &region, creds, aws::SPOT_CPU_QUOTA, now_ms())).ok());
@@ -795,7 +818,7 @@ impl Session {
     pub fn for_test_until(account_id: &str, expires_at_ms: u64) -> Self { let mut s = Self::for_test(account_id); s.creds.expires_at_ms = expires_at_ms; s.refresh_token = format!("renewed-{expires_at_ms}"); s }
 
     pub fn for_test(account_id: &str) -> Self {
-        Session { region: "us-east-1".into(), account_id: account_id.into(), who: String::new(), refresh_token: String::new(), dpop: SigningKeyStore::generate(),
+        Session { region: "us-east-1".into(), account_id: account_id.into(), who: String::new(), refresh_token: String::new(), dpop: SigningKeyStore::generate(), client: None,
             creds: Credentials { access_key_id: String::new(), secret_access_key: String::new(), session_token: None, expires_at_ms: 0 } }
     }
 }
@@ -1076,9 +1099,20 @@ mod answers {
     /// A renewal AWS does not answer, or answers without credentials: an error, and the sign-in not taken as ended.
     #[test]
     fn a_renewal_aws_does_not_answer_or_answers_without_credentials_is_an_error() {
-        let session = || Session { region: "us-east-1".into(), account_id: "111111111111".into(), who: String::new(), creds: creds(), refresh_token: "r".into(), dpop: SigningKeyStore::generate() };
+        let session = || Session { region: "us-east-1".into(), account_id: "111111111111".into(), who: String::new(), creds: creds(), refresh_token: "r".into(), dpop: SigningKeyStore::generate(), client: None };
         with(&clouds::closed(), || assert!(!session().credentials().unwrap_err().starts_with(ENDED)));
         with(&clouds::serve(|_, _, _| answer(200, "{}")), || assert_eq!(session().credentials().unwrap_err(), "AWS sign-in answer without accessKeyId"));
+    }
+
+    /// Credentials given to a program that serves the dashboard, not signed in for by anyone there: used as they are, and
+    /// once they are over that is a sign-in that ended (AWS, which does not answer here, is not asked to renew them).
+    #[test]
+    fn credentials_given_are_used_until_they_are_over() {
+        let mut s = Session::given("111111111111", "eu-central-1", Credentials { expires_at_ms: now_ms() + 3_600_000, ..creds() });
+        assert_eq!((s.region.as_str(), s.account_id.as_str()), ("eu-central-1", "111111111111"));
+        assert_eq!(s.credentials().unwrap().access_key_id, creds().access_key_id);
+        s.expire();
+        with(&clouds::closed(), || assert_eq!(s.credentials().err().unwrap(), format!("{ENDED} (what was given for account 111111111111 is over)")));
     }
 
     #[test]

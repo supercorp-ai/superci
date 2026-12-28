@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::cloudflare::Cloudflare;
+use crate::host::{net, thread};
 use crate::Result;
 
 const SOURCE_REPO: &str = "actions/actions-runner";
@@ -16,15 +17,15 @@ const TARGET_REPO: &str = "superci-runner";
 const MANIFESTS: &str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json";
 const CHUNK: usize = 32 * 1024 * 1024;
 
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(600))).build().into()
+fn agent() -> net::Agent {
+    net::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(600))).build().into()
 }
 
 /// A registry's answer: status, headers we need, body.
 struct Answer { status: u16, location: Option<String>, content_type: Option<String>, challenge: Option<String>, body: Vec<u8> }
 
 /// One registry, with the authentication it asks for (a bearer token from its realm, or basic).
-struct Registry { agent: ureq::Agent, base: String, basic: Option<String>, bearer: Option<String> }
+struct Registry { agent: net::Agent, base: String, basic: Option<String>, bearer: Option<String> }
 
 impl Registry {
     fn send(&mut self, method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) -> Result<Answer> {
@@ -32,7 +33,7 @@ impl Registry {
         let mut authenticated = false;
         loop {
             let url = if url.starts_with("http") { url.to_string() } else { format!("{}{url}", self.base) };
-            let mut b = ureq::http::Request::builder().method(method).uri(crate::aws::stand_in(&url).as_str());
+            let mut b = net::http::Request::builder().method(method).uri(crate::aws::stand_in(&url).as_str());
             for (k, v) in headers { b = b.header(*k, *v) }
             if let Some(t) = &self.bearer { b = b.header("authorization", format!("Bearer {t}")) } else if let Some(basic) = &self.basic { b = b.header("authorization", format!("Basic {basic}")) }
             let req = b.body(body.map(|b| b.to_vec()).unwrap_or_default()).map_err(|e| e.to_string())?;
@@ -145,7 +146,7 @@ fn copy_blob(github: &mut Registry, cloudflare: &mut Registry, repo: &str, diges
             let r = cloudflare.send("PATCH", &location, &[("content-type", "application/octet-stream"), ("content-range", &range)], Some(&chunk))?;
             if r.status < 500 || tries == 2 { break r }
             tries += 1;
-            std::thread::sleep(std::time::Duration::from_millis(500 * tries));
+            thread::sleep(std::time::Duration::from_millis(500 * tries));
         };
         if r.status >= 300 { return Err(format!("Cloudflare's registry refused a layer chunk: {} {}", r.status, String::from_utf8_lossy(&r.body))) }
         location = r.location.unwrap_or(location);

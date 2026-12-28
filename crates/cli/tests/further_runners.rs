@@ -836,6 +836,37 @@ fn a_move_whose_new_control_plane_cannot_use_a_further_accounts_role_says_so() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// A move while a further AWS account does not let its role be made: stopped there, saying what AWS answered, and the old
+/// control plane goes on.
+#[test]
+fn a_move_stops_where_a_further_aws_account_lets_no_role_be_made() {
+    let served = serve(own_aws);
+    served.connect_github();
+    served.aws.put(&format!("/superci/{PLANE}/CONTAINERS"), "off");
+    with_further_aws(&served, &[("aws-acme", "222222222222"), ("aws-globex", "333333333333")]);
+    let aws = served.aws.clone();
+    let new = superci_testkit::serve_as("testplane0002", move |c| { c.read_settings(&aws.settings("testplane0002")); own_aws(c) });
+    for (k, v) in new.aws.settings("testplane0002") { served.aws.put(&format!("/superci/testplane0002/{k}"), &v) }
+    served.aws.put("/superci/testplane0002/CONTAINERS", "off");
+    let home = signed_in_two_aws(&served);
+    let file = home.join("workspaces/default/sign-ins.json");
+    let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    kept["planes_more"] = serde_json::json!([{ "Aws": { "account_id": "111111111111", "region": "us-east-1", "url": new.url, "plane_id": "testplane0002", "label": "superci" } }]);
+    kept["key"]["planes"] = serde_json::json!(["testplane0001", "testplane0002"]);
+    std::fs::write(&file, kept.to_string()).unwrap();
+    served.aws.replaying(include_str!("../fixtures/aws/planes/delete.jsonl"), &[("http://new-plane.test", &new.url)]);
+    served.aws.fail("Action=CreateOpenIDConnectProvider", 403, "<ErrorResponse><Error><Code>AccessDenied</Code><Message>no roles are made here</Message></Error></ErrorResponse>", None);
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1"), ("SUPERCI_MOVE_PAUSE_MS", "50")]);
+    let (status, to, said) = common::post(&link, "/plane/move", &[("plane", "testplane0002")]);
+    assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", words(&said));
+    let mut page = String::new();
+    for _ in 0..80 { std::thread::sleep(std::time::Duration::from_millis(250)); page = words(&part(&link, "/?p=planes&inspect=deployments&fragment=1&c=testplane0001").1); if page.contains("no roles are made here") || page.contains("Try again") { break } }
+    assert!(page.contains("no roles are made here"), "{} {:?}", &page[page.len().saturating_sub(700)..], served.aws.unanswered.lock().unwrap());
+    assert!(served.store.under("moved_to").is_empty());
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A move brings a further AWS account along: a role for the new control plane there, its connection in the new one;
 /// one not signed in to stays behind, said. Deleting the old one then takes its part in the account signed in to.
 #[test]
@@ -1023,6 +1054,29 @@ fn a_second_aws_account_needs_a_control_plane_that_keeps_it_and_says_when_its_ca
     // A region added: its network made; no cache there, the first account not signed in to.
     let o = common::command(&home).args(["runners", "update", "aws-acme-on-demand", "--regions=eu-north-1", "--plane=testplane0001"]).env("SUPERCI_PAUSE_MS", "1").output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A second AWS account added with its regions given (its stack made there already, say): its network in those alone, and
+/// what is no region is not taken.
+#[test]
+fn a_second_aws_account_added_with_its_regions_has_its_network_in_those_alone() {
+    let served = serve(own_aws);
+    served.aws.put(&format!("/superci/{PLANE}/CONTAINERS"), "off");
+    let home = signed_in_two_aws(&served);
+    let file = home.join("workspaces/default/sign-ins.json");
+    let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let other = kept["aws_more"][0].clone();
+    (kept["aws"], kept["aws_more"]) = (other, serde_json::json!([]));
+    std::fs::write(&file, kept.to_string()).unwrap();
+    let connect: Vec<&str> = include_str!("../fixtures/runners/08-move.jsonl").lines().filter(|l| (l.contains("iam.amazonaws.com") && !l.contains("Action=ListRoles")) || l.contains("ec2.us-east-1")).collect();
+    served.aws.replaying(&connect.join("\n").replace("ec2.us-east-1", "ec2.eu-west-1"), &[]);
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_PAUSE_MS", "1")]);
+    let (status, _, said) = common::post(&link, "/runners/aws", &[("account", "222222222222"), ("region", "eu-west-1"), ("name", "aws-acme"), ("regions", "eu-west-1,nowhere")]);
+    assert!(status == 200 || status == 303, "{status} {}", words(&said));
+    let asked: Vec<String> = served.aws.asked.lock().unwrap().iter().filter_map(|a| a["url"].as_str().map(str::to_string)).collect();
+    assert!(asked.iter().any(|u| u.contains("ec2.eu-west-1.")) && !asked.iter().any(|u| u.contains("ec2.eu-west-2.") || u.contains("nowhere")), "{asked:?}");
+    let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
 

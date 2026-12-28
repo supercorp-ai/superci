@@ -4,8 +4,8 @@
 use super::*;
 use superci_core::icons::icon;
 
-/// The image a page is of: its name, and whose folder it is (none: the list).
-pub(super) static SHOWN: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
+// The image a page is of: its name, and whose folder it is (none: the list).
+asked!(shown, (String, String), (String::new(), String::new()));
 
 fn text<'a>(v: &'a serde_json::Value, k: &str) -> &'a str { v[k].as_str().unwrap_or_default() }
 fn places(i: &serde_json::Value) -> impl Iterator<Item = &serde_json::Value> { i["at"].as_array().into_iter().flatten() }
@@ -43,7 +43,7 @@ RUN brew install swiftlint</pre><p class="note">Name it in the job's label</p><p
 /// The page. `got`: the control plane's list, or why there is none; `aws`: the regions AWS machines have GitHub's
 /// image in, when it is known here, each with whether that is a copy of the account's own.
 pub(super) fn page(v: &PlaneView, got: &Result<serde_json::Value>, aws: &[(String, bool)]) -> String {
-    let shown = lock(&SHOWN).clone();
+    let shown = lock(shown()).clone();
     let bar = r#"<div class="bar"><h1 class="page-title">Images</h1></div>"#;
     let got = match got {
         Ok(got) => got,

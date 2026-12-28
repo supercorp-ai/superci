@@ -32,7 +32,15 @@ fn until(what: &str, holds: impl Fn() -> bool) {
 fn listed_as(word: &str) -> String { format!("[...document.querySelectorAll('main svg.st')].some(s => s.getAttribute('aria-label') === {})", serde_json::json!(word)) }
 
 /// What the page shows (anywhere in it) holds `words`.
-fn page_shows(words: &str) -> String { format!("document.body && document.body.innerText.includes({})", serde_json::json!(words)) }
+fn page_shows(words: &str) -> String { either(words, &|w| format!("document.body && document.body.innerText.includes({})", serde_json::json!(w))) }
+
+/// What Overview shows of a CI once it is read: its figures, or, with no job yet, that the first is waited for.
+const OVERVIEW: [&str; 2] = ["Machine time", "of 4 done"];
+fn overview_read(page: &str) -> bool { OVERVIEW.iter().any(|w| page.contains(w)) }
+/// (The figures' own words stand for Overview, whichever of the two it shows.)
+fn either(words: &str, shown: &dyn Fn(&str) -> String) -> String {
+    if words == OVERVIEW[0] { format!("({} || {})", shown(OVERVIEW[0]), shown(OVERVIEW[1])) } else { shown(words) }
+}
 
 /// The same, its lines and spaces read as single spaces (a figure and its label in elements of their own).
 fn reads(words: &str) -> String { format!("document.querySelector('main') && document.querySelector('main').innerText.replace(/\\s+/g, ' ').includes({})", serde_json::json!(words)) }
@@ -45,7 +53,7 @@ fn opened_shows(words: &str) -> String { format!("(document.querySelectorAll('ma
 /// What the page's main part shows holds `words`.
 /// Runs' page on its Runs or Jobs view, as its switch says.
 fn on_view(name: &str) -> String { format!(r#"document.querySelector('main nav[aria-label="Runs or jobs"] a[aria-current="true"]') && document.querySelector('main nav[aria-label="Runs or jobs"] a[aria-current="true"]').textContent === {}"#, serde_json::json!(name)) }
-fn shows(words: &str) -> String { format!("document.querySelector('main') && document.querySelector('main').innerText.includes({})", serde_json::json!(words)) }
+fn shows(words: &str) -> String { either(words, &|w| format!("document.querySelector('main') && document.querySelector('main').innerText.includes({})", serde_json::json!(w))) }
 
 /// What a person sees of a scenario played on `served`: the jobs list, and each job's page with its state and, when it
 /// has one, why. (Each scenario that ends in jobs ends with this: the dashboard has to say what happened.)
@@ -93,7 +101,7 @@ fn its_name_labels_and_largest_machine_are_changed_in_settings_and_the_control_p
     b.goto(&link);
     b.wait(&shows("Machine time"));
     b.click("nav a", "Settings");
-    b.wait(&shows("What your CI is called"));
+    b.wait(&shows("What your workspace is called"));
 
     // Its name, in its dialog.
     b.click(r#"button[onclick*="'name'"]"#, "Change");
@@ -818,7 +826,7 @@ fn commands_say_each_cloud_signed_in_to_one_noted_as_ended_and_change_a_control_
     let home = at(&|k| k["modal_ended"] = true.into());
     let o = common::superci(&home, &["planes", "list"]);
     let said = String::from_utf8_lossy(&o.stdout).to_string();
-    assert!(said.contains("Modal no longer accepts the sign-in: what is in Modal was not looked at. `superci login modal` signs in again."), "{said}{}", String::from_utf8_lossy(&o.stderr));
+    assert!(said.contains("Modal no longer accepts the sign-in: what is in Modal was not looked at. Run `superci login modal` to sign in again."), "{said}{}", String::from_utf8_lossy(&o.stderr));
     let _ = std::fs::remove_dir_all(&home);
     // The control plane known only beside another (not kept as the one in use): looked for, then changed.
     let home = at(&|k| { k["planes_more"] = serde_json::json!([k["plane"].clone()]); k.as_object_mut().unwrap().remove("plane"); });
@@ -1094,7 +1102,7 @@ fn cloudflare_signed_in_again_after_its_sign_in_ended_is_taken_as_signed_in() {
     let get = |path: &str| { let mut r = agent.get(&format!("http://127.0.0.1:{port}{path}")).header("cookie", &format!("superci_local={key}")).header("sec-fetch-site", "same-origin").call().unwrap();
         let to = r.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string(); (r.status().as_u16(), to, r.body_mut().read_to_string().unwrap_or_default()) };
     let page = |p: &str| common::words(&get(&format!("/?p={p}&fragment=1")).2);
-    until("the page read", || { let p = page("overview"); p.contains("Machine time") && !p.contains("Reading your control plane") });
+    until("the page read", || { let p = page("overview"); overview_read(&p) && !p.contains("Reading your control plane") });
     let sign_in = || {
         let (_, to, said) = get("/connect/cloudflare");
         let to = if to.is_empty() { said.split("https://dash.cloudflare.com/oauth2/auth?").nth(1).map(|r| format!("https://dash.cloudflare.com/oauth2/auth?{}", r.split(['"', '\'']).next().unwrap().replace("&amp;", "&"))).unwrap_or_default() } else { to };
@@ -1522,7 +1530,7 @@ fn a_kept_key_that_ends_within_the_day_is_replaced_by_a_new_one_handed_to_the_co
     std::fs::write(&file, kept.to_string()).unwrap();
     served.aws.put(&format!("/superci/{PLANE}/{ending}"), &served.key);
     let (mut child, link) = common::dashboard(&home);
-    until("the overview", || common::words(&common::part(&link, "/?p=overview&fragment=1").1).contains("Machine time"));
+    until("the overview", || overview_read(&common::words(&common::part(&link, "/?p=overview&fragment=1").1)));
     let name = || serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(&file).unwrap()).unwrap()["key"]["name"].as_str().unwrap_or_default().to_string();
     until("a new key kept", || name() != ending);
     let until_s: u64 = name().trim_start_matches("DEVICE_KEY_").split('_').next().unwrap().parse().unwrap();
@@ -1599,7 +1607,7 @@ fn an_aws_sign_in_not_back_is_said_for_ten_minutes_then_no_more() {
     assert!(status < 400, "{status}");
     until("said", || overview().contains("Your AWS sign-in is not finished"));
     common::later(&home, 11 * 60_000);
-    until("no more", || { let o = overview(); !o.contains("Your AWS sign-in is not finished") && o.contains("Machine time") });
+    until("no more", || { let o = overview(); !o.contains("Your AWS sign-in is not finished") && overview_read(&o) });
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -1782,7 +1790,7 @@ fn an_accounts_copy_of_an_older_build_is_said_once_looked_at_and_the_newer_one_c
     account.replaying(include_str!("../fixtures/aws/images/05-update-newest.jsonl"), &[("20261006080844", "20250101000000"), ("ca-central-1", "us-east-1")]);
     let (mut child, link) = common::dashboard(&home);
     let copied = || account.asked.lock().unwrap().iter().filter(|a| a["asked"].as_str().is_some_and(|s| s.starts_with("Action=CopyImage")) && a["url"].as_str().is_some_and(|u| u.contains("us-east-1"))).count();
-    until("the copy said as behind", || common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("Your copy in N. Virginia is the build of 1 January 2025. This SuperCI uses the build of"));
+    until("the copy said as behind", || common::words(&common::part(&link, "/?p=providers&fragment=1").1).contains("Your copy in N. Virginia is the build of 1 January 2025. This SuperCI uses the build of"));
     let (status, to, said) = common::post(&link, "/aws/image", &[("region", "us-east-1"), ("newer", "1")]);
     assert!(status == 303 && to == "/?p=provider&id=aws#aws-account" && copied() == 1, "{status} {to} {} {}", common::words(&said), copied());
     let _ = child.kill();
@@ -1809,7 +1817,9 @@ fn a_control_plane_found_that_moved_away_is_listed_above_setting_up_a_new_one() 
     served.aws.fail("ListRoles", 200, &roles(&[role(&format!("superci-plane-{PLANE}"), &format!("Runs the SuperCI control plane {} (Lambda, us-east-1, runs-on superci).", served.url))]), None);
     let home = common::aws_only(&served.aws);
     let (mut child, link) = common::dashboard(&home);
-    until("found", || { let p = common::words(&common::part(&link, "/?p=plane&fragment=1").1); p.contains("CIs in your signed-in accounts") && p.contains("A CI (testplane0001) AWS · 111111111111 · us-east-1 · runs-on superci") && p.contains("Use this one A new one") });
+    until("found", || { let p = common::words(&common::part(&link, "/?p=planes&fragment=1").1); p.contains("CIs in your signed-in accounts") && p.contains("A CI (testplane0001) AWS · 111111111111 · us-east-1 · runs-on superci") && p.contains("Use this one") && p.contains("Set up a new one") });
+    // (Where a new one is set up says that there is one already.)
+    assert!(common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("There is one in your accounts already. Use it"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -1986,18 +1996,18 @@ fn a_newer_image_asked_for_where_the_copy_is_the_newest_copies_nothing() {
     account.replaying(include_str!("../fixtures/aws/images/05-update-newest.jsonl"), &[("ca-central-1", "us-east-1")]);
     let (mut child, link) = common::dashboard(&home);
     let copied = || account.asked.lock().unwrap().iter().filter(|a| a["asked"].as_str().is_some_and(|s| s.starts_with("Action=CopyImage"))).count();
-    until("the account looked at", || common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("N. Virginia"));
+    until("the account looked at", || common::words(&common::part(&link, "/?p=providers&fragment=1").1).contains("AWS account"));
     let (status, to, said) = common::post(&link, "/aws/image", &[("region", "us-east-1"), ("newer", "1")]);
     assert!(status == 303 && to == "/?p=provider&id=aws#aws-account" && copied() == 0, "{status} {to} {} {}", common::words(&said), copied());
-    assert!(!common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("This SuperCI uses the build of"));
+    assert!(!common::words(&common::part(&link, "/?p=providers&fragment=1").1).contains("This SuperCI uses the build of"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
     let account = superci_testkit::Aws::serve();
     let home = common::aws_only(&account);
     account.replaying(include_str!("../fixtures/aws/images/03-list-pending.jsonl"), &[("ca-central-1", "us-east-1")]);
     let (mut child, link) = common::dashboard(&home);
-    until("the account looked at", || common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("N. Virginia"));
-    let page = common::words(&common::part(&link, "/?p=plane&fragment=1").1);
+    until("the account looked at", || common::words(&common::part(&link, "/?p=providers&fragment=1").1).contains("AWS account"));
+    let page = common::words(&common::part(&link, "/?p=providers&fragment=1").1);
     assert!(!page.contains("This SuperCI uses the build of"), "{page}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
@@ -2188,7 +2198,7 @@ fn an_activated_aws_project_whose_region_lacks_the_image_says_the_copy_comes_fir
     account.replaying(include_str!("../fixtures/aws/project-activated/look.jsonl"), &[]);
     let home = common::aws_only(&account);
     let (mut child, link) = common::dashboard(&home);
-    until("the account said", || { let p = common::words(&common::part(&link, "/?p=plane&fragment=1").1); p.contains("it works in Stockholm only. The image jobs run on is not there yet: copying it in comes first.") });
+    until("the account said", || { let p = common::words(&common::part(&link, "/?p=providers&fragment=1").1); p.contains("it works in Stockholm only. The image jobs run on is not there yet: copying it in comes first.") });
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -2422,11 +2432,11 @@ fn a_dashboard_that_keeps_nothing_takes_a_ci_found_with_a_modal_token_and_shows_
     let home = common::temp("keeps-nothing");
     std::fs::write(home.join("aws-at"), &account.url).unwrap();
     let (mut child, link) = common::dashboard_args(&home, &["--workspace=default"], &[("SUPERCI_HOME", ""), ("HOME", ""), ("SUPERCI_MODAL_TOKEN_ID", "ak-modal-for-tests"), ("SUPERCI_MODAL_TOKEN_SECRET", "as-modal-for-tests")]);
-    until("the CI found", || common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("Use this one"));
+    until("the CI found", || common::words(&common::part(&link, "/?p=planes&fragment=1").1).contains("Use this one"));
     let (status, to, said) = common::post(&link, "/plane/join", &[("plane", "mdplane00001")]);
     assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
     let settings = || common::words(&settings_pages(&link, "/?p=settings&fragment=1").1);
-    until("its settings", || settings().contains("What your CI is called"));
+    until("its settings", || settings().contains("What your workspace is called"));
     assert!(!settings().contains("Its id: what --workspace takes"), "{}", settings());
     assert!(!home.join("workspaces").exists());
     let _ = child.kill();
@@ -3017,9 +3027,12 @@ fn an_aws_set_up_named_like_another_ci_is_refused_and_one_stopped_is_let_go_of_w
     let home = common::aws_only(&served.aws);
     std::fs::write(home.join("workspaces/default/workspace.json"), serde_json::json!({ "name": "Acme", "hosts": [] }).to_string()).unwrap();
     let (mut child, link) = common::dashboard(&home);
-    let (status, _, said) = common::post(&link, "/plane/aws", &[("region", "us-east-1")]);
-    let said = common::words(&said);
-    assert!(status == 409 && said.contains(&format!("{PLANE} in this AWS account is called Acme")), "{status} {said}");
+    let (status, to, said) = common::post(&link, "/plane/aws", &[("region", "us-east-1")]);
+    assert!(status == 303 && to == "/?p=plane", "{status} {to} {}", common::words(&said));
+    let seen = || common::words(&common::part(&link, "/?p=plane&fragment=1").1);
+    until("refused", || seen().contains("Try again"));
+    assert!(seen().contains(&format!("{PLANE} in this AWS account is called Acme already")) && seen().contains("Nothing was set up."), "{}", seen());
+    assert!(!served.aws.asked.lock().unwrap().iter().any(|a| a["asked"].as_str().unwrap_or_default().contains("CreateRole")), "nothing made");
     // Called otherwise: set up, and stopped.
     served.aws.put(&format!("/superci/{PLANE}/NAME"), "Globex");
     served.aws.fail("DescribeImages", 400, &superci_testkit::ec2_error("UnauthorizedOperation", "You are not authorized to perform this operation."), None);
@@ -3115,13 +3128,13 @@ fn a_reading_from_before_a_change_made_meanwhile_is_not_kept() {
     common::kept_at(&home, &plane);
     let (mut child, link) = common::dashboard_in_time(&home, &[]);
     let overview = || common::words(&common::part(&link, "/?p=overview&fragment=1").1);
-    until("read", || { let o = overview(); o.contains("Machine time") && !o.contains("Reading your control plane") });
+    until("read", || { let o = overview(); overview_read(&o) && !o.contains("Reading your control plane") });
     common::later(&home, 4_000);
     slow.store(true, Ordering::SeqCst);
     overview();
     assert_eq!(common::part(&link, "/job/view?id=0").0, 200);
     until("read slowly", || slowed.load(Ordering::SeqCst) == 1);
-    until("read anew", || { let o = overview(); o.contains("Machine time") && !o.contains("Reading your control plane") });
+    until("read anew", || { let o = overview(); overview_read(&o) && !o.contains("Reading your control plane") });
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -3176,9 +3189,9 @@ fn set_up_offers_no_second_control_plane_in_a_cloudflare_account_that_has_anothe
     std::fs::write(home.join("aws-at"), &account.url).unwrap();
     std::fs::write(home.join("workspaces/default/sign-ins.json"), serde_json::json!({ "cloudflare": { "access": "cloudflare-access-for-tests", "expires_at_ms": 4102444800000u64, "refresh": "cloudflare-refresh-for-tests" } }).to_string()).unwrap();
     let (mut child, link) = dashboard(&home);
-    let page = || common::words(&common::part(&link, "/?p=plane&fragment=1").1);
-    until("found", || page().contains("CIs in your signed-in accounts"));
-    assert!(page().contains("Use this one") && page().contains("Has your control plane"), "{}", page());
+    let page = |p: &str| common::words(&common::part(&link, &format!("/?p={p}&fragment=1")).1);
+    until("found", || page("planes").contains("CIs in your signed-in accounts"));
+    assert!(page("planes").contains("Use this one") && page("plane").contains("Has your control plane"), "{} {}", page("planes"), page("plane"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -4213,7 +4226,7 @@ fn a_control_plane_from_before_the_keys_new_name_says_why_with_a_key_alone_and_i
     b.goto(&link);
     b.wait(&shows("Machine time"));
     b.click("nav a", "Runs");
-    b.wait(&shows("No runs in this period"));
+    b.wait(&shows("No runs yet"));
     b.click(".side a", "Control plane");
     b.wait(&shows("Update to "));
     b.click("main button, main a", &format!("Update to {}", env!("CARGO_PKG_VERSION")));
@@ -4626,7 +4639,7 @@ fn an_address_edited_by_hand_is_read_only_as_far_as_it_holds_what_it_may() {
     // A control plane named in the address with what an id may not hold is no name: the page as without it.
     for c in ["UPPER", "a234567890123456789012345", "has-dash"] {
         let (status, text) = get(&mut b, &format!("/?c={c}&fragment=1"));
-        assert!(status == 200 && text.contains("Machine time"), "{c}: {text}");
+        assert!(status == 200 && overview_read(&text), "{c}: {text}");
     }
     // One that holds only what it may, and is not known here: an action for it changes nothing and says so.
     let (status, text) = post(&mut b, "/labels?c=nosuchplane1", &[("labels", "superci")]);
@@ -4749,7 +4762,7 @@ fn a_day_of_github_and_gitlab_jobs_is_summed_up_on_overview_for_a_day_a_week_and
     let (mut child, link) = dashboard(&home);
     b.goto(&link);
     b.wait(&format!("{} && {} && {} && {}", reads("5 Jobs"), reads("4 ran"), reads("billable min on GitHub and GitLab"), reads("below GitHub and GitLab")));
-    assert!(b.eval("document.querySelector('main').innerText").as_str().unwrap().contains("Machine time"));
+    assert!(overview_read(b.eval("document.querySelector('main').innerText").as_str().unwrap()));
     for (period, word) in [("7d", "7d"), ("30d", "30d")] {
         b.click("main a, main button", period);
         b.wait(&format!("{} && !document.body.classList.contains('busy')", shows(word)));
@@ -5169,7 +5182,7 @@ fn a_ci_whose_control_plane_is_in_a_cloud_not_signed_in_to_asks_for_that_sign_in
     let (got, text) = post(&mut b, "/plane/update", &[]);
     assert!(got >= 400 && text.contains("Sign in where this control plane runs to update it"), "{got} {text}");
     b.goto(&format!("{link}&p=planes&inspect=deployments"));
-    b.wait(&format!("{} && {}", reads("superci.acme.workers.dev Sign in with Cloudflare In use"), opened_shows("A Lambda function with a table")));
+    b.wait(&format!("{} && {}", reads("superci.acme.workers.dev Sign in with Cloudflare In use"), opened_shows("AWS Account 111111111111")));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -5248,7 +5261,7 @@ fn a_first_control_plane_is_set_up_in_aws_from_the_browser_started_over_once_and
         // (Looked at in the background: read again until the page has the new look, under load a while.)
         let end = std::time::Instant::now() + std::time::Duration::from_secs(90);
         loop {
-            b.goto(&format!("{link}&p=plane"));
+            b.goto(&format!("{link}&p=providers"));
             b.wait("document.querySelector('main') !== null");
             if b.eval(&reads(marker)).as_bool() == Some(true) { break }
             assert!(std::time::Instant::now() < end, "{marker}: {}", b.text("main"));
@@ -5262,7 +5275,7 @@ fn a_first_control_plane_is_set_up_in_aws_from_the_browser_started_over_once_and
     post(&mut b, "/aws/look", &[("next", "?p=plane")]);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(90);
     loop {
-        b.goto(&format!("{link}&p=plane"));
+        b.goto(&format!("{link}&p=providers"));
         b.wait("document.querySelector('main') !== null");
         if b.eval(&reads("Not in Canada")).as_bool() == Some(true) { break }
         assert!(std::time::Instant::now() < end, "{}", b.text("main"));
@@ -5298,7 +5311,7 @@ fn a_first_control_plane_is_set_up_in_aws_from_the_browser_started_over_once_and
     let end = std::time::Instant::now() + std::time::Duration::from_secs(120);
     loop {
         let page = common::words(&common::part(&link, "/?p=overview&fragment=1").1);
-        if page.contains("Connect GitHub or GitLab") && page.contains("Running") { break }
+        if page.contains("Connect GitHub or GitLab") && page.contains("of 4 done") { break }
         assert!(std::time::Instant::now() < end, "{page}");
         std::thread::sleep(std::time::Duration::from_millis(500));
     }
@@ -5565,7 +5578,7 @@ fn every_provider_s_runners_on_an_aws_control_plane_and_then_a_move_to_cloudflar
     let walk = |b: &mut Browser, plane: &str, wanted: &[(&str, &str)]| {
         for (p, said) in wanted {
             b.goto(&format!("{link}&c={plane}&p={p}"));
-            b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads(said)));
+            b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", either(said, &reads)));
         }
     };
     walk(&mut b, "awsplane0001", &[("routing&q=sandboxes", "Modal"), ("providers", "Connect provider"), ("planes", "Control plane"), ("overview", "Machine time"), ("settings", "Limits")]);
@@ -6577,7 +6590,7 @@ fn sign_ins_made_elsewhere_while_the_dashboard_runs_are_taken_in_on_the_next_pag
     kept["modal"] = serde_json::json!({ "token_id": "ak-modal-for-tests", "token_secret": "as-modal-for-tests", "workspace": "acmeorg" });
     std::fs::write(&file, kept.to_string()).unwrap();
     b.goto(&format!("{link}&p=planes&inspect=deployments"));
-    b.wait(&format!("{} && {}", opened_shows("A Worker with its own storage · "), opened_shows("workspace acmeorg Set up")));
+    b.wait(&format!("{} && {}", opened_shows("Cloudflare Acme Set up"), opened_shows("Workspace acmeorg Set up")));
     // AWS signed out elsewhere: the next page no longer has it.
     let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     kept.as_object_mut().unwrap().remove("aws");
@@ -6747,7 +6760,7 @@ fn the_image_jobs_run_on_is_copied_anew_when_the_accounts_copy_is_of_an_older_bu
     assert!(status == 303 && to == "/?p=plane", "{status} {to} {}", common::words(&said));
     assert_eq!(copied(), 1, "no copy more");
     let (_, page) = common::part(&link, "/?p=plane&fragment=1");
-    assert!(page.contains(r#"<div data-refresh="10"></div>"#) && common::words(&page).contains("Set up a control plane"), "{}", common::words(&page));
+    assert!(page.contains(r#"<div data-refresh="10"></div>"#) && common::words(&page).contains("Where should your control plane run?"), "{}", common::words(&page));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -6775,7 +6788,7 @@ fn a_first_control_plane_in_aws_is_refused_where_the_sign_in_may_run_nothing_and
     account.replaying(include_str!("../fixtures/aws/classic/look.jsonl"), &[]);
     common::post(&link, "/aws/look", &[("next", "?p=plane")]);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !page("plane").contains("Not in Canada") { assert!(std::time::Instant::now() < end, "{}", page("plane")); std::thread::sleep(std::time::Duration::from_millis(300)) }
+    while !page("providers").contains("Not in Canada") { assert!(std::time::Instant::now() < end, "{}", page("providers")); std::thread::sleep(std::time::Duration::from_millis(300)) }
     let slow = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
     let s = slow.clone();
     account.during("amazonaws.com", move || if s.load(std::sync::atomic::Ordering::SeqCst) { std::thread::sleep(std::time::Duration::from_secs(3)) });
@@ -6786,7 +6799,7 @@ fn a_first_control_plane_in_aws_is_refused_where_the_sign_in_may_run_nothing_and
     assert!(status == 303 && to == "/?p=plane", "{status} {to}");
     let (status, to, _) = common::post(&link, "/plane/start-over", &[]);
     assert!(status == 303 && to == "/?p=plane", "{status} {to}");
-    assert!(page("plane").contains("Deploying to AWS"), "{}", page("plane"));
+    assert!(page("plane").contains("Setting up your control plane"), "{}", page("plane"));
     slow.store(false, std::sync::atomic::Ordering::SeqCst);
     // (AWS answering nothing more: it stops, to be tried again with the id it made.)
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -6857,7 +6870,7 @@ fn a_first_control_plane_in_modal_given_an_id_that_is_none_gets_one_of_its_own_a
     assert!(status == 303 && to == "/?p=plane", "{status} {to}");
     let page = || common::part(&link, "/?p=plane&fragment=1").1;
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while !common::words(&page()).contains("The deploy to Modal stopped") { assert!(std::time::Instant::now() < end, "{}", common::words(&page())); std::thread::sleep(std::time::Duration::from_millis(300)) }
+    while !common::words(&page()).contains("Setting it up in Modal stopped") { assert!(std::time::Instant::now() < end, "{}", common::words(&page())); std::thread::sleep(std::time::Duration::from_millis(300)) }
     // Tried again with the id it made (the one given was no id).
     let html = page();
     let id = html.split(r#"name="plane" value=""#).nth(1).and_then(|r| r.split('"').next()).unwrap_or_default().to_string();
@@ -7028,7 +7041,7 @@ fn setting_one_up_and_sign_ins_that_ended_are_said_only_where_they_apply() {
     std::fs::create_dir_all(home.join("workspaces/default")).unwrap();
     std::fs::write(home.join("aws-at"), &account.url).unwrap();
     let (mut child, link) = common::dashboard(&home);
-    assert!(page(&link, "p=overview&new=1").contains("Where should your control plane live?"));
+    assert!(page(&link, "p=overview&new=1").contains("Where should your control plane run?"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
     // Signed in to AWS with none found there, asked to set one up: what it is, not that none was found.
@@ -7295,7 +7308,7 @@ fn a_first_deploy_that_stopped_is_started_over_and_all_it_made_is_removed_as_aws
     let (status, to, said) = common::post(&link, "/plane/start-over", &[]);
     assert!(status == 303 && to == "/?p=plane", "{status} {to} {}", common::words(&said));
     assert!(account.asked.lock().unwrap().iter().any(|a| a["asked"].as_str().is_some_and(|s| s.starts_with("Action=DeleteRole&") && s.contains("superci-plane-deployplane1"))), "its role removed");
-    assert!(common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("Set up a control plane"));
+    assert!(common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("Where should your control plane run?"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -7377,12 +7390,12 @@ fn a_control_plane_that_stops_taking_the_key_while_its_reading_is_kept_is_read_a
     let key = format!("/superci/{PLANE}/DEVICE_KEY_4102444800_TEST");
     let (mut child, link) = common::dashboard(&home);
     let page = || common::words(&common::part(&link, "/?p=overview&fragment=1").1);
-    assert!(page().contains("Recent runs No jobs yet"));
+    assert!(page().contains("Waiting for your first job"));
     // A few seconds on, its key no longer taken: the page shows what was read (its jobs), and reads it again beside
     // it each time; that reading, without what the key reads, is not kept in its place.
     std::thread::sleep(std::time::Duration::from_millis(3_200));
     served.aws.params.lock().unwrap().remove(&key).expect("its key");
-    for _ in 0..4 { assert!(page().contains("Recent runs No jobs yet")); std::thread::sleep(std::time::Duration::from_millis(400)) }
+    for _ in 0..4 { assert!(page().contains("Waiting for your first job")); std::thread::sleep(std::time::Duration::from_millis(400)) }
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
     // A workspace whose key the ready control plane does not take from the start: Overview's loading shape, looked
@@ -7927,7 +7940,7 @@ fn a_workspace_with_no_control_plane_yet_is_asked_which_ci_from_every_page_and_c
     for f in ["plane", "planes_more", "key"] { kept.as_object_mut().unwrap().remove(f); }
     std::fs::write(&file, kept.to_string()).unwrap();
     let (mut child, link) = dashboard(&home);
-    for (p, said) in [("routing", "Which CI?"), ("jobs", "Which CI?"), ("planes", "Or set up a new one")] {
+    for (p, said) in [("routing", "Which CI?"), ("jobs", "Which CI?"), ("planes", "Set up a new one")] {
         b.goto(&format!("{link}&p={p}"));
         b.wait(&format!("document.querySelector('main') && document.body.innerText.includes({said:?})"));
     }
@@ -10491,7 +10504,7 @@ fn workspaces_are_made_renamed_and_forgotten_beside_others_and_what_is_there_alr
     assert_eq!(common::part(&link, "/?w=acme&p=settings&fragment=1").0, 200);
     // Renamed to a free one: its pages go on under it.
     let (status, to, _) = said(common::post(&link, "/workspaces/rename", &[("w", "acme"), ("id", "acme2")]));
-    assert_eq!((status, to.as_str()), (303, "/?p=settings&w=acme2"));
+    assert_eq!((status, to.as_str()), (303, "/?p=settings&tab=workspace&w=acme2"));
     assert!(home.join("workspaces/acme2").is_dir() && !home.join("workspaces/acme").exists());
     let (status, text) = common::part(&link, "/?w=acme2&p=settings&fragment=1");
     assert!(status == 200 && common::words(&text).contains("acme2"), "{status}");
@@ -11953,7 +11966,7 @@ mod github_in_browser {
         // In Chrome: from Jobs to the job, its failed step open with its lines.
         if let Some(mut b) = Browser::open(1300, 900) {
             b.goto(&link);
-            b.wait("document.querySelector('main') && document.querySelector('main').innerText.includes('Machine time')");
+            b.wait(&shows("Machine time"));
             b.click("nav a", "Runs");
             b.wait(&on_view("Runs"));
             b.click("nav.seg a", "Jobs");
@@ -13119,7 +13132,7 @@ mod gitlab_in_browser {
         let shows = |words: &str| format!("document.querySelector('main') && document.querySelector('main').innerText.includes({})", serde_json::json!(words));
         let enabled = || json(&home, &["projects", "list"]).1["projects"][0]["enabled"].as_bool();
         b.goto(&link);
-        b.wait(&shows("Machine time"));
+        b.wait(&super::shows("Machine time"));
         // Repositories: GitLab's Connect, its token pasted in the dialog (GitLab.com).
         b.click("nav a", "Repositories");
         b.wait(r#"[...document.querySelectorAll('main button')].some(x => x.textContent === 'Connect' && (x.getAttribute('onclick') || '').includes('gl-add'))"#);
@@ -16494,6 +16507,8 @@ mod dashboard_suite_in_browser {
         assert!(read("_AGENT"));
         assert!(post("/keys/remove", &[("read", "agent")]).0 < 400);
         assert!(!read("_AGENT"));
+        let (status, _, said) = post("/keys/remove", &[("read", "agent")]);
+        assert!(status >= 400 && common::words(&said).contains("There is no key named agent."), "{status} {}", common::words(&said));
         // A repository's cache entries taken out (from the control plane's own store).
         let (status, to, _) = post("/caches/delete", &[("repo", "acme/app")]);
         assert!(status == 303 && to.contains("p=settings"), "{status} {to}");
@@ -20131,7 +20146,7 @@ fn each_commands_arguments_and_refusals_are_taken_or_said_and_the_dashboard_show
         assert!((0..=3).contains(&code) && !said.contains("panicked"), "{args:?}: {code} {said}");
     }
     // Each resource's help.
-    for topic in ["dashboard", "login", "logout", "status", "jobs", "runs", "planes", "runners", "labels", "name", "machine", "limits", "public_repos", "connections", "deliveries", "projects", "accounts", "usage", "artifacts", "caches", "secrets", "keys", "images", "workspaces", "leave"] {
+    for topic in ["dashboard", "server", "login", "logout", "status", "jobs", "runs", "planes", "runners", "labels", "name", "machine", "limits", "public_repos", "connections", "deliveries", "projects", "accounts", "usage", "artifacts", "caches", "secrets", "keys", "images", "workspaces", "leave"] {
         let (code, said) = cli(&["help", topic]);
         assert!(code == 0 && said.contains("superci"), "{topic}: {code} {said}");
     }
@@ -21671,9 +21686,11 @@ fn a_pasted_workflow_is_checked_in_the_browser() {
             assert_eq!(b.eval("window.superciDesign(document.body)"), serde_json::json!([]), "{look} {w}px");
         }
     }
-    b.eval("document.querySelector('main a[href=\"/?p=workflows&check=1&edit=1\"]').click()");
-    b.wait("document.querySelector('textarea[name=yaml]')");
-    assert_eq!(b.eval("document.querySelector('textarea[name=yaml]').value"), serde_json::json!(file));
+    // (Its page keeps its address: opened again it says the same.)
+    assert_eq!(b.eval("new URLSearchParams(location.search).get('check')"), serde_json::json!("1"));
+    b.eval("document.querySelector('main form[data-part] button').click()");
+    b.wait("document.querySelector('.wf-paste textarea[name=yaml]')");
+    assert_eq!(b.eval("document.querySelector('.wf-paste textarea[name=yaml]').value"), serde_json::json!(file));
     let _ = child.kill();
 }
 
@@ -21769,6 +21786,8 @@ fn the_new_reads_say_what_they_cannot_answer_and_an_older_control_plane_hides_no
     assert!(status == 200 && its.contains(r#"class="t-"#), "{status} {its}");
     // A pasted file past the most: refused, and the box holds nothing kept.
     let (status, _, said) = common::post(&link, "/workflows/check", &[("yaml", &"x".repeat(100_001))]);
+    assert!(status == 413 && common::words(&said).contains("at most 100,000 characters"), "{status}");
+    let (status, _, said) = common::post(&link, "/workflows/check?fragment=1", &[("yaml", &"x".repeat(100_001))]);
     assert!(status == 413 && common::words(&said).contains("at most 100,000 characters"), "{status}");
     // Past what the dashboard takes at all: refused whole, said so.
     let (status, _, said) = common::post(&link, "/workflows/check", &[("yaml", &"x".repeat(2_200_000))]);

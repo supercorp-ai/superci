@@ -530,16 +530,38 @@ fn a_secrets_value_that_cannot_be_read_is_said() {
     child.stdin.take().unwrap().write_all(&[0xff, 0xfe, 0x00, 0x80]).unwrap();
     let o = child.wait_with_output().unwrap();
     assert!(!o.status.success() && !String::from_utf8_lossy(&o.stderr).trim().is_empty(), "{o:?}");
-    // At a terminal, ended (Ctrl-D) before anything was typed. (`script` gives the command a terminal of its own.)
-    let line = format!("{} secrets create TYPED", env!("CARGO_BIN_EXE_superci"));
-    let args: Vec<&str> = if cfg!(target_os = "macos") { vec!["-q", "/dev/null", "sh", "-c", &line] } else { vec!["-qec", &line, "/dev/null"] };
-    let mut typed = Command::new("script").args(&args).env("SUPERCI_HOME", &home).env("SUPERCI_STAND_IN", &served.aws.url).env_remove("SUPERCI_PLANE").env_remove("SUPERCI_KEY")
-        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    typed.stdin.as_mut().unwrap().write_all(&[4]).unwrap();
-    let out = typed.wait_with_output().unwrap();
-    let said = String::from_utf8_lossy(&out.stdout);
+    // At a terminal (`script` gives the command one of its own): typed once it is asked for.
+    let typed = |name: &str, keys: &[u8]| {
+        let line = format!("echo \" $(tty) \"; {} secrets create {name}", env!("CARGO_BIN_EXE_superci"));
+        let args: Vec<&str> = if cfg!(target_os = "macos") { vec!["-q", "/dev/null", "sh", "-c", &line] } else { vec!["-qec", &line, "/dev/null"] };
+        let mut child = Command::new("script").args(&args).env("SUPERCI_HOME", &home).env("SUPERCI_STAND_IN", &served.aws.url).env_remove("SUPERCI_PLANE").env_remove("SUPERCI_KEY")
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let (mut out, mut said, mut piece) = (child.stdout.take().unwrap(), Vec::new(), [0; 512]);
+        while !String::from_utf8_lossy(&said).contains("when done): ") {
+            let n = std::io::Read::read(&mut out, &mut piece).unwrap();
+            assert!(n > 0, "never asked: {}", String::from_utf8_lossy(&said));
+            said.extend_from_slice(&piece[..n]);
+        }
+        // (It asks a moment before the terminal stops showing and keeping what is typed: a key pressed in between is lost.)
+        let text = String::from_utf8_lossy(&said).to_string();
+        let at = text.split_whitespace().find(|w| w.starts_with("/dev/")).expect("which terminal it has");
+        let hidden = || String::from_utf8_lossy(&Command::new("stty").args([if cfg!(target_os = "macos") { "-f" } else { "-F" }, at, "-a"]).output().unwrap().stdout).contains("-icanon");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !hidden() { assert!(std::time::Instant::now() < until, "typed at {at}, it would be shown"); std::thread::sleep(std::time::Duration::from_millis(5)) }
+        child.stdin.as_mut().unwrap().write_all(keys).unwrap();
+        // (Read to its end, an ended terminal's error included.)
+        while let Ok(n @ 1..) = std::io::Read::read(&mut out, &mut piece) { said.extend_from_slice(&piece[..n]) }
+        child.wait().unwrap();
+        String::from_utf8_lossy(&said).to_string()
+    };
+    // Ended (Ctrl-D) before anything was typed.
+    let said = typed("TYPED", &[4]);
     assert!(said.contains("The value could not be read"), "{said}");
+    // Typed: kept, and never shown.
+    let said = typed("TYPED", b"a-typed-value\n");
+    assert!(!said.contains("The value could not be read") && !said.contains("a-typed-value"), "{said}");
+    let listed = String::from_utf8_lossy(&common::command(&home).args(["secrets", "list"]).output().unwrap().stdout).to_string();
+    assert!(listed.contains("TYPED"), "{said}\n{listed}");
 }
 
 #[test]

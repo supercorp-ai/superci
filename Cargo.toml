@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/providers", "crates/core", "crates/plane-cloudflare", "crates/plane-aws", "crates/plane-modal", "crates/runners-cloudflare", "crates/cli", "crates/host", "crates/app-model", "crates/net", "crates/vm-init", "crates/image-reader", "crates/cache", "crates/job", "crates/testkit", "crates/layers", "crates/programs-planes", "crates/programs-cache", "crates/programs-layers", "crates/compat"]
 
 [workspace.package]
-version = "0.30.0"
+version = "0.31.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/supercorp-ai/superci"
@@ -16,7 +16,8 @@ sha2 = "0.10"
 hmac = "0.12"
 rsa = { version = "0.9", features = ["sha2"] }
 p256 = { version = "0.13", features = ["ecdsa", "jwk"] }
-getrandom = { version = "0.2", features = ["js"] }
+# (Built for WebAssembly it needs to be told where random bytes come from: the crates that are Workers say `js`.)
+getrandom = "0.2"
 async-trait = "0.1"
 url = "2"
 yaml-rust2 = { version = "0.10", default-features = false }
