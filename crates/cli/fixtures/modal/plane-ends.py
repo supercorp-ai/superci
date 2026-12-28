@@ -124,4 +124,18 @@ assert "job:7" not in every() and "job:8" not in every() and every()["job:6"] ==
 assert not any(k.startswith("~x:0000000008000") for k in every()), every()
 # Found again, by one that had looked before they went: nothing more to take out.
 assert asked({"op": "expire", "now_ms": 8002})[0] == {"gone": 0} and every()["job:6"] == "again"
+# Modal cuts the listing off midway: what it gave until then is taken out, and the rest the next time.
+for i in (20, 21):
+    asked({"op": "put", "key": f"job:{i}", "value": "x", "until": 9500})
+async def cut():
+    yield "~x:0000000009500:job:20"
+    raise RuntimeError("Cancelling all calls")
+whole, marks.keys = marks.keys, mock.MagicMock()
+marks.keys.aio = cut
+asyncio.run(ns["ended"](9500))
+assert asked({"op": "expire", "now_ms": 9500})[0] == {"gone": 1} and "job:20" not in every() and "job:21" in every(), every()
+marks.keys = whole
+asyncio.run(ns["ended"](9501))
+asked({"op": "expire", "now_ms": 9501})
+assert "job:21" not in every() and every()["job:9"] == "x", every()
 print("ok plane ends")

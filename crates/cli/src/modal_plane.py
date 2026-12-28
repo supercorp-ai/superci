@@ -896,8 +896,14 @@ async def keep():
 
 @app.function(image=image, timeout=3600, scaledown_window=2)
 async def ended(now_ms):
-    """Finds the marks that are due where there are many, for the sweep's next `expire` to take their records out."""
-    marks = [k async for k in kind_of("~x:").keys.aio()]
+    """Finds the marks that are due where there are many, for the sweep's next `expire` to take their records out. (Modal
+    cuts a listing of minutes off now and then: what it gave until then is taken out all the same, and the next is shorter.)"""
+    marks = []
+    try:
+        async for k in kind_of("~x:").keys.aio():
+            marks.append(k)
+    except Exception as e:
+        print(f"superci: its ends were looked through as far as {len(marks)} ({e}): the rest the next time")
     await state.put.aio("__ended", [mark for mark, _, _ in due_marks(marks, now_ms)])
 
 
