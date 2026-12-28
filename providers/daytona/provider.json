@@ -6,14 +6,29 @@
   "website": "https://www.daytona.io",
   "sources": {
     "pricing": {
-      "url": "https://www.daytona.io/pricing",
-      "read_on": "2026-12-22",
-      "quote": "vCPU $0.0504/h Memory GiB $0.0162/h Storage GiB $0.000108/h … $200 in free compute included. … All billing is calculated per second. … Sign up for a free trial - no credit card required"
+      "url": "https://www.daytona.com/pricing.md",
+      "read_on": "2026-12-29",
+      "quote": "| AMD Zen 3 · Intel Ice Lake · AWS Graviton 4 · Arm Cortex · Apple M4 | $0.0706 | $0.101 | … | AMD Zen 4 · Intel Rapids · AWS Graviton 5 · Apple M4 Pro | $0.118 | $0.168 | … | AMD Zen 5 · Apple M5 Pro | $0.164 | $0.235 | … | RAM | $0.0113 | $0.0162 | … One core is equivalent to 2 vCPUs where SMT is available and enabled."
     },
     "limits": {
       "url": "https://www.daytona.io/docs/en/limits",
-      "read_on": "2026-12-22",
+      "read_on": "2026-12-29",
       "quote": "Tier 1 10 / 10GiB / 30GiB Email verified"
+    },
+    "plans": {
+      "url": "https://www.daytona.com/pricing",
+      "read_on": "2026-12-29",
+      "quote": "$200 credit volume discounts billed per second Personal organizations get $100 in free compute for adding a card and $100 for verifying email"
+    },
+    "v2-limits": {
+      "url": "https://www.daytona.com/docs/limits",
+      "read_on": "2026-12-29",
+      "quote": "Concurrent sandboxes 100 5,000 Custom … Session length 24 hours 48 hours Custom"
+    },
+    "v0-limits": {
+      "url": "https://www.daytona.com/docs/v0/limits.md",
+      "read_on": "2026-12-29",
+      "quote": "New accounts have no CPU quota on Daytona v0. … Existing accounts keep their quotas."
     }
   },
   "prices": [
@@ -22,13 +37,113 @@
       "per": "hour",
       "amount": "0.0504",
       "from": "2026-12-22",
-      "source": "pricing"
+      "source": "pricing",
+      "notes": "v0's, as its page said on 2026-12-22. That page has v2's prices alone since, and v0's are said nowhere; v2's on demand come to the same (a core, 2 vCPUs, is $0.101)."
     },
     {
       "meter": "memory_gib",
       "per": "hour",
       "amount": "0.0162",
       "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "v0's, as its page said on 2026-12-22. That page has v2's prices alone since, and v0's are said nowhere; v2's on demand come to the same (a core, 2 vCPUs, is $0.101)."
+    },
+    {
+      "where": {
+        "product": "v2",
+        "capacity": "on-demand"
+      },
+      "meter": "core",
+      "per": "hour",
+      "amount": "0.101",
+      "from": "2026-12-29",
+      "source": "pricing",
+      "notes": "AMD Zen 3, Intel Ice Lake: what a machine gets with no CPU type asked for."
+    },
+    {
+      "where": {
+        "product": "v2",
+        "capacity": "spot"
+      },
+      "meter": "core",
+      "per": "hour",
+      "amount": "0.0706",
+      "from": "2026-12-29",
+      "source": "pricing",
+      "notes": "AMD Zen 3, Intel Ice Lake: what a machine gets with no CPU type asked for. Preemptible: may be reclaimed."
+    },
+    {
+      "where": {
+        "product": "v2",
+        "capacity": "on-demand",
+        "class": "zen4"
+      },
+      "meter": "core",
+      "per": "hour",
+      "amount": "0.168",
+      "from": "2026-12-29",
+      "source": "pricing",
+      "notes": "AMD Zen 4, Intel Rapids."
+    },
+    {
+      "where": {
+        "product": "v2",
+        "capacity": "spot",
+        "class": "zen4"
+      },
+      "meter": "core",
+      "per": "hour",
+      "amount": "0.118",
+      "from": "2026-12-29",
+      "source": "pricing",
+      "notes": "AMD Zen 4, Intel Rapids. Preemptible: may be reclaimed."
+    },
+    {
+      "where": {
+        "product": "v2",
+        "capacity": "on-demand",
+        "class": "zen5"
+      },
+      "meter": "core",
+      "per": "hour",
+      "amount": "0.235",
+      "from": "2026-12-29",
+      "source": "pricing",
+      "notes": "AMD Zen 5."
+    },
+    {
+      "where": {
+        "product": "v2",
+        "capacity": "spot",
+        "class": "zen5"
+      },
+      "meter": "core",
+      "per": "hour",
+      "amount": "0.164",
+      "from": "2026-12-29",
+      "source": "pricing",
+      "notes": "AMD Zen 5. Preemptible: may be reclaimed."
+    },
+    {
+      "where": {
+        "product": "v2",
+        "capacity": "on-demand"
+      },
+      "meter": "memory_gib",
+      "per": "hour",
+      "amount": "0.0162",
+      "from": "2026-12-29",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "product": "v2",
+        "capacity": "spot"
+      },
+      "meter": "memory_gib",
+      "per": "hour",
+      "amount": "0.0113",
+      "from": "2026-12-29",
       "source": "pricing"
     }
   ],
@@ -37,7 +152,7 @@
       "increment_seconds": 1.0,
       "basis": "stated",
       "from": "2026-12-22",
-      "source": "pricing",
+      "source": "plans",
       "notes": "All billing is calculated per second."
     }
   ],
@@ -49,7 +164,22 @@
       "per": "account",
       "from": "2026-12-22",
       "source": "pricing",
-      "notes": "No card. Whether it expires is not said."
+      "notes": "No card, as its page said on 2026-12-22. Whether it expires is not said."
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "200",
+      "resets": "never",
+      "per": "account",
+      "requires": [
+        "card"
+      ],
+      "where": {
+        "product": "v2"
+      },
+      "from": "2026-12-29",
+      "source": "plans",
+      "notes": "$100 for verifying the email and $100 for adding a card; personal organizations. Not for GPUs."
     }
   ],
   "limits": [
@@ -58,7 +188,19 @@
       "concurrent_memory_gib": 10,
       "from": "2026-12-22",
       "source": "limits",
-      "notes": "Tier 1, the first tier: the whole organization's sandboxes together; its limits page also says 20 GiB. A new account has its containers alone, no Linux VMs (2026-12-23): SuperCI asks for a VM and takes the container of the same size and price."
+      "notes": "Tier 1, the first tier: the whole organization's sandboxes together; its limits page also says 20 GiB. A new account has its containers alone, no Linux VMs (2026-12-23): SuperCI asks for a VM and takes the container of the same size and price. An account new to Daytona has no CPUs on v0 at all (v0-limits, read 2026-12-29)."
+    },
+    {
+      "where": {
+        "product": "v2"
+      },
+      "longest_job_minutes": 1440,
+      "concurrent_jobs": 100,
+      "largest_memory_gib": 128,
+      "from": "2026-12-29",
+      "source": "v2-limits",
+      "notes": "Starter, the free plan: 100 sandboxes at once, each up to 64 cores, 24 hours. Team ($250 a month, with $100 of credit): 5,000, 48 hours."
     }
-  ]
+  ],
+  "notes": "SuperCI uses Daytona v0 (app.daytona.io), whose rows name no product; v2 (api.daytona.com, since 2026-11-01) is another API, and its rows name it. Accounts new to Daytona have no CPUs on v0 (read 2026-12-29), so they cannot run SuperCI's machines there; those that had them keep them."
 }

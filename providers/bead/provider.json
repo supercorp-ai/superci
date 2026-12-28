@@ -15,13 +15,18 @@
     },
     "llms": {
       "url": "https://bead.run/llms.txt",
-      "read_on": "2026-12-23",
-      "quote": "$100 of credit for 30 days on `xs` and `small` machines, up to 2 running at once"
+      "read_on": "2026-12-29",
+      "quote": "$20 of credit for 30 days on `xs` and `small` machines, up to 2 running at once"
     },
     "pricing": {
       "url": "https://bead.run/pricing.json",
       "read_on": "2026-12-23",
       "quote": "\"label\":\"bead-small\",\"size\":\"small\",\"vcpus\":2,\"memory_mib\":4096,\"usd_per_minute\":\"0.001\""
+    },
+    "onboarding": {
+      "url": "https://bead.run/references/onboarding.md",
+      "read_on": "2026-12-29",
+      "quote": "Until unlocked, larger sizes, snapshots and CI runners need paid credit."
     }
   },
   "offerings": [
@@ -138,6 +143,19 @@
       "from": "2026-12-23",
       "source": "llms",
       "notes": "Asked for once, with no card, from a GitHub account at least 30 days old; on bead-small alone among the runners, 2 at once."
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "20",
+      "resets": "never",
+      "per": "organization",
+      "valid_days": 30,
+      "requires": [
+        "credit-balance"
+      ],
+      "from": "2026-12-29",
+      "source": "onboarding",
+      "notes": "Claimed once, by organizations found eligible at signup. Runners need paid credit until $20 is topped up; before that it pays only for xs and small sandboxes, 2 at once. $100 until some day after 2026-12-23."
     }
   ],
   "limits": [

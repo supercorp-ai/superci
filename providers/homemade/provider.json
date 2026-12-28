@@ -10,18 +10,13 @@
   "sources": {
     "pricing": {
       "url": "https://homemade.dev/pricing",
-      "read_on": "2026-12-18",
-      "quote": "Pro is $20 a month with $20 of running time included, then you pay per second for what runs. … $0 a month … 25 computer-hours a month … $20 a month for each member after you … Prices in US dollars, before VAT."
-    },
-    "github-actions": {
-      "url": "https://www.homemade.dev/integrations/github-actions.md",
-      "read_on": "2026-12-18",
-      "quote": "change runs-on to a Homemade label such as homemade-tiny … Ubuntu 24.04, the same release as GitHub's ubuntu-24.04 runners … 6 hours, the same as GitHub-hosted runners."
+      "read_on": "2026-12-29",
+      "quote": "20 vCPU-hours a month: 10 hours on tiny or 40 on nano. One computer at a time. … $20 a month $20 of usage included. … $20 per extra person … Unlimited sleep $6 a month … New starts 3 a minute, 20 an hour, 60 a day 20 a minute, 200 an hour, 1,000 a day"
     },
     "ci-runners": {
       "url": "https://docs.homemade.dev/ci-runners",
-      "read_on": "2026-12-22",
-      "quote": "homemade-nano 0.5 vCPU, shared 1 GB 10 GB $0.012 homemade-tiny 2 vCPU 4 GB 20 GB $0.0162 homemade-small 4 vCPU 8 GB 30 GB $0.0324 homemade-medium 8 vCPU 16 GB 60 GB $0.0648 homemade-large 16 vCPU 32 GB 100 GB $0.18 … by the second, including startup."
+      "read_on": "2026-12-29",
+      "quote": "homemade-nano 0.5 vCPU, shared 1 GB 10 GB $0.012 homemade-tiny 2 vCPU 4 GB 20 GB $0.0162 homemade-small 4 vCPU 8 GB 30 GB $0.0324 homemade-medium 8 vCPU 16 GB 60 GB $0.0648 homemade-large 16 vCPU 32 GB 100 GB $0.18 … Ubuntu 24.04, the same release as GitHub’s ubuntu-24.04 runners … a runner lives at most 6 hours from when its machine is created … by the second, including startup."
     }
   },
   "offerings": [
@@ -36,7 +31,8 @@
       "disk_gb": 10,
       "from": "2026-12-22",
       "source": "ci-runners",
-      "notes": "0.5 vCPU, shared (one CPU seen by the job)."
+      "notes": "0.5 vCPU, shared (one CPU seen by the job). Hobby's free use is counted in vCPU-hours since 2026-12-29: a quarter of homemade-tiny's.",
+      "units_per_minute": 0.25
     },
     {
       "id": "homemade-tiny",
@@ -294,6 +290,17 @@
       "notes": "25 computer-hours a calendar month, nano or tiny; a warning at 20 hours; then running computers sleep and new ones wait."
     },
     {
+      "kind": "plan_minutes",
+      "minutes_by_plan": {
+        "hobby": 600
+      },
+      "resets": "month",
+      "on_exceed": "pause",
+      "from": "2026-12-29",
+      "source": "pricing",
+      "notes": "20 vCPU-hours a calendar month, in minutes of homemade-tiny: 10 hours on it or 40 on nano; a warning at 16; then running computers sleep and new ones wait."
+    },
+    {
       "kind": "plan_credit",
       "credit_usd_by_plan": {
         "pro": "20"
@@ -357,7 +364,8 @@
     {
       "longest_job_minutes": 360,
       "from": "2026-12-18",
-      "source": "github-actions"
+      "source": "ci-runners",
+      "notes": "From when its machine is created; a wait for free capacity counts."
     },
     {
       "concurrent_jobs": 1,
@@ -379,6 +387,35 @@
       "from": "2026-12-18",
       "source": "pricing",
       "notes": "No cap on hours or computers at once; up to 100 GB disk."
+    },
+    {
+      "concurrent_jobs": 1,
+      "largest_cpus": 2,
+      "largest_memory_gb": 4,
+      "where": {
+        "plan": "hobby"
+      },
+      "starts_per_minute": 3,
+      "starts_per_hour": 20,
+      "starts_per_day": 60,
+      "from": "2026-12-29",
+      "source": "pricing",
+      "on_exceed": "queue",
+      "notes": "One computer at a time, nano or tiny, up to 10 GB disk; CI runners count toward it."
+    },
+    {
+      "largest_cpus": 16,
+      "largest_memory_gb": 32,
+      "where": {
+        "plan": "pro"
+      },
+      "starts_per_minute": 20,
+      "starts_per_hour": 200,
+      "starts_per_day": 1000,
+      "from": "2026-12-29",
+      "source": "pricing",
+      "on_exceed": "queue",
+      "notes": "No cap on vCPU-hours or computers at once; up to 100 GB disk."
     }
   ]
 }

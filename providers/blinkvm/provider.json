@@ -11,8 +11,8 @@
   "sources": {
     "labels": {
       "url": "https://blinkvm.dev/docs/runners/labels.md",
-      "read_on": "2026-12-23",
-      "quote": "Jobs are billed per second at the per-minute rate below, with a 60-second minimum per job and no charge for boot or teardown. … Linux x64 runners run Ubuntu 26.04. … `blink`, `blink-8vcpu` and `blink-16vcpu` on m8a or m7a, `blink-4vcpu` on r8a first … Jobs run up to 6 hours (360 minutes) on paid plans and 60 minutes on the free plan. … Pay-as-you-go unlocks 8 and 16 vCPU with a $10 minimum top-up."
+      "read_on": "2026-12-29",
+      "quote": "Jobs are billed per second at the per-minute rate below, with a 60-second minimum per job and no charge for boot or teardown. … Linux x64 runners run Ubuntu 26.04. … `blink`, `blink-8vcpu` and `blink-16vcpu` on m8a or m7a, `blink-4vcpu` on r8a, then r8i … | `blink-4vcpu` | at least 32 GiB | at least 16 GiB | at least 16 GiB | … Jobs run up to 6 hours (360 minutes) on paid plans and 60 minutes on the free plan. … Pay-as-you-go unlocks 8 and 16 vCPU with a $10 minimum top-up."
     },
     "pricing": {
       "url": "https://blinkvm.dev/pricing.md",
@@ -29,7 +29,7 @@
       "image": "ubuntu26",
       "cpu": 2,
       "ram_gb": 8,
-      "notes": "Its pages give no memory: that of the AWS machines they name, here and below. Its arm64 labels name none, so they are left out.",
+      "notes": "At least, as its page says since 2026-12-29, here and below. Its arm64 labels' memory is not said, so they are left out.",
       "from": "2026-12-23",
       "source": "labels"
     },
@@ -40,8 +40,8 @@
       "arch": "x64",
       "image": "ubuntu26",
       "cpu": 4,
-      "ram_gb": 16,
-      "notes": "At least: r8a, its first choice, has 32 GB.",
+      "ram_gb": 32,
+      "notes": "At least; the work folder and Docker's data are on a RAM disk, part of it (blink-8vcpu's too). Listed with 16 until 2026-12-29, when its page gave no memory.",
       "from": "2026-12-23",
       "source": "labels"
     },
