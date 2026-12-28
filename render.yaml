@@ -1,0 +1,14 @@
+# A team's dashboard on Render (https://superci.dev/docs/team): the image each release publishes, and a disk for what it
+# keeps. Its address is the one Render gives it; for one of your own, set SUPERCI_URL to it.
+services:
+  - type: web
+    name: superci
+    runtime: image
+    image:
+      url: ghcr.io/supercorp-ai/superci:latest
+    plan: 0.5c-512mb
+    healthCheckPath: /health
+    disk:
+      name: superci
+      mountPath: /data
+      sizeGB: 1

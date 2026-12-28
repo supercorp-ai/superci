@@ -1,0 +1,5 @@
+#!/bin/sh
+# superci in the container (`docker exec NAME superci people list`), as the user its server runs as: what it writes, the
+# server can read.
+[ "$(id -u)" != 0 ] || exec as-its-user /usr/local/bin/superci "$@"
+exec /usr/local/lib/superci/superci "$@"
