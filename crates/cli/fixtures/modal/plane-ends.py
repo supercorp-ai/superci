@@ -21,6 +21,8 @@ class Dict:
         self.d = {}
         self.get, self.put, self.pop = mock.MagicMock(), mock.MagicMock(), mock.MagicMock()
         self.get.aio, self.put.aio, self.pop.aio, self.items.aio = self._get, self._put, self._pop, self._items
+        self.len, self.keys, self.listed = mock.MagicMock(), mock.MagicMock(), 0
+        self.len.aio, self.keys.aio = self._len, self._keys
 
     async def _get(self, k):
         await asyncio.sleep(0.05)
@@ -37,7 +39,15 @@ class Dict:
         await asyncio.sleep(0.05)
         return self.d.pop(k)
 
+    async def _len(self):
+        return len(self.d)
+
+    async def _keys(self):
+        for k in list(self.d):
+            yield k
+
     async def _items(self):
+        self.listed += 1
         for kv in list(self.d.items()):
             yield kv
 
@@ -92,4 +102,40 @@ said, took = asked({"op": "expire", "now_ms": 7000})
 assert said == {"gone": 1}, said
 assert "job:1" not in every() and "~e:job:1" not in every() and every()["job:2"] == "new" and every()["job:5"] == "five", every()
 assert not any(k.startswith("~x:0000000005000") or k.startswith("~x:0000000007000") for k in every()) and "~x:0000000009000:job:5" in every() and "~x:soon:job:2" in every(), every()
+
+# Where there are many ends, listing them takes minutes (Modal gives some 120 a second), and jobs wait for the sweep: the
+# sweep has them looked through beside it, and takes out what was found the next time. One written again meanwhile stays.
+spawned = []
+async def spawn(now_ms):
+    spawned.append(now_ms)
+ns["ended"].spawn = mock.MagicMock()
+ns["ended"].spawn.aio = spawn
+ns["ENDS_LISTED"] = 3
+for i in range(6, 12):
+    asked({"op": "put", "key": f"job:{i}", "value": "x", "until": 8000 if i < 9 else 20000})
+marks = ns["kind_of"]("~x:")
+ns["state"] = Dict()
+marks.listed = 0
+assert asked({"op": "expire", "now_ms": 8000})[0] == {"gone": 0} and spawned == [8000] and marks.listed == 0
+asyncio.run(ns["ended"](8000))
+asked({"op": "put", "key": "job:6", "value": "again", "until": 30000})
+assert asked({"op": "expire", "now_ms": 8001})[0] == {"gone": 2} and spawned == [8000, 8001] and marks.listed == 0
+assert "job:7" not in every() and "job:8" not in every() and every()["job:6"] == "again" and every()["job:9"] == "x", every()
+assert not any(k.startswith("~x:0000000008000") for k in every()), every()
+# Found again, by one that had looked before they went: nothing more to take out.
+assert asked({"op": "expire", "now_ms": 8002})[0] == {"gone": 0} and every()["job:6"] == "again"
+# Modal cuts the listing off midway: what it gave until then is taken out, and the rest the next time.
+for i in (20, 21):
+    asked({"op": "put", "key": f"job:{i}", "value": "x", "until": 9500})
+async def cut():
+    yield "~x:0000000009500:job:20"
+    raise RuntimeError("Cancelling all calls")
+whole, marks.keys = marks.keys, mock.MagicMock()
+marks.keys.aio = cut
+asyncio.run(ns["ended"](9500))
+assert asked({"op": "expire", "now_ms": 9500})[0] == {"gone": 1} and "job:20" not in every() and "job:21" in every(), every()
+marks.keys = whole
+asyncio.run(ns["ended"](9501))
+asked({"op": "expire", "now_ms": 9501})
+assert "job:21" not in every() and every()["job:9"] == "x", every()
 print("ok plane ends")

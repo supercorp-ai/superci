@@ -15,6 +15,9 @@ final class LifecycleTests: XCTestCase {
         XCTAssertEqual(Lifecycle.launch(joined: true, service: cli, adopted: true), .nothing)
         XCTAssertEqual(Lifecycle.launch(joined: true, service: app, adopted: true), .nothing)
         XCTAssertEqual(Lifecycle.launch(joined: true, service: app, adopted: false), .nothing)
+        // (Its own, started when one macOS job ran at once: again, with as many as fit. The command line's stays as it is.)
+        XCTAssertEqual(Lifecycle.launch(joined: true, service: app, adopted: true, oneMacosJob: true), .start)
+        XCTAssertEqual(Lifecycle.launch(joined: true, service: cli, adopted: true, oneMacosJob: true), .nothing)
         // (Not joined, or the host not answering: nothing to start.)
         XCTAssertEqual(Lifecycle.launch(joined: false, service: none, adopted: false), .nothing)
         XCTAssertEqual(Lifecycle.launch(joined: true, service: nil, adopted: false), .nothing)
@@ -28,6 +31,9 @@ final class LifecycleTests: XCTestCase {
         XCTAssertEqual(Lifecycle.quit(service: none, running: 0), .now(stop: false))
         XCTAssertEqual(Lifecycle.quit(service: HostService(service: false, byApp: true), running: 1), .now(stop: false))
         XCTAssertEqual(Lifecycle.quit(service: nil, running: 1), .now(stop: false))
+        // (Started again, for a version just installed: it serves on, and its jobs with it.)
+        XCTAssertEqual(Lifecycle.quit(service: app, running: 0, restarting: true), .now(stop: false))
+        XCTAssertEqual(Lifecycle.quit(service: app, running: 1, restarting: true), .now(stop: false))
     }
 
     func testTheQuestionAndTheWaitSayHowManyJobs() {

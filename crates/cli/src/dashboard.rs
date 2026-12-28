@@ -109,6 +109,8 @@ pub struct Dashboard {
     /// Said once at the top of the next page (signed out).
     notice: Option<String>,
     cf_pending: Option<cloudflare::Pending>,
+    /// The sign-in that came back last and is done, by its state, and with whom: a browser may bring it twice.
+    came_back: Option<(String, &'static str)>,
     cf_accounts: Vec<(String, String)>,
     aws: Option<aws::Session>,
     /// Which GitLab connection the GitLab page shows (its name; nothing: the first).
@@ -1282,7 +1284,7 @@ impl Dashboard {
         let cf = std::env::var("SUPERCI_CLOUDFLARE_TOKEN").ok().filter(|t| !t.trim().is_empty()).map(|t| cloudflare::Session::from_token(&t));
         let modal = modal::Session::from_env();
         Dashboard { key: random_token(24), base: format!("http://localhost:{}", oauth_port()), planes: vec![], selected: 0, looked_cf: false, looked_aws: false, looked_modal: false,
-            status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), deleted: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), queue_shown: String::new(), provider_shown: String::new(), run_shown: Default::default(), list_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
+            status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), deleted: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, came_back: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), queue_shown: String::new(), provider_shown: String::new(), run_shown: Default::default(), list_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
             manifest_state: None, github_for: None, github_expected: None, deploying: Arc::new(Mutex::new(None)), deployed: Arc::new(Mutex::new(false)), deployed_to: Arc::new(Mutex::new(None)), moving: Arc::new(Mutex::new(None)), updating: Arc::new(Mutex::new(None)), quotas: HashMap::new(), quotas_for: None, aws_looks: HashMap::new(), aws_look_begun: HashMap::new(), aws_copying: HashMap::new(), aws_looking: Default::default(), aws_behind: HashMap::new(), budget_lifted: HashMap::new(), seen: HashMap::new(), flash: None, views: None, refreshing: false, measured_at: 0, measuring: false, cf_month: None, modal_months: HashMap::new(), aws_missing: Arc::new(Mutex::new(HashMap::new())), answered: HashSet::new(), first_asked: HashMap::new(), last_good: HashMap::new() }
     }
 
@@ -2041,7 +2043,7 @@ impl Dashboard {
         let state = req.query.iter().find(|(k, _)| k == "state").map(|(_, v)| v.as_str()).unwrap_or("");
         let is = |s: &str| !state.is_empty() && safe_eq(state.as_bytes(), s.as_bytes());
         match req.path.as_str() {
-            "/oauth/callback" => self.aws_pending.as_ref().is_some_and(|p| is(&p.state)) || self.cf_pending.as_ref().is_some_and(|p| is(&p.state)),
+            "/oauth/callback" => self.aws_pending.as_ref().is_some_and(|p| is(&p.state)) || self.cf_pending.as_ref().is_some_and(|p| is(&p.state)) || self.came_back.as_ref().is_some_and(|(s, _)| is(s)),
             "/github/callback" => self.manifest_state.as_ref().is_some_and(|(s, ..)| is(s)),
             "/github/installed" => self.github_for.is_some() || self.github_expected.is_some(),
             "/oauth/modal" => self.modal_pending.is_some(),
@@ -3594,17 +3596,24 @@ impl Dashboard {
                 };
                 println!("Signed in to AWS account {}.", session.account_id);
                 self.add_account(session);
+                self.came_back = Some((q("state").to_string(), "AWS"));
                 Ok(back_to("Signed in with AWS", "Looking for SuperCI in your account…", &self.back_url(&self.return_to)))
+            }
+            // The same one again (a browser that asked twice, or its page loaded anew): it is done, and said so.
+            ("GET", "/oauth/callback") if self.came_back.as_ref().is_some_and(|(s, _)| safe_eq(q("state").as_bytes(), s.as_bytes())) => {
+                let with = self.came_back.as_ref().map(|(_, with)| *with).unwrap_or_default();
+                Ok(back_to(&format!("Signed in with {with}"), "Back to where you were…", &self.back_url(&self.return_to)))
             }
             ("GET", "/oauth/callback") => {
                 let fresh = self.cf_pending.as_ref().is_some_and(|p| safe_eq(q("state").as_bytes(), p.state.as_bytes()));
-                if !fresh { return Ok(message(400, "This Cloudflare sign-in has expired", "Start again from the dashboard.")) }
+                if !fresh { return Ok(message(400, "This sign-in has expired", "Another one was started after it, or it took too long. If you are not signed in, start again from the dashboard.")) }
                 let pending = self.cf_pending.take().unwrap();
                 if !q("error").is_empty() { return Ok(message(400, "Cloudflare sign-in was not completed", &esc(q("error")))) }
                 self.cf = Some(cloudflare::exchange(pending, q("code"))?);
                 println!("Signed in to Cloudflare.");
                 self.cf_accounts.clear();
                 self.looked_cf = false;
+                self.came_back = Some((q("state").to_string(), "Cloudflare"));
                 Ok(back_to("Signed in with Cloudflare", "Looking for SuperCI in your accounts…", &self.back_url(&self.return_to)))
             }
             // Signing in again after AWS refused a sign-in's last step (its page's button): as the dashboard's Sign in,
@@ -4965,6 +4974,7 @@ function superciSegs(was){was=was||[];document.querySelectorAll('.seg,.seg-links
 document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('.seg-links>a,.seg>a');if(!a||a.classList.contains('on')||e.metaKey||e.ctrlKey||e.shiftKey)return;var s=a.parentNode;s.querySelectorAll(':scope>a').forEach(function(x){x.classList.toggle('on',x===a);if(x===a)x.setAttribute('aria-current','true');else x.removeAttribute('aria-current')});segMove(s,a,true)},true);
 document.addEventListener('change',function(e){var i=e.target;if(!i||i.type!=='radio')return;var s=i.closest('.seg,.seg-any');if(s)segMove(s,segOn(s),true)});
 window.addEventListener('resize',function(){superciSegs()});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',function(){superciSegs()});
 function frag(){var q=location.search;return '/'+(q?q+'&fragment=1':'?fragment=1')+(nav?'&went=1':'')}
 function current(){var p=new URLSearchParams(location.search).get('p')||'overview';p=sections[p]||p;document.querySelectorAll('.side .nav a').forEach(function(a){a.setAttribute('aria-current',String(new URL(a.href).searchParams.get('p')===p))})}
 var shown='',nav=false;
@@ -5130,7 +5140,8 @@ mark();load()})();</script>"#;
         // not replace one read in the background meanwhile.
         if fresh { d.views = if complete { Some((views.clone(), now_ms())) } else { None } }
         Dashboard::measure(shared, &mut d);
-        d.check_permissions();
+        // (Asked while the page waits, so only where it is shown.)
+        if ["plane", "planes"].contains(&section_name(section)) { d.check_permissions() }
         // The page shows, and changes, the control plane in use.
         if let Some(i) = views.get(view::in_use(&views)).and_then(|v| d.planes.iter().position(|p| p.plane_id() == v.plane.plane_id())) { d.select(i) }
         if let Some((_, account)) = quota_creds { d.quotas = quotas; d.quotas_for = Some((account, now_ms())); }
@@ -5809,8 +5820,8 @@ impl Dashboard {
         let picks = connect.split_once(r#"<div class="picks page">"#).map(|(_, rest)| format!(r#"<div class="picks page">{rest}"#)).unwrap_or_default();
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
         let dialog = format!(r#"<dialog class="dlg" id="connect-provider" style="width:min(660px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a provider</strong><small>Each one starts a fresh runner for every job: in your own cloud account, or on a runner service's machines</small></span>{close}</div>{picks}</div></dialog>"#);
-        // (None connected yet: the page as it will be, empty, Connect provider its one step.)
-        if v.clouds().is_empty() {
+        // (None connected yet: the page as it will be, empty, Connect provider its one step. A runner service alone is one.)
+        if v.order().is_empty() {
             return format!(r#"<div class="bar"><h1 class="page-title">Providers</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">{}Connect provider</button></span></div><div class="cards"><section class="card">{}</section></div>{dialog}"#,
                 superci_core::icons::icon("Plugs", false), empty_state(&icon("runners"), "No providers yet", "Connect one: your own cloud account, or a runner service. Each starts a fresh runner for every job.", r#"<button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">Connect provider</button>"#))
         }
@@ -6422,7 +6433,7 @@ jobs:
                 Some(first) => (format!("In use: {}.", capitalized(&first)), r#"<button class="button secondary sm" disabled>Sign out</button>"#.to_string()),
                 None => ("Signed in on this computer. Signing out of it alone keeps the others; nothing in it is deleted.".to_string(), format!(r#"<form method="post" action="/signout"><input type="hidden" name="cloud" value="{cloud}"><input type="hidden" name="account" value="{}"><button class="button secondary sm">Sign out</button></form>"#, esc(&id))),
             };
-            rows.push(format!(r#"<div class="default-machine" data-sign-in="{cloud}">{}<span class="dm-main"><strong>{}</strong><small>{}</small></span>{button}</div>"#, crate::logos::logo(cloud, 36), esc(&which), esc(&said)));
+            rows.push(format!(r#"<div class="default-machine" data-sign-in="{cloud}">{}<span class="dm-main"><strong>{}</strong><small>{}</small></span>{button}</div>"#, crate::logos::logo(cloud, 36), esc(&which), change_html(&said)));
         }
         // With other workspaces beside it, this one can be forgotten here.
         if root.is_some_and(|r| crate::store::listed(&r, Some(&self.workspace())).len() > 1) {
@@ -8248,7 +8259,7 @@ pub fn no_image(name: &str) -> String { format!("There is no image {name} here (
 /// and any stored place the page did not show after them.
 fn order_as_shown(routing: &Routing, current: &str, records: &Records) -> Vec<Pool> {
     let mut order: Vec<Pool> = vec![];
-    for c in current.split(',').filter(|c| pool_name_ok(c, records)) { if !order.iter().any(|p| p.cloud == c) { order.push(routing.pool(c).cloned().unwrap_or(Pool { off: records.modal_function(c), ..Pool::of(c) })) } }
+    for c in current.split(',').filter(|c| pool_name_ok(c, records)) { if !order.iter().any(|p| p.cloud == c) { order.push(routing.pool(c).cloned().unwrap_or(Pool { off: records.modal_function(c) || routing.known.iter().any(|k| k == c), ..Pool::of(c) })) } }
     for p in &routing.order { if !order.iter().any(|o| o.cloud == p.cloud) { order.push(p.clone()) } }
     order
 }

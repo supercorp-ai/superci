@@ -65,7 +65,7 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         --image: the jobs' image: full (GitHub's tools, about 32 GB on a Mac), slim (fewer tools, about 3 GB) or
         an image's name. A repository's own Linux images are made on full alone.
         --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
-        --macos-jobs: on a Mac, macOS jobs at once (1; 0 for none; at most 2): their image is made first,
+        --macos-jobs: on a Mac, macOS jobs at once, as far as there is room (2, the most Apple allows; 0 for none): their image is made first,
         from Apple's (about 60 GB).
         --x64-jobs=true: on a Mac with Apple silicon, x64 Linux jobs too, run by Rosetta: the image's x64
         build is made into a disk of its own first (as big again as the image's).
@@ -438,11 +438,11 @@ const MACOS_AT_ONCE: u32 = 2;
 /// not run): Apple's download is all it does without one.
 fn own_vm(step: &str) -> bool { !step.is_empty() && !step.starts_with("Downloading ") }
 
-/// How many macOS jobs at once (`--macos-jobs`, 0 to 2: Apple's limit), on a Mac only: one unless said (none for a
-/// stand-in's). Any makes their image first.
+/// How many macOS jobs at once (`--macos-jobs`, 0 to 2: Apple's limit), on a Mac only: two unless said (none for a
+/// stand-in's), each started where there is room for it. Any makes their image first.
 fn macos_jobs(args: &Args) -> Result<u32> {
     match args.get("macos-jobs") {
-        None => Ok(u32::from(os() == "macos" && stand_in().is_none())),
+        None => Ok(if os() == "macos" && stand_in().is_none() { MACOS_AT_ONCE } else { 0 }),
         Some(_) if os() != "macos" => Err(Fail::Usage("--macos-jobs is for Macs.".into())),
         Some(v) => v.parse::<u32>().ok().filter(|n| *n <= MACOS_AT_ONCE).ok_or_else(|| Fail::Usage("--macos-jobs is 0, 1 or 2 (Apple's limit).".into())),
     }

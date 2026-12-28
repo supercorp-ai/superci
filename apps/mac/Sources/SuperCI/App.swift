@@ -157,8 +157,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         guard snap == nil else { return }
         if defaults.bool(forKey: "pausedToQuit") { HostProgram.paused = false; defaults.removeObject(forKey: "pausedToQuit") }
         let service = HostProgram.joined ? HostProgram.service() : nil
-        switch Lifecycle.launch(joined: HostProgram.joined, service: service, adopted: defaults.bool(forKey: "adopted")) {
-        case .start, .adopt: let (ok, said) = HostProgram.serve(Settings.saved); if !ok { alert("Not started", said) }
+        switch Lifecycle.launch(joined: HostProgram.joined, service: service, adopted: defaults.bool(forKey: "adopted"),
+                                oneMacosJob: Settings.keptOneMacosJob(defaults, joined: HostProgram.joined)) {
+        case .start, .adopt:
+            let settings = Settings.saved, (ok, said) = HostProgram.serve(settings)
+            if ok { settings.save() } else { alert("Not started", said) }
         case .nothing: break
         }
         defaults.set(true, forKey: "adopted")
@@ -170,7 +173,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if waitingToQuit { return .terminateNow }
         let running = model.fresh ? (model.status?.running ?? []).count : 0
-        switch Lifecycle.quit(service: HostProgram.joined ? HostProgram.service() : nil, running: running) {
+        switch Lifecycle.quit(service: HostProgram.joined && !AppVersion.restarting ? HostProgram.service() : nil, running: running, restarting: AppVersion.restarting) {
         case .now(let stop):
             if stop { HostProgram.stop() }
             return .terminateNow

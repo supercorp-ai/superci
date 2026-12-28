@@ -964,6 +964,11 @@ fn aws_sign_ins_to_more_accounts_are_kept_beside_each_other_taken_in_hand_by_nam
         let state = at.split("state=").nth(1).and_then(|r| r.split(['&', '"']).next()).expect("a state").to_string();
         let (status, _, done) = common::get(&link, &format!("/oauth/callback?code=a-code-from-aws&state={state}"));
         assert!(status < 400 && common::words(&done).contains("Signed in with AWS"), "{status} {}", common::words(&done));
+        // The browser brings the same one again: it is done, and AWS is not asked again. Another one is not known.
+        let (status, _, again) = common::get(&link, &format!("/oauth/callback?code=a-code-from-aws&state={state}"));
+        assert!(status < 400 && common::words(&again).contains("Signed in with AWS"), "{status} {}", common::words(&again));
+        let (status, _, not) = common::get(&link, "/oauth/callback?code=a-code-from-aws&state=another");
+        assert!(status == 400 && common::words(&not).contains("This sign-in has expired") && !common::words(&not).contains("Cloudflare"), "{status} {}", common::words(&not));
         drop(child);
         assert!(kept(&home)["aws"]["account_id"] == "111111111111" && ids(&kept(&home)["aws_more"]) == beside, "{before}: {}", kept(&home));
         if before == "111111111111" {
@@ -1096,6 +1101,9 @@ fn cloudflare_signed_in_again_after_its_sign_in_ended_is_taken_as_signed_in() {
         let state = to.split("state=").nth(1).and_then(|r| r.split('&').next()).expect("a state").to_string();
         let (status, _, done) = get(&format!("/oauth/callback?code=a-code-from-cloudflare&state={state}"));
         assert!(status < 400 && common::words(&done).contains("Signed in with Cloudflare"), "{status} {}", common::words(&done));
+        // (Brought again by the browser: done, and said so.)
+        let (status, _, again) = get(&format!("/oauth/callback?code=a-code-from-cloudflare&state={state}"));
+        assert!(status < 400 && common::words(&again).contains("Signed in with Cloudflare"), "{status} {}", common::words(&again));
     };
     let accounts_asked = || served.aws.asked.lock().unwrap().iter().filter(|a| a["url"].as_str().is_some_and(|u| u.ends_with("/client/v4/accounts?per_page=50"))).count();
     sign_in();
@@ -1950,9 +1958,13 @@ fn a_role_still_being_read_45_seconds_on_says_aws_did_not_answer_and_one_read_wi
     let served = serve(|_| {});
     let home = signed_in(&served);
     served.aws.fail("GetRolePolicy", 400, "<ErrorResponse xmlns=\"https://iam.amazonaws.com/doc/2010-05-08/\"><Error><Type>Sender</Type><Code>RequestExpired</Code><Message>Request has expired.</Message></Error><RequestId>00000000-0000-4000-8000-000000000001</RequestId></ErrorResponse>", Some(1));
+    let held = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let h = held.clone();
+    served.aws.during("GetRolePolicy", move || { let end = std::time::Instant::now() + std::time::Duration::from_secs(20); while h.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < end { std::thread::sleep(std::time::Duration::from_millis(20)) } });
     let (mut child, link) = dashboard(&home);
-    // (Once its read has begun: the first page may come before it.)
+    // (Held until a page said it is being read: read at once, it might be over before any page is looked at.)
     until("its role being read", || page_of(&link).contains("Checking its role"));
+    held.store(false, std::sync::atomic::Ordering::SeqCst);
     // (Never said, while it is read again or once it has been: AWS refuses one read alone.)
     for _ in 0..12 {
         let p = page_of(&link);
@@ -10233,9 +10245,10 @@ fn a_run_from_a_computers_job_still_waiting_when_its_runs_records_go_gets_no_mac
     served.later(5 * 3_600_000);
     served.upkeep();
     assert!(served.store.under(&format!("run:{run}")).is_empty() && served.store.under("rjob:").is_empty() && b()["state"] == "waiting", "{}", b());
-    // Room again: no machine for b.
+    // Room again: no machine for b, at its next try.
     served.machines_refuse(None);
     let machines = served.machines.0.lock().unwrap().len();
+    served.later(60_000);
     served.upkeep();
     assert!(b()["state"] == "failed" && b()["error"].as_str().unwrap_or_default().contains("kept a day") && served.machines.0.lock().unwrap().len() == machines, "{}", b());
 }
@@ -16979,6 +16992,50 @@ mod commands_dashboard_in_browser {
         super::seen_in_browser(&served);
     }
 
+    /// A place connected but in the order no more (its row gone from the settings, whoever wrote them) is shown as out,
+    /// and is put back alone. A runner service alone is a provider like any other: Providers lists it.
+    #[test]
+    fn a_connected_place_the_order_no_longer_has_is_shown_as_out_and_put_back() {
+        let served = serve(|c| {
+            c.containers = true;
+            c.launchers = vec![superci_core::plane::Launcher { cloud: "modal".into(), url: "https://modal.example".into() }];
+        });
+        let home = common::signed_in(&served);
+        let (code, _) = json(&home, &["runners", "order", "cloudflare", "modal"]);
+        assert_eq!(code, 0);
+        let order = || serde_json::from_str::<serde_json::Value>(&served.store.0.lock().unwrap()["settings"]).unwrap()["routing"]["order"].as_array().unwrap().iter()
+            .map(|p| format!("{}{}", p["cloud"].as_str().unwrap(), if p["off"] == true { " out" } else { "" })).collect::<Vec<_>>();
+        let orders = |clouds: &[&str]| {
+            let mut store = served.store.0.lock().unwrap();
+            let mut settings: serde_json::Value = serde_json::from_str(&store["settings"]).unwrap();
+            settings["routing"]["order"] = clouds.iter().map(|c| serde_json::json!({ "cloud": c })).collect();
+            settings["routing"]["known"] = serde_json::json!(["cloudflare", "modal", "blacksmith"]);
+            store.insert("settings".into(), settings.to_string());
+        };
+        orders(&["cloudflare"]);
+        let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+        let part = |path: &str| common::part(&link, path).1;
+        assert!(part("/?p=routing&fragment=1").contains(r#"value="put_back"><input type="hidden" name="cloud" value="modal""#), "{}", common::words(&part("/?p=routing&fragment=1")));
+        let (status, _, said) = common::post(&link, "/routing", &[("action", "put_back"), ("cloud", "modal"), ("current", "cloudflare,modal")]);
+        assert!(status < 400, "{}", common::words(&said));
+        assert_eq!(order(), ["cloudflare", "modal"]);
+        // With two out, the one alone.
+        orders(&["blacksmith"]);
+        let (status, _, said) = common::post(&link, "/routing", &[("action", "put_back"), ("cloud", "modal"), ("current", "blacksmith,modal,cloudflare")]);
+        assert!(status < 400, "{}", common::words(&said));
+        assert_eq!(order(), ["blacksmith", "modal", "cloudflare out"]);
+        // A runner service alone, no cloud connected.
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&home);
+        let served = serve(|c| c.routing.order = vec![superci_core::plane::Pool::of("blacksmith")]);
+        let home = common::signed_in(&served);
+        let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+        let page = common::words(&common::part(&link, "/?p=providers&fragment=1").1);
+        assert!(page.contains("Blacksmith") && !page.contains("No providers yet"), "{page}");
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn an_aws_accounts_look_is_said_by_the_cli_and_on_add_runners_as_aws_answered_each_kind_of_account() {
         // Each kind as a real account answered (`fixtures/aws/…/look.jsonl`): what the CLI says, and what Add runners shows.
@@ -19175,6 +19232,9 @@ fn a_modal_control_plane_is_deployed_given_sandboxes_and_deleted_from_the_dashbo
     kept["modal"] = serde_json::json!({ "token_id": "ak-modal-for-tests", "token_secret": "as-modal-for-tests", "workspace": "acmeorg" });
     std::fs::write(&file, kept.to_string()).unwrap();
     let step = |name: &str| served.aws.replaying(&std::fs::read_to_string(format!("{}/fixtures/modal/{name}.jsonl", env!("CARGO_MANIFEST_DIR"))).unwrap(), &[]);
+    // (What Modal lists in this recording is from before the deploy, so it is read with the first page: read after a
+    // deploy that is over in a moment, it would say of the new control plane that it is gone.)
+    step("02-deploy");
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_NEW_PLANE_ID", "mdplane00001"), ("SUPERCI_VIEWS_S", "0")]);
     b.goto(&link);
     let quiet = |b: &mut Browser| b.goto(&format!("{}/job/view?id=0", link.split("/?").next().unwrap()));
@@ -19190,8 +19250,8 @@ fn a_modal_control_plane_is_deployed_given_sandboxes_and_deleted_from_the_dashbo
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
     };
+    until_page(&mut b, "p=planes", "US East (N. Virginia)");
     // Deployed: its images built in the workspace, `modal deploy` run in a sandbox, answering.
-    step("02-deploy");
     quiet(&mut b);
     // (Its id given, as a second try gives it; pressed again while it is set up: the set-up under way, nothing more.)
     assert!(post(&mut b, "/plane/modal", &[("plane", "mdplane00001")]).0 < 400);
@@ -20936,7 +20996,7 @@ fn finding_control_planes_with_awss_sign_in_over_or_the_only_cloud_not_answering
     pages(&mut b, &link);
     let _ = child.kill();
     // Only Cloudflare, and it answers nothing.
-    let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    // (Written anew: with that sign-in over and no control plane, the dashboard keeps nothing, as soon as it has found so.)
     kept["aws"] = serde_json::Value::Null;
     kept["cloudflare"] = serde_json::json!({ "access": "cloudflare-access-for-tests", "expires_at_ms": 4102444800000u64, "refresh": "cloudflare-refresh-for-tests" });
     std::fs::write(&file, kept.to_string()).unwrap();
@@ -21418,6 +21478,31 @@ fn every_page_and_dialog_holds_together_at(width: u32, height: u32) {
     let _ = child.kill();
     for h in [&home, &checkout] { let _ = std::fs::remove_dir_all(h); }
     assert!(found.is_empty(), "{} findings:\n{}", found.len(), found.join("\n"));
+}
+
+/// The system goes from dark to light with a page open: what slides behind the tab picked has the new look's colour too,
+/// as on a page opened in it. (It kept the old one: black behind black words.)
+#[test]
+fn a_page_left_open_takes_the_systems_new_look_whole() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    let look = |b: &mut Browser, name: &str| { b.call("Emulation.setEmulatedMedia", serde_json::json!({ "features": [{ "name": "prefers-color-scheme", "value": name }] })).unwrap(); };
+    let behind = "[...document.querySelectorAll('.seg-thumb')].map(t => getComputedStyle(t).backgroundColor)";
+    let runs = format!("{}/?p=runs", link.split("/?k=").next().unwrap());
+    b.goto(&link);
+    let [light, dark] = ["light", "dark"].map(|name| {
+        look(&mut b, name);
+        b.goto(&runs);
+        b.wait("document.querySelector('main .seg-thumb') && !document.querySelector('main [data-loading]')");
+        b.eval(behind)
+    });
+    assert_ne!(light, dark);
+    look(&mut b, "light");
+    b.wait(&format!("JSON.stringify({behind}) === JSON.stringify({light})"));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]

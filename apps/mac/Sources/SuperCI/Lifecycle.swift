@@ -13,22 +13,24 @@ struct HostService: Equatable, Decodable {
 enum Lifecycle {
     /// What opening the app does to the service: start it (not running: it was stopped as the app quit, or never
     /// made), take it as the app's (the first start since the host followed the app, of a Mac the app was serving
-    /// with before: its service then had no mark), or nothing (the app's already, or the command line's).
+    /// with before: its service then had no mark), or nothing (the app's already, or the command line's). The app's own
+    /// that was started with one macOS job at once (`oneMacosJob`) is started again, with as many as fit.
     enum Launch: Equatable { case start, adopt, nothing }
 
-    static func launch(joined: Bool, service: HostService?, adopted: Bool) -> Launch {
+    static func launch(joined: Bool, service: HostService?, adopted: Bool, oneMacosJob: Bool = false) -> Launch {
         guard joined, let service else { return .nothing }
         if !service.service { return .start }
         if !service.byApp && !adopted { return .adopt }
+        if service.byApp && oneMacosJob { return .start }
         return .nothing
     }
 
     /// What quitting does: quit at once (not the app's to stop, or nothing running: its service stopped then), or ask
-    /// about the jobs running here first.
+    /// about the jobs running here first. The app that starts again (`AppVersion.relaunch`) leaves its service as it is.
     enum Quit: Equatable { case now(stop: Bool), ask(running: Int) }
 
-    static func quit(service: HostService?, running: Int) -> Quit {
-        guard let service, service.service, service.byApp else { return .now(stop: false) }
+    static func quit(service: HostService?, running: Int, restarting: Bool = false) -> Quit {
+        guard !restarting, let service, service.service, service.byApp else { return .now(stop: false) }
         return running > 0 ? .ask(running: running) : .now(stop: true)
     }
 

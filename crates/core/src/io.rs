@@ -35,6 +35,32 @@ impl Request {
         self.no_follow = true;
         self
     }
+    /// The network whoever asks is in, by what passed the request on (`x-forwarded-for`): empty when nothing says so.
+    /// (Written as one header or as several: what the last proxy wrote is at the end of them all.)
+    pub fn network(&self) -> String { network(&self.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("x-forwarded-for")).map(|(_, v)| v.as_str()).collect::<Vec<_>>().join(",")) }
+}
+
+/// The network of whoever asks, in what the proxies on the way wrote of it (`x-forwarded-for`: each adds at its end whom
+/// it was asked by). The last address there that is not one of a private network: what stands before it is only what
+/// whoever asked wrote themself. An IPv4 address, or an IPv6 network of the size one customer may have to themselves
+/// (/48). Empty when there is none.
+pub fn network(forwarded_for: &str) -> String {
+    use std::net::{IpAddr, SocketAddr};
+    let address = |s: &str| s.parse::<IpAddr>().ok().or_else(|| s.parse::<SocketAddr>().ok().map(|a| a.ip())).map(|a| a.to_canonical());
+    match forwarded_for.rsplit(',').filter_map(|s| address(s.trim())).find(|a| !private(*a)) {
+        Some(IpAddr::V6(a)) => { let s = a.segments(); format!("{:x}:{:x}:{:x}::/48", s[0], s[1], s[2]) }
+        Some(a) => a.to_string(),
+        None => String::new(),
+    }
+}
+
+/// Whether an address is of this computer or a private network (a proxy's, a container's, a tailnet's): shared by all it
+/// passes on.
+pub fn private(a: std::net::IpAddr) -> bool {
+    match a.to_canonical() {
+        std::net::IpAddr::V4(a) => a.is_loopback() || a.is_private() || a.is_link_local() || a.is_unspecified() || (a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64),
+        std::net::IpAddr::V6(a) => a.is_loopback() || a.is_unspecified() || a.is_unique_local() || a.is_unicast_link_local(),
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -334,5 +360,24 @@ pub fn stand_in_at(url: &str, at: &str) -> String {
     match url.strip_prefix("https://").filter(|u| u.split('/').next().is_some_and(|h| h.ends_with(".amazonaws.com") || h.ends_with(".signin.aws.amazon.com") || h.ends_with(".blob.core.windows.net") || h == "api.github.com" || h.ends_with(".ghe.com") || h == "gitlab.com" || h == "api.cloudflare.com" || h == "dash.cloudflare.com" || h == "registry.cloudflare.com" || h == "ghcr.io" || h.ends_with(".workers.dev") || h.ends_with(".modal.run") || h == "app.daytona.io" || h.ends_with(".app.daytona.io") || h.ends_with(".e2b.app") || h == "api.freestyle.sh" || h == "api.blaxel.ai" || h.ends_with(".bl.run"))) {
         Some(rest) => format!("{}/{rest}", at.trim_end_matches('/')),
         None => url.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{network, private, Request};
+
+    #[test]
+    fn whoever_asks_is_known_by_the_last_address_that_is_not_a_proxys() {
+        for (said, is) in [
+            ("203.0.113.9", "203.0.113.9"), (" 198.51.100.1 , 203.0.113.9 ", "203.0.113.9"), ("203.0.113.9, 10.1.2.3, 172.17.0.1, 192.168.1.1, 127.0.0.1", "203.0.113.9"),
+            ("203.0.113.9:4711", "203.0.113.9"), ("::ffff:203.0.113.9", "203.0.113.9"), ("203.0.113.9, 100.64.0.1, 169.254.1.1, 0.0.0.0", "203.0.113.9"),
+            ("2001:db8:1:2::3", "2001:db8:1::/48"), ("[2001:db8:1:ffff::3]:443", "2001:db8:1::/48"), ("2001:db8:2::1, fd00::1, fe80::1, ::1, ::", "2001:db8:2::/48"),
+            ("203.0.113.9, unknown", "203.0.113.9"), ("", ""), ("unknown", ""), ("10.0.0.1", ""),
+        ] { assert_eq!(network(said), is, "{said}") }
+        assert_eq!(Request::new("POST", "https://plane.dev/join").network(), "");
+        assert_eq!(Request::new("POST", "https://plane.dev/join").with_header("X-Forwarded-For", "203.0.113.9").network(), "203.0.113.9");
+        assert_eq!(Request::new("POST", "https://plane.dev/join").with_header("x-forwarded-for", "198.51.100.1").with_header("x-forwarded-for", "203.0.113.9").network(), "203.0.113.9");
+        for (a, is) in [("100.63.255.255", false), ("100.64.0.0", true), ("100.127.255.255", true), ("100.128.0.0", false), ("101.64.0.0", false), ("::ffff:10.0.0.1", true)] { assert_eq!(private(a.parse().unwrap()), is, "{a}") }
     }
 }

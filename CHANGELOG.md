@@ -4,6 +4,19 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 
 ## Unreleased
 
+- **A job waits for a provider that is down for a moment.** Its three tries were used up within seconds on a busy control plane, and it failed. While what starts its machine does not answer, it now waits, asked again every 20 seconds and then every minute, up to a quarter of an hour (an hour when it is GitHub itself).
+- **Jobs a route job sent to a runner service are in Runs and Overview**, with how they ended, how long they took and what they cost past the service's free amount, like any other job. SuperCI needs GitHub's job events for it, which its App gets already.
+- **A provider taken out of the order can be put back.** One still connected but in the order no more was not shown on Routing at all. A provider connected again goes back into the order.
+- **SuperCI for Mac goes on serving when it restarts for a new version**, with the jobs that run on it. With a job running, it quit once that ended, and did not open again.
+- **A stranger can no longer keep your computers from joining.** Anyone may ask a control plane for a code to join with, twenty at a time in all; it is twenty from each network now.
+- **Two macOS jobs run at once on a Mac whenever there is room for both**, the most Apple allows. The Mac app has no "allow two" to press any more, a Mac set to one before runs two after its update, and `superci-host serve` starts with two where `--macos-jobs` does not say.
+- A run from a computer on a control plane in AWS says how each step went. Its runner tells several things at once, and one could take another's place: a step was shown without its result, and a run could wait longer for its summary.
+- After signing in to AWS, the browser could say "This Cloudflare sign-in has expired" though it had worked: AWS's answer had come twice. It says that you are signed in now.
+- A control plane in Modal with tens of thousands of records keeps up with them. Modal lists some 120 a second, so its daily read of all it keeps (without which Modal drops them) took over ten minutes and was stopped, with an email about each time, and once an hour jobs waiting for room waited five minutes more. Both now go on beside its other work, with the time they need.
+- A queue that could run nothing already no longer keeps other settings from being saved.
+- Providers lists a runner service that is the only one, and pages open sooner: what each cloud role still lacks is asked only on Control plane, where it is shown.
+- When your system goes from dark to light with the dashboard open, its tabs go along. The one picked stayed black, with black words on it.
+- Libraries with published security fixes are updated, among them the ones that check certificates and read JSON. No way to use any of these against SuperCI is known.
 - **The Mac app shows how much of your limits jobs use.** "Allocated to jobs" on This Mac, and the bars in the menu, showed what was left as if it were all you give: 4 of 8 CPUs, where you give 12. Now it is 4 of 12, the same limits as on the Resources page. Memory is counted at what jobs hold now, as they give back what they do not use.
 - **The Mac app says what uses your memory when it is short.** While a Mac is short of memory it takes no further jobs, and the warning said only that. Now it names the program that holds the most, such as "Most of all Safari (20 GB)". Click it, on This Mac or in the menu, for the list: every program with its icon and what it holds, its helpers and web pages counted with it.
 - **"Up to $… on GitHub" on the Mac app's Recent jobs opens when clicked** and says how it is counted: how many of the jobs it is of, at what price, and which are left out. It showed only when the pointer rested on it.

@@ -460,6 +460,8 @@ fn request(event: &Value) -> Request {
     let body = if event["isBase64Encoded"] == true { STANDARD.decode(body).unwrap_or_default() } else { body.as_bytes().to_vec() };
     let mut r = Request::new(ctx["http"]["method"].as_str().unwrap_or("GET"), &url).with_body(body);
     for (k, v) in event["headers"].as_object().into_iter().flatten() { if let Some(v) = v.as_str() { r.headers.push((k.to_ascii_lowercase(), v.to_string())) } }
+    // (Who asks, as AWS itself says it.)
+    if let Some(from) = ctx["http"]["sourceIp"].as_str() { r.headers.retain(|(k, _)| k != "x-forwarded-for"); r.headers.push(("x-forwarded-for".into(), from.into())) }
     r
 }
 

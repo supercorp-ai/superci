@@ -128,3 +128,11 @@ ns = {"__name__": "superci_plane"}
 exec(compile(source, "plane", "exec"), ns)
 ns["time"].time = clock.time
 NAME = ns["NAME"]
+
+
+async def keep():
+    """The daily read as Modal runs it: on its own, beside what asked for it (here at once, unless a fixture says)."""
+    await ns["keep"]()
+
+
+ns["keep"].spawn = Aio(keep)

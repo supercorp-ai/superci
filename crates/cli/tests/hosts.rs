@@ -13,6 +13,12 @@ fn ask(served: &Served, path: &str, key: Option<&str>, body: serde_json::Value) 
     (r.status().as_u16(), serde_json::from_str(&r.body_mut().read_to_string().unwrap()).unwrap_or_default())
 }
 
+/// A computer that asks to join from somewhere, by what the proxies on the way say of it.
+fn joins_from(served: &Served, forwarded_for: &str) -> u16 {
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    agent.post(&format!("{}/hosts/join", served.url)).header("x-forwarded-for", forwarded_for).send(machine().to_string()).unwrap().status().as_u16()
+}
+
 fn machine() -> serde_json::Value { serde_json::json!({ "name": "build-box", "os": "linux", "arch": "x64", "cpus": 16, "memory_mb": 65536, "version": "0.23.0" }) }
 
 #[test]
@@ -253,9 +259,13 @@ fn joins_are_refused_what_they_cannot_be() {
     // Waiting: not yet.
     let (status, w) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": j["code"], "device": j["device"] }));
     assert!(status == 202 && w["waiting"] == true, "{w}");
-    // Twenty at once at most.
+    // Twenty at once at most from one network (whatever else it writes of itself), and a hundred in all.
     for _ in 0..19 { assert_eq!(ask(&served, "/hosts/join", None, machine()).0, 200) }
     assert_eq!(ask(&served, "/hosts/join", None, machine()).0, 429);
+    for i in 0..20 { assert_eq!(joins_from(&served, &format!("198.51.100.{i}, 203.0.113.9")), 200) }
+    assert_eq!(joins_from(&served, "192.0.2.1, 203.0.113.9, 10.0.0.1"), 429);
+    for i in 0..60 { assert_eq!(joins_from(&served, &format!("2001:db8:{i:x}::1")), 200) }
+    assert_eq!(joins_from(&served, "2001:db8:ffff::1"), 429);
     // Ten minutes later, gone; and room again.
     served.later(10 * 60_000);
     assert_eq!(ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": j["code"], "device": j["device"] })).0, 404);

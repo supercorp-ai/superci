@@ -297,7 +297,7 @@ impl Settings {
         // (The old most across all the VMs that may run at once, on first use.)
         let slots = jobs.min(total.cpus).min(total.memory_gb);
         let shared = slots * disk + slots.min(macos) * 100u32.saturating_sub(disk);
-        Settings { jobs, cpus: total.cpus.min(k.cpus.unwrap_or(4).max(1)), memory_gb: total.memory_gb.min(k.memory_gb.unwrap_or(16).max(2)), disk_gb: disk, macos_jobs: macos,
+        Settings { jobs, cpus: total.cpus.min(k.cpus.unwrap_or(4).max(1)), memory_gb: total.memory_gb.min(k.memory_gb.unwrap_or(16).max(2)), disk_gb: disk, macos_jobs: if macos > 0 { 2 } else { 0 },
             slim: k.slim.unwrap_or(false), total, total_disk_gb: k.total_disk_gb.unwrap_or(shared).clamp(14, 16000), cache_gb: k.cache_gb.unwrap_or(0).min(1000), x64_jobs: k.x64_jobs.unwrap_or(false) }
     }
 

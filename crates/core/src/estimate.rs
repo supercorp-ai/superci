@@ -238,10 +238,8 @@ fn one(r: &Row, rows: &[Row], seen: &Seen, peak_mb: Option<u64>, at_ms: u64) -> 
             // (Log time here = log time there + log(here/there).)
             return Some((3, x.n, s.mean + x.mean, x.var + s.var, format!("from {} on {}; here {} from {} jobs on both", runs(s.n), name_of(p), times((-x.mean).exp()), x.n)));
         }
-        let bench = |row: &Row| row.provider.as_deref().and_then(|pv| crate::catalog::speed_of(pv, &row.arch, row.place.cpu));
-        if let (Some(here), Some(there_b)) = (bench(r), there.and_then(bench)) {
-            let ratio = here.speed / there_b.speed;
-            let spread = here.spread.unwrap_or(0.15).powi(2) + there_b.spread.unwrap_or(0.15).powi(2);
+        let known = |row: &Row| row.provider.clone().map(|pv| (pv, row.arch.clone(), row.place.cpu));
+        if let Some((ratio, spread)) = known(r).zip(there.and_then(known)).and_then(|(h, t)| crate::catalog::faster((&h.0, &h.1, h.2), (&t.0, &t.1, t.2))) {
             return Some((2, s.n, s.mean - ratio.ln(), s.var + spread, format!("from {} on {}; here {} in the benchmarks", runs(s.n), name_of(p), times(ratio))));
         }
         // (By CPUs alone, as half of a job's time is taken to grow with them: the same architecture only.)

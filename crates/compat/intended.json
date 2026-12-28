@@ -1,32 +1,116 @@
 {
-  "plane · time github slow · calls to POST https://ec2.us-east-1.amazonaws.com/ · *": {
+  "plane · github down · calls to POST https://api.github.<random>": {
+    "was": 27,
+    "now": 23,
+    "why": "With GitHub not answering, a job waits, and none is failed at GitHub, which took a token for each and asked whether it still waits.",
+    "users": "none: four fewer token requests while GitHub is down"
+  },
+  "plane · github down · calls to POST https://api.github.<random> · * · aws": {
+    "was": null,
+    "now": null,
+    "why": "The token requests no longer made (see plane · github down · calls to POST https://api.github.<random>).",
+    "users": "none: four fewer token requests while GitHub is down"
+  },
+  "plane · github down · calls to POST https://api.github.<random> · * · body": {
+    "was": {},
+    "now": null,
+    "why": "The token requests no longer made (see plane · github down · calls to POST https://api.github.<random>).",
+    "users": "none: four fewer token requests while GitHub is down"
+  },
+  "plane · github down · *state": {
+    "was": "failed",
+    "now": "waiting",
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting.",
+    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
+  },
+  "plane · github down · *retries": {
+    "was": 2,
+    "now": 1,
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting.",
+    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
+  },
+  "plane · github down · *rev": {
+    "was": 4,
+    "now": 5,
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. Each write of a job's record is counted in it: one more try is one more.",
+    "users": "none: the count tells two writes of one record apart, and is shown nowhere"
+  },
+  "plane · github down · *kept over_asked_at": {
+    "was": "*",
+    "now": null,
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. GitHub is asked about jobs that are over with no word of their end from it: none is.",
+    "users": "none: it notes when GitHub was last asked about such jobs, and is shown nowhere"
+  },
+  "plane · github down · *error": {
+    "was": "*",
+    "now": "waiting: what starts its machine does not answer now, trying again (GitHub POST <random>: 503 {\"message\":\"Service Unavailable\"})",
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting.",
+    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
+  },
+  "plane · github down · *ended_ms": {
+    "was": "*",
+    "now": null,
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting.",
+    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
+  },
+  "plane · github down · *.standard.waiting": {
+    "was": 0,
+    "now": 4,
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting.",
+    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
+  },
+  "plane · github down · *.usage.*.not_ran": {
+    "was": 4,
+    "now": 0,
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. Jobs that never ran are counted when they end: none has.",
+    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
+  },
+  "plane · github down · *.usage.*.runs": {
+    "was": 3,
+    "now": 0,
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. A run is counted when its jobs end: none has.",
+    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
+  },
+  "plane · github down · *kept day:* · hours[*].*": {
+    "was": "*",
+    "now": null,
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. The day's totals begin with the first job that ends: none has.",
+    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
+  },
+  "plane · github down · *kept counted-run:*": {
+    "was": "",
+    "now": null,
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. A run is counted when its jobs end: none has.",
+    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
+  },
+  "plane · github down · moved · POST /move/export #* · answer · state.job:*": {
+    "was": "*",
+    "now": null,
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. Jobs that have ended move to the new control plane; those still waiting finish in the one before, as they always have.",
+    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
+  },
+  "plane · github down · moved back from this one · *": {
     "was": "*",
     "now": "*",
-    "why": "A look at the jobs starts those that wait after it has looked at the others, so that the room of a machine it ends is theirs at once: the machine is ended first (and its price asked for), then the waiting job's is asked for. The same calls, none more and none less, in that order.",
-    "users": "none: a job that waits has the room of a machine that ended in the same look, not the next"
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. Jobs that have ended move to the new control plane; those still waiting finish in the one before, as they always have. So none of the four is in the new one.",
+    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
+  },
+  "cli reads · github down · the last release's CLI on this control plane · *": {
+    "was": "*",
+    "now": "*",
+    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. The last release's CLI says so: waiting, and why.",
+    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
   },
   "program · crates/plane-aws/src": {
-    "was": "v0.29.0",
+    "was": "v0.30.0",
     "now": "changed",
-    "why": "A look at the jobs that is waiting for a machine to start takes on what another look was asked for meanwhile, where that one was dropped and its jobs waited for the next: it leaves a note in the table (aws:sweep-again), read once and deleted, and the function calls itself once more when one is left at the end.",
-    "users": "none: what a job starts in is the same; a job that waits is started sooner while another's machine is slow to come up"
+    "why": "A request carries the network it came from, as AWS itself says it (x-forwarded-for, whatever the caller wrote there put away): codes to join a computer with are counted by it, twenty from each network.",
+    "users": "none: a computer joins as before, also while a stranger asks for codes"
   },
   "program · crates/plane-cloudflare/src": {
-    "was": "v0.29.0",
+    "was": "v0.30.0",
     "now": "changed",
-    "why": "A look at the jobs that is waiting for a container to start sees that another look is due, and takes its jobs on itself: that alarm is put off a minute, so that one still comes should this look fail.",
-    "users": "none: what a job starts in is the same; a job that waits is started sooner while another's container is slow to come up"
-  },
-  "program · crates/plane-modal/src": {
-    "was": "v0.29.0",
-    "now": "changed",
-    "why": "Its questions to plane.py carry a number, and the answer the same one, so that jobs that wait are started some side by side; a wait of its own no longer holds up what is done beside it. plane.py is deployed with it, always the two of one version.",
-    "users": "none: the same questions and the same answers, some at once"
-  },
-  "program · crates/vm-init/src": {
-    "was": "v0.29.0",
-    "now": "changed",
-    "why": "As an image's disk is made for a Mac's x64 jobs, /proc is there before its apt runs, so that kmod is added to an image without it and Docker works in its jobs. And what a test build measures is written to its disk before systemd takes its place.",
-    "users": "none: a disk made from an image that has kmod is made as before"
+    "why": "A request carries the network it came from, as Cloudflare itself says it (x-forwarded-for, whatever the caller wrote there put away): codes to join a computer with are counted by it, twenty from each network.",
+    "users": "none: a computer joins as before, also while a stranger asks for codes"
   }
 }

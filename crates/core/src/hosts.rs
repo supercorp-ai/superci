@@ -27,8 +27,10 @@ use serde_json::{json, Value};
 pub const JOIN_MS: u64 = 10 * 60_000;
 /// How often a computer waiting for its approval asks.
 pub const POLL_S: u64 = 5;
-/// The most joins that may wait at once (anyone may ask for a code; nothing is given before a person approves).
+/// The most joins that may wait at once from one network, and in all (anyone may ask for a code; nothing is given before a
+/// person approves): a stranger who asks for all they may leaves room for everybody else.
 pub const MAX_WAITING: usize = 20;
+pub const MAX_WAITING_IN_ALL: usize = 100;
 /// What a host key begins with.
 pub const KEY_PREFIX: &str = "superci_host_";
 /// The letters a code is made of: no vowels (no words), none that look alike.
@@ -116,6 +118,18 @@ pub struct Join {
     pub machine: Machine,
     pub at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")] pub approved: Option<Approval>,
+    /// Which network it asks from (see `mark_of`; empty: not known).
+    #[serde(default, skip_serializing_if = "String::is_empty")] pub from: String,
+}
+
+/// A network (`io::Request::network`) as it is kept with a join: told apart from others, and not kept as the address it is.
+pub fn mark_of(network: &str) -> String { if network.is_empty() { String::new() } else { sha256_hex(network.as_bytes())[..16].to_string() } }
+
+/// Whether no more may wait, by which network each that waits asked from.
+pub fn full<'a>(waiting: impl IntoIterator<Item = &'a str>, from: &str) -> bool {
+    let (mut all, mut same) = (0, 0);
+    for f in waiting { all += 1; same += usize::from(f == from); }
+    same >= MAX_WAITING || all >= MAX_WAITING_IN_ALL
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -460,12 +474,13 @@ async fn waiting(store: &dyn Store, now: u64) -> Result<Vec<Join>> {
     Ok(store.list("hjoin:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Join>(&v).ok()).filter(|j| now < j.at_ms + JOIN_MS).collect())
 }
 
-/// A computer asks to join: it is given a code to show and a secret of its own to ask with.
-pub async fn join(store: &dyn Store, now: u64, body: &[u8]) -> Result<Response> {
+/// A computer asks to join: it is given a code to show and a secret of its own to ask with. `network`: where it asks from.
+pub async fn join(store: &dyn Store, now: u64, body: &[u8], network: &str) -> Result<Response> {
     let Some(machine) = serde_json::from_slice::<Value>(body).ok().and_then(|v| Machine::of(&v)) else { return Ok(error(400, "Say the computer's name, os (macos or linux), arch (arm64 or x64), cpus, memory_mb and version")) };
-    if waiting(store, now).await?.len() >= MAX_WAITING { return Ok(error(429, "Too many computers are waiting to be approved: try again in a few minutes")) }
+    let from = mark_of(network);
+    if full(waiting(store, now).await?.iter().map(|j| j.from.as_str()), &from) { return Ok(error(429, "Too many computers are waiting to be approved: try again in a few minutes")) }
     let device = hex(&random_bytes(32));
-    let join = Join { code: new_code(), device_hash: sha256_hex(device.as_bytes()), machine, at_ms: now, approved: None };
+    let join = Join { code: new_code(), device_hash: sha256_hex(device.as_bytes()), machine, at_ms: now, approved: None, from };
     // (A code already waiting, by chance: another.)
     if !store.swap_until(&format!("hjoin:{}", join.code), None, serde_json::to_string(&join).unwrap_or_default(), Some(now + JOIN_MS)).await? { return Ok(error(503, "Try again")) }
     Ok(Response::json(&json!({ "code": join.code, "device": device, "poll_s": POLL_S, "until_ms": now + JOIN_MS })))
@@ -1319,7 +1334,7 @@ mod tests {
         assert_eq!(((mac.macos_jobs, mac.linux_jobs), (linux.macos_jobs, linux.linux_jobs)), ((Some(1), Some(2)), (Some(2), Some(1))));
         let store = Mem::default();
         let code = super::new_code();
-        let join = super::Join { code: code.clone(), device_hash: String::new(), machine: super::Machine::of(&machine).unwrap(), at_ms: 1_000, approved: None };
+        let join = super::Join { code: code.clone(), device_hash: String::new(), machine: super::Machine::of(&machine).unwrap(), at_ms: 1_000, approved: None, from: String::new() };
         store.0.borrow_mut().insert(format!("hjoin:{code}"), serde_json::to_string(&join).unwrap());
         let until = 1_000 + 10 * 60_000;
         assert_eq!((block_on(super::waiting(&store, until - 1)).unwrap().len(), block_on(super::waiting(&store, until)).unwrap().len()), (1, 0));

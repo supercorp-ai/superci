@@ -112,8 +112,10 @@ fn kept_values_are_held_within_what_the_computer_has() {
     assert_eq!(s.total, Resources { cpus: 15, memory_gb: 2 });
     assert_eq!((s.jobs, s.cpus, s.memory_gb, s.disk_gb, s.macos_jobs, s.total_disk_gb, s.cache_gb), (16, 1, 2, 14, 2, 14, 1000));
     let d = Settings::load(&Kept::default(), MAC);
-    assert_eq!((d.total, d.jobs, d.cpus, d.memory_gb, d.disk_gb, d.macos_jobs, d.slim, d.x64_jobs), (MAC.half(), 2, 4, 12, 60, 1, false, false));
+    assert_eq!((d.total, d.jobs, d.cpus, d.memory_gb, d.disk_gb, d.macos_jobs, d.slim, d.x64_jobs), (MAC.half(), 2, 4, 12, 60, 2, false, false));
     assert_eq!(d.total_disk_gb, 2 * 60 + 40);
+    // (One macOS job at once, kept before: as many as fit now. None stays none.)
+    assert_eq!([0, 1, 2].map(|n| Settings::load(&Kept { macos_jobs: Some(n), ..Kept::default() }, MAC).macos_jobs), [0, 2, 2]);
     let big = Kept { total_disk_gb: Some(20000), disk_gb: Some(5000), ..Kept::default() };
     assert_eq!((Settings::load(&big, MAC).total_disk_gb, Settings::load(&big, MAC).disk_gb), (16000, 1000));
     assert_eq!(Resources { cpus: 1, memory_gb: 1 }.half(), Resources { cpus: 1, memory_gb: 2 });
