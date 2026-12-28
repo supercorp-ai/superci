@@ -17,12 +17,23 @@ final class MenuModel: ObservableObject {
     @Published var freeGB: Int?
     /// Waiting to quit until the jobs running here finish.
     @Published var quitting = false
+    /// What uses this Mac's memory, while it is short of it or its page is open.
+    @Published var memory: Memory?
+    private var measured = Date.distantPast
+
+    /// Measured again, away from the main thread, at most every two seconds.
+    func measure() {
+        guard Date().timeIntervalSince(measured) > 2 else { return }
+        measured = Date()
+        Task { @MainActor in memory = await Task.detached(priority: .utility) { Memory.read() }.value }
+    }
 
     func refresh() {
         let (s, f) = HostProgram.status()
         status = s; fresh = f
         if f, let gb = s?.room?.free_disk_gb { freeGB = gb }
         joined = HostProgram.joined; joining = HostProgram.joining(); paused = HostProgram.paused
+        if f, s?.shortOfMemory == true { measure() }
     }
 }
 
@@ -32,6 +43,8 @@ struct MenuActions {
     let history: () -> Void, settings: () -> Void, join: () -> Void
     /// The window at This Mac (SuperCI's name in the popover, and its Resources).
     var thisMac: () -> Void = {}
+    /// The window at what uses this Mac's memory.
+    var memory: () -> Void = {}
     /// Waiting to quit no more.
     var keepRunning: () -> Void = {}
     /// The window that helps to get an Xcode.
@@ -54,12 +67,14 @@ struct MenuPopover: View {
                     // (One line each, to This Mac, where it says what fixes it.)
                     VStack(spacing: 6) {
                         ForEach(notes.map { Issue($0, free: s.room?.free_disk_gb) }, id: \.self) { i in
-                            Button(action: act.thisMac) {
+                            Button(action: i.memory ? act.memory : act.thisMac) {
                                 HStack(spacing: 8) {
                                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warn).font(.system(size: 11))
                                     // (Words of a host's own that are long go on under each other, with room around them.)
-                                    Text(i.title).fontWeight(.medium).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).layoutPriority(1)
-                                    if !i.detail.isEmpty { Text(i.detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }
+                                    Text(i.memory ? "Short of memory" : i.title).fontWeight(.medium).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).layoutPriority(1)
+                                    // (Short of memory: whose it is, as soon as it is measured.)
+                                    let detail = i.memory ? model.memory?.short ?? "No further jobs" : i.detail
+                                    if !detail.isEmpty { Text(detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail) }
                                     Spacer(minLength: 4)
                                     Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
                                 }.font(.inter(11.5)).padding(.horizontal, 10).padding(.vertical, 7).frame(minHeight: 30)
@@ -283,11 +298,14 @@ struct Issue: Hashable {
     let title: String
     let detail: String
     let fixes: [Page]
+    /// This Mac short of memory: what uses it is a page of its own.
+    let memory: Bool
 
     /// (`free`: the disk free now, which the shortfall is counted against: the note's own figure is from when it tried.)
     init(_ note: String, free: Int? = nil) {
         // (The Mac short of memory: said as the others are, what stopped and then why.)
-        let note = note == "No further jobs while this Mac is short of memory." ? "No further jobs: short of memory." : note
+        memory = note == Issue.memoryNote
+        let note = memory ? "No further jobs: short of memory." : note
         let head = note.range(of: ": ").map { String(note[..<$0.lowerBound]) }
         let rest = note.range(of: ": ").map { String(note[$0.upperBound...]) } ?? note
         title = head ?? note.trimmingCharacters(in: CharacterSet(charactersIn: "."))

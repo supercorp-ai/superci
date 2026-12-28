@@ -41,6 +41,12 @@ final class RecentJobsTests: XCTestCase {
         XCTAssertNil(record(start.replacingOccurrences(of: "2 8192", with: "4 16384") + done + run + " true"))
     }
 
+    func testTheCostSaysHowManyOfTheJobsItIsOf() throws {
+        let job = { (size: String) in try XCTUnwrap(RecentJob(log: self.log, console: "SuperCI allocation \(size) 14\n2026-12-12 04:12:10Z: Running job: build\n2026-12-12 04:13:11Z: Job build completed with result: Succeeded\nSuperCI run acme/tools 42 VGVzdA== true")) }
+        XCTAssertEqual(GitHubCost.counted([try job("2 8192"), try job("4 12288"), try job("4 12288")]), "For 1 of the 3 jobs here")
+        XCTAssertEqual(GitHubCost.counted([try job("2 8192")]), "For 1 of the 1 job here")
+    }
+
     func testIdleMenuUsesTheMostRecentCompletionAndSkipsUnfinishedJobs() throws {
         let start = "2026-12-12 04:12:10Z: Running job: build\n"
         let end = "2026-12-12 04:14:15Z: Job build completed with result: Succeeded\n"
