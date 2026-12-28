@@ -156,6 +156,26 @@ To let your coding agent do it, add the [SuperCI plugin](plugins/superci/README.
 npx skills add supercorp-ai/superci
 ```
 
+## For a team
+
+```sh
+superci server --url=https://ci.acme.dev
+```
+
+This puts the dashboard on a server of yours, for everybody. People sign in with GitHub, GitLab or Tailscale. A **Viewer** looks, an **Operator** also starts and cancels runs, and an **Admin** changes everything. Whoever leaves the organization is out within the hour, with their keys.
+
+It is also an image, `ghcr.io/supercorp-ai/superci`, and Render runs it for you:
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/supercorp-ai/superci)
+
+Each person can work from their own computer too, with no sign-in to a cloud:
+
+```sh
+superci join https://ci.acme.dev
+```
+
+**[Set one up →](https://superci.dev/docs/team)**
+
 ## Pick a machine
 
 | `runs-on` | The job gets |
