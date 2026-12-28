@@ -964,6 +964,11 @@ fn aws_sign_ins_to_more_accounts_are_kept_beside_each_other_taken_in_hand_by_nam
         let state = at.split("state=").nth(1).and_then(|r| r.split(['&', '"']).next()).expect("a state").to_string();
         let (status, _, done) = common::get(&link, &format!("/oauth/callback?code=a-code-from-aws&state={state}"));
         assert!(status < 400 && common::words(&done).contains("Signed in with AWS"), "{status} {}", common::words(&done));
+        // The browser brings the same one again: it is done, and AWS is not asked again. Another one is not known.
+        let (status, _, again) = common::get(&link, &format!("/oauth/callback?code=a-code-from-aws&state={state}"));
+        assert!(status < 400 && common::words(&again).contains("Signed in with AWS"), "{status} {}", common::words(&again));
+        let (status, _, not) = common::get(&link, "/oauth/callback?code=a-code-from-aws&state=another");
+        assert!(status == 400 && common::words(&not).contains("This sign-in has expired") && !common::words(&not).contains("Cloudflare"), "{status} {}", common::words(&not));
         drop(child);
         assert!(kept(&home)["aws"]["account_id"] == "111111111111" && ids(&kept(&home)["aws_more"]) == beside, "{before}: {}", kept(&home));
         if before == "111111111111" {
@@ -1096,6 +1101,9 @@ fn cloudflare_signed_in_again_after_its_sign_in_ended_is_taken_as_signed_in() {
         let state = to.split("state=").nth(1).and_then(|r| r.split('&').next()).expect("a state").to_string();
         let (status, _, done) = get(&format!("/oauth/callback?code=a-code-from-cloudflare&state={state}"));
         assert!(status < 400 && common::words(&done).contains("Signed in with Cloudflare"), "{status} {}", common::words(&done));
+        // (Brought again by the browser: done, and said so.)
+        let (status, _, again) = get(&format!("/oauth/callback?code=a-code-from-cloudflare&state={state}"));
+        assert!(status < 400 && common::words(&again).contains("Signed in with Cloudflare"), "{status} {}", common::words(&again));
     };
     let accounts_asked = || served.aws.asked.lock().unwrap().iter().filter(|a| a["url"].as_str().is_some_and(|u| u.ends_with("/client/v4/accounts?per_page=50"))).count();
     sign_in();

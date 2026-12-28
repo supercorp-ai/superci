@@ -110,6 +110,8 @@ pub struct Dashboard {
     /// Said once at the top of the next page (signed out).
     notice: Option<String>,
     cf_pending: Option<cloudflare::Pending>,
+    /// The sign-in that came back last and is done, by its state, and with whom: a browser may bring it twice.
+    came_back: Option<(String, &'static str)>,
     cf_accounts: Vec<(String, String)>,
     aws: Option<aws::Session>,
     /// Which GitLab connection the GitLab page shows (its name; nothing: the first).
@@ -1283,7 +1285,7 @@ impl Dashboard {
         let cf = std::env::var("SUPERCI_CLOUDFLARE_TOKEN").ok().filter(|t| !t.trim().is_empty()).map(|t| cloudflare::Session::from_token(&t));
         let modal = modal::Session::from_env();
         Dashboard { key: random_token(24), base: format!("http://localhost:{}", oauth_port()), planes: vec![], selected: 0, looked_cf: false, looked_aws: false, looked_modal: false,
-            status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), deleted: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), queue_shown: String::new(), provider_shown: String::new(), run_shown: Default::default(), list_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
+            status_key: folder_key(), status_secret: format!("DEVICE_KEY_{}_{}", now_ms() / 1000 + 12 * 3600, superci_core::crypto::random_id(6).to_uppercase()), keyed: HashSet::new(), deleted: HashSet::new(), cf_given: cf.is_some(), modal_given: modal.is_some(), modal_others: vec![], modal_came: false, store: None, named: String::new(), about: Default::default(), picture_asked_ms: 0, picture_owner: String::new(), kept_as: String::new(), kept_plane: None, found: vec![], found_about: HashMap::new(), owners_written: HashMap::new(), hello_sent: HashSet::new(), keep_failed: false, aws_ended: false, cf_ended: false, modal_ended: false, aws_ended_in: vec![], modal_ended_in: vec![], unanswered: vec![], aws_came: false, adding: false, aws_others: vec![], task: None, commanding: false, preloaded: None, notice: None, cf, cf_pending: None, came_back: None, cf_accounts: vec![], aws: None, aws_pending: None, aws_asked_ms: 0, gitlab_shown: String::new(), job_shown: Default::default(), queue_shown: String::new(), provider_shown: String::new(), run_shown: Default::default(), list_shown: Default::default(), modal, modal_pending: None, return_to: String::new(), show_setup: false,
             manifest_state: None, github_for: None, github_expected: None, deploying: Arc::new(Mutex::new(None)), deployed: Arc::new(Mutex::new(false)), deployed_to: Arc::new(Mutex::new(None)), moving: Arc::new(Mutex::new(None)), updating: Arc::new(Mutex::new(None)), quotas: HashMap::new(), quotas_for: None, aws_looks: HashMap::new(), aws_look_begun: HashMap::new(), aws_copying: HashMap::new(), aws_looking: Default::default(), aws_behind: HashMap::new(), budget_lifted: HashMap::new(), seen: HashMap::new(), flash: None, views: None, refreshing: false, measured_at: 0, measuring: false, cf_month: None, modal_months: HashMap::new(), aws_missing: Arc::new(Mutex::new(HashMap::new())), answered: HashSet::new(), first_asked: HashMap::new(), last_good: HashMap::new() }
     }
 
@@ -2047,7 +2049,7 @@ impl Dashboard {
         let state = req.query.iter().find(|(k, _)| k == "state").map(|(_, v)| v.as_str()).unwrap_or("");
         let is = |s: &str| !state.is_empty() && safe_eq(state.as_bytes(), s.as_bytes());
         match req.path.as_str() {
-            "/oauth/callback" => self.aws_pending.as_ref().is_some_and(|p| is(&p.state)) || self.cf_pending.as_ref().is_some_and(|p| is(&p.state)),
+            "/oauth/callback" => self.aws_pending.as_ref().is_some_and(|p| is(&p.state)) || self.cf_pending.as_ref().is_some_and(|p| is(&p.state)) || self.came_back.as_ref().is_some_and(|(s, _)| is(s)),
             "/github/callback" => self.manifest_state.as_ref().is_some_and(|(s, ..)| is(s)),
             "/github/installed" => self.github_for.is_some() || self.github_expected.is_some(),
             "/oauth/modal" => self.modal_pending.is_some(),
@@ -3600,17 +3602,24 @@ impl Dashboard {
                 };
                 println!("Signed in to AWS account {}.", session.account_id);
                 self.add_account(session);
+                self.came_back = Some((q("state").to_string(), "AWS"));
                 Ok(back_to("Signed in with AWS", "Looking for SuperCI in your account…", &self.back_url(&self.return_to)))
+            }
+            // The same one again (a browser that asked twice, or its page loaded anew): it is done, and said so.
+            ("GET", "/oauth/callback") if self.came_back.as_ref().is_some_and(|(s, _)| safe_eq(q("state").as_bytes(), s.as_bytes())) => {
+                let with = self.came_back.as_ref().map(|(_, with)| *with).unwrap_or_default();
+                Ok(back_to(&format!("Signed in with {with}"), "Back to where you were…", &self.back_url(&self.return_to)))
             }
             ("GET", "/oauth/callback") => {
                 let fresh = self.cf_pending.as_ref().is_some_and(|p| safe_eq(q("state").as_bytes(), p.state.as_bytes()));
-                if !fresh { return Ok(message(400, "This Cloudflare sign-in has expired", "Start again from the dashboard.")) }
+                if !fresh { return Ok(message(400, "This sign-in has expired", "Another one was started after it, or it took too long. If you are not signed in, start again from the dashboard.")) }
                 let pending = self.cf_pending.take().unwrap();
                 if !q("error").is_empty() { return Ok(message(400, "Cloudflare sign-in was not completed", &esc(q("error")))) }
                 self.cf = Some(cloudflare::exchange(pending, q("code"))?);
                 println!("Signed in to Cloudflare.");
                 self.cf_accounts.clear();
                 self.looked_cf = false;
+                self.came_back = Some((q("state").to_string(), "Cloudflare"));
                 Ok(back_to("Signed in with Cloudflare", "Looking for SuperCI in your accounts…", &self.back_url(&self.return_to)))
             }
             // Signing in again after AWS refused a sign-in's last step (its page's button): as the dashboard's Sign in,
