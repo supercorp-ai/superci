@@ -5868,16 +5868,15 @@ impl<'a> ControlPlane<'a> {
         let token = job.local.clone().ok_or("a run from a computer without its address")?;
         // (What its run kept goes after a day: a job still waiting then has nothing for a runner to take, and gets no
         // machine. Not tried again.)
-        let Some(mut handed) = get_json::<crate::runner_service::HandedJob>(self.store, &format!("rjob:{token}")).await? else {
+        if self.store.get(&format!("rjob:{token}")).await?.is_none() {
             job.cloud = String::new();
             return Err("its run from a computer is gone: what a run keeps is kept a day".into())
-        };
+        }
         let jit = crate::runner_service::jit_config(&format!("{plane_url}/runner/{token}"), name);
         job.runner = Some(name.to_string());
         self.keep_own(&job_key(job), job).await?;
         self.store.put_until(&format!("runner:{name}"), job.job_id.to_string(), self.clock.now_ms() + RUNNER_KEPT_MS).await?;
-        handed.runner = name.to_string();
-        put_json(self.store, &format!("rjob:{token}"), &handed).await?;
+        crate::runner_service::change(self.store, &format!("rjob:{token}"), |h| { h.runner = name.to_string(); true }).await?;
         Ok(jit)
     }
 
@@ -7997,16 +7996,19 @@ impl<'a> ControlPlane<'a> {
             run["cancelled"] = true.into();
             if !self.store.swap(&key, Some(&was), run.to_string()).await? { continue }
             for (token, job_id) in told {
-                let handed_key = format!("rjob:{token}");
-                let Some(mut handed) = get_json::<crate::runner_service::HandedJob>(self.store, &handed_key).await? else { continue };
-                if handed.result.is_some() { continue }
-                if handed.taken { handed.cancel = true } else {
-                    // Not taken yet: nothing ran; its machine goes now, and its secrets with it.
-                    handed.result = Some("cancelled".into());
-                    forget_secrets(&mut handed);
-                    ended.push(job_id);
-                }
-                put_json(self.store, &handed_key, &handed).await?;
+                let mut nothing_ran = false;
+                crate::runner_service::change(self.store, &format!("rjob:{token}"), |handed| {
+                    nothing_ran = false;
+                    if handed.result.is_some() { return false }
+                    if handed.taken { handed.cancel = true } else {
+                        // Not taken yet: nothing ran; its machine goes now, and its secrets with it.
+                        handed.result = Some("cancelled".into());
+                        forget_secrets(handed);
+                        nothing_ran = true;
+                    }
+                    true
+                }).await?;
+                if nothing_ran { ended.push(job_id) }
             }
             for job_id in &ended {
                 if let Some(mut rec) = get_json::<Job>(self.store, &format!("job:{job_id}")).await? {
@@ -8170,7 +8172,7 @@ impl<'a> ControlPlane<'a> {
                 }
             }
         }
-        if sub == "completejob" && before.result.is_none() { self.without_steps(token, before, &serde_json::from_slice(&req.body).unwrap_or_default()).await? }
+        if sub == "completejob" && before.result.is_none() { self.without_steps(token, before.job_id, &serde_json::from_slice(&req.body).unwrap_or_default()).await? }
         let full = url[url::Position::BeforePath..].to_string();
         let path = full.trim_start_matches(&format!("/runner/{token}")).to_string();
         let res = crate::runner_service::answer(self.store, token, req, &path).await?;
@@ -8180,7 +8182,7 @@ impl<'a> ControlPlane<'a> {
         if after.taken && !after.noted_taken {
             self.started(plane_url, after.job_id, Some(&after.runner)).await?;
             after.noted_taken = true;
-            if after.result.is_none() || after.noted_end { put_json(self.store, &key, &after).await? }
+            if after.result.is_none() || after.noted_end { crate::runner_service::change(self.store, &key, |h| { h.noted_taken = true; true }).await?; }
         }
         if !after.noted_end {
             if let Some(result) = &after.result {
@@ -8197,10 +8199,8 @@ impl<'a> ControlPlane<'a> {
                     if let Err(e) = self.advance_run(plane_url, job.run_id).await { let _ = self.store.put_until(&format!("run-error:{}", job.run_id), e, self.clock.now_ms() + 2 * 86_400_000).await; }
                 }
                 // (Its secrets go with the job: nothing of them is kept once it has ended.)
-                let mut done = after.clone();
-                forget_secrets(&mut done);
-                done.noted_end = true;
-                put_json(self.store, &key, &done).await?;
+                // (In the job as it is by now: its runner goes on telling how its steps went while the above is done.)
+                crate::runner_service::change(self.store, &key, |h| { forget_secrets(h); h.noted_taken |= after.noted_taken; h.noted_end = true; true }).await?;
             }
         }
         if res.header("x-superci-hold").is_some() { self.timer.hold(crate::runner_service::HOLD_MS).await }
@@ -8210,22 +8210,24 @@ impl<'a> ControlPlane<'a> {
     /// A run from a computer's job that ends with no step to say why (its image could not be made): that, and the end of
     /// what was said of the making (what comes with the word of its end, which nothing is told after; else what its
     /// machine said before), kept as a step of its own with its log, as GitHub shows a job's own error.
-    async fn without_steps(&self, token: &str, mut handed: crate::runner_service::HandedJob, body: &serde_json::Value) -> Result<()> {
+    async fn without_steps(&self, token: &str, job_id: u64, body: &serde_json::Value) -> Result<()> {
         let said = &body["annotations"][0];
         let Some(why) = said["message"].as_str() else { return Ok(()) };
         let now = self.clock.now_ms();
-        let made = get_json::<serde_json::Value>(self.store, &image_said_at(&format!("job:{}", handed.job_id))).await?.unwrap_or_default();
+        let made = get_json::<serde_json::Value>(self.store, &image_said_at(&format!("job:{job_id}"))).await?.unwrap_or_default();
         let place = said["path"].as_str().map(|p| format!(" ({p} line {})", said["startLine"])).unwrap_or_default();
         let (title, log) = (said["title"].as_str().unwrap_or("SuperCI"), said["log"].as_str().or(made["log"].as_str()).filter(|l| !l.is_empty()).map(|l| format!("{}\n", l.trim_end())).unwrap_or_default());
         let at = aws::amz_iso(now);
         let text = format!("{log}{} ##[error]{title}{place}: {why}\n", at.replace('Z', ".0000000Z"));
-        handed.logs += 1;
-        // (Said once more, where the answer to it was lost: in the same one's place.)
-        let id = handed.message["jobId"].clone();
-        handed.steps.retain(|s| s["id"] != id);
-        handed.steps.push(serde_json::json!({ "id": id, "type": "Task", "name": title, "state": "completed", "result": "failed", "order": if handed.steps.is_empty() { 1 } else { 1000 }, "log": handed.logs, "start": at, "finish": at }));
-        self.store.put_until(&format!("rlog:{token}:{:04}:0000", handed.logs), crate::crypto::b64(text.as_bytes()), now + crate::runner_service::KEPT_MS).await?;
-        put_json(self.store, &format!("rjob:{token}"), &handed).await
+        let handed = crate::runner_service::change(self.store, &format!("rjob:{token}"), |handed| {
+            handed.logs += 1;
+            // (Said once more, where the answer to it was lost: in the same one's place.)
+            let id = handed.message["jobId"].clone();
+            handed.steps.retain(|s| s["id"] != id);
+            handed.steps.push(serde_json::json!({ "id": id, "type": "Task", "name": title, "state": "completed", "result": "failed", "order": if handed.steps.is_empty() { 1 } else { 1000 }, "log": handed.logs, "start": at, "finish": at }));
+            true
+        }).await?.unwrap_or_default();
+        self.store.put_until(&format!("rlog:{token}:{:04}:0000", handed.logs), crate::crypto::b64(text.as_bytes()), now + crate::runner_service::KEPT_MS).await
     }
 
     /// A finished job ends the machine that ran it, found by the runner's name (GitHub may hand a job to any idle runner

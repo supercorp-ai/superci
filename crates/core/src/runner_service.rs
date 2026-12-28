@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::io::{get_json, put_json, Request, Response, Result, Store};
+use crate::io::{get_json, Request, Response, Result, Store};
 
 /// Where each of the service's calls is, as the runner asks for it (`connectionData`): its id and its path.
 const LOCATIONS: &str = include_str!("runner_locations.json");
@@ -328,10 +328,22 @@ pub const TREE: &str = "superci.tree";
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Tree { pub parts: u32, pub layered: bool }
 
+/// Changes the job kept at `key`: `f` is given it as it is now and says whether it changed it. Written only over what
+/// `f` was given, else asked again with what it is since: a runner makes several calls at once, and where requests run
+/// in parallel one's change written whole would take away another's (a step's result, how the job ended, that it is to
+/// be cancelled). The job as it is after; None when it is gone.
+pub async fn change(store: &dyn Store, key: &str, mut f: impl FnMut(&mut HandedJob) -> bool) -> Result<Option<HandedJob>> {
+    loop {
+        let Some(was) = store.get(key).await? else { return Ok(None) };
+        let mut job: HandedJob = serde_json::from_str(&was).map_err(|e| e.to_string())?;
+        if !f(&mut job) || store.swap(key, Some(&was), crate::io::json(&job)).await? { return Ok(Some(job)) }
+    }
+}
+
 /// What `superci-job` asks, in place of GitHub's own listener, for a job that names an image of its own (see `listener`):
 /// a session, the job, whether it is still wanted, and its end where no step of it ran. The job's worker, GitHub's, then
 /// asks as it does for any job here. None: it is no such call.
-async fn taken_by_ours(store: &dyn Store, key: &str, job: &mut HandedJob, method: &str, path: &str, query: &str, body: &Value) -> Result<Option<Response>> {
+async fn taken_by_ours(store: &dyn Store, key: &str, job: &HandedJob, method: &str, path: &str, query: &str, body: &Value) -> Result<Option<Response>> {
     Ok(Some(match (method, path) {
         ("POST", "/session") => ok(json!({ "sessionId": guid() })),
         ("DELETE", "/session") | ("POST", "/acknowledge") => empty(),
@@ -343,7 +355,7 @@ async fn taken_by_ours(store: &dyn Store, key: &str, job: &mut HandedJob, method
         ("GET", "/message") if job.cancel && job.result.is_none() => ok(json!({ "messageId": 2, "messageType": "JobCancellation", "body": json!({ "jobId": job.message["jobId"], "timeout": CANCEL_GRACE }).to_string() })),
         ("GET", "/message") => Response::new(204, "application/json", "").with_header("x-superci-hold", &HOLD_MS.to_string()),
         ("POST", "/acquirejob") => {
-            if !job.taken { job.taken = true; put_json(store, key, job).await?; }
+            change(store, key, |j| !std::mem::replace(&mut j.taken, true)).await?;
             let mut message = job.message.clone();
             if job.parts > 0 { message["variables"][TREE] = json!({ "value": crate::io::json(&Tree { parts: job.parts, layered: job.layered }) }) }
             ok(message)
@@ -351,7 +363,11 @@ async fn taken_by_ours(store: &dyn Store, key: &str, job: &mut HandedJob, method
         ("POST", "/renewjob") => ok(json!({ "lockedUntil": "2099-01-01T00:00:00Z" })),
         ("POST", "/completejob") => {
             // (What its worker said of its end stands.)
-            if job.result.is_none() { job.result = Some(body["conclusion"].as_str().unwrap_or("failed").to_string()); put_json(store, key, job).await?; }
+            change(store, key, |j| {
+                let first = j.result.is_none();
+                if first { j.result = Some(body["conclusion"].as_str().unwrap_or("failed").to_string()) }
+                first
+            }).await?;
             empty()
         }
         _ => return Ok(None),
@@ -365,13 +381,13 @@ fn empty() -> Response { Response::new(200, "application/json", "") }
 /// prefix. A runner asking for a message when there is none is told so with `x-superci-hold` (see `HOLD_MS`).
 pub async fn answer(store: &dyn Store, id: &str, req: &Request, path: &str) -> Result<Response> {
     let key = format!("rjob:{id}");
-    let Some(mut job) = get_json::<HandedJob>(store, &key).await? else { return Ok(Response::text(404, "no such job")) };
+    let Some(job) = get_json::<HandedJob>(store, &key).await? else { return Ok(Response::text(404, "no such job")) };
     // (The runner starts some bodies with a byte-order mark, as .NET writes UTF-8.)
     let raw = req.body.strip_prefix("\u{feff}".as_bytes()).unwrap_or(&req.body);
     let body: Value = serde_json::from_slice(raw).unwrap_or(Value::Null);
     let p = path.split('?').next().unwrap_or_default();
     let m = req.method.as_str();
-    if let Some(r) = taken_by_ours(store, &key, &mut job, m, p, path.split_once('?').map_or("", |(_, q)| q), &body).await? { return Ok(r) }
+    if let Some(r) = taken_by_ours(store, &key, &job, m, p, path.split_once('?').map_or("", |(_, q)| q), &body).await? { return Ok(r) }
     // GitHub's results service, reached here only from a machine without SuperCI's cache beside its runner (Modal's,
     // Cloudflare's; on AWS `superci-cache` answers it): its cache has no entry and takes none, said as GitHub's own
     // service says it (a miss, at once: an answer that is not JSON is asked again five times, each way); artifacts are
@@ -393,15 +409,15 @@ pub async fn answer(store: &dyn Store, id: &str, req: &Request, path: &str) -> R
         let mut s = body; s["sessionId"] = guid().into(); s.as_object_mut().map(|o| o.remove("encryptionKey")); ok(s)
     } else if p.contains("/Message/") {
         if m == "DELETE" { return Ok(empty()) }
-        if !job.taken {
-            job.taken = true;
-            put_json(store, &key, &job).await?;
+        // (Told once, whichever of two calls at once came first.)
+        let mut told = false;
+        change(store, &key, |j| { told = !std::mem::replace(&mut j.taken, true); told }).await?;
+        if told {
             return Ok(ok(json!({ "messageId": 1, "messageType": "PipelineAgentJobRequest", "body": job.message.to_string() })))
         }
         // Its run cancelled: the runner is told as GitHub tells it, and it stops the job's steps (the job ends cancelled).
-        if job.cancel && !job.cancel_told {
-            job.cancel_told = true;
-            put_json(store, &key, &job).await?;
+        change(store, &key, |j| { told = j.cancel && !std::mem::replace(&mut j.cancel_told, j.cancel); told }).await?;
+        if told {
             return Ok(ok(json!({ "messageId": 2, "messageType": "JobCancellation", "body": json!({ "jobId": job.message["jobId"], "timeout": CANCEL_GRACE }).to_string() })))
         }
         Response::new(204, "application/json", "").with_header("x-superci-hold", &HOLD_MS.to_string())
@@ -430,24 +446,25 @@ pub async fn answer(store: &dyn Store, id: &str, req: &Request, path: &str) -> R
         // most), so a gap is seen, and the step's whole log (`/Logfiles/`) fills it.
         let lines: Vec<String> = body["value"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect();
         if !lines.is_empty() {
-            job.lines += 1;
+            let n = change(store, &key, |j| { j.lines += 1; true }).await?.map_or(0, |j| j.lines);
             let step = body["stepId"].as_str().map(str::to_string).or_else(|| p.trim_end_matches('/').rsplit('/').next().map(str::to_string));
-            store.put_until(&format!("rline:{id}:{:06}", job.lines), json!({ "step": step, "start": body["startLine"], "lines": lines }).to_string(), job.at_ms + KEPT_MS).await?;
-            put_json(store, &key, &job).await?;
+            store.put_until(&format!("rline:{id}:{n:06}"), json!({ "step": step, "start": body["startLine"], "lines": lines }).to_string(), job.at_ms + KEPT_MS).await?;
         }
         empty()
     } else if p.contains("/Timeline/") {
         // Each step's record: the last word of each kept.
-        for r in body["value"].as_array().into_iter().flatten() {
-            let log = r["log"]["id"].clone();
-            let mut slim = json!({ "id": r["id"], "type": r["type"], "name": r["name"], "state": r["state"], "result": r["result"], "order": r["order"], "log": log, "start": r["startTime"], "finish": r["finishTime"] });
-            match job.steps.iter_mut().find(|s| s["id"] == r["id"]) {
-                // (A later word that leaves something out keeps what was said of it before.)
-                Some(s) => { slim.as_object_mut().into_iter().flatten().filter(|(_, v)| v.is_null()).for_each(|(k, v)| *v = s[k.as_str()].clone()); *s = slim }
-                None => job.steps.push(slim),
+        change(store, &key, |job| {
+            for r in body["value"].as_array().into_iter().flatten() {
+                let log = r["log"]["id"].clone();
+                let mut slim = json!({ "id": r["id"], "type": r["type"], "name": r["name"], "state": r["state"], "result": r["result"], "order": r["order"], "log": log, "start": r["startTime"], "finish": r["finishTime"] });
+                match job.steps.iter_mut().find(|s| s["id"] == r["id"]) {
+                    // (A later word that leaves something out keeps what was said of it before.)
+                    Some(s) => { slim.as_object_mut().into_iter().flatten().filter(|(_, v)| v.is_null()).for_each(|(k, v)| *v = s[k.as_str()].clone()); *s = slim }
+                    None => job.steps.push(slim),
+                }
             }
-        }
-        put_json(store, &key, &job).await?;
+            true
+        }).await?;
         ok(body)
     } else if p.contains("/Logfiles/") {
         if let Some(n) = p.rsplit('/').next().and_then(|last| last.parse::<u64>().ok()) {
@@ -459,15 +476,15 @@ pub async fn answer(store: &dyn Store, id: &str, req: &Request, path: &str) -> R
             }
             return Ok(empty())
         }
-        job.logs += 1;
-        put_json(store, &key, &job).await?;
-        let mut l = body; l["id"] = job.logs.into(); ok(l)
+        // (Its number is this log's alone, also when two are asked for at once.)
+        let n = change(store, &key, |j| { j.logs += 1; true }).await?.map_or(0, |j| j.logs);
+        let mut l = body; l["id"] = n.into(); ok(l)
     } else if p.contains("/FinishJob/") {
         // (A body cut short still says how it ended.)
         let said = String::from_utf8_lossy(&req.body);
-        job.result = body["result"].as_str().map(str::to_string).or_else(|| said.split("\"result\":\"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string));
-        job.outputs = body.get("outputs").cloned().filter(|o| !o.is_null());
-        put_json(store, &key, &job).await?;
+        let result = body["result"].as_str().map(str::to_string).or_else(|| said.split("\"result\":\"").nth(1).and_then(|r| r.split('"').next()).map(str::to_string));
+        let outputs = body.get("outputs").cloned().filter(|o| !o.is_null());
+        change(store, &key, |j| { (j.result, j.outputs) = (result.clone(), outputs.clone()); true }).await?;
         empty()
     } else {
         Response::text(404, "not a call of the runner's")
