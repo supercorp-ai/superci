@@ -73,7 +73,7 @@ No cloud account yet? [Start on Modal](https://superci.dev/docs/getting-started)
 </a>
 </p>
 
-<sub>List prices of December 2026, for Linux on x64 with 4 CPUs. AWS spot is N. Virginia's of December 28, with each machine's disk and address, and it moves from day to day.</sub>
+<sub>List prices of December 2026, for Linux on x64 with 4 CPUs. AWS spot is the machine `superci` gets, with 8 GB of memory, at N. Virginia's price of December 28, disk and address included. With 16 GB it's $18. Spot prices move from day to day.</sub>
 
 **[Work out your own month →](https://superci.dev/calculator)**
 
