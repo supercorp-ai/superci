@@ -14823,9 +14823,10 @@ fn route_recorded(method: &str, url: &str) -> Option<Response> {
     Some(match &x["answer"] { serde_json::Value::String(t) if t.is_empty() => Response::new(status, "application/json", ""), v => Response::new(status, "application/json", v.to_string()) })
 }
 
+const ROUTE_LISTS: &str = "build: superci";
 thread_local! {
     /// The `jobs` input of the routes a test hands over (see `route_lists`).
-    static ROUTE_JOBS: RefCell<String> = RefCell::new("build: superci".into());
+    static ROUTE_JOBS: RefCell<String> = RefCell::new(ROUTE_LISTS.into());
 }
 
 /// The `jobs` input of the route jobs handed over from now on.
@@ -16125,6 +16126,10 @@ fn panics_noted() {
 /// `test` run once with `fault` planned: where it panicked, if it did.
 fn run_faulted(test: fn(), fault: Option<faults::Fault>, cap: usize) -> Option<String> {
     PANICKED.with(|p| *p.borrow_mut() = None);
+    // (As on a thread of its own: what the test before it on this one had set, or was stopped before it put back, is gone.)
+    route_lists(ROUTE_LISTS);
+    GROUP_PUBLIC.with(|g| g.set(None));
+    faults::ONLY.with(|o| *o.borrow_mut() = None);
     faults::on(fault, cap);
     let ended = std::panic::catch_unwind(test);
     ended.err().map(|_| PANICKED.with(|p| p.borrow_mut().take()).unwrap_or_else(|| "a panic".into()))
