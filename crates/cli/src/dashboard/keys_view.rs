@@ -36,8 +36,8 @@ fn key_form(plane: &Plane, s: Sandboxes, again: bool, at_api: Option<&str>) -> S
 <div class="set-row"><span><strong>API address</strong><small>Daytona shows it with the key. Usually this one.</small></span><span class="pick-end"><input type="text" inputmode="url" style="width:260px" name="address" required value="{}" autocomplete="off" spellcheck="false" aria-label="Daytona API address"></span></div>"#, esc(at_api.unwrap_or(DAYTONA_API))) } else { String::new() };
     format!(r#"<form method="post" action="/runners/key" class="key-steps"><input type="hidden" name="provider" value="{}">
 <div class="set-row"><span><strong>Make an API key</strong><small>Best in an account for SuperCI alone: a key reaches everything in its account.{picks}</small></span><span class="pick-end"><a class="button secondary sm" href="{at}" target="_blank" rel="noopener">Open {name}</a></span></div>{address}
-<div class="set-row"><span><strong>Paste the key</strong><small>Kept in your control plane's secrets. Never shown again, never given to a job.{read_by}{more}</small></span><span class="pick-end"><input type="password" name="token" required placeholder="{name} API key" autocomplete="off" spellcheck="false" aria-label="{name} API key"><button class="button primary sm">{}</button></span></div></form>"#,
-        s.word(), if again { "Replace" } else { "Connect" })
+<div class="set-row"><span><strong>Paste the key</strong><small>{}, never given to a job.{read_by}{more}</small></span><span class="pick-end"><input type="password" name="token" required placeholder="{name} API key" autocomplete="off" spellcheck="false" aria-label="{name} API key"><button class="button primary sm">{}</button></span></div></form>"#,
+        s.word(), place::here().words().key_typed, if again { "Replace" } else { "Connect" })
 }
 
 /// The page of a provider not connected yet: what it is, and its key.
@@ -54,7 +54,7 @@ pub(super) fn connect_page(v: &PlaneView, s: Sandboxes, back: &str) -> String {
 
 /// A connected one's key, a line opened in place: replaced, never shown.
 pub(super) fn key_setting(v: &PlaneView, s: Sandboxes) -> String {
-    format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>API key</strong><small>Kept in your control plane's secrets</small></span><span class="qsec-open">Replace</span></summary><div class="qsec-body">{}</div></details>"#, key_form(&v.plane, s, true, v.sandbox_address(s)))
+    format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>API key</strong><small>{}</small></span><span class="qsec-open">Replace</span></summary><div class="qsec-body">{}</div></details>"#, place::here().words().key_kept, key_form(&v.plane, s, true, v.sandbox_address(s)))
 }
 
 /// Makes E2B's templates (or makes them anew) in the key's account: its machines start from them.

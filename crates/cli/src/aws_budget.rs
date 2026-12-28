@@ -12,6 +12,7 @@ use superci_core::aws::{self, Credentials};
 use superci_core::io::Http;
 use superci_core::permissions;
 
+use crate::host::time;
 use crate::Result;
 
 /// The budget as it is in the account now.
@@ -40,7 +41,7 @@ pub fn with<R>(creds: &Credentials, account: &str, plane_id: &str, f: impl FnOnc
     f(&Budgets { http: &http, creds, account, plane_id, pause: &crate::aws::pause })
 }
 
-fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
+fn now_ms() -> u64 { time::SystemTime::now().duration_since(time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 
 /// A dollar amount as AWS Budgets takes it.
 fn amount_text(usd: f64) -> String { if usd.fract() == 0.0 { format!("{usd:.0}") } else { format!("{usd:.2}") } }
@@ -114,7 +115,7 @@ impl Budgets<'_> {
         Ok(())
     }
 
-    /// The rule, and the role AWS Budgets puts it on with (see `place::make_rule`).
+    /// The rule, and the role AWS Budgets puts it on with (see `place::Place::make_rule`).
     pub fn make_rule(&self) -> Result<()> {
         let exists = |r: Result<String>| match r { Err(e) if e.starts_with("EntityAlreadyExists") => Ok(()), Err(e) => Err(e), Ok(_) => Ok(()) };
         exists(self.iam("CreatePolicy", json!({ "PolicyName": aws::stop_policy_name(self.plane_id), "PolicyDocument": permissions::aws_stop_policy().to_string(),
@@ -137,7 +138,7 @@ impl Budgets<'_> {
     /// The rule, the role AWS Budgets puts it on with, and the action that does so at 100% of the budget.
     fn add_stop(&self, email: Option<&str>) -> Result<()> {
         let to = match email.filter(|e| !e.is_empty()) { Some(e) => e.to_string(), None => self.email()?.ok_or("An address for AWS's emails is needed: --email=you@example.com.")? };
-        crate::place::make_rule(self)?;
+        crate::place::here().make_rule(self)?;
         let action = json!({ "BudgetName": self.name(), "NotificationType": "ACTUAL", "ActionType": "APPLY_IAM_POLICY", "ApprovalModel": "AUTOMATIC",
             "ActionThreshold": { "ActionThresholdValue": 100, "ActionThresholdType": "PERCENTAGE" },
             "Definition": { "IamActionDefinition": { "PolicyArn": self.policy_arn(), "Roles": [self.plane_role()] } },
@@ -196,7 +197,7 @@ impl Budgets<'_> {
             match self.budgets("DeleteBudgetAction", json!({ "BudgetName": self.name(), "ActionId": id })) { Err(e) if !e.starts_with("NotFoundException") => return Err(e), _ => {} }
         }
         self.off_the_role()?;
-        crate::place::delete_rule(self)
+        crate::place::here().delete_rule(self)
     }
 
     /// Removes everything made here for this control plane: the action with its role and rule, then the budget.

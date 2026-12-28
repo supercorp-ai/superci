@@ -32,7 +32,7 @@ fn a_provider_is_connected_by_its_key_runs_a_job_and_is_removed_with_its_machine
     let page = |at: &str| part(&link, &format!("{at}&fragment=1")).1;
     // (Set up: GitHub is connected, runners are what is left, and the page has nothing to wait for.)
     let set_up = page("/?p=overview");
-    assert!(words(&set_up).contains("GitHub or GitLab Connected GitHub · acme") && words(&set_up).contains("Add runners"), "{}", words(&set_up));
+    assert!(words(&set_up).contains("Repositories GitHub · acme") && words(&set_up).contains("Add runners"), "{}", words(&set_up));
     // (Seven providers by their logos, and how many more there are: three clouds, those with a key, the services, computers.)
     let more = superci_core::sandboxes::KEYED.len() + superci_core::vendors::VENDORS.len() - 3;
     assert!(set_up.matches("class=\"logos\"").count() == 1 && words(&set_up).contains(&format!("+{more} more")), "{more}: {}", words(&set_up));

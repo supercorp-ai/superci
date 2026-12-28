@@ -5,12 +5,14 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tonic::metadata::MetadataValue;
-use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
 
 use crate::dashboard::lock;
+use crate::host::time::{self, Instant};
+use crate::host::transport::{Channel, ClientTlsConfig, Endpoint};
+use crate::host::{programs, thread};
 use crate::Result;
 
 const API: &str = "https://api.modal.com";
@@ -100,7 +102,7 @@ pub struct Month { pub metered: f64, pub billed: f64, pub superci: f64 }
 
 pub fn month(session: &Session) -> Result<Month> {
     let mut c = Client::new(Some(session.clone()))?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let now = time::SystemTime::now().duration_since(time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     let start = superci_core::plane::month_start_ms(now as u64 * 1000) as i64 / 1000;
     let ts = |seconds: i64| Some(pb::Timestamp { seconds, nanos: 0 });
     let summary: pb::WorkspaceBillingSummaryResponse = c.unary("WorkspaceBillingSummary", pb::WorkspaceBillingSummaryRequest { start_timestamp: ts(start) })?;
@@ -228,7 +230,9 @@ impl Client {
 /// afterwards, Modal answers that it is still waiting. So one call waits all the time (`authorize`), and what it gets
 /// is kept here for `wait`.
 #[derive(Clone)]
-pub struct Pending { pub web_url: String, flow_id: String, wait_secret: String, approved: Arc<Mutex<Option<Session>>> }
+pub struct Pending { pub web_url: String,
+    /// What to type in on Modal's page where it asks for it (see `Begun`).
+    pub code: String, flow_id: String, wait_secret: String, approved: Arc<Mutex<Option<Session>>> }
 
 /// How long a sign-in is waited for in the background: longer than anyone takes to approve it.
 const SIGN_IN_WAITED: Duration = Duration::from_secs(15 * 60);
@@ -238,7 +242,7 @@ const WAITED_AT_ONCE: Duration = Duration::from_secs(30);
 #[cfg(test)]
 impl Pending {
     /// A sign-in waiting for approval that never reaches Modal, for rendering pages in tests.
-    pub fn for_test() -> Pending { Pending { web_url: "https://modal.com/token-flow/tf-test".into(), flow_id: "tf-test".into(), wait_secret: String::new(), approved: Default::default() } }
+    pub fn for_test() -> Pending { Pending { web_url: "https://modal.com/token-flow/tf-test".into(), code: String::new(), flow_id: "tf-test".into(), wait_secret: String::new(), approved: Default::default() } }
 }
 
 /// `_back`: where the dashboard would have Modal return. Modal's page says it will and never does (it stays on
@@ -246,10 +250,9 @@ impl Pending {
 pub fn authorize(_back: &str) -> Result<Pending> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let port = listener.local_addr().expect("a bound listener has an address").port();
-    let mut client = Client::new(None)?;
-    let r: pb::TokenFlowCreateResponse = client.unary("TokenFlowCreate", pb::TokenFlowCreateRequest { utm_source: "superci".into(), localhost_port: port as i32, next_url: String::new() })?;
-    let flow_id = r.token_flow_id.clone();
-    std::thread::spawn(move || {
+    let pending = asked_for(port)?;
+    let flow_id = pending.flow_id.clone();
+    thread::spawn(move || {
         let _ = listener.set_nonblocking(false);
         listener.incoming().flatten().take(20).for_each(|mut stream| {
             let mut line = String::new();
@@ -257,10 +260,44 @@ pub fn authorize(_back: &str) -> Result<Pending> {
             let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: text/plain\r\naccess-control-allow-origin: *\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}", flow_id.len(), flow_id);
         });
     });
+    Ok(pending)
+}
+
+/// The same where whoever approves it is at another computer than this one: Modal's page finds nobody at its port there
+/// and asks for the code (`Pending::code`).
+pub fn authorize_apart() -> Result<Pending> { asked_for(system_port()) }
+
+/// A port of this computer that nobody listens at.
+fn system_port() -> u16 { TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_or(1, |a| a.port()) }
+
+/// A sign-in begun, and waited for from now on.
+fn asked_for(port: u16) -> Result<Pending> {
+    let mut client = Client::new(None)?;
+    let r: pb::TokenFlowCreateResponse = client.unary("TokenFlowCreate", pb::TokenFlowCreateRequest { utm_source: "superci".into(), localhost_port: port as i32, next_url: String::new() })?;
     let approved = Arc::new(Mutex::new(None));
     let (kept, flow, secret) = (approved.clone(), r.token_flow_id.clone(), r.wait_secret.clone());
-    std::thread::spawn(move || keep_waiting(&mut client, &flow, &secret, &kept, WAITED_AT_ONCE, SIGN_IN_WAITED));
-    Ok(Pending { web_url: r.web_url, flow_id: r.token_flow_id, wait_secret: r.wait_secret, approved })
+    thread::spawn(move || keep_waiting(&mut client, &flow, &secret, &kept, WAITED_AT_ONCE, SIGN_IN_WAITED));
+    Ok(Pending { web_url: r.web_url, code: r.code, flow_id: r.token_flow_id, wait_secret: r.wait_secret, approved })
+}
+
+/// What a sign-in waited for has brought by now.
+pub fn came(p: &Pending) -> Option<Session> { lock(&p.approved).clone() }
+
+/// A sign-in to Modal begun: where it is approved, its id (which Modal's page asks for at `port` on the computer of
+/// whoever approves it), its secret, and the code that page shows, to type in where that port is not theirs.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Begun { pub url: String, pub flow: String, pub secret: String, pub code: String }
+pub fn begin(port: u16) -> Result<Begun> {
+    let r: pb::TokenFlowCreateResponse = Client::new(None)?.unary("TokenFlowCreate", pb::TokenFlowCreateRequest { utm_source: "superci".into(), localhost_port: port as i32, next_url: String::new() })?;
+    Ok(Begun { url: r.web_url, flow: r.token_flow_id, secret: r.wait_secret, code: r.code })
+}
+/// Whether that one is approved by now, waited for as long as one call may: its token.
+pub fn approved(b: &Begun) -> Result<Option<Session>> { ask(&mut Client::new(None)?, &b.flow, &b.secret, WAITED_AT_ONCE.as_secs_f32()) }
+/// A token given by its two parts, with the workspace it is of.
+pub fn given(token_id: &str, token_secret: &str) -> Result<Session> {
+    let mut s = Session { token_id: token_id.into(), token_secret: token_secret.into(), workspace: String::new() };
+    s.workspace = Client::new(Some(s.clone()))?.unary::<_, pb::WorkspaceNameLookupResponse>("WorkspaceNameLookup", pb::Empty {})?.username;
+    Ok(s)
 }
 
 /// A call waiting for the sign-in's approval all the time, `each` long, one after another (as `modal token new` waits),
@@ -272,8 +309,8 @@ fn keep_waiting(client: &mut Client, flow_id: &str, wait_secret: &str, approved:
         let asked = Instant::now();
         match ask(client, flow_id, wait_secret, each.as_secs_f32()) {
             Ok(Some(session)) => { *lock(approved) = Some(session); return }
-            Ok(None) => std::thread::sleep(Duration::from_secs(1).saturating_sub(asked.elapsed())),
-            Err(_) => std::thread::sleep(Duration::from_secs(1)),
+            Ok(None) => thread::sleep(Duration::from_secs(1).saturating_sub(asked.elapsed())),
+            Err(_) => thread::sleep(Duration::from_secs(1)),
         }
     }
 }
@@ -322,13 +359,13 @@ pub fn deploy_jobs(session: &Session, plane_id: &str, images: &std::collections:
 pub fn functions_app(plane_id: &str) -> String { format!("superci-functions-{plane_id}") }
 
 /// The control plane program a Modal control plane runs (Linux x86_64), handed to `modal deploy` with plane.py.
-const PLANE_BINARY: &[u8] = superci_programs_layers::PLANE_MODAL;
+const PLANE_BINARY: &[u8] = programs::PLANE_MODAL;
 
 /// What does a job with an image of its own, as its sandbox runs it: the control plane gives it to them.
-fn job_program() -> &'static [u8] { superci_programs_cache::JOB.iter().find(|(arch, _)| *arch == "x86_64").map_or(&[], |(_, p)| p) }
+fn job_program() -> &'static [u8] { programs::JOB.iter().find(|(arch, _)| *arch == "x86_64").map_or(&[], |(_, p)| p) }
 
 /// What deploying a control plane to Modal does, in order, as the dashboard shows it.
-pub const DEPLOY_STEPS: [&str; 3] = ["Building its images in your workspace", "Deploying it, with its check for waiting jobs and leftover machines every minute", "Waiting for it to answer"];
+pub const DEPLOY_STEPS: [&str; 3] = ["Building its images in your workspace", "Deploying it (a web endpoint)", "Waiting for it to answer"];
 
 /// Deploys (or updates) a control plane in this workspace: app `superci-plane-<id>`, its state and settings Dicts,
 /// its schedule; its jobs' sandboxes go in an app of their own (`jobs_app`). Returns its URL. `recreate` (an update):
@@ -641,8 +678,10 @@ mod answers {
                 assert!(find_planes(&session()).is_err());
                 assert!(put_setting(&session(), "p1", "K", "v").is_err());
                 assert!(delete_runners(&session(), "p1").is_err());
-                assert!(authorize("").is_err());
+                assert!(authorize("").is_err() && authorize_apart().is_err());
                 assert!(wait(&Pending::for_test(), 1.0).is_err());
+                let begun = Begun { url: String::new(), flow: "tf-1".into(), secret: "w".into(), code: String::new() };
+                assert!(begin(1).is_err() && approved(&begun).is_err() && given("ak-1", "as-1").is_err());
                 std::env::set_var("SUPERCI_MODAL_TOKEN_ID", "ak-test");
                 assert!(Session::from_env().is_none());
                 std::env::set_var("SUPERCI_MODAL_TOKEN_SECRET", "as-test");
@@ -682,6 +721,33 @@ mod answers {
         assert!(with(&aws.url, || wait(&p, 1.0)).err().unwrap().contains("not now"));
         let refused = modal(vec![("TokenFlowCreate", refuses("TokenFlowCreate"))]);
         assert!(with(&refused.url, || authorize("")).is_err());
+    }
+
+    /// A sign-in whose approver is at another computer, by a program that keeps what it began and asks again later: Modal's
+    /// page has a code for them, nothing is there before they approve it, and then its token is, with the workspace it is
+    /// of. A token given by its two parts says that too.
+    #[test]
+    fn a_sign_in_is_begun_now_and_asked_for_later_by_whoever_keeps_what_it_began() {
+        let created = ("TokenFlowCreate", says(vec![kept(&pb::TokenFlowCreateResponse { token_flow_id: "tf-1".into(), web_url: "https://modal.com/token-flow/tf-1".into(), code: "BCDF".into(), wait_secret: "w".into() })]));
+        let approved_as = says(vec![kept(&pb::TokenFlowWaitResponse { token_id: "ak-1".into(), token_secret: "as-1".into(), timeout: false, workspace_username: "acmeorg".into() })]);
+        let named = ("WorkspaceNameLookup", says(vec![kept(&pb::WorkspaceNameLookupResponse { username: "acmeorg".into() })]));
+        let aws = modal(vec![created.clone(), ("TokenFlowWait", approved_as.clone()), named.clone()]);
+        let begun = with(&aws.url, || begin(4321)).unwrap();
+        assert_eq!((begun.url.as_str(), begun.flow.as_str(), begun.secret.as_str(), begun.code.as_str()), ("https://modal.com/token-flow/tf-1", "tf-1", "w", "BCDF"));
+        let asked = aws.asked.lock().unwrap().iter().find(|a| a["url"].as_str().is_some_and(|u| u.ends_with("/TokenFlowCreate"))).cloned().unwrap();
+        assert_eq!(pb::TokenFlowCreateRequest::decode(&base64::engine::general_purpose::STANDARD.decode(asked["asked"].as_str().unwrap()).unwrap()[..]).unwrap().localhost_port, 4321);
+        // (Kept as text between the two, and approved while it is asked for.)
+        let begun: Begun = serde_json::from_str(&serde_json::to_string(&begun).unwrap()).unwrap();
+        let session = with(&aws.url, || std::thread::scope(|s| { s.spawn(|| aws.modal_approve()); approved(&begun) })).unwrap().unwrap();
+        assert_eq!((session.token_id.as_str(), session.token_secret.as_str(), session.workspace.as_str()), ("ak-1", "as-1", "acmeorg"));
+        assert_eq!(with(&aws.url, || given("ak-2", "as-2")).map(|s| (s.token_id, s.token_secret, s.workspace)).unwrap(), ("ak-2".into(), "as-2".into(), "acmeorg".into()));
+        // The same begun here, waited for from now on: what it has brought, and the code to type in.
+        let aws = modal(vec![created, ("TokenFlowWait", approved_as), named]);
+        let waits = with(&aws.url, || { let p = authorize_apart().unwrap(); assert!(came(&p).is_none()); aws.modal_approve(); (0..200).find_map(|_| came(&p).or_else(|| { std::thread::sleep(Duration::from_millis(25)); None })).map(|s| (p.code.clone(), s.workspace)) });
+        assert_eq!(waits, Some(("BCDF".into(), "acmeorg".into())));
+        // Modal refuses each: an error, and no token taken for one.
+        let refused = modal(vec![("TokenFlowCreate", refuses("TokenFlowCreate")), ("TokenFlowWait", refuses("TokenFlowWait")), ("WorkspaceNameLookup", refuses("WorkspaceNameLookup"))]);
+        with(&refused.url, || assert!(begin(1).is_err() && approved(&begun).is_err() && given("ak-2", "as-2").is_err() && authorize_apart().is_err()));
     }
 
     /// A process out of open files: neither the sign-in's listener nor a connection to Modal can be made, and each is

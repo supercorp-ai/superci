@@ -8,6 +8,7 @@ pub use github::GitHub;
 pub mod gitlab;
 pub mod sandboxes;
 pub use gitlab::GitLab;
+pub mod people;
 #[cfg(unix)]
 pub mod cloudflare;
 #[cfg(unix)]
@@ -1399,17 +1400,35 @@ pub fn serve_with_ends(configure: impl Fn(&mut Config) + Send + 'static) -> Serv
     Served { plane: PLANE.to_string(), url, store, machines, aws, github, gitlab, key, run_key, clock, down, public, ends }
 }
 
+/// Somewhere that breaks off in the middle of every answer: well, by its first line, and with less than it says there is.
+pub fn breaks_off() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    std::thread::spawn(move || for mut stream in listener.incoming().flatten() {
+        let _ = read(&stream);
+        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\nconnection: close\r\n\r\n{");
+    });
+    url
+}
+
 /// A server in front of `to` (a control plane, as a network or a control plane of another version stands between):
 /// each request forwarded as it came, and its answer given as `answer` makes it of the request (its method and target)
 /// and the answer (status and body). Its address. Each connection on its own thread.
-pub fn front(to: &str, answer: impl Fn(&str, &str, u16, Vec<u8>) -> (u16, Vec<u8>) + Send + Sync + 'static) -> String {
+pub fn front(to: &str, answer: impl Fn(&str, &str, u16, Vec<u8>) -> (u16, Vec<u8>) + Send + Sync + 'static) -> String { front_of(to, |_, _| None, answer) }
+
+/// One that refuses what `refuses` answers itself (by its method and target): that never comes to `to`.
+pub fn front_refusing(to: &str, refuses: impl Fn(&str, &str) -> Option<(u16, Vec<u8>)> + Send + Sync + 'static) -> String { front_of(to, refuses, |_, _, status, body| (status, body)) }
+
+fn front_of(to: &str, refuses: impl Fn(&str, &str) -> Option<(u16, Vec<u8>)> + Send + Sync + 'static, answer: impl Fn(&str, &str, u16, Vec<u8>) -> (u16, Vec<u8>) + Send + Sync + 'static) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    let (to, answer) = (to.trim_start_matches("http://").to_string(), Arc::new(answer));
+    let (to, answer) = (to.trim_start_matches("http://").to_string(), Arc::new((refuses, answer)));
     std::thread::spawn(move || listener.incoming().flatten().for_each(|stream| {
         let (to, answer) = (to.clone(), answer.clone());
         std::thread::spawn(move || {
+            let (refuses, answer) = &*answer;
             let Ok((method, target, headers, body)) = read(&stream) else { return };
+            if let Some((status, body)) = refuses(&method, &target) { let _ = write(stream, status, &[("content-type".into(), "application/json".into())], &body); return }
             let mut out = vec![];
             if let Ok(mut s) = TcpStream::connect(&to) {
                 let extra: String = headers.iter().filter(|(k, _)| !["host", "content-length", "connection"].contains(&k.to_ascii_lowercase().as_str())).map(|(k, v)| format!("{k}: {v}\r\n")).collect();

@@ -12,11 +12,12 @@ use superci_core::aws::{self, converter_name, Credentials, CONVERTER_DISK_MB, CO
 use superci_core::permissions;
 
 use crate::aws::Blocking;
+use crate::host::{programs, time};
 use crate::Result;
 
-const BOOTSTRAP_ZIP: &[u8] = superci_programs_planes::PLANE_AWS;
+const BOOTSTRAP_ZIP: &[u8] = programs::PLANE_AWS;
 
-fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
+fn now_ms() -> u64 { time::SystemTime::now().duration_since(time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0) }
 
 pub fn name(plane_id: &str) -> String { format!("superci-plane-{plane_id}") }
 
@@ -57,11 +58,11 @@ fn at_least(function: &Value, setting: &str, ours: u32) -> u32 {
     function["Configuration"][setting].as_u64().and_then(|n| u32::try_from(n).ok()).map_or(ours, |set| set.max(ours))
 }
 
-/// What a new control plane's deploy does, in order, as the dashboard shows it (the last step is the dashboard's own wait).
-pub const DEPLOY_STEPS: [&str; 6] = ["Creating its permissions (an IAM role)", "Creating its storage (a DynamoDB table)", "Uploading it (a Lambda function)", "Giving it its address", "Scheduling its check for waiting jobs and leftover machines, every minute", "Waiting for it to answer"];
+/// What a new control plane's deploy does, in order, as the dashboard shows it (the first and the last are the dashboard's own: its checks, and its wait).
+pub const DEPLOY_STEPS: [&str; 7] = ["Checking your account", "Creating its permissions (an IAM role)", "Creating its storage (a DynamoDB table)", "Uploading it (a Lambda function)", "Giving it its address", "Starting its check, every minute (a schedule)", "Waiting for it to answer"];
 
 /// Sets up (or updates) the control plane `plane_id` in `region`. Safe to repeat.
-/// The same, telling `step` which of [`DEPLOY_STEPS`] it has started (0 to 4).
+/// The same, telling `step` which of what it makes it has started (0 to 4: [`DEPLOY_STEPS`] from the second).
 /// `runners`: whether it starts machines in this account (its role gets the machines' policy and its network); off
 /// once AWS runners were removed.
 pub fn deploy_with(creds: &Credentials, account_id: &str, region: &str, plane_id: &str, label: &str, runners: bool, step: &dyn Fn(usize)) -> Result<Deployed> {

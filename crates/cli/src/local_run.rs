@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use superci_core::io::{Http, Request};
 
 use crate::commands::Done;
+use crate::host::{thread, time};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -83,7 +84,7 @@ fn pack_files(root: &Path, files: &[Vec<u8>], removed: &[String]) -> Result<Vec<
 fn piped(cmd: &mut Command, input: Vec<u8>) -> std::io::Result<std::process::Output> {
     let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
     let mut stdin = child.stdin.take();
-    let writer = std::thread::spawn(move || stdin.as_mut().map(|s| s.write_all(&input)));
+    let writer = thread::spawn(move || stdin.as_mut().map(|s| s.write_all(&input)));
     let out = child.wait_with_output();
     let _ = writer.join();
     out
@@ -162,7 +163,7 @@ struct Base {
 
 /// How long ago, for a person: "2 minutes ago", "3 hours ago", "yesterday or before".
 fn ago(ms: u64) -> String {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let now = time::SystemTime::now().duration_since(time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let m = now.saturating_sub(ms) / 60_000;
     match m { 0 => "just now".into(), 1 => "a minute ago".into(), 2..=59 => format!("{m} minutes ago"), 60..=119 => "an hour ago".into(), 120..=1439 => format!("{} hours ago", m / 60), _ => "a day or more ago".into() }
 }
@@ -348,7 +349,7 @@ pub fn create(plane: &str, key: &str, workflow: &str, job: Option<&str>, event: 
     if packed.len() > most { return Err(format!("The working tree is {} MB packed; a run from a computer takes {} MB at most.", packed.len() / 1_000_000, most / 1_000_000)) }
     // Kept once what was sent is there: the whole tree as a new base, or the chain with this run's layer on it.
     let keep_base = |name: &str, now: &std::collections::BTreeMap<String, (String, u64)>| if let Some(at) = &kept_at {
-        let at_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let at_ms = time::SystemTime::now().duration_since(time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
         let next = match (&layer, &kept) {
             (Some(l), Some(b)) => Base { name: b.name.clone(), layers: b.layers.iter().cloned().chain([l.clone()]).collect(), files: now.clone(), at_ms },
             _ => Base { name: name.to_string(), layers: vec![], files: now.clone(), at_ms },
@@ -407,7 +408,7 @@ pub fn create(plane: &str, key: &str, workflow: &str, job: Option<&str>, event: 
     // sent: the run is cancelled (its machine would wait for it).
     let sending = pending.map(|(link, bytes, base)| {
         let (plane, key, run, tree) = (plane.to_string(), key.to_string(), run.clone(), tree.clone());
-        std::thread::spawn(move || -> Result<bool> {
+        thread::spawn(move || -> Result<bool> {
             let http = crate::aws::Blocking::new();
             let ask = |method: &str, at: &str, body: Vec<u8>| block_on(http.send(Request::new(method, at).with_header("authorization", &format!("Bearer {key}")).with_body(body)));
             let sent = block_on(http.send(Request::new("PUT", &link).with_body(bytes))).and_then(|r| if superci_core::io::done(r.status) { Ok(()) } else { Err(format!("the bucket said {} to the working tree: {}", r.status, r.body_text().trim())) })
@@ -416,7 +417,7 @@ pub fn create(plane: &str, key: &str, workflow: &str, job: Option<&str>, event: 
             sent.map(|_| base)
         })
     });
-    let sent = |sending: Option<std::thread::JoinHandle<Result<bool>>>| -> Result<()> {
+    let sent = |sending: Option<thread::JoinHandle<Result<bool>>>| -> Result<()> {
         match sending.map(|t| t.join().unwrap_or(Err("sending the working tree stopped".into()))) {
             Some(Ok(true)) => { keep_base(&name, &now); Ok(()) }
             Some(Err(e)) => Err(format!("The working tree was not sent ({e}); run {run} was cancelled.")),
@@ -429,7 +430,7 @@ pub fn create(plane: &str, key: &str, workflow: &str, job: Option<&str>, event: 
     }
     if let Some(m) = &notes { say(m) }
     say(&format!("Run {run} of {path}, on machines of this control plane's"));
-    let followed = follow(plane, key, &run, how, std::time::Instant::now(), true, say);
+    let followed = follow(plane, key, &run, how, time::Instant::now(), true, say);
     sent(sending)?;
     followed
 }
@@ -464,10 +465,10 @@ fn dry_run(root: &Path, path: &str, text: &str, job: Option<&str>) -> Result<Don
 /// `superci runs wait ID`: a run from a computer followed to its end, as `runs create` follows the one it starts.
 pub fn wait(plane: &str, key: &str, run: &str, how: Follow, say: &mut dyn FnMut(&str)) -> Result<Done> {
     if run.is_empty() || !run.bytes().all(|b| b.is_ascii_digit()) { return Err("Say which run: `superci runs wait ID` (ids are in `superci runs list`).".into()) }
-    follow(plane, key, run, how, std::time::Instant::now(), false, say)
+    follow(plane, key, run, how, time::Instant::now(), false, say)
 }
 
-fn follow(plane: &str, key: &str, run: &str, how: Follow, began: std::time::Instant, sent_here: bool, say: &mut dyn FnMut(&str)) -> Result<Done> {
+fn follow(plane: &str, key: &str, run: &str, how: Follow, began: time::Instant, sent_here: bool, say: &mut dyn FnMut(&str)) -> Result<Done> {
     let http = crate::aws::Blocking::new();
     // (An error that may pass: no answer at all, as when this computer's network or DNS drops, or the control plane
     // busy or restarting. The run goes on meanwhile.)
@@ -478,27 +479,27 @@ fn follow(plane: &str, key: &str, run: &str, how: Follow, began: std::time::Inst
         if res.status >= 300 { return Err((res.status >= 500 || res.status == 429, format!("the control plane said {}: {}", res.status, res.body_text().trim()))) }
         serde_json::from_slice(&res.body).map_err(|e| (false, format!("the control plane's answer: {e}")))
     };
-    let mut lost: Option<std::time::Instant> = None;
+    let mut lost: Option<time::Instant> = None;
     let (mut after, mut last): (Vec<u64>, Vec<String>) = (vec![], vec![]);
     // (Each job's image, as last said: the line it is at, and when.)
-    let mut images: Vec<(String, Option<std::time::Instant>)> = vec![];
+    let mut images: Vec<(String, Option<time::Instant>)> = vec![];
     let mut logs: Vec<Lines> = vec![];
-    let mut ended_at: Vec<Option<std::time::Instant>> = vec![];
+    let mut ended_at: Vec<Option<time::Instant>> = vec![];
     // (Jobs whose end was said without all their steps' lines: the summary does not wait for those again.)
     let mut said_without: Vec<bool> = vec![];
-    let mut over_at: Option<std::time::Instant> = None;
+    let mut over_at: Option<time::Instant> = None;
     // (Said once: the run is over, and its summary waits for what its runner still sends.)
     let mut told_waiting = false;
     loop {
-        std::thread::sleep(std::time::Duration::from_millis(poll_ms()));
+        thread::sleep(std::time::Duration::from_millis(poll_ms()));
         let cursor = after.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(",");
         // Out of touch with the control plane: asked again, a few seconds apart, for ten minutes at most.
         let st = match call("GET", &format!("/runs/{run}?after={cursor}")) {
             Ok(st) => { if let Some(t) = lost.take() { say(&format!("In touch with the control plane again after {}.", span(t.elapsed().as_secs()))) } st }
             Err((true, e)) => {
-                let since = *lost.get_or_insert_with(|| { say(&format!("Out of touch with the control plane ({e}); asking again. The run goes on meanwhile.")); std::time::Instant::now() });
+                let since = *lost.get_or_insert_with(|| { say(&format!("Out of touch with the control plane ({e}); asking again. The run goes on meanwhile.")); time::Instant::now() });
                 if since.elapsed().as_secs() >= lost_s() { return Err(format!("Out of touch with the control plane for {} ({e}). The run goes on there: `superci runs wait {run}` follows it again.", span(since.elapsed().as_secs()))) }
-                std::thread::sleep(std::time::Duration::from_millis(poll_ms() * 7 / 3));
+                thread::sleep(std::time::Duration::from_millis(poll_ms() * 7 / 3));
                 continue
             }
             Err((false, e)) => return Err(e),
@@ -527,7 +528,7 @@ fn follow(plane: &str, key: &str, run: &str, how: Follow, began: std::time::Inst
             };
             // (Its end is said after its lines: once each step's are out, or 15 seconds after it ended at most.)
             let ended = j["result"].is_string() && state != "skipped";
-            if ended && ended_at[i].is_none() { ended_at[i] = Some(std::time::Instant::now()) }
+            if ended && ended_at[i].is_none() { ended_at[i] = Some(time::Instant::now()) }
             let give_up = ended_at[i].is_some_and(|t| t.elapsed().as_secs() > give_up_s()) || (st["over"] == true && over_at.is_some_and(|t| t.elapsed().as_secs() > give_up_s()));
             let said_state = |say: &mut dyn FnMut(&str), state: String, last: &mut String| if !state.is_empty() && state != *last {
                 // Running: how its start went, in a line (where the time from sending it to its first step went).
@@ -542,7 +543,7 @@ fn follow(plane: &str, key: &str, run: &str, how: Follow, began: std::time::Inst
             if let Some(made) = crate::commands::image_said(&json!({ "running": !ended, "image": j["image"] })) {
                 let line = format!("{} {}", j["image"]["image"], j["image"]["line"]);
                 let (at, when) = &mut images[i];
-                if *at != line || (j["image"]["line"].as_u64().unwrap_or(0) == 0 && when.is_none_or(|w| w.elapsed().as_secs() >= AGAIN_S)) { say(&format!("{mark}{made}")); (*at, *when) = (line, Some(std::time::Instant::now())) }
+                if *at != line || (j["image"]["line"].as_u64().unwrap_or(0) == 0 && when.is_none_or(|w| w.elapsed().as_secs() >= AGAIN_S)) { say(&format!("{mark}{made}")); (*at, *when) = (line, Some(time::Instant::now())) }
             }
             // Its lines as GitHub shows them (a group's heading is a line, its end is nothing), each step's whole: what
             // the runner sent as it went while nothing is missing, then the rest from the step's own log once it ends
@@ -567,7 +568,7 @@ fn follow(plane: &str, key: &str, run: &str, how: Follow, began: std::time::Inst
         }
         // Over: once every step's lines are out (its log may come a while after: the runner sends steps' logs as it
         // can, a large one after the job has ended), or a minute later at most.
-        if st["over"] == true && over_at.is_none() { over_at = Some(std::time::Instant::now()) }
+        if st["over"] == true && over_at.is_none() { over_at = Some(time::Instant::now()) }
         // (And for each step's result, which its runner may send after the job has ended too.)
         // (Only a job that did not pass: a step's result that never comes is judged by its log then. A passed job's
         // summary does not wait for it.)

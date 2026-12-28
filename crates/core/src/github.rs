@@ -164,6 +164,9 @@ pub fn app_jwt(app: &App, now_ms: u64) -> Result<String> {
 pub struct Installation {
     pub id: u64,
     pub account: String,
+    /// The account's number at GitHub: its own for good, while a name that was given up is soon somebody else's.
+    #[serde(default)]
+    pub account_id: u64,
     pub selection: String,
     /// The permissions this installation was given (accepted): name to "read" or "write".
     #[serde(default)]
@@ -175,6 +178,7 @@ pub async fn installations(http: &dyn Http, app: &App, now_ms: u64) -> Result<Ve
     Ok(r.as_array().map(|a| a.iter().map(|i| Installation {
         id: i["id"].as_u64().unwrap_or_default(),
         account: i["account"]["login"].as_str().unwrap_or_default().to_string(),
+        account_id: i["account"]["id"].as_u64().unwrap_or_default(),
         selection: i["repository_selection"].as_str().unwrap_or_default().to_string(),
         permissions: i["permissions"].clone(),
     }).collect()).unwrap_or_default())

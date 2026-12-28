@@ -1,0 +1,8 @@
+#!/bin/sh
+# Goes on as `nobody`, an ordinary user, with whatever it is given to run. A host gives the container a disk that is root's
+# (Render, Railway, Docker's own volumes): what is on it becomes that user's first.
+set -eu
+mkdir -p "$SUPERCI_HOME"
+find "$SUPERCI_HOME" ! -user nobody -exec chown -h nobody:nobody {} +
+# (`--`: what is run has options of its own.)
+exec su -s /bin/sh -- nobody "$@"

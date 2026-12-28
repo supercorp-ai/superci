@@ -118,6 +118,20 @@ fn failing_each_step<T: std::fmt::Debug>(given: impl Fn(&Ending<Memory>), what: 
     unreachable!()
 }
 
+/// What a stand-in has: each service asked for its own, by its host (GitHub's site only where one signs in), under the
+/// stand-in's address; anything else stays as it is.
+#[test]
+fn an_address_goes_to_the_stand_in_by_its_service() {
+    let at = |url: &str| superci_core::io::stand_in_at(url, "http://127.0.0.1:4000/");
+    for url in [
+        "https://ec2.eu-central-1.amazonaws.com/", "https://eu-central-1.signin.aws.amazon.com/v1/token", "https://results.blob.core.windows.net/log", "https://api.github.com/user", "https://api.acme.ghe.com/user",
+        "https://github.com/login/oauth/access_token", "https://gitlab.com/oauth/token", "https://api.cloudflare.com/client/v4/accounts", "https://dash.cloudflare.com/oauth2/token", "https://registry.cloudflare.com/v2/",
+        "https://ghcr.io/v2/", "https://superci.acme.workers.dev/health", "https://acme--superci.modal.run/", "https://app.daytona.io/api", "https://proxy.app.daytona.io/toolbox", "https://49983-a.e2b.app/files",
+        "https://api.freestyle.sh/v1/vms", "https://api.blaxel.ai/v0/sandboxes", "https://sbx-a.bl.run/process", "https://avatars.githubusercontent.com/u/1", "https://secure.gravatar.com/avatar/1",
+    ] { assert_eq!(at(url), url.replace("https://", "http://127.0.0.1:4000/"), "{url}") }
+    for url in ["https://github.com/acme/app", "https://amazonaws.com.example/", "https://example.com/api.github.com/", "http://api.github.com/user", "https://"] { assert_eq!(at(url), url) }
+}
+
 /// A computer taken out, or its caches cleared, with the store failing at each step in turn: said each time, and done
 /// once none fails.
 #[test]
@@ -128,7 +142,7 @@ fn a_computer_taken_out_or_its_caches_cleared_says_each_failed_step() {
         block_on(s.put("host:h1", host.to_string())).unwrap();
         block_on(s.put("hkey:hash", "h1".into())).unwrap();
     };
-    // (Read; its key and its record, each with its end; the change noted.)
+    // (Read; its key and its record, each with its end; the change noted, with its own.)
     assert_eq!(failing_each_step(joined, |s| block_on(delete(s, 5, "h1", "a person")).map(|r| assert_eq!(r.status, 200))), 7);
     assert_eq!(failing_each_step(joined, |s| block_on(clear(s, 5, "h1", "a person")).map(|r| assert_eq!(r.status, 200))), 5);
 }

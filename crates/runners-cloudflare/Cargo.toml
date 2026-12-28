@@ -15,7 +15,7 @@ js-sys = "0.3"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 serde_json.workspace = true
-getrandom.workspace = true
+getrandom = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
 superci-testkit = { path = "../testkit" }

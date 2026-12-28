@@ -23,6 +23,21 @@ Supported: the latest release. Control planes are updated from the dashboard (Co
   Anyone who can read that file can act as SuperCI does in those clouds. `superci logout` removes it, asks Cloudflare
   to end its sign-in, and asks your control plane to forget the key. Nothing of this is in your control plane or
   anywhere outside your computer.
+- **A team's dashboard** (`superci server --url=…`) runs on a server of yours, for people in browsers elsewhere.
+  - It listens on that server alone (`127.0.0.1`) unless `--listen` says otherwise, behind a proxy of yours with HTTPS.
+    It answers only for the host in its URL, makes changes only on requests from its own pages, and shows nothing to
+    whoever is not signed in.
+  - It is set up from a link it prints: random, good for an hour, for one browser, and over once there is an Admin.
+  - People sign in with GitHub (through an App of your organization's that reads its members and nothing else), GitLab
+    (an application you make there), or Tailscale. Tailscale's word is taken only at a `.ts.net` address, on a server
+    that listens on `127.0.0.1`: its proxy is then the only way in from elsewhere, and leaves out what others claim.
+  - A sign-in lasts thirty days, in a cookie no script reads. The server keeps its SHA-256. It is over at once for
+    somebody an Admin removes, and within the hour for whoever leaves the organization, with their keys.
+  - The control plane checks what somebody may do again, by their role as it keeps it.
+  - The server holds the workspace's sign-ins to clouds, as your computer would: whoever can read its files, or run
+    programs as its user, can act as SuperCI does there. Give it a computer or a container of its own.
+- **People's keys**: each is one person's, never does more than they may, lasts 90 days at most for a computer that
+  joined (`superci join`) and a year for a read or run key, and ends with them. The control plane keeps their SHA-256.
 - **The control plane** runs in your cloud account (a Cloudflare Worker, an AWS Lambda, or a Modal app). It is open
   to the internet, because GitHub and GitLab send it webhooks. Anything else needs one of these:
   - a GitHub signature (HMAC, compared in constant time);

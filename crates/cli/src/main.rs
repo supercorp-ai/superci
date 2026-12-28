@@ -6,29 +6,7 @@
 //!
 //! The control planes (Rust compiled to WebAssembly for Cloudflare, a Lambda package, Modal's program) are inside
 //! this binary.
-mod agents;
-mod aws;
-mod aws_budget;
-mod aws_plane;
-mod cloudflare;
-mod commands;
-mod dashboard;
-mod image;
-mod images;
-mod live;
-mod local_run;
-mod logos;
-mod log_view;
-mod test_results;
-mod modal;
-mod place;
-mod plane;
-#[cfg(debug_assertions)]
-mod runner_local;
-mod store;
-mod view;
-
-pub type Result<T> = std::result::Result<T, String>;
+use superci::commands;
 
 /// In a debug build with `SUPERCI_EXIT_WITH=PID`: ends once that process has (the tests', so that a dashboard or a
 /// sign-in a test started never outlives a test that failed or was stopped before it could end it).
@@ -57,7 +35,7 @@ fn main() {
         let needs = commands::needs(&said);
         if json {
             // (A command that ended badly answered an object, with "ok": false.)
-            match e { commands::Fail::Ended(_, mut data) => { data["needs"] = needs.into(); println!("{}", serde_json::to_string_pretty(&data).unwrap_or_default()) }
+            match e { commands::Fail::Ended(_, mut data) => { data["needs"] = needs.clone().into(); println!("{}", serde_json::to_string_pretty(&data).unwrap_or_default()) }
                 _ => println!("{}", serde_json::json!({ "ok": false, "error": said, "needs": needs })) }
         }
         else if half { eprintln!("superci: {said}\n\n{}", commands::help(topic)) }

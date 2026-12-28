@@ -2,6 +2,7 @@
 use serde_json::Value;
 
 use crate::cloudflare::{self, health};
+use crate::host::{thread, time};
 use crate::plane::Plane;
 
 #[derive(Clone)]
@@ -27,7 +28,8 @@ pub struct PlaneView {
 
 impl PlaneView {
     /// Online, but older than this dashboard: an update brings it to this dashboard's version.
-    pub fn outdated(&self) -> bool { self.online && older(self.version.as_deref(), DASHBOARD_VERSION) }
+    /// (One known by its address is updated where it is looked after.)
+    pub fn outdated(&self) -> bool { !matches!(self.plane, Plane::Given { .. }) && self.online && older(self.version.as_deref(), DASHBOARD_VERSION) }
     pub fn version_name(&self) -> String { self.version.clone().unwrap_or_default() }
     /// Jobs can come (GitHub's App installed, or GitLab connected) and run (a runner provider).
     pub fn ready(&self) -> bool { self.online && ((self.github && self.installed) || self.gitlab) && self.runners }
@@ -283,11 +285,24 @@ pub fn older(a: Option<&str>, b: &str) -> bool {
     a.is_none_or(|a| key(a) < key(b))
 }
 
+/// In how many seconds a page is asked for again where several people change one CI (`place::Place::look_again`): soon
+/// while something of it is under way, and not at all where nothing changes by itself.
+pub fn look_again(page: &str, v: &PlaneView) -> Option<u32> {
+    if v.github && !v.installed { return Some(5) }
+    let jobs = v.jobs();
+    let going = jobs.is_empty() || jobs.iter().any(|j| j["state"] != "done");
+    match page {
+        "" | "overview" | "jobs" | "runs" => Some(if going { 5 } else { 15 }),
+        "job" | "run" | "usage" | "workflows" | "workflow" | "providers" | "provider" => Some(if going { 15 } else { 60 }),
+        _ => None,
+    }
+}
+
 pub fn plane_view(plane: &Plane, key: Option<&str>) -> PlaneView {
     // Its public yes/no and (with a key) what it says of itself, asked at once.
-    let t = std::time::Instant::now();
-    let (h, health_ms, said) = std::thread::scope(|scope| {
-        let said = key.map(|k| scope.spawn(move || { let t = std::time::Instant::now(); (cloudflare::status(plane.url(), k), t.elapsed().as_millis()) }));
+    let t = time::Instant::now();
+    let (h, health_ms, said) = thread::scope(|scope| {
+        let said = key.map(|k| scope.spawn(move || { let t = time::Instant::now(); (cloudflare::status(plane.url(), k), t.elapsed().as_millis()) }));
         let h = health(plane.url());
         let health_ms = t.elapsed().as_millis();
         (h, health_ms, said.and_then(|s| s.join().ok()))

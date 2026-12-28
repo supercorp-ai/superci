@@ -1,0 +1,16 @@
+#!/bin/sh
+# Starts the server at the address people open: SUPERCI_URL, or the one Render or Railway gave this container. It listens
+# on PORT where that is set, as those two do, else on 8977. As an ordinary user, whoever the container is started as.
+set -eu
+[ "$(id -u)" != 0 ] || exec as-its-user /usr/local/bin/start-superci
+url="${SUPERCI_URL:-${RENDER_EXTERNAL_URL:-}}"
+if [ -z "$url" ] && [ -n "${RAILWAY_PUBLIC_DOMAIN:-}" ]; then url="https://$RAILWAY_PUBLIC_DOMAIN"; fi
+if [ -z "$url" ]; then
+  echo "Say where people open it: SUPERCI_URL=https://ci.acme.dev" >&2
+  exit 2
+fi
+superci server --url="$url" --listen="0.0.0.0:${PORT:-8977}" &
+server=$!
+# (A container's first program is not ended by being asked to: this one passes it on.)
+trap 'kill "$server"' INT TERM
+wait "$server"

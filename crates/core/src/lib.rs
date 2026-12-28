@@ -28,6 +28,7 @@ pub mod plane;
 pub mod io;
 pub mod icons;
 pub mod page;
+pub mod people;
 pub mod permissions;
 pub mod spec;
 pub mod workflow;

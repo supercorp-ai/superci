@@ -5,6 +5,10 @@
 const MARKS: &[(&str, &str, &str)] = &[
     // Your own computer: a screen on a stand.
     ("machine", "M3 3.5h18A1.5 1.5 0 0 1 22.5 5v11a1.5 1.5 0 0 1-1.5 1.5h-7.25v2h3.25V21.5H8V19.5h3.25v-2H3A1.5 1.5 0 0 1 1.5 16V5A1.5 1.5 0 0 1 3 3.5Zm1 2.5v9h16V6Z", "#000000"),
+    // Tailscale, which people of a team can sign in with: nine dots, four of them full.
+    ("tailscale", concat!("M0 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0ZM9 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0ZM18 12a3 3 0 1 0 6 0a3 3 0 1 0-6 0ZM9 21a3 3 0 1 0 6 0a3 3 0 1 0-6 0Z",
+        "M0 3a3 3 0 1 0 6 0a3 3 0 1 0-6 0ZM.9 3a2.1 2.1 0 1 1 4.2 0a2.1 2.1 0 1 1-4.2 0ZM9 3a3 3 0 1 0 6 0a3 3 0 1 0-6 0ZM9.9 3a2.1 2.1 0 1 1 4.2 0a2.1 2.1 0 1 1-4.2 0ZM18 3a3 3 0 1 0 6 0a3 3 0 1 0-6 0ZM18.9 3a2.1 2.1 0 1 1 4.2 0a2.1 2.1 0 1 1-4.2 0Z",
+        "M0 21a3 3 0 1 0 6 0a3 3 0 1 0-6 0ZM.9 21a2.1 2.1 0 1 1 4.2 0a2.1 2.1 0 1 1-4.2 0ZM18 21a3 3 0 1 0 6 0a3 3 0 1 0-6 0ZM18.9 21a2.1 2.1 0 1 1 4.2 0a2.1 2.1 0 1 1-4.2 0Z"), "#000000"),
 ];
 
 /// A provider's path and colour: its folder's logo's mark (`class="mark"`), else one drawn here (none for others).

@@ -72,7 +72,7 @@ struct Hub {
 }
 
 #[derive(Clone, Default)]
-pub struct GitHub { hub: Arc<Mutex<Hub>>, pub asked: Arc<Mutex<Vec<String>>>, pub unanswered: Arc<Mutex<Vec<String>>>, /** gitlab.com, beside it. */ pub gitlab: crate::GitLab, /** Daytona, E2B, Freestyle and Blaxel, too. */ pub sandboxes: crate::sandboxes::Sandboxes,
+pub struct GitHub { hub: Arc<Mutex<Hub>>, /** Whoever has an account there. */ pub people: Arc<Mutex<crate::people::People>>, pub asked: Arc<Mutex<Vec<String>>>, pub unanswered: Arc<Mutex<Vec<String>>>, /** gitlab.com, beside it. */ pub gitlab: crate::GitLab, /** Daytona, E2B, Freestyle and Blaxel, too. */ pub sandboxes: crate::sandboxes::Sandboxes,
     /** AWS's stand-in, for what a control plane asks of AWS (but S3, kept here). */ pub aws: Arc<Mutex<Option<crate::Aws>>>,
     /** What happens as a call is made (`during`): another request's doing meanwhile. */ pub during: Arc<Mutex<Vec<(String, String, Arc<dyn Fn() + Send + Sync>)>>> }
 
@@ -657,7 +657,7 @@ impl Http for GitHub {
             res = headers.iter().fold(res, |res, (k, v)| res.with_header(k, v));
             return Ok(res)
         }
-        if let Some(answer) = launcher(&r, self.asked.lock().unwrap().len()) { return Ok(answer) }
+        if let Some(answer) = launcher(&r, self.asked.lock().unwrap().len()).or_else(|| self.of_people(&r)) { return Ok(answer) }
         Ok(self.answer(&r).unwrap_or_else(|| {
             self.unanswered.lock().unwrap().push(format!("{} {}", r.method, r.url));
             Response::new(404, "text/plain", format!("not here: {} {}", r.method, r.url))

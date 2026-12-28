@@ -107,8 +107,8 @@ fn where_jobs_run_and_on_what_is_as_the_last_release_did_but_what_is_meant() {
             (false, None) => problems.push(format!("{key}: {}", json!({ "was": w, "now": n }))),
         }
     }
-    // (The CLI's own, `cli · …`, are crates/cli/tests/released_surface.rs's.)
-    for key in intended.keys().filter(|k| !k.starts_with("cli · ") && !k.starts_with("plane · ") && !k.starts_with("modal · ") && !k.starts_with("program · ") && !k.starts_with("cli reads · ")) {
+    // (The CLI's own, `cli · …` and `cli state · …`, and the dashboard's are crates/cli/tests/released_surface.rs's.)
+    for key in intended.keys().filter(|k| !k.starts_with("cli · ") && !k.starts_with("plane · ") && !k.starts_with("modal · ") && !k.starts_with("program · ") && !k.starts_with("cli reads · ") && !k.starts_with("cli state · ") && !k.starts_with("dashboard · ")) {
         if key.contains('*') { if !used.contains(key) { problems.push(format!("{key}: listed in intended.json, but no difference fits it")) } }
         else if !was.contains_key(key) && !now.contains_key(key) { problems.push(format!("{key}: listed in intended.json, but asked of neither")) }
     }
