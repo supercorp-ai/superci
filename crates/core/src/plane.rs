@@ -23,6 +23,7 @@ use crate::crypto::{safe_eq, sha256_hex, verify_hub_signature, SigningKeyStore};
 use crate::github::{self, App, Owner};
 use crate::gitlab::{self, GitLab};
 use crate::kept_images;
+use crate::people::{self, Asker, By, Need, Role};
 use crate::io::{before, done, Containers, get_json, put_json, Clock, Http, Request, Response, Result, Store, Timer, Work};
 use crate::spec::{aws_instance_types, disk_speed, Capacity, Size, Spec, DISK_IOPS_INCLUDED, DISK_MIBS_INCLUDED};
 use crate::ways::{way, Of, To, Within};
@@ -127,6 +128,9 @@ pub struct Config {
     /// The AWS account this control plane, itself elsewhere, runs jobs in has the layer store's converter, in the
     /// connection's region, and the control plane's role there may call it.
     pub aws_converter: bool,
+    /// Who asks what is asked now, where the runtime says so: a front of its own signs people in and passes nothing on
+    /// that it has not (see `people`). None: by the keys the request comes with.
+    pub asker: Option<crate::people::Asker>,
     /// Where the programs a job's machine fetches are for anyone to read, each at its key (`cache::job_key`), with no slash
     /// after it: for a container whose control plane neither starts it nor runs in AWS. None: they are in the buckets of
     /// the AWS account connected.
@@ -282,6 +286,7 @@ impl Config {
             cloudflare_image: None,
             device_keys: Vec::new(),
             device_key_names: Vec::new(),
+            asker: None,
             read_keys: Vec::new(),
             move_token: None,
             launchers: Vec::new(),
@@ -507,7 +512,7 @@ pub struct Job {
     /// A job of a run from a computer (provider "local"): the token in its runner's address, `/runner/<token>`,
     /// where the runner takes its job from this control plane in place of GitHub (see `runner_service`).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub local: Option<String>,
-    /// The run key that started it (its name), when one did (see `RunKey`).
+    /// The person or the run key that started it (its name), when one did (see `people::Asker::starts_as`).
     #[serde(default, skip_serializing_if = "Option::is_none")] pub by: Option<String>,
     /// What it writes most is in memory, or on its machine's own disk (its label asked: `-ramdisk`, `-localdisk`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub ramdisk: bool,
@@ -2507,6 +2512,18 @@ impl<'a> ControlPlane<'a> {
         }
         // A device key in use: noted (ten minutes apart at most), for whoever looks after the CI to see.
         if let Some(name) = self.device_key_name(&req) { let _ = self.note_key(&name, None).await; }
+        // Who asks, and whether they may (see `people`): decided here for every route there is, and for one there is not.
+        let who = match people::need(&req.method, url.path()) {
+            None => return Ok(self.not_taken(&req)),
+            Some(Need::Nobody) => Asker::nobody(),
+            Some(need) => match self.asker(&req).await? {
+                Ok(who) if who.may(need) => who,
+                Ok(who) if who.key.is_none() && matches!(who.by, By::Read | By::Run) => return Ok(self.not_taken(&req)),
+                Ok(who) => return Ok(Response::json(&serde_json::json!({ "error": who.refused(need) })).with_status(403)),
+                Err(said) => return Ok(said),
+            },
+        };
+        let now = self.clock.now_ms();
         match (req.method.as_str(), url.path()) {
             ("GET", "/.well-known/openid-configuration") => Ok(Response::json(&serde_json::json!({
                 "issuer": plane_url, "jwks_uri": format!("{plane_url}/.well-known/jwks.json"), "response_types_supported": ["id_token"],
@@ -2524,10 +2541,10 @@ impl<'a> ControlPlane<'a> {
                 if self.store.get("standby").await?.is_some() { health["standby"] = true.into() }
                 Ok(Response::json(&health))
             }
-            ("GET", "/status") => self.status(&req).await,
+            ("GET", "/status") => self.status(&req, &who).await,
             // The devices that look after this CI, each with its key (which says what it is called once).
-            ("POST", "/settings") if self.dashboard(&req) => self.write_settings(&req).await,
-            ("POST", "/keys/hello") if self.dashboard(&req) => {
+            ("POST", "/settings") => self.write_settings(&req).await,
+            ("POST", "/keys/hello") => {
                 let device: String = serde_json::from_slice::<serde_json::Value>(&req.body).ok().and_then(|b| b["device"].as_str().map(str::to_string)).unwrap_or_default()
                     .chars().filter(|c| !c.is_control()).take(64).collect();
                 let Some(name) = self.device_key_name(&req) else { return Ok(nothing_here()) };
@@ -2535,14 +2552,24 @@ impl<'a> ControlPlane<'a> {
                 // (In JSON, as every change asked with a device's key is answered: what the dashboard reads.)
                 Ok(Response::json(&serde_json::json!({ "ok": true })))
             }
-            ("GET", "/keys") if self.dashboard(&req) => self.keys().await,
+            ("GET", "/keys") => self.keys(&who).await,
+            // The CI's people (see `people`): who they are, who comes in by themselves, their keys and computers, and what
+            // was changed by whom.
+            ("GET", "/me") => Ok(Response::json(&people::me(&who, &self.called(&who).await))),
+            ("GET", "/people") => Ok(Response::json(&serde_json::json!({ "people": people::listed(self.store).await?.iter().map(people::shown).collect::<Vec<_>>(), "access": people::access(self.store).await?, "now_ms": now }))),
+            ("POST", "/people/seen") => people::seen(self.store, now, &req.body).await,
+            ("POST", "/people/access") => people::set_access(self.store, now, &req.body, &who).await,
+            ("POST", "/people") => people::set(self.store, now, &req.body, &who).await,
+            ("DELETE", p) if p.starts_with("/people/") => people::remove(self.store, now, &p["/people/".len()..], &who).await,
+            ("POST", "/keys") => people::make_key(self.store, now, &req.body, &who).await,
+            ("DELETE", p) if p.starts_with("/keys/") => people::end_key(self.store, &p["/keys/".len()..], &who).await,
+            ("POST", "/join") => people::join(self.store, now, &req.body, &req.network(), req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default()).await,
+            ("POST", "/join/poll") => people::poll(self.store, now, &req.body).await,
+            ("POST", "/join/approve") => people::approve(self.store, now, &req.body, &who).await,
             // Your own computers: joined by a code a person approves, then asking with their host keys.
             ("POST", "/hosts/join") => crate::hosts::join(self.store, self.clock.now_ms(), &req.body, &req.network()).await,
             ("POST", "/hosts/join/poll") => crate::hosts::poll(self.store, self.clock.now_ms(), &req.body).await,
-            ("POST", "/hosts/approve") if self.dashboard(&req) => {
-                let by = self.device_key_name(&req).unwrap_or_default();
-                crate::hosts::approve(self.store, self.clock.now_ms(), &req.body, &by, &self.computer_runners()).await
-            }
+            ("POST", "/hosts/approve") => crate::hosts::approve(self.store, now, &req.body, who.word(), &self.computer_runners()).await,
             ("POST", "/hosts/leave") => crate::hosts::leave(self.store, self.clock.now_ms(), req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default()).await,
             ("POST", "/hosts/hello") => self.host_hello(&req).await,
             // Its own stopped jobs, run again from the Mac that has their Xcode now.
@@ -2551,20 +2578,15 @@ impl<'a> ControlPlane<'a> {
                 None => Ok(Response::json(&serde_json::json!({ "error": "This key is not one of this CI's computers" })).with_status(401)),
             },
             // The jobs stopped for want of an Xcode, run again (which those are: `/images`).
-            ("POST", "/xcodes/again") if self.dashboard(&req) => self.xcode_again(&req, None).await,
-            ("GET", "/hosts") if self.reader(&req) => {
+            ("POST", "/xcodes/again") => self.xcode_again(&req, None).await,
+            ("GET", "/hosts") => {
                 let waits = crate::hosts::waiting_for_off(self.live_jobs().await?.into_iter().filter_map(|(_, j)| j.error));
                 crate::hosts::list(self.store, self.clock.now_ms(), waits).await
             }
-            ("POST", p) if p.starts_with("/hosts/") && p.ends_with("/clear") && self.dashboard(&req) => {
-                let by = self.device_key_name(&req).unwrap_or_default();
-                crate::hosts::clear(self.store, self.clock.now_ms(), p["/hosts/".len()..].trim_end_matches("/clear"), &by).await
-            }
-            ("DELETE", p) if p.starts_with("/hosts/") && self.dashboard(&req) => {
-                let by = self.device_key_name(&req).unwrap_or_default();
-                crate::hosts::delete(self.store, self.clock.now_ms(), &p["/hosts/".len()..], &by).await
-            }
-            ("GET", "/secrets") if self.dashboard(&req) => self.secrets().await,
+            // (`/hosts/ID/clear`: no other route is left under it, see `people::need`.)
+            ("POST", p) if p.starts_with("/hosts/") => crate::hosts::clear(self.store, now, p["/hosts/".len()..].trim_end_matches("/clear"), who.word()).await,
+            ("DELETE", p) if p.starts_with("/hosts/") => crate::hosts::delete(self.store, now, &p["/hosts/".len()..], who.word()).await,
+            ("GET", "/secrets") => self.secrets().await,
             // Moved: events that still arrive here (sent just before the switch) go on to the new control plane.
             ("POST", "/webhook") => match self.forward(&req, "/webhook").await? { Some(r) => Ok(r), None => self.webhook(&req, &plane_url).await },
             ("POST", "/gitlab/webhook") => match self.forward(&req, "/gitlab/webhook").await? { Some(r) => Ok(r), None => self.gitlab_webhook(&req, &plane_url).await },
@@ -2662,23 +2684,23 @@ impl<'a> ControlPlane<'a> {
             }
             // GitLab's projects, for the dashboard: which send their jobs here; switching one on or off; after the
             // connection changes, every webhook here gets the new secret.
-            ("GET", "/job/log") if self.reader(&req) => self.job_log(&url).await,
+            ("GET", "/job/log") => self.job_log(&url).await,
             // One job or run by its id, and pages of jobs and runs by a filter: those no longer among the newest too,
             // which the status holds.
-            ("GET", "/job") if self.reader(&req) => self.job_kept(&url).await,
-            ("GET", "/jobs") if self.reader(&req) => self.jobs_listed(&url).await,
-            ("GET", "/runs") if self.reader(&req) => self.runs_listed(&url).await,
-            ("GET", "/workflows") if self.reader(&req) => self.workflows_listed().await,
-            ("GET", "/run") if self.reader(&req) => self.run_kept(&url).await,
+            ("GET", "/job") => self.job_kept(&url).await,
+            ("GET", "/jobs") => self.jobs_listed(&url).await,
+            ("GET", "/runs") => self.runs_listed(&url).await,
+            ("GET", "/workflows") => self.workflows_listed().await,
+            ("GET", "/run") => self.run_kept(&url).await,
             // What GitHub says of the events it sent here lately, for whoever may read: whether each arrived, and (one
             // by its id) where it was sent and what was answered. To see why a job never got a machine.
-            ("GET", "/github/deliveries") if self.reader(&req) => {
+            ("GET", "/github/deliveries") => {
                 let id = url.query_pairs().find(|(k, _)| k == "id").and_then(|(_, v)| v.parse::<u64>().ok());
                 let mut out = vec![];
                 for app in self.config.apps() { out.push(serde_json::json!({ "app": app.slug, "deliveries": github::deliveries(self.http, app, id, self.clock.now_ms()).await.unwrap_or_else(|e| serde_json::json!({ "error": e })) })) }
                 Ok(Response::json(&serde_json::Value::Array(out)))
             }
-            ("GET", "/gitlab/projects") if self.reader(&req) => {
+            ("GET", "/gitlab/projects") => {
                 // Of one connection (`g`: its name; nothing: the first).
                 let which = url.query_pairs().find(|(k, _)| k == "g").map(|(_, v)| v.into_owned()).unwrap_or_default();
                 let Some(gl) = self.gitlab_by(&which) else { return Ok(Response::text(409, "GitLab is not connected")) };
@@ -2687,7 +2709,7 @@ impl<'a> ControlPlane<'a> {
                 let last = get_json::<u64>(self.store, &last_event_key(&gl.id)).await?;
                 Ok(Response::json(&serde_json::json!({ "projects": list, "last_event_ms": last })))
             }
-            ("POST", "/gitlab/projects") if self.dashboard(&req) => {
+            ("POST", "/gitlab/projects") => {
                 let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
                 let Some(gl) = self.gitlab_by(body["gitlab"].as_str().unwrap_or_default()) else { return Ok(Response::text(409, "GitLab is not connected")) };
                 let hook = format!("{plane_url}/gitlab/webhook");
@@ -2702,11 +2724,11 @@ impl<'a> ControlPlane<'a> {
                 Ok(Response::json(&serde_json::json!({ "changed": ids.len() })))
             }
             // Moving to another control plane (see `move_out`, `move_in`, `claim`).
-            ("POST", "/move/export") if self.dashboard(&req) => self.move_out(&req).await,
-            ("POST", "/move/import") if self.dashboard(&req) => self.move_in(&req).await,
-            ("POST", "/move/claim") if self.dashboard(&req) => self.claim(&req, &plane_url).await,
-            ("POST", "/leave") if self.dashboard(&req) => self.leave(&plane_url).await,
-            ("POST", "/move/away") if self.dashboard(&req) => {
+            ("POST", "/move/export") => self.move_out(&req).await,
+            ("POST", "/move/import") => self.move_in(&req).await,
+            ("POST", "/move/claim") => self.claim(&req, &plane_url).await,
+            ("POST", "/leave") => self.leave(&plane_url).await,
+            ("POST", "/move/away") => {
                 let to = serde_json::from_slice::<serde_json::Value>(&req.body).unwrap_or_default()["to"].as_str().unwrap_or_default().to_string();
                 // (One on this computer too, in a debug build: the tests'.)
                 if !(to.starts_with("https://") || crate::io::local_test_address(&to)) { return Ok(Response::text(400, "where to?")) }
@@ -2715,8 +2737,7 @@ impl<'a> ControlPlane<'a> {
             }
             // The public repositories the App is installed on, for the dashboard to allow them one by one, and its
             // private ones (with the public, where a runner service's carrier goes) (read again after five minutes).
-            ("GET", "/github/public-repos") if self.dashboard(&req) => {
-                let now = self.clock.now_ms();
+            ("GET", "/github/public-repos") => {
                 if let Some((repos, private, until)) = self.cache.public_repos.borrow().clone() { if before(now, until) { return Ok(Response::json(&serde_json::json!({ "repos": repos, "private": private }))) } }
                 if self.config.app.is_none() { return Err("no GitHub App".into()) }
                 // Each App by itself: one that GitHub no longer answers for (deleted there) does not hide the others'.
@@ -2744,10 +2765,9 @@ impl<'a> ControlPlane<'a> {
             // The dashboard gave a cloud the permissions this version asks for: what it refused before is forgotten.
             // An organization removed: its App (one of the further ones) is uninstalled where it is installed. The
             // dashboard then drops its secret; the App itself is deleted on GitHub.
-            ("POST", "/github/uninstall") if self.dashboard(&req) => {
+            ("POST", "/github/uninstall") => {
                 let id = serde_json::from_slice::<serde_json::Value>(&req.body).unwrap_or_default()["app"].as_u64();
                 let Some(app) = self.config.more_apps.iter().find(|a| Some(a.id) == id) else { return Ok(Response::text(404, "no such App here")) };
-                let now = self.clock.now_ms();
                 // An App already deleted on GitHub has nothing left to uninstall: said, not an error (the dashboard
                 // drops its secret either way).
                 let (mut installations, mut error) = (0, None);
@@ -2760,7 +2780,7 @@ impl<'a> ControlPlane<'a> {
             // AWS runners removed (the dashboard deletes the role and network with the account's sign-in): the connection
             // is forgotten, so no job goes there; adding AWS again connects anew.
             // A further AWS account connected, with the role the dashboard made there with its sign-in.
-            ("POST", "/aws/accounts") if self.dashboard(&req) => {
+            ("POST", "/aws/accounts") => {
                 let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
                 let text = |k: &str| body[k].as_str().unwrap_or_default().to_string();
                 let (name, account_id, region) = (text("name"), text("accountId"), text("region"));
@@ -2769,7 +2789,7 @@ impl<'a> ControlPlane<'a> {
                 let a = self.verify_aws(&plane_url, AwsConnection { role_arn: role_arn(&account_id, &self.config.plane_id), account_id, region, connected: false, error: None, name, regions }).await?;
                 Ok(Response::json(&serde_json::json!({ "connected": a.connected, "error": a.error })))
             }
-            ("POST", "/aws/forget") if self.dashboard(&req) => {
+            ("POST", "/aws/forget") => {
                 // (A further account's, by its word.)
                 let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
                 match body["account"].as_str().filter(|a| *a != "aws") {
@@ -2783,7 +2803,7 @@ impl<'a> ControlPlane<'a> {
             }
             // A sandbox provider's key is about to go: this control plane's machines there are deleted while it still can
             // (after, nothing could: each would be billed until its time). One it could not delete is said.
-            ("POST", "/sandboxes/stop") if self.dashboard(&req) => {
+            ("POST", "/sandboxes/stop") => {
                 let word = serde_json::from_slice::<serde_json::Value>(&req.body).unwrap_or_default()["provider"].as_str().unwrap_or_default().to_string();
                 let Some((s, k)) = self.config.sandbox_key(&word) else { return Ok(Response::text(404, "no key of that provider is kept here")) };
                 let mine = format!("-{}-", self.config.plane_id);
@@ -2794,7 +2814,7 @@ impl<'a> ControlPlane<'a> {
                 }
                 Ok(Response::json(&serde_json::json!({ "stopped": stopped, "left": left })))
             }
-            ("POST", "/permissions/given") if self.dashboard(&req) => {
+            ("POST", "/permissions/given") => {
                 let cloud = serde_json::from_slice::<serde_json::Value>(&req.body).unwrap_or_default()["cloud"].as_str().unwrap_or_default().to_string();
                 let mut cleared = 0;
                 for (k, _) in self.store.list(&format!("denied:{cloud}:")).await? { self.store.delete(&k).await?; cleared += 1 }
@@ -2803,7 +2823,7 @@ impl<'a> ControlPlane<'a> {
             // Costs the dashboard read from a cloud's own metering (Cloudflare's usage analytics), kept with the jobs.
             // A cloud's bill for an account, read by a computer signed in there: only the figures come here, each with
             // when and from which device, for every computer of this CI to show.
-            ("POST", "/bills") if self.dashboard(&req) => {
+            ("POST", "/bills") => {
                 let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
                 let device = match self.device_key_name(&req) {
                     Some(name) => get_json::<serde_json::Value>(self.store, &format!("dkey:{name}")).await?.and_then(|k| k["device"].as_str().map(str::to_string)).unwrap_or_default(),
@@ -2820,7 +2840,7 @@ impl<'a> ControlPlane<'a> {
                 put_json(self.store, BILLS, &bills).await?;
                 Ok(Response::json(&serde_json::json!({ "ok": true })))
             }
-            ("POST", "/costs") if self.dashboard(&req) => {
+            ("POST", "/costs") => {
                 let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
                 let mut kept = 0;
                 for (key, usd) in body["measured"].as_object().into_iter().flatten() {
@@ -2836,16 +2856,18 @@ impl<'a> ControlPlane<'a> {
                 Ok(Response::json(&serde_json::json!({ "kept": kept })))
             }
             // Runs from a computer: the working tree in parts, a run, how it goes; and its runner's calls.
-            ("POST", "/runs/tree") if self.dashboard(&req) || self.run_key(&req).is_some() => self.tree_part(&url, &req, &plane_url).await,
+            ("POST", "/runs/tree") => self.tree_part(&url, &req, &plane_url).await,
             // A carrier's job on a vendor's machine, with GitHub's token for it: the runner configuration it carries.
             ("POST", "/carrier") => self.carrier_config(&req).await,
-            ("GET", "/github/default-branch") if self.dashboard(&req) => self.default_branch(&url).await,
-            ("POST", "/runs") if self.dashboard(&req) => self.create_run(&req, &plane_url, None).await,
-            ("POST", "/runs") if self.run_key(&req).is_some() => { let k = self.run_key(&req); self.create_run(&req, &plane_url, k).await }
-            ("POST", p) if p.starts_with("/runs/") && p.ends_with("/cancel") && (self.dashboard(&req) || self.run_key(&req).is_some()) => { let github_too = self.dashboard(&req); self.cancel_run(p, &plane_url, github_too).await }
-            ("GET", p) if p.starts_with("/runs/") && p.ends_with("/artifacts") && self.reader(&req) => self.run_artifacts(p, &url, &plane_url).await,
-            ("GET", p) if p.starts_with("/runs/") && p.ends_with("/log") && self.reader(&req) => self.run_log(p, &url).await,
-            ("GET", p) if p.starts_with("/runs/") && self.reader(&req) => self.run_status(p, &url).await,
+            ("GET", "/github/default-branch") => self.default_branch(&url).await,
+            ("POST", "/runs") => self.create_run(&req, &plane_url, &who).await,
+            // (`/runs/ID/cancel`, all that is left under it. A run key stops the runs a computer started, never a code host's.)
+            ("POST", p) if p.starts_with("/runs/") => {
+                self.cancel_run(p, &plane_url, who.by != By::Run).await
+            }
+            ("GET", p) if p.starts_with("/runs/") && p.ends_with("/artifacts") => self.run_artifacts(p, &url, &plane_url).await,
+            ("GET", p) if p.starts_with("/runs/") && p.ends_with("/log") => self.run_log(p, &url).await,
+            ("GET", p) if p.starts_with("/runs/") => self.run_status(p, &url).await,
             ("POST", "/runner-check") => self.runner_check(&req, &url).await,
             (_, p) if p.starts_with("/runner/") => self.for_runner(&req, &plane_url, &url).await,
             // A machine's `superci-cache` (with the link only it has), for a job's cache.
@@ -2871,8 +2893,8 @@ impl<'a> ControlPlane<'a> {
             // Its `superci-layers`: the script that switches Docker to it, the program, the index (and its links again).
             ("GET", p) if p.starts_with("/cache/") && (p.ends_with("/layers") || p.ends_with("/layers-program") || p.ends_with("/layers.json")) => self.layers_route(&plane_url, p, None).await,
             // The cache's entries (by repository, or one repository's), and taking some out.
-            ("GET", "/caches") if self.reader(&req) => self.caches(&url).await,
-            ("GET", "/images") if self.reader(&req) => {
+            ("GET", "/caches") => self.caches(&url).await,
+            ("GET", "/images") => {
                 let hosts = crate::hosts::all(self.store).await?;
                 let all = crate::all_images::all(self.store, &hosts).await?;
                 let xcodes: std::collections::BTreeSet<&String> = hosts.iter().flat_map(|h| &h.room.xcodes).collect();
@@ -2881,16 +2903,64 @@ impl<'a> ControlPlane<'a> {
                     .map(|h| serde_json::json!({ "id": h.id, "name": h.machine.name, "runner": h.runner, "on": h.on(self.clock.now_ms()), "xcodes": h.room.xcodes })).collect();
                 Ok(Response::json(&serde_json::json!({ "images": crate::all_images::shown(&all), "xcodes": xcodes, "macs": macs, "wanted": self.xcodes_wanted(&hosts, None).await?, "behind": crate::hosts::behind(&hosts, self.clock.now_ms()), "now_ms": self.clock.now_ms() })))
             }
-            ("POST", "/images/forget") if self.dashboard(&req) => self.images_forget(&req, &plane_url).await,
-            ("POST", "/caches/delete") if self.dashboard(&req) => self.caches_delete(&req, &plane_url).await,
+            ("POST", "/images/forget") => self.images_forget(&req, &plane_url).await,
+            ("POST", "/caches/delete") => self.caches_delete(&req, &plane_url).await,
             _ => Ok(self.not_taken(&req)),
         }
+    }
+
+    /// Who asks (see `people`), or the answer to a request that says nobody this control plane takes.
+    async fn asker(&self, req: &Request) -> Result<std::result::Result<Asker, Response>> {
+        const OVER: &str = "This computer's key is not taken any more: it ended, or its person is no longer in this CI. To join again: superci join and the address of your team's dashboard";
+        if let Some(who) = &self.config.asker { return Ok(Ok(who.clone())) }
+        if self.dashboard(req) { return self.asks_for(req, Asker::device(&self.device_key_name(req).unwrap_or_default())).await }
+        if self.reader(req) {
+            let (runs, name) = match self.run_key(req) { Some(k) => (true, k.name), None => (false, String::new()) };
+            return Ok(Ok(Asker { id: name.clone(), name, role: Role::Viewer, by: if runs { By::Run } else { By::Read }, key: None }))
+        }
+        let given = req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default();
+        let now = self.clock.now_ms();
+        let Some((who, hash)) = people::with_key(self.store, now, given).await? else {
+            return Ok(Err(if given.starts_with(people::DEVICE_KEY) { Response::text(401, OVER) } else { self.not_taken(req) }))
+        };
+        if self.a_while_since(&hash) { let _ = self.store.put_until(&format!("pseen:{hash}"), now.to_string(), now + 400 * 86_400_000).await; }
+        if who.by == By::Device { return self.asks_for(req, who).await }
+        if who.by == By::Person { self.is_here(&who.id).await }
+        Ok(Ok(who))
+    }
+
+    /// Whether something is noted again, that a key was used or somebody was here: ten minutes apart at most.
+    fn a_while_since(&self, what: &str) -> bool {
+        let now = self.clock.now_ms();
+        let due = self.cache.key_seen.borrow().get(what).is_none_or(|at| now.saturating_sub(*at) >= 600_000);
+        if due { self.cache.key_seen.borrow_mut().insert(what.to_string(), now); }
+        due
+    }
+
+    async fn is_here(&self, id: &str) { if self.a_while_since(id) { let _ = people::here(self.store, self.clock.now_ms(), id).await; } }
+
+    /// Whom a computer signed in to the CI's cloud, or the team's dashboard, asks for: a person (`people::AS`), else itself.
+    async fn asks_for(&self, req: &Request, itself: Asker) -> Result<std::result::Result<Asker, Response>> {
+        let Some(id) = req.header(people::AS) else { return Ok(Ok(itself)) };
+        let known = people::person(self.store, id).await?.and_then(|p| p.role.map(|role| Asker::person(&p, role)));
+        if known.is_some() { self.is_here(id).await }
+        Ok(known.ok_or_else(|| Response::json(&serde_json::json!({ "error": "They are not one of this CI's people." })).with_status(403)))
+    }
+
+    /// What whoever asks is called where others read it: a person's name, or what a computer signed in to the CI's cloud
+    /// calls itself.
+    async fn called(&self, who: &Asker) -> String {
+        if !who.name.is_empty() { return who.name.clone() }
+        let device = get_json::<serde_json::Value>(self.store, &format!("dkey:{}", who.id)).await.ok().flatten().and_then(|v| v["device"].as_str().map(str::to_string));
+        device.filter(|d| !d.is_empty()).unwrap_or_else(|| "A computer signed in to its cloud".into())
     }
 
     /// What is not answered for the key a request came with: a key this control plane does not take, said as that (a
     /// SuperCI older or newer than it, or a key replaced since), never as nothing being here; a read or run key it
     /// takes, asking for what only a device's key may, said as that; with no key, nothing here.
     fn not_taken(&self, req: &Request) -> Response {
+        // (A computer signed in to the CI's cloud may all there is: this there is not.)
+        if self.dashboard(req) { return nothing_here() }
         // (A run key is a read key too: `reader` takes it.)
         if self.reader(req) { return Response::text(403, "This key reads (a run key also starts runs from a computer): what was asked needs a device's key, from the SuperCI dashboard's computer") }
         if req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).is_some_and(|k| k.len() >= 16) { return Response::text(401, &format!("{KEY_REFUSED} (SuperCI {VERSION})")) }
@@ -2963,8 +3033,9 @@ impl<'a> ControlPlane<'a> {
             "app": self.config.app, "more_apps": self.config.more_apps, "gitlab": self.config.gitlab, "more_gitlabs": self.config.more_gitlabs, "sandbox_keys": self.config.sandbox_keys.iter().map(|(s, k)| (s.secret(), k.clone())).collect::<BTreeMap<_, _>>(), "routing": self.config.routing, "machine": self.config.machine,
             // The secrets it keeps, as kept (the new control plane keeps them in its own cloud).
             "secrets": self.config.secrets.iter().map(|(n, s)| (n.clone(), serde_json::to_string(s).unwrap_or_default())).collect::<Vec<_>>(),
-            // GitLab's project runners, and jobs that have finished (ones still running finish here).
+            // GitLab's project runners, the CI's people, and jobs that have finished (ones still running finish here).
             "state": records("glrunner:").await?.into_iter()
+                .chain(people::carried(self.store).await?)
                 .chain(records("job:").await?.into_iter().filter(|(_, v)| serde_json::from_str::<Job>(v).is_ok_and(|j| ["done", "failed", "cancelled", "swept", "orphan"].contains(&j.state.as_str()))))
                 .collect::<Vec<_>>(),
         })))
@@ -2977,6 +3048,11 @@ impl<'a> ControlPlane<'a> {
         let mut taken = 0;
         for pair in body["state"].as_array().into_iter().flatten() {
             let (Some(k), Some(v)) = (pair[0].as_str(), pair[1].as_str()) else { continue };
+            if let Some(until) = people::carried_until(k, v) {
+                // (Who is an Admin here already stays as they are here.)
+                if until.is_none_or(|end| self.clock.now_ms() < end) && self.store.swap_until(k, None, v.to_string(), until).await? { taken += 1 }
+                continue
+            }
             if !(k.starts_with("glrunner:") || k.starts_with("job:")) { continue }
             // A job comes with its indexes and counted in its day's totals here (its count there is not this one's).
             let job = k.starts_with("job:").then(|| serde_json::from_str::<Job>(v).ok()).flatten();
@@ -3052,8 +3128,11 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// Every key this CI takes: each device key (its dashboard: the device it is on, when it was made and last
-    /// used, until when it lasts) and those that only read or start runs (read and run keys, made for coding agents and scripts).
-    async fn keys(&self) -> Result<Response> {
+    /// used, until when it lasts) and those that only read or start runs (read and run keys, made for coding agents and
+    /// scripts), for an Admin; and people's own (`people`): everyone's for an Admin, else those of whoever asks.
+    async fn keys(&self, who: &Asker) -> Result<Response> {
+        let theirs = people::keys_of(self.store, self.clock.now_ms(), who).await?;
+        if who.role < Role::Admin { return Ok(Response::json(&serde_json::json!({ "devices": [], "read": [], "people": theirs }))) }
         let mut devices = vec![];
         for (name, _) in &self.config.device_key_names {
             let until = name.strip_prefix("DEVICE_KEY_").and_then(|r| r.split('_').next()).and_then(|t| t.parse::<u64>().ok()).map(|t| t * 1000);
@@ -3061,7 +3140,7 @@ impl<'a> ControlPlane<'a> {
             devices.push(serde_json::json!({ "name": name, "until_ms": until, "device": seen["device"], "first_ms": seen["first_ms"], "last_ms": seen["last_ms"] }));
         }
         let read: Vec<serde_json::Value> = self.config.read_keys.iter().map(|(until, name, kept)| serde_json::json!({ "name": name, "until_ms": until, "runs": kept.split_once(':').and_then(|(_, more)| RunKey::of(more)).is_some() })).collect();
-        Ok(Response::json(&serde_json::json!({ "devices": devices, "read": read })))
+        Ok(Response::json(&serde_json::json!({ "devices": devices, "read": read, "people": theirs })))
     }
 
     /// The secrets this CI keeps (see `secrets`), for whoever looks after it: each one's name, scope, when it was set
@@ -3533,8 +3612,7 @@ impl<'a> ControlPlane<'a> {
 
     /// What the dashboard shows, for a key a dashboard session set and that has not expired (or one that only reads):
     /// the App and where it is installed, the AWS connection, and recent jobs. Without a key it is like any unknown path.
-    async fn status(&self, req: &Request) -> Result<Response> {
-        if !self.reader(req) { return Ok(self.not_taken(req)); }
+    async fn status(&self, req: &Request, who: &Asker) -> Result<Response> {
         // `light`: asked only to see a setting take (after each change): without what GitHub has to be asked for.
         let light = url::Url::parse(&req.url).is_ok_and(|u| u.query_pairs().any(|(k, v)| k == "light" && v == "1"));
         let mut installations = vec![];
@@ -3608,7 +3686,7 @@ impl<'a> ControlPlane<'a> {
             // (The first's scopes are the permissions' below, as read here: GitLab asked once.)
             "gitlabs": gitlabs.clone(),
             "routing": self.config.routing,
-            "read_keys": if self.dashboard(req) { serde_json::json!(self.config.read_keys.iter().map(|(until, name, kept)| {
+            "read_keys": if who.may(Need::Admin) { serde_json::json!(self.config.read_keys.iter().map(|(until, name, kept)| {
                 let mut k = serde_json::json!({ "name": name, "until_ms": until });
                 if kept.split_once(':').and_then(|(_, more)| RunKey::of(more)).is_some() { k["runs"] = true.into() }
                 k
@@ -7618,7 +7696,7 @@ impl<'a> ControlPlane<'a> {
     /// jobs it needs have ended, and runs if its `if` holds (by default, if they all succeeded), knowing their
     /// results and outputs (see `advance_run`). Each job's runner takes the job from here (see `runner_service`).
     /// With `--job`, that job and the jobs it needs.
-    async fn create_run(&self, req: &Request, plane_url: &str, key: Option<RunKey>) -> Result<Response> {
+    async fn create_run(&self, req: &Request, plane_url: &str, who: &Asker) -> Result<Response> {
         #[derive(Deserialize)]
         struct NewRun { #[serde(default)] carrier_parent: Option<String>, workflow: String, path: String, #[serde(default)] job: Option<String>, repository: String, #[serde(default, rename = "ref")] reference: String,
             #[serde(default)] sha: String, #[serde(default)] actor: String, #[serde(default)] event_name: String, #[serde(default)] secrets: Vec<(String, String)>,
@@ -7666,13 +7744,10 @@ impl<'a> ControlPlane<'a> {
         let stored = crate::secrets::for_run(&kept, &r.repository, crate::secrets::branch_of(&r.reference), &r.path, named.as_ref());
         let missing: Vec<String> = named.iter().flatten().filter(|n| !r.secrets.iter().any(|(k, _)| k.eq_ignore_ascii_case(n)) && !stored.iter().any(|s| &s.name == *n)).cloned().collect();
         // Each one's use, noted for whoever looks after the CI: the run, its workflow and branch, and who started it.
-        let by = match &key { Some(k) => Some(k.name.clone()), None => match self.device_key_name(req) {
-            Some(n) => get_json::<serde_json::Value>(self.store, &format!("dkey:{n}")).await?.and_then(|v| v["device"].as_str().map(str::to_string)),
-            None => None,
-        } };
+        let by = match who.by { By::Device => get_json::<serde_json::Value>(self.store, &format!("dkey:{}", who.id)).await?.and_then(|v| v["device"].as_str().map(str::to_string)), _ => who.starts_as().map(str::to_string) };
         for (setting, s) in &self.config.secrets {
             if !stored.contains(s) { continue }
-            let used = serde_json::json!({ "run_id": run_id.to_string(), "at_ms": now, "repository": r.repository, "path": r.path, "ref": r.reference, "by": by, "run_key": key.is_some() });
+            let used = serde_json::json!({ "run_id": run_id.to_string(), "at_ms": now, "repository": r.repository, "path": r.path, "ref": r.reference, "by": by, "run_key": who.by == By::Run });
             self.store.put_until(&format!("sused:{setting}"), used.to_string(), now + 400 * 86_400_000).await?;
         }
         // Its jobs' cache: the repository's entries, as GitHub's jobs keep them when GitHub knows it here.
@@ -7680,7 +7755,7 @@ impl<'a> ControlPlane<'a> {
         // (Its name, for the cache's list: a repository GitHub does not know here has no other.)
         if ns.starts_with("local-") && !r.repository.is_empty() { let _ = self.store.put_if_absent(&format!("cachename:{ns}"), r.repository.clone()).await; }
         let run = serde_json::json!({ "at_ms": now, "workflow": r.workflow, "path": r.path, "repository": r.repository, "ref": r.reference, "carrier_parent": r.carrier_parent, "sha": r.sha, "actor": r.actor,
-            "event_name": r.event_name, "event": if r.event.is_object() { r.event } else { serde_json::json!({}) }, "inputs": if r.inputs.is_object() { r.inputs } else { serde_json::json!({}) }, "secrets": r.secrets, "stored": stored, "vars": r.vars, "tree": r.tree, "parts": r.parts, "layered": r.layered, "by": key.as_ref().map(|k| k.name.clone()), "jobs": instances, "called": r.called,
+            "event_name": r.event_name, "event": if r.event.is_object() { r.event } else { serde_json::json!({}) }, "inputs": if r.inputs.is_object() { r.inputs } else { serde_json::json!({}) }, "secrets": r.secrets, "stored": stored, "vars": r.vars, "tree": r.tree, "parts": r.parts, "layered": r.layered, "by": who.starts_as(), "jobs": instances, "called": r.called,
             "cache": { "ns": ns, "default_branch": default_branch }, "runners": r.runners });
         put_json(self.store, &format!("run:{run_id}"), &run).await?;
         if let Err(e) = self.advance_run(plane_url, run_id).await {

@@ -112,5 +112,17 @@
     "now": "changed",
     "why": "A request carries the network it came from, as Cloudflare itself says it (x-forwarded-for, whatever the caller wrote there put away): codes to join a computer with are counted by it, twenty from each network.",
     "users": "none: a computer joins as before, also while a stranger asks for codes"
+  },
+  "dashboard · form · POST /plane/leave · action=": {
+    "was": "*",
+    "now": null,
+    "why": "The dialog that stops SuperCI comes with the button that opens it, shown where this computer is signed in to the control plane's cloud. The last release drew it hidden on every such page, also where no button opened it.",
+    "users": "none: the button is shown where it was, and opens the same dialog"
+  },
+  "dashboard · field · /plane/leave · action= · confirm": {
+    "was": "*",
+    "now": null,
+    "why": "The dialog that stops SuperCI comes with the button that opens it, shown where this computer is signed in to the control plane's cloud. The last release drew it hidden on every such page, also where no button opened it.",
+    "users": "none: the button is shown where it was, and opens the same dialog"
   }
 }

@@ -39,7 +39,7 @@ struct Lab {
 }
 
 #[derive(Clone, Default)]
-pub struct GitLab { lab: Arc<Mutex<Lab>>, pub asked: Arc<Mutex<Vec<String>>> }
+pub struct GitLab { lab: Arc<Mutex<Lab>>, /** Whoever has an account there. */ pub people: Arc<Mutex<crate::people::People>>, pub asked: Arc<Mutex<Vec<String>>> }
 
 fn fixture(name: &str) -> Value {
     serde_json::from_str(match name { "project" => include_str!("../fixtures/gitlab/project.json"), _ => include_str!("../fixtures/gitlab/job.json") }).unwrap()
@@ -141,6 +141,9 @@ impl GitLab {
         let url = url::Url::parse(&r.url).ok()?;
         if url.host_str() != Some("gitlab.com") { return None }
         self.asked.lock().unwrap().push(format!("{} {}", r.method, r.url));
+        // (What anybody may ask, and an application with its own secret: failed too when told to.)
+        if url.path().starts_with("/oauth/") { if let Some(status) = self.lab.lock().unwrap().failing.iter().find(|(m, part, _)| *m == r.method && r.url.contains(part.as_str())).map(|f| f.2) { return Some(Response::new(status, "application/json", json!({ "message": format!("{status} refused") }).to_string())) } }
+        if let Some(answer) = self.of_people(r) { return Some(answer) }
         if r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("private-token")).map(|(_, v)| v.as_str()) != Some(TOKEN) || self.lab.lock().unwrap().revoked {
             return Some(Response::new(401, "application/json", json!({ "message": "401 Unauthorized" }).to_string()))
         }

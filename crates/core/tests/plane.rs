@@ -7666,6 +7666,33 @@ fn of_many_jobs_that_wait_for_one_place_on_a_computer_one_registers_a_runner() {
     assert_eq!((registered, states[0].as_str(), states[1..].iter().filter(|s| *s == "waiting").count()), (1, "launched", 7), "{states:?} {}", job(&store, 102));
 }
 
+/// A computer whose machine was told to stop has room in a moment: a job that just came waits for it that long, and is
+/// not given to the next in the order.
+#[test]
+fn a_job_waits_the_moment_a_computers_machine_takes_to_stop() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.records.accounts = vec![superci_core::plane::Account { name: "office".into(), provider: "machine".into(), cloud_id: None }];
+    config.records.runners = vec![superci_core::plane::RunnerRecord { name: "office".into(), account: "office".into(), gone: false, on_demand: false, function: false }];
+    config.routing.order = vec![Pool::of("office"), Pool::of("aws")];
+    let room = serde_json::json!({ "jobs": 0, "cpus": 4, "memory_mb": 16384, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 });
+    let host = serde_json::json!({ "id": "h1", "runner": "office", "machine": { "name": "studio", "os": "linux", "arch": "x64", "cpus": 8, "memory_mb": 32768, "version": "0.29.0" },
+        "key_hash": "k", "by": "octocat", "joined_ms": 1_789_000_000_000u64, "last_ms": 1_790_000_000_000u64, "running": ["old"], "room": room });
+    let work = |stop: bool| serde_json::json!({ "name": "old", "job": "job:1", "work": {}, "cpu": 4, "ram_gb": 16, "disk_gb": 60, "at_ms": 1, "taken_ms": 2, "stop": stop, "counted_mb": 16384 }).to_string();
+    store.0.borrow_mut().insert("host:h1".into(), host.to_string());
+    store.0.borrow_mut().insert("hwork:h1:old".into(), work(true));
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    block_on(plane.handle(job_event("queued", 7, "acme/app", None)));
+    let waits = job(&store, 7);
+    assert_eq!((waits["state"].as_str(), waits["error"].as_str(), wakes.0.borrow().last().copied()), (Some("waiting"), Some("waiting: a computer in office is finishing its job"), Some(3000)), "{waits}");
+    // (One that runs on holds no job up: the next in the order has it.)
+    store.0.borrow_mut().insert("hwork:h1:old".into(), work(false));
+    block_on(plane.handle(job_event("queued", 8, "acme/app", None)));
+    assert_eq!((job(&store, 8)["state"].as_str(), job(&store, 8)["cloud"].as_str()), (Some("launched"), Some("aws")), "{}", job(&store, 8));
+}
+
 /// A turn that never ended (its function was cut off): passed over after a hundred looks, and taken away.
 #[test]
 fn a_turn_left_behind_holds_no_job_up() {
@@ -11472,6 +11499,40 @@ fn gitlabs_projects_follow_a_move_and_leaving_takes_their_webhooks_and_its_runne
     assert!(!store.0.borrow().contains_key("glrunner:56") && store.0.borrow().contains_key("glrunner:other:57"));
 }
 
+/// GitLab's projects switched from the dashboard: one by its id, all that are off or on, or those on given the secret
+/// anew, which changes nothing. The record says which were, and nothing where there was none to switch.
+#[test]
+fn gitlabs_projects_are_switched_one_by_one_or_all_and_the_record_says_which() {
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let on: RefCell<BTreeMap<u64, bool>> = RefCell::new([(380, false), (381, true), (382, false)].into());
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        let at = r.url.strip_prefix("https://gitlab.example/api/v4/projects")?;
+        let said = |v: serde_json::Value| Some(Response::new(200, "application/json", v.to_string()));
+        if at.starts_with('?') { return said(on.borrow().keys().map(|id| serde_json::json!({ "id": id, "path_with_namespace": format!("acme/app-{id}") })).collect()) }
+        let id: u64 = at.split('/').nth(1)?.parse().ok()?;
+        match r.method.as_str() {
+            "GET" => said(if on.borrow()[&id] { serde_json::json!([{ "id": 9, "url": format!("{PLANE_URL}/gitlab/webhook") }]) } else { serde_json::json!([]) }),
+            "DELETE" => { on.borrow_mut().insert(id, false); Some(Response::new(204, "text/plain", "")) }
+            _ => { on.borrow_mut().insert(id, true); said(serde_json::json!({ "id": 9 })) }
+        }
+    });
+    let mut config = Config::new(PLANE_ID.into());
+    odd_plane(&mut config);
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let ask = |r: Request| { clock.0.set(clock.0.get() + 1); json(&block_on(plane.handle(r.with_header("authorization", "Bearer dashboard-session-key-1")))) };
+    let switched = |body: serde_json::Value| {
+        let changed = ask(Request::new("POST", &format!("{PLANE_URL}/gitlab/projects")).with_body(body.to_string()))["changed"].as_u64();
+        (changed, on.borrow().iter().filter(|(_, on)| **on).map(|(id, _)| *id).collect::<Vec<_>>())
+    };
+    for (body, changed, are_on) in [
+        (serde_json::json!({ "id": 380, "enabled": true }), 1, vec![380, 381]), (serde_json::json!({ "refresh": true }), 2, vec![380, 381]),
+        (serde_json::json!({ "all_on": true }), 1, vec![380, 381, 382]), (serde_json::json!({ "all_on": true }), 0, vec![380, 381, 382]),
+        (serde_json::json!({ "id": 382, "enabled": false }), 1, vec![380, 381]), (serde_json::json!({ "all_off": true }), 2, vec![]), (serde_json::json!({ "all_off": true }), 0, vec![]),
+        (serde_json::json!({ "all_on": true }), 3, vec![380, 381, 382]),
+    ] { assert_eq!(switched(body.clone()), (Some(changed), are_on), "{body}") }
+}
+
 /// The fake clouds with CloudWatch answering what a machine sent (`sum` bytes), or refusing (a role from before).
 struct Sent { clouds: FakeClouds, sum: Option<f64> }
 #[async_trait(?Send)]
@@ -11955,6 +12016,8 @@ fn requests_that_name_nothing_here_or_cannot_be_read_are_said_as_that() {
     // and no device listed.
     assert_eq!(run(post("/keys/hello", r#"{"device":"Build Mac"}"#)).status, 404);
     assert_eq!(json(&run(key(get("/keys"))))["devices"], serde_json::json!([]));
+    // Something under a machine's own address that there is not.
+    assert_eq!(run(get("/cache/a-link/something-else")).status, 404);
     // A machine saying something of a GitLab job this control plane does not have.
     for what in ["interrupted", "hello"] { assert_eq!(run(Request::new("POST", &format!("{PLANE_URL}/{what}?gl=ab-1&t=0123456789abcdef"))).status, 404, "{what}") }
     // GitLab's projects switched without saying which; an organization this control plane has no App of.
@@ -13760,6 +13823,25 @@ fn a_job_that_ended_a_moment_ago_is_cared_for_half_an_hour() {
         "began": true })).unwrap();
     assert!(superci_core::plane::needs_care(&j, ended) && superci_core::plane::needs_care(&j, ended + 30 * 60_000 - 1));
     assert!(!superci_core::plane::needs_care(&j, ended + 30 * 60_000));
+}
+
+/// A further AWS account is connected once its role answers, not before; it is not while it does not answer for a while,
+/// and another account may take its word.
+#[test]
+fn a_further_aws_account_is_connected_while_its_role_answers() {
+    let (store, wakes, cache, away) = (Mem::default(), Wakes::default(), Cache::default(), std::cell::Cell::new(true));
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| (away.get() && r.url.starts_with("https://sts."))
+        .then(|| Response::new(403, "text/xml", "<ErrorResponse><Error><Code>AccessDenied</Code><Message>Not authorized to perform sts:AssumeRoleWithWebIdentity</Message></Error></ErrorResponse>")));
+    let mut config = Config::new(PLANE_ID.into());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let ask = |r: Request| { clock.0.set(clock.0.get() + 1); json(&block_on(plane.handle(r.with_header("authorization", "Bearer dashboard-session-key-1")))) };
+    for (refused, account, connected) in [(true, "222222222222", false), (false, "222222222222", true), (false, "222222222222", true), (true, "222222222222", false), (false, "222222222222", true), (false, "333333333333", true)] {
+        away.set(refused);
+        let said = ask(Request::new("POST", &format!("{PLANE_URL}/aws/accounts")).with_body(serde_json::json!({ "name": "aws-acme", "accountId": account, "region": "us-east-1", "regions": ["us-east-1"] }).to_string()));
+        assert_eq!((said["connected"].as_bool(), said["error"].is_null()), (Some(connected), connected), "{account}: {said}");
+    }
 }
 
 /// A further AWS account: connected with the role made there, its two runners under its word, a job's machine started
@@ -15665,6 +15747,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_store_one_process_alone_writes_has_its_live_jobs_read_once_a_round,
         a_job_rules_keep_off_every_place_ends_where_it_came_from,
         a_rule_over_a_queue_is_told_of_the_rows_its_runners_may_be_on,
+        gitlabs_projects_are_switched_one_by_one_or_all_and_the_record_says_which,
+        a_further_aws_account_is_connected_while_its_role_answers,
         layers_are_converted_in_the_account_a_control_plane_elsewhere_runs_jobs_in,
         a_place_connected_anew_is_in_the_order_again,
         aws_connected_anew_is_in_the_order_again_and_connected_all_along_stays_as_it_is,
@@ -15945,6 +16029,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_alike_one_that_aws_is_slow_to_answer_waits_for_that_answer,
         of_jobs_that_wait_for_the_same_spot_machine_one_is_asked_for_and_all_start_once_there_are_some,
         of_many_jobs_that_wait_for_one_place_on_a_computer_one_registers_a_runner,
+        a_job_waits_the_moment_a_computers_machine_takes_to_stop,
         every_job_that_ends_leaves_a_record_of_where_its_time_went,
         a_job_says_what_it_would_take_on_each_row_from_what_ended,
         a_route_with_auto_ranks_each_jobs_runners_and_says_why,
@@ -17847,7 +17932,7 @@ fn a_store_one_process_alone_writes_has_its_live_jobs_read_once_a_round() {
         // (Its first jobs may come before its first round, which makes the indexes.)
         if first { block_on(plane.alarm()).unwrap() }
         // (Said to be live with no record, and with one that cannot be read: passed over.)
-        if first { store.0.borrow_mut().extend([("live:98".to_string(), "1".to_string()), ("live:99".into(), "1".into()), ("job:99".into(), "{\"job_id\":".into())]); }
+        store.0.borrow_mut().extend([("live:98".to_string(), "1".to_string()), ("live:99".into(), "1".into()), ("job:99".into(), "{\"job_id\":".into())]);
         for id in 1..=6 { block_on(plane.handle(job_event("queued", id, "acme/app", None))); }
         // One ended, and a job written past the control plane's own hand: met by the next round.
         let ran = job(&store, 1)["runner"].as_str().unwrap().to_string();
