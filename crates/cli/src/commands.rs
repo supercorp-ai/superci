@@ -6,7 +6,8 @@ use std::collections::HashMap;
 
 use serde_json::{json, Value};
 
-use crate::dashboard::{day_of, now_ms, job_start_lines, job_words, plane_json, read_keys, run_words, runs_of, with_hosts, Background, Dashboard, Task, AWS_ENDED, NOT_SIGNED_IN};
+use crate::dashboard::{day_of, now_ms, job_start_lines, job_words, plane_json, read_keys, run_words, runs_of, with_hosts, sign_in_ended, Background, Dashboard, Task, NOT_SIGNED_IN};
+use crate::host::time;
 use crate::plane::Plane;
 use crate::view::{PlaneView, DASHBOARD_VERSION};
 use crate::store;
@@ -19,7 +20,9 @@ use superci_core::sandboxes::Sandboxes;
 /// runners create aws`, `superci accounts retrieve aws`, `superci connections create github OWNER`).
 const HELP: &[(&str, &str, &str)] = &[
     ("dashboard", "  superci dashboard                 Opens your dashboard in the browser (on this machine only, while it runs).",
-        "Set up or find SuperCI in your cloud, connect repositories and runner providers, and see your jobs. It opens signed in\nonce you have signed in before. Ctrl-C stops it; your runners keep working without it. With several workspaces it opens on the\none shown last, and the name at the top of its sidebar switches between them.\n\n  --no-browser    Prints its link without opening it."),
+        "Set up or find SuperCI in your cloud, connect repositories and runner providers, and see your jobs. It opens signed in\nonce you have signed in before. Ctrl-C stops it; your runners keep working without it. With several workspaces it opens on the\none shown last, and the name at the top of its sidebar switches between them.\n\n  --no-browser    Prints its link without opening it.\n\nFor a team there is `superci server`."),
+    ("server", "  superci server --url=https://ci.acme.dev [--listen=ADDR:PORT]\n                                    Serves the dashboard to your team, which signs in to it.",
+        "Run it on a computer that is always on. People open it at --url, and sign in with GitHub, GitLab or Tailscale. Each is\na Viewer, an Operator or an Admin. The first start prints a link to set it up with. Your own `superci dashboard` stays as\nit is.\n\n  --url           Where people open it, with whatever takes https for it in front (Caddy, Tailscale, a load balancer).\n  --listen        Where it listens for that: 127.0.0.1:8977 unless said, 0.0.0.0:8977 for other computers to reach it."),
     ("login", "  superci login [CLOUD]             Signs in with a cloud in the browser (aws, cloudflare, modal), and ends.",
         "A person signs in once; SuperCI keeps that sign-in in its own folder (~/.superci, by workspace) and commands use it\nfrom then on.\nWithout a cloud, the first screen asks which. AWS ends a sign-in after twelve hours at most: looking still works\nafter that, and a change in AWS asks for `superci login aws` again. A sign-in adds an account beside the others:\n`superci login aws --add` signs in to one more AWS account, `superci login modal --add` to one more Modal workspace.\n\n  --no-browser    Prints the link without opening it.\n  --add           One more AWS account, beside those signed in to."),
     ("logout", "  superci logout [CLOUD] [--account=ID]  Removes SuperCI's sign-ins from this machine (the workspace's), or one cloud's.",
@@ -42,7 +45,7 @@ const HELP: &[(&str, &str, &str)] = &[
     ("labels", "  superci labels list\n  superci labels create NAME\n  superci labels delete NAME --confirm",
         "The labels workflows name in `runs-on`: a list, `superci` alone unless you add others. A workflow may name any\nof them (`runs-on: acmeci`, `acmeci/cpu=8`).\n\ncreate    Adds NAME to the list: 2 to 24 lowercase letters and digits. It becomes the one shown in examples.\ndelete    Stops answering to NAME: jobs that still name it wait for a runner that never comes. The last one stays."),
     ("name", "  superci name retrieve\n  superci name update NAME",
-        "What your CI is called where people read it: the dashboard's header, the GitHub App's name for an organization\nadded from then on, and what a job's page says when it could not be run. SuperCI unless you name it.\n\nupdate    Calls it NAME (\"AcmeCI\", \"Acme CI\"): 2 to 24 letters, digits, spaces and dashes. `SuperCI` puts it back.\n          The command stays `superci`; what workflows name is `superci labels`."),
+        "What your workspace is called where people read it: the dashboard's header, the GitHub App's name for an organization\nadded from then on, and what a job's page says when it could not be run. SuperCI unless you name it.\n\nupdate    Calls it NAME (\"AcmeCI\", \"Acme CI\"): 2 to 24 letters, digits, spaces and dashes. `SuperCI` puts it back.\n          The command stays `superci`; what workflows name is `superci labels`."),
     ("queues", "  superci queues list\n  superci queues retrieve NAME\n  superci queues create NAME [--max-cpu=N] [--max-minutes=N] [--max-jobs=N] [--monthly-usd=N] [--daily-usd=N] [--repos=OWNER/REPO,…]\n                       [--branches=main,…] [--tags='v*',…] [--events=push,…] [--workflows=.github/workflows/X.yml,…]\n                       [--forks=refuse|allow] [--pins=OWNER/REPO,…] [--placement=order|auto]\n                       [--minute-usd=N] [--default]\n  superci queues update NAME [the same; none clears one] [--name=NEW] [--default]\n  superci queues delete NAME --confirm",
         "Where jobs go: each queue has its runners in order, the machine a label leaves unsaid, its limits, and who may use\nit. A job names its queue in its label (`runs-on: superci/queue=release`); one that names none (or queue=default)\ngoes to the default queue, `standard` unless another is made the default. The default queue's runners are the order on\nRouting.\n\nIts runners, in order (the first that can run a job takes it), are `superci runners order … --queue=NAME`; its\nmachine, `superci machine update … --queue=NAME`.\n\n--max-cpu     The largest machine a label may ask for in it; --max-minutes the longest a job may run.\n--max-jobs    How many of its jobs run at once: the next waits.\n--monthly-usd, --daily-usd  The most its jobs may spend on machines (none starts past it; nor one whose machine could\n              cost more over its longest job than is left of a day's limit).\n--repos, --branches, --tags, --events, --workflows  Who may use it, read from GitHub's own record of the job's run (all\n              must hold; `*` stands for anything). A queue with any refuses pull_request_target, workflow_run and\n              issue_comment runs.\n--forks       refuse (unless set) or allow forks' pull requests.\n--pins        Repositories that run in this queue and no other, whatever their labels say (`acme/eu-app`, `acme/*`).\n--placement   order (unless set): the first of its runners with room takes a job. auto: of those its order allows, the one\n              where the job would come to least, its machine's cost and its minutes (to start, and its slower runs) at\n              --minute-usd each (unless set, $0.05). From its own past runs, those of this CI's jobs, and the benchmarks;\n              with nothing known, the order. Each job says why.\n--default     Make it the queue jobs that name none go to.\n\nA queue with rules checks each job before its first step: the runner asks the control plane whether the job GitHub\ngave it may run there, and one that may not fails saying why."),
     ("machine", "  superci machine retrieve [--queue=NAME]\n  superci machine update [--queue=NAME] [--cpu=N] [--ram=GB] [--disk=GB] [--disk-speed=MIBS] [--disk-iops=N] [--arch=x64|arm64]\n                         [--os=linux|windows] [--image=ubuntu26|ubuntu24|NAME] [--gpu=any|NAME] [--family=m8a+r8a] [--scratch=ramdisk|localdisk]\n                         [--provider=PROVIDER] [--region=REGION] [--spot=true|false] [--docker-cache=true|false] [--nested-virt=true]",
@@ -72,7 +75,11 @@ const HELP: &[(&str, &str, &str)] = &[
     ("hosts", "  superci hosts approve CODE [--runner=WORD]\n  superci hosts list\n  superci hosts retrieve ID\n  superci hosts update ID --clear-caches\n  superci hosts delete ID --confirm",
         "Your own computers as runners: each job in a fresh VM of its own. On the computer, `superci-host serve\n--plane=URL` (a small program of its own) shows a code; approve it here.\n\napprove   Lets a computer showing CODE join --runner (the CI's only runner of computers unless several; made, as\n          `computers`, when there is none).\nlist      The computers joined, and those waiting with a code.\nupdate    --clear-caches: empties its jobs' caches and Docker Hub's layers kept on it.\ndelete    Takes one out: its key ends at once."),
     ("keys", "  superci keys list\n  superci keys create NAME [--days=30] [--runs]\n  superci keys delete NAME",
-        "Read keys and run keys, for a coding agent or a script. (Each device that looks after the CI has a key of its own,\nits device key, listed here too.)\n\ncreate    Makes a read key and shows it once. With it and the control plane's address, anything that looks works with no\n          sign-in on that machine, and nothing can be changed:\n            SUPERCI_PLANE=https://… SUPERCI_KEY=superci_read_… superci jobs list\n          Only the key's SHA-256 is kept, in your control plane. It ends by itself (30 days unless --days says\n          otherwise, 366 at most).\n          With --runs, a run key: it also starts runs from a computer (`superci runs create`), and nothing else. Its jobs keep\n          to this control plane's limits, as every job does (`superci limits`). For a coding agent that should run the\n          tests without pushing and without your sign-in.\ndelete    Ends one at once: a read or run key by its name, a computer key by its DEVICE_KEY_… name."),
+        "Read keys and run keys, for a coding agent or a script. (Each device that looks after the CI has a key of its own,\nits device key, listed here too.)\n\ncreate    Makes a read key and shows it once. With it and the control plane's address, anything that looks works with no\n          sign-in on that machine, and nothing can be changed:\n            SUPERCI_PLANE=https://… SUPERCI_KEY=superci_read_… superci jobs list\n          Only the key's SHA-256 is kept, in your control plane. It ends by itself (30 days unless --days says\n          otherwise, 366 at most).\n          With --runs, a run key: it also starts runs from a computer (`superci runs create`), and nothing else. Its jobs keep\n          to this control plane's limits, as every job does (`superci limits`). For a coding agent that should run the\n          tests without pushing and without your sign-in.\ndelete    Ends one at once: a read or run key by its name, a computer key by its DEVICE_KEY_… name, a person's by its id.\n\nOn a computer that joined a team's CI (`superci join`), keys are yours: they do what you may, and end when you leave."),
+    ("join", "  superci join URL                  Works in your team's CI from this computer, as you (URL: its dashboard).",
+        "It shows a code and opens the page to approve it on. From then on superci works here with what you may do there (look,\nstart runs, change settings), with no sign-in to any cloud. It lasts 90 days at most; the same command again renews it.\nThe CI gets a workspace of its own on this computer, called as it is. `superci logout` leaves it.\n\n  --no-browser      Prints the page's address without opening it.\n  --workspace=ID    The workspace it goes into: a new one, or one with nothing in it.\n\nWhere a team has no dashboard at an address, URL is its control plane's, and whoever looks after it approves the code\n(`superci people approve CODE --as=ID`)."),
+    ("people", "  superci people list\n  superci people create github|gitlab|tailscale LOGIN --role=viewer|operator|admin\n  superci people update ID --role=viewer|operator|admin|none\n  superci people update github:acme --owners=ROLE --members=ROLE\n  superci people delete ID --confirm\n  superci people approve CODE --as=ID [--days=N]",
+        "The people of a CI and what each may do: a viewer looks; an operator also cancels, clears and starts runs; an admin\nchanges everything. They sign in to the team's dashboard (`superci server`), and work from their own\ncomputers with `superci join URL`.\n\nlist      Who is in, with their ids, and who comes in by themselves.\ncreate    Adds someone before they first sign in, by what they are called there.\nupdate    Someone's role (none keeps them out, and ends their keys); or, for an organization or group people come in\n          from by themselves, what its owners and its members may do.\ndelete    Removes someone who was added here: their keys and computers end.\napprove   Lets the computer that shows CODE work as one of them. From a computer that looks after the CI, for a team\n          with no dashboard at an address; on one, each approves their own."),
     ("images", "  superci images list [--account=ID]\n  superci images retrieve NAME\n  superci images build NAME\n  superci images shell NAME\n  superci images update NAME\n  superci images delete NAME --confirm\n  superci images create REGION [--kind=KIND] [--from=REGION:IMAGE] [--account=ID]\n  superci images update REGION [--kind=KIND] [--account=ID]\n  superci images delete REGION [--kind=KIND] --confirm [--account=ID]",
         "The images jobs run in: those made of your repositories' folders, and the one AWS machines start from.\n\nAn image of your own is a folder in git with a Dockerfile, .github/images/ios/ (GitLab: .gitlab/images/ios/), whose\nfirst line is one of SuperCI's: FROM superci/ubuntu-26.04, superci/xcode-27.3, superci/windows-2025. A job names it:\n  runs-on: superci/os=macos/image=ios\nIt gets the image of its own commit, made by the first job that needs it and kept for the others.\n\nlist      Each image, whose it is, where it is kept, its size and when it was last used; then each region the AWS\n          account can use: whether AWS's image is published there, or your own copy is.\nretrieve  One image: each place it is kept, how many versions, how long it took. For one of SuperCI's own\n          (xcode-27.3): its Dockerfile.\nbuild     Builds the folder as it is on this computer, before any push, with superci-host (`superci hosts`). A line\n          that fails is said with its error; the lines before it are kept for the next try. Linux on Linux or a Mac,\n          macOS on a Mac; for Windows `superci runs create` runs the workflow with your files.\nshell     A shell in the image, or in the build that failed. What you do there is thrown away.\nupdate    NAME: the next job that names it makes it again.\ndelete    NAME: deletes what is kept of it everywhere. A job that names it makes it again.\n\nAn image several repositories have a folder for is said with its repository: acme/app:ios.\n\nThe image AWS machines start from (GitHub's own runner image, published for AWS by RunsOn in most regions), by\nregion:\n\ncreate    Copies the image into a region it is not published in, so that jobs can start there. Where to copy\n          from is read from its maker's public list; --from names a region and an image instead. AWS takes about\n          ten minutes. The copy is kept in your account's storage there (about $1.50 a month).\nupdate    Copies the newest build in, where your copy is of an older one (its maker builds the image anew every\n          week or two; `list` says when one is out). Jobs start from the older copy until the new one is\n          there; the older one is then removed.\ndelete    Removes your copies from a region, with their storage.\n\nThe image is one of several kinds: an Ubuntu for x64 or arm64, one with a GPU's drivers, Windows. These work on\nthe kind jobs run on unless they ask for another (`runs-on: superci`), or on the one --kind names\n(ubuntu26-full-arm64). Adding a region that lacks the image (Runners, `superci runners update --regions`) copies\nit in, and an update of the control plane copies the build it uses of each kind you have copies of. A job that asks\nfor a kind a region lacks runs elsewhere, or waits when it names the region, saying the command that copies it in.\nThe control plane itself makes and removes no copies."),
     ("xcodes", "  superci xcodes list\n  superci xcodes retry VERSION",
@@ -120,6 +127,9 @@ Runners:
 Repositories:
 {}
 
+People:
+{}
+
 Coding agents and scripts:
 {}
 
@@ -134,7 +144,7 @@ Workspaces:
 SuperCI keeps its own sign-ins in ~/.superci (SUPERCI_HOME to put it elsewhere), by workspace, and reads no other
 tool's. On a machine with no browser, a sign-in can be given by name: SUPERCI_CLOUDFLARE_TOKEN, SUPERCI_MODAL_TOKEN_ID and
 SUPERCI_MODAL_TOKEN_SECRET.", group(&["dashboard", "login", "logout", "status"]), group(&["jobs", "runs", "secrets", "artifacts", "usage"]), group(&["planes"]), group(&["runners", "queues", "accounts", "hosts", "images", "xcodes", "runner_images", "labels", "name", "machine", "limits", "caches"]),
-                group(&["connections", "deliveries", "projects", "public_repos", "workflows", "repositories"]), group(&["keys"]), group(&["workspaces"]), group(&["leave"]))
+                group(&["connections", "deliveries", "projects", "public_repos", "workflows", "repositories"]), group(&["server", "join", "people"]), group(&["keys"]), group(&["workspaces"]), group(&["leave"]))
         }
     }
 }
@@ -166,7 +176,7 @@ pub struct Args { pub words: Vec<String>, flags: HashMap<String, Vec<String>> }
 
 /// Flags that stand alone; every other flag takes the word after it.
 const SWITCHES: [&str; 16] = ["default", "json", "confirm", "dry-run", "no-browser", "all", "only-here", "stop-jobs", "help", "version", "add", "runs", "quiet", "detach", "tests", "clear-caches"];
-const VALUES: [&str; 82] = ["plan", "placement", "minute-usd", "nested-virt", "runner", "routed", "runners", "rows", "queue", "pins", "max-minutes", "repos", "branches", "tags", "events", "workflows", "forks", "filter", "limit", "after", "kind", "reference", "modal-secret", "label", "input", "event-payload", "docker-cache", "branch", "environment", "value-env", "images", "header", "extra-disk", "user-data", "period", "run", "out", "repo", "scope", "size-gb", "secret", "var", "workflow", "job", "event", "disk-speed", "workspace", "id", "from", "daily-usd", "aws-budget", "email", "enabled", "spot", "disk-iops", "gpu", "family", "scratch", "provider", "max-hours", "days", "bytes", "region", "account", "name", "plane", "host", "url", "gitlab", "max-jobs", "monthly-usd", "regions", "networks", "location", "image", "cpu", "ram", "disk", "arch", "os", "max-cpu", "token-env"];
+const VALUES: [&str; 88] = ["role", "owners", "members", "as", "by", "listen", "plan", "placement", "minute-usd", "nested-virt", "runner", "routed", "runners", "rows", "queue", "pins", "max-minutes", "repos", "branches", "tags", "events", "workflows", "forks", "filter", "limit", "after", "kind", "reference", "modal-secret", "label", "input", "event-payload", "docker-cache", "branch", "environment", "value-env", "images", "header", "extra-disk", "user-data", "period", "run", "out", "repo", "scope", "size-gb", "secret", "var", "workflow", "job", "event", "disk-speed", "workspace", "id", "from", "daily-usd", "aws-budget", "email", "enabled", "spot", "disk-iops", "gpu", "family", "scratch", "provider", "max-hours", "days", "bytes", "region", "account", "name", "plane", "host", "url", "gitlab", "max-jobs", "monthly-usd", "regions", "networks", "location", "image", "cpu", "ram", "disk", "arch", "os", "max-cpu", "token-env"];
 
 impl Args {
     pub fn parse(raw: &[String]) -> Result<Args> {
@@ -210,10 +220,18 @@ pub fn newer_plane(version: &str) -> String {
     format!("The control plane runs SuperCI {version}, newer than this one ({DASHBOARD_VERSION}): updating it from here would put the older version back. Update SuperCI first (npx @superci/cli@{version}), then update the control plane if it asks.")
 }
 
-pub fn needs(error: &str) -> Option<&'static str> {
+pub fn needs(error: &str) -> Option<String> {
+    // (A team's CI joined from here: asked for again, or done where its clouds are signed in to. See `store::Joined`.)
+    if let Some((again, _)) = error.split_once("Ask again: `").and_then(|(_, rest)| rest.split_once('`')) { return Some(again.to_string()) }
+    if error.contains("(`superci dashboard` opens it)") { return Some("superci dashboard".into()) }
+    sign_in_needed(error).map(str::to_string)
+}
+
+/// The sign-in an error asks for.
+fn sign_in_needed(error: &str) -> Option<&'static str> {
     if error == NOT_SIGNED_IN { return Some("superci login") }
     let has = |words: &[&str]| words.iter().any(|w| error.contains(w));
-    if error == AWS_ENDED || has(&["Sign in with AWS", "Your AWS sign-in has ended", "ExpiredToken", "RequestExpired"]) { return Some("superci login aws") }
+    if error == sign_in_ended("aws") || has(&["Sign in with AWS", "Your AWS sign-in has ended", "ExpiredToken", "RequestExpired"]) { return Some("superci login aws") }
     if has(&["Sign in with Cloudflare", "Cloudflare sign-in expired", "Cloudflare sign-in has expired"]) { return Some("superci login cloudflare") }
     if has(&["Sign in with Modal", "Modal sign-in is no longer accepted", "Modal no longer accepts"]) { return Some("superci login modal") }
     if has(&["Sign in where this control plane runs", "sign in where it runs", "needs SuperCI's own sign-in"]) { return Some("superci login") }
@@ -223,7 +241,7 @@ pub fn needs(error: &str) -> Option<&'static str> {
 const CLOUDS: [&str; 3] = ["aws", "cloudflare", "modal"];
 const NO_PLANE: &str = "There is no control plane yet. Set one up: `superci planes create aws --region=us-east-1` (or cloudflare, or modal).";
 
-const ONLY_READS: &str = "SUPERCI_KEY only reads. A change needs SuperCI's own sign-in on this machine: `superci login`.";
+const ONLY_READS: &str = "SUPERCI_KEY only reads. A change needs SuperCI's own sign-in on this machine: `superci login`, or `superci join` at the address of your team's dashboard.";
 
 thread_local! {
     /// The workspace this command is in (see `enter`). None: nothing is kept for it (no home folder, or a key that
@@ -539,13 +557,18 @@ macro_rules! apply {
     }};
 }
 
+// (After the macro, which it uses.)
+mod people;
+
 /// Runs a command that is not the dashboard itself. `steps` is told each step of a long one as it begins.
 pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
     let w = |i: usize| args.word(i);
     if w(0) == "workspaces" { return workspaces(args) }
+    if w(0) == "join" { return people::join(args, steps) }
     enter(args)?;
     name_plane(args);
     match (w(0), w(1)) {
+        ("people", _) => people::people(args),
         ("status", "") => {
             let mut d = signed_in();
             // (A Cloudflare sign-in whose time is up, renewed or found ended now: not said as signed in on trust.)
@@ -636,7 +659,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
                     said.push(if got["truncated"] == true { format!("The end of its log ({} bytes in all):", got["bytes"]) } else { "Its log:".to_string() });
                     said.push(log.trim_end().to_string());
                     said.extend(crate::log_view::hint(&j, log));
-                    said.extend(log_said(&got, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)));
+                    said.extend(log_said(&got, time::SystemTime::now().duration_since(time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)));
                 }
                 None => said.push(format!("No log: {}.", got["error"].as_str().unwrap_or("the control plane gave none").trim_end_matches('.'))),
             }
@@ -881,7 +904,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let value = match args.get("value-env") {
                 Some(var) => std::env::var(var).map_err(|_| format!("{var} is not set."))?,
                 // A person at a terminal: asked for it, typed hidden (never in the command, never in the shell's history).
-                None if std::io::IsTerminal::is_terminal(&std::io::stdin()) => rpassword::prompt_password(format!("{name}'s value (typed hidden; Enter when done): ")).map_err(|e| format!("The value could not be read: {e}"))?,
+                None if std::io::IsTerminal::is_terminal(&std::io::stdin()) => crate::host::typed_hidden(&format!("{name}'s value (typed hidden; Enter when done): ")).map_err(|e| format!("The value could not be read: {e}"))?,
                 None => { let mut v = String::new(); std::io::Read::read_to_string(&mut std::io::stdin(), &mut v).map_err(|e| e.to_string())?; v.strip_suffix('\n').map(|x| x.strip_suffix('\r').unwrap_or(x).to_string()).unwrap_or(v) }
             };
             superci_core::secrets::valid_value(&value)?;
@@ -958,22 +981,29 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let status = v.status.clone().unwrap_or_default();
             let runs_of = |name: &str| status["read_keys"].as_array().into_iter().flatten().find(|k| k["name"] == name).map(|k| k["runs"].clone()).filter(|r| !r.is_null());
             let keys: Vec<Value> = read_keys(&status).into_iter().map(|(name, until)| { let mut k = json!({ "name": name.to_lowercase(), "until": day_of(until / 1000) }); if let Some(r) = runs_of(&name) { k["runs"] = r } k }).collect();
-            let said = if keys.is_empty() { vec!["No read or run keys. Make one for a coding agent or a script: `superci keys create agent` (with --runs, a run key).".to_string()] }
+            // (Those its people made, beside the ones made from a computer that looks after it.)
+            let its = crate::cloudflare::plane_get(v.plane.url(), &d.status_key_value(), "/keys").unwrap_or_default();
+            let theirs = its["people"].as_array().cloned().unwrap_or_default();
+            let said = if keys.is_empty() && !theirs.is_empty() { vec![] } else if keys.is_empty() { vec!["No read or run keys. Make one for a coding agent or a script: `superci keys create agent` (with --runs, a run key).".to_string()] }
                 else { keys.iter().map(|k| match k.get("runs") {
                     Some(_) => format!("{:<24} run key: reads and starts runs from a computer, until {}", k["name"].as_str().unwrap_or_default(), k["until"].as_str().unwrap_or_default()),
                     None => format!("{:<24} read key, until {}", k["name"].as_str().unwrap_or_default(), k["until"].as_str().unwrap_or_default()),
                 }).collect() };
             // Each computer's that looks after this CI (its dashboard), when the control plane can say.
             let mine = d.status_key_name();
-            let devices: Vec<Value> = crate::cloudflare::plane_get(v.plane.url(), &d.status_key_value(), "/keys").ok().and_then(|k| k["devices"].as_array().cloned()).unwrap_or_default().into_iter()
+            let devices: Vec<Value> = its["devices"].as_array().cloned().unwrap_or_default().into_iter()
                 .map(|c| json!({ "name": c["name"], "device": c["device"], "this_device": c["name"].as_str() == Some(mine.as_str()), "last_used_ms": c["last_ms"], "until_ms": c["until_ms"] })).collect();
             let mut said = said;
+            if !theirs.is_empty() {
+                if !said.is_empty() { said.push(String::new()) }
+                said.extend(people::keys_said(&theirs, &crate::dashboard::joined::key_id(&d.status_key_value())));
+            }
             if !devices.is_empty() {
                 said.push(String::new());
                 said.push("Device keys: each device that looks after it (`superci keys delete NAME` takes one out):".into());
                 said.extend(devices.iter().map(|c| format!("{:<34} {}{}", c["name"].as_str().unwrap_or_default(), c["device"].as_str().filter(|n| !n.is_empty()).unwrap_or("a device"), if c["this_device"] == true { " (this one)" } else { "" })));
             }
-            Ok(Done { said, data: json!({ "keys": keys, "devices": devices }) })
+            Ok(Done { said, data: json!({ "keys": keys, "devices": devices, "people": theirs }) })
         }
         ("keys", "create") => {
             if w(2).is_empty() { return usage("Give it a name: `superci keys create agent`.") }
@@ -998,8 +1028,14 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         ("keys", "delete") => {
             if w(2).is_empty() { return usage("Say which: `superci keys delete NAME` (names are in `superci keys list`).") }
             let mut d = ready_to_set()?;
-            in_use(&d)?;
+            let plane = in_use(&d)?;
             if let Some(done) = dry(args, &format!("end the key named {}", w(2)), "keys", &[]) { return Ok(done) }
+            // (One of its people's: one's own, or anyone's as an Admin.)
+            let theirs = crate::cloudflare::plane_get(plane.url(), &d.status_key_value(), "/keys").ok().and_then(|k| k["people"].as_array().cloned()).unwrap_or_default();
+            if let Some(k) = people::key_named(&theirs, w(2))? {
+                return d.act("/people/key/end", &[field("id", k["id"].as_str().unwrap_or_default())])
+                    .map(|_| Done { said: vec![format!("The key {} no longer works.", k["name"].as_str().unwrap_or_default())], data: json!({ "ok": true, "id": k["id"], "name": k["name"] }) }).map_err(Fail::from)
+            }
             // A computer's (its dashboard's), or one that only reads.
             if w(2).starts_with("DEVICE_KEY_") {
                 d.drop_device_key(w(2))?;
@@ -1058,7 +1094,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let plane_id = view(&mut d)?.plane.plane_id().to_string();
             let (_, creds) = d.aws_account(args.get("account").unwrap_or_default())?;
             let http = crate::aws::Blocking::new();
-            let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis() as u64).unwrap_or(0);
+            let now = || time::SystemTime::now().duration_since(time::UNIX_EPOCH).map(|t| t.as_millis() as u64).unwrap_or(0);
             let region = if w(2).is_empty() { "us-east-1" } else { w(2) };
             let spot = w(3) != "on-demand";
             let types: Vec<String> = if w(4).is_empty() { vec!["c8a.large".into(), "c7a.large".into(), "m7a.large".into()] } else { w(4).split(',').map(str::to_string).collect() };
@@ -1093,7 +1129,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         ("debug", "presign") => {
             let mut d = signed_in();
             let (_, creds) = d.aws_account(args.get("account").unwrap_or_default())?;
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis() as u64).unwrap_or(0);
+            let now = time::SystemTime::now().duration_since(time::UNIX_EPOCH).map(|t| t.as_millis() as u64).unwrap_or(0);
             let (method, region, bucket, prefix) = (w(2), w(3), w(4), w(5).trim_matches('/'));
             let pieces: u32 = w(6).parse().map_err(|_| "PIECES is a number")?;
             let mut paths: Vec<String> = ["index.json", "hot.json", "meta.tar.zst", "layers.sqsh", "image-reader", "baseline.txt"].iter().map(|s| s.to_string()).collect();
@@ -1110,7 +1146,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let mut d = signed_in();
             let (_, creds) = d.aws_account(args.get("account").unwrap_or_default())?;
             let body = if w(6).is_empty() { vec![] } else { std::fs::read(w(6)).map_err(|e| format!("{}: {e}", w(6)))? };
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis() as u64).unwrap_or(0);
+            let now = time::SystemTime::now().duration_since(time::UNIX_EPOCH).map(|t| t.as_millis() as u64).unwrap_or(0);
             let mut headers = vec![("x-amz-content-sha256".to_string(), superci_core::crypto::sha256_hex(&body))];
             // (`--header=NAME:VALUE`, signed with the rest: `X-Amz-Invocation-Type:Event`, say.)
             for h in args.all("header") { if let Some((k, v)) = h.split_once(':') { headers.push((k.trim().to_ascii_lowercase(), v.trim().to_string())) } }
@@ -1148,7 +1184,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
         ("debug", kind @ ("ec2" | "json" | "iam")) => {
             let mut d = signed_in();
             let (_, creds) = d.aws_account(args.get("account").unwrap_or_default())?;
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis() as u64).unwrap_or(0);
+            let now = time::SystemTime::now().duration_since(time::UNIX_EPOCH).map(|t| t.as_millis() as u64).unwrap_or(0);
             let http = crate::aws::Blocking::new();
             let answer = if kind == "iam" {
                 let params: serde_json::Map<String, Value> = args.words[3.min(args.words.len())..].iter().filter_map(|kv| kv.split_once('=')).map(|(k, v)| (k.to_string(), Value::from(v))).collect();
@@ -2119,15 +2155,18 @@ fn month_line(whose: &str, spent: f64, cap: Option<f64>) -> String {
     match cap { Some(cap) => format!("{whose} spent ${spent:.2} on machines this month, of {} allowed.", superci_core::plane::dollars(cap)), None => format!("{whose} spent ${spent:.2} on machines this month; no limit is set.") }
 }
 
-/// `superci dashboard`, `superci login [cloud]` and `superci connections create github`: the dashboard, or the dashboard opened
+/// `superci dashboard`, `superci server`, `superci login [cloud]` and `superci connections create github`: the dashboard, or the dashboard opened
 /// for the one thing a person does in the browser (it ends when that is done). None: not one of these.
 pub fn in_browser(args: &Args) -> Option<Result<()>> {
     let open = !args.has("no-browser");
-    if !matches!((args.word(0), args.word(1), args.word(2)), ("dashboard", "", _) | ("login", _, _) | ("connections", "create", "github")) { return None }
+    if !matches!((args.word(0), args.word(1), args.word(2)), ("dashboard" | "server", "", _) | ("login", _, _) | ("connections", "create", "github")) { return None }
+    if args.word(0) == "server" { return Some(for_a_team(args)) }
     // The dashboard serves every workspace: with several and none named it opens on the list of them.
     if args.word(0) == "dashboard" {
+        // (Its own is on this computer alone.)
+        if args.get("url").or(args.get("listen")).is_some() { return Some(usage("For a team it is `superci server --url=https://ci.acme.dev`. `superci dashboard` opens yours, on this computer.")) }
         return Some(match which_workspace(args, false) {
-            Ok(Which::One(name)) => { IN.with(|w| *w.borrow_mut() = name); signed_in().serve(open, false).map_err(Fail::from) }
+            Ok(Which::One(name)) => { IN.with(|w| *w.borrow_mut() = name); let d = signed_in(); people::elsewhere(&d, args).unwrap_or_else(|| d.serve(open, false).map_err(Fail::from)) }
             Ok(Which::Several(_)) => Dashboard::signed_in(None).serve(open, true).map_err(Fail::from),
             Err(e) => Err(e),
         })
@@ -2140,6 +2179,7 @@ pub fn in_browser(args: &Args) -> Option<Result<()>> {
                 c => match CLOUDS.iter().find(|k| **k == c) { Some(k) => Some(*k), None => return Some(usage("Say which: `superci login aws`, `cloudflare` or `modal`.")) },
             };
             let mut d = signed_in();
+            if let Some(there) = people::elsewhere(&d, args) { return Some(there) }
             // `--add`: one more AWS account or Modal workspace beside those signed in to (it replaces none).
             let add = args.has("add") && matches!(cloud, Some("aws" | "modal"));
             let there = match cloud { Some(c) => d.signed_in_as().is_some_and(|s| s.to_lowercase().contains(c)), None => d.signed_in_as().is_some() };
@@ -2164,6 +2204,18 @@ pub fn in_browser(args: &Args) -> Option<Result<()>> {
         })()),
     }
 }
+
+/// `superci server --url=…`: one workspace's dashboard, served to a team until it is stopped (see `team`).
+#[cfg(feature = "computer")]
+fn for_a_team(args: &Args) -> Result<()> {
+    let Some(url) = args.get("url") else { return usage("Say where people open it: `superci server --url=https://ci.acme.dev`.") };
+    match which_workspace(args, false)? { Which::One(name) => IN.with(|w| *w.borrow_mut() = name), Which::Several(all) => return Err(several_workspaces(&all, false)) }
+    let d = signed_in();
+    if let Some(there) = people::elsewhere(&d, args) { return there }
+    crate::team::serve(d, url, args.get("listen").unwrap_or(crate::team::LISTENS)).map_err(Fail::from)
+}
+#[cfg(not(feature = "computer"))]
+fn for_a_team(_: &Args) -> Result<()> { Err("The dashboard is not served from here.".into()) }
 
 /// What an AWS account allows, in lines: what kind of account it is for SuperCI, its regions, spot and on-demand, and
 /// how many vCPUs it may run.
@@ -2230,7 +2282,8 @@ fn status_lines(v: &Value) -> Vec<String> {
     let s = |x: &Value| x.as_str().unwrap_or_default().to_string();
     out.push(format!("Control plane {} · {}{}", s(&p["where"]), p["version"].as_str().unwrap_or("not answering"), p["update_to"].as_str().map(|to| format!(" (update to {to}: `superci planes update`)")).unwrap_or_default()));
     out.push(format!("Address       {}", s(&p["url"])));
-    out.push(format!("Jobs can run  {}", if p["ready"] == true { "yes" } else { "not yet: it needs repositories (`superci connections create github OWNER`) and a runner provider (`superci runners create aws`)" }));
+    let needs: Vec<&str> = [("repositories", "repositories (`superci connections create github OWNER`)"), ("runners", "a runner provider (`superci runners create aws`)")].into_iter().filter(|(k, _)| p[k] != true).map(|(_, says)| says).collect();
+    out.push(format!("Jobs can run  {}", if p["ready"] == true { "yes".to_string() } else if needs.is_empty() { "not now: its control plane does not answer".to_string() } else { format!("not yet: it needs {}", needs.join(" and ")) }));
     let st = &v["status"];
     if st.is_null() { out.push("Its jobs could not be read just now (it did not answer with this machine's key yet). Try again in a moment.".into()); return out }
     // (A public repository allowed whose organization's runner group refuses public repositories: its jobs would wait.)
@@ -2745,6 +2798,12 @@ mod tests {
     }
 
     #[test]
+    fn a_control_plane_with_all_it_needs_that_does_not_answer_is_said_so() {
+        let said = status_lines(&json!({ "signed_in": "AWS", "control_plane": { "where": "AWS", "url": "https://a", "ready": false, "repositories": true, "runners": true } }));
+        assert!(said.contains(&"Jobs can run  not now: its control plane does not answer".to_string()), "{said:?}");
+    }
+
+    #[test]
     fn how_long_ago_and_tests_that_failed_as_expected_are_said_at_their_edges() {
         let now = 10_000_000_000u64;
         assert_eq!([ago(now, now - 59_999), ago(now, now - 60_000), ago(now, now - 3_599_999), ago(now, now - 3_600_000), ago(now, now - 2_879 * 60_000), ago(now, now - 2_880 * 60_000)],
@@ -2847,7 +2906,7 @@ mod tests {
         assert!(help("jobs").contains("What --filter takes (jobs list):") && help("jobs").contains("its machine's type") && help("runs").contains("What --filter takes (runs list):")
             && !help("runs").contains("its machine's type") && !help("machines").contains("--filter takes"));
         // Every command `run` and `in_browser` know is in some resource's lines.
-        for command in ["superci dashboard", "superci login", "superci logout", "superci status", "superci jobs list", "superci jobs retrieve ID", "superci runs list", "superci runs retrieve ID", "superci keys list", "superci keys create NAME", "superci keys delete NAME",
+        for command in ["superci join URL", "superci people list", "superci people create", "superci people update ID", "superci people delete ID --confirm", "superci people approve CODE", "superci dashboard", "superci login", "superci logout", "superci status", "superci jobs list", "superci jobs retrieve ID", "superci runs list", "superci runs retrieve ID", "superci keys list", "superci keys create NAME", "superci keys delete NAME",
             "superci queues list", "superci queues retrieve NAME", "superci queues create NAME", "superci queues update NAME", "superci queues delete NAME --confirm", "superci runners list", "superci runners create", "superci runners update CLOUD", "superci runners order", "superci runners delete CLOUD", "superci labels list", "superci labels create NAME", "superci labels delete NAME", "superci machine retrieve", "superci machine update", "superci limits retrieve", "superci limits update",
             "superci planes list", "superci planes create", "superci planes update", "superci planes move ID", "superci planes allow", "superci planes delete ID", "superci leave --confirm", "superci connections list", "superci connections create github OWNER", 
             "superci deliveries list", "superci deliveries retrieve ID", "superci connections create gitlab", "superci connections delete github OWNER", "superci connections delete gitlab", "superci projects list", "superci projects update", "superci public_repos list", "superci public_repos create", "superci public_repos delete",
@@ -2859,12 +2918,12 @@ mod tests {
 
     #[test]
     fn what_a_person_is_needed_for() {
-        assert_eq!(needs(NOT_SIGNED_IN), Some("superci login"));
-        assert_eq!(needs(AWS_ENDED), Some("superci login aws"));
-        assert_eq!(needs("Sign in with AWS first."), Some("superci login aws"));
-        assert_eq!(needs("Sign in with Cloudflare first"), Some("superci login cloudflare"));
-        assert_eq!(needs("the Cloudflare sign-in expired: sign in again"), Some("superci login cloudflare"));
-        assert_eq!(needs("Sign in with Modal first: Its runners come along with the move."), Some("superci login modal"));
+        assert_eq!(needs(NOT_SIGNED_IN).as_deref(), Some("superci login"));
+        assert_eq!(needs(&sign_in_ended("aws")).as_deref(), Some("superci login aws"));
+        assert_eq!(needs("Sign in with AWS first.").as_deref(), Some("superci login aws"));
+        assert_eq!(needs("Sign in with Cloudflare first").as_deref(), Some("superci login cloudflare"));
+        assert_eq!(needs("the Cloudflare sign-in expired: sign in again").as_deref(), Some("superci login cloudflare"));
+        assert_eq!(needs("Sign in with Modal first: Its runners come along with the move.").as_deref(), Some("superci login modal"));
         assert_eq!(needs("3 jobs are running on AWS: Remove it when they finish, or stop them as you remove it."), None);
     }
 
@@ -2904,7 +2963,7 @@ mod tests {
         // A cloud is what an operation takes, never a command of its own.
         assert_eq!(super::run(&args("accounts list"), &mut |_| {}).unwrap().said, [NOT_SIGNED_IN]);
         assert_eq!(run("accounts retrieve aws"), Fail::Failed("Sign in with AWS first.".into()));
-        assert_eq!(needs("Sign in with AWS first."), Some("superci login aws"));
+        assert_eq!(needs("Sign in with AWS first.").as_deref(), Some("superci login aws"));
         // What opens the browser asks for the same first.
         assert!(matches!(in_browser(&args("login gcp")), Some(Err(Fail::Usage(_)))) && matches!(in_browser(&args("connections create github")), Some(Err(Fail::Usage(_)))));
         assert_eq!(in_browser(&args("connections create github acme")).unwrap().unwrap_err(), signed_out);
@@ -2913,7 +2972,7 @@ mod tests {
         std::env::set_var("SUPERCI_PLANE", "https://plane.example");
         std::env::set_var("SUPERCI_KEY", "superci_read_x");
         assert_eq!(run("runners create aws"), Fail::Failed(ONLY_READS.into()));
-        assert_eq!(needs(ONLY_READS), Some("superci login"));
+        assert_eq!(needs(ONLY_READS).as_deref(), Some("superci login"));
         std::env::set_var("SUPERCI_PLANE", "plane.example");
         assert!(matches!(run("status"), Fail::Usage(e) if e.starts_with("SUPERCI_PLANE is the control plane's address")));
         for name in ["SUPERCI_KEY", "SUPERCI_PLANE"] { std::env::remove_var(name) }

@@ -1,0 +1,301 @@
+//! A CI's people from a terminal: joining one from another computer (`superci join`), who is in it and what each may do,
+//! and their keys (`superci_core::people`). Whoever asks: a computer that looks after the CI, or one of its people from a
+//! computer of theirs.
+use super::*;
+use crate::dashboard::{ago_words, joined, open_link, people_view};
+use people_view::People;
+use superci_core::people::{Person, Role};
+
+// ---- Joining
+
+/// `superci join URL`: this computer works in a team's CI as whoever approves its code there, in a workspace of its own.
+pub(super) fn join(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
+    if args.word(1).is_empty() { return usage("Say where your team's dashboard is: `superci join https://ci.acme.dev`.") }
+    let at = joined::address(args.word(1))?;
+    let root = store::root().ok_or("SuperCI keeps nothing on this machine (it has no home folder), so no CI is joined from it.")?;
+    let into = goes_into(&root, &at, args)?;
+    if let Some(done) = dry(args, &format!("ask to join the CI at {at}, in {}", into.as_deref().map_or("a new workspace".to_string(), |id| format!("the workspace {id}"))), "/join", &[]) { return Ok(done) }
+    let waits = joined::ask(&at)?;
+    let how = match &waits.page {
+        Some(page) => format!("Your code: {}\nApprove it at {page}", waits.code),
+        None => format!("Your code: {0}\nWhoever looks after this CI approves it, on their computer: superci people approve {0} --as=YOU", waits.code),
+    };
+    // (Said at once to a program's person too: what it prints comes when all is done.)
+    if args.has("json") { eprintln!("{how}") }
+    how.lines().for_each(|line| steps(&format!("{JOB_LINE}{line}")));
+    if let Some(page) = waits.page.as_ref().filter(|_| !args.has("no-browser")) { open_link(page) }
+    let joined::Approved { joined, plane, called, role } = joined::wait(&at, &waits)?;
+    let id = match into { Some(id) => id, None => new_workspace(&root, &called, &at) };
+    let (who, until) = (joined.name.clone(), joined.until_ms);
+    let store = store::Store::under(&root, &id);
+    let was = store.read();
+    store.write(&store::Kept { plane: Some(plane), joined: Some(joined), ..Default::default() })?;
+    // (Asked for again: the key it had until now is over.)
+    if let (Some(p), Some(j)) = (was.plane, was.joined) { joined::end_key(&p, &j.key); }
+    Dashboard::signed_in(Some(store)).notes(&called);
+    let several = store::workspaces_in(&root).len() > 1;
+    let ci = if called == "SuperCI" { format!("the CI at {}", joined::place(&at)) } else { called.clone() };
+    let mut said = vec![format!("This computer works in {ci} as {who}{}, until {}.", role.map(|r| format!(" ({})", r.name())).unwrap_or_default(), day_of(until / 1000))];
+    said.push(if several { format!("It is the workspace {id}: `superci status --workspace={id}`.") } else { "`superci status` says how it stands, `superci help` what there is.".into() });
+    Ok(Done { said, data: json!({ "ok": true, "workspace": id, "at": at, "name": called, "person": who, "role": role, "until": day_of(until / 1000) }) })
+}
+
+/// The workspace it goes into: the one named, with no sign-in of its own; the one this CI is joined in already; the only
+/// one, with nothing in it yet. None: a new one, called as the CI is.
+fn goes_into(root: &std::path::Path, at: &str, args: &Args) -> Result<Option<String>> {
+    let kept = |id: &str| store::Store::under(root, id).read();
+    let is_it = |k: &store::Kept| k.joined.as_ref().is_some_and(|j| j.at == at);
+    let nothing = |k: &store::Kept| !k.worth_keeping();
+    let var = std::env::var("SUPERCI_WORKSPACE").ok();
+    if let Some(id) = args.get("workspace").or(var.as_deref()).map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()) {
+        store::valid_id(&id)?;
+        let k = kept(&id);
+        if !is_it(&k) && !nothing(&k) { return Err(Fail::Failed(format!("The workspace {id} is another CI's here. Without --workspace this one gets a workspace of its own. Nothing was done."))) }
+        return Ok(Some(id))
+    }
+    let all = store::workspaces_in(root);
+    Ok(all.iter().find(|id| is_it(&kept(id))).cloned().or_else(|| match all.as_slice() { [only] if nothing(&kept(only)) => Some(only.clone()), _ => None }))
+}
+
+/// A workspace for a CI joined from here: called as it is, else as where it is; one of that name with nothing in it (left
+/// before) is taken again.
+fn new_workspace(root: &std::path::Path, called: &str, at: &str) -> String {
+    let place = joined::place(at);
+    let base = store::id_from(if called == "SuperCI" { &place } else { called }).or_else(|_| store::id_from(&format!("ci {place}"))).expect("of ci and a place an id is made");
+    let free = |id: &String| !store::kept_here(root, id) || !store::Store::under(root, id).read().worth_keeping();
+    let numbered = (2..).map(|n| { let end = format!("-{n}"); format!("{}{end}", &base[..base.len().min(24 - end.len())].trim_end_matches('-')) });
+    std::iter::once(base.clone()).chain(numbered).find(free).expect("one of all numbers is free")
+}
+
+/// What is done with a cloud's sign-in or on the dashboard, said to a computer that joined a team's CI: `superci login`,
+/// `superci dashboard`, `superci server`. None: this workspace looks after its CI itself.
+pub(super) fn elsewhere(d: &Dashboard, args: &Args) -> Option<Result<()>> {
+    let j = d.joined()?;
+    let Some(at) = &j.dashboard else { return Some(Err(Fail::Failed(j.elsewhere()))) };
+    match args.word(0) {
+        "dashboard" => {}
+        "server" => return Some(Err(Fail::Failed(format!("The dashboard of this CI is served already, at {at}.")))),
+        _ => return Some(Err(Fail::Failed(j.elsewhere()))),
+    }
+    println!("Your team's dashboard: {at}");
+    if !args.has("no-browser") { open_link(at) }
+    Some(Ok(()))
+}
+
+// ---- Its people
+
+/// Everyone in it, and what those who come in by themselves may do.
+fn everyone(v: &PlaneView, key: &str) -> Result<People> { people_view::of(&v.plane, key).ok_or_else(|| "This control plane keeps no people yet: `superci planes update` first.".into()) }
+
+/// Where the team's dashboard is, if it has one.
+fn dashboard_at(d: &mut Dashboard) -> Option<String> { look(d).ok().and_then(|(v, key)| people_view::of(&v.plane, &key)).and_then(|p| p.access.at) }
+
+/// Someone by their id, or by what they are called where they sign in or here, when that is one person.
+fn one<'a>(all: &'a People, typed: &str) -> Result<&'a Person> {
+    let t = typed.trim().trim_start_matches('@');
+    if let Some(p) = all.list.iter().find(|p| p.id == t) { return Ok(p) }
+    let called: Vec<&Person> = all.list.iter().filter(|p| p.login.eq_ignore_ascii_case(t) || p.name.eq_ignore_ascii_case(t)).collect();
+    match called.as_slice() {
+        [one] => Ok(one),
+        [] => Err(format!("Nobody here is called {t}: `superci people list` lists who is, with their ids.").into()),
+        several => Err(format!("Several people are called {t}: say whose id, of {}.", several.iter().map(|p| p.id.as_str()).collect::<Vec<_>>().join(", ")).into()),
+    }
+}
+
+fn role_word(role: Option<Role>) -> &'static str { role.map_or("none", Role::word) }
+fn role_name(role: Option<Role>) -> &'static str { role.map_or("No access", Role::name) }
+
+/// A role as it is typed; `none`: no access.
+fn role_of(typed: &str) -> Result<Option<Role>> {
+    match typed.trim().to_lowercase().as_str() { "none" => Ok(None), r => Role::of(r).map(Some).ok_or_else(|| Fail::Usage(format!("{typed} is not a role: viewer (looks), operator (also cancels, clears and starts runs), admin (changes everything), or none."))) }
+}
+
+/// A role as the pages' forms have it (none: empty).
+fn as_field(role: Option<Role>) -> String { role.map(Role::word).unwrap_or_default().to_string() }
+
+pub(super) fn people(args: &Args) -> Result<Done> {
+    let w = |i: usize| args.word(i);
+    match w(1) {
+        "list" => {
+            let mut d = signed_in();
+            let (v, key) = look(&mut d)?;
+            let all = everyone(&v, &key)?;
+            let here = |ms: u64| if ms == 0 { "has not signed in yet".to_string() } else { format!("here {}", ago_words(now_ms().saturating_sub(ms))) };
+            let mut said: Vec<String> = all.list.iter().map(|p| {
+                let from = p.from.as_deref().map(people_view::from_words).unwrap_or_else(|| "added here".into());
+                let called = if p.login.is_empty() || p.login == p.name { p.name.clone() } else { format!("{} ({})", p.name, p.login) };
+                format!("{:<18} {}", p.id, [called, role_name(p.role).to_string(), from, here(p.last_ms)].join(" · "))
+            }).collect();
+            if said.is_empty() { said.push("Nobody yet: this CI is looked after from a computer. Add someone: `superci people create github LOGIN --role=viewer`.".into()) }
+            let places = all.places();
+            if !places.is_empty() {
+                said.extend([String::new(), "Who comes in by themselves:".to_string()]);
+                said.extend(places.iter().map(|p| { let l = all.access.level(p); format!("{p:<18} {}", if p.starts_with("tailscale") { format!("everyone: {}", role_name(l.member)) } else { format!("owners: {} · members: {}", role_name(l.owner), role_name(l.member)) }) }));
+            }
+            if let Some(at) = &all.access.at { said.extend([String::new(), format!("They sign in at {at}")]) }
+            Ok(Done { said, data: json!({ "people": all.list, "dashboard": all.access.at,
+                "by_themselves": places.iter().map(|p| { let l = all.access.level(p); json!({ "id": p, "owners": role_word(l.owner), "members": role_word(l.member) }) }).collect::<Vec<_>>() }) })
+        }
+        "create" => {
+            let (with, login) = (w(2), w(3).trim_start_matches('@'));
+            if !crate::people::WITH.iter().any(|(word, _)| *word == with) || login.is_empty() { return usage("Say where they sign in and what they are called there: `superci people create github ann --role=viewer` (or gitlab ann, or tailscale ann@acme.dev).") }
+            let Some(role) = args.get("role") else { return usage("Say what they may do: --role=viewer (looks), operator (also cancels, clears and starts runs) or admin (changes everything).") };
+            let Some(role) = role_of(role)? else { return usage("Someone added has a role: viewer, operator or admin.") };
+            let mut d = ready_to_set()?;
+            in_use(&d)?;
+            apply!(d, args, format!("let {login} on {} in, as {}", crate::people::with_name(with), role.one()), "/people/add", &[field("with", with), field("login", login), field("role", role.word())]);
+            // (Where they go now, for a team that has one place for it.)
+            let at = dashboard_at(&mut d);
+            Ok(Done { said: std::iter::once(format!("{login} is in, as {}.", role.one())).chain(at.iter().map(|at| format!("They sign in at {at}"))).collect(), data: json!({ "ok": true, "login": login, "with": with, "role": role, "dashboard": at }) })
+        }
+        "update" => {
+            if w(2).is_empty() { return usage("Say who: `superci people update ID --role=operator` (ids are in `superci people list`).") }
+            let mut d = signed_in();
+            let (v, key) = look(&mut d)?;
+            let all = everyone(&v, &key)?;
+            // (Who comes in by themselves, from a place: its owners, its members.)
+            if ["github:", "gitlab:", "tailscale:"].iter().any(|k| w(2).starts_with(k)) { return comes_in(d, args, &all, w(2)) }
+            let Some(role) = args.get("role") else { return usage("Say their role: --role=viewer, operator, admin, or none (keeps them out).") };
+            let (p, role) = (one(&all, w(2))?, role_of(role)?);
+            to_set(&mut d)?;
+            let would = match role { Some(r) => format!("make {} {}", p.name, r.one()), None => format!("keep {} out: their keys and computers end now", p.name) };
+            apply!(d, args, would, "/people/role", &[field("id", p.id.as_str()), field("role", as_field(role))]);
+            Ok(Done { said: vec![match role { Some(r) => format!("{} is {} now.", p.name, r.one()), None => format!("{} is kept out, and their keys have ended.", p.name) }], data: json!({ "ok": true, "id": p.id, "role": role_word(role) }) })
+        }
+        "delete" => {
+            if w(2).is_empty() { return usage("Say who: `superci people delete ID --confirm` (ids are in `superci people list`).") }
+            let mut d = signed_in();
+            let (v, key) = look(&mut d)?;
+            let all = everyone(&v, &key)?;
+            let p = one(&all, w(2))?;
+            // (Gone, they would come in again by themselves.)
+            if let (Some(from), Some(_)) = (&p.from, p.role) {
+                return Err(Fail::Failed(format!("{} comes in by themselves, from {}, and would again. To keep them out: `superci people update {} --role=none`. Nothing was done.", p.name, people_view::from_words(from), p.id)))
+            }
+            let would = format!("remove {}: their keys and computers end now", p.name);
+            confirmed(args, &would)?;
+            to_set(&mut d)?;
+            apply!(d, args, would, "/people/remove", &[field("id", p.id.as_str())]);
+            Ok(Done { said: vec![format!("{} is removed, and their keys have ended.", p.name)], data: json!({ "ok": true, "id": p.id }) })
+        }
+        "approve" => {
+            let Some(code) = superci_core::hosts::code_of(w(2)) else { return usage("Give the code their computer shows: `superci people approve BCDF-GHJK --as=ID`.") };
+            let mut d = signed_in();
+            if let Some(j) = d.joined() { return Err(Fail::Failed(match &j.dashboard { Some(at) => format!("A computer is approved in the browser: {at}/join?code={code}"), None => j.elsewhere() })) }
+            let Some(whose) = args.get("as") else { return usage("Say whose computer it is: --as=ID (ids are in `superci people list`).") };
+            let (v, key) = look(&mut d)?;
+            let all = everyone(&v, &key)?;
+            let p = one(&all, whose)?;
+            to_set(&mut d)?;
+            apply!(d, args, format!("let the computer showing {code} work as {}", p.name), "/people/computer", &[field("code", code.as_str()), field("person", p.id.as_str()), field("days", args.get("days").unwrap_or_default())]);
+            Ok(Done { said: vec![format!("The computer showing {code} works as {} now.", p.name)], data: json!({ "ok": true, "code": code, "person": p.id }) })
+        }
+        "" => usage("`superci people` takes an operation."),
+        operation => usage(format!("`{operation}` is not an operation of `superci people`.")),
+    }
+}
+
+/// `superci people update github:acme --owners=admin --members=viewer`: what those who come in by themselves from there may
+/// do. What is not said stays.
+fn comes_in(mut d: Dashboard, args: &Args, all: &People, from: &str) -> Result<Done> {
+    let (one_kind, was) = (from.starts_with("tailscale:"), all.access.level(from));
+    if args.get("owners").or(args.get("members")).is_none() || (one_kind && args.has("owners")) {
+        return usage(if one_kind { "Say what everyone there may do: --members=viewer (or operator, admin, none)." } else { "Say what its owners and members may do: --owners=admin --members=viewer (or operator, none)." })
+    }
+    if !all.places().contains(from) { return Err(Fail::Failed(format!("Nobody comes in from {from}: people sign in from there first (`superci people list` lists where they do)."))) }
+    let said = |flag: &str, was: Option<Role>| args.get(flag).map_or(Ok(was), role_of);
+    let member = said("members", was.member)?;
+    let owner = if one_kind { member } else { said("owners", was.owner)? };
+    to_set(&mut d)?;
+    let is = if one_kind { format!("everyone: {}", role_name(member)) } else { format!("owners: {}, members: {}", role_name(owner), role_name(member)) };
+    apply!(d, args, format!("let people from {} in by themselves as {is}", people_view::from_words(from)), "/people/access", &[field("from", from), field("owner", as_field(owner)), field("member", as_field(member))]);
+    Ok(Done { said: vec![format!("From {}, {is}. Whoever's role was set by hand keeps it.", people_view::from_words(from))], data: json!({ "ok": true, "id": from, "owners": role_word(owner), "members": role_word(member) }) })
+}
+
+// ---- Their keys
+
+/// A CI's people's keys, as its control plane lists them to whoever asks (everyone's to an Admin, else one's own), in lines.
+/// `mine`: this computer's own, by its id.
+pub(super) fn keys_said(keys: &[Value], mine: &str) -> Vec<String> {
+    if keys.is_empty() { return vec![] }
+    let text = |k: &Value, f: &str| k[f].as_str().unwrap_or_default().to_string();
+    let does = |k: &Value| match k["kind"].as_str() { Some("read") => "reads", Some("run") => "reads and starts runs", Some("server") => "the team's dashboard", _ if k["id"] == mine => "this computer", _ => "their computer" };
+    let used = |k: &Value| k["last_ms"].as_u64().map_or("not used yet".to_string(), |at| format!("last used {}", ago_words(now_ms().saturating_sub(at))));
+    let mut out = vec!["Its people's (`superci keys delete ID` ends one):".to_string()];
+    out.extend(keys.iter().map(|k| { let whose = text(k, "person_name"); format!("{:<18} {}", text(k, "id"), [text(k, "name"), does(k).to_string(), whose, format!("until {}", day_of(k["until_ms"].as_u64().unwrap_or(0) / 1000)), used(k)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")) }));
+    out
+}
+
+/// A key of a person's by its id, or by its name when one of them has it.
+pub(super) fn key_named(keys: &[Value], typed: &str) -> Result<Option<Value>> {
+    if let Some(k) = keys.iter().find(|k| k["id"] == typed) { return Ok(Some(k.clone())) }
+    let named: Vec<&Value> = keys.iter().filter(|k| k["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(typed))).collect();
+    match named.as_slice() {
+        [] => Ok(None),
+        [one] => Ok(Some((*one).clone())),
+        several => Err(Fail::Failed(format!("Several keys are called {typed}: say which id, of {}.", several.iter().filter_map(|k| k["id"].as_str()).collect::<Vec<_>>().join(", ")))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(line: &str) -> Args { Args::parse(&line.split_whitespace().map(str::to_string).collect::<Vec<_>>()).unwrap() }
+
+    #[test]
+    fn a_joined_ci_gets_a_workspace_of_its_own() {
+        let root = std::env::temp_dir().join(format!("superci-join-{}", superci_core::crypto::random_id(8)));
+        let at = "https://ci.acme.dev";
+        let of = |id: &str| store::Store::under(&root, id);
+        let kept = |at: &str| store::Kept { plane: Some(Plane::Given { url: at.into(), plane_id: "p".into(), label: "ci".into() }),
+            joined: Some(store::Joined { at: at.into(), dashboard: None, id: "gh:1".into(), name: "Ann".into(), key: "superci_device_x".into(), until_ms: 0 }), ..Default::default() };
+        let goes = |line: &str| goes_into(&root, at, &args(line));
+        // Nothing kept yet: called as the CI is, or as where it is when that says nothing.
+        assert_eq!(goes("join x"), Ok(None));
+        assert_eq!((new_workspace(&root, "AcmeCI", at), new_workspace(&root, "SuperCI", at), new_workspace(&root, "SuperCI", "http://127.0.0.1:8977")), ("acmeci".to_string(), "ci-acme-dev".to_string(), "ci-127-0-0-1-8977".to_string()));
+        // The only one, with nothing in it, is taken; one with a CI of its own is left alone, also when it is named.
+        of("default").make().unwrap();
+        assert_eq!(goes("join x"), Ok(Some("default".into())));
+        of("default").write(&kept("https://other.dev")).unwrap();
+        assert_eq!(goes("join x"), Ok(None));
+        assert!(matches!(goes("join x --workspace=default"), Err(Fail::Failed(e)) if e.contains("another CI's")));
+        assert_eq!(goes("join x --workspace=Team"), Ok(Some("team".into())));
+        assert!(goes("join x --workspace=a_b").is_err());
+        // Joined already: asked for again, there.
+        of("acmeci").write(&kept(at)).unwrap();
+        assert_eq!((goes("join x"), goes("join x --workspace=acmeci")), (Ok(Some("acmeci".into())), Ok(Some("acmeci".into()))));
+        // (Another CI of the same name; and one left before, with nothing in it.)
+        assert_eq!(new_workspace(&root, "AcmeCI", "https://two.dev"), "acmeci-2".to_string());
+        of("acmeci").remove().unwrap();
+        assert_eq!(new_workspace(&root, "AcmeCI", "https://two.dev"), "acmeci".to_string());
+        assert_eq!(new_workspace(&root, "A very long name of a CI", at), "a-very-long-name-of-a-ci".to_string());
+        of("a-very-long-name-of-a-ci").write(&kept(at)).unwrap();
+        assert_eq!(new_workspace(&root, "A very long name of a CI", at), "a-very-long-name-of-a-2".to_string());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn people_and_keys_are_found_as_they_are_called() {
+        let person = |id: &str, name: &str, login: &str| serde_json::from_value::<Person>(json!({ "id": id, "name": name, "login": login, "picture": "", "role": "viewer", "from": null, "owner": false, "by_hand": true, "added_ms": 1, "last_ms": 0 })).unwrap();
+        let all = People { list: vec![person("gh:1", "Ann Smith", "ann"), person("gh:2", "Ben", "ben"), person("gl:gitlab.com:2", "Ben", "benny")], access: Default::default() };
+        let id = |typed: &str| one(&all, typed).map(|p| p.id.clone());
+        assert_eq!((id("gh:1"), id("@Ann"), id("ann smith"), id("benny")), (Ok("gh:1".into()), Ok("gh:1".into()), Ok("gh:1".into()), Ok("gl:gitlab.com:2".into())));
+        // (One's login there and another's name: which of them is said, never guessed.)
+        assert!(matches!(id("ben"), Err(Fail::Failed(e)) if e.ends_with("say whose id, of gh:2, gl:gitlab.com:2.")));
+        assert!(matches!(id("cyd"), Err(Fail::Failed(e)) if e.starts_with("Nobody here is called cyd")));
+        let keys = [json!({ "id": "aaaaaaaaaaaaaaaa", "name": "bot" }), json!({ "id": "bbbbbbbbbbbbbbbb", "name": "Bot" }), json!({ "id": "cccccccccccccccc", "name": "deploy" })];
+        assert_eq!((key_named(&keys, "Deploy"), key_named(&keys, "aaaaaaaaaaaaaaaa"), key_named(&keys, "none")), (Ok(Some(keys[2].clone())), Ok(Some(keys[0].clone())), Ok(None)));
+        assert!(matches!(key_named(&keys, "bot"), Err(Fail::Failed(e)) if e.ends_with("aaaaaaaaaaaaaaaa, bbbbbbbbbbbbbbbb.")));
+        assert_eq!((role_of("Admin"), role_of("none")), (Ok(Some(Role::Admin)), Ok(None)));
+        assert!(matches!(role_of("owner"), Err(Fail::Usage(_))));
+    }
+
+    #[test]
+    fn whose_each_key_is_and_what_it_does_is_said() {
+        assert!(keys_said(&[], "").is_empty());
+        let key = |id: &str, kind: &str, whose: Value| json!({ "id": id, "name": kind, "kind": kind, "person_name": whose, "until_ms": 0, "last_ms": null });
+        let said = keys_said(&[key("a", "read", json!("Ann")), key("b", "run", json!("Ann")), key("c", "server", Value::Null), key("d", "device", json!("Ann")), key("e", "device", json!("Ben"))], "d");
+        for (n, says) in [(1, " · reads · Ann · until "), (2, " · reads and starts runs · Ann · until "), (3, " · the team's dashboard · until "), (4, " · this computer · Ann · until "), (5, " · their computer · Ben · until ")] { assert!(said[n].contains(says) && said[n].ends_with(" · not used yet"), "{said:?}") }
+    }
+}

@@ -188,6 +188,10 @@ fn runners_limits_the_cache_and_keys_are_set_and_read_back() {
     ok(&["keys", "delete", "reader"]);
     ok(&["keys", "delete", "builder"]);
     assert!(!ok(&["keys", "list"])["keys"].as_array().unwrap().iter().any(|k| k["name"] == "builder"));
+    // None left: how to make one.
+    for k in ok(&["keys", "list"])["keys"].as_array().unwrap() { ok(&["keys", "delete", k["name"].as_str().unwrap()]); }
+    let listed = String::from_utf8_lossy(&superci(&home, &["keys", "list"]).stdout).into_owned();
+    assert!(listed.contains("No read or run keys. Make one for a coding agent or a script: `superci keys create agent`"), "{listed}");
     assert!(served.aws.unanswered.lock().unwrap().is_empty(), "{:?}", served.aws.unanswered.lock().unwrap());
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -2654,7 +2658,7 @@ fn a_first_workspace_never_made_here_is_made_under_its_new_id_and_one_forgotten_
     let home = common::temp("no-workspace");
     let (_board, link) = common::dashboard(&home);
     let (status, to, _) = common::post(&link, "/workspaces/rename", &[("w", "default"), ("id", "main")]);
-    assert!(status == 303 && to == "/?p=settings&w=main" && home.join("workspaces/main").is_dir() && !home.join("workspaces/default").exists(), "{status} {to}");
+    assert!(status == 303 && to == "/?p=settings&tab=workspace&w=main" && home.join("workspaces/main").is_dir() && !home.join("workspaces/default").exists(), "{status} {to}");
     drop(_board);
     let home2 = common::temp("no-workspace");
     let (_board, link) = common::dashboard(&home2);
