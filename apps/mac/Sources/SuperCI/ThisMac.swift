@@ -13,6 +13,10 @@ struct ThisMacPage: View {
     private let mac = Resources.machine
 
     var body: some View {
+        if w.memory { MemoryPage(model: model) { w.memory = false } } else { machine }
+    }
+
+    private var machine: some View {
         PageFrame(title: nil) {
             hero
             if model.joined, model.fresh, let s = model.status {
@@ -87,21 +91,27 @@ struct ThisMacPage: View {
     @ViewBuilder func notes(_ s: Status) -> some View {
         let notes = (s.room?.notes ?? []).filter { !$0.hasPrefix("Paused") }
         ForEach(notes.map { Issue($0, free: s.room?.free_disk_gb) }, id: \.self) { i in
-            HStack(spacing: 10) {
+            let why = i.memory ? model.memory?.why(running: (s.running ?? []).count) : nil
+            let title = why?.title ?? i.title, detail = why?.detail ?? i.detail
+            let said = HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warn).font(.system(size: 13))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(i.title).font(.inter(12.5, .semibold))
-                    if !i.detail.isEmpty { Text(i.detail).font(.inter(12)).foregroundStyle(.secondary) }
+                    Text(title).font(.inter(12.5, .semibold))
+                    if !detail.isEmpty { Text(detail).font(.inter(12)).foregroundStyle(.secondary) }
                 }
                 Spacer(minLength: 12)
                 ForEach(i.fixes, id: \.self) { p in
                     Button(p.fixing) { withAnimation(.quick) { w.page = p } }.buttonStyle(SoftButton())
                 }
+                if i.memory { Image(systemName: "arrow.right").font(.system(size: 11)).foregroundStyle(.secondary) }
             }
             .padding(.horizontal, 14).padding(.vertical, 10)
             .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.warn.opacity(0.08)))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.warn.opacity(0.25)))
-            .padding(.top, 12)
+            .contentShape(Rectangle())
+            Group {
+                if i.memory { Button { w.showMemory() } label: { said }.buttonStyle(.plain).help("Show what uses this Mac's memory") } else { said }
+            }.padding(.top, 12)
         }
     }
 
