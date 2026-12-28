@@ -9020,6 +9020,59 @@ fn a_run_from_a_computer_gets_its_machine_and_its_runner_takes_the_job_from_the_
 }
 
 #[test]
+fn what_a_jobs_runner_says_in_calls_at_once_is_all_kept() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let workflow = "jobs:\n  test:\n    runs-on: superci\n    steps:\n      - run: echo hi\n";
+    let made = block_on(plane.handle(Request::new("POST", &format!("{PLANE_URL}/runs")).with_header("authorization", "Bearer dashboard-session-key-1")
+        .with_body(serde_json::json!({ "workflow": workflow, "path": ".github/workflows/ci.yml", "repository": "acme/app" }).to_string())));
+    assert_eq!(made.status, 200, "{}", made.body_text());
+    let record: serde_json::Value = serde_json::from_str(&store.0.borrow()[&format!("run:{}", json(&made)["run_id"].as_str().unwrap())]).unwrap();
+    let token = record["jobs"][0]["token"].as_str().unwrap().to_string();
+    let key = format!("rjob:{token}");
+    let call = |method: &str, path: &str, body: serde_json::Value| {
+        let res = block_on(plane.handle(Request::new(method, &format!("{PLANE_URL}/runner/{token}/_apis/v1/{path}")).with_body(if body.is_null() { String::new() } else { body.to_string() })));
+        assert!([200, 204].contains(&res.status), "{method} {path}: {} {}", res.status, res.body_text());
+        res
+    };
+    let kept = || -> serde_json::Value { serde_json::from_str(&store.0.borrow()[&key]).unwrap() };
+    let step = |id: &str, state: &str, result: Option<&str>| serde_json::json!({ "id": id, "type": "Task", "name": id, "state": state, "result": result, "order": 1 });
+    // Another call's change, written once: just before what `op` does to a record beginning with `prefix`.
+    let meanwhile = |op: &'static str, prefix: String, change: Box<dyn Fn(&mut serde_json::Value)>| {
+        let (key, done) = (key.clone(), std::cell::Cell::new(false));
+        store.meddling(move |o, k, all| if o == op && k.starts_with(&prefix) && !done.replace(true) {
+            let mut job: serde_json::Value = serde_json::from_str(&all[&key]).unwrap();
+            change(&mut job);
+            all.insert(key.clone(), job.to_string());
+        });
+    };
+    // Its run is cancelled as it takes the job: it takes it all the same, and is told so at its next question, once.
+    meanwhile("swap", key.clone(), Box::new(|j| j["cancel"] = true.into()));
+    let asked = || { let res = call("GET", "Message/1?sessionId=1&status=Online", serde_json::Value::Null); (res.status == 200).then(|| json(&res)["messageType"].as_str().unwrap().to_string()) };
+    assert_eq!([asked(), asked(), asked()], [Some("PipelineAgentJobRequest".to_string()), Some("JobCancellation".to_string()), None]);
+    // One step's end and another's beginning, told at once.
+    call("PATCH", "Timeline/a", serde_json::json!({ "value": [step("first", "inProgress", None)] }));
+    let second = step("second", "inProgress", None);
+    meanwhile("swap", key.clone(), Box::new(move |j| j["steps"].as_array_mut().unwrap().push(second.clone())));
+    call("PATCH", "Timeline/a", serde_json::json!({ "value": [step("first", "completed", Some("succeeded"))] }));
+    let how = |j: &serde_json::Value| j["steps"].as_array().unwrap().iter().map(|s| (s["id"].as_str().unwrap().to_string(), s["result"].as_str().map(str::to_string))).collect::<Vec<_>>();
+    assert_eq!(how(&kept()), [("first".to_string(), Some("succeeded".to_string())), ("second".to_string(), None)]);
+    // Two logs asked for at once each have a number of their own.
+    meanwhile("swap", key.clone(), Box::new(|j| j["logs"] = 1.into()));
+    assert_eq!(json(&call("POST", "Logfiles/a", serde_json::json!({ "path": "logs/first", "id": 0 })))["id"], 2);
+    // The job ends, and while it is ended here its runner tells how its last step went.
+    meanwhile("swap", "run:".into(), Box::new(|j| j["steps"][1]["result"] = "succeeded".into()));
+    call("POST", "FinishJob/a", serde_json::json!({ "requestId": 1, "result": "succeeded" }));
+    let ended = kept();
+    assert_eq!(how(&ended), [("first".to_string(), Some("succeeded".to_string())), ("second".to_string(), Some("succeeded".to_string()))]);
+    assert_eq!((ended["result"].as_str(), ended["noted_end"].as_bool(), ended["noted_taken"].as_bool(), ended["cancel"].as_bool()), (Some("succeeded"), Some(true), Some(true), Some(true)), "{ended}");
+}
+
+#[test]
 fn a_key_for_coding_agents_starts_runs_within_the_control_planes_own_limits() {
     // A key that may start runs from a computer, with no limits of its own. It also reads.
     let key = "superci_run_0123456789abcdef0123456789abcdef";
@@ -15747,6 +15800,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         the_runners_calls_for_a_job_are_answered_as_its_service_answers_them,
         a_long_run_from_a_computers_log_is_given_with_its_steps_within_what_an_answer_may_be,
         a_run_from_a_computer_gets_its_machine_and_its_runner_takes_the_job_from_the_control_plane,
+        what_a_jobs_runner_says_in_calls_at_once_is_all_kept,
         a_key_for_coding_agents_starts_runs_within_the_control_planes_own_limits,
         the_secrets_a_ci_keeps_go_to_the_runs_from_a_computer_that_name_them_the_narrowest_under_each_name,
         a_run_from_a_computer_of_several_jobs_starts_each_once_what_it_needs_has_ended,
