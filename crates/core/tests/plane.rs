@@ -9064,6 +9064,16 @@ fn what_a_jobs_runner_says_in_calls_at_once_is_all_kept() {
     // Two logs asked for at once each have a number of their own.
     meanwhile("swap", key.clone(), Box::new(|j| j["logs"] = 1.into()));
     assert_eq!(json(&call("POST", "Logfiles/a", serde_json::json!({ "path": "logs/first", "id": 0 })))["id"], 2);
+    // Others first each time: not answered, for the runner to ask again, and nothing of it kept.
+    let busy = key.clone();
+    store.meddling(move |o, k, all| if o == "swap" && k == busy {
+        let mut job: serde_json::Value = serde_json::from_str(&all[&busy]).unwrap();
+        job["lines"] = (job["lines"].as_u64().unwrap_or(0) + 1).into();
+        all.insert(busy.clone(), job.to_string());
+    });
+    let res = block_on(plane.handle(Request::new("PATCH", &format!("{PLANE_URL}/runner/{token}/_apis/v1/Timeline/a")).with_body(serde_json::json!({ "value": [step("third", "inProgress", None)] }).to_string())));
+    assert_eq!((res.status, how(&kept()).len()), (500, 2), "{}", res.body_text());
+    assert_eq!(kept()["lines"], 20, "tried twenty times");
     // The job ends, and while it is ended here its runner tells how its last step went.
     meanwhile("swap", "run:".into(), Box::new(|j| j["steps"][1]["result"] = "succeeded".into()));
     call("POST", "FinishJob/a", serde_json::json!({ "requestId": 1, "result": "succeeded" }));

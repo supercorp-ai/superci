@@ -331,14 +331,20 @@ pub struct Tree { pub parts: u32, pub layered: bool }
 /// Changes the job kept at `key`: `f` is given it as it is now and says whether it changed it. Written only over what
 /// `f` was given, else asked again with what it is since: a runner makes several calls at once, and where requests run
 /// in parallel one's change written whole would take away another's (a step's result, how the job ended, that it is to
-/// be cancelled). The job as it is after; None when it is gone.
+/// be cancelled). The job as it is after; None when it is gone. An error where others were first each time (a runner asks
+/// again what was not answered).
 pub async fn change(store: &dyn Store, key: &str, mut f: impl FnMut(&mut HandedJob) -> bool) -> Result<Option<HandedJob>> {
-    loop {
+    for _ in 0..CHANGE_TRIES {
         let Some(was) = store.get(key).await? else { return Ok(None) };
         let mut job: HandedJob = serde_json::from_str(&was).map_err(|e| e.to_string())?;
         if !f(&mut job) || store.swap(key, Some(&was), crate::io::json(&job)).await? { return Ok(Some(job)) }
     }
+    Err("the job was being changed by others all along: try again".into())
 }
+
+/// How often a change of a job is tried: each time lost is a change of another's made, and a runner makes a few calls
+/// at once.
+const CHANGE_TRIES: usize = 20;
 
 /// What `superci-job` asks, in place of GitHub's own listener, for a job that names an image of its own (see `listener`):
 /// a session, the job, whether it is still wanted, and its end where no step of it ran. The job's worker, GitHub's, then
