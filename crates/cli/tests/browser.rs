@@ -3879,6 +3879,33 @@ fn the_default_machine_is_picked_on_workflows_and_the_workspace_renamed_in_setti
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The machine picker says who runs what is picked as the control plane places it: Cloudflare's larger machines where
+/// nothing else in the order runs the job, and none that is taken out of the order.
+#[test]
+fn the_machine_picker_says_who_runs_a_machine_past_cloudflares_usual_ones() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    for (routing, said) in [
+        (r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws"},{"cloud":"aws-on-demand"}]}"#, ["Cloudflare4 CPU · 12 GB, AWS4 CPU · 16 GB", "Cloudflare, AWS8 CPU · 32 GB", "Cloudflare, AWS16 CPU · 64 GB"]),
+        (r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws","off":true},{"cloud":"aws-on-demand","off":true}]}"#, ["Cloudflare4 CPU · 12 GB", "Cloudflare8 CPU · 24 GB", "Cloudflare"]),
+    ] {
+        let served = serve(|c| (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX })));
+        served.connect_github();
+        served.aws.put(&format!("/superci/{PLANE}/ROUTING"), routing);
+        let home = signed_in(&served);
+        let (mut child, link) = dashboard(&home);
+        b.goto(&format!("{link}&p=workflows&setup=standard"));
+        b.wait("document.getElementById('label-picker') !== null");
+        b.eval("document.getElementById('label-picker').showModal()");
+        for (cpu, said) in ["4", "8", "16"].into_iter().zip(said) {
+            b.eval(&format!("(() => {{ const f = document.querySelector('#label-picker form'); f.cpu.value = '{cpu}'; f.dispatchEvent(new Event('change', {{bubbles: true}})); }})()"));
+            b.wait(&format!("document.querySelector('#label-picker [data-label]').textContent === 'superci/cpu={cpu}'"));
+            assert_eq!(b.eval("[...document.querySelectorAll('#label-picker .fit')].map(x => x.textContent.trim()).join(', ')").as_str(), Some(said), "{routing} {cpu}");
+        }
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
 #[test]
 fn a_workspace_is_made_from_the_switcher_switched_to_and_removed_from_its_settings() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };

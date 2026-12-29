@@ -9863,7 +9863,12 @@ fn machines_card(v: &PlaneView) -> (String, String) {
         let opts = opts.iter().map(|(val, text)| format!(r#"<option value="{val}"{}>{text}</option>"#, if current == Some(*val) { " selected" } else { "" })).collect::<String>();
         format!(r#"<label class="field"><span>{label}</span><select name="{name}">{}{opts}</select></label>"#, if first.is_empty() { String::new() } else { format!(r#"<option value="">{first}</option>"#) })
     };
-    let pools = || v.order().iter().filter(|p| p.cloud != AWS_ON_DEMAND && !v.records().modal_function(&p.cloud)).map(|p| { let (key, name) = (p.cloud.clone(), cloud_name(&p.cloud).to_string()); format!(r#"<span class="fit" data-caps="{}"{}>{}{}<small data-size></small></span>"#, esc(&pool_caps(&p.cloud, v.routing().account_plan.get(v.records().account_of(&p.cloud)).map(String::as_str)).to_string()), if v.records().provider_of(&p.cloud) == "aws" { " data-aws" } else { "" }, logo(&key, 18), esc(&name)) }).collect::<String>();
+    // (One for each account in the order: AWS's spot and on-demand machines as one, Modal's sandboxes and Functions too.)
+    let pools = || {
+        let (order, records) = (v.order(), v.records());
+        let there = |p: &Pool| !p.off || order.iter().any(|o| !o.off && [format!("{}-on-demand", p.cloud), format!("{}-functions", p.cloud)].contains(&o.cloud));
+        order.iter().filter(|p| !records.aws_on_demand(&p.cloud) && !records.modal_function(&p.cloud) && there(p)).map(|p| { let (key, name) = (p.cloud.clone(), cloud_name(&p.cloud).to_string()); format!(r#"<span class="fit" data-caps="{}"{}>{}{}<small data-size></small></span>"#, esc(&pool_caps(records.provider_of(&p.cloud), v.routing().account_plan.get(records.account_of(&p.cloud)).map(String::as_str)).to_string()), if records.provider_of(&p.cloud) == "aws" { " data-aws" } else { "" }, logo(&key, 18), esc(&name)) }).collect::<String>()
+    };
     // The disk's speed on AWS: by the machine's size unless set (what AWS includes, at no extra price, or a number).
     let speed = m.disk_mibs.map(|s| s.to_string());
     let custom = speed.clone().filter(|s| !["125", "250", "500", "1000"].contains(&s.as_str())).map(|s| (s.clone(), format!("{s} MiB/s")));
@@ -13092,6 +13097,20 @@ mod tests {
         // The picker starts at Default for everything (the label is plain), each field naming only what is picked.
         assert!(html.contains(r#"data-mode="label""#) && html.contains(r#"<option value="">Default</option>"#) && html.contains(r#"<span class="hl" data-label>superci</span>"#));
         assert!(html.matches(r#"class="fit""#).count() == 3 && !html.contains("Use as default"), "one fit per runner, in the picker alone");
+        // One taken out of the order is not among them; AWS is while either of its rows is in, a further account as its first.
+        let fits = |order: serde_json::Value| {
+            let mut other = view.clone();
+            other.status.as_mut().unwrap()["routing"]["order"] = order;
+            other.status.as_mut().unwrap()["launchers"] = serde_json::json!([{ "cloud": "modal", "url": "https://acme--superci-runners.modal.run" }, { "cloud": "cf-two", "url": "https://superci-runners.acme-two.workers.dev" }]);
+            other.status.as_mut().unwrap()["accounts"] = serde_json::json!([{ "name": "cf-two", "provider": "cloudflare" }]);
+            other.status.as_mut().unwrap()["runners"] = serde_json::json!([{ "name": "cf-two", "account": "cf-two" }]);
+            *lock(wf_setup()) = Some("standard".into());
+            let html = d.render("workflows", &[other], None);
+            *lock(wf_setup()) = None;
+            (html.matches(r#"class="fit""#).count(), html.matches(" data-aws>").count(), html.matches(&format!(r#"data-caps="{}""#, esc(&pool_caps("cloudflare", None).to_string()))).count())
+        };
+        assert_eq!(fits(serde_json::json!([{ "cloud": "aws", "off": true }, { "cloud": "aws-on-demand" }, { "cloud": "cloudflare", "off": true }, { "cloud": "modal" }, { "cloud": "cf-two" }])), (3, 1, 1));
+        assert_eq!(fits(serde_json::json!([{ "cloud": "aws", "off": true }, { "cloud": "aws-on-demand", "off": true }, { "cloud": "cloudflare" }, { "cloud": "modal", "off": true }, { "cloud": "cf-two" }])), (2, 0, 2));
         // Switching workflows with a coding agent, on Workflows' list: supercov's prompt dialog, two prompts, GitHub's
         // rules (no GitLab here).
         let html = d.render("workflows", &[view.clone()], None);
