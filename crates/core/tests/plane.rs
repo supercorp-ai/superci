@@ -2376,7 +2376,9 @@ fn cloudflares_larger_machines_run_a_job_that_names_it_or_that_nothing_else_runs
         let j = job(&store, 2);
         let launched = |calls: Vec<(String, String, String)>| calls.iter().filter(|c| c.1.ends_with("/launch")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).map(|b| format!("{}cpu {}gb {}disk", b["cpu"], b["ram_gb"], b["disk_gb"])).next();
         let had = own.0.borrow().first().and_then(|s| s.split("JITCONFIG+/= ").nth(1).map(str::to_string)).or(launched(clouds.calls.borrow().clone()))
-            .or(launches(&clouds).first().map(|l| field(l, "InstanceType"))).unwrap_or_else(|| j["error"].as_str().unwrap_or_default().to_string());
+            .or(launches(&clouds).first().map(|l| field(l, "InstanceType")));
+        // (One that nothing runs has a small machine too, which says why at GitHub: said here as its record has it.)
+        let had = had.filter(|_| j["state"] == "launched").unwrap_or_else(|| j["error"].as_str().unwrap_or_default().to_string());
         let log = json(&block_on(plane.handle(get("/job/log?id=2").with_header("authorization", "Bearer dashboard-session-key-1"))));
         let rows: Vec<String> = log["estimates"].as_array().into_iter().flatten().filter_map(|e| e["row"].as_str().map(str::to_string)).collect();
         (j["cloud"].as_str().unwrap_or_default().to_string(), had, rows.join(" "))
@@ -16573,7 +16575,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         what_is_asked_of_an_image_fails_while_aws_gives_no_sign_in,
         a_job_stopped_for_an_xcode_is_run_again_from_its_own_mac_or_says_why_not,
         a_job_waits_while_modal_fetches_the_image_it_starts_from,
-        a_run_from_a_computers_job_in_an_image_of_its_own_is_taken_from_the_control_plane
+        a_run_from_a_computers_job_in_an_image_of_its_own_is_taken_from_the_control_plane,
+        cloudflares_larger_machines_run_a_job_that_names_it_or_that_nothing_else_runs
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_sandbox_machine_given_another_job_as_it_starts_is_deleted_once_that_job_is_over", "a_limit_on_jobs_at_once_holds_for_jobs_that_start_in_the_same_moment", "a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",
