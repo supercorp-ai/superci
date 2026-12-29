@@ -2739,13 +2739,11 @@ impl<'a> ControlPlane<'a> {
             // private ones (with the public, where a runner service's carrier goes) (read again after five minutes).
             ("GET", "/github/public-repos") => {
                 if let Some((repos, private, until)) = self.cache.public_repos.borrow().clone() { if before(now, until) { return Ok(Response::json(&serde_json::json!({ "repos": repos, "private": private }))) } }
-                if self.config.app.is_none() { return Err("no GitHub App".into()) }
+                // (With no App yet there are none, which is an answer as any other: pages that show them are looked at before
+                // GitHub is there. Not kept, as an App may come any moment.)
                 // Each App by itself: one that GitHub no longer answers for (deleted there) does not hide the others'.
                 let (mut repos, mut private, mut failed) = (vec![], vec![], vec![]);
-                // (At least the first App: the loop is written out, as one over none never happens.)
-                let mut apps = self.config.apps();
-                loop {
-                    let Some(app) = apps.next() else { break };
+                for app in self.config.apps() {
                     let of_app: Result<Vec<(String, u64, bool)>> = async {
                         let mut out = vec![];
                         for i in github::installations(self.http, app, now).await? {
@@ -2759,7 +2757,7 @@ impl<'a> ControlPlane<'a> {
                 if !failed.is_empty() && repos.len() + private.len() == 0 { return Err(failed.join("; ")) }
                 repos.sort();
                 private.sort();
-                if failed.is_empty() { *self.cache.public_repos.borrow_mut() = Some((repos.clone(), private.clone(), now + 300_000)); }
+                if failed.is_empty() && self.config.app.is_some() { *self.cache.public_repos.borrow_mut() = Some((repos.clone(), private.clone(), now + 300_000)); }
                 Ok(Response::json(&serde_json::json!({ "repos": repos, "private": private, "failed": failed })))
             }
             // The dashboard gave a cloud the permissions this version asks for: what it refused before is forgotten.
