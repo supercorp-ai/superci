@@ -45,6 +45,12 @@ fn either(words: &str, shown: &dyn Fn(&str) -> String) -> String {
 /// The same, its lines and spaces read as single spaces (a figure and its label in elements of their own).
 fn reads(words: &str) -> String { format!("document.querySelector('main') && document.querySelector('main').innerText.replace(/\\s+/g, ' ').includes({})", serde_json::json!(words)) }
 
+/// The page is read from its control plane, what waits for somebody to do it included.
+const READ: &str = "document.querySelector('[data-marks]') && document.querySelector('main') && !document.querySelector('main').innerText.includes('Reading your control plane')";
+
+/// The sidebar has its dot at a page, where something waits for somebody to do it (said to a screen reader too).
+fn dotted(page: &str) -> String { format!("[...document.querySelectorAll('nav a')].some(a => new URL(a.href, location.href).searchParams.get('p') === '{page}' && (a.getAttribute('aria-label') || '').endsWith(': needs you'))") }
+
 /// What the page's main part shows holds `words`, once every line folded on it is opened (Control plane's other
 /// providers to set up in, under "Move it to another provider"; an account's lines on its page; a job's Routing &
 /// timing, with its start and details).
@@ -1236,8 +1242,7 @@ fn repositories_show_github_apps_as_each_older_control_plane_says_them() {
     let served = serve(|_| {});
     served.connect_github();
     // A further organization's App, as the dashboard leaves one.
-    let mut more = superci_testkit::GitHub::app();
-    (more["id"], more["owner"], more["slug"]) = (77.into(), "acme-corp".into(), "superci-acme-corp".into());
+    let more = served.github.another_app(77, "acme-corp");
     served.aws.put(&format!("/superci/{PLANE}/GITHUB_APP_77"), &more.to_string());
     let home = home(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
@@ -1245,8 +1250,8 @@ fn repositories_show_github_apps_as_each_older_control_plane_says_them() {
     until("both organizations", || { let r = repos(); r.contains("Remove acme-corp?") && common::words(&r).contains("GitHub · acme-corp") });
     // Installations not said to be whose: each App's.
     served.answer_as("", &["installations.*.app"]);
-    until("the installations, each App's", || common::words(&repos()).matches("acme · all repositories acme · all repositories").count() == 2);
-    until("their permissions", || { let p = common::words(&plane_pages(&link, "/?p=planes&fragment=1").1); p.contains("Permissions") && p.contains("acme-corp: ") });
+    until("the installations, each App's", || common::words(&repos()).matches("acme · all repositories acme-corp · all repositories").count() == 2);
+    until("their permissions", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("GitHub acme-corp: App superci-acme-corp Up to date"));
     // The one App, as before several.
     served.answer_as("", &["apps"]);
     until("the one App", || { let r = common::words(&repos()); r.contains("acme · all repositories") && !r.contains("acme-corp") });
@@ -2063,7 +2068,7 @@ fn an_app_made_where_it_is_installed_already_is_said_connected_at_once() {
     let state = form.split("state=").nth(1).unwrap().split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_').next().unwrap().to_string();
     assert_eq!(common::get(&link, &format!("/github/callback?code=a1b2c3d4e5f6&state={state}")).0, 303);
     let (_, html) = common::part(&link, "/?p=repos&manage=1&fragment=1");
-    assert!(!html.contains("Connecting GitHub") && common::words(&html).contains("acme · all repositories Connected Manage on GitHub"), "{}", common::words(&html));
+    assert!(!html.contains("Connecting GitHub") && common::words(&html).contains("acme · all repositories Connected Permissions Manage on GitHub"), "{}", common::words(&html));
     for _ in 0..2 {
         let (status, _, page) = common::get(&link, "/github/installed?installation_id=1&setup_action=install");
         assert!(status < 400 && common::words(&page).contains("Installed on GitHub"), "{status} {}", common::words(&page));
@@ -5052,8 +5057,13 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     // In the list to connect: each with its logo, how it is reached, its machines, and its free amount last.
     b.wait("[...document.querySelectorAll('#connect-provider .pick')].some(p => p.innerText.includes('Blacksmith') && p.innerText.includes('Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month') && p.querySelector('img'))");
     b.eval("document.getElementById('connect-provider').showModal(); [...document.querySelectorAll('#connect-provider .pick')].find(p => p.innerText.includes('Blacksmith')).querySelector('button').click(); true");
-    // Back on Providers: a card of its own; in Routing, a runner of the default queue.
-    b.wait(&format!("location.search.includes('p=providers') && {}", reads("Blacksmith 2–32 CPU")));
+    // On its page: whether GitHub has it installed there, this App may not read; so it is said, with where to look.
+    b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Not confirmed Through its GitHub App · 2–32 CPU · Linux, Arm SuperCI cannot see whether Blacksmith is installed on acme. If it is not, jobs sent there wait. Check on GitHub ↗")));
+    assert_eq!(b.eval("document.querySelector('main .notice.asks a').href"), serde_json::json!("https://github.com/apps/blacksmith-sh"));
+    // On Providers: a row of its own; in Routing, a runner of the default queue.
+    b.goto(&format!("{link}&p=providers"));
+    b.wait(&reads("Blacksmith 2–32 CPU"));
+    b.wait("[...document.querySelectorAll('main a.conn-row')].some(r => r.innerText.includes('Blacksmith') && r.querySelector('.conn-state').innerText.trim() === 'Not confirmed')");
     b.goto(&format!("{link}&p=routing"));
     b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads("Blacksmith")));
     b.wait(&reads("Blacksmith 2–32 CPU"));
@@ -5111,11 +5121,181 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
 }
 
 
+/// Coming back to the dashboard's tab from another (GitHub's, say) a few seconds later: it reads its page again.
+const BACK: &str = "Date.now = (was => () => was() + 6000)(Date.now.bind(Date)); window.dispatchEvent(new Event('focus')); true";
+
+/// An App asks its account for one more permission. Overview and the control plane's page say so, each with the way to a
+/// page that says what it is for and has the link an owner accepts it at. An Admin may say not now, and then only that page
+/// says it; what is asked for later is said again; and once an owner accepts, nothing of it is left.
+#[test]
+fn what_an_app_asks_for_anew_is_said_until_it_is_accepted_or_put_off() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    served.github.asks_for(&[("organization_administration", "read")]);
+    let home = signed_in(&served);
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    let one = "Your App superci-acme asks acme for one more permission on GitHub: organization administration, read only. Until it is accepted, everything works as before. Review";
+    // On Overview and on the control plane's page. (The others keep to their own business; the dot is on all of them.)
+    for (page, said) in [("runs", false), ("planes", true), ("overview", true)] {
+        b.goto(&format!("{link}&p={page}"));
+        b.wait(READ);
+        assert_eq!((b.eval(&reads(one)), b.eval(&dotted("planes"))), (serde_json::json!(said), serde_json::json!(true)), "{page}");
+    }
+    // What it is for, and an owner's link to accept it at, which can be sent to one.
+    let accept = "https://github.com/organizations/acme/settings/installations/42/permissions/update";
+    b.click("main .notice.asks a", "Review");
+    b.wait(&format!("location.search.includes('inspect=github') && {}", reads("One more permission GitHub has mailed the owners of acme: any of them can accept. Until then everything works as before. Organization administration To know its GitHub plan, the minutes used this month, and which runner services are installed.")));
+    assert_eq!(b.eval("[...document.querySelectorAll('main .gp-do a')].map(a => [a.innerText, a.href, a.target])"), serde_json::json!([["Accept on GitHub ↗", accept, "_blank"]]));
+    b.eval("window.copied = null; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: t => { window.copied = t; return Promise.resolve() } } }); true");
+    b.click("main .gp-do button", "Copy link for an owner");
+    b.wait("[...document.querySelectorAll('main .gp-do button')].some(x => x.innerText === 'Copied')");
+    assert_eq!(b.eval("window.copied"), serde_json::json!(accept));
+    // Under it, all the App may do already.
+    b.wait(&reads("What it may do Manage on GitHub ↗"));
+    // Not now: on that page, and its row under Permissions, alone.
+    b.click("main .gp-do button", "Not now");
+    b.wait(&format!("{} && ![...document.querySelectorAll('main .gp-do button')].some(x => x.innerText === 'Not now')", reads("Put off: no other page mentions it.")));
+    for page in ["overview", "planes"] {
+        b.goto(&format!("{link}&p={page}"));
+        b.wait(READ);
+        assert_eq!((b.eval(&reads("on GitHub: organization administration")), b.eval(&dotted("planes"))), (serde_json::json!(false), serde_json::json!(false)), "{page}");
+    }
+    b.goto(&format!("{link}&p=planes&inspect=permissions"));
+    b.wait(&reads("GitHub acme has 1 permission to accept To accept"));
+    // One more asked for since: both are said, for GitHub asks for all of it at once. (One nothing here knows, by GitHub's
+    // own name for it.)
+    served.github.asks_for(&[("organization_administration", "read"), ("pull_requests", "write")]);
+    served.later(600_000);
+    b.goto(&format!("{link}&p=overview"));
+    b.wait(&reads("Your App superci-acme asks acme for 2 more permissions on GitHub. Until they are accepted, everything works as before. Review"));
+    b.wait(&dotted("planes"));
+    b.click("main .notice.asks a", "Review");
+    b.wait(&format!("{} && {}", reads("2 more permissions GitHub has mailed the owners of acme"), reads("Pull requests Read and write")));
+    // An owner accepts at GitHub, which tells the control plane; back in this tab, the page shows it with nothing pressed.
+    assert_eq!(served.webhook(served.github.accepts()), 202);
+    b.eval(BACK);
+    b.wait(&format!("{} && !document.querySelector('main .gp-ask')", reads("What it may do")));
+    b.goto(&format!("{link}&p=overview"));
+    b.wait(READ);
+    assert_eq!((b.eval(&reads("on GitHub")), b.eval(&dotted("planes"))), (serde_json::json!(false), serde_json::json!(false)));
+    b.goto(&format!("{link}&p=planes&inspect=permissions"));
+    b.wait(&reads("GitHub App superci-acme Up to date"));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A runner service whose App the organization does not have: connected here, it gets no job, and its page, its row, Routing
+/// and the sidebar say what is missing until it is installed. On chosen repositories only: said where its minutes are, on
+/// the page of a job that waits there, and by the CLI, with GitHub's page to choose them on.
+#[test]
+fn a_runner_service_says_its_app_is_missing_until_it_is_installed_and_on_which_repositories_it_is() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    // (An owner let SuperCI's App read which Apps the organization has.)
+    served.github.asks_for(&[("organization_administration", "read")]);
+    served.github.accepts();
+    served.github.has_apps(&[("chatgpt-codex-connector", true)]);
+    let home = signed_in(&served);
+    let (mut child, link) = common::dashboard_in_time(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    let row = |state: &str| format!("[...document.querySelectorAll('main a.conn-row')].some(r => r.innerText.includes('Blacksmith') && r.querySelector('.conn-state').innerText.trim() === '{state}')");
+    b.goto(&format!("{link}&p=providers"));
+    b.wait(READ);
+    assert_eq!(b.eval(&dotted("providers")), serde_json::json!(false), "nothing to do yet");
+    b.eval("document.getElementById('connect-provider').showModal(); [...document.querySelectorAll('#connect-provider .pick')].find(p => p.innerText.includes('Blacksmith')).querySelector('button').click(); true");
+    // Its page comes next, with what is missing and where it is installed: known at once, not at the next hourly look.
+    b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Not installed Through its GitHub App · 2–32 CPU · Linux, Arm Blacksmith is not installed on acme yet, so no job goes there. Install its App ↗")));
+    assert_eq!(b.eval("document.querySelector('main .notice.asks a').href"), serde_json::json!("https://github.com/apps/blacksmith-sh"));
+    b.wait(&dotted("providers"));
+    for path in ["p=routing", "p=providers"] {
+        b.goto(&format!("{link}&{path}"));
+        b.wait(READ);
+        assert_eq!(b.eval(&dotted("providers")), serde_json::json!(true), "{path}");
+        assert_eq!(b.eval(&if path == "p=routing" { reads("Install its App ↗") } else { row("Not installed") }), serde_json::json!(true), "{path}");
+    }
+    let said = |home: &std::path::Path| String::from_utf8_lossy(&common::superci(home, &["runners", "list"]).stdout).into_owned();
+    assert!(said(&home).contains("its App is not installed: https://github.com/apps/blacksmith-sh"), "{}", said(&home));
+    // Installed at GitHub: back in this tab, it is available, with nothing pressed.
+    served.github.has_apps(&[("blacksmith-sh", true), ("chatgpt-codex-connector", true)]);
+    served.later(20_000);
+    b.eval(BACK);
+    b.wait(&format!("{} && !({})", row("Available"), dotted("providers")));
+    b.goto(&format!("{link}&p=provider&id=blacksmith"));
+    b.wait(&format!("{} && {}", reads("Connected Through its GitHub App"), reads("App installed")));
+    assert_eq!(b.eval("document.querySelector('main .notice.asks')"), serde_json::Value::Null);
+    // On chosen repositories only, as the hourly look finds. Which ones, GitHub tells nobody else.
+    served.github.has_apps(&[("blacksmith-sh", false)]);
+    served.later(3_600_000);
+    served.upkeep();
+    let page = "https://github.com/organizations/acme/settings/installations/100";
+    let choose = "[...document.querySelectorAll('main a')].filter(a => a.innerText === 'Choose repositories ↗').map(a => [a.href, a.target])";
+    b.goto(&format!("{link}&p=provider&id=blacksmith"));
+    b.wait(&opened_shows("chosen repositories only"));
+    b.wait(&opened_shows("Blacksmith is installed on the repositories chosen on GitHub. A job of any other one waits until it is chosen too."));
+    assert_eq!(b.eval(choose), serde_json::json!([[page, "_blank"]]));
+    assert!(said(&home).contains(&format!("its App is on chosen repositories only, a job of any other one waits: {page}")), "{}", said(&home));
+    // A job sent there that waits: two minutes on, its page says why it may.
+    served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"blacksmith"},{"cloud":"cloudflare"}]}"#);
+    let (route, queued) = served.github.queue("superci", "superci/route", served.now_ms());
+    assert_eq!(served.webhook(queued), 202);
+    let label = served.store.under(&format!("route:{route}"))[0].1["routes"][0]["routed"].as_str().unwrap_or_default().to_string();
+    assert!(label.starts_with("blacksmith-"), "{label}");
+    let (id, _) = served.github.queue("build", &label, served.now_ms());
+    assert_eq!(served.webhook(served.github.in_run_of(id, route)), 202);
+    let job = served.store.under(&format!("job:{id}"))[0].1.clone();
+    assert_eq!((job["state"].as_str(), job["cloud"].as_str()), (Some("launched"), Some("blacksmith")), "{job}");
+    let why = "Blacksmith is installed on chosen repositories only. If acme/app is not one of them, this job waits until it is.";
+    common::later(&home, 3_620_000 + 60_000);
+    b.goto(&format!("{link}&p=job&id={id}"));
+    b.wait(&format!("{READ} && {}", reads("Blacksmith")));
+    assert_eq!(b.eval(&reads(why)), serde_json::json!(false), "it has only just been sent there");
+    common::later(&home, 120_000);
+    b.goto(&format!("{link}&p=job&id={id}"));
+    b.wait(&reads(why));
+    assert_eq!(b.eval(choose), serde_json::json!([[page, "_blank"]]));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A runner service (or GitHub's machines) in the order before any GitHub account is connected: it takes jobs of GitHub
+/// alone, so its page and its row say that, with the way to connect one; with a GitLab there already, past the list of its
+/// repositories. The sidebar's dot is for what is started and not done: an App made and installed nowhere.
+#[test]
+fn a_runner_service_needs_a_github_account_first_and_says_so() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    for gitlab in [false, true] {
+        let served = serve(|_| {});
+        if gitlab { served.connect_gitlab() }
+        served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"blacksmith"},{"cloud":"github"},{"cloud":"cloudflare"}]}"#);
+        let home = signed_in(&served);
+        let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+        for (word, place) in [("blacksmith", "Blacksmith"), ("github", "GitHub's machines")] {
+            b.goto(&format!("{link}&p=provider&id={word}"));
+            b.wait(&reads(&format!("No GitHub account is connected here yet, so no job can reach {place}. Connect GitHub")));
+            b.wait(&reads("Needs GitHub"));
+            let at = b.eval("new URL(document.querySelector('main .notice.asks a').href).search");
+            assert_eq!(at, serde_json::json!(if gitlab { "?p=repos&manage=1" } else { "?p=repos" }), "{word}");
+        }
+        b.goto(&format!("{link}&p=providers"));
+        b.wait(READ);
+        assert_eq!(b.eval("[...document.querySelectorAll('main a.conn-row .conn-state')].filter(s => s.innerText.trim() === 'Needs GitHub').length"), serde_json::json!(2));
+        assert_eq!((b.eval(&dotted("providers")), b.eval(&dotted("repos"))), (serde_json::json!(false), serde_json::json!(false)));
+        // There: its App made, and installed nowhere yet.
+        served.connect_github();
+        served.github.set_installed(false, true);
+        b.goto(&format!("{link}&p=providers"));
+        b.wait(&format!("{READ} && {}", dotted("repos")));
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
 #[test]
 fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
     for (case, said) in [("older app", "1 permission to add in its App"), ("other account", "Signed in to account 222222222222; its role is in 111111111111"), ("key only", "Sign in to check its role"),
-        ("two apps", "acme: 1 permission to add in its App"), ("label rows", "Optional: read your plan and minutes from GitHub"), ("label row off", "App superci-acme")] {
+        ("two apps", "GitHub acme: 1 permission to add in its App To add"), ("label rows", "GitHub acme: 1 permission to add in its App Optional"), ("label row off", "GitHub App superci-acme Up to date")] {
         let served = serve(|_| {});
         served.connect_github();
         // (A vendor's label row in the order: the App is offered what label rows may add; one taken out offers nothing.)
@@ -5125,8 +5305,8 @@ fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in(
         // two such Apps, the second a person's own.)
         if case == "older app" || case == "two apps" { served.github.set_older_app(true) }
         if case == "two apps" {
-            let mut second = superci_testkit::github::GitHub::app();
-            second["id"] = 2002.into(); second["owner"] = "someone".into(); second["slug"] = "superci-someone".into(); second["owner_is_org"] = false.into();
+            let mut second = served.github.another_app(2002, "someone");
+            second["owner_is_org"] = false.into();
             served.aws.put(&format!("/superci/{PLANE}/GITHUB_APP_2002"), &second.to_string());
         }
         let home = if case == "key only" { home(&served) } else { signed_in(&served) };
@@ -5139,16 +5319,20 @@ fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in(
         let (mut child, link) = dashboard(&home);
         b.goto(&format!("{link}&p=planes&inspect=permissions"));
         b.wait(&reads(said));
-        if case == "two apps" { b.wait(&reads("someone: ")) }
-        if case == "older app" {
-            // Its review: what to add, and why.
-            b.eval("[...document.querySelectorAll('main button')].find(x => x.innerText === 'Review').click(); true");
-            b.wait("document.querySelector('dialog[open]') && document.querySelector('dialog[open]').innerText.includes('Actions (write)')");
-        }
-        if case == "label rows" {
-            // Where each is in the App's settings.
-            b.eval("[...document.querySelectorAll('main button')].find(x => x.innerText === 'Review').click(); true");
-            b.wait("document.querySelector('dialog[open]') && ['Organization administration (read)', 'Organization permissions → Administration → Read-only'].every(t => document.querySelector('dialog[open]').innerText.includes(t)) && !document.querySelector('dialog[open]').innerText.includes('Variables')");
+        // (A person's own App needs their administration besides, for its runners.)
+        if case == "two apps" { b.wait(&reads("GitHub someone: 2 permissions to add in its App To add")) }
+        // Each leads to the page that says what it is for and where it is in the App's settings; what jobs do not need is
+        // said there alone.
+        for (its, needs, place, else_where) in [("older app", "Jobs need Actions.", "Repository permissions → Actions → Read and write, then Save changes.", true),
+            ("label rows", "Until then everything works as before.", "Organization permissions → Administration → Read-only, then Save changes.", false)] {
+            if case != its { continue }
+            b.click("main a.pick", "to add in its App");
+            b.wait(&format!("location.search.includes('inspect=github') && {} && {}", reads(&format!("One more permission This version of SuperCI can use it. {needs}")), reads(place)));
+            assert_eq!(b.eval("document.querySelector('main .pc-steps a').href"), serde_json::json!("https://github.com/organizations/acme/settings/apps/superci-acme/permissions"));
+            b.goto(&format!("{link}&p=planes"));
+            b.wait(READ);
+            assert_eq!(b.eval(&dotted("planes")), serde_json::json!(else_where), "{case}");
+            assert_eq!(b.eval("document.querySelector('main').innerText.includes('Jobs from acme need one more permission on GitHub: actions, read and write.')"), serde_json::json!(else_where), "{case}");
         }
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
@@ -7758,18 +7942,21 @@ fn control_planes_that_stop_answering_after_they_did_are_said_so_and_come_back_w
 #[test]
 fn a_second_organizations_app_is_listed_beside_the_first_and_removed_from_repositories() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
-    // acme's App, and globex's added beside it (the test kit's GitHub answers both alike).
+    // acme's App, and globex's added beside it.
     let served = serve(|_| {});
     served.connect_github();
-    let mut second = superci_testkit::github::GitHub::app();
-    second["id"] = 2002.into(); second["owner"] = "globex".into(); second["slug"] = "superci-globex".into();
+    let second = served.github.another_app(2002, "globex");
     served.aws.put(&format!("/superci/{PLANE}/GITHUB_APP_2002"), &second.to_string());
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=repos&manage=1"));
     b.wait(&format!("{} && {}", reads("GitHub · acme"), reads("GitHub · globex")));
     b.goto(&format!("{link}&p=planes&inspect=permissions"));
-    b.wait(&format!("{} && {}", reads("GitHub acme: App"), reads("GitHub globex: App")));
+    b.wait(&format!("{} && {}", reads("GitHub acme: App superci-acme Up to date"), reads("GitHub globex: App superci-globex Up to date")));
+    // Each one's own permissions, on the page both rows lead to.
+    b.click("main a.pick", "globex: App superci-globex");
+    b.wait(&format!("location.search.includes('inspect=github') && {} && {}", reads("SuperCI's Apps register runners and follow your jobs. They cannot read your code."), reads("What it may do on globex Manage on GitHub ↗")));
+    assert_eq!(b.eval("[...document.querySelectorAll('main .gp-sec h2')].map(h => h.innerText).join(', ')"), serde_json::json!("What it may do on acme, What it may do on globex"));
     // Refused: an organization that is none, or not one added here (the first is not removed this way).
     for app in ["acme", "1001", "9999"] {
         let (got, _) = post(&mut b, "/github/remove", &[("app", app)]);
@@ -10609,6 +10796,8 @@ fn a_gitlab_tokens_end_is_said_and_a_new_one_asked_for_in_time() {
     let repos = page("/?p=repos&manage=1");
     assert!(repos.contains(refused) && repos.contains("New token needed"), "{repos}");
     assert!(listed().contains(refused) && page("/?p=gitlab&g=").contains(refused));
+    // (And by the sidebar's dot at Repositories, from any page.)
+    assert!(common::part(&link, "/?p=runs&fragment=1").1.contains(r#"data-marks="repos""#));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -10970,9 +11159,11 @@ fn a_ci_of_github_alone_with_two_jobs_on_cloudflare_an_app_short_of_a_read_permi
     assert!(page.contains("Not added AWS is not added to this control plane yet") && !page.contains("laptop is not added"), "{page}");
     let status: serde_json::Value = ureq::get(&format!("{}/status?light=1", served.url)).header("authorization", &format!("Bearer {}", served.key)).call().unwrap().body_mut().read_json().unwrap();
     assert!(status["routing"]["order"].to_string().contains("machine:laptop"), "{}", status["routing"]);
-    // What the App lacks, said as what it reads.
+    // What the App lacks, said on the control plane's page, and where it is added on the page that leads to.
     let page = common::words(&plane_pages(&link, "/?p=planes&fragment=1").1);
-    assert!(page.contains("Metadata (read)Reads") || page.contains("Metadata (read) Reads"), "{page}");
+    assert!(page.contains("Jobs from acme need one more permission on GitHub: metadata, read only. Review") && page.contains("acme: 1 permission to add in its App To add"), "{page}");
+    let page = common::words(&common::part(&link, "/?p=planes&inspect=github&fragment=1").1);
+    assert!(page.contains("One more permission This version of SuperCI can use it. Jobs need Metadata. Metadata GitHub gives it to every App. Read only Add to your App"), "{page}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -18620,8 +18811,16 @@ fn the_permissions_card_says_what_aws_refused_and_what_an_installation_has_not_a
     b.eval("document.querySelector('button[onclick*=\"perm-aws\"]').click()");
     b.wait("document.getElementById('perm-aws').open && document.getElementById('perm-aws').innerText.includes('Sign in with AWS')");
     b.eval("document.getElementById('perm-aws').close()");
-    b.eval("document.querySelector('button[onclick*=\"perm-gh-\"]').click()");
-    b.wait("[...document.querySelectorAll('dialog')].some(d => d.open && d.innerText.includes('Review request'))");
+    b.click("main a.pick", "acme has 1 permission to accept");
+    b.wait(&format!("location.search.includes('inspect=github') && {}", reads("One more permission GitHub has mailed the owners of acme: any of them can accept. Jobs need Actions. Actions To read runs and their logs")));
+    // (Accepted at GitHub, on the page that asks for it. Jobs need it: nothing to put off.)
+    let at = "https://github.com/organizations/acme/settings/installations/42/permissions/update";
+    assert_eq!(b.eval("[...document.querySelectorAll('main .gp-do a')].map(a => a.innerText + ' ' + a.href + ' ' + a.target).join('; ')"), serde_json::json!(format!("Accept on GitHub ↗ {at} _blank")));
+    assert_eq!(b.eval("document.querySelector('main').innerText.includes('Not now')"), serde_json::json!(false));
+    // Overview says it too, and the sidebar's Control plane has its dot.
+    b.goto(&link);
+    b.wait(&reads("Jobs from acme need one more permission on GitHub: actions, read and write. Review"));
+    b.wait(&dotted("planes"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -19665,7 +19864,7 @@ fn each_address_a_machine_or_computer_calls_without_its_link_or_key_finds_nothin
     // dashboard's is needed: nothing.
     for (method, path) in [("GET", "/caches"), ("GET", "/github/deliveries"), ("GET", "/github/public-repos"), ("GET", "/gitlab/projects"), ("GET", "/job/log?id=1"), ("GET", "/keys"), ("GET", "/secrets"),
         ("POST", "/aws/forget"), ("POST", "/caches/delete"), ("POST", "/costs"), ("POST", "/github/uninstall"), ("POST", "/gitlab/projects"), ("POST", "/keys/hello"), ("POST", "/leave"), ("POST", "/move/away"),
-        ("POST", "/move/claim"), ("POST", "/move/export"), ("POST", "/move/import"), ("POST", "/permissions/given"), ("POST", "/runs"), ("POST", "/runs/tree"), ("POST", "/sandboxes/stop"), ("POST", "/gitlab/webhook")] {
+        ("POST", "/move/claim"), ("POST", "/move/export"), ("POST", "/move/import"), ("POST", "/permissions/given"), ("POST", "/permissions/later"), ("POST", "/runs"), ("POST", "/runs/tree"), ("POST", "/sandboxes/stop"), ("POST", "/gitlab/webhook")] {
         let url = format!("{}{path}", served.url);
         for key in ["", served.run_key.as_str()] {
             let auth = format!("Bearer {key}");

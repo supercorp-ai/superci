@@ -6779,7 +6779,7 @@ jobs:
             (true, Some(repo)) => format!(r#"<form method="post" action="/routing" class="why-do"><input type="hidden" name="action" value="public_add"><input type="hidden" name="repo" value="{r}"><input type="hidden" name="job" value="{id}"><button class="button primary sm">Allow {r}</button><small class="faint">Its next jobs run here. Pull requests from forks never do.</small></form>"#, r = esc(repo), id = j["job_id"].as_u64().unwrap_or_default()),
             _ => String::new(),
         };
-        let why = format!("{why}{allow}");
+        let why = format!("{why}{allow}{}", not_chosen(v, &j));
         // The run it is of: its page here, named as the Runs tab names it.
         let jobs: Vec<serde_json::Value> = v.jobs().iter().map(|x| with_hosts(v, x)).collect();
         let run = runs_of(&jobs).into_iter().find(|r| r["repo"] == j["repo"] && r["id"] == j["run_id"] && r["job_ids"].as_array().is_some_and(|ids| ids.contains(&j["job_id"])));
@@ -7227,8 +7227,8 @@ jobs:
         // GitHub: each App where it is installed, all it may do on a page of its own, with what it asks for anew.
         let github = github_view::apps(&st);
         for a in &github {
-            let (said, waits) = a.said(github.len() > 1);
-            rows.push_str(&format!(r#"<a class="pick act" href="/?p=planes&inspect=github#{}">{}<span class="pick-main"><strong>GitHub</strong><small>{}</small></span><span class="pick-end">{}<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></a>"#, a.id(), logo("github", 32), esc(&said), if waits { pill("open", "To accept") } else { ok() }));
+            let (said, state) = a.said(github.len() > 1);
+            rows.push_str(&format!(r#"<a class="pick act" href="/?p=planes&inspect=github#{}">{}<span class="pick-main"><strong>GitHub</strong><small>{}</small></span><span class="pick-end">{}<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></a>"#, a.id(), logo("github", 32), esc(&said), state));
         }
         // GitLab: each connection's token.
         let gls = v.gitlabs();
@@ -8661,7 +8661,10 @@ fn service_page(v: &PlaneView, x: &'static superci_core::vendors::Vendor, i: usi
         let left = vendor_left(x, &y, "");
         // (Missing everywhere: said above, with the button.)
         let app = match y["installed"].as_bool() { Some(false) if lacks.is_some() => pill("open", "Not installed"), Some(false) => install_its_app(y["app"].as_str().unwrap_or_default()), Some(true) => pill("good", "App installed"), None => String::new() };
-        folded_fact(&owner, &esc(&left), "", &app)
+        // (On chosen repositories only: which, GitHub tells nobody else, so it is said, with where they are chosen.)
+        let Some(at) = y["chosen_at"].as_str() else { return folded_fact(&owner, &esc(&left), "", &app) };
+        folded_fact(&owner, &format!("{} · chosen repositories only", esc(&left)), &format!("{} is installed on the repositories chosen on GitHub. A job of any other one waits until it is chosen too.", x.name),
+            &format!(r#"{app}<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Choose repositories ↗</a>"#, esc(at)))
     }).collect();
     let past = vendor_past_usd(v, x.word);
     // Its machines, a row each: its label, size, system and price a minute past the free amount.
@@ -8750,7 +8753,7 @@ impl Lacks {
     fn line(&self, v: &PlaneView, x: &'static superci_core::vendors::Vendor) -> String {
         let named = |owners: &[String]| owners.iter().map(|o| format!("<b>{}</b>", esc(o))).collect::<Vec<_>>().join(", ");
         let (said, button) = match self {
-            Lacks::GitHub => (format!("No GitHub account is connected here yet, so no job can reach {}.", if x.app.is_some() { x.name } else { "GitHub's machines" }), format!(r#"<a class="button secondary sm" href="/?p=repos{}">Connect GitHub</a>"#, if v.gitlab_url().is_some() { "&manage=1" } else { "" })),
+            Lacks::GitHub => (format!("No GitHub account is connected here yet, so no job can reach {}.", if x.app.is_some() { x.name } else { "GitHub's machines" }), connect_github(v)),
             Lacks::Its(owners, app) => (format!("{} is not installed on {} yet, so no job goes there.", x.name, named(owners)), install_its_app(app)),
             Lacks::Unseen(owners, app) => (format!("SuperCI cannot see whether {} is installed on {}. If it is not, jobs sent there wait.", x.name, named(owners)), format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Check on GitHub ↗</a>"#, esc(app))),
         };
@@ -8758,7 +8761,21 @@ impl Lacks {
     }
 }
 
+/// To where a GitHub account is connected (with a GitLab there already: past the list of its repositories).
+fn connect_github(v: &PlaneView) -> String { format!(r#"<a class="button secondary sm" href="/?p=repos{}">Connect GitHub</a>"#, if v.gitlab_url().is_some() { "&manage=1" } else { "" }) }
+
 fn install_its_app(page: &str) -> String { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Install its App ↗</a>"#, esc(page)) }
+
+/// Why a job that has waited two minutes at a runner service may wait there for good: the service is on chosen
+/// repositories only (which, GitHub tells nobody else), and the job's may not be one of them.
+fn not_chosen(v: &PlaneView, j: &serde_json::Value) -> String {
+    let repo = j["repo"].as_str().unwrap_or_default();
+    let waits = j["state"] == "launched" && now_ms().saturating_sub(j["at_ms"].as_u64().unwrap_or_default()) > 120_000;
+    let each = if waits { vendor_owners(v, j["cloud"].as_str().unwrap_or_default()) } else { vec![] };
+    let its = each.iter().find(|(o, _)| repo.split('/').next().is_some_and(|owner| owner.eq_ignore_ascii_case(o)));
+    let Some((name, at)) = its.and_then(|(_, y)| Some((y["name"].as_str()?, y["chosen_at"].as_str()?))) else { return String::new() };
+    format!(r#"<small class="jt-why open">{} is installed on chosen repositories only. If {} is not one of them, this job waits until it is.</small><a class="button secondary sm" href="{}" target="_blank" rel="noopener">Choose repositories ↗</a>"#, esc(name), esc(repo), esc(at))
+}
 
 /// See `Lacks`; nothing, once one of the accounts at GitHub is known to have it (each other's own line says how it stands).
 fn vendor_lacks(v: &PlaneView, x: &'static superci_core::vendors::Vendor) -> Option<Lacks> {
@@ -12450,7 +12467,8 @@ mod tests {
         preview("repos-orgs", &html);
         // Each organization a card: the first connected, where it is installed in chips; the second's App made but not
         // installed yet, and removable.
-        assert!(html.contains("GitHub · acme") && html.contains(r#"<span class="rchip"><i></i>acme · all repositories</span>"#) && html.contains("GitHub · beta") && html.contains(">Manage on GitHub</a>"));
+        assert!(html.contains("GitHub · acme") && html.contains(r#"<span class="rchip"><i></i>acme · all repositories</span>"#) && html.contains("GitHub · beta")
+            && html.contains(r#"<a class="button secondary sm" href="/?p=planes&inspect=github">Permissions</a><a class="button secondary sm" href="https://github.com/organizations/acme/settings/apps/superci-acme-p1" target="_blank" rel="noopener">Manage on GitHub ↗</a>"#), "{html}");
         assert!(html.contains("The App superci-beta-p1 exists; install it") && html.contains("https://github.com/apps/superci-beta-p1/installations/new"));
         assert!(html.matches(r#"action="/github/remove""#).count() == 1 && html.contains(r#"name="app" value="2""#), "only an added one can be removed");
         // And one more can be added from Connect a code host, the way the first was.
@@ -12468,13 +12486,16 @@ mod tests {
         let old = PlaneView { version: Some("0.9.30".into()), ..view.clone() };
         let html_old = d.render("repos", &[old], None);
         assert!(html_old.contains("Another GitHub organization") && html_old.contains("Update the control plane first") && !html_old.contains(r#"action="/github/start""#));
-        // Permissions: a row each, naming whose.
+        // Permissions: a row each, naming whose, to the page that says all it may do.
         *lock(planes_inspect()) = "permissions".into();
+        let html = d.render("planes", &[view.clone()], None);
+        assert!(html.contains("<small>acme: App superci-acme-p1</small>") && html.contains(r##"<a class="pick act" href="/?p=planes&inspect=github#gh-42">"##), "{html}");
+        // The second's App asks for less than this version needs: there, where to add it, with its link.
+        assert!(html.contains("<small>beta: 1 permission to add in its App</small>") && html.contains(r##"<a class="pick act" href="/?p=planes&inspect=github#gh-2">"##) && html.contains(&pill("open", "To add")), "{html}");
+        *lock(planes_inspect()) = "github".into();
         let html = d.render("planes", &[view], None);
-        assert!(html.contains("<small>acme: App superci-acme-p1</small>"), "{html}");
-        // The second's App asks for less than this version needs: its steps say where to add it, each with its link.
-        assert!(html.contains("<small>beta: 1 permission to add in its App</small>") && html.contains(r#"id="perm-gh-2""#) && html.contains("Repository permissions → Actions → Read and write, then Save changes.")
-            && html.contains(r#"href="https://github.com/organizations/beta/settings/apps/superci-beta-p1/permissions""#));
+        assert!(html.contains(r#"<a class="crumb" href="/?p=planes&inspect=permissions">"#) && html.contains(r#"<h1 class="page-title">GitHub</h1>"#) && html.contains("What it may do on acme") && html.contains("What it may do on beta"), "{html}");
+        assert!(html.contains("Repository permissions → Actions → Read and write, then Save changes.") && html.contains(r#"href="https://github.com/organizations/beta/settings/apps/superci-beta-p1/permissions""#), "{html}");
     }
 
     #[test]
@@ -13075,7 +13096,7 @@ mod tests {
         let html = d.render("planes", &[view(status(serde_json::json!({ "aws:MachineTraffic": { "at_ms": 1 } })))], None);
         // Each row: a few words and, when there is something to do, one button that opens its steps.
         let dialog = |html: &str, id: &str| { let start = html.find(&format!(r#"id="{id}""#)).unwrap_or_else(|| panic!("{id}")); html[start..start + html[start..].find("</dialog>").unwrap()].to_string() };
-        assert!(html.contains(r#"id="permissions">Permissions</h2>"#) && html.contains("<small>AWS refused 1 permission</small>") && html.contains(r#"onclick="document.getElementById('perm-aws').showModal()">Review</button>"#));
+        assert!(html.contains(r#"<h1 class="page-title">Permissions</h1>"#) && html.contains(r#"<div class="picks page wide" id="permissions">"#) && html.contains("<small>AWS refused 1 permission</small>") && html.contains(r#"onclick="document.getElementById('perm-aws').showModal()">Review</button>"#));
         let aws = dialog(&html, "perm-aws");
         assert!(aws.contains("<h2>What AWS refused</h2>") && aws.contains("Read machines&#39; network counts (CloudWatch)<em>Reads</em>") && aws.contains("<h2>Sign in with AWS</h2>") && aws.contains(r#"action="/aws/signin""#));
         // Cloudflare (here signed in): nothing to do, said shortly.
@@ -13083,11 +13104,12 @@ mod tests {
         // Nothing refused: still a sign-in, to check.
         let html2 = d.render("planes", &[view(status(serde_json::json!({})))], None);
         assert!(html2.contains("<small>Sign in to check its role</small>") && html2.contains(r#"action="/aws/signin""#) && !html2.contains(r#"id="perm-aws""#));
-        // GitHub: the installation has not accepted what the App asks for. GitLab: the token lacks a scope.
-        let gh = dialog(&html, "perm-gh-1");
-        assert!(html.contains("<small>acme has 1 permission to accept</small>") && gh.contains("<h2>What acme has not accepted</h2>") && gh.contains("Actions (write)<em>Changes</em>") && gh.contains(r#"href="https://github.com/organizations/acme/settings/installations/42""#));
-        // With a runner service in the order: what reads the plan is asked of each installation too, once it has
-        // accepted what is needed (one GitHub has said nothing of is passed over); until then, what is needed first.
+        // GitHub: the installation has not accepted what the App asks for (what and why, on its own page). GitLab: the
+        // token lacks a scope.
+        let to_accept = |n: usize| format!("<small>acme has {n} permission{} to accept</small></span><span class=\"pick-end\">{}", if n == 1 { "" } else { "s" }, pill("open", "To accept"));
+        assert!(html.contains(&to_accept(1)) && html.contains(r##"href="/?p=planes&inspect=github#gh-42""##), "{html}");
+        // With a runner service in the order: what tells which of them the organization has is asked of each
+        // installation too (one GitHub has said nothing of has nothing said of it), all of it at once.
         let rows_on = |installations: serde_json::Value| { let mut st = status(serde_json::json!({}));
             st["routing"] = serde_json::json!({ "order": [{ "cloud": "blacksmith" }] });
             st["permissions"]["github_app"]["organization_administration"] = "read".into();
@@ -13095,10 +13117,9 @@ mod tests {
             d.render("planes", &[view(st)], None) };
         let needed = serde_json::json!({ "organization_self_hosted_runners": "write", "actions": "write", "metadata": "read" });
         let html3 = rows_on(serde_json::json!([{ "id": 41, "account": "acme", "selection": "all" }, { "id": 42, "account": "acme", "selection": "all", "permissions": needed }]));
-        assert!(html3.contains("<small>acme has 1 permission to accept</small>") && dialog(&html3, "perm-gh-1").contains("Organization administration (read)"), "{html3}");
+        assert!(html3.contains(&to_accept(1)) && html3.contains("<small>acme: App superci-acme</small>") && html3.contains("inspect=github#gh-41"), "{html3}");
         let html3 = rows_on(serde_json::json!([{ "id": 42, "account": "acme", "selection": "all", "permissions": { "organization_self_hosted_runners": "write", "metadata": "read" } }]));
-        let gh3 = dialog(&html3, "perm-gh-1");
-        assert!(html3.contains("<small>acme has 1 permission to accept</small>") && gh3.contains("Actions (write)") && !gh3.contains("Organization administration"), "{html3}");
+        assert!(html3.contains(&to_accept(2)), "{html3}");
         let gl = dialog(&html, "perm-gitlab");
         assert!(html.contains("<small>Its token lacks 1 scope</small>") && gl.contains("manage_runner<em>Changes</em>") && gl.contains("https://gitlab.com/-/user_settings/personal_access_tokens?name=superci&amp;scopes=api,create_runner,manage_runner") && gl.contains(r#"href="/?p=gitlab&g=&open=gl-token""#));
         // The sign-in in the dialog comes back to the dialog (the page opens it again once it is there).
@@ -15420,8 +15441,9 @@ mod rest_tests {
         let v = seen_as(modal_plane("p2", NOWHERE), serde_json::json!({ "permissions": {},
             "apps": [{ "id": 1, "slug": "superci-acme", "owner": "acme", "org": true, "permissions": { "actions": "write", "administration": "write", "metadata": "read" } }],
             "gitlabs": [{ "id": "", "url": "https://gitlab.com" }] }));
-        let (card, dialogs) = d.permissions_card(&v);
-        assert!(dialogs.contains("Organization permissions → Self-hosted runners → Read and write") && !card.contains("Its token"), "{card}");
+        let (card, _) = d.permissions_card(&v);
+        assert!(card.contains("acme: 1 permission to add in its App") && !card.contains("Its token"), "{card}");
+        assert!(github_view::page(&v, "", "").contains("Organization permissions → Self-hosted runners → Read and write"));
     }
 
     #[test]

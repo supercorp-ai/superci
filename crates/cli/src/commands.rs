@@ -2664,6 +2664,7 @@ pub fn free_minutes_words(st: &Value) -> Vec<String> {
             };
             let mut line = format!("{} for {}: {left}", v["name"].as_str().unwrap_or_default(), o["owner"].as_str().unwrap_or_default());
             if v["installed"] == false { line.push_str(&format!("; its App is not installed: {}", v["app"].as_str().unwrap_or_default())) }
+            if let Some(at) = v["chosen_at"].as_str() { line.push_str(&format!("; its App is on chosen repositories only, a job of any other one waits: {at}")) }
             if v["stalled"] == true { line.push_str("; its jobs wait without starting, so it is passed over") }
             // What it may spend past its free amount, and what it has (free only unless set).
             let pool = st["routing"]["order"].as_array().into_iter().flatten().filter_map(|p| serde_json::from_value::<superci_core::plane::Pool>(p.clone()).ok()).find(|p| p.cloud == word).unwrap_or_else(|| superci_core::plane::Pool::of(word));
