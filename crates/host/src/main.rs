@@ -288,8 +288,10 @@ impl Give {
     }
     /// What is free with these jobs running.
     fn room(&self, vms: &Vms) -> Value {
-        // (Jobs while either image is ready: a Mac whose Linux image's disk cannot be made takes macOS jobs still.)
-        let image = vms.macos.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|i| i.is_ok());
+        // (Jobs while either image is ready: a Mac whose Linux image's disk cannot be made takes macOS jobs still. The macOS
+        // one is looked at once, for all that is said of it here: it may be made, or fail, at any moment.)
+        let mac = vms.macos.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let image = mac.as_ref().map(|i| i.is_ok());
         let macos = self.macos_jobs > 0 && image == Some(true);
         let jobs = if vms.ready() || macos { self.jobs } else { 0 };
         let making = vms.making();
@@ -313,7 +315,7 @@ impl Give {
         if left.is_some() || (self.disk_grow_gb.is_some() && free.is_some()) {
             room["disk_budget"] = json!({ "left_gb": space, "macos_gb": MACOS_DISK_GB });
         }
-        let mut notes = vms.notes(self.macos_jobs, self.x64_jobs);
+        let mut notes = vms.notes(self.macos_jobs, self.x64_jobs, mac.as_ref());
         // (Too little disk for a further job: said where its people look, not in its log alone.)
         if let Some(free) = free.filter(|f| *f < u64::from(self.job_disk_gb) + DISK_KEPT_GB) {
             notes.push(format!("No further jobs: a job's disk is {} GB, with {DISK_KEPT_GB} GB kept free; {free} GB is free here. Free some room, or lower --disk-gb.", self.job_disk_gb));
@@ -336,7 +338,7 @@ impl Give {
         on.extend([images::SLIM].into_iter().filter(|_| images::able(false)).filter(|_| vms.ready()).map(|s| (s.to_string(), Some(images::before_slim(vms.folder(), self.x64_jobs)))));
         if self.macos_jobs > 0 && image != Some(false) && images::able(true) {
             // (An older macOS: with the room to make that too.)
-            on.extend(match vms.mac_image() {
+            on.extend(match mac.and_then(std::result::Result::ok) {
                 Some(newest) => images::macs(&newest).into_iter().map(|(n, at)| (n, Some(IMAGE_LEAST_GB + images::before(&at)))).collect::<Vec<_>>(),
                 None => superci_core::job_image::BASES.iter().filter(|b| b.starts_with("macos")).map(|b| (b.to_string(), None)).collect(),
             });
@@ -543,14 +545,16 @@ impl Vms {
     fn x64_ready(&self) -> bool { stand_in().is_some() || matches!(*self.x64.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) }
 
     /// Why it takes no jobs, or no macOS jobs, till its image is made (again by itself, see `retry_due`): what its page says.
-    fn notes(&self, macos_jobs: u32, x64_jobs: bool) -> Vec<String> {
-        let why = |d: &Disk| match &*d.lock().unwrap_or_else(std::sync::PoisonError::into_inner) { Some(Err(e)) => Some(e.trim_end_matches('.').to_string()), _ => None };
+    /// The macOS jobs' image: `mac`, as `room` found it.
+    fn notes(&self, macos_jobs: u32, x64_jobs: bool, mac: Option<&std::result::Result<PathBuf, String>>) -> Vec<String> {
+        let why = |d: Option<&std::result::Result<PathBuf, String>>| d.and_then(|d| d.as_ref().err()).map(|e| e.trim_end_matches('.').to_string());
+        let now = |d: &Disk| why(d.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref());
         let mut notes = vec![];
         // (A Mac that takes macOS jobs takes those still.)
         let jobs = if macos_jobs > 0 { "Linux jobs" } else { "jobs" };
-        if stand_in().is_none() { if let Some(e) = why(&self.disk) { notes.push(format!("No {jobs}: {e}.")) } }
-        if macos_jobs > 0 { if let Some(e) = why(&self.macos) { notes.push(format!("No macOS jobs: {e}.")) } }
-        if x64_jobs && stand_in().is_none() { if let Some(e) = why(&self.x64) { notes.push(format!("No x64 jobs: {e}.")) } }
+        if stand_in().is_none() { if let Some(e) = now(&self.disk) { notes.push(format!("No {jobs}: {e}.")) } }
+        if macos_jobs > 0 { if let Some(e) = why(mac) { notes.push(format!("No macOS jobs: {e}.")) } }
+        if x64_jobs && stand_in().is_none() { if let Some(e) = now(&self.x64) { notes.push(format!("No x64 jobs: {e}.")) } }
         notes
     }
 
