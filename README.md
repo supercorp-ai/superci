@@ -24,7 +24,7 @@ To send jobs to GitHub's runners, Blacksmith and others too, add a [route job](#
 
 - **7× cheaper on AWS spot.** 10,000 minutes cost $17 in your own AWS account and $120 on GitHub's runners.
 - **$0 on your own Mac.** It runs macOS, iOS and Linux jobs, each in a fresh VM.
-- **26,500 free minutes a month**, from ten services that ask for no card. When one runs out, jobs go to the next.
+- **51,600 free minutes a month**, from fourteen services. When one runs out, jobs go to the next.
 - **CI before you push.** You or your coding agent run a workflow on the files as they are.
 - **In your own accounts.** No servers or Kubernetes to look after, no SuperCI account, nothing added to the price.
 
