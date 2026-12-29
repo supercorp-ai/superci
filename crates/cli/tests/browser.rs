@@ -4682,7 +4682,7 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
     for n in 1..=9 { post(&mut b, "/routing", &[("action", "public_add"), ("repo", &format!("acme/lib{n}"))]); }
     until("nine more", || routing()["public_repos"].as_array().is_some_and(|r| r.len() >= 10));
     b.goto(&format!("{link}&p=settings"));
-    b.wait(&format!("{} && !!document.querySelector('input.dlg-search')", reads("more")));
+    b.wait(&format!("{} && !!document.querySelector('#public-repos .few input[type=search]')", reads("more")));
     // A form's way back that is too long, or not a plain one: back to the start instead.
     for next in [format!("?{}", "a".repeat(130)), "?p=jobs<script>".to_string()] {
         let (got, _) = post(&mut b, "/routing", &[("action", "public_add"), ("repo", "acme/site"), ("next", &next)]);
