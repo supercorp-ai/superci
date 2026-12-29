@@ -179,7 +179,7 @@ P GET /keys | P POST /keys | P DELETE /keys/0123456789abcdef | P POST /join/appr
 R POST /runs | R POST /runs/tree | R POST /runs/12/cancel
 M GET /github/default-branch | M POST /caches/delete | M POST /images/forget | M POST /xcodes/again | M POST /hosts/h1/clear | M POST /sandboxes/stop
 A POST /settings | A GET /secrets | A POST /keys/hello | A POST /hosts/approve | A DELETE /hosts/h1 | A POST /gitlab/projects | A GET /github/public-repos | A POST /github/uninstall | A POST /leave
-A POST /move/export | A POST /move/import | A POST /move/claim | A POST /move/away | A POST /aws/accounts | A POST /aws/forget | A POST /permissions/given | A POST /bills | A POST /costs
+A POST /move/export | A POST /move/import | A POST /move/claim | A POST /move/away | A POST /aws/accounts | A POST /aws/forget | A POST /permissions/given | A POST /permissions/later | A POST /bills | A POST /costs
 A POST /people | A POST /people/seen | A POST /people/access | A DELETE /people/gh:9";
 
 fn routes() -> Vec<(char, &'static str, &'static str)> {

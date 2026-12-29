@@ -5176,7 +5176,7 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     for (key, status) in [("superci_read_one-that-ended", 401), ("superci_read_never-made-here", 401), ("", 404)] { assert_eq!(ask("GET", "/status", key).status, status, "{key}") }
     assert!(String::from_utf8_lossy(&ask("GET", "/status", "superci_read_one-that-ended").body).starts_with(superci_core::plane::KEY_REFUSED));
     // It changes nothing: what the dashboard's key may do is refused to it, as needing a device's key.
-    for path in ["/costs", "/gitlab/projects", "/leave", "/aws/forget", "/sandboxes/stop", "/move/export", "/github/uninstall", "/permissions/given"] {
+    for path in ["/costs", "/gitlab/projects", "/leave", "/aws/forget", "/sandboxes/stop", "/move/export", "/github/uninstall", "/permissions/given", "/permissions/later"] {
         assert_eq!(ask("POST", path, agent).status, 403, "{path}");
     }
     assert_ne!(ask("POST", "/permissions/given", dashboard).status, 404);
@@ -14307,6 +14307,181 @@ fn the_status_says_a_gitlab_tokens_last_day_or_that_gitlab_refuses_it() {
     assert_eq!(gitlab.asked.get(), before + 2, "asked again at once");
 }
 
+/// GitHub's word that an owner of acme accepted what its App asks for anew, as GitHub sent it (2026-12-29), signed as
+/// `event` says; of installation 42.
+fn accepted(action: &str, secret: &[u8]) -> Request {
+    let mut said: serde_json::Value = serde_json::from_str(include_str!("fixtures/github-permissions-accepted.json")).unwrap();
+    said["action"] = action.into();
+    said["installation"]["id"] = 42.into();
+    event_signed("installation", said.to_string(), secret)
+}
+
+fn event_signed(event: &str, body: String, secret: &[u8]) -> Request {
+    let sig = format!("sha256={}", hex(&hmac_sha256(secret, body.as_bytes())));
+    Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", event).with_header("x-hub-signature-256", &sig).with_body(body)
+}
+
+#[test]
+fn what_an_app_asks_an_organization_for_anew_is_put_off_until_an_owner_accepts_and_then_used_at_once() {
+    use std::cell::{Cell, RefCell as Cel};
+    // As GitHub does it: a token is good for what was accepted when it was made, and what nobody accepted is refused.
+    let (given, made, down) = (Cell::new(false), Cel::new(Vec::<bool>::new()), Cell::new(false));
+    let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
+    let has = |given: bool| { let mut p = serde_json::json!({ "actions": "write", "metadata": "read", "organization_self_hosted_runners": "write" }); if given { p["organization_administration"] = "read".into() } p };
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        let path = r.url.strip_prefix("https://api.github.com")?.split('?').next()?;
+        if down.get() { return answer(503, serde_json::json!({ "message": "Service Unavailable" })) }
+        let may = r.header("authorization").and_then(|a| a.strip_prefix("Bearer ghs_")).and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| made.borrow()[n]);
+        match (r.method.as_str(), path) {
+            ("GET", "/app") => answer(200, serde_json::json!({ "id": 99, "slug": "superci-acme-abc123", "permissions": has(true) })),
+            ("GET", "/app/installations") => answer(200, serde_json::json!([{ "id": 42, "account": { "login": "acme" }, "repository_selection": "all", "permissions": has(given.get()) }])),
+            ("POST", "/app/installations/42/access_tokens") => { made.borrow_mut().push(given.get()); answer(201, serde_json::json!({ "token": format!("ghs_{}", made.borrow().len() - 1) })) }
+            ("GET", "/orgs/acme" | "/orgs/acme/installations") if !may => answer(403, serde_json::json!({ "message": "Resource not accessible by integration", "status": "403" })),
+            ("GET", "/orgs/acme") => answer(200, serde_json::json!({ "login": "acme", "plan": { "name": "team" } })),
+            ("GET", "/orgs/acme/installations") => answer(200, serde_json::json!({ "total_count": 2, "installations": [{ "id": 1, "app_slug": "blacksmith-sh", "suspended_at": null }, { "id": 2, "app_slug": "chatgpt-codex-connector" }] })),
+            _ => None,
+        }
+    });
+    let (store, wakes, cache, clock) = (Mem::default(), Wakes::default(), Cache::default(), MovingClock(Cell::new(1_790_000_000_000)));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    config.routing.order = vec![Pool::of("blacksmith"), Pool::of("cloudflare")];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let run = |r: Request| block_on(plane.handle(r));
+    let key = |r: Request| r.with_header("authorization", "Bearer dashboard-session-key-1");
+    let later = |body: serde_json::Value| run(key(Request::new("POST", &format!("{PLANE_URL}/permissions/later")).with_body(body.to_string())));
+    let status = || json(&run(key(get("/status"))));
+    let blacksmith = |s: &serde_json::Value| s["label_rows"]["owners"][0]["vendors"][0]["installed"].clone();
+    let read = || clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/orgs/acme/installations")).count();
+    let _ = block_on(plane.alarm());
+    // Asked for by the App and not accepted: what it may do is said of both, and what it cannot read is not guessed at.
+    let s = status();
+    assert_eq!((s["apps"][0]["permissions"].clone(), s["installations"][0]["permissions"].clone(), s["installations"][0]["later"].clone()), (has(true), has(false), serde_json::json!([])));
+    assert_eq!((blacksmith(&s), s["label_rows"]["owners"][0]["plan"].clone()), (serde_json::Value::Null, serde_json::Value::Null));
+    // Not now: kept by GitHub's names of them, and by nothing else that was sent (a few at most).
+    assert_eq!(later(serde_json::json!({ "what": ["organization_administration"] })).status, 400);
+    assert_eq!(later(serde_json::json!({ "installation": 42, "what": ["organization_administration", "Members", "a b", 7, "m".repeat(65), "m".repeat(64)] })).status, 200);
+    assert_eq!(status()["installations"][0]["later"], serde_json::json!(["organization_administration", "m".repeat(64)]));
+    assert_eq!(later(serde_json::json!({ "installation": 42, "what": vec!["members"; 60] })).status, 200);
+    assert_eq!(status()["installations"][0]["later"].as_array().map(Vec::len), Some(50));
+    assert_eq!(later(serde_json::json!({ "installation": 42, "what": ["organization_administration"] })).status, 200);
+    // Nobody but GitHub says that it was accepted, and nothing else it says of an installation is that.
+    given.set(true);
+    let before = (made.borrow().len(), read());
+    assert_eq!(run(accepted("new_permissions_accepted", b"not the secret")).status, 401);
+    for action in ["created", "suspend", "unsuspend"] { assert_eq!(run(accepted(action, b"whsec")).status, 202, "{action}") }
+    assert_eq!(((made.borrow().len(), read()), store.0.borrow().contains_key("app-later:42")), (before, true));
+    assert_ne!(run(event_signed("installation", "not JSON".into(), b"whsec")).status / 100, 2);
+    // Accepted: a token made anew, and what it may read now read at once (not within the hour, nor with the old token).
+    assert_eq!(run(accepted("new_permissions_accepted", b"whsec")).status, 202);
+    assert_eq!((made.borrow().len(), read(), made.borrow().last().copied()), (before.0 + 1, before.1 + 1, Some(true)));
+    let s = status();
+    assert_eq!((s["installations"][0]["permissions"].clone(), s["installations"][0]["later"].clone()), (has(true), serde_json::json!([])));
+    assert_eq!((blacksmith(&s), s["label_rows"]["owners"][0]["plan"].as_str()), (serde_json::json!(true), Some("team")));
+    // (Of its other Apps nothing is kept.)
+    assert_eq!(store.0.borrow().get("vendor-apps:acme").map(String::as_str), Some(r#"["blacksmith-sh"]"#));
+    // GitHub not answering just then: taken all the same, and read by the next sweep.
+    store.0.borrow_mut().remove("vendor-plan:acme");
+    down.set(true);
+    assert_eq!(run(accepted("new_permissions_accepted", b"whsec")).status, 202);
+    down.set(false);
+    assert!(!store.0.borrow().contains_key("vendor-plan:acme"));
+    let _ = block_on(plane.alarm());
+    assert_eq!(store.0.borrow().get("vendor-plan:acme").map(String::as_str), Some("team"));
+    // Taken away again: which services are there is not known any more, whatever GitHub said while it could be asked.
+    given.set(false);
+    clock.0.set(clock.0.get() + 3_600_001);
+    let _ = block_on(plane.alarm());
+    assert_eq!((blacksmith(&status()), store.0.borrow().contains_key("vendor-apps:acme")), (serde_json::Value::Null, false));
+}
+
+#[test]
+fn a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is() {
+    use std::cell::{Cell, RefCell as Cel};
+    let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
+    let (there, down, host) = (Cel::new(serde_json::json!([])), Cell::new(false), Cell::new("https://api.github.com"));
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+        if route_github(r, body).is_some() { return route_github(r, body) }
+        match r.url.strip_prefix(host.get())?.split('?').next()? {
+            "/orgs/acme/installations" if down.get() => answer(503, serde_json::json!({ "message": "Service Unavailable" })),
+            "/orgs/acme/installations" => answer(200, serde_json::json!({ "total_count": 1, "installations": *there.borrow() })),
+            _ => None,
+        }
+    });
+    let (store, wakes, cache, clock) = (Mem::default(), Wakes::default(), Cache::default(), MovingClock(Cell::new(1_790_000_000_000)));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+    config.routing.order = vec![Pool::of("blacksmith"), Pool::of("cloudflare")];
+    let run = |config: &Config, r: Request| block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.handle(r));
+    let sweep = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
+    let route = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("route:{id}")]).unwrap();
+    let goes = |id: u64| { route_lists("job: superci/cpu=4"); run(&config, labelled("queued", id, "acme/app", None, "superci/route")); route(id)["routes"][0]["place"].as_str().unwrap_or_default().to_string() };
+    let read = || clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/orgs/acme/installations")).count();
+    let blacksmith = |config: &Config, path: &str| { let s = json(&run(config, get(path).with_header("authorization", "Bearer dashboard-session-key-1"))); s["label_rows"]["owners"][0]["vendors"][0].clone() };
+    // Which Apps the organization has is not known yet: it gets jobs, as ever.
+    assert_eq!((goes(1).as_str(), blacksmith(&config, "/status")["installed"].clone(), read()), ("blacksmith", serde_json::Value::Null, 0));
+    // Known not to be there: passed over, saying what is missing and where it is installed.
+    sweep(&config);
+    assert_eq!((goes(2).as_str(), read()), ("cloudflare", 2));
+    assert!(route(2).to_string().contains("Blacksmith is not installed on acme (https://github.com/apps/blacksmith-sh)"), "{}", route(2));
+    assert_eq!((blacksmith(&config, "/status")["installed"].clone(), blacksmith(&config, "/status")["app"].as_str()), (serde_json::json!(false), Some("https://github.com/apps/blacksmith-sh")));
+    // Asked of GitHub again for the next job or look, twenty seconds after the last time and no sooner; a light look
+    // (after a change) asks nothing.
+    clock.0.set(clock.0.get() + 19_999);
+    assert_eq!((goes(3).as_str(), read()), ("cloudflare", 2));
+    clock.0.set(clock.0.get() + 1);
+    assert_eq!((blacksmith(&config, "/status?light=1")["installed"].clone(), read()), (serde_json::json!(false), 2));
+    // GitHub not answering: as it last said.
+    down.set(true);
+    assert_eq!((goes(4).as_str(), read()), ("cloudflare", 3));
+    down.set(false);
+    // Installed but suspended there: not told of any job, so none is sent.
+    *there.borrow_mut() = serde_json::json!([{ "id": 1, "app_slug": "blacksmith-sh", "suspended_at": "2026-12-01T00:00:00Z" }]);
+    clock.0.set(clock.0.get() + 20_000);
+    assert_eq!((goes(5).as_str(), read()), ("cloudflare", 4));
+    // Installed: the next job goes there, with no hour to wait, and GitHub is not asked again.
+    *there.borrow_mut() = serde_json::json!([{ "id": 1, "app_slug": "blacksmith-sh", "suspended_at": null }]);
+    clock.0.set(clock.0.get() + 20_000);
+    assert_eq!((goes(6).as_str(), goes(7).as_str(), read()), ("blacksmith", "blacksmith", 5));
+    assert_eq!(blacksmith(&config, "/status")["installed"], true);
+    // An account whose Apps GitHub does not tell of: there once it is seen to run a job, said once.
+    store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-"));
+    let personal = Config { app: Some(App { owner_is_org: false, ..app() }), ..config.clone() };
+    assert_eq!(blacksmith(&personal, "/status")["installed"], serde_json::Value::Null);
+    for (id, now) in [(601, 1_790_000_100_000u64), (602, 1_790_000_200_000)] {
+        clock.0.set(now);
+        run(&personal, labelled("in_progress", id, "acme/app", Some("blacksmith-runner-1"), "blacksmith-2vcpu-ubuntu-2404"));
+        assert_eq!(store.0.borrow().get("vendor-ran:acme:blacksmith").map(String::as_str), Some("1790000100000"));
+    }
+    assert_eq!(blacksmith(&personal, "/status")["installed"], true);
+    // (Known from the minutes it used, before that was kept.)
+    store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-"));
+    store.0.borrow_mut().insert(format!("vendor-used:acme:blacksmith:{}:700", superci_core::plane::month_of(clock.0.get())), "12".into());
+    assert_eq!(blacksmith(&personal, "/status")["installed"], true);
+    // At a GitHub of one's own, its App is looked for there.
+    host.set("https://ghe.acme.example/api/v3");
+    let own = Config { app: Some(App { host: Some("ghe.acme.example".into()), ..app() }), ..config.clone() };
+    assert_eq!(blacksmith(&own, "/status")["app"], "https://ghe.acme.example/apps/blacksmith-sh");
+}
+
+#[test]
+fn a_control_plane_with_no_github_yet_has_no_repositories_and_says_so_until_an_app_is_there() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let asked = |config: &Config| run_label(&store, &clouds, &wakes, &cache, config, get("/github/public-repos").with_header("authorization", "Bearer dashboard-session-key-1"));
+    let none = asked(&config);
+    assert_eq!((none.status, json(&none)), (200, serde_json::json!({ "repos": [], "private": [], "failed": [] })));
+    assert!(clouds.calls.borrow().is_empty());
+    // (Not kept: an App may come any moment.)
+    config.app = Some(app());
+    asked(&config);
+    assert!(clouds.calls.borrow().iter().any(|c| c.1.ends_with("/app/installations")));
+}
+
 /// A test of this file run under the sweep: its name, and itself.
 type Swept = (&'static str, fn());
 #[test]
@@ -15759,6 +15934,9 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_queue_that_could_run_nothing_before_holds_up_no_other_change,
         a_job_a_route_sent_to_a_runner_service_is_kept_among_the_jobs,
         a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_through_its_carrier,
+        what_an_app_asks_an_organization_for_anew_is_put_off_until_an_owner_accepts_and_then_used_at_once,
+        a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is,
+        a_control_plane_with_no_github_yet_has_no_repositories_and_says_so_until_an_app_is_there,
         a_route_placed_each_job_its_list_names_by_the_order_one_after_another,
         a_service_that_would_charge_past_what_it_gives_free_is_kept_within_it_by_supercis_own_count,
         a_job_the_runner_group_leaves_out_waits_with_no_machine_until_it_is_let_in,

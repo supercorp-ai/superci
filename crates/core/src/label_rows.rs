@@ -616,9 +616,14 @@ impl<'a> ControlPlane<'a> {
     /// Which runner services' Apps the organization has installed, kept for the setup check. (Of its other Apps, nothing.)
     async fn read_vendor_apps(&self, api: &str, token: &str, owner: &str) -> Result<()> {
         let owner = owner.to_ascii_lowercase();
-        let mut apps = github::org_apps(self.http, api, token, &owner).await?;
+        let kept = format!("{VENDOR_APPS}{owner}");
+        let mut apps = match github::org_apps(self.http, api, token, &owner).await {
+            // (The App may no longer read them: what GitHub said before is not known to be so now.)
+            Err(e) if e.contains("not accessible by integration") => return self.store.delete(&kept).await,
+            said => said?,
+        };
         apps.retain(|a| vendors::VENDORS.iter().any(|v| v.app == Some(a.as_str())));
-        put_json(self.store, &format!("{VENDOR_APPS}{owner}"), &apps).await
+        put_json(self.store, &kept, &apps).await
     }
 
     /// Whether an owner has a runner service's App, as far as it is known: as GitHub last said, else by a job it ran
