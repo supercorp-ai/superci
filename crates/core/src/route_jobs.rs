@@ -549,7 +549,7 @@ impl<'a> ControlPlane<'a> {
         }
         match first {
             Some((row, runner)) => Ok((label(runner), row.clone(), Some(format!("{}: it waits at {row}", full.join(", "))), services)),
-            None => Err(format!("{repo} is a public repository: allow it in the dashboard (Settings) for its jobs to run on your clouds and computers, or put a runner service (GitHub, Blacksmith) in the job's queue")),
+            None => Err(format!("{repo} is a public repository: allow it in the dashboard (Settings) for its jobs to run on your clouds and computers, or put a provider with runners of its own (GitHub, Blacksmith) in the job's queue")),
         }
     }
 }

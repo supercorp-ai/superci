@@ -566,9 +566,10 @@ jobs:
         if: ${{ !cancelled() && needs.tested.outputs.by == '' && (inputs.tests || 'all') == 'all' }}
         run: .github/coverage-gate.sh
       # (Each file short of it, its missing conditions written in gaps/: only those files, side by side. Every file's,
-      # one after another, took ten minutes of each run, passed or not.)
+      # one after another, took ten minutes of each run, passed or not. None after a part that failed: every file is short
+      # then, and the list holds up the next run on main, which waits for this one.)
       - name: Each file short of it, its gaps
-        if: ${{ failure() && needs.tested.outputs.by == '' }}
+        if: ${{ failure() && needs.tested.outputs.by == '' && !contains(fromJSON('["failure", "cancelled"]'), needs.all.result) }}
         run: .github/coverage-gaps.sh files
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always() && needs.tested.outputs.by == ''
