@@ -24,7 +24,7 @@ To send jobs to GitHub's runners, Blacksmith and others too, add a [route job](#
 
 - **7× cheaper on AWS spot.** 10,000 minutes cost $17 in your own AWS account and $120 on GitHub's runners.
 - **$0 on your own Mac.** It runs macOS, iOS and Linux jobs, each in a fresh VM.
-- **51,600 free minutes a month**, from fourteen services. When one runs out, jobs go to the next.
+- **58,200 free minutes a month**, from sixteen providers. When one runs out, jobs go to the next.
 - **CI before you push.** You or your coding agent run a workflow on the files as they are.
 - **In your own accounts.** No servers or Kubernetes to look after, no SuperCI account, nothing added to the price.
 
@@ -101,7 +101,7 @@ The app takes jobs while your Mac has room for them, and each one gets a fresh V
 <picture>
   <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-phone.webp">
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-dark.webp">
-  <img alt="Your computers, Avrea, AWS, bead, BerryBox, Blacksmith, Blaxel, BlinkVM, Boat, BuildPulse, Celesto, Checklane, Cloudflare, compiler.dev, Coreload, CRACI, Daytona, Depot, E2B, FFxF, FlameWill, flockvm, Freestyle, GetMac, GitHub, Groundbox, Homemade, InstaBox, Jog, Latchkey, Luxor, macCI, machine.dev, Modal, Monk CI, Namespace, Runloft, runners.io, Sengi, StarSling, tempus.build, Ubicloud, Vitko Runners, WarpBuild and XenoBox." src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-light.webp">
+  <img alt="Your computers, Avrea, AWS, bead, BerryBox, Blacksmith, Blaxel, BlinkVM, Boat, BuildPulse, Celesto, Checklane, Cloudflare, compiler.dev, Coreload, CRACI, Daytona, Depot, E2B, FFxF, FlameWill, flockvm, Freestyle, GetMac, GitHub, Groundbox, Homemade, InstaBox, Jog, Latchkey, Luxor, macCI, machine.dev, Modal, Monk CI, Namespace, Runloft, runners.io, Sengi, StarSling, tempus.build, Ubicloud, Vitko Runners, WarpBuild, XenoBox and Zipline." src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-light.webp">
 </picture>
 </a>
 </p>
@@ -196,7 +196,7 @@ superci join https://ci.acme.dev
 2. The control plane starts a machine at the first place in your order that has room.
 3. The machine joins as a self-hosted runner, runs that one job, and is deleted.
 
-When a [route job](#route-jobs) sends a job to GitHub's runners, Blacksmith or another service, that service starts the machine.
+When a [route job](#route-jobs) sends a job to GitHub's runners, Blacksmith or another such provider, that provider starts the machine.
 
 The control plane is one small function in your own AWS, Cloudflare or Modal account. [SECURITY.md](SECURITY.md) says what each part may do.
 
