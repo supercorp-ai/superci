@@ -9079,9 +9079,13 @@ fn bill_said(v: &PlaneView, word: &str, cf_month: Option<(f64, f64)>, modal_mont
 }
 
 /// What a provider with no number of jobs at once set runs, in words: as many as its own account allows (AWS's CPUs at
-/// once, Modal's limits), SuperCI setting none. (Cloudflare always has a number.)
+/// once, Modal's limits), or as your computers have room for, SuperCI setting none. (Cloudflare always has a number.)
 fn as_many_as_allowed(provider: &str) -> String {
-    if provider == "modal" { "as many as your Modal workspace allows".into() } else { "as many as your AWS account allows".into() }
+    match provider {
+        superci_core::hosts::PROVIDER => "as many as your computers have room for".into(),
+        "modal" => "as many as your Modal workspace allows".into(),
+        _ => format!("as many as your {} account allows", provider_name(provider)),
+    }
 }
 
 
@@ -15616,6 +15620,12 @@ mod rest_tests {
         assert!(card.contains(r#"name="max" min="1" max="999" placeholder="20">"#) && card.contains("Left empty: 20.") && card.contains("Up to 20 jobs at once<br>$0.00 this month · no budget"), "{card}");
         assert!(card.contains(r#"placeholder="No limit">"#) && card.contains("Left empty: as many as your AWS account allows.") && card.contains(">As many as your AWS account allows<"), "{card}");
         assert!(card.contains("Left empty: as many as your Modal workspace allows.") && card.contains(">As many as your Modal workspace allows<"), "{card}");
+        // Own computers as many as they have room for; any other provider's in its own name.
+        let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": [{ "cloud": "computers" }, { "cloud": "daytona" }] }, "queues": [{ "name": "standard", "order": ["computers", "daytona"] }],
+            "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] }));
+        let card = pools_card(&v, &HashMap::new(), None, None);
+        assert!(card.contains("Left empty: as many as your computers have room for.") && card.contains(">As many as your computers have room for<"), "{card}");
+        assert!(card.contains("Left empty: as many as your Daytona account allows.") && card.contains(">As many as your Daytona account allows<") && !card.contains("AWS account"), "{card}");
         // One from before queues still runs 20 of each: said so until it is updated.
         let older = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": order }, "containers": true, "launchers": [{ "cloud": "modal", "url": "https://acme--superci-runners.modal.run" }] })) };
         let card = pools_card(&older, &HashMap::new(), None, None);
