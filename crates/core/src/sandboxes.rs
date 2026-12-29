@@ -177,7 +177,7 @@ impl Sandboxes {
             Sandboxes::Tensorlake => (8, 16, 10, 10),
         };
         Capacity { max_cpu, max_ram_gb, max_disk_gb, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into()], own_images: false, folders: vec![], xcodes: vec![],
-            std_cpu: 2, std_ram_gb: 4, std_disk_gb, ram_per_cpu: 2, min_ram_per_cpu: 0, gpus: vec![], scratch: false, nested_virt: false }
+            std_cpu: 2, std_ram_gb: 4, std_disk_gb, ram_per_cpu: 2, max_unasked_ram_gb: 0, min_ram_per_cpu: 0, gpus: vec![], scratch: false, nested_virt: false }
     }
 
     /// What it runs on `plan` (none said: its first): Freestyle's and Blaxel's machines grow with it.

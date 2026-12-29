@@ -184,5 +184,143 @@
     "now": true,
     "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
     "users": "none: the same answers, a moment sooner"
+  },
+  "superci/* · cloudflare size": {
+    "was": {
+      "refused": "at most 4 CPU"
+    },
+    "now": {
+      "refused": "at most 8 CPU"
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "superci/*ram=* · cloudflare size": {
+    "was": {
+      "refused": "at most 12 GB memory"
+    },
+    "now": {
+      "refused": "at most 24 GB memory"
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "superci/disk=100* · cloudflare size": {
+    "was": {
+      "refused": "at most 20 GB disk"
+    },
+    "now": {
+      "refused": "at most 40 GB disk"
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "superci/cpu=6 · cloudflare size": {
+    "was": {
+      "refused": "at most 4 CPU"
+    },
+    "now": {
+      "cpu": 6,
+      "disk_gb": 20,
+      "ram_gb": 18
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "superci/cpu=8 · cloudflare size": {
+    "was": {
+      "refused": "at most 4 CPU"
+    },
+    "now": {
+      "cpu": 8,
+      "disk_gb": 20,
+      "ram_gb": 24
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "superci/cpu=8/spot=false · cloudflare size": {
+    "was": {
+      "refused": "at most 4 CPU"
+    },
+    "now": {
+      "cpu": 8,
+      "disk_gb": 20,
+      "ram_gb": 24
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "superci/cpu=8/arch=arm64 · cloudflare size": {
+    "was": {
+      "refused": "at most 4 CPU"
+    },
+    "now": {
+      "refused": "x64 only"
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "superci/cpu=8/os=windows · cloudflare size": {
+    "was": {
+      "refused": "at most 4 CPU"
+    },
+    "now": {
+      "refused": "Linux only"
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "superci/gpu=t4/cpu=8 · cloudflare size": {
+    "was": {
+      "refused": "at most 4 CPU"
+    },
+    "now": {
+      "refused": "no GPUs"
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "plane · every label* · *": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). A larger job here that names no provider now runs on Cloudflare, where that comes first in the scenario's order or nothing else can run it, and each job after it takes another place in the calls and records.",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "plane · saved short · *": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). A larger job here that names no provider now runs on Cloudflare, where that comes first in the scenario's order or nothing else can run it, and each job after it takes another place in the calls and records.",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "plane · named settings · *": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). A larger job here that names no provider now runs on Cloudflare, where that comes first in the scenario's order or nothing else can run it, and each job after it takes another place in the calls and records.",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "plane · route* · *": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). A larger job here that names no provider now runs on Cloudflare, where that comes first in the scenario's order or nothing else can run it, and each job after it takes another place in the calls and records.",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "cli reads · every label* · the last release's CLI on this control plane · *": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). The last release's CLI prints where each job here ran, which is Cloudflare for more of them, and what Cloudflare says it runs at most.",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "cli reads · saved short · the last release's CLI on this control plane · *": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). The last release's CLI prints where each job here ran, which is Cloudflare for more of them, and what Cloudflare says it runs at most.",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
+  },
+  "cli reads · named settings · the last release's CLI on this control plane · *": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). The last release's CLI prints where each job here ran, which is Cloudflare for more of them, and what Cloudflare says it runs at most.",
+    "users": "none: a job of up to 4 CPUs, 12 GB and 20 GB keeps its machine and price. A larger one that names no provider runs on Cloudflare where that comes first in the order, or where nothing else can run it; provider=aws or provider=modal in its label keeps it where it ran"
   }
 }

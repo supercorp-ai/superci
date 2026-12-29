@@ -15,9 +15,9 @@
       "quote": "minimum charge of $5 USD per month for an account"
     },
     "containers-limits": {
-      "url": "https://developers.cloudflare.com/containers/platform-details/limits/",
-      "read_on": "2026-12-18",
-      "quote": "standard-4 4 12 GiB 20 GB … Concurrent vCPU 15,000"
+      "url": "https://developers.cloudflare.com/containers/platform/limits/",
+      "read_on": "2026-12-29",
+      "quote": "standard-4 4 12 GiB 20 GB … Concurrent vCPU 15,000 … vCPU per instance 8 … Memory per instance 24 GiB … Disk per instance 40 GB"
     },
     "r2-pricing": {
       "url": "https://developers.cloudflare.com/r2/pricing/",
@@ -756,13 +756,13 @@
   ],
   "limits": [
     {
-      "largest_cpus": 4,
+      "largest_cpus": 8,
       "concurrent_cpus": 15000,
-      "from": "2026-12-18",
+      "from": "2026-12-17",
       "source": "containers-limits",
-      "notes": "By default, an account; raised on request. standard-4 is the largest instance type.",
-      "largest_memory_gib": 12,
-      "largest_disk_gb": 20,
+      "notes": "By default, an account; raised on request. standard-4 is the largest named instance type; past it, a size of one's own.",
+      "largest_memory_gib": 24,
+      "largest_disk_gb": 40,
       "concurrent_memory_gib": 61440,
       "concurrent_disk_gb": 300000
     }
