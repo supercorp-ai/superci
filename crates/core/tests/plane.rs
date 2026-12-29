@@ -2401,12 +2401,12 @@ fn cloudflares_larger_machines_run_a_job_that_names_it_or_that_nothing_else_runs
     assert_eq!(goes(&alone, "superci/cpu=8"), is("cloudflare", "8cpu 24gb 40disk", "cloudflare"));
     assert_eq!(goes(&alone, "superci/cpu=6"), is("cloudflare", "6cpu 18gb 30disk", "cloudflare"));
     assert_eq!(goes(&alone, "superci/ram=24"), is("cloudflare", "4cpu 24gb 20disk", "cloudflare"));
-    assert_eq!(goes(&alone, "superci/cpu=9"), is("", "nowhere to run 9 CPU: Cloudflare runs at most 8 CPU; AWS spot is turned off; AWS on-demand is turned off", ""));
+    assert_eq!(goes(&alone, "superci/cpu=9"), is("", "nowhere to run 9 CPU: Cloudflare runs at most 8 CPU; AWS is turned off; AWS on-demand is turned off", ""));
     // AWS with no room for the moment: it waits for it, as before; past what AWS may spend, Cloudflare runs it, and its
     // page weighs both.
     let full = |cloud: &str| Pool { max_jobs: Some(0), ..Pool::of(cloud) };
     let busy = with(&config, vec![Pool::of("cloudflare"), full("aws"), full("aws-on-demand")]);
-    assert_eq!(goes(&busy, "superci/cpu=8"), is("", "waiting: AWS spot runs 0 at once; AWS on-demand runs 0 at once", "aws aws-on-demand"));
+    assert_eq!(goes(&busy, "superci/cpu=8"), is("", "waiting: AWS runs 0 at once; AWS on-demand runs 0 at once", "aws aws-on-demand"));
     let spent = |cloud: &str| Pool { free: Some(true), ..Pool::of(cloud) };
     let over = with(&config, vec![Pool::of("cloudflare"), spent("aws"), spent("aws-on-demand")]);
     assert_eq!(goes(&over, "superci/cpu=8"), is("cloudflare", "8cpu 24gb 40disk", "aws aws-on-demand cloudflare"));
