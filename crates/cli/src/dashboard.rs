@@ -1303,11 +1303,13 @@ fn asking_notice(views: &[PlaneView], page: &str) -> String {
 }
 
 /// The sidebar's pages where something waits for somebody to do it, each with a dot there until it is done: a computer
-/// to approve (Providers); a GitHub App to install, or a GitLab that refuses its token (Repositories).
+/// to approve, or a runner service to install (Providers); a GitHub App to install, or a GitLab that refuses its token
+/// (Repositories).
 fn marks(v: &PlaneView) -> String {
     let refused = || v.status.as_ref().and_then(|s| s["gitlabs"].as_array()).into_iter().flatten().any(|g| g["token"]["dead"] == true);
     let mut at = vec![];
-    if !computers_asking(v).is_empty() { at.push("providers") }
+    let to_install = || v.order().iter().filter(|p| !p.off).filter_map(|p| superci_core::vendors::vendor(&p.cloud)).any(|x| matches!(vendor_lacks(v, x), Some(Lacks::Its(..))));
+    if !computers_asking(v).is_empty() || to_install() { at.push("providers") }
     if (v.github && !v.installed) || refused() { at.push("repos") }
     at.join(" ")
 }
@@ -5033,8 +5035,9 @@ impl Dashboard {
                 if !provider.is_empty() { return Ok(Response::redirect(&format!("/?p=provider&id={provider}"))) }
                 // (A public repository allowed from a job's page: back to the job.)
                 if let Ok(job) = field("job").parse::<u64>() { return Ok(Response::redirect(&format!("/?p=job&id={job}"))) }
-                // (A runner service connected or removed: back to Providers, where that is done.)
-                if ["vendor_add", "vendor_remove"].contains(&field("action").as_str()) { return Ok(Response::redirect("/?p=providers")) }
+                // (A runner service added: to its own page, which says what it still needs. Removed: back to Providers.)
+                if field("action") == "vendor_add" { return Ok(Response::redirect(&format!("/?p=provider&id={}", field("cloud")))) }
+                if field("action") == "vendor_remove" { return Ok(Response::redirect("/?p=providers")) }
                 // (A repository routed or kept out on Repositories: back there.)
                 // (Added from the dashboard's button: on to GitHub's page that commits the carrier on the repository's
                 // default branch, filled in. `superci repositories update` pushed its branch already.)
@@ -6005,7 +6008,7 @@ impl Dashboard {
         let order = v.order();
         // (Each runner's facts first; then one row an account: AWS's spot and on-demand runners are one account's, its
         // two rows in Routing but one connection here, their figures together.)
-        struct Runner { id: String, name: String, sub: String, provider: String, mark: String, machine: String, running: usize, most: Option<u32>, queues: Vec<String>, day: usize, off: bool, not_ready: bool, on_demand: bool }
+        struct Runner { id: String, name: String, sub: String, provider: String, mark: String, machine: String, running: usize, most: Option<u32>, queues: Vec<String>, day: usize, off: bool, not_ready: bool, on_demand: bool, lacks: Option<Lacks> }
         let runners: Vec<Runner> = order.iter().map(|p| {
             let records = v.records();
             let vendor = superci_core::vendors::vendor(&p.cloud);
@@ -6029,7 +6032,8 @@ impl Dashboard {
             let queues: Vec<String> = queues.iter().filter(|q| if q.name == default_q { !p.off } else { q.order.contains(&p.cloud) }).map(|q| q.name.clone()).collect();
             let not_ready = !pool_state(v, p, String::new(), look).1.is_empty();
             let id = vendor.map(|x| x.word.to_string()).unwrap_or(account);
-            Runner { id, name, sub, provider, mark, machine, running, most, queues, day, off: p.off, not_ready, on_demand: p.cloud.ends_with("-on-demand") }
+            let lacks = vendor.and_then(|x| vendor_lacks(v, x));
+            Runner { id, name, sub, provider, mark, machine, running, most, queues, day, off: p.off, not_ready, on_demand: p.cloud.ends_with("-on-demand"), lacks }
         }).collect();
         let mut accounts: Vec<Vec<&Runner>> = vec![];
         // (An account's word is one provider's alone: an AWS runner joins the row of the account it names.)
@@ -6064,7 +6068,7 @@ impl Dashboard {
                 Some(m) => format!(r#"<span class="slots meter"><i class="on" style="width:{:.1}%"></i></span><span class="slots-n">{running} / {m}</span>"#, running as f64 / m as f64 * 100.0),
                 _ => format!(r#"<span class="slots meter open"><i class="on" style="width:{}%"></i></span><span class="slots-n">{running} · no limit</span>"#, if running > 0 { 6 } else { 0 }) };
             let on = rs.iter().filter(|r| !r.off).collect::<Vec<_>>();
-            let (dot, state) = if on.is_empty() { ("none", "Taken out") } else if on.iter().all(|r| r.not_ready) { ("open", "Not ready") } else if most.is_some_and(|m| running as u32 >= m) { ("open", "Busy") } else { ("good", "Available") };
+            let (dot, state) = if on.is_empty() { ("none", "Taken out") } else if on.iter().all(|r| r.not_ready) { ("open", first.lacks.as_ref().map_or("Not ready", Lacks::said)) } else if most.is_some_and(|m| running as u32 >= m) { ("open", "Busy") } else if let Some(unseen) = &first.lacks { ("none", unseen.said()) } else { ("good", "Available") };
             format!(r#"<a class="conn-row" href="/?p=provider&id={}" data-find="{}"><span class="conn-name">{mark}<span><strong>{}</strong>{}</span></span><span class="faint">{}</span><span class="conn-slots">{slots}</span><span>{in_queues}</span><span>{day}</span><span class="conn-state {dot}"><i></i>{state}</span><span class="wf-go">{}</span></a>"#,
                 esc(&id), esc(&format!("{name} {sub} {provider}").to_lowercase()), esc(&name), if sub.is_empty() { String::new() } else { format!("<small>{}</small>", esc(&sub)) }, esc(&machine), ph("ArrowRight"))
         }).collect();
@@ -8661,16 +8665,19 @@ fn service_page(v: &PlaneView, x: &'static superci_core::vendors::Vendor, i: usi
     // Its runner: as its row in Routing shows it, with the queues it is in; its settings in the same dialog.
     let (logo_key, name, what) = pool_text(v, &p);
     let (what, state) = if p.off { (what, pill("open", "taken out")) } else { pool_state(v, &p, what, look) };
+    // (What it lacks is said once, above.)
+    let lacks = vendor_lacks(v, x);
+    let state = if lacks.is_some() { String::new() } else { state };
     let inq: Vec<&str> = queues.iter().filter(|q| q.order.contains(&p.cloud)).map(|q| q.name.as_str()).collect();
     let inq = if inq.is_empty() { "In no queue".to_string() } else { format!("In {}", inq.join(", ")) };
     let gear = if p.off { String::new() } else { step_menu(v, &p, Some(i), &name, "") };
     let row = format!(r#"<li class="pool step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong>{state}</span><small>{} · {}</small></span>{gear}</div></li>"#, logo(&logo_key, 28), esc(&name), esc(&inq), esc(&what));
     let dialogs = dialogs_in(&pools_card(v, quotas, look, None), &format!(r#"id="pool-{i}""#));
     // What there is to know: each organization's minutes and App; what it cost past its free amount; its machines.
-    let st = v.status.clone().unwrap_or_default();
-    let orgs: String = st["label_rows"]["owners"].as_array().into_iter().flatten().filter_map(|o| o["vendors"].as_array().and_then(|xs| xs.iter().find(|y| y["vendor"] == x.word)).map(|y| (o["owner"].as_str().unwrap_or_default().to_string(), y.clone()))).map(|(owner, y)| {
+    let orgs: String = vendor_owners(v, x.word).into_iter().map(|(owner, y)| {
         let left = vendor_left(x, &y, "");
-        let app = match y["installed"].as_bool() { Some(false) => format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Install its App ↗</a>"#, esc(y["app"].as_str().unwrap_or_default())), Some(true) => pill("good", "App installed"), None => String::new() };
+        // (Missing everywhere: said above, with the button.)
+        let app = match y["installed"].as_bool() { Some(false) if lacks.is_some() => pill("open", "Not installed"), Some(false) => install_its_app(y["app"].as_str().unwrap_or_default()), Some(true) => pill("good", "App installed"), None => String::new() };
         folded_fact(&owner, &esc(&left), "", &app)
     }).collect();
     let past = vendor_past_usd(v, x.word);
@@ -8688,9 +8695,10 @@ fn service_page(v: &PlaneView, x: &'static superci_core::vendors::Vendor, i: usi
     let remove = format!(r#"<div class="qsec flat"><span class="qsec-main"><strong>Remove this provider</strong><small>Its runner leaves every queue; its jobs go to the others in each.</small></span><form method="post" action="/routing" onsubmit="return confirm('Remove {}? Its jobs go to the other providers in each queue.')"><input type="hidden" name="action" value="vendor_remove"><input type="hidden" name="cloud" value="{}"><button class="button danger sm">Remove…</button></form></div>"#, esc(x.name), x.word);
     // (How jobs reach it, right after its runner: the workflow's route; then its carriers, for runs from a computer.)
     let carriers = format!("{}{}", route_card(v, x), if x.carrier { carriers_card(v, x, repos) } else { String::new() });
-    let (_, top_state) = vendor_state(v, &p, String::new());
+    let top_state = match &lacks { Some(l) => pill(l.kind(), l.said()), None => vendor_state(v, &p, String::new()).1 };
     let top_state = if top_state.is_empty() { pill("good", "Connected") } else { top_state };
-    format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar">{}<h1 class="page-title">{}</h1>{top_state}</div><div class="q-sub"><span class="note">{}</span></div>
+    let line = lacks.map(|l| l.line(v, x)).unwrap_or_default();
+    format!(r#"<div class="bar crumbs">{back}</div><div class="bar q-bar">{}<h1 class="page-title">{}</h1>{top_state}</div><div class="q-sub"><span class="note">{}</span></div>{line}
 <div class="cards"><section class="card"><div class="card-head"><h2>Runners</h2><a class="button secondary sm" href="/?p=routing">Routing</a></div><p class="note">What this provider gives jobs. Which queues use it is set in Routing.</p><ol class="pools route-list">{row}</ol></section>{carriers}<section class="card"><div class="card-head"><h2>About it</h2></div>{facts}</section><section class="card"><div class="card-head"><h2>Settings</h2></div><div class="qsecs">{spend}{remove}</div></section></div>{dialogs}"#,
         logo(x.word, 32), esc(x.name), esc(&service_what(x)))
 }
@@ -8740,13 +8748,53 @@ fn vendor_spend_note(x: &'static superci_core::vendors::Vendor, past: f64) -> St
     format!("Free only: within {within}.{there} Up to: what its jobs may cost past them in a month{so_far}.")
 }
 
+/// A runner service as the control plane counts it, for each account at GitHub that has it in an order.
+fn vendor_owners(v: &PlaneView, word: &str) -> Vec<(String, serde_json::Value)> {
+    v.status.as_ref().and_then(|s| s["label_rows"]["owners"].as_array()).into_iter().flatten()
+        .filter_map(|o| o["vendors"].as_array().and_then(|x| x.iter().find(|x| x["vendor"] == word)).map(|x| (o["owner"].as_str().unwrap_or_default().to_string(), x.clone()))).collect()
+}
+
+/// What a runner service in the order needs before it can take a job: GitHub connected here, as its jobs are GitHub's
+/// alone; its own App on the organization they are of (whose, and the App's page). GitHub tells which Apps an
+/// organization has only to an App that may read its administration, so that may not be seen, until a job ran there.
+enum Lacks { GitHub, Its(Vec<String>, String), Unseen(Vec<String>, String) }
+
+impl Lacks {
+    /// In a word or two, as its row and its page's top say it, and their color.
+    fn said(&self) -> &'static str { match self { Lacks::GitHub => "Needs GitHub", Lacks::Its(..) => "Not installed", Lacks::Unseen(..) => "Not confirmed" } }
+    fn kind(&self) -> &'static str { if let Lacks::Unseen(..) = self { "" } else { "open" } }
+    /// The line its page starts with: what is missing, and the page where that is done.
+    fn line(&self, v: &PlaneView, x: &'static superci_core::vendors::Vendor) -> String {
+        let named = |owners: &[String]| owners.iter().map(|o| format!("<b>{}</b>", esc(o))).collect::<Vec<_>>().join(", ");
+        let (said, button) = match self {
+            Lacks::GitHub => (format!("No GitHub account is connected here yet, so no job can reach {}.", if x.app.is_some() { x.name } else { "GitHub's machines" }), format!(r#"<a class="button secondary sm" href="/?p=repos{}">Connect GitHub</a>"#, if v.gitlab_url().is_some() { "&manage=1" } else { "" })),
+            Lacks::Its(owners, app) => (format!("{} is not installed on {} yet, so no job goes there.", x.name, named(owners)), install_its_app(app)),
+            Lacks::Unseen(owners, app) => (format!("SuperCI cannot see whether {} is installed on {}. If it is not, jobs sent there wait.", x.name, named(owners)), format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Check on GitHub ↗</a>"#, esc(app))),
+        };
+        format!(r#"<div class="notice asks"><i class="dot{}"></i><span>{said}</span>{button}</div>"#, if self.kind().is_empty() { " faint" } else { "" })
+    }
+}
+
+fn install_its_app(page: &str) -> String { format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Install its App ↗</a>"#, esc(page)) }
+
+/// See `Lacks`; nothing, once one of the accounts at GitHub is known to have it (each other's own line says how it stands).
+fn vendor_lacks(v: &PlaneView, x: &'static superci_core::vendors::Vendor) -> Option<Lacks> {
+    if v.status.is_some() && !v.github { return Some(Lacks::GitHub) }
+    let each = vendor_owners(v, x.word);
+    if x.app.is_none() || each.iter().any(|(_, y)| y["installed"] == true) { return None }
+    let missing = each.iter().any(|(_, y)| y["installed"] == false);
+    let (owners, apps): (Vec<String>, Vec<String>) = each.into_iter().filter(|(_, y)| (y["installed"] == false) == missing).map(|(o, y)| (o, y["app"].as_str().unwrap_or_default().to_string())).unzip();
+    let app = apps.into_iter().next()?;
+    Some(if missing { Lacks::Its(owners, app) } else { Lacks::Unseen(owners, app) })
+}
+
 /// A vendor's row as its control plane counts it: what is left this month in each organization, and what holds it
-/// (its App not installed, its jobs waiting, its free amount used up, nothing free and its row free only).
+/// (no GitHub here, its App not installed, its jobs waiting, its free amount used up, nothing free and its row free only).
 fn vendor_state(v: &PlaneView, p: &Pool, what: String) -> (String, String) {
     let word = p.cloud.as_str();
-    let st = v.status.clone().unwrap_or_default();
-    let each: Vec<(String, serde_json::Value)> = st["label_rows"]["owners"].as_array().into_iter().flatten()
-        .filter_map(|o| o["vendors"].as_array().and_then(|x| x.iter().find(|x| x["vendor"] == word)).map(|x| (o["owner"].as_str().unwrap_or_default().to_string(), x.clone()))).collect();
+    let each = vendor_owners(v, word);
+    let lacks = superci_core::vendors::vendor(word).and_then(|x| vendor_lacks(v, x));
+    if let Some(l @ Lacks::GitHub) = &lacks { return (what, pill(l.kind(), l.said())) }
     if each.is_empty() { return (what, String::new()) }
     let several = each.len() > 1;
     // (Its free amount said once, the counts against it: "2,998 of 3,000 free minutes left this month".)
@@ -8759,9 +8807,8 @@ fn vendor_state(v: &PlaneView, p: &Pool, what: String) -> (String, String) {
     let what = format!("{what} · {}{}", counts.join(" · "), if past > 0.0 { format!(" · ≈ {} {}", usd(past), past_said(x0)[1]) } else { String::new() });
     // (Used up: no more left than what its running jobs could still use.)
     let gone = |x: &serde_json::Value, left: &str, running: &str| x[left].as_f64().is_some_and(|l| l - x[running].as_f64().unwrap_or(0.0) <= 0.0);
-    let state = if let Some((_, x)) = each.iter().find(|(_, x)| x["installed"] == false) {
-        format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Install its App ↗</a>"#, esc(x["app"].as_str().unwrap_or_default()))
-    } else if each.iter().any(|(_, x)| x["stalled"] == true) { pill("bad", "Jobs wait") }
+    let state = if let Some(Lacks::Its(_, app)) = &lacks { install_its_app(app) }
+    else if each.iter().any(|(_, x)| x["stalled"] == true) { pill("bad", "Jobs wait") }
     else if never && p.free_only() { pill("open", "Nothing free") }
     else if each.iter().all(|(_, x)| gone(x, "left", "running") || gone(x, "credit_left", "running_usd")) { pill("open", "Used up") }
     else { String::new() };
