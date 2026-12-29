@@ -396,24 +396,24 @@ impl<'a> ControlPlane<'a> {
 
     /// Why a vendor may be given no job now for an owner (see `vendors::room`), by its row's spend: free only (as a
     /// runner service's is unless set), or up to its monthly budget past the free amount, or no limit. None: it may.
-    /// `free`: as if its row were free only (at a limit of the CI's or the queue's).
-    async fn no_room(&self, owner: &str, plan: &str, v: &'static Vendor, free: bool) -> Result<Option<String>> {
+    /// `free`: as if its row were free only (at a limit of the CI's or the queue's). Why, and what lets it have one.
+    async fn no_room(&self, owner: &str, plan: &str, v: &'static Vendor, free: bool) -> Result<Option<(String, String)>> {
         let u = self.vendor_usage(owner, v).await?;
         // (Unset: a runner service is free only.)
         let (free_only, budget) = self.config.routing.pool(v.word).filter(|_| !free).map_or((true, None), |p| (p.free_only(), p.monthly_usd));
         // (What the CI spent past the free amount is read only when that is what decides.)
-        let (room, free) = match vendors::room(v, plan, u.used, u.running, u.stalled, free_only, budget, self.clock.now_ms()) {
-            vendors::Room::Decided(d) => (d, None),
-            vendors::Room::Budget(b) => (self.vendor_past_free(v).await? + u.running_usd < b, None),
+        let spend = way(To::Spend(Of::Runner(v.word), Within::Month));
+        let has = |what: &str| (format!("{} has {what}", v.name), format!(", and its row is free only ({spend} lets it spend)"));
+        let (room, why) = match vendors::room(v, plan, u.used, u.running, u.stalled, free_only, budget, self.clock.now_ms()) {
+            // (Whatever is left there.)
+            vendors::Room::Decided(d) if u.stalled => (d, (format!("{} has had a job waiting for over ten minutes", v.name), String::new())),
+            vendors::Room::Decided(d) => (d, has("no free minutes left for another job")),
+            vendors::Room::Budget(b) => (self.vendor_past_free(v).await? + u.running_usd < b, (format!("{} reached its limit of {} a month", v.name, crate::plane::dollars(b)), format!(" ({spend} raises it)"))),
             // (This owner's own: each organization's account there has its credit.)
-            vendors::Room::Credit(c) => (u.before.1 + u.usd + u.running_usd < c, Some("no free credit left for another job")),
-            vendors::Room::Nothing => (false, Some("nothing free")),
+            vendors::Room::Credit(c) => (u.before.1 + u.usd + u.running_usd < c, has("no free credit left for another job")),
+            vendors::Room::Nothing => (false, has("nothing free")),
         };
-        if room { return Ok(None) }
-        Ok(Some(match free {
-            Some(has) => format!("{} has {has}, and its row is free only ({} lets it spend)", v.name, way(To::Spend(Of::Runner(v.word), Within::Month))),
-            None => format!("{} has no room left this month (its free minutes or budget)", v.name),
-        }))
+        Ok((!room).then_some(why))
     }
 
     /// How many of a repository's owner's jobs a vendor has queued or running, as GitHub told of them: for its row's
@@ -426,10 +426,10 @@ impl<'a> ControlPlane<'a> {
     /// Why a runner service may be given none of a repository's jobs now (see `no_room`; None: it may), by its owner's
     /// plan as GitHub last said it (none read: Free's). One known not to be on the organization is given none: a job
     /// sent there would wait until somebody cancels it.
-    pub(super) async fn vendor_no_room(&self, repo: &str, v: &'static Vendor, free: bool) -> Result<Option<String>> {
+    pub(super) async fn vendor_no_room(&self, repo: &str, v: &'static Vendor, free: bool) -> Result<Option<(String, String)>> {
         let named = repo.split('/').next().unwrap_or_default();
         let owner = named.to_ascii_lowercase();
-        if self.vendor_missing(&owner, v).await? { return Ok(Some(format!("{} is not installed on {named} ({})", v.name, self.vendor_page(&owner, v)))) }
+        if self.vendor_missing(&owner, v).await? { return Ok(Some((format!("{} is not installed on {named}", v.name), format!(" ({})", self.vendor_page(&owner, v))))) }
         let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await?.unwrap_or_else(|| "free".into());
         self.no_room(&owner, &plan, v, free).await
     }
@@ -657,9 +657,8 @@ impl<'a> ControlPlane<'a> {
         put_json(self.store, &key, &now).await?;
         // (GitHub not answering: as it last said.)
         let _: Result<()> = async {
-            let app = self.config.apps().find(|a| a.owner.eq_ignore_ascii_case(owner)).ok_or("no App of its own")?;
-            let i = github::installations(self.http, app, now).await?.into_iter().find(|i| i.account.eq_ignore_ascii_case(owner)).ok_or("the App is not installed")?;
-            self.read_vendor_apps(&app.api(), &self.installation_token(app, i.id).await?, owner).await
+            let (app, gh) = self.app_for(owner).await?;
+            self.read_vendor_apps(&app.api(), &gh, owner).await
         }.await;
         Ok(())
     }

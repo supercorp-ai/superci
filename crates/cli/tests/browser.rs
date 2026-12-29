@@ -3635,6 +3635,8 @@ fn a_workspace_and_a_queue_are_kept_free_only_from_their_limits() {
     });
     served.connect_github();
     served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"aws"},{"cloud":"cloudflare"}]}"#);
+    // (AWS starts a machine when asked, as it answered a real job.)
+    served.aws.replaying(include_str!("../fixtures/aws/launch/spot.jsonl"), &[]);
     let home = signed_in(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     let month = || served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "ROUTING").and_then(|(_, v)| serde_json::from_str::<serde_json::Value>(&v).ok()).unwrap_or_default()["monthly_usd"].clone();

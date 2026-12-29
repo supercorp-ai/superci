@@ -8937,6 +8937,12 @@ fn queue_services(v: &PlaneView, q: &superci_core::plane::Queue) -> Vec<&'static
     if q.name == view_queues(v).1 { default_route_services(v) } else { view::route_services(&v.status.clone().unwrap_or_default(), &q.order) }
 }
 
+/// Whether a queue's newest jobs have come through a route job: one is at a runner service, where a route sent it, or its
+/// run's route job sent it to SuperCI's own runners.
+fn by_route_job(jobs: &[serde_json::Value], queue: &str, default: &str) -> bool {
+    jobs.iter().any(|j| (j["there"] == true || j["routed"] == true) && j["queue"].as_str().filter(|q| !q.is_empty()).unwrap_or(default) == queue)
+}
+
 /// How a workflow sends jobs to a queue, as Routing's card and the queue's page offer it (`job_label`: its label for
 /// the queue; `how`: what follows it, as "Jobs whose label names no queue."). Its label in `runs-on`, to copy; or,
 /// where its runners include a runner service, which takes jobs only through a route job, that route job alone: shown
@@ -8955,7 +8961,9 @@ fn label_offer(v: &PlaneView, q: &superci_core::plane::Queue, job_label: &str, h
     let id = format!("route-{}", q.name);
     // (A step of its own, said as one: what to do, why, and the button that shows it to copy.)
     let file = r#"<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3.5H7A1.5 1.5 0 0 0 5.5 5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8L14 3.5Z"/><path d="M14 3.5V8h4.5M10 12.5l-2 2 2 2M14 12.5l2 2-2 2"/></svg>"#;
-    format!(r#"{how}<div class="q-route"><span class="q-route-icon">{file}</span><span class="q-route-main"><strong>Add a route job to your workflows</strong><small>{names} {take} this queue's jobs only when a workflow has one.</small></span><button type="button" class="button primary sm" onclick="document.getElementById('{id}').showModal()">Get the route job</button></div>{}"#, route_dialog(v, q, job_label))
+    // (Its jobs come through one already: said, the button there for the next workflow.)
+    let (class, title, button) = if by_route_job(&v.jobs(), &q.name, &view_queues(v).1) { ("q-route had", "Jobs come through your route job", "secondary") } else { ("q-route", "Add a route job to your workflows", "primary") };
+    format!(r#"{how}<div class="{class}"><span class="q-route-icon">{file}</span><span class="q-route-main"><strong>{title}</strong><small>{names} {take} this queue's jobs only when a workflow has one.</small></span><button type="button" class="button {button} sm" onclick="document.getElementById('{id}').showModal()">Get the route job</button></div>{}"#, route_dialog(v, q, job_label))
 }
 
 /// The route job for a queue, in a dialog to read and copy (`route-QUEUE`): what Routing's and the queue page's "Get
@@ -9510,8 +9518,10 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
         let method = if services.is_empty() {
             format!(r#"<span class="q-label"><code>{}</code><button type="button" class="q-copy" onclick="var b=this;navigator.clipboard.writeText(b.previousElementSibling.textContent).then(function(){{b.textContent='Copied'}},function(){{}})">Copy</button></span>"#, esc(&runs_on))
         } else {
-            // (Runner services take the queue's jobs only through a route job: the step to add one, on its own page.)
-            format!(r#"<span class="route-need" title="{} {} this queue's jobs only through a route job">{}Needs a route job</span><button type="button" class="button primary sm" onclick="document.getElementById('route-{}').showModal()">Get the route job</button>{}"#,
+            // (Runner services take the queue's jobs only through a route job: the step to add one, on its own page; or
+            // that they come through one.)
+            let (said, button) = if by_route_job(&jobs, &q.name, &default) { ("Through a route job", "secondary") } else { ("Needs a route job", "primary") };
+            format!(r#"<span class="route-need" title="{} {} this queue's jobs only through a route job">{}{said}</span><button type="button" class="button {button} sm" onclick="document.getElementById('route-{}').showModal()">Get the route job</button>{}"#,
                 esc(&services.join(" and ")), if services.len() == 1 { "takes" } else { "take" }, ph("Code"), esc(&q.name), route_dialog(v, q, runs_on.trim_start_matches("runs-on: ")))
         };
         // Preview details: what the preview is of, the queue's machine and its limits, each with where it changes.
@@ -9639,7 +9649,7 @@ fn spending_card(v: &PlaneView, lifted_ms: u64, only_all: bool) -> String {
     let daily = v.daily_limits();
     let estimate = "Limits count the machines jobs ran on, as estimated here. A provider's bill also has storage and small fees, and jobs already running finish.";
     struct Row { id: String, action: &'static str, account: String, mark: String, name: String, what: &'static str, month: (f64, Option<f64>), day: (f64, Option<f64>), at_limit: &'static str }
-    let (what, at_limit) = if v.free_at_limit() { ("All providers together. At a limit, only what costs nothing runs.", AT_LIMIT) }
+    let (what, at_limit) = if v.free_at_limit() { ("All providers together. At a limit, only what costs nothing runs.", "") }
         else { ("All providers together. At a limit no job starts until it is over.", "At a limit no job starts, until the month (or the day, UTC) is over or the limit is raised.") };
     let mut rows = vec![Row { id: "all".into(), action: "monthly_usd", account: String::new(), mark: brand_logo(32), name: "Everything".into(), what,
         month: (v.spend_total(), routing.monthly_usd), day: (v.spend_today_total(), routing.daily_usd), at_limit }];
@@ -9687,7 +9697,7 @@ fn spending_card(v: &PlaneView, lifted_ms: u64, only_all: bool) -> String {
         let provider = account_provider(&records, &r.account).to_string();
         let free_only = routing.account_free.contains(&r.account) || r.month.1 == Some(0.0);
         let month_field = if r.action == "monthly_usd" && v.free_at_limit() {
-            spend_field(true, free_only, r.month.1, &format!("{} this month. {FREE_ONLY} {} {estimate}", usd(r.month.0), r.at_limit))
+            spend_field(true, free_only, r.month.1, &format!("{} this month. {FREE_ONLY} {estimate}", usd(r.month.0)))
         } else if r.action == "account_usd" && ["cloudflare", "modal"].contains(&provider.as_str()) && v.spend_choices() {
             spend_field(true, free_only, r.month.1, &format!("{} this month. Free only: within {}. {} {estimate}", usd(r.month.0), if provider == "modal" { "your Modal plan's credits" } else { "the usage Workers Paid includes each month" }, r.at_limit))
         } else {
@@ -15532,7 +15542,7 @@ mod rest_tests {
     fn a_places_budget_and_a_repository_without_its_name_are_shown() {
         let v = PlaneView { aws: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": [{ "cloud": "aws", "monthly_usd": 50.0, "max_jobs": 4 }] } })) };
         let card = pools_card(&v, &HashMap::new(), None, None);
-        assert!(card.contains(r#"value="cap" checked"#) && card.contains(r#"name="usd" min="1" step="1" placeholder="50" value="50""#) && card.contains("Up to 4 jobs at once<br>$0.00 of $50.00 this month"), "{card}");
+        assert!(card.contains(r#"value="cap" checked"#) && card.contains(r#"name="usd" min="0.01" step="any" placeholder="50" value="50""#) && card.contains("Up to 4 jobs at once<br>$0.00 of $50.00 this month"), "{card}");
         // A provider with no number set says what it runs at once, on its row and in its settings: Cloudflare the 20 of
         // SuperCI's, AWS and Modal as many as their account allows (on a control plane that keeps queues).
         let order = serde_json::json!([{ "cloud": "aws" }, { "cloud": "cloudflare" }, { "cloud": "modal" }]);
@@ -15691,6 +15701,16 @@ mod rest_tests {
         assert!(standard.contains("build: acmeci\n        test: acmeci/cpu=8") && standard.contains("      label: acmeci\n") && standard.contains(superci_core::route::USES) && standard.contains(r#"<a href="/?p=provider&id=blacksmith">Blacksmith</a>"#), "{standard}");
         // (What the dialog shows is what its button copies.)
         assert!(standard.contains(&format!(r#"<pre class="snippet labels">{}</pre>"#, esc(&route_text("acmeci", "acmeci")))) && standard.contains(&format!(r#"data-copy="{}""#, esc(&route_text("acmeci", "acmeci")))), "{standard}");
+        // (Its jobs come through one: said so, on both, with nothing left to do; another queue's say nothing of it.)
+        for job in [serde_json::json!({ "job_id": 1, "cloud": "blacksmith", "there": true }), serde_json::json!({ "job_id": 1, "cloud": "aws", "routed": true, "queue": "standard" })] {
+            let mut had = v.clone();
+            had.status.as_mut().unwrap()["jobs"] = serde_json::json!([{ "job_id": 2, "cloud": "aws", "queue": "standard" }, job]);
+            let offered = label_offer(&had, &q("standard"), "acmeci", "");
+            assert!(plain(&offered).starts_with("Jobs come through your route jobBlacksmith and GitHub take this queue's jobs only when a workflow has one.Get the route job") && offered.contains(r#"<div class="q-route had">"#) && offered.contains(r#"class="button secondary sm" onclick="document.getElementById('route-standard').showModal()">Get the route job"#), "{offered}");
+            assert!(label_offer(&had, &q("vendor"), "acmeci/queue=vendor", "").contains("Add a route job to your workflows"));
+            let card = queue_cards(&had, |a: Option<AsQueue>| a.map(|a| format!("{}{}", a.head, a.note)).unwrap_or_default());
+            assert!(plain(&card).contains("Through a route jobGet the route job") && !card.contains("Needs a route job") && card.contains(r#"class="button secondary sm" onclick="document.getElementById('route-standard').showModal()">Get the route job"#), "{card}");
+        }
         let vendor = label_offer(&v, &q("vendor"), "acmeci/queue=vendor", "");
         assert!(plain(&vendor).contains("Blacksmith takes this queue's jobs only when a workflow has one.") && vendor.contains("build: acmeci/queue=vendor\n"), "{vendor}");
         let own = label_offer(&v, &q("own"), "acmeci/queue=own", "");
@@ -15895,7 +15915,7 @@ mod rest_tests {
             assert!(plain(&said) == chip && !said.contains("At its limit"), "{said}");
             assert_eq!(checked(&dialog), on, "{month}: {dialog}");
             let words = plain(&dialog);
-            assert!(words.contains("All providers together. At a limit, only what costs nothing runs.") && words.contains("$2.00 this month. Free only: your own computers, and each provider within what it gives for free. At a limit, only what costs nothing runs: your own computers and free minutes. Limits count"), "{words}");
+            assert!(words.contains("All providers together. At a limit, only what costs nothing runs.") && words.contains("$2.00 this month. Free only: your own computers, and each provider within what it gives for free. Limits count"), "{words}");
             let limits = limits_of(&v);
             assert_eq!(checked(&limits), on, "{month}: {limits}");
             let words = plain(&limits);
@@ -15956,7 +15976,8 @@ mod rest_tests {
         st["queue_spend"]["release"] = json!(1.0);
         let v = PlaneView { aws: true, runners: true, ..seen_as(aws_plane("p0", NOWHERE), st.clone()) };
         let default = pools_card(&v, &HashMap::new(), None, None);
-        assert!(default.matches(&pill("open", "Nothing free")).count() == 1 && !default.contains("At the limit"), "{default}");
+        let states: Vec<&str> = default.split(r#"<li class="pool step""#).skip(1).filter(|row| row.contains(&pill("open", "Nothing free"))).filter_map(|row| row.split_once(r#"data-cloud=""#)?.1.split('"').next()).collect();
+        assert!(states == ["aws", "aws-on-demand"] && !default.contains("At the limit"), "{states:?} {default}");
         let release = view_queues(&v).0.into_iter().find(|q| q.name == "release").unwrap();
         let card = own_queue_card(&v, None, &release, "", "", true);
         assert!(card.contains(&pill("open", "At the limit")) && !card.contains("Nothing free"), "{card}");
@@ -17150,9 +17171,10 @@ mod rest_tests {
         let waiting = page(&mut d, "1");
         assert!(plain(&waiting.replace('<', " <")).contains("Waiting for a runner Every runner in its queue is busy. It starts when one has room."), "{}", plain(&waiting));
         assert!(!page(&mut d, "2").contains("wait-state"));
-        // One that says why: there, in the middle of the page, and nowhere else.
+        // One that says why: there, in the middle of the page (and in its details, a press away).
         let short = page(&mut d, "5");
-        assert!(plain(&short).matches("tudio is short of CPUs (1 left for jobs, 4 needed); Acme is free only: its jobs go only where they cost nothing").count() == 1 && short.contains(r#"<section class="wait-state">"#) && !short.contains("job-why"), "{short}");
+        let (before, middle) = short.split_once(r#"<section class="wait-state">"#).unwrap();
+        assert!(plain(middle).contains("Studio is short of CPUs (1 left for jobs, 4 needed); Acme is free only: its jobs go only where they cost nothing") && !before.contains("job-why"), "{short}");
         let auto = page(&mut d, "3");
         assert!(auto.contains(r#"<span class="lim">Auto</span>"#) && auto.contains(r#"<p class="decide-why">Blacksmith passed over: it takes a job through a route job</p><p class="decide-why">Auto: AWS"#), "{auto}");
         let alone = page(&mut d, "4");

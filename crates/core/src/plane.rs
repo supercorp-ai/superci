@@ -447,9 +447,12 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub computer_note: Option<String>,
     /// The Xcode it asks for and no Mac before its place in the order has: it waits for it, or went on without.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub no_xcode: Option<String>,
-    /// The runner services before the row it ran on, passed over as the job names SuperCI's label itself, not
-    /// through a route job ("Blacksmith passed over: …").
+    /// The runner services before the row it ran on, passed over: as its run's route job said of them ("Blacksmith has no
+    /// free minutes left for another job"), or as the job names SuperCI's label itself, not through a route job
+    /// ("Blacksmith passed over: …").
     #[serde(default, skip_serializing_if = "Option::is_none")] pub route_note: Option<String>,
+    /// Its run's route job sent it here (asked only where its queue's order has a runner service).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub routed: bool,
     /// In a queue with Auto: why its row came first ("Auto: Blacksmith · 2 CPU $0.09 (…) before GitHub · 4 CPU $0.16 (…)").
     /// A run from a computer's job: its workflow's name, as GitHub would say it, where `workflow` is its file's path
     /// (none: the same). What its estimates are kept under.
@@ -1903,12 +1906,17 @@ enum Runner { Aws(AwsConnection), Launcher(Launcher), Sandbox(crate::sandboxes::
 /// (`Refused`: a rule over the CI keeps this job's repository from it, and not each other repository's.)
 enum Placement { Run(Vec<(String, Runner, Size)>, Passed), Wait(String), Fail(String), Refused(String) }
 
-/// What a placed job passed over first: why the first computer row could not run it, and the runner services in its
-/// order it skipped as it names SuperCI's label itself (they take a job through a route job).
+/// What a placed job passed over first: why the first computer row could not run it, and the runner services before its
+/// place (`route`): why each, for a route job and for a job one sent here; else that the job names SuperCI's label itself
+/// (they take a job through a route job). `routed`: its run's route job sent it here.
 /// `xcode`: the one the first row's Macs have not, and that in words. `limit`: the limit on what machines may cost that
 /// kept it from a place.
 #[derive(Default)]
-struct Passed { computer: Option<String>, route: Option<String>, xcode: Option<(String, String)>, limit: Option<String> }
+struct Passed { computer: Option<String>, route: Option<String>, routed: bool, xcode: Option<(String, String)>, limit: Option<String> }
+
+/// How a job comes to be placed: by the route job of its run; by its label (its run and that label), which that route job
+/// may have given it; or neither asked (a run from a computer, a job placed again).
+enum Comes<'a> { Route, Label(u64, &'a str), Else }
 
 /// When a job was queued and its id, from its key in the `recent:` index (`recent:<when>:<id>`).
 fn recent_of(key: &str) -> Option<(u64, String)> {
@@ -4819,7 +4827,7 @@ impl<'a> ControlPlane<'a> {
         let spec = Spec { gitlab: j.on_gitlab(), ..self.config.parse(&j.label).and_then(|s| s.ok()).map(|s| self.config.machine_for(&s)).unwrap_or_default() };
         // (Its queue gone meanwhile: none of its rows, and it is said as any job lost is.)
         let queue = self.config.queue_for(spec.queue.as_deref()).unwrap_or_default();
-        match self.place((j.provider != "local").then_some(j.repo.as_str()), &queue, &spec, j.on_gitlab(), true, &SpotOut::default(), false, &[], None, (!j.on_gitlab()).then_some(j.public), false).await {
+        match self.place((j.provider != "local").then_some(j.repo.as_str()), &queue, &spec, j.on_gitlab(), true, &SpotOut::default(), false, &[], None, (!j.on_gitlab()).then_some(j.public), Comes::Else).await {
             Ok(Placement::Run(places, _)) if places.iter().any(|(c, _, _)| self.config.records.aws_spot(c)) => "on a spot machine again as nothing else in the order can run it",
             _ => again,
         }
@@ -4982,7 +4990,7 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// (`whose`: the job's repository, by which it is held to the rules over this CI; none for a run from a computer.)
-    async fn place(&self, whose: Option<&str>, queue: &Queue, spec: &Spec, gitlab: bool, no_spot: bool, out: &SpotOut, no_function: bool, failed_at: &[String], carry: Option<(&str, bool)>, public: Option<bool>, route: bool) -> Result<Placement> {
+    async fn place(&self, whose: Option<&str>, queue: &Queue, spec: &Spec, gitlab: bool, no_spot: bool, out: &SpotOut, no_function: bool, failed_at: &[String], carry: Option<(&str, bool)>, public: Option<bool>, comes: Comes<'_>) -> Result<Placement> {
         let aws = self.aws_connection().await?.filter(|a| a.connected);
         let routing = &self.config.routing;
         let connected = self.connected_places().await?;
@@ -5054,7 +5062,14 @@ impl<'a> ControlPlane<'a> {
         let (mut later, mut never, mut places) = (vec![], vec![], vec![]);
         let mut by_rule = false;
         let (mut computer_note, mut no_xcode) = (None, None);
-        let mut route_passed: Vec<&str> = vec![];
+        // (Whether its run's route job sent it here, and what that said of the runner services it passed over: asked only
+        // where the order has one.)
+        let route = matches!(comes, Comes::Route);
+        let sent = match comes {
+            Comes::Label(run, label) if candidates.iter().any(|c| crate::vendors::vendor(c).is_some()) => self.store.get(&route_jobs::passed_key(run, label)).await?,
+            _ => None,
+        };
+        let mut route_passed: Vec<String> = vec![];
         let mut each = candidates.iter();
         loop {
             let Some(cloud) = each.next() else { break };
@@ -5075,29 +5090,39 @@ impl<'a> ControlPlane<'a> {
             // A runner service's row: its machine for the job, carried there by the repository's carrier, while it has
             // room (its free minutes, its budget) and fewer jobs than it runs at once.
             if let Some(v) = crate::vendors::vendor(cloud) {
+                let first = places.is_empty();
                 let Some((repo, public)) = carry else {
-                    if !gitlab && places.is_empty() { route_passed.push(v.name) }
-                    never.push(if gitlab { format!("{} takes only GitHub's jobs", v.name) } else { format!("{} takes a job through a route job (`uses: {}`), and this one names {} itself", v.name, crate::route::USES, self.config.name()) });
+                    if !gitlab && first { route_passed.push(v.name.to_string()) }
+                    let why = match &sent {
+                        _ if gitlab => format!("{} takes only GitHub's jobs", v.name),
+                        // (As its run's route job said, whichever services it passed over; nothing, as where Auto chose.)
+                        Some(said) if said.is_empty() => format!("its run's route job did not send it to {}", v.name),
+                        Some(said) => said.clone(),
+                        None => format!("{} takes a job through a route job (`uses: {}`), and this one names {} itself", v.name, crate::route::USES, self.config.name()),
+                    };
+                    if !never.contains(&why) { never.push(why) }
                     continue
                 };
+                // (Why a route job passes it over, kept for the job it sends on.)
+                let mut over = |why: String| { if route && first { route_passed.push(why.clone()) } why };
                 // (A service that ties each machine to the job GitHub gave it takes no carried job, a run from a computer's; a
                 // route job's jobs it takes, as GitHub gives them.)
                 if !route && !v.carrier { never.push(format!("{} takes no runs from a computer: it ties each machine to the job GitHub gave it", v.name)); continue }
                 let own = spec.on_github.filter(|_| v.word == "github" && spec.folder).and_then(crate::vendors::of_label).map(|(_, m)| *m);
-                let Some(m) = own.or_else(|| v.carrier_machine(spec, public, self.clock.now_ms())) else { never.push(format!("{} has no machine for {}", v.name, spec.describe())); continue };
-                if let Some(why) = self.config.ruled_out(whose, cloud, None, Some(m.cpu)) { by_rule = true; never.push(why); continue }
+                let Some(m) = own.or_else(|| v.carrier_machine(spec, public, self.clock.now_ms())) else { never.push(over(format!("{} has no machine for {}", v.name, spec.describe()))); continue };
+                if let Some(why) = self.config.ruled_out(whose, cloud, None, Some(m.cpu)) { by_rule = true; never.push(over(why)); continue }
                 if !route && !routing.carriers.iter().any(|r| r.eq_ignore_ascii_case(repo)) { never.push(format!("{} needs {repo}'s carrier ({})", v.name, way(To::Carrier))); continue }
                 // (Its jobs at once: those carried here, or for a route, those GitHub says it has.)
                 if let Some(max) = pool.and_then(|p| p.max_jobs) {
                     let running = if route { self.vendor_running(repo, v).await? } else { jobs.iter().filter(|j| j.cloud == *cloud && active(j)).count() as u32 };
-                    if running >= max { later.push(format!("{} runs {max} at once", v.name)); continue }
+                    if running >= max { later.push(over(format!("{} runs {max} at once", v.name))); continue }
                 }
                 // (GitHub's own machines for a public repository: free, whatever its minutes.)
                 if !(public && v.word == "github") {
-                    if let Some(why) = self.vendor_no_room(repo, v, false).await? { never.push(why); continue }
+                    if let Some((why, lets)) = self.vendor_no_room(repo, v, false).await? { never.push(format!("{}{lets}", over(why))); continue }
                     // (At a limit: within what it gives for free, as one kept free only is anyway.)
                     if let Some((_, why)) = limit.filter(|_| pool.is_some_and(|p| !p.free_only())) {
-                        if self.vendor_no_room(repo, v, true).await?.is_some() { if !never.contains(why) { never.push(why.clone()) } continue }
+                        if let Some((no, _)) = self.vendor_no_room(repo, v, true).await? { over(no); if !never.contains(why) { never.push(why.clone()) } continue }
                     }
                 }
                 places.push((cloud.clone(), Runner::Carrier(v, m), Size { cpu: m.cpu, ram_gb: m.ram_gb, disk_gb: 0, gpu: None }));
@@ -5242,11 +5267,14 @@ impl<'a> ControlPlane<'a> {
         if no_function && places.iter().any(|(c, _, _)| !self.config.records.modal_function(c)) { places.retain(|(c, _, _)| !self.config.records.modal_function(c)) }
         // Places that failed this job before come after those that have not (still in order among themselves).
         places.sort_by_key(|(c, _, _)| failed_at.contains(c));
-        let route = (!route_passed.is_empty()).then(|| format!("{} passed over: {} a job through a route job (`uses: {}`), and this one names {} itself",
-            route_passed.join(" and "), if route_passed.len() == 1 { "it takes" } else { "they take" }, crate::route::USES, self.config.name()));
+        let routed = sent.is_some();
+        let route = if route_passed.is_empty() { None } else if route { Some(route_passed.join("; ")) } else {
+            sent.or_else(|| Some(format!("{} passed over: {} a job through a route job (`uses: {}`), and this one names {} itself",
+                route_passed.join(" and "), if route_passed.len() == 1 { "it takes" } else { "they take" }, crate::route::USES, self.config.name()))).filter(|said| !said.is_empty())
+        };
         // (At a limit, what a job waits for is all that costs nothing: said with the limit.)
         let limit = limit.map(|(_, why)| why.clone()).filter(|why| never.contains(why));
-        Ok(if !places.is_empty() { Placement::Run(places, Passed { computer: computer_note, route, xcode: no_xcode, limit }) }
+        Ok(if !places.is_empty() { Placement::Run(places, Passed { computer: computer_note, route, routed, xcode: no_xcode, limit }) }
             else if !later.is_empty() { Placement::Wait(format!("waiting: {}{}", later.join("; "), and(&limit))) }
             else if limit.is_some() && never.len() == 1 { Placement::Fail(never.remove(0)) }
             else {
@@ -6262,6 +6290,8 @@ impl<'a> ControlPlane<'a> {
             // reaches a runner service through a route job, which gives it the service's own label.)
             let carry = (job.provider == "local" && !job.api_only).then_some((job.repo.as_str(), job.public));
             let public = (!gitlab && job.provider != "local").then_some(job.public);
+            // (GitHub's own job: its run's route job may have sent it here.)
+            let github = job.provider.is_empty();
             // (A place with a limit on jobs at once: one job at a time counts what runs there and is written there, or
             // jobs that start in the same moment would each count without the others. Taken before the count where the
             // order's first place has one, so that the live jobs are read once.)
@@ -6273,10 +6303,10 @@ impl<'a> ControlPlane<'a> {
             let mut limit;
             let places = loop {
                 let whose = (job.provider != "local").then(|| job.repo.clone());
-                let places = match self.place(whose.as_deref(), &queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
+                let places = match self.place(whose.as_deref(), &queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, if github { Comes::Label(job.run_id, &job.label) } else { Comes::Else }).await? {
                     Placement::Run(p, passed) => {
                         limit = and(&passed.limit);
-                        (job.computer_note, job.route_note, job.no_xcode) = (passed.computer, passed.route, passed.xcode.map(|(v, _)| v));
+                        (job.computer_note, job.route_note, job.routed, job.no_xcode) = (passed.computer, passed.route, passed.routed, passed.xcode.map(|(v, _)| v));
                         let (p, why, predicted) = self.auto_order(&queue, job, &spec, p, |(c, _, _)| c.as_str()).await;
                         (job.auto_note, job.auto_predicted) = (why, predicted);
                         p
@@ -6900,7 +6930,7 @@ impl<'a> ControlPlane<'a> {
                     // limit not letting its machine start: a job larger than that limit would wait for room that
                     // never comes, when the spot limit it ran under a moment ago is free. A spot machine is asked
                     // for again (the pool that took one back is asked last, see `pools_to_avoid`).
-                    if at_limit && !tried_spot && !job.spot_again && matches!(self.place((job.provider != "local").then_some(job.repo.as_str()), &queue, &spec, gitlab, false, &SpotOut::default(), job.no_spot, &job.failed_at, None, public, false).await, Ok(Placement::Run(p, _)) if p.iter().any(|(c, _, _)| self.config.records.aws_spot(c))) {
+                    if at_limit && !tried_spot && !job.spot_again && matches!(self.place((job.provider != "local").then_some(job.repo.as_str()), &queue, &spec, gitlab, false, &SpotOut::default(), job.no_spot, &job.failed_at, None, public, Comes::Else).await, Ok(Placement::Run(p, _)) if p.iter().any(|(c, _, _)| self.config.records.aws_spot(c))) {
                         return Err(format!("{BACK_ON_SPOT}{}", answers.join("; ")))
                     }
                     if at_limit { return Err(format!("{AT_LIMIT}{}", answers.join("; "))) }

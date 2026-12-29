@@ -43,9 +43,9 @@ At a limit, jobs go to the next provider.
 Take out of the order Cancel Save New queue Its runners, machine, limits and rules are set on its page Name What a label names it with: queue=release.
 Not default.
 Cancel Make it Everything All providers together.
-At a limit no job starts until it is over.
-Monthly limit $ $0.00 this month.
-At a limit no job starts, until the month (or the day, UTC) is over or the limit is raised.
+At a limit, only what costs nothing runs.
+Monthly spend Free only Up to $ a month No limit $0.00 this month.
+Free only: your own computers, and each provider within what it gives for free.
 Limits count the machines jobs ran on, as estimated here.
 A provider's bill also has storage and small fees, and jobs already running finish.
 Daily limit $ $0.00 today (UTC).

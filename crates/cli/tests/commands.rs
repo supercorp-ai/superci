@@ -155,7 +155,7 @@ fn runners_limits_the_cache_and_keys_are_set_and_read_back() {
     assert!(said.contains("The CI spent $0.00 on machines this month, and is free only: its jobs go only where they cost nothing (`superci limits update --monthly-usd=N --daily-usd=N`)") && said.contains("Today (UTC): $0.00 of $5 allowed."), "{said}");
     let would = |args: &[&str]| ok(&[args, &["--dry-run"]].concat())["would"].as_str().unwrap_or_default().to_string();
     assert_eq!([would(&["limits", "update", "--daily-usd=none"]), would(&["limits", "update", "--monthly-usd=20"])],
-        ["keep the CI free only (a job goes only where it costs nothing), no limit a day".to_string(), "let the CI spend on machines $20 a month and $5 a day".into()]);
+        ["keep the CI free only (a job goes only where it costs nothing), without limit a day".to_string(), "let the CI spend on machines up to $20 a month and up to $5 a day".into()]);
     assert_eq!(month(&ok(&["limits", "update", "--monthly-usd=none"])), (None, Some(false), Some(5.0)));
     let (code, refused) = json(&home, &["limits", "update", "--daily-usd=free"]);
     assert!(code != 0 && refused["error"].as_str().unwrap().contains("A limit is dollars (`--monthly-usd=200`), or `none`; a month's, also `free`."), "{refused}");

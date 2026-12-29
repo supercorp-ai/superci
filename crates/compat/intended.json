@@ -124,5 +124,11 @@
     "now": null,
     "why": "The dialog that stops SuperCI comes with the button that opens it, shown where this computer is signed in to the control plane's cloud. The last release drew it hidden on every such page, also where no button opened it.",
     "users": "none: the button is shown where it was, and opens the same dialog"
+  },
+  "dashboard · field · /queue · action=update · monthly_usd": {
+    "was": "*",
+    "now": null,
+    "why": "A queue's monthly spend is chosen as a provider's is, free only, up to an amount or no limit: the form sends the choice (`spend`) and its amount (`usd`).",
+    "users": "none: the amount is set in the same place, and the last release's field is still taken (a page left open while SuperCI is updated)"
   }
 }

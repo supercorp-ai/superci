@@ -1405,7 +1405,7 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     // refused to a new queue; renamed back, taking its own former name.
     let (status, to, said) = send(&[("action", "update"), ("name", "release"), ("part", "rename"), ("new_name", "deploy")]);
     assert_eq!((status, to.as_str()), (303, "/?p=queue&name=deploy"), "{said}");
-    until("renamed", "queue&name=deploy", &|w| w.contains("Jobs with this label · formerly release runs-on: superci/queue=deploy") && w.contains("2 at once"));
+    until("renamed", "queue&name=deploy", &|w| w.contains("Jobs with this label · formerly release runs-on: superci/queue=deploy") && w.contains("4 at once"));
     assert!(page("queue&name=release").contains("formerly release") && common::part(&link, "/?p=queue&name=deploy&fragment=1").1.contains(r#"href="/?p=jobs&filter=queue%3Adeploy,release""#));
     let (status, _, words) = send(&[("action", "create"), ("name", "release")]);
     assert!(status == 409 && words.contains("release was what deploy was called"), "{status} {words}");

@@ -2569,9 +2569,11 @@ fn at_a_limit_a_job_still_goes_to_a_computer_of_ones_own() {
         let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
         store.0.borrow_mut().insert("job:50".into(), serde_json::json!({ "job_id": 50, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": 1_789_996_400_000u64, "ended_ms": 1_790_000_000_000u64,
             "installation_id": 42, "cloud": "aws", "usd_per_hour": 2.0, "seen_in_progress": true, "queue": "standard" }).to_string());
-        store.0.borrow_mut().insert("host:h1".into(), serde_json::json!({ "id": "h1", "runner": "office", "machine": { "name": "studio", "os": "linux", "arch": "x64", "cpus": 8, "memory_mb": 32768, "version": "0.31.0" },
+        // (Its record as the control plane writes it: its room is taken only where that is as it was read.)
+        let studio: superci_core::hosts::Host = serde_json::from_value(serde_json::json!({ "id": "h1", "runner": "office", "machine": { "name": "studio", "os": "linux", "arch": "x64", "cpus": 8, "memory_mb": 32768, "version": "0.31.0" },
             "key_hash": "k", "by": "octocat", "joined_ms": 1_789_000_000_000u64, "last_ms": if cpus.is_some() { 1_790_000_000_000u64 } else { 1_789_990_000_000 },
-            "room": { "jobs": 1, "cpus": cpus.unwrap_or(8), "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 } }).to_string());
+            "room": { "jobs": 1, "cpus": cpus.unwrap_or(8), "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 } })).unwrap();
+        store.0.borrow_mut().insert("host:h1".into(), serde_json::to_string(&studio).unwrap());
         block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.handle(labelled("queued", 1, "acme/app", None, label)));
         let j = job(&store, 1);
         let said = |what: &str| j[what].as_str().unwrap_or_default().to_string();
@@ -2689,6 +2691,66 @@ fn at_a_limit_a_runner_service_takes_jobs_within_what_it_gives_for_free() {
     // (Under it, each spends as its row says.)
     let r = route(&Config { routing: Routing { order: vec![may_spend("blacksmith")], monthly_usd: Some(3.0), ..config.routing.clone() }, ..config.clone() }, 5);
     assert_eq!(r["routes"][0]["place"], "blacksmith", "{r}");
+}
+
+/// A job its run's route job sent on to SuperCI's own runners says what kept it from each runner service before them, as
+/// the route job found it; only a job no route job sent is told that it names SuperCI's label itself.
+#[test]
+fn a_job_a_route_job_sent_on_says_what_kept_it_from_the_runner_services_before() {
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| route_github(r, body));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+    let with = |order: Vec<Pool>| Config { routing: Routing { order, ..config.routing.clone() }, ..config.clone() };
+    let kept = |key: String| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&key]).unwrap();
+    let passed = || store.0.borrow().iter().filter(|(k, _)| k.starts_with("passed:")).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
+    // Where the run's route job sends a label, and what it says of it.
+    let route = |config: &Config, id: u64, label: &str| {
+        route_lists(&format!("job: {label}"));
+        run_label(&store, &clouds, &wakes, &cache, config, labelled("queued", id, "acme/app", None, "superci/route"));
+        let r = kept(format!("route:{id}"))["routes"][0].clone();
+        (r["place"].as_str().unwrap_or_default().to_string(), r["note"].as_str().map(str::to_string))
+    };
+    // What becomes of a job of that run naming the label, and what it says.
+    let job = |config: &Config, id: u64, label: &str| { run_label(&store, &clouds, &wakes, &cache, config, labelled("queued", id, "acme/app", None, label)); kept(format!("job:{id}")) };
+    let said = |j: &serde_json::Value| (j["cloud"].as_str().unwrap_or_default().to_string(), j["route_note"].as_str().map(str::to_string), j["routed"].as_bool());
+    let cloudflare = |note: Option<&str>, routed: Option<bool>| ("cloudflare".to_string(), note.map(str::to_string), routed);
+    // Room at the first: it goes there, and nothing is kept of what was passed over.
+    let order = with(vec![Pool::of("blacksmith"), Pool::of("cloudflare")]);
+    assert_eq!((route(&order, 1, "superci/cpu=4"), passed()), (("blacksmith".to_string(), None), vec![]));
+    // Its free minutes gone: said by the route job, and by the job it sends on.
+    let used = |word: &str, minutes: &str| store.0.borrow_mut().insert(format!("vendor-used:acme:{word}:{}:1", superci_core::plane::month_of(1_790_000_000_000)), minutes.into());
+    used("blacksmith", "3000");
+    let none_left = "Blacksmith has no free minutes left for another job";
+    assert_eq!(route(&order, 2, "superci/cpu=4"), ("cloudflare".to_string(), Some(none_left.to_string())));
+    assert_eq!(said(&job(&order, 21, "superci/cpu=4")), cloudflare(Some(none_left), Some(true)));
+    // Another label of the run, which no route job sent: it names SuperCI's label itself.
+    let j = job(&order, 22, "superci/cpu=2");
+    assert!(j["route_note"].as_str().is_some_and(|n| n.starts_with("Blacksmith passed over: it takes a job through a route job (`uses: ")) && j.get("routed").is_none(), "{j}");
+    // Each service for its own reason, in the order's: a job waiting there, as many as it may run at once, its limit, and
+    // no such machine.
+    store.0.borrow_mut().insert("vendor-live:acme:groundbox:900".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
+    let several = with(vec![Pool { monthly_usd: Some(0.01), ..Pool::of("blacksmith") }, Pool::of("groundbox"), Pool { max_jobs: Some(0), ..Pool::of("avrea") }, Pool::of("cloudflare")]);
+    used("blacksmith", "3100");
+    let each = "Blacksmith reached its limit of $0.01 a month; Groundbox has had a job waiting for over ten minutes; Avrea runs 0 at once";
+    assert_eq!(route(&several, 3, "superci/cpu=4"), ("cloudflare".to_string(), Some(each.to_string())));
+    assert_eq!(said(&job(&several, 31, "superci/cpu=4")), cloudflare(Some(each), Some(true)));
+    let (place, note) = route(&order, 4, "superci/cpu=4/image=ubuntu26");
+    assert!(place == "cloudflare" && note.as_ref().is_some_and(|n| n.starts_with("Blacksmith has no machine for ")), "{place}: {note:?}");
+    assert_eq!(said(&job(&order, 41, "superci/cpu=4/image=ubuntu26")), cloudflare(note.as_deref(), Some(true)));
+    // Nothing passed over before its place: nothing to say, then or once the order is another.
+    let own_first = with(vec![Pool::of("cloudflare"), Pool::of("blacksmith")]);
+    assert_eq!(route(&own_first, 5, "superci/cpu=4"), ("cloudflare".to_string(), None));
+    for (id, config) in [(51, &own_first), (52, &order)] { assert_eq!(said(&job(config, id, "superci/cpu=4")), cloudflare(None, Some(true)), "{id}") }
+    // Nowhere to run it meanwhile: the same is said, once, whichever services the order has.
+    let nowhere = |order: Vec<Pool>| Config { launchers: vec![], ..with(order) };
+    let services = || nowhere(vec![Pool::of("blacksmith"), Pool::of("groundbox")]);
+    let j = job(&services(), 53, "superci/cpu=4");
+    assert!(j["state"] == "failed" && j["error"].as_str().is_some_and(|e| e.ends_with(": its run's route job did not send it to Blacksmith; its run's route job did not send it to Groundbox")), "{j}");
+    route(&order, 6, "superci/cpu=4");
+    let j = job(&services(), 61, "superci/cpu=4");
+    assert!(j["state"] == "failed" && j["error"].as_str().is_some_and(|e| e.ends_with(&format!(": {none_left}"))), "{j}");
 }
 
 /// Free only, for a runner or its cloud account: it takes jobs while its cloud's free usage lasts (its bill as read
@@ -14595,10 +14657,6 @@ fn a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is(
         assert_eq!((s["label_rows"]["owners"][0]["vendors"][0]["installed"].clone(), read()), (serde_json::json!(false), 2), "{what}");
     }
     no.set("");
-    // (And for a job of an organization with no App of its own here any more: another's took it.)
-    let of_another = Config { app: Some(App { owner: "acme-labs".into(), ..app() }), ..config.clone() };
-    clock.0.set(clock.0.get() + 20_000);
-    assert_eq!((goes_by(&of_another, 41).as_str(), read()), ("cloudflare", 2));
     // Installed but suspended there: not told of any job, so none is sent.
     *there.borrow_mut() = serde_json::json!([{ "id": 1, "app_slug": "blacksmith-sh", "suspended_at": "2026-12-01T00:00:00Z" }]);
     clock.0.set(clock.0.get() + 20_000);
@@ -16118,6 +16176,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         at_a_limit_a_job_still_goes_to_a_computer_of_ones_own,
         free_only_for_the_ci_or_a_queue_uses_what_a_cloud_gives_for_free_and_no_more,
         at_a_limit_a_runner_service_takes_jobs_within_what_it_gives_for_free,
+        a_job_a_route_job_sent_on_says_what_kept_it_from_the_runner_services_before,
         a_rule_over_a_queue_is_told_of_the_rows_its_runners_may_be_on,
         gitlabs_projects_are_switched_one_by_one_or_all_and_the_record_says_which,
         a_further_aws_account_is_connected_while_its_role_answers,

@@ -262,6 +262,7 @@ mod tests {
     /// installed; before it is, there is only that to do.
     #[test]
     fn where_github_is_connected_its_app_is_managed_where_it_can_be() {
+        *lock(repos_manage()) = true;
         let card = |st: Value| Dashboard::new().repos_page(Some(&PlaneView { github: true, installed: true, ..view(st) }));
         let st = status(needed(), needed(), json!([]));
         let manage = |to: &str| format!(r#"href="https://github.com/organizations/acme/settings/{to}" target="_blank" rel="noopener">Manage on GitHub ↗</a>"#);
@@ -273,6 +274,7 @@ mod tests {
         nowhere["installations"] = json!([]);
         let html = shared(|| card(nowhere));
         assert!(html.contains(">Install</a>") && !html.contains("Manage on GitHub"), "{html}");
+        *lock(repos_manage()) = false;
     }
 
     /// An App of their own that does not ask for what this version uses: where that is added in its settings, then accepted.
