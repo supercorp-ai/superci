@@ -14822,12 +14822,13 @@ mod rest_tests {
         crate::aws::clouds::with(&crate::aws::clouds::closed(), || {
             let mut d = Dashboard::new();
             d.aws = Some(aws::Session::for_test_not_renewed("123456789012"));
+            d.aws_others = vec![aws::Session::for_test_not_renewed("222222222222")];
             // (With nothing else to show, that is the page.)
             assert!(d.discover().unwrap_err().starts_with("AWS: "));
             d.planes = vec![aws_plane("p1", NOWHERE)];
             d.keyed.insert("p1".into());
             d.discover().unwrap();
-            assert!(d.aws.is_some() && !d.aws_ended && !d.looked_aws && d.unanswered.len() == 1 && d.unanswered[0].starts_with("AWS: "), "{:?}", d.unanswered);
+            assert!(d.aws.is_some() && !d.aws_ended && !d.looked_aws && d.aws_others.len() == 1 && d.unanswered.len() == 2 && d.unanswered.iter().all(|u| u.starts_with("AWS: ")), "{:?}", d.unanswered);
             // Its role is not read, and not said to be.
             d.views = Some((vec![seen_as(aws_plane("p1", NOWHERE), serde_json::json!({ "jobs": [] }))], now_ms()));
             assert_eq!(aws_account(&d.views.as_ref().unwrap().0[0]).as_deref(), Some("123456789012"));
