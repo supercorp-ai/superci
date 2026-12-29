@@ -16612,9 +16612,10 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
             let (clean, (calls, ops, swaps)) = (run_faulted(test, None, usize::MAX), faults::off());
             if let Some(p) = clean { found.lock().unwrap().push(format!("{name}, clean: {p}")); continue }
             use faults::Fault::*;
-            // (A slice of them, as the CLI's sweeps take one: `SUPERCI_SWEEP_SLICE=k/n`, every n-th from the k-th.)
+            // (A slice of them, as the CLI's sweeps take one: `SUPERCI_SWEEP_SLICE=k/n`, every n-th from the k-th, each
+            // test's counted on from another one: else the first slices had the first failures of every test.)
             let plan = (1..=calls).flat_map(|k| [Call(k), Dropped(k), CallsFrom(k)]).chain((1..=ops).flat_map(|k| [Op(k), OpsFrom(k)])).chain((1..=swaps).map(SwapsLoseFrom))
-                .enumerate().filter(|(i, _)| i % slice.1 == slice.0 - 1).map(|(_, f)| f);
+                .enumerate().filter(|(f, _)| (f + i) % slice.1 == slice.0 - 1).map(|(_, f)| f);
             for fault in plan {
                 runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let began = std::time::Instant::now();

@@ -258,11 +258,12 @@ jobs:
           vm = int(os.environ["VM_PARTS"])
           # (The route job's counts are written out in it: kept as these.)
           assert (vm, x64 - vm, len(parts) - x64) == (8, 47, 1), "the route job's counts (job superci) are not VM_PARTS, PARTS − ARM_PARTS − VM_PARTS and ARM_PARTS"
-          # (`place`: vm, x64 or arm64, the route job's line that places it; `leg` its index there.)
+          # (`place`: vm, x64 or arm64, the route job's line that places it; `leg` its index there. `slice`: its share of
+          # the sweeps, from the last one: the first have a failure more of each sweep, and the VM parts are the longest.)
           matrix = [dict(part=i, arch="x64" if i <= x64 else "arm64",
                          place="vm" if i <= vm else "x64" if i <= x64 else "arm64",
                          leg=i - 1 if i <= vm else i - 1 - vm if i <= x64 else i - 1 - x64,
-                         slice=f"{i}/{x64}" if i <= x64 else "", save=i in (1, x64 + 1))
+                         slice=f"{x64 + 1 - i}/{x64}" if i <= x64 else "", save=i in (1, x64 + 1))
                     for i in range(1, len(parts) + 1)]
           print("parts=" + json.dumps(matrix))
           EOF
