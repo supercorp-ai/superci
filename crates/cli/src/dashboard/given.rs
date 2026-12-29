@@ -297,6 +297,20 @@ mod tests {
         });
     }
 
+    /// One asked for while another of the dashboard's pages is being made does not wait for that one: it says "SuperCI"
+    /// until what the CI is called can be read.
+    #[test]
+    fn a_page_of_theirs_does_not_wait_for_another_being_made() {
+        there(|| {
+            let board = Board::new(acme());
+            let called = || { let html = board.framed(None, "Keys", "settings", "<h1>Keys</h1>").body_text(); html.split_once("data-called-here>").and_then(|(_, rest)| rest.split_once('<')).map(|(name, _)| name.to_string()) };
+            let being_made = lock(&board.of);
+            assert_eq!(called().as_deref(), Some("SuperCI"));
+            drop(being_made);
+            assert_eq!(called().as_deref(), Some("AcmeCI"));
+        });
+    }
+
     /// What someone's role does not let them do is refused before anything of it is done, and says who may.
     #[test]
     fn what_a_role_may_not_is_refused_in_words() {
