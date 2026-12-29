@@ -10,16 +10,17 @@
   "sources": {
     "prices": {
       "url": "https://monkci.com/docs/pricing",
-      "read_on": "2026-12-18"
+      "read_on": "2026-12-29",
+      "quote": "Monk CI bills runner compute by the second. … We never round a job up to a full minute."
     },
     "sizes": {
       "url": "https://monkci.com/docs/performance/fast-runners",
-      "read_on": "2026-12-18",
-      "quote": "All tiers include high-speed NVMe storage and unlimited concurrency"
+      "read_on": "2026-12-29",
+      "quote": "All tiers include local NVMe storage."
     },
     "trial": {
       "url": "https://monkci.com/pricing",
-      "read_on": "2026-12-18"
+      "read_on": "2026-12-29"
     }
   },
   "offerings": [
@@ -170,6 +171,14 @@
       "from": "2026-12-05",
       "source": "prices",
       "notes": "Its pages do not say: whole minutes, the most any bills."
+    },
+    {
+      "increment_seconds": 1.0,
+      "scope": "job",
+      "basis": "stated",
+      "from": "2026-12-29",
+      "source": "prices",
+      "notes": "By the second, never rounded up to a full minute; free minutes are counted so too."
     }
   ],
   "free": [
@@ -250,7 +259,7 @@
       "longest_job_minutes": 360,
       "from": "2026-12-05",
       "source": "sizes",
-      "notes": "Its pages give no longest job: GitHub's 6 hours. No limit on jobs at once."
+      "notes": "Its pages give no longest job: GitHub's 6 hours. They said \"unlimited concurrency\" until 2026-12-29, and now nothing of jobs at once."
     }
   ],
   "plans": [
