@@ -14822,6 +14822,10 @@ mod rest_tests {
         crate::aws::clouds::with(&crate::aws::clouds::closed(), || {
             let mut d = Dashboard::new();
             d.aws = Some(aws::Session::for_test_not_renewed("123456789012"));
+            // (With nothing else to show, that is the page.)
+            assert!(d.discover().unwrap_err().starts_with("AWS: "));
+            d.planes = vec![aws_plane("p1", NOWHERE)];
+            d.keyed.insert("p1".into());
             d.discover().unwrap();
             assert!(d.aws.is_some() && !d.aws_ended && !d.looked_aws && d.unanswered.len() == 1 && d.unanswered[0].starts_with("AWS: "), "{:?}", d.unanswered);
             // Its role is not read, and not said to be.
