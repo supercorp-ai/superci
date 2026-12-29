@@ -15625,9 +15625,9 @@ mod rest_tests {
         assert!(card.contains(r#"placeholder="No limit">"#) && card.contains("Left empty: as many as your AWS account allows.") && card.contains(">As many as your AWS account allows<"), "{card}");
         assert!(card.contains("Left empty: as many as your Modal workspace allows.") && card.contains(">As many as your Modal workspace allows<"), "{card}");
         // Own computers as many as they have room for; a sandbox provider's as many as SuperCI runs there at once.
-        let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": [{ "cloud": "computers" }, { "cloud": "daytona" }] }, "sandboxes": ["daytona"], "queues": [{ "name": "standard", "order": ["computers", "daytona"] }],
+        let own = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "routing": { "order": [{ "cloud": "computers" }, { "cloud": "daytona" }] }, "sandboxes": ["daytona"], "queues": [{ "name": "standard", "order": ["computers", "daytona"] }],
             "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] }));
-        let card = pools_card(&v, &HashMap::new(), None, None);
+        let card = pools_card(&own, &HashMap::new(), None, None);
         assert!(card.contains("Left empty: as many as your computers have room for.") && card.contains(">As many as your computers have room for<"), "{card}");
         assert!(card.contains("Left empty: 5.") && card.contains("Up to 5 jobs at once<br>") && !card.contains("AWS account"), "{card}");
         // One from before queues still runs 20 of each: said so until it is updated.
