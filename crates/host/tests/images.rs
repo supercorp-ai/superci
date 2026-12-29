@@ -183,7 +183,9 @@ impl World {
     fn at(&self, name: &str) -> PathBuf { self.top.join(format!("t.{name}")) }
     fn command(&self, args: &[&str]) -> Command {
         let mut c = Command::new(env!("CARGO_BIN_EXE_superci-host"));
-        if let Ok(at) = std::fs::read_to_string(self.at("site")) { c.env("SUPERCI_STAND_IN", at).env("SUPERCI_STAND_IN_SUM", std::fs::read_to_string(self.at("sum")).unwrap_or_else(|_| superci_core::crypto::sha256_hex(b"GitLab's runner"))); }
+        // (Every address outside is the test's own site; where it has none, nobody's: nothing here is fetched from the web.)
+        c.env("SUPERCI_STAND_IN", std::fs::read_to_string(self.at("site")).unwrap_or_else(|_| "http://127.0.0.1:9".into()));
+        c.env("SUPERCI_STAND_IN_SUM", std::fs::read_to_string(self.at("sum")).unwrap_or_else(|_| superci_core::crypto::sha256_hex(b"GitLab's runner")));
         if self.at("room").exists() { c.env("SUPERCI_HOST_FREE", self.at("room")); }
         // (SuperCI's folder its own too: serving says there which folder this computer serves from.)
         c.args(args).current_dir(&self.repo).env("SUPERCI_HOME", self.top.join("home")).env("SUPERCI_HOST_BOOT", self.top.join("vm")).env("SUPERCI_HOST_SLIM", self.at("slim")).env("SUPERCI_HOST_WORTH_MS", "0").env("SUPERCI_HOST_APPLICATIONS", self.top.join("Applications")).env("SUPERCI_HOST_OS", "macos")
@@ -498,7 +500,9 @@ struct Site(Arc<Mutex<There>>);
 impl Site {
     fn new(w: &World) -> Site {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let there = Arc::new(Mutex::new(There { at: format!("http://{}", l.local_addr().unwrap()), repo: w.repo.clone(), sha: w.commit(), may: "ok".into(), event: json!({ "repository": { "private": true } }), ..There::default() }));
+        let at = format!("http://{}", l.local_addr().unwrap());
+        std::fs::write(w.at("site"), &at).unwrap();
+        let there = Arc::new(Mutex::new(There { at, repo: w.repo.clone(), sha: w.commit(), may: "ok".into(), event: json!({ "repository": { "private": true } }), ..There::default() }));
         let own = there.clone();
         std::thread::spawn(move || for c in l.incoming().flatten() { let own = own.clone(); std::thread::spawn(move || Site::answer(c, &own)); });
         Site(there)
@@ -869,7 +873,6 @@ fn githubs_small_image_is_made_when_a_job_first_asks_for_it() {
     let (ok, again) = said(w.job(&site, "six", "tiny", false));
     assert!(ok && again.contains("tiny is there.") && at.join("ready").is_file() && disks("six") == json!([at.join("disk.img"), own("six"), on[2]]), "{again}");
     // A GitLab job whose tag names it; and one that names no image has this computer's own Ubuntu.
-    std::fs::write(w.at("site"), site.0.lock().unwrap().at.clone()).unwrap();
     w.ends("0");
     for (name, image, disk) in [("seven", "ubuntu-slim", at.join("disk.img")), ("eight", "", w.folder.join("ubuntu.ext4"))] {
         let ticket = site.gitlab();
@@ -1024,9 +1027,6 @@ fn a_gitlab_job_runs_on_its_computers_disk_with_gitlabs_own_runner() {
     };
     let of_gitlab = |name: &str, image: &str| of_gitlab_on(name, image, false);
     w.ends("0");
-    // (Every address outside is the test's own.)
-    let at = site.0.lock().unwrap().at.clone();
-    std::fs::write(w.at("site"), at).unwrap();
     std::fs::write(w.at("sum"), "another").unwrap();
     let (ok, plain) = of_gitlab("one", "ubuntu-26.04");
     let given: Value = serde_json::from_slice(&std::fs::read(w.folder.join("jobs/one/given.json")).unwrap()).unwrap();
@@ -1555,8 +1555,6 @@ fn every_step_of_an_images_making_failing_is_said_and_the_next_build_has_it() {
     let jobs = |faults: Faults| {
         let w = World::new("fails-jobs", &api());
         let site = Site::new(&w);
-        let at = site.0.lock().unwrap().at.clone();
-        std::fs::write(w.at("site"), at).unwrap();
         w.ends("100");
         let run = |mut c: Command, faults: Faults| said(c.envs(faults.iter().copied()).spawn().unwrap()).1;
         let mut all = run(w.job_command(&site, "one", "api", false, &|_| {}), faults);
