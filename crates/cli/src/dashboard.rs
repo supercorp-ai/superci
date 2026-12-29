@@ -6779,7 +6779,7 @@ jobs:
             (true, Some(repo)) => format!(r#"<form method="post" action="/routing" class="why-do"><input type="hidden" name="action" value="public_add"><input type="hidden" name="repo" value="{r}"><input type="hidden" name="job" value="{id}"><button class="button primary sm">Allow {r}</button><small class="faint">Its next jobs run here. Pull requests from forks never do.</small></form>"#, r = esc(repo), id = j["job_id"].as_u64().unwrap_or_default()),
             _ => String::new(),
         };
-        let why = format!("{why}{allow}{}", not_chosen(v, &j));
+        let why = format!("{why}{allow}");
         // The run it is of: its page here, named as the Runs tab names it.
         let jobs: Vec<serde_json::Value> = v.jobs().iter().map(|x| with_hosts(v, x)).collect();
         let run = runs_of(&jobs).into_iter().find(|r| r["repo"] == j["repo"] && r["id"] == j["run_id"] && r["job_ids"].as_array().is_some_and(|ids| ids.contains(&j["job_id"])));
@@ -6850,7 +6850,7 @@ jobs:
                 // (Its repository left out of the organization's runner group: GitHub's page to change that.)
                 j["runner_group"].as_str().map(|page| format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Open runner group ↗</a>"#, esc(page))).unwrap_or_default())
         };
-        let why = if why.is_empty() || waiting { String::new() } else { format!(r#"<div class="job-why">{why}</div>"#) };
+        let why = if why.is_empty() || waiting { String::new() } else { format!(r#"<div class="job-why">{why}</div>"#) } + &not_chosen(v, &j);
         // Its run's other jobs, a menu away (Switch job); and its id, for `superci jobs retrieve`.
         // (Of its own GitLab connection: another's project may have the same path, run and job ids.)
         let same_host = |x: &serde_json::Value| x["gitlab"].as_str().unwrap_or_default() == j["gitlab"].as_str().unwrap_or_default();
@@ -8774,7 +8774,7 @@ fn not_chosen(v: &PlaneView, j: &serde_json::Value) -> String {
     let each = if waits { vendor_owners(v, j["cloud"].as_str().unwrap_or_default()) } else { vec![] };
     let its = each.iter().find(|(o, _)| repo.split('/').next().is_some_and(|owner| owner.eq_ignore_ascii_case(o)));
     let Some((name, at)) = its.and_then(|(_, y)| Some((y["name"].as_str()?, y["chosen_at"].as_str()?))) else { return String::new() };
-    format!(r#"<small class="jt-why open">{} is installed on chosen repositories only. If {} is not one of them, this job waits until it is.</small><a class="button secondary sm" href="{}" target="_blank" rel="noopener">Choose repositories ↗</a>"#, esc(name), esc(repo), esc(at))
+    format!(r#"<div class="notice asks job-asks"><i class="dot"></i><span>{} is installed on chosen repositories only. If <b>{}</b> is not one of them, this job waits until it is.</span><a class="button secondary sm" href="{}" target="_blank" rel="noopener">Choose repositories ↗</a></div>"#, esc(name), esc(repo), esc(at))
 }
 
 /// See `Lacks`; nothing, once one of the accounts at GitHub is known to have it (each other's own line says how it stands).
