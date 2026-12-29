@@ -13,6 +13,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - **Long lists of repositories show a few**, those in use first, with a button for twenty more and a search over all of them: on a runner service's page, on Code hosts, in Settings and for the cache.
 - Blacksmith's free minutes are counted as Blacksmith counts them, each job rounded up to a whole minute.
 - The search on Providers finds again: it did nothing.
+- Opening a release in the dashboard's Changelog turns its arrow only, not the shield beside it.
 
 ## 0.31.0 — 2026-12-29
 
