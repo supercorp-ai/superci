@@ -1304,13 +1304,14 @@ fn asking_notice(views: &[PlaneView], page: &str) -> String {
 
 /// The sidebar's pages where something waits for somebody to do it, each with a dot there until it is done: a computer
 /// to approve, or a runner service to install (Providers); a GitHub App to install, or a GitLab that refuses its token
-/// (Repositories).
+/// (Repositories); a permission to accept on GitHub (Control plane).
 fn marks(v: &PlaneView) -> String {
     let refused = || v.status.as_ref().and_then(|s| s["gitlabs"].as_array()).into_iter().flatten().any(|g| g["token"]["dead"] == true);
     let mut at = vec![];
     let to_install = || v.order().iter().filter(|p| !p.off).filter_map(|p| superci_core::vendors::vendor(&p.cloud)).any(|x| matches!(vendor_lacks(v, x), Some(Lacks::Its(..))));
     if !computers_asking(v).is_empty() || to_install() { at.push("providers") }
     if (v.github && !v.installed) || refused() { at.push("repos") }
+    if !github_view::notice(v).is_empty() { at.push("planes") }
     at.join(" ")
 }
 
@@ -4672,6 +4673,14 @@ impl Dashboard {
                 self.views = None;
                 Ok(Response::redirect("/?p=planes&inspect=permissions#permissions"))
             }
+            // Not now: what GitHub waits for somebody to accept is said on its own page only (`github_view`).
+            ("POST", "/permissions/later") => {
+                let plane = self.plane()?;
+                let what = field("what");
+                cloudflare::plane_post(plane.url(), &self.status_key, "/permissions/later", &serde_json::json!({ "installation": field("installation").parse::<u64>().unwrap_or_default(), "what": what.split(',').collect::<Vec<_>>() }))?;
+                self.views = None;
+                Ok(Response::redirect("/?p=planes&inspect=github"))
+            }
             ("POST", "/routing") => {
                 let plane = self.plane()?;
                 // Changed from what the control plane has now; never from a guess (that would drop its other rules).
@@ -5133,7 +5142,7 @@ function show(h){var to=h.match(/data-go="([^"]+)"/);if(to){if(new URL(to[1],loc
 var loads=0,lastAt=0,shownAt='';
 function stale(fresh){if(shownAt&&shownAt!==location.pathname+location.search+location.hash){history.replaceState(null,'',shownAt);current()}var b=document.getElementById('stale-bar'),at=new Date(lastAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});document.body.classList.add('stale');if(!b){b=document.createElement('div');b.id='stale-bar';b.className='stale-bar';b.setAttribute('role','status');main.insertBefore(b,main.firstChild)}b.innerHTML=(fresh?'<i class="dot"></i>':'<span class="mini-spin"></span>')+'<span>'+superciPlace[fresh?'refused':'stopped'].replace('{at}',at)+'</span>'}
 var late=false;document.addEventListener('visibilitychange',function(){if(!document.hidden&&late){late=false;load()}});
-window.addEventListener('focus',function(){if(shown&&!nav&&Date.now()-lastAt>5000&&/^(overview|providers?)$/.test(qp('p')||'overview')){clearTimeout(timer);load()}});
+window.addEventListener('focus',function(){if(shown&&!nav&&Date.now()-lastAt>5000&&(/^(overview|providers?)$/.test(qp('p')||'overview')||/^(github|permissions)$/.test(qp('inspect')))){clearTimeout(timer);load()}});
 function load(){if(document.hidden&&shown&&!nav){late=true;return}var n=++loads;fetch(frag(),{credentials:'same-origin'}).then(function(r){if(r.status===403&&shown){document.body.classList.remove('busy');stale(true);return null}if(r.status>=500||r.status===429)throw new Error('not now');return r.text().then(function(t){if(!t.trim())throw new Error('cut off');return t})}).then(function(h){if(h!=null&&n===loads){var sb=document.getElementById('stale-bar');if(sb)sb.remove();document.body.classList.remove('stale');lastAt=Date.now();shownAt=location.pathname+location.search+location.hash;show(h)}}).catch(function(){document.body.classList.remove('busy');clearTimeout(timer);if(!shown){main.innerHTML='<div class="empty">'+superciPlace.stoppedAtOnce+'</div>'}else stale(false);timer=setTimeout(load,4000)})}
 function go(url){nav=true;document.querySelectorAll('details.menu[open]').forEach(function(d){d.open=false});var u=keep(new URL(url,location.href));history.pushState(null,'',u.pathname+u.search+u.hash);current();clearTimeout(timer);document.body.classList.add('busy');window.scrollTo(0,0);load()}
 document.addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[href]');if(!a||a.target||e.defaultPrevented||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;var u=new URL(a.href,location.href);if(u.origin!==location.origin||(u.search===location.search&&u.hash))return;if(main.contains(a)&&a.matches('.button,.pick')&&(u.pathname===HOME||/\/(setup|connect\/[a-z]+)$/.test(u.pathname)))spins(a);if(u.pathname!==HOME||u.searchParams.has('k'))return;e.preventDefault();go(a.dataset.to||u.href)});
@@ -5305,7 +5314,9 @@ mark();load()})();</script>"#;
         shown(&mut d);
         let said_once = d.notice.take().map(|n| format!(r#"<div class="notice"><span>{}</span></div>"#, esc(&n))).unwrap_or_default();
         let page = d.render(section, &views, last);
-        let html = format!("{}{said_once}{}{}{}{}{}{}{}{page}", place::here().notice(), d.aws_stuck(), d.aws_ended_notice(), d.others_ended_notice(), Dashboard::cloud_says_notice(&views), public_blocked_notice(&views), routes_waiting_notice(&views), asking_notice(&views, &page));
+        // (What GitHub waits for somebody to accept: on Overview, and on the control plane's page, where the sidebar's dot is.)
+        let to_accept = views.get(view::in_use(&views)).filter(|_| section_name(section) == "overview" || (section_name(section) == "planes" && lock(planes_inspect()).is_empty())).map(github_view::notice).unwrap_or_default();
+        let html = format!("{}{said_once}{}{}{}{}{}{}{}{to_accept}{page}", place::here().notice(), d.aws_stuck(), d.aws_ended_notice(), d.others_ended_notice(), Dashboard::cloud_says_notice(&views), public_blocked_notice(&views), routes_waiting_notice(&views), asking_notice(&views, &page));
         // (Each routing form with what the page shows of it: see `with_seen`.)
         let html = match views.get(view::in_use(&views)) { Some(v) => with_seen(&html, v.plane.plane_id(), v.status.as_ref().map(|s| &s["routing"])), None => html };
         let again = if look_again { Some(2) } else { views.get(view::in_use(&views)).and_then(|v| place::here().look_again(section, v)) };
@@ -6375,14 +6386,17 @@ impl Dashboard {
                 let installs: Vec<String> = st["installations"].as_array().into_iter().flatten().filter(|i| i["app"].is_null() || i["app"] == app["id"])
                     .map(|i| format!(r#"<span class="rchip"><i></i>{} · {}</span>"#, esc(i["account"].as_str().unwrap_or("")), if i["repositories"] == "all" { "all repositories" } else { "selected repositories" })).collect();
                 let title = if several { format!("GitHub · {owner}") } else { "GitHub".to_string() };
-                let manage = format!(r#"<a class="button secondary sm" href="{}" target="_blank" rel="noopener">Manage on GitHub</a>"#, esc(&app_settings_link(app["host"].as_str(), owner, slug, org)));
+                // (An App of their own in its settings; one everybody shares where the account has it.)
+                let at = match installs_of(&st, app).first() { Some(i) if place::here().shared_app().is_some() => github_view::installed_at(app["host"].as_str(), org, i), _ => app_settings_link(app["host"].as_str(), owner, slug, org) };
+                let manage = format!(r#"<a class="button secondary sm" href="/?p=planes&inspect=github">Permissions</a><a class="button secondary sm" href="{}" target="_blank" rel="noopener">Manage on GitHub ↗</a>"#, esc(&at));
+                let it = place::here().shared_app().map(|name| format!("{name} registers")).unwrap_or_else(|| format!("The App {slug}: it registers"));
                 // An organization added after the first can be removed again.
                 let plain: String = owner.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
                 let remove = if n == 0 { String::new() } else { format!(r#"<form method="post" action="/github/remove" onsubmit="return confirm('Remove {plain}? Its App is uninstalled there; its jobs asking for your label then wait for runners that never come.')"><input type="hidden" name="app" value="{}"><button class="button danger sm">Remove</button></form>"#, app["id"].as_u64().unwrap_or_default()) };
                 if installs.is_empty() {
                     card("github", &title, &esc(&format!("The App {slug} exists; install it where your runners should take jobs")), &format!(r#"<a class="button primary sm" href="{}">Install</a>{remove}"#, esc(&github::install_link(app["host"].as_str(), slug))), "", None, "")
                 } else {
-                    card("github", &title, &esc(&format!("The App {slug}: it registers runners and reads job events, never your code")), &format!("{}{manage}{remove}", pill("good", "Connected")), &installs.concat(), None, "")
+                    card("github", &title, &esc(&format!("{it} runners and reads job events, never your code")), &format!("{}{manage}{remove}", pill("good", "Connected")), &installs.concat(), None, "")
                 }
             }).collect::<String>()
         };
@@ -7133,7 +7147,7 @@ jobs:
     /// in (Review gives it); not signed in, what AWS refused lately. GitHub: the App's and each installation's permissions.
     /// GitLab: the token's scopes.
     fn permissions_card(&self, v: &PlaneView) -> (String, String) {
-        use superci_core::permissions::{github_missing, gitlab_missing, Need};
+        use superci_core::permissions::{gitlab_missing, Need};
         let st = v.status.clone().unwrap_or_default();
         let Some(perms) = st.get("permissions").cloned() else { return (String::new(), String::new()) };
         let mut rows = String::new();
@@ -7210,44 +7224,11 @@ jobs:
                     format!(r#"{}<form method="post" action="/modal/signin"><input type="hidden" name="next"><button class="button secondary sm">Open again</button></form>"#, pill("open", "Waiting"))) }
                 else { row("modal", "Optional: its runners work without it", signin("modal")) });
         }
-        // GitHub: each organization's App (one each), what it asks for and what its installations accepted; with a
-        // label row in the order (a vendor's machines, or GitHub's own), what those add.
-        let apps = status_apps(&st);
-        let label_rows = st["routing"]["order"].as_array().is_some_and(|o| o.iter().any(|p| p["off"] != true && p["cloud"].as_str().and_then(superci_core::vendors::vendor).is_some()));
-        for app in &apps {
-            let org = app["org"] != false;
-            let (slug, owner, host) = (app["slug"].as_str().unwrap_or_default(), app["owner"].as_str().unwrap_or_default(), app["host"].as_str());
-            // (What is needed first; then, with a runner service in the order, what reads the organization's plan.)
-            let asks = github_missing(&app["permissions"], org, false);
-            let optional = asks.is_empty() && label_rows && installs_of(&st, app).iter().all(|i| !i["permissions"].is_object() || github_missing(&i["permissions"], org, false).is_empty());
-            let asks = if optional { github_missing(&app["permissions"], org, true) } else { asks };
-            let whose = if apps.len() > 1 { format!("{owner}: ") } else { String::new() };
-            let id = format!("perm-gh-{}", app["id"].as_u64().unwrap_or_default());
-            let web = github::web_base(host);
-            let installs = installs_of(&st, app);
-            let install_link = |i: &serde_json::Value| { let account = i["account"].as_str().unwrap_or_default(); if org { format!("{web}/organizations/{account}/settings/installations/{}", i["id"]) } else { format!("{web}/settings/installations/{}", i["id"]) } };
-            let open = |href: &str, label: &str, quiet: bool| format!(r#"<a class="prompt-modal-copy{}" href="{}" target="_blank" rel="noopener">{} ↗</a>"#, if quiet { " is-quiet" } else { "" }, esc(href), esc(label));
-            let (sub, end) = if app["permissions"].is_object() && !asks.is_empty() {
-                // Where each is in the App's settings.
-                let place = asks.iter().map(|n| match n.id { "actions" => "Repository permissions → Actions → Read and write", "administration" => "Repository permissions → Administration → Read and write",
-                    "organization_self_hosted_runners" => "Organization permissions → Self-hosted runners → Read and write", "organization_administration" => "Organization permissions → Administration → Read-only", _ => n.what }).collect::<Vec<_>>().join("; ");
-                let accept = installs.iter().map(|i| open(&install_link(i), &format!("Open {}", i["account"].as_str().unwrap_or("the installation")), true)).collect::<String>();
-                dialogs.push_str(&perm_modal(&id, "Add in GitHub", &[
-                    ("What to add", needs_card(&asks)),
-                    ("Add it in the App's settings", format!(r#"<p class="prompt-modal-instruction">{}, then Save changes.</p><div class="perm-action">{}</div>"#, esc(&place), open(&format!("{}/permissions", app_settings_link(host, owner, slug, org)), "Open App settings", false))),
-                    ("Accept it where it is installed", format!(r#"<p class="prompt-modal-instruction">GitHub asks the owners to accept it: open the installation and choose Review request.</p><div class="perm-action">{accept}</div>"#)),
-                ]));
-                (if optional { format!("{whose}Optional: read your plan and minutes from GitHub (taken as Free's until then)") } else { format!("{whose}{} to add in its App", count(asks.len(), "permission")) }, review(&id))
-            } else if let Some((i, missing)) = installs.iter().filter(|i| i["permissions"].is_object()).map(|i| (*i, github_missing(&i["permissions"], org, false))).find(|(_, m)| !m.is_empty())
-                .or_else(|| label_rows.then(|| installs.iter().filter(|i| i["permissions"].is_object()).map(|i| (*i, github_missing(&i["permissions"], org, true))).find(|(_, m)| !m.is_empty())).flatten()) {
-                let account = i["account"].as_str().unwrap_or_default();
-                dialogs.push_str(&perm_modal(&id, "Accept in GitHub", &[
-                    (&format!("What {account} has not accepted"), needs_card(&missing)),
-                    ("Accept it on GitHub", format!(r#"<p class="prompt-modal-instruction">Open the installation, choose Review request, then accept the new permissions.</p><div class="perm-action">{}</div>"#, open(&install_link(i), &format!("Open {account}"), false))),
-                ]));
-                (format!("{account} has {} to accept", count(missing.len(), "permission")), review(&id))
-            } else { (format!("{whose}App {slug}"), ok()) };
-            rows.push_str(&row("github", &sub, end));
+        // GitHub: each App where it is installed, all it may do on a page of its own, with what it asks for anew.
+        let github = github_view::apps(&st);
+        for a in &github {
+            let (said, waits) = a.said(github.len() > 1);
+            rows.push_str(&format!(r#"<a class="pick act" href="/?p=planes&inspect=github#{}">{}<span class="pick-main"><strong>GitHub</strong><small>{}</small></span><span class="pick-end">{}<svg class="chev-r" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span></a>"#, a.id(), logo("github", 32), esc(&said), if waits { pill("open", "To accept") } else { ok() }));
         }
         // GitLab: each connection's token.
         let gls = v.gitlabs();
@@ -7268,7 +7249,7 @@ jobs:
             rows.push_str(&row("gitlab", &sub, end));
         }
         if rows.is_empty() { return (String::new(), String::new()) }
-        (format!(r#"<h2 class="list-title" id="permissions">Permissions</h2><div class="picks page wide">{rows}</div>"#), dialogs)
+        (format!(r#"<div class="picks page wide" id="permissions">{rows}</div>"#), dialogs)
     }
 
     /// The control plane: one list of where it can run. The one in use first; others set up before, to move to (Move
@@ -7441,6 +7422,7 @@ jobs:
         let others = if rows.is_empty() { String::new() } else { format!(r#"<h2 class="list-title">Other control planes</h2><div class="picks page wide">{rows}</div>"#) };
         match lock(planes_inspect()).as_str() {
             "permissions" => return format!(r#"{refresh}{}{ended}{perms}{dialogs}"#, crumb("Permissions")),
+            "github" => return github_view::page(v, &format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=planes&inspect=permissions">{}Permissions</a></div><div class="bar q-bar">{}<h1 class="page-title">GitHub</h1></div>"#, ph("ArrowLeft"), logo("github", 32)), &ended),
             "deployments" => return format!(r#"{refresh}{}{ended}<div class="picks page wide">{in_use}</div>{others}{setup}{}{dialogs}"#, crumb("Deployments"), self.found_card()),
             _ => {}
         }
@@ -7920,9 +7902,9 @@ fn job_key(name: &str) -> String {
 /// The permissions a release first asked for, each with where (AWS, GitHub, GitLab, Cloudflare): each once, as an
 /// organization's App and a personal account's ask for some of the same.
 fn release_grants(version: &str) -> Vec<(&'static str, superci_core::permissions::Need)> {
-    use superci_core::permissions::{github, AWS_NETWORK, AWS_RUNNER, CLOUDFLARE, GITLAB};
+    use superci_core::permissions::{github, github_label_rows, AWS_NETWORK, AWS_RUNNER, CLOUDFLARE, GITLAB};
     let all = AWS_RUNNER.iter().chain([&AWS_NETWORK]).map(|n| ("aws", *n))
-        .chain(github(true).into_iter().chain(github(false)).map(|(_, _, n)| ("github", n)))
+        .chain(github(true).into_iter().chain(github(false)).chain(github_label_rows(true)).map(|(_, _, n)| ("github", n)))
         .chain(GITLAB.iter().map(|n| ("gitlab", *n))).chain(CLOUDFLARE.iter().map(|n| ("cloudflare", *n)));
     // (A fixed list, never empty: kept in one pass.)
     all.fold(vec![], |mut out: Vec<(&'static str, superci_core::permissions::Need)>, (cloud, n)| { if n.since == version && !out.iter().any(|(c, o)| *c == cloud && o.id == n.id) { out.push((cloud, n)) } out })
@@ -7946,6 +7928,7 @@ mod apart;
 mod between;
 pub mod given;
 mod keys_view;
+mod github_view;
 pub(crate) mod joined;
 pub(crate) mod people_view;
 mod share_view;

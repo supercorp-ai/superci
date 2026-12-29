@@ -149,7 +149,7 @@ pub fn github(org: bool) -> Vec<(&'static str, &'static str, Need)> {
 /// used. Optional: without it, the plan is taken as Free's and only the jobs SuperCI sent are counted.
 pub fn github_label_rows(org: bool) -> Vec<(&'static str, &'static str, Need)> {
     if !org { return vec![] }
-    vec![("organization_administration", "read", Need { id: "organization_administration", what: "Organization administration (read)", why: "To read the organization's plan, which runner services' Apps it has, and GitHub's own minutes used. Without it, the plan is taken as Free's (2,000 minutes a month).", since: "0.22.0", writes: false })]
+    vec![("organization_administration", "read", Need { id: "organization_administration", what: "Organization administration (read)", why: "To know its GitHub plan, the minutes used this month, and which runner services are installed. Without it, SuperCI counts on the 2,000 free minutes a month of GitHub's Free plan.", since: "0.22.0", writes: false })]
 }
 
 /// What GitHub permissions (as an App or an installation has them: name to "read"/"write") lack of what is needed;

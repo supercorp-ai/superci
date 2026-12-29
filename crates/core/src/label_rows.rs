@@ -38,6 +38,8 @@ pub const MARGIN_MIN: f64 = 60.0;
 pub const STALL_MS: u64 = 10 * 60_000;
 /// An owner's plan as GitHub last said it (`vendor-plan:<owner>`).
 const VENDOR_PLAN: &str = "vendor-plan:";
+/// When an organization's own was last read, and by which version (`vendor-read:<owner>`).
+const VENDOR_READ: &str = "vendor-read:";
 /// The Apps installed on an organization as GitHub last said (`vendor-apps:<owner>`), read at most hourly; sooner while
 /// a runner service in an order is not among them (`vendor-apps-read:<owner>`: when it was last asked for that).
 const VENDOR_APPS: &str = "vendor-apps:";
@@ -546,7 +548,7 @@ impl<'a> ControlPlane<'a> {
                 // (Once an hour; every five minutes while GitHub's own minutes are within a fifth of the plan's, so
                 // that its billing, hours late at worst, is not what lets them run out; and at once on a new version.)
                 let every = if self.github_minutes_near_end(&owner).await { 300_000 } else { 3_600_000 };
-                let key = format!("vendor-read:{owner}");
+                let key = format!("{VENDOR_READ}{owner}");
                 let last: Option<(u64, String)> = get_json(self.store, &key).await?;
                 if last.is_some_and(|(at, version)| version == crate::plane::VERSION && now.saturating_sub(at) < every) { continue }
                 put_json(self.store, &key, &(now, crate::plane::VERSION)).await?;
@@ -558,9 +560,16 @@ impl<'a> ControlPlane<'a> {
             }
         }
         // (When each was read, as 0.23.2 and before kept it: a key an hour.)
-        for (k, _) in self.store.list("vendor-read:").await? { if k.matches(':').count() > 1 { self.store.delete(&k).await? } }
+        for (k, _) in self.store.list(VENDOR_READ).await? { if k.matches(':').count() > 1 { self.store.delete(&k).await? } }
         // (What 0.22.0 kept: gone, its variables deleted where they could be.)
         for prefix in [LABEL_MAP, LABEL_FULL, LABEL_REPO] { for (k, _) in self.store.list(prefix).await? { self.store.delete(&k).await? } }
+        Ok(())
+    }
+
+    /// An organization let its App read more of it: what is kept of when it was last read goes, so that it is read next.
+    pub(super) async fn read_owner_again(&self, owner: &str) -> Result<()> {
+        let owner = owner.to_ascii_lowercase();
+        for read in [VENDOR_READ, VENDOR_APPS_READ] { self.store.delete(&format!("{read}{owner}")).await? }
         Ok(())
     }
 

@@ -152,6 +152,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Optional public revision for rehearsals that share a version. Set it for both the plane and CLI builds.
 pub const BUILD: Option<&str> = option_env!("SUPERCI_BUILD_ID");
 
+#[path = "app_asks.rs"]
+mod app_asks;
 #[path = "label_rows.rs"]
 mod label_rows;
 #[path = "route_jobs.rs"]
@@ -2818,6 +2820,8 @@ impl<'a> ControlPlane<'a> {
                 for (k, _) in self.store.list(&format!("denied:{cloud}:")).await? { self.store.delete(&k).await?; cleared += 1 }
                 Ok(Response::json(&serde_json::json!({ "cleared": cleared })))
             }
+            // Not now to what an App asks an account for anew (see `app_asks`).
+            ("POST", "/permissions/later") => self.accept_later(&req.body).await,
             // Costs the dashboard read from a cloud's own metering (Cloudflare's usage analytics), kept with the jobs.
             // A cloud's bill for an account, read by a computer signed in there: only the figures come here, each with
             // when and from which device, for every computer of this CI to show.
@@ -3613,8 +3617,10 @@ impl<'a> ControlPlane<'a> {
         let light = url::Url::parse(&req.url).is_ok_and(|u| u.query_pairs().any(|(k, v)| k == "light" && v == "1"));
         let mut installations = vec![];
         for app in self.config.apps().filter(|_| !light) {
-            installations.extend(github::installations(self.http, app, self.clock.now_ms()).await.unwrap_or_default()
-                .into_iter().map(|i| serde_json::json!({ "account": i.account, "repositories": i.selection, "id": i.id, "permissions": i.permissions, "app": app.id })));
+            for i in github::installations(self.http, app, self.clock.now_ms()).await.unwrap_or_default() {
+                let later = self.put_off(i.id).await?;
+                installations.push(serde_json::json!({ "account": i.account, "repositories": i.selection, "id": i.id, "permissions": i.permissions, "app": app.id, "later": later }));
+            }
         }
         // Each App (one per organization), with what it asks GitHub for.
         let mut apps = vec![];
@@ -4116,6 +4122,7 @@ impl<'a> ControlPlane<'a> {
         if self.config.app.is_none() { return Ok(Response::text(401, "no app")) }
         // Signed by one of this control plane's Apps (each organization has its own): the event is that one's.
         let Some(app) = self.config.apps().find(|a| verify_hub_signature(&a.webhook_secret, &req.body, req.header("x-hub-signature-256"))) else { return Ok(Response::text(401, "bad signature")) };
+        if req.header("x-github-event") == Some("installation") { return self.accepted(app, &req.body).await }
         if req.header("x-github-event") != Some("workflow_job") { return Ok(Response::text(202, "ignored")); }
         let payload: serde_json::Value = serde_json::from_slice(&req.body).map_err(|e| e.to_string())?;
         // The sweep keeps running after the first webhook (it asks for failed deliveries again).

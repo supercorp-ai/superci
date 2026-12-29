@@ -67,6 +67,11 @@ pub trait Place: Send + Sync {
     /// the organization's own, which also connects a further organization beside the first.
     fn github_is(&self) -> &'static str { "A private App in your organization: it registers runners and reads job events, never your code" }
     fn github_button(&self) -> Option<String> { None }
+    /// The GitHub App every CI here shares, by its name: whoever serves this place looks after it, and its settings are
+    /// nobody else's to open. None: each organization has an App of its own, which its owners change.
+    fn shared_app(&self) -> Option<&'static str> { None }
+    /// What that App asks for beside what a control plane does, and what for.
+    fn app_also(&self) -> Vec<superci_core::permissions::Need> { vec![] }
     /// In Set up, under GitHub once it is connected.
     fn after_github(&self) -> String { String::new() }
 

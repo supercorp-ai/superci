@@ -1031,6 +1031,9 @@ main:has(.u-tile input[value=spend]:checked) .u-chart[data-m=spend],main:has(.u-
 .svc-ok,.svc-warn{display:inline-flex;align-items:center;gap:6px;font-size:12.5px}.svc-ok{color:var(--good)}.svc-warn{color:#e3a93b}.svc-ok svg,.svc-warn svg{width:15px;height:15px;fill:currentColor}
 .plane-hero .pick-end .button svg.ph{width:13px;height:13px;fill:currentColor;margin-right:6px}.bar .pick-end .button svg.ph{width:14px;height:14px;fill:currentColor;margin-right:6px}
 .plane-sec .set-row .button svg.ph{width:13px;height:13px;fill:currentColor;margin:0 0 0 6px}.plane-sec .set-row .button svg.ph:first-child{margin:0 6px 0 0}
+/* What SuperCI may do at GitHub: what it asks for anew, then all of it */
+.gp-page{max-width:895px}.gp-say{margin:0 0 26px;color:var(--muted);font-size:13.5px;line-height:1.5}.gp-ask{padding:20px 22px;margin:0 0 36px;border-radius:14px;background:var(--card);box-shadow:inset 0 0 0 1px var(--rule)}.gp-ask h2,.gp-sec .sec-head h2{font-size:17px;font-weight:600;margin:0}.gp-ask>p{margin:6px 0 0;color:var(--muted);font-size:13px;line-height:1.5}.gp-ask b{color:var(--ink);font-weight:550}.gp-list{display:grid}.gp-ask .gp-list{margin:16px 0 18px;border-top:1px solid var(--rule-soft)}.gp-row{padding:12px 0;gap:24px}.gp-row small{line-height:1.5;max-width:640px}.gp-may{margin-left:auto;flex:none;color:var(--muted);font-size:12.5px}.gp-do{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.gp-do .note{margin-left:6px}:root .button.gp-not{background:none;box-shadow:none;color:var(--muted)}:root .button.gp-not:hover{color:var(--ink)}.gp-sec{margin:0 0 36px}.gp-sec .gp-say{margin:4px 0 6px;font-size:13px}.gp-ask .pc-steps .note{margin:0}
+@media (max-width:640px){.gp-ask{padding:16px}.gp-row{gap:14px}}
 /* Settings: one column, rows without icon boxes */
 .set-page{max-width:895px}.set-tabs{margin-bottom:6px}
 .set-page .dm-card{background:none!important;box-shadow:none!important;border:0!important;padding:0!important}
@@ -1140,7 +1143,7 @@ svg.ph{stroke:none!important}.button svg.ph{fill:currentColor!important}
 .set-page .default-machine{min-height:66px!important}
 .set-page .limit-text small,.set-page .qsec-main small,.set-page .dm-main small{font-size:12px;color:var(--muted)}
 /* code hosts */
-.hosts .host-row{min-height:66px}@media (max-width:640px){.hosts .host-row{flex-wrap:wrap;padding:10px 0}.hosts .host-row>.host-main{flex:1 1 100%}.hosts .host-row>.pick-end{margin-left:0;flex-wrap:wrap}}.host-main{display:grid;gap:3px;min-width:0}.host-main .rchips{display:flex;gap:6px;margin-top:4px;flex-wrap:wrap}
+.hosts .host-row{min-height:66px;padding:14px 0}@media (max-width:640px){.hosts .host-row{flex-wrap:wrap}.hosts .host-row>.host-main{flex:1 1 100%}.hosts .host-row>.pick-end{margin-left:0;flex-wrap:wrap}}.host-main{display:grid;gap:3px;min-width:0}.host-main .rchips{display:flex;gap:6px;margin-top:4px;flex-wrap:wrap}
 .hosts .sec-head{display:flex;align-items:center;gap:8px;margin:30px 0 0;padding-bottom:12px;border-bottom:1px solid var(--rule-soft)}
 .hosts .rrs{display:grid}.hosts .rr{min-height:60px;border-bottom:1px solid var(--rule-soft);padding:0!important}
 .hosts>.note{margin-top:12px}
