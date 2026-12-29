@@ -220,4 +220,19 @@ mod tests {
         assert_eq!(d.is_called(), "Acme CI");
         assert_eq!(d.leaves_joined(), None);
     }
+
+    /// A control plane that is up and does not take the key: joined no longer. One that only fails to say how it is, is
+    /// shown as up, and the computer stays joined.
+    #[test]
+    fn only_a_key_refused_ends_a_ci_joined() {
+        let j = Joined { at: "https://ci.acme.dev".into(), dashboard: None, id: "gh:1".into(), name: "Ann".into(), key: "superci_device_x".into(), until_ms: 0 };
+        let seen = |status: u16| {
+            let url = superci_testkit::front("http://127.0.0.1:1", move |_, target, _, _| (if target.starts_with("/status") { status } else { 200 }, b"{}".to_vec()));
+            let mut d = Dashboard::new();
+            d.planes = vec![Plane::Given { url, plane_id: "acme1".into(), label: "ci.acme.dev".into() }];
+            d.works_in(j.clone());
+            d.current().map(|v| v.is_some_and(|v| v.online && v.status.is_none()))
+        };
+        assert_eq!((seen(500), seen(401)), (Ok(true), Err(j.over())));
+    }
 }
