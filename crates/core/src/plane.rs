@@ -1904,11 +1904,11 @@ enum Runner { Aws(AwsConnection), Launcher(Launcher), Sandbox(crate::sandboxes::
 /// Where a job goes: a place now, later (every place that could run it is full, over its limit or offline), or nowhere
 /// (no connected place can run its machine), each with why. A place comes with the machine it starts for the job.
 /// (`Refused`: a rule over the CI keeps this job's repository from it, and not each other repository's.)
-enum Placement { Run(Vec<(String, Runner, Size)>, Passed), Wait(String), Fail(String), Refused(String) }
+enum Placement { Run(Vec<(String, Runner, Size)>, Passed), Wait(String, Passed), Fail(String), Refused(String) }
 
-/// What a placed job passed over first: why the first computer row could not run it, and the runner services before its
-/// place (`route`): why each, for a route job and for a job one sent here; else that the job names SuperCI's label itself
-/// (they take a job through a route job). `routed`: its run's route job sent it here.
+/// What a job passed over first (one that waits: all it did): why the first computer row could not run it, and the runner
+/// services before its place (`route`): why each, for a route job and for a job one sent here; else that the job names
+/// SuperCI's label itself (they take a job through a route job). `routed`: its run's route job sent it here.
 /// `xcode`: the one the first row's Macs have not, and that in words. `limit`: the limit on what machines may cost that
 /// kept it from a place.
 #[derive(Default)]
@@ -5057,7 +5057,7 @@ impl<'a> ControlPlane<'a> {
             .collect();
         let limit = reached.iter().find(|(free_only, _)| !free_only).or(reached.first());
         if let Some(max) = queue.max_jobs {
-            if jobs.iter().filter(|j| (j.queue == queue.name || queue.was.contains(&j.queue)) && active(j)).count() as u32 >= max { return Ok(Placement::Wait(format!("waiting: the queue {} runs {max} at once", queue.name))) }
+            if jobs.iter().filter(|j| (j.queue == queue.name || queue.was.contains(&j.queue)) && active(j)).count() as u32 >= max { return Ok(Placement::Wait(format!("waiting: the queue {} runs {max} at once", queue.name), Passed::default())) }
         }
         let (mut later, mut never, mut places) = (vec![], vec![], vec![]);
         let mut by_rule = false;
@@ -5274,9 +5274,11 @@ impl<'a> ControlPlane<'a> {
         };
         // (At a limit, what a job waits for is all that costs nothing: said with the limit.)
         let limit = limit.map(|(_, why)| why.clone()).filter(|why| never.contains(why));
-        Ok(if !places.is_empty() { Placement::Run(places, Passed { computer: computer_note, route, routed, xcode: no_xcode, limit }) }
-            else if !later.is_empty() { Placement::Wait(format!("waiting: {}{}", later.join("; "), and(&limit))) }
-            else if limit.is_some() && never.len() == 1 { Placement::Fail(never.remove(0)) }
+        let at_limit = limit.is_some();
+        let passed = Passed { computer: computer_note, route, routed, xcode: no_xcode, limit };
+        Ok(if !places.is_empty() { Placement::Run(places, passed) }
+            else if !later.is_empty() { Placement::Wait(format!("waiting: {}{}", later.join("; "), and(&passed.limit)), passed) }
+            else if at_limit && never.len() == 1 { Placement::Fail(never.remove(0)) }
             else {
                 // (A name that may be a registry's image, which this control plane was not told of.)
                 let given = spec.own_image().filter(|i| spec.folder && !i.contains('/') && spec.os() == "linux").map(|i| format!(". If {i} is a container image, give it to this control plane: {}", way(To::NameImage { name: Some(i), reference: None })));
@@ -6311,8 +6313,9 @@ impl<'a> ControlPlane<'a> {
                         (job.auto_note, job.auto_predicted) = (why, predicted);
                         p
                     }
-                    Placement::Wait(why) => {
+                    Placement::Wait(why, passed) => {
                         job.state = "waiting".into();
+                        (job.route_note, job.routed) = (passed.route, passed.routed);
                         job.no_xcode = crate::xcodes::of(&spec).filter(|v| why.contains(&crate::xcodes::page(v)));
                         job.error = Some(why);
                         self.keep_own(&key, job).await?;

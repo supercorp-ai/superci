@@ -130,5 +130,59 @@
     "now": null,
     "why": "A queue's monthly spend is chosen as a provider's is, free only, up to an amount or no limit: the form sends the choice (`spend`) and its amount (`usd`).",
     "users": "none: the amount is set in the same place, and the last release's field is still taken (a page left open while SuperCI is updated)"
+  },
+  "plane · route* · *.label_rows.owners[0].plan": {
+    "was": null,
+    "now": "free",
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "plane · route* · calls to GET https://api.github.com/org*": {
+    "was": null,
+    "now": "*",
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "plane · route* · calls to GET https://api.github.com/app/installations*": {
+    "was": "*",
+    "now": "*",
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "plane · github passed over · *.label_rows.owners[0].plan": {
+    "was": null,
+    "now": "free",
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "plane · github passed over · calls to GET https://api.github.com/org*": {
+    "was": null,
+    "now": "*",
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "plane · github passed over · calls to GET https://api.github.com/app/installations*": {
+    "was": "*",
+    "now": "*",
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "plane · route* · *.label_rows.owners[0].vendors[1].installed": {
+    "was": null,
+    "now": true,
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "cli reads · * · the last release's CLI on this control plane · status --json · status.label_rows.owners[0].plan": {
+    "was": null,
+    "now": "free",
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "cli reads · route* · the last release's CLI on this control plane · status --json · status.label_rows.owners[0].vendors[1].installed": {
+    "was": null,
+    "now": true,
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
   }
 }

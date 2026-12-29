@@ -2706,11 +2706,11 @@ fn a_job_a_route_job_sent_on_says_what_kept_it_from_the_runner_services_before()
     let with = |order: Vec<Pool>| Config { routing: Routing { order, ..config.routing.clone() }, ..config.clone() };
     let kept = |key: String| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&key]).unwrap();
     let passed = || store.0.borrow().iter().filter(|(k, _)| k.starts_with("passed:")).map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>();
-    // Where the run's route job sends a label, and what it says of it.
-    let route = |config: &Config, id: u64, label: &str| {
-        route_lists(&format!("job: {label}"));
+    // Where the run's route job sends the last job of its list, and what it says of it.
+    let route = |config: &Config, id: u64, list: &str| {
+        route_lists(list);
         run_label(&store, &clouds, &wakes, &cache, config, labelled("queued", id, "acme/app", None, "superci/route"));
-        let r = kept(format!("route:{id}"))["routes"][0].clone();
+        let r = kept(format!("route:{id}"))["routes"].as_array().unwrap().last().unwrap().clone();
         (r["place"].as_str().unwrap_or_default().to_string(), r["note"].as_str().map(str::to_string))
     };
     // What becomes of a job of that run naming the label, and what it says.
@@ -2719,12 +2719,12 @@ fn a_job_a_route_job_sent_on_says_what_kept_it_from_the_runner_services_before()
     let cloudflare = |note: Option<&str>, routed: Option<bool>| ("cloudflare".to_string(), note.map(str::to_string), routed);
     // Room at the first: it goes there, and nothing is kept of what was passed over.
     let order = with(vec![Pool::of("blacksmith"), Pool::of("cloudflare")]);
-    assert_eq!((route(&order, 1, "superci/cpu=4"), passed()), (("blacksmith".to_string(), None), vec![]));
+    assert_eq!((route(&order, 1, "job: superci/cpu=4"), passed()), (("blacksmith".to_string(), None), vec![]));
     // Its free minutes gone: said by the route job, and by the job it sends on.
     let used = |word: &str, minutes: &str| store.0.borrow_mut().insert(format!("vendor-used:acme:{word}:{}:1", superci_core::plane::month_of(1_790_000_000_000)), minutes.into());
     used("blacksmith", "3000");
     let none_left = "Blacksmith has no free minutes left for another job";
-    assert_eq!(route(&order, 2, "superci/cpu=4"), ("cloudflare".to_string(), Some(none_left.to_string())));
+    assert_eq!(route(&order, 2, "job: superci/cpu=4"), ("cloudflare".to_string(), Some(none_left.to_string())));
     assert_eq!(said(&job(&order, 21, "superci/cpu=4")), cloudflare(Some(none_left), Some(true)));
     // Another label of the run, which no route job sent: it names SuperCI's label itself.
     let j = job(&order, 22, "superci/cpu=2");
@@ -2735,21 +2735,32 @@ fn a_job_a_route_job_sent_on_says_what_kept_it_from_the_runner_services_before()
     let several = with(vec![Pool { monthly_usd: Some(0.01), free: Some(false), ..Pool::of("blacksmith") }, Pool::of("groundbox"), Pool { max_jobs: Some(0), ..Pool::of("avrea") }, Pool::of("cloudflare")]);
     used("blacksmith", "3100");
     let each = "Blacksmith reached its limit of $0.01 a month; Groundbox has had a job waiting for over ten minutes; Avrea runs 0 at once";
-    assert_eq!(route(&several, 3, "superci/cpu=4"), ("cloudflare".to_string(), Some(each.to_string())));
+    assert_eq!(route(&several, 3, "job: superci/cpu=4"), ("cloudflare".to_string(), Some(each.to_string())));
     assert_eq!(said(&job(&several, 31, "superci/cpu=4")), cloudflare(Some(each), Some(true)));
-    let (place, note) = route(&order, 4, "superci/cpu=4/image=ubuntu26");
+    let (place, note) = route(&order, 4, "job: superci/cpu=4/image=ubuntu26");
     assert!(place == "cloudflare" && note.as_ref().is_some_and(|n| n.starts_with("Blacksmith has no machine for ")), "{place}: {note:?}");
     assert_eq!(said(&job(&order, 41, "superci/cpu=4/image=ubuntu26")), cloudflare(note.as_deref(), Some(true)));
+    // The runs' own jobs before it fill the first: it goes on, saying so.
+    let one = with(vec![Pool { max_jobs: Some(1), ..Pool::of("avrea") }, Pool::of("cloudflare")]);
+    assert_eq!(route(&one, 7, "a: superci/cpu=4\nb: superci/cpu=4"), ("cloudflare".to_string(), Some("Avrea runs 1 at once".to_string())));
+    assert_eq!(said(&job(&one, 71, "superci/cpu=4")), cloudflare(Some("Avrea runs 1 at once"), Some(true)));
+    // No room here either: it waits here, saying both, and once there is room, what kept it from the first.
+    let busy = with(vec![Pool::of("blacksmith"), Pool { max_jobs: Some(0), ..Pool::of("cloudflare") }]);
+    assert_eq!(route(&busy, 8, "job: superci/cpu=4"), (String::new(), Some(format!("{none_left}; waiting: Cloudflare runs 0 at once"))));
+    let j = job(&busy, 81, "superci/cpu=4");
+    assert_eq!((j["state"].as_str(), j["error"].as_str(), said(&j)), (Some("waiting"), Some("waiting: Cloudflare runs 0 at once"), (String::new(), Some(none_left.to_string()), Some(true))));
+    block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &order, cache: &cache, containers: None }.alarm()).unwrap();
+    assert_eq!(said(&kept("job:81".into())), cloudflare(Some(none_left), Some(true)));
     // Nothing passed over before its place: nothing to say, then or once the order is another.
     let own_first = with(vec![Pool::of("cloudflare"), Pool::of("blacksmith")]);
-    assert_eq!(route(&own_first, 5, "superci/cpu=4"), ("cloudflare".to_string(), None));
+    assert_eq!(route(&own_first, 5, "job: superci/cpu=4"), ("cloudflare".to_string(), None));
     for (id, config) in [(51, &own_first), (52, &order)] { assert_eq!(said(&job(config, id, "superci/cpu=4")), cloudflare(None, Some(true)), "{id}") }
     // Nowhere to run it meanwhile: the same is said, once, whichever services the order has.
     let nowhere = |order: Vec<Pool>| Config { launchers: vec![], ..with(order) };
     let services = || nowhere(vec![Pool::of("blacksmith"), Pool::of("groundbox")]);
     let j = job(&services(), 53, "superci/cpu=4");
     assert!(j["state"] == "failed" && j["error"].as_str().is_some_and(|e| e.ends_with(": its run's route job did not send it to Blacksmith; its run's route job did not send it to Groundbox")), "{j}");
-    route(&order, 6, "superci/cpu=4");
+    route(&order, 6, "job: superci/cpu=4");
     let j = job(&services(), 61, "superci/cpu=4");
     assert!(j["state"] == "failed" && j["error"].as_str().is_some_and(|e| e.ends_with(&format!(": {none_left}"))), "{j}");
 }

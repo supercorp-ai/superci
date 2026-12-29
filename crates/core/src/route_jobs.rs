@@ -439,17 +439,16 @@ impl<'a> ControlPlane<'a> {
                 let Some(leg) = legs_left.next() else { break };
                 let to = match base {
                     Base::Fails(w) => { why.get_or_insert_with(|| w.clone()); (l.label.clone(), None, None, String::new()) }
-                    Base::Given(label, place, note) => (label.clone(), place.clone(), Some(note.clone()), note.clone()),
+                    Base::Given(label, place, note, over) => (label.clone(), place.clone(), Some(note.clone()), over.clone()),
                     Base::Places(spec, places, passed) => match self.route_pick(&l.label, spec, &auto, run, &mut room).await {
-                        Ok((label, place, full)) => {
+                        Ok((label, place, full, services)) => {
                             // (Gone to a runner service's machine: a job SuperCI starts a machine for says so itself.)
                             let there = places.iter().find_map(|(row, r)| match r { Runner::Carrier(v, m) if *row == place => Some((*v, m)), _ => None });
                             let lacks = passed.xcode.as_ref().filter(|_| there.is_some());
-                            let over = [passed.route.clone(), full].into_iter().flatten().collect::<Vec<_>>().join("; ");
                             if let Some((version, _)) = lacks { let _ = crate::xcodes::went(self.store, version, self.clock.now_ms()).await; }
                             if let Some((v, m)) = there { notice = notice.or_else(|| said_there(&l.job, spec, v, m, lacks)) }
-                            let note = [said.clone(), lacks.map(|(_, said)| said.clone()), Some(over.clone())].into_iter().flatten().filter(|n| !n.is_empty()).collect::<Vec<_>>().join("; ");
-                            (label, Some(place), Some(note).filter(|n| !n.is_empty()), over)
+                            let note = [said.clone(), lacks.map(|(_, said)| said.clone()), passed.route.clone(), full].into_iter().flatten().collect::<Vec<_>>().join("; ");
+                            (label, Some(place), Some(note).filter(|n| !n.is_empty()), passed.route.clone().into_iter().chain(services).collect::<Vec<_>>().join("; "))
                         }
                         Err(w) => { why.get_or_insert(w); (l.label.clone(), None, None, String::new()) }
                     },
@@ -494,29 +493,31 @@ impl<'a> ControlPlane<'a> {
                 .or_else(|| (spec.os() == "linux").then_some(("ubuntu-latest", "GitHub's own runner")))
                 .or_else(|| github.machine(&Spec { os: spec.os.clone(), arch: spec.arch.clone(), ..Default::default() }, false, now).map(|m| (m.label, "GitHub's own runner of its system, as GitHub has none of its size")));
             let Some((label, which)) = given else { return Base::Fails(format!("{why}: not run on your own machines, and GitHub has no {} runner on {} here", crate::spec::OS_NAMES.iter().find(|(o, _)| *o == spec.os()).map_or("such", |o| o.1), spec.arch())) };
-            return Base::Given(label.to_string(), Some("github".into()), format!("{why}: {which}"));
+            return Base::Given(label.to_string(), Some("github".into()), format!("{why}: {which}"), String::new());
         }
-        let same = |note: String| Base::Given(asked.to_string(), None, note);
+        let same = |note: String| Base::Given(asked.to_string(), None, note, String::new());
         let queue = match self.config.queue_for(spec.queue.as_deref()) { Ok(q) => q, Err(e) => return Base::Fails(e) };
         if let Some(why) = self.config.pinned_elsewhere(&queue.name, repo) { return same(why) }
         if let Some(why) = self.queue_refuses(&queue, run).await { return same(why) }
         match self.place(Some(repo), &queue, &spec, false, false, &SpotOut::default(), false, &run.failed_at, Some((repo, public)), Some(public), Comes::Route).await {
             Ok(Placement::Run(p, passed)) => Base::Places(Box::new(spec), p.into_iter().map(|(row, runner, _)| (row, runner)).collect(), passed),
-            Ok(Placement::Wait(w)) => same(w),
+            // (It waits here: said with why not at a runner service.)
+            Ok(Placement::Wait(w, passed)) => Base::Given(asked.to_string(), None, passed.route.iter().chain([&w]).cloned().collect::<Vec<_>>().join("; "), passed.route.unwrap_or_default()),
             Ok(Placement::Fail(f) | Placement::Refused(f)) => Base::Fails(f),
             Err(e) => same(e),
         }
     }
 
     /// The row one job takes, the first in order with room for it now, counting what the route gave the jobs before
-    /// it: its label, the row, and a note of the rows full. With every row full, it waits at the first.
-    async fn route_pick(&self, asked: &str, spec: &Spec, places: &[&(String, Runner)], run: &Job, room: &mut Room) -> std::result::Result<(String, String, Option<String>), String> {
+    /// it: its label, the row, a note of the rows full, and that of each runner service among those. With every row full,
+    /// it waits at the first.
+    async fn route_pick(&self, asked: &str, spec: &Spec, places: &[&(String, Runner)], run: &Job, room: &mut Room) -> std::result::Result<(String, String, Option<String>, Vec<String>), String> {
         let (repo, public) = (run.repo.as_str(), run.public);
         // (A public repository not allowed on your own machines: only a runner service's row can take it.)
         let refused = public && !self.config.routing.allows_public(repo);
         let now = self.clock.now_ms();
         let label = |runner: &Runner| match runner { Runner::Carrier(_, m) => m.label.to_string(), _ => asked.to_string() };
-        let (mut full, mut first) = (vec![], None);
+        let (mut full, mut services, mut first) = (vec![], vec![], None);
         let mut each = places.iter();
         loop {
             let Some((row, runner)) = each.next() else { break };
@@ -533,16 +534,21 @@ impl<'a> ControlPlane<'a> {
                 Runner::Carrier(v, _) => {
                     let given = room.given.get(row).copied().unwrap_or(0);
                     if let Some(max) = self.config.routing.pool(row).and_then(|p| p.max_jobs) {
-                        if self.vendor_running(repo, v).await.unwrap_or(0) + given >= max { full.push(format!("{} runs {max} at once", v.name)); continue }
+                        if self.vendor_running(repo, v).await.unwrap_or(0) + given >= max {
+                            let why = format!("{} runs {max} at once", v.name);
+                            services.push(why.clone());
+                            full.push(why);
+                            continue
+                        }
                     }
                     room.given.insert(row.clone(), given + 1);
                 }
                 _ => {}
             }
-            return Ok((label(runner), row.clone(), (!full.is_empty()).then(|| full.join(", "))));
+            return Ok((label(runner), row.clone(), (!full.is_empty()).then(|| full.join(", ")), services));
         }
         match first {
-            Some((row, runner)) => Ok((label(runner), row.clone(), Some(format!("{}: it waits at {row}", full.join(", "))))),
+            Some((row, runner)) => Ok((label(runner), row.clone(), Some(format!("{}: it waits at {row}", full.join(", "))), services)),
             None => Err(format!("{repo} is a public repository: allow it in the dashboard (Settings) for its jobs to run on your clouds and computers, or put a runner service (GitHub, Blacksmith) in the job's queue")),
         }
     }
@@ -561,8 +567,8 @@ pub const AVOID: &str = "avoid:";
 pub const ROUTE_NAME: &str = "routename:";
 
 /// What a label of a route's list comes to (see `route_base`).
-/// (`Places`: with what was passed over before them.)
-enum Base { Places(Box<Spec>, Vec<(String, Runner)>, Passed), Given(String, Option<String>, String), Fails(String) }
+/// (`Places`: with what was passed over before them. `Given`: with a note, and what it was passed over for.)
+enum Base { Places(Box<Spec>, Vec<(String, Runner)>, Passed), Given(String, Option<String>, String, String), Fails(String) }
 
 /// What a route gave the jobs before the one it routes: room on your computers, by row, and jobs at runner services.
 #[derive(Default)]
