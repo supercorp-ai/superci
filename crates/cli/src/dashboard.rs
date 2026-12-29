@@ -7455,13 +7455,13 @@ jobs:
         let version = v.version.clone().unwrap_or_default();
         let latest = env!("CARGO_PKG_VERSION");
         let behind = view::older(Some(&version), latest);
-        // (Uploaded and switching over: said so, not as one to update to.)
+        // (Uploaded and switching over: said so, not as one to update to. Where somebody else looks after it, they bring it.)
         let restarting = updating.as_ref().is_some_and(|u| u.restarting(v));
         let perm_said = if perms.contains(r#"class="pill open""#) || perms.contains(r#"class="pill bad""#) { "Something asks for a look" } else { "Cloud roles and code host access" };
         let planes_n = views.len();
         let operations = [
             op("Waiting for runners", if waiting == 0 { "No job waiting".to_string() } else { format!("{waiting} {} waiting for capacity", if waiting == 1 { "job" } else { "jobs" }) }, format!(r#"<a class="button secondary sm" href="/?p=jobs&filter=status:waiting">View queue{}</a>"#, ph("ArrowRight"))),
-            op("Version", format!("SuperCI {version} · {}", if restarting { format!("Restarting with {latest}") } else if behind { format!("{latest} is out") } else { "Current".to_string() }), format!(r#"<a class="button secondary sm" href="/?p=changes">Changelog{}</a>"#, ph("ArrowRight"))),
+            op("Version", format!("SuperCI {version} · {}", if restarting { format!("Restarting with {latest}") } else if behind && !looks_after { format!("{latest} comes by itself") } else if behind { format!("{latest} is out") } else { "Current".to_string() }), format!(r#"<a class="button secondary sm" href="/?p=changes">Changelog{}</a>"#, ph("ArrowRight"))),
             // (Nothing connected that asks for any: no row.)
             if perms.is_empty() { String::new() } else { op("Permissions", perm_said.to_string(), format!(r#"<a class="button secondary sm" href="/?p=planes&inspect=permissions">{}Review</a>"#, ph("ShieldCheck"))) },
             if !looks_after { String::new() } else { op("Deployments", format!("{planes_n} {}{}", if planes_n == 1 { "deployment" } else { "deployments" }, if place::here().workspaces() { " in this workspace" } else { "" }), r#"<a class="button secondary sm" href="/?p=planes&inspect=deployments">Manage</a>"#.to_string()) },
@@ -7558,17 +7558,21 @@ fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permiss
         format!(r#"<div class="release asks-list"><div class="release-head"><strong>Updating also asks for</strong></div><ul>{}</ul></div>"#,
             needs.iter().map(|(cloud, n)| format!(r#"<li><strong>{}</strong>: {} <span class="faint">{}</span></li>"#, provider_name(cloud), esc(n.what), esc(n.why))).collect::<String>())
     };
-    // The control plane in use, as the page's head: its version, and whether it is up to date.
+    // The control plane in use, as the page's head: its version, and whether it is up to date. (One somebody else looks
+    // after gets a new version from them, some later than others: on its way, with nothing to press.)
+    let looks_after = place::here().looks_after_planes();
+    let on_its_way = !looks_after && oldest.as_ref().is_some_and(|o| view::older(o.as_deref(), DASHBOARD_VERSION));
     let head = match views.get(view::in_use(views)) {
         Some(v) => {
             let state = if !v.online { pill("bad", "not answering") }
                 else if v.outdated() { format!(r#"<span class="mv-warn">{}Update to {DASHBOARD_VERSION}</span><a class="button primary sm" href="/?p=planes">Update</a>"#, superci_core::icons::icon("WarningCircle", true)) }
+                else if on_its_way { format!(r#"<span class="hero-ok">{}{DASHBOARD_VERSION} comes by itself</span>"#, superci_core::icons::icon("CheckCircle", true)) }
                 else { format!(r#"<span class="hero-ok">{}Up to date</span>"#, superci_core::icons::icon("CheckCircle", true)) };
             // Up to date: its update a press away again (as `superci planes update`), for a plane that drifted.
-            let again = if place::here().looks_after_planes() && v.online && !v.outdated() { format!(r#"<form method="post" action="/plane/update" onsubmit="var b=this.querySelector('button');b.disabled=true;b.lastChild.textContent='Reapplying…'"><input type="hidden" name="plane" value="{}"><input type="hidden" name="next"><button class="button secondary sm">{}<span>Reapply</span></button></form>"#,
+            let again = if looks_after && v.online && !v.outdated() { format!(r#"<form method="post" action="/plane/update" onsubmit="var b=this.querySelector('button');b.disabled=true;b.lastChild.textContent='Reapplying…'"><input type="hidden" name="plane" value="{}"><input type="hidden" name="next"><button class="button secondary sm">{}<span>Reapply</span></button></form>"#,
                 esc(v.plane.plane_id()), superci_core::icons::icon("ClockCounterClockwise", false)) } else { String::new() };
             // (SuperCI's on this computer beside it, where the dashboard is this computer's.)
-            let cli = if place::here().looks_after_planes() { format!(r#"<small class="faint">CLI v{DASHBOARD_VERSION}</small>"#) } else { String::new() };
+            let cli = if looks_after { format!(r#"<small class="faint">CLI v{DASHBOARD_VERSION}</small>"#) } else { String::new() };
             let named = v.version_name();
             let named = if named.starts_with(|c: char| c.is_ascii_digit()) { format!("v{named}") } else { named };
             format!(r#"<section class="plane-hero"><span class="plane-mark">{MARK}</span><span class="plane-main"><strong>Control plane <span class="faint">{}</span></strong><small>{}{}</small></span><span class="pick-end"><span class="hero-side">{state}{cli}</span>{again}</span></section>"#,
@@ -7589,7 +7593,7 @@ fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permiss
         let grants = release_grants(v);
         let notes = items.iter().any(|i| i.to_lowercase().contains("permission"));
         let access = !grants.is_empty() || notes;
-        let tag = if pending(v) { pill("open", "Not installed") } else if n == 0 { r#"<span class="lim">Installed</span>"#.to_string() } else { String::new() };
+        let tag = if pending(v) { if looks_after { pill("open", "Not installed") } else { r#"<span class="lim">On its way</span>"#.to_string() } } else if n == 0 { r#"<span class="lim">Installed</span>"#.to_string() } else { String::new() };
         let shield = if access { format!(r#"<span class="rel-perm" title="Permission changes" aria-label="Permission changes">{}</span>"#, superci_core::icons::icon("ShieldCheck", false)) } else { String::new() };
         let tags = if tag.is_empty() && shield.is_empty() { String::new() } else { format!(r#"<span class="rel-tags">{shield}{tag}</span>"#) };
         let granted = grants.iter().map(|(cloud, need)| format!(r#"<div class="rel-grant">{}<span><strong>{}</strong> {}</span></div>"#, logo(cloud, 16), esc(need.what), esc(need.why))).collect::<String>();
