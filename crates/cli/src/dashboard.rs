@@ -6840,12 +6840,11 @@ jobs:
         let start = start.replace(r#"<section class="card">"#, r#"<section class="card job-start">"#);
         let details = format!(r#"{}{facts}{start}"#, runs_view::preview(&j));
         // Where it went beside the others it could have: each row's estimate now, the one it ran on first (filled
-        // in by the page as its log is read; see `superciEstimates`).
+        // in by the page as its log is read; see `superciEstimates`). Why it went there, the card under it says.
         let ran_row = if cloud == "aws" && j["on_demand"] == true { AWS_ON_DEMAND.to_string() } else { cloud.clone() };
         let strategy = if j["auto_note"].is_string() { "Auto" } else { "In order" };
-        let details = format!(r#"{details}<section class="decide" data-estimates data-keep="decide-{}" data-ran-row="{}" data-ran-cpu="{}" hidden><div class="decide-head">{}<strong>Placement</strong><span class="lim">{strategy}</span>{}<span class="faint decide-note">Estimates as of now</span></div><div class="dec-row dec-cols"><span>Runner</span><span></span><span class="fig">Est. finish</span><span class="fig">Est. cost</span><span class="fig">Decision</span></div><div data-estimates-rows></div>{}</section>"#,
-            esc(j["job_id"].as_u64().map(|n| n.to_string()).as_deref().unwrap_or_default()), esc(&ran_row), j["cpu"].as_u64().unwrap_or(0), ico("SlidersHorizontal", false), j["queue"].as_str().filter(|q| !q.is_empty()).map(|q| format!(r#"<span class="faint">{}{}</span>"#, ico("Stack", false), esc(q))).unwrap_or_default(),
-            [j["route_note"].as_str(), j["auto_note"].as_str()].into_iter().flatten().map(|n| format!(r#"<p class="decide-why">{}</p>"#, esc(n))).collect::<String>());
+        let details = format!(r#"{details}<section class="decide" data-estimates data-keep="decide-{}" data-ran-row="{}" data-ran-cpu="{}" hidden><div class="decide-head">{}<strong>Placement</strong><span class="lim">{strategy}</span>{}<span class="faint decide-note">Estimates as of now</span></div><div class="dec-row dec-cols"><span>Runner</span><span></span><span class="fig">Est. finish</span><span class="fig">Est. cost</span><span class="fig">Decision</span></div><div data-estimates-rows></div></section>"#,
+            esc(j["job_id"].as_u64().map(|n| n.to_string()).as_deref().unwrap_or_default()), esc(&ran_row), j["cpu"].as_u64().unwrap_or(0), ico("SlidersHorizontal", false), j["queue"].as_str().filter(|q| !q.is_empty()).map(|q| format!(r#"<span class="faint">{}{}</span>"#, ico("Stack", false), esc(q))).unwrap_or_default());
         let details = { let cut = details.find(r#"<section class="decide""#).unwrap_or(0); format!(r#"<div class="job-route" id="job-route" hidden>{}{}</div>"#, &details[cut..], &details[..cut]) };
         // Waiting for a machine: no log yet, but what it waits for, in the middle of the page.
         let waiting = j["state"] == "waiting" && j["started_ms"].is_null();
@@ -17176,7 +17175,8 @@ mod rest_tests {
         let (before, middle) = short.split_once(r#"<section class="wait-state">"#).unwrap();
         assert!(plain(middle).contains("Studio is short of CPUs (1 left for jobs, 4 needed); Acme is free only: its jobs go only where they cost nothing") && !before.contains("job-why"), "{short}");
         let auto = page(&mut d, "3");
-        assert!(auto.contains(r#"<span class="lim">Auto</span>"#) && auto.contains(r#"<p class="decide-why">Blacksmith passed over: it takes a job through a route job</p><p class="decide-why">Auto: AWS"#), "{auto}");
+        // (Why it went there: once.)
+        assert!(auto.contains(r#"<span class="lim">Auto</span>"#) && auto.matches("Blacksmith passed over: it takes a job through a route job. Auto: AWS").count() == 1 && auto.matches("Blacksmith passed over").count() == 1, "{auto}");
         let alone = page(&mut d, "4");
         assert!(alone.contains(r#"<a class="crumb" href="/?p=runs">"#) && !alone.contains(r#"<dl class="job-facts">"#), "{alone}");
     }

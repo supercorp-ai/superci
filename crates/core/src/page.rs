@@ -694,7 +694,6 @@ input::placeholder{color:var(--faint)}
 .dec-tag{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:6px;font-size:11px;font-weight:550;color:var(--muted);background:var(--card-2)}
 .dec-tag.on{background:var(--blue);color:#fff}
 .dec-also{padding:8px 10px 2px;color:var(--faint);font-size:var(--small)}
-.decide-why{margin:8px 10px 2px;color:var(--muted);font-size:var(--small);line-height:1.5}
 /* Providers as a table: each a row to its page. */
 .prov-head,.prov-row{display:grid;grid-template-columns:minmax(0,2.1fr) minmax(0,1.5fr) 70px 84px 150px 20px;gap:18px;align-items:center}
 .prov-head{height:32px;padding:0 10px;border-bottom:1px solid var(--rule);color:var(--faint);font-size:var(--small)}
@@ -1221,7 +1220,7 @@ details.rel[open]::details-content,details.rec[open]::details-content,details.jr
 /* Route hero in light: the nodes stay dark tiles, as the design's; labels without the dark glow. */
 @media (prefers-color-scheme:light){
 .flow-node>.logo{background:#1b1b1e!important;box-shadow:inset 0 1px 2px #ffffff30,inset 0 -3px 5px #0006,0 6px 14px #0000002e,0 0 18px #0049ff40!important}
-.flow-node>.logo path[fill="var(--ink)"]{fill:#fff}
+.flow-node>.logo:not([data-p=machine]) path[fill="var(--ink)"]{fill:#fff}
 .flow-node>span:last-child{text-shadow:0 0 6px #fff,0 0 2px #fff}
 .flow-core{box-shadow:inset 0 1px 3px #ffffff40,inset 0 -3px 5px #0004,0 6px 14px #0049ff40,0 0 20px #0049ff55!important}
 }
