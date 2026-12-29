@@ -157,8 +157,10 @@ fn runners_limits_the_cache_and_keys_are_set_and_read_back() {
     assert_eq!([would(&["limits", "update", "--daily-usd=none"]), would(&["limits", "update", "--monthly-usd=20"])],
         ["keep the CI free only (a job goes only where it costs nothing), without limit a day".to_string(), "let the CI spend on machines up to $20 a month and up to $5 a day".into()]);
     assert_eq!(month(&ok(&["limits", "update", "--monthly-usd=none"])), (None, Some(false), Some(5.0)));
-    let (code, refused) = json(&home, &["limits", "update", "--daily-usd=free"]);
-    assert!(code != 0 && refused["error"].as_str().unwrap().contains("A limit is dollars (`--monthly-usd=200`), or `none`; a month's, also `free`."), "{refused}");
+    for args in [&["limits", "update", "--daily-usd=free"][..], &["limits", "update", "--monthly-usd=lots"], &["queues", "update", "standard", "--monthly-usd=lots"], &["queues", "update", "standard", "--daily-usd=free"]] {
+        let (code, refused) = json(&home, args);
+        assert!(code != 0 && refused["error"].as_str().unwrap().contains("A limit is dollars (`--monthly-usd=200`), or `none`; a month's, also `free`."), "{args:?}: {refused}");
+    }
     let (code, refused) = json(&home, &["limits", "update", "--max-hours=500"]);
     assert!(code != 0 && refused["error"].as_str().unwrap().contains("120 hours"), "{refused}");
     // The AWS account's own limit (no budget in AWS itself: nothing asked of AWS for it).

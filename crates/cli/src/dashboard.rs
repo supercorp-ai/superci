@@ -8847,7 +8847,7 @@ fn no_spend_left(v: &PlaneView, q: Option<&superci_core::plane::Queue>, p: &Pool
     let (records, routing) = (v.records(), v.routing());
     let provider = records.provider_of(&p.cloud);
     if !v.free_at_limit() || provider == superci_core::hosts::PROVIDER || superci_core::vendors::vendor(&p.cloud).is_some() { return None }
-    let spent = |key: &str| q.and_then(|q| v.status.as_ref()?[key][&q.name].as_f64()).unwrap_or(0.0);
+    let spent = |key: &str| q.zip(v.status.as_ref()).and_then(|(q, s)| s[key][&q.name].as_f64()).unwrap_or(0.0);
     let limits = [(routing.monthly_usd, v.spend_total()), (routing.daily_usd, v.spend_today_total()), (q.and_then(|q| q.monthly_usd), spent("queue_spend")), (q.and_then(|q| q.daily_usd), spent("queue_spend_today"))];
     if limits.iter().any(|(cap, spent)| cap.is_some_and(|c| c > 0.0 && *spent >= c)) { return Some("At the limit") }
     (limits.iter().any(|(cap, _)| *cap == Some(0.0)) && !["cloudflare", "modal"].contains(&provider)).then_some("Nothing free")
@@ -16109,6 +16109,9 @@ mod rest_tests {
         assert!(chip.contains(r#"$2.00 of $10.00 this month · $1.00 of $1.00 today<span class="pill bad"><i></i>At its limit</span>"#) && dialog.contains(r#"id="limit-all""#), "{chip}");
         let under = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "account_limits": true, "spend": { "aws": 2.0 }, "routing": { "monthly_usd": 10.0, "order": [{ "cloud": "aws" }] } }));
         assert!(spend_chip(&under, 0).0.contains(">$2.00 of $10.00 this month<svg") , "{}", spend_chip(&under, 0).0);
+        // The month's reached, the day's not.
+        let month = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "account_limits": true, "daily_limits": true, "spend": { "aws": 10.0 }, "spend_today": { "aws": 1.0 }, "routing": { "monthly_usd": 10.0, "daily_usd": 5.0, "order": [{ "cloud": "aws" }] } }));
+        assert_eq!(plain(&spend_chip(&month, 0).0), "$10.00 of $10.00 this month · $1.00 of $5.00 todayAt its limit");
     }
 
     /// The Runners page by queue: one queue (or a control plane that keeps none), the providers' card as ever;

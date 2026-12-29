@@ -306,6 +306,11 @@ mod tests {
         let html = all(st).0;
         assert!(html.contains("Repository permissions → Administration → Read and write") && html.contains("GitHub then asks ann to accept."), "{html}");
         assert!(html.contains(r#"href="https://ghe.acme.example/settings/apps/superci-ann/permissions""#) && html.contains(r#"href="https://ghe.acme.example/settings/installations/42/permissions/update""#), "{html}");
+        // (One that asks for next to nothing: what GitHub gives every App, too.)
+        let mut bare = status(json!({ "actions": "write" }), json!({ "actions": "write" }), json!([]));
+        bare["apps"][0]["org"] = json!(false);
+        let html = all(bare).0;
+        assert!(html.contains("Repository permissions → Administration → Read and write; Repository permissions → Metadata → Read-only"), "{html}");
     }
 
     /// With a runner service in the order, what tells which of them an organization has: worth adding, not needed, and so

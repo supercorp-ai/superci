@@ -439,7 +439,7 @@ fn computers_are_not_changed_without_a_control_plane_or_a_sign_in_to_its_cloud_a
         assert!(status != 0 && v["error"].as_str().is_some_and(|e| !e.is_empty()), "{args:?}: {v}");
     }
     let (mut child, link) = common::dashboard(&alone);
-    for path in ["/hosts/approve", "/hosts/remove", "/hosts/clear"] { assert!(post(&link, path, &[("code", "BCDF-GHJK"), ("id", "habc")]).0 >= 400, "{path}") }
+    for path in ["/hosts/approve", "/hosts/remove", "/hosts/clear", "/permissions/later"] { assert!(post(&link, path, &[("code", "BCDF-GHJK"), ("id", "habc")]).0 >= 400, "{path}") }
     let _ = child.kill();
     // Its key alone, no sign-in to its cloud: nothing changed.
     let keyed = common::home(&served);
