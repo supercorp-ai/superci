@@ -632,10 +632,10 @@
   "billing": [
     {
       "increment_seconds": 60.0,
-      "basis": "assumed",
+      "basis": "measured",
       "from": "2026-12-05",
       "source": "per-minute",
-      "notes": "Billed by the minute (a Blacksmith engineer, 2025-07-23; prices only per minute). How a job's time is rounded is not published: its docs once said \"rounded to the nearest minute\" (docs.blacksmith.sh/runners/pricing, archived 2024-04-08 and 2024-11-26), a page gone by 2025-09; today's docs say nothing of rounding, a minimum, or boot and setup time. Assumed: each job's time rounded up to whole minutes, the most it could be."
+      "notes": "Billed by the minute (a Blacksmith engineer, 2025-07-23; prices only per minute). How a job's time is rounded is not published: its docs once said \"rounded to the nearest minute\" (docs.blacksmith.sh/runners/pricing, archived 2024-04-08 and 2024-11-26), a page gone by 2025-09; today's docs say nothing of rounding, a minimum, or boot and setup time. Measured on an account's own usage page, 2026-12-29: 15 jobs, 52.0 minutes from start to end, counted as 59, each job's time rounded up to whole minutes; and 44 of its free minutes, by the rates of their machines."
     },
     {
       "where": {
@@ -647,7 +647,7 @@
       "basis": "stated",
       "from": "2026-12-18",
       "source": "flex",
-      "notes": "Flex jobs: \"Time spent waiting in the queue is free\"; \"a cancelled job that never started costs nothing\"; one cut at the 8-hour limit is billed for the minutes it ran. Rounding as for all (not published)."
+      "notes": "Flex jobs: \"Time spent waiting in the queue is free\"; \"a cancelled job that never started costs nothing\"; one cut at the 8-hour limit is billed for the minutes it ran. Rounding as for all (measured, not published)."
     }
   ],
   "free": [
