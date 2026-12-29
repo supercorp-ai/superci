@@ -44,6 +44,8 @@ const VENDOR_READ: &str = "vendor-read:";
 /// a runner service in an order is not among them (`vendor-apps-read:<owner>`: when it was last asked for that).
 const VENDOR_APPS: &str = "vendor-apps:";
 const VENDOR_APPS_READ: &str = "vendor-apps-read:";
+/// Those of them on chosen repositories only, each with the page they are chosen on (`vendor-chosen:<owner>`).
+const VENDOR_CHOSEN: &str = "vendor-chosen:";
 const APPS_AGAIN_MS: u64 = 20_000;
 /// A runner service that ran a job of an owner's (`vendor-ran:<owner>:<vendor>`): it is there, whether or not GitHub lets
 /// the App read which Apps an organization has.
@@ -552,6 +554,7 @@ impl<'a> ControlPlane<'a> {
                 let last: Option<(u64, String)> = get_json(self.store, &key).await?;
                 if last.is_some_and(|(at, version)| version == crate::plane::VERSION && now.saturating_sub(at) < every) { continue }
                 put_json(self.store, &key, &(now, crate::plane::VERSION)).await?;
+                put_json(self.store, &format!("{VENDOR_APPS_READ}{owner}"), &now).await?;
                 let token = self.installation_token(app, i.id).await?;
                 let api = app.api();
                 if let Ok(Some(plan)) = github::org_plan(self.http, &api, &token, &app.owner).await { self.store.put(&format!("{VENDOR_PLAN}{owner}"), plan).await? }
@@ -616,39 +619,48 @@ impl<'a> ControlPlane<'a> {
     /// Which runner services' Apps the organization has installed, kept for the setup check. (Of its other Apps, nothing.)
     async fn read_vendor_apps(&self, api: &str, token: &str, owner: &str) -> Result<()> {
         let owner = owner.to_ascii_lowercase();
-        let kept = format!("{VENDOR_APPS}{owner}");
-        let mut apps = match github::org_apps(self.http, api, token, &owner).await {
+        let (kept, chosen) = (format!("{VENDOR_APPS}{owner}"), format!("{VENDOR_CHOSEN}{owner}"));
+        let apps = match github::org_apps(self.http, api, token, &owner).await {
             // (The App may no longer read them: what GitHub said before is not known to be so now.)
-            Err(e) if e.contains("not accessible by integration") => return self.store.delete(&kept).await,
+            Err(e) if e.contains("not accessible by integration") => { self.store.delete(&chosen).await?; return self.store.delete(&kept).await }
             said => said?,
         };
-        apps.retain(|a| vendors::VENDORS.iter().any(|v| v.app == Some(a.as_str())));
-        put_json(self.store, &kept, &apps).await
+        let of: Vec<_> = apps.into_iter().filter(|(a, _)| vendors::VENDORS.iter().any(|v| v.app == Some(a.as_str()))).collect();
+        put_json(self.store, &chosen, &of.iter().filter_map(|(a, at)| Some((a, at.as_ref()?))).collect::<std::collections::BTreeMap<_, _>>()).await?;
+        put_json(self.store, &kept, &of.iter().map(|(a, _)| a).collect::<Vec<_>>()).await
     }
 
     /// Whether an owner has a runner service's App, as far as it is known: as GitHub last said, else by a job it ran
-    /// there. None: not known (GitHub tells it only to an App that may read the organization's administration).
-    async fn vendor_there(&self, owner: &str, v: &'static Vendor, used: f64) -> Result<Option<bool>> {
-        let Some(slug) = v.app else { return Ok(Some(true)) };
-        if let Some(apps) = get_json::<Vec<String>>(self.store, &format!("{VENDOR_APPS}{owner}")).await? { return Ok(Some(apps.iter().any(|a| a == slug))) }
-        Ok((used > 0.0 || self.store.get(&format!("{VENDOR_RAN}{owner}:{}", v.word)).await?.is_some()).then_some(true))
+    /// there. None: not known (GitHub tells it only to an App that may read the organization's administration). And,
+    /// where it is on chosen repositories only, the page they are chosen on: a job of any other one would wait there.
+    async fn vendor_there(&self, owner: &str, v: &'static Vendor, used: f64) -> Result<(Option<bool>, Option<String>)> {
+        let Some(slug) = v.app else { return Ok((Some(true), None)) };
+        let kept = self.store.get_many(&[format!("{VENDOR_APPS}{owner}"), format!("{VENDOR_CHOSEN}{owner}")]).await?;
+        let [apps, chosen] = [0, 1].map(|i| kept.get(i).and_then(|k| k.as_deref()).and_then(|k| serde_json::from_str::<serde_json::Value>(k).ok()));
+        if let Some(apps) = apps { return Ok((Some(apps.as_array().is_some_and(|a| a.iter().any(|a| a == slug))), chosen.and_then(|c| c[slug].as_str().map(str::to_string)))) }
+        Ok(((used > 0.0 || self.store.get(&format!("{VENDOR_RAN}{owner}:{}", v.word)).await?.is_some()).then_some(true), None))
     }
 
-    /// Whether an organization is known not to have a runner service's App, asked of GitHub again first (at most every
-    /// twenty seconds): somebody who just installed it need not wait for the hourly look.
+    /// Whether an organization is known not to have a runner service's App, asked of GitHub again first.
     async fn vendor_missing(&self, owner: &str, v: &'static Vendor) -> Result<bool> {
-        if self.vendor_there(owner, v, 0.0).await? != Some(false) { return Ok(false) }
+        if self.vendor_there(owner, v, 0.0).await?.0 != Some(false) { return Ok(false) }
+        self.read_vendor_apps_again(owner).await?;
+        Ok(self.vendor_there(owner, v, 0.0).await?.0 == Some(false))
+    }
+
+    /// Which Apps an organization has, asked again at most every twenty seconds: somebody who just installed a runner
+    /// service's, or let it on all repositories, need not wait for the hourly look.
+    async fn read_vendor_apps_again(&self, owner: &str) -> Result<()> {
         let (now, key) = (self.clock.now_ms(), format!("{VENDOR_APPS_READ}{owner}"));
-        if get_json::<u64>(self.store, &key).await?.is_none_or(|at| now.saturating_sub(at) >= APPS_AGAIN_MS) {
-            put_json(self.store, &key, &now).await?;
-            // (GitHub not answering: as it last said.)
-            let _: Result<()> = async {
-                let app = self.config.apps().find(|a| a.owner.eq_ignore_ascii_case(owner)).ok_or("no App of its own")?;
-                let i = github::installations(self.http, app, now).await?.into_iter().find(|i| i.account.eq_ignore_ascii_case(owner)).ok_or("the App is not installed")?;
-                self.read_vendor_apps(&app.api(), &self.installation_token(app, i.id).await?, owner).await
-            }.await;
-        }
-        Ok(self.vendor_there(owner, v, 0.0).await? == Some(false))
+        if get_json::<u64>(self.store, &key).await?.is_some_and(|at| now.saturating_sub(at) < APPS_AGAIN_MS) { return Ok(()) }
+        put_json(self.store, &key, &now).await?;
+        // (GitHub not answering: as it last said.)
+        let _: Result<()> = async {
+            let app = self.config.apps().find(|a| a.owner.eq_ignore_ascii_case(owner)).ok_or("no App of its own")?;
+            let i = github::installations(self.http, app, now).await?.into_iter().find(|i| i.account.eq_ignore_ascii_case(owner)).ok_or("the App is not installed")?;
+            self.read_vendor_apps(&app.api(), &self.installation_token(app, i.id).await?, owner).await
+        }.await;
+        Ok(())
     }
 
     /// A runner service's App at the GitHub an owner is of: where it is installed, or its installation looked after.
@@ -659,20 +671,32 @@ impl<'a> ControlPlane<'a> {
 
     /// How label rows stand, for the dashboard and `superci runners list`: per owner, its plan (none: not read, taken
     /// as Free's), and each vendor in an order with its minutes (used, left, running), whether its App is
-    /// installed (None: not known, a personal account or no permission, and no job of it seen) and whether its jobs
-    /// stall. None: no label row. (`light`: as GitHub last said, nothing asked of it.)
+    /// installed (None: not known, a personal account or no permission, and no job of it seen), where its repositories are
+    /// chosen (None: it is on all of them) and whether its jobs stall. None: no label row. (`light`: as GitHub last said,
+    /// nothing asked of it.)
     pub(super) async fn label_rows_status(&self, light: bool) -> serde_json::Value {
         if !self.label_rows_on() { return serde_json::Value::Null }
         let mut owners = vec![];
         for app in self.config.apps() {
             let owner = app.owner.to_ascii_lowercase();
-            let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await.ok().flatten();
+            let [mut plan, read] = self.store.get_many(&[VENDOR_PLAN, VENDOR_READ].map(|k| format!("{k}{owner}"))).await.ok().and_then(|k| <[_; 2]>::try_from(k).ok()).unwrap_or_default();
+            // (Never read, as when the first runner service was just put in the order: now, not at the next minute's look.)
+            if !light && app.owner_is_org && read.is_none() {
+                let _ = self.refresh_label_rows().await;
+                plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await.ok().flatten();
+            }
             let rows = vendors::VENDORS.iter().filter(|v| self.config.queues().iter().any(|q| q.order.iter().any(|w| w == v.word)));
             let each = in_turn(rows.map(|v| async {
                 let u = self.vendor_usage(&owner, v).await.unwrap_or_default();
                 let left = vendors::minutes_left(v, plan.as_deref().unwrap_or("free"), u.used, self.clock.now_ms());
-                let installed = if !light && self.vendor_missing(&owner, v).await.unwrap_or(false) { Some(false) } else { self.vendor_there(&owner, v, u.used).await.unwrap_or(None) };
-                serde_json::json!({ "vendor": v.word, "name": v.name, "used": u.used, "left": left, "running": u.running, "stalled": u.stalled, "installed": installed,
+                let mut there = self.vendor_there(&owner, v, u.used).await.unwrap_or_default();
+                // (Not there, or on chosen repositories only: that may just have changed.)
+                if !light && matches!(there, (Some(false), _) | (_, Some(_))) {
+                    let _ = self.read_vendor_apps_again(&owner).await;
+                    there = self.vendor_there(&owner, v, u.used).await.unwrap_or_default();
+                }
+                let (installed, chosen_at) = there;
+                serde_json::json!({ "vendor": v.word, "name": v.name, "used": u.used, "left": left, "running": u.running, "stalled": u.stalled, "installed": installed, "chosen_at": chosen_at,
                     "usd": u.usd, "running_usd": u.running_usd, "past_usd": u.past_free_usd(v, plan.as_deref().unwrap_or("free"), self.clock.now_ms()),
                     "credit_left": vendors::counted_credit(v, self.clock.now_ms()).map(|credit| credit - u.before.1 - u.usd),
                     "app": v.app.map(|_| self.vendor_page(&owner, v)), "free": v.free_words(self.clock.now_ms()) })

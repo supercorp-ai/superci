@@ -14422,39 +14422,55 @@ fn a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is(
     let goes = |id: u64| goes_by(&config, id);
     let read = || clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/orgs/acme/installations")).count();
     let blacksmith = |config: &Config, path: &str| { let s = json(&run(config, get(path).with_header("authorization", "Bearer dashboard-session-key-1"))); s["label_rows"]["owners"][0]["vendors"][0].clone() };
-    // Which Apps the organization has is not known yet: it gets jobs, as ever.
-    assert_eq!((goes(1).as_str(), blacksmith(&config, "/status")["installed"].clone(), read()), ("blacksmith", serde_json::Value::Null, 0));
-    // Known not to be there: passed over; with nothing else connected, the job is told what is missing and where it is
-    // installed.
+    // Which Apps the organization has is not known yet: it gets jobs, as ever, and a light look (after a change) asks
+    // nothing.
+    assert_eq!((goes(1).as_str(), blacksmith(&config, "/status?light=1")["installed"].clone(), read()), ("blacksmith", serde_json::Value::Null, 0));
+    // Asked at the first look, as when the service was just put in the order: not there, said at once, and passed over.
+    // With nothing else connected, the job is told what is missing and where it is installed.
+    assert_eq!((blacksmith(&config, "/status")["installed"].clone(), read()), (serde_json::json!(false), 1));
     sweep(&config);
-    assert_eq!((goes(2).as_str(), read()), ("cloudflare", 2));
+    assert_eq!((goes(2).as_str(), read()), ("cloudflare", 1));
     let alone = Config { routing: Routing { order: vec![Pool::of("blacksmith")], ..config.routing.clone() }, launchers: vec![], ..config.clone() };
-    assert_eq!((goes_by(&alone, 8).as_str(), route(8)["state"].as_str(), read()), ("", Some("refused"), 2));
+    assert_eq!((goes_by(&alone, 8).as_str(), route(8)["state"].as_str(), read()), ("", Some("refused"), 1));
     assert!(route(8).to_string().contains("Blacksmith is not installed on acme (https://github.com/apps/blacksmith-sh)"), "{}", route(8));
     assert_eq!((blacksmith(&config, "/status")["installed"].clone(), blacksmith(&config, "/status")["app"].as_str()), (serde_json::json!(false), Some("https://github.com/apps/blacksmith-sh")));
-    // Asked of GitHub again for the next job or look, twenty seconds after the last time and no sooner; a light look
-    // (after a change) asks nothing.
+    // Asked of GitHub again for the next job or look, twenty seconds after the last time and no sooner.
     clock.0.set(clock.0.get() + 19_999);
-    assert_eq!((goes(3).as_str(), read()), ("cloudflare", 2));
+    assert_eq!((goes(3).as_str(), read()), ("cloudflare", 1));
     clock.0.set(clock.0.get() + 1);
-    assert_eq!((blacksmith(&config, "/status?light=1")["installed"].clone(), read()), (serde_json::json!(false), 2));
+    assert_eq!((blacksmith(&config, "/status?light=1")["installed"].clone(), read()), (serde_json::json!(false), 1));
     // GitHub not answering: as it last said.
     down.set(true);
-    assert_eq!((goes(4).as_str(), read()), ("cloudflare", 3));
+    assert_eq!((goes(4).as_str(), read()), ("cloudflare", 2));
     down.set(false);
     // Installed but suspended there: not told of any job, so none is sent.
     *there.borrow_mut() = serde_json::json!([{ "id": 1, "app_slug": "blacksmith-sh", "suspended_at": "2026-12-01T00:00:00Z" }]);
     clock.0.set(clock.0.get() + 20_000);
-    assert_eq!((goes(5).as_str(), read()), ("cloudflare", 4));
+    assert_eq!((goes(5).as_str(), read()), ("cloudflare", 3));
     // Installed: the next job goes there, with no hour to wait, and GitHub is not asked again.
     *there.borrow_mut() = serde_json::json!([{ "id": 1, "app_slug": "blacksmith-sh", "suspended_at": null }]);
     clock.0.set(clock.0.get() + 20_000);
-    assert_eq!((goes(6).as_str(), goes(7).as_str(), read()), ("blacksmith", "blacksmith", 5));
-    assert_eq!(blacksmith(&config, "/status")["installed"], true);
+    assert_eq!((goes(6).as_str(), goes(7).as_str(), read()), ("blacksmith", "blacksmith", 4));
+    let stands = |path: &str| { let b = blacksmith(&config, path); (b["installed"].as_bool(), b["chosen_at"].as_str().map(str::to_string)) };
+    assert_eq!(stands("/status"), (Some(true), None));
+    // On chosen repositories only, as the hourly look finds: which ones, GitHub tells nobody else, so it gets the jobs as
+    // before, and where they are chosen is said.
+    let page = "https://github.com/organizations/acme/settings/installations/1";
+    *there.borrow_mut() = serde_json::json!([{ "id": 1, "app_slug": "blacksmith-sh", "repository_selection": "selected", "html_url": page, "suspended_at": null }]);
+    clock.0.set(clock.0.get() + 3_600_000);
+    sweep(&config);
+    assert_eq!((goes(9).as_str(), stands("/status"), read()), ("blacksmith", (Some(true), Some(page.to_string())), 5));
+    // Let on all of them: the next look says so, twenty seconds after the last time; no job and no light look asks.
+    *there.borrow_mut() = serde_json::json!([{ "id": 1, "app_slug": "blacksmith-sh", "repository_selection": "all", "html_url": page, "suspended_at": null }]);
+    clock.0.set(clock.0.get() + 20_000);
+    assert_eq!((goes(10).as_str(), stands("/status?light=1"), read()), ("blacksmith", (Some(true), Some(page.to_string())), 5));
+    assert_eq!((stands("/status"), read()), ((Some(true), None), 6));
+    clock.0.set(clock.0.get() + 20_000);
+    assert_eq!((stands("/status"), read()), ((Some(true), None), 6));
     // An account whose Apps GitHub does not tell of: there once it is seen to run a job, said once.
     store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-"));
     let personal = Config { app: Some(App { owner_is_org: false, ..app() }), ..config.clone() };
-    assert_eq!(blacksmith(&personal, "/status")["installed"], serde_json::Value::Null);
+    assert_eq!((blacksmith(&personal, "/status")["installed"].clone(), read()), (serde_json::Value::Null, 6));
     for (id, now) in [(601, 1_790_000_100_000u64), (602, 1_790_000_200_000)] {
         clock.0.set(now);
         run(&personal, labelled("in_progress", id, "acme/app", Some("blacksmith-runner-1"), "blacksmith-2vcpu-ubuntu-2404"));

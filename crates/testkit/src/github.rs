@@ -5,6 +5,7 @@
 //! documentation gives them. The test plays GitHub's side of a job (`queue`, `start`, `finish`): its state here, and
 //! the webhook GitHub sends of each change, signed with the App's secret.
 use async_trait::async_trait;
+use base64::Engine;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -51,6 +52,11 @@ struct Hub {
     older_app: bool,
     /// Its installation has not accepted the App's newest permissions (the App asks for them).
     older_install: bool,
+    /// What else the App asks for (each with its level), and whether its installation has accepted that.
+    more: Vec<(String, String)>,
+    more_accepted: bool,
+    /// Further organizations' own Apps (`another_app`): each one's id, and the organization it is of and installed on.
+    others: Vec<(u64, String)>,
     /// How many times GitHub's key set for its jobs' tokens was asked for.
     jwks_asked: u64,
     /// The App was uninstalled.
@@ -126,7 +132,7 @@ impl GitHub {
 
     /// A route job's runner configuration as GitHub gives one: its broker's address and where its token is asked for.
     fn route_config() -> String {
-        use base64::{engine::general_purpose::STANDARD, Engine};
+        use base64::engine::general_purpose::STANDARD;
         let part = |v: &Value| -> Value { serde_json::from_slice(&STANDARD.decode(v.as_str().unwrap()).unwrap()).unwrap() };
         let mut all = part(&json!(superci_core::runner_service::jit_config("https://pipelinesghubeus25.actions.githubusercontent.com/abc", "route")));
         let (mut runner, mut creds) = (part(&all[".runner"]), part(&all[".credentials"]));
@@ -144,6 +150,16 @@ impl GitHub {
 
     /// Its installation has not accepted the App's newest permissions: the App asks for them, the installation lacks them.
     pub fn set_older_install(&self, older: bool) { self.hub.lock().unwrap().older_install = older }
+
+    /// The App asks for this too, each with its level: not its installation's until an owner of the account accepts it.
+    pub fn asks_for(&self, more: &[(&str, &str)]) { let mut h = self.hub.lock().unwrap(); (h.more, h.more_accepted) = (more.iter().map(|(id, level)| (id.to_string(), level.to_string())).collect(), false) }
+
+    /// An owner of the account accepts all its App asks for.
+    /// (What GitHub then sends the App, which a test may leave undelivered.)
+    pub fn accepts(&self) -> (Vec<u8>, String) {
+        { let mut h = self.hub.lock().unwrap(); (h.older_install, h.more_accepted) = (false, true) }
+        self.signed(&json!({ "action": "new_permissions_accepted", "installation": { "id": INSTALLATION, "account": { "login": OWNER, "id": 9_919, "type": "Organization" }, "repository_selection": "all" }, "sender": { "login": "octocat", "id": 1, "type": "User" } }))
+    }
 
     /// An object put in a bucket (`bucket/key`), as the control plane's deploy leaves its program there.
     pub fn put_object(&self, key: &str, bytes: &[u8]) { self.hub.lock().unwrap().objects.insert(key.to_string(), bytes.to_vec()); }
@@ -365,6 +381,17 @@ impl GitHub {
         (j["head_branch"], j["head_sha"]) = (branch.into(), sha.into());
     }
 
+    /// In the same run as that other job (a route job's, say): the webhook to send of it now.
+    pub fn in_run_of(&self, id: u64, other: u64) -> (Vec<u8>, String) {
+        {
+            let mut h = self.hub.lock().unwrap();
+            let run = h.jobs[&other]["run_id"].clone();
+            let j = h.jobs.get_mut(&id).unwrap();
+            (j["html_url"], j["run_url"], j["run_id"]) = (json!(format!("https://github.com/{REPO}/actions/runs/{run}/job/{id}")), json!(format!("https://api.github.com/repos/{REPO}/actions/runs/{run}")), run);
+        }
+        self.event("queued", id)
+    }
+
     /// Its run's workflow (another than the fixture's), by its id.
     pub fn set_workflow(&self, id: u64, workflow_id: u64) { self.hub.lock().unwrap().jobs.get_mut(&id).unwrap()["workflow_id"] = workflow_id.into() }
 
@@ -466,27 +493,34 @@ impl GitHub {
             return Some(res)
         }
         if url.host_str() != Some("api.github.com") { return self.route_runner(r) }
-        let permissions = if self.hub.lock().unwrap().older_app { json!({ "metadata": "read", "organization_self_hosted_runners": "write" }) } else { json!({ "actions": "write", "metadata": "read", "organization_self_hosted_runners": "write" }) };
-        let installed = if self.hub.lock().unwrap().older_install { json!({ "metadata": "read", "organization_self_hosted_runners": "write" }) } else { permissions.clone() };
-        let account = json!({ "login": OWNER, "id": 9_919, "type": "Organization", "avatar_url": "https://avatars.githubusercontent.com/u/9919?v=4", "html_url": format!("https://github.com/{OWNER}") });
+        let mut permissions = if self.hub.lock().unwrap().older_app { json!({ "metadata": "read", "organization_self_hosted_runners": "write" }) } else { json!({ "actions": "write", "metadata": "read", "organization_self_hosted_runners": "write" }) };
+        let mut installed = if self.hub.lock().unwrap().older_install { json!({ "metadata": "read", "organization_self_hosted_runners": "write" }) } else { permissions.clone() };
+        let (more, accepted) = { let h = self.hub.lock().unwrap(); (h.more.clone(), h.more_accepted) };
+        for (id, level) in more { if accepted { installed[&id] = json!(level) } permissions[&id] = json!(level) }
         let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
         let mut h = self.hub.lock().unwrap();
+        // (Which App asks, its token says: the first one, where it is none of the others.)
+        let claims = r.header("authorization").and_then(|a| a.split('.').nth(1)).and_then(|c| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(c).ok()).and_then(|c| serde_json::from_slice::<Value>(&c).ok()).unwrap_or_default();
+        let other = h.others.iter().find(|(id, _)| claims["iss"].as_str().map_or(claims["iss"].as_u64(), |i| i.parse().ok()) == Some(*id)).cloned();
+        let (app_id, owner, installation) = other.map_or((APP_ID, OWNER.to_string(), INSTALLATION), |(id, owner)| (id, owner, INSTALLATION + id));
+        let slug = format!("superci-{owner}");
+        let account = json!({ "login": owner, "id": 9_919, "type": "Organization", "avatar_url": "https://avatars.githubusercontent.com/u/9919?v=4", "html_url": format!("https://github.com/{owner}") });
         match (r.method.as_str(), segs.as_slice()) {
             // The runner's own releases (docs.github.com/rest/releases/releases#get-the-latest-release).
             ("GET", ["repos", "actions", "runner", "releases", "latest"]) => ok(200, json!({ "tag_name": "v2.335.0", "name": "v2.335.0", "draft": false, "prerelease": false, "html_url": "https://github.com/actions/runner/releases/tag/v2.335.0" })),
             // The App's own (docs.github.com/rest/apps).
-            ("GET", ["app"]) => ok(200, json!({ "id": APP_ID, "slug": "superci-acme", "node_id": "A_kwDOAAAA", "owner": account, "name": "SuperCI acme", "description": "",
-                "external_url": "https://superci.dev", "html_url": "https://github.com/apps/superci-acme", "created_at": "2026-10-01T10:00:00Z", "updated_at": "2026-10-01T10:00:00Z",
+            ("GET", ["app"]) => ok(200, json!({ "id": app_id, "slug": slug, "node_id": "A_kwDOAAAA", "owner": account, "name": format!("SuperCI {owner}"), "description": "",
+                "external_url": "https://superci.dev", "html_url": format!("https://github.com/apps/{slug}"), "created_at": "2026-10-01T10:00:00Z", "updated_at": "2026-10-01T10:00:00Z",
                 "permissions": permissions, "events": ["workflow_job"], "installations_count": 1 })),
             ("GET", ["app", "installations"]) if h.nowhere => ok(200, json!([])),
-            ("GET", ["app", "installations"]) => ok(200, json!([{ "id": INSTALLATION, "account": account, "repository_selection": if h.selected { "selected" } else { "all" }, "access_tokens_url": format!("https://api.github.com/app/installations/{INSTALLATION}/access_tokens"),
-                "repositories_url": "https://api.github.com/installation/repositories", "html_url": format!("https://github.com/organizations/{OWNER}/settings/installations/{INSTALLATION}"),
-                "app_id": APP_ID, "app_slug": "superci-acme", "target_id": 9_919, "target_type": "Organization", "permissions": installed, "events": ["workflow_job"],
+            ("GET", ["app", "installations"]) => ok(200, json!([{ "id": installation, "account": account, "repository_selection": if h.selected { "selected" } else { "all" }, "access_tokens_url": format!("https://api.github.com/app/installations/{installation}/access_tokens"),
+                "repositories_url": "https://api.github.com/installation/repositories", "html_url": format!("https://github.com/organizations/{owner}/settings/installations/{installation}"),
+                "app_id": app_id, "app_slug": slug, "target_id": 9_919, "target_type": "Organization", "permissions": installed, "events": ["workflow_job"],
                 "created_at": "2026-10-01T10:00:00Z", "updated_at": "2026-10-01T10:00:00Z", "single_file_name": null, "suspended_at": null }])),
-            ("POST", ["app", "installations", id, "access_tokens"]) if *id == INSTALLATION.to_string() => ok(201, json!({ "token": "ghs_16C7e42F292c6912E7710c838347Ae178B4a", "expires_at": "2099-01-01T00:00:00Z",
+            ("POST", ["app", "installations", id, "access_tokens"]) if *id == installation.to_string() => ok(201, json!({ "token": "ghs_16C7e42F292c6912E7710c838347Ae178B4a", "expires_at": "2099-01-01T00:00:00Z",
                 "permissions": permissions, "repository_selection": "all" })),
             // The App uninstalled (docs.github.com/rest/apps/apps#delete-an-installation-for-the-authenticated-app).
-            ("DELETE", ["app", "installations", id]) if *id == INSTALLATION.to_string() => { h.uninstalled = true; Some(Response::new(204, "text/plain", "")) }
+            ("DELETE", ["app", "installations", id]) if *id == installation.to_string() => { if app_id == APP_ID { h.uninstalled = true } else { h.others.retain(|(id, _)| *id != app_id) } Some(Response::new(204, "text/plain", "")) }
             // The App's deliveries: newest first, each without what was sent and answered; one whole; sent again.
             ("GET", ["app", "hook", "deliveries"]) => ok(200, Value::Array(h.deliveries.iter().rev().map(|d| { let mut d = d.clone(); let o = d.as_object_mut().unwrap(); o.remove("request"); o.remove("response"); d }).collect())),
             ("GET", ["app", "hook", "deliveries", id]) => match h.deliveries.iter().find(|d| d["id"].to_string() == *id) { Some(d) => ok(200, d.clone()), None => ok(404, json!({ "message": "Not Found", "status": "404" })) },
@@ -611,13 +645,29 @@ impl GitHub {
         }
     }
 
+    /// A further organization's own App, installed on all its repositories: as the dashboard keeps it in the settings
+    /// (`GITHUB_APP_<id>`). It asks for what the first one does, and has it.
+    pub fn another_app(&self, id: u64, owner: &str) -> Value {
+        self.hub.lock().unwrap().others.push((id, owner.into()));
+        let mut app = Self::app();
+        (app["id"], app["owner"], app["slug"]) = (id.into(), owner.into(), format!("superci-{owner}").into());
+        app
+    }
+
     /// `f` run each time a call with this method is made to an address with `part` in it (of GitHub's, GitLab's, S3's,
     /// AWS's), before it is answered: what another request does meanwhile.
     pub fn during(&self, method: &str, part: &str, f: impl Fn() + Send + Sync + 'static) { self.during.lock().unwrap().push((method.to_string(), part.to_string(), Arc::new(f))) }
 
     /// What a call with `method` to exactly this path (`/app`, not `/app/installations`) answers from now on: this
-    /// status, this body.
-    pub fn answer_at(&self, method: &str, path: &str, status: u16, body: &str) { self.hub.lock().unwrap().exact.push((method.into(), path.into(), status, body.into())) }
+    /// status, this body (instead of what an earlier one of these said).
+    pub fn answer_at(&self, method: &str, path: &str, status: u16, body: &str) { self.hub.lock().unwrap().exact.insert(0, (method.into(), path.into(), status, body.into())) }
+
+    /// The Apps on `acme`, as an App that may read the organization's administration is told them: these, by slug, each on
+    /// all of its repositories or (`false`) on chosen ones.
+    pub fn has_apps(&self, apps: &[(&str, bool)]) {
+        let each: Vec<Value> = apps.iter().enumerate().map(|(i, (slug, all))| json!({ "id": 100 + i, "app_id": 200 + i, "app_slug": slug, "target_type": "Organization", "repository_selection": if *all { "all" } else { "selected" }, "suspended_at": null, "html_url": format!("https://github.com/organizations/{OWNER}/settings/installations/{}", 100 + i) })).collect();
+        self.answer_at("GET", &format!("/orgs/{OWNER}/installations"), 200, &json!({ "total_count": each.len(), "installations": each }).to_string());
+    }
 }
 
 #[async_trait(?Send)]
