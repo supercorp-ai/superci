@@ -4678,11 +4678,12 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
     }
     for _ in 0..2 { post(&mut b, "/routing", &[("action", "public_add"), ("repo", "acme/site")]); }
     until("the public repository", || routing()["public_repos"].as_array().is_some_and(|r| r.iter().filter(|r| r.as_str().is_some_and(|s| s.eq_ignore_ascii_case("acme/site"))).count() == 1));
-    // Many more (GitHub not listing them): the first few named and how many more, the dialog with a search.
+    // Many more (GitHub not listing them): the first few named and how many more, and the dialog with all ten: each is
+    // allowed, so none is left behind a button.
     for n in 1..=9 { post(&mut b, "/routing", &[("action", "public_add"), ("repo", &format!("acme/lib{n}"))]); }
     until("nine more", || routing()["public_repos"].as_array().is_some_and(|r| r.len() >= 10));
     b.goto(&format!("{link}&p=settings"));
-    b.wait(&format!("{} && !!document.querySelector('#public-repos .few input[type=search]')", reads("more")));
+    b.wait(&format!("{} && document.querySelectorAll('#public-repos .chk-list > :not([hidden]) input:checked').length === 10 && !document.querySelector('#public-repos .few')", reads("site, lib1, lib2 and 7 more")));
     // A form's way back that is too long, or not a plain one: back to the start instead.
     for next in [format!("?{}", "a".repeat(130)), "?p=jobs<script>".to_string()] {
         let (got, _) = post(&mut b, "/routing", &[("action", "public_add"), ("repo", "acme/site"), ("next", &next)]);
