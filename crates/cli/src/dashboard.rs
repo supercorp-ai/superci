@@ -6387,9 +6387,9 @@ impl Dashboard {
                     .map(|i| format!(r#"<span class="rchip"><i></i>{} · {}</span>"#, esc(i["account"].as_str().unwrap_or("")), if i["repositories"] == "all" { "all repositories" } else { "selected repositories" })).collect();
                 let title = if several { format!("GitHub · {owner}") } else { "GitHub".to_string() };
                 // (An App of their own in its settings; one everybody shares where the account has it.)
-                let at = match installs_of(&st, app).first() { Some(i) if place::here().shared_app().is_some() => github_view::installed_at(app["host"].as_str(), org, i), _ => app_settings_link(app["host"].as_str(), owner, slug, org) };
+                let at = match installs_of(&st, app).first() { Some(i) if place::here().shared_app(org).is_some() => github_view::installed_at(app["host"].as_str(), org, i), _ => app_settings_link(app["host"].as_str(), owner, slug, org) };
                 let manage = format!(r#"<a class="button secondary sm" href="/?p=planes&inspect=github">Permissions</a><a class="button secondary sm" href="{}" target="_blank" rel="noopener">Manage on GitHub ↗</a>"#, esc(&at));
-                let it = place::here().shared_app().map(|name| format!("{name} registers")).unwrap_or_else(|| format!("The App {slug}: it registers"));
+                let it = place::here().shared_app(org).map(|name| format!("{name} registers")).unwrap_or_else(|| format!("The App {slug}: it registers"));
                 // An organization added after the first can be removed again.
                 let plain: String = owner.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect();
                 let remove = if n == 0 { String::new() } else { format!(r#"<form method="post" action="/github/remove" onsubmit="return confirm('Remove {plain}? Its App is uninstalled there; its jobs asking for your label then wait for runners that never come.')"><input type="hidden" name="app" value="{}"><button class="button danger sm">Remove</button></form>"#, app["id"].as_u64().unwrap_or_default()) };

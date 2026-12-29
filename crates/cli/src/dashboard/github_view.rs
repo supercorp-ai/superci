@@ -31,7 +31,7 @@ fn rank(level: &serde_json::Value) -> u8 { match level.as_str() { Some("write" |
 
 /// Everything known here that an App may ask an account of that kind for: what jobs need, what is used where it is
 /// there, and what the place this is served from asks for beside.
-fn known(org: bool) -> Vec<May> { github(org).into_iter().chain(github_label_rows(org)).map(|(_, _, n)| n).chain(place::here().app_also()).map(May::of).collect() }
+fn known(org: bool) -> Vec<May> { github(org).into_iter().chain(github_label_rows(org)).map(|(_, _, n)| n).chain(place::here().app_also(org)).map(May::of).collect() }
 
 /// An App on an account.
 pub(super) struct App<'a> {
@@ -50,7 +50,6 @@ pub(super) struct App<'a> {
 
 /// Every App of a control plane, on each account it is installed on. (Whatever GitHub has not said is not guessed at.)
 pub(super) fn apps(st: &serde_json::Value) -> Vec<App<'_>> {
-    let shared = place::here().shared_app().is_some();
     let label_rows = st["routing"]["order"].as_array().is_some_and(|o| o.iter().any(|p| p["off"] != true && p["cloud"].as_str().and_then(superci_core::vendors::vendor).is_some()));
     let all = match st["apps"].as_array() { Some(a) => a.iter().collect(), None if st["app"].is_object() => vec![&st["app"]], None => vec![] };
     all.into_iter().flat_map(|app| {
@@ -58,6 +57,7 @@ pub(super) fn apps(st: &serde_json::Value) -> Vec<App<'_>> {
         if on.is_empty() { vec![(app, None)] } else { on.into_iter().map(|i| (app, Some(i))).collect() }
     }).map(|(app, on)| {
         let org = app["org"] != false;
+        let shared = place::here().shared_app(org).is_some();
         // (An older control plane says its one App's permissions apart.)
         let asks = if app["permissions"].is_object() { &app["permissions"] } else { &st["permissions"]["github_app"] };
         let used = known(org);
@@ -91,7 +91,7 @@ impl App<'_> {
     fn slug(&self) -> &str { self.app["slug"].as_str().unwrap_or_default() }
     fn account(&self) -> &str { self.on.and_then(|i| i["account"].as_str()).or(self.app["owner"].as_str()).unwrap_or_default() }
     /// The App by what people know it as: the one everybody shares by its name, their own by its address at GitHub.
-    fn name(&self) -> String { place::here().shared_app().map(str::to_string).unwrap_or_else(|| format!("Your App {}", self.slug())) }
+    fn name(&self) -> String { place::here().shared_app(self.org()).map(str::to_string).unwrap_or_else(|| format!("Your App {}", self.slug())) }
     fn settings(&self) -> String { format!("{}/permissions", app_settings_link(self.host(), self.app["owner"].as_str().unwrap_or_default(), self.slug(), self.org())) }
     /// What it does not have yet: first what an App of their own has to ask for.
     fn lacks(&self) -> &[May] { if self.add.is_empty() { &self.accept } else { &self.add } }
@@ -108,7 +108,7 @@ impl App<'_> {
         let count = |n: usize| format!("{n} permission{}", if n == 1 { "" } else { "s" });
         if !self.add.is_empty() { return (format!("{}: {} to add in its App{}", self.account(), count(self.add.len()), if self.needed { "" } else { ", if you like" }), true) }
         if !self.accept.is_empty() { return (format!("{} has {} to accept", self.account(), count(self.accept.len())), true) }
-        (match place::here().shared_app() { Some(name) => format!("{name} on {}", self.account()), None => format!("{}App {}", if several { format!("{}: ", self.account()) } else { String::new() }, self.slug()) }, false)
+        (match place::here().shared_app(self.org()) { Some(name) => format!("{name} on {}", self.account()), None => format!("{}App {}", if several { format!("{}: ", self.account()) } else { String::new() }, self.slug()) }, false)
     }
 
     /// Whom GitHub has asked: an organization's owners, any of whom may accept, or the account itself.
