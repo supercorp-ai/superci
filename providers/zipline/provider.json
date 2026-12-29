@@ -1,0 +1,441 @@
+{
+  "$schema": "../schema.json",
+  "id": "zipline",
+  "name": "Zipline",
+  "type": "runner-service",
+  "website": "https://zipline.fast",
+  "notes": "Its own Ubuntu 24.04 and 26.04 images, with the apt packages and common tool versions of GitHub's: `image` says the Ubuntu, not that it is GitHub's image.",
+  "github_app": "zipline-ci-app",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "pricing": {
+      "url": "https://zipline.fast/pricing",
+      "read_on": "2026-12-27",
+      "quote": "Every runner size costs the same for each vCPU. The clock starts when your job reaches its runner and stops when it ends. … Queued time is free and there is no minimum. … 12,000 vCPU-minutes free … Billed by the millisecond."
+    },
+    "sizes": {
+      "url": "https://zipline.fast/docs/sizes",
+      "read_on": "2026-12-27",
+      "quote": "Each size has 4 GiB of memory per vCPU."
+    },
+    "machine": {
+      "url": "https://zipline.fast/docs/machine",
+      "read_on": "2026-12-27",
+      "quote": "Each job gets a new virtual machine with its own kernel, deleted when the job ends. … There is no limit on how many jobs run at once."
+    },
+    "billing": {
+      "url": "https://zipline.fast/docs/billing",
+      "read_on": "2026-12-27",
+      "quote": "Billing starts when the job reaches its runner and stops when it ends, to the millisecond."
+    }
+  },
+  "offerings": [
+    {
+      "id": "zipline-2vcpu",
+      "label": "zipline-2vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "aliases": [
+        "zipline-2vcpu-ubuntu-2404",
+        "zipline"
+      ],
+      "from": "2026-12-27",
+      "source": "sizes"
+    },
+    {
+      "id": "zipline-4vcpu",
+      "label": "zipline-4vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "aliases": [
+        "zipline-4vcpu-ubuntu-2404"
+      ],
+      "from": "2026-12-27",
+      "source": "sizes"
+    },
+    {
+      "id": "zipline-8vcpu",
+      "label": "zipline-8vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "aliases": [
+        "zipline-8vcpu-ubuntu-2404"
+      ],
+      "from": "2026-12-27",
+      "source": "sizes"
+    },
+    {
+      "id": "zipline-16vcpu",
+      "label": "zipline-16vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "aliases": [
+        "zipline-16vcpu-ubuntu-2404"
+      ],
+      "from": "2026-12-27",
+      "source": "sizes"
+    },
+    {
+      "id": "zipline-24vcpu",
+      "label": "zipline-24vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 24,
+      "ram_gb": 96,
+      "units_per_minute": 12.0,
+      "aliases": [
+        "zipline-24vcpu-ubuntu-2404"
+      ],
+      "from": "2026-12-27",
+      "source": "sizes"
+    },
+    {
+      "id": "zipline-28vcpu",
+      "label": "zipline-28vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 28,
+      "ram_gb": 112,
+      "units_per_minute": 14.0,
+      "aliases": [
+        "zipline-28vcpu-ubuntu-2404"
+      ],
+      "from": "2026-12-27",
+      "source": "sizes"
+    },
+    {
+      "id": "zipline-32vcpu",
+      "label": "zipline-32vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 16.0,
+      "aliases": [
+        "zipline-32vcpu-ubuntu-2404"
+      ],
+      "from": "2026-12-27",
+      "source": "sizes"
+    },
+    {
+      "id": "zipline-48vcpu",
+      "label": "zipline-48vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 48,
+      "ram_gb": 192,
+      "units_per_minute": 24.0,
+      "aliases": [
+        "zipline-48vcpu-ubuntu-2404"
+      ],
+      "from": "2026-12-27",
+      "source": "sizes"
+    },
+    {
+      "id": "zipline-64vcpu",
+      "label": "zipline-64vcpu",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 64,
+      "ram_gb": 256,
+      "units_per_minute": 32.0,
+      "aliases": [
+        "zipline-64vcpu-ubuntu-2404"
+      ],
+      "from": "2026-12-27",
+      "source": "sizes"
+    },
+    {
+      "id": "zipline-2vcpu-ubuntu-2604",
+      "label": "zipline-2vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 8,
+      "from": "2026-12-27",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-4vcpu-ubuntu-2604",
+      "label": "zipline-4vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "units_per_minute": 2.0,
+      "from": "2026-12-27",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-8vcpu-ubuntu-2604",
+      "label": "zipline-8vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 32,
+      "units_per_minute": 4.0,
+      "from": "2026-12-27",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-16vcpu-ubuntu-2604",
+      "label": "zipline-16vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 64,
+      "units_per_minute": 8.0,
+      "from": "2026-12-27",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-24vcpu-ubuntu-2604",
+      "label": "zipline-24vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 24,
+      "ram_gb": 96,
+      "units_per_minute": 12.0,
+      "from": "2026-12-27",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-28vcpu-ubuntu-2604",
+      "label": "zipline-28vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 28,
+      "ram_gb": 112,
+      "units_per_minute": 14.0,
+      "from": "2026-12-27",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-32vcpu-ubuntu-2604",
+      "label": "zipline-32vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 32,
+      "ram_gb": 128,
+      "units_per_minute": 16.0,
+      "from": "2026-12-27",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-48vcpu-ubuntu-2604",
+      "label": "zipline-48vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 48,
+      "ram_gb": 192,
+      "units_per_minute": 24.0,
+      "from": "2026-12-27",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-64vcpu-ubuntu-2604",
+      "label": "zipline-64vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 64,
+      "ram_gb": 256,
+      "units_per_minute": 32.0,
+      "from": "2026-12-27",
+      "source": "machine"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-27",
+      "source": "pricing",
+      "notes": "$0.001 a vCPU-minute at every size, memory and disk included."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-27",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-27",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-27",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 24
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.024",
+      "from": "2026-12-27",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 28
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.028",
+      "from": "2026-12-27",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-27",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 48
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.048",
+      "from": "2026-12-27",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 64
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.064",
+      "from": "2026-12-27",
+      "source": "pricing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 0.001,
+      "scope": "job",
+      "boot_billed": false,
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-27",
+      "source": "billing",
+      "notes": "From the job reaching its runner to its end, to the millisecond, no minimum."
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 6000,
+      "resets": "month",
+      "per": "organization",
+      "from": "2026-12-27",
+      "source": "pricing",
+      "notes": "12,000 vCPU-minutes a month on any size, counted here on 2 vCPUs. No card needed; past them, new jobs wait until there is one."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
+          "meter": "storage_gib",
+          "per": "month",
+          "amount": "500"
+        }
+      ],
+      "resets": "month",
+      "per": "organization",
+      "where": {
+        "storage": "cache"
+      },
+      "from": "2026-12-27",
+      "source": "billing"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 360,
+      "from": "2026-12-27",
+      "source": "machine"
+    },
+    {
+      "largest_cpus": 64,
+      "largest_memory_gb": 256,
+      "from": "2026-12-27",
+      "source": "sizes"
+    }
+  ]
+}
