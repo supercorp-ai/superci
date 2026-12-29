@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.32.0
+## 0.32.0 — 2026-12-29
 
 Free only, for the whole CI or a queue, and larger machines at Cloudflare
 
