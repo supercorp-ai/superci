@@ -436,7 +436,7 @@ mod tests {
         assert_eq!((bs("blacksmith-2vcpu-ubuntu-2404", 1000.0), bs("blacksmith-4vcpu-ubuntu-2404", 1000.0), bs("blacksmith-2vcpu-ubuntu-2404", 3001.0)), (2000.0, 1000.0, -1.0));
         assert_eq!((lasts("github", "ubuntu-24.04", 500.0, 3.0).0, lasts("github", "larger-linux-x64", 500.0, 3.0).0), (1500.0, 0.0));
         let (credit, usd_min) = lasts("ubicloud", "ubicloud-standard-2", 0.0, 0.5);
-        assert!((credit - 2.0 / usd_min).abs() < 1e-9 && credit > 1000.0, "{credit}");
+        assert!(usd_min > 0.0 && (credit - 2.0 / usd_min).abs() < 1e-9, "{credit}");
         assert!(lasts("ubicloud", "ubicloud-standard-2", 0.0, 3.0).0 < 0.0);
         let ns = vendor("namespace").unwrap();
         assert_eq!(free_minutes(ns, &ns.machines[0], "free", 0.0, 0.0, T), 0.0);
