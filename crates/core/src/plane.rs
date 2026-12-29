@@ -4209,10 +4209,12 @@ impl<'a> ControlPlane<'a> {
             connected.extend(self.computer_runners());
             for c in connected { if !order.contains(&c) && !self.config.routing.known.contains(&c) && !self.config.routing.pool(&c).is_some_and(|p| p.off) { order.push(c) } }
         }
-        let mut rows = vec![];
+        // (And those that run it only when no other row does, see `Capacity::usual`: shown then, or where it went there.)
+        let (mut rows, mut last) = (vec![], vec![]);
         for word in &order {
             if spec.cloud.as_deref().is_some_and(|c| !records.is_of(word, c)) { continue }
             let provider = records.provider_of(word);
+            let mut is_last = false;
             let row = if let Some(v) = crate::vendors::vendor(word) {
                 // (GitHub's own in a public repository: free, at the size it has there.)
                 // (Its free minutes: as this month's pace uses them, Auto's worth of its price; and how many are left.)
@@ -4236,11 +4238,14 @@ impl<'a> ControlPlane<'a> {
                 // (Cloudflare's containers, Modal's, or a sandbox provider's machines.)
                 let capacity = crate::sandboxes::Sandboxes::of(provider).map_or_else(|| capacity_of(provider), |s| s.capacity_on(self.plan_of(word)));
                 let Ok(size) = capacity.fit(&spec) else { continue };
+                is_last = capacity.last_for(&spec);
                 let usd = match crate::sandboxes::Sandboxes::of(provider) { Some(s) => sandbox_usd_per_hour(s, size, now), None if provider == "cloudflare" => cloudflare_usd_per_hour(size, now), None => modal_usd_per_hour(size.cpu, size.ram_gb, now) };
                 Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(provider).into(), provider: Some(provider.into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::PerHour { usd, increment_ms: 1000, minimum_ms: 0 }, worth: 1.0, free_min: 0.0 }
             };
-            rows.push(row);
+            if is_last { &mut last } else { &mut rows }.push(row);
         }
+        let none = rows.is_empty();
+        rows.extend(last.into_iter().filter(|r| none || r.place.row == j.cloud));
         Ok(rows)
     }
 
@@ -5060,6 +5065,8 @@ impl<'a> ControlPlane<'a> {
             if jobs.iter().filter(|j| (j.queue == queue.name || queue.was.contains(&j.queue)) && active(j)).count() as u32 >= max { return Ok(Placement::Wait(format!("waiting: the queue {} runs {max} at once", queue.name), Passed::default())) }
         }
         let (mut later, mut never, mut places) = (vec![], vec![], vec![]);
+        // (Places that run it only when no other does, see `Capacity::usual`; and how many of `later` are such.)
+        let (mut last, mut last_later) = (vec![], 0);
         let mut by_rule = false;
         let (mut computer_note, mut no_xcode) = (None, None);
         // (Whether its run's route job sent it here, and what that said of the runner services it passed over: asked only
@@ -5084,6 +5091,7 @@ impl<'a> ControlPlane<'a> {
                 c if crate::sandboxes::Sandboxes::of(c).is_some() => self.config.sandbox_key(c).map(|(s, k)| (Some(s.capacity_on(self.plan_of(c))), Runner::Sandbox(s, k.to_string()))),
                 c => self.config.launchers.iter().find(|a| a.cloud == self.config.records.launcher_word(c)).map(|a| (Some(self.capacity_at(c)), Runner::Launcher(a.clone()))),
             };
+            let is_last = runner.as_ref().is_some_and(|(capacity, _)| capacity.as_ref().is_some_and(|c| c.last_for(spec)));
             // Limits from the order: turned off, jobs at once, spend this month.
             let pool = routing.pool(cloud);
             if default && pool.is_some_and(|p| p.off) { never.push(format!("{name} is turned off")); continue }
@@ -5165,6 +5173,7 @@ impl<'a> ControlPlane<'a> {
                 // (Shared by the queues it is in: said so, when more than this one.)
                 let sharing: Vec<String> = self.config.queues().into_iter().filter(|q| q.order.contains(cloud)).map(|q| q.name).collect();
                 later.push(if sharing.len() > 1 { format!("{name} runs {max} at once, shared by {}", sharing.join(" and ")) } else { format!("{name} runs {max} at once") });
+                last_later += usize::from(is_last);
                 continue
             }
             // (A sandbox provider that said a moment ago that its account runs no more.)
@@ -5257,8 +5266,10 @@ impl<'a> ControlPlane<'a> {
             // (Nor preemptible Functions.)
             if self.config.records.modal_function(cloud) && small(spec) { never.push("Modal's Functions run in one image, not in ubuntu-slim".into()); continue }
             if self.config.records.modal_function(cloud) && spec.on_demand() { never.push("Modal's Functions are not asked for (spot=false)".into()); continue }
-            places.push((cloud.clone(), runner, size));
+            if is_last { &mut last } else { &mut places }.push((cloud.clone(), runner, size));
         }
+        // Nothing else runs it, now or once there is room: those that run it only then.
+        if places.is_empty() && later.len() == last_later { places = last }
         // Spot is passed over only when something else can take the job: with nothing else, a spot machine it is.
         let all_out = |runner: &Runner, place: &str| matches!(runner, Runner::Aws(a) if self.place_regions(a, place, spec.region.as_deref()).iter().all(|r| out.region_out(a.account(), r)));
         let passed = |(c, runner, _): &(String, Runner, Size)| (no_spot || all_out(runner, c)) && self.config.records.aws_spot(c);
@@ -10595,7 +10606,7 @@ mod price_tests {
         let routing2 = Routing { order: vec![Pool::of("aws"), Pool::of("cloudflare")], ..Default::default() };
         let check = |queue: Queue| { let (mut r, mut rec) = (routing2.clone(), Records { queues: vec![q("standard", &["aws"]), queue], ..Default::default() }); queues_refused((&routing2, &Records::default()), &mut r, &mut rec, q("standard", &["aws"])) };
         assert_eq!(check(sized(&["aws"], 16, Some(8))).as_deref(), Some("gpu: its machine has 16 CPUs, more than its largest machine (8)"));
-        assert_eq!((check(sized(&["aws"], 8, Some(8))), check(sized(&["cloudflare", "aws"], 16, None))), (None, None));
+        assert_eq!((check(sized(&["aws"], 8, Some(8))), check(sized(&["cloudflare", "aws"], 16, None)), check(sized(&["cloudflare"], 8, None))), (None, None, None));
         assert_eq!(check(sized(&["cloudflare"], 16, None)).as_deref(), Some("gpu: none of its runners runs its machine (Cloudflare runs at most 8 CPU)"));
         // (Beside a runner service with no machine that large: refused all the same, said of the cloud alone.)
         let served = Routing { order: vec![Pool::of("cloudflare"), Pool::of("blacksmith")], ..Default::default() };

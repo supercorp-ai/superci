@@ -17196,7 +17196,9 @@ fn where_each_job_goes_by_the_order_its_limits_rules_and_labels_is_said_on_its_p
     let cases: Vec<Case> = vec![
         ("Cloudflare one job at a time", r#"{"order":[{"cloud":"cloudflare","max_jobs":1},{"cloud":"aws","off":true},{"cloud":"aws-on-demand","off":true}]}"#, false,
             vec![("superci", "Starting"), ("superci", "Cloudflare runs 1 at once")]),
-        ("a job too large for Cloudflare goes to AWS", r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws"}]}"#, false, vec![("superci/cpu=16", "m8a.4xlarge · 16 CPU"), ("superci/cpu=8", "8 CPU · 24 GB"), ("superci", "4 CPU · 12 GB")]),
+        ("a job larger than Cloudflare's usual machines goes to AWS, unless its label names Cloudflare", r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws"}]}"#, false,
+            vec![("superci/cpu=8", "m8a.2xlarge · 8 CPU"), ("superci/provider=cloudflare/cpu=8", "8 CPU · 24 GB"), ("superci", "4 CPU · 12 GB")]),
+        ("with nothing else to run it, to Cloudflare's larger ones", r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws","off":true},{"cloud":"aws-on-demand","off":true}]}"#, false, vec![("superci/cpu=8", "8 CPU · 24 GB")]),
         ("a job only Cloudflare may run, too large for it", r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws"}]}"#, false, vec![("superci/provider=cloudflare/cpu=16", "Cloudflare")]),
         ("AWS spot past its month's limit: on-demand", r#"{"order":[{"cloud":"aws","monthly_usd":1.0},{"cloud":"cloudflare","off":true}]}"#, true, vec![("superci", "c8a.xlarge · 4 CPU Spot or on-demand On-demand")]),
         ("past its limit with on-demand off: nowhere", r#"{"order":[{"cloud":"aws","monthly_usd":1.0},{"cloud":"aws-on-demand","off":true},{"cloud":"cloudflare","off":true}]}"#, true, vec![("superci", "Nowhere to run the default machine: AWS reached its $1 a month")]),

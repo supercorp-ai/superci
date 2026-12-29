@@ -442,7 +442,7 @@ impl Host {
         let arch = if self.room.x64 && self.machine.arch != "x64" { vec![self.machine.arch.clone(), "x64".into()] } else { vec![self.machine.arch.clone()] };
         Capacity { max_cpu: self.room.job_cpus, max_ram_gb: ram, max_disk_gb: self.room.disk_most_gb.unwrap_or(0).max(self.room.job_disk_gb), arch, os: if self.machine.os == "macos" && self.room.macos_jobs.is_some() { vec!["linux".into(), "macos".into()] } else { vec!["linux".into()] }, on_demand: true,
             images: self.room.images.clone().unwrap_or_else(|| vec!["ubuntu24".into()]).into_iter().chain(folders.iter().filter(|f| *f == SLIM).cloned()).collect(), own_images: false, folders, xcodes: self.room.xcodes.clone(), std_cpu: self.room.job_cpus.min(4), std_ram_gb: ram.min(16), std_disk_gb: self.room.job_disk_gb.min(60),
-            ram_per_cpu: 4, max_unasked_ram_gb: 0, min_ram_per_cpu: 0, gpus: vec![], scratch: false, nested_virt: self.room.nested_virt }
+            ram_per_cpu: 4, max_unasked_ram_gb: 0, min_ram_per_cpu: 0, disk_per_cpu: 0, usual: None, gpus: vec![], scratch: false, nested_virt: self.room.nested_virt }
     }
 }
 

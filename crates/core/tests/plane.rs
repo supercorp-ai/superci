@@ -2333,12 +2333,13 @@ fn the_label_asks_for_the_machine_and_the_order_finds_a_place_that_can_run_it() 
     // The default machine fits Cloudflare, first in the order.
     run(labelled("queued", 1, "acme/app", None, "superci"));
     assert_eq!(job(&store, 1)["cloud"], "cloudflare");
-    // 16 CPUs do not (8 at most there): AWS, a type with 16 CPUs and 64 GB; the runner registers under the job's own label.
-    run(labelled("queued", 2, "acme/app", None, "superci/cpu=16"));
+    // 8 CPUs do not (4 at most there, of jobs something else runs too): AWS, a type with 8 CPUs and 32 GB; the runner
+    // registers under the job's own label.
+    run(labelled("queued", 2, "acme/app", None, "superci/cpu=8"));
     assert_eq!(job(&store, 2)["cloud"], "aws");
-    assert_eq!(field(&launches(&clouds)[0], "InstanceType"), "m8a.4xlarge");
+    assert_eq!(field(&launches(&clouds)[0], "InstanceType"), "m8a.2xlarge");
     let jit = clouds.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).last().cloned().unwrap();
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&jit.2).unwrap()["labels"], serde_json::json!(["superci/cpu=16"]));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&jit.2).unwrap()["labels"], serde_json::json!(["superci/cpu=8"]));
     // arm64, more memory per CPU, a bigger disk, on-demand: an arm64 image and type, no spot.
     run(labelled("queued", 3, "acme/app", None, "superci/cpu=2/ram=16/disk=200/arch=arm64/spot=false"));
     let l = &launches(&clouds)[1];
@@ -2354,6 +2355,67 @@ fn the_label_asks_for_the_machine_and_the_order_finds_a_place_that_can_run_it() 
     run(labelled("queued", 6, "acme/app", None, "superci/cores=8"));
     assert!(job(&store, 6)["error"].as_str().unwrap().contains("“cores” is not a key a label has"));
     assert_eq!(launches(&clouds).len(), 3);
+}
+
+/// Cloudflare's machines past its usual ones (up to 8 CPUs, 24 GB and 40 GB of disk for every account since 17 December
+/// 2026; 4, 12 and 20 before) run a job whose label names Cloudflare, or that nothing else in its order runs, now or
+/// once there is room: a job that ran elsewhere before they were there still does. Its page lists Cloudflare then alone.
+#[test]
+fn cloudflares_larger_machines_run_a_job_that_names_it_or_that_nothing_else_runs() {
+    use superci_core::plane::{Account, RunnerRecord};
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.containers = true;
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    // Where a job goes: the machine it gets there (or why none), and the rows its page weighs.
+    let goes = |config: &Config, label: &str| {
+        let (store, clouds, wakes, cache, own) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), OwnContainers::default());
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: Some(&own) };
+        block_on(plane.handle(labelled("queued", 2, "acme/app", None, label)));
+        let j = job(&store, 2);
+        let launched = |calls: Vec<(String, String, String)>| calls.iter().filter(|c| c.1.ends_with("/launch")).map(|c| serde_json::from_str::<serde_json::Value>(&c.2).unwrap()).map(|b| format!("{}cpu {}gb {}disk", b["cpu"], b["ram_gb"], b["disk_gb"])).next();
+        let had = own.0.borrow().first().and_then(|s| s.split("JITCONFIG+/= ").nth(1).map(str::to_string)).or(launched(clouds.calls.borrow().clone()))
+            .or(launches(&clouds).first().map(|l| field(l, "InstanceType"))).unwrap_or_else(|| j["error"].as_str().unwrap_or_default().to_string());
+        let log = json(&block_on(plane.handle(get("/job/log?id=2").with_header("authorization", "Bearer dashboard-session-key-1"))));
+        let rows: Vec<String> = log["estimates"].as_array().into_iter().flatten().filter_map(|e| e["row"].as_str().map(str::to_string)).collect();
+        (j["cloud"].as_str().unwrap_or_default().to_string(), had, rows.join(" "))
+    };
+    let is = |cloud: &str, had: &str, rows: &str| (cloud.to_string(), had.to_string(), rows.to_string());
+    let with = |config: &Config, order: Vec<Pool>| { let mut c = config.clone(); c.routing.order = order; c };
+    // Cloudflare first, AWS after it: up to its usual most there; past it in CPUs, memory or disk alone, AWS, as before.
+    let both = with(&config, vec![Pool::of("cloudflare"), Pool::of("aws"), Pool::of("aws-on-demand")]);
+    assert_eq!(goes(&both, "superci"), is("cloudflare", "4cpu 12gb 20disk", "cloudflare aws aws-on-demand"));
+    assert_eq!(goes(&both, "superci/cpu=4/ram=12/disk=20"), is("cloudflare", "4cpu 12gb 20disk", "cloudflare aws aws-on-demand"));
+    assert_eq!(goes(&both, "superci/cpu=8"), is("aws", "m8a.2xlarge", "aws aws-on-demand"));
+    assert_eq!(goes(&both, "superci/ram=16"), is("aws", "m8a.xlarge", "aws aws-on-demand"));
+    assert_eq!(goes(&both, "superci/disk=30").0, "aws");
+    // Its label names Cloudflare: there, with memory and disk for its CPUs, or the disk it asks for.
+    assert_eq!(goes(&both, "superci/provider=cloudflare/cpu=8"), is("cloudflare", "8cpu 24gb 40disk", "cloudflare"));
+    assert_eq!(goes(&both, "superci/provider=cloudflare/cpu=8/disk=20"), is("cloudflare", "8cpu 24gb 20disk", "cloudflare"));
+    // Nothing else in the order (AWS taken out of it): Cloudflare.
+    let out = |cloud: &str| Pool { off: true, ..Pool::of(cloud) };
+    let alone = with(&config, vec![Pool::of("cloudflare"), out("aws"), out("aws-on-demand")]);
+    assert_eq!(goes(&alone, "superci/cpu=8"), is("cloudflare", "8cpu 24gb 40disk", "cloudflare"));
+    assert_eq!(goes(&alone, "superci/cpu=6"), is("cloudflare", "6cpu 18gb 30disk", "cloudflare"));
+    assert_eq!(goes(&alone, "superci/ram=24"), is("cloudflare", "4cpu 24gb 20disk", "cloudflare"));
+    assert_eq!(goes(&alone, "superci/cpu=9"), is("", "nowhere to run 9 CPU: Cloudflare runs at most 8 CPU; AWS spot is turned off; AWS on-demand is turned off", ""));
+    // AWS with no room for the moment: it waits for it, as before; past what AWS may spend, Cloudflare runs it, and its
+    // page weighs both.
+    let full = |cloud: &str| Pool { max_jobs: Some(0), ..Pool::of(cloud) };
+    let busy = with(&config, vec![Pool::of("cloudflare"), full("aws"), full("aws-on-demand")]);
+    assert_eq!(goes(&busy, "superci/cpu=8"), is("", "waiting: AWS spot runs 0 at once; AWS on-demand runs 0 at once", "aws aws-on-demand"));
+    let spent = |cloud: &str| Pool { free: Some(true), ..Pool::of(cloud) };
+    let over = with(&config, vec![Pool::of("cloudflare"), spent("aws"), spent("aws-on-demand")]);
+    assert_eq!(goes(&over, "superci/cpu=8"), is("cloudflare", "8cpu 24gb 40disk", "aws aws-on-demand cloudflare"));
+    // Two Cloudflare accounts, the first with no room: the second; with no second, it waits for the first.
+    let mut two = with(&config, vec![full("cloudflare"), Pool::of("cf-two"), out("aws"), out("aws-on-demand")]);
+    two.records.accounts.push(Account { name: "cf-two".into(), provider: "cloudflare".into(), cloud_id: None });
+    two.records.runners.push(RunnerRecord { name: "cf-two".into(), account: "cf-two".into(), gone: false, on_demand: false, function: false });
+    two.launchers = vec![Launcher { cloud: "cf-two".into(), url: "https://runners.acme.workers.dev".into() }];
+    assert_eq!(goes(&two, "superci/cpu=8"), is("cf-two", "8cpu 24gb 40disk", "cloudflare cf-two"));
+    let one = with(&config, vec![full("cloudflare"), out("aws"), out("aws-on-demand")]);
+    assert_eq!(goes(&one, "superci/cpu=8"), is("", "waiting: Cloudflare runs 0 at once", "cloudflare"));
 }
 
 /// With no number set, Cloudflare runs 20 jobs at once (what the dashboard and the CLI show for it); a number set
@@ -10685,8 +10747,8 @@ fn each_kind_of_row_says_its_machine_and_price() {
     // A public repository's job of 2 CPUs: AWS not connected, left out; Groundbox turned off; GitHub's free, at 4 CPUs.
     let e = queued(&config, 30, "superci/cpu=2", false);
     assert_eq!(rows(&e), [("cloudflare".into(), 2, nano(Some(cloudflare))), ("modal".into(), 2, nano(Some(modal))), ("github".into(), 4, Some(0)), ("blacksmith".into(), 2, nano(Some(bs.usd_min(bm, at)))), ("office".into(), 2, Some(0))], "{e:?}");
-    // 16 CPUs: more than Cloudflare's containers have, and GitHub's in a public repository.
-    let e = queued(&config, 31, "superci/cpu=16", false);
+    // 8 CPUs: more than GitHub's in a public repository have, and than Cloudflare's usual containers while others run it.
+    let e = queued(&config, 31, "superci/cpu=8", false);
     assert_eq!(rows(&e).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["modal", "blacksmith", "office"], "{e:?}");
     // A provider named: its rows alone. A queue that is not there: none.
     assert_eq!(rows(&queued(&config, 32, "superci/provider=modal", true)).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["modal"]);
