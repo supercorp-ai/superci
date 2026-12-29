@@ -5806,6 +5806,9 @@ fn a_first_control_plane_is_set_up_in_aws_from_the_browser_started_over_once_and
     while !common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("Try again") { assert!(std::time::Instant::now() < end, "{}", common::words(&common::part(&link, "/?p=plane&fragment=1").1)); std::thread::sleep(std::time::Duration::from_millis(300)) }
     let page = common::words(&common::part(&link, "/?p=plane&fragment=1").1);
     assert!(page.contains("us-east-1: ") && page.contains("not authorized"), "{page}");
+    // (Try again is for the same account, region and names, whatever else is signed in to by then.)
+    let again = common::part(&link, "/?p=plane&fragment=1").1;
+    for (field, value) in [("account", "111111111111"), ("region", "us-east-1"), ("plane", "deployplane1")] { assert!(again.contains(&format!(r#"name="{field}" value="{value}""#)), "{field}: {again}") }
     assert!(!account.asked.lock().unwrap().iter().any(|a| a["asked"].as_str().unwrap_or_default().contains("CreateRole")), "nothing made");
     account.fail_none();
     let (got, text) = post(&mut b, "/plane/start-over", &[]);

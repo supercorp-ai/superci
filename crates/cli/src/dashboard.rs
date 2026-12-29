@@ -3843,7 +3843,8 @@ impl Dashboard {
                 let plane_id = if again.len() == 12 && again.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) { again } else { cloudflare::new_plane_id() };
                 let creds = self.aws_creds()?;
                 let named = self.about.name.clone();
-                self.start_deploy("aws", format!("account {account_id} · {region}"), &aws_plane::DEPLOY_STEPS, vec![("region", region.clone()), ("plane", plane_id.clone())], move |step| {
+                // (Try again goes to the same account: what the first try made is there.)
+                self.start_deploy("aws", format!("account {account_id} · {region}"), &aws_plane::DEPLOY_STEPS, vec![("account", account_id.clone()), ("region", region.clone()), ("plane", plane_id.clone())], move |step| {
                     // Before anything is made (its first step): the region is the account's to use, and no other CI in
                     // the account is called what this one will be (each has a name of its own).
                     aws::region_ready(&creds, &region)?;
@@ -3897,8 +3898,8 @@ impl Dashboard {
                 let stopped = { let mut deploying = lock(&self.deploying); if deploying.as_ref().is_some_and(|d| matches!(d.result, Some(Err(_)))) { deploying.take() } else { None } };
                 if let Some(d) = stopped.filter(|d| d.cloud == "aws") {
                     let value = |name: &str| d.form.iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone()).unwrap_or_default();
-                    let (region, plane, account) = (value("region"), value("plane"), d.place.strip_prefix("account ").and_then(|p| p.split(' ').next()).unwrap_or_default().to_string());
-                    // (Its form always has both: an AWS deploy is started with its region and its id.)
+                    // (Its form always has all three: an AWS deploy is started with them.)
+                    let (account, region, plane) = (value("account"), value("region"), value("plane"));
                     if self.hold_account(&account) {
                         if let Ok(creds) = self.aws_creds() {
                             let left = aws_plane::abandon(&creds, &region, &plane);
@@ -12029,7 +12030,7 @@ mod tests {
             "The AWS role or user you signed in as may not do this (iam:CreateRole). Sign in with one that administers the account: `superci login aws`.");
         assert!(plain_refusal("ResourceConflictException: the function exists").is_none() && plain_refusal("UnauthorizedOperation: You are not authorized to perform this operation.").is_none());
         // A deploy that stopped on one says it so, and offers choosing another place.
-        *lock(&d.deploying) = Some(Deploy { cloud: "aws", place: "account 111111111111 · us-east-1".into(), steps: &aws_plane::DEPLOY_STEPS, at: 0, since: vec![], form: vec![("region", "us-east-1".into())], result: Some(Err(refused.into())) });
+        *lock(&d.deploying) = Some(Deploy { cloud: "aws", place: "account 111111111111 · us-east-1".into(), steps: &aws_plane::DEPLOY_STEPS, at: 0, since: vec![], form: vec![("account", "111111111111".into()), ("region", "us-east-1".into()), ("plane", "abcdef123456".into())], result: Some(Err(refused.into())) });
         let stopped = d.plane_page();
         assert!(stopped.contains("AWS refuses this (ec2:DescribeVpcs) in N. Virginia (us-east-1) for the whole account") && !stopped.contains("explicit deny") && stopped.contains(r#"<form method="post" action="/plane/start-over"><button class="button secondary">Choose another place</button></form>"#), "{stopped}");
         let r = d.handle(&Req { method: "POST".into(), path: "/plane/start-over".into(), query: vec![], cookie: None, last: None, body: vec![], host: String::new(), origin: None, fetch_site: None }).unwrap();
