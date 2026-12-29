@@ -17436,18 +17436,25 @@ mod rest_tests {
             PlaneView { github: true, installed: true, ..seen_as(aws_plane("p0", NOWHERE), status) }
         };
         let page = |v: &PlaneView| service_page(v, x, 0, &p, &HashMap::new(), None, None);
-        let top = |v: &PlaneView| plain(page(v).split_once("</h1>").unwrap().1.split_once("</div>").unwrap().0);
+        let words = |html: &str| plain(&html.replace('<', " <"));
+        let top = |v: &PlaneView| words(page(v).split_once("</h1>").unwrap().1.split_once("</div>").unwrap().0);
+        // (An organization's own line under "About it", opened.)
+        let line = |v: &PlaneView, owner: &str| words(page(v).split_once(&format!("<strong>{owner}</strong>")).unwrap().1.split_once("</details>").unwrap().0);
+        let left = "3,000 free minutes left this month";
+        // (One with nothing to open: not known to be there, nor not to be.)
+        let line_flat = |html: &str, owner: &str| words(html.split_once(&format!("<strong>{owner}</strong>")).unwrap().1.split_once("</div>").unwrap().0);
         let (yes, no, unseen, all) = (json!(true), json!(false), Value::Null, Value::Null);
         // On one of two: it gets that one's jobs, and the other's line has the button.
         let v = here(&[("acme", yes.clone(), all.clone()), ("beta", no.clone(), all.clone())], json!({}));
         assert_eq!((top(&v).as_str(), marks(&v).as_str(), vendor_state(&v, &p, "M".into()).1.as_str()), ("Connected", "", ""));
-        let said = plain(&page(&v));
-        assert!(!said.contains("is not installed on") && said.contains("acme 3,000 free minutes left this month App installed") && said.contains("beta 3,000 free minutes left this month Install its App ↗"), "{said}");
+        assert!(!page(&v).contains("is not installed on"), "{}", page(&v));
+        assert_eq!([line(&v, "acme"), line(&v, "beta")], [format!("{left} Details App installed"), format!("{left} Details Install its App ↗")]);
         // On neither: nothing goes there, said once with the button, and each line only that it is so.
         let v = here(&[("acme", no.clone(), all.clone()), ("beta", no.clone(), all.clone())], json!({}));
         assert_eq!((top(&v).as_str(), marks(&v).as_str()), ("Not installed", "providers"));
-        let said = plain(&page(&v));
-        assert!(said.contains("Blacksmith is not installed on acme, beta yet, so no job goes there. Install its App ↗") && said.contains("beta 3,000 free minutes left this month Not installed") && said.matches("Install its App").count() == 1, "{said}");
+        let said = words(&page(&v));
+        assert!(said.contains("Blacksmith is not installed on acme , beta yet, so no job goes there. Install its App ↗") && said.matches("Install its App").count() == 1, "{said}");
+        assert_eq!([line(&v, "acme"), line(&v, "beta")], [format!("{left} Details Not installed"), format!("{left} Details Not installed")]);
         // Taken out of the order: nothing is asked for it.
         assert_eq!(marks(&here(&[("acme", no.clone(), all.clone())], json!({ "routing": { "order": [{ "cloud": "blacksmith", "off": true }] } }))), "");
         // Known of one, and not seen of the other: the one it is missing on is named. Seen of neither: both, and no dot.
@@ -17455,16 +17462,16 @@ mod rest_tests {
         assert!(said.contains("Blacksmith is not installed on beta yet, so no job goes there."), "{said}");
         let v = here(&[("acme", unseen.clone(), all.clone()), ("beta", unseen.clone(), all.clone())], json!({}));
         assert_eq!((top(&v).as_str(), marks(&v).as_str()), ("Not confirmed", ""));
-        assert!(plain(&page(&v)).contains("SuperCI cannot see whether Blacksmith is installed on acme, beta. If it is not, jobs sent there wait. Check on GitHub ↗"), "{}", plain(&page(&v)));
+        assert!(plain(&page(&v)).contains("SuperCI cannot see whether Blacksmith is installed on acme, beta. If it is not, jobs sent there wait.Check on GitHub ↗"), "{}", plain(&page(&v)));
+        assert_eq!(line_flat(&page(&v), "beta"), left);
         // On chosen repositories of one: that one's line, and its jobs once they have waited there for two minutes.
         let at = "https://github.com/organizations/acme/settings/installations/7";
         let v = here(&[("acme", yes.clone(), json!(at)), ("beta", yes.clone(), all.clone())], json!({}));
-        let html = page(&v);
-        let said = plain(&html);
-        assert!(said.contains("acme 3,000 free minutes left this month · chosen repositories only") && !said.contains("beta 3,000 free minutes left this month · chosen") && html.matches(&format!(r#"href="{at}" target="_blank" rel="noopener">Choose repositories ↗</a>"#)).count() == 1, "{html}");
+        assert_eq!([line(&v, "acme"), line(&v, "beta")], [format!("{left} · chosen repositories only Details Blacksmith is installed on the repositories chosen on GitHub. A job of any other one waits until it is chosen too. App installed Choose repositories ↗"), format!("{left} Details App installed")]);
+        assert_eq!(page(&v).matches(&format!(r#"href="{at}" target="_blank" rel="noopener">Choose repositories ↗</a>"#)).count(), 1);
         let job = |repo: &str, cloud: &str, state: &str, ago: u64| not_chosen(&v, &json!({ "repo": repo, "cloud": cloud, "state": state, "at_ms": now_ms() - ago }));
         let why = job("Acme/<app>", "blacksmith", "launched", 130_000);
-        assert!(plain(&why) == "Blacksmith is installed on chosen repositories only. If Acme/<app> is not one of them, this job waits until it is. Choose repositories ↗" && why.contains(&format!(r#"href="{at}""#)), "{why}");
+        assert!(words(&why) == "Blacksmith is installed on chosen repositories only. If Acme/<app> is not one of them, this job waits until it is. Choose repositories ↗" && why.contains(&format!(r#"href="{at}""#)), "{why}");
         for none in [job("acme/app", "blacksmith", "launched", 110_000), job("acme/app", "blacksmith", "running", 130_000), job("beta/app", "blacksmith", "launched", 130_000), job("gamma/app", "blacksmith", "launched", 130_000), job("acme/app", "aws", "launched", 130_000), job("", "blacksmith", "launched", 130_000)] { assert_eq!(none, "") }
         assert_eq!(not_chosen(&v, &json!({})), "");
     }
@@ -17487,7 +17494,7 @@ mod rest_tests {
         assert_eq!((marks(&silent), asking_notice(&[silent.clone()], "")), (String::new(), String::new()));
         // Its line, on every page but those that list the computer; none with no control plane at all.
         let one = PlaneView { status: Some(json!({ "asking": [{ "name": "<box>" }] })), ..silent };
-        assert_eq!(plain(&asking_notice(&[one.clone()], "<p>Runs</p>")), "<box> is waiting for your approval to run jobs. Review");
+        assert_eq!(plain(&asking_notice(&[one.clone()], "<p>Runs</p>")), "<box> is waiting for your approval to run jobs.Review");
         assert_eq!((asking_notice(&[one], "<a data-asks>"), asking_notice(&[], "")), (String::new(), String::new()));
     }
 

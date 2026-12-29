@@ -278,7 +278,7 @@ mod tests {
         assert_eq!(said, [loud("acme: 2 permissions to add in its App", "To add")]);
         assert!(notice.contains("Jobs from <b>acme</b> need 2 more permissions on GitHub."), "{notice}");
         let words = plain(&html);
-        assert!(words.contains("2 more permissions This version of SuperCI can use them. Jobs need Self-hosted runners and Actions.") && words.contains("Organization permissions → Self-hosted runners → Read and write; Repository permissions → Actions → Read and write, then"), "{words}");
+        assert!(html.contains("<h2>2 more permissions</h2>") && words.contains("This version of SuperCI can use them. Jobs need Self-hosted runners and Actions.") && words.contains("Organization permissions → Self-hosted runners → Read and write; Repository permissions → Actions → Read and write, then"), "{words}");
         assert!(!html.contains("Accept on GitHub") && !html.contains("Manage on GitHub"), "{html}");
         // A person's own App, on their account, at a GitHub of their own.
         let less = json!({ "metadata": "read", "actions": "write" });
@@ -340,7 +340,7 @@ mod tests {
         let two = with(more.clone(), "pull_requests", "read");
         let (html, said, notice) = all(status(two, needed(), json!([admin])));
         assert_eq!(said, [loud("acme has 2 permissions to accept", "To accept")]);
-        assert!(notice.contains("for 2 more permissions on GitHub.") && plain(&html).contains("2 more permissions GitHub has mailed") && html.contains(&format!(r#"name="what" value="{admin},pull_requests""#)), "{html}");
+        assert!(notice.contains("for 2 more permissions on GitHub.") && html.contains("<h2>2 more permissions</h2><p>GitHub has mailed") && html.contains(&format!(r#"name="what" value="{admin},pull_requests""#)), "{html}");
         // (One nothing here knows goes by GitHub's own name, with no why.)
         assert!(html.contains(r#"<span><strong>Pull requests</strong></span><span class="gp-may">Read only</span>"#), "{html}");
         // A control plane of before keeps nothing put off: there is no such button.
