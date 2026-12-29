@@ -75,9 +75,10 @@ pub fn job_status(j: &Value) -> &'static str {
     }
 }
 
-/// What a job's machine cost, as of `now_ms` while it runs; None for a job no machine of SuperCI's ran.
+/// What a job cost, as of `now_ms` while it runs: its machine's, or a runner service's where a route job sent it, from
+/// when it started there. None for a job that neither ran.
 pub fn job_cost(j: &Value, now_ms: u64) -> Option<f64> {
-    j["machine_id"].as_str()?;
+    if !j["machine_id"].is_string() && !(j["there"] == true && j["started_ms"].is_u64()) { return None }
     let mut job: crate::plane::Job = serde_json::from_value(j.clone()).ok()?;
     // Jobs recorded before prices were: the price of the machines started then.
     if job.usd_per_hour.is_none() {
@@ -238,6 +239,29 @@ mod tests {
         assert_eq!(job_cost(&old("aws"), T), None, "no price kept, none known");
         assert_eq!(job_cost(&json!({ "job_id": 1, "state": "waiting" }), T), None, "no machine");
         assert_eq!(job_cost(&json!({ "machine_id": "m", "at_ms": "soon" }), T), None, "no job");
+    }
+
+    /// A job that a route job sent to a runner service ran on no machine of SuperCI's: what it cost is counted all the
+    /// same, so far or as it ended, on its own and in its run. Waiting there costs nothing.
+    #[test]
+    fn a_job_at_a_runner_service_costs_what_it_did_there() {
+        let at = T + 3_660_000;
+        let there = |id: u64, state: &str, more: Value| {
+            let mut j = job(id, 1, state, None);
+            for (k, v) in [("cloud", json!("blacksmith")), ("there", json!(true)), ("usd_per_hour", json!(0.48)), ("at_ms", json!(T))] { j[k] = v }
+            for (k, v) in more.as_object().unwrap() { j[k] = v.clone() }
+            j
+        };
+        let waiting = there(1, "launched", json!({}));
+        let running = there(2, "running", json!({ "started_ms": T + 60_000 }));
+        let covered = there(3, "done", json!({ "started_ms": T + 60_000, "ended_ms": T + 120_000, "cost_usd": 0.0 }));
+        let past = there(4, "done", json!({ "started_ms": T + 60_000, "ended_ms": T + 150_000, "cost_usd": 0.004 }));
+        assert_eq!([&waiting, &running, &covered, &past].map(|j| job_cost(j, at)), [None, Some(0.48), Some(0.0), Some(0.004)]);
+        assert_eq!(runs(&[covered, past], at)[0]["cost_usd"], 0.004);
+        // (One that ran on no machine known of, and that no route job sent there.)
+        let mut other = running;
+        other["there"] = false.into();
+        assert_eq!(job_cost(&other, at), None);
     }
 
     #[test]
