@@ -5,8 +5,9 @@
 
 use super::*;
 
-/// What an Admin said not now to, by GitHub's names (`app-later:<installation>`): until it is accepted.
-const LATER: &str = "app-later:";
+/// Where it is kept what an Admin said not now to on an installation, by GitHub's names (`app-later:<installation>`):
+/// until it is accepted.
+pub(super) fn later(installation_id: u64) -> String { format!("app-later:{installation_id}") }
 /// As many permissions as are kept of one answer. (An App has a handful.)
 const LATER_MOST: usize = 50;
 
@@ -17,13 +18,8 @@ impl<'a> ControlPlane<'a> {
         let Some(id) = body["installation"].as_u64() else { return Ok(Response::text(400, "which installation?")) };
         let what: Vec<&str> = body["what"].as_array().into_iter().flatten().filter_map(|w| w.as_str())
             .filter(|w| w.len() <= 64 && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')).take(LATER_MOST).collect();
-        put_json(self.store, &format!("{LATER}{id}"), &what).await?;
+        put_json(self.store, &later(id), &what).await?;
         Ok(Response::json(&serde_json::json!({ "ok": true })))
-    }
-
-    /// What was said not now to, on an installation.
-    pub(super) async fn put_off(&self, installation_id: u64) -> Result<Vec<String>> {
-        Ok(get_json(self.store, &format!("{LATER}{installation_id}")).await?.unwrap_or_default())
     }
 
     /// GitHub's word that an account accepted what an App asks for. A token is good for what was accepted when it was
@@ -34,7 +30,7 @@ impl<'a> ControlPlane<'a> {
         let id = said["installation"]["id"].as_u64().unwrap_or_default();
         self.cache.tokens.borrow_mut().remove(&id);
         self.cache.app_permissions.borrow_mut().remove(&app.id);
-        self.store.delete(&format!("{LATER}{id}")).await?;
+        self.store.delete(&later(id)).await?;
         self.read_owner_again(&app.owner).await?;
         // (GitHub not answering: the sweep reads it.)
         let _ = self.refresh_label_rows().await;

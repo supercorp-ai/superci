@@ -3615,13 +3615,15 @@ impl<'a> ControlPlane<'a> {
     async fn status(&self, req: &Request, who: &Asker) -> Result<Response> {
         // `light`: asked only to see a setting take (after each change): without what GitHub has to be asked for.
         let light = url::Url::parse(&req.url).is_ok_and(|u| u.query_pairs().any(|(k, v)| k == "light" && v == "1"));
-        let mut installations = vec![];
-        for app in self.config.apps().filter(|_| !light) {
-            for i in github::installations(self.http, app, self.clock.now_ms()).await.unwrap_or_default() {
-                let later = self.put_off(i.id).await?;
-                installations.push(serde_json::json!({ "account": i.account, "repositories": i.selection, "id": i.id, "permissions": i.permissions, "app": app.id, "later": later }));
-            }
-        }
+        let mut installed = vec![];
+        for app in self.config.apps().filter(|_| !light) { installed.extend(github::installations(self.http, app, self.clock.now_ms()).await.unwrap_or_default().into_iter().map(|i| (app.id, i))) }
+        // (What is kept as one record each, read together: a store may be a tenth of a second away, every time.)
+        let keys: Vec<String> = [BILLS.to_string(), BUDGET_STOPPED_KEY.to_string(), CLOUD_SAYS_KEY.to_string(), format!("autowould:{}", label_rows::month_of(self.clock.now_ms()))].into_iter()
+            .chain(installed.iter().map(|(_, i)| app_asks::later(i.id))).collect();
+        let mut kept = self.store.get_many(&keys).await?.into_iter();
+        let [bills, budget_stopped, cloud_says, auto_would] = std::array::from_fn(|_| kept.next().flatten());
+        let read = |kept: Option<String>| kept.and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok());
+        let installations: Vec<serde_json::Value> = installed.into_iter().zip(kept).map(|((app, i), later)| serde_json::json!({ "account": i.account, "repositories": i.selection, "id": i.id, "permissions": i.permissions, "app": app, "later": read(later).unwrap_or_else(|| serde_json::json!([])) })).collect();
         // Each App (one per organization), with what it asks GitHub for.
         let mut apps = vec![];
         for app in self.config.apps() {
@@ -3658,13 +3660,14 @@ impl<'a> ControlPlane<'a> {
         let mut with_machines = self.shown(&jobs).await;
         // (Each GitHub run's number, #N: kept once known, so asked of GitHub once a run.)
         self.numbered(&mut with_machines, false).await;
+        let aws = self.aws_connection().await?;
         Ok(Response::json(&serde_json::json!({
             "plane": self.config.plane_id, "label": self.config.label, "labels": self.config.labels(), "name": self.config.name(),
             "app": self.config.app.as_ref().map(|a| serde_json::json!({ "id": a.id, "slug": self.app_slug(a), "owner": a.owner, "org": a.owner_is_org, "host": a.host })),
             "apps": apps,
             "installations": installations,
-            "aws": self.aws_connection().await?,
-            "aws_regions": self.aws_connection().await?.map(|a| self.aws_regions(&a)).unwrap_or_default(),
+            "aws": aws,
+            "aws_regions": aws.as_ref().map(|a| self.aws_regions(a)).unwrap_or_default(),
             "aws_further": self.further_aws().await?,
             "aws_networks": self.config.aws_networks,
             "cloudflare_location": self.config.cloudflare_location,
@@ -3698,7 +3701,7 @@ impl<'a> ControlPlane<'a> {
             "asking": if who.may(Need::Admin) { crate::hosts::asking(self.store, now).await? } else { vec![] },
             "spend": month_spend,
             // (Each account's bill as a signed-in computer read it this month.)
-            "bills": get_json::<serde_json::Map<String, serde_json::Value>>(self.store, BILLS).await?.unwrap_or_default().into_iter().filter(|(_, b)| b["at_ms"].as_u64().is_some_and(|at| at >= month_start_ms(now))).collect::<serde_json::Map<_, _>>(),
+            "bills": read(bills).unwrap_or_default().as_object().cloned().unwrap_or_default().into_iter().filter(|(_, b)| b["at_ms"].as_u64().is_some_and(|at| at >= month_start_ms(now))).collect::<serde_json::Map<_, _>>(),
             // (It keeps the CI's and a cloud account's limit for the month: one from before would drop them unsaid.)
             "account_limits": true,
             // (And for a day; and what the AWS account's own budget does.)
@@ -3720,13 +3723,13 @@ impl<'a> ControlPlane<'a> {
             // The same by queue (what each queue's limits are held to).
             "queue_spend": queue_month,
             // (What Auto would have done with each queue's jobs this month, where it is not on.)
-            "auto_would": get_json::<serde_json::Value>(self.store, &format!("autowould:{}", label_rows::month_of(now))).await?.unwrap_or_default(),
+            "auto_would": read(auto_would).unwrap_or_default(),
             "queue_spend_today": queue_today,
             // Modal Functions preempted this month (UTC), and jobs run again for it (see `MODAL_FUNCTIONS`).
             "preempted": self.preempted(now).await,
-            "aws_budget_stopped_ms": self.store.get(BUDGET_STOPPED_KEY).await.ok().flatten().and_then(|at| at.parse::<u64>().ok()),
+            "aws_budget_stopped_ms": budget_stopped.and_then(|at| at.parse::<u64>().ok()),
             // (What a cloud said beside its answers: a client release it will stop taking.)
-            "cloud_says": self.store.get(CLOUD_SAYS_KEY).await.ok().flatten().and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok()).unwrap_or_else(|| serde_json::json!([])),
+            "cloud_says": read(cloud_says).unwrap_or_else(|| serde_json::json!([])),
             // Kinds of image whose pinned build its maker deleted, with the one jobs boot instead (see `IMAGE_LEFT`).
             "images_left": self.store.list(IMAGE_LEFT).await.unwrap_or_default().into_iter().filter_map(|(_, v)| serde_json::from_str::<serde_json::Value>(&v).ok())
                 .filter(|v| v["version"] == VERSION).collect::<Vec<_>>(),

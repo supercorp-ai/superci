@@ -14418,15 +14418,19 @@ fn a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is(
     let run = |config: &Config, r: Request| block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.handle(r));
     let sweep = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
     let route = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("route:{id}")]).unwrap();
-    let goes = |id: u64| { route_lists("job: superci/cpu=4"); run(&config, labelled("queued", id, "acme/app", None, "superci/route")); route(id)["routes"][0]["place"].as_str().unwrap_or_default().to_string() };
+    let goes_by = |config: &Config, id: u64| { route_lists("job: superci/cpu=4"); run(config, labelled("queued", id, "acme/app", None, "superci/route")); route(id)["routes"][0]["place"].as_str().unwrap_or_default().to_string() };
+    let goes = |id: u64| goes_by(&config, id);
     let read = || clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/orgs/acme/installations")).count();
     let blacksmith = |config: &Config, path: &str| { let s = json(&run(config, get(path).with_header("authorization", "Bearer dashboard-session-key-1"))); s["label_rows"]["owners"][0]["vendors"][0].clone() };
     // Which Apps the organization has is not known yet: it gets jobs, as ever.
     assert_eq!((goes(1).as_str(), blacksmith(&config, "/status")["installed"].clone(), read()), ("blacksmith", serde_json::Value::Null, 0));
-    // Known not to be there: passed over, saying what is missing and where it is installed.
+    // Known not to be there: passed over; with nothing else in the order, the job is told what is missing and where it is
+    // installed.
     sweep(&config);
     assert_eq!((goes(2).as_str(), read()), ("cloudflare", 2));
-    assert!(route(2).to_string().contains("Blacksmith is not installed on acme (https://github.com/apps/blacksmith-sh)"), "{}", route(2));
+    let alone = Config { routing: Routing { order: vec![Pool::of("blacksmith")], ..config.routing.clone() }, ..config.clone() };
+    assert_eq!((goes_by(&alone, 8).as_str(), route(8)["state"].as_str(), read()), ("", Some("refused"), 2));
+    assert!(route(8).to_string().contains("Blacksmith is not installed on acme (https://github.com/apps/blacksmith-sh)"), "{}", route(8));
     assert_eq!((blacksmith(&config, "/status")["installed"].clone(), blacksmith(&config, "/status")["app"].as_str()), (serde_json::json!(false), Some("https://github.com/apps/blacksmith-sh")));
     // Asked of GitHub again for the next job or look, twenty seconds after the last time and no sooner; a light look
     // (after a change) asks nothing.

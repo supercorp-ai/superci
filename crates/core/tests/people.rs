@@ -566,6 +566,30 @@ fn a_teammates_computer_joins_as_them_once_they_say_it_is_theirs() {
     assert_eq!((n > 5, ci.post("", "/join", json!({ "name": "one more" })).0), (true, 429));
 }
 
+/// A computer that asks to run jobs here is said to an Admin, by what it is and never by its code (it is compared where
+/// the computer is approved), until it is approved or its ten minutes are up; to nobody else.
+#[test]
+fn a_computer_waiting_for_approval_is_said_to_an_admin_and_to_nobody_else() {
+    let ci = team();
+    let asking = |who: &str| ci.get(who, "/status").1["asking"].clone();
+    let ann = as_person("gh:1");
+    assert_eq!(asking(&ann), json!([]));
+    let waits = |name: &str, more: Value| { let mut v = json!({ "name": name, "os": "linux", "arch": "x64", "cpus": 8, "memory_mb": 32768, "version": "0.31.0" }); v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); ci.post("", "/hosts/join", v).1["code"].as_str().unwrap().to_string() };
+    let rack = waits("rack", json!({}));
+    let one = json!({ "name": "rack", "os": "linux", "arch": "x64", "cpus": 8, "memory_mb": 32768 });
+    assert_eq!((asking(&ann), asking(DEVICE)), (json!([one]), json!([one])));
+    for who in [as_person("gh:2"), as_person("gh:3"), READ.into(), RUN.into()] { let v = ci.get(&who, "/status"); assert_eq!((v.0, v.1["asking"].clone()), (200, json!([])), "{who}") }
+    assert!(!ci.get(&ann, "/status").1.to_string().contains(&rack));
+    // One more, and the first approved: only the one still waiting.
+    let _ = waits("mini", json!({ "os": "macos", "arch": "arm64", "cpus": 12, "memory_mb": 24576 }));
+    assert_eq!(asking(&ann).as_array().map(Vec::len), Some(2));
+    ci.store.change(&format!("hjoin:{rack}"), |j| j["approved"] = json!({ "runner": "office", "by": "DEVICE_KEY_LAPTOP", "at_ms": T }));
+    assert_eq!(asking(&ann), json!([{ "name": "mini", "os": "macos", "arch": "arm64", "cpus": 12, "memory_mb": 24576 }]));
+    // Its code no longer good, it asks for nothing.
+    ci.now.0.set(T + 11 * 60_000);
+    assert_eq!(asking(&ann), json!([]));
+}
+
 /// When someone was last here: they asked for something themself, on a page or with their own computer; written ten
 /// minutes apart at most, and gone with them. A key of theirs that a script uses is not them, nor is a look at where they
 /// come from.
