@@ -16602,6 +16602,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
     let next = std::sync::Mutex::new(0usize);
     let found: std::sync::Mutex<Vec<String>> = Default::default();
     let runs = std::sync::atomic::AtomicUsize::new(0);
+    // (Each one's time: the longest are said at the end, as one of them can hold up a whole share.)
+    let took: std::sync::Mutex<Vec<(std::time::Duration, String)>> = Default::default();
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(8);
     std::thread::scope(|s| for _ in 0..threads {
         s.spawn(|| loop {
@@ -16615,15 +16617,19 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
                 .enumerate().filter(|(i, _)| i % slice.1 == slice.0 - 1).map(|(_, f)| f);
             for fault in plan {
                 runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let began = std::time::Instant::now();
                 if let Some(p) = run_faulted(test, Some(fault), 4 * (calls + ops) + 1_000).filter(|p| p.starts_with("the control plane")) {
                     found.lock().unwrap().push(format!("{name}, {fault:?}: {p}"))
                 }
                 faults::off();
+                took.lock().unwrap().push((began.elapsed(), format!("{name}, {fault:?}")));
             }
         });
     });
     let found = found.into_inner().unwrap();
-    eprintln!("{} tests, {} faulted runs", tests.len(), runs.into_inner());
+    let mut took = took.into_inner().unwrap();
+    took.sort_by_key(|t| std::cmp::Reverse(t.0));
+    eprintln!("{} tests, {} faulted runs, the longest:{}", tests.len(), runs.into_inner(), took.iter().take(8).map(|(t, of)| format!("\n  {:.1} s {of}", t.as_secs_f64())).collect::<String>());
     assert!(found.is_empty(), "{} runs broke what must hold:\n  {}", found.len(), found.join("\n  "));
 }
 
