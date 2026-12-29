@@ -606,6 +606,7 @@ a{color:var(--ink)}::selection{background:var(--blue);color:#fff}
 .nav a:hover{color:var(--ink);background:var(--card-2)}
 .nav a[aria-current=true]{color:var(--ink);background:var(--select);box-shadow:none;font-weight:550}.nav a[aria-current=true] svg.ph{color:var(--ink)}
 .nav a .version{margin-left:auto;font-size:11px;color:var(--faint);font-weight:455}
+.nav-dot{flex:0 0 7px;width:7px;height:7px;margin:0 3px 0 auto;border-radius:50%;background:#e3a93b}.nav-dot[hidden]{display:none}.version+.nav-dot{margin-left:0}
 .side-foot{padding:16px 0 0;gap:8px}
 .side-update{border-radius:10px;background:var(--card);border-color:var(--rule);box-shadow:none;padding:11px}
 .side-update small a{color:var(--ink)}
@@ -823,6 +824,7 @@ a.jl-row:hover{background:var(--card)}.jl-head{color:var(--muted);font-size:12px
 .side .wordmark strong,.side .brand-menu>summary>span,.side .brand-menu .chev,.side-search>span,.side-search>kbd,.side .nav a>span,.side .version,#side-update{display:none!important}
 .side .wordmark{justify-content:center;padding:6px 0 0;margin:0 0 16px}
 .side .nav{align-items:center;width:100%}.side .nav a,.side-search{width:40px!important;height:40px!important;padding:0!important;justify-content:center;gap:0!important;margin:0 auto}
+.side .nav a{position:relative}.side .nav-dot{position:absolute;top:7px;right:7px;margin:0}
 .side .brand-menu{width:40px;margin:0 auto 6px}.side .brand-menu>summary{width:40px;height:40px;padding:0!important;justify-content:center}
 .side .brand-menu .menu-pop{position:absolute;left:46px;top:0;min-width:250px;z-index:20}
 .side .brand-name{width:40px;height:40px;margin:0 auto 6px;padding:0;justify-content:center}.side .brand-name>span{display:none}
@@ -1065,7 +1067,7 @@ svg.ph{stroke:none!important}.button svg.ph{fill:currentColor!important}
 .set-now{padding:26px 28px 28px}.set-now h3{font-size:19px;letter-spacing:-.025em}.set-now p{margin-top:6px;max-width:560px;color:var(--muted)}.set-now .do{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:18px}.set-now .swap{margin-top:16px}
 @media (min-width:900px){.set-now:has(>.swap){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,460px);grid-template-rows:auto auto 1fr;column-gap:40px;align-items:start}.set-now>.swap{grid-column:2;margin:0;max-width:none;padding:18px 16px 18px 20px;border:1px solid var(--rule-soft);font-size:13.5px}.set-now>:not(.swap){grid-column:1}.set-now>.swap:nth-of-type(1){grid-row:1/4;align-self:center}.set-now>.swap+.swap{grid-row:4;margin-top:12px}}
 @media (max-width:640px){.set-stage .flow{height:236px}.set-stage .card-head{inset-inline:22px}.set-now{padding:20px 22px 22px}.set-stage .flow-node>span:last-child{padding-inline:6px}}
-.notice.plain{background:var(--card-2);color:var(--ink)}.solo-foot button{padding:0;border:0;background:none;color:var(--faint);font:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer}.solo-foot button:hover{color:var(--ink)}
+.notice.plain{background:var(--card-2);color:var(--ink)}.notice.asks{background:var(--card);box-shadow:inset 0 0 0 1px var(--rule);color:var(--strong)}.notice.asks b{color:var(--ink);font-weight:550}.notice.asks .dot{background:#e3a93b}.notice.asks .button{margin-left:auto}.solo-foot button{padding:0;border:0;background:none;color:var(--faint);font:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer}.solo-foot button:hover{color:var(--ink)}
 .pick-more{border:1px solid var(--rule);border-radius:14px;background:var(--card)}.pick-more>.pick{border:0;background:none;list-style:none;cursor:pointer}.pick-more>.pick::-webkit-details-marker{display:none}.pick-more .pick-end svg{width:14px;height:14px;fill:var(--faint);transition:transform .15s}.pick-more[open] .pick-end svg{transform:rotate(90deg)}.pick-body{padding:2px 16px 18px 64px}.pick-body ol{margin:0 0 10px;padding-left:18px;display:grid;gap:5px}.pick-body .msg-cmd{margin:0 0 14px}.msg-cmd.as-it-is span::before{content:none}.msg-cmd span{min-width:0;overflow-wrap:anywhere}
 @media (max-width:640px){.pick-body{padding-left:16px}}
 /* A provider's sign-in from another computer */

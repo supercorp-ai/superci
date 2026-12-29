@@ -3690,6 +3690,8 @@ impl<'a> ControlPlane<'a> {
                 k
             }).collect::<Vec<_>>()) } else { serde_json::Value::Null },
             "machine": self.config.machine,
+            // (Computers that asked to join and wait for an approval: said to who may give it.)
+            "asking": if who.may(Need::Admin) { crate::hosts::asking(self.store, now).await? } else { vec![] },
             "spend": month_spend,
             // (Each account's bill as a signed-in computer read it this month.)
             "bills": get_json::<serde_json::Map<String, serde_json::Value>>(self.store, BILLS).await?.unwrap_or_default().into_iter().filter(|(_, b)| b["at_ms"].as_u64().is_some_and(|at| at >= month_start_ms(now))).collect::<serde_json::Map<_, _>>(),

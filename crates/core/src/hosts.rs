@@ -474,6 +474,12 @@ async fn waiting(store: &dyn Store, now: u64) -> Result<Vec<Join>> {
     Ok(store.list("hjoin:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Join>(&v).ok()).filter(|j| now < j.at_ms + JOIN_MS).collect())
 }
 
+/// The computers waiting for an approval, for the pages that lead to it: which they are, never the code (it is
+/// compared where they are approved).
+pub(crate) async fn asking(store: &dyn Store, now: u64) -> Result<Vec<Value>> {
+    Ok(waiting(store, now).await?.into_iter().filter(|j| j.approved.is_none()).map(|Join { machine: m, .. }| json!({ "name": m.name, "os": m.os, "arch": m.arch, "cpus": m.cpus, "memory_mb": m.memory_mb })).collect())
+}
+
 /// A computer asks to join: it is given a code to show and a secret of its own to ask with. `network`: where it asks from.
 pub async fn join(store: &dyn Store, now: u64, body: &[u8], network: &str) -> Result<Response> {
     let Some(machine) = serde_json::from_slice::<Value>(body).ok().and_then(|v| Machine::of(&v)) else { return Ok(error(400, "Say the computer's name, os (macos or linux), arch (arm64 or x64), cpus, memory_mb and version")) };
