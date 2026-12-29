@@ -70,13 +70,40 @@ jobs:
           echo "Pinned: linux-$pinned. RunsOn keeps: $(echo $kept)"
           echo "$kept" | grep -qx "linux-$pinned" || { echo "RunsOn no longer has the pinned Linux build (linux-$pinned). Move the pins (IMAGE_BUILDS, IMAGE_RELEASE) after scripts/image-check.sh passed on its newest builds." >&2; exit 1; }
 
+  # Every test, on this very code: waited for while everything is built beside it. Nothing goes out before they passed
+  # (`publish` needs this job); a commit they did not pass on is not published.
+  # (Only a run that ran every test counts: Coverage's of this very code, by the mark it leaves; Coverage's of the push of
+  # this commit, which may have passed as text alone; or the Test workflow's on a push to main. One of named tests or of
+  # one suite, or Test on a pull request, says nothing of the rest.)
+  tested:
+    needs: trust
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: This commit's tests passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tree=$(git rev-parse 'HEAD^{tree}')
+          # This commit's runs of a workflow, by its push, that are as said: how many.
+          runs() { gh run list --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --event push --workflow="$1" --json status,conclusion --jq "[.[] | select($2)] | length" 2>/dev/null || echo 0; }
+          for look in $(seq 1 220); do
+            if [ -n "$(.github/tested.sh "$tree" || true)" ] || [ "$(runs coverage.yml '.conclusion == "success"')" -gt 0 ] || [ "$(runs test.yml '.conclusion == "success"')" -gt 0 ]; then echo "Every test passed on this code."; exit 0; fi
+            # (Published right after its push, the commit's run is there some seconds later: looked for, for three minutes.)
+            [ "$look" -le 6 ] || [ "$(runs coverage.yml '.status != "completed"')" -gt 0 ] || break
+            echo "Coverage has not passed on this commit yet: waited for."
+            sleep 30
+          done
+          echo "Coverage did not pass on this commit, so nothing is published. Fix what it names, and publish the commit it passes on." >&2
+          exit 1
+
   # What the program carries inside it (the control planes, the runner agent, the cache and layer store programs), built
   # once; then the program for each system on a machine of its own, side by side; then packed and tried.
   programs:
     needs: trust
     runs-on: ubuntu-latest
-    # (Twenty minutes of building, then up to an hour's wait for Coverage or the tests here, which take more than 40.)
-    timeout-minutes: 180
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Require the requested version to be the one this commit carries
@@ -111,30 +138,6 @@ jobs:
         run: ./scripts/worker-tools.sh
       - name: What the program carries
         run: SUPERCI_PROGRAMS_ONLY=1 ./build.sh
-      # (Only a run that ran every test counts: Coverage's of this very code, by the mark it leaves; Coverage's of the push
-      # of this commit, which may have passed as text alone; or the Test workflow's on a push to main. One of named tests
-      # or of one suite, or Test on a pull request, says nothing of the rest. Coverage still running on the push is waited
-      # for, an hour at most: sooner than every test again here.)
-      - name: Whether this commit's tests passed already
-        id: tested
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tree=$(git rev-parse 'HEAD^{tree}')
-          # This commit's runs of a workflow, by its push, that are as said: how many.
-          runs() { gh run list --repo "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --event push --workflow="$1" --json status,conclusion --jq "[.[] | select($2)] | length" 2>/dev/null || echo 0; }
-          passed=false
-          for _ in $(seq 1 120); do
-            if [ -n "$(.github/tested.sh "$tree" || true)" ] || [ "$(runs coverage.yml '.conclusion == "success"')" -gt 0 ] || [ "$(runs test.yml '.conclusion == "success"')" -gt 0 ]; then passed=true; break; fi
-            [ "$(runs coverage.yml '.status != "completed"')" -gt 0 ] || break
-            echo "Coverage is still running on this commit: waited for."
-            sleep 30
-          done
-          echo "Passed already: $passed"
-          echo "passed=$passed" >> "$GITHUB_OUTPUT"
-      - name: The tests
-        if: steps.tested.outputs.passed != 'true'
-        run: cargo test --workspace
       - name: The crates pack and build as crates.io would get them
         run: ./scripts/crates-publish.sh --dry-run
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -568,7 +571,7 @@ jobs:
           grep -q 'SuperCI' page.html
 
   publish:
-    needs: [pack, windows, host, host-windows, app-linux]
+    needs: [tested, pack, windows, host, host-windows, app-linux]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
