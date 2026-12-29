@@ -4873,7 +4873,7 @@ impl Dashboard {
                     // order, or taken out of it whole (nothing of it is anywhere else).
                     "vendor_add" | "vendor_remove" => {
                         let word = field("cloud");
-                        if superci_core::vendors::vendor(&word).is_none() { return Ok(message(400, "Unknown runner service", &esc(&format!("Runner services: {}.", superci_core::vendors::VENDORS.iter().map(|v| v.word).collect::<Vec<_>>().join(", "))))) }
+                        if superci_core::vendors::vendor(&word).is_none() { return Ok(message(400, "Unknown provider", &esc(&format!("Providers: {}.", superci_core::vendors::VENDORS.iter().map(|v| v.word).collect::<Vec<_>>().join(", "))))) }
                         let mut order = routing.order.clone();
                         order.retain(|p| p.cloud != word);
                         if field("action") == "vendor_add" { let end = order.iter().position(|o| o.off).unwrap_or(order.len()); order.insert(end, Pool::of(&word)) }
@@ -6013,11 +6013,11 @@ impl Dashboard {
         let Some(v) = v else { return connect };
         let picks = connect.split_once(r#"<div class="picks page">"#).map(|(_, rest)| format!(r#"<div class="picks page">{rest}"#)).unwrap_or_default();
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
-        let dialog = format!(r#"<dialog class="dlg" id="connect-provider" style="width:min(660px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a provider</strong><small>Each one starts a fresh runner for every job: in your own cloud account, or on a runner service's machines</small></span>{close}</div>{picks}</div></dialog>"#);
+        let dialog = format!(r#"<dialog class="dlg" id="connect-provider" style="width:min(660px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a provider</strong><small>Each one starts a fresh runner for every job: in your own cloud account, or on the provider's own machines</small></span>{close}</div>{picks}</div></dialog>"#);
         // (None connected yet: the page as it will be, empty, Connect provider its one step. A runner service alone is one.)
         if v.order().is_empty() {
             return format!(r#"<div class="bar"><h1 class="page-title">Providers</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">{}Connect provider</button></span></div><div class="cards"><section class="card">{}</section></div>{dialog}"#,
-                superci_core::icons::icon("Plugs", false), empty_state(&icon("runners"), "No providers yet", "Connect one: your own cloud account, or a runner service. Each starts a fresh runner for every job.", r#"<button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">Connect provider</button>"#))
+                superci_core::icons::icon("Plugs", false), empty_state(&icon("runners"), "No providers yet", "Connect one: your own cloud account, GitHub's runners, Blacksmith or another. Each starts a fresh runner for every job.", r#"<button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">Connect provider</button>"#))
         }
         // One row a runner, in the order: its account under its name, its machine (as its latest job had it), its
         // slots in use, the queues it is in, its jobs in a day and how it stands; its account's page an arrow away.

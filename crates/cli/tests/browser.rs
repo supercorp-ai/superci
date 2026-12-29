@@ -4615,7 +4615,7 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
         (&[("action", "nothing-of-the-kind")], "Unknown change"),
         // Label rows: a vendor SuperCI knows, a repository's carrier by owner/name. (Their limits: the dashboard's own
         // test.)
-        (&[("action", "vendor_add"), ("cloud", "nobody")], "Unknown runner service"),
+        (&[("action", "vendor_add"), ("cloud", "nobody")], "Unknown provider"),
         (&[("action", "carrier_add"), ("repo", "acme")], "A repository is owner/name"),
         (&[("action", "carrier_remove"), ("repo", "acme/a b")], "A repository is owner/name"),
         (&[("action", "carrier_add"), ("repo", "acme/a b")], "A repository is owner/name"),
@@ -5354,7 +5354,7 @@ fn what_an_app_asks_for_anew_is_said_until_it_is_accepted_or_put_off() {
     // What it is for, and an owner's link to accept it at, which can be sent to one.
     let accept = "https://github.com/organizations/acme/settings/installations/42/permissions/update";
     b.click("main .notice.asks a", "Review");
-    b.wait(&format!("location.search.includes('inspect=github') && {}", reads("One more permission GitHub has mailed the owners of acme: any of them can accept. Until then everything works as before. Organization administration To know its GitHub plan, the minutes used this month, and which runner services are installed.")));
+    b.wait(&format!("location.search.includes('inspect=github') && {}", reads("One more permission GitHub has mailed the owners of acme: any of them can accept. Until then everything works as before. Organization administration To know its GitHub plan, the minutes used this month, and which providers' Apps are installed.")));
     assert_eq!(b.eval("[...document.querySelectorAll('main .gp-do a')].map(a => [a.innerText, a.href, a.target])"), serde_json::json!([["Accept on GitHub ↗", accept, "_blank"]]));
     b.eval("window.copied = null; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: t => { window.copied = t; return Promise.resolve() } } }); true");
     b.click("main .gp-do button", "Copy link for an owner");
