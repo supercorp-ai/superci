@@ -259,6 +259,7 @@ forms! {
     a_device_key_taken_out_holds_with_each_call_and_store_operation_failing: "a device key taken out", none, "/keys/remove", &[("name", "DEVICE_KEY_4102444800_OTHER")], anything;
     a_read_key_taken_out_holds_with_each_call_and_store_operation_failing: "a read key taken out", none, "/keys/remove", &[("read", "agent")], anything;
     the_aws_permissions_given_hold_with_each_call_and_store_operation_failing: "the AWS permissions", deployed, "/permissions/aws", &[("plane", superci_testkit::PLANE)], anything;
+    a_permission_put_off_holds_with_each_call_and_store_operation_failing: "a permission put off", none, "/permissions/later", &[("installation", "42"), ("what", "organization_administration")], anything;
     a_look_at_aws_holds_with_each_call_and_store_operation_failing: "a look at AWS", none, "/aws/look", &[("next", "?p=planes")], anything;
     a_cache_deleted_holds_with_each_call_and_store_operation_failing: "a cache deleted", none, "/caches/delete", &[("repo", "acme/app"), ("key", "node-modules"), ("scope", "refs/heads/main")], anything;
     an_app_removed_holds_with_each_call_and_store_operation_failing: "an App removed", second_app, "/github/remove", &[("app", "2002")], |s| setting(s, "GITHUB_APP_2002").is_none();

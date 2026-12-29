@@ -4612,7 +4612,9 @@ impl Dashboard {
                         q.machine = spec;
                     }
                     "limits" => {
-                        let got = (|| Ok::<_, String>((number("max_cpu")?, number("max_minutes")?, number("max_jobs")?, money("monthly_usd")?, money("daily_usd")?)))();
+                        // (Its month: free only, up to an amount, or no limit; a form without the choice, the amount alone.)
+                        let month = || match field("spend").as_str() { "free" => Ok(Some(0.0)), "none" => Ok(None), "cap" => money("usd")?.map(Some).ok_or("Up to a monthly amount needs the amount".to_string()), _ => money("monthly_usd") };
+                        let got = (|| Ok::<_, String>((number("max_cpu")?, number("max_minutes")?, number("max_jobs")?, month()?, money("daily_usd")?)))();
                         match got { Ok(l) => (q.max_cpu, q.max_minutes, q.max_jobs, q.monthly_usd, q.daily_usd) = l, Err(e) => return Ok(message(400, "That limit is not understood", &esc(&e))) }
                     }
                     "placement" => {
@@ -4708,8 +4710,8 @@ impl Dashboard {
                 }
                 // (A limit for a day, and a budget in AWS itself, need a control plane that keeps them.)
                 let newer = status.as_ref().is_some_and(|s| s["daily_limits"] == true);
-                // (And free only, for a runner or an account, needs one that keeps it.)
-                if field("spend") == "free" && !status.as_ref().is_some_and(|s| s["spend_choices"] == true) {
+                // (And free only, for a runner or an account, and for the whole CI, needs one that keeps it.)
+                if field("spend") == "free" && !status.as_ref().is_some_and(|s| s[if field("action") == "monthly_usd" { "free_at_limit" } else { "spend_choices" }] == true) {
                     return Ok(message(409, "Update the control plane first", "Free only needs a newer control plane: update it on the Control plane page (or `superci planes update`), then set it."))
                 }
                 if limits && !newer && (money("daily").is_some() || !["", "none"].contains(&field("budget").as_str())) {
@@ -4728,8 +4730,12 @@ impl Dashboard {
                             return Ok(message(400, "No such plan", &esc(&if plans.is_empty() { format!("{provider} has no plans to choose.") } else { format!("{provider}'s plans: {plans}.") })))
                         } else { routing.account_plan.insert(account, plan); }
                     }
-                    // The whole CI's limit for a month, and a cloud account's (its providers together).
-                    "monthly_usd" => { routing.monthly_usd = usd(); if newer { routing.daily_usd = money("daily") } }
+                    // The whole CI's limit for a month (free only: a limit of nothing), and a cloud account's (its providers
+                    // together).
+                    "monthly_usd" => {
+                        routing.monthly_usd = match (field("spend").as_str(), usd()) { ("free", _) => Some(0.0), ("none", _) => None, ("cap", None) => return Ok(message(400, "How much a month?", "Up to a monthly amount needs the amount.")), (_, usd) => usd };
+                        if newer { routing.daily_usd = money("daily") }
+                    }
                     "account_usd" => {
                         let account = field("account");
                         // (Every provider's first account, and each further one; AWS's own budget is AWS's.)
@@ -4741,7 +4747,8 @@ impl Dashboard {
                         if spend == "free" && !["cloudflare", "modal"].contains(&account_provider(&records, &account)) { return Ok(message(400, "Nothing free there", "Only Cloudflare (its included usage) and Modal (its credits) give something for free: set a monthly amount, or no limit.")) }
                         if !spend.is_empty() { routing.account_free.retain(|a| *a != account) }
                         if spend == "free" { routing.account_free.push(account.clone()) }
-                        let limit = if spend == "free" { None } else { limit };
+                        // (No limit lifts it, with an amount still in its field too.)
+                        let limit = limit.filter(|_| !["free", "none"].contains(&spend.as_str()));
                         match limit { Some(n) => { routing.account_usd.insert(account.clone(), n); } None => { routing.account_usd.remove(&account); } }
                         if newer { match money("daily") { Some(n) => { routing.account_daily_usd.insert(account.clone(), n); } None => { routing.account_daily_usd.remove(&account); } } }
                         if account != "aws" && !["", "none"].contains(&field("budget").as_str()) { return Ok(message(400, "A budget in the account itself is AWS's", "")) }
@@ -5923,14 +5930,16 @@ fn queue_page_of(v: Option<&PlaneView>, name: &str, flash: Option<&str>) -> Stri
     let machine = section("machine", "Machine", &esc(&words), machine_fields);
     // Its limits.
     let spent = |key: &str| v.status.as_ref().and_then(|s| s[key][&q.name].as_f64()).unwrap_or(0.0);
-    let limit = |n: Option<f64>, spent: f64, when: &str| match n { Some(n) => format!("{} of {}{when}", usd(spent), usd(n)), None => format!("{}{when}", usd(spent)) };
+    let limit = |n: Option<f64>, spent: f64, when: &str| match n { Some(0.0) => format!("{}{when} · free only", usd(spent)), Some(n) => format!("{} of {}{when}", usd(spent), usd(n)), None => format!("{}{when}", usd(spent)) };
     let mut said = vec![limit(q.monthly_usd, spent("queue_spend"), " this month"), limit(q.daily_usd, spent("queue_spend_today"), " today")];
     if let Some(n) = q.max_jobs { said.push(format!("{n} at once")) }
     if let Some(n) = q.max_cpu { said.push(format!("up to {n} CPUs")) }
     if let Some(n) = q.max_minutes { said.push(format!("up to {n} minutes a job")) }
-    let money = |n: Option<f64>| n.map(|n| if n.fract() == 0.0 { format!("{n:.0}") } else { format!("{n:.2}") });
-    let limits = section("limits", "Limits", &esc(&said.join(" · ")), format!(r#"<div class="picker-fields">{}{}{}{}{}</div>"#,
-        number("monthly_usd", "Monthly", money(q.monthly_usd), "At it none of its jobs starts.", true), number("daily_usd", "Daily", money(q.daily_usd), "Nor one that could cost more than is left of the day.", true),
+    // (A control plane from before free only for a queue: its amounts alone, and at one nothing of it starts.)
+    let (month, monthly, at_it) = if v.free_at_limit() { (spend_field(true, q.monthly_usd == Some(0.0), q.monthly_usd, &format!("{FREE_ONLY} {AT_LIMIT}")), String::new(), "A machine that could cost more than is left of the day is not started.") }
+        else { (String::new(), number("monthly_usd", "Monthly", q.monthly_usd.map(amount), "At it none of its jobs starts.", true), "Nor one that could cost more than is left of the day.") };
+    let limits = section("limits", "Limits", &esc(&said.join(" · ")), format!(r#"{month}<div class="picker-fields">{}{}{}{}{}</div>"#,
+        monthly, number("daily_usd", "Daily", q.daily_usd.map(amount), at_it, true),
         number("max_jobs", "Jobs at once", q.max_jobs.map(|n| n.to_string()), "The next waits.", false), number("max_cpu", "Largest machine (CPUs)", q.max_cpu.map(|n| n.to_string()), "Empty: the workspace's.", false),
         number("max_minutes", "Longest job (minutes)", q.max_minutes.map(|n| n.to_string()), "Empty: the workspace's.", false)));
     // How its jobs pick a runner: the order, or Auto.
@@ -8773,7 +8782,7 @@ fn not_chosen(v: &PlaneView, j: &serde_json::Value) -> String {
     let waits = j["state"] == "launched" && now_ms().saturating_sub(j["at_ms"].as_u64().unwrap_or_default()) > 120_000;
     let each = if waits { vendor_owners(v, j["cloud"].as_str().unwrap_or_default()) } else { vec![] };
     let its = each.iter().find(|(o, _)| repo.split('/').next().is_some_and(|owner| owner.eq_ignore_ascii_case(o)));
-    let Some((name, at)) = its.and_then(|(_, y)| Some((y["name"].as_str()?, y["chosen_at"].as_str()?))) else { return String::new() };
+    let Some((name, at)) = its.and_then(|(_, y)| Some((y["name"].as_str().unwrap_or_default(), y["chosen_at"].as_str()?))) else { return String::new() };
     format!(r#"<div class="notice asks job-asks"><i class="dot"></i><span>{} is installed on chosen repositories only. If <b>{}</b> is not one of them, this job waits until it is.</span><a class="button secondary sm" href="{}" target="_blank" rel="noopener">Choose repositories ↗</a></div>"#, esc(name), esc(repo), esc(at))
 }
 
@@ -8819,9 +8828,36 @@ fn vendor_state(v: &PlaneView, p: &Pool, what: String) -> (String, String) {
 /// up to an amount, or no limit; `note` says what each means for it.
 fn spend_field(free_choice: bool, free_only: bool, cap: Option<f64>, note: &str) -> String {
     let on = |yes: bool| if yes { " checked" } else { "" };
+    let cap = cap.filter(|_| !(free_only && free_choice));
     let free = if free_choice { format!(r#"<label class="check"><input type="radio" name="spend" value="free"{}> Free only</label>"#, on(free_only)) } else { String::new() };
-    format!(r#"<div class="field"><span>Monthly spend</span><div class="spend-pick">{free}<label class="check"><input type="radio" name="spend" value="cap"{}> Up to <span class="money">$<input type="number" name="usd" min="1" step="1" placeholder="50"{} onfocus="this.form.elements.spend.value='cap'"></span> a month</label><label class="check"><input type="radio" name="spend" value="none"{}> No limit</label></div><small>{}</small></div>"#,
-        on(!(free_only && free_choice) && cap.is_some()), cap.map(|n| format!(r#" value="{n:.0}""#)).unwrap_or_default(), on(!(free_only && free_choice) && cap.is_none()), esc(note))
+    format!(r#"<div class="field"><span>Monthly spend</span><div class="spend-pick">{free}<label class="check"><input type="radio" name="spend" value="cap"{}> Up to <span class="money">$<input type="number" name="usd" min="0.01" step="any" placeholder="50"{} onfocus="this.form.elements.spend.value='cap'"></span> a month</label><label class="check"><input type="radio" name="spend" value="none"{}> No limit</label></div><small>{}</small></div>"#,
+        on(cap.is_some()), cap.map(|n| format!(r#" value="{}""#, amount(n))).unwrap_or_default(), on(!(free_only && free_choice) && cap.is_none()), esc(note))
+}
+
+/// Dollars as their field has them: 50, 12.50.
+fn amount(n: f64) -> String { if n.fract() == 0.0 { format!("{n:.0}") } else { format!("{n:.2}") } }
+
+/// What free only, and a limit, mean for the whole CI's jobs and for a queue's.
+const FREE_ONLY: &str = "Free only: your own computers, and each provider within what it gives for free.";
+const AT_LIMIT: &str = "At a limit, only what costs nothing runs: your own computers and free minutes.";
+
+/// Why a place whose machines cost takes no job now, in a word or two: its queue (`q`) or the whole CI is free only and
+/// its provider gives nothing for free, or a limit of theirs is reached. (Your own computers and a runner service's free
+/// minutes go on at both.)
+fn no_spend_left(v: &PlaneView, q: Option<&superci_core::plane::Queue>, p: &Pool) -> Option<&'static str> {
+    let (records, routing) = (v.records(), v.routing());
+    let provider = records.provider_of(&p.cloud);
+    if !v.free_at_limit() || provider == superci_core::hosts::PROVIDER || superci_core::vendors::vendor(&p.cloud).is_some() { return None }
+    let spent = |key: &str| q.and_then(|q| v.status.as_ref()?[key][&q.name].as_f64()).unwrap_or(0.0);
+    let limits = [(routing.monthly_usd, v.spend_total()), (routing.daily_usd, v.spend_today_total()), (q.and_then(|q| q.monthly_usd), spent("queue_spend")), (q.and_then(|q| q.daily_usd), spent("queue_spend_today"))];
+    if limits.iter().any(|(cap, spent)| cap.is_some_and(|c| c > 0.0 && *spent >= c)) { return Some("At the limit") }
+    (limits.iter().any(|(cap, _)| *cap == Some(0.0)) && !["cloudflare", "modal"].contains(&provider)).then_some("Nothing free")
+}
+
+/// A place in a queue's order, how it stands there: as anywhere (`pool_state`), or that nothing may be spent on it now.
+fn state_in(v: &PlaneView, q: Option<&superci_core::plane::Queue>, p: &Pool, what: String, look: Option<&aws::Look>) -> (String, String) {
+    let (what, state) = pool_state(v, p, what, look);
+    (what, if state.is_empty() { no_spend_left(v, q, p).map(|said| pill("open", said)).unwrap_or_default() } else { state })
 }
 
 /// What a runner service's jobs cost past its free amount this month, every organization's together (estimated from
@@ -9125,6 +9161,8 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
     let mut dialogs = String::new();
     let mut out = String::new();
     let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
+    let (queues, default_queue) = view_queues(v);
+    let its_queue = queues.iter().find(|q| q.name == default_queue);
     // (Shown beside a control plane that has a place in its order: never with none.)
     order.iter().enumerate().for_each(|(i, p)| {
         let (logo_key, name, what) = pool_text(v, p);
@@ -9135,7 +9173,7 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
             out.push_str(&add_tile("/routing", &fields, &logo(&logo_key, 36), &name, "Taken out: its settings are kept"));
             return
         }
-        let (what, state) = pool_state(v, p, what, look);
+        let (what, state) = state_in(v, its_queue, p, what, look);
         let spent = v.spend(&p.cloud);
         // (A step of the route: its place, what it is; how it is doing only when it is not ready; what holds it and
         // its settings under its gear.)
@@ -9339,6 +9377,10 @@ fn queue_write(status: &serde_json::Value, action: &str, name: &str, want: Optio
     if machine_only { return Ok(QueueWrite::Machine(json_value(&want.map(|w| w.machine).unwrap_or_default()))) }
     let newer = || (409, "Update the control plane first", "It does not know queues yet: update it on the Control plane page (or `superci planes update`), then change its queues.".to_string());
     if !knows || status["settings"] != true { return Err(newer()) }
+    // (Free only, a month's limit of 0: an older one would start none of its jobs.)
+    if want.as_ref().is_some_and(|w| w.monthly_usd == Some(0.0)) && status["free_at_limit"] != true {
+        return Err((409, "Update the control plane first", "Free only, for a queue, needs a newer control plane: update it on the Control plane page (or `superci planes update`), then set it.".into()))
+    }
     let missing = || (404, "No such queue", format!("{name} is no queue of this CI."));
     // (Its name after: another, renamed.)
     let to = want.as_ref().map_or(name, |w| w.name.as_str()).to_string();
@@ -9440,7 +9482,7 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
         // The route: the job, the queue, and the runner it would go to (read below, from the estimates).
         let order: Vec<String> = if is_default { v.order().iter().filter(|p| !p.off).map(|p| p.cloud.clone()).collect() } else { q.order.clone() };
         let routing = v.routing();
-        let first = order.iter().find(|c| { let p = routing.pool(c).cloned().unwrap_or_else(|| Pool::of(c)); let (_, _, what) = pool_text(v, &p); pool_state(v, &p, what, None).1.is_empty() });
+        let first = order.iter().find(|c| { let p = routing.pool(c).cloned().unwrap_or_else(|| Pool::of(c)); let (_, _, what) = pool_text(v, &p); state_in(v, Some(q), &p, what, None).1.is_empty() });
         let host = like.map_or("github", |j| if j["provider"] == "gitlab" { "gitlab" } else { "github" });
         let job_node = match like {
             // (A run from a computer's: the terminal it came from, in a tile as a waiting step's.)
@@ -9477,7 +9519,7 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
         let recorded = like.map(|j| row(&format!("Recorded · {}", job_names(j).0), &[j["workflow"].as_str().unwrap_or_default().to_string(), j["branch"].as_str().unwrap_or_default().to_string(), runs_view::ran_on(j).0, j["cpu"].as_u64().map(|c| format!("{c} CPU")).unwrap_or_default()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "),
             format!(r#"<a class="button secondary sm" href="{}">Open job{}</a>"#, esc(&job_page_link(j)), ph("ArrowRight")))).unwrap_or_default();
         let machine = row("Queue machine", &q.machine.cpu.map(|c| format!("{c} CPU")).unwrap_or_else(|| "Runner default".into()), format!(r#"<a class="button secondary sm" href="/?p=queue&name={}">Edit defaults</a>"#, esc(&q.name)));
-        let limit_said = [q.monthly_usd.map(|n| format!("{}/month", superci_core::plane::dollars(n))), q.daily_usd.map(|n| format!("{}/day", superci_core::plane::dollars(n))), q.max_jobs.map(|n| format!("{n} at once"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let limit_said = [q.monthly_usd.map(month_said), q.daily_usd.map(|n| format!("{}/day", superci_core::plane::dollars(n))), q.max_jobs.map(|n| format!("{n} at once"))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         let limits = row("Limits", if limit_said.is_empty() { "No limits of its own" } else { &limit_said },
             // (The queue's own limits, on its page, opened there: the whole CI's are in Settings.)
             format!(r#"<a class="button secondary sm" href="/?p=queue&name={}#q-limits">Edit limits</a>"#, esc(&q.name)));
@@ -9493,6 +9535,9 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
     }).collect()
 }
 
+/// A queue's month in a chip: its limit, or free only.
+fn month_said(cap: f64) -> String { if cap == 0.0 { "free only".into() } else { format!("{}/month", superci_core::plane::dollars(cap)) } }
+
 /// A queue's card head: its name (to its page), whether it is the default, and what holds its jobs, in chips.
 fn queue_head(q: &superci_core::plane::Queue, default: bool, s: &serde_json::Value, picker: &str) -> String {
     let mut chips = vec![];
@@ -9506,7 +9551,7 @@ fn queue_head(q: &superci_core::plane::Queue, default: bool, s: &serde_json::Val
         chips.push(if said.chars().count() > 28 { format!("{}…", said.chars().take(27).collect::<String>()) } else { said });
     }
     if a.forks && [&a.repos, &a.branches, &a.tags, &a.events, &a.workflows].iter().any(|l| !l.is_empty()) { chips.push("forks too".into()) }
-    if let Some(n) = q.monthly_usd { chips.push(format!("{}/month", superci_core::plane::dollars(n))) }
+    if let Some(n) = q.monthly_usd { chips.push(month_said(n)) }
     if let Some(n) = q.daily_usd { chips.push(format!("{}/day", superci_core::plane::dollars(n))) }
     if let Some(n) = q.max_jobs { chips.push(format!("{n} at once")) }
     if let Some(cpu) = q.machine.cpu { chips.push(format!("{cpu} CPU")) }
@@ -9530,7 +9575,7 @@ fn own_queue_card(v: &PlaneView, look: Option<&aws::Look>, q: &superci_core::pla
     let rows: String = q.order.iter().map(|w| {
         let pool = routing.pool(w).cloned().unwrap_or_else(|| Pool::of(w));
         let (logo_key, name, what) = pool_text(v, &pool);
-        let (what, state) = pool_state(v, &pool, what, look);
+        let (what, state) = state_in(v, Some(q), &pool, what, look);
         let remove = form("remove", w, &format!(r#"<button class="danger-item">Remove from {name_q}</button>"#), "row-do");
         // (Its settings, where the default queue's order has them, on Routing; one taken out of that order has its
         // settings kept there, out of sight: none here.)
@@ -9558,11 +9603,11 @@ fn own_queue_card(v: &PlaneView, look: Option<&aws::Look>, q: &superci_core::pla
 fn spend_chip(v: &PlaneView, lifted_ms: u64) -> (String, String) {
     let routing = v.routing();
     let (month, today) = (v.spend_total(), v.spend_today_total());
-    let mut said = match routing.monthly_usd { Some(c) => format!("{} of {} this month", usd(month), usd(c)), None => format!("{} this month · no limit", usd(month)) };
-    // (A day's limit, where the control plane keeps one; at either limit no job starts, said so.)
+    let mut said = match routing.monthly_usd { Some(0.0) => format!("{} this month · free only", usd(month)), Some(c) => format!("{} of {} this month", usd(month), usd(c)), None => format!("{} this month · no limit", usd(month)) };
+    // (A day's limit, where the control plane keeps one; at either limit nothing more is spent, said so.)
     let daily = routing.daily_usd.filter(|_| v.daily_limits());
     if let Some(d) = daily { said.push_str(&format!(" · {} of {} today", usd(today), usd(d))) }
-    let at_limit = routing.monthly_usd.is_some_and(|c| month >= c) || daily.is_some_and(|d| today >= d);
+    let at_limit = routing.monthly_usd.is_some_and(|c| c > 0.0 && month >= c) || daily.is_some_and(|d| today >= d);
     let at = if at_limit { pill("bad", "at its limit") } else { String::new() };
     if !v.account_limits() { return (format!(r#"<span class="cap">{}</span>"#, esc(&said)), String::new()) }
     (format!(r#"<button type="button" class="cap" title="What everything may spend" onclick="document.getElementById('limit-all').showModal()">{}{at}{ICON_GEAR}</button>"#, esc(&said)), dialogs_in(&spending_card(v, lifted_ms, true), r#"id="limit-all""#))
@@ -9594,8 +9639,10 @@ fn spending_card(v: &PlaneView, lifted_ms: u64, only_all: bool) -> String {
     let daily = v.daily_limits();
     let estimate = "Limits count the machines jobs ran on, as estimated here. A provider's bill also has storage and small fees, and jobs already running finish.";
     struct Row { id: String, action: &'static str, account: String, mark: String, name: String, what: &'static str, month: (f64, Option<f64>), day: (f64, Option<f64>), at_limit: &'static str }
-    let mut rows = vec![Row { id: "all".into(), action: "monthly_usd", account: String::new(), mark: brand_logo(32), name: "Everything".into(), what: "All providers together. At a limit no job starts until it is over.",
-        month: (v.spend_total(), routing.monthly_usd), day: (v.spend_today_total(), routing.daily_usd), at_limit: "At a limit no job starts, until the month (or the day, UTC) is over or the limit is raised." }];
+    let (what, at_limit) = if v.free_at_limit() { ("All providers together. At a limit, only what costs nothing runs.", AT_LIMIT) }
+        else { ("All providers together. At a limit no job starts until it is over.", "At a limit no job starts, until the month (or the day, UTC) is over or the limit is raised.") };
+    let mut rows = vec![Row { id: "all".into(), action: "monthly_usd", account: String::new(), mark: brand_logo(32), name: "Everything".into(), what,
+        month: (v.spend_total(), routing.monthly_usd), day: (v.spend_today_total(), routing.daily_usd), at_limit }];
     let aws = aws_account(v).filter(|_| v.order().iter().any(|p| p.cloud == "aws"));
     if let Some(account) = &aws {
         rows.push(Row { id: "aws".into(), action: "account_usd", account: "aws".into(), mark: logo("aws", 32), name: format!("AWS account {account}"), what: "Its spot and on-demand machines together. At a limit, jobs go to other providers.",
@@ -9634,12 +9681,14 @@ fn spending_card(v: &PlaneView, lifted_ms: u64, only_all: bool) -> String {
                     option("none", "Nothing"), option("emails", "AWS emails me at 80% and 100%"), option("stops", "AWS emails me, and stops new machines at 100%"), if budget.is_some() { "As it is" } else { "you@example.com" })
             } else { String::new() };
         }
-        let value = |n: Option<f64>| n.map(|n| format!(r#" value="{}""#, if n.fract() == 0.0 { format!("{n:.0}") } else { format!("{n:.2}") })).unwrap_or_default();
-        // An account whose cloud gives something for free (Cloudflare's included usage, Modal's credits): free only,
-        // up to an amount, or no limit; the whole CI and AWS: an amount, or none.
+        let value = |n: Option<f64>| n.map(|n| format!(r#" value="{}""#, amount(n))).unwrap_or_default();
+        // The whole CI, and an account whose cloud gives something for free (Cloudflare's included usage, Modal's
+        // credits): free only, up to an amount, or no limit; AWS: an amount, or none.
         let provider = account_provider(&records, &r.account).to_string();
-        let free_only = routing.account_free.contains(&r.account);
-        let month_field = if r.action == "account_usd" && ["cloudflare", "modal"].contains(&provider.as_str()) && v.spend_choices() {
+        let free_only = routing.account_free.contains(&r.account) || r.month.1 == Some(0.0);
+        let month_field = if r.action == "monthly_usd" && v.free_at_limit() {
+            spend_field(true, free_only, r.month.1, &format!("{} this month. {FREE_ONLY} {} {estimate}", usd(r.month.0), r.at_limit))
+        } else if r.action == "account_usd" && ["cloudflare", "modal"].contains(&provider.as_str()) && v.spend_choices() {
             spend_field(true, free_only, r.month.1, &format!("{} this month. Free only: within {}. {} {estimate}", usd(r.month.0), if provider == "modal" { "your Modal plan's credits" } else { "the usage Workers Paid includes each month" }, r.at_limit))
         } else {
             format!(r#"<label class="field"><span>Monthly limit</span><span class="money">$<input type="number" name="usd" min="0.01" step="any" placeholder="No limit"{} autofocus></span><small>{} this month. {} {estimate}</small></label>"#, value(r.month.1), usd(r.month.0), r.at_limit)
@@ -12784,6 +12833,10 @@ mod tests {
         assert!(field.contains(r#"value="cap" checked"#) && field.contains(r#"value="20""#));
         let field = spend_field(false, true, None, "n");
         assert!(!field.contains(r#"value="free""#) && field.contains(r#"value="none" checked"#), "AWS: free only is no choice, so none");
+        assert!(spend_field(false, true, Some(12.5), "n").contains(r#"value="cap" checked"#) && spend_field(false, true, Some(12.5), "n").contains(r#"value="12.50""#));
+        // (Kept as a limit of nothing, as the whole CI's and a queue's are: free only, with no amount in its field.)
+        let field = spend_field(true, true, Some(0.0), "n");
+        assert!(field.contains(r#"value="free" checked"#) && !field.contains(r#"value="cap" checked"#) && !field.contains(r#"value="none" checked"#) && field.contains(r#"placeholder="50" onfocus"#), "{field}");
         let pool = |w: &str, free: Option<bool>, usd: Option<f64>| Pool { free, monthly_usd: usd, ..Pool::of(w) };
         assert_eq!([spend_said(&pool("blacksmith", None, None)), spend_said(&pool("blacksmith", Some(false), Some(20.0))), spend_said(&pool("blacksmith", Some(false), None)), spend_said(&pool("cloudflare", None, Some(5.5))), spend_said(&pool("cloudflare", None, None))],
             ["Free only", "Up to $20 a month past its free amount", "No limit past its free amount", "Up to $5.50 a month", "No limit"]);
@@ -15821,8 +15874,96 @@ mod rest_tests {
         let exact: Queue = serde_json::from_value(serde_json::json!({ "name": "release", "allow": { "branches": ["release/2026-12-04-xy"] } })).unwrap();
         let head = plain(&queue_head(&exact, false, &serde_json::json!({}), ""));
         assert!(head.contains("branch release/2026-12-04-xy") && !head.contains('…') && head.contains("Manual") && !head.contains("Auto"), "{head}");
-        let auto = Queue { placement: Some("auto".into()), ..exact };
-        assert!(plain(&queue_head(&auto, false, &serde_json::json!({}), "")).contains("Auto"));
+        let auto = Queue { placement: Some("auto".into()), monthly_usd: Some(0.0), ..exact };
+        let head = plain(&queue_head(&auto, false, &serde_json::json!({}), ""));
+        assert!(head.contains("Auto") && head.contains("free only") && !head.contains("$0/month"), "{head}");
+    }
+
+    /// The whole CI's month, and a queue's: free only, up to an amount, or no limit, each as it is kept; said so on the
+    /// spend chip, in the limits and on the queue's page. A control plane from before that: an amount alone, at which
+    /// no job starts.
+    #[test]
+    fn a_month_of_the_whole_cis_or_a_queues_is_free_only_an_amount_or_no_limit() {
+        use serde_json::json;
+        let seen = |newer: bool, month: serde_json::Value| seen_as(aws_plane("p0", NOWHERE), json!({ "account_limits": true, "daily_limits": true, "spend_choices": true, "free_at_limit": newer, "spend": { "aws": 2.0 }, "spend_today": { "aws": 1.0 },
+            "routing": { "monthly_usd": month, "order": [{ "cloud": "aws" }], "default_queue": "standard" }, "queues": [{ "name": "standard", "order": ["aws"], "monthly_usd": month, "daily_usd": 5.0 }], "queue_spend": { "standard": 1.5 } }));
+        let checked = |html: &str| ["free", "cap", "none"].map(|w| html.contains(&format!(r#"name="spend" value="{w}" checked"#)));
+        let limits_of = |v: &PlaneView| { let html = queue_page_of(Some(v), "standard", None); let at = html.find(r#"id="q-limits""#).unwrap(); html[at..at + html[at..].find("</details>").unwrap()].to_string() };
+        for (month, chip, queue, on) in [(json!(0.0), "$2.00 this month · free only", "$1.50 this month · free only", [true, false, false]), (json!(12.5), "$2.00 of $12.50 this month", "$1.50 of $12.50 this month", [false, true, false]), (json!(null), "$2.00 this month · no limit", "$1.50 this month", [false, false, true])] {
+            let v = seen(true, month.clone());
+            let (said, dialog) = spend_chip(&v, 0);
+            assert!(plain(&said) == chip && !said.contains("At its limit"), "{said}");
+            assert_eq!(checked(&dialog), on, "{month}: {dialog}");
+            let words = plain(&dialog);
+            assert!(words.contains("All providers together. At a limit, only what costs nothing runs.") && words.contains("$2.00 this month. Free only: your own computers, and each provider within what it gives for free. At a limit, only what costs nothing runs: your own computers and free minutes. Limits count"), "{words}");
+            let limits = limits_of(&v);
+            assert_eq!(checked(&limits), on, "{month}: {limits}");
+            let words = plain(&limits);
+            assert!(words.contains(&format!("Limits{queue} · $0.00 of $5.00 today")), "{words}");
+            assert!(words.contains("Free only: your own computers, and each provider within what it gives for free. At a limit, only what costs nothing runs") && words.contains("A machine that could cost more than is left of the day is not started.") && !limits.contains(r#"name="monthly_usd""#), "{words}");
+            // Its amount in the field, where it is one; the row of everything as its chip.
+            assert_eq!([&dialog, &limits].map(|h| h.contains(r#"placeholder="50" value="12.50""#)), [on[1]; 2]);
+            let row = plain(&spending_card(&v, 0, false));
+            assert!(row.contains(match on { [true, ..] => "$2.00 this monthFree only", [_, true, _] => "$2.00 of $12.50", _ => "$2.00 this monthNo limit" }), "{row}");
+        }
+        // From before: an amount, or none.
+        let v = seen(false, json!(12.5));
+        let (dialog, limits) = (spend_chip(&v, 0).1, limits_of(&v));
+        assert_eq!([checked(&dialog), checked(&limits)], [[false; 3]; 2]);
+        assert!(plain(&dialog).contains("At a limit no job starts, until the month (or the day, UTC) is over or the limit is raised.") && dialog.contains(r#"placeholder="No limit" value="12.50""#), "{dialog}");
+        assert!(plain(&limits).contains("At it none of its jobs starts.") && plain(&limits).contains("Nor one that could cost more than is left of the day.") && limits.contains(r#"name="monthly_usd""#), "{limits}");
+    }
+
+    /// A place whose machines cost, where nothing may be spent on it now: free only (the whole CI or its queue), or a
+    /// limit of theirs reached, for a month or a day. One's own computers and a runner service's free minutes go on, and
+    /// a place that is not ready says that alone.
+    #[test]
+    fn a_place_where_nothing_may_be_spent_says_so_on_its_row() {
+        use serde_json::json;
+        let status = |newer: bool, routing: serde_json::Value, queue: serde_json::Value| {
+            let mut q = json!({ "name": "standard", "order": ["aws", "cloudflare", "office", "blacksmith"] });
+            for (k, v) in queue.as_object().unwrap() { q[k] = v.clone() }
+            let mut r = json!({ "default_queue": "standard", "order": [{ "cloud": "aws" }, { "cloud": "cloudflare" }, { "cloud": "office" }, { "cloud": "blacksmith" }] });
+            for (k, v) in routing.as_object().unwrap() { r[k] = v.clone() }
+            json!({ "free_at_limit": newer, "containers": true, "aws": { "account_id": "123456789012", "region": "us-east-1" }, "routing": r, "queues": [q],
+                "accounts": [{ "name": "office", "provider": "machine" }], "runners": [{ "name": "office", "account": "office" }],
+                "spend": { "aws": 2.0 }, "spend_today": { "aws": 1.0 }, "queue_spend": { "standard": 1.5 }, "queue_spend_today": { "standard": 0.5 } })
+        };
+        // What each place says for a job of the queue: AWS, Cloudflare, one's own computers, a runner service.
+        let said = |st: serde_json::Value| {
+            let v = PlaneView { aws: true, runners: true, ..seen_as(aws_plane("p0", NOWHERE), st) };
+            let q = view_queues(&v).0.into_iter().next().unwrap();
+            ["aws", "cloudflare", "office", "blacksmith"].map(|w| no_spend_left(&v, Some(&q), &Pool::of(w)).unwrap_or_default())
+        };
+        let (free, over, none) = (["Nothing free", "", "", ""], ["At the limit", "At the limit", "", ""], [""; 4]);
+        for (routing, queue, want) in [
+            (json!({}), json!({}), none),
+            (json!({ "monthly_usd": 0.0 }), json!({}), free), (json!({}), json!({ "monthly_usd": 0.0 }), free),
+            (json!({ "monthly_usd": 2.0 }), json!({}), over), (json!({ "daily_usd": 1.0 }), json!({}), over), (json!({}), json!({ "monthly_usd": 1.5 }), over), (json!({}), json!({ "daily_usd": 0.5 }), over),
+            // Reached, beside free only: the limit, which holds for what is free there too.
+            (json!({ "monthly_usd": 0.0 }), json!({ "daily_usd": 0.5 }), over),
+            (json!({ "monthly_usd": 2.01, "daily_usd": 1.01 }), json!({ "monthly_usd": 1.51, "daily_usd": 0.51 }), none),
+        ] {
+            assert_eq!(said(status(true, routing.clone(), queue.clone())), want, "{routing} {queue}");
+            assert_eq!(said(status(false, routing, queue)), none, "a control plane from before says it as it did");
+        }
+        // (Of no queue: the whole CI's limits alone.)
+        let v = PlaneView { aws: true, runners: true, ..seen_as(aws_plane("p0", NOWHERE), status(true, json!({}), json!({ "monthly_usd": 0.0 }))) };
+        assert_eq!(no_spend_left(&v, None, &Pool::of("aws")), None);
+        // On its row in the default queue's card and in another's; one that is not ready says that, and no more.
+        let mut st = status(true, json!({}), json!({ "monthly_usd": 0.0 }));
+        st["queues"].as_array_mut().unwrap().push(json!({ "name": "release", "order": ["aws"], "monthly_usd": 1.0 }));
+        st["queue_spend"]["release"] = json!(1.0);
+        let v = PlaneView { aws: true, runners: true, ..seen_as(aws_plane("p0", NOWHERE), st.clone()) };
+        let default = pools_card(&v, &HashMap::new(), None, None);
+        assert!(default.matches(&pill("open", "Nothing free")).count() == 1 && !default.contains("At the limit"), "{default}");
+        let release = view_queues(&v).0.into_iter().find(|q| q.name == "release").unwrap();
+        let card = own_queue_card(&v, None, &release, "", "", true);
+        assert!(card.contains(&pill("open", "At the limit")) && !card.contains("Nothing free"), "{card}");
+        let answers = aws::replay::Replay::of(include_str!("../fixtures/aws/project-paid/look.jsonl"));
+        let look = aws::look_with(&|| answers.clone(), &superci_core::aws::Credentials { access_key_id: "AKIDEXAMPLE".into(), secret_access_key: "secret".into(), session_token: None, expires_at_ms: 0 });
+        let q = &view_queues(&v).0[0];
+        assert_eq!([Some(&look), None].map(|look| state_in(&v, Some(q), &Pool::of("aws"), "M".into(), look).1), [pill("open", "not allowed"), pill("open", "Nothing free")]);
     }
 
     /// Routing and Providers as they load: the runners' rows, and the providers' picks under the page's title.
@@ -16062,6 +16203,14 @@ mod rest_tests {
             assert!(why(queue_write(status, "create", "gpu", Some(q("gpu", None)), false)).starts_with("409 Update the control plane first"), "{status}");
         }
         assert!(why(queue_write(&older, "update", "standard", Some(Queue { name: "standard".into(), max_jobs: Some(2), ..Default::default() }), false)).starts_with("409 Update"));
+        // Free only (a month's limit of nothing), on one from before it: refused, as none of its jobs would start there.
+        let free = |cap: f64| Some(Queue { monthly_usd: Some(cap), ..q("gpu", None) });
+        assert_eq!(why(queue_write(&kept, "update", "gpu", free(0.0), false)), "409 Update the control plane first: Free only, for a queue, needs a newer control plane: update it on the Control plane page (or `superci planes update`), then set it.");
+        let newer = { let mut s = kept.clone(); s["free_at_limit"] = true.into(); s };
+        for (status, cap) in [(&newer, 0.0), (&kept, 5.0)] {
+            let Ok(QueueWrite::Settings { after, .. }) = queue_write(status, "update", "gpu", free(cap), false) else { panic!("{cap}") };
+            assert_eq!(after["queues"][1]["monthly_usd"], cap);
+        }
         // (Standard changed beyond its machine, or another's change: the queues kept, standard first among them.)
         let Ok(QueueWrite::Settings { before, after, machine, default, gone }) = queue_write(&unkept, "update", "standard", Some(Queue { max_jobs: Some(3), ..q("standard", Some(4)) }), false) else { panic!() };
         assert_eq!((before, after["queues"][0]["max_jobs"].as_u64(), machine, default.as_str(), gone), (serde_json::json!({ "queues": [] }), Some(3), None, "standard", false));
@@ -16992,6 +17141,8 @@ mod rest_tests {
             job(2, serde_json::json!({ "state": "waiting", "ended_ms": null })),
             job(3, serde_json::json!({ "auto_note": "Auto: AWS · 4 CPU $0.01 before Modal · 4 CPU $0.02", "route_note": "Blacksmith passed over: it takes a job through a route job", "queue": "release" })),
             job(4, serde_json::json!({ "run_id": null, "cloud": "", "machine_id": null, "started_ms": null, "ended_ms": null, "state": "cancelled" })),
+            job(5, serde_json::json!({ "state": "waiting", "started_ms": null, "ended_ms": null, "cloud": "", "machine_id": null,
+                "error": "waiting: studio is short of CPUs (1 left for jobs, 4 needed); Acme is free only: its jobs go only where they cost nothing (Routing in the dashboard, or `superci limits update --monthly-usd=N` lets it spend)" })),
         ];
         let v = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": jobs }));
         let mut d = Dashboard::new();
@@ -16999,6 +17150,9 @@ mod rest_tests {
         let waiting = page(&mut d, "1");
         assert!(plain(&waiting.replace('<', " <")).contains("Waiting for a runner Every runner in its queue is busy. It starts when one has room."), "{}", plain(&waiting));
         assert!(!page(&mut d, "2").contains("wait-state"));
+        // One that says why: there, in the middle of the page, and nowhere else.
+        let short = page(&mut d, "5");
+        assert!(plain(&short).matches("tudio is short of CPUs (1 left for jobs, 4 needed); Acme is free only: its jobs go only where they cost nothing").count() == 1 && short.contains(r#"<section class="wait-state">"#) && !short.contains("job-why"), "{short}");
         let auto = page(&mut d, "3");
         assert!(auto.contains(r#"<span class="lim">Auto</span>"#) && auto.contains(r#"<p class="decide-why">Blacksmith passed over: it takes a job through a route job</p><p class="decide-why">Auto: AWS"#), "{auto}");
         let alone = page(&mut d, "4");
@@ -17474,6 +17628,9 @@ mod rest_tests {
         assert!(words(&why) == "Blacksmith is installed on chosen repositories only. If Acme/<app> is not one of them, this job waits until it is. Choose repositories ↗" && why.contains(&format!(r#"href="{at}""#)), "{why}");
         for none in [job("acme/app", "blacksmith", "launched", 110_000), job("acme/app", "blacksmith", "running", 130_000), job("beta/app", "blacksmith", "launched", 130_000), job("gamma/app", "blacksmith", "launched", 130_000), job("acme/app", "aws", "launched", 130_000), job("", "blacksmith", "launched", 130_000)] { assert_eq!(none, "") }
         assert_eq!(not_chosen(&v, &json!({})), "");
+        // While its control plane does not answer: nothing is said to be missing, GitHub least of all.
+        assert!(vendor_lacks(&PlaneView { status: None, github: false, ..v.clone() }, x).is_none());
+        assert!(matches!(vendor_lacks(&PlaneView { github: false, ..v }, x), Some(Lacks::GitHub)));
     }
 
     /// The sidebar's dots: a computer that waits, an App installed nowhere, a GitLab that refuses its token, a permission

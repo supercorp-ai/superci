@@ -146,6 +146,19 @@ fn runners_limits_the_cache_and_keys_are_set_and_read_back() {
     let money = ok(&["limits", "update", "--monthly-usd=100", "--daily-usd=10"]);
     assert_eq!((money["monthly_usd"].as_f64(), money["daily_usd"].as_f64()), (Some(100.0), Some(10.0)), "{money}");
     assert_eq!((routing()["monthly_usd"].as_f64(), routing()["daily_usd"].as_f64()), (Some(100.0), Some(10.0)));
+    // Free only: the month's, kept when the day's alone is given, and over with an amount or none.
+    let month = |v: &serde_json::Value| (v["monthly_usd"].as_f64(), v["free_only"].as_bool(), v["daily_usd"].as_f64());
+    assert_eq!(month(&ok(&["limits", "update", "--monthly-usd=free"])), (Some(0.0), Some(true), Some(10.0)));
+    assert_eq!(routing()["monthly_usd"], 0.0);
+    assert_eq!(month(&ok(&["limits", "update", "--daily-usd=5"])), (Some(0.0), Some(true), Some(5.0)));
+    let said = String::from_utf8_lossy(&superci(&home, &["limits", "retrieve"]).stdout).into_owned();
+    assert!(said.contains("The CI spent $0.00 on machines this month, and is free only: its jobs go only where they cost nothing (`superci limits update --monthly-usd=N --daily-usd=N`)") && said.contains("Today (UTC): $0.00 of $5 allowed."), "{said}");
+    let would = |args: &[&str]| ok(&[args, &["--dry-run"]].concat())["would"].as_str().unwrap_or_default().to_string();
+    assert_eq!([would(&["limits", "update", "--daily-usd=none"]), would(&["limits", "update", "--monthly-usd=20"])],
+        ["keep the CI free only (a job goes only where it costs nothing), no limit a day".to_string(), "let the CI spend on machines $20 a month and $5 a day".into()]);
+    assert_eq!(month(&ok(&["limits", "update", "--monthly-usd=none"])), (None, Some(false), Some(5.0)));
+    let (code, refused) = json(&home, &["limits", "update", "--daily-usd=free"]);
+    assert!(code != 0 && refused["error"].as_str().unwrap().contains("A limit is dollars (`--monthly-usd=200`), or `none`; a month's, also `free`."), "{refused}");
     let (code, refused) = json(&home, &["limits", "update", "--max-hours=500"]);
     assert!(code != 0 && refused["error"].as_str().unwrap().contains("120 hours"), "{refused}");
     // The AWS account's own limit (no budget in AWS itself: nothing asked of AWS for it).
@@ -233,6 +246,12 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
     assert_eq!(ok(&["queues", "retrieve", "default"])["queue"]["name"], "standard");
     let cleared = ok(&["queues", "update", "release", "--branches=none", "--max-jobs=none"]);
     assert!(cleared["queue"]["allow"]["branches"].is_null() && cleared["queue"]["max_jobs"].is_null(), "{cleared}");
+    // Its month: free only, an amount, none.
+    for (month, kept, said) in [("free", serde_json::json!(0.0), "Spend: free only ($0.00 so far), $20 a day"), ("50", serde_json::json!(50.0), "Spend: $50 a month ($0.00 so far), $20 a day"), ("none", serde_json::Value::Null, "Spend: no limit a month ($0.00 so far), $20 a day")] {
+        assert_eq!(ok(&["queues", "update", "release", &format!("--monthly-usd={month}")])["queue"]["monthly_usd"], kept);
+        let told = String::from_utf8_lossy(&superci(&home, &["queues", "retrieve", "release"]).stdout).into_owned();
+        assert!(told.contains(said), "{month}: {told}");
+    }
     let emptied = ok(&["runners", "order", "none", "--queue=release"]);
     assert!(emptied["order"].as_array().is_some_and(Vec::is_empty) && ok(&["queues", "retrieve", "release"])["queue"]["order"].is_null(), "{emptied}");
     assert!(refused(&["runners", "order", "none"]).contains("none is not one of your runner providers"));
@@ -1286,7 +1305,9 @@ fn a_limit_an_older_control_plane_does_not_keep_is_refused_saying_to_update_it()
     for (version, args, said) in [("0.15.3", &["limits", "update", "--monthly-usd=50", "--daily-usd=5"][..], "A limit for a day, and a budget in AWS itself, need a newer control plane"),
         ("0.14.0", &["limits", "update", "--monthly-usd=50"], "A limit for the whole CI or for a provider needs a newer control plane"),
         ("0.21.1", &["accounts", "update", "cloudflare", "--monthly-usd=free"], "Free only needs a newer control plane"),
-        ("0.25.3", &["accounts", "update", "cloudflare", "--plan=workers-paid"], "An account's plan needs a newer control plane")] {
+        ("0.25.3", &["accounts", "update", "cloudflare", "--plan=workers-paid"], "An account's plan needs a newer control plane"),
+        ("0.31.0", &["limits", "update", "--monthly-usd=free"], "Free only needs a newer control plane"),
+        ("0.31.0", &["queues", "update", "standard", "--monthly-usd=free"], "Free only, for a queue, needs a newer control plane")] {
         *served.aws.old_version.lock().unwrap() = Some(version.into());
         let o = superci(&home, args);
         let e = String::from_utf8_lossy(&o.stderr).to_string() + &String::from_utf8_lossy(&o.stdout);
@@ -1298,6 +1319,8 @@ fn a_limit_an_older_control_plane_does_not_keep_is_refused_saying_to_update_it()
     assert!(superci(&home, &["accounts", "update", "cloudflare", "--monthly-usd=free"]).status.success());
     *served.aws.old_version.lock().unwrap() = Some("0.26.0".into());
     assert!(superci(&home, &["accounts", "update", "cloudflare", "--plan=workers-paid"]).status.success());
+    *served.aws.old_version.lock().unwrap() = Some("0.32.0".into());
+    assert!(superci(&home, &["limits", "update", "--monthly-usd=free"]).status.success());
     let _ = std::fs::remove_dir_all(&home);
 }
 

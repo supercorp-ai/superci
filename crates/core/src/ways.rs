@@ -51,7 +51,7 @@ impl Ways for Commands {
     fn way(&self, to: To) -> String {
         let per = |w: Within| match w { Within::Month => "--monthly-usd=N", Within::Day => "--daily-usd=N" };
         let said = match to {
-            To::Spend(Of::Ci, w) => return format!("Runners in the dashboard, or `superci limits update {}`", per(w)),
+            To::Spend(Of::Ci, w) => return format!("Routing in the dashboard, or `superci limits update {}`", per(w)),
             To::FirstRunner(queue) => return format!("`superci runners order aws --queue={queue}`, or its page in the dashboard"),
             To::Plan(account) => return format!("superci accounts update {account} --plan=ID"),
             To::Carrier => return "`superci repositories update` in its checkout, then commit the workflow".into(),

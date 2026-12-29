@@ -20,7 +20,8 @@ pub trait Rules: Send + Sync {
     fn refuses_queue(&self, _repo: &str, _queue: &str, _rows: &[(String, Vec<String>)]) -> Option<String> { None }
     /// The regions left of an AWS connection's for a job.
     fn regions(&self, _repo: Option<&str>, all: Vec<String>) -> Vec<String> { all }
-    /// Why nothing more starts, with what was spent this month and today, if so. `most`: what one more could come to.
+    /// Why only what costs nothing starts, with what was spent this month and today, if so. `most`: what one more could
+    /// come to (nothing: whether a limit is reached).
     fn spent(&self, _month: f64, _today: f64, _most: f64) -> Option<String> { None }
     /// Whether a runner must ask, before the job GitHub gave it, if that job may run there.
     fn asks(&self) -> bool { false }

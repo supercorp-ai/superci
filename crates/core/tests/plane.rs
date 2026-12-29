@@ -2503,7 +2503,7 @@ fn limits_make_jobs_wait_or_move_down_the_order() {
     let e = job(&store, 55)["error"].as_str().unwrap().to_string();
     assert_eq!(job(&store, 55)["state"], "failed", "{e}");
     assert!(e.contains("nowhere to run") && e.matches("the AWS account reached its $3 a month (`superci accounts update aws --monthly-usd=N` raises it)").count() == 1, "{e}");
-    // The whole CI's limit: at it no job starts anywhere, and the job says what to do.
+    // The whole CI's limit: at it only what costs nothing starts, which none of these is, and the job says what to do.
     let mut config = Config::new(PLANE_ID.into());
     config.app = Some(app());
     (config.aws_own, config.aws_own_creds) = own_aws();
@@ -2512,7 +2512,7 @@ fn limits_make_jobs_wait_or_move_down_the_order() {
     block_on(plane.handle(job_event("queued", 56, "acme/app", None)));
     let e = job(&store, 56)["error"].as_str().unwrap().to_string();
     assert_eq!(job(&store, 56)["state"], "failed", "{e}");
-    assert!(e.contains("SuperCI reached its limit of $3 a month ($3.") && e.contains("no job starts until next month, or until the limit is raised"), "{e}");
+    assert!(e.contains("SuperCI reached its limit of $3 a month ($3.") && e.ends_with("only jobs that cost nothing start until next month, or until the limit is raised (Routing in the dashboard, or `superci limits update --monthly-usd=N`)"), "{e}");
     // A dollar more room: it starts.
     config.routing.monthly_usd = Some(40.0);
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
@@ -2524,7 +2524,7 @@ fn limits_make_jobs_wait_or_move_down_the_order() {
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(job_event("queued", 58, "acme/app", None)));
     let e = job(&store, 58)["error"].as_str().unwrap().to_string();
-    assert!(job(&store, 58)["state"] == "failed" && e.contains("SuperCI reached its limit of $3 a day ($3.") && e.contains("no job starts until tomorrow (UTC)"), "{e}");
+    assert!(job(&store, 58)["state"] == "failed" && e.contains("SuperCI reached its limit of $3 a day ($3.") && e.contains("only jobs that cost nothing start until tomorrow (UTC)"), "{e}");
     (config.routing.daily_usd, config.routing.monthly_usd) = (Some(3.5), None);
     config.routing.account_daily_usd.insert("aws".into(), 2.5);
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
@@ -2547,9 +2547,148 @@ fn limits_make_jobs_wait_or_move_down_the_order() {
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     block_on(plane.handle(job_event("queued", 62, "acme/app", None)));
     let e = job(&store, 62)["error"].as_str().unwrap_or_default().to_string();
-    assert!(job(&store, 62)["state"] == "failed" && e.contains("AWS's machine ($0.21 an hour) could cost $1.23 over the longest job standard allows (6 hours), more than is left of SuperCI's $3.50 a day ($0.50): a shorter longest job (`superci queues update standard --max-minutes=N`) or a higher limit (Runners in the dashboard, or `superci limits update --daily-usd=N`) makes room"), "{e}");
+    assert!(job(&store, 62)["state"] == "failed" && e.contains("AWS's machine ($0.21 an hour) could cost $1.23 over the longest job standard allows (6 hours), more than is left of SuperCI's $3.50 a day ($0.50): a shorter longest job (`superci queues update standard --max-minutes=N`) or a higher limit (Routing in the dashboard, or `superci limits update --daily-usd=N`) makes room"), "{e}");
     let status = json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
     assert!(status["daily_limits"] == true && status["spend_today"]["aws"].as_f64().is_some_and(|t| t < 4.0) && status["spend"]["aws"].as_f64().is_some_and(|m| m > 50.0), "{}", status["spend_today"]);
+}
+
+/// At a limit on what machines may cost (the CI's or its queue's, for a month or a day, the rules' over it), a job still
+/// goes where it adds nothing to it: a computer of one's own, also when more was spent than the limit by then. With no
+/// room there it waits, saying the limit too; with nowhere that costs nothing it fails, saying the limit alone.
+#[test]
+fn at_a_limit_a_job_still_goes_to_a_computer_of_ones_own() {
+    use superci_core::plane::{Account, Allow, Queue, RunnerRecord};
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.records.accounts = vec![Account { name: "office".into(), provider: "machine".into(), cloud_id: None }];
+    config.records.runners = vec![RunnerRecord { name: "office".into(), account: "office".into(), gone: false, on_demand: false, function: false }];
+    config.routing.order = vec![Pool::of("aws"), Pool::of("office")];
+    // What becomes of a job, two dollars spent at AWS today, with so many CPUs left on the computer (none: it is off).
+    let ends = |config: &Config, cpus: Option<u32>, label: &str| {
+        let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+        store.0.borrow_mut().insert("job:50".into(), serde_json::json!({ "job_id": 50, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": 1_789_996_400_000u64, "ended_ms": 1_790_000_000_000u64,
+            "installation_id": 42, "cloud": "aws", "usd_per_hour": 2.0, "seen_in_progress": true, "queue": "standard" }).to_string());
+        store.0.borrow_mut().insert("host:h1".into(), serde_json::json!({ "id": "h1", "runner": "office", "machine": { "name": "studio", "os": "linux", "arch": "x64", "cpus": 8, "memory_mb": 32768, "version": "0.31.0" },
+            "key_hash": "k", "by": "octocat", "joined_ms": 1_789_000_000_000u64, "last_ms": if cpus.is_some() { 1_790_000_000_000u64 } else { 1_789_990_000_000 },
+            "room": { "jobs": 1, "cpus": cpus.unwrap_or(8), "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 } }).to_string());
+        block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.handle(labelled("queued", 1, "acme/app", None, label)));
+        let j = job(&store, 1);
+        let said = |what: &str| j[what].as_str().unwrap_or_default().to_string();
+        (said("state"), said("cloud"), said("error"))
+    };
+    let all = |state: &str, cloud: &str, error: &str| (state.to_string(), cloud.to_string(), error.to_string());
+    let with = |f: &dyn Fn(&mut Config)| { let mut c = config.clone(); f(&mut c); c };
+    let queue = |f: &dyn Fn(&mut Queue)| {
+        let mut q = Queue { name: "standard".into(), order: vec!["aws".into(), "office".into()], allow: Allow { forks: true, ..Default::default() }, ..Default::default() };
+        f(&mut q);
+        with(&|c| c.records.queues = vec![q.clone()])
+    };
+    // At none: the first in the order.
+    assert_eq!(ends(&config, Some(8), "superci"), all("launched", "aws", ""));
+    let start = "only jobs that cost nothing start until";
+    for (at, limit) in [
+        (with(&|c| c.routing.monthly_usd = Some(2.0)), format!("SuperCI reached its limit of $2 a month ($2.00 spent on machines): {start} next month, or until the limit is raised (Routing in the dashboard, or `superci limits update --monthly-usd=N`)")),
+        (with(&|c| c.routing.daily_usd = Some(1.5)), format!("SuperCI reached its limit of $1.50 a day ($2.00 spent on machines today): {start} tomorrow (UTC), or until the limit is raised (Routing in the dashboard, or `superci limits update --daily-usd=N`)")),
+        (queue(&|q| q.monthly_usd = Some(1.0)), format!("the queue standard reached its limit of $1 a month ($2.00 spent on machines): {start} next month, or until the limit is raised (`superci queues update standard --monthly-usd=N`)")),
+        (queue(&|q| q.daily_usd = Some(2.0)), format!("the queue standard reached its limit of $2 a day ($2.00 spent on machines today): {start} tomorrow (UTC), or until the limit is raised (`superci queues update standard --daily-usd=N`)")),
+        (with(&|c| c.rules = std::sync::Arc::new(House { limit: Some(1.0), ..House::default() })), "a rule stops at $1".to_string()),
+        // Nothing to spend at all; and where an amount was reached too, that is what is said.
+        (with(&|c| c.routing.monthly_usd = Some(0.0)), "SuperCI is free only: its jobs go only where they cost nothing (Routing in the dashboard, or `superci limits update --monthly-usd=N` lets it spend)".to_string()),
+        (queue(&|q| q.monthly_usd = Some(0.0)), "the queue standard is free only: its jobs go only where they cost nothing (`superci queues update standard --monthly-usd=N` lets it spend)".to_string()),
+        (queue(&|q| (q.monthly_usd, q.daily_usd) = (Some(0.0), Some(2.0))), format!("the queue standard reached its limit of $2 a day ($2.00 spent on machines today): {start} tomorrow (UTC), or until the limit is raised (`superci queues update standard --daily-usd=N`)")),
+    ] {
+        assert_eq!(ends(&at, Some(8), "superci"), all("launched", "office", ""), "{limit}");
+        // Its CPUs taken by other jobs, or the computer off: the job waits for it, and says what keeps it from AWS.
+        let (state, _, error) = ends(&at, Some(1), "superci");
+        assert!(state == "waiting" && error.starts_with("waiting: studio is short of CPUs (1 left for jobs, ") && error.ends_with(&format!(" needed); {limit}")), "{state}: {error}");
+        assert_eq!(ends(&at, None, "superci"), all("waiting", "", &format!("waiting: office has none of its computers on; {limit}")));
+        // Too large for the computer: nowhere, with why of each.
+        let (state, _, error) = ends(&at, Some(8), "superci/cpu=16");
+        assert!(state == "failed" && error.starts_with("nowhere to run ") && error.contains(&format!(": {limit}; office runs ")), "{state}: {error}");
+        // No computer in its order: it fails with the limit alone (AWS's spot and on-demand machines say it once).
+        let mut without = at.clone();
+        without.routing.order.pop();
+        if let Some(q) = without.records.queues.first_mut() { q.order.pop(); }
+        assert_eq!(ends(&without, Some(8), "superci"), all("failed", "", &limit));
+    }
+}
+
+/// Free only for the whole CI or for a queue (a month's limit of 0): a cloud takes its jobs while what it gives for free
+/// lasts, and one that gives nothing takes none, though its bill says so far that nothing was billed.
+#[test]
+fn free_only_for_the_ci_or_a_queue_uses_what_a_cloud_gives_for_free_and_no_more() {
+    use superci_core::plane::{Allow, Queue};
+    let own = OwnContainers::default();
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.containers = true;
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    config.routing.order = vec![Pool::of("aws"), Pool::of("cloudflare")];
+    let mut a_queue = config.clone();
+    a_queue.records.queues = vec![Queue { name: "standard".into(), order: vec!["aws".into(), "cloudflare".into()], monthly_usd: Some(0.0), allow: Allow { forks: true, ..Default::default() }, ..Default::default() }];
+    let ends = |config: &Config, used: f64, bills: serde_json::Value| {
+        let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+        store.0.borrow_mut().insert("bills".into(), bills.to_string());
+        if used > 0.0 {
+            store.0.borrow_mut().insert("job:50".into(), serde_json::json!({ "job_id": 50, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": 1_789_996_400_000u64, "ended_ms": 1_790_000_000_000u64,
+                "installation_id": 42, "cloud": "cloudflare", "usd_per_hour": used, "seen_in_progress": true, "queue": "standard" }).to_string());
+        }
+        block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: Some(&own) }.handle(job_event("queued", 1, "acme/app", None)));
+        let j = job(&store, 1);
+        (j["state"].as_str().unwrap_or_default().to_string(), j["cloud"].as_str().unwrap_or_default().to_string(), j["error"].as_str().unwrap_or_default().to_string())
+    };
+    let bill = |cloud: &str, billed: f64| serde_json::json!({ cloud: { "metered": 1.0, "billed": billed, "at_ms": 1_790_000_000_000u64 } });
+    let at_cloudflare = || ("launched".to_string(), "cloudflare".to_string(), String::new());
+    // (With no limit: AWS, the first in the order.)
+    assert_eq!(ends(&config, 0.0, serde_json::json!({})).1, "aws");
+    let whole = Config { routing: Routing { monthly_usd: Some(0.0), ..config.routing.clone() }, ..config.clone() };
+    for (free, said) in [(&whole, "SuperCI is free only: its jobs go only where they cost nothing (Routing in the dashboard, or `superci limits update --monthly-usd=N` lets it spend)"),
+        (&a_queue, "the queue standard is free only: its jobs go only where they cost nothing (`superci queues update standard --monthly-usd=N` lets it spend)")] {
+        assert_eq!(ends(free, 0.0, bill("aws", 0.0)), at_cloudflare(), "AWS's bill comes hours late");
+        // Past what Workers Paid includes, by SuperCI's count or by its bill: nowhere. A bill of nothing: free still.
+        assert_eq!(ends(free, 1.0, serde_json::json!({})), ("failed".to_string(), String::new(), said.to_string()));
+        assert_eq!(ends(free, 0.0, bill("cloudflare", 0.4)), ("failed".to_string(), String::new(), said.to_string()));
+        assert_eq!(ends(free, 1.0, bill("cloudflare", 0.0)), at_cloudflare());
+    }
+    // At an amount reached, not even that: what it runs counts toward the limit, billed or not.
+    let (state, _, error) = ends(&Config { routing: Routing { monthly_usd: Some(0.5), ..config.routing.clone() }, ..a_queue.clone() }, 0.5, bill("cloudflare", 0.0));
+    assert!(state == "failed" && error.starts_with("SuperCI reached its limit of $0.50 a month ($0.50 spent on machines): "), "{state}: {error}");
+}
+
+/// At a limit a runner service takes jobs within what it gives for free, and none past that, whatever its own row may
+/// spend: a job goes on down the order, and with nothing free anywhere its route fails, saying the limit once.
+#[test]
+fn at_a_limit_a_runner_service_takes_jobs_within_what_it_gives_for_free() {
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| route_github(r, body));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+    let may_spend = |word: &str| Pool { free: Some(false), ..Pool::of(word) };
+    config.routing.order = vec![Pool::of("cloudflare"), may_spend("blacksmith"), may_spend("groundbox")];
+    // Two dollars of Cloudflare's machines this month, all its limit allows.
+    store.0.borrow_mut().insert("job:50".into(), serde_json::json!({ "job_id": 50, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": 1_789_996_400_000u64, "ended_ms": 1_790_000_000_000u64,
+        "installation_id": 42, "cloud": "cloudflare", "usd_per_hour": 2.0, "seen_in_progress": true }).to_string());
+    let at = Config { routing: Routing { monthly_usd: Some(2.0), ..config.routing.clone() }, ..config.clone() };
+    let route = |config: &Config, id: u64| {
+        route_lists("job: superci/cpu=4");
+        run_label(&store, &clouds, &wakes, &cache, config, labelled("queued", id, "acme/app", None, "superci/route"));
+        serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("route:{id}")]).unwrap()
+    };
+    let used_up = |word: &str| store.0.borrow_mut().insert(format!("vendor-used:acme:{word}:{}:1", superci_core::plane::month_of(1_790_000_000_000)), "3000".into());
+    assert_eq!(route(&config, 1)["routes"][0]["place"], "cloudflare", "at no limit: the first in the order");
+    let r = route(&at, 2);
+    assert_eq!(r["routes"][0]["place"], "blacksmith", "{r}");
+    used_up("blacksmith");
+    let r = route(&at, 3);
+    assert_eq!(r["routes"][0]["place"], "groundbox", "{r}");
+    used_up("groundbox");
+    let r = route(&at, 4);
+    assert!(r["state"] == "refused" && r.to_string().matches("SuperCI reached its limit of $2 a month ($2.00 spent on machines): only jobs that cost nothing start").count() == 1, "{r}");
+    // (Under it, each spends as its row says.)
+    let r = route(&Config { routing: Routing { order: vec![may_spend("blacksmith")], monthly_usd: Some(3.0), ..config.routing.clone() }, ..config.clone() }, 5);
+    assert_eq!(r["routes"][0]["place"], "blacksmith", "{r}");
 }
 
 /// Free only, for a runner or its cloud account: it takes jobs while its cloud's free usage lasts (its bill as read
@@ -4472,8 +4611,8 @@ fn a_queues_limits_hold_its_jobs_and_its_spend_is_kept_by_queue() {
     }
     let with = |f: &dyn Fn(&mut Queue)| { let mut c = config.clone(); c.records.queues[1].max_jobs = None; f(&mut c.records.queues[1]); c };
     let e = |j: serde_json::Value| { assert_eq!(j["state"], "failed", "{j}"); j["error"].as_str().unwrap_or_default().to_string() };
-    assert_eq!(e(queued(&with(&|q| q.monthly_usd = Some(10.0)), 4, "superci/queue=big")), "the queue big reached its limit of $10 a month ($10.90 spent on machines): none of its jobs starts until next month, or until the limit is raised (`superci queues update big --monthly-usd=N`)");
-    assert_eq!(e(queued(&with(&|q| q.daily_usd = Some(1.5)), 5, "superci/queue=big")), "the queue big reached its limit of $1.50 a day ($1.90 spent on machines today): none of its jobs starts until tomorrow (UTC), or until the limit is raised (`superci queues update big --daily-usd=N`)");
+    assert_eq!(e(queued(&with(&|q| q.monthly_usd = Some(10.0)), 4, "superci/queue=big")), "the queue big reached its limit of $10 a month ($10.90 spent on machines): only jobs that cost nothing start until next month, or until the limit is raised (`superci queues update big --monthly-usd=N`)");
+    assert_eq!(e(queued(&with(&|q| q.daily_usd = Some(1.5)), 5, "superci/queue=big")), "the queue big reached its limit of $1.50 a day ($1.90 spent on machines today): only jobs that cost nothing start until tomorrow (UTC), or until the limit is raised (`superci queues update big --daily-usd=N`)");
     // Under its day's limit, by less than one more machine could cost over half an hour: not started.
     assert!(e(queued(&with(&|q| q.daily_usd = Some(2.0)), 6, "superci/queue=big")).contains("AWS's machine ($0.21 an hour) could cost $0.10 over the longest job big allows (30 minutes), more than is left of the queue big's $2 a day ($0.10)"));
     assert_eq!(queued(&with(&|q| { q.daily_usd = Some(2.5); q.monthly_usd = Some(20.0) }), 7, "superci/queue=big")["state"], "launched");
@@ -14400,10 +14539,13 @@ fn what_an_app_asks_an_organization_for_anew_is_put_off_until_an_owner_accepts_a
 fn a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is() {
     use std::cell::{Cell, RefCell as Cel};
     let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
-    let (there, down, host) = (Cel::new(serde_json::json!([])), Cell::new(false), Cell::new("https://api.github.com"));
+    let (there, down, no, host) = (Cel::new(serde_json::json!([])), Cell::new(false), Cell::new(""), Cell::new("https://api.github.com"));
     let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
         if route_github(r, body).is_some() { return route_github(r, body) }
         match r.url.strip_prefix(host.get())?.split('?').next()? {
+            "/app/installations" if no.get() == "answer" => answer(502, serde_json::json!({ "message": "Bad Gateway" })),
+            "/app/installations" if no.get() == "installation" => answer(200, serde_json::json!([])),
+            "/app/installations/42/access_tokens" if no.get() == "token" => answer(403, serde_json::json!({ "message": "This installation has been suspended" })),
             "/orgs/acme/installations" if down.get() => answer(503, serde_json::json!({ "message": "Service Unavailable" })),
             "/orgs/acme/installations" => answer(200, serde_json::json!({ "total_count": 1, "installations": *there.borrow() })),
             _ => None,
@@ -14443,6 +14585,20 @@ fn a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is(
     down.set(true);
     assert_eq!((goes(4).as_str(), read()), ("cloudflare", 2));
     down.set(false);
+    // (The same where it does not say where SuperCI's own App is, has it nowhere, or gives no token there: another
+    // instance's look, with no token kept.)
+    for what in ["answer", "installation", "token"] {
+        no.set(what);
+        clock.0.set(clock.0.get() + 20_000);
+        let fresh = Cache::default();
+        let s = json(&block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &fresh, containers: None }.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))));
+        assert_eq!((s["label_rows"]["owners"][0]["vendors"][0]["installed"].clone(), read()), (serde_json::json!(false), 2), "{what}");
+    }
+    no.set("");
+    // (And for a job of an organization with no App of its own here any more: another's took it.)
+    let of_another = Config { app: Some(App { owner: "acme-labs".into(), ..app() }), ..config.clone() };
+    clock.0.set(clock.0.get() + 20_000);
+    assert_eq!((goes_by(&of_another, 41).as_str(), read()), ("cloudflare", 2));
     // Installed but suspended there: not told of any job, so none is sent.
     *there.borrow_mut() = serde_json::json!([{ "id": 1, "app_slug": "blacksmith-sh", "suspended_at": "2026-12-01T00:00:00Z" }]);
     clock.0.set(clock.0.get() + 20_000);
@@ -14500,6 +14656,20 @@ fn a_control_plane_with_no_github_yet_has_no_repositories_and_says_so_until_an_a
     config.app = Some(app());
     asked(&config);
     assert!(clouds.calls.borrow().iter().any(|c| c.1.ends_with("/app/installations")));
+    // Two organizations, and GitHub does not answer for one of them: the other's are said, with that, and as this may
+    // pass any moment both are asked for again the next time.
+    config.more_apps = vec![App { id: 100, owner: "beta".into(), ..app() }];
+    let (cache, half) = (Cache::default(), With(FakeClouds::default(), |r: &Request, _: &str| {
+        let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
+        if r.url.starts_with("https://api.github.com/installation/repositories") { return answer(200, serde_json::json!({ "total_count": 2, "repositories": [{ "full_name": "acme/site", "id": 1, "private": false }, { "full_name": "acme/app", "id": 2, "private": true }] })) }
+        (r.url.starts_with("https://api.github.com/app/installations") && app_of(r) == Some(100)).then(|| answer(401, serde_json::json!({ "message": "A JSON web token could not be decoded" })))?
+    }));
+    for asks in [2, 4] {
+        let said = json(&run_label(&store, &half, &wakes, &cache, &config, get("/github/public-repos").with_header("authorization", "Bearer dashboard-session-key-1")));
+        assert_eq!((&said["repos"], &said["private"], said["failed"].as_array().map(Vec::len)), (&serde_json::json!(["acme/site"]), &serde_json::json!(["acme/app"]), Some(1)), "{said}");
+        assert!(said["failed"][0].as_str().is_some_and(|f| f.starts_with("beta: ")), "{said}");
+        assert_eq!(half.0.calls.borrow().iter().filter(|c| c.1.starts_with("https://api.github.com/app/installations") && !c.1.contains("access_tokens")).count(), asks);
+    }
 }
 
 /// A test of this file run under the sweep: its name, and itself.
@@ -15945,6 +16115,9 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         the_roles_of_a_connected_account_each_have_a_token_of_their_own,
         a_store_one_process_alone_writes_has_its_live_jobs_read_once_a_round,
         a_job_rules_keep_off_every_place_ends_where_it_came_from,
+        at_a_limit_a_job_still_goes_to_a_computer_of_ones_own,
+        free_only_for_the_ci_or_a_queue_uses_what_a_cloud_gives_for_free_and_no_more,
+        at_a_limit_a_runner_service_takes_jobs_within_what_it_gives_for_free,
         a_rule_over_a_queue_is_told_of_the_rows_its_runners_may_be_on,
         gitlabs_projects_are_switched_one_by_one_or_all_and_the_record_says_which,
         a_further_aws_account_is_connected_while_its_role_answers,

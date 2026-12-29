@@ -3623,6 +3623,95 @@ fn money_limits_the_longest_job_the_cache_and_public_repositories_are_set_in_the
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The whole workspace kept free only from the spend chip, then its queue from the queue's page: AWS, which gives nothing
+/// for free, says so on its row and gets no job, and Cloudflare within what it includes does. An amount, and no limit
+/// with that amount still in its field, are saved as chosen. A control plane from before it: an amount alone to give.
+#[test]
+fn a_workspace_and_a_queue_are_kept_free_only_from_their_limits() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|c| {
+        c.containers = true;
+        (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX }));
+    });
+    served.connect_github();
+    served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"aws"},{"cloud":"cloudflare"}]}"#);
+    let home = signed_in(&served);
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    let month = || served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "ROUTING").and_then(|(_, v)| serde_json::from_str::<serde_json::Value>(&v).ok()).unwrap_or_default()["monthly_usd"].clone();
+    let settled = |words: &str| format!("{} && !document.body.classList.contains('busy')", reads(words));
+    // What a runner's row says of it: available, or why not.
+    let row = |cloud: &str, said: &str| format!("((r => r && r.querySelector('.step-state').textContent.includes({}))(document.querySelector('ol.pools [data-cloud=\"{cloud}\"]')))", serde_json::json!(said));
+    let save_all = |b: &mut Browser, way: &str| {
+        b.click("button.cap", "");
+        b.wait("document.getElementById('limit-all').open");
+        if way == "Up to" { b.fill("#limit-all input[name=usd]", "12.5") } else { b.click("#limit-all .spend-pick label", way) }
+        b.click("#limit-all button.primary", "Save");
+    };
+    b.goto(&format!("{link}&p=routing"));
+    b.wait(&format!("{} && {}", row("aws", "Available"), row("cloudflare", "Available")));
+    save_all(&mut b, "Free only");
+    b.wait(&settled("$0.00 this month · free only"));
+    assert_eq!(month(), 0.0);
+    b.wait(&format!("{} && {}", row("aws", "Nothing free"), row("cloudflare", "Available")));
+    // A job of the queue: past AWS, first in the order, to Cloudflare.
+    let runs = |served: &superci_testkit::Served| {
+        let (id, queued) = served.github.queue("test", "superci", served.now_ms());
+        served.webhook(queued);
+        served.store.under(&format!("job:{id}")).into_iter().next().map(|(_, j)| j).unwrap_or_default()
+    };
+    let j = runs(&served);
+    assert!(j["state"] == "launched" && j["cloud"] == "cloudflare", "{j}");
+    // Up to $12.50, and no limit with it still in the field: AWS takes the next.
+    save_all(&mut b, "Up to");
+    b.wait(&settled("of $12.50 this month"));
+    assert_eq!(month(), 12.5);
+    save_all(&mut b, "No limit");
+    b.wait(&settled("this month · no limit"));
+    assert!(month().is_null(), "{}", month());
+    b.wait(&row("aws", "Available"));
+    let j = runs(&served);
+    assert!(j["state"] == "launched" && j["cloud"] == "aws", "{j}");
+    // Its queue, from the queue's page.
+    let limits = |said: &str| format!("document.querySelector('#q-limits summary') && document.querySelector('#q-limits summary').innerText.includes({}) && !document.body.classList.contains('busy')", serde_json::json!(said));
+    let save_queue = |b: &mut Browser, way: &str| {
+        b.click("#q-limits summary", "Limits");
+        if way == "Up to" { b.fill("#q-limits input[name=usd]", "30") } else { b.click("#q-limits .spend-pick label", way) }
+        b.click("#q-limits .qsec-foot button.primary", "Save");
+    };
+    let told = || String::from_utf8(common::command(&home).args(["queues", "retrieve", "standard"]).output().unwrap().stdout).unwrap();
+    b.goto(&format!("{link}&p=queue&name=standard"));
+    b.wait("document.querySelectorAll('details.qsec').length === 4");
+    save_queue(&mut b, "Free only");
+    b.wait(&limits("this month · free only"));
+    assert!(told().contains("Spend: free only ("), "{}", told());
+    let j = runs(&served);
+    assert!(j["state"] == "launched" && j["cloud"] == "cloudflare", "{j}");
+    b.goto(&format!("{link}&p=routing"));
+    b.wait(&format!("{} && {} && {}", row("aws", "Nothing free"), row("cloudflare", "Available"), reads("this month · no limit")));
+    b.goto(&format!("{link}&p=queue&name=standard"));
+    b.wait("document.querySelectorAll('details.qsec').length === 4");
+    save_queue(&mut b, "Up to");
+    b.wait(&limits("of $30.00 this month"));
+    save_queue(&mut b, "No limit");
+    b.wait(&format!("{} && !({})", limits("this month"), limits("of $30.00")));
+    assert!(told().contains("Spend: no limit a month ("), "{}", told());
+    // From before free only for either: an amount alone, and the choice sent all the same is refused, nothing changed.
+    *served.aws.old_version.lock().unwrap() = Some("0.31.0".into());
+    b.goto(&format!("{link}&p=routing"));
+    b.wait("document.querySelector('#limit-all input[name=usd]') && !document.querySelector('#limit-all input[name=spend]')");
+    b.goto(&format!("{link}&p=queue&name=standard"));
+    b.wait("document.querySelector('#q-limits input[name=monthly_usd]') && !document.querySelector('#q-limits input[name=spend]')");
+    for (path, fields, said) in [("/routing", &[("action", "monthly_usd"), ("spend", "free")][..], "Free only needs a newer control plane"),
+        ("/queue", &[("action", "update"), ("name", "standard"), ("part", "limits"), ("spend", "free")], "Free only, for a queue, needs a newer control plane")] {
+        let (status, text) = post(&mut b, path, fields);
+        assert!(status == 409 && text.contains(said), "{path}: {status} {text}");
+    }
+    assert!(month().is_null() && told().contains("Spend: no limit a month ("), "{} {}", month(), told());
+    assert!(served.aws.unanswered.lock().unwrap().is_empty(), "{:?}", served.aws.unanswered.lock().unwrap());
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Code hosts lists each repository whose jobs came here and each public one GitHub says the App is on, a public
 /// one with its switch: turned on, its jobs run here, and the page it was turned on is the one shown again.
 #[test]
@@ -4430,6 +4519,7 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
         (&[("action", "pool"), ("cloud", "aws"), ("spend", "cap")], "How much a month?"),
         (&[("action", "pool"), ("cloud", "aws"), ("spend", "free")], "AWS gives nothing for free here"),
         (&[("action", "account_usd"), ("account", "cloudflare"), ("spend", "cap")], "How much a month?"),
+        (&[("action", "monthly_usd"), ("spend", "cap")], "How much a month?"),
         (&[("action", "account_usd"), ("account", "aws"), ("spend", "free")], "Nothing free there"),
     ] {
         let before = routing();
@@ -5077,6 +5167,20 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.eval("var f = [...document.querySelectorAll('main form')].find(f => f.querySelector('input[name=action][value=account_usd]')); f.querySelector('input[name=spend][value=free]').checked = true; f.requestSubmit(); true");
     b.wait(&format!("location.search.includes('id=cloudflare') && {}", reads("Spending limit")));
     b.wait(&reads("this month · free only"));
+    // Up to $20, then no limit with the 20 still in its field: lifted.
+    let account = || served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "ROUTING").and_then(|(_, v)| serde_json::from_str::<serde_json::Value>(&v).ok()).unwrap_or_default();
+    let choose = |b: &mut Browser, way: &str| {
+        b.click("details.qsec summary", "Spending limit");
+        if way == "Up to" { b.fill("details.qsec[open] input[name=usd]", "20") } else { b.click("details.qsec[open] .spend-pick label", way) }
+        b.click("details.qsec[open] button.primary", "Save");
+    };
+    choose(&mut b, "Up to");
+    b.wait(&format!("{} && !document.body.classList.contains('busy')", reads("of $20.00 this month")));
+    assert!(account()["account_usd"]["cloudflare"] == 20.0 && account().get("account_free").is_none_or(|f| f == &serde_json::json!([])), "{}", account());
+    assert_eq!(b.eval("document.querySelector('details.qsec input[name=usd]').value"), serde_json::json!("20"));
+    choose(&mut b, "No limit");
+    b.wait(&format!("{} && !document.body.classList.contains('busy')", reads("Spending limit $0.00 this month · no limit")));
+    assert!(account().get("account_usd").is_none_or(|u| u.get("cloudflare").is_none()), "{}", account());
     // Its own page, from its card: how it is reached, its minutes, its machines and their prices, its spend.
     b.goto(&format!("{link}&p=providers"));
     b.wait(&reads("Blacksmith 2–32 CPU"));

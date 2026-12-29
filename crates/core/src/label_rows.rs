@@ -396,10 +396,11 @@ impl<'a> ControlPlane<'a> {
 
     /// Why a vendor may be given no job now for an owner (see `vendors::room`), by its row's spend: free only (as a
     /// runner service's is unless set), or up to its monthly budget past the free amount, or no limit. None: it may.
-    async fn no_room(&self, owner: &str, plan: &str, v: &'static Vendor) -> Result<Option<String>> {
+    /// `free`: as if its row were free only (at a limit of the CI's or the queue's).
+    async fn no_room(&self, owner: &str, plan: &str, v: &'static Vendor, free: bool) -> Result<Option<String>> {
         let u = self.vendor_usage(owner, v).await?;
         // (Unset: a runner service is free only.)
-        let (free_only, budget) = self.config.routing.pool(v.word).map_or((true, None), |p| (p.free_only(), p.monthly_usd));
+        let (free_only, budget) = self.config.routing.pool(v.word).filter(|_| !free).map_or((true, None), |p| (p.free_only(), p.monthly_usd));
         // (What the CI spent past the free amount is read only when that is what decides.)
         let (room, free) = match vendors::room(v, plan, u.used, u.running, u.stalled, free_only, budget, self.clock.now_ms()) {
             vendors::Room::Decided(d) => (d, None),
@@ -425,12 +426,12 @@ impl<'a> ControlPlane<'a> {
     /// Why a runner service may be given none of a repository's jobs now (see `no_room`; None: it may), by its owner's
     /// plan as GitHub last said it (none read: Free's). One known not to be on the organization is given none: a job
     /// sent there would wait until somebody cancels it.
-    pub(super) async fn vendor_no_room(&self, repo: &str, v: &'static Vendor) -> Result<Option<String>> {
+    pub(super) async fn vendor_no_room(&self, repo: &str, v: &'static Vendor, free: bool) -> Result<Option<String>> {
         let named = repo.split('/').next().unwrap_or_default();
         let owner = named.to_ascii_lowercase();
         if self.vendor_missing(&owner, v).await? { return Ok(Some(format!("{} is not installed on {named} ({})", v.name, self.vendor_page(&owner, v)))) }
         let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await?.unwrap_or_else(|| "free".into());
-        self.no_room(&owner, &plan, v).await
+        self.no_room(&owner, &plan, v, free).await
     }
 
     /// What a runner service's price is worth to Auto now, for a repository's owner (see `vendors::paced`).

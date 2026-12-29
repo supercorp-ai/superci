@@ -258,6 +258,23 @@ mod tests {
         }
     }
 
+    /// Where GitHub is connected, an App of their own is managed in its settings, and one everybody shares where it is
+    /// installed; before it is, there is only that to do.
+    #[test]
+    fn where_github_is_connected_its_app_is_managed_where_it_can_be() {
+        let card = |st: Value| Dashboard::new().repos_page(Some(&PlaneView { github: true, installed: true, ..view(st) }));
+        let st = status(needed(), needed(), json!([]));
+        let manage = |to: &str| format!(r#"href="https://github.com/organizations/acme/settings/{to}" target="_blank" rel="noopener">Manage on GitHub ↗</a>"#);
+        let own = card(st.clone());
+        assert!(plain(&own).contains("The App superci-acme: it registers runners and reads job events, never your code") && own.contains(&manage("apps/superci-acme")), "{own}");
+        let of_all = shared(|| card(st.clone()));
+        assert!(plain(&of_all).contains("Acme Cloud registers runners and reads job events, never your code") && of_all.contains(&manage("installations/42")) && !of_all.contains("settings/apps/"), "{of_all}");
+        let mut nowhere = st;
+        nowhere["installations"] = json!([]);
+        let html = shared(|| card(nowhere));
+        assert!(html.contains(">Install</a>") && !html.contains("Manage on GitHub"), "{html}");
+    }
+
     /// An App of their own that does not ask for what this version uses: where that is added in its settings, then accepted.
     #[test]
     fn what_an_app_of_their_own_lacks_is_added_in_its_settings_first() {

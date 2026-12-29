@@ -214,7 +214,7 @@ async fn public_repos(http: &dyn Http, api: &str, token: &str, org: &str) -> Res
 pub async fn org_apps(http: &dyn Http, api: &str, token: &str, org: &str) -> Result<Vec<(String, Option<String>)>> {
     let v = gh(http, api, "GET", &format!("/orgs/{org}/installations?per_page=100"), token, None).await?;
     let chosen_at = |i: &serde_json::Value| i["html_url"].as_str().filter(|_| i["repository_selection"] == "selected").map(str::to_string);
-    Ok(v["installations"].as_array().into_iter().flatten().filter(|i| i["suspended_at"].is_null()).filter_map(|i| Some((i["app_slug"].as_str()?.to_string(), chosen_at(i)))).collect())
+    Ok(v["installations"].as_array().into_iter().flatten().filter(|i| i["suspended_at"].is_null()).map(|i| (i["app_slug"].as_str().unwrap_or_default().to_string(), chosen_at(i))).collect())
 }
 
 /// A workflow started by hand (`workflow_dispatch`) on a branch, with its inputs: needs Actions (write).

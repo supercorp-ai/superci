@@ -1605,7 +1605,8 @@ pub struct Routing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_minutes: Option<u32>,
     /// The most this CI may spend on machines in a month, all its providers together (USD, estimated as on the
-    /// dashboard). At it no job is started, until the month ends or the limit is raised.
+    /// dashboard). At it, until the month ends or the limit is raised, a job goes only where it adds nothing to it: your
+    /// own computers, a runner service's free minutes. 0: free only, each provider within what it gives for free.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monthly_usd: Option<f64>,
     /// The most a cloud account may spend on machines in a month, its providers together (by `account_of`: `aws` is
@@ -1740,6 +1741,17 @@ pub fn account_of(cloud: &str) -> &str { match cloud { AWS_ON_DEMAND => "aws", M
 
 /// A limit in dollars as it is said: whole dollars without cents ($200), another amount with them ($12.50).
 pub fn dollars(usd: f64) -> String { if usd.fract() == 0.0 { format!("${usd:.0}") } else { format!("${usd:.2}") } }
+
+/// Why only what costs nothing runs, as a job's error says it: a limit on what machines may cost, reached (whose it is,
+/// its amount, what was spent), or nothing to spend at all (free only: a month's limit of 0). `raise`: what changes it.
+fn limit_said(whose: &str, cap: f64, spent: f64, within: Within, raise: &str) -> String {
+    if cap == 0.0 { return format!("{whose} is free only: its jobs go only where they cost nothing ({raise} lets it spend)") }
+    let (a, so_far, until) = match within { Within::Month => ("month", "", "next month"), Within::Day => ("day", " today", "tomorrow (UTC)") };
+    format!("{whose} reached its limit of {} a {a} (${spent:.2} spent on machines{so_far}): only jobs that cost nothing start until {until}, or until the limit is raised ({raise})", dollars(cap))
+}
+
+/// What else is said after a job's reason to wait, if anything.
+fn and(why: &Option<String>) -> String { why.as_ref().map(|why| format!("; {why}")).unwrap_or_default() }
 
 /// The longest a job may run unless the dashboard sets another: six hours, as on GitHub's own runners.
 pub const MAX_JOB_MINUTES: u32 = 360;
@@ -1893,9 +1905,10 @@ enum Placement { Run(Vec<(String, Runner, Size)>, Passed), Wait(String), Fail(St
 
 /// What a placed job passed over first: why the first computer row could not run it, and the runner services in its
 /// order it skipped as it names SuperCI's label itself (they take a job through a route job).
-/// `xcode`: the one the first row's Macs have not, and that in words.
+/// `xcode`: the one the first row's Macs have not, and that in words. `limit`: the limit on what machines may cost that
+/// kept it from a place.
 #[derive(Default)]
-struct Passed { computer: Option<String>, route: Option<String>, xcode: Option<(String, String)> }
+struct Passed { computer: Option<String>, route: Option<String>, xcode: Option<(String, String)>, limit: Option<String> }
 
 /// When a job was queued and its id, from its key in the `recent:` index (`recent:<when>:<id>`).
 fn recent_of(key: &str) -> Option<(u64, String)> {
@@ -3708,6 +3721,8 @@ impl<'a> ControlPlane<'a> {
             "daily_limits": true,
             // (And free only, for a runner and a cloud account, and a runner service's spend past its free amount.)
             "spend_choices": true,
+            // (And at the CI's or a queue's limit, what costs nothing still starts; a month's limit of 0 is free only.)
+            "free_at_limit": true,
             // (It keeps an account's plan.)
             "account_plans": true,
             // (And its settings kept and written through it, with their version: see `SETTINGS`.)
@@ -5008,7 +5023,6 @@ impl<'a> ControlPlane<'a> {
         let rules = &self.config.rules;
         let own = rules.is_own(whose);
         let no = |why: String| if own { Placement::Refused(why) } else { Placement::Fail(why) };
-        if let Some(why) = rules.spent(spend.values().sum(), today.values().sum(), 0.0) { return Ok(Placement::Fail(why)) }
         if let Some(why) = rules.refuses_label(whose, spec) { return Ok(no(why)) }
         if let Some(repo) = whose.filter(|_| !gitlab && rules.asks()) {
             // (Not a runner service's, which is no place connected: its machines have the service's own labels, which only a
@@ -5020,25 +5034,20 @@ impl<'a> ControlPlane<'a> {
             if let Some(why) = rules.refuses_queue(repo, &queue.name, &rows) { return Ok(no(why)) }
         }
         let jobs: Vec<Job> = self.live_jobs().await?.into_iter().map(|(_, j)| j).collect();
-        // The whole CI's limit for the month: at it nothing is started, wherever.
-        if let Some(cap) = routing.monthly_usd {
-            let spent: f64 = spend.values().sum::<f64>() + 0.0;
-            if spent >= cap { return Ok(Placement::Fail(format!("{} reached its limit of {} a month (${spent:.2} spent on machines): no job starts until next month, or until the limit is raised ({})", self.config.name(), dollars(cap), way(To::Spend(Of::Ci, Within::Month))))) }
-        }
-        // And for the day.
-        if let Some(cap) = routing.daily_usd {
-            let spent: f64 = today.values().sum::<f64>() + 0.0;
-            if spent >= cap { return Ok(Placement::Fail(format!("{} reached its limit of {} a day (${spent:.2} spent on machines today): no job starts until tomorrow (UTC), or until the limit is raised ({})", self.config.name(), dollars(cap), way(To::Spend(Of::Ci, Within::Day))))) }
-        }
-        // Its queue's limits: a month's and a day's spend as the CI's (no job of it starts); jobs at once, it waits.
-        if let Some(cap) = queue.monthly_usd {
-            let spent = by_queue(&queue_month, queue);
-            if spent >= cap { return Ok(Placement::Fail(format!("the queue {} reached its limit of {} a month (${spent:.2} spent on machines): none of its jobs starts until next month, or until the limit is raised ({})", queue.name, dollars(cap), way(To::Spend(Of::Queue(&queue.name), Within::Month))))) }
-        }
-        if let Some(cap) = queue.daily_usd {
-            let spent = by_queue(&queue_today, queue);
-            if spent >= cap { return Ok(Placement::Fail(format!("the queue {} reached its limit of {} a day (${spent:.2} spent on machines today): none of its jobs starts until tomorrow (UTC), or until the limit is raised ({})", queue.name, dollars(cap), way(To::Spend(Of::Queue(&queue.name), Within::Day))))) }
-        }
+        // The limits reached on what machines may cost: the rules' over this CI, its own for the month and the day, its
+        // queue's. At one, a job goes only where it adds nothing to it (your own computers, a runner service's free
+        // minutes); with nothing to spend at all (free only), also where a cloud has free usage left. Each with whether it
+        // is that, and as the job's error says it; one that was reached counts before one that is.
+        let (month, day) = (spend.values().sum::<f64>() + 0.0, today.values().sum::<f64>() + 0.0);
+        let (ci, of_queue) = (self.config.name().to_string(), format!("the queue {}", queue.name));
+        let limits = [
+            (&ci, Of::Ci, routing.monthly_usd, month, Within::Month), (&ci, Of::Ci, routing.daily_usd, day, Within::Day),
+            (&of_queue, Of::Queue(&queue.name), queue.monthly_usd, by_queue(&queue_month, queue), Within::Month), (&of_queue, Of::Queue(&queue.name), queue.daily_usd, by_queue(&queue_today, queue), Within::Day),
+        ];
+        let reached: Vec<(bool, String)> = rules.spent(month, day, 0.0).map(|why| (false, why)).into_iter()
+            .chain(limits.into_iter().filter_map(|(whose, of, cap, spent, within)| cap.filter(|cap| spent >= *cap).map(|cap| (cap == 0.0, limit_said(whose, cap, spent, within, &way(To::Spend(of, within)))))))
+            .collect();
+        let limit = reached.iter().find(|(free_only, _)| !free_only).or(reached.first());
         if let Some(max) = queue.max_jobs {
             if jobs.iter().filter(|j| (j.queue == queue.name || queue.was.contains(&j.queue)) && active(j)).count() as u32 >= max { return Ok(Placement::Wait(format!("waiting: the queue {} runs {max} at once", queue.name))) }
         }
@@ -5084,13 +5093,24 @@ impl<'a> ControlPlane<'a> {
                     if running >= max { later.push(format!("{} runs {max} at once", v.name)); continue }
                 }
                 // (GitHub's own machines for a public repository: free, whatever its minutes.)
-                let no_room = if public && v.word == "github" { None } else { self.vendor_no_room(repo, v).await? };
-                if let Some(why) = no_room { never.push(why); continue }
+                if !(public && v.word == "github") {
+                    if let Some(why) = self.vendor_no_room(repo, v, false).await? { never.push(why); continue }
+                    // (At a limit: within what it gives for free, as one kept free only is anyway.)
+                    if let Some((_, why)) = limit.filter(|_| pool.is_some_and(|p| !p.free_only())) {
+                        if self.vendor_no_room(repo, v, true).await?.is_some() { if !never.contains(why) { never.push(why.clone()) } continue }
+                    }
+                }
                 places.push((cloud.clone(), Runner::Carrier(v, m), Size { cpu: m.cpu, ram_gb: m.ram_gb, disk_gb: 0, gpu: None }));
                 continue
             }
-            // Its cloud account's limit for the month, its providers together.
             let account = self.config.records.account_of(cloud);
+            // At a limit: your own computers; free only, also a cloud that gives something for free, while that lasts (one
+            // that gives nothing never: its bill comes late, and says nothing was billed until then).
+            if let Some((free_only, why)) = limit.filter(|_| self.config.records.provider_of(cloud) != crate::hosts::PROVIDER) {
+                let gives = *free_only && ["cloudflare", "modal"].contains(&self.config.records.provider_of(cloud));
+                if !gives || self.past_free(account, &spend).await? { if !never.contains(why) { never.push(why.clone()) } continue }
+            }
+            // Its cloud account's limit for the month, its providers together.
             if let Some(cap) = routing.account_usd.get(account) {
                 if self.config.records.account_spend(spend.iter().map(|(c, u)| (c.as_str(), *u)), account) >= *cap {
                     let said = format!("the {} account reached its {} a month ({} raises it)", cloud_name(account), dollars(*cap), way(To::Spend(Of::Account(account), Within::Month)));
@@ -5187,14 +5207,14 @@ impl<'a> ControlPlane<'a> {
             };
             let minutes = self.machine_minutes(cloud, &queue.name);
             let most = usd_per_hour * minutes as f64 / 60.0;
-            if let Some(why) = rules.spent(spend.values().sum(), today.values().sum(), most) { if !never.contains(&why) { never.push(why) } continue }
-            let account = self.config.records.account_of(cloud);
+            // (Nothing, on your own computers: no limit keeps a job from them.)
+            if let Some(why) = rules.spent(month, day, most).filter(|_| most > 0.0) { if !never.contains(&why) { never.push(why) } continue }
             let limits = [
-                (routing.daily_usd, today.values().sum::<f64>(), format!("{}'s", self.config.name()), Of::Ci),
+                (routing.daily_usd, day, format!("{}'s", self.config.name()), Of::Ci),
                 (routing.account_daily_usd.get(account).copied(), self.config.records.account_spend(today.iter().map(|(c, u)| (c.as_str(), *u)), account), format!("the {} account's", cloud_name(account)), Of::Account(account)),
                 (queue.daily_usd, by_queue(&queue_today, queue), format!("the queue {}'s", queue.name), Of::Queue(&queue.name)),
             ];
-            if let Some((cap, spent, whose, of)) = limits.into_iter().find_map(|(cap, spent, whose, of)| cap.filter(|cap| spent + most > *cap).map(|cap| (cap, spent, whose, of))) {
+            if let Some((cap, spent, whose, of)) = limits.into_iter().find_map(|(cap, spent, whose, of)| cap.filter(|cap| most > 0.0 && spent + most > *cap).map(|cap| (cap, spent, whose, of))) {
                 never.push(format!("{name}'s machine (${usd_per_hour:.2} an hour) could cost ${most:.2} over the longest job {} allows ({}), more than is left of {whose} {} a day (${:.2}): a shorter longest job ({}) or a higher limit ({}) makes room",
                     queue.name, minutes_said(minutes), dollars(cap), (cap - spent).max(0.0), way(To::Minutes(&queue.name)), way(To::Spend(of, Within::Day))));
                 continue
@@ -5224,8 +5244,11 @@ impl<'a> ControlPlane<'a> {
         places.sort_by_key(|(c, _, _)| failed_at.contains(c));
         let route = (!route_passed.is_empty()).then(|| format!("{} passed over: {} a job through a route job (`uses: {}`), and this one names {} itself",
             route_passed.join(" and "), if route_passed.len() == 1 { "it takes" } else { "they take" }, crate::route::USES, self.config.name()));
-        Ok(if !places.is_empty() { Placement::Run(places, Passed { computer: computer_note, route, xcode: no_xcode }) }
-            else if !later.is_empty() { Placement::Wait(format!("waiting: {}", later.join("; "))) }
+        // (At a limit, what a job waits for is all that costs nothing: said with the limit.)
+        let limit = limit.map(|(_, why)| why.clone()).filter(|why| never.contains(why));
+        Ok(if !places.is_empty() { Placement::Run(places, Passed { computer: computer_note, route, xcode: no_xcode, limit }) }
+            else if !later.is_empty() { Placement::Wait(format!("waiting: {}{}", later.join("; "), and(&limit))) }
+            else if limit.is_some() && never.len() == 1 { Placement::Fail(never.remove(0)) }
             else {
                 // (A name that may be a registry's image, which this control plane was not told of.)
                 let given = spec.own_image().filter(|i| spec.folder && !i.contains('/') && spec.os() == "linux").map(|i| format!(". If {i} is a container image, give it to this control plane: {}", way(To::NameImage { name: Some(i), reference: None })));
@@ -6246,10 +6269,13 @@ impl<'a> ControlPlane<'a> {
                 self.turn().await;
                 turn = true;
             }
+            // (The limit on what machines may cost that keeps it from a place, if one does: said while it waits.)
+            let mut limit;
             let places = loop {
                 let whose = (job.provider != "local").then(|| job.repo.clone());
                 let places = match self.place(whose.as_deref(), &queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, false).await? {
                     Placement::Run(p, passed) => {
+                        limit = and(&passed.limit);
                         (job.computer_note, job.route_note, job.no_xcode) = (passed.computer, passed.route, passed.xcode.map(|(v, _)| v));
                         let (p, why, predicted) = self.auto_order(&queue, job, &spec, p, |(c, _, _)| c.as_str()).await;
                         (job.auto_note, job.auto_predicted) = (why, predicted);
@@ -6305,7 +6331,7 @@ impl<'a> ControlPlane<'a> {
                 if !room {
                     (job.cloud, job.on_demand) = (place.to_string(), false);
                     let all: Vec<_> = own.iter().flat_map(|(_, hosts)| hosts.iter().cloned()).collect();
-                    return Err(format!("{ROOM_TAKEN}{}", crate::hosts::waits_for(place, &all, &spec, now, public, peak)))
+                    return Err(format!("{ROOM_TAKEN}{}{limit}", crate::hosts::waits_for(place, &all, &spec, now, public, peak)))
                 }
             }
             let alike = asked_alike(job, &spec, &places.iter().map(|(p, _, _)| p.as_str()).collect::<Vec<_>>());
@@ -6812,7 +6838,7 @@ impl<'a> ControlPlane<'a> {
                             // (No computer with room: all busy, too little free disk, or the room taken a moment ago by another job.)
                             None => {
                                 if job.no_xcode.is_none() { job.computer_note = Some(crate::hosts::no_room(&place, &hosts, &spec, self.clock.now_ms(), public, peak)) }
-                                last = format!("{ROOM_TAKEN}{}", crate::hosts::waits_for(&place, &hosts, &spec, self.clock.now_ms(), public, peak));
+                                last = format!("{ROOM_TAKEN}{}{limit}", crate::hosts::waits_for(&place, &hosts, &spec, self.clock.now_ms(), public, peak));
                                 Ok(Tried::NoRoom)
                             }
                         }
