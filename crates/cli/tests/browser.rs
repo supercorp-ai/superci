@@ -5477,13 +5477,25 @@ fn a_job_that_free_minutes_cover_is_said_to_cost_nothing() {
     b.wait("document.querySelector('[data-estimates] .dec-row.ran')");
     let ran = b.eval("[...document.querySelectorAll('[data-estimates] .dec-row.ran > *')].map(e => e.innerText).filter(Boolean)");
     assert_eq!(ran, serde_json::json!(["Blacksmith · 2 CPU", "1m 30s", "$0.00", "Ran here"]));
+    let cost_of = |b: &mut Browser, id: u64| {
+        b.goto(&format!("{link}&p=job&id={id}"));
+        b.wait("document.querySelector('.job-strip')");
+        b.eval("document.querySelector('.job-strip').innerText.split('Est. cost')[1].trim().split(/\\s/)[0]")
+    };
+    assert_eq!(cost_of(&mut b, id), "$0.00");
     let said = String::from_utf8_lossy(&common::superci(&home, &["jobs", "retrieve", &id.to_string()]).stdout).into_owned();
     assert!(said.lines().any(|l| l.contains("Blacksmith · 2 CPU: 1m 30s (") && l.contains("), free ($0.0080 past its free amount) · ")), "{said}");
     // Auto, a minute's wait worth nothing: the cheapest, which is where it is free (at its price, Cloudflare would be).
     assert_eq!(post(&mut b, "/queue", &[("action", "update"), ("name", "standard"), ("part", "placement"), ("placement", "auto"), ("minute_usd", "0")]).1, "redirected");
     let (_, _, pick) = routing(&mut b);
     assert!(pick.starts_with("Blacksmith Selected"), "{pick}");
-    // Usage counts it at nothing, within the minutes included.
+    // Its run's row says so too. Usage counts it at nothing, within the minutes included.
+    let run_cost = |b: &mut Browser| {
+        b.goto(&format!("{link}&p=runs"));
+        b.wait("document.querySelector('.rec-row')");
+        b.eval("document.querySelector('.rec-row .c-cost').innerText")
+    };
+    assert_eq!(run_cost(&mut b), "$0.00");
     let usage = |b: &mut Browser, by: &str| {
         b.goto(&format!("{link}&p=usage&by={by}"));
         b.wait("document.querySelector('.ub-name')");
@@ -5503,10 +5515,7 @@ fn a_job_that_free_minutes_cover_is_said_to_cost_nothing() {
     assert_eq!(served.webhook(served.github.start_elsewhere(more, "blacksmith-2")), 202);
     served.later(90_000);
     assert_eq!(served.webhook(served.github.finish(more, "success", "ok", served.now_ms())), 202);
-    b.goto(&format!("{link}&p=job&id={more}"));
-    b.wait("document.querySelector('.job-strip')");
-    let strip = b.eval("document.querySelector('.job-strip').innerText");
-    assert!(strip.as_str().is_some_and(|s| s.contains("$0.004")), "{strip}");
+    assert_eq!((cost_of(&mut b, more), run_cost(&mut b)), ("$0.004".into(), "$0.004".into()));
     assert_eq!((usage(&mut b, "provider"), usage(&mut b, "pricing")), (serde_json::json!([["Blacksmith", "$0.004"]]), serde_json::json!([["List estimate", "$0.004"], ["Included minutes", "$0.00"]])));
     let runs = common::json(&home, &["runs", "list"]).1;
     assert!(runs["runs"].as_array().is_some_and(|r| r.iter().any(|r| r["cost_usd"].as_f64().is_some_and(|c| (c - 0.004).abs() < 1e-9))), "{runs}");
