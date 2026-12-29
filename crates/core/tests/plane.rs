@@ -18097,6 +18097,8 @@ fn service_event(action: &str, id: u64, name: &str, label: &str, repo: &str, mor
 #[test]
 fn a_job_a_route_sent_to_a_runner_service_is_kept_among_the_jobs() {
     let p = Settled::new(|c| c.routing.order = vec![Pool::of("blacksmith"), Pool::of("github")]);
+    // (Its jobs are indexed, as any control plane's are after its first upkeep.)
+    p.mem.0.borrow_mut().insert("indexed".into(), String::new());
     let (two, four) = ("blacksmith-2vcpu-ubuntu-2404", "blacksmith-4vcpu-ubuntu-2404");
     let sent = |label: &str, key: &str, asked: &str| { p.mem.0.borrow_mut().insert(format!("sent:9:{label}:{key}"), asked.to_string()); };
     sent(two, "build", "superci/cpu=2");

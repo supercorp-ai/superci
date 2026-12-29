@@ -3659,13 +3659,11 @@ impl<'a> ControlPlane<'a> {
         // The newest fifty jobs; the ones still going; what this month and today cost.
         let jobs = self.newest_jobs(50).await?;
         // (The jobs still going and the days' totals read once: thirty-one days hold this month's.)
-        let live_kept = self.live_jobs().await?;
-        let (mut hours, by_day, by_queue_day) = self.hours_with(31, &live_kept).await?;
         // (With those going at providers with runners of their own, never among the live ones: the newest of them. Their
-        // day counts them once they end; until then the period's figures have them as they stand, as the list has.)
-        let there: Vec<Job> = jobs.iter().filter(|j| j.there && !over(j)).cloned().collect();
-        for (hour, h) in there.iter().map(|j| hour_of(j, self.host_price(j), self.clock.now_ms())) { hours.entry(hour).or_insert_with(Hour::default).add(&h) }
-        let live: Vec<Job> = live_kept.into_iter().map(|(_, j)| j).chain(there).collect();
+        // day counts them once they end; until then as they stand, as the list has them.)
+        let going: Vec<(String, Job)> = self.live_jobs().await?.into_iter().chain(jobs.iter().filter(|j| j.there && !over(j)).map(|j| (job_key(j), j.clone()))).collect();
+        let (hours, by_day, by_queue_day) = self.hours_with(31, &going).await?;
+        let live: Vec<Job> = going.into_iter().map(|(_, j)| j).collect();
         // Each queue's jobs running and waiting now.
         // (Under the name each queue has now: a job sent before a rename is still its own.)
         let queues = self.config.queues();
