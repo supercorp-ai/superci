@@ -49,7 +49,7 @@
       "included": [
         {
           "meter": "cpu",
-          "per": "month",
+          "per": "minute",
           "amount": "400"
         }
       ],

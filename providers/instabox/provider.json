@@ -510,6 +510,27 @@
       "kind": "included",
       "included": [
         {
+          "meter": "machine",
+          "per": "each",
+          "amount": "1"
+        }
+      ],
+      "resets": "month",
+      "per": "workspace",
+      "requires": [
+        "card"
+      ],
+      "where": {
+        "plan": "free"
+      },
+      "from": "2026-12-29",
+      "source": "limits",
+      "notes": "One machine at a time, up to 4 vCPU and 8 GiB, its running time not charged. A card is added before the first machine (not charged). No macOS jobs."
+    },
+    {
+      "kind": "included",
+      "included": [
+        {
           "meter": "data_sent_gib",
           "per": "month",
           "amount": "100"

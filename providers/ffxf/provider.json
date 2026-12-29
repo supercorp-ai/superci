@@ -17,6 +17,11 @@
       "url": "https://ffxf.net/github-runners",
       "read_on": "2026-12-23",
       "quote": "0.004 CAD a minute on 2 vCPU. 500 minutes free every month once your account has made a payment."
+    },
+    "pricing": {
+      "url": "https://ffxf.net/pricing",
+      "read_on": "2026-12-29",
+      "quote": "$5 of free credit … nothing is charged; prepaid cards excluded. The credit stays valid 60 days."
     }
   },
   "offerings": [
@@ -112,6 +117,22 @@
       "from": "2026-12-23",
       "source": "site",
       "notes": "Counted on 2 vCPUs, once the account has made a payment; used before the credit."
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "5",
+      "resets": "never",
+      "per": "account",
+      "valid_days": 60,
+      "requires": [
+        "card"
+      ],
+      "where": {
+        "trial": true
+      },
+      "from": "2026-12-29",
+      "source": "pricing",
+      "notes": "New accounts, once a card is added (nothing charged), once an account and a card."
     }
   ],
   "limits": [

@@ -467,14 +467,27 @@
     {
       "kind": "plan_credit",
       "credit_usd_by_plan": {
-        "free": "5",
+        "free": "5"
+      },
+      "resets": "month",
+      "per": "organization",
+      "requires": [
+        "card"
+      ],
+      "from": "2026-12-18",
+      "source": "pricing",
+      "notes": "$5 of usage a month once a card is added (Machines, volumes, data transfer). Personal organizations."
+    },
+    {
+      "kind": "plan_credit",
+      "credit_usd_by_plan": {
         "team": "150"
       },
       "resets": "month",
       "per": "organization",
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Free: $5 of usage a month once a card is added (Machines, volumes, data transfer); Team: $150 of usage a month (not the fee, support or Sprites subscriptions). Beyond it billed at standard rates; a Free organization moves to Developer."
+      "notes": "$150 of usage a month (not the fee, support or Sprites subscriptions)."
     },
     {
       "kind": "credit",

@@ -224,6 +224,7 @@
       "kind": "minutes",
       "minutes": 2000,
       "resets": "never",
+      "valid_days": 30,
       "from": "2026-12-18",
       "source": "docs-pricing",
       "notes": "Once, for the first month, counted as 2-vCPU minutes ($8 of compute); no card needed; no storage included."

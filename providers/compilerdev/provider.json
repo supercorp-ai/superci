@@ -137,6 +137,7 @@
     {
       "kind": "credit",
       "credit_usd": "1.20",
+      "minutes": 100,
       "resets": "never",
       "per": "account",
       "valid_days": 14,

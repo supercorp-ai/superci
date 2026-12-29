@@ -102,7 +102,15 @@
   ],
   "free": [
     {
-      "kind": "none",
+      "kind": "included",
+      "included": [
+        {
+          "meter": "machine",
+          "per": "each",
+          "amount": "1"
+        }
+      ],
+      "resets": "month",
       "where": {
         "plan": "free"
       },

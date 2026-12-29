@@ -11,8 +11,8 @@
   "sources": {
     "pricing": {
       "url": "https://offstage.cloud/docs/pricing.md",
-      "read_on": "2026-12-22",
-      "quote": "$1.10 an hour for each Mac sandbox or task (Mac Studio M5 Max); billed per second, rounded up to the whole second, with no minimum. Up to 4 tasks or GitHub Actions jobs run per team."
+      "read_on": "2026-12-29",
+      "quote": "$1.10 an hour for each Mac sandbox or task (Mac Studio M5 Max); billed per second, rounded up to the whole second, with no minimum. Up to 4 tasks or GitHub Actions jobs run per team. … Eligible new personal accounts get 90 minutes of free Mac time once per person, with no card required."
     },
     "docs": {
       "url": "https://offstage.cloud/docs",
@@ -46,8 +46,21 @@
       "resets": "never",
       "per": "account",
       "from": "2026-12-22",
+      "until": "2026-12-29",
       "source": "docs",
       "notes": "New personal accounts, no card."
+    },
+    {
+      "kind": "minutes",
+      "minutes": 90,
+      "resets": "never",
+      "per": "user",
+      "where": {
+        "os": "macos"
+      },
+      "from": "2026-12-29",
+      "source": "pricing",
+      "notes": "Once a person, for eligible new personal accounts, no card. Organizations start at $0."
     }
   ],
   "limits": [

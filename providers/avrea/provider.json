@@ -970,6 +970,7 @@
     {
       "kind": "credit",
       "credit_usd": "12",
+      "minutes": 3000,
       "resets": "month",
       "per": "organization",
       "from": "2026-12-05",
