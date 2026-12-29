@@ -50,6 +50,6 @@ for manifest in plugins/superci/.claude-plugin/plugin.json plugins/superci/.code
 done
 [ "$(grep -c "\"=$version\"" crates/cli/Cargo.toml)" = 4 ] || { echo "The CLI's pins were not all moved: see crates/cli/Cargo.toml." >&2; exit 1; }
 [ "$(grep -c "\"=$version\"" crates/core/Cargo.toml)" = 2 ] || { echo "Core's pins on superci-providers were not both moved: see crates/core/Cargo.toml." >&2; exit 1; }
-echo "This commit now carries $version ($was before). Next: commit, let Test and Coverage pass, merge into main, then run"
-echo "  gh workflow run publish.yml --ref main -f version=$version -f dry_run=true"
-echo "and, once that passed, the same without dry_run."
+echo "This commit now carries $version ($was before). Next: commit, merge into main, then run"
+echo "  gh workflow run publish.yml --ref main -f version=$version"
+echo "It builds at once, and publishes once Coverage has passed on that commit."

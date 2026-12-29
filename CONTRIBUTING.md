@@ -28,6 +28,6 @@ A pull request is built and checked by `.github/workflows/test.yml` (main requir
 
 ## How a release is made
 
-The npm packages are packed with `./scripts/npm-pack.sh` (the program for macOS, Linux and Windows, and a launcher). A release is the workflow **Publish to npm** (`.github/workflows/publish.yml`), run by hand with the version. It builds, tests, tries the packages on macOS and Windows, publishes through npm's trusted publishing, and tags the release. Then it publishes the crates (`scripts/crates-publish.sh`), writes the Homebrew formula into the tap (`scripts/brew-formula.sh`), and tries `install.sh`, all three from npm's files or the same source.
+The npm packages are packed with `./scripts/npm-pack.sh` (the program for macOS, Linux and Windows, and a launcher). A release is the workflow **Publish to npm** (`.github/workflows/publish.yml`), run by hand with the version. It builds while Coverage runs every test on that commit, and tries the packages on macOS and Windows. Once every test has passed, it publishes through npm's trusted publishing and tags the release. Then it publishes the crates (`scripts/crates-publish.sh`), writes the Homebrew formula into the tap (`scripts/brew-formula.sh`), and tries `install.sh`, all three from npm's files or the same source.
 
 What changed in each version: [CHANGELOG.md](CHANGELOG.md).
