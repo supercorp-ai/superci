@@ -11,6 +11,13 @@ fn containerds_own_suites_pass_against_the_program() {
     if !root && !Command::new("sudo").args(["-n", "true"]).status().is_ok_and(|s| s.success()) { eprintln!("not root, and no sudo without a password: skipped"); return }
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("conformance");
     let suite = std::env::temp_dir().join(format!("superci-layers-conformance-{}", std::process::id()));
+    // (Its modules first, a download that broke off tried again: only the ones not had yet are asked for.)
+    for wait in [2, 10, 30, 0] {
+        let had = Command::new("go").args(["mod", "download"]).current_dir(&dir).output().unwrap();
+        if had.status.success() { break }
+        assert!(wait > 0, "{}", String::from_utf8_lossy(&had.stderr));
+        std::thread::sleep(std::time::Duration::from_secs(wait));
+    }
     let built = Command::new("go").args(["test", "-c", "-o"]).arg(&suite).arg(".").current_dir(&dir).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
     // (Through sudo, what the suite needs given on its command line, a coverage tool's settings too: sudo keeps only
