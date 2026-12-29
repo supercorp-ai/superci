@@ -2689,6 +2689,9 @@ fn at_a_limit_a_runner_service_takes_jobs_within_what_it_gives_for_free() {
     used_up("groundbox");
     let r = route(&at, 4);
     assert!(r["state"] == "refused" && r.to_string().matches("SuperCI reached its limit of $2 a month ($2.00 spent on machines): only jobs that cost nothing start").count() == 1, "{r}");
+    // (With the service before the rest: the same.)
+    let r = route(&Config { routing: Routing { order: vec![may_spend("blacksmith"), Pool::of("cloudflare")], ..at.routing.clone() }, ..at.clone() }, 6);
+    assert!(r["state"] == "refused" && r.to_string().matches("SuperCI reached its limit of $2 a month ($2.00 spent on machines): only jobs that cost nothing start").count() == 1, "{r}");
     // (Under it, each spends as its row says.)
     let r = route(&Config { routing: Routing { order: vec![may_spend("blacksmith")], monthly_usd: Some(3.0), ..config.routing.clone() }, ..config.clone() }, 5);
     assert_eq!(r["routes"][0]["place"], "blacksmith", "{r}");
@@ -2737,9 +2740,9 @@ fn a_job_a_route_job_sent_on_says_what_kept_it_from_the_runner_services_before()
     let each = "Blacksmith reached its limit of $0.01 a month; Groundbox has had a job waiting for over ten minutes; Avrea runs 0 at once";
     assert_eq!(route(&several, 3, "job: superci/cpu=4"), ("cloudflare".to_string(), Some(each.to_string())));
     assert_eq!(said(&job(&several, 31, "superci/cpu=4")), cloudflare(Some(each), Some(true)));
-    let (place, note) = route(&order, 4, "job: superci/cpu=4/image=ubuntu26");
+    let (place, note) = route(&order, 4, "job: superci/cpu=3");
     assert!(place == "cloudflare" && note.as_ref().is_some_and(|n| n.starts_with("Blacksmith has no machine for ")), "{place}: {note:?}");
-    assert_eq!(said(&job(&order, 41, "superci/cpu=4/image=ubuntu26")), cloudflare(note.as_deref(), Some(true)));
+    assert_eq!(said(&job(&order, 41, "superci/cpu=3")), cloudflare(note.as_deref(), Some(true)));
     // The runs' own jobs before it fill the first: it goes on, saying so.
     let one = with(vec![Pool { max_jobs: Some(1), ..Pool::of("avrea") }, Pool::of("cloudflare")]);
     assert_eq!(route(&one, 7, "a: superci/cpu=4\nb: superci/cpu=4"), ("cloudflare".to_string(), Some("Avrea runs 1 at once".to_string())));
