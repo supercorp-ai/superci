@@ -783,7 +783,8 @@ fn gitlab_says_who_somebody_is_by_their_name() {
     let users = "https://gitlab.com/api/v4/users";
     assert!(ask(Request::new("GET", &format!("{users}?username=eve"))).body_text().contains(r#""username":"eve""#));
     assert_eq!(ask(Request::new("GET", users)).status, 401);
-    assert!(!ask(Request::new("GET", &format!("{users}?username=eve")).with_header("private-token", crate::gitlab::TOKEN)).body_text().contains("eve"));
+    // (Asked with the CI's own token it is another question, which nothing here asks.)
+    assert!(g.answer(&Request::new("GET", &format!("{users}?username=eve")).with_header("private-token", crate::gitlab::TOKEN)).is_none());
     let token = || ask(Request::new("POST", "https://gitlab.com/oauth/token")).status;
     g.fail("POST", "/oauth/revoke", 503);
     assert_eq!(token(), 401);
