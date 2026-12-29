@@ -4215,29 +4215,29 @@ impl<'a> ControlPlane<'a> {
             let provider = records.provider_of(word);
             let row = if let Some(v) = crate::vendors::vendor(word) {
                 // (GitHub's own in a public repository: free, at the size it has there.)
-                // (Its free minutes, as this month's pace uses them: Auto's worth of its price.)
-                let (m, cost, worth) = match (j.public && v.word == "github", v.machine(&spec, false, now)) {
-                    (true, _) => { let Some(m) = v.carrier_machine(&spec, true, now) else { continue }; (m, Cost::Free, 1.0) }
-                    (false, Some(m)) => (*m, Cost::Service(v, m), self.vendor_worth(&j.repo, v).await?),
+                // (Its free minutes: as this month's pace uses them, Auto's worth of its price; and how many are left.)
+                let (m, cost, (worth, free_min)) = match (j.public && v.word == "github", v.machine(&spec, false, now)) {
+                    (true, _) => { let Some(m) = v.carrier_machine(&spec, true, now) else { continue }; (m, Cost::Free, (1.0, 0.0)) }
+                    (false, Some(m)) => (*m, Cost::Service(v, m), self.vendor_worth(&j.repo, v, m).await?),
                     (false, None) => continue,
                 };
-                Row { place: Place { row: word.clone(), cpu: m.cpu }, name: v.name.into(), provider: Some(v.word.into()), arch: m.arch.into(), ram_gb: m.ram_gb, cost, worth }
+                Row { place: Place { row: word.clone(), cpu: m.cpu }, name: v.name.into(), provider: Some(v.word.into()), arch: m.arch.into(), ram_gb: m.ram_gb, cost, worth, free_min }
             } else if provider == "aws" {
                 if !aws && (word == "aws" || word == AWS_ON_DEMAND) { continue }
                 let Ok(size) = Capacity::aws().fit(&spec) else { continue };
                 let spot = word != AWS_ON_DEMAND && spec.spot != Some(false);
                 let cost = crate::aws::standard_instance(spec.arch(), size.cpu).and_then(|i| crate::aws::listed_usd_per_hour(i, spec.os() == "windows", spot, "us-east-1", now))
                     .map_or(Cost::Unknown, |usd| Cost::PerHour { usd, increment_ms: 1000, minimum_ms: 60_000 });
-                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(word).into(), provider: Some("aws".into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost, worth: 1.0 }
+                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(word).into(), provider: Some("aws".into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost, worth: 1.0, free_min: 0.0 }
             } else if provider == crate::hosts::PROVIDER {
                 let Ok(size) = Capacity::aws().fit(&spec) else { continue };
-                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: word.clone(), provider: None, arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::Free, worth: 1.0 }
+                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: word.clone(), provider: None, arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::Free, worth: 1.0, free_min: 0.0 }
             } else {
                 // (Cloudflare's containers, Modal's, or a sandbox provider's machines.)
                 let capacity = crate::sandboxes::Sandboxes::of(provider).map_or_else(|| capacity_of(provider), |s| s.capacity_on(self.plan_of(word)));
                 let Ok(size) = capacity.fit(&spec) else { continue };
                 let usd = match crate::sandboxes::Sandboxes::of(provider) { Some(s) => sandbox_usd_per_hour(s, size, now), None if provider == "cloudflare" => cloudflare_usd_per_hour(size, now), None => modal_usd_per_hour(size.cpu, size.ram_gb, now) };
-                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(provider).into(), provider: Some(provider.into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::PerHour { usd, increment_ms: 1000, minimum_ms: 0 }, worth: 1.0 }
+                Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(provider).into(), provider: Some(provider.into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::PerHour { usd, increment_ms: 1000, minimum_ms: 0 }, worth: 1.0, free_min: 0.0 }
             };
             rows.push(row);
         }

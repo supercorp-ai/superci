@@ -159,6 +159,8 @@ pub struct Row {
     pub cost: Cost,
     /// What its price is worth to Auto, as a share (see `vendors::paced`): less while free minutes last at the month's pace.
     pub worth: f64,
+    /// How many minutes on its machine a runner service's free amount still covers (see `vendors::free_minutes`).
+    pub free_min: f64,
 }
 
 /// How sure an estimate is.
@@ -179,6 +181,8 @@ pub struct Estimate {
     /// What it would cost for that time, and the row's price a minute.
     #[serde(skip_serializing_if = "Option::is_none")] pub usd: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")] pub usd_per_minute: Option<f64>,
+    /// Whether what is left of its runner service's free amount covers it: then none of that price is charged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")] pub free: bool,
     /// Whether its recent memory peak (and a margin) fits the row's machine, and what that needs (GB).
     #[serde(skip_serializing_if = "Option::is_none")] pub fits: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")] pub needs_gb: Option<f64>,
@@ -186,11 +190,13 @@ pub struct Estimate {
     #[serde(skip_serializing_if = "Option::is_none")] pub failed: Option<(u32, u32)>,
     pub sure: Sure,
     pub why: String,
-    /// Its row's `worth`: Auto's alone, never shown.
-    #[serde(skip)] pub worth: f64,
+    /// Its row's `worth`: the share of its price that Auto counts (said where it is not all of it).
+    #[serde(skip_serializing_if = "whole")] pub worth: f64,
     /// What taking a computer's room costs the run's next jobs, waiting for it (dollars, see `busy_minutes`): Auto's.
     #[serde(skip)] pub busy_usd: f64,
 }
+
+fn whole(worth: &f64) -> bool { *worth == 1.0 }
 
 /// What the estimate of one row is built from (read by `seen`): the job's summaries, the pairs between the rows it
 /// ran on and each row, each row's wait, and the job's recent memory peak (`history::memory_peak`).
@@ -214,7 +220,7 @@ pub async fn seen(store: &dyn Store, job: &str, rows: &[Row], peak_mb: Option<u6
 fn elsewhere(p: &Place, arch: &str) -> Option<Row> {
     let v = crate::vendors::vendor(&p.row)?;
     let m = v.machines.iter().find(|m| m.cpu == p.cpu && m.arch == arch && m.os == "linux")?;
-    Some(Row { place: p.clone(), name: v.name.into(), provider: Some(v.word.into()), arch: arch.into(), ram_gb: m.ram_gb, cost: Cost::Unknown, worth: 1.0 })
+    Some(Row { place: p.clone(), name: v.name.into(), provider: Some(v.word.into()), arch: arch.into(), ram_gb: m.ram_gb, cost: Cost::Unknown, worth: 1.0, free_min: 0.0 })
 }
 
 fn round_ms(s: f64) -> u64 { (s * 1000.0).round() as u64 }
@@ -271,10 +277,12 @@ fn one(r: &Row, rows: &[Row], seen: &Seen, peak_mb: Option<u64>, at_ms: u64) -> 
         .or_else(|| r.provider.as_deref().and_then(|pv| crate::catalog::speed_of(pv, &r.arch, r.place.cpu)).and_then(|s| s.queue_ms));
     let needs_gb = peak_mb.map(|p| (p + MEMORY_MARGIN_MB) as f64 / 1024.0);
     let failed = seen.job.iter().find(|(p, _)| *p == r.place).map(|(_, s)| (s.failed, s.n + s.failed));
+    // (Its time as the service bills it, or a minute where none is known.)
+    let free = matches!(r.cost, Cost::Service(v, m) if v.billed_minutes(m, run_ms.unwrap_or(60_000), at_ms) <= r.free_min);
     Estimate {
         row: r.place.row.clone(), name: r.name.clone(), cpu: r.place.cpu,
         run_ms, low_ms: timed.then(|| round_ms((mean - sd).exp())), high_ms: timed.then(|| round_ms((mean + sd).exp())),
-        start_ms, usd: run_ms.and_then(|ms| r.cost.usd(ms, at_ms)), usd_per_minute: r.cost.per_minute(at_ms),
+        start_ms, usd: run_ms.and_then(|ms| r.cost.usd(ms, at_ms)), usd_per_minute: r.cost.per_minute(at_ms), free,
         fits: needs_gb.map(|g| g <= r.ram_gb as f64), needs_gb, failed, sure, why, worth: r.worth, busy_usd: 0.0,
     }
 }
@@ -428,7 +436,7 @@ pub fn ranked(rows: &[String], estimates: &[Estimate], minute_usd: f64, pace: &P
         let e = of(&rows[i]).expect("known");
         let usd = e.usd.unwrap_or(0.0);
         let busy = if e.busy_usd > 0.0 { format!(", busy: {} of its run's waiting", money(e.busy_usd)) } else { String::new() };
-        format!("{} · {} CPU ({}, {}{busy})", e.name, e.cpu, minutes(e.start_ms.unwrap_or(0) + e.run_ms.unwrap_or(0)), if usd == 0.0 { "free".into() } else { money(usd) })
+        format!("{} · {} CPU ({}, {}{busy})", e.name, e.cpu, minutes(e.start_ms.unwrap_or(0) + e.run_ms.unwrap_or(0)), if usd == 0.0 || e.free { "free".into() } else { money(usd) })
     };
     let (first, next) = (known[0], known[1]);
     let more = sums[next].unwrap_or(0.0) - sums[first].unwrap_or(0.0);
@@ -450,7 +458,7 @@ mod tests {
     use super::*;
 
     fn row(word: &str, cpu: u32, provider: Option<&str>, cost: Cost) -> Row {
-        Row { place: Place { row: word.into(), cpu }, name: word.to_uppercase(), provider: provider.map(String::from), arch: "x64".into(), ram_gb: cpu * 4, cost, worth: 1.0 }
+        Row { place: Place { row: word.into(), cpu }, name: word.to_uppercase(), provider: provider.map(String::from), arch: "x64".into(), ram_gb: cpu * 4, cost, worth: 1.0, free_min: 0.0 }
     }
     fn ran(secs: &[u64]) -> Summary { let mut s = Summary::default(); for (i, x) in secs.iter().enumerate() { s.add(true, x * 1000, 5000, i as u64) } s }
 
@@ -651,6 +659,26 @@ mod tests {
         assert_eq!((svc.usd(61_000, at), svc.per_minute(at)), (Some(v.usd(m, 61_000, at)), Some(v.usd_min(m, at))));
     }
 
+    /// A job that what is left of its runner service's free amount covers is free there, its price said all the same: its
+    /// time as the service bills it (100 s, two minutes), a minute where none is known. Only a service has a free amount.
+    #[test]
+    fn a_job_is_free_where_what_is_left_of_the_free_amount_covers_it() {
+        let at = 1_797_552_000_000;
+        let (v, m) = crate::vendors::of_label("blacksmith-4vcpu-ubuntu-2404").unwrap();
+        let on = |cost: Cost, free_min: f64| Row { free_min, ..row("blacksmith", 4, Some("blacksmith"), cost) };
+        let ran = |runs: &[u64]| Seen { job: vec![(Place { row: "blacksmith".into(), cpu: 4 }, ran(runs))], pairs: vec![], waits: vec![], peak_mb: None };
+        for (runs, left, free) in [(&[100u64][..], 2.0, true), (&[100], 1.9, false), (&[100], -3.0, false), (&[], 1.0, true), (&[], 0.9, false)] {
+            let e = &estimate(&[on(Cost::Service(v, m), left)], &ran(runs), at)[0];
+            assert_eq!((e.free, e.usd, e.usd_per_minute), (free, (!runs.is_empty()).then(|| v.usd(m, 100_000, at)), Some(v.usd_min(m, at))), "{runs:?} {left}");
+            let said = serde_json::to_value(e).unwrap();
+            assert_eq!((said.get("free"), said.get("worth")), (free.then(|| serde_json::json!(true)).as_ref(), None), "{said}");
+        }
+        assert!(!estimate(&[on(Cost::Free, 9.0)], &ran(&[100]), at)[0].free);
+        // (Its price as Auto counts it is said where that is not all of it.)
+        let half = estimate(&[Row { worth: 0.5, ..on(Cost::Service(v, m), 9.0) }], &ran(&[100]), at);
+        assert_eq!(serde_json::to_value(&half[0]).unwrap()["worth"], 0.5);
+    }
+
     /// Its run's next jobs, queued 1, 2 and 4 minutes from now, while the job would take 3 minutes on the computer: with
     /// room for one more after it, the second waits a minute; the one after it ends does not count.
     #[test]
@@ -665,7 +693,7 @@ mod tests {
     #[test]
     fn auto_weighs_money_against_minutes_at_their_price() {
         let e = |row: &str, usd: Option<f64>, run: Option<u64>, high: Option<u64>, start: Option<u64>| Estimate {
-            row: row.into(), name: row.to_uppercase(), cpu: 4, run_ms: run, low_ms: None, high_ms: high, start_ms: start, usd, usd_per_minute: None,
+            row: row.into(), name: row.to_uppercase(), cpu: 4, run_ms: run, low_ms: None, high_ms: high, start_ms: start, usd, usd_per_minute: None, free: false,
             fits: Some(true), needs_gb: None, failed: None, sure: Sure::Some, why: String::new(), worth: 1.0, busy_usd: 0.0 };
         // Free and slow, against 2 minutes sooner for 3 cents.
         let (slow, fast) = (e("github", Some(0.0), Some(300_000), None, Some(5_000)), e("blacksmith", Some(0.03), Some(180_000), None, Some(1_000)));
@@ -674,6 +702,9 @@ mod tests {
         let (order, why) = ranked(&rows, &[slow.clone(), fast.clone()], 0.05, &Pace::default());
         assert_eq!(order, [1, 0, 2]);
         assert_eq!(why.as_deref(), Some("Auto: BLACKSMITH · 4 CPU (3m 01s, $0.03) before GITHUB · 4 CPU (5m 05s, free), $0.07 more in all at $0.05 a minute"));
+        // (Within its free minutes: free, its price counted for nothing.)
+        let covered = Estimate { free: true, worth: 0.0, ..fast.clone() };
+        assert_eq!(ranked(&rows, &[slow.clone(), covered], 0.05, &Pace::default()).1.as_deref(), Some("Auto: BLACKSMITH · 4 CPU (3m 01s, free) before GITHUB · 4 CPU (5m 05s, free), $0.10 more in all at $0.05 a minute"));
         // (At a cent a minute, free wins; at nothing, the cheapest.)
         assert_eq!(ranked(&rows, &[slow.clone(), fast.clone()], 0.01, &Pace::default()).0, [0, 1, 2]);
         assert_eq!(ranked(&rows, &[slow.clone(), fast.clone()], 0.0, &Pace::default()).0, [0, 1, 2]);

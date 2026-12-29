@@ -5440,6 +5440,58 @@ fn a_runner_service_says_its_app_is_missing_until_it_is_installed_and_on_which_r
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// What a job costs while its runner service's free minutes cover it: nothing, on Routing and on its own page, with its
+/// price past them for who points at it (and in the CLI); with too few left, that price. Auto's preview picks as Auto
+/// does: a price that free minutes cover counts for nothing.
+#[test]
+fn a_job_that_free_minutes_cover_is_said_to_cost_nothing() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = signed_in(&served);
+    served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"blacksmith"},{"cloud":"cloudflare"}]}"#);
+    // A job that a route job sent to Blacksmith: a minute and a half there, two of its minutes.
+    let (route, queued) = served.github.queue("superci", "superci/route", served.now_ms());
+    assert_eq!(served.webhook(queued), 202);
+    let label = served.store.under(&format!("route:{route}"))[0].1["routes"][0]["routed"].as_str().unwrap_or_default().to_string();
+    let (id, _) = served.github.queue("build", &label, served.now_ms());
+    assert_eq!(served.webhook(served.github.in_run_of(id, route)), 202);
+    assert_eq!(served.webhook(served.github.start_elsewhere(id, "blacksmith-1")), 202);
+    served.later(90_000);
+    assert_eq!(served.webhook(served.github.finish(id, "success", "ok", served.now_ms())), 202);
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    let routing = |b: &mut Browser| {
+        b.goto(&format!("{link}&p=routing"));
+        b.wait("document.querySelector('.route-stage.read')");
+        let of = |cloud: &str| format!("document.querySelector('.route-list [data-cloud=\"{cloud}\"] [data-est-cost]')");
+        let cost = |b: &mut Browser, cloud: &str| b.eval(&format!("[{0}.innerText, {0}.title]", of(cloud)));
+        (cost(b, "blacksmith"), cost(b, "cloudflare"), b.eval("document.querySelector('[data-flow-pick]').innerText.replace(/\\s+/g, ' ')").as_str().unwrap_or_default().to_string())
+    };
+    let (there, other, pick) = routing(&mut b);
+    let (cost, words) = (there[0].as_str().unwrap_or_default(), there[1].as_str().unwrap_or_default());
+    assert!(cost == "$0.00" && words.starts_with("1m 30s (") && words.contains("), free ($0.0080 past its free amount) · ") && words.ends_with(" · 1 run here"), "{there}");
+    assert!(other[0].as_str().is_some_and(|c| c.starts_with("$0.00") && c.len() > 5), "Cloudflare's, at its price: {other}");
+    assert_eq!(pick, "Blacksmith Selected · 1m 30s · $0.00");
+    // Its own page, and the CLI.
+    b.goto(&format!("{link}&p=job&id={id}"));
+    b.wait("document.querySelector('[data-estimates] .dec-row.ran')");
+    let ran = b.eval("[...document.querySelectorAll('[data-estimates] .dec-row.ran > *')].map(e => e.innerText).filter(Boolean)");
+    assert_eq!(ran, serde_json::json!(["Blacksmith · 2 CPU", "1m 30s", "$0.00", "Ran here"]));
+    let said = String::from_utf8_lossy(&common::superci(&home, &["jobs", "retrieve", &id.to_string()]).stdout).into_owned();
+    assert!(said.lines().any(|l| l.contains("Blacksmith · 2 CPU: 1m 30s (") && l.contains("), free ($0.0080 past its free amount) · ")), "{said}");
+    // Auto, a minute's wait worth nothing: the cheapest, which is where it is free (at its price, Cloudflare would be).
+    assert_eq!(post(&mut b, "/queue", &[("action", "update"), ("name", "standard"), ("part", "placement"), ("placement", "auto"), ("minute_usd", "0")]).1, "redirected");
+    let (_, _, pick) = routing(&mut b);
+    assert!(pick.starts_with("Blacksmith Selected"), "{pick}");
+    // One free minute left, where the job takes two: its price.
+    let used = served.store.under("vendor-used:acme:blacksmith:")[0].0.clone();
+    served.store.0.lock().unwrap().insert(used, "2999".into());
+    let (there, _, _) = routing(&mut b);
+    assert!(there[0] == "$0.0080" && there[1].as_str().is_some_and(|w| w.contains("), $0.0080 · ") && !w.contains("free")), "{there}");
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A runner service (or GitHub's machines) in the order before any GitHub account is connected: it takes jobs of GitHub
 /// alone, so its page and its row say that, with the way to connect one; with a GitLab there already, past the list of its
 /// repositories. The sidebar's dot is for what is started and not done: an App made and installed nowhere.

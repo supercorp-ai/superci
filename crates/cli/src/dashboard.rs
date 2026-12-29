@@ -9542,7 +9542,7 @@ fn queue_cards(v: &PlaneView, pools: impl Fn(Option<AsQueue>) -> String) -> Stri
         let toggle = format!(r#"<button type="button" class="button secondary sm" onclick="var p=document.getElementById('pv-{}');p.hidden=!p.hidden;this.textContent=p.hidden?'Preview details':'Hide details'">Preview details</button>"#, esc(&q.name));
         let preview = match like { Some(j) => format!(r#" data-preview="{}" data-preview-cpu="{}""#, esc(&job_page_link(j).replace("/?p=job&", "/job/view?")), j["cpu"].as_u64().unwrap_or(0)), None => String::new() };
         let stage = format!(r#"<section class="route-stage" data-mode="{}" data-minute="{}"{preview}><div class="strategy-bar">{strategy}{sample}</div><div class="flow"><canvas data-weave aria-hidden="true"></canvas>{job_node}{core}{pick}</div><div class="route-foot">{toggle}<span class="faint">{}</span><span class="pick-end">{method}</span></div>{notes}</section>"#,
-            if auto { "auto" } else { "manual" }, q.minute_usd.unwrap_or(0.0), if active == 1 { "1 active job".to_string() } else { format!("{active} active jobs") });
+            if auto { "auto" } else { "manual" }, q.auto().unwrap_or(0.0), if active == 1 { "1 active job".to_string() } else { format!("{active} active jobs") });
         let add_id = if is_default { "add-default".to_string() } else { format!("add-{}", q.name) };
         let sec = format!(r#"<h2>{} <span class="count">{}</span></h2><span class="sec-tools"><span class="order-note"{} aria-live="polite"></span><button type="button" class="button secondary sm" onclick="document.getElementById('{}').showModal()">{}Edit runners</button></span>"#,
             if auto { "Allowed runners" } else { "Runner order" }, order.len(), if is_default { r#" id="order-note""# } else { "" }, esc(&add_id), ph("SlidersHorizontal"));
@@ -16208,6 +16208,10 @@ mod rest_tests {
         assert!(said.contains("fast Auto · 2 runners") && fast.contains(r#"data-mode="auto""#) && said.contains("Preview · t5") && said.contains("Reading estimates"), "{said}");
         assert_eq!(fast.matches(r#"<a href="/?p=routing&q=fast&job="#).count(), 8, "{said}");
         assert!(said.contains("$50/month · $5/day · 3 at once") && fast.contains(r#"data-minute="0.01""#), "{said}");
+        // (No price of a minute set: Auto's own.)
+        let mut unset = status.clone();
+        unset["queues"][1].as_object_mut().unwrap().remove("minute_usd");
+        assert!(cards(unset).contains(&format!(r#"data-minute="{}""#, superci_core::estimate::MINUTE_USD)));
         assert!(!fast.contains("&job=12&") && !fast.contains(r#"&job=12""#) && fast.contains("c8a.large"), "{said}");
         // Each runner's machine: its latest started job's (the on-demand job's on its own row; one not started yet,
         // none).

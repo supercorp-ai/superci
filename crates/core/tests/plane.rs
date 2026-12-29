@@ -10554,6 +10554,14 @@ fn a_job_says_what_it_would_take_on_each_row_from_what_ended() {
     let (bs, bm) = superci_core::vendors::of_label("blacksmith-2vcpu-ubuntu-2404").unwrap();
     let (gv, gm) = superci_core::vendors::of_label("ubuntu-24.04").unwrap();
     assert_eq!((usd(2), usd(3)), (bs.usd(bm, 100_000, at), gv.usd(gm, 200_000, at)), "{log}");
+    // Both within their free minutes, and free then; Blacksmith's all but one used, no longer (it would take two).
+    let free = |e: &serde_json::Value| e.as_array().unwrap().iter().map(|x| x["free"] == true).collect::<Vec<_>>();
+    assert_eq!(free(&log["estimates"]), [false, false, true, true], "{log}");
+    store.0.borrow_mut().insert("vendor-used:acme:blacksmith:2026-09:x".into(), "2999".into());
+    let log = json(&run(get("/job/log?id=20").with_header("authorization", "Bearer dashboard-session-key-1")));
+    assert_eq!(free(&log["estimates"]), [false, false, false, true], "{log}");
+    assert!(log["estimates"][2]["worth"].as_f64().is_some_and(|w| w > 0.0 && w < 1.0), "{log}");
+    store.0.borrow_mut().remove("vendor-used:acme:blacksmith:2026-09:x");
     assert_eq!((e[3]["start_ms"].as_u64(), e[3]["failed"].clone()), (Some(60_000), serde_json::json!([0, 4])), "{log}");
     // A job of a name never seen: the rows' prices only.
     run(event(21, "lint", "superci/cpu=2", "queued", "", 0));
@@ -15471,7 +15479,7 @@ fn a_route_with_auto_ranks_each_jobs_runners_and_says_why() {
     assert!(!routed.is_empty() && routed.iter().all(|u| *u == 1_790_000_000_000 + superci_core::estimate::KEPT_MS), "{routed:?}");
     let r: serde_json::Value = serde_json::from_str(&store.0.borrow()["route:1"]).unwrap();
     assert_eq!((r["routes"][0]["note"].as_str(), r["routes"][1].get("note")),
-        (Some("Auto: Cloudflare · 4 CPU (1m 18s, $0.008) before Blacksmith · 4 CPU (6m 00s, $0.008), $4.47 more in all at $1.00 a minute"), None), "{r}");
+        (Some("Auto: Cloudflare · 4 CPU (1m 18s, $0.008) before Blacksmith · 4 CPU (6m 00s, free), $4.47 more in all at $1.00 a minute"), None), "{r}");
     // (Blacksmith's price counted at nothing: its free minutes last at this month's pace.)
     // compile, named "Compile (linux)" by its workflow: its runs on the label the route gave it alone are its, by that
     // name, in the next route. (lint's label went to it alone too; build's never ran.)
@@ -15488,13 +15496,13 @@ fn a_route_with_auto_ranks_each_jobs_runners_and_says_why() {
     // (Cloudflare, benchmarked at 4 CPUs, is as much slower at 2 as it is at 4.)
     // (Its runs and build's usually take 6 minutes side by side: either faster alone ends the run no sooner, so each
     // the cheaper, Blacksmith's free minutes.)
-    assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, $0.004) before Cloudflare · 2 CPU (1m 18s, $0.004), $0.004 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
+    assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, free) before Cloudflare · 2 CPU (1m 18s, $0.004), $0.004 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
     assert!(r["routes"][0]["note"].as_str().is_some_and(|n| n.starts_with("Auto: Blacksmith · 4 CPU") && n.ends_with("its run waits 6m 00s for Compile (linux) anyway")), "{r}");
     // (Most of Blacksmith's free minutes used this month, at a pace past them: its price counts for about half.)
     store.0.borrow_mut().insert(format!("vendor-used:acme:blacksmith:{}:x", "2026-09"), "2990".into());
     assert_eq!(run(&config, labelled("queued", 3, "acme/app", None, "superci/route")).status, 202);
     let r: serde_json::Value = serde_json::from_str(&store.0.borrow()["route:3"]).unwrap();
-    assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, $0.004) before Cloudflare · 2 CPU (1m 18s, $0.004), $0.003 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
+    assert_eq!(r["routes"][2]["note"].as_str(), Some("Auto: Blacksmith · 2 CPU (6m 00s, free) before Cloudflare · 2 CPU (1m 18s, $0.004), $0.003 more in all at $1.00 a minute; its run waits 6m 00s for build anyway"), "{r}");
 }
 
 #[test]

@@ -101,26 +101,33 @@ pub fn facts(got: &Value) -> Vec<String> {
 
 /// What the job would take on each row of its queue (the control plane's `estimate`), a line each: the row and its
 /// CPUs, and in a few words its time, cost and why ("1m 40s, $0.013 · 6 runs here"). Shown only: the order decides.
+/// One that its runner service's free amount still covers costs nothing: its price is in the words alone.
 pub fn estimates(got: &Value) -> Vec<Value> {
     got["estimates"].as_array().into_iter().flatten().map(|e| {
         let mut said = vec![];
-        let usd = |x: f64| if x == 0.0 { "free".to_string() } else if x < 0.01 { format!("${x:.4}") } else { format!("${x:.2}") };
+        let free = e["free"] == true;
+        let usd = |x: f64, per: &str| if x == 0.0 { "free".to_string() } else {
+            let price = if x < 0.01 { format!("${x:.4}{per}") } else { format!("${x:.2}{per}") };
+            if free { format!("free ({price} past its free amount)") } else { price }
+        };
+        let charged = |what: &str| if free && e[what].is_f64() { json!(0.0) } else { e[what].clone() };
         match (e["run_ms"].as_u64(), e["low_ms"].as_u64(), e["high_ms"].as_u64()) {
             (Some(ms), Some(lo), Some(hi)) => {
                 let range = if e["sure"] == "high" || time_words(lo) == time_words(hi) { String::new() } else { format!(" ({}–{})", time_words(lo), time_words(hi)) };
-                said.push(format!("{}{range}{}", time_words(ms), e["usd"].as_f64().map_or(String::new(), |x| format!(", {}", usd(x)))));
+                said.push(format!("{}{range}{}", time_words(ms), e["usd"].as_f64().map_or(String::new(), |x| format!(", {}", usd(x, "")))));
             }
-            _ => if let Some(m) = e["usd_per_minute"].as_f64() { said.push(if m == 0.0 { "free".into() } else { format!("{} a minute", usd(m)) }) },
+            _ => if let Some(m) = e["usd_per_minute"].as_f64() { said.push(usd(m, " a minute")) },
         }
         if let Some(s) = e["start_ms"].as_u64() { said.push(format!("starts in about {}", time_words(s))) }
         if e["fits"] == false { said.push(format!("too little memory: it needs about {:.0} GB", e["needs_gb"].as_f64().unwrap_or(0.0).ceil())) }
         if let Some([f, all]) = e["failed"].as_array().map(|a| [a[0].as_u64().unwrap_or(0), a[1].as_u64().unwrap_or(0)]) { if f > 0 { said.push(format!("failed {f} of {all} here")) } }
         said.push(e["why"].as_str().unwrap_or_default().to_string());
-        // (With its figures as they are, for the job page's placement card: when it would be over, from now, and
-        // what it would cost.)
+        // (With its figures as they are, for the job page's placement card and Routing's preview: when it would be over,
+        // from now, what it would cost, and what Auto counts of its price.)
         let finish = e["run_ms"].as_u64().map(|r| r + e["start_ms"].as_u64().unwrap_or(0));
         json!({ "row": e["row"], "cpu": e["cpu"], "name": format!("{} · {} CPU", e["name"].as_str().unwrap_or_default(), e["cpu"]), "text": said.join(" · "), "sure": e["sure"],
-            "finish_ms": finish, "start_ms": e["start_ms"], "run_ms": e["run_ms"], "usd": e["usd"], "usd_per_minute": e["usd_per_minute"], "fits": e["fits"] })
+            "finish_ms": finish, "start_ms": e["start_ms"], "run_ms": e["run_ms"], "usd": charged("usd"), "usd_per_minute": charged("usd_per_minute"), "fits": e["fits"],
+            "counts_usd": e["usd"].as_f64().map(|x| x * e["worth"].as_f64().unwrap_or(1.0)) })
     }).collect()
 }
 
@@ -455,6 +462,15 @@ mod tests {
         let said: Vec<String> = super::estimates(&got).iter().map(|e| e["text"].as_str().unwrap().to_string()).collect();
         assert_eq!(said, ["1m 40s, free · 6 runs here", "1m 40s, $0.50 · 2 runs here", "free · starts in about 5.0 s · no runs of this job yet",
             "$0.0020 a minute · too little memory: it needs about 12 GB · no runs of this job yet"]);
+        // (Within its runner service's free amount: nothing charged, its price past that in the words; what Auto counts of
+        // its price, all of it unless it says less.)
+        let covered = serde_json::json!({ "estimates": [
+            { "row": "blacksmith", "name": "Blacksmith", "cpu": 8, "run_ms": 100_000, "low_ms": 100_000, "high_ms": 100_000, "usd": 0.14, "usd_per_minute": 0.01, "free": true, "worth": 0.5, "sure": "high", "why": "6 runs here" },
+            { "row": "blacksmith", "name": "Blacksmith", "cpu": 8, "usd_per_minute": 0.004, "free": true, "worth": 0.0, "sure": "none", "why": "no runs of this job yet" },
+            { "row": "aws", "name": "AWS", "cpu": 8, "run_ms": 100_000, "low_ms": 100_000, "high_ms": 100_000, "usd": 0.03, "usd_per_minute": 0.02, "sure": "high", "why": "6 runs here" }] });
+        let of = super::estimates(&covered);
+        assert_eq!(of.iter().map(|e| e["text"].as_str().unwrap()).collect::<Vec<_>>(), ["1m 40s, free ($0.14 past its free amount) · 6 runs here", "free ($0.0040 a minute past its free amount) · no runs of this job yet", "1m 40s, $0.03 · 6 runs here"]);
+        assert_eq!(of.iter().map(|e| [e["usd"].as_f64(), e["usd_per_minute"].as_f64(), e["counts_usd"].as_f64()]).collect::<Vec<_>>(), [[Some(0.0), Some(0.0), Some(0.07)], [None, Some(0.0), None], [Some(0.03), Some(0.02), Some(0.03)]]);
         // (A cent is said in cents.)
         let cent = serde_json::json!({ "estimates": [{ "row": "aws", "name": "AWS", "cpu": 2, "run_ms": 60_000, "low_ms": 60_000, "high_ms": 60_000, "usd": 0.01, "sure": "some", "why": "1 run here" }] });
         assert_eq!(super::estimates(&cent)[0]["text"], "1m 00s, $0.01 · 1 run here");

@@ -434,11 +434,13 @@ impl<'a> ControlPlane<'a> {
         self.no_room(&owner, &plan, v, free).await
     }
 
-    /// What a runner service's price is worth to Auto now, for a repository's owner (see `vendors::paced`).
-    pub(super) async fn vendor_worth(&self, repo: &str, v: &'static Vendor) -> Result<f64> {
+    /// What a runner service's price is worth to Auto now, for a repository's owner (see `vendors::paced`), and how many
+    /// minutes on a machine of its its free amount still covers (see `vendors::free_minutes`).
+    pub(super) async fn vendor_worth(&self, repo: &str, v: &'static Vendor, m: &'static vendors::Machine) -> Result<(f64, f64)> {
         let owner = repo.split('/').next().unwrap_or_default().to_ascii_lowercase();
         let plan = self.store.get(&format!("{VENDOR_PLAN}{owner}")).await?.unwrap_or_else(|| "free".into());
-        Ok(vendors::paced(v, &plan, self.vendor_usage(&owner, v).await?.used, self.clock.now_ms()))
+        let (u, now) = (self.vendor_usage(&owner, v).await?, self.clock.now_ms());
+        Ok((vendors::paced(v, &plan, u.used, now), vendors::free_minutes(v, m, &plan, u.used, u.before.1 + u.usd, now)))
     }
 
     /// A job carried to a runner service's machine: its runner's configuration (`jit`, and the check of the job GitHub
