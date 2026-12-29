@@ -79,6 +79,7 @@
     {
       "kind": "credit",
       "credit_usd": "5",
+      "minutes": 1250,
       "resets": "never",
       "per": "account",
       "from": "2026-12-23",

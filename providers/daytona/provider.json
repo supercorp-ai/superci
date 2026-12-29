@@ -163,18 +163,30 @@
     },
     {
       "kind": "credit",
-      "credit_usd": "200",
+      "credit_usd": "100",
       "resets": "never",
       "per": "account",
-      "requires": [
-        "card"
-      ],
       "where": {
         "product": "v2"
       },
       "from": "2026-12-29",
       "source": "plans",
-      "notes": "$100 for verifying the email and $100 for adding a card; personal organizations. Not for GPUs."
+      "notes": "For verifying the email, no card. Personal organizations. Not for GPUs."
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "100",
+      "resets": "never",
+      "per": "account",
+      "where": {
+        "product": "v2"
+      },
+      "requires": [
+        "card"
+      ],
+      "from": "2026-12-29",
+      "source": "plans",
+      "notes": "$100 more, for adding a card."
     }
   ],
   "limits": [

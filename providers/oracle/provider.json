@@ -281,9 +281,12 @@
       "valid_days": 30,
       "per": "account",
       "resets": "never",
+      "requires": [
+        "card"
+      ],
       "from": "2026-12-18",
       "source": "free-tier",
-      "notes": "Free Tier sign-up, in select countries; after 30 days Always Free services continue."
+      "notes": "Free Tier sign-up, in select countries; after 30 days Always Free services continue. A credit or debit card is asked for at sign-up."
     },
     {
       "kind": "included",
@@ -301,6 +304,9 @@
       ],
       "resets": "month",
       "per": "account",
+      "requires": [
+        "card"
+      ],
       "where": {
         "product": "VM.Standard.A1.Flex"
       },

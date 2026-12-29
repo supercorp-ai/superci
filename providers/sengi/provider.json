@@ -11,7 +11,8 @@
   "sources": {
     "pricing": {
       "url": "https://sengi.run/pricing",
-      "read_on": "2026-12-21"
+      "read_on": "2026-12-29",
+      "quote": "New accounts get 20,000 free runner credits with this offer, usable for 90 days after you sign up. 10,000 need no card; the other 10,000 apply once you add a card."
     },
     "sizes": {
       "url": "https://sengi.run/docs/runner-sizes",
@@ -180,6 +181,35 @@
       "from": "2026-12-21",
       "source": "billing",
       "notes": "3,000 credits each UTC calendar month, shared by the account's projects; a credit is a Basic 2-vCPU minute (Premium 3 a minute at 2 vCPU). Past them, new jobs wait until a payment method is added; GitHub cancels them after 24 hours."
+    },
+    {
+      "kind": "minutes",
+      "minutes": 10000,
+      "resets": "never",
+      "per": "account",
+      "valid_days": 90,
+      "where": {
+        "trial": true
+      },
+      "from": "2026-12-29",
+      "source": "pricing",
+      "notes": "A welcome offer to new accounts, used after each month's 3,000."
+    },
+    {
+      "kind": "minutes",
+      "minutes": 10000,
+      "resets": "never",
+      "per": "account",
+      "valid_days": 90,
+      "requires": [
+        "card"
+      ],
+      "where": {
+        "trial": true
+      },
+      "from": "2026-12-29",
+      "source": "pricing",
+      "notes": "10,000 more once a card is added."
     }
   ],
   "limits": [

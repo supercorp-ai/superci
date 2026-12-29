@@ -130,6 +130,11 @@
       "url": "https://aws.amazon.com/ec2/pricing/on-demand/",
       "read_on": "2026-12-18",
       "quote": "AWS customers receive 100 GB of free data transfer out to the internet"
+    },
+    "free-tier": {
+      "url": "https://aws.amazon.com/free/free-tier-faqs/",
+      "read_on": "2026-12-29",
+      "quote": "New customers receive up to $200 in AWS credits, $100 upon sign-up … A payment method isn't required to sign up for most new customers. … Free Tier credits expire 6 months from the date you create your AWS account."
     }
   },
   "offerings": [
@@ -1191,6 +1196,19 @@
       "from": "2026-12-18",
       "source": "on-demand-data-transfer",
       "notes": "Each month, across all of an account's AWS services and regions (not China or GovCloud): shared with whatever else the account sends, so a job's own share of it is not known."
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "100",
+      "resets": "never",
+      "per": "account",
+      "valid_days": 180,
+      "where": {
+        "trial": true
+      },
+      "from": "2026-12-29",
+      "source": "free-tier",
+      "notes": "New customers: $100 at sign-up and up to $100 more for trying its services, for 6 months. Most are not asked for a card. On the Free plan the account closes when the credit is used up."
     }
   ],
   "discounts": [

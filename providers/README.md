@@ -65,7 +65,10 @@ may hold; editors check against it.
   `machine`'s, last `valid_days`, `require` a card, an application, a credit balance or a promotion code, grow `per_seat`, be `pooled`
   with the provider's other services, be a `credit` in another `currency` or one whose card is charged for more before
   it is gone (`reload_under_usd`), have an included amount for a `quantity` (25,000 of a million), and say what happens past it (`on_exceed`:
-  jobs queue, are refused, billed, or the account pauses).
+  jobs queue, are refused, billed, or the account pauses). A credit may also say what it comes to in `minutes`, where its
+  page does. What a row does not `require` is not asked for: where a page does not say whether a card is, the row's
+  `notes` do ("Whether a card is needed is not said."). A trial or a welcome credit beside the monthly amount is a row
+  with `where: { "trial": true }`.
 - `limits` may also say the largest machine (`largest_cpus`, `largest_memory_gb` or `_gib`, `largest_disk_gb`), memory,
   disk and GPUs at once, `repositories`, `seats`, machines started a minute, hour or day, a spend limit and alert
   (`spend_limit_usd`, `spend_alert_usd` a day, week or month, hard or not, how often checked; for one `meter` where it
