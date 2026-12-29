@@ -303,7 +303,7 @@ jobs:
           shared-key: coverage-shard
           save-if: ${{ matrix.save }}
       # (After the Rust cache: restoring it takes away what else is in its target folder.)
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: programs
       - name: The programs unpacked
@@ -503,7 +503,7 @@ jobs:
           else echo "This code passed every test, measured, in run ${{ needs.tested.outputs.by }}."; fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         if: needs.tested.outputs.by == ''
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         # (A download that stalls fails in minutes, never holds the queue for hours.)
         timeout-minutes: 10
         if: needs.tested.outputs.by == ''
@@ -523,7 +523,7 @@ jobs:
           include-hidden-files: true
       # Each test's time, scaled by how long its part took, for the next run's parts (Coverage times no test on its
       # own: see `.github/test-times.py scale`). Kept under a newer key than this run's own: the next run restores it.
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         # (A download that stalls fails in minutes, never holds the queue for hours.)
         timeout-minutes: 10
         if: needs.tested.outputs.by == '' && needs.all.result != 'skipped'
@@ -531,7 +531,7 @@ jobs:
           pattern: coverage-took-*
           path: took
           merge-multiple: true
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         timeout-minutes: 10
         if: needs.tested.outputs.by == '' && needs.all.result != 'skipped'
         with:
