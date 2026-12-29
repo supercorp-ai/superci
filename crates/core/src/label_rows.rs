@@ -604,11 +604,12 @@ impl<'a> ControlPlane<'a> {
         put_json(self.store, &format!("{VENDOR_BILLED}{}:{}", owner.to_ascii_lowercase(), month_of(now)), &usage?).await
     }
 
-    /// Which vendors' Apps the organization has installed, kept for the setup check.
+    /// Which runner services' Apps the organization has installed, kept for the setup check. (Of its other Apps, nothing.)
     async fn read_vendor_apps(&self, api: &str, token: &str, owner: &str) -> Result<()> {
         let owner = owner.to_ascii_lowercase();
-        let apps = github::org_apps(self.http, api, token, &owner).await;
-        put_json(self.store, &format!("{VENDOR_APPS}{owner}"), &apps?).await
+        let mut apps = github::org_apps(self.http, api, token, &owner).await?;
+        apps.retain(|a| vendors::VENDORS.iter().any(|v| v.app == Some(a.as_str())));
+        put_json(self.store, &format!("{VENDOR_APPS}{owner}"), &apps).await
     }
 
     /// Whether an owner has a runner service's App, as far as it is known: as GitHub last said, else by a job it ran
