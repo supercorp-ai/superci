@@ -240,8 +240,8 @@ impl Served {
 
     fn webhook_as(&self, (body, signature): (Vec<u8>, String), again: Option<&str>) -> u16 {
         let id = again.map(|g| format!("x-github-delivery: {g}\r\n")).unwrap_or_default();
-        // (Of a job, or of the App's own installation.)
-        let of = if serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|b| b["workflow_job"].is_null() && b["installation"].is_object()) { "installation" } else { "workflow_job" };
+        // (Of a job, or else of the App's own installation.)
+        let of = if serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|b| b["workflow_job"].is_null()) { "installation" } else { "workflow_job" };
         let host = self.url.trim_start_matches("http://");
         let mut s = TcpStream::connect(host).unwrap();
         s.write_all(format!("POST /webhook HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\nx-github-event: {of}\r\n{id}x-hub-signature-256: {signature}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).unwrap();

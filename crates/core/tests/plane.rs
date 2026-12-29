@@ -9058,15 +9058,19 @@ fn reassignment_holds_in_every_order_of_githubs_events() {
         // (Told again, its runner's name is forgotten: its own machine, which runs the other's job, is not ended by it.)
         ("two on each other's runners, an end told twice", vec![Q(7), Q(8)], vec![S(7, 8), S(8, 7), C(7, Some(8), "success"), C(7, Some(8), "success"), C(8, Some(7), "failure")], vec![(7, "passed"), (8, "failed")]),
     ];
-    // (Each world and way of GitHub's timing on a thread of its own: runs share nothing.)
+    // (Each world and way of GitHub's timing on a thread of its own: runs share nothing. Some 25 minutes measured, on one
+    // machine: a slice of each, `SUPERCI_SWEEP_SLICE=k/n`, as the sweeps take theirs, so n machines share it.)
+    let slice = slice();
     let results: Vec<(String, usize, usize, BTreeMap<String, (usize, String)>)> = std::thread::scope(|sc| {
         // (Worlds where minutes pass, in which a machine may be ended under a job not told of: also as on GitHub's own
         // row, where ending a machine leaves its job running.)
         let ways = |events: &[Ev]| if events.iter().any(|e| matches!(e, Ev::Late(_))) { vec![(false, false), (true, false), (false, true), (true, true)] } else { vec![(false, false), (true, false)] };
-        let handles: Vec<_> = worlds.iter().flat_map(|w| ways(if w.1.iter().any(|e| matches!(e, Ev::Late(_))) { &w.1 } else { &w.2 }).into_iter().map(move |way| (w, way))).map(|((name, setup, events, expect), (ahead, ends_itself))| { let the_app = the_app.clone(); std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(sc, move || {
+        let handles: Vec<_> = worlds.iter().flat_map(|w| ways(if w.1.iter().any(|e| matches!(e, Ev::Late(_))) { &w.1 } else { &w.2 }).into_iter().map(move |way| (w, way))).enumerate().map(|(from, ((name, setup, events, expect), (ahead, ends_itself)))| { let the_app = the_app.clone(); std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(sc, move || {
         let (mut held, mut broke, mut impossible) = (0, BTreeMap::<String, (usize, String)>::new(), 0);
-        for order in orders_of(events.len()) {
-            for sweep in std::iter::once(None).chain((0..=events.len()).map(Some)) {
+        let sweeps = events.len() + 2;
+        for (o, order) in orders_of(events.len()).into_iter().enumerate() {
+            for (s, sweep) in std::iter::once(None).chain((0..=events.len()).map(Some)).enumerate() {
+                if (from + o * sweeps + s) % slice.1 != slice.0 - 1 { continue }
                 match model_run(&the_app, setup, events, &order, sweep, ahead, ends_itself, expect) {
                     Ok(true) => held += 1,
                     Ok(false) => impossible += 1,
@@ -16241,6 +16245,13 @@ fn a_job_the_runner_group_leaves_out_waits_with_no_machine_until_it_is_let_in() 
     assert_eq!((state(6).as_str(), job(&store, 6)["error"].as_str()), ("failed", Some("waited a day for the runner group to include its repository")));
 }
 
+/// This run's slice of what is tried many times over (`SUPERCI_SWEEP_SLICE=k/n`, k from 1): all of it unless said.
+fn slice() -> (usize, usize) {
+    let said = std::env::var("SUPERCI_SWEEP_SLICE").unwrap_or_default();
+    let (k, n) = said.split_once('/').and_then(|(k, n)| Some((k.parse::<usize>().ok()?, n.parse::<usize>().ok()?))).unwrap_or((1, 1));
+    if n == 0 || k == 0 || k > n { (1, 1) } else { (k, n) }
+}
+
 macro_rules! tests { ($($t:ident),* $(,)?) => { &[$((stringify!($t), $t as fn())),*] } }
 
 /// Every other test of this file, as written, run again for each call to a fake cloud and each store operation it
@@ -16591,11 +16602,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
     assert!(missing.is_empty(), "tests not in the sweep: {missing:?}");
     if std::env::var("SUPERCI_SWEEP_FAULTS").ok().as_deref() != Some("1") { return }
     panics_noted();
-    let slice = {
-        let said = std::env::var("SUPERCI_SWEEP_SLICE").unwrap_or_default();
-        let (k, n) = said.split_once('/').and_then(|(k, n)| Some((k.parse::<usize>().ok()?, n.parse::<usize>().ok()?))).unwrap_or((1, 1));
-        if n == 0 || k == 0 || k > n { (1, 1) } else { (k, n) }
-    };
+    let slice = slice();
     // (Only some tests, when named: `SUPERCI_SWEEP_ONLY=a_test,another`.)
     let only = std::env::var("SUPERCI_SWEEP_ONLY").unwrap_or_default();
     let tests: Vec<Swept> = tests.iter().copied().filter(|(n, _)| only.is_empty() || only.split(',').any(|o| o == *n)).collect();
@@ -16610,9 +16617,10 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
             let (clean, (calls, ops, swaps)) = (run_faulted(test, None, usize::MAX), faults::off());
             if let Some(p) = clean { found.lock().unwrap().push(format!("{name}, clean: {p}")); continue }
             use faults::Fault::*;
-            // (A slice of them, as the CLI's sweeps take one: `SUPERCI_SWEEP_SLICE=k/n`, every n-th from the k-th.)
+            // (A slice of them, as the CLI's sweeps take one: `SUPERCI_SWEEP_SLICE=k/n`, every n-th from the k-th, each
+            // test's counted on from another one: else the first slices had the first failures of every test.)
             let plan = (1..=calls).flat_map(|k| [Call(k), Dropped(k), CallsFrom(k)]).chain((1..=ops).flat_map(|k| [Op(k), OpsFrom(k)])).chain((1..=swaps).map(SwapsLoseFrom))
-                .enumerate().filter(|(i, _)| i % slice.1 == slice.0 - 1).map(|(_, f)| f);
+                .enumerate().filter(|(f, _)| (f + i) % slice.1 == slice.0 - 1).map(|(_, f)| f);
             for fault in plan {
                 runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 if let Some(p) = run_faulted(test, Some(fault), 4 * (calls + ops) + 1_000).filter(|p| p.starts_with("the control plane")) {
