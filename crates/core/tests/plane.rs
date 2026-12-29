@@ -801,7 +801,7 @@ fn a_cloudflare_control_plane_starts_containers_itself() {
     assert_eq!(json(&run(get("/health")))["runners"], true, "its own containers count as runners");
     run(webhook("queued", None));
     let name = format!("superci-{PLANE_ID}-7");
-    // The standard machine there is its largest (CPU is billed only while used): 4 CPU, 12 GB, 20 GB.
+    // The standard machine there: 4 CPU, 12 GB, 20 GB.
     assert_eq!(own.0.borrow().first().cloned(), Some(format!("start {name} JITCONFIG+/= 4cpu 12gb 20disk")));
     let first = job(&store, 7);
     assert_eq!((first["cloud"].as_str(), first["machine_id"].as_str(), first["machine_type"].as_str()), (Some("cloudflare"), Some(name.as_str()), Some("4cpu-12gb")));
@@ -2333,12 +2333,12 @@ fn the_label_asks_for_the_machine_and_the_order_finds_a_place_that_can_run_it() 
     // The default machine fits Cloudflare, first in the order.
     run(labelled("queued", 1, "acme/app", None, "superci"));
     assert_eq!(job(&store, 1)["cloud"], "cloudflare");
-    // 8 CPUs do not (2 at most there): AWS, a type with 8 CPUs and 32 GB; the runner registers under the job's own label.
-    run(labelled("queued", 2, "acme/app", None, "superci/cpu=8"));
+    // 16 CPUs do not (8 at most there): AWS, a type with 16 CPUs and 64 GB; the runner registers under the job's own label.
+    run(labelled("queued", 2, "acme/app", None, "superci/cpu=16"));
     assert_eq!(job(&store, 2)["cloud"], "aws");
-    assert_eq!(field(&launches(&clouds)[0], "InstanceType"), "m8a.2xlarge");
+    assert_eq!(field(&launches(&clouds)[0], "InstanceType"), "m8a.4xlarge");
     let jit = clouds.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).last().cloned().unwrap();
-    assert_eq!(serde_json::from_str::<serde_json::Value>(&jit.2).unwrap()["labels"], serde_json::json!(["superci/cpu=8"]));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&jit.2).unwrap()["labels"], serde_json::json!(["superci/cpu=16"]));
     // arm64, more memory per CPU, a bigger disk, on-demand: an arm64 image and type, no spot.
     run(labelled("queued", 3, "acme/app", None, "superci/cpu=2/ram=16/disk=200/arch=arm64/spot=false"));
     let l = &launches(&clouds)[1];
@@ -2750,8 +2750,8 @@ fn a_machine_that_fails_to_start_is_tried_again_and_a_job_with_no_place_fails_at
     pause_over(&store, 1);
     block_on(plane.alarm()).unwrap();
     assert_eq!((job(&store, 1)["state"].as_str(), flaky.starts.get()), (Some("launched"), 2));
-    // Nowhere to run it (8 CPU; Cloudflare has 4 at most): failed at once, not tried again.
-    block_on(plane.handle(labelled("queued", 2, "acme/app", None, "superci/cpu=8")));
+    // Nowhere to run it (16 CPU; Cloudflare has 8 at most): failed at once, not tried again.
+    block_on(plane.handle(labelled("queued", 2, "acme/app", None, "superci/cpu=16")));
     assert_eq!(job(&store, 2)["state"], "failed");
 }
 
@@ -10461,8 +10461,8 @@ fn each_kind_of_row_says_its_machine_and_price() {
     // A public repository's job of 2 CPUs: AWS not connected, left out; Groundbox turned off; GitHub's free, at 4 CPUs.
     let e = queued(&config, 30, "superci/cpu=2", false);
     assert_eq!(rows(&e), [("cloudflare".into(), 2, nano(Some(cloudflare))), ("modal".into(), 2, nano(Some(modal))), ("github".into(), 4, Some(0)), ("blacksmith".into(), 2, nano(Some(bs.usd_min(bm, at)))), ("office".into(), 2, Some(0))], "{e:?}");
-    // 8 CPUs: more than Cloudflare's containers have, and GitHub's in a public repository.
-    let e = queued(&config, 31, "superci/cpu=8", false);
+    // 16 CPUs: more than Cloudflare's containers have, and GitHub's in a public repository.
+    let e = queued(&config, 31, "superci/cpu=16", false);
     assert_eq!(rows(&e).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["modal", "blacksmith", "office"], "{e:?}");
     // A provider named: its rows alone. A queue that is not there: none.
     assert_eq!(rows(&queued(&config, 32, "superci/provider=modal", true)).iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["modal"]);
@@ -14383,8 +14383,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let route = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("route:{id}")]).unwrap();
     let goes_as = |config: &Config, id: u64, label: &str| { route_lists(&format!("job: {label}")); run(config, labelled("queued", id, "acme/app", None, "superci/route")); route(id)["routes"][0]["place"].as_str().unwrap_or_default().to_string() };
     assert_eq!((goes_as(&config, 10, "superci/cpu=4").as_str(), route(10)["routes"][0]["routed"].as_str(), dispatches(&clouds.0).len()), ("blacksmith", Some("blacksmith-4vcpu-ubuntu-2404"), 0));
-    // A machine no row has (6 CPUs: neither runner service, nor Cloudflare): the route fails, saying so.
-    assert_eq!((goes_as(&config, 11, "superci/cpu=6").as_str(), route(11)["state"].as_str()), ("", Some("refused")), "no row has 6 CPUs: {}", route(11));
+    // A machine no row has (12 CPUs: neither runner service, nor Cloudflare): the route fails, saying so.
+    assert_eq!((goes_as(&config, 11, "superci/cpu=12").as_str(), route(11)["state"].as_str()), ("", Some("refused")), "no row has 12 CPUs: {}", route(11));
     // Blacksmith's jobs at once (1), as GitHub tells of them: the next one to Groundbox.
     store.0.borrow_mut().insert("vendor-live:acme:blacksmith:600".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64, "factor": 1.0 }).to_string());
     config.routing.order[0].max_jobs = Some(1);
@@ -15268,9 +15268,9 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     assert_eq!(out(), serde_json::json!({ "a": "blacksmith-4vcpu-ubuntu-2404", "b": "blacksmith-4vcpu-ubuntu-2404" }));
     assert!(route(4)["routes"][1]["note"].as_str().is_some_and(|n| n.ends_with("it waits at blacksmith")), "{}", route(4));
     config.routing.order[0].max_jobs = None;
-    // A label that can never run (6 CPUs no row has; 999, none can be): the route fails, saying why for each job once
+    // A label that can never run (12 CPUs no row has; 999, none can be): the route fails, saying why for each job once
     // on the run's page, and the jobs after it are skipped.
-    queue_run(&config, 5, "acme/app", "build: superci\nwide: superci/cpu=6\nbig: { runs-on: superci/cpu=999, count: 2 }");
+    queue_run(&config, 5, "acme/app", "build: superci\nwide: superci/cpu=12\nbig: { runs-on: superci/cpu=999, count: 2 }");
     let done = ended();
     assert_eq!((done["conclusion"].as_str(), route(5)["state"].as_str()), (Some("failed"), Some("refused")), "{done}");
     let said = done["annotations"][0]["message"].as_str().unwrap_or_default().to_string();

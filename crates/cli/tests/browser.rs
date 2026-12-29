@@ -8244,7 +8244,7 @@ fn labels_at_each_limit_and_in_each_combination_are_fitted_to_a_provider_or_refu
         "superci/arch=arm64/gpu=t4", "superci/os=windows/arch=arm64", "superci/os=windows/gpu=any", "superci/gpu=h100/cpu=2", "superci/gpu=b200", "superci/gpu=l4/ram=8", "superci/gpu=zz",
         "superci/scratch=localdisk/os=windows", "superci/scratch=nowhere", "superci/family=m8a+r8a", "superci/family=c8gd/arch=x64", "superci/family=c8g", "superci/family=nope",
         "superci/image=ubuntu24/os=windows", "superci/image=ubuntu99", "superci/provider=cloudflare/gpu=t4", "superci/provider=modal/cpu=64/ram=512", "superci/provider=modal/gpu=a100",
-        "superci/provider=cloudflare/cpu=8", "superci/provider=nowhere", "superci/spot=maybe", "superci/docker-cache=x", "superci/os=macos/arch=arm64", "superci/cpu=", "superci/=4", "superci/cpu=4/cpu=8",
+        "superci/provider=cloudflare/cpu=8", "superci/provider=cloudflare/cpu=6", "superci/provider=cloudflare/cpu=9", "superci/provider=nowhere", "superci/spot=maybe", "superci/docker-cache=x", "superci/os=macos/arch=arm64", "superci/cpu=", "superci/=4", "superci/cpu=4/cpu=8",
         "superci/family=c8g+c8g", "superci/family=c8g/arch=arm64", "superci/family=m8a/arch=arm64", "superci/docker-cache=true/os=windows", "superci/docker-cache=true/image=ubuntu26",
         "superci/docker-cache=true", "superci/family=m8a/gpu=t4", "superci/family=m8a+c8gd", "superci/os=windows", "superci/gpu=t4", "superci/arch=arm64", "superci/image=ubuntu26",
         "superci/spot=false/disk-iops=4000/family=c8a", "superci/provider=cloudflare/image=ubuntu26", "superci/provider=cloudflare/spot=false", "superci/provider=cloudflare/scratch=ramdisk",
@@ -16740,7 +16740,7 @@ fn where_each_job_goes_by_the_order_its_limits_rules_and_labels_is_said_on_its_p
     let cases: Vec<Case> = vec![
         ("Cloudflare one job at a time", r#"{"order":[{"cloud":"cloudflare","max_jobs":1},{"cloud":"aws","off":true},{"cloud":"aws-on-demand","off":true}]}"#, false,
             vec![("superci", "Starting"), ("superci", "Cloudflare runs 1 at once")]),
-        ("a job too large for Cloudflare goes to AWS", r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws"}]}"#, false, vec![("superci/cpu=8", "m8a.2xlarge · 8 CPU"), ("superci", "4 CPU · 12 GB")]),
+        ("a job too large for Cloudflare goes to AWS", r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws"}]}"#, false, vec![("superci/cpu=16", "m8a.4xlarge · 16 CPU"), ("superci/cpu=8", "8 CPU · 24 GB"), ("superci", "4 CPU · 12 GB")]),
         ("a job only Cloudflare may run, too large for it", r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws"}]}"#, false, vec![("superci/provider=cloudflare/cpu=16", "Cloudflare")]),
         ("AWS spot past its month's limit: on-demand", r#"{"order":[{"cloud":"aws","monthly_usd":1.0},{"cloud":"cloudflare","off":true}]}"#, true, vec![("superci", "c8a.xlarge · 4 CPU Spot or on-demand On-demand")]),
         ("past its limit with on-demand off: nowhere", r#"{"order":[{"cloud":"aws","monthly_usd":1.0},{"cloud":"aws-on-demand","off":true},{"cloud":"cloudflare","off":true}]}"#, true, vec![("superci", "Nowhere to run the default machine: AWS reached its $1 a month")]),

@@ -395,6 +395,9 @@ pub struct Capacity {
     pub std_cpu: u32, pub std_ram_gb: u32, pub std_disk_gb: u32,
     /// Memory for each CPU asked for when the label names no memory (up to the most it has); 0: none promised.
     pub ram_per_cpu: u32,
+    /// The most memory a label that names none gets this way (0: up to the most the place has). `min_ram_per_cpu` still
+    /// goes past it: a machine of more CPUs has what they need.
+    #[serde(default)] pub max_unasked_ram_gb: u32,
     /// The least memory it gives per CPU (memory asked for below it is rounded up).
     pub min_ram_per_cpu: u32,
     /// The GPUs it has (one per machine), least costly first; none: no GPUs.
@@ -418,7 +421,7 @@ impl Capacity {
         let cpu = s.cpu.unwrap_or(self.std_cpu);
         let ram = match (s.ram_gb, s.cpu) {
             (Some(r), _) => r,
-            (None, Some(c)) => (c * self.ram_per_cpu).min(self.max_ram_gb),
+            (None, Some(c)) => (c * self.ram_per_cpu).min(if self.max_unasked_ram_gb > 0 { self.max_unasked_ram_gb } else { self.max_ram_gb }),
             (None, None) => self.std_ram_gb,
         }.max(cpu * self.min_ram_per_cpu);
         let disk = s.disk_gb.unwrap_or(self.std_disk_gb);
@@ -474,15 +477,17 @@ impl Capacity {
     /// AWS: any size EC2 has, x64 and arm64, Linux and Windows, spot or on-demand; standard 4 CPU, 8 GB, 60 GB disk.
     /// GPUs: NVIDIA T4 (g4dn), L4 (g6), A10G (g5), L40S (g6e), one per machine.
     pub fn aws() -> Self { Capacity { max_cpu: 192, max_ram_gb: 1536, max_disk_gb: 16_000, arch: vec!["x64".into(), "arm64".into()], os: vec!["linux".into(), "windows".into()], on_demand: true, images: vec!["ubuntu26".into(), "ubuntu24".into(), "windows-2025".into()], own_images: false, folders: ["ubuntu-26.04", "ubuntu-24.04", "windows-2025"].map(String::from).to_vec(), xcodes: vec![],
-        std_cpu: 4, std_ram_gb: 8, std_disk_gb: 60, ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: ["t4", "l4", "a10g", "l40s"].map(String::from).to_vec(), scratch: true, nested_virt: false } }
-    /// Cloudflare containers, sized per job: 1 to 4 CPU, at least 3 GB per CPU, up to 12 GB and 20 GB disk, x64. CPU is
-    /// billed only while used, so the standard machine is the largest: 4 CPU, 12 GB, 20 GB.
-    pub fn cloudflare() -> Self { Capacity { max_cpu: 4, max_ram_gb: 12, max_disk_gb: 20, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into(), "ubuntu-slim".into()], own_images: false, folders: vec!["ubuntu-slim".into()], xcodes: vec![],
-        std_cpu: 4, std_ram_gb: 12, std_disk_gb: 20, ram_per_cpu: 4, min_ram_per_cpu: 3, gpus: vec![], scratch: false, nested_virt: true } }
+        std_cpu: 4, std_ram_gb: 8, std_disk_gb: 60, ram_per_cpu: 4, max_unasked_ram_gb: 0, min_ram_per_cpu: 0, gpus: ["t4", "l4", "a10g", "l40s"].map(String::from).to_vec(), scratch: true, nested_virt: false } }
+    /// Cloudflare containers, sized per job: 1 to 8 CPU, at least 3 GB per CPU, up to 24 GB and 40 GB disk, x64
+    /// (Cloudflare's most for an account by default since 17 December 2026). The standard machine is 4 CPU, 12 GB, 20 GB:
+    /// CPU is billed only while used, memory and disk as provisioned. 12 GB is also the most a label gets unasked, up to
+    /// the 3 GB each CPU needs.
+    pub fn cloudflare() -> Self { Capacity { max_cpu: 8, max_ram_gb: 24, max_disk_gb: 40, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into(), "ubuntu-slim".into()], own_images: false, folders: vec!["ubuntu-slim".into()], xcodes: vec![],
+        std_cpu: 4, std_ram_gb: 12, std_disk_gb: 20, ram_per_cpu: 4, max_unasked_ram_gb: 12, min_ram_per_cpu: 3, gpus: vec![], scratch: false, nested_virt: true } }
     /// Modal sandboxes (non-preemptible, x64); standard 2 CPU, 8 GB; any of Modal's GPUs, one per sandbox; GitHub's
     /// runner image, or one of the control plane's own.
     pub fn modal() -> Self { Capacity { max_cpu: 64, max_ram_gb: 336, max_disk_gb: 512, arch: vec!["x64".into()], os: vec!["linux".into()], on_demand: true, images: vec!["ubuntu24".into(), "ubuntu-slim".into()], own_images: true, folders: vec!["ubuntu-slim".into()], xcodes: vec![],
-        std_cpu: 2, std_ram_gb: 8, std_disk_gb: 64, ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: GPUS.map(String::from).to_vec(), scratch: false, nested_virt: false } }
+        std_cpu: 2, std_ram_gb: 8, std_disk_gb: 64, ram_per_cpu: 4, max_unasked_ram_gb: 0, min_ram_per_cpu: 0, gpus: GPUS.map(String::from).to_vec(), scratch: false, nested_virt: false } }
 }
 
 /// EC2 instance types for a machine, best first (fallbacks for when one has no spot capacity): the smallest size with
@@ -800,13 +805,17 @@ mod tests {
     fn each_place_sizes_the_machine_itself() {
         let cf = Capacity::cloudflare();
         let size = |label: &str| cf.fit(&Spec::parse(label, "superci").unwrap().unwrap());
-        assert_eq!(size("superci"), Ok(Size { cpu: 4, ram_gb: 12, disk_gb: 20, gpu: None }), "the standard is the largest");
-        assert_eq!(size("superci/cpu=4"), Ok(Size { cpu: 4, ram_gb: 12, disk_gb: 20, gpu: None }), "4 GB per CPU, up to the most it has");
+        assert_eq!(size("superci"), Ok(Size { cpu: 4, ram_gb: 12, disk_gb: 20, gpu: None }), "the standard");
+        assert_eq!(size("superci/cpu=4"), Ok(Size { cpu: 4, ram_gb: 12, disk_gb: 20, gpu: None }), "4 GB per CPU, up to 12 GB unasked");
         assert_eq!(size("superci/cpu=2"), Ok(Size { cpu: 2, ram_gb: 8, disk_gb: 20, gpu: None }));
         assert_eq!(size("superci/cpu=1/ram=2"), Ok(Size { cpu: 1, ram_gb: 3, disk_gb: 20, gpu: None }), "at least 3 GB per CPU");
-        assert!(size("superci/cpu=4/ram=16").unwrap_err().contains("12 GB"));
-        assert!(size("superci/cpu=8").unwrap_err().contains("4 CPU"));
-        assert!(size("superci/disk=40").unwrap_err().contains("20 GB disk"));
+        assert_eq!(size("superci/cpu=4/ram=16"), Ok(Size { cpu: 4, ram_gb: 16, disk_gb: 20, gpu: None }), "more than 12 GB when asked for");
+        assert_eq!(size("superci/cpu=6"), Ok(Size { cpu: 6, ram_gb: 18, disk_gb: 20, gpu: None }), "past 12 GB unasked, as its CPUs need it");
+        assert_eq!(size("superci/cpu=8"), Ok(Size { cpu: 8, ram_gb: 24, disk_gb: 20, gpu: None }));
+        assert_eq!(size("superci/cpu=8/disk=40"), Ok(Size { cpu: 8, ram_gb: 24, disk_gb: 40, gpu: None }), "its largest");
+        assert!(size("superci/cpu=8/ram=32").unwrap_err().contains("24 GB"));
+        assert!(size("superci/cpu=9").unwrap_err().contains("8 CPU"));
+        assert!(size("superci/disk=41").unwrap_err().contains("40 GB disk"));
         assert_eq!(Capacity::aws().fit(&Spec { cpu: Some(8), ..Default::default() }), Ok(Size { cpu: 8, ram_gb: 32, disk_gb: 60, gpu: None }));
     }
 
@@ -854,7 +863,7 @@ mod tests {
     #[test]
     fn places_say_what_they_cannot_run() {
         assert_eq!(Capacity::cloudflare().refuses(&Spec::default()), None);
-        assert!(Capacity::cloudflare().refuses(&Spec { cpu: Some(8), ..Default::default() }).unwrap().contains("4 CPU"));
+        assert!(Capacity::cloudflare().refuses(&Spec { cpu: Some(16), ..Default::default() }).unwrap().contains("8 CPU"));
         assert!(Capacity::cloudflare().refuses(&Spec { arch: Some("arm64".into()), ..Default::default() }).is_some());
         assert_eq!(Capacity::aws().refuses(&Spec { cpu: Some(64), arch: Some("arm64".into()), spot: Some(false), ..Default::default() }), None);
         assert!(Capacity::aws().refuses(&Spec { os: Some("macos".into()), ..Default::default() }).is_some());
