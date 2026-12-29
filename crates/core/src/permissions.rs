@@ -139,7 +139,7 @@ pub fn github(org: bool) -> Vec<(&'static str, &'static str, Need)> {
     };
     vec![
         runners,
-        ("actions", "write", Need { id: "actions", what: "Actions (write)", why: "To see where a run came from (a fork's pull request is not run on your clouds), and to run a job again when AWS took its spot machine back.", since: "0.9.29", writes: true }),
+        ("actions", "write", Need { id: "actions", what: "Actions (write)", why: "To read runs and their logs, and to start or cancel them or run them again: when you press it in SuperCI, and when a provider took a job's machine away. It also says where a run came from, so that a fork's pull request does not get onto your clouds.", since: "0.9.29", writes: true }),
         ("metadata", "read", Need { id: "metadata", what: "Metadata (read)", why: "GitHub gives it to every App.", since: "0.1.0", writes: false }),
     ]
 }
