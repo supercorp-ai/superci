@@ -243,7 +243,8 @@ jobs:
           cut -f2 listed.txt | sort -u > tests.txt
           wc -l < tests.txt
           [ -f test-times.json ] || cp .github/test-times.json test-times.json
-          grep -E 'holds?_with_each_call_and_store_operation_failing' tests.txt > sweeps.txt || true
+          # (And the model of GitHub's events in every order, some 25 minutes on one machine: each part does a share of it.)
+          grep -E 'holds?_with_each_call_and_store_operation_failing|holds_in_every_order_of_githubs_events' tests.txt > sweeps.txt || true
           awk -F '\t' 'NR == FNR { sweep[$0] = 1; next } !($2 in sweep)' sweeps.txt listed.txt > rest.txt
           python3 .github/test-times.py deal test-times.json rest.txt "$PARTS" "$ARM_PARTS" "$VM_PARTS" > parts.json
           # (Each part's tests in a file of its own, passed on with the run: in the job's outputs, every part's names and
