@@ -206,7 +206,7 @@
       "on_exceed": "refuse",
       "from": "2026-12-18",
       "source": "pricing",
-      "notes": "Free cannot buy more: Pipelines stop until the month resets."
+      "notes": "Free cannot buy more: Pipelines stop until the month resets. Whether a card is needed is not said."
     },
     {
       "kind": "minutes",

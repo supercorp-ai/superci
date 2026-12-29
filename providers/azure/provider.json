@@ -590,6 +590,9 @@
         "standard-b2ats-v2",
         "standard-b2pts-v2"
       ],
+      "requires": [
+        "card"
+      ],
       "from": "2026-12-18",
       "source": "free-account",
       "notes": "750 hours each of B1s, B2pts v2 and B2ats v2 a month for 12 months (B1s not listed here)."

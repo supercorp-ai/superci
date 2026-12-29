@@ -205,9 +205,12 @@
       "kind": "credit",
       "credit_usd": "30",
       "resets": "month",
+      "requires": [
+        "card"
+      ],
       "from": "2026-12-01",
       "source": "prices-and-billing",
-      "notes": "Starter's; Team's is $100 a month."
+      "notes": "Starter's; Team's is $100 a month. Modal needs a payment method on file to be used at all (modal.com/docs/guide/billing, read 2026-12-29)."
     },
     {
       "kind": "credit",

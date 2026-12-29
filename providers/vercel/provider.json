@@ -571,7 +571,7 @@
       "on_exceed": "pause",
       "from": "2026-12-22",
       "source": "sandbox",
-      "notes": "5 hours of Active CPU, 420 GB-hours of memory and 5,000 sandbox creations a month. Past a cap new sandboxes wait until 30 days have passed since first use; Hobby cannot buy more."
+      "notes": "5 hours of Active CPU, 420 GB-hours of memory and 5,000 sandbox creations a month. Past a cap new sandboxes wait until 30 days have passed since first use; Hobby cannot buy more. Whether a card is needed is not said."
     }
   ],
   "limits": [

@@ -556,6 +556,21 @@
       "per_seat": true
     },
     {
+      "kind": "trial",
+      "trial_days": 7,
+      "requires": [
+        "card"
+      ],
+      "resets": "never",
+      "where": {
+        "product": "sandbox",
+        "trial": true
+      },
+      "from": "2026-12-22",
+      "source": "trial",
+      "notes": "25 hours of VM time in all, 2 sandboxes at once. Not for CI jobs, and not for organizations."
+    },
+    {
       "kind": "included",
       "included": [
         {

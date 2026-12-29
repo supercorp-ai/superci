@@ -530,9 +530,23 @@
       "minutes": 3000,
       "resets": "month",
       "per": "organization",
+      "on_exceed": "queue",
       "from": "2026-12-01",
       "source": "plans",
       "notes": "Counted as 2-vCPU minutes on sizes up to 16 vCPUs; past them, $5 of credit given once."
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "5",
+      "resets": "never",
+      "per": "organization",
+      "on_exceed": "queue",
+      "where": {
+        "trial": true
+      },
+      "from": "2026-12-29",
+      "source": "prices-and-billing",
+      "notes": "Once, on the free plan, used after a month's minutes. When both are gone, new jobs wait for a card, a plan or the next month."
     },
     {
       "kind": "credit",

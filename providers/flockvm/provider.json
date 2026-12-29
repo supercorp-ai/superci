@@ -166,6 +166,19 @@
       "from": "2026-12-22",
       "source": "pricing",
       "notes": "The 7-day trial (no card) holds CI jobs; CI starts with the $18 plan."
+    },
+    {
+      "kind": "trial",
+      "trial_days": 7,
+      "resets": "never",
+      "per": "organization",
+      "where": {
+        "product": "sandbox",
+        "trial": true
+      },
+      "from": "2026-12-22",
+      "source": "pricing",
+      "notes": "No card. 5 hours of VM time in all, one small VM at a time; CI jobs start with the $18 plan."
     }
   ],
   "limits": [
