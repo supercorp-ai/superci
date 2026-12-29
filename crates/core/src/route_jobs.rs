@@ -486,12 +486,13 @@ impl<'a> ControlPlane<'a> {
             // (Unless a rule keeps this repository off it.)
             if let Some(no) = self.config.ruled_out(Some(repo), "github", None, None) { return Base::Fails(format!("{why}, and {no}")) }
             let (github, now) = (crate::vendors::vendor("github").expect("GitHub is a row"), self.clock.now_ms());
-            // (One GitHub has not: for Linux its `ubuntu-latest`; for another system its standard machine of that system,
-            // never one of another.)
+            // (A size GitHub has not: its standard machine of that system and architecture, of the Ubuntu named where one is,
+            // never one of another. By that machine's own label, so that its job is listed and counted as GitHub's:
+            // `ubuntu-latest` is no machine's own, and x64 whatever the job asks.)
+            let standard = |image: Option<String>| github.machine(&Spec { os: spec.os.clone(), arch: spec.arch.clone(), image, ..Default::default() }, false, now);
             let given = or.map(|l| (l, "GitHub's own runner, as the route job names it"))
                 .or_else(|| github.carrier_machine(&spec, true, now).map(|m| (m.label, "GitHub's own runner")))
-                .or_else(|| (spec.os() == "linux").then_some(("ubuntu-latest", "GitHub's own runner")))
-                .or_else(|| github.machine(&Spec { os: spec.os.clone(), arch: spec.arch.clone(), ..Default::default() }, false, now).map(|m| (m.label, "GitHub's own runner of its system, as GitHub has none of its size")));
+                .or_else(|| standard(spec.image.clone()).or_else(|| standard(None)).map(|m| (m.label, "GitHub's own runner of its system, as GitHub has none of its size")));
             let Some((label, which)) = given else { return Base::Fails(format!("{why}: not run on your own machines, and GitHub has no {} runner on {} here", crate::spec::OS_NAMES.iter().find(|(o, _)| *o == spec.os()).map_or("such", |o| o.1), spec.arch())) };
             return Base::Given(label.to_string(), Some("github".into()), format!("{why}: {which}"), String::new());
         }

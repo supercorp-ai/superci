@@ -15865,10 +15865,10 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     queue_run(&own_only, 9, "acme/site-public", "build: superci");
     assert_eq!((out(), route(9)["routes"][0]["place"].as_str()), (serde_json::json!({ "build": "superci" }), Some("cloudflare")), "{}", route(9));
     // A fork's pull request: never your own machines; GitHub's own runner for each job, as the fork check in a plain
-    // line gives it (its standard machine; one GitHub has not, its `ubuntu-latest`).
+    // line gives it (its standard machine; for one GitHub has not, that of its system, architecture and Ubuntu).
     *repo.borrow_mut() = "acme/docs-public".into();
-    queue_run(&config, 18, "acme/docs-public", "docs: superci\nwide: { runs-on: superci/cpu=8, count: 2 }");
-    assert_eq!(out(), serde_json::json!({ "docs": "ubuntu-26.04", "wide": ["ubuntu-latest", "ubuntu-latest"] }));
+    queue_run(&config, 18, "acme/docs-public", "docs: superci\nwide: { runs-on: superci/cpu=8, count: 2 }\narm: superci/cpu=8/arch=arm64\nolder: superci/cpu=8/image=ubuntu24\nours: superci/cpu=8/image=acme");
+    assert_eq!(out(), serde_json::json!({ "docs": "ubuntu-26.04", "wide": ["ubuntu-26.04", "ubuntu-26.04"], "arm": "ubuntu-24.04-arm", "older": "ubuntu-24.04", "ours": "ubuntu-26.04" }));
     assert!(route(18)["routes"].as_array().unwrap().iter().all(|l| l["place"] == "github" && l["note"].as_str().is_some_and(|n| n.contains("fork"))), "{}", route(18));
     // (One with an image of its own: on the runner its list says.)
     queue_run(&config, 984, "acme/docs-public", "ios: { runs-on: superci/os=macos/image=ios, or: macos-26 }");
