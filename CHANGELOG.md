@@ -2,7 +2,9 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## Unreleased
+## 0.32.0
+
+Free only, for the whole CI or a queue, and larger machines at Cloudflare
 
 - **Free only, for the whole CI or for a queue.** Jobs then run only where they cost nothing: on your own computers, within a runner service's free minutes, what Cloudflare includes and Modal's credits. Choose it where Routing says what may be spent, in a queue's Limits, or with `superci limits update --monthly-usd=free` and `superci queues update NAME --monthly-usd=free`.
 - **At a limit, what costs nothing goes on.** A limit of the whole CI's or a queue's, once reached, stopped jobs on your own computers and within free minutes too. Now they run, and a job with nowhere free to go says which limit it is.
@@ -16,6 +18,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - **Long lists of repositories show a few**, those in use first, with a button for twenty more and a search over all of them: on a runner service's page, on Code hosts, in Settings and for the cache.
 - Blacksmith's free minutes are counted as Blacksmith counts them, each job rounded up to a whole minute.
 - The search on Providers finds again: it did nothing.
+- The machine picker says who runs a machine among the providers in your order. One turned off was listed too, and could be all that ran it.
 - Opening a release in the dashboard's Changelog turns its arrow only, not the shield beside it.
 
 Thanks to Alex Pan ([@HelloAlexPan](https://github.com/HelloAlexPan)), who saw that Cloudflare had raised its limits and brought the larger machines, and to Shmuel Hizmi ([@shmuelhizmi](https://github.com/shmuelhizmi)), who added Zipline.
