@@ -2,6 +2,18 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+
+- **Usage counts a job at another provider while it runs**, such as Blacksmith: it was in the list at once, but in the figures above it only once it had ended.
+- **A running job's page marks the step it is at**, with a small turning ring where the step's time will be.
+- An outside pull request that asks for a size GitHub does not have gets GitHub's own machine of the same architecture. It went to an x64 one whatever it asked for, and was not listed.
+- The machine picker names every provider in your order that has the machine picked. Providers such as Blacksmith and your own computers were always greyed there.
+- A provider's row says "Used up" only where no more jobs go, not where they go on past the free minutes.
+- Routing's menu says what holds a provider's jobs at once by that provider's name, or that your computers run as many as they have room for. It named your AWS account for all of them.
+- Trying a stopped AWS setup again goes on with the account that was picked, with several signed in to.
+- A connection to GitHub or a cloud that was interrupted for a moment is taken up again. It was said as no answer.
+- Cirrus Runners is no longer among the providers that are coming: it takes no new customers.
+
 ## 0.32.0 — 2026-12-29
 
 Free only, for the whole CI or a queue, and larger machines at Cloudflare
