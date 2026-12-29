@@ -4,29 +4,29 @@
   "name": "Zipline",
   "type": "runner-service",
   "website": "https://zipline.fast",
-  "notes": "Its own Ubuntu 24.04 and 26.04 images, with the apt packages and common tool versions of GitHub's: `image` says the Ubuntu, not that it is GitHub's image.",
-  "github_app": "zipline-ci-app",
+  "notes": "Its own Ubuntu images, with the apt packages GitHub installs on its runners and popular versions of Node, Python, Go, Java and Rust: `image` says the Ubuntu, not that it is GitHub's image. Its App for organizations; personal repositories have one of their own (github.com/apps/zipline-ci-runners).",
+  "github_app": "zipline-ci-cd",
   "runs_from_a_computer": false,
   "spend_cap": "provider-stops",
   "sources": {
     "pricing": {
       "url": "https://zipline.fast/pricing",
-      "read_on": "2026-12-27",
+      "read_on": "2026-12-29",
       "quote": "Every runner size costs the same for each vCPU. The clock starts when your job reaches its runner and stops when it ends. … Queued time is free and there is no minimum. … 12,000 vCPU-minutes free … Billed by the millisecond."
     },
     "sizes": {
       "url": "https://zipline.fast/docs/sizes",
-      "read_on": "2026-12-27",
+      "read_on": "2026-12-29",
       "quote": "Each size has 4 GiB of memory per vCPU."
     },
     "machine": {
       "url": "https://zipline.fast/docs/machine",
-      "read_on": "2026-12-27",
-      "quote": "Each job gets a new virtual machine with its own kernel, deleted when the job ends. … There is no limit on how many jobs run at once."
+      "read_on": "2026-12-29",
+      "quote": "Ubuntu on x86-64, with the apt packages GitHub installs on its runners. … Docker with buildx and compose, and popular versions of Node, Python, Go, Java and Rust. … Run as many jobs at once as you need. A job can run for up to 6 hours, as on GitHub."
     },
     "billing": {
       "url": "https://zipline.fast/docs/billing",
-      "read_on": "2026-12-27",
+      "read_on": "2026-12-29",
       "quote": "Billing starts when the job reaches its runner and stops when it ends, to the millisecond."
     }
   },
@@ -39,6 +39,7 @@
       "image": "ubuntu24",
       "cpu": 2,
       "ram_gb": 8,
+      "disk_gb": 80,
       "aliases": [
         "zipline-2vcpu-ubuntu-2404",
         "zipline"
@@ -54,6 +55,7 @@
       "image": "ubuntu24",
       "cpu": 4,
       "ram_gb": 16,
+      "disk_gb": 80,
       "units_per_minute": 2.0,
       "aliases": [
         "zipline-4vcpu-ubuntu-2404"
@@ -69,6 +71,7 @@
       "image": "ubuntu24",
       "cpu": 8,
       "ram_gb": 32,
+      "disk_gb": 160,
       "units_per_minute": 4.0,
       "aliases": [
         "zipline-8vcpu-ubuntu-2404"
@@ -84,6 +87,7 @@
       "image": "ubuntu24",
       "cpu": 16,
       "ram_gb": 64,
+      "disk_gb": 750,
       "units_per_minute": 8.0,
       "aliases": [
         "zipline-16vcpu-ubuntu-2404"
@@ -99,6 +103,7 @@
       "image": "ubuntu24",
       "cpu": 24,
       "ram_gb": 96,
+      "disk_gb": 750,
       "units_per_minute": 12.0,
       "aliases": [
         "zipline-24vcpu-ubuntu-2404"
@@ -114,6 +119,7 @@
       "image": "ubuntu24",
       "cpu": 28,
       "ram_gb": 112,
+      "disk_gb": 750,
       "units_per_minute": 14.0,
       "aliases": [
         "zipline-28vcpu-ubuntu-2404"
@@ -129,6 +135,7 @@
       "image": "ubuntu24",
       "cpu": 32,
       "ram_gb": 128,
+      "disk_gb": 1500,
       "units_per_minute": 16.0,
       "aliases": [
         "zipline-32vcpu-ubuntu-2404"
@@ -144,6 +151,7 @@
       "image": "ubuntu24",
       "cpu": 48,
       "ram_gb": 192,
+      "disk_gb": 1500,
       "units_per_minute": 24.0,
       "aliases": [
         "zipline-48vcpu-ubuntu-2404"
@@ -159,6 +167,7 @@
       "image": "ubuntu24",
       "cpu": 64,
       "ram_gb": 256,
+      "disk_gb": 1500,
       "units_per_minute": 32.0,
       "aliases": [
         "zipline-64vcpu-ubuntu-2404"
@@ -174,6 +183,7 @@
       "image": "ubuntu26",
       "cpu": 2,
       "ram_gb": 8,
+      "disk_gb": 80,
       "from": "2026-12-27",
       "source": "machine"
     },
@@ -185,6 +195,7 @@
       "image": "ubuntu26",
       "cpu": 4,
       "ram_gb": 16,
+      "disk_gb": 80,
       "units_per_minute": 2.0,
       "from": "2026-12-27",
       "source": "machine"
@@ -197,6 +208,7 @@
       "image": "ubuntu26",
       "cpu": 8,
       "ram_gb": 32,
+      "disk_gb": 160,
       "units_per_minute": 4.0,
       "from": "2026-12-27",
       "source": "machine"
@@ -209,6 +221,7 @@
       "image": "ubuntu26",
       "cpu": 16,
       "ram_gb": 64,
+      "disk_gb": 750,
       "units_per_minute": 8.0,
       "from": "2026-12-27",
       "source": "machine"
@@ -221,6 +234,7 @@
       "image": "ubuntu26",
       "cpu": 24,
       "ram_gb": 96,
+      "disk_gb": 750,
       "units_per_minute": 12.0,
       "from": "2026-12-27",
       "source": "machine"
@@ -233,6 +247,7 @@
       "image": "ubuntu26",
       "cpu": 28,
       "ram_gb": 112,
+      "disk_gb": 750,
       "units_per_minute": 14.0,
       "from": "2026-12-27",
       "source": "machine"
@@ -245,6 +260,7 @@
       "image": "ubuntu26",
       "cpu": 32,
       "ram_gb": 128,
+      "disk_gb": 1500,
       "units_per_minute": 16.0,
       "from": "2026-12-27",
       "source": "machine"
@@ -257,6 +273,7 @@
       "image": "ubuntu26",
       "cpu": 48,
       "ram_gb": 192,
+      "disk_gb": 1500,
       "units_per_minute": 24.0,
       "from": "2026-12-27",
       "source": "machine"
@@ -269,8 +286,125 @@
       "image": "ubuntu26",
       "cpu": 64,
       "ram_gb": 256,
+      "disk_gb": 1500,
       "units_per_minute": 32.0,
       "from": "2026-12-27",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-2vcpu-ubuntu-2204",
+      "label": "zipline-2vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 2,
+      "ram_gb": 8,
+      "disk_gb": 80,
+      "from": "2026-12-29",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-4vcpu-ubuntu-2204",
+      "label": "zipline-4vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 4,
+      "ram_gb": 16,
+      "disk_gb": 80,
+      "units_per_minute": 2.0,
+      "from": "2026-12-29",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-8vcpu-ubuntu-2204",
+      "label": "zipline-8vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 8,
+      "ram_gb": 32,
+      "disk_gb": 160,
+      "units_per_minute": 4.0,
+      "from": "2026-12-29",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-16vcpu-ubuntu-2204",
+      "label": "zipline-16vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 16,
+      "ram_gb": 64,
+      "disk_gb": 750,
+      "units_per_minute": 8.0,
+      "from": "2026-12-29",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-24vcpu-ubuntu-2204",
+      "label": "zipline-24vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 24,
+      "ram_gb": 96,
+      "disk_gb": 750,
+      "units_per_minute": 12.0,
+      "from": "2026-12-29",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-28vcpu-ubuntu-2204",
+      "label": "zipline-28vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 28,
+      "ram_gb": 112,
+      "disk_gb": 750,
+      "units_per_minute": 14.0,
+      "from": "2026-12-29",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-32vcpu-ubuntu-2204",
+      "label": "zipline-32vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 32,
+      "ram_gb": 128,
+      "disk_gb": 1500,
+      "units_per_minute": 16.0,
+      "from": "2026-12-29",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-48vcpu-ubuntu-2204",
+      "label": "zipline-48vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 48,
+      "ram_gb": 192,
+      "disk_gb": 1500,
+      "units_per_minute": 24.0,
+      "from": "2026-12-29",
+      "source": "machine"
+    },
+    {
+      "id": "zipline-64vcpu-ubuntu-2204",
+      "label": "zipline-64vcpu-ubuntu-2204",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu22",
+      "cpu": 64,
+      "ram_gb": 256,
+      "disk_gb": 1500,
+      "units_per_minute": 32.0,
+      "from": "2026-12-29",
       "source": "machine"
     }
   ],
@@ -383,6 +517,42 @@
       "amount": "0.064",
       "from": "2026-12-27",
       "source": "pricing"
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "usage": "beyond"
+      },
+      "meter": "storage_gib",
+      "per": "month",
+      "amount": "0.03",
+      "from": "2026-12-29",
+      "source": "billing",
+      "notes": "Actions cache past the free 500 GiB; an entry not used for 7 days is removed."
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "product": "docker-layer-cache"
+      },
+      "meter": "storage_gib",
+      "per": "month",
+      "amount": "0.25",
+      "from": "2026-12-29",
+      "source": "billing",
+      "notes": "Docker's image layers kept between runs: off until turned on."
+    },
+    {
+      "where": {
+        "storage": "volume",
+        "product": "sticky-disk"
+      },
+      "meter": "storage_gib",
+      "per": "month",
+      "amount": "0.25",
+      "from": "2026-12-29",
+      "source": "billing",
+      "notes": "Sticky disks: where enabled for the organization."
     }
   ],
   "billing": [
@@ -435,7 +605,8 @@
       "largest_cpus": 64,
       "largest_memory_gb": 256,
       "from": "2026-12-27",
-      "source": "sizes"
+      "source": "sizes",
+      "largest_disk_gb": 1500
     }
   ]
 }
