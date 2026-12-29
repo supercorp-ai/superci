@@ -787,6 +787,7 @@ fn gitlab_says_who_somebody_is_by_their_name() {
     assert!(g.answer(&Request::new("GET", &format!("{users}?username=eve")).with_header("private-token", crate::gitlab::TOKEN)).is_none());
     let token = || ask(Request::new("POST", "https://gitlab.com/oauth/token")).status;
     g.fail("POST", "/oauth/revoke", 503);
+    g.fail("GET", "/oauth/token", 503);
     assert_eq!(token(), 401);
     g.fail("POST", "/oauth/token", 503);
     assert_eq!(token(), 503);
