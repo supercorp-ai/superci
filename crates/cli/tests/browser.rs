@@ -3283,6 +3283,28 @@ fn a_jobs_log_is_read_in_steps_searched_and_shown_with_its_times() {
 }
 
 #[test]
+fn a_running_jobs_page_marks_the_step_it_is_at() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    served.connect_github();
+    let (id, queued) = served.github.queue("build", "superci", served.now_ms());
+    assert_eq!(served.webhook(queued), 202);
+    assert_eq!(served.webhook(served.github.start(id)), 202);
+    let step = |n: u64, name: &str, status: &str| serde_json::json!({ "number": n, "name": name, "status": status, "conclusion": if status == "completed" { serde_json::json!("success") } else { serde_json::Value::Null },
+        "started_at": if status == "queued" { serde_json::Value::Null } else { serde_json::json!("2026-12-29T10:00:00Z") }, "completed_at": if status == "completed" { serde_json::json!("2026-12-29T10:00:04Z") } else { serde_json::Value::Null } });
+    served.github.set_steps(id, serde_json::json!([step(1, "Set up job", "completed"), step(2, "Run make test", "in_progress"), step(3, "Complete job", "queued")]));
+    b.goto(&format!("{link}&c={PLANE}&p=job&id={id}"));
+    b.wait("document.querySelectorAll('details.lstep').length === 3");
+    // The one it is at, by its mark; the others have none: one ended, with its time, and one is still to come.
+    let marked = b.eval("[...document.querySelectorAll('details.lstep')].filter(d => getComputedStyle(d.querySelector('.ls')).display !== 'none').map(d => d.querySelector('.lsn').innerText)");
+    assert_eq!(marked, serde_json::json!(["Run make test"]));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn a_runner_providers_limits_and_location_are_set_in_its_dialog_and_it_is_removed() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
     let served = serve(|_| {});

@@ -958,7 +958,8 @@ a.jl-row:hover{background:var(--card)}.jl-head{color:var(--muted);font-size:12px
 .log-tools{display:flex;align-items:center;gap:8px}.log-tools .button svg.ph{width:13px;height:13px;fill:currentColor;margin-right:5px}.log-tools .lt-find{width:206px}
 .err-btn{color:var(--bad)!important;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--bad) 45%,transparent)!important}.err-btn[hidden]{display:none}.err-btn svg.ph{fill:var(--bad)!important}
 .log-tools [data-log-times].on{box-shadow:inset 0 0 0 1px var(--blue,#2376ff)}
-.log-card .lstep .ls{display:none}
+/* (Of a step's marks only the running one's: a step that ended has its time, one that failed its errors.) */
+.log-card .lstep:not(.running) .ls{display:none}@media (prefers-reduced-motion:reduce){.lstep.running .ls{animation:none}}
 .log-card .lsm{font-family:inherit!important;color:var(--muted);font-variant-numeric:tabular-nums}
 .log-card .lse{color:var(--bad);font-size:12px;margin-left:auto;margin-right:10px}.log-card .lse:empty{display:none}.log-card .lse:not(:empty)+.lsm{margin-left:0}
 .lcopy{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin-left:10px;border:0;border-radius:6px;background:none;color:var(--muted);cursor:pointer}.lcopy:hover{background:var(--raised,var(--card-2));color:var(--ink)}.lcopy svg{width:14px;height:14px;fill:currentColor}.lcopy.done{color:var(--good)}
