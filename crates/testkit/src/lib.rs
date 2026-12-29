@@ -1404,10 +1404,10 @@ pub fn serve_with_ends(configure: impl Fn(&mut Config) + Send + 'static) -> Serv
 pub fn breaks_off() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
-    std::thread::spawn(move || for mut stream in listener.incoming().flatten() {
+    std::thread::spawn(move || listener.incoming().flatten().for_each(|mut stream| {
         let _ = read(&stream);
         let _ = stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 100\r\nconnection: close\r\n\r\n{");
-    });
+    }));
     url
 }
 

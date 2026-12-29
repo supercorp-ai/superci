@@ -8940,6 +8940,9 @@ fn the_runners_calls_for_a_job_are_answered_as_its_service_answers_them() {
     assert_eq!(job.result.as_deref(), Some("succeeded"));
     assert!(job.steps.iter().any(|s| s["type"] == "Job" && s["result"] == "succeeded") && job.lines > 0 && job.logs > 0, "{:?}", job.steps);
     assert!(store.0.borrow().keys().any(|k| k.starts_with("rline:abc:")) && store.0.borrow().keys().any(|k| k.starts_with("rlog:abc:")));
+    // What is kept of a job and cannot be read is said, and left as it is.
+    block_on(store.put("rjob:cut", "{".into())).unwrap();
+    assert!(block_on(superci_core::runner_service::change(&store, "rjob:cut", |_| panic!("changed"))).is_err() && store.0.borrow()["rjob:cut"] == "{");
     // Another job's prefix, or none at all, is nothing here.
     let res = block_on(answer(&store, "other", &Request::new("GET", "https://plane.example/runner/other/_apis/connectionData"), "/_apis/connectionData")).unwrap();
     assert_eq!(res.status, 404);

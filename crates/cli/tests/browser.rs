@@ -21789,6 +21789,9 @@ fn the_new_reads_say_what_they_cannot_answer_and_an_older_control_plane_hides_no
     assert!(status == 413 && common::words(&said).contains("at most 100,000 characters"), "{status}");
     let (status, _, said) = common::post(&link, "/workflows/check?fragment=1", &[("yaml", &"x".repeat(100_001))]);
     assert!(status == 413 && common::words(&said).contains("at most 100,000 characters"), "{status}");
+    // Checked, and not to be edited: what is said of it, not the box.
+    let (status, _, said) = common::post(&link, "/workflows/check?fragment=1", &[("yaml", "jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make\n"), ("edit", "0")]);
+    assert!(status == 200 && common::words(&said).contains("Not routed"), "{status} {said}");
     // Past what the dashboard takes at all: refused whole, said so.
     let (status, _, said) = common::post(&link, "/workflows/check", &[("yaml", &"x".repeat(2_200_000))]);
     assert!(status == 413 && common::words(&said).contains("longer than this dashboard takes"), "{status}");

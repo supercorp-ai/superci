@@ -326,6 +326,9 @@ mod tests {
         place::OF_THIS_TEST.with(|p| p.set(Some(&Server)));
         let keys = serde_json::json!({ "people": [{ "id": "2123456789abcdef", "kind": "server", "name": "ci.acme.dev" }, { "id": "3123456789abcdef", "kind": "server", "name": "old.acme.dev" }], "devices": [{ "name": "OWN", "device": "Server" }, { "name": "B", "device": "Desk" }] });
         let page = computers_card(Some(&keys), &at(Some("https://ci.acme.dev")), None, "OWN", "https://plane.dev");
+        // (Without a key of its team's yet, its own is the row there is.)
+        let alone = plain(&computers_card(Some(&serde_json::json!({ "people": [], "devices": [{ "name": "OWN", "device": "Server" }] })), &at(Some("https://ci.acme.dev")), None, "OWN", "https://plane.dev"));
+        assert!(alone.contains("ServerSigned in to the CI's cloud"), "{alone}");
         place::OF_THIS_TEST.with(|p| p.set(None));
         let said = plain(&page);
         assert!(said.contains("Desk") && !said.contains("ServerSigned in") && said.contains("This serverci.acme.dev") && said.matches("Running").count() == 1, "{said}");

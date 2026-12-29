@@ -48,7 +48,7 @@ impl People {
     }
     /// A code for whoever signs in at this link, and the address their browser goes on to with it.
     fn comes_back(&mut self, link: &str, login: &str) -> String {
-        assert!(self.of(login).is_some(), "nobody is called {login}");
+        self.of(login).expect("somebody of that name");
         let u = url::Url::parse(link).unwrap();
         let q: BTreeMap<String, String> = u.query_pairs().into_owned().collect();
         let code = self.new("c0de");
@@ -70,7 +70,7 @@ fn form(r: &Request) -> BTreeMap<String, String> { url::form_urlencoded::parse(&
 fn bearer(r: &Request) -> &str { r.header("authorization").and_then(|a| a.strip_prefix("Bearer ")).unwrap_or_default() }
 fn said(status: u16, v: Value) -> Option<Response> { Some(Response::new(status, "application/json; charset=utf-8", v.to_string())) }
 fn unescaped(s: &str) -> String { s.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&") }
-fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str { let rest = text.split_once(from).unwrap_or_else(|| panic!("no {from} in: {text}")).1; rest.split_once(to).unwrap().0 }
+fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str { let rest = text.split_once(from).expect(from).1; rest.split_once(to).unwrap().0 }
 
 /// A picture: one dot of a colour, as a PNG.
 pub fn dot() -> Vec<u8> {
@@ -84,14 +84,15 @@ impl GitHub {
     pub fn somebody(&self, id: u64, login: &str, name: &str, role: Option<&str>) { self.people.lock().unwrap().is(id, login, name, role) }
 
     /// They are invited to the organization, and have not said yes.
-    pub fn invited(&self, login: &str) { if let Some(s) = self.people.lock().unwrap().all.iter_mut().find(|s| s.login == login) { (s.role, s.invited) = (Some("member".into()), true) } }
-
-    /// Somebody's account under another name.
-    pub fn renamed(&self, login: &str, to: &str) { if let Some(s) = self.people.lock().unwrap().all.iter_mut().find(|s| s.login == login) { s.login = to.into() } }
+    pub fn invited(&self, login: &str) {
+        let mut p = self.people.lock().unwrap();
+        let s = p.all.iter_mut().find(|s| s.login == login).expect("somebody of that name");
+        (s.role, s.invited) = (Some("member".into()), true)
+    }
 
     /// Where GitHub's page sends the browser on to, once whoever is signed in there as `login` says yes to `link`.
     pub fn signs_in(&self, link: &str, login: &str) -> String {
-        assert!(link.starts_with("https://github.com/login/oauth/authorize?"), "{link}");
+        link.strip_prefix("https://github.com/login/oauth/authorize?").expect(link);
         self.people.lock().unwrap().comes_back(link, login)
     }
 
@@ -99,7 +100,7 @@ impl GitHub {
     /// form goes to GitHub by itself).
     pub fn makes(&self, html: &str) -> String {
         let to = unescaped(between(html, r#"action=""#, "\""));
-        assert!(to.starts_with(&format!("https://github.com/organizations/{OWNER}/settings/apps/new?state=")) || to.starts_with("https://github.com/settings/apps/new?state="), "{to}");
+        to.strip_prefix(&format!("https://github.com/organizations/{OWNER}/settings/apps/new?state=")).expect(&to);
         let manifest: Value = serde_json::from_str(&unescaped(between(html, r#"name="manifest" value=""#, "\""))).unwrap();
         let mut p = self.people.lock().unwrap();
         let code = p.new("manifest");
@@ -117,7 +118,7 @@ impl GitHub {
         let (state, slug) = (between(&format!("{link}&"), "state=", "&").to_string(), between(link, "https://github.com/apps/", "/installations/new").to_string());
         self.set_installed(false, false);
         let mut p = self.people.lock().unwrap();
-        let app = p.made.values().find(|a| a["slug"] == slug.as_str()).cloned().unwrap_or_else(|| panic!("no App {slug} was made"));
+        let app = p.made.values().find(|a| a["slug"] == slug.as_str()).cloned().expect("an App of that name was made");
         let back = app["callback_urls"][0].as_str().unwrap().to_string();
         let code = p.new("c0de");
         p.codes.insert(code.clone(), Code { login: login.into(), client: app["client_id"].as_str().unwrap().into(), back: back.clone(), challenge: None });
@@ -150,7 +151,7 @@ impl GitHub {
             ("api.github.com", "POST", ["app-manifests", code, "conversions"]) if p.made.get(*code).is_some_and(|a| a.get("slug").is_none()) => {
                 let org = p.made[*code]["public"] != true;
                 let id = APP_ID + 1 + p.made.len() as u64;
-                let a = p.made.get_mut(*code)?;
+                let a = p.made.get_mut(*code).unwrap();
                 let name = a["name"].as_str().unwrap().to_string();
                 (a["slug"], a["client_id"], a["client_secret"]) = (name.to_lowercase().replace(' ', "-").into(), format!("Iv1.{id:016}").into(), format!("secret-of-{id}").into());
                 said(201, json!({ "id": id, "slug": a["slug"], "node_id": "A_kwDOAAAA", "owner": { "login": if org { OWNER } else { "octocat" }, "id": 9_919, "type": if org { "Organization" } else { "User" } }, "name": name, "description": a["description"],
@@ -161,7 +162,7 @@ impl GitHub {
             ("api.github.com", "GET", ["user"]) => match p.tokens.get(bearer(r)).and_then(|l| p.of(l)) { Some(s) => said(200, whole(s)), None => said(401, json!({ "message": "Bad credentials", "documentation_url": "https://docs.github.com/rest", "status": "401" })) },
             ("api.github.com", "GET", ["user", "memberships", "orgs", OWNER]) => match p.tokens.get(bearer(r)).and_then(|l| p.of(l)) { Some(s) if s.role.is_some() => said(200, membership(s)), _ => nobody() },
             ("api.github.com", "GET", ["user", id]) => match p.all.iter().find(|s| s.id.to_string() == *id) { Some(s) => said(200, whole(s)), None => nobody() },
-            ("api.github.com", "GET", ["users", login]) if p.of(login).is_some() => said(200, whole(p.of(login)?)),
+            ("api.github.com", "GET", ["users", login]) if p.of(login).is_some() => said(200, whole(p.of(login).unwrap())),
             // As an App on the organization may ask.
             ("api.github.com", "GET", ["orgs", OWNER, "memberships", login]) => match p.of(login).filter(|s| s.role.is_some()) { Some(s) => said(200, membership(s)), None => nobody() },
             ("api.github.com", "GET", ["orgs", OWNER, "members"]) => {
@@ -180,7 +181,7 @@ impl GitLab {
 
     /// Where GitLab's page sends the browser on to, once whoever is signed in there as `login` says yes to `link`.
     pub fn signs_in(&self, link: &str, login: &str) -> String {
-        assert!(link.starts_with("https://gitlab.com/oauth/authorize?"), "{link}");
+        link.strip_prefix("https://gitlab.com/oauth/authorize?").expect(link);
         self.people.lock().unwrap().comes_back(link, login)
     }
 
@@ -191,9 +192,8 @@ impl GitLab {
     /// Somebody takes the application's access away on GitLab: nothing it was given is good any more.
     pub fn takes_away(&self, login: &str) { let mut p = self.people.lock().unwrap(); p.renewals.retain(|_, l| l != login); p.tokens.retain(|_, l| l != login) }
 
-    /// What GitLab answers of people. None: not of that.
-    pub(crate) fn of_people(&self, r: &Request) -> Option<Response> {
-        let url = url::Url::parse(&r.url).ok()?;
+    /// What GitLab answers of people (`url`: the address asked). None: not of that.
+    pub(crate) fn of_people(&self, r: &Request, url: &url::Url) -> Option<Response> {
         let mut p = self.people.lock().unwrap();
         match (r.method.as_str(), url.path()) {
             ("POST", "/oauth/token") => {

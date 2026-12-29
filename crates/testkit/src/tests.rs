@@ -734,3 +734,59 @@ fn a_route_jobs_runner_is_handed_the_route_job_and_no_other() {
     assert_eq!((said("repository"), said("run_id")), (vec![json!(REPO)], vec![json!(gh.job(route)["run_id"].to_string())]));
     assert_eq!((said("ref"), said("actor")), (vec![json!("refs/heads/main")], vec![json!("octocat")]), "the rest as it was recorded");
 }
+
+/// A page of a dashboard's that asks GitHub for an App, and the App as GitHub makes it: its id and its secret.
+fn an_app(g: &GitHub, name: &str) -> (String, String) {
+    let asks = json!({ "name": name, "url": "https://ci.acme.dev", "redirect_url": "https://ci.acme.dev/made", "callback_urls": ["https://ci.acme.dev/in"], "public": false, "default_permissions": { "members": "read" } });
+    let back = g.makes(&format!(r#"<form action="https://github.com/organizations/{OWNER}/settings/apps/new?state=s1"><input name="manifest" value="{}">"#, asks.to_string().replace('"', "&quot;")));
+    let (status, app) = ask(g, "POST", &format!("https://api.github.com/app-manifests/{}/conversions", code_in(&back)), b"");
+    assert_eq!(status, 201, "{app}");
+    let app: Value = serde_json::from_str(&app).unwrap();
+    (app["client_id"].as_str().unwrap().into(), app["client_secret"].as_str().unwrap().into())
+}
+fn code_in(at: &str) -> String { url::Url::parse(at).unwrap().query_pairs().find(|(k, _)| k == "code").unwrap().1.into_owned() }
+fn form_of(fields: &[(&str, &str)]) -> Vec<u8> { url::form_urlencoded::Serializer::new(String::new()).extend_pairs(fields).finish().into_bytes() }
+
+/// A code says who somebody is to the App it was begun with, as it was begun, and to nobody else; and what GitHub says of
+/// people it says to whoever has a token, of those who are in the organization.
+#[test]
+fn github_says_who_somebody_is_only_as_it_was_asked() {
+    let g = GitHub::default();
+    g.somebody(11, "ann", "Ann Smith", Some("admin"));
+    g.somebody(12, "ben", "Ben Okafor", None);
+    g.invited("ben");
+    let ((id, secret), (other, its)) = (an_app(&g, "Acme sign-in"), an_app(&g, "Globex sign-in"));
+    let (verifier, back) = ("a-verifier-of-its-own", "https://ci.acme.dev/in");
+    let challenge = superci_core::crypto::b64url(&superci_core::crypto::sha256(verifier.as_bytes()));
+    let begins = || code_in(&g.signs_in(&format!("https://github.com/login/oauth/authorize?client_id={id}&redirect_uri={back}&state=s1&code_challenge={challenge}&code_challenge_method=S256"), "ann"));
+    let token = |fields: &[(&str, &str)]| { let (status, v) = ask(&g, "POST", "https://github.com/login/oauth/access_token", &form_of(fields)); assert_eq!(status, 200); serde_json::from_str::<Value>(&v).unwrap() };
+    let with = |id: &str, secret: &str, back: &str, verifier: &str| token(&[("client_id", id), ("client_secret", secret), ("code", &begins()), ("redirect_uri", back), ("code_verifier", verifier)]);
+    for (id, secret) in [("Iv1.nobody", secret.as_str()), (&id, "another"), (&other, &secret)] { assert_eq!(with(id, secret, back, verifier)["error"], "incorrect_client_credentials", "{id} {secret}") }
+    for v in [with(&id, &secret, back, "another"), with(&other, &its, back, verifier), with(&id, &secret, "https://elsewhere.dev/in", verifier), token(&[("client_id", &id), ("client_secret", &secret)])] { assert_eq!(v["error"], "bad_verification_code", "{v}") }
+    let good = with(&id, &secret, back, verifier)["access_token"].as_str().unwrap().to_string();
+    let who = |token: &str| block_on(g.send(Request::new("GET", "https://api.github.com/user").with_header("authorization", &format!("Bearer {token}")))).unwrap();
+    assert_eq!((who(&good).status, who("ghu_nobodys").status), (200, 401));
+    assert!(who(&good).body_text().contains(r#""login":"ann""#));
+    // (Invited is not in it yet.)
+    for (role, all) in [("", 1), ("?role=all", 1), ("?role=admin", 1), ("?role=member", 0)] {
+        let (status, listed) = ask(&g, "GET", &format!("https://api.github.com/orgs/{OWNER}/members{role}"), b"");
+        assert_eq!((status, serde_json::from_str::<Vec<Value>>(&listed).unwrap().len()), (200, all), "{role}");
+    }
+}
+
+/// What GitLab says of its users anybody may ask by their name, and only by it; and only what it is told to refuse is refused.
+#[test]
+fn gitlab_says_who_somebody_is_by_their_name() {
+    let g = GitHub::default().gitlab;
+    g.somebody(21, "eve", "Eve Park", Some("owner"));
+    let ask = |r: Request| g.answer(&r).unwrap();
+    let users = "https://gitlab.com/api/v4/users";
+    assert!(ask(Request::new("GET", &format!("{users}?username=eve"))).body_text().contains(r#""username":"eve""#));
+    assert_eq!(ask(Request::new("GET", users)).status, 401);
+    assert!(!ask(Request::new("GET", &format!("{users}?username=eve")).with_header("private-token", crate::gitlab::TOKEN)).body_text().contains("eve"));
+    let token = || ask(Request::new("POST", "https://gitlab.com/oauth/token")).status;
+    g.fail("POST", "/oauth/revoke", 503);
+    assert_eq!(token(), 401);
+    g.fail("POST", "/oauth/token", 503);
+    assert_eq!(token(), 503);
+}

@@ -257,6 +257,7 @@ impl superci_core::io::Http for AsOneComesIn<'_> {
         let body = String::from_utf8_lossy(&r.body).into_owned();
         if r.url.ends_with("/oauth/token") {
             let of = body.split("refresh_token=").nth(1).unwrap().split('&').next().unwrap();
+            if of == "away" { return Err("GitLab is away".into()) }
             return Ok(superci_core::io::Response::json(&json!({ "access_token": of, "refresh_token": of })))
         }
         if let Some(p) = self.comes.take() {
@@ -287,6 +288,24 @@ fn whoever_comes_in_during_the_hourly_round_is_asked_about_before_one_alone_is_o
     };
     assert_eq!(round(|_| json!(["acme-inc"])), (vec![], true));
     assert_eq!(round(|who| if who == "2" { json!(["acme"]) } else { json!([]) }), (vec!["DELETE /people/gl:127.0.0.1:1".to_string()], false));
+}
+
+/// Of the only one there is nothing can be asked: nothing is made of that. And where one of two is not in it and GitLab
+/// does not answer of the other, that is said, and nobody is out.
+#[test]
+fn what_gitlab_does_not_say_of_everybody_puts_nobody_out() {
+    const FROM: Option<&str> = Some("gitlab:127.0.0.1/acme");
+    let two = || ["1", "2"].map(|n| person(&format!("gl:127.0.0.1:{n}"), Some("viewer"), FROM));
+    let s = server(json!({ "gitlab": gitlab() }), Some(people(&two())), |_, _| None);
+    let g: GitLab = serde_json::from_value(gitlab()).unwrap();
+    let http = AsOneComesIn { team: &s.team, comes: RefCell::new(None), of: |_| json!([]) };
+    let [first, second] = two().map(self::of);
+    s.team.who_left_gitlab(&http, &g, vec![first.clone()], now_ms()).unwrap();
+    for (of, token) in [(&first, "away"), (&second, "2")] { lock(&s.team.state).renewals.insert(of.id.clone(), serde_json::from_value(json!({ "token": token, "asked_ms": 1 })).unwrap()); }
+    // (The last is asked about first.)
+    let said = s.team.who_left_gitlab(&http, &g, vec![first, second], now_ms()).unwrap_err();
+    assert!(said.contains("GitLab is away"), "{said}");
+    assert!(lock(&s.team.state).nobody_ms.is_none() && !s.changes().iter().any(|c| c.starts_with("DELETE ")));
 }
 
 /// The group was given its new name while the hourly round, or somebody signing in, waited for their turn to ask GitLab:

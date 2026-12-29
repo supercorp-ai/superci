@@ -143,7 +143,7 @@ impl GitLab {
         self.asked.lock().unwrap().push(format!("{} {}", r.method, r.url));
         // (What anybody may ask, and an application with its own secret: failed too when told to.)
         if url.path().starts_with("/oauth/") { if let Some(status) = self.lab.lock().unwrap().failing.iter().find(|(m, part, _)| *m == r.method && r.url.contains(part.as_str())).map(|f| f.2) { return Some(Response::new(status, "application/json", json!({ "message": format!("{status} refused") }).to_string())) } }
-        if let Some(answer) = self.of_people(r) { return Some(answer) }
+        if let Some(answer) = self.of_people(r, &url) { return Some(answer) }
         if r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("private-token")).map(|(_, v)| v.as_str()) != Some(TOKEN) || self.lab.lock().unwrap().revoked {
             return Some(Response::new(401, "application/json", json!({ "message": "401 Unauthorized" }).to_string()))
         }

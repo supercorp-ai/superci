@@ -257,10 +257,32 @@ mod tests {
             assert!(r.status >= 400 && r.header("x-superci-said").is_some_and(|s| !s.is_empty()), "{} {:?}", r.status, r.headers);
             let to = placed(Response::redirect("/?p=routing"));
             assert_eq!(to.header("location"), Some("/ci/acme/?p=routing"));
-            assert_eq!(placed(Response::redirect("https://github.com/x")).header("location"), Some("https://github.com/x"));
+            for elsewhere in ["https://github.com/x", "//github.com/x"] { assert_eq!(placed(Response::redirect(elsewhere)).header("location"), Some(elsewhere)) }
+            // (Its picture is that place's to show, and so are the sign-ins to the providers.)
+            let mut d = acme();
+            d.about.picture = "data:image/png;base64,aGk=".into();
+            d.aws = Some(aws::Session::for_test_until("123456789012", u64::MAX));
+            assert_eq!(d.workspaces_menu(&[]), "");
+            assert!(!d.settings_page(None).contains("Provider sign-ins"));
         });
         // On a computer nothing is changed.
         assert_eq!(placed(Response::redirect("/?p=routing")).header("location"), Some("/?p=routing"));
+    }
+
+    /// Another's dashboard of the same workspace moved the control plane, or has another in use: so it is here.
+    #[test]
+    fn what_another_changed_of_the_control_planes_is_so_here_too() {
+        let at = |region: &str, id: &str| Plane::Aws { account_id: "123456789012".into(), region: region.into(), url: rest_tests::NOWHERE.into(), plane_id: id.into(), label: "superci".into() };
+        let (mut mine, mut theirs) = (Dashboard::new(), Dashboard::new());
+        (mine.planes, theirs.planes) = (vec![at("us-east-1", "p1")], vec![at("eu-west-1", "p1")]);
+        mine.has_planes(&theirs);
+        assert_eq!(mine.planes[0].place(), theirs.planes[0].place());
+        theirs.planes.push(at("eu-west-1", "p2"));
+        mine.has_planes(&theirs);
+        assert_eq!((mine.planes.len(), mine.selected), (2, 0));
+        theirs.selected = 1;
+        mine.has_planes(&theirs);
+        assert_eq!(mine.selected, 1);
     }
 
     /// A page of whoever serves it stands in the same frame, its search a link to a page that has one, and what it links to

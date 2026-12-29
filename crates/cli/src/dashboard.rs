@@ -14815,6 +14815,39 @@ mod rest_tests {
         });
     }
 
+    /// An AWS sign-in that is not renewed just now has not ended: it is kept, and what needs it is said, or left for the
+    /// next time.
+    #[test]
+    fn an_aws_sign_in_not_renewed_just_now_is_kept_and_what_needs_it_waits() {
+        crate::aws::clouds::with(&crate::aws::clouds::closed(), || {
+            let mut d = Dashboard::new();
+            d.aws = Some(aws::Session::for_test_not_renewed("123456789012"));
+            d.discover().unwrap();
+            assert!(d.aws.is_some() && !d.aws_ended && !d.looked_aws && d.unanswered.len() == 1 && d.unanswered[0].starts_with("AWS: "), "{:?}", d.unanswered);
+            // Its role is not read, and not said to be.
+            d.views = Some((vec![seen_as(aws_plane("p1", NOWHERE), serde_json::json!({ "jobs": [] }))], now_ms()));
+            assert_eq!(aws_account(&d.views.as_ref().unwrap().0[0]).as_deref(), Some("123456789012"));
+            d.check_permissions();
+            assert!(lock(&d.aws_missing).is_empty());
+            // What the account allows, looked at a minute ago, stays shown.
+            let look = aws::Look { regions: REGIONS.iter().map(|r| (r.to_string(), aws::Answer::Allowed)).collect(), not_enabled: vec![], asked_in: None, spot: None, on_demand: None, spot_cpus: None, on_demand_cpus: None, images: vec![], organization_id: None, management_account: None };
+            d.aws_looks.insert("123456789012".into(), (now_ms() - 60_000, look));
+            let shared = Arc::new(Mutex::new(d));
+            assert!(!Dashboard::live(&shared, "providers", None, None, None, &|_| {}).is_empty());
+            let d = lock(&shared);
+            assert!(d.aws.is_some() && d.aws_looking.is_empty() && d.aws_looks.contains_key("123456789012"));
+        });
+    }
+
+    /// The order is changed from what the control plane says it has: one that says nothing of it is asked again.
+    #[test]
+    fn an_order_a_control_plane_says_nothing_of_is_not_changed() {
+        let mut d = Dashboard::new();
+        d.planes = vec![aws_plane("p0", &plane_answering(serde_json::json!({ "jobs": [] })))];
+        let r = send(&mut d, "/routing", &[("action", "spot")]).unwrap();
+        assert!(r.status == 503 && words_of(&r).contains("The control plane did not answer yet"), "{}", words_of(&r));
+    }
+
     #[test]
     fn an_update_needs_its_clouds_sign_in_and_a_control_plane_that_runs_somewhere() {
         let mut d = Dashboard::new();

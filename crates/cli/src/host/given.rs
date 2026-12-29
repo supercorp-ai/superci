@@ -175,8 +175,8 @@ pub mod net {
     pub struct Reading<'a>(&'a mut Body, u64);
     impl Body {
         pub fn read_to_vec(&mut self) -> Result<Vec<u8>, Error> { Ok(std::mem::take(&mut self.0)) }
-        pub fn read_to_string(&mut self) -> Result<String, Error> { String::from_utf8(self.read_to_vec()?).map_err(|e| Error(e.to_string())) }
-        pub fn read_json<T: serde::de::DeserializeOwned>(&mut self) -> Result<T, Error> { serde_json::from_slice(&self.read_to_vec()?).map_err(|e| Error(e.to_string())) }
+        pub fn read_to_string(&mut self) -> Result<String, Error> { String::from_utf8(std::mem::take(&mut self.0)).map_err(|e| Error(e.to_string())) }
+        pub fn read_json<T: serde::de::DeserializeOwned>(&mut self) -> Result<T, Error> { serde_json::from_slice(&std::mem::take(&mut self.0)).map_err(|e| Error(e.to_string())) }
         pub fn with_config(&mut self) -> Reading<'_> { Reading(self, u64::MAX) }
     }
     impl<'a> Reading<'a> {
@@ -227,10 +227,10 @@ pub mod transport {
         let mut sent = vec![];
         // (A call's message is here whole: nothing of it is waited for.)
         while let Poll::Ready(Some(frame)) = http_body::Body::poll_frame(std::pin::Pin::new(&mut body), &mut Context::from_waker(std::task::Waker::noop())) {
-            if let Ok(data) = frame?.into_data() { sent.extend_from_slice(&data) }
+            sent.extend(frame?.into_data().unwrap_or_default())
         }
-        let mut ask = http::Request::builder().method(head.method).uri(format!("{at}{}", head.uri.path()));
-        for (k, v) in &head.headers { ask = ask.header(k, v) }
+        let ask = http::Request::builder().method(head.method).uri(format!("{at}{}", head.uri.path()));
+        let ask = head.headers.iter().fold(ask, |ask, (k, v)| ask.header(k, v));
         let said = super::net::Agent.run(ask.body(sent)?)?;
         let (mut head, body) = said.into_parts();
         let mut trailers = http::HeaderMap::new();

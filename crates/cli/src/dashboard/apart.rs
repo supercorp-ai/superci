@@ -115,6 +115,18 @@ mod tests {
         assert_eq!(of("http://localhost:8976/oauth/callback?code=xyz&scope=a%20b&state=s1#top"), ("s1".to_string(), "xyz".to_string()));
         for wrong in ["", "hello", "https://dash.cloudflare.com/", "%%%"] { assert_eq!(of(wrong).0, "", "{wrong}") }
     }
+    /// Begun and not brought back: the way on is said for ten minutes, of AWS's alone.
+    #[test]
+    fn a_sign_in_with_aws_left_on_the_way_is_said_for_ten_minutes() {
+        let mut d = Dashboard::new();
+        assert_eq!(d.apart_left(), "");
+        let (link, pending) = aws::authorize_apart("us-east-1");
+        (d.apart, d.aws_asked_ms) = (Some(Apart::Aws(link, pending)), now_ms());
+        assert!(d.apart_left().contains(r#"href="/connect/steps?with=aws""#));
+        d.aws_asked_ms = now_ms() - 11 * 60_000;
+        assert_eq!(d.apart_left(), "");
+    }
+
     /// Modal's page asks some for a code: it is said where there is one, and not where there is none.
     #[test]
     fn a_code_modal_asks_for_is_said() {
