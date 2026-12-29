@@ -1,6 +1,6 @@
 # SuperCI plugin
 
-Your coding agent moves a repository's CI jobs to [SuperCI](https://superci.dev), the open-source CI router. Each job then runs on your own Mac, Linux or Windows computers, in your AWS, Cloudflare or Modal account, or on a runner service, in the order you set.
+Your coding agent moves a repository's CI jobs to [SuperCI](https://superci.dev), the open-source CI router. Each job then runs on your own Mac, Linux or Windows computers, in your AWS, Cloudflare or Modal account, or at another provider such as Blacksmith, in the order you set.
 
 The plugin has one skill, `superci`. With it, the agent can:
 
