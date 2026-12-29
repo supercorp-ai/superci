@@ -5058,7 +5058,7 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait("[...document.querySelectorAll('#connect-provider .pick')].some(p => p.innerText.includes('Blacksmith') && p.innerText.includes('Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month') && p.querySelector('img'))");
     b.eval("document.getElementById('connect-provider').showModal(); [...document.querySelectorAll('#connect-provider .pick')].find(p => p.innerText.includes('Blacksmith')).querySelector('button').click(); true");
     // On its page: whether GitHub has it installed there, this App may not read; so it is said, with where to look.
-    b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Not confirmed Through its GitHub App · 2–32 CPU · Linux, Arm SuperCI cannot see whether Blacksmith is installed on acme. If it is not, jobs sent there wait. Check on GitHub ↗")));
+    b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Not confirmed Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month SuperCI cannot see whether Blacksmith is installed on acme. If it is not, jobs sent there wait. Check on GitHub ↗")));
     assert_eq!(b.eval("document.querySelector('main .notice.asks a').href"), serde_json::json!("https://github.com/apps/blacksmith-sh"));
     // On Providers: a row of its own; in Routing, a runner of the default queue.
     b.goto(&format!("{link}&p=providers"));
@@ -5205,7 +5205,7 @@ fn a_runner_service_says_its_app_is_missing_until_it_is_installed_and_on_which_r
     assert_eq!(b.eval(&dotted("providers")), serde_json::json!(false), "nothing to do yet");
     b.eval("document.getElementById('connect-provider').showModal(); [...document.querySelectorAll('#connect-provider .pick')].find(p => p.innerText.includes('Blacksmith')).querySelector('button').click(); true");
     // Its page comes next, with what is missing and where it is installed: known at once, not at the next hourly look.
-    b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Not installed Through its GitHub App · 2–32 CPU · Linux, Arm Blacksmith is not installed on acme yet, so no job goes there. Install its App ↗")));
+    b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Not installed Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month Blacksmith is not installed on acme yet, so no job goes there. Install its App ↗")));
     assert_eq!(b.eval("document.querySelector('main .notice.asks a').href"), serde_json::json!("https://github.com/apps/blacksmith-sh"));
     b.wait(&dotted("providers"));
     for path in ["p=routing", "p=providers"] {
@@ -5222,7 +5222,7 @@ fn a_runner_service_says_its_app_is_missing_until_it_is_installed_and_on_which_r
     b.eval(BACK);
     b.wait(&format!("{} && !({})", row("Available"), dotted("providers")));
     b.goto(&format!("{link}&p=provider&id=blacksmith"));
-    b.wait(&format!("{} && {}", reads("Connected Through its GitHub App"), reads("App installed")));
+    b.wait(&format!("{} && {}", reads("Connected Through its GitHub App"), opened_shows("App installed")));
     assert_eq!(b.eval("document.querySelector('main .notice.asks')"), serde_json::Value::Null);
     // On chosen repositories only, as the hourly look finds. Which ones, GitHub tells nobody else.
     served.github.has_apps(&[("blacksmith-sh", false)]);
