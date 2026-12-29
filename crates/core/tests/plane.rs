@@ -2608,8 +2608,9 @@ fn at_a_limit_a_job_still_goes_to_a_computer_of_ones_own() {
         // Too large for the computer: nowhere, with why of each.
         let (state, _, error) = ends(&at, Some(8), "superci/cpu=16");
         assert!(state == "failed" && error.starts_with("nowhere to run ") && error.contains(&format!(": {limit}; office runs ")), "{state}: {error}");
-        // No computer in its order: it fails with the limit alone (AWS's spot and on-demand machines say it once).
+        // The computer taken out of its order: it fails with the limit alone (AWS's spot and on-demand machines say it once).
         let mut without = at.clone();
+        without.routing.knowing();
         without.routing.order.pop();
         if let Some(q) = without.records.queues.first_mut() { q.order.pop(); }
         assert_eq!(ends(&without, Some(8), "superci"), all("failed", "", &limit));
@@ -2731,7 +2732,7 @@ fn a_job_a_route_job_sent_on_says_what_kept_it_from_the_runner_services_before()
     // Each service for its own reason, in the order's: a job waiting there, as many as it may run at once, its limit, and
     // no such machine.
     store.0.borrow_mut().insert("vendor-live:acme:groundbox:900".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
-    let several = with(vec![Pool { monthly_usd: Some(0.01), ..Pool::of("blacksmith") }, Pool::of("groundbox"), Pool { max_jobs: Some(0), ..Pool::of("avrea") }, Pool::of("cloudflare")]);
+    let several = with(vec![Pool { monthly_usd: Some(0.01), free: Some(false), ..Pool::of("blacksmith") }, Pool::of("groundbox"), Pool { max_jobs: Some(0), ..Pool::of("avrea") }, Pool::of("cloudflare")]);
     used("blacksmith", "3100");
     let each = "Blacksmith reached its limit of $0.01 a month; Groundbox has had a job waiting for over ten minutes; Avrea runs 0 at once";
     assert_eq!(route(&several, 3, "superci/cpu=4"), ("cloudflare".to_string(), Some(each.to_string())));
