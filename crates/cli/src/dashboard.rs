@@ -8336,7 +8336,7 @@ pub(crate) const SPINS: &str = r#"<script>document.addEventListener('submit',fun
 const PAGE_JS: &str = r#"<script>document.addEventListener('click',function(e){document.querySelectorAll('details.menu[open]').forEach(function(d){if(!d.contains(e.target))d.open=false})}); document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;document.querySelectorAll('details.menu[open]').forEach(function(d){var f=d.contains(document.activeElement);d.open=false;if(f)d.querySelector('summary').focus()})});
 (function(){var sm=HTMLDialogElement.prototype.showModal;HTMLDialogElement.prototype.showModal=function(){sm.call(this);if(!this.querySelector('[autofocus]')){this.setAttribute('tabindex','-1');this.focus()}}})();
 
-function superciFit(k,c,r,d,arch,os,gpu,img){if(k.any)return gpu||os==='windows'?null:{};
+function superciFit(k,c,r,d,arch,os,gpu,img){if(k.any)return gpu||os==='windows'?null:{may:1};
 if(k.one)return (!c||k.cpu===c)&&k.ram>=r&&k.arch===arch&&k.os===os&&!gpu&&(!img||k.image===img)?{cpu:k.cpu,ram:k.ram}:null;
 var cpu=c||k.std_cpu,ram=r||(c?Math.min(c*k.ram_per_cpu,k.max_unasked_ram_gb||k.max_ram_gb):k.std_ram_gb);ram=Math.max(ram,cpu*k.min_ram_per_cpu);var disk=d||Math.max(k.std_disk_gb,Math.min(cpu*(k.disk_per_cpu||0),k.max_disk_gb)),gs=k.gpus||[],u=k.usual;
 var ok=cpu<=k.max_cpu&&ram<=k.max_ram_gb&&disk<=k.max_disk_gb&&k.arch.indexOf(arch)>=0&&k.os.indexOf(os)>=0&&!(os==='windows'&&arch!=='x64')&&!(img&&(k.images||[]).indexOf(img)<0);
@@ -8360,8 +8360,9 @@ var cpu=+g('cpu')||0,ram=+g('ram')||0,disk=+g('disk')||0,arch=g('arch'),os=g('os
 var ie=f.elements.image,win=(os||(label?d.os:os))==='windows';if(ie)ie.disabled=win;if(win)img='';
 if(label){var parts=[];if(cpu)parts.push('cpu='+cpu);if(ram)parts.push('ram='+ram);if(disk)parts.push('disk='+disk);if(arch)parts.push('arch='+arch);if(os)parts.push('os='+os);if(img)parts.push('image='+img);if(gpu)parts.push('gpu='+(gpu==='gpu'?'any':gpu));if(rg)parts.push('region='+rg);if(od)parts.push('spot=false');f.querySelector('[data-label]').textContent=f.dataset.base+(parts.length?'/'+parts.join('/'):'');
 ram=ram||(cpu?0:d.ram);cpu=cpu||d.cpu;disk=disk||d.disk;arch=arch||d.arch;os=os||d.os;if(!img&&!win)img=d.image||'';rg=rg||d.region||''}
-// (One whose machine for it is past its usual ones runs it only when no other does, as the control plane places it.)
-var fits=[].map.call(f.querySelectorAll('.fit'),function(x){var got=null;JSON.parse(x.dataset.caps).some(function(k){got=superciFit(k,cpu,ram,disk,arch,os,gpu,img);return got});return rg&&x.dataset.aws===undefined?null:got}),other=fits.some(function(g){return g&&!g.last});
+// (One whose machine for it is past its usual ones runs it only when no other does, as the control plane places it: said
+// beside one's own computers, which may.)
+var fits=[].map.call(f.querySelectorAll('.fit'),function(x){var got=null;JSON.parse(x.dataset.caps).some(function(k){got=superciFit(k,cpu,ram,disk,arch,os,gpu,img);return got});return rg&&x.dataset.aws===undefined?null:got}),other=fits.some(function(g){return g&&!g.last&&!g.may});
 f.querySelectorAll('.fit').forEach(function(x,i){var got=fits[i]&&fits[i].last&&other?null:fits[i];x.classList.toggle('no',!got);var s=x.querySelector('[data-size]');if(s)s.textContent=got&&got.cpu?got.cpu+' CPU · '+got.ram+' GB'+(got.gpu?' · '+got.gpu.toUpperCase():''):''})}
 (function(){var dragged=null;
 window.superciRegions=function(f){f.querySelectorAll('input[data-rg]').forEach(function(i){i.remove()});f.querySelectorAll('.rg').forEach(function(li,n){var x=document.createElement('input');x.type='hidden';x.name='region_'+n;x.value=li.dataset.region;x.setAttribute('data-rg','');f.appendChild(x)})};

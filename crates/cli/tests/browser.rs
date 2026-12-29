@@ -3912,27 +3912,37 @@ fn the_machine_picker_says_who_runs_a_machine_past_cloudflares_usual_ones() {
 #[test]
 fn the_machine_picker_says_which_providers_have_a_machine_and_that_own_computers_may() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
-    let served = serve(|c| c.records = serde_json::from_value(serde_json::json!({ "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] })).unwrap());
-    served.connect_github();
-    served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"github"},{"cloud":"blacksmith"},{"cloud":"computers"},{"cloud":"aws","off":true},{"cloud":"aws-on-demand","off":true}]}"#);
-    let home = signed_in(&served);
-    let (mut child, link) = dashboard(&home);
-    b.goto(&format!("{link}&p=workflows&setup=standard"));
-    b.wait("document.getElementById('label-picker') !== null");
-    b.eval("document.getElementById('label-picker').showModal()");
-    for (picked, said) in [
-        ("cpu=2", "GitHub2 CPU · 8 GB, Blacksmith2 CPU · 8 GB, Your computers"),
-        ("cpu=4", "-GitHub, Blacksmith4 CPU · 16 GB, Your computers"),
-        ("cpu=2,ram=16", "-GitHub, -Blacksmith, Your computers"),
-        ("cpu=2,os=windows", "GitHub2 CPU · 8 GB, -Blacksmith, -Your computers"),
-        ("cpu=4,gpu=t4", "-GitHub, -Blacksmith, -Your computers"),
-    ] {
-        let set = picked.split(',').map(|p| { let (k, v) = p.split_once('=').unwrap(); format!("f.elements['{k}'].value = '{v}';") }).collect::<String>();
-        b.eval(&format!("(() => {{ const f = document.querySelector('#label-picker form'); for (const k of ['cpu', 'ram', 'os', 'gpu']) f.elements[k].value = ''; {set} f.dispatchEvent(new Event('change', {{bubbles: true}})); }})()"));
-        assert_eq!(b.eval("[...document.querySelectorAll('#label-picker .fit')].map(x => (x.classList.contains('no') ? '-' : '') + x.textContent.trim()).join(', ')").as_str(), Some(said), "{picked}");
+    let orders: [(&str, &[(&str, &str)]); 2] = [
+        ("github,blacksmith,computers", &[
+            ("cpu=2", "GitHub2 CPU · 8 GB, Blacksmith2 CPU · 8 GB, Your computers"),
+            ("cpu=4", "-GitHub, Blacksmith4 CPU · 16 GB, Your computers"),
+            ("cpu=2,ram=16", "-GitHub, -Blacksmith, Your computers"),
+            ("cpu=2,arch=arm64", "GitHub2 CPU · 8 GB, Blacksmith2 CPU · 6 GB, Your computers"),
+            ("cpu=2,image=ubuntu26", "GitHub2 CPU · 8 GB, -Blacksmith, Your computers"),
+            ("cpu=2,os=windows", "GitHub2 CPU · 8 GB, -Blacksmith, -Your computers"),
+            ("cpu=4,gpu=t4", "-GitHub, -Blacksmith, -Your computers"),
+        ]),
+        // (Cloudflare's larger machines are for what nothing else runs: a computer of one's own may, or may not.)
+        ("computers,cloudflare", &[("cpu=8", "Your computers, Cloudflare8 CPU · 24 GB")]),
+    ];
+    for (order, each) in orders {
+        let served = serve(|c| c.records = serde_json::from_value(serde_json::json!({ "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] })).unwrap());
+        served.connect_github();
+        let rows: Vec<serde_json::Value> = order.split(',').map(|c| serde_json::json!({ "cloud": c })).chain(["aws", "aws-on-demand"].map(|c| serde_json::json!({ "cloud": c, "off": true }))).collect();
+        served.aws.put(&format!("/superci/{PLANE}/ROUTING"), &serde_json::json!({ "order": rows }).to_string());
+        let home = signed_in(&served);
+        let (mut child, link) = dashboard(&home);
+        b.goto(&format!("{link}&p=workflows&setup=standard"));
+        b.wait("document.getElementById('label-picker') !== null");
+        b.eval("document.getElementById('label-picker').showModal()");
+        for (picked, said) in each {
+            let set = picked.split(',').map(|p| { let (k, v) = p.split_once('=').unwrap(); format!("f.elements['{k}'].value = '{v}';") }).collect::<String>();
+            b.eval(&format!("(() => {{ const f = document.querySelector('#label-picker form'); for (const k of ['cpu', 'ram', 'arch', 'os', 'image', 'gpu']) f.elements[k].value = ''; {set} f.dispatchEvent(new Event('change', {{bubbles: true}})); }})()"));
+            assert_eq!(b.eval("[...document.querySelectorAll('#label-picker .fit')].map(x => (x.classList.contains('no') ? '-' : '') + x.textContent.trim()).join(', ')").as_str(), Some(*said), "{order} {picked}");
+        }
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&home);
     }
-    let _ = child.kill();
-    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[test]
