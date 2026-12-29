@@ -10,7 +10,7 @@ Save Default machine What superci runs on in standard , and anything a label lea
 Each queue can set its own.
 Each provider's standard size x64 Linux spot Change Default machine For runs-on: superci , and any part a label leaves out.
 CPU Provider's standard 2 4 8 16 32 64 Memory 4 GB per CPU 4 GB 8 GB 16 GB 32 GB 64 GB 128 GB 256 GB Disk Provider's standard 30 GB 60 GB 100 GB 200 GB 500 GB Disk speed (AWS) By machine size Standard, 125 MiB/s 250 MiB/s 500 MiB/s 1,000 MiB/s Architecture x64 arm64 System Linux Windows Ubuntu As ubuntu-latest 26.04 (Docker 29) 24.04 (Docker 28) Region (AWS) Any US East (N.
-Virginia) (us-east-1) No spot machines Runs on AWS aws-acme modal-acme-two cf-globex Modal aws-acme-on-demand Cancel Save Limits For every queue Largest machine 32 CPUs · a label asking for more is refused Change Largest machine CPUs No queue's machine goes past it.
+Virginia) (us-east-1) No spot machines Runs on AWS aws-acme modal-acme-two cf-globex Modal Cancel Save Limits For every queue Largest machine 32 CPUs · a label asking for more is refused Change Largest machine CPUs No queue's machine goes past it.
 Cancel Save Longest job 6 hours · its machine is ended after this Change Longest job hours Cloudflare allows 6 hours, Modal 24.
 A queue can set less.
 Cancel Save D default AWS · 111111111111 · us-east-1 New workspace…

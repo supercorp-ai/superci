@@ -442,7 +442,7 @@ impl Host {
         let arch = if self.room.x64 && self.machine.arch != "x64" { vec![self.machine.arch.clone(), "x64".into()] } else { vec![self.machine.arch.clone()] };
         Capacity { max_cpu: self.room.job_cpus, max_ram_gb: ram, max_disk_gb: self.room.disk_most_gb.unwrap_or(0).max(self.room.job_disk_gb), arch, os: if self.machine.os == "macos" && self.room.macos_jobs.is_some() { vec!["linux".into(), "macos".into()] } else { vec!["linux".into()] }, on_demand: true,
             images: self.room.images.clone().unwrap_or_else(|| vec!["ubuntu24".into()]).into_iter().chain(folders.iter().filter(|f| *f == SLIM).cloned()).collect(), own_images: false, folders, xcodes: self.room.xcodes.clone(), std_cpu: self.room.job_cpus.min(4), std_ram_gb: ram.min(16), std_disk_gb: self.room.job_disk_gb.min(60),
-            ram_per_cpu: 4, min_ram_per_cpu: 0, gpus: vec![], scratch: false, nested_virt: self.room.nested_virt }
+            ram_per_cpu: 4, max_unasked_ram_gb: 0, min_ram_per_cpu: 0, disk_per_cpu: 0, usual: None, gpus: vec![], scratch: false, nested_virt: self.room.nested_virt }
     }
 }
 
@@ -472,6 +472,12 @@ async fn get<T: serde::de::DeserializeOwned>(store: &dyn Store, key: &str) -> Re
 /// The joins waiting now (those whose ten minutes are up are not).
 async fn waiting(store: &dyn Store, now: u64) -> Result<Vec<Join>> {
     Ok(store.list("hjoin:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Join>(&v).ok()).filter(|j| now < j.at_ms + JOIN_MS).collect())
+}
+
+/// The computers waiting for an approval, for the pages that lead to it: which they are, never the code (it is
+/// compared where they are approved).
+pub(crate) async fn asking(store: &dyn Store, now: u64) -> Result<Vec<Value>> {
+    Ok(waiting(store, now).await?.into_iter().filter(|j| j.approved.is_none()).map(|Join { machine: m, .. }| json!({ "name": m.name, "os": m.os, "arch": m.arch, "cpus": m.cpus, "memory_mb": m.memory_mb })).collect())
 }
 
 /// A computer asks to join: it is given a code to show and a secret of its own to ask with. `network`: where it asks from.

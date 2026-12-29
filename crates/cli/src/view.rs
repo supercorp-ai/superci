@@ -131,6 +131,9 @@ impl PlaneView {
     pub fn account_limits(&self) -> bool { self.status.as_ref().is_some_and(|s| s["account_limits"] == true) }
     /// Whether the control plane keeps free only for a runner and an account (an older one drops it unsaid).
     pub fn spend_choices(&self) -> bool { self.status.as_ref().is_some_and(|s| s["spend_choices"] == true) }
+    /// Whether what costs nothing still starts at a limit of the whole CI's or a queue's, and one of 0 is free only (on
+    /// an older one nothing starts then).
+    pub fn free_at_limit(&self) -> bool { self.status.as_ref().is_some_and(|s| s["free_at_limit"] == true) }
     /// Whether the control plane keeps a machine held to one AWS region (`region=`): an older one drops it unsaid.
     pub fn region_label(&self) -> bool { self.status.as_ref().is_some_and(|s| s["region_label"] == true) }
     /// Whether this control plane starts Cloudflare containers itself.

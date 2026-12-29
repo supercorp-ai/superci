@@ -240,9 +240,11 @@ impl Served {
 
     fn webhook_as(&self, (body, signature): (Vec<u8>, String), again: Option<&str>) -> u16 {
         let id = again.map(|g| format!("x-github-delivery: {g}\r\n")).unwrap_or_default();
+        // (Of a job, or of the App's own installation.)
+        let of = if serde_json::from_slice::<serde_json::Value>(&body).is_ok_and(|b| b["workflow_job"].is_null() && b["installation"].is_object()) { "installation" } else { "workflow_job" };
         let host = self.url.trim_start_matches("http://");
         let mut s = TcpStream::connect(host).unwrap();
-        s.write_all(format!("POST /webhook HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\nx-github-event: workflow_job\r\n{id}x-hub-signature-256: {signature}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).unwrap();
+        s.write_all(format!("POST /webhook HTTP/1.1\r\nhost: {host}\r\ncontent-type: application/json\r\nx-github-event: {of}\r\n{id}x-hub-signature-256: {signature}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).unwrap();
         s.write_all(&body).unwrap();
         let mut out = String::new();
         let _ = s.read_to_string(&mut out);
@@ -436,13 +438,15 @@ fn answer(plane: &ControlPlane, base: &str, stream: TcpStream, old: Option<Strin
             let l = o.remove("launchers").unwrap_or_default();
             o.insert("agents".into(), l);
             // (What came after it, it does not say: limits for the whole CI and an account came in 0.15.0, a day's in 0.16.0, a
-            // machine held to one region in 0.20.5, free only for a runner and an account in 0.22.0.)
+            // machine held to one region in 0.20.5, free only for a runner and an account in 0.22.0, for the whole CI and a
+            // queue in 0.32.0.)
             let older = |than: &str| { let n = |s: &str| s.split('.').map(|p| p.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>(); n(&version) < n(than) };
             if older("0.15.0") { o.remove("account_limits"); }
             if older("0.16.0") { o.remove("daily_limits"); }
             if older("0.20.5") { o.remove("region_label"); }
             if older("0.22.0") { o.remove("spend_choices"); }
             if older("0.26.0") { o.remove("account_plans"); }
+            if older("0.32.0") { o.remove("free_at_limit"); }
             v.to_string().into_bytes()
         }
         _ => res.body,

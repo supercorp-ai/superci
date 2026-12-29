@@ -1,118 +1,4 @@
 {
-  "plane · github down · calls to POST https://api.github.<random>": {
-    "was": 27,
-    "now": 23,
-    "why": "With GitHub not answering, a job waits, and none is failed at GitHub, which took a token for each and asked whether it still waits.",
-    "users": "none: four fewer token requests while GitHub is down"
-  },
-  "plane · github down · calls to POST https://api.github.<random> · * · aws": {
-    "was": null,
-    "now": null,
-    "why": "The token requests no longer made (see plane · github down · calls to POST https://api.github.<random>).",
-    "users": "none: four fewer token requests while GitHub is down"
-  },
-  "plane · github down · calls to POST https://api.github.<random> · * · body": {
-    "was": {},
-    "now": null,
-    "why": "The token requests no longer made (see plane · github down · calls to POST https://api.github.<random>).",
-    "users": "none: four fewer token requests while GitHub is down"
-  },
-  "plane · github down · *state": {
-    "was": "failed",
-    "now": "waiting",
-    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting.",
-    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
-  },
-  "plane · github down · *retries": {
-    "was": 2,
-    "now": 1,
-    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting.",
-    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
-  },
-  "plane · github down · *rev": {
-    "was": 4,
-    "now": 5,
-    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. Each write of a job's record is counted in it: one more try is one more.",
-    "users": "none: the count tells two writes of one record apart, and is shown nowhere"
-  },
-  "plane · github down · *kept over_asked_at": {
-    "was": "*",
-    "now": null,
-    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. GitHub is asked about jobs that are over with no word of their end from it: none is.",
-    "users": "none: it notes when GitHub was last asked about such jobs, and is shown nowhere"
-  },
-  "plane · github down · *error": {
-    "was": "*",
-    "now": "waiting: what starts its machine does not answer now, trying again (GitHub POST <random>: 503 {\"message\":\"Service Unavailable\"})",
-    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting.",
-    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
-  },
-  "plane · github down · *ended_ms": {
-    "was": "*",
-    "now": null,
-    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting.",
-    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
-  },
-  "plane · github down · *.standard.waiting": {
-    "was": 0,
-    "now": 4,
-    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting.",
-    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
-  },
-  "plane · github down · *.usage.*.not_ran": {
-    "was": 4,
-    "now": 0,
-    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. Jobs that never ran are counted when they end: none has.",
-    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
-  },
-  "plane · github down · *.usage.*.runs": {
-    "was": 3,
-    "now": 0,
-    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. A run is counted when its jobs end: none has.",
-    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
-  },
-  "plane · github down · *kept day:* · hours[*].*": {
-    "was": "*",
-    "now": null,
-    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. The day's totals begin with the first job that ends: none has.",
-    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
-  },
-  "plane · github down · *kept counted-run:*": {
-    "was": "",
-    "now": null,
-    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. A run is counted when its jobs end: none has.",
-    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
-  },
-  "plane · github down · moved · POST /move/export #* · answer · state.job:*": {
-    "was": "*",
-    "now": null,
-    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. Jobs that have ended move to the new control plane; those still waiting finish in the one before, as they always have.",
-    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
-  },
-  "plane · github down · moved back from this one · *": {
-    "was": "*",
-    "now": "*",
-    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. Jobs that have ended move to the new control plane; those still waiting finish in the one before, as they always have. So none of the four is in the new one.",
-    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
-  },
-  "cli reads · github down · the last release's CLI on this control plane · *": {
-    "was": "*",
-    "now": "*",
-    "why": "With GitHub not answering, a job waits, asked for again every 20 seconds and then every minute, up to an hour. Its three tries were used up within minutes, and it failed: at the end of this scenario the last release has four failed jobs, this one four waiting. The last release's CLI says so: waiting, and why.",
-    "users": "none: a job that failed while GitHub was down for a moment runs once it answers again; one still not started after an hour fails as before"
-  },
-  "program · crates/plane-aws/src": {
-    "was": "v0.30.0",
-    "now": "changed",
-    "why": "A request carries the network it came from, as AWS itself says it (x-forwarded-for, whatever the caller wrote there put away): codes to join a computer with are counted by it, twenty from each network.",
-    "users": "none: a computer joins as before, also while a stranger asks for codes"
-  },
-  "program · crates/plane-cloudflare/src": {
-    "was": "v0.30.0",
-    "now": "changed",
-    "why": "A request carries the network it came from, as Cloudflare itself says it (x-forwarded-for, whatever the caller wrote there put away): codes to join a computer with are counted by it, twenty from each network.",
-    "users": "none: a computer joins as before, also while a stranger asks for codes"
-  },
   "dashboard · form · POST /plane/leave · action=": {
     "was": "*",
     "now": null,
@@ -124,5 +10,430 @@
     "now": null,
     "why": "The dialog that stops SuperCI comes with the button that opens it, shown where this computer is signed in to the control plane's cloud. The last release drew it hidden on every such page, also where no button opened it.",
     "users": "none: the button is shown where it was, and opens the same dialog"
+  },
+  "dashboard · field · /queue · action=update · monthly_usd": {
+    "was": "*",
+    "now": null,
+    "why": "A queue's monthly spend is chosen as a provider's is, free only, up to an amount or no limit: the form sends the choice (`spend`) and its amount (`usd`).",
+    "users": "none: the amount is set in the same place, and the last release's field is still taken (a page left open while SuperCI is updated)"
+  },
+  "plane · route* · *.label_rows.owners[0].plan": {
+    "was": null,
+    "now": "free",
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "plane · route* · calls to GET https://api.github.com/org*": {
+    "was": null,
+    "now": "*",
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "plane · route* · calls to GET https://api.github.com/app/installations*": {
+    "was": "*",
+    "now": "*",
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "plane · github passed over · *.label_rows.owners[0].plan": {
+    "was": null,
+    "now": "free",
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "plane · github passed over · calls to GET https://api.github.com/org*": {
+    "was": null,
+    "now": "*",
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "plane · github passed over · calls to GET https://api.github.com/app/installations*": {
+    "was": "*",
+    "now": "*",
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "plane · route* · *.label_rows.owners[0].vendors[1].installed": {
+    "was": null,
+    "now": true,
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "cli reads · * · the last release's CLI on this control plane · status --json · status.label_rows.owners[0].plan": {
+    "was": null,
+    "now": "free",
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "cli reads · route* · the last release's CLI on this control plane · status --json · status.label_rows.owners[0].vendors[1].installed": {
+    "was": null,
+    "now": true,
+    "why": "A runner service in the order is asked about at GitHub as the page opens (the organization's plan, its Apps, its repositories and what its minutes were billed), where nothing had been read yet. The last release waited for its next look, up to a minute, and said until then that it was not known.",
+    "users": "none: the same answers, a moment sooner"
+  },
+  "superci/* · cloudflare size": {
+    "was": {
+      "refused": "at most 4 CPU"
+    },
+    "now": {
+      "refused": "at most 8 CPU"
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job another provider in its order runs still goes there. One larger than 4 CPUs, 12 GB or 20 GB runs on Cloudflare only where its label names Cloudflare or nothing else in the order runs it, where it failed before"
+  },
+  "superci/*ram=* · cloudflare size": {
+    "was": {
+      "refused": "at most 12 GB memory"
+    },
+    "now": {
+      "refused": "at most 24 GB memory"
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job another provider in its order runs still goes there. One larger than 4 CPUs, 12 GB or 20 GB runs on Cloudflare only where its label names Cloudflare or nothing else in the order runs it, where it failed before"
+  },
+  "superci/disk=100* · cloudflare size": {
+    "was": {
+      "refused": "at most 20 GB disk"
+    },
+    "now": {
+      "refused": "at most 40 GB disk"
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job another provider in its order runs still goes there. One larger than 4 CPUs, 12 GB or 20 GB runs on Cloudflare only where its label names Cloudflare or nothing else in the order runs it, where it failed before"
+  },
+  "superci/cpu=6 · cloudflare size": {
+    "was": {
+      "refused": "at most 4 CPU"
+    },
+    "now": {
+      "cpu": 6,
+      "disk_gb": 30,
+      "ram_gb": 18
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job another provider in its order runs still goes there. One larger than 4 CPUs, 12 GB or 20 GB runs on Cloudflare only where its label names Cloudflare or nothing else in the order runs it, where it failed before"
+  },
+  "superci/cpu=8 · cloudflare size": {
+    "was": {
+      "refused": "at most 4 CPU"
+    },
+    "now": {
+      "cpu": 8,
+      "disk_gb": 40,
+      "ram_gb": 24
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job another provider in its order runs still goes there. One larger than 4 CPUs, 12 GB or 20 GB runs on Cloudflare only where its label names Cloudflare or nothing else in the order runs it, where it failed before"
+  },
+  "superci/cpu=8/spot=false · cloudflare size": {
+    "was": {
+      "refused": "at most 4 CPU"
+    },
+    "now": {
+      "cpu": 8,
+      "disk_gb": 40,
+      "ram_gb": 24
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job another provider in its order runs still goes there. One larger than 4 CPUs, 12 GB or 20 GB runs on Cloudflare only where its label names Cloudflare or nothing else in the order runs it, where it failed before"
+  },
+  "superci/cpu=8/arch=arm64 · cloudflare size": {
+    "was": {
+      "refused": "at most 4 CPU"
+    },
+    "now": {
+      "refused": "x64 only"
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job another provider in its order runs still goes there. One larger than 4 CPUs, 12 GB or 20 GB runs on Cloudflare only where its label names Cloudflare or nothing else in the order runs it, where it failed before"
+  },
+  "superci/cpu=8/os=windows · cloudflare size": {
+    "was": {
+      "refused": "at most 4 CPU"
+    },
+    "now": {
+      "refused": "Linux only"
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job another provider in its order runs still goes there. One larger than 4 CPUs, 12 GB or 20 GB runs on Cloudflare only where its label names Cloudflare or nothing else in the order runs it, where it failed before"
+  },
+  "superci/gpu=t4/cpu=8 · cloudflare size": {
+    "was": {
+      "refused": "at most 4 CPU"
+    },
+    "now": {
+      "refused": "no GPUs"
+    },
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20).",
+    "users": "none: a job another provider in its order runs still goes there. One larger than 4 CPUs, 12 GB or 20 GB runs on Cloudflare only where its label names Cloudflare or nothing else in the order runs it, where it failed before"
+  },
+  "runner services": {
+    "was": [
+      "avrea",
+      "bead",
+      "berrybox",
+      "blacksmith",
+      "blinkvm",
+      "boat",
+      "buildpulse",
+      "celesto",
+      "checklane",
+      "compilerdev",
+      "coreload",
+      "craci",
+      "depot",
+      "ffxf",
+      "flamewill",
+      "flockvm",
+      "getmac",
+      "github",
+      "groundbox",
+      "homemade",
+      "instabox",
+      "jog",
+      "latchkey",
+      "luxor",
+      "macci",
+      "machinedev",
+      "monkci",
+      "namespace",
+      "runloft",
+      "runnersio",
+      "sengi",
+      "starsling",
+      "tempus",
+      "ubicloud",
+      "vitko",
+      "warpbuild",
+      "xenobox"
+    ],
+    "now": [
+      "avrea",
+      "bead",
+      "berrybox",
+      "blacksmith",
+      "blinkvm",
+      "boat",
+      "buildpulse",
+      "celesto",
+      "checklane",
+      "compilerdev",
+      "coreload",
+      "craci",
+      "depot",
+      "ffxf",
+      "flamewill",
+      "flockvm",
+      "getmac",
+      "github",
+      "groundbox",
+      "homemade",
+      "instabox",
+      "jog",
+      "latchkey",
+      "luxor",
+      "macci",
+      "machinedev",
+      "monkci",
+      "namespace",
+      "runloft",
+      "runnersio",
+      "sengi",
+      "starsling",
+      "tempus",
+      "ubicloud",
+      "vitko",
+      "warpbuild",
+      "xenobox",
+      "zipline"
+    ],
+    "why": "zipline added to the registry (providers/), a row SuperCI can send jobs to once it is put in a queue's order.",
+    "users": "none: a provider is off until its row is put in the order; an order made before lists none of them, so no job moves"
+  },
+  "* · zipline machine*": {
+    "was": null,
+    "now": "*",
+    "why": "zipline added to the registry: its machine for each label, none before.",
+    "users": "none: zipline runs a job only once its row is put in a queue's order"
+  },
+  "plane · every label* · *cloud": {
+    "was": "",
+    "now": "cloudflare",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *cpu": {
+    "was": null,
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. Each with its machine, where none was before.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *machine_id": {
+    "was": null,
+    "now": "container-1",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. Each with its machine, where none was before.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *machine_type": {
+    "was": null,
+    "now": "standard-2",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. Each with its machine, where none was before.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *runner": {
+    "was": null,
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. Each with its runner, where none was before.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *runner_id": {
+    "was": null,
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. Each with its runner, where none was before.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *launched_ms": {
+    "was": null,
+    "now": 1797638400000,
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *started_ms": {
+    "was": null,
+    "now": 1797638400000,
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *seen_in_progress": {
+    "was": false,
+    "now": true,
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *failed_fast": {
+    "was": true,
+    "now": null,
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *state": {
+    "was": "failed",
+    "now": "done",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *rev": {
+    "was": 5,
+    "now": 6,
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. Each write of a job's record is counted in it.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *error": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). What says why nothing runs a job names Cloudflare's most as it is now, and a job that runs has no such words.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *billed_minutes": {
+    "was": 117,
+    "now": 119,
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. They are counted as jobs that ran.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *.billed": {
+    "was": 117,
+    "now": 119,
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. They are counted as jobs that ran.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *.ran": {
+    "was": 117,
+    "now": 119,
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. They are counted as jobs that ran.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *.not_ran": {
+    "was": 56,
+    "now": 54,
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. They are counted as jobs that ran.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · *.wait_steps.0": {
+    "was": 117,
+    "now": 119,
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. They are counted as jobs that ran.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · calls to POST https://api.github.com/orgs/acme/actions/runners/generate-jitconfig · * · body.name": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. A runner that only says why a job cannot run has -x at the end of its name, and one that runs it none.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · calls to POST https://runners.acme.workers.dev/launch · * · body.cpu": {
+    "was": 1,
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. Each has its own machine there, in place of the small one that said why it could not run.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · calls to POST https://runners.acme.workers.dev/launch · * · body.ram_gb": {
+    "was": 4,
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. Each has its own machine there, in place of the small one that said why it could not run.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · calls to POST https://runners.acme.workers.dev/launch · * · body.disk_gb": {
+    "was": 8,
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. Each has its own machine there, in place of the small one that said why it could not run.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · calls to POST https://runners.acme.workers.dev/launch · * · body.max_minutes": {
+    "was": 10,
+    "now": 360,
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. Each has its own machine there, in place of the small one that said why it could not run.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · calls to POST https://runners.acme.workers.dev/launch · * · body.name": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. Each has its own machine there, in place of the small one that said why it could not run.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · calls to POST https://runners.acme.workers.dev/launch · * · body.fail": {
+    "was": "*",
+    "now": null,
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. Each has its own machine there, in place of the small one that said why it could not run.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · calls to POST https://runners.acme.workers.dev/stop*": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. Their machines are stopped once their jobs end.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · calls to DELETE https://api.github.<random>*": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. No runner that only said why is left to delete at GitHub.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · calls to GET https://api.github.<random>*": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. No job is asked about at GitHub while a runner says why it cannot run.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "plane · every label* · moved · POST /move/export #* · answer · state.job:*": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). The records of those two jobs, and of those with those words, as they are moved (each compared by its parts as it is kept).",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
+  },
+  "cli reads · every label* · the last release's CLI on this control plane · *": {
+    "was": "*",
+    "now": "*",
+    "why": "A Cloudflare container may have up to 8 CPUs, 24 GB of memory and 40 GB of disk, as Cloudflare allows every account since 17 December 2026 (it was 4, 12 and 20). Two labels here (ram=16/nested-virt=true and cpu=8/arch=x64/nested-virt=true) had nothing in their order that runs them, and failed: now Cloudflare does. The last release's CLI lists them as passed, each row after them one or two further down, and prints Cloudflare's most as it is now.",
+    "users": "none: two labels nothing ran now run at Cloudflare. A job another provider in its order runs still goes there (a job's cloud changes here from none to cloudflare alone)"
   }
 }

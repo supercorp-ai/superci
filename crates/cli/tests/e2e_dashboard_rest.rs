@@ -329,6 +329,9 @@ fn an_app_made_on_github_that_cannot_be_kept_says_so() {
     assert_eq!(common::post(&link, "/signout", &[]).0, 303);
     let (status, said) = back(&state);
     assert!(status >= 400 && said.contains("no control plane yet"), "{status} {said}");
+    // (Nor one to keep in what GitHub asks for that was put off.)
+    let (status, said) = sent(&link, "/permissions/later", &[("installation", "42"), ("what", "organization_administration")]);
+    assert!(status >= 400 && said.contains("no control plane yet"), "{status} {said}");
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -1340,6 +1343,9 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     for (fields, shown) in [
         (vec![("part", "machine"), ("cpu", "2"), ("ram", "8")], "2 CPU"),
         (vec![("part", "limits"), ("max_cpu", ""), ("max_minutes", "30"), ("max_jobs", "2"), ("monthly_usd", ""), ("daily_usd", "20")], "$0.00 of $20.00 today · 2 at once · up to 30 minutes a job"),
+        (vec![("part", "limits"), ("max_jobs", "2"), ("spend", "free"), ("usd", ""), ("daily_usd", "20")], "$0.00 this month · free only · $0.00 of $20.00 today · 2 at once"),
+        (vec![("part", "limits"), ("max_jobs", "3"), ("spend", "cap"), ("usd", "15.5"), ("daily_usd", "")], "$0.00 of $15.50 this month · $0.00 today · 3 at once"),
+        (vec![("part", "limits"), ("max_jobs", "4"), ("spend", "none"), ("usd", "15.5"), ("daily_usd", "")], "$0.00 this month · $0.00 today · 4 at once"),
         (vec![("part", "placement"), ("placement", "auto"), ("minute_usd", "0.1")], "Auto: least money and minutes, a minute at $0.10"),
         (vec![("part", "placement"), ("placement", "order"), ("minute_usd", "")], "The order: the first runner with room"),
         (vec![("part", "allow"), ("repos", ""), ("branches", "main, release/*"), ("tags", "v*"), ("events", "push"), ("workflows", ""), ("pins", "acme/eu-*")], "branches main, release/* · tags v* · events push · forks' pull requests refused · pinned here: acme/eu-*"),
@@ -1362,6 +1368,8 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("daily_usd", "-1")], "A limit is dollars above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("monthly_usd", "inf")], "A limit is dollars above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("daily_usd", "0")], "A limit is dollars above 0"),
+        (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("spend", "cap"), ("usd", "")], "Up to a monthly amount needs the amount"),
+        (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("spend", "cap"), ("usd", "-1")], "A limit is dollars above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "limits"), ("max_cpu", "x")], "max_cpu is a whole number above 0"),
         (vec![("action", "update"), ("name", "release"), ("part", "placement"), ("placement", "auto"), ("minute_usd", "-1")], "That price is not understood"),
         (vec![("action", "update"), ("name", "release"), ("part", "placement"), ("placement", "auto"), ("minute_usd", "inf")], "That price is not understood"),
@@ -1397,7 +1405,7 @@ fn a_queue_is_made_changed_made_default_and_deleted_on_its_pages() {
     // refused to a new queue; renamed back, taking its own former name.
     let (status, to, said) = send(&[("action", "update"), ("name", "release"), ("part", "rename"), ("new_name", "deploy")]);
     assert_eq!((status, to.as_str()), (303, "/?p=queue&name=deploy"), "{said}");
-    until("renamed", "queue&name=deploy", &|w| w.contains("Jobs with this label · formerly release runs-on: superci/queue=deploy") && w.contains("2 at once"));
+    until("renamed", "queue&name=deploy", &|w| w.contains("Jobs with this label · formerly release runs-on: superci/queue=deploy") && w.contains("4 at once"));
     assert!(page("queue&name=release").contains("formerly release") && common::part(&link, "/?p=queue&name=deploy&fragment=1").1.contains(r#"href="/?p=jobs&filter=queue%3Adeploy,release""#));
     let (status, _, words) = send(&[("action", "create"), ("name", "release")]);
     assert!(status == 409 && words.contains("release was what deploy was called"), "{status} {words}");

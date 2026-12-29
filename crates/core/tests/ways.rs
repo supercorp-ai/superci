@@ -39,8 +39,12 @@ impl Timer for Nowhere { async fn wake_in(&self, _: u64) -> io::Result<()> { Ok(
 impl Clock for Nowhere { fn now_ms(&self) -> u64 { 1_790_000_000_000 } }
 
 /// What becomes of a job that comes to a control plane set as `with` says.
-fn job(label: &str, with: impl Fn(&mut Config)) -> String {
+fn job(label: &str, with: impl Fn(&mut Config)) -> String { job_after(0.0, label, with) }
+/// The same, so many dollars spent there today.
+fn job_after(spent: f64, label: &str, with: impl Fn(&mut Config)) -> String {
     let (store, cache) = (Memory::default(), Cache::default());
+    let ran = json!({ "job_id": 9, "run_id": 1, "repo": "acme/app", "state": "done", "at_ms": 1_789_996_400_000u64, "ended_ms": 1_790_000_000_000u64, "installation_id": 42, "cloud": "aws", "usd_per_hour": spent, "seen_in_progress": true });
+    store.0.borrow_mut().insert("job:9".into(), ran.to_string());
     let mut config = Config::new("abc123def456".into());
     config.app = Some(serde_json::from_value(json!({ "id": 99, "slug": "superci-acme", "pem": "", "webhook_secret": "whsec", "owner": "acme", "owner_is_org": true })).unwrap());
     (config.aws_own, config.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(serde_json::from_value(json!({ "access_key_id": "AK", "secret_access_key": "sk", "session_token": null, "expires_at_ms": 1_800_000_000_000u64 })).unwrap()));
@@ -60,8 +64,9 @@ fn a_message_says_where_a_thing_is_done_as_whoever_runs_the_control_plane_does()
     // (Once: what is said after changes nothing.)
     ways::are(&ways::Commands);
     let over = |said: String, has: &str| assert!(said.contains(has) && !said.contains("`superci"), "{said}\nhas not: {has}");
-    over(job("superci", |c| c.routing.monthly_usd = Some(0.0)), "or until the limit is raised (the page of Spend(Ci, Month))");
-    over(job("superci", |c| c.routing.daily_usd = Some(0.0)), "or until the limit is raised (the page of Spend(Ci, Day))");
+    over(job("superci", |c| c.routing.monthly_usd = Some(0.0)), "its jobs go only where they cost nothing (the page of Spend(Ci, Month) lets it spend)");
+    over(job_after(2.0, "superci", |c| c.routing.monthly_usd = Some(2.0)), "or until the limit is raised (the page of Spend(Ci, Month))");
+    over(job_after(2.0, "superci", |c| c.routing.daily_usd = Some(2.0)), "or until the limit is raised (the page of Spend(Ci, Day))");
     over(job("superci", |c| c.routing.daily_usd = Some(0.01)), "a shorter longest job (the page of Minutes(\"standard\")) or a higher limit (the page of Spend(Ci, Day)) makes room");
     over(job("superci/provider=gcp", |_| {}), "by its word, as the page of Runners has it");
     over(job("superci/image=ghcr.io/acme/ci:1", |_| {}), "or give it a name (the page of NameImage { name: None, reference: Some(\"ghcr.io/acme/ci:1\") })");

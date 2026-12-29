@@ -155,10 +155,19 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     assert!(live.len() == 4 && live.iter().all(|l| l.split("</li>").next().unwrap_or_default().contains(third["code"].as_str().unwrap())), "{html}");
     // A computer waiting: read again soon, so its approval shows without a reload.
     assert!(html.contains(r#"<div data-refresh="3">"#), "{html}");
+    // Said on every other page too, with the way here, and by the dot at Providers in the sidebar; not above the list that
+    // has it already.
+    let runs = part(&link, "/?p=runs&fragment=1").1;
+    assert!(words(&runs).contains("build-box is waiting for your approval to run jobs. Review") && runs.contains(r#"<a class="button secondary sm" href="/?p=provider&id=machine">Review</a>"#) && runs.contains(r#"data-marks="providers""#), "{runs}");
+    assert!(!page.contains("is waiting for your approval"), "{page}");
     assert!(html.contains(r#"<select name="runner" aria-label="Runner"><option>lab</option><option>office</option></select>"#), "{html}");
     // Providers lists it, no longer "Soon".
-    let providers = words(&part(&link, "/?p=providers&fragment=1").1);
+    let listed = part(&link, "/?p=providers&fragment=1").1;
+    let providers = words(&listed);
     assert!(providers.contains("Your own computer Your own Mac, Windows or Linux machine, a clean VM per job Set up") && !providers.contains("Your own computer, Google Cloud"), "{providers}");
+    // The computer that waits, first in its list: no connection yet, so not counted among them.
+    assert!(providers.contains("build-box Your own computer 16 CPU · 64 GB Waiting for approval") && !providers.contains("is waiting for your approval"), "{providers}");
+    assert!(listed.contains(&format!(r#"<span class="count">{}</span>"#, listed.matches(r#"<a class="conn-row" href="#).count())) && listed.matches(r#"<a class="conn-row" data-asks href="#).count() == 1, "{listed}");
     // A row for each runner of computers, opening their page (not taken for a Modal workspace's).
     assert!(providers.contains("office Clean VM per job") && providers.contains("lab Clean VM per job") && !providers.contains("Modal · office") && !providers.contains("Modal · lab"), "{providers}");
     assert!(words(&part(&link, "/?p=provider&id=office&fragment=1").1).contains("Add a computer"));
@@ -239,6 +248,14 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
         let (status, _, said) = post(&link, "/hosts/approve", &[("code", third["code"].as_str().unwrap()), ("runner", word)]);
         assert!(status == 400 && words(&said).contains("cannot be its runner"), "{word}: {}", words(&said));
     }
+    // Approved: nothing waits, and nothing says so. Two more that ask are counted.
+    assert_eq!(post(&link, "/hosts/approve", &[("code", third["code"].as_str().unwrap()), ("runner", "lab")]).0, 303);
+    let runs = || (0..40).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); part(&link, "/?p=runs&fragment=1").1 });
+    let calm = runs().find(|p| p.contains("data-marks=")).unwrap_or_default();
+    assert!(calm.contains(r#"data-marks="""#) && !calm.contains("for your approval"), "{calm}");
+    for _ in 0..2 { ask(&served, "/hosts/join", None, machine()); }
+    let two = runs().find(|p| p.contains("for your approval")).map(|p| words(&p)).unwrap_or_default();
+    assert!(two.contains("2 computers are waiting for your approval to run jobs. Review"), "{two}");
     let _ = link_child.kill();
 }
 
@@ -422,7 +439,7 @@ fn computers_are_not_changed_without_a_control_plane_or_a_sign_in_to_its_cloud_a
         assert!(status != 0 && v["error"].as_str().is_some_and(|e| !e.is_empty()), "{args:?}: {v}");
     }
     let (mut child, link) = common::dashboard(&alone);
-    for path in ["/hosts/approve", "/hosts/remove", "/hosts/clear"] { assert!(post(&link, path, &[("code", "BCDF-GHJK"), ("id", "habc")]).0 >= 400, "{path}") }
+    for path in ["/hosts/approve", "/hosts/remove", "/hosts/clear", "/permissions/later"] { assert!(post(&link, path, &[("code", "BCDF-GHJK"), ("id", "habc")]).0 >= 400, "{path}") }
     let _ = child.kill();
     // Its key alone, no sign-in to its cloud: nothing changed.
     let keyed = common::home(&served);

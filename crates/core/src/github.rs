@@ -208,11 +208,13 @@ async fn public_repos(http: &dyn Http, api: &str, token: &str, org: &str) -> Res
     Ok(pages(http, api, token, &format!("/orgs/{org}/repos?type=public&per_page=100"), None).await?.iter().filter_map(|x| x["name"].as_str().map(str::to_string)).collect())
 }
 
-/// The Apps installed on an organization, by slug (a vendor's is how its machines take the organization's jobs):
-/// needs organization administration (read).
-pub async fn org_apps(http: &dyn Http, api: &str, token: &str, org: &str) -> Result<Vec<String>> {
+/// The Apps installed on an organization, by slug (a vendor's is how its machines take the organization's jobs), one
+/// suspended there not among them (GitHub tells it nothing); beside one on chosen repositories only, the page they are
+/// chosen on (which they are, GitHub tells nobody else): needs organization administration (read).
+pub async fn org_apps(http: &dyn Http, api: &str, token: &str, org: &str) -> Result<Vec<(String, Option<String>)>> {
     let v = gh(http, api, "GET", &format!("/orgs/{org}/installations?per_page=100"), token, None).await?;
-    Ok(v["installations"].as_array().into_iter().flatten().filter_map(|i| i["app_slug"].as_str().map(str::to_string)).collect())
+    let chosen_at = |i: &serde_json::Value| i["html_url"].as_str().filter(|_| i["repository_selection"] == "selected").map(str::to_string);
+    Ok(v["installations"].as_array().into_iter().flatten().filter(|i| i["suspended_at"].is_null()).map(|i| (i["app_slug"].as_str().unwrap_or_default().to_string(), chosen_at(i))).collect())
 }
 
 /// A workflow started by hand (`workflow_dispatch`) on a branch, with its inputs: needs Actions (write).

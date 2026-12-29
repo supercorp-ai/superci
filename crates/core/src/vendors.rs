@@ -116,7 +116,10 @@ impl Vendor {
 
     /// The vendor's free minutes a job of `ms` that ended at a time used: its time as the vendor bills it, in minutes,
     /// times the machine's factor.
-    pub fn minutes(&'static self, m: &Machine, ms: u64, at_ms: u64) -> f64 { self.billing(Meter::Machine, &Ctx::machine(m), at_ms).billable_ms(ms) as f64 / 60_000.0 * m.units_per_minute(m.cpu) }
+    pub fn minutes(&'static self, m: &Machine, ms: u64, at_ms: u64) -> f64 { self.billed_minutes(m, ms, at_ms) * m.units_per_minute(m.cpu) }
+
+    /// A job's time on a machine as the vendor bills it, in minutes.
+    pub fn billed_minutes(&'static self, m: &Machine, ms: u64, at_ms: u64) -> f64 { self.billing(Meter::Machine, &Ctx::machine(m), at_ms).billable_ms(ms) as f64 / 60_000.0 }
 
     /// What a job of `ms` on a machine that ended at a time cost at the vendor's price, as it bills it, in dollars.
     pub fn usd(&'static self, m: &Machine, ms: u64, at_ms: u64) -> f64 { catalog::usd(self.billing(Meter::Machine, &Ctx::machine(m), at_ms).billed(self.machine_usd(m, m.cpu, at_ms), ms)) }
@@ -140,6 +143,18 @@ pub fn minutes_left(v: &'static Vendor, plan: &str, used: f64, at_ms: u64) -> Op
         }
         Free::Trial { minutes, .. } if minutes > 0 => Some(minutes as f64 - used),
         Free::None | Free::Trial { .. } | Free::Credit { .. } | Free::Included(_) => None,
+    }
+}
+
+/// How many minutes on one of a vendor's machines what is left of its free amount covers: its free minutes as the machine
+/// uses them, or its credit at the machine's price (`usd`: what the owner's jobs used of it). None where it gives the
+/// machine nothing free, or what it gives is not counted (a trial by days).
+pub fn free_minutes(v: &'static Vendor, m: &Machine, plan: &str, used: f64, usd: f64, at_ms: u64) -> f64 {
+    match (v.free(&Ctx::machine(m), at_ms), minutes_left(v, plan, used, at_ms)) {
+        (Free::None | Free::Included(_), _) => 0.0,
+        (_, Some(left)) => left / m.units_per_minute(m.cpu),
+        (Free::Credit { usd: credit }, None) => (catalog::usd(credit) - usd) / v.usd_min(m, at_ms),
+        _ => 0.0,
     }
 }
 
@@ -411,6 +426,22 @@ mod tests {
         assert_eq!((pinned(&s), on("blacksmith"), on("github")), (None, Some(4), None));
     }
 
+    /// How long what is left of a free amount lasts on a machine: minutes as it uses them (twice as fast at twice the
+    /// CPUs), a credit at its price; past it, less than nothing. Nothing on a machine it is not for, nor where what is
+    /// free is not counted (a trial by days).
+    #[test]
+    fn a_free_amount_lasts_as_long_as_the_machine_takes_to_use_it() {
+        let lasts = |word: &str, id: &str, used: f64, usd: f64| { let v = vendor(word).unwrap(); let m = v.machines.iter().find(|m| m.id == id).unwrap(); (free_minutes(v, m, "free", used, usd, T), v.usd_min(m, T)) };
+        let bs = |label: &str, used: f64| { let (v, m) = of_label(label).unwrap(); free_minutes(v, m, "free", used, 7.0, T) };
+        assert_eq!((bs("blacksmith-2vcpu-ubuntu-2404", 1000.0), bs("blacksmith-4vcpu-ubuntu-2404", 1000.0), bs("blacksmith-2vcpu-ubuntu-2404", 3001.0)), (2000.0, 1000.0, -1.0));
+        assert_eq!((lasts("github", "ubuntu-24.04", 500.0, 3.0).0, lasts("github", "larger-linux-x64", 500.0, 3.0).0), (1500.0, 0.0));
+        let (credit, usd_min) = lasts("ubicloud", "ubicloud-standard-2", 0.0, 0.5);
+        assert!(usd_min > 0.0 && (credit - 2.0 / usd_min).abs() < 1e-9, "{credit}");
+        assert!(lasts("ubicloud", "ubicloud-standard-2", 0.0, 3.0).0 < 0.0);
+        let ns = vendor("namespace").unwrap();
+        assert_eq!(free_minutes(ns, &ns.machines[0], "free", 0.0, 0.0, T), 0.0);
+    }
+
     #[test]
     fn free_minutes_are_counted_as_each_vendor_counts_them() {
         let (bs, arm) = of_label("blacksmith-2vcpu-ubuntu-2404-arm").unwrap();
@@ -517,7 +548,7 @@ mod tests {
     fn every_vendor_is_whole() {
         assert_eq!(vendor("nobody"), None);
         let words: Vec<&str> = VENDORS.iter().map(|v| v.word).collect();
-        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "bead", "berrybox", "blinkvm", "boat", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "ffxf", "flamewill", "flockvm", "getmac", "homemade", "instabox", "jog", "latchkey", "luxor", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling", "tempus", "ubicloud", "vitko", "warpbuild", "xenobox"]);
+        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "bead", "berrybox", "blinkvm", "boat", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "ffxf", "flamewill", "flockvm", "getmac", "homemade", "instabox", "jog", "latchkey", "luxor", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling", "tempus", "ubicloud", "vitko", "warpbuild", "xenobox", "zipline"]);
         // (Each as its rows are once all of them begin: the later providers' rows start after T.)
         let at = T + 5 * 86_400_000;
         for v in VENDORS {

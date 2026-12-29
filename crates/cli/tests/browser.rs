@@ -45,6 +45,12 @@ fn either(words: &str, shown: &dyn Fn(&str) -> String) -> String {
 /// The same, its lines and spaces read as single spaces (a figure and its label in elements of their own).
 fn reads(words: &str) -> String { format!("document.querySelector('main') && document.querySelector('main').innerText.replace(/\\s+/g, ' ').includes({})", serde_json::json!(words)) }
 
+/// The page is read from its control plane, what waits for somebody to do it included.
+const READ: &str = "document.querySelector('[data-marks]') && document.querySelector('main') && !document.querySelector('main').innerText.includes('Reading your control plane')";
+
+/// The sidebar has its dot at a page, where something waits for somebody to do it (said to a screen reader too).
+fn dotted(page: &str) -> String { format!("[...document.querySelectorAll('nav a')].some(a => new URL(a.href, location.href).searchParams.get('p') === '{page}' && (a.getAttribute('aria-label') || '').endsWith(': needs you'))") }
+
 /// What the page's main part shows holds `words`, once every line folded on it is opened (Control plane's other
 /// providers to set up in, under "Move it to another provider"; an account's lines on its page; a job's Routing &
 /// timing, with its start and details).
@@ -1236,8 +1242,7 @@ fn repositories_show_github_apps_as_each_older_control_plane_says_them() {
     let served = serve(|_| {});
     served.connect_github();
     // A further organization's App, as the dashboard leaves one.
-    let mut more = superci_testkit::GitHub::app();
-    (more["id"], more["owner"], more["slug"]) = (77.into(), "acme-corp".into(), "superci-acme-corp".into());
+    let more = served.github.another_app(77, "acme-corp");
     served.aws.put(&format!("/superci/{PLANE}/GITHUB_APP_77"), &more.to_string());
     let home = home(&served);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
@@ -1245,8 +1250,8 @@ fn repositories_show_github_apps_as_each_older_control_plane_says_them() {
     until("both organizations", || { let r = repos(); r.contains("Remove acme-corp?") && common::words(&r).contains("GitHub · acme-corp") });
     // Installations not said to be whose: each App's.
     served.answer_as("", &["installations.*.app"]);
-    until("the installations, each App's", || common::words(&repos()).matches("acme · all repositories acme · all repositories").count() == 2);
-    until("their permissions", || { let p = common::words(&plane_pages(&link, "/?p=planes&fragment=1").1); p.contains("Permissions") && p.contains("acme-corp: ") });
+    until("the installations, each App's", || common::words(&repos()).matches("acme · all repositories acme-corp · all repositories").count() == 2);
+    until("their permissions", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("GitHub acme-corp: App superci-acme-corp Up to date"));
     // The one App, as before several.
     served.answer_as("", &["apps"]);
     until("the one App", || { let r = common::words(&repos()); r.contains("acme · all repositories") && !r.contains("acme-corp") });
@@ -2063,7 +2068,7 @@ fn an_app_made_where_it_is_installed_already_is_said_connected_at_once() {
     let state = form.split("state=").nth(1).unwrap().split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_').next().unwrap().to_string();
     assert_eq!(common::get(&link, &format!("/github/callback?code=a1b2c3d4e5f6&state={state}")).0, 303);
     let (_, html) = common::part(&link, "/?p=repos&manage=1&fragment=1");
-    assert!(!html.contains("Connecting GitHub") && common::words(&html).contains("acme · all repositories Connected Manage on GitHub"), "{}", common::words(&html));
+    assert!(!html.contains("Connecting GitHub") && common::words(&html).contains("acme · all repositories Connected Permissions Manage on GitHub"), "{}", common::words(&html));
     for _ in 0..2 {
         let (status, _, page) = common::get(&link, "/github/installed?installation_id=1&setup_action=install");
         assert!(status < 400 && common::words(&page).contains("Installed on GitHub"), "{status} {}", common::words(&page));
@@ -3618,6 +3623,97 @@ fn money_limits_the_longest_job_the_cache_and_public_repositories_are_set_in_the
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// The whole workspace kept free only from the spend chip, then its queue from the queue's page: AWS, which gives nothing
+/// for free, says so on its row and gets no job, and Cloudflare within what it includes does. An amount, and no limit
+/// with that amount still in its field, are saved as chosen. A control plane from before it: an amount alone to give.
+#[test]
+fn a_workspace_and_a_queue_are_kept_free_only_from_their_limits() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|c| {
+        c.containers = true;
+        (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX }));
+    });
+    served.connect_github();
+    served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"aws"},{"cloud":"cloudflare"}]}"#);
+    // (AWS starts a machine when asked, as it answered a real job.)
+    served.aws.replaying(include_str!("../fixtures/aws/launch/spot.jsonl"), &[]);
+    let home = signed_in(&served);
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    let month = || served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "ROUTING").and_then(|(_, v)| serde_json::from_str::<serde_json::Value>(&v).ok()).unwrap_or_default()["monthly_usd"].clone();
+    let settled = |words: &str| format!("{} && !document.body.classList.contains('busy')", reads(words));
+    // What a runner's row says of it: available, or why not.
+    let row = |cloud: &str, said: &str| format!("((r => r && r.querySelector('.step-state').textContent.includes({}))(document.querySelector('ol.pools [data-cloud=\"{cloud}\"]')))", serde_json::json!(said));
+    let save_all = |b: &mut Browser, way: &str| {
+        b.click("button.cap", "");
+        b.wait("document.getElementById('limit-all').open");
+        if way == "Up to" { b.fill("#limit-all input[name=usd]", "12.5") } else { b.click("#limit-all .spend-pick label", way) }
+        b.click("#limit-all button.primary", "Save");
+    };
+    b.goto(&format!("{link}&p=routing"));
+    b.wait(&format!("{} && {}", row("aws", "Available"), row("cloudflare", "Available")));
+    save_all(&mut b, "Free only");
+    b.wait(&settled("$0.00 this month · free only"));
+    assert_eq!(month(), 0.0);
+    b.wait(&format!("{} && {}", row("aws", "Nothing free"), row("cloudflare", "Available")));
+    // A job of the queue: past AWS, first in the order, to Cloudflare.
+    let runs = |served: &superci_testkit::Served| {
+        let (id, queued) = served.github.queue("test", "superci", served.now_ms());
+        served.webhook(queued);
+        served.store.under(&format!("job:{id}")).into_iter().next().map(|(_, j)| j).unwrap_or_default()
+    };
+    let j = runs(&served);
+    assert!(j["state"] == "launched" && j["cloud"] == "cloudflare", "{j}");
+    // Up to $12.50, and no limit with it still in the field: AWS takes the next.
+    save_all(&mut b, "Up to");
+    b.wait(&settled("of $12.50 this month"));
+    assert_eq!(month(), 12.5);
+    save_all(&mut b, "No limit");
+    b.wait(&settled("this month · no limit"));
+    assert!(month().is_null(), "{}", month());
+    b.wait(&row("aws", "Available"));
+    let j = runs(&served);
+    assert!(j["state"] == "launched" && j["cloud"] == "aws", "{j}");
+    // Its queue, from the queue's page.
+    let limits = |said: &str| format!("document.querySelector('#q-limits summary') && document.querySelector('#q-limits summary').innerText.includes({}) && !document.body.classList.contains('busy')", serde_json::json!(said));
+    let save_queue = |b: &mut Browser, way: &str| {
+        b.click("#q-limits summary", "Limits");
+        if way == "Up to" { b.fill("#q-limits input[name=usd]", "30") } else { b.click("#q-limits .spend-pick label", way) }
+        b.click("#q-limits .qsec-foot button.primary", "Save");
+    };
+    let told = || String::from_utf8(common::command(&home).args(["queues", "retrieve", "standard"]).output().unwrap().stdout).unwrap();
+    b.goto(&format!("{link}&p=queue&name=standard"));
+    b.wait("document.querySelectorAll('details.qsec').length === 4");
+    save_queue(&mut b, "Free only");
+    b.wait(&limits("this month · free only"));
+    assert!(told().contains("Spend: free only ("), "{}", told());
+    let j = runs(&served);
+    assert!(j["state"] == "launched" && j["cloud"] == "cloudflare", "{j}");
+    b.goto(&format!("{link}&p=routing"));
+    b.wait(&format!("{} && {} && {}", row("aws", "Nothing free"), row("cloudflare", "Available"), reads("this month · no limit")));
+    b.goto(&format!("{link}&p=queue&name=standard"));
+    b.wait("document.querySelectorAll('details.qsec').length === 4");
+    save_queue(&mut b, "Up to");
+    b.wait(&limits("of $30.00 this month"));
+    save_queue(&mut b, "No limit");
+    b.wait(&format!("{} && !({})", limits("this month"), limits("of $30.00")));
+    assert!(told().contains("Spend: no limit a month ("), "{}", told());
+    // From before free only for either: an amount alone, and the choice sent all the same is refused, nothing changed.
+    *served.aws.old_version.lock().unwrap() = Some("0.31.0".into());
+    b.goto(&format!("{link}&p=routing"));
+    b.wait("document.querySelector('#limit-all input[name=usd]') && !document.querySelector('#limit-all input[name=spend]')");
+    b.goto(&format!("{link}&p=queue&name=standard"));
+    b.wait("document.querySelector('#q-limits input[name=monthly_usd]') && !document.querySelector('#q-limits input[name=spend]')");
+    for (path, fields, said) in [("/routing", &[("action", "monthly_usd"), ("spend", "free")][..], "Free only needs a newer control plane"),
+        ("/queue", &[("action", "update"), ("name", "standard"), ("part", "limits"), ("spend", "free")], "Free only, for a queue, needs a newer control plane")] {
+        let (status, text) = post(&mut b, path, fields);
+        assert!(status == 409 && text.contains(said), "{path}: {status} {text}");
+    }
+    assert!(month().is_null() && told().contains("Spend: no limit a month ("), "{} {}", month(), told());
+    assert!(served.aws.unanswered.lock().unwrap().is_empty(), "{:?}", served.aws.unanswered.lock().unwrap());
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// Code hosts lists each repository whose jobs came here and each public one GitHub says the App is on, a public
 /// one with its switch: turned on, its jobs run here, and the page it was turned on is the one shown again.
 #[test]
@@ -3652,6 +3748,81 @@ fn a_public_repository_is_let_run_jobs_from_its_switch_on_code_hosts() {
     // (Its row as the control plane says it once read again: the page drawn from the reading before may come first.)
     b.wait(&format!("location.search.includes('manage=1') && {}", shows("Code hosts")));
     b.wait("(document.querySelector('.rrs') || {innerText: ''}).innerText.includes('Public · Receiving jobs · No jobs here yet')");
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// An organization with 99 repositories: each page that lists them shows a few, more when asked for, and finds any of
+/// them; what was typed stays while the page reads itself anew, and is gone on another page.
+#[test]
+fn a_long_list_of_repositories_shows_a_few_more_when_asked_and_finds_any() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|c| {
+        (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX }));
+    });
+    served.connect_github();
+    let list = serde_json::json!({ "total_count": 99, "repositories": (0..99).map(|i| serde_json::json!({ "full_name": format!("acme/repo-{i:02}"), "private": false })).collect::<Vec<_>>() }).to_string();
+    served.github.answer_with("GET", "/installation/repositories?per_page=100&page=1", 200, &[], &list);
+    let home = signed_in(&served);
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    let routing = || served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "ROUTING").and_then(|(_, v)| serde_json::from_str::<serde_json::Value>(&v).ok()).unwrap_or_default();
+    // The rows a person sees, and what is said beside the button.
+    let seen = |b: &mut Browser| b.eval("[...document.querySelectorAll('.few [data-find]')].filter(r => r.offsetParent).map(r => r.dataset.find)").as_array().cloned().unwrap_or_default();
+    let said = |words: &str| format!("document.querySelector('.few-do') && document.querySelector('.few-do').innerText.replace(/\\s+/g, ' ').trim() === {words:?}");
+    b.goto(&link);
+    b.wait(&page_shows("Overview"));
+    post(&mut b, "/routing", &[("action", "vendor_add"), ("cloud", "blacksmith")]);
+    // Blacksmith's page: five, twenty more, then those a search finds among all of them.
+    b.goto(&format!("{link}&p=provider&id=blacksmith"));
+    b.wait(&said("Show 20 more 5 of 99"));
+    assert_eq!(seen(&mut b).len(), 5);
+    b.click(".few-do button", "Show 20 more");
+    b.wait(&said("Show 20 more 25 of 99"));
+    assert_eq!(seen(&mut b).len(), 25);
+    b.fill(".few input", "repo-");
+    b.wait(&said("Show 20 more 20 of 99 found"));
+    b.fill(".few input", "REPO-7 ");
+    b.wait(&said("10 found"));
+    assert_eq!(seen(&mut b), (70..80).map(|i| serde_json::json!(format!("acme/repo-{i}"))).collect::<Vec<_>>());
+    b.fill(".few input", "nothing like it");
+    b.wait(&said("Nothing found"));
+    // One found given the carrier: once the page is read again, back in its tab, the search is as it was.
+    b.fill(".few input", "repo-42");
+    b.wait(&said("1 found"));
+    assert_eq!(post(&mut b, "/routing", &[("action", "carrier_add"), ("repo", "acme/repo-42"), ("back", "blacksmith")]).1, "redirected");
+    b.eval(&format!("document.activeElement.blur(); {BACK}"));
+    b.wait(&format!("{} && {}", reads("acme/repo-42 Has the carrier Remove"), said("1 found")));
+    assert_eq!((b.eval("document.querySelector('.few input').value"), seen(&mut b)), (serde_json::json!("repo-42"), vec![serde_json::json!("acme/repo-42")]));
+    // Another page and back: a few again, the one with the carrier first.
+    b.click(".side a", "Runs");
+    b.wait("location.search.includes('p=runs') && !document.querySelector('.few')");
+    b.goto(&format!("{link}&p=provider&id=blacksmith"));
+    b.wait(&said("Show 20 more 5 of 99"));
+    assert_eq!((b.eval("document.querySelector('.few input').value"), seen(&mut b)[0].clone()), (serde_json::json!(""), serde_json::json!("acme/repo-42")));
+    // The public ones allowed, in Settings: found by the search and ticked, it is saved though the search was cleared; Enter
+    // in the search saves nothing.
+    b.goto(&format!("{link}&p=settings"));
+    b.wait(&shows("Public repositories"));
+    b.click("button.secondary", "Choose…");
+    b.wait("document.getElementById('public-repos').open");
+    b.fill(".few input", "repo-55");
+    b.wait(&said("1 found"));
+    let kept = b.eval("var e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }); document.querySelector('.few input').dispatchEvent(e); e.defaultPrevented && document.getElementById('public-repos').open");
+    assert_eq!(kept, serde_json::json!(true), "Enter looks, and saves nothing");
+    b.click(".few label.chk", "repo-55");
+    b.fill(".few input", "");
+    b.wait(&said("Show 20 more 5 of 99"));
+    b.click("#public-repos button.primary", "Save");
+    until("the public repository allowed", || routing()["public_repos"] == serde_json::json!(["acme/repo-55"]));
+    // Code hosts: a few with their switches; one found is turned on where it is.
+    b.goto(&format!("{link}&p=repos&manage=1"));
+    b.wait(&said("Show 20 more 5 of 99"));
+    b.fill(".few input", "repo-31");
+    b.wait(&said("1 found"));
+    b.click(r#"button[aria-label="Jobs from acme/repo-31"]"#, "");
+    until("allowed from its switch", || routing()["public_repos"] == serde_json::json!(["acme/repo-55", "acme/repo-31"]));
+    b.wait(&format!("location.search.includes('manage=1') && {}", reads("acme/repo-31 Public · Receiving jobs")));
+    assert!(served.aws.unanswered.lock().unwrap().is_empty(), "{:?}", served.aws.unanswered.lock().unwrap());
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -3706,6 +3877,33 @@ fn the_default_machine_is_picked_on_workflows_and_the_workspace_renamed_in_setti
     b.wait(&on_view("Jobs"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The machine picker says who runs what is picked as the control plane places it: Cloudflare's larger machines where
+/// nothing else in the order runs the job, and none that is taken out of the order.
+#[test]
+fn the_machine_picker_says_who_runs_a_machine_past_cloudflares_usual_ones() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    for (routing, said) in [
+        (r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws"},{"cloud":"aws-on-demand"}]}"#, ["Cloudflare4 CPU · 12 GB, AWS4 CPU · 16 GB", "Cloudflare, AWS8 CPU · 32 GB", "Cloudflare, AWS16 CPU · 64 GB"]),
+        (r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws","off":true},{"cloud":"aws-on-demand","off":true}]}"#, ["Cloudflare4 CPU · 12 GB", "Cloudflare8 CPU · 24 GB", "Cloudflare"]),
+    ] {
+        let served = serve(|c| (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX })));
+        served.connect_github();
+        served.aws.put(&format!("/superci/{PLANE}/ROUTING"), routing);
+        let home = signed_in(&served);
+        let (mut child, link) = dashboard(&home);
+        b.goto(&format!("{link}&p=workflows&setup=standard"));
+        b.wait("document.getElementById('label-picker') !== null");
+        b.eval("document.getElementById('label-picker').showModal()");
+        for (cpu, said) in ["4", "8", "16"].into_iter().zip(said) {
+            b.eval(&format!("(() => {{ const f = document.querySelector('#label-picker form'); f.cpu.value = '{cpu}'; f.dispatchEvent(new Event('change', {{bubbles: true}})); }})()"));
+            b.wait(&format!("document.querySelector('#label-picker [data-label]').textContent === 'superci/cpu={cpu}'"));
+            assert_eq!(b.eval("[...document.querySelectorAll('#label-picker .fit')].map(x => x.textContent.trim()).join(', ')").as_str(), Some(said), "{routing} {cpu}");
+        }
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&home);
+    }
 }
 
 #[test]
@@ -4417,7 +4615,7 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
         (&[("action", "nothing-of-the-kind")], "Unknown change"),
         // Label rows: a vendor SuperCI knows, a repository's carrier by owner/name. (Their limits: the dashboard's own
         // test.)
-        (&[("action", "vendor_add"), ("cloud", "nobody")], "Unknown runner service"),
+        (&[("action", "vendor_add"), ("cloud", "nobody")], "Unknown provider"),
         (&[("action", "carrier_add"), ("repo", "acme")], "A repository is owner/name"),
         (&[("action", "carrier_remove"), ("repo", "acme/a b")], "A repository is owner/name"),
         (&[("action", "carrier_add"), ("repo", "acme/a b")], "A repository is owner/name"),
@@ -4425,6 +4623,7 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
         (&[("action", "pool"), ("cloud", "aws"), ("spend", "cap")], "How much a month?"),
         (&[("action", "pool"), ("cloud", "aws"), ("spend", "free")], "AWS gives nothing for free here"),
         (&[("action", "account_usd"), ("account", "cloudflare"), ("spend", "cap")], "How much a month?"),
+        (&[("action", "monthly_usd"), ("spend", "cap")], "How much a month?"),
         (&[("action", "account_usd"), ("account", "aws"), ("spend", "free")], "Nothing free there"),
     ] {
         let before = routing();
@@ -4506,11 +4705,12 @@ fn what_settings_forms_must_not_take_is_refused_or_left_out_and_nothing_else_cha
     }
     for _ in 0..2 { post(&mut b, "/routing", &[("action", "public_add"), ("repo", "acme/site")]); }
     until("the public repository", || routing()["public_repos"].as_array().is_some_and(|r| r.iter().filter(|r| r.as_str().is_some_and(|s| s.eq_ignore_ascii_case("acme/site"))).count() == 1));
-    // Many more (GitHub not listing them): the first few named and how many more, the dialog with a search.
+    // Many more (GitHub not listing them): the first few named and how many more, and the dialog with all ten: each is
+    // allowed, so none is left behind a button.
     for n in 1..=9 { post(&mut b, "/routing", &[("action", "public_add"), ("repo", &format!("acme/lib{n}"))]); }
     until("nine more", || routing()["public_repos"].as_array().is_some_and(|r| r.len() >= 10));
     b.goto(&format!("{link}&p=settings"));
-    b.wait(&format!("{} && !!document.querySelector('input.dlg-search')", reads("more")));
+    b.wait(&format!("{} && document.querySelectorAll('#public-repos .chk-list > :not([hidden]) input:checked').length === 10 && !document.querySelector('#public-repos .few')", reads("site, lib1, lib2 and 7 more")));
     // A form's way back that is too long, or not a plain one: back to the start instead.
     for next in [format!("?{}", "a".repeat(130)), "?p=jobs<script>".to_string()] {
         let (got, _) = post(&mut b, "/routing", &[("action", "public_add"), ("repo", "acme/site"), ("next", &next)]);
@@ -5052,8 +5252,13 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     // In the list to connect: each with its logo, how it is reached, its machines, and its free amount last.
     b.wait("[...document.querySelectorAll('#connect-provider .pick')].some(p => p.innerText.includes('Blacksmith') && p.innerText.includes('Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month') && p.querySelector('img'))");
     b.eval("document.getElementById('connect-provider').showModal(); [...document.querySelectorAll('#connect-provider .pick')].find(p => p.innerText.includes('Blacksmith')).querySelector('button').click(); true");
-    // Back on Providers: a card of its own; in Routing, a runner of the default queue.
-    b.wait(&format!("location.search.includes('p=providers') && {}", reads("Blacksmith 2–32 CPU")));
+    // On its page: whether GitHub has it installed there, this App may not read; so it is said, with where to look.
+    b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Not confirmed Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month SuperCI cannot see whether Blacksmith is installed on acme. If it is not, jobs sent there wait. Check on GitHub ↗")));
+    assert_eq!(b.eval("document.querySelector('main .notice.asks a').href"), serde_json::json!("https://github.com/apps/blacksmith-sh"));
+    // On Providers: a row of its own; in Routing, a runner of the default queue.
+    b.goto(&format!("{link}&p=providers"));
+    b.wait(&reads("Blacksmith 2–32 CPU"));
+    b.wait("[...document.querySelectorAll('main a.conn-row')].some(r => r.innerText.includes('Blacksmith') && r.querySelector('.conn-state').innerText.trim() === 'Not confirmed')");
     b.goto(&format!("{link}&p=routing"));
     b.wait(&format!("{} && !document.querySelector('main').innerText.includes('Reading your control plane')", reads("Blacksmith")));
     b.wait(&reads("Blacksmith 2–32 CPU"));
@@ -5067,6 +5272,20 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.eval("var f = [...document.querySelectorAll('main form')].find(f => f.querySelector('input[name=action][value=account_usd]')); f.querySelector('input[name=spend][value=free]').checked = true; f.requestSubmit(); true");
     b.wait(&format!("location.search.includes('id=cloudflare') && {}", reads("Spending limit")));
     b.wait(&reads("this month · free only"));
+    // Up to $20, then no limit with the 20 still in its field: lifted.
+    let account = || served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "ROUTING").and_then(|(_, v)| serde_json::from_str::<serde_json::Value>(&v).ok()).unwrap_or_default();
+    let choose = |b: &mut Browser, way: &str| {
+        b.click("details.qsec summary", "Spending limit");
+        if way == "Up to" { b.fill("details.qsec[open] input[name=usd]", "20") } else { b.click("details.qsec[open] .spend-pick label", way) }
+        b.click("details.qsec[open] button.primary", "Save");
+    };
+    choose(&mut b, "Up to");
+    b.wait(&format!("{} && !document.body.classList.contains('busy')", reads("of $20.00 this month")));
+    assert!(account()["account_usd"]["cloudflare"] == 20.0 && account().get("account_free").is_none_or(|f| f == &serde_json::json!([])), "{}", account());
+    assert_eq!(b.eval("document.querySelector('details.qsec input[name=usd]').value"), serde_json::json!("20"));
+    choose(&mut b, "No limit");
+    b.wait(&format!("{} && !document.body.classList.contains('busy')", reads("Spending limit $0.00 this month · no limit")));
+    assert!(account().get("account_usd").is_none_or(|u| u.get("cloudflare").is_none()), "{}", account());
     // Its own page, from its card: how it is reached, its minutes, its machines and their prices, its spend.
     b.goto(&format!("{link}&p=providers"));
     b.wait(&reads("Blacksmith 2–32 CPU"));
@@ -5074,11 +5293,11 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&format!("location.search.includes('id=blacksmith') && {} && {} && document.querySelector('main').textContent.includes('blacksmith-16vcpu-ubuntu-2404-arm')", reads("About it"), reads("Monthly spend Free only")));
     // How a job reaches it: the workflow's route. Then its carriers, for runs from a computer: the repositories
     // its App sees, here acme/app without one; added (GitHub's page aside), it has it.
-    b.wait(&format!("{} && {} && {}", reads("A job reaches Blacksmith through the workflow's route"), reads("Runs from a computer"), reads("acme/app No carrier: its runs from a computer go to the next runner in their queue")));
+    b.wait(&format!("{} && {} && {}", reads("A job reaches Blacksmith through the workflow's route"), reads("Runs from a computer"), reads("acme/app Add on GitHub")));
     // Its button opens GitHub's page in a tab of its own: sent by the browser itself, with the workspace (a fetch
     // cannot follow the move to GitHub, and a page sent without it cannot say which workspace it is for).
     b.goto(&format!("{link}&p=provider&id=blacksmith&w=default"));
-    b.wait(&reads("acme/app No carrier"));
+    b.wait(&reads("acme/app Add on GitHub"));
     let sent = b.eval("window.sent = null; window.addEventListener('submit', e => { window.sent = !e.defaultPrevented && !!e.target.querySelector('input[name=w]'); e.preventDefault() }, { once: true }); [...document.querySelectorAll('main form[target=_blank]')].find(f => f.querySelector('input[value=carrier_add]')).querySelector('button').click(); window.sent");
     assert_eq!(sent, serde_json::json!(true), "sent by the browser, with its workspace");
     assert_eq!(post(&mut b, "/routing", &[("action", "carrier_add"), ("repo", "acme/app"), ("back", "blacksmith")]).1, "redirected");
@@ -5088,7 +5307,7 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.goto(&format!("{link}&p=providers"));
     b.wait(&format!("{} && !({})", reads("Blacksmith 2–32 CPU"), reads("carrier")));
     b.goto(&format!("{link}&p=provider&id=blacksmith"));
-    b.wait(&format!("{} && {}", reads("acme/app No carrier"), reads("About it")));
+    b.wait(&format!("{} && {}", reads("acme/app Add on GitHub"), reads("About it")));
     // One that takes no carried jobs (Avrea): its page has no runs from a computer.
     post(&mut b, "/routing", &[("action", "vendor_add"), ("cloud", "avrea")]);
     b.goto(&format!("{link}&p=provider&id=avrea"));
@@ -5111,11 +5330,264 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
 }
 
 
+/// Coming back to the dashboard's tab from another (GitHub's, say) a few seconds later: it reads its page again.
+const BACK: &str = "Date.now = (was => () => was() + 6000)(Date.now.bind(Date)); window.dispatchEvent(new Event('focus')); true";
+
+/// An App asks its account for one more permission. Overview and the control plane's page say so, each with the way to a
+/// page that says what it is for and has the link an owner accepts it at. An Admin may say not now, and then only that page
+/// says it; what is asked for later is said again; and once an owner accepts, nothing of it is left.
+#[test]
+fn what_an_app_asks_for_anew_is_said_until_it_is_accepted_or_put_off() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    served.github.asks_for(&[("organization_administration", "read")]);
+    let home = signed_in(&served);
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    let one = "Your App superci-acme asks acme for one more permission on GitHub: organization administration, read only. Until it is accepted, everything works as before. Review";
+    // On Overview and on the control plane's page. (The others keep to their own business; the dot is on all of them.)
+    for (page, said) in [("runs", false), ("planes", true), ("overview", true)] {
+        b.goto(&format!("{link}&p={page}"));
+        b.wait(READ);
+        assert_eq!((b.eval(&reads(one)), b.eval(&dotted("planes"))), (serde_json::json!(said), serde_json::json!(true)), "{page}");
+    }
+    // What it is for, and an owner's link to accept it at, which can be sent to one.
+    let accept = "https://github.com/organizations/acme/settings/installations/42/permissions/update";
+    b.click("main .notice.asks a", "Review");
+    b.wait(&format!("location.search.includes('inspect=github') && {}", reads("One more permission GitHub has mailed the owners of acme: any of them can accept. Until then everything works as before. Organization administration To know its GitHub plan, the minutes used this month, and which providers' Apps are installed.")));
+    assert_eq!(b.eval("[...document.querySelectorAll('main .gp-do a')].map(a => [a.innerText, a.href, a.target])"), serde_json::json!([["Accept on GitHub ↗", accept, "_blank"]]));
+    b.eval("window.copied = null; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: t => { window.copied = t; return Promise.resolve() } } }); true");
+    b.click("main .gp-do button", "Copy link for an owner");
+    b.wait("[...document.querySelectorAll('main .gp-do button')].some(x => x.innerText === 'Copied')");
+    assert_eq!(b.eval("window.copied"), serde_json::json!(accept));
+    // Under it, all the App may do already.
+    b.wait(&reads("What it may do Manage on GitHub ↗"));
+    // Not now: on that page, and its row under Permissions, alone.
+    b.click("main .gp-do button", "Not now");
+    b.wait(&format!("{} && ![...document.querySelectorAll('main .gp-do button')].some(x => x.innerText === 'Not now')", reads("Put off: no other page mentions it.")));
+    for page in ["overview", "planes"] {
+        b.goto(&format!("{link}&p={page}"));
+        b.wait(READ);
+        assert_eq!((b.eval(&reads("on GitHub: organization administration")), b.eval(&dotted("planes"))), (serde_json::json!(false), serde_json::json!(false)), "{page}");
+    }
+    b.goto(&format!("{link}&p=planes&inspect=permissions"));
+    b.wait(&reads("GitHub acme has 1 permission to accept To accept"));
+    // One more asked for since: both are said, for GitHub asks for all of it at once. (One nothing here knows, by GitHub's
+    // own name for it.)
+    served.github.asks_for(&[("organization_administration", "read"), ("pull_requests", "write")]);
+    served.later(600_000);
+    b.goto(&format!("{link}&p=overview"));
+    b.wait(&reads("Your App superci-acme asks acme for 2 more permissions on GitHub. Until they are accepted, everything works as before. Review"));
+    b.wait(&dotted("planes"));
+    b.click("main .notice.asks a", "Review");
+    b.wait(&format!("{} && {}", reads("2 more permissions GitHub has mailed the owners of acme"), reads("Pull requests Read and write")));
+    // An owner accepts at GitHub, which tells the control plane; back in this tab, the page shows it with nothing pressed.
+    assert_eq!(served.webhook(served.github.accepts()), 202);
+    b.eval(BACK);
+    b.wait(&format!("{} && !document.querySelector('main .gp-ask')", reads("What it may do")));
+    b.goto(&format!("{link}&p=overview"));
+    b.wait(READ);
+    assert_eq!((b.eval(&reads("on GitHub")), b.eval(&dotted("planes"))), (serde_json::json!(false), serde_json::json!(false)));
+    b.goto(&format!("{link}&p=planes&inspect=permissions"));
+    b.wait(&reads("GitHub App superci-acme Up to date"));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A runner service whose App the organization does not have: connected here, it gets no job, and its page, its row, Routing
+/// and the sidebar say what is missing until it is installed. On chosen repositories only: said where its minutes are, on
+/// the page of a job that waits there, and by the CLI, with GitHub's page to choose them on.
+#[test]
+fn a_runner_service_says_its_app_is_missing_until_it_is_installed_and_on_which_repositories_it_is() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    // (An owner let SuperCI's App read which Apps the organization has.)
+    served.github.asks_for(&[("organization_administration", "read")]);
+    served.github.accepts();
+    served.github.has_apps(&[("chatgpt-codex-connector", true)]);
+    let home = signed_in(&served);
+    let (mut child, link) = common::dashboard_in_time(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    let row = |state: &str| format!("[...document.querySelectorAll('main a.conn-row')].some(r => r.innerText.includes('Blacksmith') && r.querySelector('.conn-state').innerText.trim() === '{state}')");
+    b.goto(&format!("{link}&p=providers"));
+    b.wait(READ);
+    assert_eq!(b.eval(&dotted("providers")), serde_json::json!(false), "nothing to do yet");
+    b.eval("document.getElementById('connect-provider').showModal(); [...document.querySelectorAll('#connect-provider .pick')].find(p => p.innerText.includes('Blacksmith')).querySelector('button').click(); true");
+    // Its page comes next, with what is missing and where it is installed: known at once, not at the next hourly look.
+    b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Not installed Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month Blacksmith is not installed on acme yet, so no job goes there. Install its App ↗")));
+    assert_eq!(b.eval("document.querySelector('main .notice.asks a').href"), serde_json::json!("https://github.com/apps/blacksmith-sh"));
+    b.wait(&dotted("providers"));
+    for path in ["p=routing", "p=providers"] {
+        b.goto(&format!("{link}&{path}"));
+        b.wait(READ);
+        assert_eq!(b.eval(&dotted("providers")), serde_json::json!(true), "{path}");
+        assert_eq!(b.eval(&if path == "p=routing" { reads("Install its App ↗") } else { row("Not installed") }), serde_json::json!(true), "{path}");
+    }
+    let said = |home: &std::path::Path| String::from_utf8_lossy(&common::superci(home, &["runners", "list"]).stdout).into_owned();
+    assert!(said(&home).contains("its App is not installed: https://github.com/apps/blacksmith-sh"), "{}", said(&home));
+    // Installed at GitHub: back in this tab, it is available, with nothing pressed.
+    served.github.has_apps(&[("blacksmith-sh", true), ("chatgpt-codex-connector", true)]);
+    served.later(20_000);
+    b.eval(BACK);
+    b.wait(&format!("{} && !({})", row("Available"), dotted("providers")));
+    b.goto(&format!("{link}&p=provider&id=blacksmith"));
+    b.wait(&format!("{} && {}", reads("Connected Through its GitHub App"), opened_shows("App installed")));
+    assert_eq!(b.eval("document.querySelector('main .notice.asks')"), serde_json::Value::Null);
+    // On chosen repositories only, as the hourly look finds. Which ones, GitHub tells nobody else.
+    served.github.has_apps(&[("blacksmith-sh", false)]);
+    served.later(3_600_000);
+    served.upkeep();
+    let page = "https://github.com/organizations/acme/settings/installations/100";
+    let choose = "[...document.querySelectorAll('main a')].filter(a => a.innerText === 'Choose repositories ↗').map(a => [a.href, a.target])";
+    b.goto(&format!("{link}&p=provider&id=blacksmith"));
+    b.wait(&opened_shows("chosen repositories only"));
+    b.wait(&opened_shows("Blacksmith is installed on the repositories chosen on GitHub. A job of any other one waits until it is chosen too."));
+    assert_eq!(b.eval(choose), serde_json::json!([[page, "_blank"]]));
+    assert!(said(&home).contains(&format!("its App is on chosen repositories only, a job of any other one waits: {page}")), "{}", said(&home));
+    // A job sent there that waits: two minutes on, its page says why it may.
+    served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"blacksmith"},{"cloud":"cloudflare"}]}"#);
+    let (route, queued) = served.github.queue("superci", "superci/route", served.now_ms());
+    assert_eq!(served.webhook(queued), 202);
+    let label = served.store.under(&format!("route:{route}"))[0].1["routes"][0]["routed"].as_str().unwrap_or_default().to_string();
+    assert!(label.starts_with("blacksmith-"), "{label}");
+    let (id, _) = served.github.queue("build", &label, served.now_ms());
+    assert_eq!(served.webhook(served.github.in_run_of(id, route)), 202);
+    let job = served.store.under(&format!("job:{id}"))[0].1.clone();
+    assert_eq!((job["state"].as_str(), job["cloud"].as_str()), (Some("launched"), Some("blacksmith")), "{job}");
+    let why = "Blacksmith is installed on chosen repositories only. If acme/app is not one of them, this job waits until it is.";
+    common::later(&home, 3_620_000 + 60_000);
+    b.goto(&format!("{link}&p=job&id={id}"));
+    b.wait(&format!("{READ} && {}", reads("Blacksmith")));
+    assert_eq!(b.eval(&reads(why)), serde_json::json!(false), "it has only just been sent there");
+    common::later(&home, 120_000);
+    b.goto(&format!("{link}&p=job&id={id}"));
+    b.wait(&reads(why));
+    assert_eq!(b.eval(choose), serde_json::json!([[page, "_blank"]]));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// What a job costs while its runner service's free minutes cover it: nothing, on Routing and on its own page, with its
+/// price past them for who points at it (and in the CLI); with too few left, that price. Auto's preview picks as Auto
+/// does: a price that free minutes cover counts for nothing.
+#[test]
+fn a_job_that_free_minutes_cover_is_said_to_cost_nothing() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = signed_in(&served);
+    served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"blacksmith"},{"cloud":"cloudflare"}]}"#);
+    // A job that a route job sent to Blacksmith: a minute and a half there, two of its minutes.
+    let (route, queued) = served.github.queue("superci", "superci/route", served.now_ms());
+    assert_eq!(served.webhook(queued), 202);
+    let label = served.store.under(&format!("route:{route}"))[0].1["routes"][0]["routed"].as_str().unwrap_or_default().to_string();
+    let (id, _) = served.github.queue("build", &label, served.now_ms());
+    assert_eq!(served.webhook(served.github.in_run_of(id, route)), 202);
+    assert_eq!(served.webhook(served.github.start_elsewhere(id, "blacksmith-1")), 202);
+    served.later(90_000);
+    assert_eq!(served.webhook(served.github.finish(id, "success", "ok", served.now_ms())), 202);
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    let routing = |b: &mut Browser| {
+        b.goto(&format!("{link}&p=routing"));
+        b.wait("document.querySelector('.route-stage.read')");
+        let of = |cloud: &str| format!("document.querySelector('.route-list [data-cloud=\"{cloud}\"] [data-est-cost]')");
+        let cost = |b: &mut Browser, cloud: &str| b.eval(&format!("[{0}.innerText, {0}.title]", of(cloud)));
+        (cost(b, "blacksmith"), cost(b, "cloudflare"), b.eval("document.querySelector('[data-flow-pick]').innerText.replace(/\\s+/g, ' ')").as_str().unwrap_or_default().to_string())
+    };
+    let (there, other, pick) = routing(&mut b);
+    let (cost, words) = (there[0].as_str().unwrap_or_default(), there[1].as_str().unwrap_or_default());
+    assert!(cost == "$0.00" && words.starts_with("1m 30s (") && words.contains("), free ($0.0080 past its free amount) · ") && words.ends_with(" · 1 run here"), "{there}");
+    assert!(other[0].as_str().is_some_and(|c| c.starts_with("$0.00") && c.len() > 5), "Cloudflare's, at its price: {other}");
+    assert_eq!(pick, "Blacksmith Selected · 1m 30s · $0.00");
+    // Its own page, and the CLI.
+    b.goto(&format!("{link}&p=job&id={id}"));
+    b.wait("document.querySelector('[data-estimates] .dec-row.ran')");
+    let ran = b.eval("[...document.querySelectorAll('[data-estimates] .dec-row.ran > *')].map(e => e.innerText).filter(Boolean)");
+    assert_eq!(ran, serde_json::json!(["Blacksmith · 2 CPU", "1m 30s", "$0.00", "Ran here"]));
+    let cost_of = |b: &mut Browser, id: u64| {
+        b.goto(&format!("{link}&p=job&id={id}"));
+        b.wait("document.querySelector('.job-strip')");
+        b.eval("document.querySelector('.job-strip').innerText.split('Est. cost')[1].trim().split(/\\s/)[0]")
+    };
+    assert_eq!(cost_of(&mut b, id), "$0.00");
+    let said = String::from_utf8_lossy(&common::superci(&home, &["jobs", "retrieve", &id.to_string()]).stdout).into_owned();
+    assert!(said.lines().any(|l| l.contains("Blacksmith · 2 CPU: 1m 30s (") && l.contains("), free ($0.0080 past its free amount) · ")), "{said}");
+    // Auto, a minute's wait worth nothing: the cheapest, which is where it is free (at its price, Cloudflare would be).
+    assert_eq!(post(&mut b, "/queue", &[("action", "update"), ("name", "standard"), ("part", "placement"), ("placement", "auto"), ("minute_usd", "0")]).1, "redirected");
+    let (_, _, pick) = routing(&mut b);
+    assert!(pick.starts_with("Blacksmith Selected"), "{pick}");
+    // Its run's row says so too. Usage counts it at nothing, within the minutes included.
+    let run_cost = |b: &mut Browser| {
+        b.goto(&format!("{link}&p=runs"));
+        b.wait("document.querySelector('.rec-row')");
+        b.eval("document.querySelector('.rec-row .c-cost').innerText")
+    };
+    assert_eq!(run_cost(&mut b), "$0.00");
+    let usage = |b: &mut Browser, by: &str| {
+        b.goto(&format!("{link}&p=usage&by={by}"));
+        b.wait("document.querySelector('.ub-name')");
+        b.eval("[...document.querySelectorAll('.ub-row:not(.ub-cols)')].map(r => [r.querySelector('.ub-name').innerText, [...r.querySelectorAll('.fig')].pop().innerText])")
+    };
+    assert_eq!((usage(&mut b, "provider"), usage(&mut b, "pricing")), (serde_json::json!([["Blacksmith", "$0.00"]]), serde_json::json!([["Included minutes", "$0.00"]])));
+    // One free minute left, where the job takes two: its price.
+    for (of, much) in [("vendor-used:acme:blacksmith:", "2999"), ("vendor-usd:acme:blacksmith:", "11.996")] {
+        let key = served.store.under(of)[0].0.clone();
+        served.store.0.lock().unwrap().insert(key, much.into());
+    }
+    let (there, _, _) = routing(&mut b);
+    assert!(there[0] == "$0.0080" && there[1].as_str().is_some_and(|w| w.contains("), $0.0080 · ") && !w.contains("free")), "{there}");
+    // One more there costs what it takes past them, one minute of its two: on its own page, in Usage and in its run.
+    let (more, _) = served.github.queue("build", &label, served.now_ms());
+    assert_eq!(served.webhook(served.github.in_run_of(more, route)), 202);
+    assert_eq!(served.webhook(served.github.start_elsewhere(more, "blacksmith-2")), 202);
+    served.later(90_000);
+    assert_eq!(served.webhook(served.github.finish(more, "success", "ok", served.now_ms())), 202);
+    assert_eq!((cost_of(&mut b, more), run_cost(&mut b)), ("$0.004".into(), "$0.004".into()));
+    assert_eq!((usage(&mut b, "provider"), usage(&mut b, "pricing")), (serde_json::json!([["Blacksmith", "$0.004"]]), serde_json::json!([["List estimate", "$0.004"], ["Included minutes", "$0.00"]])));
+    let runs = common::json(&home, &["runs", "list"]).1;
+    assert!(runs["runs"].as_array().is_some_and(|r| r.iter().any(|r| r["cost_usd"].as_f64().is_some_and(|c| (c - 0.004).abs() < 1e-9))), "{runs}");
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A runner service (or GitHub's machines) in the order before any GitHub account is connected: it takes jobs of GitHub
+/// alone, so its page and its row say that, with the way to connect one; with a GitLab there already, past the list of its
+/// repositories. The sidebar's dot is for what is started and not done: an App made and installed nowhere.
+#[test]
+fn a_runner_service_needs_a_github_account_first_and_says_so() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    for gitlab in [false, true] {
+        let served = serve(|_| {});
+        if gitlab { served.connect_gitlab() }
+        served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"blacksmith"},{"cloud":"github"},{"cloud":"cloudflare"}]}"#);
+        let home = signed_in(&served);
+        let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+        for (word, place) in [("blacksmith", "Blacksmith"), ("github", "GitHub's machines")] {
+            b.goto(&format!("{link}&p=provider&id={word}"));
+            b.wait(&reads(&format!("No GitHub account is connected here yet, so no job can reach {place}. Connect GitHub")));
+            b.wait(&reads("Needs GitHub"));
+            let at = b.eval("new URL(document.querySelector('main .notice.asks a').href).search");
+            assert_eq!(at, serde_json::json!(if gitlab { "?p=repos&manage=1" } else { "?p=repos" }), "{word}");
+        }
+        b.goto(&format!("{link}&p=providers"));
+        b.wait(READ);
+        assert_eq!(b.eval("[...document.querySelectorAll('main a.conn-row .conn-state')].filter(s => s.innerText.trim() === 'Needs GitHub').length"), serde_json::json!(2));
+        assert_eq!((b.eval(&dotted("providers")), b.eval(&dotted("repos"))), (serde_json::json!(false), serde_json::json!(false)));
+        // There: its App made, and installed nowhere yet.
+        served.connect_github();
+        served.github.set_installed(false, true);
+        b.goto(&format!("{link}&p=providers"));
+        b.wait(&format!("{READ} && {}", dotted("repos")));
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
 #[test]
 fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
     for (case, said) in [("older app", "1 permission to add in its App"), ("other account", "Signed in to account 222222222222; its role is in 111111111111"), ("key only", "Sign in to check its role"),
-        ("two apps", "acme: 1 permission to add in its App"), ("label rows", "Optional: read your plan and minutes from GitHub"), ("label row off", "App superci-acme")] {
+        ("two apps", "GitHub acme: 1 permission to add in its App To add"), ("label rows", "GitHub acme: 1 permission to add in its App Optional"), ("label row off", "GitHub App superci-acme Up to date")] {
         let served = serve(|_| {});
         served.connect_github();
         // (A vendor's label row in the order: the App is offered what label rows may add; one taken out offers nothing.)
@@ -5125,8 +5597,8 @@ fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in(
         // two such Apps, the second a person's own.)
         if case == "older app" || case == "two apps" { served.github.set_older_app(true) }
         if case == "two apps" {
-            let mut second = superci_testkit::github::GitHub::app();
-            second["id"] = 2002.into(); second["owner"] = "someone".into(); second["slug"] = "superci-someone".into(); second["owner_is_org"] = false.into();
+            let mut second = served.github.another_app(2002, "someone");
+            second["owner_is_org"] = false.into();
             served.aws.put(&format!("/superci/{PLANE}/GITHUB_APP_2002"), &second.to_string());
         }
         let home = if case == "key only" { home(&served) } else { signed_in(&served) };
@@ -5139,16 +5611,20 @@ fn the_permissions_card_says_what_each_place_still_needs_and_with_which_sign_in(
         let (mut child, link) = dashboard(&home);
         b.goto(&format!("{link}&p=planes&inspect=permissions"));
         b.wait(&reads(said));
-        if case == "two apps" { b.wait(&reads("someone: ")) }
-        if case == "older app" {
-            // Its review: what to add, and why.
-            b.eval("[...document.querySelectorAll('main button')].find(x => x.innerText === 'Review').click(); true");
-            b.wait("document.querySelector('dialog[open]') && document.querySelector('dialog[open]').innerText.includes('Actions (write)')");
-        }
-        if case == "label rows" {
-            // Where each is in the App's settings.
-            b.eval("[...document.querySelectorAll('main button')].find(x => x.innerText === 'Review').click(); true");
-            b.wait("document.querySelector('dialog[open]') && ['Organization administration (read)', 'Organization permissions → Administration → Read-only'].every(t => document.querySelector('dialog[open]').innerText.includes(t)) && !document.querySelector('dialog[open]').innerText.includes('Variables')");
+        // (A person's own App needs their administration besides, for its runners.)
+        if case == "two apps" { b.wait(&reads("GitHub someone: 2 permissions to add in its App To add")) }
+        // Each leads to the page that says what it is for and where it is in the App's settings; what jobs do not need is
+        // said there alone.
+        for (its, needs, place, else_where) in [("older app", "Jobs need Actions.", "Repository permissions → Actions → Read and write, then Save changes.", true),
+            ("label rows", "Until then everything works as before.", "Organization permissions → Administration → Read-only, then Save changes.", false)] {
+            if case != its { continue }
+            b.click("main a.pick", "to add in its App");
+            b.wait(&format!("location.search.includes('inspect=github') && {} && {}", reads(&format!("One more permission This version of SuperCI can use it. {needs}")), reads(place)));
+            assert_eq!(b.eval("document.querySelector('main .pc-steps a').href"), serde_json::json!("https://github.com/organizations/acme/settings/apps/superci-acme/permissions"));
+            b.goto(&format!("{link}&p=planes"));
+            b.wait(READ);
+            assert_eq!(b.eval(&dotted("planes")), serde_json::json!(else_where), "{case}");
+            assert_eq!(b.eval("document.querySelector('main').innerText.includes('Jobs from acme need one more permission on GitHub: actions, read and write.')"), serde_json::json!(else_where), "{case}");
         }
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
@@ -7758,18 +8234,21 @@ fn control_planes_that_stop_answering_after_they_did_are_said_so_and_come_back_w
 #[test]
 fn a_second_organizations_app_is_listed_beside_the_first_and_removed_from_repositories() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
-    // acme's App, and globex's added beside it (the test kit's GitHub answers both alike).
+    // acme's App, and globex's added beside it.
     let served = serve(|_| {});
     served.connect_github();
-    let mut second = superci_testkit::github::GitHub::app();
-    second["id"] = 2002.into(); second["owner"] = "globex".into(); second["slug"] = "superci-globex".into();
+    let second = served.github.another_app(2002, "globex");
     served.aws.put(&format!("/superci/{PLANE}/GITHUB_APP_2002"), &second.to_string());
     let home = signed_in(&served);
     let (mut child, link) = dashboard(&home);
     b.goto(&format!("{link}&p=repos&manage=1"));
     b.wait(&format!("{} && {}", reads("GitHub · acme"), reads("GitHub · globex")));
     b.goto(&format!("{link}&p=planes&inspect=permissions"));
-    b.wait(&format!("{} && {}", reads("GitHub acme: App"), reads("GitHub globex: App")));
+    b.wait(&format!("{} && {}", reads("GitHub acme: App superci-acme Up to date"), reads("GitHub globex: App superci-globex Up to date")));
+    // Each one's own permissions, on the page both rows lead to.
+    b.click("main a.pick", "globex: App superci-globex");
+    b.wait(&format!("location.search.includes('inspect=github') && {} && {}", reads("SuperCI's Apps register runners and follow your jobs. They cannot read your code."), reads("What it may do on globex Manage on GitHub ↗")));
+    assert_eq!(b.eval("[...document.querySelectorAll('main .gp-sec h2')].map(h => h.innerText).join(', ')"), serde_json::json!("What it may do on acme, What it may do on globex"));
     // Refused: an organization that is none, or not one added here (the first is not removed this way).
     for app in ["acme", "1001", "9999"] {
         let (got, _) = post(&mut b, "/github/remove", &[("app", app)]);
@@ -8244,7 +8723,7 @@ fn labels_at_each_limit_and_in_each_combination_are_fitted_to_a_provider_or_refu
         "superci/arch=arm64/gpu=t4", "superci/os=windows/arch=arm64", "superci/os=windows/gpu=any", "superci/gpu=h100/cpu=2", "superci/gpu=b200", "superci/gpu=l4/ram=8", "superci/gpu=zz",
         "superci/scratch=localdisk/os=windows", "superci/scratch=nowhere", "superci/family=m8a+r8a", "superci/family=c8gd/arch=x64", "superci/family=c8g", "superci/family=nope",
         "superci/image=ubuntu24/os=windows", "superci/image=ubuntu99", "superci/provider=cloudflare/gpu=t4", "superci/provider=modal/cpu=64/ram=512", "superci/provider=modal/gpu=a100",
-        "superci/provider=cloudflare/cpu=8", "superci/provider=nowhere", "superci/spot=maybe", "superci/docker-cache=x", "superci/os=macos/arch=arm64", "superci/cpu=", "superci/=4", "superci/cpu=4/cpu=8",
+        "superci/provider=cloudflare/cpu=8", "superci/provider=cloudflare/cpu=6", "superci/provider=cloudflare/cpu=9", "superci/provider=nowhere", "superci/spot=maybe", "superci/docker-cache=x", "superci/os=macos/arch=arm64", "superci/cpu=", "superci/=4", "superci/cpu=4/cpu=8",
         "superci/family=c8g+c8g", "superci/family=c8g/arch=arm64", "superci/family=m8a/arch=arm64", "superci/docker-cache=true/os=windows", "superci/docker-cache=true/image=ubuntu26",
         "superci/docker-cache=true", "superci/family=m8a/gpu=t4", "superci/family=m8a+c8gd", "superci/os=windows", "superci/gpu=t4", "superci/arch=arm64", "superci/image=ubuntu26",
         "superci/spot=false/disk-iops=4000/family=c8a", "superci/provider=cloudflare/image=ubuntu26", "superci/provider=cloudflare/spot=false", "superci/provider=cloudflare/scratch=ramdisk",
@@ -8342,8 +8821,8 @@ fn moving_here_keeps_what_is_here_the_switch_says_an_app_not_moved_and_leaving_r
     let token = "move-token-for-tests-00000002";
     let served = serve(move |c| c.move_token = Some(token.into()));
     served.connect_gitlab();
-    // The public repositories, with no App: none to read.
-    assert_eq!(read(&served, "/github/public-repos", &served.key).0, 500);
+    // The public repositories, with no App: none.
+    assert_eq!(read(&served, "/github/public-repos", &served.key), (200, r#"{"failed":[],"private":[],"repos":[]}"#.to_string()));
     served.connect_github();
     served.github.set_public(true);
     let now = served.now_ms();
@@ -10609,6 +11088,8 @@ fn a_gitlab_tokens_end_is_said_and_a_new_one_asked_for_in_time() {
     let repos = page("/?p=repos&manage=1");
     assert!(repos.contains(refused) && repos.contains("New token needed"), "{repos}");
     assert!(listed().contains(refused) && page("/?p=gitlab&g=").contains(refused));
+    // (And by the sidebar's dot at Repositories, from any page.)
+    assert!(common::part(&link, "/?p=runs&fragment=1").1.contains(r#"data-marks="repos""#));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -10970,9 +11451,11 @@ fn a_ci_of_github_alone_with_two_jobs_on_cloudflare_an_app_short_of_a_read_permi
     assert!(page.contains("Not added AWS is not added to this control plane yet") && !page.contains("laptop is not added"), "{page}");
     let status: serde_json::Value = ureq::get(&format!("{}/status?light=1", served.url)).header("authorization", &format!("Bearer {}", served.key)).call().unwrap().body_mut().read_json().unwrap();
     assert!(status["routing"]["order"].to_string().contains("machine:laptop"), "{}", status["routing"]);
-    // What the App lacks, said as what it reads.
+    // What the App lacks, said on the control plane's page, and where it is added on the page that leads to.
     let page = common::words(&plane_pages(&link, "/?p=planes&fragment=1").1);
-    assert!(page.contains("Metadata (read)Reads") || page.contains("Metadata (read) Reads"), "{page}");
+    assert!(page.contains("Jobs from acme need one more permission on GitHub: metadata, read only. Review") && page.contains("acme: 1 permission to add in its App To add"), "{page}");
+    let page = common::words(&common::part(&link, "/?p=planes&inspect=github&fragment=1").1);
+    assert!(page.contains("One more permission This version of SuperCI can use it. Jobs need Metadata. Metadata GitHub gives it to every App. Read only Add to your App"), "{page}");
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -16740,7 +17223,9 @@ fn where_each_job_goes_by_the_order_its_limits_rules_and_labels_is_said_on_its_p
     let cases: Vec<Case> = vec![
         ("Cloudflare one job at a time", r#"{"order":[{"cloud":"cloudflare","max_jobs":1},{"cloud":"aws","off":true},{"cloud":"aws-on-demand","off":true}]}"#, false,
             vec![("superci", "Starting"), ("superci", "Cloudflare runs 1 at once")]),
-        ("a job too large for Cloudflare goes to AWS", r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws"}]}"#, false, vec![("superci/cpu=8", "m8a.2xlarge · 8 CPU"), ("superci", "4 CPU · 12 GB")]),
+        ("a job larger than Cloudflare's usual machines goes to AWS, unless its label names Cloudflare", r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws"}]}"#, false,
+            vec![("superci/cpu=8", "m8a.2xlarge · 8 CPU"), ("superci/provider=cloudflare/cpu=8", "8 CPU · 24 GB"), ("superci", "4 CPU · 12 GB")]),
+        ("with nothing else to run it, to Cloudflare's larger ones", r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws","off":true},{"cloud":"aws-on-demand","off":true}]}"#, false, vec![("superci/cpu=8", "8 CPU · 24 GB")]),
         ("a job only Cloudflare may run, too large for it", r#"{"order":[{"cloud":"cloudflare"},{"cloud":"aws"}]}"#, false, vec![("superci/provider=cloudflare/cpu=16", "Cloudflare")]),
         ("AWS spot past its month's limit: on-demand", r#"{"order":[{"cloud":"aws","monthly_usd":1.0},{"cloud":"cloudflare","off":true}]}"#, true, vec![("superci", "c8a.xlarge · 4 CPU Spot or on-demand On-demand")]),
         ("past its limit with on-demand off: nowhere", r#"{"order":[{"cloud":"aws","monthly_usd":1.0},{"cloud":"aws-on-demand","off":true},{"cloud":"cloudflare","off":true}]}"#, true, vec![("superci", "Nowhere to run the default machine: AWS reached its $1 a month")]),
@@ -18620,8 +19105,16 @@ fn the_permissions_card_says_what_aws_refused_and_what_an_installation_has_not_a
     b.eval("document.querySelector('button[onclick*=\"perm-aws\"]').click()");
     b.wait("document.getElementById('perm-aws').open && document.getElementById('perm-aws').innerText.includes('Sign in with AWS')");
     b.eval("document.getElementById('perm-aws').close()");
-    b.eval("document.querySelector('button[onclick*=\"perm-gh-\"]').click()");
-    b.wait("[...document.querySelectorAll('dialog')].some(d => d.open && d.innerText.includes('Review request'))");
+    b.click("main a.pick", "acme has 1 permission to accept");
+    b.wait(&format!("location.search.includes('inspect=github') && {}", reads("One more permission GitHub has mailed the owners of acme: any of them can accept. Jobs need Actions. Actions To read runs and their logs")));
+    // (Accepted at GitHub, on the page that asks for it. Jobs need it: nothing to put off.)
+    let at = "https://github.com/organizations/acme/settings/installations/42/permissions/update";
+    assert_eq!(b.eval("[...document.querySelectorAll('main .gp-do a')].map(a => a.innerText + ' ' + a.href + ' ' + a.target).join('; ')"), serde_json::json!(format!("Accept on GitHub ↗ {at} _blank")));
+    assert_eq!(b.eval("document.querySelector('main').innerText.includes('Not now')"), serde_json::json!(false));
+    // Overview says it too, and the sidebar's Control plane has its dot.
+    b.goto(&link);
+    b.wait(&reads("Jobs from acme need one more permission on GitHub: actions, read and write. Review"));
+    b.wait(&dotted("planes"));
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
 }
@@ -19665,7 +20158,7 @@ fn each_address_a_machine_or_computer_calls_without_its_link_or_key_finds_nothin
     // dashboard's is needed: nothing.
     for (method, path) in [("GET", "/caches"), ("GET", "/github/deliveries"), ("GET", "/github/public-repos"), ("GET", "/gitlab/projects"), ("GET", "/job/log?id=1"), ("GET", "/keys"), ("GET", "/secrets"),
         ("POST", "/aws/forget"), ("POST", "/caches/delete"), ("POST", "/costs"), ("POST", "/github/uninstall"), ("POST", "/gitlab/projects"), ("POST", "/keys/hello"), ("POST", "/leave"), ("POST", "/move/away"),
-        ("POST", "/move/claim"), ("POST", "/move/export"), ("POST", "/move/import"), ("POST", "/permissions/given"), ("POST", "/runs"), ("POST", "/runs/tree"), ("POST", "/sandboxes/stop"), ("POST", "/gitlab/webhook")] {
+        ("POST", "/move/claim"), ("POST", "/move/export"), ("POST", "/move/import"), ("POST", "/permissions/given"), ("POST", "/permissions/later"), ("POST", "/runs"), ("POST", "/runs/tree"), ("POST", "/sandboxes/stop"), ("POST", "/gitlab/webhook")] {
         let url = format!("{}{path}", served.url);
         for key in ["", served.run_key.as_str()] {
             let auth = format!("Bearer {key}");

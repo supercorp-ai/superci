@@ -68,7 +68,7 @@ const NEEDS: &[(&str, &str, Need)] = &[
     ("POST", "/settings", Need::Admin), ("GET", "/secrets", Need::Admin), ("POST", "/keys/hello", Need::Admin), ("POST", "/hosts/approve", Need::Admin), ("DELETE", "/hosts/*", Need::Admin),
     ("POST", "/gitlab/projects", Need::Admin), ("GET", "/github/public-repos", Need::Admin), ("POST", "/github/uninstall", Need::Admin), ("POST", "/leave", Need::Admin),
     ("POST", "/move/export", Need::Admin), ("POST", "/move/import", Need::Admin), ("POST", "/move/claim", Need::Admin), ("POST", "/move/away", Need::Admin),
-    ("POST", "/aws/accounts", Need::Admin), ("POST", "/aws/forget", Need::Admin), ("POST", "/permissions/given", Need::Admin), ("POST", "/bills", Need::Admin), ("POST", "/costs", Need::Admin),
+    ("POST", "/aws/accounts", Need::Admin), ("POST", "/aws/forget", Need::Admin), ("POST", "/permissions/given", Need::Admin), ("POST", "/permissions/later", Need::Admin), ("POST", "/bills", Need::Admin), ("POST", "/costs", Need::Admin),
     ("POST", "/people", Need::Admin), ("POST", "/people/seen", Need::Admin), ("POST", "/people/access", Need::Admin), ("DELETE", "/people/*", Need::Admin),
 ];
 

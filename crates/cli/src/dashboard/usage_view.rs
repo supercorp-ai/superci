@@ -8,7 +8,7 @@ use superci_core::icons::icon;
 const BY: [(&str, &str); 4] = [("provider", "Provider"), ("queue", "Queue"), ("repo", "Repository"), ("pricing", "Pricing")];
 
 /// How a job's est. cost was come by: the provider's billed rate, its meter, a list price, a running job's estimate so
-/// far, the code host's included minutes, your own machine, or no price at all.
+/// far, the minutes a code host or a runner service includes, your own machine, or no price at all.
 fn pricing(j: &serde_json::Value) -> &'static str {
     let (cloud, _) = runs_view::ran_on(j);
     let cost = job_cost(j);
@@ -16,10 +16,11 @@ fn pricing(j: &serde_json::Value) -> &'static str {
     if cost.is_none() { return "Unpriced" }
     if j["started_ms"].is_u64() && !j["ended_ms"].is_u64() { return "Running estimate" }
     match cloud.as_str() {
-        "github" | "gitlab" => if cost.is_some_and(|c| c == 0.0) { "Included minutes" } else { "Billed rates" },
+        "github" | "gitlab" if cost != Some(0.0) => "Billed rates",
         // (AWS's rows, its on-demand one and further accounts'; Modal's and Cloudflare's, each account's.)
         c if c.starts_with("aws") => "Billed rates",
         c if c.contains("modal") || c.contains("cloudflare") => "Metered usage",
+        _ if cost == Some(0.0) => "Included minutes",
         _ => "List estimate",
     }
 }
@@ -159,6 +160,7 @@ mod tests {
         for cloud in ["aws", "aws-on-demand", "aws-acme"] { assert_eq!(pricing(&ran(1, cloud, 0, 60, Some(0.1))), "Billed rates", "{cloud}") }
         for cloud in ["cloudflare", "modal", "modal-functions", "cloudflare-edge"] { assert_eq!(pricing(&ran(1, cloud, 0, 60, Some(0.1))), "Metered usage", "{cloud}") }
         assert_eq!(pricing(&ran(1, "blacksmith", 0, 60, Some(0.1))), "List estimate");
+        assert_eq!(pricing(&ran(1, "blacksmith", 0, 60, Some(0.0))), "Included minutes");
     }
 
     #[test]

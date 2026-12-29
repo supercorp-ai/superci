@@ -154,10 +154,12 @@ pub(super) fn run_list(runs: &[serde_json::Value], jobs: &[serde_json::Value]) -
         let number = r["number"].as_u64().map(|n| format!(r#"<span class="run-no">#{n}</span>"#)).unwrap_or_default();
         let branch = r["branch"].as_str().map(|b| format!(r#"{}<span>{}</span>"#, icon("GitBranch", false), esc(b))).unwrap_or_default();
         let id = format!("run-{}-{}-{}", repo.replace('/', "-"), r["id"].as_u64().unwrap_or_default(), r["attempt"].as_u64().unwrap_or(0));
+        // (Nothing charged for what ran, on free minutes or a computer of your own: $0.00, as its page and its jobs say.)
+        let cost = r["cost_usd"].as_f64().or_else(|| of.iter().any(|j| j["started_ms"].is_u64()).then_some(0.0)).map(usd_fine).unwrap_or_else(|| "—".into());
         let open = if of.is_empty() { String::new() } else { format!(r#"<div class="rec-open">{}</div>"#, timeline(&sample(&of), of.len(), &run_page_link(r))) };
         format!(r#"<details class="rec" id="{}" data-fold data-st="{kind}" data-find="{}"><summary class="rec-row" title="{}"><span class="c-wf">{}<strong>{}</strong>{number}{again}</span><span class="c-repo">{host}<span>{}</span></span><span class="c-br">{branch}</span><span class="c-jobs">{}</span><span class="c-prov">{}</span><span class="fig c-dur">{}</span><span class="fig c-cost">{}</span><span class="fig faint c-queued">{}</span></summary>{open}</details>"#,
             esc(&id), esc(&format!("{title} {repo} {} {}", r["branch"].as_str().unwrap_or_default(), of.iter().map(|j| j["name"].as_str().unwrap_or_default()).collect::<Vec<_>>().join(" ")).to_lowercase()), esc(&word), state_icon(kind), esc(&title), esc(repo), if of.is_empty() { format!(r#"<span class="jobs-n"><span>{}</span></span>"#, r["jobs"].as_u64().unwrap_or_default()) } else { checks(&of) }, providers(&of),
-            r["duration_ms"].as_u64().map(span).unwrap_or_default(), r["cost_usd"].as_f64().map(usd_fine).unwrap_or_else(|| "—".into()), ago(time_ms(&r["created_at"])))
+            r["duration_ms"].as_u64().map(span).unwrap_or_default(), cost, ago(time_ms(&r["created_at"])))
     }).collect::<String>();
     format!(r#"<div class="rt"><div class="rt-head"><span>Workflow</span><span class="c-repo">Repository</span><span class="c-br">Branch</span><span class="c-jobs">Jobs</span><span class="c-prov">Providers</span><span class="fig c-dur">Duration</span><span class="fig c-cost">Est. cost</span><span class="fig c-queued">Queued</span></div>{rows}<p class="rt-none faint" hidden>No runs match.</p></div>"#)
 }
@@ -416,6 +418,18 @@ mod tests {
         assert!(run_list(&[run(json!({}))], &jobs).contains(r#"<summary class="rec-row" title="Passed">"#));
         let last = run(json!({ "jobs": 2, "last": { "job": "E2E", "ran_ms": 5000, "waited_ms": 0 } }));
         assert!(run_list(&[last], &jobs).contains(r#"title="Passed · Last to end: E2E, 5s""#));
+    }
+
+    /// What a run cost, in its row: $0.00 where nothing was charged for jobs that ran, as on its own page; no figure
+    /// while none has started.
+    #[test]
+    fn a_runs_row_says_what_it_cost_also_when_that_was_nothing() {
+        let cost = |usd: Value, j: Value| {
+            let r = json!({ "repo": "acme/app", "id": 7, "job_ids": [1], "status": "passed", "jobs": 1, "created_at": "2026-12-20T10:00:00Z", "cost_usd": usd });
+            run_list(&[r], &[j]).rsplit(r#"<span class="fig c-cost">"#).next().unwrap().split('<').next().unwrap().to_string()
+        };
+        let (ran, waits) = (passed(1, 0, 1, 2), job(1, "launched", None, 0, None, None));
+        assert_eq!([cost(json!(0.53), ran.clone()), cost(Value::Null, ran), cost(Value::Null, waits)], ["$0.53", "$0.00", "—"]);
     }
 
     #[test]

@@ -139,7 +139,7 @@ pub fn github(org: bool) -> Vec<(&'static str, &'static str, Need)> {
     };
     vec![
         runners,
-        ("actions", "write", Need { id: "actions", what: "Actions (write)", why: "To see where a run came from (a fork's pull request is not run on your clouds), and to run a job again when AWS took its spot machine back.", since: "0.9.29", writes: true }),
+        ("actions", "write", Need { id: "actions", what: "Actions (write)", why: "To read runs and their logs, and to start or cancel them or run them again: when you press it in SuperCI, and when a provider took a job's machine away. It also says where a run came from, so that a fork's pull request does not get onto your clouds.", since: "0.9.29", writes: true }),
         ("metadata", "read", Need { id: "metadata", what: "Metadata (read)", why: "GitHub gives it to every App.", since: "0.1.0", writes: false }),
     ]
 }
@@ -149,7 +149,7 @@ pub fn github(org: bool) -> Vec<(&'static str, &'static str, Need)> {
 /// used. Optional: without it, the plan is taken as Free's and only the jobs SuperCI sent are counted.
 pub fn github_label_rows(org: bool) -> Vec<(&'static str, &'static str, Need)> {
     if !org { return vec![] }
-    vec![("organization_administration", "read", Need { id: "organization_administration", what: "Organization administration (read)", why: "To read the organization's plan, which runner services' Apps it has, and GitHub's own minutes used. Without it, the plan is taken as Free's (2,000 minutes a month).", since: "0.22.0", writes: false })]
+    vec![("organization_administration", "read", Need { id: "organization_administration", what: "Organization administration (read)", why: "To know its GitHub plan, the minutes used this month, and which providers' Apps are installed. Without it, SuperCI counts on the 2,000 free minutes a month of GitHub's Free plan.", since: "0.22.0", writes: false })]
 }
 
 /// What GitHub permissions (as an App or an installation has them: name to "read"/"write") lack of what is needed;
