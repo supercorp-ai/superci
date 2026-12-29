@@ -8336,7 +8336,9 @@ pub(crate) const SPINS: &str = r#"<script>document.addEventListener('submit',fun
 const PAGE_JS: &str = r#"<script>document.addEventListener('click',function(e){document.querySelectorAll('details.menu[open]').forEach(function(d){if(!d.contains(e.target))d.open=false})}); document.addEventListener('keydown',function(e){if(e.key!=='Escape')return;document.querySelectorAll('details.menu[open]').forEach(function(d){var f=d.contains(document.activeElement);d.open=false;if(f)d.querySelector('summary').focus()})});
 (function(){var sm=HTMLDialogElement.prototype.showModal;HTMLDialogElement.prototype.showModal=function(){sm.call(this);if(!this.querySelector('[autofocus]')){this.setAttribute('tabindex','-1');this.focus()}}})();
 
-function superciFit(k,c,r,d,arch,os,gpu,img){var cpu=c||k.std_cpu,ram=r||(c?Math.min(c*k.ram_per_cpu,k.max_unasked_ram_gb||k.max_ram_gb):k.std_ram_gb);ram=Math.max(ram,cpu*k.min_ram_per_cpu);var disk=d||Math.max(k.std_disk_gb,Math.min(cpu*(k.disk_per_cpu||0),k.max_disk_gb)),gs=k.gpus||[],u=k.usual;
+function superciFit(k,c,r,d,arch,os,gpu,img){if(k.any)return gpu||os==='windows'?null:{};
+if(k.one)return (!c||k.cpu===c)&&k.ram>=r&&k.arch===arch&&k.os===os&&!gpu&&(!img||k.image===img)?{cpu:k.cpu,ram:k.ram}:null;
+var cpu=c||k.std_cpu,ram=r||(c?Math.min(c*k.ram_per_cpu,k.max_unasked_ram_gb||k.max_ram_gb):k.std_ram_gb);ram=Math.max(ram,cpu*k.min_ram_per_cpu);var disk=d||Math.max(k.std_disk_gb,Math.min(cpu*(k.disk_per_cpu||0),k.max_disk_gb)),gs=k.gpus||[],u=k.usual;
 var ok=cpu<=k.max_cpu&&ram<=k.max_ram_gb&&disk<=k.max_disk_gb&&k.arch.indexOf(arch)>=0&&k.os.indexOf(os)>=0&&!(os==='windows'&&arch!=='x64')&&!(img&&(k.images||[]).indexOf(img)<0);
 var g=!gpu?'':gpu==='gpu'?gs[0]:gs.indexOf(gpu)>=0?gpu:null;if(gpu&&(!g||os==='windows'||arch!=='x64'))ok=false;
 return !ok?null:k.ram_per_cpu?{cpu:cpu,ram:ram,gpu:g,last:!!u&&(cpu>u.cpu||ram>u.ram_gb||disk>u.disk_gb)}:{cpu:k.max_cpu,ram:k.max_ram_gb,gpu:g}}
@@ -8360,7 +8362,7 @@ if(label){var parts=[];if(cpu)parts.push('cpu='+cpu);if(ram)parts.push('ram='+ra
 ram=ram||(cpu?0:d.ram);cpu=cpu||d.cpu;disk=disk||d.disk;arch=arch||d.arch;os=os||d.os;if(!img&&!win)img=d.image||'';rg=rg||d.region||''}
 // (One whose machine for it is past its usual ones runs it only when no other does, as the control plane places it.)
 var fits=[].map.call(f.querySelectorAll('.fit'),function(x){var got=null;JSON.parse(x.dataset.caps).some(function(k){got=superciFit(k,cpu,ram,disk,arch,os,gpu,img);return got});return rg&&x.dataset.aws===undefined?null:got}),other=fits.some(function(g){return g&&!g.last});
-f.querySelectorAll('.fit').forEach(function(x,i){var got=fits[i]&&fits[i].last&&other?null:fits[i];x.classList.toggle('no',!got);var s=x.querySelector('[data-size]');if(s)s.textContent=got?got.cpu+' CPU · '+got.ram+' GB'+(got.gpu?' · '+got.gpu.toUpperCase():''):''})}
+f.querySelectorAll('.fit').forEach(function(x,i){var got=fits[i]&&fits[i].last&&other?null:fits[i];x.classList.toggle('no',!got);var s=x.querySelector('[data-size]');if(s)s.textContent=got&&got.cpu?got.cpu+' CPU · '+got.ram+' GB'+(got.gpu?' · '+got.gpu.toUpperCase():''):''})}
 (function(){var dragged=null;
 window.superciRegions=function(f){f.querySelectorAll('input[data-rg]').forEach(function(i){i.remove()});f.querySelectorAll('.rg').forEach(function(li,n){var x=document.createElement('input');x.type='hidden';x.name='region_'+n;x.value=li.dataset.region;x.setAttribute('data-rg','');f.appendChild(x)})};
 window.superciRegionRemove=function(b){var li=b.closest('.rg'),list=li.parentNode;if(list.querySelectorAll('.rg').length<2)return;var sel=list.parentNode.querySelector('.rg-add'),o=document.createElement('option');o.value=li.dataset.region;o.textContent=li.dataset.name+' · '+li.dataset.region;sel.appendChild(o);li.remove()};
@@ -8549,13 +8551,25 @@ fn spot_avoided(v: &PlaneView, account: &str) -> String {
 }
 
 /// What each pool can run, for the machine picker: its capacity (the largest machine, systems, standard machine and
-/// memory rule).
+/// memory rule); a provider's own machines one by one (`one`), as a job gets one of them (`Vendor::machine`); on one's
+/// own computers anything but a GPU and Windows (`any`), as only the control plane knows how large each is.
 fn pool_caps(pool: &str, plan: Option<&str>) -> serde_json::Value {
     match pool {
         "aws" => serde_json::json!([Capacity::aws()]),
         "cloudflare" => serde_json::json!([Capacity::cloudflare()]),
         "modal" => serde_json::json!([Capacity::modal()]),
-        p => Sandboxes::of(p).map_or(serde_json::json!([]), |s| serde_json::json!([s.capacity_on(plan)])),
+        superci_core::hosts::PROVIDER => serde_json::json!([{ "any": true }]),
+        p => match (Sandboxes::of(p), superci_core::vendors::vendor(p)) {
+            (Some(s), _) => serde_json::json!([s.capacity_on(plan)]),
+            (None, Some(v)) => {
+                let now = now_ms();
+                let mut had: Vec<_> = v.picked().filter(|m| m.until_ms.is_none_or(|u| u > now)).collect();
+                // (With no CPUs named its smallest of two or more, as at GitHub.)
+                had.sort_by_key(|m| (m.cpu < 2, m.cpu));
+                had.iter().map(|m| serde_json::json!({ "one": true, "cpu": m.cpu, "ram": m.ram_gb, "arch": m.arch, "os": m.os, "image": m.ubuntu })).collect()
+            }
+            (None, None) => serde_json::json!([]),
+        },
     }
 }
 

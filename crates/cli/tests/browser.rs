@@ -3906,6 +3906,35 @@ fn the_machine_picker_says_who_runs_a_machine_past_cloudflares_usual_ones() {
     }
 }
 
+/// A provider with machines of its own is said to run what one of them is, with that one's memory: its exact CPUs, the
+/// memory asked at least, its system and Ubuntu, and no GPU; one's own computers anything but a GPU and Windows, with no
+/// size, as each is another. (They were greyed whatever was picked.)
+#[test]
+fn the_machine_picker_says_which_providers_have_a_machine_and_that_own_computers_may() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|c| c.records = serde_json::from_value(serde_json::json!({ "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] })).unwrap());
+    served.connect_github();
+    served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"github"},{"cloud":"blacksmith"},{"cloud":"computers"},{"cloud":"aws","off":true},{"cloud":"aws-on-demand","off":true}]}"#);
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    b.goto(&format!("{link}&p=workflows&setup=standard"));
+    b.wait("document.getElementById('label-picker') !== null");
+    b.eval("document.getElementById('label-picker').showModal()");
+    for (picked, said) in [
+        ("cpu=2", "GitHub2 CPU · 8 GB, Blacksmith2 CPU · 8 GB, Your computers"),
+        ("cpu=4", "-GitHub, Blacksmith4 CPU · 16 GB, Your computers"),
+        ("cpu=2,ram=16", "-GitHub, -Blacksmith, Your computers"),
+        ("cpu=2,os=windows", "GitHub2 CPU · 8 GB, -Blacksmith, -Your computers"),
+        ("cpu=4,gpu=t4", "-GitHub, -Blacksmith, -Your computers"),
+    ] {
+        let set = picked.split(',').map(|p| { let (k, v) = p.split_once('=').unwrap(); format!("f.elements['{k}'].value = '{v}';") }).collect::<String>();
+        b.eval(&format!("(() => {{ const f = document.querySelector('#label-picker form'); for (const k of ['cpu', 'ram', 'os', 'gpu']) f.elements[k].value = ''; {set} f.dispatchEvent(new Event('change', {{bubbles: true}})); }})()"));
+        assert_eq!(b.eval("[...document.querySelectorAll('#label-picker .fit')].map(x => (x.classList.contains('no') ? '-' : '') + x.textContent.trim()).join(', ')").as_str(), Some(said), "{picked}");
+    }
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn a_workspace_is_made_from_the_switcher_switched_to_and_removed_from_its_settings() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
