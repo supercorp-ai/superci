@@ -6,6 +6,8 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 
 - **Free only, for the whole CI or for a queue.** Jobs then run only where they cost nothing: on your own computers, within a runner service's free minutes, what Cloudflare includes and Modal's credits. Choose it where Routing says what may be spent, in a queue's Limits, or with `superci limits update --monthly-usd=free` and `superci queues update NAME --monthly-usd=free`.
 - **At a limit, what costs nothing goes on.** A limit of the whole CI's or a queue's, once reached, stopped jobs on your own computers and within free minutes too. Now they run, and a job with nowhere free to go says which limit it is.
+- **Cloudflare machines of up to 8 CPUs, 24 GB of memory and 40 GB of disk.** The most was 4 CPUs, 12 GB and 20 GB, until Cloudflare doubled it for every account on 17 December. A job gets one when its label names Cloudflare, as `superci/provider=cloudflare/cpu=8` does, or when nothing else in your order can run it: such a job failed before. Every other job goes where it went. By Alex Pan ([@HelloAlexPan](https://github.com/HelloAlexPan)) in [#315](https://github.com/supercorp-ai/superci/pull/315).
+- **Zipline is one more provider**: x64 Linux runners of 2 to 64 CPUs, with 6,000 free minutes a month on 2 CPUs and no card asked for. Like Blacksmith, it takes jobs through a route job. By Shmuel Hizmi ([@shmuelhizmi](https://github.com/shmuelhizmi)) of Zipline in [#299](https://github.com/supercorp-ai/superci/pull/299).
 - **What waits for you is said where you look.** A computer waiting for approval was shown only on its own page. Now Providers has a dot in the sidebar, and Overview and the Providers list say it with a button.
 - **A runner service says what it still needs**, GitHub or its own App on your organization, with the button for it, where it said "Connected". It gets no job while GitHub says that its App is not there, and is looked for again when you come back from installing it. One installed on chosen repositories says so, with where to choose more, also on a job that waits there.
 - **What SuperCI may do on GitHub has a page of its own**, under Control plane → Permissions: each permission with what it is for. When a version can use one more, Overview says what for, with a button to accept it on GitHub, a link to pass on to an owner, and Not now. Nothing stops until then, and it is used as soon as it is accepted.
@@ -15,6 +17,8 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - Blacksmith's free minutes are counted as Blacksmith counts them, each job rounded up to a whole minute.
 - The search on Providers finds again: it did nothing.
 - Opening a release in the dashboard's Changelog turns its arrow only, not the shield beside it.
+
+Thanks to Alex Pan ([@HelloAlexPan](https://github.com/HelloAlexPan)), who saw that Cloudflare had raised its limits and brought the larger machines, and to Shmuel Hizmi ([@shmuelhizmi](https://github.com/shmuelhizmi)), who added Zipline.
 
 ## 0.31.0 — 2026-12-29
 

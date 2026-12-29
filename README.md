@@ -227,6 +227,8 @@ cargo install superci                           # built from source by Rust
 - Alejandro Garcia ([@ag-andesite](https://github.com/ag-andesite))
 - Tom Longhurst ([@thomhurst](https://github.com/thomhurst))
 - Douglas Coelho ([@douglaspontua](https://github.com/douglaspontua))
+- Shmuel Hizmi ([@shmuelhizmi](https://github.com/shmuelhizmi))
+- Alex Pan ([@HelloAlexPan](https://github.com/HelloAlexPan))
 
 ## License
 
