@@ -3928,7 +3928,9 @@ fn the_machine_picker_says_which_providers_have_a_machine_and_that_own_computers
     for (order, each) in orders {
         let served = serve(|c| c.records = serde_json::from_value(serde_json::json!({ "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] })).unwrap());
         served.connect_github();
-        let rows: Vec<serde_json::Value> = order.split(',').map(|c| serde_json::json!({ "cloud": c })).chain(["aws", "aws-on-demand"].map(|c| serde_json::json!({ "cloud": c, "off": true }))).collect();
+        // (The control plane's own cloud and Cloudflare are in the order by themselves: turned off where not named.)
+        let off = ["aws", "aws-on-demand", "cloudflare"].into_iter().filter(|c| !order.split(',').any(|o| o == *c));
+        let rows: Vec<serde_json::Value> = order.split(',').map(|c| serde_json::json!({ "cloud": c })).chain(off.map(|c| serde_json::json!({ "cloud": c, "off": true }))).collect();
         served.aws.put(&format!("/superci/{PLANE}/ROUTING"), &serde_json::json!({ "order": rows }).to_string());
         let home = signed_in(&served);
         let (mut child, link) = dashboard(&home);

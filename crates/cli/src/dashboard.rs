@@ -8830,12 +8830,13 @@ fn vendor_state(v: &PlaneView, p: &Pool, what: String) -> (String, String) {
     let counts: Vec<String> = each.iter().map(|(o, x)| if several { format!("{o}: {}", left(x)) } else { left(x) }).collect();
     let past = vendor_past_usd(v, word);
     let what = format!("{what} · {}{}", counts.join(" · "), if past > 0.0 { format!(" · ≈ {} {}", usd(past), past_said(x0)[1]) } else { String::new() });
-    // (Used up: no more left than what its running jobs could still use.)
+    // (Used up: no more left than what its running jobs could still use, and none goes there past it: its row is free
+    // only, or it stops by itself.)
     let gone = |x: &serde_json::Value, left: &str, running: &str| x[left].as_f64().is_some_and(|l| l - x[running].as_f64().unwrap_or(0.0) <= 0.0);
     let state = if let Some(Lacks::Its(_, app)) = &lacks { install_its_app(app) }
     else if each.iter().any(|(_, x)| x["stalled"] == true) { pill("bad", "Jobs wait") }
     else if never && p.free_only() { pill("open", "Nothing free") }
-    else if each.iter().all(|(_, x)| gone(x, "left", "running") || gone(x, "credit_left", "running_usd")) { pill("open", "Used up") }
+    else if (p.free_only() || x0.cap == superci_core::catalog::Cap::StopsItself) && each.iter().all(|(_, x)| gone(x, "left", "running") || gone(x, "credit_left", "running_usd")) { pill("open", "Used up") }
     else { String::new() };
     (what, state)
 }
@@ -9882,7 +9883,7 @@ fn machines_card(v: &PlaneView) -> (String, String) {
     let pools = || {
         let (order, records) = (v.order(), v.records());
         let there = |p: &Pool| !p.off || order.iter().any(|o| !o.off && [format!("{}-on-demand", p.cloud), format!("{}-functions", p.cloud)].contains(&o.cloud));
-        order.iter().filter(|p| !records.aws_on_demand(&p.cloud) && !records.modal_function(&p.cloud) && there(p)).map(|p| { let (key, name) = (p.cloud.clone(), cloud_name(&p.cloud).to_string()); format!(r#"<span class="fit" data-caps="{}"{}>{}{}<small data-size></small></span>"#, esc(&pool_caps(records.provider_of(&p.cloud), v.routing().account_plan.get(records.account_of(&p.cloud)).map(String::as_str)).to_string()), if records.provider_of(&p.cloud) == "aws" { " data-aws" } else { "" }, logo(&key, 18), esc(&name)) }).collect::<String>()
+        order.iter().filter(|p| !records.aws_on_demand(&p.cloud) && !records.modal_function(&p.cloud) && there(p)).map(|p| { let (key, name, _) = pool_text(v, p); let name = if p.cloud == "aws" { cloud_name(&p.cloud).to_string() } else { name }; format!(r#"<span class="fit" data-caps="{}"{}>{}{}<small data-size></small></span>"#, esc(&pool_caps(records.provider_of(&p.cloud), v.routing().account_plan.get(records.account_of(&p.cloud)).map(String::as_str)).to_string()), if records.provider_of(&p.cloud) == "aws" { " data-aws" } else { "" }, logo(&key, 18), esc(&name)) }).collect::<String>()
     };
     // The disk's speed on AWS: by the machine's size unless set (what AWS includes, at no extra price, or a number).
     let speed = m.disk_mibs.map(|s| s.to_string());
@@ -12811,6 +12812,11 @@ mod tests {
         let state = |p: &superci_core::plane::Pool| vendor_state(&charged, p, "M".into());
         assert_eq!(state(&pool("ubicloud")), ("M · $1.20 left of $2.50 of free credit a month".to_string(), String::new()));
         assert!(state(&pool("luxor")).0 == "M · $0.10 left of $100 of free credit, once, before your card is charged" && state(&pool("luxor")).1.contains("Used up"), "{:?}", state(&pool("luxor")));
+        // (One that may spend past it takes jobs still: its counts alone.)
+        let on = |w: &str| superci_core::plane::Pool { free: Some(false), ..pool(w) };
+        assert_eq!(state(&on("luxor")).1, "");
+        // (One that stops by itself takes none, whatever its row may spend.)
+        assert!(vendor_state(&view, &on("monkci"), "M".into()).1.contains("Used up"));
         assert_eq!(state(&pool("starsling")), ("M · 100 of 2,000 free minutes left".to_string(), String::new()));
         assert!(state(&free).0 == "M · nothing free · ≈ $3.00 this month" && state(&free).1.contains("Nothing free") && state(&paying).1.is_empty(), "{:?}", state(&free));
         let menu = step_menu(&charged, &paying, None, "XenoBox", "");
