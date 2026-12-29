@@ -5145,7 +5145,7 @@ function frag(){var q=location.search;return HOME+(q?q+'&fragment=1':'?fragment=
 function current(){var p=new URLSearchParams(location.search).get('p')||'overview';p=sections[p]||p;document.querySelectorAll('.side .nav a').forEach(function(a){a.setAttribute('aria-current',String(new URL(a.href).searchParams.get('p')===p))})}
 var shown='',nav=false,lay=document.querySelector('.layout'),only=lay.classList.contains('only');
 function spins(b,t){if(b.classList.contains('working'))return;b.classList.add('working');var s=document.createElement('span');s.className='mini-spin';if(b.classList.contains('pick')){b.querySelector('.pick-end').replaceChildren(s);return}b.replaceChildren(s,t||b.getAttribute('data-busy')||b.textContent)}
-function show(h){var to=h.match(/data-go="([^"]+)"/);if(to){if(new URL(to[1],location.href).pathname!==HOME){location.href=to[1];return}go(to[1]);return}document.body.classList.remove('busy');clearTimeout(timer);var ld=h.match(/data-loading="([^"]+)"/),cur=main.querySelector('[data-loading]'),again=h.match(/data-refresh="(\d+)"/);if((h===shown&&!nav)||(ld&&cur&&cur.getAttribute('data-loading')===ld[1])){if(again)timer=setTimeout(load,again[1]*1000);return}var busyEl=document.activeElement;if(!nav&&(main.querySelector('dialog[open]')||(busyEl&&main.contains(busyEl)&&/^(INPUT|TEXTAREA|SELECT)$/.test(busyEl.tagName)&&busyEl.type!=='checkbox'&&busyEl.type!=='radio'))){var od=main.querySelector('dialog[open]');if(od){var nt=document.createElement('template');nt.innerHTML=h;od.querySelectorAll('[data-live]').forEach(function(e){var n=nt.content.querySelector('[data-live="'+e.getAttribute('data-live')+'"]');if(n&&n.innerHTML!==e.innerHTML)e.innerHTML=n.innerHTML})}timer=setTimeout(load,2000);return}var fresh=nav||!!cur;nav=false;shown=h;var kept={},segWas=[].map.call(main.querySelectorAll('.thumbed>.seg-thumb'),function(t){return {k:t.parentNode.getAttribute('aria-label')||t.parentNode.className,l:getComputedStyle(t).left,w:getComputedStyle(t).width}});main.querySelectorAll('[data-keep]').forEach(function(e){kept[e.getAttribute('data-keep')]=e});var folds=[].map.call(main.querySelectorAll('details[data-fold][open]'),function(d){return d.id});main.innerHTML=h;folds.forEach(function(id){var d=document.getElementById(id);if(d)d.open=true});main.querySelectorAll('[data-keep]').forEach(function(e){var k=kept[e.getAttribute('data-keep')];if(k)e.replaceWith(k)});if(fresh){main.classList.remove('enter');void main.offsetWidth;main.classList.add('enter')}superciSegs(segWas);mark();superciTimes();superciLogs();superciWfIdle();if(window.superciPreview)superciPreview();if(window.superciWeave)superciWeave();if(window.superciRunsApply)superciRunsApply();main.querySelectorAll('form.picker').forEach(superciPick);if(location.hash){var hd=document.getElementById(location.hash.slice(1));if(hd){if(hd.tagName==='DETAILS')hd.open=true;hd.scrollIntoView({block:'center'})}}document.body.classList.toggle('gated',!!main.querySelector('[data-gated]'));lay.classList.toggle('only',only||!!main.querySelector('[data-solo]'));var cl=main.querySelector('[data-called]');if(cl){var cn=cl.getAttribute('data-called'),cb=document.querySelectorAll('[data-called-here]');cb.forEach(function(x){if(x.textContent!==cn)x.textContent=cn});var bn=document.querySelector('.brand-name'),bp=main.querySelector('[data-picture]');if(bn){bn.hidden=cn==='SuperCI';pictured(bn,bp?bp.getAttribute('data-picture'):'')}if(document.title!==cn)document.title=cn}var u=main.querySelector('[data-side]'),su=document.getElementById('side-update'),nx=u?u.innerHTML:'';if(u)u.remove();if(su.innerHTML!==nx)su.innerHTML=nx;var mk=main.querySelector('[data-marks]'),ms=mk?mk.getAttribute('data-marks').split(' '):[];document.querySelectorAll('.nav-dot').forEach(function(d){var a=d.parentNode,on=ms.indexOf(new URL(a.href).searchParams.get('p'))>=0,l=a.querySelector('span').textContent;d.hidden=!on;a.setAttribute('aria-label',on?l+': needs you':l)});document.querySelectorAll('input[name=next]').forEach(function(i){i.value=location.search+(i.dataset.open&&location.search?'&open='+i.dataset.open:'')});var op=new URLSearchParams(location.search).get('open');if(op){var od=document.getElementById(op);if(od&&od.showModal)od.showModal();if(od||!main.querySelector('[data-refresh]')){var ou=new URL(location.href);ou.searchParams.delete('open');history.replaceState(null,'',ou.pathname+ou.search+ou.hash)}}clearTimeout(timer);var t=main.querySelector('[data-refresh]');if(t)timer=setTimeout(load,t.getAttribute('data-refresh')*1000)}
+function show(h){var to=h.match(/data-go="([^"]+)"/);if(to){if(new URL(to[1],location.href).pathname!==HOME){location.href=to[1];return}go(to[1]);return}document.body.classList.remove('busy');clearTimeout(timer);var ld=h.match(/data-loading="([^"]+)"/),cur=main.querySelector('[data-loading]'),again=h.match(/data-refresh="(\d+)"/);if((h===shown&&!nav)||(ld&&cur&&cur.getAttribute('data-loading')===ld[1])){if(again)timer=setTimeout(load,again[1]*1000);return}var busyEl=document.activeElement;if(!nav&&(main.querySelector('dialog[open]')||(busyEl&&main.contains(busyEl)&&/^(INPUT|TEXTAREA|SELECT)$/.test(busyEl.tagName)&&busyEl.type!=='checkbox'&&busyEl.type!=='radio'))){var od=main.querySelector('dialog[open]');if(od){var nt=document.createElement('template');nt.innerHTML=h;od.querySelectorAll('[data-live]').forEach(function(e){var n=nt.content.querySelector('[data-live="'+e.getAttribute('data-live')+'"]');if(n&&n.innerHTML!==e.innerHTML)e.innerHTML=n.innerHTML})}timer=setTimeout(load,2000);return}var fresh=nav||!!cur;nav=false;shown=h;var kept={},segWas=[].map.call(main.querySelectorAll('.thumbed>.seg-thumb'),function(t){return {k:t.parentNode.getAttribute('aria-label')||t.parentNode.className,l:getComputedStyle(t).left,w:getComputedStyle(t).width}});main.querySelectorAll('[data-keep]').forEach(function(e){kept[e.getAttribute('data-keep')]=e});var folds=[].map.call(main.querySelectorAll('details[data-fold][open]'),function(d){return d.id});main.innerHTML=h;folds.forEach(function(id){var d=document.getElementById(id);if(d)d.open=true});main.querySelectorAll('[data-keep]').forEach(function(e){var k=kept[e.getAttribute('data-keep')];if(k)e.replaceWith(k)});if(fresh){main.classList.remove('enter');void main.offsetWidth;main.classList.add('enter')}superciSegs(segWas);mark();superciTimes();superciLogs();superciWfIdle();if(window.superciPreview)superciPreview();if(window.superciWeave)superciWeave();if(window.superciRunsApply)superciRunsApply();if(window.superciFew)superciFew();main.querySelectorAll('form.picker').forEach(superciPick);if(location.hash){var hd=document.getElementById(location.hash.slice(1));if(hd){if(hd.tagName==='DETAILS')hd.open=true;hd.scrollIntoView({block:'center'})}}document.body.classList.toggle('gated',!!main.querySelector('[data-gated]'));lay.classList.toggle('only',only||!!main.querySelector('[data-solo]'));var cl=main.querySelector('[data-called]');if(cl){var cn=cl.getAttribute('data-called'),cb=document.querySelectorAll('[data-called-here]');cb.forEach(function(x){if(x.textContent!==cn)x.textContent=cn});var bn=document.querySelector('.brand-name'),bp=main.querySelector('[data-picture]');if(bn){bn.hidden=cn==='SuperCI';pictured(bn,bp?bp.getAttribute('data-picture'):'')}if(document.title!==cn)document.title=cn}var u=main.querySelector('[data-side]'),su=document.getElementById('side-update'),nx=u?u.innerHTML:'';if(u)u.remove();if(su.innerHTML!==nx)su.innerHTML=nx;var mk=main.querySelector('[data-marks]'),ms=mk?mk.getAttribute('data-marks').split(' '):[];document.querySelectorAll('.nav-dot').forEach(function(d){var a=d.parentNode,on=ms.indexOf(new URL(a.href).searchParams.get('p'))>=0,l=a.querySelector('span').textContent;d.hidden=!on;a.setAttribute('aria-label',on?l+': needs you':l)});document.querySelectorAll('input[name=next]').forEach(function(i){i.value=location.search+(i.dataset.open&&location.search?'&open='+i.dataset.open:'')});var op=new URLSearchParams(location.search).get('open');if(op){var od=document.getElementById(op);if(od&&od.showModal)od.showModal();if(od||!main.querySelector('[data-refresh]')){var ou=new URL(location.href);ou.searchParams.delete('open');history.replaceState(null,'',ou.pathname+ou.search+ou.hash)}}clearTimeout(timer);var t=main.querySelector('[data-refresh]');if(t)timer=setTimeout(load,t.getAttribute('data-refresh')*1000)}
 var loads=0,lastAt=0,shownAt='';
 function stale(fresh){if(shownAt&&shownAt!==location.pathname+location.search+location.hash){history.replaceState(null,'',shownAt);current()}var b=document.getElementById('stale-bar'),at=new Date(lastAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});document.body.classList.add('stale');if(!b){b=document.createElement('div');b.id='stale-bar';b.className='stale-bar';b.setAttribute('role','status');main.insertBefore(b,main.firstChild)}b.innerHTML=(fresh?'<i class="dot"></i>':'<span class="mini-spin"></span>')+'<span>'+superciPlace[fresh?'refused':'stopped'].replace('{at}',at)+'</span>'}
 var late=false;document.addEventListener('visibilitychange',function(){if(!document.hidden&&late){late=false;load()}});
@@ -6463,7 +6463,7 @@ impl Dashboard {
         for p in &public { if !seen.iter().any(|s| s.0.eq_ignore_ascii_case(p)) { seen.push((p.clone(), 0, 0)) } }
         if seen.is_empty() { return String::new() }
         seen.sort_by_key(|s| (std::cmp::Reverse(s.2), s.0.to_lowercase()));
-        let rows: String = seen.iter().map(|(r, n, at)| {
+        let rows: Vec<(String, String)> = seen.iter().map(|(r, n, at)| {
             let is_public = public.iter().any(|p| p.eq_ignore_ascii_case(r));
             let on = !is_public || routing.allows_public(r);
             let last = if *n == 0 { "No jobs here yet".to_string() } else { format!("{n} {} · last {}", if *n == 1 { "job" } else { "jobs" }, ago(*at)) };
@@ -6472,9 +6472,9 @@ impl Dashboard {
                 format!(r#"<form method="post" action="/routing" class="sw-form"><input type="hidden" name="action" value="{}"><input type="hidden" name="repo" value="{}"><input type="hidden" name="to" value="repos"><button class="switch" role="switch" aria-checked="{on}" aria-label="Jobs from {}"><i></i></button></form>"#,
                     if on { "public_remove" } else { "public_add" }, esc(r), esc(r))
             } else { r#"<span class="faint rr-private">Private</span>"#.to_string() };
-            format!(r#"<div class="rr"><span><strong>{}</strong><small>{}{} · {}</small></span>{end}</div>"#, esc(r), if is_public { "Public · " } else { "" }, state, last)
+            (r.clone(), format!(r#"<div class="rr"><span><strong>{}</strong><small>{}{} · {}</small></span>{end}</div>"#, esc(r), if is_public { "Public · " } else { "" }, state, last))
         }).collect();
-        format!(r#"<div class="sec-head"><h2>Repositories <span class="count">{}</span></h2></div><div class="rrs">{rows}</div><p class="note">Private repositories take jobs while the App is installed on them; Manage on GitHub changes which.</p>"#, seen.len())
+        format!(r#"<div class="sec-head"><h2>Repositories <span class="count">{}</span></h2></div>{}<p class="note">Private repositories take jobs while the App is installed on them; Manage on GitHub changes which.</p>"#, seen.len(), few("few-repos", seen.iter().filter(|s| s.1 > 0).count(), "rrs", &rows))
     }
 
     /// How workflows use your runners, for the code hosts connected (a switch when both are): the label, the steps
@@ -8977,6 +8977,19 @@ fn route_dialog(v: &PlaneView, q: &superci_core::plane::Queue, job_label: &str) 
         label = esc(job_label), queue = esc(&q.name), snippet = esc(&yaml), data = esc(&yaml), click = copy("b.dataset.copy"))
 }
 
+/// A list that can be long (an organization's repositories: there can be hundreds), those in use first: these and three
+/// more are shown (five at least, twenty at most), twenty more each time they are asked for, and a search looks through
+/// all of them (`superciFew`, in the page's script). Eight or fewer, or all of them shown anyway: the rows alone.
+/// `rows`: each one's name, which the search reads, and its element.
+fn few(id: &str, in_use: usize, class: &str, rows: &[(String, String)]) -> String {
+    let (all, first) = (rows.len(), (in_use + 3).clamp(5, 20));
+    let first = if all <= first.max(8) { all } else { first };
+    let drawn: String = rows.iter().enumerate().map(|(i, (name, row))| row.replacen(' ', &format!(r#" data-find="{}"{} "#, esc(&name.to_lowercase()), if i < first { "" } else { " hidden" }), 1)).collect();
+    if first == all { return format!(r#"<div class="{class}">{drawn}</div>"#) }
+    format!(r#"<div class="few" id="{id}" data-few="{first}"><label class="lt-find">{}<input type="search" placeholder="Find a repository" aria-label="Find a repository" autocomplete="off" spellcheck="false" oninput="superciFewFind(this)" onkeydown="if(event.key==='Enter')event.preventDefault()"></label><div class="{class}">{drawn}</div><div class="few-do"><button type="button" class="button secondary sm" onclick="superciFewMore(this)">Show {} more</button><span class="faint" role="status">{first} of {all}</span></div></div>"#,
+        superci_core::icons::icon("MagnifyingGlass", false), (all - first).min(20))
+}
+
 /// On a runner service's page that takes carried jobs: the repositories its App sees (each GitHub App installation's,
 /// public and private), each with SuperCI's carrier or a button to GitHub's page that commits it there, filled in; one
 /// with the carrier that the App no longer sees too. With no list (an older control plane, or GitHub not answering):
@@ -8986,26 +8999,19 @@ fn carriers_card(v: &PlaneView, x: &'static superci_core::vendors::Vendor, repos
     let form = |repo: &str, action: &str, label: &str, extra: &str| format!(r#"<form method="post" action="/routing"{}><input type="hidden" name="action" value="{action}"><input type="hidden" name="back" value="{}"><input type="hidden" name="repo" value="{}">{extra}<button class="button secondary sm">{label}</button></form>"#, if extra.is_empty() { "" } else { r#" target="_blank""# }, x.word, esc(repo));
     let mut all: Vec<String> = repos.unwrap_or_default().to_vec();
     for c in &carriers { if !all.iter().any(|r| r.eq_ignore_ascii_case(c)) { all.push(c.clone()) } }
-    // First the repositories with the carrier, then the rest; past eight, the rest folded away behind a search.
+    // First the repositories with the carrier, then those jobs came from (the latest first), then the rest by name.
     let has = |repo: &str| carriers.iter().any(|c| c.eq_ignore_ascii_case(repo));
-    all.sort_by_key(|r| (!has(r), r.to_ascii_lowercase()));
+    let used = setup_repos(v);
+    all.sort_by_cached_key(|r| (!has(r), used.iter().position(|(u, _, _)| u.eq_ignore_ascii_case(r)).unwrap_or(usize::MAX), r.to_ascii_lowercase()));
     let row = |repo: &String| {
-        let (said, end) = if has(repo) { (pill("good", "Has the carrier"), form(repo, "carrier_remove", "Remove", "")) } else {
-            let said = r#"<small>No carrier: its runs from a computer go to the next runner in their queue</small>"#.to_string();
-            (said, form(repo, "carrier_add", "Add on GitHub ↗", r#"<input type="hidden" name="github" value="commit">"#))
-        };
-        format!(r#"<div class="pick" data-name="{}">{}<span><strong>{}</strong>{said}</span><span class="pick-end">{end}</span></div>"#, esc(&repo.to_ascii_lowercase()), logo("github", 32), esc(repo))
+        let end = if has(repo) { format!("{}{}", pill("good", "Has the carrier"), form(repo, "carrier_remove", "Remove", "")) } else { form(repo, "carrier_add", "Add on GitHub ↗", r#"<input type="hidden" name="github" value="commit">"#) };
+        (repo.clone(), format!(r#"<div class="rr"><span><strong>{}</strong></span><span class="pick-end">{end}</span></div>"#, esc(repo)))
     };
-    let first = all.iter().take_while(|r| has(r)).count();
-    let rows = if all.is_empty() { r#"<p class="note">None yet.</p>"#.to_string() } else if all.len() <= 8 { format!(r#"<div class="picks">{}</div>"#, all.iter().map(row).collect::<String>()) } else {
-        let top = if first == 0 { String::new() } else { format!(r#"<div class="picks">{}</div>"#, all[..first].iter().map(row).collect::<String>()) };
-        let rest = &all[first..];
-        format!(r#"{top}<details class="more"{}><summary>{} more {}</summary><input class="dlg-search" type="search" placeholder="Search" aria-label="Search repositories" oninput="var q=this.value.toLowerCase();this.parentNode.querySelectorAll('.pick').forEach(function(l){{l.hidden=q&&l.dataset.name.indexOf(q)<0}})"><div class="picks">{}</div></details>"#,
-            if first == 0 { " open" } else { "" }, rest.len(), if rest.len() == 1 { "repository" } else { "repositories" }, rest.iter().map(row).collect::<String>())
-    };
+    let with = all.iter().take_while(|r| has(r)).count();
+    let rows = if all.is_empty() { r#"<p class="note">None yet.</p>"#.to_string() } else { few("few-carriers", with, "rrs", &all.iter().map(row).collect::<Vec<_>>()) };
     // (No list: a repository named, as before.)
     let named = if repos.is_some() { String::new() } else { format!(r#"<form method="post" action="/routing" class="row-form" style="margin-top:12px" target="_blank"><input type="hidden" name="action" value="carrier_add"><input type="hidden" name="back" value="{}"><input type="hidden" name="github" value="commit"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Add on GitHub ↗</button></form>"#, x.word) };
-    format!(r#"<section class="card"><div class="card-head"><h2>Runs from a computer</h2></div><p class="note">Runs from a computer (<code>superci runs create</code>) reach {} through SuperCI's carrier, a workflow file in the repository. Commit it on the default branch and each branch that uses the carrier. GitHub opens with the file filled in. Or run <code>superci repositories update</code> in the repository's checkout.</p>{rows}{named}</section>"#, esc(x.name))
+    format!(r#"<section class="card"><div class="card-head"><h2>Runs from a computer</h2></div><p class="note">Runs from a computer (<code>superci runs create</code>) reach {} through SuperCI's carrier, a workflow file in the repository. Without it they go to the next runner in their queue. Commit it on the default branch and each branch that uses the carrier. GitHub opens with the file filled in. Or run <code>superci repositories update</code> in the repository's checkout.</p>{rows}{named}</section>"#, esc(x.name))
 }
 
 /// The provider of a cloud account: a further one's as kept, the first's its own word.
@@ -9743,14 +9749,15 @@ fn limits_card(v: &PlaneView, public: Option<Vec<String>>) -> String {
             // Allowed ones first, then by name.
             all.sort_by_key(|r| (!routing.allows_public(r), r.to_lowercase()));
             if all.is_empty() { (r#"<span class="note">None of its repositories is public</span>"#.to_string(), String::new()) } else {
-                let items = all.iter().map(|r| {
+                let items: Vec<(String, String)> = all.iter().map(|r| {
                     let (owner, name) = r.split_once('/').unwrap_or(("", r));
-                    format!(r#"<label class="chk" data-name="{}"><input type="checkbox" name="repo" value="{}"{}><span><span class="faint">{}/</span>{}</span></label>"#,
-                        esc(&r.to_lowercase()), esc(r), if routing.allows_public(r) { " checked" } else { "" }, esc(owner), esc(name))
-                }).collect::<String>();
-                let search = if all.len() > 8 { r#"<input class="dlg-search" type="search" placeholder="Search" aria-label="Search repositories" oninput="var q=this.value.toLowerCase();this.closest('form').querySelectorAll('.chk').forEach(function(l){l.hidden=q&&l.dataset.name.indexOf(q)<0})">"# } else { "" };
+                    (r.clone(), format!(r#"<label class="chk"><input type="checkbox" name="repo" value="{}"{}><span><span class="faint">{}/</span>{}</span></label>"#,
+                        esc(r), if routing.allows_public(r) { " checked" } else { "" }, esc(owner), esc(name)))
+                }).collect();
+                // (Each box is in the form, shown or not: one ticked stays so whatever the search shows.)
+                let items = few("few-public", all.iter().filter(|r| routing.allows_public(r)).count(), "chk-list", &items);
                 (format!(r#"{summary}<button type="button" class="button secondary sm" onclick="document.getElementById('public-repos').showModal()">Choose…</button>"#),
-                 format!(r#"<dialog class="dlg" id="public-repos" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body"><input type="hidden" name="action" value="public_set"><div class="dlg-head">{}<span><strong>Public repositories</strong><small>{} public · pull requests from forks never run</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>{search}<div class="chk-list">{items}</div><div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#, logo("github", 32), list.len()))
+                 format!(r#"<dialog class="dlg" id="public-repos" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body"><input type="hidden" name="action" value="public_set"><div class="dlg-head">{}<span><strong>Public repositories</strong><small>{} public · pull requests from forks never run</small></span><button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>{items}<div class="dlg-foot"><button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#, logo("github", 32), list.len()))
             }
         }
         None => (format!(r#"{summary}<form method="post" action="/routing" class="limit-do"><input type="hidden" name="action" value="public_add"><input name="repo" placeholder="owner/name" aria-label="Public repository" spellcheck="false" autocomplete="off"><button class="button secondary sm">Allow</button></form>"#), String::new()),
@@ -9771,12 +9778,12 @@ fn cache_card(v: &PlaneView, caches: Option<&serde_json::Value>) -> String {
     let what = if on { "On. Jobs on AWS keep GitHub's cache in a bucket of yours, in their region." } else { "Off. Jobs use GitHub's own cache." };
     let repos = caches.and_then(|c| c["repos"].as_array()).cloned().unwrap_or_default();
     let now = caches.and_then(|c| c["now_ms"].as_u64()).unwrap_or(0);
-    let list = repos.iter().map(|r| {
+    let list: Vec<(String, String)> = repos.iter().map(|r| {
         let (id, entries, bytes, used) = (r["id"].as_str().unwrap_or_default(), r["entries"].as_u64().unwrap_or(0), r["bytes"].as_u64().unwrap_or(0), r["used_ms"].as_u64().unwrap_or(0));
         let name = r["name"].as_str().map(str::to_string).unwrap_or_else(|| format!("Repository {}", id.trim_start_matches("gh")));
-        format!(r#"<form method="post" action="/caches/delete" class="limit"><input type="hidden" name="repo" value="{}"><span class="limit-text"><strong>{}</strong><small>{entries} {} · {} · used {}</small></span><span class="limit-do"><button class="button secondary sm">Clear</button></span></form>"#,
-            esc(id), esc(&name), if entries == 1 { "entry" } else { "entries" }, size_words(bytes), ago_words(now.saturating_sub(used)))
-    }).collect::<String>();
+        (name.clone(), format!(r#"<form method="post" action="/caches/delete" class="limit"><input type="hidden" name="repo" value="{}"><span class="limit-text"><strong>{}</strong><small>{entries} {} · {} · used {}</small></span><span class="limit-do"><button class="button secondary sm">Clear</button></span></form>"#,
+            esc(id), esc(&name), if entries == 1 { "entry" } else { "entries" }, size_words(bytes), ago_words(now.saturating_sub(used))))
+    }).collect();
     // Docker's images: kept for the next jobs on Ubuntu 26.04 machines unless turned off.
     let images_on = !c.images_off;
     let images_switch = if images_on { r#"<input type="hidden" name="on" value="off"><button class="button secondary sm">Turn off</button>"# } else { r#"<input type="hidden" name="on" value="on"><button class="button primary sm">Turn on</button>"# };
@@ -9785,7 +9792,7 @@ fn cache_card(v: &PlaneView, caches: Option<&serde_json::Value>) -> String {
     let images = if on { format!(r#"<form method="post" action="/routing" class="qsec flat"><input type="hidden" name="action" value="cache_images"><span class="qsec-main"><strong>Docker images</strong><small>{}</small></span>{images_switch}</form>"#, esc(&images_what)) } else { String::new() };
     let kept = match caches {
         None => String::new(),
-        Some(_) => format!(r#"<h3 class="sub-h">Kept now</h3><p class="note">{}</p><div class="limits">{list}</div>"#, if repos.is_empty() { "Nothing kept yet." } else { "Clearing a repository's makes its jobs save anew." }),
+        Some(_) => format!(r#"<h3 class="sub-h">Kept now</h3><p class="note">{}</p>{}"#, if repos.is_empty() { "Nothing kept yet." } else { "Clearing a repository's makes its jobs save anew." }, few("few-caches", 0, "limits", &list)),
     };
     let max_days = superci_core::cache::MAX_AGE_DAYS;
     let sized = if on { [
@@ -12878,21 +12885,17 @@ mod tests {
         // it on (filled in); one with the carrier the App no longer sees, too. No list: a repository named instead.
         let repos = PlaneView { status: Some(serde_json::json!({ "routing": { "order": [{ "cloud": "blacksmith" }], "carriers": ["acme/web", "acme/old"] }, "label_rows": { "owners": [{ "owner": "acme", "vendors": [] }] } })), ..view.clone() };
         let card = carriers_card(&repos, vendor("blacksmith").unwrap(), Some(&["acme/web".to_string(), "acme/app".to_string()]));
-        for said in ["acme/web", "acme/old", "acme/app", "Has the carrier", r#"value="carrier_remove""#, r#"value="carrier_add""#, r#"target="_blank""#, "Add on GitHub", "its runs from a computer go to the next runner", r#"name="back" value="blacksmith""#] { assert!(card.contains(said), "{said}\n\n{card}") }
-        // (Those with the carrier first; eight or fewer: all shown, nothing folded.)
-        assert!(card.find("acme/old") < card.find("acme/web") && card.find("acme/web") < card.find("acme/app") && !card.contains("owner/name") && !card.contains("<details"));
-        // Past eight: the carriers, the rest folded behind a search; with none, the rest open.
-        let many: Vec<String> = (0..10).map(|i| format!("acme/r{i}")).collect();
-        let used = PlaneView { status: Some(serde_json::json!({ "routing": { "carriers": ["acme/r7"] }, "jobs": [{ "repo": "acme/r5", "state": "passed" }] })), ..view.clone() };
+        for said in ["acme/web", "acme/old", "acme/app", "Has the carrier", r#"value="carrier_remove""#, r#"value="carrier_add""#, r#"target="_blank""#, "Add on GitHub", "Without it they go to the next runner in their queue", r#"name="back" value="blacksmith""#] { assert!(card.contains(said), "{said}\n\n{card}") }
+        // (Those with the carrier first; eight or fewer: all shown, nothing to press for more.)
+        assert!(card.find("acme/old") < card.find("acme/web") && card.find("acme/web") < card.find("acme/app") && !card.contains("owner/name") && !card.contains("Find a repository") && !card.contains("Show "));
+        // Past eight: the carriers, those jobs came from (the latest first) and a few more; the rest behind a button and
+        // the search.
+        let many: Vec<String> = (0..12).map(|i| format!("acme/r{i:02}")).collect();
+        let used = PlaneView { status: Some(serde_json::json!({ "routing": { "carriers": ["acme/r07"] }, "jobs": [{ "repo": "acme/r05", "state": "passed", "at_ms": 1 }, { "repo": "Acme/R09", "state": "passed", "at_ms": 2 }] })), ..view.clone() };
         let card = carriers_card(&used, vendor("github").unwrap(), Some(&many));
-        let (top, rest) = card.split_once("<details").unwrap();
-        assert!(top.contains("acme/r7") && !top.contains("acme/r5") && !top.contains("acme/r0"), "{top}");
-        assert!(rest.starts_with(r#" class="more"><summary>9 more repositories</summary><input class="dlg-search""#) && rest.contains("acme/r0") && rest.contains(r#"data-name="acme/r9""#), "{rest}");
-        let card = carriers_card(&PlaneView { status: Some(serde_json::json!({})), ..view.clone() }, vendor("github").unwrap(), Some(&many));
-        assert!(card.contains(r#"<details class="more" open><summary>10 more repositories</summary>"#), "{card}");
-        let most = PlaneView { status: Some(serde_json::json!({ "routing": { "carriers": (0..8).map(|i| format!("acme/r{i}")).collect::<Vec<_>>() } })), ..view.clone() };
-        let card = carriers_card(&most, vendor("github").unwrap(), Some(&many[..9]));
-        assert!(card.contains(r#"<details class="more"><summary>1 more repository</summary>"#) && card.contains("acme/r8"), "{card}");
+        let shown: Vec<&str> = card.split("data-find=\"").skip(1).filter(|r| !r.split('>').next().unwrap().contains(" hidden ")).map(|r| r.split('"').next().unwrap()).collect();
+        assert_eq!(shown, ["acme/r07", "acme/r09", "acme/r05", "acme/r00", "acme/r01"], "{card}");
+        assert!(card.matches("data-find=").count() == 12 && card.contains("Show 7 more") && card.contains("5 of 12"), "{card}");
         assert!(carrier_link("acme/app", "release/1").starts_with("https://github.com/acme/app/new/release%2F1?filename=.github/workflows/superci.yml&value=%23%20SuperCI"));
         let none = PlaneView { status: Some(serde_json::json!({ "label_rows": { "owners": [{ "owner": "acme", "vendors": [] }] } })), ..view.clone() };
         assert!(carriers_card(&none, vendor("github").unwrap(), Some(&[])).contains("None yet") && carriers_card(&none, vendor("github").unwrap(), None).contains(r#"placeholder="owner/name""#));
@@ -13130,7 +13133,10 @@ mod tests {
         preview("cache", &html);
         assert!(html.contains("<small>On. Jobs on AWS") && html.contains("Turn off") && html.contains(r#"name="size_gb" min="1" max="10000" value="25""#) && html.contains(r#"name="days" min="1" max="30" value="7""#), "{html}");
         assert!(html.contains("<strong>acme/app</strong><small>3 entries · 3.4 GB · used 2 h ago</small>") && html.contains("<strong>Repository 78</strong><small>1 entry · 5.0 MB · used 1 min ago</small>") && html.matches(r#"action="/caches/delete""#).count() == 2);
-        assert!(cache_card(&v, Some(&serde_json::json!({ "repos": [], "now_ms": 1 }))).contains("Nothing kept yet."));
+        assert!(cache_card(&v, Some(&serde_json::json!({ "repos": [], "now_ms": 1 }))).contains("Nothing kept yet.") && !html.contains("Find a repository"));
+        // Many repositories: a few, the rest behind a button and a search, each still cleared by itself.
+        let many = cache_card(&v, Some(&serde_json::json!({ "repos": (0..30).map(|i| serde_json::json!({ "id": format!("gh{i}"), "name": format!("acme/r{i}"), "entries": 2, "bytes": 1, "used_ms": 0 })).collect::<Vec<_>>(), "now_ms": 1 })));
+        assert!(many.contains("Find a repository") && many.contains("5 of 30<") && many.matches(r#"action="/caches/delete""#).count() == 30, "{many}");
         let mut off = view(status(serde_json::json!({ "routing": { "cache": { "off": true, "size_gb": 50 } } })));
         let html = cache_card(&off, None);
         // (Off: its sizes are not offered until it is on again.)
@@ -13263,6 +13269,22 @@ mod tests {
     }
 
     #[test]
+    fn a_long_list_shows_a_few_rows_a_button_for_more_and_a_search_over_all_of_them() {
+        let rows = |n: usize| (0..n).map(|i| (format!("Acme/r{i}"), format!(r#"<div class="rr">r{i}</div>"#))).collect::<Vec<_>>();
+        let shown = |html: &str| html.matches("data-find=").count() - html.matches(" hidden ").count();
+        // Eight or fewer: the rows alone.
+        let short = few("l", 0, "rrs", &rows(8));
+        assert!(short.starts_with(r#"<div class="rrs"><div data-find="acme/r0" class="rr">r0</div>"#) && shown(&short) == 8 && !short.contains("Show ") && !short.contains("Find a repository"), "{short}");
+        // More: five, or those in use and three more (twenty at most), and a button that says how many more it shows.
+        for (n, in_use, first, more) in [(9, 0, 5, "Show 4 more"), (99, 0, 5, "Show 20 more"), (99, 4, 7, "Show 20 more"), (99, 60, 20, "Show 20 more")] {
+            let long = few("l", in_use, "rrs", &rows(n));
+            assert!(shown(&long) == first && long.contains(more) && long.contains(&format!("{first} of {n}<")) && long.contains(&format!(r#"data-few="{first}""#)) && long.contains("Find a repository"), "{n} {in_use}: {long}");
+        }
+        // As many in use as show them all: the rows alone.
+        assert!(!few("l", 8, "rrs", &rows(11)).contains("Show "));
+    }
+
+    #[test]
     fn public_repositories_are_chosen_in_a_dialog() {
         let plane = Plane::Cloudflare { account_id: "a1".into(), account_name: "Acme".into(), script: "superci".into(), url: "https://superci.acme.workers.dev".into(), plane_id: "p1".into(), label: "superci".into() };
         let v = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()),
@@ -13274,7 +13296,8 @@ mod tests {
         // longer there listed too), a search when there are many, saved all at once.
         assert!(html.contains(r#"<span class="note"><code>site</code>, <code>gone</code></span><button type="button" class="button secondary sm" onclick="document.getElementById('public-repos').showModal()">Choose…</button>"#));
         assert!(html.contains(r#"value="public_set""#) && html.contains(r#"name="repo" value="acme/site" checked>"#) && html.contains(r#"name="repo" value="acme/docs">"#) && html.contains(r#"value="acme/gone" checked"#));
-        assert!(html.contains(r#"class="dlg-search""#) && html.contains("9 public · pull requests from forks never run"));
+        // (The allowed and a few more shown, the rest behind a button and the search, their boxes in the form all the same.)
+        assert!(html.contains("Find a repository") && html.contains("Show 5 more") && html.contains("5 of 10<") && html.matches(r#"type="checkbox""#).count() == 10 && html.contains("9 public · pull requests from forks never run"), "{html}");
         assert!(html.find(r#"value="acme/gone""#).unwrap() < html.find(r#"value="acme/a""#).unwrap(), "allowed ones first");
         let mut none = v.clone();
         none.status = Some(serde_json::json!({ "routing": {} }));

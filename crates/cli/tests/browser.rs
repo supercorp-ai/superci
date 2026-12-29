@@ -3752,6 +3752,81 @@ fn a_public_repository_is_let_run_jobs_from_its_switch_on_code_hosts() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// An organization with 99 repositories: each page that lists them shows a few, more when asked for, and finds any of
+/// them; what was typed stays while the page reads itself anew, and is gone on another page.
+#[test]
+fn a_long_list_of_repositories_shows_a_few_more_when_asked_and_finds_any() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|c| {
+        (c.aws_own, c.aws_own_creds) = (Some(("111111111111".into(), "us-east-1".into())), Some(superci_core::aws::Credentials { access_key_id: "ASIAX".into(), secret_access_key: "secret".into(), session_token: Some("tok".into()), expires_at_ms: u64::MAX }));
+    });
+    served.connect_github();
+    let list = serde_json::json!({ "total_count": 99, "repositories": (0..99).map(|i| serde_json::json!({ "full_name": format!("acme/repo-{i:02}"), "private": false })).collect::<Vec<_>>() }).to_string();
+    served.github.answer_with("GET", "/installation/repositories?per_page=100&page=1", 200, &[], &list);
+    let home = signed_in(&served);
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    let routing = || served.aws.settings(PLANE).into_iter().find(|(k, _)| k == "ROUTING").and_then(|(_, v)| serde_json::from_str::<serde_json::Value>(&v).ok()).unwrap_or_default();
+    // The rows a person sees, and what is said beside the button.
+    let seen = |b: &mut Browser| b.eval("[...document.querySelectorAll('.few [data-find]')].filter(r => r.offsetParent).map(r => r.dataset.find)").as_array().cloned().unwrap_or_default();
+    let said = |words: &str| format!("document.querySelector('.few-do') && document.querySelector('.few-do').innerText.replace(/\\s+/g, ' ').trim() === {words:?}");
+    b.goto(&link);
+    b.wait(&page_shows("Overview"));
+    post(&mut b, "/routing", &[("action", "vendor_add"), ("cloud", "blacksmith")]);
+    // Blacksmith's page: five, twenty more, then those a search finds among all of them.
+    b.goto(&format!("{link}&p=provider&id=blacksmith"));
+    b.wait(&said("Show 20 more 5 of 99"));
+    assert_eq!(seen(&mut b).len(), 5);
+    b.click(".few-do button", "Show 20 more");
+    b.wait(&said("Show 20 more 25 of 99"));
+    assert_eq!(seen(&mut b).len(), 25);
+    b.fill(".few input", "repo-");
+    b.wait(&said("Show 20 more 20 of 99 found"));
+    b.fill(".few input", "REPO-7 ");
+    b.wait(&said("10 found"));
+    assert_eq!(seen(&mut b), (70..80).map(|i| serde_json::json!(format!("acme/repo-{i}"))).collect::<Vec<_>>());
+    b.fill(".few input", "nothing like it");
+    b.wait(&said("Nothing found"));
+    // One found given the carrier: once the page is read again, back in its tab, the search is as it was.
+    b.fill(".few input", "repo-42");
+    b.wait(&said("1 found"));
+    assert_eq!(post(&mut b, "/routing", &[("action", "carrier_add"), ("repo", "acme/repo-42"), ("back", "blacksmith")]).1, "redirected");
+    b.eval(&format!("document.activeElement.blur(); {BACK}"));
+    b.wait(&format!("{} && {}", reads("acme/repo-42 Has the carrier Remove"), said("1 found")));
+    assert_eq!((b.eval("document.querySelector('.few input').value"), seen(&mut b)), (serde_json::json!("repo-42"), vec![serde_json::json!("acme/repo-42")]));
+    // Another page and back: a few again, the one with the carrier first.
+    b.click(".side a", "Runs");
+    b.wait("location.search.includes('p=runs') && !document.querySelector('.few')");
+    b.goto(&format!("{link}&p=provider&id=blacksmith"));
+    b.wait(&said("Show 20 more 5 of 99"));
+    assert_eq!((b.eval("document.querySelector('.few input').value"), seen(&mut b)[0].clone()), (serde_json::json!(""), serde_json::json!("acme/repo-42")));
+    // The public ones allowed, in Settings: found by the search and ticked, it is saved though the search was cleared; Enter
+    // in the search saves nothing.
+    b.goto(&format!("{link}&p=settings"));
+    b.wait(&shows("Public repositories"));
+    b.click("button.secondary", "Choose…");
+    b.wait("document.getElementById('public-repos').open");
+    b.fill(".few input", "repo-55");
+    b.wait(&said("1 found"));
+    let kept = b.eval("var e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }); document.querySelector('.few input').dispatchEvent(e); e.defaultPrevented && document.getElementById('public-repos').open");
+    assert_eq!(kept, serde_json::json!(true), "Enter looks, and saves nothing");
+    b.click(".few label.chk", "repo-55");
+    b.fill(".few input", "");
+    b.wait(&said("Show 20 more 5 of 99"));
+    b.click("#public-repos button.primary", "Save");
+    until("the public repository allowed", || routing()["public_repos"] == serde_json::json!(["acme/repo-55"]));
+    // Code hosts: a few with their switches; one found is turned on where it is.
+    b.goto(&format!("{link}&p=repos&manage=1"));
+    b.wait(&said("Show 20 more 5 of 99"));
+    b.fill(".few input", "repo-31");
+    b.wait(&said("1 found"));
+    b.click(r#"button[aria-label="Jobs from acme/repo-31"]"#, "");
+    until("allowed from its switch", || routing()["public_repos"] == serde_json::json!(["acme/repo-55", "acme/repo-31"]));
+    b.wait(&format!("location.search.includes('manage=1') && {}", reads("acme/repo-31 Public · Receiving jobs")));
+    assert!(served.aws.unanswered.lock().unwrap().is_empty(), "{:?}", served.aws.unanswered.lock().unwrap());
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn the_default_machine_is_picked_on_workflows_and_the_workspace_renamed_in_settings() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
@@ -5190,11 +5265,11 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&format!("location.search.includes('id=blacksmith') && {} && {} && document.querySelector('main').textContent.includes('blacksmith-16vcpu-ubuntu-2404-arm')", reads("About it"), reads("Monthly spend Free only")));
     // How a job reaches it: the workflow's route. Then its carriers, for runs from a computer: the repositories
     // its App sees, here acme/app without one; added (GitHub's page aside), it has it.
-    b.wait(&format!("{} && {} && {}", reads("A job reaches Blacksmith through the workflow's route"), reads("Runs from a computer"), reads("acme/app No carrier: its runs from a computer go to the next runner in their queue")));
+    b.wait(&format!("{} && {} && {}", reads("A job reaches Blacksmith through the workflow's route"), reads("Runs from a computer"), reads("acme/app Add on GitHub")));
     // Its button opens GitHub's page in a tab of its own: sent by the browser itself, with the workspace (a fetch
     // cannot follow the move to GitHub, and a page sent without it cannot say which workspace it is for).
     b.goto(&format!("{link}&p=provider&id=blacksmith&w=default"));
-    b.wait(&reads("acme/app No carrier"));
+    b.wait(&reads("acme/app Add on GitHub"));
     let sent = b.eval("window.sent = null; window.addEventListener('submit', e => { window.sent = !e.defaultPrevented && !!e.target.querySelector('input[name=w]'); e.preventDefault() }, { once: true }); [...document.querySelectorAll('main form[target=_blank]')].find(f => f.querySelector('input[value=carrier_add]')).querySelector('button').click(); window.sent");
     assert_eq!(sent, serde_json::json!(true), "sent by the browser, with its workspace");
     assert_eq!(post(&mut b, "/routing", &[("action", "carrier_add"), ("repo", "acme/app"), ("back", "blacksmith")]).1, "redirected");
@@ -5204,7 +5279,7 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.goto(&format!("{link}&p=providers"));
     b.wait(&format!("{} && !({})", reads("Blacksmith 2–32 CPU"), reads("carrier")));
     b.goto(&format!("{link}&p=provider&id=blacksmith"));
-    b.wait(&format!("{} && {}", reads("acme/app No carrier"), reads("About it")));
+    b.wait(&format!("{} && {}", reads("acme/app Add on GitHub"), reads("About it")));
     // One that takes no carried jobs (Avrea): its page has no runs from a computer.
     post(&mut b, "/routing", &[("action", "vendor_add"), ("cloud", "avrea")]);
     b.goto(&format!("{link}&p=provider&id=avrea"));
