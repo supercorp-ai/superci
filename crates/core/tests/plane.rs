@@ -2721,8 +2721,8 @@ fn a_job_a_route_job_sent_on_says_what_kept_it_from_the_runner_services_before()
     let order = with(vec![Pool::of("blacksmith"), Pool::of("cloudflare")]);
     assert_eq!((route(&order, 1, "job: superci/cpu=4"), passed()), (("blacksmith".to_string(), None), vec![]));
     // Its free minutes gone: said by the route job, and by the job it sends on.
-    let used = |word: &str, minutes: &str| store.0.borrow_mut().insert(format!("vendor-used:acme:{word}:{}:1", superci_core::plane::month_of(1_790_000_000_000)), minutes.into());
-    used("blacksmith", "3000");
+    let counted = |what: &str, much: &str| store.0.borrow_mut().insert(format!("vendor-{what}:acme:blacksmith:{}:1", superci_core::plane::month_of(1_790_000_000_000)), much.into());
+    counted("used", "3000");
     let none_left = "Blacksmith has no free minutes left for another job";
     assert_eq!(route(&order, 2, "job: superci/cpu=4"), ("cloudflare".to_string(), Some(none_left.to_string())));
     assert_eq!(said(&job(&order, 21, "superci/cpu=4")), cloudflare(Some(none_left), Some(true)));
@@ -2733,7 +2733,7 @@ fn a_job_a_route_job_sent_on_says_what_kept_it_from_the_runner_services_before()
     // no such machine.
     store.0.borrow_mut().insert("vendor-live:acme:groundbox:900".into(), serde_json::json!({ "queued_ms": 1_790_000_000_000u64 - 11 * 60_000, "factor": 1.0 }).to_string());
     let several = with(vec![Pool { monthly_usd: Some(0.01), free: Some(false), ..Pool::of("blacksmith") }, Pool::of("groundbox"), Pool { max_jobs: Some(0), ..Pool::of("avrea") }, Pool::of("cloudflare")]);
-    used("blacksmith", "3100");
+    (counted("used", "3100"), counted("usd", "12.4"));
     let each = "Blacksmith reached its limit of $0.01 a month; Groundbox has had a job waiting for over ten minutes; Avrea runs 0 at once";
     assert_eq!(route(&several, 3, "job: superci/cpu=4"), ("cloudflare".to_string(), Some(each.to_string())));
     assert_eq!(said(&job(&several, 31, "superci/cpu=4")), cloudflare(Some(each), Some(true)));
