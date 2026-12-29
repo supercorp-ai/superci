@@ -17422,6 +17422,75 @@ mod rest_tests {
         assert_eq!(r.err().as_deref(), Some("Sign in with Modal to the workspace two first: `superci login modal --add`."));
     }
 
+    /// A runner service with several organizations here: each is said to have its App or not, and the service lacks it only
+    /// where none of them has it. On chosen repositories only: said of that organization, and to a job of its own that has
+    /// waited there a while.
+    #[test]
+    fn a_runner_service_stands_by_what_each_organization_has_of_it() {
+        use serde_json::{json, Value};
+        let (x, p) = (superci_core::vendors::vendor("blacksmith").unwrap(), Pool::of("blacksmith"));
+        let here = |each: &[(&str, Value, Value)], more: Value| {
+            let owners: Vec<Value> = each.iter().map(|(owner, installed, at)| json!({ "owner": owner, "vendors": [{ "vendor": "blacksmith", "name": "Blacksmith", "left": 3000.0, "running": 0.0, "installed": installed, "chosen_at": at, "app": "https://github.com/apps/blacksmith-sh" }] })).collect();
+            let mut status = json!({ "routing": { "order": [{ "cloud": "blacksmith" }] }, "label_rows": { "owners": owners } });
+            for (k, v) in more.as_object().unwrap() { status[k] = v.clone() }
+            PlaneView { github: true, installed: true, ..seen_as(aws_plane("p0", NOWHERE), status) }
+        };
+        let page = |v: &PlaneView| service_page(v, x, 0, &p, &HashMap::new(), None, None);
+        let top = |v: &PlaneView| plain(page(v).split_once("</h1>").unwrap().1.split_once("</div>").unwrap().0);
+        let (yes, no, unseen, all) = (json!(true), json!(false), Value::Null, Value::Null);
+        // On one of two: it gets that one's jobs, and the other's line has the button.
+        let v = here(&[("acme", yes.clone(), all.clone()), ("beta", no.clone(), all.clone())], json!({}));
+        assert_eq!((top(&v).as_str(), marks(&v).as_str(), vendor_state(&v, &p, "M".into()).1.as_str()), ("Connected", "", ""));
+        let said = plain(&page(&v));
+        assert!(!said.contains("is not installed on") && said.contains("acme 3,000 free minutes left this month App installed") && said.contains("beta 3,000 free minutes left this month Install its App ↗"), "{said}");
+        // On neither: nothing goes there, said once with the button, and each line only that it is so.
+        let v = here(&[("acme", no.clone(), all.clone()), ("beta", no.clone(), all.clone())], json!({}));
+        assert_eq!((top(&v).as_str(), marks(&v).as_str()), ("Not installed", "providers"));
+        let said = plain(&page(&v));
+        assert!(said.contains("Blacksmith is not installed on acme, beta yet, so no job goes there. Install its App ↗") && said.contains("beta 3,000 free minutes left this month Not installed") && said.matches("Install its App").count() == 1, "{said}");
+        // Taken out of the order: nothing is asked for it.
+        assert_eq!(marks(&here(&[("acme", no.clone(), all.clone())], json!({ "routing": { "order": [{ "cloud": "blacksmith", "off": true }] } }))), "");
+        // Known of one, and not seen of the other: the one it is missing on is named. Seen of neither: both, and no dot.
+        let said = plain(&page(&here(&[("acme", unseen.clone(), all.clone()), ("beta", no.clone(), all.clone())], json!({}))));
+        assert!(said.contains("Blacksmith is not installed on beta yet, so no job goes there."), "{said}");
+        let v = here(&[("acme", unseen.clone(), all.clone()), ("beta", unseen.clone(), all.clone())], json!({}));
+        assert_eq!((top(&v).as_str(), marks(&v).as_str()), ("Not confirmed", ""));
+        assert!(plain(&page(&v)).contains("SuperCI cannot see whether Blacksmith is installed on acme, beta. If it is not, jobs sent there wait. Check on GitHub ↗"), "{}", plain(&page(&v)));
+        // On chosen repositories of one: that one's line, and its jobs once they have waited there for two minutes.
+        let at = "https://github.com/organizations/acme/settings/installations/7";
+        let v = here(&[("acme", yes.clone(), json!(at)), ("beta", yes.clone(), all.clone())], json!({}));
+        let html = page(&v);
+        let said = plain(&html);
+        assert!(said.contains("acme 3,000 free minutes left this month · chosen repositories only") && !said.contains("beta 3,000 free minutes left this month · chosen") && html.matches(&format!(r#"href="{at}" target="_blank" rel="noopener">Choose repositories ↗</a>"#)).count() == 1, "{html}");
+        let job = |repo: &str, cloud: &str, state: &str, ago: u64| not_chosen(&v, &json!({ "repo": repo, "cloud": cloud, "state": state, "at_ms": now_ms() - ago }));
+        let why = job("Acme/<app>", "blacksmith", "launched", 130_000);
+        assert!(plain(&why) == "Blacksmith is installed on chosen repositories only. If Acme/<app> is not one of them, this job waits until it is. Choose repositories ↗" && why.contains(&format!(r#"href="{at}""#)), "{why}");
+        for none in [job("acme/app", "blacksmith", "launched", 110_000), job("acme/app", "blacksmith", "running", 130_000), job("beta/app", "blacksmith", "launched", 130_000), job("gamma/app", "blacksmith", "launched", 130_000), job("acme/app", "aws", "launched", 130_000), job("", "blacksmith", "launched", 130_000)] { assert_eq!(none, "") }
+        assert_eq!(not_chosen(&v, &json!({})), "");
+    }
+
+    /// The sidebar's dots: a computer that waits, an App installed nowhere, a GitLab that refuses its token, a permission
+    /// to accept; several at once; and none while the control plane has not answered.
+    #[test]
+    fn each_thing_that_waits_for_somebody_has_its_dot() {
+        use serde_json::json;
+        let v = |installed: bool, status: serde_json::Value| marks(&PlaneView { github: true, installed, ..seen_as(aws_plane("p0", NOWHERE), status) });
+        let asking = json!([{ "name": "build-box", "cpus": 8, "memory_mb": 16384 }]);
+        let waits = json!({ "apps": [{ "id": 1, "slug": "superci-acme", "owner": "acme", "org": true, "permissions": { "actions": "write", "metadata": "read", "organization_self_hosted_runners": "write" } }],
+            "installations": [{ "id": 42, "account": "acme", "app": 1, "permissions": { "metadata": "read", "organization_self_hosted_runners": "write" }, "later": [] }] });
+        let dead = |dead: bool| json!([{ "url": "https://gitlab.com", "token": { "dead": dead } }]);
+        assert_eq!([v(true, json!({})), v(true, json!({ "asking": asking })), v(false, json!({})), v(true, json!({ "gitlabs": dead(true) })), v(true, json!({ "gitlabs": dead(false) })), v(true, waits.clone())], ["", "providers", "repos", "repos", "", "planes"]);
+        let mut all = waits;
+        (all["asking"], all["gitlabs"]) = (asking, dead(true));
+        assert_eq!(v(false, all), "providers repos planes");
+        let silent = PlaneView { status: None, ..seen_as(aws_plane("p0", NOWHERE), json!({})) };
+        assert_eq!((marks(&silent), asking_notice(&[silent.clone()], "")), (String::new(), String::new()));
+        // Its line, on every page but those that list the computer; none with no control plane at all.
+        let one = PlaneView { status: Some(json!({ "asking": [{ "name": "<box>" }] })), ..silent };
+        assert_eq!(plain(&asking_notice(&[one.clone()], "<p>Runs</p>")), "<box> is waiting for your approval to run jobs. Review");
+        assert_eq!((asking_notice(&[one], "<a data-asks>"), asking_notice(&[], "")), (String::new(), String::new()));
+    }
+
     #[test]
     fn a_place_not_in_the_order_is_none_to_take_out() {
         let mut d = modal_answering(serde_json::json!({ "routing": { "order": [{ "cloud": "aws" }] } }));
