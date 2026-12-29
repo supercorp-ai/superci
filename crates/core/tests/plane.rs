@@ -18116,11 +18116,14 @@ fn a_job_a_route_sent_to_a_runner_service_is_kept_among_the_jobs() {
     tell(service_event("in_progress", 21, "build", two, "acme/app", began.clone()));
     let going = || p.status()["queue_jobs"]["standard"]["running"].as_u64().unwrap_or(0);
     assert_eq!((job(&p.mem, 21)["state"].as_str(), going()), (Some("running"), 1));
+    // (In the period's figures while it runs, as in the list; and once, not twice, when it has ended.)
+    let used = || { let s = p.status(); let u = &s["usage"]["day"]; (u["jobs"].as_u64(), u["ran"].as_u64(), u["machine_minutes"].as_f64()) };
+    assert_eq!(used(), (Some(1), Some(1), Some(12.3)));
     let ended = |from: &str, to: &str, how: &str| serde_json::json!({ "runner_name": "blacksmith-1", "started_at": format!("2026-09-21T{from}Z"), "completed_at": format!("2026-09-21T{to}Z"), "conclusion": how });
     tell(service_event("completed", 21, "build", two, "acme/app", ended("14:01:00", "14:06:00", "success")));
     let j = job(&p.mem, 21);
     assert_eq!((j["state"].as_str(), j["conclusion"].as_str(), j["ended_ms"].as_u64().unwrap() - j["started_ms"].as_u64().unwrap(), j["cost_usd"].as_f64()), (Some("done"), Some("success"), 300_000, Some(0.0)), "within its free minutes: {j}");
-    assert_eq!(going(), 0);
+    assert_eq!((going(), used()), (0, (Some(1), Some(1), Some(5.0))));
     // Its end told first: it has ended, whatever is told after. A matrix's leg is its job's (`legs (1)`).
     tell(service_event("completed", 22, "legs (1)", four, "acme/app", ended("14:01:00", "14:02:00", "failure")));
     tell(service_event("in_progress", 22, "legs (1)", four, "acme/app", began.clone()));
