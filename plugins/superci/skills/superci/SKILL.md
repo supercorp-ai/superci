@@ -1,12 +1,12 @@
 ---
 name: superci
-description: Moves a repository's GitHub Actions or GitLab CI jobs to SuperCI runners (your own Mac, Linux or Windows computers, your AWS, Cloudflare or Modal account, or a runner service), from GitHub's hosted or larger runners, Blacksmith, Depot, Namespace, WarpBuild, Ubicloud, BuildJet, RunsOn or actuated. Also runs a repository's workflows from the working tree without pushing. Use when asked to switch CI runners, lower CI costs, run jobs on the user's own machines or cloud, run CI before a push on SuperCI, or find out why a SuperCI job did not start.
+description: Moves a repository's GitHub Actions or GitLab CI jobs to SuperCI runners (your own Mac, Linux or Windows computers, your AWS, Cloudflare or Modal account, or another provider), from GitHub's hosted or larger runners, Blacksmith, Depot, Namespace, WarpBuild, Ubicloud, BuildJet, RunsOn or actuated. Also runs a repository's workflows from the working tree without pushing. Use when asked to switch CI runners, lower CI costs, run jobs on the user's own machines or cloud, run CI before a push on SuperCI, or find out why a SuperCI job did not start.
 license: MIT
 ---
 
 # SuperCI
 
-SuperCI is an open-source CI router. It sends each job to the first place in the user's order that can run it: their own computers (a fresh VM per job), their AWS, Cloudflare or Modal account (a fresh machine per job), or a runner service such as Blacksmith. A job moves by changing its `runs-on` line.
+SuperCI is an open-source CI router. It sends each job to the first place in the user's order that can run it: their own computers (a fresh VM per job), their AWS, Cloudflare or Modal account (a fresh machine per job), or another provider such as Blacksmith. A job moves by changing its `runs-on` line.
 
 To only run the workflows on the working tree, do step 1, then step 6. For a job that did not start, go to the last section. The CLI is `npx @superci/cli` (or `superci` when installed); every command takes `--json`, never asks a question, and exits 3 with a `needs` field when a person must act first.
 
@@ -63,9 +63,9 @@ On Modal a job can also start from an image in a registry: one `FROM ghcr.io/act
 
 On Modal, `modal-functions` is a row of its own, like `aws-on-demand`: preemptible Modal Functions at a third of a sandbox's price, taken out until put in (`superci runners order modal-functions modal`; a further runner's is `WORD-functions`). A preempted job fails on GitHub and is run again by itself further down the order once its run has finished; `superci status` says how many this month.
 
-### Runner services
+### Providers with runners of their own
 
-A plain label goes to the user's own computers and clouds. For runner services too (GitHub's own runners, Blacksmith, Depot and others that `runners list` shows), add a route job that lists each job with its label, and let each job read where it runs:
+A plain label goes to the user's own computers and clouds. For providers with runners of their own too (GitHub, Blacksmith, Depot and others that `runners list` shows), add a route job that lists each job with its label, and let each job read where it runs:
 
 ```yaml
 jobs:
@@ -84,7 +84,7 @@ jobs:
     runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).test[strategy.job-index] }}
 ```
 
-Only add it when the user has such a service in their order. https://superci.dev/docs/free-minutes.md has the details.
+Only add it when the user has such a provider in their order. https://superci.dev/docs/free-minutes.md has the details.
 
 ## 4. Replace vendor actions
 

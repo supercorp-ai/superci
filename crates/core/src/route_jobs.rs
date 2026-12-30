@@ -24,8 +24,9 @@ pub struct Route {
     #[serde(default)] pub workflow: String,
     /// queued, taking, routed, refused (its label can never run), failed (with `waits` while GitHub still has it queued).
     pub state: String,
-    /// How many times it was taken (again, by the sweep, when an earlier try never ended).
+    /// How many times it was taken again, and how many of those because the try before stopped part way.
     #[serde(default, skip_serializing_if = "is_zero")] pub tries: u32,
+    #[serde(default, skip_serializing_if = "is_zero")] pub stops: u32,
     pub at_ms: u64,
     /// When GitHub made the job, and when the route ended it.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub queued_ms: Option<u64>,
@@ -136,17 +137,23 @@ fn said_there(job: &str, spec: &Spec, v: &crate::vendors::Vendor, m: &crate::ven
 const ROUTE_WAIT_MS: u64 = 20_000;
 const ROUTE_ASKS: u32 = 10;
 /// How long a route is kept once it ended; how long one not ended may be before the sweep takes it again (queued: its
-/// later work never came; taking: it stopped part way), and how many tries it gets.
+/// later work never came; taking: it stopped part way), and how many times it may stop so.
 const ROUTE_KEPT_MS: u64 = 7 * 86_400_000;
 const ROUTE_QUEUED_MS: u64 = 60_000;
 const ROUTE_TAKING_MS: u64 = 180_000;
 const ROUTE_TRIES: u32 = 3;
-/// How long one GitHub gave to no runner is left before it is looked at again, and how long in all: GitHub ends a job
-/// left queued for a day.
+/// How long one GitHub gave to no runner is left before it is looked at again, twice as long after each try, up to an
+/// hour (after a change to a runner group GitHub can go on as before for that long); and how long in all: GitHub ends a
+/// job left queued for a day.
 const ROUTE_AGAIN_MS: u64 = 120_000;
+const ROUTE_AGAIN_MOST_MS: u64 = 3_600_000;
 const ROUTE_WAITS_MS: u64 = 86_400_000;
 /// How long the latest runner version is kept, once read.
 const VERSION_KEPT_MS: u64 = 6 * 3_600_000;
+
+/// How long one no runner got is left alone, taken again so many times already. One its runner group does not let in is
+/// only asked about.
+fn route_pause(w: &Waits, tries: u32) -> u64 { if w.shut { ROUTE_AGAIN_MS } else { (ROUTE_AGAIN_MS << tries.min(5)).min(ROUTE_AGAIN_MOST_MS) } }
 
 /// What a route says when GitHub handed its runner no job in time.
 fn none_handed() -> String { format!("GitHub handed the route job's runner no job in {} s", ROUTE_WAIT_MS / 1000) }
@@ -162,7 +169,7 @@ fn group_waits(app: &App, r: &Route, group: Option<&Result<Option<Value>>>, at_m
         Some(Ok(None)) => shut("include the repository"),
         Some(Ok(Some(g))) if r.public && g["allows_public_repositories"] == false => shut("allow public repositories"),
         Some(Ok(Some(g))) if g["restricted_to_workflows"] == true => (format!("{none}. Likely {owner}'s Default runner group takes chosen workflows only."), true, false),
-        Some(Ok(Some(_))) => (format!("{none}, though {owner}'s Default runner group includes the repository."), false, false),
+        Some(Ok(Some(_))) => (format!("{none}, though {owner}'s Default runner group includes the repository: GitHub can take a while to apply a change to it."), false, false),
         Some(Err(_)) => (format!("{none}. Likely {owner}'s Default runner group does not include the repository."), true, false),
     };
     Waits { why, page: page.then(|| github::default_group_page_of(app)), shut, at_ms }
@@ -225,12 +232,12 @@ impl<'a> ControlPlane<'a> {
                 "taking" if since >= ROUTE_TAKING_MS => {
                     self.route_unregister(&r).await;
                     r.runner_id = None;
-                    if r.tries + 1 >= ROUTE_TRIES {
+                    if r.stops + 1 >= ROUTE_TRIES {
                         r.state = "failed".into();
-                        r.error = Some(format!("stopped part way {} times", r.tries + 1));
+                        r.error = Some(format!("stopped part way {} times", r.stops + 1));
                         self.route_end(&key, &mut r).await?;
                     } else {
-                        (r.state, r.tries, r.at_ms) = ("queued".into(), r.tries + 1, now);
+                        (r.state, r.tries, r.stops, r.at_ms) = ("queued".into(), r.tries + 1, r.stops + 1, now);
                         put_json(self.store, &key, &r).await?;
                         self.take_route(&key).await?;
                     }
@@ -244,13 +251,14 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// A route job GitHub gave to no runner, looked at again: ended once GitHub has given it up; left as it is while the
-    /// runner group does not let its repository in; else taken again, three times in all. Whether GitHub gave it to no
+    /// runner group does not let its repository in; else taken again, less and less often. Whether GitHub gave it to no
     /// runner again.
     async fn route_again(&self, key: &str, mut r: Route, now: u64, groups: &mut HashMap<String, Result<Option<Value>>>) -> Result<bool> {
         let w = r.waits.take().unwrap_or_default();
-        if now.saturating_sub(r.queued_ms.unwrap_or(r.at_ms)) >= ROUTE_WAITS_MS { self.route_end(key, &mut r).await?; return Ok(false) }
+        let since = *r.queued_ms.get_or_insert(r.at_ms);
+        if now.saturating_sub(since) >= ROUTE_WAITS_MS { self.route_end(key, &mut r).await?; return Ok(false) }
         let Some(app) = self.app_by_id(r.app_id) else { return Ok(false) };
-        if now.saturating_sub(w.at_ms) < ROUTE_AGAIN_MS { return Ok(false) }
+        if now.saturating_sub(w.at_ms) < route_pause(&w, r.tries) { return Ok(false) }
         if w.shut {
             if !groups.contains_key(&r.repo) { let g = self.route_group(app, &r).await; groups.insert(r.repo.clone(), g); }
             let group = &groups[&r.repo];
@@ -261,7 +269,7 @@ impl<'a> ControlPlane<'a> {
                 self.route_kept(key, &r).await?;
                 return Ok(false)
             }
-        } else if r.tries + 1 >= ROUTE_TRIES { return Ok(false) }
+        }
         (r.state, r.tries, r.at_ms, r.runner_id, r.error, r.steps) = ("queued".into(), r.tries + 1, now, None, None, vec![]);
         put_json(self.store, key, &r).await?;
         self.take_route(key).await?;
@@ -284,7 +292,7 @@ impl<'a> ControlPlane<'a> {
         for (live, _) in self.store.list("route-live:").await? {
             let Some(r) = get_json::<Route>(self.store, &format!("route:{}", live.trim_start_matches("route-live:"))).await? else { continue };
             let Some(w) = r.waits else { continue };
-            let next = if w.shut { "Once changed, SuperCI takes the job within five minutes." } else if r.tries + 1 < ROUTE_TRIES { "SuperCI tries again within five minutes." } else { "Cancel the run and start it again." };
+            let next = if w.shut { "Once changed, SuperCI takes the job by itself." } else { "SuperCI keeps trying." };
             let why = format!("{} {next}", w.why);
             match out.iter_mut().find(|o| (&o.0, &o.1) == (&r.repo, &why)) { Some(o) => o.3.push(r.run_id), None => out.push((r.repo, why, w.page, vec![r.run_id], github::web_base(self.app_by_id(r.app_id).and_then(|a| a.host.as_deref())))) }
         }
@@ -313,14 +321,22 @@ impl<'a> ControlPlane<'a> {
         put_json(self.store, key, &r).await?;
         let Some(app) = self.app_by_id(r.app_id) else { return Ok(()) };
         let owner = Self::owner_of(app);
-        let taken: Result<()> = async {
+        let taken: Result<bool> = async {
             let token = self.installation_token(app, r.installation_id).await?;
             let name = format!("{}-route-{}", runner_prefix(self.config.name(), &self.config.plane_id), r.job_id);
             let (jit, runner_id) = github::jit_config(self.http, &app.api(), &token, &owner, &r.repo, &name, &[&r.label], "/home/runner/work").await?;
             r.runner_id = Some(runner_id);
             self.route_step(&mut r, "registered");
-            self.route_take(&jit, &mut r, app, &token).await
+            let run = self.route_take(&jit, &mut r, app, &token).await?;
+            // (Another run's: whether its own is left with no runner.)
+            Ok(run != r.run_id && github::job_status(self.http, &app.api(), &token, &r.repo, r.job_id).await.is_ok_and(|s| s == "queued"))
         }.await;
+        if taken == Ok(true) {
+            (r.state, r.tries, r.at_ms, r.runner_id, r.note, r.routes, r.steps) = ("queued".into(), r.tries + 1, self.clock.now_ms(), None, None, vec![], vec![]);
+            put_json(self.store, key, &r).await?;
+            if self.timer.later(&format!("route {}", r.job_id)) { return Ok(()) }
+            return self.timer.wake_in(ROUTE_QUEUED_MS).await
+        }
         if let Err(e) = taken {
             r.state = "failed".into();
             // (Its runner, if it took no job, is taken out.)
@@ -338,7 +354,9 @@ impl<'a> ControlPlane<'a> {
             }
             r.error = Some(e);
         }
-        if r.waits.is_some() { self.route_kept(key, &r).await } else { self.route_end(key, &mut r).await }
+        let Some(pause) = r.waits.as_ref().map(|w| route_pause(w, r.tries)) else { return self.route_end(key, &mut r).await };
+        self.route_kept(key, &r).await?;
+        self.timer.wake_in(pause).await
     }
 
     async fn runner_version(&self, api: &str) -> String {
@@ -350,7 +368,8 @@ impl<'a> ControlPlane<'a> {
         }
     }
 
-    async fn route_take(&self, encoded: &str, r: &mut Route, app: &App, gh: &str) -> Result<()> {
+    /// Takes the job GitHub hands its runner, and routes it. The run it is part of.
+    async fn route_take(&self, encoded: &str, r: &mut Route, app: &App, gh: &str) -> Result<u64> {
         let api = app.api();
         let api = api.as_str();
         let jit = route::decode(encoded)?;
@@ -361,7 +380,7 @@ impl<'a> ControlPlane<'a> {
         let mut broker = jit.broker.clone();
         let session = route::session(self.http, &jit, &token, &me).await?;
         self.route_step(r, "session");
-        let done: Result<()> = async {
+        let done: Result<u64> = async {
             let until = self.clock.now_ms() + ROUTE_WAIT_MS;
             let mut asks = 0;
             let req = loop {
@@ -374,7 +393,7 @@ impl<'a> ControlPlane<'a> {
             let job = route::acquire(self.http, &token, &me, &req).await?;
             self.route_step(r, "acquired");
             // (GitHub may hand the runner another route job with the same label: the one it got is routed, by its own
-            // repository and env.)
+            // repository and env, and its own one looked after again: see `take_route`.)
             let github = route::plain(&job["contextData"]["github"]);
             let repo = github["repository"].as_str().map(str::to_string).unwrap_or_else(|| r.repo.clone());
             let public = match &github["event"]["repository"]["private"] { Value::Bool(p) => !p, _ => r.public };
@@ -395,7 +414,7 @@ impl<'a> ControlPlane<'a> {
             r.state = if fails.is_some() { "refused" } else { "routed" }.into();
             r.routes = routes;
             r.note = fails.or(r.note.take());
-            Ok(())
+            Ok(run_id)
         }.await;
         route::end_session(self.http, &broker, &token, &session).await;
         done
@@ -486,12 +505,13 @@ impl<'a> ControlPlane<'a> {
             // (Unless a rule keeps this repository off it.)
             if let Some(no) = self.config.ruled_out(Some(repo), "github", None, None) { return Base::Fails(format!("{why}, and {no}")) }
             let (github, now) = (crate::vendors::vendor("github").expect("GitHub is a row"), self.clock.now_ms());
-            // (One GitHub has not: for Linux its `ubuntu-latest`; for another system its standard machine of that system,
-            // never one of another.)
+            // (A size GitHub has not: its standard machine of that system and architecture, of the Ubuntu named where one is,
+            // never one of another. By that machine's own label, so that its job is listed and counted as GitHub's:
+            // `ubuntu-latest` is no machine's own, and x64 whatever the job asks.)
+            let standard = |image: Option<String>| github.machine(&Spec { os: spec.os.clone(), arch: spec.arch.clone(), image, ..Default::default() }, false, now);
             let given = or.map(|l| (l, "GitHub's own runner, as the route job names it"))
                 .or_else(|| github.carrier_machine(&spec, true, now).map(|m| (m.label, "GitHub's own runner")))
-                .or_else(|| (spec.os() == "linux").then_some(("ubuntu-latest", "GitHub's own runner")))
-                .or_else(|| github.machine(&Spec { os: spec.os.clone(), arch: spec.arch.clone(), ..Default::default() }, false, now).map(|m| (m.label, "GitHub's own runner of its system, as GitHub has none of its size")));
+                .or_else(|| standard(spec.image.clone()).or_else(|| standard(None)).map(|m| (m.label, "GitHub's own runner of its system, as GitHub has none of its size")));
             let Some((label, which)) = given else { return Base::Fails(format!("{why}: not run on your own machines, and GitHub has no {} runner on {} here", crate::spec::OS_NAMES.iter().find(|(o, _)| *o == spec.os()).map_or("such", |o| o.1), spec.arch())) };
             return Base::Given(label.to_string(), Some("github".into()), format!("{why}: {which}"), String::new());
         }
@@ -549,7 +569,7 @@ impl<'a> ControlPlane<'a> {
         }
         match first {
             Some((row, runner)) => Ok((label(runner), row.clone(), Some(format!("{}: it waits at {row}", full.join(", "))), services)),
-            None => Err(format!("{repo} is a public repository: allow it in the dashboard (Settings) for its jobs to run on your clouds and computers, or put a runner service (GitHub, Blacksmith) in the job's queue")),
+            None => Err(format!("{repo} is a public repository: allow it in the dashboard (Settings) for its jobs to run on your clouds and computers, or put a provider with runners of its own (GitHub, Blacksmith) in the job's queue")),
         }
     }
 }

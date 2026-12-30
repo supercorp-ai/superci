@@ -1,0 +1,755 @@
+{
+  "$schema": "../schema.json",
+  "id": "testmu",
+  "name": "TestMu",
+  "type": "runner-service",
+  "website": "https://www.testmuai.com/embody/github-actions-runners/",
+  "notes": "TestMu AI (formerly LambdaTest) calls these Embody Runners. Organizations only. A job names the label alone. Its public list of labels, read by programs: https://embody-api.lambdatest.com/v1/github/labels.",
+  "github_app": "testmu-ai-cloud",
+  "runs_from_a_computer": false,
+  "spend_cap": "provider-stops",
+  "sources": {
+    "runners": {
+      "url": "https://www.testmuai.com/support/docs/embody-runners/",
+      "read_on": "2026-12-30",
+      "quote": "The Free plan runs only embody-2vcpu-ubuntu-2404 or embody-2vcpu-ubuntu-2604 , for up to 30 minutes a job and 10 hours of runner time in total. … a 2-second job is billed as 1 minute. … When credits run out, new jobs do not start until you add credits."
+    },
+    "labels": {
+      "url": "https://www.testmuai.com/support/docs/embody-runner-labels/",
+      "read_on": "2026-12-30",
+      "quote": "Every other label on this page needs a paid plan."
+    }
+  },
+  "offerings": [
+    {
+      "id": "embody-2vcpu-ubuntu-2404",
+      "label": "embody-2vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 8,
+      "capabilities": {
+        "docker": true,
+        "sudo": true,
+        "nested_virt": false
+      },
+      "disk_gb": 73,
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Disk, sudo, Docker and no KVM as our own job found them (2026-12-30), with GitHub's tools on it."
+    },
+    {
+      "id": "embody-4vcpu-ubuntu-2404",
+      "label": "embody-4vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-8vcpu-ubuntu-2404",
+      "label": "embody-8vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-16vcpu-ubuntu-2404",
+      "label": "embody-16vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 64,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-32vcpu-ubuntu-2404",
+      "label": "embody-32vcpu-ubuntu-2404",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 128,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-2vcpu-ubuntu-2404-arm",
+      "label": "embody-2vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 6,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-4vcpu-ubuntu-2404-arm",
+      "label": "embody-4vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 12,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-8vcpu-ubuntu-2404-arm",
+      "label": "embody-8vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 24,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-16vcpu-ubuntu-2404-arm",
+      "label": "embody-16vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 16,
+      "ram_gb": 48,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-32vcpu-ubuntu-2404-arm",
+      "label": "embody-32vcpu-ubuntu-2404-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu24",
+      "cpu": 32,
+      "ram_gb": 96,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-2vcpu-ubuntu-2604",
+      "label": "embody-2vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 8,
+      "capabilities": {
+        "docker": true,
+        "sudo": true,
+        "nested_virt": false
+      },
+      "disk_gb": 73,
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Disk, sudo, Docker and no KVM as our own job found them (2026-12-30), with GitHub's tools on it."
+    },
+    {
+      "id": "embody-4vcpu-ubuntu-2604",
+      "label": "embody-4vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 16,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-8vcpu-ubuntu-2604",
+      "label": "embody-8vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 32,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-16vcpu-ubuntu-2604",
+      "label": "embody-16vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 64,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-32vcpu-ubuntu-2604",
+      "label": "embody-32vcpu-ubuntu-2604",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu26",
+      "cpu": 32,
+      "ram_gb": 128,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-2vcpu-ubuntu-2604-arm",
+      "label": "embody-2vcpu-ubuntu-2604-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 2,
+      "ram_gb": 6,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-4vcpu-ubuntu-2604-arm",
+      "label": "embody-4vcpu-ubuntu-2604-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 4,
+      "ram_gb": 12,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-8vcpu-ubuntu-2604-arm",
+      "label": "embody-8vcpu-ubuntu-2604-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 8,
+      "ram_gb": 24,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-16vcpu-ubuntu-2604-arm",
+      "label": "embody-16vcpu-ubuntu-2604-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 16,
+      "ram_gb": 48,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-32vcpu-ubuntu-2604-arm",
+      "label": "embody-32vcpu-ubuntu-2604-arm",
+      "os": "linux",
+      "arch": "arm64",
+      "image": "ubuntu26",
+      "cpu": 32,
+      "ram_gb": 96,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Paid plans only; not tried by us."
+    },
+    {
+      "id": "embody-6vcpu-macos-26",
+      "label": "embody-6vcpu-macos-26",
+      "aliases": [
+        "embody-6vcpu-macos-latest",
+        "embody-macos-latest",
+        "embody-macos-tahoe"
+      ],
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 6,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "capabilities": {
+        "sudo": false,
+        "macos": "26",
+        "xcode": [
+          "26.2"
+        ]
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Apple M4. No Homebrew or sudo yet. Paid plans only."
+    },
+    {
+      "id": "embody-6vcpu-macos-27",
+      "label": "embody-6vcpu-macos-27",
+      "aliases": [
+        "embody-macos-goldengate"
+      ],
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 6,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "capabilities": {
+        "sudo": false,
+        "macos": "27",
+        "xcode": [
+          "26.5"
+        ]
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Apple M4. No Homebrew or sudo yet. Paid plans only."
+    },
+    {
+      "id": "embody-macos-sequoia",
+      "label": "embody-macos-sequoia",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 6,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "capabilities": {
+        "sudo": false,
+        "macos": "15",
+        "xcode": [
+          "16.3"
+        ]
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Apple M4. No Homebrew or sudo yet. Paid plans only."
+    },
+    {
+      "id": "embody-10vcpu-macos-26",
+      "label": "embody-10vcpu-macos-26",
+      "aliases": [
+        "embody-10vcpu-macos-latest"
+      ],
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 10,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "capabilities": {
+        "sudo": false,
+        "macos": "26"
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Apple M6. No Homebrew or sudo yet. Paid plans only."
+    },
+    {
+      "id": "embody-10vcpu-macos-27",
+      "label": "embody-10vcpu-macos-27",
+      "os": "macos",
+      "arch": "arm64",
+      "cpu": 10,
+      "ram_gb": 8,
+      "by_label_only": true,
+      "capabilities": {
+        "sudo": false,
+        "macos": "27"
+      },
+      "from": "2026-12-30",
+      "source": "labels",
+      "notes": "Apple M6. No Homebrew or sudo yet. Paid plans only."
+    }
+  ],
+  "plans": [
+    {
+      "id": "free",
+      "name": "Free",
+      "default": true,
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "id": "starter",
+      "name": "Starter",
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "id": "builder",
+      "name": "Builder",
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "id": "team",
+      "name": "Team",
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "id": "enterprise",
+      "name": "Enterprise",
+      "from": "2026-12-30",
+      "source": "runners",
+      "notes": "Custom price; more than 100 jobs at once."
+    }
+  ],
+  "fees": [
+    {
+      "fee": "plan",
+      "amount": "9",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "starter"
+      },
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "fee": "plan",
+      "amount": "49",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "builder"
+      },
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "fee": "plan",
+      "amount": "149",
+      "per": "month",
+      "billed": "monthly",
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-30",
+      "source": "runners"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.002",
+      "from": "2026-12-30",
+      "source": "runners",
+      "notes": "Paid in credits, 100 for $1; a paid plan gives more credits for each dollar."
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.004",
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.008",
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.016",
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.032",
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.00125",
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.0025",
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.005",
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 16
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.01",
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "arm64",
+        "cpu": 32
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.02",
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 6
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.04",
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "os": "macos",
+        "arch": "arm64",
+        "cpu": 10
+      },
+      "meter": "machine",
+      "per": "minute",
+      "amount": "0.067",
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "usage": "beyond"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.035",
+      "from": "2026-12-30",
+      "source": "runners",
+      "notes": "Actions cache past the plan's free amount, on paid plans; read each hour."
+    },
+    {
+      "where": {
+        "storage": "cache",
+        "product": "docker-layer-cache"
+      },
+      "meter": "storage_gb",
+      "per": "month",
+      "amount": "0.25",
+      "from": "2026-12-30",
+      "source": "runners",
+      "notes": "Docker layers and sticky disks, on paid plans; removed after 7 days unused."
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 60.0,
+      "scope": "job",
+      "waiting_billed": false,
+      "basis": "stated",
+      "from": "2026-12-30",
+      "source": "runners"
+    }
+  ],
+  "free": [
+    {
+      "kind": "minutes",
+      "minutes": 600,
+      "resets": "never",
+      "per": "organization",
+      "on_exceed": "queue",
+      "offerings": [
+        "embody-2vcpu-ubuntu-2404",
+        "embody-2vcpu-ubuntu-2604"
+      ],
+      "from": "2026-12-30",
+      "source": "runners",
+      "notes": "Once, 10 hours in all, on x64 with 2 CPUs; no card. Its 500 credits are shared with TestMu's sandboxes, claimed by a button in its dashboard (0 until then), and none are given to an organization that had another TestMu trial."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 30,
+      "concurrent_jobs": 1,
+      "on_exceed": "queue",
+      "from": "2026-12-30",
+      "source": "runners",
+      "notes": "The free plan. Paid plans run a job for up to 6 hours."
+    },
+    {
+      "longest_job_minutes": 360,
+      "concurrent_jobs": 5,
+      "on_exceed": "queue",
+      "where": {
+        "plan": "starter"
+      },
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "longest_job_minutes": 360,
+      "concurrent_jobs": 30,
+      "on_exceed": "queue",
+      "where": {
+        "plan": "builder"
+      },
+      "from": "2026-12-30",
+      "source": "runners"
+    },
+    {
+      "longest_job_minutes": 360,
+      "concurrent_jobs": 100,
+      "on_exceed": "queue",
+      "where": {
+        "plan": "team"
+      },
+      "from": "2026-12-30",
+      "source": "runners"
+    }
+  ]
+}

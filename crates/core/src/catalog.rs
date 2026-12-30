@@ -399,6 +399,11 @@ impl Provider {
     }
     /// The free amount's row at a time, for how it resets and whose it is.
     pub fn free_row(&'static self, c: &Ctx, at_ms: u64) -> Option<&'static FreeRow> { pick(self.free.iter(), c, at_ms).or_else(|| self.usual(c).and_then(|u| pick(self.free.iter(), &u, at_ms))) }
+    /// The credit it gives each month on a plan (none named: whatever plan), in dollars; none: it gives no such.
+    pub fn monthly_credit(&'static self, plan: Option<&str>, at_ms: u64) -> Option<f64> {
+        let each_month = self.free.iter().filter(|r| r.resets != Resets::Never && r.free.credit_usd() > 0.0);
+        pick(each_month, &Ctx { plan, ..Default::default() }, at_ms).map(|r| r.free.credit_usd())
+    }
     /// With no machine named, its usual one (its smallest Linux x64 machine picked): a free amount for Linux alone is
     /// still its free amount.
     fn usual<'a>(&'static self, c: &Ctx<'a>) -> Option<Ctx<'a>> {
@@ -406,12 +411,12 @@ impl Provider {
         let m = self.picked().filter(|m| m.os == "linux" && m.arch == "x64").min_by_key(|m| m.cpu)?;
         Some(Ctx { machine: Some(m), ..*c })
     }
-    /// The longest a job may run there at a time, in minutes (none said: none).
     /// How many units of a CPU meter give a job `cpu` CPUs, as it sees them, at a time (none said: one a CPU).
     pub fn units_for(&'static self, meter: Meter, cpu: u32, c: &Ctx, at_ms: u64) -> f64 {
         let per = pick(self.cpu_units.iter().filter(|u| u.meter == meter), c, at_ms).map_or(1.0, |u| u.cpus);
         cpu as f64 / per
     }
+    /// The longest a job may run there at a time, in minutes (none said: none).
     pub fn longest_min(&'static self, at_ms: u64) -> u32 { pick(self.limits.iter().filter(|l| l.longest_job_minutes.is_some()), &Ctx::default(), at_ms).and_then(|l| l.longest_job_minutes).unwrap_or(0) }
     /// Usage of a meter included each month (what of it, how much), when its free amount includes some.
     pub fn included(&'static self, meter: Meter, at_ms: u64) -> Option<(Per, Nano)> {
@@ -449,7 +454,7 @@ mod tests {
     #[test]
     fn every_provider_is_built_in_from_its_folder() {
         let words: Vec<&str> = RUNNER_SERVICES.iter().chain(OTHERS.iter()).map(|p| p.word).collect();
-        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "bead", "berrybox", "blinkvm", "boat", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "ffxf", "flamewill", "flockvm", "getmac", "homemade", "instabox", "jog", "latchkey", "luxor", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling", "tempus", "ubicloud", "vitko", "warpbuild", "xenobox", "zipline", "aws", "blaxel", "cloudflare", "daytona", "e2b", "freestyle", "gitlab", "modal"]);
+        assert_eq!(words, ["github", "blacksmith", "namespace", "groundbox", "monkci", "celesto", "avrea", "bead", "berrybox", "blinkvm", "boat", "buildpulse", "checklane", "compilerdev", "coreload", "craci", "depot", "ffxf", "flamewill", "flockvm", "getmac", "homemade", "instabox", "jog", "latchkey", "luxor", "macci", "machinedev", "runloft", "runnersio", "sengi", "starsling", "tempus", "testmu", "ubicloud", "vitko", "warpbuild", "xenobox", "zipline", "aws", "blaxel", "cloudflare", "daytona", "e2b", "freestyle", "gitlab", "modal"]);
         assert_eq!((provider("nobody"), named("nobody").word), (None, "github"));
         // (The same as the files say, read again here.)
         let (folders, currencies) = crate::providers_file::folders(std::path::Path::new(env!("SUPERCI_PROVIDERS_DIR")));
@@ -597,6 +602,11 @@ mod tests {
         assert_eq!((named("modal").free_row(&Ctx::default(), 0).map(|r| r.resets), named("aws").free_row(&Ctx::default(), 0).map(|r| (r.resets, r.per)), named("aws").included(Meter::DataSentGb, 0)),
             (Some(Resets::Month), Some((Resets::Month, Holder::Account)), Some((Per::Each, 100_000_000_000))));
         assert_eq!((gh.longest_min(0), named("aws").longest_min(0)), (360, 0));
+        // A credit each month, by the plan (none named, or one it has no other credit for: whatever plan's); a credit
+        // given once is none, nor are minutes each month.
+        let now = 1_798_600_000_000;
+        assert_eq!([None, Some("starter"), Some("team")].map(|plan| named("modal").monthly_credit(plan, now)), [Some(30.0), Some(30.0), Some(100.0)]);
+        assert_eq!(["avrea", "luxor", "blacksmith", "aws"].map(|w| named(w).monthly_credit(None, now)), [Some(12.0), None, None, None]);
         // A machine priced by none of its rows (none such is built: the build refuses it) costs nothing.
         static BARE: Provider = Provider { plans: &[], fees: &[], word: "bare", name: "Bare", kind: Kind::Cloud, website: "https://x", notes: None, app: None, carrier: false, cap: Cap::StopsItself, logo: None, regions: &[], sources: &[],
             machines: &[M], prices: &[], billing: &[], free: &[], limits: &[], cpu_units: &[], families: &[] };

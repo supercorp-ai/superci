@@ -478,9 +478,9 @@ fn an_update_deploys_each_modal_launcher_with_its_own_workspaces_sign_in_and_nam
     let _ = std::fs::remove_dir_all(&home);
 }
 
-/// A move whose new control plane had its runners changed by another computer as they were written: stopped, saying so.
+/// A move whose new control plane had its order changed by another computer as it was written: stopped, saying so.
 #[test]
-fn a_move_whose_new_control_plane_changed_its_runners_meanwhile_says_so() {
+fn a_move_whose_new_control_plane_changed_its_order_meanwhile_says_so() {
     let (served, home) = two_workspaces();
     with_further(&served, PLANE, &["modal-acme-two", "modal-globex"]);
     // (And one removed: no launcher to bring. A Cloudflare runner in a second account, made again in its account for the
@@ -503,12 +503,12 @@ fn a_move_whose_new_control_plane_changed_its_runners_meanwhile_says_so() {
     let file = home.join("workspaces/default/sign-ins.json");
     let mut kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     kept["cloudflare"] = serde_json::json!({ "access": "cloudflare-access-for-tests", "expires_at_ms": 4102444800000u64, "refresh": "cloudflare-refresh-for-tests" });
-    // (The new one's runners changed by another computer as they are written.)
-    // (Its third write of settings, its runners' records: refused as changed meanwhile.)
+    // (The new one's order changed by another computer as it is written.)
+    // (Its third write of settings, what stays out of the order: refused as changed meanwhile.)
     let posts = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let front = superci_testkit::front(&new.url, move |method, target, status, body| {
         let refused = method == "POST" && target.starts_with("/settings") && posts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 2;
-        if refused { (409, br#"{"conflicts":[{"path":["runners"],"now":[]}]}"#.to_vec()) } else { (status, body) }
+        if refused { (409, br#"{"conflicts":[{"path":["routing","order","modal"],"now":null}]}"#.to_vec()) } else { (status, body) }
     });
     kept["planes_more"] = serde_json::json!([{ "Aws": { "account_id": "111111111111", "region": "us-east-1", "url": front, "plane_id": "testplane0002", "label": "superci" } }]);
     kept["key"]["planes"] = serde_json::json!(["testplane0001", "testplane0002"]);

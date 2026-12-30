@@ -26,12 +26,13 @@ const VENDOR_USD: &str = "vendor-usd:";
 /// (`vendor-before:<owner>:<vendor>:<YYYY-MM>`), added up once in it: for what is given free once (see
 /// `vendors::given_once`).
 const VENDOR_BEFORE: &str = "vendor-before:";
-/// A vendor's job queued or running (`vendor-live:<owner>:<vendor>:<job id>`): when queued, when begun, its factor.
+/// A vendor's job queued or running (`vendor-live:<owner>:<vendor>:<job id>`): when queued, when begun, its factor, and
+/// how long its last runs took.
 const VENDOR_LIVE: &str = "vendor-live:";
 /// GitHub's own minutes this month as its billing said (`vendor-billed:<owner>:<YYYY-MM>`), read at most hourly.
 const VENDOR_BILLED: &str = "vendor-billed:";
-/// What each running job is taken to use still, in its minutes (times its factor): no vendor is given a job while
-/// what is left would not cover that for every job it runs.
+/// What a job running there is taken to use, in its minutes (times its factor), while nothing better is known of it
+/// (see `Live::holds`): no vendor is given a job while what is left would not cover that for every job it runs.
 pub const MARGIN_MIN: f64 = 60.0;
 /// A vendor whose job waited this long without beginning is out of room (its trial or credit ended, a waitlist): it
 /// is passed over until its jobs begin again.
@@ -243,7 +244,19 @@ async fn in_turn<T, F: std::future::Future<Output = T>>(each: impl IntoIterator<
 pub fn month_of(ms: u64) -> String { let (y, m, _) = civil((ms / 86_400_000) as i64); format!("{y}-{m:02}") }
 
 #[derive(Serialize, Deserialize, Default)]
-struct Live { queued_ms: u64, #[serde(default)] started_ms: Option<u64>, factor: f64, #[serde(default)] usd_min: f64 }
+struct Live { queued_ms: u64, #[serde(default)] started_ms: Option<u64>, factor: f64, #[serde(default)] usd_min: f64, #[serde(default, skip_serializing_if = "Option::is_none")] longest_ms: Option<u64> }
+
+impl Live {
+    /// How many minutes are kept for it: half as long again as the longest of its last runs, and five minutes (of 2,505
+    /// jobs looked at, four in a thousand ran past that, by eight minutes on average); `MARGIN_MIN` where none is known,
+    /// and once it has run past that. Never more for running on: a job GitHub never told the end of is among these for
+    /// two days.
+    fn holds(&self, now: u64) -> f64 {
+        let known = self.longest_ms.map(|ms| ms as f64 / 60_000.0 * 1.5 + 5.0);
+        let ran = self.started_ms.map_or(0.0, |at| now.saturating_sub(at) as f64 / 60_000.0);
+        match known { Some(m) if ran <= m => m, m => MARGIN_MIN.max(m.unwrap_or_default()) }
+    }
+}
 
 /// What a vendor has used this month for an owner (its minutes, and what its jobs cost in dollars), and what its
 /// running jobs could still use (minutes, dollars). Where what is free is given once, what every month before used too
@@ -262,7 +275,8 @@ impl Usage {
 
 impl<'a> ControlPlane<'a> {
     /// A `workflow_job` event on a vendor's label (one of GitHub's own on a private repository: public ones are free):
-    /// counted as the vendor counts it. The month it ended takes its minutes, rounded up per job.
+    /// counted as the vendor counts it. The month it ended takes its minutes, rounded up per job, if a machine took it:
+    /// one cancelled while it waited used none, though GitHub gives it a start and an end.
     pub(super) async fn count_vendor_job(&self, payload: &serde_json::Value) {
         if !self.label_rows_on() { return }
         let job = &payload["workflow_job"];
@@ -271,22 +285,32 @@ impl<'a> ControlPlane<'a> {
         if v.word == "github" && payload["repository"]["private"] != true { return }
         // (GitHub says both of every job.)
         let id = job["id"].as_u64().unwrap_or_default();
-        let owner = payload["repository"]["full_name"].as_str().unwrap_or_default().split('/').next().unwrap_or_default().to_ascii_lowercase();
+        let said = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_string();
+        let repo = said(&payload["repository"]["full_name"]);
+        let owner = repo.split('/').next().unwrap_or_default().to_ascii_lowercase();
         let now = self.clock.now_ms();
         let live = format!("{VENDOR_LIVE}{owner}:{}:{id}", v.word);
         let at = |k: &str| job[k].as_str().and_then(crate::aws::parse_iso_ms);
+        // (Not read: as one never run before.)
+        let going = |queued_ms: u64, started_ms: Option<u64>| {
+            let (repo, workflow, name) = (repo.clone(), said(&job["workflow_name"]), said(&job["name"]));
+            async move {
+                let longest_ms = crate::history::longest(self.store, &repo, &workflow, &name).await.unwrap_or_default();
+                crate::io::json(&Live { queued_ms, started_ms, factor: m.units_per_minute(m.cpu), usd_min: v.usd_min(m, now), longest_ms })
+            }
+        };
         let _ = match payload["action"].as_str().unwrap_or_default() {
-            "queued" => self.store.put_until(&live, crate::io::json(&Live { queued_ms: now, started_ms: None, factor: m.factor, usd_min: v.usd_min(m, now) }), now + LIVE_KEPT_MS).await,
+            "queued" => self.store.put_until(&live, going(now, None).await, now + LIVE_KEPT_MS).await,
             "in_progress" => {
                 let ran = format!("{VENDOR_RAN}{owner}:{}", v.word);
                 if let Ok(None) = self.store.get(&ran).await { let _ = put_json(self.store, &ran, &now).await; }
-                self.store.put_until(&live, crate::io::json(&Live { queued_ms: at("created_at").unwrap_or(now), started_ms: Some(at("started_at").unwrap_or(now)), factor: m.factor, usd_min: v.usd_min(m, now) }), now + LIVE_KEPT_MS).await
+                self.store.put_until(&live, going(at("created_at").unwrap_or(now), Some(at("started_at").unwrap_or(now))).await, now + LIVE_KEPT_MS).await
             }
             "completed" => {
                 let _ = self.store.delete(&live).await;
                 let (start, end) = (at("started_at").unwrap_or(now), at("completed_at").unwrap_or(now));
                 let minutes = v.minutes(m, end.saturating_sub(start), end);
-                if minutes > 0.0 {
+                if minutes > 0.0 && !said(&job["runner_name"]).is_empty() {
                     let _ = put_json(self.store, &format!("{VENDOR_USED}{owner}:{}:{}:{id}", v.word, month_of(end)), &minutes).await;
                     let _ = put_json(self.store, &format!("{VENDOR_USD}{owner}:{}:{}:{id}", v.word, month_of(end)), &v.usd(m, end.saturating_sub(start), end)).await;
                 }
@@ -364,10 +388,10 @@ impl<'a> ControlPlane<'a> {
         Ok(Usage {
             before,
             used: before.0 + counted.max(billed),
-            running: live.iter().map(|l| l.factor * MARGIN_MIN).sum(),
+            running: live.iter().map(|l| l.factor * l.holds(now)).sum(),
             stalled: live.iter().any(|l| l.started_ms.is_none() && now.saturating_sub(l.queued_ms) > STALL_MS),
             usd,
-            running_usd: live.iter().map(|l| l.usd_min * MARGIN_MIN).sum(),
+            running_usd: live.iter().map(|l| l.usd_min * l.holds(now)).sum(),
         })
     }
 

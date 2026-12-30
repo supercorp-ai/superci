@@ -85,6 +85,11 @@ impl PlaneView {
     pub fn spend_account(&self, account: &str) -> f64 {
         self.status.as_ref().and_then(|s| s["spend"].as_object().map(|m| self.records().account_spend(m.iter().filter_map(|(c, v)| Some((c.as_str(), v.as_f64()?))), account))).unwrap_or(0.0)
     }
+    /// A runner service as the control plane counts it, for each account at GitHub that has it in an order.
+    pub fn vendor_owners(&self, word: &str) -> Vec<(String, Value)> {
+        self.status.as_ref().and_then(|s| s["label_rows"]["owners"].as_array()).into_iter().flatten()
+            .filter_map(|o| o["vendors"].as_array().and_then(|x| x.iter().find(|x| x["vendor"] == word)).map(|x| (o["owner"].as_str().unwrap_or_default().to_string(), x.clone()))).collect()
+    }
     /// Today's (UTC), likewise.
     pub fn spend_today_total(&self) -> f64 { self.status.as_ref().and_then(|s| s["spend_today"].as_object().map(|m| m.values().filter_map(|v| v.as_f64()).sum::<f64>() + 0.0)).unwrap_or(0.0) }
     pub fn spend_today_account(&self, account: &str) -> f64 {

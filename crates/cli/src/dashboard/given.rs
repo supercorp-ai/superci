@@ -384,6 +384,11 @@ mod tests {
             assert!(html.contains("Take it home") && html.contains(r#"href="/home""#), "{html}");
             for words in nor_there { assert!(!changes.contains(words), "{words}: {changes}") }
             assert!(changes.contains("Up to date"), "{changes}");
+            // A new version comes to it by itself, to some later than to others: said so while it has not, with nothing to press.
+            let before = [PlaneView { version: Some("0.31.0".into()), ..rest_tests::seen_as(hosted(), serde_json::json!({ "label": "superci" })) }];
+            let (html, changes) = (d.planes_page(&before), changes_page(&before, &[]));
+            assert!(plain(&html).contains(&format!("SuperCI 0.31.0 · {DASHBOARD_VERSION} comes by itself")), "{html}");
+            assert!(changes.contains(&format!("{DASHBOARD_VERSION} comes by itself")) && changes.contains("On its way") && !changes.contains("Not installed") && !changes.contains("Up to date") && !changes.contains("/plane/update"), "{changes}");
         });
         // (The same on a person's computer has each of them.)
         let mut d = Dashboard::new();
@@ -587,6 +592,9 @@ mod tests {
         // What is looked at again by itself: soon while its App waits to be installed.
         let v = |github: bool, installed: bool| PlaneView { github, installed, ..rest_tests::seen_as(hosted(), serde_json::json!({})) };
         assert_eq!((view::look_again("settings", &v(true, false)), view::look_again("settings", &v(true, true)) == Some(5), view::look_again("settings", &v(false, false)) == Some(5)), (Some(5), false, false));
+        // One person's own: the pages that list jobs follow them, the plain address (Overview) among them; no other.
+        let own = |page: &str| place::here().look_again(page, &v(true, true));
+        assert_eq!(["", "overview", "jobs", "runs", "usage", "job", "settings"].map(own), [Some(5), Some(5), Some(5), Some(5), None, None, None]);
     }
 
     /// What the CI is called is said by its frame before its control plane was asked, and after that as it said.

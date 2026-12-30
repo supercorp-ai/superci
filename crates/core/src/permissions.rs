@@ -144,6 +144,18 @@ pub fn github(org: bool) -> Vec<(&'static str, &'static str, Need)> {
     ]
 }
 
+/// The permissions GitHub asks of each person who signs in with an App, never of an account it is on ("Account
+/// permissions" in an App's settings, as they were on 2026-12-30; two under GitHub's name for them in its reference too).
+const OF_A_PERSON: [&str; 22] = ["blocking", "codespaces_user_secrets", "copilot_editor_context", "copilot_messages", "email_addresses", "emails", "followers", "gists", "git_signing_ssh_public_keys", "git_ssh_keys", "gpg_keys",
+    "interaction_limits", "keys", "plan", "plugin_gateway_connections", "profile", "starring", "user_events", "user_issue_fields", "user_issue_types", "user_models", "watching"];
+
+/// What an App asks of an account it is on, of all it asks for (`permissions`, as GitHub says it): no installation ever
+/// has the others, so they would be said of each as waiting for its owner, for good.
+pub fn of_an_account(mut permissions: Value) -> Value {
+    if let Some(asked) = permissions.as_object_mut() { asked.retain(|id, _| !OF_A_PERSON.contains(&id.as_str())) }
+    permissions
+}
+
 /// What label rows (runner services' machines, GitHub's own among them) may add to an organization's App: its
 /// administration (read), to read the organization's plan, which runner services' Apps it has, and GitHub's own minutes
 /// used. Optional: without it, the plan is taken as Free's and only the jobs SuperCI sent are counted.
@@ -254,5 +266,15 @@ mod tests {
         for (name, level, need) in github_label_rows(true) { all[name] = level.into(); assert_eq!((need.since, need.writes), ("0.22.0", false)) }
         assert!(github_missing(&all, true, true).is_empty());
         assert_eq!(gitlab_missing(&["api".into(), "create_runner".into()]).iter().map(|n| n.id).collect::<Vec<_>>(), ["manage_runner"]);
+    }
+
+    /// (None that jobs need, or that is used where it is there, is among those of a person.)
+    #[test]
+    fn what_an_app_asks_of_a_person_is_no_accounts() {
+        let asks = json!({ "actions": "write", "emails": "read", "email_addresses": "read", "metadata": "read", "starring": "write" });
+        assert_eq!(of_an_account(asks), json!({ "actions": "write", "metadata": "read" }));
+        assert_eq!(of_an_account(Value::Null), Value::Null);
+        for (id, ..) in [true, false].into_iter().flat_map(|org| github(org).into_iter().chain(github_label_rows(org))) { assert!(!OF_A_PERSON.contains(&id), "{id}") }
+        assert!(OF_A_PERSON.is_sorted());
     }
 }

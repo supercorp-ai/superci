@@ -3283,6 +3283,28 @@ fn a_jobs_log_is_read_in_steps_searched_and_shown_with_its_times() {
 }
 
 #[test]
+fn a_running_jobs_page_marks_the_step_it_is_at() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    let home = signed_in(&served);
+    let (mut child, link) = dashboard(&home);
+    served.connect_github();
+    let (id, queued) = served.github.queue("build", "superci", served.now_ms());
+    assert_eq!(served.webhook(queued), 202);
+    assert_eq!(served.webhook(served.github.start(id)), 202);
+    let step = |n: u64, name: &str, status: &str| serde_json::json!({ "number": n, "name": name, "status": status, "conclusion": if status == "completed" { serde_json::json!("success") } else { serde_json::Value::Null },
+        "started_at": if status == "queued" { serde_json::Value::Null } else { serde_json::json!("2026-12-29T10:00:00Z") }, "completed_at": if status == "completed" { serde_json::json!("2026-12-29T10:00:04Z") } else { serde_json::Value::Null } });
+    served.github.set_steps(id, serde_json::json!([step(1, "Set up job", "completed"), step(2, "Run make test", "in_progress"), step(3, "Complete job", "queued")]));
+    b.goto(&format!("{link}&c={PLANE}&p=job&id={id}"));
+    b.wait("document.querySelectorAll('details.lstep').length === 3");
+    // The one it is at, by its mark; the others have none: one ended, with its time, and one is still to come.
+    let marked = b.eval("[...document.querySelectorAll('details.lstep')].filter(d => getComputedStyle(d.querySelector('.ls')).display !== 'none').map(d => d.querySelector('.lsn').innerText)");
+    assert_eq!(marked, serde_json::json!(["Run make test"]));
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
 fn a_runner_providers_limits_and_location_are_set_in_its_dialog_and_it_is_removed() {
     let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
     let served = serve(|_| {});
@@ -3900,6 +3922,47 @@ fn the_machine_picker_says_who_runs_a_machine_past_cloudflares_usual_ones() {
             b.eval(&format!("(() => {{ const f = document.querySelector('#label-picker form'); f.cpu.value = '{cpu}'; f.dispatchEvent(new Event('change', {{bubbles: true}})); }})()"));
             b.wait(&format!("document.querySelector('#label-picker [data-label]').textContent === 'superci/cpu={cpu}'"));
             assert_eq!(b.eval("[...document.querySelectorAll('#label-picker .fit')].map(x => x.textContent.trim()).join(', ')").as_str(), Some(said), "{routing} {cpu}");
+        }
+        let _ = child.kill();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+}
+
+/// A provider with machines of its own is said to run what one of them is, with that one's memory: its exact CPUs, the
+/// memory asked at least, its system and Ubuntu, and no GPU; one's own computers anything but a GPU and Windows, with no
+/// size, as each is another. (They were greyed whatever was picked.)
+#[test]
+fn the_machine_picker_says_which_providers_have_a_machine_and_that_own_computers_may() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let orders: [(&str, &[(&str, &str)]); 2] = [
+        ("github,blacksmith,computers", &[
+            ("cpu=2", "GitHub2 CPU · 8 GB, Blacksmith2 CPU · 8 GB, Your computers"),
+            ("cpu=4", "-GitHub, Blacksmith4 CPU · 16 GB, Your computers"),
+            ("cpu=2,ram=16", "-GitHub, -Blacksmith, Your computers"),
+            ("cpu=2,arch=arm64", "GitHub2 CPU · 8 GB, Blacksmith2 CPU · 6 GB, Your computers"),
+            ("cpu=2,image=ubuntu26", "GitHub2 CPU · 8 GB, -Blacksmith, Your computers"),
+            ("cpu=2,os=windows", "GitHub2 CPU · 8 GB, -Blacksmith, -Your computers"),
+            ("cpu=4,gpu=t4", "-GitHub, -Blacksmith, -Your computers"),
+        ]),
+        // (Cloudflare's larger machines are for what nothing else runs: a computer of one's own may, or may not.)
+        ("computers,cloudflare", &[("cpu=8", "Your computers, Cloudflare8 CPU · 24 GB")]),
+    ];
+    for (order, each) in orders {
+        let served = serve(|c| c.records = serde_json::from_value(serde_json::json!({ "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] })).unwrap());
+        served.connect_github();
+        // (The control plane's own cloud and Cloudflare are in the order by themselves: turned off where not named.)
+        let off = ["aws", "aws-on-demand", "cloudflare"].into_iter().filter(|c| !order.split(',').any(|o| o == *c));
+        let rows: Vec<serde_json::Value> = order.split(',').map(|c| serde_json::json!({ "cloud": c })).chain(off.map(|c| serde_json::json!({ "cloud": c, "off": true }))).collect();
+        served.aws.put(&format!("/superci/{PLANE}/ROUTING"), &serde_json::json!({ "order": rows }).to_string());
+        let home = signed_in(&served);
+        let (mut child, link) = dashboard(&home);
+        b.goto(&format!("{link}&p=workflows&setup=standard"));
+        b.wait("document.getElementById('label-picker') !== null");
+        b.eval("document.getElementById('label-picker').showModal()");
+        for (picked, said) in each {
+            let set = picked.split(',').map(|p| { let (k, v) = p.split_once('=').unwrap(); format!("f.elements['{k}'].value = '{v}';") }).collect::<String>();
+            b.eval(&format!("(() => {{ const f = document.querySelector('#label-picker form'); for (const k of ['cpu', 'ram', 'arch', 'os', 'image', 'gpu']) f.elements[k].value = ''; {set} f.dispatchEvent(new Event('change', {{bubbles: true}})); }})()"));
+            assert_eq!(b.eval("[...document.querySelectorAll('#label-picker .fit')].map(x => (x.classList.contains('no') ? '-' : '') + x.textContent.trim()).join(', ')").as_str(), Some(*said), "{order} {picked}");
         }
         let _ = child.kill();
         let _ = std::fs::remove_dir_all(&home);
@@ -5251,7 +5314,20 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&page_shows("Connect provider"));
     // In the list to connect: each with its logo, how it is reached, its machines, and its free amount last.
     b.wait("[...document.querySelectorAll('#connect-provider .pick')].some(p => p.innerText.includes('Blacksmith') && p.innerText.includes('Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month') && p.querySelector('img'))");
-    b.eval("document.getElementById('connect-provider').showModal(); [...document.querySelectorAll('#connect-provider .pick')].find(p => p.innerText.includes('Blacksmith')).querySelector('button').click(); true");
+    // The first eight, the others a press away, and a search over all of them, by what each says of itself too.
+    b.eval("document.getElementById('connect-provider').showModal(); true");
+    let shown = |b: &mut Browser| b.eval("[...document.querySelectorAll('#few-providers [data-find]')].filter(r => r.offsetParent).map(r => r.querySelector('strong').textContent)").as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!((shown(&mut b).len(), shown(&mut b)[3].as_str()), (8, "Your own computer"));
+    assert_eq!(b.eval("!!document.querySelector('#connect-provider details.more').offsetParent"), serde_json::json!(true));
+    b.fill("#few-providers input", "macos");
+    let macs = shown(&mut b);
+    assert!(macs.contains(&"GitHub".to_string()) && macs.contains(&"GetMac".to_string()) && !macs.contains(&"Blacksmith".to_string()), "{macs:?}");
+    // (One that is coming is found and said to be, and the fold with all of those is gone while a search is on.)
+    b.fill("#few-providers input", "hetz");
+    assert_eq!((shown(&mut b), b.eval("[document.querySelector('#few-providers .few-do').innerText.trim(), !document.querySelector('#connect-provider details.more').offsetParent]")), (vec!["Hetzner".to_string()], serde_json::json!(["1 found", true])));
+    b.fill("#few-providers input", "blacks");
+    assert_eq!(shown(&mut b), ["Blacksmith"]);
+    b.eval("[...document.querySelectorAll('#connect-provider .pick')].find(p => p.innerText.includes('Blacksmith')).querySelector('button').click(); true");
     // On its page: whether GitHub has it installed there, this App may not read; so it is said, with where to look.
     b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Not confirmed Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month SuperCI cannot see whether Blacksmith is installed on acme. If it is not, jobs sent there wait. Check on GitHub ↗")));
     assert_eq!(b.eval("document.querySelector('main .notice.asks a').href"), serde_json::json!("https://github.com/apps/blacksmith-sh"));
@@ -5394,6 +5470,57 @@ fn what_an_app_asks_for_anew_is_said_until_it_is_accepted_or_put_off() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Two SuperCIs with the same label on one organization: GitHub gives a job to either's machine, and says which by its name.
+/// Every page says so, and `superci status`, with the way to where this one is given a label of its own; what the other ran
+/// is as it ended, with where; and once this one answers to that label no more, nothing of it is left.
+#[test]
+fn another_superci_that_takes_these_jobs_is_said_until_this_one_has_a_label_of_its_own() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = signed_in(&served);
+    let ran = |name: &str, runner: &str, conclusion: &str| {
+        let (id, queued) = served.github.queue(name, "superci", served.now_ms());
+        for event in [queued, served.github.start_elsewhere(id, runner), served.github.finish(id, conclusion, "2026-12-30T10:00:01.0000000Z ok", served.now_ms())] { assert_eq!(served.webhook(event), 202) }
+        id
+    };
+    let (passed, failed) = (ran("lint", "tryci-gm8muzk538gi-163336578946", "success"), ran("test", "tryci-gm8muzk538gi-163336578947-x", "failure"));
+    let one = "Another one, whose machines are called tryci-gm8muzk538gi, takes jobs labelled superci too (the last in acme/app): each runs some of the other's, and fails what it has no place for.";
+    let status = || String::from_utf8_lossy(&common::superci(&home, &["status"]).stdout).into_owned();
+    assert!(status().contains(&format!("Two SuperCIs  {one} Give this one a label of its own (`superci labels create NAME`), name it in your workflows, then `superci labels delete superci --confirm`.")), "{}", status());
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    let notices = |b: &mut Browser| b.eval("[...document.querySelectorAll('.notice.warn')].map(n => [n.querySelector('span').innerText, n.querySelector('a').innerText, new URL(n.querySelector('a').href).search.slice(0, 26)])");
+    for page in ["overview", "runs"] {
+        b.goto(&format!("{link}&p={page}"));
+        b.wait(READ);
+        assert_eq!(notices(&mut b), serde_json::json!([[format!("Two SuperCIs take the same jobs. {one}"), "Change label", "?p=settings&tab=general"]]), "{page}");
+    }
+    // Each as it ended, and where it ran: a failed one says it at once, a passed one among its details.
+    b.goto(&format!("{link}&p=job&id={failed}"));
+    b.wait(&format!("{} && {}", reads("Failed"), reads("It ran on another SuperCI's machine, tryci-gm8muzk538gi-163336578947-x")));
+    b.goto(&format!("{link}&p=job&id={passed}"));
+    b.wait(&format!("{} && !({})", reads("Passed"), reads("It ran on another")));
+    b.wait(&opened_shows("Ran on Another SuperCI's machine, tryci-gm8muzk538gi-163336578946"));
+    // To where it is changed: said there what to do, and not above it too.
+    b.click(".notice.warn a", "Change label");
+    let here = reads("Another SuperCI takes jobs labelled superci too: add a label of your own, name it in your workflows, then remove superci.");
+    b.wait(&format!("location.search.includes('tab=general') && {here} && !document.querySelector('.notice.warn')"));
+    let labels = |b: &mut Browser| { b.click(r#"button[onclick*="'labels'"]"#, "Change"); b.wait("document.getElementById('labels').open") };
+    labels(&mut b);
+    b.fill("#labels form.limit-do input[name=label]", "acmeci");
+    b.click("#labels form.limit-do button", "");
+    b.wait(&format!("{} && {here}", shows("acmeci")));
+    labels(&mut b);
+    b.click(r#"#labels form.kept-label:has(input[value="superci"]) button"#, "Remove");
+    b.wait(&format!("{} && !({here})", shows("acmeci")));
+    b.goto(&format!("{link}&p=overview"));
+    b.wait(READ);
+    assert_eq!(notices(&mut b), serde_json::json!([]));
+    assert!(!status().contains("Two SuperCIs"), "{}", status());
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A runner service whose App the organization does not have: connected here, it gets no job, and its page, its row, Routing
 /// and the sidebar say what is missing until it is installed. On chosen repositories only: said where its minutes are, on
 /// the page of a job that waits there, and by the CLI, with GitHub's page to choose them on.
@@ -5477,15 +5604,17 @@ fn a_job_that_free_minutes_cover_is_said_to_cost_nothing() {
     served.connect_github();
     let home = signed_in(&served);
     served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"blacksmith"},{"cloud":"cloudflare"}]}"#);
-    // A job that a route job sent to Blacksmith: a minute and a half there, two of its minutes.
+    // A job that a route job sent to Blacksmith: a minute and a half there to the second (however slow this machine
+    // is), two of its minutes.
     let (route, queued) = served.github.queue("superci", "superci/route", served.now_ms());
     assert_eq!(served.webhook(queued), 202);
     let label = served.store.under(&format!("route:{route}"))[0].1["routes"][0]["routed"].as_str().unwrap_or_default().to_string();
-    let (id, _) = served.github.queue("build", &label, served.now_ms());
+    let from = served.now_ms();
+    let (id, _) = served.github.queue("build", &label, from);
     assert_eq!(served.webhook(served.github.in_run_of(id, route)), 202);
     assert_eq!(served.webhook(served.github.start_elsewhere(id, "blacksmith-1")), 202);
     served.later(90_000);
-    assert_eq!(served.webhook(served.github.finish(id, "success", "ok", served.now_ms())), 202);
+    assert_eq!(served.webhook(served.github.finish(id, "success", "ok", from + 90_000)), 202);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     let routing = |b: &mut Browser| {
         b.goto(&format!("{link}&p=routing"));
@@ -5529,6 +5658,19 @@ fn a_job_that_free_minutes_cover_is_said_to_cost_nothing() {
         b.eval("[...document.querySelectorAll('.ub-row:not(.ub-cols)')].map(r => [r.querySelector('.ub-name').innerText, [...r.querySelectorAll('.fig')].pop().innerText])")
     };
     assert_eq!((usage(&mut b, "provider"), usage(&mut b, "pricing")), (serde_json::json!([["Blacksmith", "$0.00"]]), serde_json::json!([["Included minutes", "$0.00"]])));
+    // Providers says what the month's jobs took of its free minutes, in the list and on its own page; so does the CLI.
+    served.upkeep();
+    b.goto(&format!("{link}&p=providers"));
+    b.wait(READ);
+    assert_eq!(b.eval("[...document.querySelectorAll('main a.conn-row')].map(r => r.querySelector('strong').innerText + ': ' + r.querySelector('.conn-use').innerText.replace(/\\s+/g, ' '))"),
+        serde_json::json!(["Blacksmith: 2 / 3,000 min 2,998 free left", "Cloudflare: 0 min"]));
+    b.goto(&format!("{link}&p=provider&id=blacksmith"));
+    b.wait(&opened_shows("Used this month A minute on a larger machine uses more than one free minute 2 / 3,000 min 2,998 free left"));
+    let listed = common::json(&home, &["runners", "list"]).1["order"][0].clone();
+    assert_eq!((listed["cloud"].as_str(), listed["minutes"].as_u64()), (Some("blacksmith"), Some(2)), "{listed}");
+    assert_eq!(listed["free"], serde_json::json!({ "unit": "minutes", "used": 2.0, "of": 3000.0, "left": 2998.0, "once": false }));
+    let said = String::from_utf8_lossy(&common::superci(&home, &["runners", "list"]).stdout).into_owned();
+    assert!(said.contains("1. blacksmith     jobs at once: as many as its account allows  2 minutes this month\n") && said.contains("Blacksmith for acme: 2998 free minutes left of 3000 minutes a month; free only"), "{said}");
     // One free minute left, where the job takes two: its price.
     for (of, much) in [("vendor-used:acme:blacksmith:", "2999"), ("vendor-usd:acme:blacksmith:", "11.996")] {
         let key = served.store.under(of)[0].0.clone();
@@ -5537,11 +5679,12 @@ fn a_job_that_free_minutes_cover_is_said_to_cost_nothing() {
     let (there, _, _) = routing(&mut b);
     assert!(there[0] == "$0.0080" && there[1].as_str().is_some_and(|w| w.contains("), $0.0080 · ") && !w.contains("free")), "{there}");
     // One more there costs what it takes past them, one minute of its two: on its own page, in Usage and in its run.
-    let (more, _) = served.github.queue("build", &label, served.now_ms());
+    let from = served.now_ms();
+    let (more, _) = served.github.queue("build", &label, from);
     assert_eq!(served.webhook(served.github.in_run_of(more, route)), 202);
     assert_eq!(served.webhook(served.github.start_elsewhere(more, "blacksmith-2")), 202);
     served.later(90_000);
-    assert_eq!(served.webhook(served.github.finish(more, "success", "ok", served.now_ms())), 202);
+    assert_eq!(served.webhook(served.github.finish(more, "success", "ok", from + 90_000)), 202);
     assert_eq!((cost_of(&mut b, more), run_cost(&mut b)), ("$0.004".into(), "$0.004".into()));
     assert_eq!((usage(&mut b, "provider"), usage(&mut b, "pricing")), (serde_json::json!([["Blacksmith", "$0.004"]]), serde_json::json!([["List estimate", "$0.004"], ["Included minutes", "$0.00"]])));
     let runs = common::json(&home, &["runs", "list"]).1;
@@ -5765,6 +5908,9 @@ fn a_first_control_plane_is_set_up_in_aws_from_the_browser_started_over_once_and
     while !common::words(&common::part(&link, "/?p=plane&fragment=1").1).contains("Try again") { assert!(std::time::Instant::now() < end, "{}", common::words(&common::part(&link, "/?p=plane&fragment=1").1)); std::thread::sleep(std::time::Duration::from_millis(300)) }
     let page = common::words(&common::part(&link, "/?p=plane&fragment=1").1);
     assert!(page.contains("us-east-1: ") && page.contains("not authorized"), "{page}");
+    // (Try again is for the same account, region and names, whatever else is signed in to by then.)
+    let again = common::part(&link, "/?p=plane&fragment=1").1;
+    for (field, value) in [("account", "111111111111"), ("region", "us-east-1"), ("plane", "deployplane1")] { assert!(again.contains(&format!(r#"name="{field}" value="{value}""#)), "{field}: {again}") }
     assert!(!account.asked.lock().unwrap().iter().any(|a| a["asked"].as_str().unwrap_or_default().contains("CreateRole")), "nothing made");
     account.fail_none();
     let (got, text) = post(&mut b, "/plane/start-over", &[]);
@@ -7867,6 +8013,8 @@ fn a_control_plane_that_stops_taking_the_key_while_its_reading_is_kept_is_read_a
     let (mut child, link) = common::dashboard(&home);
     let page = || common::words(&common::part(&link, "/?p=overview&fragment=1").1);
     assert!(page().contains("Waiting for your first job"));
+    // (It asks again by itself while that job is waited for, as Runs does: at the plain address too, where one comes in.)
+    for at in ["/?fragment=1", "/?p=overview&fragment=1", "/?p=runs&fragment=1"] { let page = common::part(&link, at).1; assert!(page.contains("data-refresh="), "{at}: {page}"); }
     // A few seconds on, its key no longer taken: the page shows what was read (its jobs), and reads it again beside
     // it each time; that reading, without what the key reads, is not kept in its place.
     std::thread::sleep(std::time::Duration::from_millis(3_200));
@@ -12553,7 +12701,7 @@ mod github_in_browser {
         served.github.set_group_without_repo(true);
         let (id, queued) = served.github.queue("superci", "superci/route", served.now_ms());
         assert_eq!(served.webhook(queued), 202);
-        let said = "acme/app: 1 run waits for a route job. acme's Default runner group does not include the repository. Once changed, SuperCI takes the job within five minutes.";
+        let said = "acme/app: 1 run waits at its route job. acme's Default runner group does not include the repository. Once changed, SuperCI takes the job by itself.";
         let page = "https://github.com/organizations/acme/settings/actions/runner-groups/1";
         for of in ["status", "runs list"] {
             let o = common::superci(&home, &of.split(' ').collect::<Vec<_>>());
@@ -12607,7 +12755,7 @@ mod github_in_browser {
             b.goto(&format!("{link}&p=job&id={id}"));
             b.wait("document.querySelector('.wait-state a')");
             assert_eq!(b.eval("[document.querySelector('.wait-state').innerText.split(/\\n+/).filter(Boolean), document.querySelector('.wait-state a').href]"),
-                serde_json::json!([["Waiting for a runner", format!("{why}. Once changed, it starts within five minutes."), "Open runner group ↗"], page]));
+                serde_json::json!([["Waiting for a runner", format!("{why}. Once changed, it starts by itself. GitHub can take a while to apply the change."), "Open runner group ↗"], page]));
             let _ = child.kill();
         }
         // Let in: its machine is started by the upkeep, and nothing is said any more.
@@ -13281,7 +13429,7 @@ mod github_in_browser {
                 let mut j: serde_json::Value = serde_json::from_str(&m[&key]).unwrap();
                 let at = now - (10 - i as u64) * 3_600_000;
                 for (k, v) in [("run_id", serde_json::json!(run)), ("attempt", serde_json::json!(attempt)), ("workflow", serde_json::json!(workflow)), ("name", serde_json::json!(name)), ("state", serde_json::json!(state)),
-                    ("conclusion", serde_json::json!(conclusion)), ("at_ms", serde_json::json!(at)), ("started_ms", serde_json::json!(at + started * 60_000))] { j[k] = v }
+                    ("conclusion", serde_json::json!(conclusion)), ("at_ms", serde_json::json!(at)), ("queued_ms", serde_json::json!(at)), ("started_ms", serde_json::json!(at + started * 60_000))] { j[k] = v }
                 if *state == "done" { j["ended_ms"] = serde_json::json!(at + ended * 60_000) }
                 m.insert(key, j.to_string());
             }

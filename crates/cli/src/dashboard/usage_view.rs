@@ -110,7 +110,7 @@ fn breakdown(jobs: &[serde_json::Value], u: &serde_json::Value, period: &str, by
     for j in &mine {
         let (name, href) = group(j);
         let ms = j["started_ms"].as_u64().map(|s| j["ended_ms"].as_u64().unwrap_or_else(now_ms).saturating_sub(s)).unwrap_or(0);
-        let wait = j["started_ms"].as_u64().map(|s| s.saturating_sub(j["at_ms"].as_u64().unwrap_or(s)));
+        let wait = j["started_ms"].as_u64().map(|s| s.saturating_sub(waits_since(j).unwrap_or(s)));
         let cost = job_cost(j);
         match rows.iter_mut().find(|r| r.0 == name) {
             Some(r) => { r.2 += 1; r.3 += ms; r.4.extend(wait); r.5 = match (r.5, cost) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) } }

@@ -21,9 +21,10 @@ const AT: &str = "ci.acme.dev";
 /// there, and whether jobs still go there.
 type Told = (String, Value, bool, bool);
 /// Where this program serves the dashboard, for the test in hand: what the hosted workspace's settings are kept in, what it
-/// was told right before the switch, and what it answers to that.
-struct There { keeps: Option<Aws>, told: Vec<Told>, answers: Result<Vec<String>, String> }
-static THERE: Mutex<There> = Mutex::new(There { keeps: None, told: vec![], answers: Ok(vec![]) });
+/// was told right before the switch, and what it answers to that. `connects`: it connects Modal then, where (its address
+/// and the key it takes).
+struct There { keeps: Option<Aws>, told: Vec<Told>, answers: Result<Vec<String>, String>, connects: Option<(String, String)> }
+static THERE: Mutex<There> = Mutex::new(There { keeps: None, told: vec![], answers: Ok(vec![]), connects: None });
 fn there() -> MutexGuard<'static, There> { THERE.lock().unwrap_or_else(|e| e.into_inner()) }
 
 struct Hosting;
@@ -38,6 +39,7 @@ impl Place for Hosting {
         let seen = (from.url().to_string(), old.clone(), plane_get(from.url(), key, "/hosts").is_ok(), health(from.url()).unwrap()["moved_to"].is_null());
         let mut t = there();
         t.told.push(seen);
+        if let Some((at, key)) = &t.connects { changes(at, key, json!([{ "op": "set", "path": ["launchers", "modal"], "value": { "cloud": "modal", "url": "https://acmeorg--superci-runners-x.modal.run" } }])) }
         t.answers.clone()
     }
 }
@@ -60,7 +62,7 @@ fn both() -> Both {
     let _ = std::fs::remove_dir_all(&home);
     for (k, v) in [("SUPERCI_STAND_IN", own.aws.url.as_str()), ("SUPERCI_PAUSE_MS", "1"), ("SUPERCI_MOVE_PAUSE_MS", "1")] { std::env::set_var(k, v) }
     superci::place::at(&Hosting);
-    *there() = There { keeps: Some(theirs.aws.clone()), told: vec![], answers: Ok(vec![]) };
+    *there() = There { keeps: Some(theirs.aws.clone()), told: vec![], answers: Ok(vec![]), connects: None };
     let at = theirs.url.clone();
     Both { own, theirs, at, kept, _alone: alone }
 }
@@ -154,6 +156,38 @@ fn a_ci_moves_to_where_it_is_hosted_and_back_again() {
     let (theirs, own) = (health(&b.theirs.url).unwrap(), health(&b.own.url).unwrap());
     assert_eq!((&theirs["moved_to"], own["moved_to"].is_null(), own["standby"] == true, own["github"] == true), (&json!(b.own.url), true, false, true));
     assert_eq!(b.own_says()["sandboxes"], json!(["e2b"]));
+}
+
+/// Where its jobs go comes along whole: every queue with its runners, machine, limits and rules, the default one by whatever
+/// name it has. A provider its people had taken out of the order stays out, though it is connected anew where it goes.
+#[test]
+fn a_cis_queues_come_along_and_what_was_taken_out_of_its_order_stays_out() {
+    let b = both();
+    b.own.connect_github();
+    b.own_has("SANDBOX_KEY_E2B", sandboxes::KEY);
+    let queues = json!([
+        { "name": "builds", "order": ["github", "e2b"], "machine": {}, "allow": { "forks": true } },
+        { "name": "release", "order": ["modal", "aws-on-demand"], "machine": { "cpu": 4 }, "max_jobs": 2, "monthly_usd": 50.0, "allow": { "repos": ["acme/app"], "branches": ["main"] }, "was": ["ship"] },
+    ]);
+    changes(&b.own.url, &b.own.key, json!([
+        { "op": "set", "path": ["routing"], "value": { "order": [{ "cloud": "github", "monthly_usd": 0.0 }, { "cloud": "e2b" }], "known": ["github", "e2b", "modal"], "default_queue": "builds" } },
+        { "op": "set", "path": ["queues"], "value": queues },
+    ]));
+    let goes = |s: &Value| (s["routing"].clone(), s["queues"].clone());
+    let before = goes(&b.own_says());
+    assert_eq!((&before.0["default_queue"], &before.0["order"][1]["cloud"], &before.0["order"][2], &before.1), (&json!("builds"), &json!("e2b"), &Value::Null, &queues));
+
+    there().connects = Some((b.theirs.url.clone(), THEIR_KEY.into()));
+    b.moves(true);
+    let theirs = b.they_say();
+    assert_eq!((goes(&theirs), &theirs["launchers"][0]["cloud"]), (before.clone(), &json!("modal")));
+
+    // And back, with a queue deleted there meanwhile: it goes here too.
+    changes(&b.theirs.url, THEIR_KEY, json!([{ "op": "set", "path": ["queues", "release"], "value": null }]));
+    there().connects = Some((b.own.url.clone(), b.own.key.clone()));
+    b.moves(false);
+    let own = b.own_says();
+    assert_eq!((goes(&own), &own["launchers"][0]["cloud"]), ((before.0, json!([queues[0]])), &json!("modal")));
 }
 
 /// A move that breaks off changes nothing that jobs notice, and is gone on with when asked again: before the switch, where

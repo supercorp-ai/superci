@@ -11,6 +11,7 @@ use crate::host::time;
 use crate::plane::Plane;
 use crate::view::{PlaneView, DASHBOARD_VERSION};
 use crate::store;
+use crate::used;
 use superci_core::sandboxes::Sandboxes;
 
 /// What help is made of: a resource by its name, its commands (a resource, an operation, then what it takes), and
@@ -2296,6 +2297,8 @@ fn status_lines(v: &Value) -> Vec<String> {
     }
     // (Runs held up by a route job GitHub gave to no runner.)
     for (said, w) in crate::dashboard::routes_waiting(st) { out.push(format!("Route jobs    {said} ({})", w["page"].as_str().or(w["link"].as_str()).unwrap_or_default())) }
+    // (Another SuperCI whose machines take these jobs.)
+    if let Some((label, said)) = crate::dashboard::taken_beside(st) { out.push(format!("Two SuperCIs  {said} Give this one a label of its own (`superci labels create NAME`), name it in your workflows, then `superci labels delete {label} --confirm`.")) }
     let jobs = st["jobs"].as_array().cloned().unwrap_or_default();
     let count = |states: &[&str]| jobs.iter().filter(|j| states.contains(&j["state"].as_str().unwrap_or_default())).count();
     out.push(format!("Jobs          {} listed · {} running · {} starting · {} waiting", jobs.len(), count(&["running"]), count(&["launching", "launched"]), count(&["waiting"])));
@@ -2575,20 +2578,35 @@ pub fn machine_words(m: &Value) -> String {
 
 fn runners_of(d: &mut Dashboard) -> Result<Done> { Ok(runners_said(&view(d)?)) }
 
-/// A runner in a line, as `runners list` says it: where it starts machines, its jobs at once, its monthly limit.
-fn pool_line(p: &Value) -> String {
+/// Runners in their order, a numbered line each, as `runners list` says them. (What is left of a credit two of them
+/// share, a Modal account's sandboxes and functions, with the first.)
+fn pool_lines<'a>(order: impl Iterator<Item = &'a Value>) -> Vec<String> {
+    let mut said = std::collections::HashSet::new();
+    order.enumerate().map(|(i, p)| format!("{}. {:<14} {}", i + 1, p["cloud"].as_str().unwrap_or_default(), pool_line(p, said.insert(p["account"].as_str()))).trim_end().to_string()).collect()
+}
+
+/// A runner in a line: where it starts machines, its jobs at once, its monthly limit, the minutes its jobs ran this
+/// month, and what is left of a credit its account has each month (`credit`; a runner service's free amount has a line
+/// of its own: `free_minutes_words`).
+fn pool_line(p: &Value, credit: bool) -> String {
     [p["regions"].as_array().map(|r| format!("in {}", r.iter().filter_map(|r| r.as_str()).collect::<Vec<_>>().join(", "))).unwrap_or_default(),
-        p["jobs_at_once"].as_u64().map(|n| format!("up to {n} jobs at once")).unwrap_or_else(|| if p["provider"] == superci_core::hosts::PROVIDER { "jobs at once: as many as its computers have room for" } else { "jobs at once: as many as its account allows" }.into()), p["monthly_usd"].as_f64().map(|n| format!("up to ${n} a month")).unwrap_or_default()]
+        p["jobs_at_once"].as_u64().map(|n| format!("up to {n} jobs at once")).unwrap_or_else(|| if p["provider"] == superci_core::hosts::PROVIDER { "jobs at once: as many as its computers have room for" } else { "jobs at once: as many as its account allows" }.into()), p["monthly_usd"].as_f64().map(|n| format!("up to ${n} a month")).unwrap_or_default(),
+        p["minutes"].as_u64().filter(|n| *n > 0).map(|n| format!("{n} minutes this month")).unwrap_or_default(),
+        p["free"]["left"].as_f64().filter(|_| credit && superci_core::vendors::vendor(p["cloud"].as_str().unwrap_or_default()).is_none()).map(|left| format!("${left:.2} of its free credit left")).unwrap_or_default()]
         .into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join("  ")
 }
 
-fn runners_said(view: &PlaneView) -> Done {
+pub(crate) fn runners_said(view: &PlaneView) -> Done {
     let st = view.status.clone().unwrap_or_default();
     let pools = view.order();
-    let order: Vec<Value> = pools.iter().map(|p| json!({ "cloud": p.cloud, "provider": view.records().provider_of(&p.cloud), "taken_out": p.off, "max_jobs": p.max_jobs, "jobs_at_once": p.max_jobs.or_else(|| view.default_jobs_at_once(view.records().provider_of(&p.cloud))), "monthly_usd": p.monthly_usd,
+    let order: Vec<Value> = pools.iter().map(|p| json!({ "cloud": p.cloud, "provider": view.records().provider_of(&p.cloud), "account": view.records().account_of(&p.cloud), "taken_out": p.off, "max_jobs": p.max_jobs, "jobs_at_once": p.max_jobs.or_else(|| view.default_jobs_at_once(view.records().provider_of(&p.cloud))), "monthly_usd": p.monthly_usd,
         "regions": if view.records().provider_of(&p.cloud) == "aws" { json!(view.pool_regions(p)) } else { Value::Null },
-        "running": st["active"][&p.cloud].as_u64().unwrap_or(0), "spent_usd": st["spend"][&p.cloud].as_f64().unwrap_or(0.0) })).collect();
-    let mut said: Vec<String> = order.iter().filter(|p| p["taken_out"] != true).enumerate().map(|(i, p)| format!("{}. {:<14} {}", i + 1, p["cloud"].as_str().unwrap_or_default(), pool_line(p)).trim_end().to_string()).collect();
+        "running": st["active"][&p.cloud].as_u64().unwrap_or(0), "spent_usd": st["spend"][&p.cloud].as_f64().unwrap_or(0.0),
+        // (Null while they are added up after an update, and from a control plane of before they were counted. What is
+        // free is its account's.)
+        "minutes": if let used::Ran::Minutes(n) = used::ran(view, |place| place == p.cloud) { json!(n) } else { Value::Null },
+        "free": used::month(view, view.records().account_of(&p.cloud), now_ms()).free.map(|f| json!({ "unit": if f.dollars { "usd" } else { "minutes" }, "used": f.used, "of": f.of, "left": f.left, "once": f.once })) })).collect();
+    let mut said = pool_lines(order.iter().filter(|p| p["taken_out"] != true));
     // (Not in the default queue: in the other queues that have it, or in none.)
     let (queues, default) = queues_of(view);
     let out: Vec<String> = order.iter().filter(|p| p["taken_out"] == true).filter_map(|p| p["cloud"].as_str()).map(|w| held_by(w, &queues, &default)).collect();
@@ -2617,7 +2635,7 @@ fn queue_runners(v: &PlaneView, q: &superci_core::plane::Queue) -> Done {
     let mut listed = runners_said(v);
     let all = listed.data["order"].as_array().cloned().unwrap_or_default();
     let order: Vec<Value> = q.order.iter().filter_map(|w| all.iter().find(|p| p["cloud"] == w.as_str()).cloned()).collect();
-    let mut said: Vec<String> = order.iter().enumerate().map(|(i, p)| format!("{}. {:<14} {}", i + 1, p["cloud"].as_str().unwrap_or_default(), pool_line(p)).trim_end().to_string()).collect();
+    let mut said = pool_lines(order.iter());
     if said.is_empty() { said.push(format!("No runner in {} yet: `superci runners order aws --queue={}`.", q.name, q.name)) }
     said.push(format!("{} gets: {}.", label_named(&v.status.clone().unwrap_or_default(), &q.order, &format!("{}/queue={}", v.label(), q.name)), machine_words(&serde_json::to_value(&q.machine).unwrap_or_default())));
     said.extend(route_line(&v.status.clone().unwrap_or_default(), &q.order, &format!("{}/queue={}", v.label(), q.name)));
@@ -2642,12 +2660,17 @@ fn as_placed(q: superci_core::plane::Queue, name: &str, default: &str, kept_defa
 }
 
 /// The order with `word` taken out, for a runner made into another queue (`runners create … --queue`): the runners
-/// left in it and those out of it; none where it is not in it, or is the only one there (`true`: the default queue
-/// keeps one runner at least).
+/// left in it and those out of it, each in its place; none where it is out of it already, or is the only one there
+/// (`true`: the default queue keeps one runner at least). One not in it yet is named as out too, the last: the control
+/// plane writes a runner the order never had into it at its next look (see `Routing::with_connected`), which may well
+/// come after this.
 fn taken_out(now: &[superci_core::plane::Pool], word: &str) -> (Option<(Vec<String>, Vec<String>)>, bool) {
     let alone = !now.iter().any(|p| !p.off && p.cloud != word);
-    if alone || !now.iter().any(|p| p.cloud == word && !p.off) { return (None, alone) }
-    (Some((now.iter().filter(|p| !p.off && p.cloud != word).map(|p| p.cloud.clone()).collect(), now.iter().filter(|p| p.off || p.cloud == word).map(|p| p.cloud.clone()).collect())), false)
+    if alone || now.iter().any(|p| p.cloud == word && p.off) { return (None, alone) }
+    let (mut on, mut out) = (vec![], vec![]);
+    for p in now { if p.off || p.cloud == word { &mut out } else { &mut on }.push(p.cloud.clone()) }
+    if !out.iter().any(|o| o == word) { out.push(word.to_string()) }
+    (Some((on, out)), false)
 }
 
 /// Each vendor's free minutes for each owner, and what keeps it from taking jobs (its App not installed, its jobs
@@ -2666,12 +2689,12 @@ pub fn free_minutes_words(st: &Value) -> Vec<String> {
                 (None, None) if never => "nothing free, billed after use".to_string(),
                 (None, None) => format!("{} ({})", match v["free"].as_str() { Some("none") => "nothing free", f => f.unwrap_or_default() }, x.map_or("not counted", |x| superci_core::vendors::past_it(x, now_ms()))),
             };
-            let mut line = format!("{} for {}: {left}", v["name"].as_str().unwrap_or_default(), o["owner"].as_str().unwrap_or_default());
+            // What it may spend past its free amount, and what it has (free only unless set).
+            let pool = st["routing"]["order"].as_array().into_iter().flatten().filter_map(|p| serde_json::from_value::<superci_core::plane::Pool>(p.clone()).ok()).find(|p| p.cloud == word).unwrap_or_else(|| superci_core::plane::Pool::of(word));
+            let mut line = format!("{} for {}: {left}{}", v["name"].as_str().unwrap_or_default(), o["owner"].as_str().unwrap_or_default(), x.map_or("", |x| crate::dashboard::vendor_kept(x, &pool, v)));
             if v["installed"] == false { line.push_str(&format!("; its App is not installed: {}", v["app"].as_str().unwrap_or_default())) }
             if let Some(at) = v["chosen_at"].as_str() { line.push_str(&format!("; its App is on chosen repositories only, a job of any other one waits: {at}")) }
             if v["stalled"] == true { line.push_str("; its jobs wait without starting, so it is passed over") }
-            // What it may spend past its free amount, and what it has (free only unless set).
-            let pool = st["routing"]["order"].as_array().into_iter().flatten().filter_map(|p| serde_json::from_value::<superci_core::plane::Pool>(p.clone()).ok()).find(|p| p.cloud == word).unwrap_or_else(|| superci_core::plane::Pool::of(word));
             let past = if never { "" } else { " past its free amount" };
             line.push_str(&match (pool.free_only(), pool.monthly_usd) {
                 (true, _) if never => format!("; free only, so it gets no jobs (`superci runners update {word} --monthly-usd=N` lets it spend)"),
@@ -2768,13 +2791,15 @@ mod tests {
         assert_eq!([crate::view::names_said(&[]), crate::view::names_said(&["A", "B", "C"])], ["", "A, B and C"]);
         // Joining: the default's order takes every new runner (nothing more); another queue, at its end, once.
         let queues = vec![empty.clone(), release.clone()];
-        // A runner made into another queue is taken out of the order, which is the default queue's: not where it is not
-        // in it, nor where it is the only one there.
+        // A runner made into another queue is taken out of the order, which is the default queue's, and named as out
+        // where it is not in it yet: not where it is out of it already, nor where it is the only one there.
         let pool = |w: &str, off: bool| superci_core::plane::Pool { off, ..superci_core::plane::Pool::of(w) };
         let now = [pool("aws", false), pool("cloudflare", true), pool("modal", false)];
         assert_eq!(taken_out(&now, "modal"), (Some((vec!["aws".to_string()], vec!["cloudflare".to_string(), "modal".into()])), false));
-        assert_eq!((taken_out(&now, "cloudflare"), taken_out(&now, "nope")), ((None, false), (None, false)));
+        assert_eq!((taken_out(&now, "cloudflare"), taken_out(&now, "daytona")), ((None, false), (Some((vec!["aws".to_string(), "modal".into()], vec!["cloudflare".to_string(), "daytona".into()])), false)));
         assert_eq!(taken_out(&[pool("modal", false), pool("cloudflare", true)], "modal"), (None, true));
+        // (Each stays in its place among those out: a runner before its Functions.)
+        assert_eq!(taken_out(&[pool("aws", false), pool("modal", false), pool("modal-functions", true)], "modal"), (Some((vec!["aws".to_string()], vec!["modal".to_string(), "modal-functions".into()])), false));
         // Said after a change: the default queue's runners as placed (renamed too), another's or one made the default
         // just now as kept; a runner the default queue lacks, with the others that have it.
         let q = |name: &str, order: &[&str]| superci_core::plane::Queue { name: name.into(), order: order.iter().map(|w| w.to_string()).collect(), ..Default::default() };
@@ -2800,6 +2825,13 @@ mod tests {
         assert_eq!((bare[0].order.len(), bare[0].allow.forks), (0, true));
         let (kept, default) = crate::view::queues_in(&json!({ "queues": [{ "name": "a" }, { "name": "b" }], "routing": { "default_queue": "b" } }), &machine);
         assert_eq!((kept.len(), default.as_str()), (2, "b"));
+    }
+
+    #[test]
+    fn another_superci_that_takes_the_same_jobs_is_in_the_status_with_what_to_do() {
+        let said = |beside: Value| status_lines(&json!({ "signed_in": "AWS", "control_plane": { "where": "AWS", "url": "https://a", "ready": true }, "status": { "jobs": [], "beside": beside } })).into_iter().filter(|l| l.starts_with("Two SuperCIs")).collect::<Vec<_>>();
+        assert_eq!(said(json!({ "runners": "tryci-gm8muzk538gi", "label": "acmeci", "repo": "acme/app", "job_id": 7, "at_ms": 1 })), ["Two SuperCIs  Another one, whose machines are called tryci-gm8muzk538gi, takes jobs labelled acmeci too (the last in acme/app): each runs some of the other's, and fails what it has no place for. Give this one a label of its own (`superci labels create NAME`), name it in your workflows, then `superci labels delete acmeci --confirm`."]);
+        assert!(said(Value::Null).is_empty());
     }
 
     #[test]

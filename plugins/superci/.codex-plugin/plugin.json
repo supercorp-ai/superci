@@ -1,7 +1,7 @@
 {
   "name": "superci",
-  "version": "0.32.1",
-  "description": "Run GitHub Actions and GitLab CI jobs on your own computers, your cloud accounts and runner services. Move a repository's workflows, run them before pushing, and find out why a job did not start.",
+  "version": "0.33.0",
+  "description": "Run GitHub Actions and GitLab CI jobs on your own computers, your cloud accounts and other providers. Move a repository's workflows, run them before pushing, and find out why a job did not start.",
   "author": {
     "name": "Supercorp",
     "url": "https://supercorp.ai"
@@ -30,7 +30,7 @@
   "interface": {
     "displayName": "SuperCI",
     "shortDescription": "CI jobs on your own machines",
-    "longDescription": "Moves a repository's GitHub Actions or GitLab CI jobs to SuperCI, the open-source CI router: each job runs on your own Mac, Linux or Windows computers, your AWS, Cloudflare or Modal account, or a runner service, in the order you set. The agent maps every runner label, runs the workflows from your working tree before anything is pushed, prepares one pull request with a before and after table, and finds out why a job did not start.",
+    "longDescription": "Moves a repository's GitHub Actions or GitLab CI jobs to SuperCI, the open-source CI router: each job runs on your own Mac, Linux or Windows computers, your AWS, Cloudflare or Modal account, or another provider such as Blacksmith, in the order you set. The agent maps every runner label, runs the workflows from your working tree before anything is pushed, prepares one pull request with a before and after table, and finds out why a job did not start.",
     "developerName": "Supercorp",
     "category": "Developer Tools",
     "capabilities": [

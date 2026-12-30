@@ -55,9 +55,9 @@ pub const RUN_FIELDS: &[Field] = &[
 /// How a job stands (one of `JOB_STATUS`).
 pub fn job_status(j: &Value) -> &'static str {
     // (A record ended without its machine running the job, the job run elsewhere all the same: how GitHub says it
-    // ended. A job's own record is swept when another job's machine ran it.)
+    // ended. A job's own record is swept when another job's machine ran it, and cancelled when another SuperCI's did.)
     let state = match (j["state"].as_str().unwrap_or_default(), j["conclusion"].as_str()) {
-        ("swept" | "orphan", Some(_)) => "done",
+        ("swept" | "orphan" | "cancelled", Some(_)) => "done",
         (state, _) => state,
     };
     match (state, j["conclusion"].as_str()) {
@@ -73,6 +73,12 @@ pub fn job_status(j: &Value) -> &'static str {
         ("waiting", _) => "waiting",
         _ => "starting",
     }
+}
+
+/// When a job's wait for a machine began (ms), as every figure counts it (see `plane::waits_since`): what a page or a list
+/// shows as when it was queued. None: no time is kept for it.
+pub fn waits_since(j: &Value) -> Option<u64> {
+    Some(crate::plane::waits_since(j["at_ms"].as_u64()?, j["queued_ms"].as_u64(), j["started_ms"].as_u64()))
 }
 
 /// What a job cost, as of `now_ms` while it runs: its machine's, or a runner service's where a route job sent it, from
@@ -141,7 +147,7 @@ pub fn runs(jobs: &[Value], now_ms: u64) -> Vec<Value> {
         let usd: f64 = rows.iter().filter_map(|j| job_cost(j, now_ms)).sum();
         // The one over last, with how long it waited for a machine and how long it ran.
         let last = rows.iter().filter(|j| n(j, "ended_ms").is_some() && n(j, "started_ms").is_some()).max_by_key(|j| n(j, "ended_ms")).map(|j| {
-            let (queued, started, ended) = (n(j, "at_ms").unwrap_or_default(), n(j, "started_ms").unwrap_or_default(), n(j, "ended_ms").unwrap_or_default());
+            let (queued, started, ended) = (waits_since(j).unwrap_or_default(), n(j, "started_ms").unwrap_or_default(), n(j, "ended_ms").unwrap_or_default());
             json!({ "id": j["job_id"], "job": j["name"].as_str().filter(|s| !s.is_empty()).or_else(|| j["repo"].as_str().map(|r| r.rsplit('/').next().unwrap_or(r))), "waited_ms": started.saturating_sub(queued), "ran_ms": ended.saturating_sub(started) })
         });
         let mut ids: Vec<u64> = rows.iter().filter_map(|j| n(j, "job_id")).collect();
@@ -186,11 +192,28 @@ mod tests {
         assert_eq!(runs(&[called, later, own], T)[0]["workflow"], ".github/workflows/ci.yml");
     }
 
+    /// When a job's wait began: as GitHub told of it, whenever GitHub made it; once GitHub let it go, when it held it
+    /// back after that; as GitHub made it, when it had begun before it was told of.
+    #[test]
+    fn a_jobs_wait_is_counted_from_when_something_could_run_it() {
+        let since = |queued: Option<u64>, started: Option<u64>| waits_since(&json!({ "at_ms": T, "queued_ms": queued, "started_ms": started }));
+        for (queued, started, from) in [(None, None, T), (Some(T - 2_000), None, T), (Some(T - 9_000_000), Some(T + 5_000), T), (Some(T + 60_000), Some(T + 70_000), T + 60_000),
+            (Some(T), Some(T), T), (Some(T - 9_000), Some(T - 3_000), T - 9_000), (None, Some(T - 3_000), T)] {
+            assert_eq!(since(queued, started), Some(from), "{queued:?} {started:?}");
+        }
+        assert_eq!(waits_since(&json!({ "queued_ms": T })), None);
+        // In a run's row: the last job's wait, without the hour that GitHub held it.
+        let held = json!({ "job_id": 1, "run_id": 1, "repo": "acme/app", "name": "deploy", "state": "done", "conclusion": "success", "at_ms": T, "queued_ms": T + 3_600_000, "started_ms": T + 3_620_000, "ended_ms": T + 3_700_000, "cloud": "aws" });
+        assert_eq!(runs(&[held], T + 9_000_000)[0]["last"]["waited_ms"], 20_000);
+    }
+
     #[test]
     fn each_state_is_said_in_a_lists_words() {
         for (state, conclusion, said) in [("done", Some("success"), "passed"), ("done", Some("failure"), "failed"), ("done", Some("timed_out"), "failed"), ("done", Some("startup_failure"), "failed"),
             ("done", Some("cancelled"), "cancelled"), ("done", Some("skipped"), "skipped"), ("done", Some("neutral"), "skipped"), ("done", None, "done"), ("done", Some("stale"), "done"),
             ("failed", None, "failed"), ("swept", None, "failed"), ("cancelled", None, "cancelled"), ("orphan", None, "cancelled"), ("running", None, "running"), ("waiting", None, "waiting"),
+            // Its own machine never had it, and it ended all the same: as GitHub says.
+            ("swept", Some("success"), "passed"), ("orphan", Some("success"), "passed"), ("cancelled", Some("success"), "passed"), ("cancelled", Some("failure"), "failed"), ("cancelled", Some("cancelled"), "cancelled"),
             ("launching", None, "starting"), ("", None, "starting")] {
             assert_eq!(job_status(&job(1, 1, state, conclusion)), said, "{state} {conclusion:?}");
             assert!(JOB_STATUS.contains(&said));

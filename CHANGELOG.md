@@ -2,6 +2,40 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.33.0 — 2026-12-30
+
+Each provider's free minutes, used and left, and TestMu as one more provider
+
+- **Providers shows what each one was used for this month**: the minutes your jobs ran there, a bar with the free minutes or credit left, and what it cost past them. Each provider's own page says the same, with how many free minutes a minute on each of its machines uses, and so does `superci runners list`.
+- **A running job holds back only the free minutes it is likely to use**: half as long again as the longest of its last five runs, plus five minutes. Every running job held back an hour, so a provider with 540 free minutes left got no more jobs once nine were running. A job that has not run before still holds back an hour.
+- A job that no machine took, such as one cancelled while it waited, uses no free minutes. It was counted as at least one.
+- Providers says why a provider gets no jobs now: its free amount is used up, or all kept for the jobs running there, or its jobs wait without starting. It said "Not ready" for each.
+- A GitHub App that also asks people for something when they sign in, such as their email address, is not said to wait for an owner's approval: there is none to give.
+- **Usage counts a job at another provider while it runs**, such as Blacksmith: it was in the list at once, but in the figures above it only once it had ended.
+- **A running job's page marks the step it is at**, with a small turning ring where the step's time will be.
+- An outside pull request that asks for a size GitHub does not have gets GitHub's own machine of the same architecture. It went to an x64 one whatever it asked for, and was not listed.
+- The machine picker names every provider in your order that has the machine picked. Providers such as Blacksmith and your own computers were always greyed there.
+- A provider's row says "Used up" only where no more jobs go, not where they go on past the free minutes.
+- Routing's menu says what holds a provider's jobs at once by that provider's name, or that your computers run as many as they have room for. It named your AWS account for all of them.
+- Trying a stopped AWS setup again goes on with the account that was picked, with several signed in to.
+- A connection to GitHub or a cloud that was interrupted for a moment is taken up again. It was said as no answer.
+- **Moving to another control plane brings every queue along**, with its machine, limits and rules, and a provider you took out of the order stays out. Only the default queue came along, and a move stopped where that one was not called `standard`.
+- A provider added to one queue alone (`superci runners create cloudflare --queue=NAME`) stays out of the default queue. It could be put at that one's end a moment later.
+- **Connect a provider has a search**, by name and by what each one has, such as "macos" or "free". It opens with the first eight of 47. Your own computer is among them now, where it was the last of all.
+- **Overview and Runs follow your jobs by themselves**, every few seconds while something runs or the first job is waited for. The dashboard read them again only when its window came back to the front, so Overview went on saying "Waiting for your first job" after that job had passed.
+- **A job's wait is counted from when it could run**, on every page. Overview's median, the job's log and what Auto placement learns from counted from when GitHub made the job, so a deploy held an hour for an approval counted as an hour's wait for a machine.
+- Jobs on GitHub's own machines are not counted as cheaper than GitHub. Overview said "below GitHub" for a job on GitHub's free minutes.
+- The first time under Usage's chart stands at its own bar. It was at the left edge, up to six hours early.
+- Set up workflow says what each further job in the file needs when jobs go through a route job, and an empty Repositories page leads straight there.
+- The workflow that Set up workflow writes uses `actions/checkout@v7`, the version GitHub has out. It was `@v5`.
+- **A route job that no runner took is tried for as long as it waits**, up to a day: after 2, 4, 8, 16 and 32 minutes, then once an hour. SuperCI gave up after three tries, and the job stayed waiting until somebody ran it again. On 30 December GitHub took hours to let repositories just added to a runner group use its runners ([its report](https://www.githubstatus.com/incidents/2cybvqg9d47d)).
+- A job whose repository a runner group leaves out no longer promises a start within five minutes of the change: that depends on how soon GitHub applies it. It still starts by itself.
+- A route job whose runner was handed another run's is tried again at once. It waited for the next look, up to five minutes later.
+- **Two SuperCIs that take each other's jobs are told apart.** GitHub gives a waiting job to any runner with its label, and every SuperCI starts with the label `superci`: two on one organization each ran some of the other's jobs, and failed what they had no place for, with nothing said. Now every page and `superci status` say so as soon as it happens, with which machines take them, and lead to where you add a label of your own. A job the other one ran is shown as it ended, with the machine it ran on: it could be said to be cancelled.
+- BuildPulse's logo is solid: the moving blocks of Routing's picture showed through its letter.
+- **TestMu is one more provider**: its Embody Runners, x64 and Arm Linux of 2 to 32 CPUs and Macs, billed by the whole minute. 600 free minutes, once, on x64 with 2 CPUs and no card asked for; every other size needs one of its paid plans. Like Blacksmith, it takes jobs through a route job. Asked for by Sparsh Kesari ([@SparshKesari](https://github.com/SparshKesari)) of TestMu, with its facts, in [#326](https://github.com/supercorp-ai/superci/issues/326).
+- Cirrus Runners is no longer among the providers that are coming: it takes no new customers.
+
 ## 0.32.1 — 2026-12-30
 
 Control planes at Cloudflare that also run jobs there can be updated again
@@ -17,7 +51,7 @@ Free only, for the whole CI or a queue, and larger machines at Cloudflare
 
 - **Free only, for the whole CI or for a queue.** Jobs then run only where they cost nothing: on your own computers, within a provider's free minutes, what Cloudflare includes and Modal's credits. Choose it where Routing says what may be spent, in a queue's Limits, or with `superci limits update --monthly-usd=free` and `superci queues update NAME --monthly-usd=free`.
 - **At a limit, what costs nothing goes on.** A limit of the whole CI's or a queue's, once reached, stopped jobs on your own computers and within free minutes too. Now they run, and a job with nowhere free to go says which limit it is.
-- **Cloudflare machines of up to 8 CPUs, 24 GB of memory and 40 GB of disk.** The most was 4 CPUs, 12 GB and 20 GB, until Cloudflare doubled it for every account on 17 December. A job gets one when its label names Cloudflare, as `superci/provider=cloudflare/cpu=8` does, or when nothing else in your order can run it: such a job failed before. Every other job goes where it went. By Alex Pan ([@HelloAlexPan](https://github.com/HelloAlexPan)) in [#315](https://github.com/supercorp-ai/superci/pull/315).
+- **Cloudflare machines of up to 8 CPUs, 24 GB of memory and 40 GB of disk, for jobs that ask for one.** The default stays 4 CPUs, 12 GB and 20 GB: the most there was until Cloudflare doubled it for every account on 17 December. A job that asks for more gets it at Cloudflare when its label names Cloudflare, as `superci/provider=cloudflare/cpu=8` does, or when nothing else in your order can run it: such a job failed before. Every other job goes where it went. By Alex Pan ([@HelloAlexPan](https://github.com/HelloAlexPan)) in [#315](https://github.com/supercorp-ai/superci/pull/315).
 - **Zipline is one more provider**: x64 Linux runners of 2 to 64 CPUs, with 6,000 free minutes a month on 2 CPUs and no card asked for. Like Blacksmith, it takes jobs through a route job. By Shmuel Hizmi ([@shmuelhizmi](https://github.com/shmuelhizmi)) of Zipline in [#299](https://github.com/supercorp-ai/superci/pull/299).
 - **What waits for you is said where you look.** A computer waiting for approval was shown only on its own page. Now Providers has a dot in the sidebar, and Overview and the Providers list say it with a button.
 - **A provider says what it still needs**, GitHub or its own App on your organization, with the button for it, where it said "Connected". It gets no job while GitHub says that its App is not there, and is looked for again when you come back from installing it. One installed on chosen repositories says so, with where to choose more, also on a job that waits there.
