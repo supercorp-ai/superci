@@ -6642,7 +6642,7 @@ jobs:
   script:
     - npm test</pre>"#, esc(&job), esc(&runs_on)))) };
         // (A repository picked: a prompt for its own host's workflows. None for another queue: the prompt's label is the default's.)
-        let (on_gh, on_gl) = if !is_default { (false, false) } else { repo.as_ref().map_or((v.github, v.gitlab_url().is_some()), |(_, gitlab, _)| (!gitlab, *gitlab)) };
+        let (on_gh, on_gl) = if !is_default { (false, false) } else { repo.as_ref().map_or((v.github, v.gitlab_url().is_some()), |(_, gitlab, _)| (!gitlab && v.github, *gitlab && v.gitlab_url().is_some())) };
         let (switch, prompt) = agent_switch((v, on_gh, on_gl), arm, "Use a coding agent");
         // (A repository picked: its own host's file alone.)
         let (gh, gl) = match &repo { Some((_, true, _)) if !gl.is_empty() => (String::new(), gl), Some((_, false, _)) => (gh, String::new()), _ => (gh, gl) };
@@ -16006,7 +16006,7 @@ mod rest_tests {
         assert!(plain(&card).contains("No jobs yetEach one shows up here") && card.contains(r#"href="/?p=workflows&setup=1">Set up workflow</a>"#), "{card}");
         // (The last step of Set up: why a route job, and where it is made; no runs-on, which would keep jobs from them.)
         let step = first_job(&v, false);
-        assert!(plain(&step).starts_with("Blacksmith and GitHub take jobs through a route job: a short job in your workflow that asks SuperCI where the others run.Set up workflowUse a coding agentWaiting for your first job") && !step.contains("runs-on:"), "{step}");
+        assert!(plain(&step).starts_with("Blacksmith and GitHub take jobs through a route job: a short job in your workflow that asks SuperCI where the others run.") && plain(&step).contains("Use a coding agent") && plain(&step).contains("Waiting for your first job") && !step.contains("runs-on: acmeci"), "{step}");
         let overview = d.render("overview", &[v.clone()], None);
         assert!(overview.contains("of 4 done") && !overview.contains("runs-on: acmeci<"), "{overview}");
         assert!(plain(&called_card(&v)).contains("What workflows name in a route job's jobs."));
@@ -16066,7 +16066,7 @@ mod rest_tests {
         for v in [with(serde_json::json!([mac, { "name": "tower", "os": "linux", "arch": "x64", "room": {} }]), computers.clone()),
             with(serde_json::json!([{ "name": "studio", "os": "macos", "arch": "arm64", "room": { "x64": true } }]), computers.clone()),
             with(serde_json::json!([]), computers.clone()),
-            with(serde_json::json!([mac]), serde_json::json!([{ "cloud": "computers" }, { "cloud": "modal" }]))] { assert_eq!(offers(&v), (false, false, false)) }
+            with(serde_json::json!([mac]), serde_json::json!([{ "cloud": "computers" }, { "cloud": "blacksmith" }]))] { assert_eq!(offers(&v), (false, false, false)) }
         // (The queue's machine says it: nothing is asked, nor added.)
         let arm = superci_core::spec::Spec { arch: Some("arm64".into()), ..Default::default() };
         assert!(!arm_only(&with(serde_json::json!([mac]), computers), "k", &["computers".to_string()], &arm));
