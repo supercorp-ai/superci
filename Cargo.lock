@@ -2630,32 +2630,9 @@ dependencies = [
  "rsa",
  "serde_json",
  "sha2",
- "superci-core 0.32.0",
  "superci-core 0.32.1",
+ "superci-core 0.32.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "url",
-]
-
-[[package]]
-name = "superci-core"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bcda06a373ac0c73c42a36232772685534dc736b285d2b079e2070cad474df42"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "futures",
- "getrandom 0.2.17",
- "hmac",
- "miniz_oxide",
- "p256",
- "rsa",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "superci-providers 0.32.0",
- "url",
- "yaml-rust2",
 ]
 
 [[package]]
@@ -2675,6 +2652,29 @@ dependencies = [
  "sha1",
  "sha2",
  "superci-providers 0.32.1",
+ "url",
+ "yaml-rust2",
+]
+
+[[package]]
+name = "superci-core"
+version = "0.32.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "782c25916c5cbf3535e96172e50434171333b64426ea37de624b26d4619d458c"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "futures",
+ "getrandom 0.2.17",
+ "hmac",
+ "miniz_oxide",
+ "p256",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "superci-providers 0.32.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "url",
  "yaml-rust2",
 ]
@@ -2841,9 +2841,7 @@ version = "0.32.1"
 
 [[package]]
 name = "superci-providers"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "affa1d155439051ff2d417cbbfd850a370bc44d4631848aa1719d41dfe306339"
+version = "0.32.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2852,6 +2850,8 @@ dependencies = [
 [[package]]
 name = "superci-providers"
 version = "0.32.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b36d223e3fd92b832f6f37dd0d7ecfd7bcd67f6813fd2aa0fa867b47322423f5"
 dependencies = [
  "serde",
  "serde_json",

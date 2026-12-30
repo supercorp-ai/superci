@@ -101,7 +101,7 @@ The app takes jobs while your Mac has room for them, and each one gets a fresh V
 <picture>
   <source media="(max-width: 600px)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-phone.webp">
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-dark.webp">
-  <img alt="Your computers, Avrea, AWS, bead, BerryBox, Blacksmith, Blaxel, BlinkVM, Boat, BuildPulse, Celesto, Checklane, Cloudflare, compiler.dev, Coreload, CRACI, Daytona, Depot, E2B, FFxF, FlameWill, flockvm, Freestyle, GetMac, GitHub, Groundbox, Homemade, InstaBox, Jog, Latchkey, Luxor, macCI, machine.dev, Modal, Monk CI, Namespace, Runloft, runners.io, Sengi, StarSling, tempus.build, Ubicloud, Vitko Runners, WarpBuild, XenoBox and Zipline." src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-light.webp">
+  <img alt="Your computers, Avrea, AWS, bead, BerryBox, Blacksmith, Blaxel, BlinkVM, Boat, BuildPulse, Celesto, Checklane, Cloudflare, compiler.dev, Coreload, CRACI, Daytona, Depot, E2B, FFxF, FlameWill, flockvm, Freestyle, GetMac, GitHub, Groundbox, Homemade, InstaBox, Jog, Latchkey, Luxor, macCI, machine.dev, Modal, Monk CI, Namespace, Runloft, runners.io, Sengi, StarSling, tempus.build, TestMu, Ubicloud, Vitko Runners, WarpBuild, XenoBox and Zipline." src="https://raw.githubusercontent.com/supercorp-ai/superci/main/.github/readme/providers-light.webp">
 </picture>
 </a>
 </p>

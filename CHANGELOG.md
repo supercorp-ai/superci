@@ -2,7 +2,9 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## Unreleased
+## 0.33.0
+
+Each provider's free minutes, used and left, and TestMu as one more provider
 
 - **Providers shows what each one was used for this month**: the minutes your jobs ran there, a bar with the free minutes or credit left, and what it cost past them. Each provider's own page says the same, with how many free minutes a minute on each of its machines uses, and so does `superci runners list`.
 - **A running job holds back only the free minutes it is likely to use**: half as long again as the longest of its last five runs, plus five minutes. Every running job held back an hour, so a provider with 540 free minutes left got no more jobs once nine were running. A job that has not run before still holds back an hour.
@@ -19,7 +21,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - A connection to GitHub or a cloud that was interrupted for a moment is taken up again. It was said as no answer.
 - **Moving to another control plane brings every queue along**, with its machine, limits and rules, and a provider you took out of the order stays out. Only the default queue came along, and a move stopped where that one was not called `standard`.
 - A provider added to one queue alone (`superci runners create cloudflare --queue=NAME`) stays out of the default queue. It could be put at that one's end a moment later.
-- **Connect a provider has a search**, by name and by what each one has, such as "macos" or "free". It opens with the first eight of 48. Your own computer is among them now, where it was the last of all.
+- **Connect a provider has a search**, by name and by what each one has, such as "macos" or "free". It opens with the first eight of 47. Your own computer is among them now, where it was the last of all.
 - **Overview and Runs follow your jobs by themselves**, every few seconds while something runs or the first job is waited for. The dashboard read them again only when its window came back to the front, so Overview went on saying "Waiting for your first job" after that job had passed.
 - **A job's wait is counted from when it could run**, on every page. Overview's median, the job's log and what Auto placement learns from counted from when GitHub made the job, so a deploy held an hour for an approval counted as an hour's wait for a machine.
 - Jobs on GitHub's own machines are not counted as cheaper than GitHub. Overview said "below GitHub" for a job on GitHub's free minutes.
@@ -32,7 +34,6 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - **Two SuperCIs that take each other's jobs are told apart.** GitHub gives a waiting job to any runner with its label, and every SuperCI starts with the label `superci`: two on one organization each ran some of the other's jobs, and failed what they had no place for, with nothing said. Now every page and `superci status` say so as soon as it happens, with which machines take them, and lead to where you add a label of your own. A job the other one ran is shown as it ended, with the machine it ran on: it could be said to be cancelled.
 - BuildPulse's logo is solid: the moving blocks of Routing's picture showed through its letter.
 - **TestMu is one more provider**: its Embody Runners, x64 and Arm Linux of 2 to 32 CPUs and Macs, billed by the whole minute. 600 free minutes, once, on x64 with 2 CPUs and no card asked for; every other size needs one of its paid plans. Like Blacksmith, it takes jobs through a route job. Asked for by Sparsh Kesari ([@SparshKesari](https://github.com/SparshKesari)) of TestMu, with its facts, in [#326](https://github.com/supercorp-ai/superci/issues/326).
-- **Promigence is one more provider**: x64 Linux of 2, 4 and 8 CPUs, billed by the second, with $10 of free credit, once, and no card asked for. Signing up there is by invitation for now. It takes jobs through a route job too.
 - Cirrus Runners is no longer among the providers that are coming: it takes no new customers.
 
 ## 0.32.1 — 2026-12-30
