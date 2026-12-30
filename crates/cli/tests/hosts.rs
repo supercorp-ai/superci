@@ -187,6 +187,7 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     let (_, lab) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": second["code"], "device": second["device"] }));
     let page = words(&part(&link, "/?p=provider&id=machine&fragment=1").1);
     assert!(page.contains("build-box Linux · x64 · 16 CPU · 64 GB · office On") && page.contains("64 GB · lab On"), "{page}");
+    assert!(page.contains("Jobs · 24h 0 This month 0 min Stored"), "{page}");
     // What one runs, on its row.
     let room = serde_json::json!({ "jobs": 1, "cpus": 8, "memory_mb": 32768, "job_cpus": 4, "job_memory_mb": 16384, "job_disk_gb": 60 });
     ask(&served, "/hosts/hello", lab["key"].as_str(), serde_json::json!({ "room": room, "running": ["stray"] }));

@@ -33,6 +33,7 @@ use crate::modal;
 use crate::place;
 use crate::plane::Plane;
 use crate::store::{Kept, Key, Store};
+use crate::used;
 use crate::view::{self, PlaneView, DASHBOARD_VERSION};
 use crate::Result;
 pub use between::{between, Came};
@@ -903,7 +904,7 @@ fn usd_fine(v: f64) -> String {
     format!("${}", if t.len() < s.len() - 2 { &s[..s.len() - 2] } else { t })
 }
 
-fn usd(v: f64) -> String { let v = v.max(0.0) + 0.0; if v > 0.0 && v < 0.01 { format!("${v:.4}") } else { format!("${v:.2}") } }
+pub(crate) fn usd(v: f64) -> String { let v = v.max(0.0) + 0.0; if v > 0.0 && v < 0.01 { format!("${v:.4}") } else { format!("${v:.2}") } }
 
 fn duration(j: &serde_json::Value) -> String {
     let (Some(start), Some(end)) = (j["started_ms"].as_u64(), j["ended_ms"].as_u64()) else { return String::new() };
@@ -6047,7 +6048,8 @@ impl Dashboard {
                 superci_core::icons::icon("Plugs", false), empty_state(&icon("runners"), "No providers yet", "Connect one: your own cloud account, GitHub's runners, Blacksmith or another. Each starts a fresh runner for every job.", r#"<button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">Connect provider</button>"#))
         }
         // One row a runner, in the order: its account under its name, its machine (as its latest job had it), its
-        // slots in use, the queues it is in, its jobs in a day and how it stands; its account's page an arrow away.
+        // slots in use, the queues it is in, its jobs in a day, what it was used for this month (with what it has left
+        // for free, or cost) and how it stands; its account's page an arrow away.
         let ph = |n: &str| superci_core::icons::icon(n, false);
         let (queues, default_q) = view_queues(v);
         let jobs = v.jobs();
@@ -6055,7 +6057,7 @@ impl Dashboard {
         let order = v.order();
         // (Each runner's facts first; then one row an account: AWS's spot and on-demand runners are one account's, its
         // two rows in Routing but one connection here, their figures together.)
-        struct Runner { id: String, name: String, sub: String, provider: String, mark: String, machine: String, running: usize, most: Option<u32>, queues: Vec<String>, day: usize, off: bool, not_ready: bool, on_demand: bool, lacks: Option<Lacks> }
+        struct Runner { id: String, word: String, name: String, sub: String, provider: String, mark: String, machine: String, running: usize, most: Option<u32>, queues: Vec<String>, day: usize, off: bool, held: Option<(&'static str, &'static str)>, on_demand: bool, lacks: Option<Lacks> }
         let runners: Vec<Runner> = order.iter().map(|p| {
             let records = v.records();
             let vendor = superci_core::vendors::vendor(&p.cloud);
@@ -6077,15 +6079,15 @@ impl Dashboard {
             // (Unset: the provider's own number at once, where SuperCI knows it.)
             let most = p.max_jobs.or_else(|| v.default_jobs_at_once(&provider));
             let queues: Vec<String> = queues.iter().filter(|q| if q.name == default_q { !p.off } else { q.order.contains(&p.cloud) }).map(|q| q.name.clone()).collect();
-            let not_ready = !pool_state(v, p, String::new(), look).1.is_empty();
+            let held = match vendor { Some(x) => vendor_held(v, x, p), None => no_spot(p, look).map(|_| ("open", "Not allowed")) };
             let id = vendor.map(|x| x.word.to_string()).unwrap_or(account);
             let lacks = vendor.and_then(|x| vendor_lacks(v, x));
-            Runner { id, name, sub, provider, mark, machine, running, most, queues, day, off: p.off, not_ready, on_demand: p.cloud.ends_with("-on-demand"), lacks }
+            Runner { id, word: p.cloud.clone(), name, sub, provider, mark, machine, running, most, queues, day, off: p.off, held, on_demand: p.cloud.ends_with("-on-demand"), lacks }
         }).collect();
         let mut accounts: Vec<Vec<&Runner>> = vec![];
         // (An account's word is one provider's alone: an AWS runner joins the row of the account it names.)
         runners.iter().for_each(|r| match accounts.iter_mut().find(|a| r.provider == "aws" && a[0].id == r.id) { Some(a) => a.push(r), None => accounts.push(vec![r]) });
-        let rows: String = accounts.iter().map(|rs| {
+        let rows: String = accounts.iter().enumerate().map(|(i, rs)| {
             let first = rs[0];
             let (id, sub, provider, mark) = (&first.id, &first.sub, &first.provider, &first.mark);
             // (AWS's spot and on-demand runners: named AWS, each machine said by its kind.)
@@ -6115,15 +6117,23 @@ impl Dashboard {
                 Some(m) => format!(r#"<span class="slots meter"><i class="on" style="width:{:.1}%"></i></span><span class="slots-n">{running} / {m}</span>"#, running as f64 / m as f64 * 100.0),
                 _ => format!(r#"<span class="slots meter open"><i class="on" style="width:{}%"></i></span><span class="slots-n">{running} · no limit</span>"#, if running > 0 { 6 } else { 0 }) };
             let on = rs.iter().filter(|r| !r.off).collect::<Vec<_>>();
-            let (dot, state) = if on.is_empty() { ("none", "Taken out") } else if on.iter().all(|r| r.not_ready) { ("open", first.lacks.as_ref().map_or("Not ready", Lacks::said)) } else if most.is_some_and(|m| running as u32 >= m) { ("open", "Busy") } else if let Some(unseen) = &first.lacks { ("none", unseen.said()) } else { ("good", "Available") };
-            format!(r#"<a class="conn-row" href="/?p=provider&id={}" data-find="{}"><span class="conn-name">{mark}<span><strong>{}</strong>{}</span></span><span class="faint">{}</span><span class="conn-slots">{slots}</span><span>{in_queues}</span><span>{day}</span><span class="conn-state {dot}"><i></i>{state}</span><span class="wf-go">{}</span></a>"#,
-                esc(&id), esc(&format!("{name} {sub} {provider}").to_lowercase()), esc(&name), if sub.is_empty() { String::new() } else { format!("<small>{}</small>", esc(&sub)) }, esc(&machine), ph("ArrowRight"))
+            // (What it lacks before any job can go there, then what holds every runner of it; that its App may not be
+            // there, last.)
+            let (lacks, unseen) = first.lacks.as_ref().map(|l| (l.kind(), l.said())).map_or((None, None), |(kind, said)| if kind.is_empty() { (None, Some(("none", said))) } else { (Some((kind, said)), None) });
+            let held = on.iter().map(|r| r.held).collect::<Option<Vec<_>>>().and_then(|each| each.first().copied());
+            let (dot, state) = if on.is_empty() { ("none", "Taken out") } else { lacks.or(held).or_else(|| most.filter(|m| running as u32 >= *m).map(|_| ("open", "Busy"))).or(unseen).unwrap_or(("good", "Available")) };
+            // (Modal's sandboxes and functions are two rows of one account: its credit and cost in the first of them that
+            // is not taken out.)
+            let all = accounts.iter().enumerate().filter(|(_, rs)| rs[0].id == *id).min_by_key(|(j, rs)| (rs.iter().all(|r| r.off), *j)).is_some_and(|(j, _)| j == i);
+            let used = use_cell(&used::month(v, id, now_ms()).in_a_row_of(v, &rs.iter().map(|r| r.word.as_str()).collect::<Vec<_>>(), all));
+            format!(r#"<a class="conn-row" href="/?p=provider&id={}" data-find="{}"><span class="conn-name">{mark}<span><strong>{}</strong>{}</span></span><span class="faint">{}</span><span class="conn-slots">{slots}</span><span>{in_queues}</span><span>{day}</span>{used}<span class="conn-state {dot}"><i></i>{state}</span><span class="wf-go">{}</span></a>"#,
+                esc(id), esc(&format!("{name} {sub} {provider}").to_lowercase()), esc(&name), if sub.is_empty() { String::new() } else { format!("<small>{}</small>", esc(&sub)) }, esc(&machine), ph("ArrowRight"))
         }).collect();
         // (A computer that waits for an approval comes first, and is no connection yet: not counted.)
         let asks: String = computers_asking(v).into_iter().map(|m| { let name = esc(m["name"].as_str().unwrap_or_default());
-            format!(r#"<a class="conn-row" data-asks href="/?p=provider&id=machine" data-find="{} your computer"><span class="conn-name">{}<span><strong>{name}</strong><small>Your own computer</small></span></span><span class="faint">{} CPU · {} GB</span><span></span><span></span><span></span><span class="conn-state open"><i></i>Waiting for approval</span><span class="wf-go">{}</span></a>"#,
+            format!(r#"<a class="conn-row" data-asks href="/?p=provider&id=machine" data-find="{} your computer"><span class="conn-name">{}<span><strong>{name}</strong><small>Your own computer</small></span></span><span class="faint">{} CPU · {} GB</span><span></span><span></span><span></span><span class="conn-use"></span><span class="conn-state open"><i></i>Waiting for approval</span><span class="wf-go">{}</span></a>"#,
                 name.to_lowercase(), logo("machine", 26), m["cpus"], m["memory_mb"].as_u64().unwrap_or_default() / 1024, ph("ArrowRight")) }).collect();
-        format!(r#"<div class="bar"><h1 class="page-title">Providers</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">{}Connect provider</button></span></div><div class="list-head conn-head"><h2>Connections <span class="count">{}</span></h2><span class="list-tools"><label class="lt-find">{}<input type="search" placeholder="Find a provider" aria-label="Find a provider" oninput="var q=this.value.trim().toLowerCase();document.querySelectorAll('.conn-row[data-find]').forEach(function(r){{r.hidden=!!q&&r.dataset.find.indexOf(q)<0}})"></label></span></div><div class="conn-table"><div class="conn-row conn-top"><span>Provider</span><span>Machine</span><span>Active slots</span><span>Queues</span><span>Jobs · 24h</span><span>Status</span><span></span></div>{asks}{rows}</div>{dialog}"#,
+        format!(r#"<div class="bar"><h1 class="page-title">Providers</h1><span class="pick-end"><button type="button" class="button primary sm" onclick="document.getElementById('connect-provider').showModal()">{}Connect provider</button></span></div><div class="list-head conn-head"><h2>Connections <span class="count">{}</span></h2><span class="list-tools"><label class="lt-find">{}<input type="search" placeholder="Find a provider" aria-label="Find a provider" oninput="var q=this.value.trim().toLowerCase();document.querySelectorAll('.conn-row[data-find]').forEach(function(r){{r.hidden=!!q&&r.dataset.find.indexOf(q)<0}})"></label></span></div><div class="conn-table"><div class="conn-row conn-top"><span>Provider</span><span>Machine</span><span>Active slots</span><span>Queues</span><span>Jobs · 24h</span><span>Used this month</span><span>Status</span><span></span></div>{asks}{rows}</div>{dialog}"#,
             ph("Plugs"), accounts.len(), ph("MagnifyingGlass"))
     }
 
@@ -6231,7 +6241,9 @@ impl Dashboard {
                 let workspace = v.launchers().into_iter().find(|a| a.cloud == word).map(|a| launcher_workspace(&a.url).to_string()).unwrap_or_default();
                 let month = bill_said(v, &word, None, lock(&self.measured).modal.get(&workspace));
                 let preempted = st["preempted"]["month"].as_u64().unwrap_or(0);
-                format!(r#"<div class="qsecs">{}{}{}</div>"#, folded_fact("Workspace", &esc(&workspace), "", ""), folded_fact("This month", &esc(&month), "", ""),
+                // (Its plan's credit, against all of the workspace's usage: SuperCI's jobs and whatever else runs there.)
+                let credit = used::month(v, &word, now_ms()).free.map(|f| use_fact("Free credit", "For everything the workspace uses, each month", &format!("{} / {}", usd(f.used), superci_core::plane::dollars(f.of)), &format!("{} left", f.left_said()), Some(f))).unwrap_or_default();
+                format!(r#"<div class="qsecs">{}{}{credit}{}</div>"#, folded_fact("Workspace", &esc(&workspace), "", ""), folded_fact("This month", &esc(&month), "", ""),
                     folded_fact("Functions taken back", &format!("{preempted} this month"), &if preempted > 0 { esc(&format!("Modal took back {preempted} Functions' machines this month; their jobs ran again.")) } else { String::new() }, ""))
             }
         };
@@ -6255,8 +6267,9 @@ impl Dashboard {
         let spend: f64 = day.iter().filter_map(|j| job_cost(j)).sum();
         let all_off = runners.iter().all(|(_, p)| p.off);
         let fig = |k: &str, val: String| format!(r#"<div><span>{k}</span><strong>{}</strong></div>"#, esc(&val));
-        let strip = format!(r#"<div class="prov-strip">{}{}{}{}{}</div>"#, fig("Machine", machine), fig("Location", if location.is_empty() { "—".into() } else { location }),
-            fig("Active slots", match max { Some(m) => format!("{running} of {m}"), None => format!("{running} · no limit") }), fig("Jobs · 24h", day.len().to_string()), fig("Est. spend · 24h", usd_fine(spend)));
+        let month = used::month(v, &word, now_ms());
+        let strip = format!(r#"<div class="prov-strip">{}{}{}{}{}{}</div>"#, fig("Machine", machine), fig("Location", if location.is_empty() { "—".into() } else { location }),
+            fig("Active slots", match max { Some(m) => format!("{running} of {m}"), None => format!("{running} · no limit") }), fig("Jobs · 24h", day.len().to_string()), fig("Est. spend · 24h", usd_fine(spend)), fig("This month", month.ran.said()));
         let state = if all_off { r#"<span class="conn-state none"><i></i>Taken out</span>"#.to_string() } else { r#"<span class="conn-state good"><i></i>Available</span>"#.to_string() };
         // (The provider the control plane runs on says so, to its page.)
         let state = if here { format!(r#"<a class="faint" href="/?p=planes">Runs the control plane</a>{state}"#) } else { state };
@@ -8120,8 +8133,8 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
     let day = prov_figs(v, |c| runners.iter().any(|r| r == c)).1;
     let fig = |k: &str, val: String| format!(r#"<div><span>{k}</span><strong>{}</strong></div>"#, esc(&val));
     let strip = if hosts.is_empty() { String::new() } else {
-        format!(r#"<div class="prov-strip">{}{}{}{}{}</div>"#, fig("Computers", hosts.len().to_string()), fig("On", on.to_string()), fig("Running jobs", running.to_string()), fig("Jobs · 24h", day.to_string()),
-            fig("Stored", size_words(hosts.iter().map(|h| images(h) + kept(h)).sum())))
+        format!(r#"<div class="prov-strip">{}{}{}{}{}{}</div>"#, fig("Computers", hosts.len().to_string()), fig("On", on.to_string()), fig("Running jobs", running.to_string()), fig("Jobs · 24h", day.to_string()),
+            fig("This month", used::ran(v, |place| runners.iter().any(|r| r == place)).said()), fig("Stored", size_words(hosts.iter().map(|h| images(h) + kept(h)).sum())))
     };
     let state = match (hosts.is_empty(), on) {
         (true, _) => String::new(),
@@ -8666,20 +8679,37 @@ fn regions_field(v: &PlaneView, p: &Pool, quotas: &HashMap<String, Result<u32>>,
     format!(r#"<div class="field"><span>Regions</span><ol class="rg-list" data-regions>{rows}</ol><select class="rg-add" aria-label="Add a region" onchange="superciRegionAdd(this)"><option value="">+ Add a region…</option>{more}</select><small>{how} Drag to reorder.{quota}{image_first}</small></div>"#)
 }
 
+/// Who allows no spot machines in the AWS account whose they are (its organization's rule, or its sign-in's), for its
+/// row and its settings, in "ready"'s place: its jobs go on down the order.
+fn no_spot(p: &Pool, look: Option<&aws::Look>) -> Option<&'static str> {
+    match look.and_then(|l| l.spot.as_ref()).filter(|_| p.cloud == "aws") {
+        Some(aws::Answer::Refused(r)) => Some(if matches!(r.by, superci_core::aws::By::Organization | superci_core::aws::By::OrganizationResources) { "your AWS organization" } else { "the role or user signed in as" }),
+        _ => None,
+    }
+}
+
+/// What a provider was used for this month, as its row in Providers has it, with a bar of its free amount.
+fn use_cell(m: &used::Month) -> String { format!(r#"<span class="conn-use">{}</span>"#, use_said(&m.used_said(), &m.rest_said(), m.free)) }
+
+fn use_said(used: &str, rest: &str, free: Option<used::Share>) -> String {
+    let bar = free.map(|f| format!(r#"<span class="use-bar{}"><i style="width:{:.1}%"></i></span>"#, if f.gone() >= 0.8 { " low" } else { "" }, f.gone() * 100.0)).unwrap_or_default();
+    format!(r#"<span class="use-top"><span>{}</span><span class="faint">{}</span></span>{bar}"#, esc(used), esc(rest))
+}
+
+/// The same as a line of its page: what it is, a note under it, and the figures at its end.
+fn use_fact(what: &str, note: &str, used: &str, rest: &str, free: Option<used::Share>) -> String {
+    let note = if note.is_empty() { String::new() } else { format!("<small>{}</small>", esc(note)) };
+    format!(r#"<div class="qsec flat"><span class="qsec-main"><strong>{what}</strong>{note}</span><span class="qsec-use">{}</span></div>"#, use_said(used, rest, free))
+}
+
 /// A row's words and state in the order, as every queue's card shows them: what it is (or why its jobs go on down
 /// the order), and whether it is ready. (What holds it and its spend are under its gear: `step_menu`.)
 fn pool_state(v: &PlaneView, p: &Pool, what: String, look: Option<&aws::Look>) -> (String, String) {
-    // AWS's spot machines in an account that may start none (its organization's rule, or its sign-in's): said
-    // on the row and in its settings, in "ready"'s place. Its jobs go on down the order.
-    let no_spot = match look.and_then(|l| l.spot.as_ref()).filter(|_| p.cloud == "aws") {
-        Some(aws::Answer::Refused(r)) => Some(if matches!(r.by, superci_core::aws::By::Organization | superci_core::aws::By::OrganizationResources) { "your AWS organization" } else { "the role or user signed in as" }),
-        _ => None,
-    };
     // Modal's Functions: their preemptions this month (all of Modal's together), with what it is.
     let preempted = v.status.as_ref().and_then(|s| s["preempted"]["month"].as_u64()).unwrap_or(0);
     let what = if v.records().modal_function(&p.cloud) && preempted > 0 { format!("{what} · {preempted} preempted · {} run again", v.status.as_ref().and_then(|s| s["preempted"]["rerun"].as_u64()).unwrap_or(0)) } else { what };
     if let Some(x) = superci_core::vendors::vendor(&p.cloud) { let (counted, state) = vendor_state(v, p, vendor_machines(x)); return (if counted == vendor_machines(x) { what } else { counted }, state) }
-    match no_spot {
+    match no_spot(p, look) {
         Some(whose) => (format!("Spot machines are not allowed by {whose}: its jobs go to the next provider in the order"), pill("open", "not allowed")),
         None => (what, String::new()),
     }
@@ -8732,8 +8762,8 @@ fn service_page(v: &PlaneView, x: &'static superci_core::vendors::Vendor, i: usi
     let row = format!(r#"<li class="pool step still"><div class="step-top">{}<span class="step-main"><span><strong>{}</strong>{state}</span><small>{} · {}</small></span>{gear}</div></li>"#, logo(&logo_key, 28), esc(&name), esc(&inq), esc(&what));
     let dialogs = dialogs_in(&pools_card(v, quotas, look, None), &format!(r#"id="pool-{i}""#));
     // What there is to know: each organization's minutes and App; what it cost past its free amount; its machines.
-    let orgs: String = vendor_owners(v, x.word).into_iter().map(|(owner, y)| {
-        let left = vendor_left(x, &y, "");
+    let orgs: String = v.vendor_owners(x.word).into_iter().map(|(owner, y)| {
+        let left = format!("{}{}", vendor_left(x, &y, ""), vendor_kept(x, &p, &y));
         // (Missing everywhere: said above, with the button.)
         let app = match y["installed"].as_bool() { Some(false) if lacks.is_some() => pill("open", "Not installed"), Some(false) => install_its_app(y["app"].as_str().unwrap_or_default()), Some(true) => pill("good", "App installed"), None => String::new() };
         // (On chosen repositories only: which, GitHub tells nobody else, so it is said, with where they are chosen.)
@@ -8743,9 +8773,14 @@ fn service_page(v: &PlaneView, x: &'static superci_core::vendors::Vendor, i: usi
     }).collect();
     let past = vendor_past_usd(v, x.word);
     // Its machines, a row each: its label, size, system and price a minute past the free amount.
-    let machine_rows: String = x.labeled().map(|m| format!("<tr><td><code>{}</code></td><td>{} CPU · {} GB</td><td>{} {}</td><td class=\"mprice\">${}</td></tr>", esc(m.label), m.cpu, m.ram_gb, if m.os == "linux" { "Linux" } else if m.os == "macos" { "macOS" } else { "Windows" }, m.arch, x.usd_min(m, now_ms()))).collect();
-    let machines = format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Machines</strong><small>{}</small></span><span class="qsec-open">Show</span></summary><div class="qsec-body"><table class="mtable"><tr><th>Label</th><th>Size</th><th>System</th><th class="mprice">A minute past free</th></tr>{machine_rows}</table><p class="note">Prices as its own pricing page says them.</p></div></details>"#, esc(&vendor_machines(x)));
-    let facts = format!(r#"<div class="qsecs">{}{orgs}{}{}{}</div>"#,
+    // (How many of its free minutes a minute of each uses, where they are not all alike.)
+    let month = used::month(v, x.word, now_ms());
+    let counted = month.free.is_some_and(|f| !f.dollars) && x.labeled().any(|m| m.units_per_minute(m.cpu) != 1.0);
+    let machine_rows: String = x.labeled().map(|m| format!("<tr><td><code>{}</code></td><td>{} CPU · {} GB</td><td>{} {}</td>{}<td class=\"mprice\">${}</td></tr>", esc(m.label), m.cpu, m.ram_gb, if m.os == "linux" { "Linux" } else if m.os == "macos" { "macOS" } else { "Windows" }, m.arch,
+        if counted { format!("<td>{} free</td>", m.units_per_minute(m.cpu)) } else { String::new() }, x.usd_min(m, now_ms()))).collect();
+    let machines = format!(r#"<details class="qsec"><summary><span class="qsec-main"><strong>Machines</strong><small>{}</small></span><span class="qsec-open">Show</span></summary><div class="qsec-body"><table class="mtable"><tr><th>Label</th><th>Size</th><th>System</th>{}<th class="mprice">A minute past free</th></tr>{machine_rows}</table><p class="note">Prices as its own pricing page says them.</p></div></details>"#, esc(&vendor_machines(x)), if counted { "<th>One minute uses</th>" } else { "" });
+    let facts = format!(r#"<div class="qsecs">{}{}{orgs}{}{}{}</div>"#,
+        use_fact("Used this month", if counted { "A minute on a larger machine uses more than one free minute" } else { "" }, &month.used_said(), &month.rest_said(), month.free),
         folded_fact("Free amount", &esc(&vendor_free(x)), "", ""),
         folded_fact(past_said(x)[2], &esc(&if past > 0.0 { format!("≈ {} this month", usd(past)) } else { "Nothing this month".to_string() }), "Its jobs' time as it bills it, times each machine's price, as its pricing page says them.", ""),
         machines,
@@ -8793,6 +8828,34 @@ fn vendor_left(x: &'static superci_core::vendors::Vendor, counted: &serde_json::
     }
 }
 
+/// How much an organization has left of a runner service's free amount, as counted, and how much of that is not kept for
+/// its jobs running there now (each for what its last runs took).
+fn free_left(y: &serde_json::Value) -> Option<(f64, f64)> {
+    [("left", "running"), ("credit_left", "running_usd")].into_iter().find_map(|(left, kept)| y[left].as_f64().map(|l| (l, l - y[kept].as_f64().unwrap_or(0.0))))
+}
+
+/// Whether no job goes to a runner service past its free amount: its row is free only, or it stops by itself.
+fn stops_at_free(x: &'static superci_core::vendors::Vendor, p: &Pool) -> bool { p.free_only() || x.cap == superci_core::catalog::Cap::StopsItself }
+
+/// Said after what an organization has left there, when all of it is kept for its jobs running there now: no other job
+/// goes there until one of them ends.
+pub(crate) fn vendor_kept(x: &'static superci_core::vendors::Vendor, p: &Pool, y: &serde_json::Value) -> &'static str {
+    if stops_at_free(x, p) && free_left(y).is_some_and(|(left, free)| left > 0.0 && free <= 0.0) { ", kept for the jobs running there now" } else { "" }
+}
+
+/// What holds a runner service's jobs back in every organization, in a word or two, with its color: its jobs wait, it
+/// has nothing free and its row is free only, or no more goes there past its free amount, which is gone, or all kept for
+/// the jobs running there. (What it lacks before any of that: `vendor_lacks`.)
+fn vendor_held(v: &PlaneView, x: &'static superci_core::vendors::Vendor, p: &Pool) -> Option<(&'static str, &'static str)> {
+    let each = v.vendor_owners(x.word);
+    if each.is_empty() { return None }
+    if each.iter().any(|(_, y)| y["stalled"] == true) { return Some(("bad", "Jobs wait")) }
+    if p.free_only() && superci_core::vendors::nothing_free(x, now_ms()) { return Some(("open", "Nothing free")) }
+    let left: Vec<(f64, f64)> = each.iter().map(|(_, y)| free_left(y)).collect::<Option<_>>().filter(|_| stops_at_free(x, p))?;
+    if left.iter().any(|(_, free)| *free > 0.0) { return None }
+    Some(("open", if left.iter().all(|(l, _)| *l <= 0.0) { "Used up" } else { "Busy" }))
+}
+
 /// What each choice of a runner service's monthly spend means for it (`past`: what it cost past its free amount so far).
 fn vendor_spend_note(x: &'static superci_core::vendors::Vendor, past: f64) -> String {
     let so_far = if past > 0.0 { format!(" (≈ {} so far)", usd(past)) } else { String::new() };
@@ -8807,12 +8870,6 @@ fn vendor_spend_note(x: &'static superci_core::vendors::Vendor, past: f64) -> St
         None => String::new(),
     };
     format!("Free only: within {within}.{there} Up to: what its jobs may cost past them in a month{so_far}.")
-}
-
-/// A runner service as the control plane counts it, for each account at GitHub that has it in an order.
-fn vendor_owners(v: &PlaneView, word: &str) -> Vec<(String, serde_json::Value)> {
-    v.status.as_ref().and_then(|s| s["label_rows"]["owners"].as_array()).into_iter().flatten()
-        .filter_map(|o| o["vendors"].as_array().and_then(|x| x.iter().find(|x| x["vendor"] == word)).map(|x| (o["owner"].as_str().unwrap_or_default().to_string(), x.clone()))).collect()
 }
 
 /// What a runner service in the order needs before it can take a job: GitHub connected here, as its jobs are GitHub's
@@ -8846,7 +8903,7 @@ fn install_its_app(page: &str) -> String { format!(r#"<a class="button secondary
 fn not_chosen(v: &PlaneView, j: &serde_json::Value) -> String {
     let repo = j["repo"].as_str().unwrap_or_default();
     let waits = j["state"] == "launched" && now_ms().saturating_sub(j["at_ms"].as_u64().unwrap_or_default()) > 120_000;
-    let each = if waits { vendor_owners(v, j["cloud"].as_str().unwrap_or_default()) } else { vec![] };
+    let each = if waits { v.vendor_owners(j["cloud"].as_str().unwrap_or_default()) } else { vec![] };
     let its = each.iter().find(|(o, _)| repo.split('/').next().is_some_and(|owner| owner.eq_ignore_ascii_case(o)));
     let Some((name, at)) = its.and_then(|(_, y)| Some((y["name"].as_str().unwrap_or_default(), y["chosen_at"].as_str()?))) else { return String::new() };
     format!(r#"<div class="notice asks job-asks"><i class="dot"></i><span>{} is installed on chosen repositories only. If <b>{}</b> is not one of them, this job waits until it is.</span><a class="button secondary sm" href="{}" target="_blank" rel="noopener">Choose repositories ↗</a></div>"#, esc(name), esc(repo), esc(at))
@@ -8855,7 +8912,7 @@ fn not_chosen(v: &PlaneView, j: &serde_json::Value) -> String {
 /// See `Lacks`; nothing, once one of the accounts at GitHub is known to have it (each other's own line says how it stands).
 fn vendor_lacks(v: &PlaneView, x: &'static superci_core::vendors::Vendor) -> Option<Lacks> {
     if v.status.is_some() && !v.github { return Some(Lacks::GitHub) }
-    let each = vendor_owners(v, x.word);
+    let each = v.vendor_owners(x.word);
     if x.app.is_none() || each.iter().any(|(_, y)| y["installed"] == true) { return None }
     let missing = each.iter().any(|(_, y)| y["installed"] == false);
     let (owners, apps): (Vec<String>, Vec<String>) = each.into_iter().filter(|(_, y)| (y["installed"] == false) == missing).map(|(o, y)| (o, y["app"].as_str().unwrap_or_default().to_string())).unzip();
@@ -8867,7 +8924,7 @@ fn vendor_lacks(v: &PlaneView, x: &'static superci_core::vendors::Vendor) -> Opt
 /// (no GitHub here, its App not installed, its jobs waiting, its free amount used up, nothing free and its row free only).
 fn vendor_state(v: &PlaneView, p: &Pool, what: String) -> (String, String) {
     let word = p.cloud.as_str();
-    let each = vendor_owners(v, word);
+    let each = v.vendor_owners(word);
     let lacks = superci_core::vendors::vendor(word).and_then(|x| vendor_lacks(v, x));
     if let Some(l @ Lacks::GitHub) = &lacks { return (what, pill(l.kind(), l.said())) }
     if each.is_empty() { return (what, String::new()) }
@@ -8875,20 +8932,11 @@ fn vendor_state(v: &PlaneView, p: &Pool, what: String) -> (String, String) {
     // (Its free amount said once, the counts against it: "2,998 of 3,000 free minutes left this month".)
     let x0 = superci_core::vendors::vendor(word).unwrap_or(&superci_core::vendors::VENDORS[0]);
     let of = match x0.free(&Default::default(), now_ms()) { superci_core::vendors::Free::Minutes(n) => format!(" of {}", thousands(n as f64)), _ => String::new() };
-    let never = superci_core::vendors::nothing_free(x0, now_ms());
-    let left = |x: &serde_json::Value| vendor_left(x0, x, &of);
+    let left = |x: &serde_json::Value| format!("{}{}", vendor_left(x0, x, &of), vendor_kept(x0, p, x));
     let counts: Vec<String> = each.iter().map(|(o, x)| if several { format!("{o}: {}", left(x)) } else { left(x) }).collect();
     let past = vendor_past_usd(v, word);
     let what = format!("{what} · {}{}", counts.join(" · "), if past > 0.0 { format!(" · ≈ {} {}", usd(past), past_said(x0)[1]) } else { String::new() });
-    // (Used up: no more left than what its running jobs could still use, and none goes there past it: its row is free
-    // only, or it stops by itself.)
-    let gone = |x: &serde_json::Value, left: &str, running: &str| x[left].as_f64().is_some_and(|l| l - x[running].as_f64().unwrap_or(0.0) <= 0.0);
-    let state = if let Some(Lacks::Its(_, app)) = &lacks { install_its_app(app) }
-    else if each.iter().any(|(_, x)| x["stalled"] == true) { pill("bad", "Jobs wait") }
-    else if never && p.free_only() { pill("open", "Nothing free") }
-    else if (p.free_only() || x0.cap == superci_core::catalog::Cap::StopsItself) && each.iter().all(|(_, x)| gone(x, "left", "running") || gone(x, "credit_left", "running_usd")) { pill("open", "Used up") }
-    else { String::new() };
-    (what, state)
+    (what, if let Some(Lacks::Its(_, app)) = &lacks { install_its_app(app) } else { vendor_held(v, x0, p).map(|(kind, said)| pill(kind, said)).unwrap_or_default() })
 }
 
 /// A runner's or an account's monthly spend, one of three: free only (where its provider gives something for free),
@@ -9083,7 +9131,7 @@ fn carriers_card(v: &PlaneView, x: &'static superci_core::vendors::Vendor, repos
     let with = all.iter().take_while(|r| has(r)).count();
     let rows = if all.is_empty() { r#"<p class="note">None yet.</p>"#.to_string() } else { few("few-carriers", with, "rrs", &all.iter().map(row).collect::<Vec<_>>()) };
     // (No list: a repository named, as before.)
-    let named = if repos.is_some() { String::new() } else { format!(r#"<form method="post" action="/routing" class="row-form" style="margin-top:12px" target="_blank"><input type="hidden" name="action" value="carrier_add"><input type="hidden" name="back" value="{}"><input type="hidden" name="github" value="commit"><input name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Add on GitHub ↗</button></form>"#, x.word) };
+    let named = if repos.is_some() { String::new() } else { format!(r#"<form method="post" action="/routing" class="row-form" style="margin-top:12px" target="_blank"><input type="hidden" name="action" value="carrier_add"><input type="hidden" name="back" value="{}"><input type="hidden" name="github" value="commit"><input type="text" name="repo" placeholder="owner/name" aria-label="Repository" required><button class="button secondary sm">Add on GitHub ↗</button></form>"#, x.word) };
     format!(r#"<section class="card"><div class="card-head"><h2>Runs from a computer</h2></div><p class="note">Runs from a computer (<code>superci runs create</code>) reach {} through SuperCI's carrier, a workflow file in the repository. Without it they go to the next runner in their queue. Commit it on the default branch and each branch that uses the carrier. GitHub opens with the file filled in. Or run <code>superci repositories update</code> in the repository's checkout.</p>{rows}{named}</section>"#, esc(x.name))
 }
 
@@ -9106,7 +9154,7 @@ fn valid_repo(repo: &str) -> bool {
 }
 
 /// A count with thousands set apart (3,000).
-fn thousands(n: f64) -> String {
+pub(crate) fn thousands(n: f64) -> String {
     let s = format!("{:.0}", n);
     s.chars().enumerate().map(|(i, c)| if i > 0 && (s.len() - i) % 3 == 0 { format!(",{c}") } else { c.to_string() }).collect()
 }
@@ -11937,7 +11985,7 @@ mod tests {
     }
 
     /// What a real account answered (a recording, see `aws::replay`), as the look the dashboard keeps of it.
-    fn looked(recording: &'static str) -> aws::Look {
+    pub(super) fn looked(recording: &'static str) -> aws::Look {
         let answers = aws::replay::Replay::of(recording);
         aws::look_with(&|| answers.clone(), &superci_core::aws::Credentials { access_key_id: "AKIDEXAMPLE".into(), secret_access_key: "secret".into(), session_token: None, expires_at_ms: 0 })
     }
@@ -12866,7 +12914,7 @@ mod tests {
         assert!(state("groundbox").1.contains(r#"href="https://github.com/apps/groundbox-app""#) && state("groundbox").1.contains("Install its App"));
         assert_eq!(state("namespace").0, "M · a 30-day free trial, it stops by itself unless you pay there");
         assert!(state("namespace").1.contains("Jobs wait") && state("monkci").1.contains("Used up") && state("monkci").0.contains("0 free minutes left"));
-        assert_eq!(state("github").0, "M · acme: 20 free minutes left this month · beta: 1,500 free minutes left this month");
+        assert_eq!(state("github").0, "M · acme: 20 free minutes left this month, kept for the jobs running there now · beta: 1,500 free minutes left this month");
         assert_eq!(state("github").1, "", "one organization with room is room");
         assert_eq!(state("avrea"), ("M".to_string(), String::new()), "none counted: as it is");
         // On Routing: its machines and minutes; one not counted, its machines and what it gives.
@@ -12903,10 +12951,10 @@ mod tests {
         let charged = PlaneView { status: Some(charging(serde_json::json!({ "cloud": "xenobox" }))), ..view.clone() };
         let state = |p: &superci_core::plane::Pool| vendor_state(&charged, p, "M".into());
         assert_eq!(state(&pool("ubicloud")), ("M · $1.20 left of $2.50 of free credit a month".to_string(), String::new()));
-        assert!(state(&pool("luxor")).0 == "M · $0.10 left of $100 of free credit, once, before your card is charged" && state(&pool("luxor")).1.contains("Used up"), "{:?}", state(&pool("luxor")));
+        assert!(state(&pool("luxor")).0 == "M · $0.10 left of $100 of free credit, once, before your card is charged, kept for the jobs running there now" && state(&pool("luxor")).1.contains("Busy"), "{:?}", state(&pool("luxor")));
         // (One that may spend past it takes jobs still: its counts alone.)
         let on = |w: &str| superci_core::plane::Pool { free: Some(false), ..pool(w) };
-        assert_eq!(state(&on("luxor")).1, "");
+        assert_eq!(state(&on("luxor")), ("M · $0.10 left of $100 of free credit, once, before your card is charged".to_string(), String::new()));
         // (One that stops by itself takes none, whatever its row may spend.)
         assert!(vendor_state(&view, &on("monkci"), "M".into()).1.contains("Used up"));
         assert_eq!(state(&pool("starsling")), ("M · 100 of 2,000 free minutes left".to_string(), String::new()));
@@ -12937,16 +12985,16 @@ mod tests {
         let page = service_page(&charged, x("xenobox"), 2, &free, &HashMap::new(), None, None);
         assert!(plain(&page).contains("acmenothing free") && page.contains("What it cost") && !page.contains("Past its free amount") && page.contains("Nothing free"), "{}", plain(&page));
         let words = |xenobox: serde_json::Value| crate::commands::free_minutes_words(&charging(xenobox));
-        assert_eq!(words(serde_json::json!({ "cloud": "xenobox" })), ["Ubicloud for acme: $1.20 of free credit left of $2.50 a month; free only", "Luxor for acme: $0.10 of free credit left of $100 once, before your card is charged; free only",
+        assert_eq!(words(serde_json::json!({ "cloud": "xenobox" })), ["Ubicloud for acme: $1.20 of free credit left of $2.50 a month; free only", "Luxor for acme: $0.10 of free credit left of $100 once, before your card is charged, kept for the jobs running there now; free only",
             "XenoBox for acme: nothing free, billed after use; free only, so it gets no jobs (`superci runners update xenobox --monthly-usd=N` lets it spend) (≈ $3.00 so far)", "StarSling for acme: 100 free minutes left of 2000 minutes once; free only",
             "Depot for acme: the plan's included minutes (past that it may charge: set a limit there); free only"]);
         assert_eq!([words(serde_json::json!({ "cloud": "xenobox", "free": false, "monthly_usd": 5.0 })).remove(2), words(serde_json::json!({ "cloud": "xenobox", "free": false })).remove(2)],
             ["XenoBox for acme: nothing free, billed after use; up to $5 a month (≈ $3.00 so far)", "XenoBox for acme: nothing free, billed after use; no limit (≈ $3.00 so far)"]);
-        // On Providers, a row each: one that something keeps from jobs (its jobs waiting), Not ready; one taken out, so;
-        // AWS's spot and on-demand runners, one account's row.
+        // On Providers, a row each: one that something keeps from jobs (its jobs waiting), with what does; one taken
+        // out, so; AWS's spot and on-demand runners, one account's row.
         let rows = Dashboard::new().providers_page(Some(&view));
         let row = |w: &str| rows.split(r#"<a class="conn-row""#).find(|r| r.contains(&format!("id={w}\""))).map(plain).unwrap_or_default();
-        assert!(row("namespace").contains("Not ready") && row("groundbox").contains("Taken out") && row("blacksmith").contains("Available"), "{}", plain(&rows));
+        assert!(row("namespace").contains("Jobs wait") && row("groundbox").contains("Taken out") && row("blacksmith").contains("Available"), "{}", plain(&rows));
         assert_eq!(rows.matches(r#"<a class="conn-row""#).count(), 6, "{}", plain(&rows));
     }
 
@@ -17069,6 +17117,7 @@ mod rest_tests {
         let running = |id: u64, cloud: &str, on_demand: bool| serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "running", "at_ms": t, "started_ms": t + 1_000, "cloud": cloud,
             "on_demand": on_demand, "machine_id": "m", "cpu": 4, "name": "test", "workflow": "ci" });
         let mut status = with_further_all(serde_json::json!({ "queues": [{ "name": "standard", "order": [] }, { "name": "release", "order": ["modal"] }],
+            "minutes": { "aws": 30, "aws-on-demand": 12, "aws-two": 5, "aws-two-on-demand": 1, "modal": 7, "modal-functions": 2, "modal-two": 3 }, "spend": { "modal": 1.5, "modal-functions": 0.5 },
             "routing": { "order": [{ "cloud": "aws", "max_jobs": 2 }, { "cloud": "aws-on-demand" }, { "cloud": "aws-two", "max_jobs": 1 }, { "cloud": "modal", "max_jobs": 40 }, { "cloud": "cf-two", "max_jobs": 0 }, { "cloud": "modal-two", "max_jobs": 3 }, { "cloud": "aws-three" }] },
             "jobs": [running(1, "aws", false), running(2, "aws", true), running(3, "aws-two", false), running(4, "modal", false), running(5, "modal-two", false)] }));
         // (The on-demand job on a bigger machine than the spot one; one more spot job, ended.)
@@ -17094,16 +17143,183 @@ mod rest_tests {
         // (A limit of none: no room, as the control plane takes it.)
         assert!(row("cf-two").contains("0 / 0") && row("cf-two").contains("Busy"), "{}", row("cf-two"));
         // A further account whose number is not known: by its name.
-        assert!(row("aws-three").contains("aws-three"), "{}", row("aws-three"));        // Each row whole: its name and account, its latest job's machine (the on-demand job's on its own row), its
-        // slots, its queues (the default one's while it is in, and those naming it), its jobs in a day, how it stands.
-        let rows: Vec<String> = page.split(r#"<a class="conn-row""#).skip(1).map(|r| plain(&r[r.find('>').unwrap() + 1..r.find("</a>").unwrap()].replace('<', " <")).trim().to_string()).collect();
-                assert_eq!(rows, [
-            "AWS Account 123456789012 4–8 CPU · spot + on-demand 2 · no limit 1 4 Available", "AWS Account 222222222222 4 CPU · spot + on-demand 1 · no limit 1 1 Available",
-            "Modal Sandbox · 4 CPU 1 / 40 2 1 Available", "Modal Functions Functions 0 · no limit 0 0 Taken out", "cf-two Containers sized per job 0 / 0 1 0 Busy",
-            "modal-two 4 CPU 1 / 3 1 1 Available", "modal-two-functions modal-two Functions 0 · no limit 0 0 Taken out", "AWS aws-three spot + on-demand 0 · no limit 1 0 Available",
+        assert!(row("aws-three").contains("aws-three"), "{}", row("aws-three"));
+        // Each row whole: its name and account, its latest job's machine (the on-demand job's on its own row), its
+        // slots, its queues (the default one's while it is in, and those naming it), its jobs in a day, its minutes this
+        // month with what its account has left for free, how it stands.
+        let rows = |page: &str| -> Vec<String> { page.split(r#"<a class="conn-row""#).skip(1).map(|r| plain(&r[r.find('>').unwrap() + 1..r.find("</a>").unwrap()].replace('<', " <")).split_whitespace().collect::<Vec<_>>().join(" ")).collect() };
+        assert_eq!(rows(&page), [
+            "AWS Account 123456789012 4–8 CPU · spot + on-demand 2 · no limit 1 4 42 min Available", "AWS Account 222222222222 4 CPU · spot + on-demand 1 · no limit 1 1 6 min Available",
+            "Modal Sandbox · 4 CPU 1 / 40 2 1 7 min $28.00 free left Available", "Modal Functions Functions 0 · no limit 0 0 2 min Taken out", "cf-two Containers sized per job 0 / 0 1 0 0 min Busy",
+            "modal-two 4 CPU 1 / 3 1 1 3 min $30.00 free left Available", "modal-two-functions modal-two Functions 0 · no limit 0 0 0 min Taken out", "AWS aws-three spot + on-demand 0 · no limit 1 0 0 min Available",
         ].map(String::from));
+        // (A Modal account's one credit is said once: in the first of its rows, or in the first that is not taken out.)
+        let modal = |order: serde_json::Value| { let mut v = v.clone(); v.status.as_mut().unwrap()["routing"]["order"] = order; rows(&d.providers_page(Some(&v))).into_iter().filter(|r| r.starts_with("Modal")).collect::<Vec<_>>() };
+        assert_eq!(modal(serde_json::json!([{ "cloud": "modal" }, { "cloud": "modal-functions" }])), ["Modal Sandbox · 4 CPU 1 · no limit 2 1 7 min $28.00 free left Available", "Modal Functions Functions 0 · no limit 1 0 2 min Available"]);
+        assert_eq!(modal(serde_json::json!([{ "cloud": "modal", "off": true }, { "cloud": "modal-functions" }])), ["Modal Sandbox · 4 CPU 1 · no limit 1 1 7 min Taken out", "Modal Functions Functions 0 · no limit 1 0 2 min $28.00 free left Available"]);
+        // `superci runners list` says each runner's own minutes too, and the credit once.
+        let listed = |v: &PlaneView| crate::commands::runners_said(v);
+        let modal_lines = |v: &PlaneView| listed(v).said.into_iter().filter(|l| l.contains(". modal")).collect::<Vec<_>>();
+        v.status.as_mut().unwrap()["routing"]["order"] = serde_json::json!([{ "cloud": "modal" }, { "cloud": "modal-functions" }, { "cloud": "modal-two" }, { "cloud": "cf-two" }]);
+        assert_eq!(modal_lines(&v), ["1. modal          jobs at once: as many as its account allows  7 minutes this month  $28.00 of its free credit left",
+            "2. modal-functions jobs at once: as many as its account allows  2 minutes this month", "3. modal-two      jobs at once: as many as its account allows  3 minutes this month  $30.00 of its free credit left"]);
+        let data = |v: &PlaneView, word: &str| listed(v).data["order"].as_array().unwrap().iter().find(|p| p["cloud"] == word).unwrap().clone();
+        let functions = data(&v, "modal-functions");
+        assert_eq!([&functions["account"], &functions["minutes"], &functions["free"]], [&serde_json::json!("modal"), &serde_json::json!(2), &serde_json::json!({ "unit": "usd", "used": 2.0, "of": 30.0, "left": 28.0, "once": false })]);
+        assert!(data(&v, "cf-two")["minutes"] == 0 && data(&v, "cf-two")["free"].is_null());
+        // (Being added up: not known yet.)
+        v.status.as_mut().unwrap()["minutes"] = serde_json::Value::Null;
+        assert!(data(&v, "modal")["minutes"].is_null() && !modal_lines(&v)[0].contains("minutes this month"));
         // (A few slots: a dot each, those in use on.)
         assert!(page.contains(r#"<span class="slots"><i class="on"></i><i></i><i></i></span><span class="slots-n">1 / 3</span>"#));
+    }
+
+    /// A runner service as the control plane counts it for one organization (`more`, put over nothing used of nothing).
+    fn counted(word: &str, more: serde_json::Value) -> serde_json::Value {
+        let mut y = serde_json::json!({ "vendor": word, "name": word, "left": null, "credit_left": null, "used": 0.0, "running": 0.0, "running_usd": 0.0, "usd": 0.0, "past_usd": 0.0, "stalled": false, "installed": true, "free": "" });
+        more.as_object().unwrap().iter().for_each(|(k, v)| y[k] = v.clone());
+        y
+    }
+
+    /// What the control plane counted of the month for a CI with providers of every kind (`more`, put over it).
+    fn a_month(more: serde_json::Value) -> PlaneView {
+        let words = ["blacksmith", "github", "computers", "aws", "aws-on-demand", "modal", "cloudflare", "ubicloud", "starsling", "namespace", "xenobox"];
+        let mut status = serde_json::json!({ "queues": [{ "name": "standard", "order": words }], "spend_choices": true, "account_limits": true,
+            "routing": { "order": words.map(|w| if w == "xenobox" { serde_json::json!({ "cloud": w, "free": false }) } else { serde_json::json!({ "cloud": w }) }) },
+            "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }],
+            "hosts": [{ "id": "h1", "name": "Mac Studio", "runner": "computers", "on": true, "running": [], "machine": { "os": "macos" } }],
+            "launchers": [{ "cloud": "modal", "url": "https://acme--superci-runners.modal.run" }, { "cloud": "cloudflare", "url": "https://superci-runners.acme.workers.dev" }],
+            "minutes": { "blacksmith": 1438, "github": 812, "computers": 3204, "aws": 8612, "aws-on-demand": 310, "modal": 1640, "cloudflare": 96, "ubicloud": 650, "starsling": 40, "namespace": 420, "xenobox": 88 },
+            "spend": { "aws": 5.1, "aws-on-demand": 0.73, "modal": 3.0, "cloudflare": 0.8 },
+            "bills": { "modal": { "metered": 3.1, "billed": 0.0, "superci": 3.0 }, "cloudflare": { "metered": 0.8, "billed": 0.0 } },
+            "label_rows": { "owners": [{ "owner": "acme", "vendors": [
+                counted("blacksmith", serde_json::json!({ "used": 2479.4, "left": 520.6 })), counted("github", serde_json::json!({ "used": 1295.0, "left": 705.0, "installed": null })),
+                counted("ubicloud", serde_json::json!({ "usd": 1.3, "credit_left": 1.2 })), counted("starsling", serde_json::json!({ "used": 100.0, "left": 1900.0 })),
+                counted("namespace", serde_json::json!({ "usd": 4.2, "past_usd": 4.2 })), counted("xenobox", serde_json::json!({ "usd": 3.0, "past_usd": 3.0 }))] }] } });
+        more.as_object().unwrap().iter().for_each(|(k, v)| status[k] = v.clone());
+        PlaneView { aws: true, github: true, installed: true, ..seen_as(aws_plane("p2", NOWHERE), status) }
+    }
+
+    /// The same with one provider only, its row as `pool` has it, and what is counted of it in each organization.
+    fn a_month_at(pool: serde_json::Value, owners: &[serde_json::Value]) -> PlaneView {
+        let owners: Vec<serde_json::Value> = owners.iter().enumerate().map(|(i, more)| serde_json::json!({ "owner": format!("acme{i}"), "vendors": [counted(pool["cloud"].as_str().unwrap(), more.clone())] })).collect();
+        a_month(serde_json::json!({ "queues": [{ "name": "standard", "order": [pool["cloud"]] }], "routing": { "order": [pool] }, "label_rows": { "owners": owners } }))
+    }
+
+    /// Each row of Providers by its id: what it was used for, what goes with that, its bar, and how it stands.
+    fn months_said(page: &str) -> Vec<(String, String)> {
+        let cut = |s: &str, from: &str, to: &str| s.split_once(from).map_or(String::new(), |(_, s)| s.split_once(to).unwrap().0.to_string());
+        page.split(r#"<a class="conn-row" href="/?p=provider&id="#).skip(1).map(|r| {
+            let (id, row) = r.split_once("</a>").unwrap().0.split_once('"').unwrap();
+            let (used, state) = row.split_once(r#"<span class="use-top">"#).unwrap().1.split_once(r#"<span class="conn-state "#).unwrap();
+            let bar = cut(used, r#"<span class="use-bar"#, "</i>");
+            let bar = if bar.is_empty() { bar } else { format!(" [{}{}]", cut(&bar, "width:", "\""), if bar.starts_with(" low") { " low" } else { "" }) };
+            (id.to_string(), format!("{} | {}{bar} | {} {}", cut(used, "<span>", "</span>"), cut(used, r#"<span class="faint">"#, "</span>"), state.split('"').next().unwrap(), cut(state, "<i></i>", "</span>")))
+        }).collect()
+    }
+
+    /// Each provider's month in its row: the free minutes used of those it gives, with a bar and what is left; else the
+    /// minutes its jobs ran, with what is left of its credit or what they cost.
+    #[test]
+    fn a_providers_row_says_what_it_was_used_for_this_month_and_what_is_left_for_free() {
+        let page = |v: &PlaneView| Dashboard::new().providers_page(Some(v));
+        let said = |more: serde_json::Value| months_said(&page(&a_month(more)));
+        let whole = page(&a_month(serde_json::json!({})));
+        super::tests::preview("providers-month", &whole);
+        assert!(whole.contains("<span>Jobs · 24h</span><span>Used this month</span><span>Status</span>"));
+        let all = |minutes: [&str; 10]| ["blacksmith", "github", "computers", "aws", "modal", "cloudflare", "ubicloud", "starsling", "namespace", "xenobox"].into_iter().zip(minutes).map(|(id, said)| (id.to_string(), format!("{said} | good Available"))).collect::<Vec<_>>();
+        assert_eq!(months_said(&whole), all(["2,479 / 3,000 min | 521 free left [82.6% low]", "1,295 / 2,000 min | 705 free left [64.8%]", "3,204 min | always free", "8,922 min | ≈ $5.83", "1,640 min | $26.90 free left [10.3%]",
+            "96 min | ≈ $0.80, included", "650 min | $1.20 free left [52.0%]", "40 min | 1,900 free left [5.0%]", "420 min | ", "88 min | ≈ $3.00"]));
+        // While the days before an update are added up; and a control plane of before minutes were counted. What is free
+        // is said all the same.
+        assert_eq!(said(serde_json::json!({ "minutes": null })), all(["2,479 / 3,000 min | 521 free left [82.6% low]", "1,295 / 2,000 min | 705 free left [64.8%]", "Counting… | always free", "Counting… | ≈ $5.83", "Counting… | $26.90 free left [10.3%]",
+            "Counting… | ≈ $0.80, included", "Counting… | $1.20 free left [52.0%]", "Counting… | 1,900 free left [5.0%]", "Counting… | ", "Counting… | ≈ $3.00"]));
+        let mut older = a_month(serde_json::json!({}));
+        older.status.as_mut().unwrap().as_object_mut().unwrap().remove("minutes");
+        assert_eq!(months_said(&page(&older))[3..5], [("aws".to_string(), "— | ≈ $5.83 | good Available".to_string()), ("modal".to_string(), "— | $26.90 free left [10.3%] | good Available".to_string())]);
+        // A cloud: its credit by its plan, against all its account used, and what its jobs came to past it (no more than
+        // they cost); what its bill says is not covered; nothing yet.
+        let of = |more: serde_json::Value, id: &str| said(more).into_iter().find(|(i, _)| i == id).unwrap().1;
+        let modal = |more: serde_json::Value| of(more, "modal");
+        assert_eq!(modal(serde_json::json!({ "routing": { "order": [{ "cloud": "modal" }], "account_plan": { "modal": "team" } } })), "1,640 min | $96.90 free left [3.1%] | good Available");
+        assert_eq!(modal(serde_json::json!({ "bills": {} })), "1,640 min | $27.00 free left [10.0%] | good Available", "by SuperCI's own count");
+        assert_eq!(modal(serde_json::json!({ "spend": { "modal": 43.5 } })), "1,640 min | ≈ $13.50 past free [100.0% low] | good Available");
+        assert_eq!(modal(serde_json::json!({ "bills": { "modal": { "metered": 41.2 } } })), "1,640 min | ≈ $3.00 past free [100.0% low] | good Available");
+        assert_eq!(modal(serde_json::json!({ "bills": { "modal": { "metered": 30.0 } }, "spend": {} })), "1,640 min | $0.00 free left [100.0% low] | good Available");
+        let cloudflare = |more: serde_json::Value| of(more, "cloudflare");
+        assert_eq!([cloudflare(serde_json::json!({ "bills": { "cloudflare": { "metered": 5.0, "billed": 1.5 } } })), cloudflare(serde_json::json!({ "bills": {} })), cloudflare(serde_json::json!({ "spend": {} }))],
+            ["96 min | ≈ $0.80 | good Available", "96 min | ≈ $0.80 | good Available", "96 min |  | good Available"]);
+        // (A bill that says nothing is owed is Cloudflare's usage included; another's is as it costs.)
+        assert_eq!(of(serde_json::json!({ "bills": { "aws": { "billed": 0.0 } } }), "aws"), "8,922 min | ≈ $5.83 | good Available");
+        // A runner service: past its free amount, while its row may spend; used up, where it may not; kept for its jobs
+        // running there; its jobs waiting; nothing free, and its row free only.
+        let at = |pool: serde_json::Value, owners: &[serde_json::Value]| months_said(&page(&a_month_at(pool, owners))).remove(0).1;
+        let (bs, paying) = (serde_json::json!({ "cloud": "blacksmith" }), serde_json::json!({ "cloud": "blacksmith", "free": false, "monthly_usd": 20.0 }));
+        let past = serde_json::json!({ "used": 3480.0, "left": -480.0, "past_usd": 3.3 });
+        assert_eq!([at(paying.clone(), &[past.clone()]), at(bs.clone(), &[past]), at(bs.clone(), &[serde_json::json!({ "used": 3000.0, "left": 0.0 })])],
+            ["3,480 / 3,000 min | ≈ $3.30 past free [100.0% low] | good Available", "3,480 / 3,000 min | ≈ $3.30 past free [100.0% low] | open Used up", "3,000 / 3,000 min | 0 free left [100.0% low] | open Used up"]);
+        let kept = serde_json::json!({ "used": 2950.0, "left": 50.0, "running": 50.0 });
+        assert_eq!([at(bs.clone(), &[kept.clone()]), at(paying.clone(), &[kept.clone()]), at(bs.clone(), &[serde_json::json!({ "used": 2950.0, "left": 50.0, "running": 49.0 })])],
+            ["2,950 / 3,000 min | 50 free left [98.3% low] | open Busy", "2,950 / 3,000 min | 50 free left [98.3% low] | good Available", "2,950 / 3,000 min | 50 free left [98.3% low] | good Available"]);
+        assert_eq!(at(bs.clone(), &[serde_json::json!({ "used": 10.0, "left": 2990.0, "stalled": true })]), "10 / 3,000 min | 2,990 free left [0.3%] | bad Jobs wait");
+        assert_eq!([at(serde_json::json!({ "cloud": "xenobox" }), &[serde_json::json!({})]), at(serde_json::json!({ "cloud": "xenobox", "free": false }), &[serde_json::json!({})])], ["88 min |  | open Nothing free", "88 min |  | good Available"]);
+        // Several organizations: together, what one used past its own none of another's; there is room while one has any,
+        // and it is busy, not used up, while one's is only kept.
+        let gone = serde_json::json!({ "used": 3005.0, "left": -5.0 });
+        assert_eq!([at(bs.clone(), &[gone.clone(), serde_json::json!({ "used": 2900.0, "left": 100.0 })]), at(bs.clone(), &[gone.clone(), kept.clone()]), at(bs.clone(), &[gone.clone(), gone.clone()])],
+            ["5,905 / 6,000 min | 100 free left [98.3% low] | good Available", "5,955 / 6,000 min | 50 free left [99.2% low] | open Busy", "6,010 / 6,000 min | 0 free left [100.0% low] | open Used up"]);
+        // Not looked at yet: its minutes alone. One that stops by itself: none goes there past what is free, whatever
+        // its row may spend.
+        assert_eq!(at(bs.clone(), &[]), "1,438 min |  | good Available");
+        let monkci = |left: f64| { let mut v = a_month_at(serde_json::json!({ "cloud": "monkci", "free": false }), &[serde_json::json!({ "used": 5000.0 - left, "left": left })]); v.status.as_mut().unwrap()["minutes"]["monkci"] = 7.into(); months_said(&page(&v)).remove(0).1 };
+        assert_eq!([monkci(0.0), monkci(1000.0)], ["5,000 / 5,000 min | 0 free left [100.0% low] | open Used up", "4,000 / 5,000 min | 1,000 free left [80.0% low] | good Available"]);
+        // What it lacks before any of that is said first.
+        assert_eq!(at(bs.clone(), &[serde_json::json!({ "used": 3000.0, "left": 0.0, "installed": false, "app": "https://github.com/apps/blacksmith-sh" })]), "3,000 / 3,000 min | 0 free left [100.0% low] | open Not installed");
+        // (That its App may not be there, last.)
+        let unseen = |left: f64| at(bs.clone(), &[serde_json::json!({ "used": 3000.0 - left, "left": left, "installed": null, "app": "https://github.com/apps/blacksmith-sh" })]);
+        assert_eq!([unseen(0.0), unseen(3000.0)], ["3,000 / 3,000 min | 0 free left [100.0% low] | open Used up", "0 / 3,000 min | 3,000 free left [0.0%] | none Not confirmed"]);
+        // AWS where its organization allows no spot machine: not allowed, unless on-demand is there too.
+        let aws = |order: serde_json::Value| {
+            let v = a_month(serde_json::json!({ "routing": { "order": order } }));
+            let mut d = Dashboard::new();
+            d.aws = Some(aws::Session::for_test("123456789012"));
+            d.aws_looks.insert("123456789012".into(), (now_ms(), super::tests::looked(include_str!("../fixtures/aws/project-paid/look.jsonl"))));
+            months_said(&d.providers_page(Some(&v))).remove(0).1
+        };
+        assert_eq!([aws(serde_json::json!([{ "cloud": "aws" }, { "cloud": "aws-on-demand", "off": true }])), aws(serde_json::json!([{ "cloud": "aws" }, { "cloud": "aws-on-demand" }]))], ["8,922 min | ≈ $5.83 | open Not allowed", "8,922 min | ≈ $5.83 | good Available"]);
+    }
+
+    /// The same on each provider's own page, with how many of its free minutes a minute on each machine uses.
+    #[test]
+    fn a_providers_own_page_says_its_month_and_how_its_machines_use_its_free_minutes() {
+        let shown = |word: &str, v: &PlaneView| {
+            let mut d = Dashboard::new();
+            d.provider_shown = word.into();
+            let page = d.provider_page(Some(v));
+            super::tests::preview(&format!("provider-month-{word}"), &page.replace("<details class=\"qsec\">", "<details class=\"qsec\" open>"));
+            page
+        };
+        let v = a_month(serde_json::json!({}));
+        let line = |page: &str, what: &str| { let at = page.find(&format!("<strong>{what}</strong>")).unwrap_or_else(|| panic!("{what}: {}", plain(page))); plain(&page[at..at + page[at..].find("</div>").unwrap()].replace('<', " <")).split_whitespace().collect::<Vec<_>>().join(" ") };
+        let bs = shown("blacksmith", &v);
+        assert_eq!(line(&bs, "Used this month"), "Used this month A minute on a larger machine uses more than one free minute 2,479 / 3,000 min 521 free left");
+        assert!(bs.contains("<th>One minute uses</th>") && bs.contains("<td>Linux arm64</td><td>2.5 free</td>") && bs.contains("<td>Linux arm64</td><td>0.625 free</td>") && bs.contains("<td>Linux x64</td><td>1 free</td>"), "{}", plain(&bs));
+        assert!(bs.contains("521 free minutes left this month<") && !bs.contains("kept for the jobs"));
+        // (Counted in dollars; and in minutes on machines that all use one.)
+        let (ubicloud, ffxf) = (shown("ubicloud", &v), shown("ffxf", &a_month_at(serde_json::json!({ "cloud": "ffxf" }), &[serde_json::json!({ "used": 10.0, "left": 490.0 })])));
+        assert_eq!(line(&ubicloud, "Used this month"), "Used this month 650 min $1.20 free left");
+        assert!(!ubicloud.contains("One minute uses"));
+        assert_eq!(line(&ffxf, "Used this month"), "Used this month 10 / 500 min 490 free left");
+        assert!(!ffxf.contains("One minute uses") && ffxf.contains("A minute past free"));
+        // All that is left kept for its jobs running there: said with it, on its page and in its row.
+        let kept = a_month_at(serde_json::json!({ "cloud": "blacksmith" }), &[serde_json::json!({ "used": 2950.0, "left": 50.0, "running": 60.0 })]);
+        let page = plain(&shown("blacksmith", &kept));
+        assert!(page.contains("50 free minutes left this month, kept for the jobs running there now") && page.contains("50 of 3,000 free minutes left this month, kept for the jobs running there now"), "{page}");
+        // A cloud's: the minutes among its figures; at Modal its credit too, against all of the workspace's usage.
+        let modal = shown("modal", &v);
+        assert_eq!(line(&modal, "Free credit"), "Free credit For everything the workspace uses, each month $3.10 / $30 $26.90 left");
+        let strip = |page: &str| { let at = page.find(r#"<div class="prov-strip">"#).unwrap_or_else(|| panic!("{}", plain(page))); plain(&page[at..].split("</div></div>").next().unwrap().replace('<', " <")).split_whitespace().collect::<Vec<_>>().join(" ") };
+        assert_eq!([strip(&modal), strip(&shown("aws", &v))], ["Machine — Location Sandboxes Active slots 0 · no limit Jobs · 24h 0 Est. spend · 24h $0.00 This month 1,640 min", "Machine — Location — Active slots 0 · no limit Jobs · 24h 0 Est. spend · 24h $0.00 This month 8,922 min"]);
     }
 
     /// A provider's page: an on-demand job counted with its runner, a place it has none of said as none, a runner
@@ -17115,6 +17331,7 @@ mod rest_tests {
         let job = |id: u64, run: u64, repo: &str, cloud: &str, on_demand: bool| serde_json::json!({ "job_id": id, "run_id": run, "repo": repo, "state": "done", "conclusion": "success", "at_ms": t + id,
             "started_ms": t + 1_000, "ended_ms": t + 30_000, "cloud": cloud, "on_demand": on_demand, "machine_id": "m", "machine_type": "m8a.xlarge", "cpu": 4, "name": format!("job{id}"), "workflow": "ci" });
         let status = with_further_all(serde_json::json!({
+            "minutes": { "aws-two": 4, "aws-two-on-demand": 1, "modal": 1, "modal-functions": 1 },
             "queues": [{ "name": "standard", "order": [] }, { "name": "release", "order": ["aws"], "placement": "auto" }, { "name": "batch", "order": ["aws"] }, { "name": "spare", "order": [] }],
             "routing": { "order": [{ "cloud": "aws", "off": true }, { "cloud": "aws-two" }, { "cloud": "modal" }, { "cloud": "cf-two" }] },
             // One on-demand, its run's; another repository's run and another run of the same repository, with the same job ids, elsewhere.
@@ -17128,9 +17345,9 @@ mod rest_tests {
         // Each account's figures, the queues using it, a name over each runner when it has more than one, and its
         // recent runs: those its own jobs were in (a further account's on-demand job is its own).
         for (word, strip, used, names, runs) in [
-            ("aws-two", "Machine 4 CPU Location N. Virginia Active slots 0 · no limit Jobs · 24h 1 Est. spend · 24h $0.00", "Used by 1 queue", 2, vec!["acme-app-7"]),
-            ("modal", "Machine Sandbox · 4 CPU Location Sandboxes Active slots 0 · no limit Jobs · 24h 2 Est. spend · 24h $0.00", "Used by 1 queue", 2, vec!["acme-web-1", "acme-app-2"]),
-            ("cf-two", "Machine — Location Containers Active slots 0 of 20 Jobs · 24h 0 Est. spend · 24h $0.00", "Used by 1 queue", 0, vec![]),
+            ("aws-two", "Machine 4 CPU Location N. Virginia Active slots 0 · no limit Jobs · 24h 1 Est. spend · 24h $0.00 This month 5 min", "Used by 1 queue", 2, vec!["acme-app-7"]),
+            ("modal", "Machine Sandbox · 4 CPU Location Sandboxes Active slots 0 · no limit Jobs · 24h 2 Est. spend · 24h $0.00 This month 2 min", "Used by 1 queue", 2, vec!["acme-web-1", "acme-app-2"]),
+            ("cf-two", "Machine — Location Containers Active slots 0 of 20 Jobs · 24h 0 Est. spend · 24h $0.00 This month 0 min", "Used by 1 queue", 0, vec![]),
         ] {
             d.provider_shown = word.into();
             let p = d.provider_page(Some(&v));

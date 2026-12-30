@@ -349,6 +349,11 @@ fn minutes_said(m: u32) -> String {
 /// Days' sums (by place or by queue), by the day's number since the epoch.
 type ByDay = std::collections::BTreeMap<u64, std::collections::BTreeMap<String, f64>>;
 
+/// Some days' totals: each hour's, by the hour since the epoch; each day's spend by place and by queue, and its minutes
+/// by place.
+#[derive(Default)]
+struct Totals { hours: std::collections::BTreeMap<u64, Hour>, spend: ByDay, queues: ByDay, minutes: ByDay }
+
 /// What a runtime keeps between requests while it is alive (credentials, tokens, the image id).
 #[derive(Default)]
 pub struct Cache {
@@ -358,8 +363,9 @@ pub struct Cache {
     /// Its settings record (see `SETTINGS`) as last read, and when (ms): read again ten seconds on, or at once by what
     /// must see a write just made (the status, a write).
     settings: RefCell<Option<(u64, Option<Stored>)>>,
-    /// Whether the jobs' indexes are complete (once they are, they stay so).
+    /// Whether the jobs' indexes are complete (once they are, they stay so); and the days' minutes by place.
     indexed: std::cell::Cell<bool>,
+    minutes_in: std::cell::Cell<bool>,
     /// While a sweep runs: the live jobs as it read them, with each job it has written since, and the spend as it read
     /// it. Each waiting job it tries again is placed against these, not against every job and day read again: with
     /// hundreds waiting that was hundreds of thousands of reads, and a sweep that ran past its time (see `sweep`).
@@ -632,6 +638,8 @@ pub struct Job {
     /// What of its cost its day's totals (`Day`) hold: none until it is over, then its cost as counted, so a cost
     /// settled later adds only the difference. Written with the job itself, so it is counted once.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub counted_usd: Option<f64>,
+    /// Whether they were counted with its minutes by place (`Day::minutes`): not one counted before those were kept.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub counted_minutes: bool,
 }
 
 fn unwritten(rev: &std::cell::Cell<u64>) -> bool { rev.get() == 0 }
@@ -820,6 +828,10 @@ const NEWEST: &str = "newest";
 const NEWEST_KEPT: usize = 200;
 /// Set once the runs of jobs counted before runs were are counted (`recount_runs`).
 const RUNS_COUNTED: &str = "runs-counted";
+/// Set once this month's days have the minutes by place of the jobs counted before those were kept (`minutes_by_place`).
+const MINUTES_COUNTED: &str = "minutes-counted";
+/// How long one sweep goes on from day to day for that (each day is a listing or two of its jobs).
+const MINUTES_FOR_MS: u64 = 5_000;
 /// How long a day's totals are kept.
 const DAY_KEPT_MS: u64 = 400 * 86_400_000;
 
@@ -854,9 +866,19 @@ pub fn needs_care(j: &Job, now: u64) -> bool {
         || before(now, ended + LIVE_AFTER_MS)
 }
 
-/// A day's totals (UTC), from the jobs queued in it: what each place's machines cost (see `place_of`), and its hours.
+/// A day's totals (UTC), from the jobs queued in it: what each place's machines cost (see `place_of`) and how many
+/// minutes they ran (each job rounded up), and its hours.
 #[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
-pub struct Day { #[serde(default)] pub spend: std::collections::BTreeMap<String, f64>, #[serde(default)] pub hours: Vec<Hour> }
+pub struct Day {
+    #[serde(default)] pub spend: std::collections::BTreeMap<String, f64>, #[serde(default)] pub hours: Vec<Hour>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")] pub minutes: std::collections::BTreeMap<String, u64>,
+    /// How far the minutes of the jobs counted before `minutes` was kept are in it (see `minutes_by_place`): the place
+    /// in the `recent:` index of the last one looked at (the newest are looked at first), `ALL_IN` once each of the
+    /// day's was.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub minutes_to: Option<String>,
+}
+/// See `Day::minutes_to`.
+const ALL_IN: &str = "all";
 
 /// An hour of a day's jobs: how many were queued, ran and did not run; their machines' time and their minutes, each
 /// job rounded up (as GitHub bills); what they cost and what the code host's runners would have (by its own rule:
@@ -958,6 +980,9 @@ struct Uncounted {
     #[serde(default)] queue: String,
     #[serde(default, skip_serializing_if = "Option::is_none")] hour: Option<Hour>,
     #[serde(default)] queue_usd: f64,
+    /// Whether its minutes go to the day's by place (`Day::minutes`): not one kept before those were (see
+    /// `minutes_by_place`, which adds its job's).
+    #[serde(default)] by_place: bool,
 }
 
 pub fn day_key(day: u64) -> String { format!("day:{day:06}") }
@@ -966,7 +991,8 @@ pub fn day_key(day: u64) -> String { format!("day:{day:06}") }
 /// put back for a while rewrites without it.
 pub fn queue_day_key(day: u64) -> String { format!("qday:{day:06}") }
 
-/// What machines cost this month and today, by place, from each day's spend by place (days before this month left out).
+/// What machines cost this month and today, by place, from each day's spend by place (days before this month left out);
+/// their minutes likewise.
 fn month_and_day(now: u64, by_day: ByDay) -> (HashMap<String, f64>, HashMap<String, f64>) {
     let (month_day, today) = (month_start_ms(now) / 86_400_000, now / 86_400_000);
     let (mut month, mut day) = (HashMap::new(), HashMap::new());
@@ -3099,7 +3125,7 @@ impl<'a> ControlPlane<'a> {
             // A job comes with its indexes and counted in its day's totals here (its count there is not this one's).
             let job = k.starts_with("job:").then(|| serde_json::from_str::<Job>(v).ok()).flatten();
             let Some(mut j) = job else { if self.store.put_if_absent(k, v.to_string()).await? { taken += 1 } continue };
-            j.counted_usd = None;
+            (j.counted_usd, j.counted_minutes) = (None, false);
             let add = self.counting(&mut j);
             if self.store.swap_until(k, None, crate::io::json(&j), Self::job_end(&j, self.clock.now_ms())).await? {
                 self.indexes(k, &j, true, add).await?;
@@ -3658,10 +3684,10 @@ impl<'a> ControlPlane<'a> {
         let mut installed = vec![];
         for app in self.config.apps().filter(|_| !light) { installed.extend(github::installations(self.http, app, self.clock.now_ms()).await.unwrap_or_default().into_iter().map(|i| (app.id, i))) }
         // (What is kept as one record each, read together: a store may be a tenth of a second away, every time.)
-        let keys: Vec<String> = [BILLS.to_string(), BUDGET_STOPPED_KEY.to_string(), CLOUD_SAYS_KEY.to_string(), format!("autowould:{}", label_rows::month_of(self.clock.now_ms())), beside::BESIDE.to_string()].into_iter()
+        let keys: Vec<String> = [BILLS.to_string(), BUDGET_STOPPED_KEY.to_string(), CLOUD_SAYS_KEY.to_string(), format!("autowould:{}", label_rows::month_of(self.clock.now_ms())), beside::BESIDE.to_string(), MINUTES_COUNTED.to_string()].into_iter()
             .chain(installed.iter().map(|(_, i)| app_asks::later(i.id))).collect();
         let mut kept = self.store.get_many(&keys).await?.into_iter();
-        let [bills, budget_stopped, cloud_says, auto_would, beside] = std::array::from_fn(|_| kept.next().flatten());
+        let [bills, budget_stopped, cloud_says, auto_would, beside, minutes_counted] = std::array::from_fn(|_| kept.next().flatten());
         let read = |kept: Option<String>| kept.and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok());
         let installations: Vec<serde_json::Value> = installed.into_iter().zip(kept).map(|((app, i), later)| serde_json::json!({ "account": i.account, "repositories": i.selection, "id": i.id, "permissions": i.permissions, "app": app, "later": read(later).unwrap_or_else(|| serde_json::json!([])) })).collect();
         // Each App (one per organization), with what it asks GitHub for.
@@ -3681,7 +3707,7 @@ impl<'a> ControlPlane<'a> {
         // (With those going at providers with runners of their own, never among the live ones: the newest of them. Their
         // day counts them once they end; until then as they stand, as the list has them.)
         let going: Vec<(String, Job)> = self.live_jobs().await?.into_iter().chain(jobs.iter().filter(|j| j.there && !over(j)).map(|j| (job_key(j), j.clone()))).collect();
-        let (hours, by_day, by_queue_day) = self.hours_with(31, &going).await?;
+        let Totals { hours, spend, queues: by_queue_day, minutes } = self.totals_with(31, &going).await?;
         let live: Vec<Job> = going.into_iter().map(|(_, j)| j).collect();
         // Each queue's jobs running and waiting now.
         // (Under the name each queue has now: a job sent before a rename is still its own.)
@@ -3693,7 +3719,9 @@ impl<'a> ControlPlane<'a> {
             at[k] = (at[k].as_u64().unwrap_or(0) + 1).into();
         }
         let now = self.clock.now_ms();
-        let (month_spend, day_spend) = month_and_day(now, by_day);
+        let (month_spend, day_spend) = month_and_day(now, spend);
+        let minutes: BTreeMap<String, u64> = month_and_day(now, minutes).0.into_iter().map(|(place, n)| (place, n as u64)).collect();
+        let minutes_all = hours.range(month_start_ms(now) / 3_600_000..).map(|(_, h)| h.billed).sum::<u64>() == minutes.values().sum::<u64>();
         let (queue_month, queue_today) = month_and_day(now, by_queue_day);
         let (queue_month, queue_today) = (by_name_now(queue_month, &queues), by_name_now(queue_today, &queues));
         // What jobs used over a day, a week and 30 days, beside what the code host's runners would have charged.
@@ -3741,6 +3769,9 @@ impl<'a> ControlPlane<'a> {
             // (Computers that asked to join and wait for an approval: said to who may give it.)
             "asking": if who.may(Need::Admin) { crate::hosts::asking(self.store, now).await? } else { vec![] },
             "spend": month_spend,
+            // This month's minutes by place, each job rounded up. (Null, after an update, until the days before it have
+            // theirs: see `minutes_by_place`.)
+            "minutes": (minutes_all || minutes_counted.is_some()).then_some(minutes),
             // (Each account's bill as a signed-in computer read it this month.)
             "bills": read(bills).unwrap_or_default().as_object().cloned().unwrap_or_default().into_iter().filter(|(_, b)| b["at_ms"].as_u64().is_some_and(|at| at >= month_start_ms(now))).collect::<serde_json::Map<_, _>>(),
             // (It keeps the CI's and a cloud account's limit for the month: one from before would drop them unsaid.)
@@ -3816,12 +3847,12 @@ impl<'a> ControlPlane<'a> {
         github_usd_per_minute(cpu, spec.arch.as_deref() == Some("arm64"), at)
     }
 
-    /// What the App asks GitHub for (asked again after ten minutes).
+    /// What the App asks of an account it is on (asked of GitHub again after ten minutes).
     async fn app_permissions(&self, app: &App) -> Option<serde_json::Value> {
         let now = self.clock.now_ms();
         if let Some((p, until)) = self.cache.app_permissions.borrow().get(&app.id).cloned() { if before(now, until) { return Some(p) } }
         let said = github::app_now(self.http, app, now).await.ok()?;
-        let p = said["permissions"].clone();
+        let p = crate::permissions::of_an_account(said["permissions"].clone());
         self.cache.app_permissions.borrow_mut().insert(app.id, (p.clone(), now + 600_000));
         if let Some(slug) = said["slug"].as_str().filter(|s| !s.is_empty()) { self.cache.app_slugs.borrow_mut().insert(app.id, slug.to_string()); }
         Some(p)
@@ -5657,43 +5688,44 @@ impl<'a> ControlPlane<'a> {
         }
     }
 
-    /// Each hour's totals over the last `days` days and today, from each day's (jobs still going counted as they
-    /// stand now), by the hour since the epoch; and each day's spend by place.
-    async fn hours(&self, days: u64) -> Result<(std::collections::BTreeMap<u64, Hour>, ByDay, ByDay)> {
+    /// The totals over the last `days` days and today, from each day's (jobs still going counted as they stand now).
+    async fn totals(&self, days: u64) -> Result<Totals> {
         let live = if self.indexed().await { self.live_jobs().await? } else { vec![] };
-        self.hours_with(days, &live).await
+        self.totals_with(days, &live).await
     }
 
     /// The same, with the jobs still going as read already (see `live_jobs`; none needed before the indexes).
-    async fn hours_with(&self, days: u64, live: &[(String, Job)]) -> Result<(std::collections::BTreeMap<u64, Hour>, ByDay, ByDay)> {
+    async fn totals_with(&self, days: u64, live: &[(String, Job)]) -> Result<Totals> {
         let now = self.clock.now_ms();
         let today = now / 86_400_000;
-        let (mut hours, mut spend, mut queues) = (std::collections::BTreeMap::new(), ByDay::new(), ByDay::new());
-        let add = |j: &Job, hours: &mut std::collections::BTreeMap<u64, Hour>, spend: &mut ByDay, queues: &mut ByDay| {
-            let (hour, h) = hour_of(j, self.host_price(j), now);
-            *spend.entry(j.at_ms / 86_400_000).or_default().entry(place_of(j).to_string()).or_insert(0.0) += h.usd;
-            if !j.queue.is_empty() { *queues.entry(j.at_ms / 86_400_000).or_default().entry(j.queue.clone()).or_insert(0.0) += h.usd }
-            hours.entry(hour).or_insert_with(Hour::default).add(&h);
+        let mut t = Totals::default();
+        let add = |j: &Job, t: &mut Totals| {
+            let ((hour, h), day) = (hour_of(j, self.host_price(j), now), j.at_ms / 86_400_000);
+            *t.spend.entry(day).or_default().entry(place_of(j).to_string()).or_insert(0.0) += h.usd;
+            *t.minutes.entry(day).or_default().entry(place_of(j).to_string()).or_insert(0.0) += h.billed as f64;
+            if !j.queue.is_empty() { *t.queues.entry(day).or_default().entry(j.queue.clone()).or_insert(0.0) += h.usd }
+            t.hours.entry(hour).or_insert_with(Hour::default).add(&h);
         };
         if !self.indexed().await {
             let since = (today - days) * 86_400_000;
-            for (_, v) in self.store.list("job:").await? { if let Ok(j) = serde_json::from_str::<Job>(&v) { if j.at_ms >= since { add(&j, &mut hours, &mut spend, &mut queues) } } }
-            return Ok((hours, spend, queues))
+            for (_, v) in self.store.list("job:").await? { if let Ok(j) = serde_json::from_str::<Job>(&v) { if j.at_ms >= since { add(&j, &mut t) } } }
+            return Ok(t)
         }
         let keys: Vec<String> = (today - days..=today).map(day_key).chain((today - days..=today).map(queue_day_key)).collect();
         let mut read = self.store.get_many(&keys).await?;
         let by_queue = read.split_off(keys.len() / 2);
         let kept = (today - days..=today).zip(read).filter_map(|(day, v)| v.and_then(|v| serde_json::from_str::<Day>(&v).ok()).map(|d| (day, d)));
         for (day, d) in kept {
-            for (i, h) in d.hours.iter().enumerate() { if h.jobs > 0 || h.usd != 0.0 { hours.entry(day * 24 + i as u64).or_insert_with(Hour::default).add(h) } }
-            let s = spend.entry(day).or_default();
-            for (place, usd) in d.spend { *s.entry(place).or_insert(0.0) += usd }
+            for (i, h) in d.hours.iter().enumerate() { if h.jobs > 0 || h.usd != 0.0 { t.hours.entry(day * 24 + i as u64).or_insert_with(Hour::default).add(h) } }
+            let (spend, minutes) = (t.spend.entry(day).or_default(), t.minutes.entry(day).or_default());
+            for (place, usd) in d.spend { *spend.entry(place).or_insert(0.0) += usd }
+            for (place, n) in d.minutes { *minutes.entry(place).or_insert(0.0) += n as f64 }
         }
         (today - days..=today).zip(by_queue).filter_map(|(day, v)| v.and_then(|v| serde_json::from_str::<std::collections::BTreeMap<String, f64>>(&v).ok()).map(|q| (day, q)))
-            .flat_map(|(day, q)| q.into_iter().map(move |(queue, usd)| (day, queue, usd))).for_each(|(day, queue, usd)| *queues.entry(day).or_default().entry(queue).or_insert(0.0) += usd);
+            .flat_map(|(day, q)| q.into_iter().map(move |(queue, usd)| (day, queue, usd))).for_each(|(day, queue, usd)| *t.queues.entry(day).or_default().entry(queue).or_insert(0.0) += usd);
         // (Those not counted yet, whenever queued: what reads these keeps to its own days, the month's or a period's.)
-        for (_, j) in live.iter().filter(|(_, j)| j.counted_usd.is_none()) { add(j, &mut hours, &mut spend, &mut queues) }
-        Ok((hours, spend, queues))
+        for (_, j) in live.iter().filter(|(_, j)| j.counted_usd.is_none()) { add(j, &mut t) }
+        Ok(t)
     }
 
     /// Whether a cloud account's free usage this month is used: its bill as a computer read it this month (anything
@@ -5708,8 +5740,8 @@ impl<'a> ControlPlane<'a> {
     async fn spend(&self) -> Result<Spent> {
         if let Some(spend) = self.cache.sweeping.borrow().as_ref().and_then(|s| s.spend.clone()) { return Ok(spend) }
         let now = self.clock.now_ms();
-        let (_, spend, queues) = self.hours((now - month_start_ms(now)) / 86_400_000).await?;
-        let ((month, today), (queue_month, queue_today)) = (month_and_day(now, spend), month_and_day(now, queues));
+        let t = self.totals((now - month_start_ms(now)) / 86_400_000).await?;
+        let ((month, today), (queue_month, queue_today)) = (month_and_day(now, t.spend), month_and_day(now, t.queues));
         let spend = Spent { month, today, queue_month, queue_today };
         // (A sweep reads it once: what its jobs add meanwhile is counted from the next.)
         if let Some(s) = self.cache.sweeping.borrow_mut().as_mut() { s.spend = Some(spend.clone()) }
@@ -5727,7 +5759,7 @@ impl<'a> ControlPlane<'a> {
     /// Adds what a job's cost changed by (all of it when it is first counted) to its day's totals, and its queue's.
     /// The job's record already says it is counted: a total not written now is kept to be added (`park`), never lost.
     async fn count(&self, j: &Job, h: &Hour) -> Result<()> {
-        let mut left = Uncounted { at_ms: j.at_ms, place: place_of(j).to_string(), queue: j.queue.clone(), hour: Some(h.clone()), queue_usd: h.usd };
+        let mut left = Uncounted { at_ms: j.at_ms, place: place_of(j).to_string(), queue: j.queue.clone(), hour: Some(h.clone()), queue_usd: h.usd, by_place: true };
         let done = self.add_counted(&mut left).await;
         if done.is_ok() { return Ok(()) }
         // (Kept under a key of its own, written once: nothing else writes it, so it is not refused as the totals were.)
@@ -5753,6 +5785,7 @@ impl<'a> ControlPlane<'a> {
                 d.hours[hour].add(&h);
                 d.hours.iter_mut().for_each(Hour::list_for_older);
                 *d.spend.entry(left.place.clone()).or_insert(0.0) += h.usd;
+                if left.by_place && h.billed > 0 { *d.minutes.entry(left.place.clone()).or_insert(0) += h.billed }
                 if self.store.swap_until(&key, was.as_deref(), crate::io::json(&d), until).await? { break }
             }
             left.hour = None;
@@ -5794,7 +5827,7 @@ impl<'a> ControlPlane<'a> {
         let now = self.clock.now_ms();
         let (_, h) = hour_of(j, self.host_price(j), now);
         let add = match j.counted_usd {
-            None => h.clone(),
+            None => { j.counted_minutes = true; h.clone() }
             Some(c) if (h.usd - c).abs() > 1e-9 => Hour { usd: h.usd - c, ..Default::default() },
             Some(_) => return None,
         };
@@ -5950,6 +5983,39 @@ impl<'a> ControlPlane<'a> {
         Ok(true)
     }
 
+    /// Adds to this month's days the minutes by place of the jobs counted before those were kept (0.32.1), `budget` jobs
+    /// at a time, each day's newest first, once. How far a day has come is written in its own record with what is added
+    /// (`Day::minutes_to`), so no job is added twice, whatever is cut short between.
+    async fn minutes_by_place(&self, budget: usize) -> Result<()> {
+        if self.cache.minutes_in.get() { return Ok(()) }
+        if self.store.get(MINUTES_COUNTED).await?.is_some() { self.cache.minutes_in.set(true); return Ok(()) }
+        let now = self.clock.now_ms();
+        let days: Vec<u64> = (month_start_ms(now) / 86_400_000..=now / 86_400_000).collect();
+        let read = self.store.get_many(&days.iter().map(|d| day_key(*d)).collect::<Vec<_>>()).await?;
+        let mut left = budget;
+        for (day, was) in days.into_iter().zip(read) {
+            let (from, to) = (day * 86_400_000, (day + 1) * 86_400_000);
+            let Some((mut d, was)) = was.and_then(|v| Some((serde_json::from_str::<Day>(&v).ok()?, v))) else { continue };
+            if d.minutes_to.as_deref() == Some(ALL_IN) { continue }
+            let below = d.minutes_to.as_ref().and_then(|c| recent_of(&format!("recent:{c}")));
+            let mut its = vec![];
+            for part in self.recent_parts(from, to).await { its.extend(self.recent_part(part, from, to, &below).await?) }
+            let all = its.len() <= left;
+            its.truncate(left);
+            left -= its.len();
+            let names: Vec<String> = its.iter().map(|(_, id)| format!("job:{id}")).collect();
+            for j in self.store.get_many(&names).await?.into_iter().flatten().filter_map(|v| serde_json::from_str::<Job>(&v).ok()).filter(|j| j.counted_usd.is_some() && !j.counted_minutes) {
+                let minutes = hour_of(&j, 0.0, now).1.billed;
+                if minutes > 0 { *d.minutes.entry(place_of(&j).to_string()).or_insert(0) += minutes }
+            }
+            d.minutes_to = if all { Some(ALL_IN.to_string()) } else { its.last().map(|(at, id)| format!("{at:013}:{id}")).or(d.minutes_to) };
+            let written = self.store.swap_until(&day_key(day), Some(&was), crate::io::json(&d), Some(to + DAY_KEPT_MS)).await?;
+            // (On at the next sweep: a job's end was written meanwhile, the day has more, or the store is a slow one to list.)
+            if !written || !all || self.clock.now_ms().saturating_sub(now) > MINUTES_FOR_MS { return Ok(()) }
+        }
+        self.store.put(MINUTES_COUNTED, now.to_string()).await
+    }
+
     /// A job GitHub holds back from every runner (see `github::held`) while its machine is up with nothing begun: its
     /// runner taken back from GitHub, its machine ended, and the job waits with none (`held_by_github`) until GitHub
     /// queues it. Left as it is when GitHub refuses (its runner may run another job with its label) or the record
@@ -6040,7 +6106,7 @@ impl<'a> ControlPlane<'a> {
                 Over::Machine(its) => kept.as_ref().is_some_and(|k| k.machine_id.as_deref() != its),
             };
             if refused { return Ok((false, None)) }
-            let counted = was.as_deref().and_then(|v| serde_json::from_str::<Job>(v).ok()).and_then(|k| k.counted_usd);
+            let counted = was.as_deref().and_then(|v| serde_json::from_str::<Job>(v).ok()).map_or((None, false), |k| (k.counted_usd, k.counted_minutes));
             // (#200) Its job began meanwhile on another job's runner, whose machine is its machine now (see `started`:
             // that runner is known by this job). A copy read before, with a machine it has just started, is not
             // written over it: the record keeps the machine its job runs on (and that machine's links, which say when
@@ -6107,7 +6173,7 @@ impl<'a> ControlPlane<'a> {
                 }
             };
             // (What its day's totals hold is the kept record's, whoever read it before.)
-            write.counted_usd = counted;
+            (write.counted_usd, write.counted_minutes) = counted;
             let add = self.counting(&mut write);
             // (One that waits, looked at again with nothing changed: its record stands as it is. Many jobs that wait,
             // each written every twenty seconds, were most of what a control plane wrote.)
@@ -8725,6 +8791,7 @@ impl<'a> ControlPlane<'a> {
         // (And the runs of jobs counted before runs were, once the indexes are there.)
         if self.indexed().await {
             let _ = self.recount_runs(150).await;
+            let _ = self.minutes_by_place(300).await;
             if self.index_runs(300).await.unwrap_or(false) { let _ = self.index_runs_gap(now, 300).await; }
         }
         // The places connected that the order never had, written into it (on an update, each CI's order as it was

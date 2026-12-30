@@ -14645,12 +14645,14 @@ fn what_an_app_asks_an_organization_for_anew_is_put_off_until_an_owner_accepts_a
     let (given, made, down) = (Cell::new(false), Cel::new(Vec::<bool>::new()), Cell::new(false));
     let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
     let has = |given: bool| { let mut p = serde_json::json!({ "actions": "write", "metadata": "read", "organization_self_hosted_runners": "write" }); if given { p["organization_administration"] = "read".into() } p };
+    // (What the App asks of each person who signs in with it is no organization's to accept: never said as waiting.)
+    let asks = || { let mut p = has(true); p["emails"] = "read".into(); p };
     let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
         let path = r.url.strip_prefix("https://api.github.com")?.split('?').next()?;
         if down.get() { return answer(503, serde_json::json!({ "message": "Service Unavailable" })) }
         let may = r.header("authorization").and_then(|a| a.strip_prefix("Bearer ghs_")).and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| made.borrow()[n]);
         match (r.method.as_str(), path) {
-            ("GET", "/app") => answer(200, serde_json::json!({ "id": 99, "slug": "superci-acme-abc123", "permissions": has(true) })),
+            ("GET", "/app") => answer(200, serde_json::json!({ "id": 99, "slug": "superci-acme-abc123", "permissions": asks() })),
             ("GET", "/app/installations") => answer(200, serde_json::json!([{ "id": 42, "account": { "login": "acme" }, "repository_selection": "all", "permissions": has(given.get()) }])),
             ("POST", "/app/installations/42/access_tokens") => { made.borrow_mut().push(given.get()); answer(201, serde_json::json!({ "token": format!("ghs_{}", made.borrow().len() - 1) })) }
             ("GET", "/orgs/acme" | "/orgs/acme/installations") if !may => answer(403, serde_json::json!({ "message": "Resource not accessible by integration", "status": "403" })),
@@ -14946,7 +14948,8 @@ fn a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_th
     let vendor_job = |action: &str, job: u64, repo: &str, label: &str, minutes: u64| {
         let (start, end) = (1_789_900_000_000u64, 1_789_900_000_000 + minutes * 60_000);
         let iso = |ms: u64| { let s = ms / 1000; let (y, m, d) = superci_core::plane::civil((s / 86_400) as i64); format!("{y}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", s % 86_400 / 3600, s % 3600 / 60, s % 60) };
-        let payload = serde_json::json!({ "action": action, "workflow_job": { "id": job, "run_id": 3, "labels": [label], "created_at": iso(start), "started_at": iso(start), "completed_at": if action == "completed" { serde_json::json!(iso(end)) } else { serde_json::Value::Null } },
+        let payload = serde_json::json!({ "action": action, "workflow_job": { "id": job, "run_id": 3, "labels": [label], "created_at": iso(start), "started_at": iso(start), "completed_at": if action == "completed" { serde_json::json!(iso(end)) } else { serde_json::Value::Null },
+            "runner_name": if action == "queued" { serde_json::Value::Null } else { "a-runner-of-theirs".into() } },
             "repository": { "full_name": repo, "private": !repo.ends_with("-public") }, "installation": { "id": 42 } }).to_string();
         let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
         Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-hub-signature-256", &sig).with_body(payload)
@@ -16429,6 +16432,10 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         aws_connected_anew_is_in_the_order_again_and_connected_all_along_stays_as_it_is,
         a_queue_that_could_run_nothing_before_holds_up_no_other_change,
         a_job_a_route_sent_to_a_runner_service_is_kept_among_the_jobs,
+        a_job_running_at_a_provider_is_held_at_what_its_last_runs_took_and_one_no_machine_took_counts_nothing,
+        this_months_minutes_are_counted_by_where_each_job_ran,
+        minutes_of_the_days_before_an_update_are_added_once_a_part_at_a_time,
+        minutes_of_the_days_before_an_update_are_added_a_day_a_sweep_where_the_store_is_slow,
         a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_through_its_carrier,
         what_an_app_asks_an_organization_for_anew_is_put_off_until_an_owner_accepts_and_then_used_at_once,
         another_superci_that_takes_jobs_labelled_for_this_one_is_said_until_it_does_no_more,
@@ -18243,6 +18250,185 @@ fn service_event(action: &str, id: u64, name: &str, label: &str, repo: &str, mor
     let payload = serde_json::json!({ "action": action, "workflow_job": job, "repository": { "id": 77, "full_name": repo, "private": !repo.ends_with("-public"), "default_branch": "main" }, "installation": { "id": 42 } }).to_string();
     let sig = format!("sha256={}", hex(&hmac_sha256(b"whsec", payload.as_bytes())));
     Request::new("POST", &format!("{PLANE_URL}/webhook")).with_header("x-github-event", "workflow_job").with_header("x-hub-signature-256", &sig).with_body(payload)
+}
+
+/// What is kept back for a job running at a provider is what its last runs took, half as long again and five minutes:
+/// an hour only for one not seen to run yet, or once it runs past that. A job no machine took used nothing there,
+/// though GitHub gives it a start and an end.
+#[test]
+fn a_job_running_at_a_provider_is_held_at_what_its_last_runs_took_and_one_no_machine_took_counts_nothing() {
+    let p = Settled::new(|c| c.routing.order = vec![Pool::of("blacksmith"), Pool::of("depot")]);
+    let four = "blacksmith-4vcpu-ubuntu-2404";
+    let tell = |action: &str, id: u64, name: &str, label: &str, more: serde_json::Value| { let r = block_on(p.plane().handle(service_event(action, id, name, label, "acme/app", more))); assert!(r.status < 300, "{} {}", r.status, r.body_text()) };
+    // What it used this month, and what is held for those there now, in its minutes and in dollars.
+    let counted = |word: &str| {
+        let v = p.status()["label_rows"]["owners"][0]["vendors"].as_array().unwrap().iter().find(|v| v["vendor"] == word).cloned().unwrap();
+        (v["used"].as_f64().unwrap(), v["running"].as_f64().unwrap(), (v["running_usd"].as_f64().unwrap() * 1000.0).round() / 1000.0)
+    };
+    let ran = |from: &str, to: &str, by: serde_json::Value| serde_json::json!({ "runner_name": by, "started_at": format!("2026-09-21T{from}Z"), "completed_at": format!("2026-09-21T{to}Z"), "conclusion": "success" });
+    let none = || serde_json::json!({});
+    // Never run before: an hour of a machine of 4 CPUs, which uses two of its minutes each.
+    tell("queued", 1, "build", four, none());
+    assert_eq!(counted("blacksmith"), (0.0, 120.0, 0.48));
+    // It took six minutes: the next one is held at fourteen, waiting and running.
+    tell("completed", 1, "build", four, ran("14:01:00", "14:07:00", "theirs-1".into()));
+    assert_eq!(counted("blacksmith"), (12.0, 0.0, 0.0));
+    tell("queued", 2, "build", four, none());
+    assert_eq!(counted("blacksmith"), (12.0, 28.0, 0.112));
+    tell("in_progress", 2, "build", four, serde_json::json!({ "runner_name": "theirs-2", "started_at": "2026-09-21T14:10:00Z" }));
+    assert_eq!(counted("blacksmith"), (12.0, 28.0, 0.112));
+    // Another job is not known by it.
+    tell("queued", 3, "lint", four, none());
+    assert_eq!(counted("blacksmith").1, 148.0);
+    // Cancelled before a machine took it: nothing used, and nothing known of how long it runs.
+    for by in [serde_json::Value::Null, "".into()] {
+        tell("completed", 3, "lint", four, ran("14:02:00", "14:12:00", by));
+        assert_eq!(counted("blacksmith"), (12.0, 28.0, 0.112));
+        tell("queued", 3, "lint", four, none());
+        assert_eq!(counted("blacksmith").1, 148.0);
+    }
+    tell("completed", 3, "lint", four, ran("14:02:00", "14:12:00", serde_json::Value::Null));
+    // Running past those fourteen minutes: an hour again.
+    p.later(15 * 60_000);
+    assert_eq!(counted("blacksmith"), (12.0, 120.0, 0.48));
+    // It took fifty: the next one is held at eighty, and at no more however long it runs.
+    tell("completed", 2, "build", four, ran("14:10:00", "15:00:00", "theirs-2".into()));
+    assert_eq!(counted("blacksmith"), (112.0, 0.0, 0.0));
+    tell("in_progress", 4, "build", four, serde_json::json!({ "runner_name": "theirs-4", "started_at": "2026-09-21T14:28:00Z" }));
+    assert_eq!(counted("blacksmith").1, 160.0);
+    p.later(3 * 3_600_000);
+    assert_eq!(counted("blacksmith").1, 160.0);
+    // Five runs of a minute later, those are its last ones.
+    for id in 4..9 { tell("completed", id, "build", four, ran("15:10:00", &format!("15:11:0{id}"), "theirs".into())) }
+    tell("queued", 10, "build", four, none());
+    assert_eq!((counted("blacksmith").0, (counted("blacksmith").1 * 10.0).round()), (132.0, (2.0 * (68.0 / 60.0 * 1.5 + 5.0) * 10.0_f64).round()));
+    // A provider that counts by the CPU: Depot's machine of 8, half a minute each.
+    tell("queued", 11, "elsewhere", "depot-ubuntu-24.04-8", none());
+    assert_eq!(counted("depot").1, 240.0);
+    // Its last runs not read: as one never seen to run.
+    p.mem.refusing_on("list", "history:", 0);
+    tell("queued", 12, "build", four, none());
+    p.mem.answering();
+    let live = |id: u64| serde_json::from_str::<serde_json::Value>(&p.mem.0.borrow()[&format!("vendor-live:acme:blacksmith:{id}")]).unwrap()["longest_ms"].as_u64();
+    assert_eq!((live(10), live(12)), (Some(68_000), None));
+}
+
+/// This month's minutes by where each job ran, a job's rounded up to whole ones: those going now as they stand.
+#[test]
+fn this_months_minutes_are_counted_by_where_each_job_ran() {
+    let p = Settled::new(|c| (c.aws_own, c.aws_own_creds) = own_aws());
+    for key in ["indexed", "runs-counted"] { p.mem.0.borrow_mut().insert(key.into(), "1".into()); }
+    let run = |r: Request| block_on(p.plane().handle(r));
+    assert_eq!(p.status()["minutes"], serde_json::json!({}));
+    let runner = format!("superci-{PLANE_ID}-7");
+    run(labelled("queued", 7, "acme/app", None, "superci"));
+    assert_eq!(p.status()["minutes"].as_object().unwrap().values().filter_map(|n| n.as_u64()).sum::<u64>(), 0, "none before it begins");
+    run(labelled("in_progress", 7, "acme/app", Some(&runner), "superci"));
+    p.later(150_000);
+    assert_eq!(p.status()["minutes"], serde_json::json!({ "aws": 3 }));
+    p.later(60_000);
+    run(labelled("completed", 7, "acme/app", Some(&runner), "superci"));
+    assert_eq!((p.status()["minutes"].clone(), job(&p.mem, 7)["counted_minutes"].as_bool()), (serde_json::json!({ "aws": 4 }), Some(true)));
+    // The sweep has nothing to add to them, and says so once.
+    p.later(60_000);
+    block_on(p.plane().alarm()).unwrap();
+    assert!(p.mem.0.borrow().contains_key("minutes-counted"));
+    assert_eq!(p.status()["minutes"], serde_json::json!({ "aws": 4 }));
+    // Next month begins with none.
+    p.later(10 * 86_400_000);
+    assert_eq!(p.status()["minutes"], serde_json::json!({}));
+}
+
+/// After an update, the days before it have their jobs' minutes by place added from the jobs kept: each once, some
+/// hundreds a sweep, whatever is written meanwhile. Until all are in, the month's are not said.
+#[test]
+fn minutes_of_the_days_before_an_update_are_added_once_a_part_at_a_time() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    for key in ["indexed", "runs-indexed", "runs-counted"] { store.0.borrow_mut().insert(key.into(), "1".into()); }
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let minutes = || json(&block_on(plane.handle(get("/status").with_header("authorization", "Bearer dashboard-session-key-1"))))["minutes"].clone();
+    let sweep = || { clock.0.set(clock.0.get() + 60_000); block_on(plane.alarm()).unwrap() };
+    let today = 1_790_000_000_000 / 86_400_000u64;
+    // A job of so many minutes on a day, as an earlier version left it: counted, not by where it ran.
+    let kept = |id: u64, day: u64, cloud: &str, ran: u64, more: serde_json::Value| {
+        let at = day * 86_400_000 + id * 1_000;
+        let mut j = serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "label": "superci", "state": "done", "at_ms": at, "installation_id": 42, "cloud": cloud, "seen_in_progress": true, "began": true,
+            "started_ms": at + 5_000, "ended_ms": at + 5_000 + ran * 60_000, "counted_usd": 0.0 });
+        for (k, v) in more.as_object().unwrap() { j[k] = v.clone() }
+        store.0.borrow_mut().insert(format!("job:{id}"), j.to_string());
+        store.0.borrow_mut().insert(format!("recent:{at:013}:{id}"), String::new());
+    };
+    let day = |n: u64, billed: u64| { let mut hours = vec![serde_json::json!({}); 24]; hours[0] = serde_json::json!({ "jobs": 3, "ran": 3, "billed": billed }); store.0.borrow_mut().insert(superci_core::plane::day_key(n), serde_json::json!({ "hours": hours, "spend": {} }).to_string()); };
+    let of_day = |n: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&superci_core::plane::day_key(n)]).unwrap();
+    // A day of 305 jobs, more than one sweep adds, on two places; one with a job of AWS's on-demand machines, one still
+    // going, one counted with its minutes already, one no longer kept and a damaged one; and one of last month.
+    for id in 1..=305 { kept(id, today - 3, if id % 2 == 0 { "machine" } else { "cloudflare" }, 2, serde_json::json!({})) }
+    day(today - 3, 610);
+    kept(401, today - 1, "aws", 7, serde_json::json!({ "on_demand": true }));
+    kept(402, today - 1, "there", 9, serde_json::json!({ "counted_usd": null }));
+    kept(403, today - 1, "counted", 11, serde_json::json!({ "counted_minutes": true }));
+    kept(404, today - 1, "gone", 13, serde_json::json!({}));
+    store.0.borrow_mut().remove("job:404");
+    kept(405, today - 1, "damaged", 13, serde_json::json!({}));
+    store.0.borrow_mut().insert("job:405".into(), "not a job".into());
+    day(today - 1, 7);
+    kept(501, today - 30, "modal", 15, serde_json::json!({}));
+    day(today - 30, 15);
+    // (A day whose record does not read is left as it is.)
+    store.0.borrow_mut().insert(superci_core::plane::day_key(today - 2), "not a day".into());
+    assert_eq!(minutes(), serde_json::Value::Null);
+    // Three hundred at the first sweep, the newest of that day first; not said yet.
+    sweep();
+    let first = of_day(today - 3);
+    assert_eq!((first["minutes"]["machine"].as_u64().unwrap() + first["minutes"]["cloudflare"].as_u64().unwrap(), minutes()), (600, serde_json::Value::Null), "{first}");
+    // A job's end written to the day while the sweep adds to it: the next one adds the rest, each once.
+    store.meddling(move |op, k, m| if op == "swap" && k == superci_core::plane::day_key(today - 3) && m.get("met").is_none() {
+        m.insert("met".into(), String::new());
+        let mut d: serde_json::Value = serde_json::from_str(&m[k]).unwrap();
+        (d["minutes"]["modal"], d["hours"][5]["billed"]) = (1.into(), 1.into());
+        m.insert(k.into(), d.to_string());
+    });
+    sweep();
+    store.meddling(|_, _, _| {});
+    assert_eq!((of_day(today - 3)["minutes"]["modal"].as_u64(), of_day(today - 3)["minutes_to"].as_str().is_some_and(|c| c != "all"), minutes()), (Some(1), true, serde_json::Value::Null));
+    sweep();
+    let all = serde_json::json!({ "aws-on-demand": 7, "cloudflare": 306, "machine": 304, "modal": 1 });
+    assert_eq!((minutes(), store.0.borrow().contains_key("minutes-counted")), (all.clone(), true), "{}", of_day(today - 1));
+    // Once: another sweep, another process's too, adds nothing. Last month's day is left as it was.
+    sweep();
+    block_on(ControlPlane { cache: &Cache::default(), ..plane }.alarm()).unwrap();
+    assert_eq!((minutes(), of_day(today - 30).get("minutes")), (all, None));
+    assert_eq!(store.0.borrow()[&superci_core::plane::day_key(today - 2)], "not a day");
+}
+
+/// A store that lists slowly has each sweep add one day's: the sweep's own work comes first.
+#[test]
+fn minutes_of_the_days_before_an_update_are_added_a_day_a_sweep_where_the_store_is_slow() {
+    let (store, clouds, wakes, cache, clock) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default(), Slow(std::cell::Cell::new(1_790_000_000_000)));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    for key in ["indexed", "runs-indexed", "runs-counted"] { store.0.borrow_mut().insert(key.into(), "1".into()); }
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let today = 1_790_000_000_000 / 86_400_000u64;
+    for (id, day) in [(1u64, today - 2), (2, today - 1)] {
+        let at = day * 86_400_000;
+        store.0.borrow_mut().insert(format!("job:{id}"), serde_json::json!({ "job_id": id, "run_id": id, "repo": "acme/app", "state": "done", "at_ms": at, "installation_id": 42, "cloud": "modal", "seen_in_progress": true, "started_ms": at, "ended_ms": at + 60_000, "counted_usd": 0.0 }).to_string());
+        store.0.borrow_mut().insert(format!("recent:{at:013}:{id}"), String::new());
+        // (What it adds was kept back before the update, the day's record refusing it then: its hour is added, its
+        // minutes are its record's, once.)
+        store.0.borrow_mut().insert(superci_core::plane::day_key(day), serde_json::json!({ "hours": [], "spend": {} }).to_string());
+        store.0.borrow_mut().insert(format!("uncounted:{at:013}:{id}"), serde_json::json!({ "at_ms": at, "place": "modal", "hour": { "jobs": 1, "ran": 1, "billed": 1 }, "queue_usd": 0.0 }).to_string());
+    }
+    let of_day = |n: u64| { let d: superci_core::plane::Day = serde_json::from_str(&store.0.borrow()[&superci_core::plane::day_key(n)]).unwrap(); (d.minutes.get("modal").copied(), d.hours.iter().map(|h| h.billed).sum::<u64>()) };
+    block_on(plane.alarm()).unwrap();
+    assert_eq!((of_day(today - 2), of_day(today - 1)), ((Some(1), 1), (None, 1)));
+    block_on(plane.alarm()).unwrap();
+    block_on(plane.alarm()).unwrap();
+    assert_eq!((of_day(today - 2), of_day(today - 1), store.0.borrow().contains_key("minutes-counted")), ((Some(1), 1), (Some(1), 1), true));
 }
 
 /// Jobs a route sent to a runner service are listed, counted and priced as any others, and nothing here starts, stops

@@ -4,6 +4,12 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 
 ## Unreleased
 
+- **Providers shows what each one was used for this month**: the minutes your jobs ran there, a bar with the free minutes or credit left, and what it cost past them. Each provider's own page says the same, with how many free minutes a minute on each of its machines uses, and so does `superci runners list`.
+- **A running job holds back only the free minutes it is likely to use**: half as long again as the longest of its last five runs, plus five minutes. Every running job held back an hour, so a provider with 540 free minutes left got no more jobs once nine were running. A job that has not run before still holds back an hour.
+- A job that no machine took, such as one cancelled while it waited, uses no free minutes. It was counted as at least one.
+- Free minutes counted by CPU, as Depot's are, are held back by CPU for a running job too.
+- Providers says why a provider gets no jobs now: its free amount is used up, or all kept for the jobs running there, or its jobs wait without starting. It said "Not ready" for each.
+- A GitHub App that also asks people for something when they sign in, such as their email address, is not said to wait for an owner's approval: there is none to give.
 - **Usage counts a job at another provider while it runs**, such as Blacksmith: it was in the list at once, but in the figures above it only once it had ended.
 - **A running job's page marks the step it is at**, with a small turning ring where the step's time will be.
 - An outside pull request that asks for a size GitHub does not have gets GitHub's own machine of the same architecture. It went to an x64 one whatever it asked for, and was not listed.

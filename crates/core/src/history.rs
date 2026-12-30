@@ -110,8 +110,15 @@ pub async fn peak(store: &dyn Store, job: &str, mb: u64, now: u64) -> Result<()>
     store.put_until(&format!("peak:{job}"), mb.to_string(), now + KEPT_MS).await
 }
 
-/// How many of a job's last runs its memory is foreseen from.
+/// How many of a job's last runs its memory and its length are foreseen from.
 pub const PEAKS_SEEN: usize = 5;
+
+/// The longest of a job's last `PEAKS_SEEN` runs (by its repository, workflow and name), from its start to its end
+/// (ms), of those a runner took: GitHub gives one cancelled while it waited a start and an end too. None: no such run.
+pub async fn longest(store: &dyn Store, repo: &str, workflow: &str, name: &str) -> Result<Option<u64>> {
+    Ok(store.list_last(&prefix(repo, workflow, name), PEAKS_SEEN).await?.into_iter().filter_map(|(_, v)| serde_json::from_str::<Record>(&v).ok())
+        .filter(|r| r.runner.is_some()).map(|r| r.ended_ms.saturating_sub(r.started_ms)).max())
+}
 
 /// The most memory a job (by its repository, workflow and name) is foreseen to use (MB): the highest its last
 /// `PEAKS_SEEN` runs' VMs said; none, when none of them said.
