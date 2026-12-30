@@ -7946,6 +7946,8 @@ fn a_control_plane_that_stops_taking_the_key_while_its_reading_is_kept_is_read_a
     let (mut child, link) = common::dashboard(&home);
     let page = || common::words(&common::part(&link, "/?p=overview&fragment=1").1);
     assert!(page().contains("Waiting for your first job"));
+    // (It asks again by itself while that job is waited for, as Runs does: at the plain address too, where one comes in.)
+    for at in ["/?fragment=1", "/?p=overview&fragment=1", "/?p=runs&fragment=1"] { let page = common::part(&link, at).1; assert!(page.contains("data-refresh="), "{at}: {page}"); }
     // A few seconds on, its key no longer taken: the page shows what was read (its jobs), and reads it again beside
     // it each time; that reading, without what the key reads, is not kept in its place.
     std::thread::sleep(std::time::Duration::from_millis(3_200));

@@ -592,6 +592,9 @@ mod tests {
         // What is looked at again by itself: soon while its App waits to be installed.
         let v = |github: bool, installed: bool| PlaneView { github, installed, ..rest_tests::seen_as(hosted(), serde_json::json!({})) };
         assert_eq!((view::look_again("settings", &v(true, false)), view::look_again("settings", &v(true, true)) == Some(5), view::look_again("settings", &v(false, false)) == Some(5)), (Some(5), false, false));
+        // One person's own: the pages that list jobs follow them, the plain address (Overview) among them; no other.
+        let own = |page: &str| place::here().look_again(page, &v(true, true));
+        assert_eq!(["", "overview", "jobs", "runs", "usage", "job", "settings"].map(own), [Some(5), Some(5), Some(5), Some(5), None, None, None]);
     }
 
     /// What the CI is called is said by its frame before its control plane was asked, and after that as it said.

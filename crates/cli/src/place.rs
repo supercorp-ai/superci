@@ -7,7 +7,7 @@ use crate::cloudflare::Cloudflare;
 use crate::dashboard::now_ms;
 use crate::people::Found;
 use crate::plane::Plane;
-use crate::view::PlaneView;
+use crate::view::{self, PlaneView};
 use crate::Result;
 use superci_core::aws::Credentials;
 pub use crate::aws_budget::Budgets;
@@ -26,9 +26,10 @@ pub trait Place: Send + Sync {
     fn switcher(&self, _called: &str) -> Option<String> { None }
     /// What stands at the sidebar's bottom (whose sign-in this is).
     fn foot(&self) -> String { String::new() }
-    /// In how many seconds a page someone looks at is asked for again when nothing on it asks for sooner: where several
-    /// people change one CI, what the others did shows by itself.
-    fn look_again(&self, _page: &str, _v: &PlaneView) -> Option<u32> { None }
+    /// In how many seconds a page someone looks at is asked for again when nothing on it asks for sooner. Jobs come and
+    /// end by themselves, so the pages that list them follow, for one person too: Overview while the first job is waited
+    /// for, and Runs. (Where several people change one CI, what the others did shows on more pages: `view::look_again`.)
+    fn look_again(&self, page: &str, v: &PlaneView) -> Option<u32> { view::look_again(page, v).filter(|_| ["", "overview", "jobs", "runs"].contains(&page)) }
     /// Said at the top of every page, to whoever looks.
     fn notice(&self) -> String { String::new() }
     fn words(&self) -> Words { Words::default() }
