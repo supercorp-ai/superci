@@ -24,6 +24,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - **A route job that no runner took is tried for as long as it waits**, up to a day: after 2, 4, 8, 16 and 32 minutes, then once an hour. SuperCI gave up after three tries, and the job stayed waiting until somebody ran it again. GitHub can take more than an hour to let a repository just added to a runner group use its runners.
 - A job whose repository a runner group leaves out no longer promises a start within five minutes of the change: GitHub can take hours to apply it. It still starts by itself.
 - A route job whose runner was handed another run's is tried again at once. It waited for the next look, up to five minutes later.
+- **Two SuperCIs that take each other's jobs are told apart.** GitHub gives a waiting job to any runner with its label, and every SuperCI starts with the label `superci`: two on one organization each ran some of the other's jobs, and failed what they had no place for, with nothing said. Now every page and `superci status` say so as soon as it happens, with which machines take them, and lead to where you add a label of your own. A job the other one ran is shown as it ended, with the machine it ran on: it could be said to be cancelled.
 - Cirrus Runners is no longer among the providers that are coming: it takes no new customers.
 
 ## 0.32.1 — 2026-12-30

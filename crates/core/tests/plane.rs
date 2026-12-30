@@ -14713,6 +14713,65 @@ fn what_an_app_asks_an_organization_for_anew_is_put_off_until_an_owner_accepts_a
     assert_eq!((blacksmith(&status()), store.0.borrow().contains_key("vendor-apps:acme")), (serde_json::Value::Null, false));
 }
 
+/// Another SuperCI with the same label, on the same organization: GitHub gives a job of this one's to its machine, whose
+/// name says whose it is. Said from then on, until a day has gone by or this one answers to that label no more; and such a
+/// job is as GitHub says it ended, whether a machine of this one's came up for it or not.
+#[test]
+fn another_superci_that_takes_jobs_labelled_for_this_one_is_said_until_it_does_no_more() {
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| (r.method == "DELETE" && r.url.contains("/actions/runners/")).then(|| Response::new(204, "application/json", String::new())));
+    let (store, wakes, cache, clock) = (Mem::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(1_790_000_000_000)));
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    config.more_labels = vec!["acmeci".into()];
+    (config.aws_own, config.aws_own_creds) = own_aws();
+    let on = |config: &Config, r: Request| block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.handle(r));
+    let run = |r: Request| assert_eq!(on(&config, r).status, 202);
+    let said = |config: &Config| json(&on(config, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")))["beside"].clone();
+    let is = |label: &str, job: u64| serde_json::json!({ "runners": "tryci-gm8muzk538gi", "label": label, "repo": "acme/app", "job_id": job, "at_ms": clock.0.get() });
+    let taken = |job: u64, label: &str, runner: &str| { run(labelled("queued", job, "acme/app", None, label)); run(labelled("in_progress", job, "acme/app", Some(runner), label)) };
+    let none = serde_json::Value::Null;
+
+    // On this one's own machine, and on somebody's that is no SuperCI's: nothing.
+    taken(7, "superci", &format!("superci-{PLANE_ID}-7"));
+    taken(8, "superci", "build-box");
+    // Nor of a job never queued here: one of the control plane's this one took over from, which its machine still runs.
+    run(job_event("in_progress", 9, "acme/app", Some("tryci-gm8muzk538gi-90000000009")));
+    assert_eq!(said(&config), none);
+    // On another's: which, of which label, and the job.
+    taken(10, "superci", "tryci-gm8muzk538gi-163336578946");
+    assert_eq!(said(&config), is("superci", 10));
+    // That one ended there, and one failed there for want of a place: each as GitHub says, once its own machine has gone too.
+    run(concluded(10, "tryci-gm8muzk538gi-163336578946", "success"));
+    run(job_event("queued", 11, "acme/app", None));
+    run(concluded(11, "tryci-gm8muzk538gi-90000000011-x", "failure"));
+    let ended = |id: u64| { let j = job(&store, id); (superci_core::records::job_status(&j), j["elsewhere"].as_str().map(str::to_string)) };
+    let as_said = [("passed", Some("tryci-gm8muzk538gi-163336578946".to_string())), ("failed", Some("tryci-gm8muzk538gi-90000000011-x".to_string()))];
+    assert_eq!([ended(10), ended(11)], as_said);
+    clock.0.set(clock.0.get() + 20_000);
+    block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None }.alarm()).unwrap();
+    assert_eq!(([ended(10), ended(11)], job(&store, 10)["state"].as_str(), job(&store, 11)["state"].as_str()), (as_said, Some("cancelled"), Some("cancelled")));
+
+    // A route job's too. Of a label this one answers to no more, nothing.
+    store.0.borrow_mut().insert("route:20".into(), serde_json::json!({ "job_id": 20, "repo": "acme/app", "installation_id": 42, "label": "acmeci/route", "state": "queued", "at_ms": clock.0.get() }).to_string());
+    run(labelled("in_progress", 20, "acme/app", Some("tryci-gm8muzk538gi-route-90000000020"), "AcmeCI/route"));
+    assert_eq!((said(&config), said(&Config { more_labels: vec![], ..config.clone() })), (is("acmeci", 20), none.clone()));
+    // For a day after the last one.
+    let last = is("acmeci", 20);
+    clock.0.set(clock.0.get() + 86_399_999);
+    assert_eq!(said(&config), last);
+    clock.0.set(clock.0.get() + 1);
+    assert_eq!(said(&config), none);
+    // Nor in the hour after taking over from another control plane, whose machines may still take one queued here.
+    let took_over = |ago: u64| { store.0.borrow_mut().insert("claimed_at".into(), (clock.0.get() - ago).to_string()); };
+    took_over(3_599_999);
+    taken(12, "superci/cpu=2", "tryci-gm8muzk538gi-90000000012");
+    assert_eq!(said(&config), none);
+    took_over(3_600_000);
+    taken(13, "superci/cpu=2", "tryci-gm8muzk538gi-90000000013");
+    assert_eq!(said(&config), is("superci", 13));
+}
+
 #[test]
 fn a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is() {
     use std::cell::{Cell, RefCell as Cel};
@@ -16372,6 +16431,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_a_route_sent_to_a_runner_service_is_kept_among_the_jobs,
         a_repositorys_job_goes_to_the_first_row_with_room_for_it_a_runner_services_through_its_carrier,
         what_an_app_asks_an_organization_for_anew_is_put_off_until_an_owner_accepts_and_then_used_at_once,
+        another_superci_that_takes_jobs_labelled_for_this_one_is_said_until_it_does_no_more,
         a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is,
         a_control_plane_with_no_github_yet_has_no_repositories_and_says_so_until_an_app_is_there,
         a_route_placed_each_job_its_list_names_by_the_order_one_after_another,

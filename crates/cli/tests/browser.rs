@@ -5470,6 +5470,57 @@ fn what_an_app_asks_for_anew_is_said_until_it_is_accepted_or_put_off() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Two SuperCIs with the same label on one organization: GitHub gives a job to either's machine, and says which by its name.
+/// Every page says so, and `superci status`, with the way to where this one is given a label of its own; what the other ran
+/// is as it ended, with where; and once this one answers to that label no more, nothing of it is left.
+#[test]
+fn another_superci_that_takes_these_jobs_is_said_until_this_one_has_a_label_of_its_own() {
+    let Some(mut b) = Browser::open(1300, 900) else { eprintln!("no Chrome here: skipped"); return };
+    let served = serve(|_| {});
+    served.connect_github();
+    let home = signed_in(&served);
+    let ran = |name: &str, runner: &str, conclusion: &str| {
+        let (id, queued) = served.github.queue(name, "superci", served.now_ms());
+        for event in [queued, served.github.start_elsewhere(id, runner), served.github.finish(id, conclusion, "2026-12-30T10:00:01.0000000Z ok", served.now_ms())] { assert_eq!(served.webhook(event), 202) }
+        id
+    };
+    let (passed, failed) = (ran("lint", "tryci-gm8muzk538gi-163336578946", "success"), ran("test", "tryci-gm8muzk538gi-163336578947-x", "failure"));
+    let one = "Another one, whose machines are called tryci-gm8muzk538gi, takes jobs labelled superci too (the last in acme/app): each runs some of the other's, and fails what it has no place for.";
+    let status = || String::from_utf8_lossy(&common::superci(&home, &["status"]).stdout).into_owned();
+    assert!(status().contains(&format!("Two SuperCIs  {one} Give this one a label of its own (`superci labels create NAME`), name it in your workflows, then `superci labels delete superci --confirm`.")), "{}", status());
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+    let notices = |b: &mut Browser| b.eval("[...document.querySelectorAll('.notice.warn')].map(n => [n.querySelector('span').innerText, n.querySelector('a').innerText, new URL(n.querySelector('a').href).search.slice(0, 26)])");
+    for page in ["overview", "runs"] {
+        b.goto(&format!("{link}&p={page}"));
+        b.wait(READ);
+        assert_eq!(notices(&mut b), serde_json::json!([[format!("Two SuperCIs take the same jobs. {one}"), "Change label", "?p=settings&tab=general"]]), "{page}");
+    }
+    // Each as it ended, and where it ran: a failed one says it at once, a passed one among its details.
+    b.goto(&format!("{link}&p=job&id={failed}"));
+    b.wait(&format!("{} && {}", reads("Failed"), reads("It ran on another SuperCI's machine, tryci-gm8muzk538gi-163336578947-x")));
+    b.goto(&format!("{link}&p=job&id={passed}"));
+    b.wait(&format!("{} && !({})", reads("Passed"), reads("It ran on another")));
+    b.wait(&opened_shows("Ran on Another SuperCI's machine, tryci-gm8muzk538gi-163336578946"));
+    // To where it is changed: said there what to do, and not above it too.
+    b.click(".notice.warn a", "Change label");
+    let here = reads("Another SuperCI takes jobs labelled superci too: add a label of your own, name it in your workflows, then remove superci.");
+    b.wait(&format!("location.search.includes('tab=general') && {here} && !document.querySelector('.notice.warn')"));
+    let labels = |b: &mut Browser| { b.click(r#"button[onclick*="'labels'"]"#, "Change"); b.wait("document.getElementById('labels').open") };
+    labels(&mut b);
+    b.fill("#labels form.limit-do input[name=label]", "acmeci");
+    b.click("#labels form.limit-do button", "");
+    b.wait(&format!("{} && {here}", shows("acmeci")));
+    labels(&mut b);
+    b.click(r#"#labels form.kept-label:has(input[value="superci"]) button"#, "Remove");
+    b.wait(&format!("{} && !({here})", shows("acmeci")));
+    b.goto(&format!("{link}&p=overview"));
+    b.wait(READ);
+    assert_eq!(notices(&mut b), serde_json::json!([]));
+    assert!(!status().contains("Two SuperCIs"), "{}", status());
+    let _ = child.kill();
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 /// A runner service whose App the organization does not have: connected here, it gets no job, and its page, its row, Routing
 /// and the sidebar say what is missing until it is installed. On chosen repositories only: said where its minutes are, on
 /// the page of a job that waits there, and by the CLI, with GitHub's page to choose them on.

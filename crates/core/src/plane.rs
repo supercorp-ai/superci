@@ -154,6 +154,8 @@ pub const BUILD: Option<&str> = option_env!("SUPERCI_BUILD_ID");
 
 #[path = "app_asks.rs"]
 mod app_asks;
+#[path = "beside.rs"]
+mod beside;
 #[path = "label_rows.rs"]
 mod label_rows;
 #[path = "route_jobs.rs"]
@@ -615,6 +617,8 @@ pub struct Job {
     /// How the job itself ended, as GitHub said when it was over (`success`, `failure`, `cancelled`, …): whether its
     /// own steps passed. Apart from `state`, which is whether a machine ran it.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub conclusion: Option<String>,
+    /// The runner that ran it, by its name, when that was another SuperCI's (see `beside`).
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub elsewhere: Option<String>,
     /// The job its interrupted machine was running, to be run again once its run has finished.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub rerun: Option<Rerun>,
     /// How often the record was written: one more at each write (see `ControlPlane::keep`). A copy whose count is
@@ -3654,10 +3658,10 @@ impl<'a> ControlPlane<'a> {
         let mut installed = vec![];
         for app in self.config.apps().filter(|_| !light) { installed.extend(github::installations(self.http, app, self.clock.now_ms()).await.unwrap_or_default().into_iter().map(|i| (app.id, i))) }
         // (What is kept as one record each, read together: a store may be a tenth of a second away, every time.)
-        let keys: Vec<String> = [BILLS.to_string(), BUDGET_STOPPED_KEY.to_string(), CLOUD_SAYS_KEY.to_string(), format!("autowould:{}", label_rows::month_of(self.clock.now_ms()))].into_iter()
+        let keys: Vec<String> = [BILLS.to_string(), BUDGET_STOPPED_KEY.to_string(), CLOUD_SAYS_KEY.to_string(), format!("autowould:{}", label_rows::month_of(self.clock.now_ms())), beside::BESIDE.to_string()].into_iter()
             .chain(installed.iter().map(|(_, i)| app_asks::later(i.id))).collect();
         let mut kept = self.store.get_many(&keys).await?.into_iter();
-        let [bills, budget_stopped, cloud_says, auto_would] = std::array::from_fn(|_| kept.next().flatten());
+        let [bills, budget_stopped, cloud_says, auto_would, beside] = std::array::from_fn(|_| kept.next().flatten());
         let read = |kept: Option<String>| kept.and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok());
         let installations: Vec<serde_json::Value> = installed.into_iter().zip(kept).map(|((app, i), later)| serde_json::json!({ "account": i.account, "repositories": i.selection, "id": i.id, "permissions": i.permissions, "app": app, "later": read(later).unwrap_or_else(|| serde_json::json!([])) })).collect();
         // Each App (one per organization), with what it asks GitHub for.
@@ -3790,6 +3794,8 @@ impl<'a> ControlPlane<'a> {
             "public_blocked": self.public_blocked().await,
             // Route jobs GitHub gave to no runner, still queued there: their runs wait, and no job of theirs is known here.
             "routes_waiting": self.routes_waiting().await?,
+            // Another SuperCI whose machines take jobs labelled for this one.
+            "beside": self.beside(beside),
             "jobs": with_machines,
             "usage": usage,
             // Where spot machines are passed over now, for those AWS took back lately (see `spot_out`).
@@ -4176,6 +4182,8 @@ impl<'a> ControlPlane<'a> {
         // (Every job's record, whatever ran it: see `history`.)
         self.keep_record(&payload).await;
         let Some(ev) = github::our_job_among(&payload, &self.config.labels(), &app.owner) else { return Ok(Response::text(202, "not ours")) };
+        // (Taken by another SuperCI's machine: kept, for the pages to say. Not kept, the next one is.)
+        let _ = self.taken_beside(&ev).await;
         // A route job: answered here, with no machine (see `route`).
         if self.is_route(&ev.label) {
             match ev.action.as_str() {
@@ -8544,7 +8552,8 @@ impl<'a> ControlPlane<'a> {
         let (job_id, runner) = (ev.job_id, ev.runner_name.as_deref());
         // (Ended on a runner of this control plane's, by its name, whether still known here or not: it ran.)
         let ran_here = runner.is_some_and(|r| r.starts_with(&format!("{}-", runner_prefix(self.config.name(), &self.config.plane_id))));
-        if let Some(name) = runner.filter(|r| failing_runner(r)) { return self.failed_by_runner(name, job_id).await }
+        // (Another SuperCI's: it failed the job for want of a place there, and the job is over all the same.)
+        if let Some(name) = runner.filter(|r| failing_runner(r) && self.anothers(r).is_none()) { return self.failed_by_runner(name, job_id).await }
         // A job still waiting for room that ran on another job's runner, its beginning never told (GitHub's events
         // come in no set order, and a short job can end first): it takes that runner's machine now, as `started` does,
         // so the job the runner was started for gets a machine again rather than being left queued with none.
@@ -8609,6 +8618,7 @@ impl<'a> ControlPlane<'a> {
             // How it ended is the job's own, whichever machine ran it.
             let said_before = own.conclusion.clone();
             own.conclusion = ev.conclusion.clone().or(said_before.clone());
+            own.elsewhere = runner.filter(|r| self.anothers(r).is_some()).map(str::to_string);
             // (Run by another's machine, which lists it: noted on its own record, once.)
             let listed_before = own.ran_by;
             if own.ran_by.is_none() { own.ran_by = ran_by }

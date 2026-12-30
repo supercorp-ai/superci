@@ -1295,6 +1295,22 @@ fn routes_waiting_notice(views: &[PlaneView]) -> String {
     }).collect()
 }
 
+/// Another SuperCI whose machines take jobs labelled for this one, as a control plane's status has it (one from before
+/// it said so: none): the label they share, and that in a sentence.
+pub fn taken_beside(status: &serde_json::Value) -> Option<(String, String)> {
+    let s = |k: &str| status["beside"][k].as_str();
+    let label = s("label")?;
+    Some((label.to_string(), format!("Another one, whose machines are called {}, takes jobs labelled {label} too (the last in {}): each runs some of the other's, and fails what it has no place for.", s("runners").unwrap_or_default(), s("repo").unwrap_or_default())))
+}
+
+/// On every page, while another SuperCI takes this one's jobs, to where this one is given a label of its own (which
+/// says it itself: `data-beside`).
+fn taken_beside_notice(views: &[PlaneView], page: &str) -> String {
+    let Some((_, said)) = views.get(view::in_use(views)).and_then(|v| taken_beside(v.status.as_ref()?)) else { return String::new() };
+    if place::here().says_beside() || page.contains("data-beside") { return String::new() }
+    format!(r#"<div class="notice warn"><span><b>Two SuperCIs take the same jobs.</b> {}</span><a class="button secondary sm" href="/?p=settings&tab=general">Change label</a></div>"#, esc(&said))
+}
+
 /// The computers that asked to join and wait for an approval (said to who may give it).
 fn computers_asking(v: &PlaneView) -> Vec<&serde_json::Value> { v.status.as_ref().and_then(|s| s["asking"].as_array()).into_iter().flatten().collect() }
 
@@ -1335,6 +1351,7 @@ fn spot_limit_notice(jobs: &[serde_json::Value]) -> String {
 
 /// Why a job did not run (or waits), in plain words: what the control plane recorded, without its machinery.
 fn plain_reason(j: &serde_json::Value) -> String {
+    if let Some(runner) = j["elsewhere"].as_str() { return format!("It ran on another SuperCI's machine, {runner}") }
     let state = j["state"].as_str().unwrap_or_default();
     let place = cloud_name(j["cloud"].as_str().unwrap_or_default()).to_string();
     let Some(e) = j["error"].as_str() else {
@@ -5332,7 +5349,7 @@ mark();load()})();</script>"#;
         let page = d.render(section, &views, last);
         // (What GitHub waits for somebody to accept: on Overview, and on the control plane's page, where the sidebar's dot is.)
         let to_accept = views.get(view::in_use(&views)).filter(|_| section_name(section) == "overview" || (section_name(section) == "planes" && lock(planes_inspect()).is_empty())).map(github_view::notice).unwrap_or_default();
-        let html = format!("{}{said_once}{}{}{}{}{}{}{}{to_accept}{page}", place::here().notice(), d.aws_stuck(), d.aws_ended_notice(), d.others_ended_notice(), Dashboard::cloud_says_notice(&views), public_blocked_notice(&views), routes_waiting_notice(&views), asking_notice(&views, &page));
+        let html = format!("{}{said_once}{}{}{}{}{}{}{}{to_accept}{page}", place::here().notice(), d.aws_stuck(), d.aws_ended_notice(), d.others_ended_notice(), Dashboard::cloud_says_notice(&views), public_blocked_notice(&views), routes_waiting_notice(&views) + &taken_beside_notice(&views, &page), asking_notice(&views, &page));
         // (Each routing form with what the page shows of it: see `with_seen`.)
         let html = match views.get(view::in_use(&views)) { Some(v) => with_seen(&html, v.plane.plane_id(), v.status.as_ref().map(|s| &s["routing"])), None => html };
         let again = if look_again { Some(2) } else { views.get(view::in_use(&views)).and_then(|v| place::here().look_again(section, v)) };
@@ -6823,6 +6840,7 @@ jobs:
             row("Run", run),
             // Its queue, and why it refused the job when it did (its runner failed it before any step).
             row("Queue", queue_said(&j)),
+            row("Ran on", j["elsewhere"].as_str().map(|r| format!("Another SuperCI's machine, {}", esc(r))).unwrap_or_default()),
             match aws_machine(&j) {
                 Some((machine, market, place)) => [row("Machine", esc(&machine)), row("Spot or on-demand", esc(&market)), row("Region", esc(&place))].concat(),
                 None => String::new(),
@@ -9998,7 +10016,9 @@ fn called_card(v: &PlaneView) -> String {
         if i == 0 && labels.len() > 1 { r#" <small class="faint">shown in examples</small>"# } else { "" },
         if labels.len() > 1 { r#"<button class="button secondary sm">Remove</button>"# } else { "" }, l = esc(l))).collect::<String>();
     let label_dialog = format!(r#"<dialog class="dlg" id="labels" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head">{}<span><strong>Labels</strong><small>A workflow may name any of them {named_in}.</small></span>{close}</div><div class="kept-labels">{kept}</div><form method="post" action="/labels" class="limit-do"><input name="label" placeholder="acmeci" aria-label="A label to add" pattern="[a-z][a-z0-9]{{1,23}}" required spellcheck="false" autocomplete="off"><button class="button primary sm">Add</button></form></div></dialog>"#, logo(ICON_TAG));
-    let label_row = format!(r#"<div class="default-machine">{}<span class="dm-main"><strong>Labels</strong><small>What workflows name {named_in}.</small></span><span class="dm-spec">{}</span><button type="button" class="button secondary sm" onclick="document.getElementById('labels').showModal()">Change</button></div>"#,
+    // (Another SuperCI has one of them too: what to do about it, here where it is done.)
+    let shared = v.status.as_ref().and_then(taken_beside).map(|(l, _)| format!(r#"<span data-beside> Another SuperCI takes jobs labelled <code>{l}</code> too: add a label of your own, name it in your workflows, then remove <code>{l}</code>.</span>"#, l = esc(&l))).unwrap_or_default();
+    let label_row = format!(r#"<div class="default-machine">{}<span class="dm-main"><strong>Labels</strong><small>What workflows name {named_in}.{shared}</small></span><span class="dm-spec">{}</span><button type="button" class="button secondary sm" onclick="document.getElementById('labels').showModal()">Change</button></div>"#,
         logo(ICON_TAG), labels.iter().map(|l| format!(r#"<span class="lim">{}</span>"#, esc(l))).collect::<String>());
     // Its name: what it is called in the dashboard and on GitHub.
     let name = esc(&v.name());
@@ -12261,7 +12281,7 @@ mod tests {
     }
 
     /// With SUPERCI_PREVIEW_DIR set, each screen is also written there as a page, to look at.
-    fn preview(name: &str, fragment: &str) {
+    pub(super) fn preview(name: &str, fragment: &str) {
         let Ok(dir) = std::env::var("SUPERCI_PREVIEW_DIR") else { return };
         let page = String::from_utf8(Dashboard::page("overview").body).unwrap()
             .replace(r#"<main class="main" id="live">"#, r#"<main class="main" id="live" data-static>"#)
@@ -17816,6 +17836,36 @@ mod rest_tests {
         // While its control plane does not answer: nothing is said to be missing, GitHub least of all.
         assert!(vendor_lacks(&PlaneView { status: None, github: false, ..v.clone() }, x).is_none());
         assert!(matches!(vendor_lacks(&PlaneView { github: false, ..v }, x), Some(Lacks::GitHub)));
+    }
+
+    /// Another SuperCI that takes this one's jobs, above every page, and in Settings on the row of the labels, where it is
+    /// changed: there alone, then. Not where the place the pages are served from says it itself; nothing without a status.
+    #[test]
+    fn another_superci_that_takes_the_same_jobs_is_said_above_the_pages_and_at_the_labels() {
+        struct Says;
+        impl place::Place for Says { fn says_beside(&self) -> bool { true } }
+        let took = |runners: &str| seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "beside": { "runners": runners, "label": "superci", "repo": "acme/app", "job_id": 7, "at_ms": 1 } }));
+        let v = took("<try>ci-gm8muzk538gi");
+        let notice = taken_beside_notice(&[v.clone()], "<p>Runs</p>");
+        assert_eq!(notice, r#"<div class="notice warn"><span><b>Two SuperCIs take the same jobs.</b> Another one, whose machines are called &lt;try&gt;ci-gm8muzk538gi, takes jobs labelled superci too (the last in acme/app): each runs some of the other&#39;s, and fails what it has no place for.</span><a class="button secondary sm" href="/?p=settings&tab=general">Change label</a></div>"#);
+        let row = called_card(&v);
+        assert!(plain(&row).contains("What workflows name in runs-on. Another SuperCI takes jobs labelled superci too: add a label of your own, name it in your workflows, then remove superci."), "{row}");
+        assert_eq!(taken_beside_notice(&[v.clone()], &row), "");
+        place::OF_THIS_TEST.with(|p| p.set(Some(&Says)));
+        let there = taken_beside_notice(&[v.clone()], "");
+        place::OF_THIS_TEST.with(|p| p.set(None));
+        assert_eq!(there, "");
+        let alone = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "beside": null }));
+        for none in [vec![], vec![PlaneView { status: None, ..v.clone() }], vec![alone.clone()]] { assert_eq!(taken_beside_notice(&none, ""), "") }
+        assert!(!called_card(&alone).contains("data-beside"));
+        let v = took("tryci-gm8muzk538gi");
+        let d = Dashboard::new();
+        for (page, drawn) in [("overview", "beside-overview"), ("settings", "beside-settings")] {
+            *lock(settings_tab()) = "general".into();
+            let html = d.render(page, &[v.clone()], None);
+            *lock(settings_tab()) = String::new();
+            super::tests::preview(drawn, &format!("{}{html}", taken_beside_notice(&[v.clone()], &html)));
+        }
     }
 
     /// The sidebar's dots: a computer that waits, an App installed nowhere, a GitLab that refuses its token, a permission

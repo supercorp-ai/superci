@@ -32,6 +32,8 @@ pub trait Place: Send + Sync {
     fn look_again(&self, page: &str, v: &PlaneView) -> Option<u32> { view::look_again(page, v).filter(|_| ["", "overview", "jobs", "runs"].contains(&page)) }
     /// Said at the top of every page, to whoever looks.
     fn notice(&self) -> String { String::new() }
+    /// Whether that says already that another SuperCI takes this one's jobs, and what there is to do: no page says it again.
+    fn says_beside(&self) -> bool { false }
     fn words(&self) -> Words { Words::default() }
 
     // ---- The control plane

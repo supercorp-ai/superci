@@ -55,9 +55,9 @@ pub const RUN_FIELDS: &[Field] = &[
 /// How a job stands (one of `JOB_STATUS`).
 pub fn job_status(j: &Value) -> &'static str {
     // (A record ended without its machine running the job, the job run elsewhere all the same: how GitHub says it
-    // ended. A job's own record is swept when another job's machine ran it.)
+    // ended. A job's own record is swept when another job's machine ran it, and cancelled when another SuperCI's did.)
     let state = match (j["state"].as_str().unwrap_or_default(), j["conclusion"].as_str()) {
-        ("swept" | "orphan", Some(_)) => "done",
+        ("swept" | "orphan" | "cancelled", Some(_)) => "done",
         (state, _) => state,
     };
     match (state, j["conclusion"].as_str()) {
@@ -212,6 +212,8 @@ mod tests {
         for (state, conclusion, said) in [("done", Some("success"), "passed"), ("done", Some("failure"), "failed"), ("done", Some("timed_out"), "failed"), ("done", Some("startup_failure"), "failed"),
             ("done", Some("cancelled"), "cancelled"), ("done", Some("skipped"), "skipped"), ("done", Some("neutral"), "skipped"), ("done", None, "done"), ("done", Some("stale"), "done"),
             ("failed", None, "failed"), ("swept", None, "failed"), ("cancelled", None, "cancelled"), ("orphan", None, "cancelled"), ("running", None, "running"), ("waiting", None, "waiting"),
+            // Its own machine never had it, and it ended all the same: as GitHub says.
+            ("swept", Some("success"), "passed"), ("orphan", Some("success"), "passed"), ("cancelled", Some("success"), "passed"), ("cancelled", Some("failure"), "failed"), ("cancelled", Some("cancelled"), "cancelled"),
             ("launching", None, "starting"), ("", None, "starting")] {
             assert_eq!(job_status(&job(1, 1, state, conclusion)), said, "{state} {conclusion:?}");
             assert!(JOB_STATUS.contains(&said));
