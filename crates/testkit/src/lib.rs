@@ -793,7 +793,7 @@ impl Aws {
         let (_, input) = given.get_mut(token)?;
         field(message, 2).into_iter().for_each(|(_, piece)| input.extend(piece));
         if field(message, 4).iter().all(|(last, _)| *last == 0) { return None }
-        let (command, input) = given.remove(token)?;
+        let (command, input) = given.remove(token).unwrap();
         drop(given);
         uploads::sandbox(&command, &input)
     }
