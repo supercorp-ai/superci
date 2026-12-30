@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.32.1
+## 0.32.1 — 2026-12-30
 
 Control planes at Cloudflare that also run jobs there can be updated again
 

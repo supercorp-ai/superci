@@ -989,7 +989,7 @@ dependencies = [
 
 [[package]]
 name = "image-reader"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "fuser",
  "libc",
@@ -2571,7 +2571,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "superci"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2588,7 +2588,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "superci-core 0.32.0",
+ "superci-core 0.32.1",
  "superci-programs-cache",
  "superci-programs-layers",
  "superci-programs-planes",
@@ -2602,7 +2602,7 @@ dependencies = [
 
 [[package]]
 name = "superci-app-model"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -2611,18 +2611,18 @@ dependencies = [
 
 [[package]]
 name = "superci-cache"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "getrandom 0.2.17",
  "serde_json",
- "superci-core 0.32.0",
+ "superci-core 0.32.1",
  "superci-testkit",
  "ureq",
 ]
 
 [[package]]
 name = "superci-compat"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2630,37 +2630,16 @@ dependencies = [
  "rsa",
  "serde_json",
  "sha2",
- "superci-core 0.31.0",
  "superci-core 0.32.0",
+ "superci-core 0.32.1",
  "url",
-]
-
-[[package]]
-name = "superci-core"
-version = "0.31.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be1a84c2ce8ca18a8cf8cb4987fca20ce028b458fe7203cfeffb342bb508c896"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "futures",
- "getrandom 0.2.17",
- "hmac",
- "miniz_oxide",
- "p256",
- "rsa",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "superci-providers 0.31.0",
- "url",
- "yaml-rust2",
 ]
 
 [[package]]
 name = "superci-core"
 version = "0.32.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bcda06a373ac0c73c42a36232772685534dc736b285d2b079e2070cad474df42"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2680,8 +2659,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "superci-core"
+version = "0.32.1"
+dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "futures",
+ "getrandom 0.2.17",
+ "hmac",
+ "miniz_oxide",
+ "p256",
+ "rsa",
+ "serde",
+ "serde_json",
+ "sha1",
+ "sha2",
+ "superci-providers 0.32.1",
+ "url",
+ "yaml-rust2",
+]
+
+[[package]]
 name = "superci-host"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -2697,7 +2697,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "superci-core 0.32.0",
+ "superci-core 0.32.1",
  "superci-job",
  "superci-net",
  "superci-testkit",
@@ -2709,7 +2709,7 @@ dependencies = [
 
 [[package]]
 name = "superci-init"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "flate2",
  "libc",
@@ -2720,7 +2720,7 @@ dependencies = [
 
 [[package]]
 name = "superci-job"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2732,7 +2732,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "superci-core 0.32.0",
+ "superci-core 0.32.1",
  "tar",
  "ureq",
  "windows-sys 0.61.2",
@@ -2740,7 +2740,7 @@ dependencies = [
 
 [[package]]
 name = "superci-layers"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "base64 0.22.1",
  "hyper-util",
@@ -2764,7 +2764,7 @@ dependencies = [
 
 [[package]]
 name = "superci-net"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "ipconfig",
  "libc",
@@ -2780,7 +2780,7 @@ dependencies = [
 
 [[package]]
 name = "superci-plane-aws"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2790,7 +2790,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "superci-core 0.32.0",
+ "superci-core 0.32.1",
  "superci-testkit",
  "ureq",
  "zstd",
@@ -2798,7 +2798,7 @@ dependencies = [
 
 [[package]]
 name = "superci-plane-cloudflare"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2806,7 +2806,7 @@ dependencies = [
  "js-sys",
  "libc",
  "serde_json",
- "superci-core 0.32.0",
+ "superci-core 0.32.1",
  "superci-testkit",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2815,35 +2815,35 @@ dependencies = [
 
 [[package]]
 name = "superci-plane-modal"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
  "futures",
  "libc",
  "serde_json",
- "superci-core 0.32.0",
+ "superci-core 0.32.1",
  "superci-testkit",
  "ureq",
 ]
 
 [[package]]
 name = "superci-programs-cache"
-version = "0.32.0"
+version = "0.32.1"
 
 [[package]]
 name = "superci-programs-layers"
-version = "0.32.0"
+version = "0.32.1"
 
 [[package]]
 name = "superci-programs-planes"
-version = "0.32.0"
+version = "0.32.1"
 
 [[package]]
 name = "superci-providers"
-version = "0.31.0"
+version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf247d03c57085c0ad66b91e66d9a34fdc1098fc11620bee2a1ddd1ae62cf2f0"
+checksum = "affa1d155439051ff2d417cbbfd850a370bc44d4631848aa1719d41dfe306339"
 dependencies = [
  "serde",
  "serde_json",
@@ -2851,7 +2851,7 @@ dependencies = [
 
 [[package]]
 name = "superci-providers"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2859,12 +2859,12 @@ dependencies = [
 
 [[package]]
 name = "superci-runners-cloudflare"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "getrandom 0.2.17",
  "js-sys",
  "serde_json",
- "superci-core 0.32.0",
+ "superci-core 0.32.1",
  "superci-testkit",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2873,7 +2873,7 @@ dependencies = [
 
 [[package]]
 name = "superci-testkit"
-version = "0.32.0"
+version = "0.32.1"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2883,7 +2883,7 @@ dependencies = [
  "http",
  "libc",
  "serde_json",
- "superci-core 0.32.0",
+ "superci-core 0.32.1",
  "tokio",
  "url",
 ]
