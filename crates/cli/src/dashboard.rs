@@ -6571,7 +6571,7 @@ jobs:
   {}:
     <span class="hl">runs-on: {}</span>
     steps:
-      - uses: actions/checkout@v5</pre>"#, esc(&job), esc(&runs_on));
+      - uses: actions/checkout@v7</pre>"#, esc(&job), esc(&runs_on));
         let other = if label == "superci" { String::new() } else { format!("\n      label: {}", esc(&label)) };
         let route = format!(r#"<pre class="snippet labels">name: CI
 on: [push]
@@ -6585,7 +6585,7 @@ jobs:
     <span class="hl">needs: superci</span>
     <span class="hl">runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).{job} }}}}</span>
     steps:
-      - uses: actions/checkout@v5</pre>"#, superci_core::route::USES, esc(&runs_on), job = esc(&job));
+      - uses: actions/checkout@v7</pre>"#, superci_core::route::USES, esc(&runs_on), job = esc(&job));
         // (Runner services in the queue take its jobs only through a route job: then that alone is offered, never the
         // label in runs-on, which would keep its jobs from them.)
         let routed = !services.is_empty();
