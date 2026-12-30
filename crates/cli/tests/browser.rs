@@ -5656,6 +5656,19 @@ fn a_job_that_free_minutes_cover_is_said_to_cost_nothing() {
         b.eval("[...document.querySelectorAll('.ub-row:not(.ub-cols)')].map(r => [r.querySelector('.ub-name').innerText, [...r.querySelectorAll('.fig')].pop().innerText])")
     };
     assert_eq!((usage(&mut b, "provider"), usage(&mut b, "pricing")), (serde_json::json!([["Blacksmith", "$0.00"]]), serde_json::json!([["Included minutes", "$0.00"]])));
+    // Providers says what the month's jobs took of its free minutes, in the list and on its own page; so does the CLI.
+    served.upkeep();
+    b.goto(&format!("{link}&p=providers"));
+    b.wait(READ);
+    assert_eq!(b.eval("[...document.querySelectorAll('main a.conn-row')].map(r => r.querySelector('strong').innerText + ': ' + r.querySelector('.conn-use').innerText.replace(/\\s+/g, ' '))"),
+        serde_json::json!(["Blacksmith: 2 / 3,000 min 2,998 free left", "Cloudflare: 0 min"]));
+    b.goto(&format!("{link}&p=provider&id=blacksmith"));
+    b.wait(&opened_shows("Used this month A minute on a larger machine uses more than one free minute 2 / 3,000 min 2,998 free left"));
+    let listed = common::json(&home, &["runners", "list"]).1["order"][0].clone();
+    assert_eq!((listed["cloud"].as_str(), listed["minutes"].as_u64()), (Some("blacksmith"), Some(2)), "{listed}");
+    assert_eq!(listed["free"], serde_json::json!({ "unit": "minutes", "used": 2.0, "of": 3000.0, "left": 2998.0, "once": false }));
+    let said = String::from_utf8_lossy(&common::superci(&home, &["runners", "list"]).stdout).into_owned();
+    assert!(said.contains("1. blacksmith     jobs at once: as many as its account allows  2 minutes this month\n") && said.contains("Blacksmith for acme: 2998 free minutes left of 3000 minutes a month; free only"), "{said}");
     // One free minute left, where the job takes two: its price.
     for (of, much) in [("vendor-used:acme:blacksmith:", "2999"), ("vendor-usd:acme:blacksmith:", "11.996")] {
         let key = served.store.under(of)[0].0.clone();
