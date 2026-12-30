@@ -1,1 +1,8 @@
-{}
+{
+  "cli reads · events · the last release's CLI on this control plane · jobs list --filter=status:passed*": {
+    "was": "*",
+    "now": "*",
+    "why": "A job that a machine of somebody else's ran (GitHub's own, here) is as GitHub says it ended: among those that passed. The last release had it as cancelled, for the machine it had started for the job was ended without it, and its own CLI still words it so.",
+    "users": "none: a list of the jobs that passed has such a job in it too; none runs elsewhere than before"
+  }
+}

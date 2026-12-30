@@ -211,9 +211,11 @@ fn event_steps() -> Vec<Asked> {
 
 fn webhook(action: &str, job: u64, label: &str, runner: Option<&str>, private: bool) -> Asked { webhook_labels(action, job, &[label], runner, private) }
 
-/// (A job's run is one of three by its id, 3 to 5: runs listed and paged as well as jobs.)
+/// (A job's run is one of three by its id, 3 to 5: runs listed and paged as well as jobs. One over that no runner took
+/// was cancelled while it waited: GitHub says no other end of it.)
 fn webhook_labels(action: &str, job: u64, labels: &[&str], runner: Option<&str>, private: bool) -> Asked {
-    let body = json!({ "action": action, "workflow_job": { "id": job, "run_id": 3 + job % 3, "labels": labels, "runner_name": runner, "workflow_name": "CI", "name": "test", "conclusion": if action == "completed" { json!("success") } else { Value::Null } },
+    let ended = match runner { _ if action != "completed" => Value::Null, Some(_) => json!("success"), None => json!("cancelled") };
+    let body = json!({ "action": action, "workflow_job": { "id": job, "run_id": 3 + job % 3, "labels": labels, "runner_name": runner, "workflow_name": "CI", "name": "test", "conclusion": ended },
         "repository": { "full_name": "acme/app", "private": private }, "installation": { "id": 42 } }).to_string();
     let sig = format!("sha256={}", superci_core::crypto::hex(&superci_core::crypto::hmac_sha256(b"whsec", body.as_bytes())));
     Asked { method: "POST", path: "/webhook".into(), headers: vec![("x-github-event".into(), "workflow_job".into()), ("x-hub-signature-256".into(), sig)], body }
