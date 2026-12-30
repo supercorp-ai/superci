@@ -1,0 +1,166 @@
+{
+  "$schema": "../schema.json",
+  "id": "promigence",
+  "name": "Promigence",
+  "type": "runner-service",
+  "website": "https://www.promigence.ai",
+  "notes": "Sign-up is by invitation (2026-12-30), and it calls itself a beta. Each repository is also added under Runners in its console. Its image is its own, of Ubuntu 24.04 with git, Python, Node.js 24 and compilers, not GitHub's: other tools need their setup step. Processor, Ubuntu and disk as its published command has them (npm promigence 0.1.0-beta.27).",
+  "github_app": "promigence-app",
+  "runs_from_a_computer": false,
+  "spend_cap": "superci-counts",
+  "sources": {
+    "runner": {
+      "url": "https://www.promigence.ai/docs/guides/github-actions-runner",
+      "read_on": "2026-12-30",
+      "quote": "Up to 10 of the repository's jobs run at once unless you change it there, and each job is billed for the seconds it runs."
+    },
+    "pricing": {
+      "url": "https://www.promigence.ai/pricing",
+      "read_on": "2026-12-30",
+      "quote": "$10 free, no card. $40 more when you add one."
+    },
+    "limits": {
+      "url": "https://www.promigence.ai/docs/limits",
+      "read_on": "2026-12-30",
+      "quote": "A new account runs 20 sandboxes at once, each for up to an hour"
+    }
+  },
+  "offerings": [
+    {
+      "id": "promigence-small",
+      "label": "promigence-small",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 4,
+      "disk_gb": 10,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "runner"
+    },
+    {
+      "id": "promigence-medium",
+      "label": "promigence-medium",
+      "aliases": [
+        "promigence"
+      ],
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "disk_gb": 20,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "runner",
+      "notes": "`promigence` alone is this size unless the repository's in its console is another."
+    },
+    {
+      "id": "promigence-large",
+      "label": "promigence-large",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "disk_gb": 40,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2026-12-30",
+      "source": "runner"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000046",
+      "from": "2026-12-30",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000128",
+      "from": "2026-12-30",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000256",
+      "from": "2026-12-30",
+      "source": "pricing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "minimum_seconds": 1.0,
+      "scope": "job",
+      "basis": "stated",
+      "from": "2026-12-30",
+      "source": "runner"
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "10",
+      "resets": "never",
+      "per": "organization",
+      "valid_days": 30,
+      "from": "2026-12-30",
+      "source": "pricing",
+      "notes": "Once, no card, claimed in its console before the first job. What a waiting job does once it is used up is not said."
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "40",
+      "resets": "never",
+      "per": "organization",
+      "requires": [
+        "card"
+      ],
+      "where": {
+        "trial": true
+      },
+      "from": "2026-12-30",
+      "source": "pricing",
+      "notes": "More, once a card is added; the card is charged for use past it."
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 60,
+      "concurrent_jobs": 20,
+      "from": "2026-12-30",
+      "source": "limits",
+      "notes": "A new account's; more on request. 10 jobs at once a repository unless changed in its console."
+    }
+  ]
+}

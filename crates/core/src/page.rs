@@ -893,7 +893,7 @@ a.jl-row:hover{background:var(--card)}.jl-head{color:var(--muted);font-size:12px
 .flow{position:relative;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));height:147px;align-items:center;margin:-4px 0 34px}
 .flow canvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;-webkit-mask-image:linear-gradient(transparent,#000 38%,#000 62%,transparent);mask-image:linear-gradient(transparent,#000 38%,#000 62%,transparent)}
 .flow-node{position:relative;display:grid;justify-items:center;justify-self:center;width:210px;max-width:100%;text-align:center;color:var(--ink);text-decoration:none;border-radius:12px}
-.flow-node>.logo,.flow-core{border-radius:14px!important;box-shadow:inset 0 1px 3px #ffffff40,inset 0 -3px 5px #0005,0 6px 12px #000a,0 0 20px #0049ff8a}
+.flow-node>.logo{background:#1b1b1e}.flow-node>.logo,.flow-core{border-radius:14px!important;box-shadow:inset 0 1px 3px #ffffff40,inset 0 -3px 5px #0005,0 6px 12px #000a,0 0 20px #0049ff8a}
 .flow-core{display:grid;place-items:center;width:51px;height:51px;background:linear-gradient(155deg,#2476ff,#0648ff 60%,#0022ae);color:#fff;box-shadow:inset 0 2px 3px #ffffff80,0 5px 16px #000a,0 0 24px #0051ffaf}.flow-core svg{width:33px;height:33px;fill:#fff}.flow-core.waiting{background:var(--raised)}.flow-core.term{background:#1b1b1e}.flow-core.term svg{width:26px;height:26px;fill:#fff}.flow-core.waiting svg{width:24px;height:24px;fill:var(--muted)}
 .flow-node>span:last-child{position:absolute;top:calc(100% + 8px);max-width:100%;display:grid;gap:3px;padding-inline:3px;text-shadow:0 1px 4px #000}
 .flow-node b{font-size:13px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.flow-node small{color:var(--muted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -1229,7 +1229,7 @@ details.rel[open]::details-content,details.rec[open]::details-content,details.jr
 .seg-measure>*,.seg-measure>label,.seg-measure>a{transition:none!important}
 /* Route hero in light: the nodes stay dark tiles, as the design's; labels without the dark glow. */
 @media (prefers-color-scheme:light){
-.flow-node>.logo{background:#1b1b1e!important;box-shadow:inset 0 1px 2px #ffffff30,inset 0 -3px 5px #0006,0 6px 14px #0000002e,0 0 18px #0049ff40!important}
+.flow-node>.logo{box-shadow:inset 0 1px 2px #ffffff30,inset 0 -3px 5px #0006,0 6px 14px #0000002e,0 0 18px #0049ff40!important}
 .flow-node>.logo:not([data-p=machine]) path[fill="var(--ink)"]{fill:#fff}
 .flow-node>span:last-child{text-shadow:0 0 6px #fff,0 0 2px #fff}
 .flow-core{box-shadow:inset 0 1px 3px #ffffff40,inset 0 -3px 5px #0004,0 6px 14px #0049ff40,0 0 20px #0049ff55!important}
