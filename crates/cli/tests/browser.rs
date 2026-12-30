@@ -5321,6 +5321,10 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.fill("#few-providers input", "macos");
     let macs = shown(&mut b);
     assert!(macs.contains(&"GitHub".to_string()) && macs.contains(&"GetMac".to_string()) && !macs.contains(&"Blacksmith".to_string()), "{macs:?}");
+    // (One that is coming is found and said to be, and the fold with all of those is gone while a search is on.)
+    assert_eq!(b.eval("!!document.querySelector('#connect-provider details.more').offsetParent"), serde_json::json!(true));
+    b.fill("#few-providers input", "hetz");
+    assert_eq!((shown(&mut b), b.eval("[document.querySelector('#few-providers .few-do').innerText.trim(), !document.querySelector('#connect-provider details.more').offsetParent]")), (vec!["Hetzner".to_string()], serde_json::json!(["1 found", true])));
     b.fill("#few-providers input", "blacks");
     assert_eq!(shown(&mut b), ["Blacksmith"]);
     b.eval("[...document.querySelectorAll('#connect-provider .pick')].find(p => p.innerText.includes('Blacksmith')).querySelector('button').click(); true");
@@ -12628,7 +12632,7 @@ mod github_in_browser {
         served.github.set_group_without_repo(true);
         let (id, queued) = served.github.queue("superci", "superci/route", served.now_ms());
         assert_eq!(served.webhook(queued), 202);
-        let said = "acme/app: 1 run waits for a route job. acme's Default runner group does not include the repository. Once changed, SuperCI takes the job by itself.";
+        let said = "acme/app: 1 run waits at its route job. acme's Default runner group does not include the repository. Once changed, SuperCI takes the job by itself.";
         let page = "https://github.com/organizations/acme/settings/actions/runner-groups/1";
         for of in ["status", "runs list"] {
             let o = common::superci(&home, &of.split(' ').collect::<Vec<_>>());

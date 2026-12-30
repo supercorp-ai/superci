@@ -1273,7 +1273,7 @@ fn public_blocked_notice(views: &[PlaneView]) -> String {
 pub fn routes_waiting(status: &serde_json::Value) -> Vec<(String, serde_json::Value)> {
     status["routes_waiting"].as_array().into_iter().flatten().map(|w| {
         let runs = w["runs"].as_array().map_or(0, Vec::len);
-        (format!("{}: {} for a route job. {}", w["repo"].as_str().unwrap_or_default(), if runs == 1 { "1 run waits".to_string() } else { format!("{runs} runs wait") }, w["why"].as_str().unwrap_or_default()), w.clone())
+        (format!("{}: {} route job. {}", w["repo"].as_str().unwrap_or_default(), if runs == 1 { "1 run waits at its".to_string() } else { format!("{runs} runs wait at their") }, w["why"].as_str().unwrap_or_default()), w.clone())
     }).collect()
 }
 
@@ -6351,7 +6351,10 @@ impl Dashboard {
         rows.extend(further);
         rows.push(computers);
         rows.extend(services.chain(keyed));
-        format!(r#"{}<div class="picks page">{}</div>"#, few_of("provider", "few-providers", first, "picks page", &rows), more_clouds(&soon(|c| c.runners)))
+        // (Those that are coming: folded below, and in a search each on its own.)
+        let coming = soon(|c| c.runners);
+        let found: Vec<_> = coming.iter().map(|(p, what)| (format!("{} {what}", provider_name(p)), soon_row(p, what))).collect();
+        format!(r#"{}<div class="picks page">{}</div>"#, few_of("provider", "few-providers", first, "picks page", &rows, &found), more_clouds(&coming))
     }
 
     /// Where jobs come from: a row per code host (GitHub, GitLab; the rest folded as coming), each with its state and
@@ -8128,11 +8131,15 @@ fn soon(what: impl Fn(&superci_core::catalog::Coming) -> Option<&'static str>) -
     list.into_iter().map(|(_, word, w)| (word, w)).collect()
 }
 
+/// One that is coming, and what SuperCI will do there.
+fn soon_row(provider: &str, what: &str) -> String {
+    format!(r#"<div class="pick soon">{}<span><strong>{}</strong><small>{}</small></span><span class="soon-tag">Soon</span></div>"#, logo(provider, 36), esc(provider_name(provider)), esc(what.trim_end_matches('.')))
+}
+
 fn more_rows(title: &str, list: &[(&str, &str)]) -> String {
     let first: Vec<&str> = list.iter().take(3).map(|(p, _)| provider_name(p)).collect();
     let stack = list.iter().take(4).map(|(p, _)| logo(p, 16)).collect::<String>();
-    let rows = list.iter().map(|(p, what)| format!(r#"<div class="pick soon">{}<span><strong>{}</strong><small>{}</small></span><span class="soon-tag">Soon</span></div>"#,
-        logo(p, 36), esc(provider_name(p)), esc(what.trim_end_matches('.')))).collect::<String>();
+    let rows = list.iter().map(|(p, what)| soon_row(p, what)).collect::<String>();
     format!(r#"<details class="more"><summary class="pick"><span class="stack">{stack}</span><span><strong>{}</strong><small>{} and {} more, coming soon</small></span><span class="pick-end"><svg class="ic chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg></span></summary><div class="picks">{rows}</div></details>"#,
         esc(title), esc(&first.join(", ")), list.len().saturating_sub(3))
 }
@@ -9013,13 +9020,15 @@ fn route_dialog(v: &PlaneView, q: &superci_core::plane::Queue, job_label: &str) 
 /// more are shown (five at least, twenty at most), twenty more each time they are asked for, and a search looks through
 /// all of them (`superciFew`, in the page's script). Eight or fewer, or all of them shown anyway: the rows alone.
 /// `rows`: each one's name, which the search reads, and its element.
-fn few(id: &str, in_use: usize, class: &str, rows: &[(String, String)]) -> String { few_of("repository", id, (in_use + 3).clamp(5, 20), class, rows) }
+fn few(id: &str, in_use: usize, class: &str, rows: &[(String, String)]) -> String { few_of("repository", id, (in_use + 3).clamp(5, 20), class, rows, &[]) }
 
-/// The same of something else (`what`: one of them, as the search asks for it), with so many shown at first.
-fn few_of(what: &str, id: &str, first: usize, class: &str, rows: &[(String, String)]) -> String {
+/// The same of something else (`what`: one of them, as the search asks for it), with so many shown at first. `found`:
+/// those only a search shows, and that count only there.
+fn few_of(what: &str, id: &str, first: usize, class: &str, rows: &[(String, String)], found: &[(String, String)]) -> String {
     let all = rows.len();
     let first = if all <= first.max(8) { all } else { first };
-    let drawn: String = rows.iter().enumerate().map(|(i, (name, row))| row.replacen(' ', &format!(r#" data-find="{}"{} "#, esc(&name.to_lowercase()), if i < first { "" } else { " hidden" }), 1)).collect();
+    let marked = |name: &str, row: &str, how: &str| row.replacen(' ', &format!(r#" data-find="{}"{how} "#, esc(&name.to_lowercase())), 1);
+    let drawn: String = rows.iter().enumerate().map(|(i, (name, row))| marked(name, row, if i < first { "" } else { " hidden" })).chain(found.iter().map(|(name, row)| marked(name, row, " data-found hidden"))).collect();
     if first == all { return format!(r#"<div class="{class}">{drawn}</div>"#) }
     format!(r#"<div class="few" id="{id}" data-few="{first}"><label class="lt-find">{}<input type="search" placeholder="Find a {what}" aria-label="Find a {what}" autocomplete="off" spellcheck="false" oninput="superciFewFind(this)" onkeydown="if(event.key==='Enter')event.preventDefault()"></label><div class="{class}">{drawn}</div><div class="few-do"><button type="button" class="button secondary sm" onclick="superciFewMore(this)">Show {} more</button><span class="faint" role="status">{first} of {all}</span></div></div>"#,
         superci_core::icons::icon("MagnifyingGlass", false), (all - first).min(20))
@@ -12403,9 +12412,9 @@ mod tests {
         let view = |status: Option<serde_json::Value>| PlaneView { plane: plane.clone(), online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false,
             version: Some(superci_core::plane::VERSION.into()), status };
         let waits = |runs: serde_json::Value, page: serde_json::Value| view(Some(serde_json::json!({ "routes_waiting": [{ "repo": "acme/app", "runs": runs, "why": "Why.", "page": page, "link": "https://github.com/acme/app/actions/runs/2" }] })));
-        let notice = |said: &str, at: &str, open: &str| format!(r#"<div class="notice warn"><span>acme/app: {said} for a route job. Why.</span><a class="button secondary sm" href="{at}" target="_blank" rel="noopener">{open} ↗</a></div>"#);
-        assert_eq!(routes_waiting_notice(&[waits(serde_json::json!([1, 2]), "https://github.com/group".into())]), notice("2 runs wait", "https://github.com/group", "Open runner group"));
-        assert_eq!(routes_waiting_notice(&[waits(serde_json::json!([2]), serde_json::Value::Null)]), notice("1 run waits", "https://github.com/acme/app/actions/runs/2", "Open run"));
+        let notice = |said: &str, at: &str, open: &str| format!(r#"<div class="notice warn"><span>acme/app: {said} route job. Why.</span><a class="button secondary sm" href="{at}" target="_blank" rel="noopener">{open} ↗</a></div>"#);
+        assert_eq!(routes_waiting_notice(&[waits(serde_json::json!([1, 2]), "https://github.com/group".into())]), notice("2 runs wait at their", "https://github.com/group", "Open runner group"));
+        assert_eq!(routes_waiting_notice(&[waits(serde_json::json!([2]), serde_json::Value::Null)]), notice("1 run waits at its", "https://github.com/acme/app/actions/runs/2", "Open run"));
         for none in [vec![], vec![view(None)], vec![view(Some(serde_json::json!({})))]] { assert_eq!(routes_waiting_notice(&none), "") }
     }
 
@@ -12422,7 +12431,9 @@ mod tests {
         // one's name and what it says of itself.
         let list = d.connect_list(&view);
         let rows: Vec<&str> = list.split(r#"<div data-find=""#).skip(1).collect();
-        assert_eq!(rows.len(), 4 + superci_core::vendors::VENDORS.len() + superci_core::sandboxes::KEYED.len());
+        // (Those that are coming are found too, each said to be, and count with the others only then.)
+        let (rows, coming) = rows.split_at(4 + superci_core::vendors::VENDORS.len() + superci_core::sandboxes::KEYED.len());
+        assert!(coming.len() == soon(|c| c.runners).len() && coming.iter().all(|r| r.contains(r#"" data-found hidden class="pick soon">"#)) && coming.iter().any(|r| r.starts_with("hetzner ")) && !rows.iter().any(|r| r.contains("data-found")), "{list}");
         let named = |r: &&str| r.split_once("<strong>").unwrap().1.split('<').next().unwrap().to_string();
         assert_eq!(rows.iter().take(6).map(named).collect::<Vec<_>>(), ["Cloudflare", "AWS", "Modal", "Your own computer", "GitHub", "Blacksmith"]);
         assert_eq!(rows.iter().position(|r| r.contains(r#"" hidden class="#)), Some(8), "{list}");
