@@ -16041,6 +16041,10 @@ mod rest_tests {
         assert_eq!(plain_reason(&only), "GitHub and Blacksmith take jobs only through a route job, and this one's workflow has none");
         let more = lacked(&format!("{}; AWS is turned off", route("GitHub")));
         assert!(plain_reason(&more).starts_with("Nowhere to run the default machine: GitHub takes a job"), "{}", plain_reason(&more));
+        assert_eq!([serde_json::json!({ "state": "failed", "error": "nowhere to run it" }), serde_json::json!({ "state": "waiting", "error": only["error"] })].map(|j| lacked_a_route(&j).is_some()), [false, false]);
+        let page = |job: &serde_json::Value| { let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [job] })); let mut d = Dashboard::new(); d.job_shown = ("7".into(), String::new()); d.job_page(Some(&v)) };
+        let writes = r#"<div class="why-do"><a class="button primary sm" href="/?p=workflows&setup=1">Set up workflow</a></div>"#;
+        assert!(page(&only).contains(writes) && !page(&more).contains(writes));
         let shown = |job: serde_json::Value| { let mut v = one.clone(); v.status.as_mut().unwrap()["jobs"] = serde_json::json!([job]); (v.runners, v.installed) = (true, true); d.render("overview", &[v], None) };
         assert!(shown(only.clone()).contains("3 of 4 done") && shown(only.clone()).contains(r#"<a href="/?p=job&id=7">The last job</a> came without one, so it did not start."#) && !shown(only).contains("kpi-num") && !shown(more).contains("of 4 done"));
     }
@@ -16070,6 +16074,8 @@ mod rest_tests {
         // (The queue's machine says it: nothing is asked, nor added.)
         let arm = superci_core::spec::Spec { arch: Some("arm64".into()), ..Default::default() };
         assert!(!arm_only(&with(serde_json::json!([mac]), computers), "k", &["computers".to_string()], &arm));
+        let family = superci_core::spec::Spec { families: vec!["m8g".into()], ..Default::default() };
+        assert!(!arm_only(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [] })), "k", &["computers".to_string()], &family));
         assert!(!arm_only(&seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [] })), "k", &[], &Default::default()));
     }
 
@@ -17624,6 +17630,14 @@ mod rest_tests {
         let lab = d.workflow_setup(&gone, "standard");
         *lock(wf_repo()) = String::new();
         assert!(lab.contains("GitHub Actions") && !lab.contains("GitLab CI"), "{lab}");
+        // (Nor a coding agent's prompt, for a code host that is not connected: that GitLab's, or a GitHub's.)
+        assert!(!lab.contains("agent-switch"));
+        let mut gone = seen_as(aws_plane("p2", NOWHERE), serde_json::json!({ "jobs": [job(4, "acme/app", "build", "github")] }));
+        gone.github = false;
+        *lock(wf_repo()) = "acme/app".into();
+        let app = d.workflow_setup(&gone, "standard");
+        *lock(wf_repo()) = String::new();
+        assert!(app.contains("acme/app") && !app.contains("agent-switch"), "{app}");
     }
 
     /// A job's page: waiting with nothing said of why (its error empty), as every runner busy; started though still said waiting, its
