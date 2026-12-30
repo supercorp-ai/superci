@@ -1350,10 +1350,17 @@ fn spot_limit_notice(jobs: &[serde_json::Value]) -> String {
         jobs_word(hit.len() as u32), esc(&region_short(region)), esc(&superci_core::aws::spot_quota_link(region)))
 }
 
+/// The providers that would have run a job had its workflow a route job, where that is all that kept it from starting.
+fn lacked_a_route(j: &serde_json::Value) -> Option<Vec<&str>> {
+    let (_, whys) = j["error"].as_str().filter(|_| j["state"] == "failed")?.strip_prefix("nowhere to run ")?.split_once(": ")?;
+    whys.split("; ").map(|why| why.split_once(" takes a job through a route job (").map(|(name, _)| name)).collect()
+}
+
 /// Why a job did not run (or waits), in plain words: what the control plane recorded, without its machinery.
 fn plain_reason(j: &serde_json::Value) -> String {
     if let Some(runner) = j["elsewhere"].as_str() { return format!("It ran on another SuperCI's machine, {runner}") }
     let state = j["state"].as_str().unwrap_or_default();
+    if let Some(names) = lacked_a_route(j) { return format!("{} {} jobs only through a route job, and this one's workflow has none", view::names_said(&names), if names.len() == 1 { "takes" } else { "take" }) }
     let place = cloud_name(j["cloud"].as_str().unwrap_or_default()).to_string();
     let Some(e) = j["error"].as_str() else {
         return match state {
@@ -5821,8 +5828,8 @@ mark();load()})();</script>"#;
     /// until the step before is done. Gone when everything is ready. Also whether the page should refresh by itself.
     /// Only for a control plane that answers (Overview says one that does not as such, without this card).
     fn setup_card(&self, v: &PlaneView) -> (String, bool) {
-        // (Once there are jobs, or while it is not known: nothing to set up.)
-        if v.ready() && (v.status.is_none() || !v.jobs().is_empty()) { return (String::new(), false) }
+        // (Once there are jobs, or while it is not known: nothing to set up. Jobs that lacked a route job are not there yet.)
+        if v.ready() && (v.status.is_none() || v.jobs().iter().any(|j| lacked_a_route(j).is_none())) { return (String::new(), false) }
         // What is there is on the way a job takes, lit as far as it is joined up; under it, what is next, with one button
         // to the page where it is done.
         let gh_done = v.github && v.installed;
@@ -6630,9 +6637,10 @@ jobs:
   image: node:24
   script:
     - npm test</pre>"#, esc(&job), esc(&runs_on)))) };
+        let (switch, prompt) = agent_switch(v, "Use a coding agent");
         // (A repository picked: its own host's file alone.)
         let (gh, gl) = match &repo { Some((_, true, _)) if !gl.is_empty() => (String::new(), gl), Some((_, false, _)) => (gh, String::new()), _ => (gh, gl) };
-        format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=workflows">{}Workflows</a></div><div class="bar"><h1 class="page-title">Set up workflow</h1></div><div class="wf-two setup">{left}<div class="wf-right">{gh}{gl}</div></div>{picker}"#, ph("ArrowLeft"))
+        format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=workflows">{}Workflows</a></div><div class="bar"><h1 class="page-title">Set up workflow</h1><span class="pick-end">{switch}</span></div><div class="wf-two setup">{left}<div class="wf-right">{gh}{gl}</div></div>{picker}{prompt}"#, ph("ArrowLeft"))
     }
 
     /// Every control plane known here, each with what it is called, the organizations it serves, where it lives and
@@ -6842,7 +6850,9 @@ jobs:
             (true, Some(repo)) => format!(r#"<form method="post" action="/routing" class="why-do"><input type="hidden" name="action" value="public_add"><input type="hidden" name="repo" value="{r}"><input type="hidden" name="job" value="{id}"><button class="button primary sm">Allow {r}</button><small class="faint">Its next jobs run here. Pull requests from forks never do.</small></form>"#, r = esc(repo), id = j["job_id"].as_u64().unwrap_or_default()),
             _ => String::new(),
         };
-        let why = format!("{why}{allow}");
+        // (One that lacked a route job: the page that writes it.)
+        let route = if lacked_a_route(&j).is_some() { r#"<div class="why-do"><a class="button primary sm" href="/?p=workflows&setup=1">Set up workflow</a></div>"# } else { "" };
+        let why = format!("{why}{allow}{route}");
         // The run it is of: its page here, named as the Runs tab names it.
         let jobs: Vec<serde_json::Value> = v.jobs().iter().map(|x| with_hosts(v, x)).collect();
         let run = runs_of(&jobs).into_iter().find(|r| r["repo"] == j["repo"] && r["id"] == j["run_id"] && r["job_ids"].as_array().is_some_and(|ids| ids.contains(&j["job_id"])));
@@ -9026,14 +9036,13 @@ pub(crate) fn default_route_services(v: &PlaneView) -> Vec<&'static superci_core
 }
 
 /// Their names in a sentence, and the verb for them ("Blacksmith takes", "Blacksmith and GitHub take").
-/// Why a workflow needs a route job: the default queue (linked, as its runners are set there) has runner services,
-/// which take jobs only through one. Empty where it has none.
+/// Why a workflow needs a route job: the default queue has providers that take jobs only through one, and what that is.
+/// Empty where it has none.
 fn route_why(v: &PlaneView) -> String {
     let xs = default_route_services(v);
     if xs.is_empty() { return String::new() }
-    let names: Vec<String> = xs.iter().map(|x| format!(r#"<a href="/?p=provider&id={}">{}</a>"#, esc(x.word), esc(x.name))).collect();
-    format!(r#"<a href="/?p=queue&name={0}">{0}</a>, your default queue, has {1} among its runners, which {2} jobs only through a route job"#,
-        esc(&view_queues(v).1), view::names_said(&names.iter().map(String::as_str).collect::<Vec<_>>()), if xs.len() == 1 { "takes" } else { "take" })
+    let last = if v.jobs().is_empty() { "" } else { " The last job came without one, so it did not start." };
+    format!("{} jobs through a route job: a short job in your workflow that asks SuperCI where the others run.{last}", esc(&services_take(&xs)))
 }
 
 fn services_take(xs: &[&'static superci_core::vendors::Vendor]) -> String {
@@ -10428,8 +10437,18 @@ fn first_job(v: &PlaneView) -> String {
     let swap = |was: &str, is: String| format!(r#"<div class="swap"><pre class="snippet">{}<span class="add">{is}</span></pre><button type="button" class="button secondary sm" data-copy="{is}" onclick="var b=this;navigator.clipboard.writeText(b.dataset.copy).then(function(){{b.textContent='Copied'}},function(){{}})">Copy</button></div>"#, if was.is_empty() { String::new() } else { format!("<span class=\"del\">{was}</span>\n") });
     let says = if why.is_empty() {
         format!("<p>Change one line in any workflow, and its jobs run here.</p>{}{}", if v.github { swap("runs-on: ubuntu-latest", format!("runs-on: {}", esc(&label))) } else { String::new() }, if v.gitlab { swap("", format!("tags: [{}]", esc(&label))) } else { String::new() })
-    } else { format!("<p>{why}.</p>") };
-    format!(r#"{says}<div class="do"><a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a><span class="waiting-for"><span class="mini-spin"></span>Waiting for your first job</span></div>"#)
+    } else { format!("<p>{why}</p>") };
+    let (switch, prompt) = agent_switch(v, "Use a coding agent");
+    format!(r#"{says}<div class="do"><a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>{switch}<span class="waiting-for"><span class="mini-spin"></span>Waiting for your first job</span></div>{prompt}"#)
+}
+
+/// The button that opens a prompt for a coding agent, which changes the workflows, and the dialog it opens. (Neither
+/// where no code host is connected: there is no workflow to change.)
+fn agent_switch(v: &PlaneView, words: &str) -> (String, String) {
+    let (gh, gl) = (v.github, v.gitlab_url().is_some());
+    if !gh && !gl { return (String::new(), String::new()) }
+    let marks = crate::agents::MARKS.iter().map(|(brand, svg)| format!(r#"<span class="jmark agent-{brand}">{svg}</span>"#)).collect::<String>();
+    (format!(r#"<button type="button" class="button secondary sm agent-switch" aria-label="Switch workflows with a coding agent" aria-haspopup="dialog" onclick="superciPrompt()"><span class="agent-marks" aria-hidden="true">{marks}</span><span>{words}</span></button>"#), agent_prompt_dialog(v, gh, gl))
 }
 
 /// Overview's cards while the control plane is being read: the same shapes, empty.
@@ -10647,9 +10666,7 @@ fn workflow_inventory(v: &PlaneView) -> String {
     let body = if groups.is_empty() { empty_state(&icon("play"), "No workflows ran here yet", "Set one up: its runs show here.", r#"<a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>"#) }
         else { format!(r#"<div class="wf-table"><div class="wf-row wf-head"><span class="wf-name">Workflow</span><span class="wf-repo">Repository</span><span class="wf-queue">Queue</span><span class="wf-bars">Recent runs</span><span class="faint">Latest</span><span class="wf-go"></span></div>{rows}<p class="rt-none faint" hidden>No workflow matches.</p></div>"#) };
     // Switching workflows with a coding agent: a prompt to copy, beside setting one up by hand.
-    let (gh, gl) = (v.github, v.gitlab_url().is_some());
-    let (switch, prompt) = if gh || gl { (format!(r#"<button type="button" class="button secondary sm agent-switch" aria-label="Switch workflows with a coding agent" aria-haspopup="dialog" onclick="superciPrompt()"><span class="agent-marks" aria-hidden="true">{}</span><span>Switch workflows</span></button>"#,
-        crate::agents::MARKS.iter().map(|(brand, svg)| format!(r#"<span class="jmark agent-{brand}">{svg}</span>"#)).collect::<String>()), agent_prompt_dialog(v, gh, gl)) } else { (String::new(), String::new()) };
+    let (switch, prompt) = agent_switch(v, "Switch workflows");
     format!(r#"<div class="bar"><h1 class="page-title">Workflows</h1><span class="pick-end">{switch}<a class="button secondary sm" href="/?p=workflows&check=1">{}Check YAML</a><a class="button primary sm" href="/?p=workflows&setup=1">{}Set up workflow</a></span></div><div class="list-head"><strong>{n} {}</strong><span class="faint">Latest jobs</span><button type="button" class="button secondary sm wf-idle-btn" data-wf-idle="/workflows/idle" aria-pressed="false" hidden>{}<span>No runs</span><b></b></button>{tools}</div><div class="wf-runs">{body}</div><div class="wf-idle" hidden></div>{prompt}"#,
         ph("FileCode"), ph("Code"), if n == 1 { "workflow" } else { "workflows" }, ph("FileCode"))
 }
@@ -15964,7 +15981,7 @@ mod rest_tests {
         assert!(plain(&card).contains("No jobs yetEach one shows up here") && card.contains(r#"href="/?p=workflows&setup=1">Set up workflow</a>"#), "{card}");
         // (The last step of Set up: why a route job, and where it is made; no runs-on, which would keep jobs from them.)
         let step = first_job(&v);
-        assert!(plain(&step).starts_with("standard, your default queue, has Blacksmith and GitHub among its runners, which take jobs only through a route job. Set up workflow") && !step.contains("runs-on:"), "{step}");
+        assert!(plain(&step).starts_with("Blacksmith and GitHub take jobs through a route job: a short job in your workflow that asks SuperCI where the others run.Set up workflowUse a coding agentWaiting for your first job") && !step.contains("runs-on:"), "{step}");
         let overview = d.render("overview", &[v.clone()], None);
         assert!(overview.contains("of 4 done") && !overview.contains("runs-on: acmeci<"), "{overview}");
         assert!(plain(&called_card(&v)).contains("What workflows name in a route job's jobs."));
@@ -15989,7 +16006,18 @@ mod rest_tests {
         // (Its route job names a label other than `superci`, and only such a one.)
         let one_s = d.workflow_setup(&one, "");
         assert!(!one_s.contains(">      label: ") && standard_s.contains(r#"<span class="cl">      label: acmeci</span>"#), "{standard_s}");
-        assert!(plain(&route_why(&one)).ends_with("has GitHub among its runners, which takes jobs only through a route job"), "{}", route_why(&one));
+        assert_eq!(route_why(&one), "GitHub takes jobs through a route job: a short job in your workflow that asks SuperCI where the others run.");
+        // A first job that named the label itself, which none of them takes: set up is not done, and says what was missing;
+        // the job's own page too, with the way to it. One that failed for more than that is a job like any other.
+        let lacked = |whys: &str| serde_json::json!({ "job_id": 7, "run_id": 3, "repo": "acme/app", "name": "build", "state": "failed", "at_ms": 1, "error": format!("nowhere to run the default machine: {whys}") });
+        let route = |name: &str| format!("{name} takes a job through a route job (`uses: {}`), and this one names superci itself", superci_core::route::USES);
+        let only = lacked(&format!("{}; {}", route("GitHub"), route("Blacksmith")));
+        assert_eq!(plain_reason(&lacked(&route("GitHub"))), "GitHub takes jobs only through a route job, and this one's workflow has none");
+        assert_eq!(plain_reason(&only), "GitHub and Blacksmith take jobs only through a route job, and this one's workflow has none");
+        let more = lacked(&format!("{}; AWS is turned off", route("GitHub")));
+        assert!(plain_reason(&more).starts_with("Nowhere to run the default machine: GitHub takes a job"), "{}", plain_reason(&more));
+        let shown = |job: serde_json::Value| { let mut v = one.clone(); v.status.as_mut().unwrap()["jobs"] = serde_json::json!([job]); (v.runners, v.installed) = (true, true); d.render("overview", &[v], None) };
+        assert!(shown(only.clone()).contains("3 of 4 done") && shown(only).contains("The last job came without one, so it did not start.") && !shown(more).contains("of 4 done"));
     }
 
     /// Workflows: with several queues, how a label names another one, and that the default machine is the default
