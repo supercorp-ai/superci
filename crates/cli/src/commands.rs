@@ -2642,12 +2642,14 @@ fn as_placed(q: superci_core::plane::Queue, name: &str, default: &str, kept_defa
 }
 
 /// The order with `word` taken out, for a runner made into another queue (`runners create … --queue`): the runners
-/// left in it and those out of it; none where it is not in it, or is the only one there (`true`: the default queue
-/// keeps one runner at least).
+/// left in it and those out of it; none where it is out of it already, or is the only one there (`true`: the default
+/// queue keeps one runner at least). One not in it yet is named as out too: the control plane writes a runner the order
+/// never had into it at its next look (see `Routing::with_connected`), which may well come after this.
 fn taken_out(now: &[superci_core::plane::Pool], word: &str) -> (Option<(Vec<String>, Vec<String>)>, bool) {
     let alone = !now.iter().any(|p| !p.off && p.cloud != word);
-    if alone || !now.iter().any(|p| p.cloud == word && !p.off) { return (None, alone) }
-    (Some((now.iter().filter(|p| !p.off && p.cloud != word).map(|p| p.cloud.clone()).collect(), now.iter().filter(|p| p.off || p.cloud == word).map(|p| p.cloud.clone()).collect())), false)
+    if alone || now.iter().any(|p| p.cloud == word && p.off) { return (None, alone) }
+    let its = |on: bool| now.iter().filter(move |p| p.cloud != word && p.off != on).map(|p| p.cloud.clone());
+    (Some((its(true).collect(), its(false).chain([word.to_string()]).collect())), false)
 }
 
 /// Each vendor's free minutes for each owner, and what keeps it from taking jobs (its App not installed, its jobs
@@ -2768,12 +2770,12 @@ mod tests {
         assert_eq!([crate::view::names_said(&[]), crate::view::names_said(&["A", "B", "C"])], ["", "A, B and C"]);
         // Joining: the default's order takes every new runner (nothing more); another queue, at its end, once.
         let queues = vec![empty.clone(), release.clone()];
-        // A runner made into another queue is taken out of the order, which is the default queue's: not where it is not
-        // in it, nor where it is the only one there.
+        // A runner made into another queue is taken out of the order, which is the default queue's, and named as out
+        // where it is not in it yet: not where it is out of it already, nor where it is the only one there.
         let pool = |w: &str, off: bool| superci_core::plane::Pool { off, ..superci_core::plane::Pool::of(w) };
         let now = [pool("aws", false), pool("cloudflare", true), pool("modal", false)];
         assert_eq!(taken_out(&now, "modal"), (Some((vec!["aws".to_string()], vec!["cloudflare".to_string(), "modal".into()])), false));
-        assert_eq!((taken_out(&now, "cloudflare"), taken_out(&now, "nope")), ((None, false), (None, false)));
+        assert_eq!((taken_out(&now, "cloudflare"), taken_out(&now, "daytona")), ((None, false), (Some((vec!["aws".to_string(), "modal".into()], vec!["cloudflare".to_string(), "daytona".into()])), false)));
         assert_eq!(taken_out(&[pool("modal", false), pool("cloudflare", true)], "modal"), (None, true));
         // Said after a change: the default queue's runners as placed (renamed too), another's or one made the default
         // just now as kept; a runner the default queue lacks, with the others that have it.
