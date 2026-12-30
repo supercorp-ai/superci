@@ -13,7 +13,7 @@ use std::pin::pin;
 
 use futures::channel::{mpsc, oneshot};
 use futures::future::{select, Either};
-use futures::stream::{FuturesUnordered, StreamExt};
+use futures::stream::{FuturesUnordered, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 
 use crate::aws::{self, Credentials, Launch};
@@ -5993,13 +5993,12 @@ impl<'a> ControlPlane<'a> {
         let days: Vec<u64> = (month_start_ms(now) / 86_400_000..=now / 86_400_000).collect();
         let read = self.store.get_many(&days.iter().map(|d| day_key(*d)).collect::<Vec<_>>()).await?;
         let mut left = budget;
-        for (day, was) in days.into_iter().zip(read) {
+        // (The days with jobs, those done already left out.)
+        let days = days.into_iter().zip(read).filter_map(|(day, was)| { let was = was?; Some((day, serde_json::from_str::<Day>(&was).ok()?, was)) }).filter(|(_, d, _)| d.minutes_to.as_deref() != Some(ALL_IN));
+        for (day, mut d, was) in days {
             let (from, to) = (day * 86_400_000, (day + 1) * 86_400_000);
-            let Some((mut d, was)) = was.and_then(|v| Some((serde_json::from_str::<Day>(&v).ok()?, v))) else { continue };
-            if d.minutes_to.as_deref() == Some(ALL_IN) { continue }
             let below = d.minutes_to.as_ref().and_then(|c| recent_of(&format!("recent:{c}")));
-            let mut its = vec![];
-            for part in self.recent_parts(from, to).await { its.extend(self.recent_part(part, from, to, &below).await?) }
+            let mut its: Vec<_> = futures::stream::iter(self.recent_parts(from, to).await).then(|part| self.recent_part(part, from, to, &below)).try_concat().await?;
             let all = its.len() <= left;
             its.truncate(left);
             left -= its.len();
