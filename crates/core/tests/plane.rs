@@ -17966,9 +17966,13 @@ fn a_place_connected_anew_is_in_the_order_again() {
     let mut r = on(&["aws"], &["aws", "aws-on-demand", "modal", "modal-functions", "cloudflare"]);
     r.met_anew("modal");
     assert_eq!(r.known, ["aws", "aws-on-demand", "cloudflare"]);
-    // (What the order has stays known, or it would be put in it twice.)
+    // (One the order has is where it was, and what was taken out beside it stays out.)
     r.met_anew("aws");
-    assert_eq!(r.known, ["aws", "cloudflare"]);
+    assert_eq!(r.known, ["aws", "aws-on-demand", "cloudflare"]);
+    // (Out of the order itself, it is in it again with what is beside it, and what the order has of that stays known.)
+    let mut r = on(&["aws-on-demand"], &["aws", "aws-on-demand", "cloudflare"]);
+    r.met_anew("aws");
+    assert_eq!(r.known, ["aws-on-demand", "cloudflare"]);
     // Through the settings: Modal's launcher taken away, then connected again.
     let p = Settled::new(|c| {
         c.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];

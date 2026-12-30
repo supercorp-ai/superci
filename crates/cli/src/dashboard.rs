@@ -18,7 +18,7 @@ use superci_core::github::{self, app_manifest, manifest_target, Owner};
 use superci_core::plane::AUDIENCE;
 use superci_core::io::Response;
 use superci_core::sandboxes::Sandboxes;
-use superci_core::settings::Conflict;
+use superci_core::settings::{Change, Conflict};
 use superci_core::plane::{Account, AwsBudget, Launcher, Pool, Records, Routing, RunnerRecord, AWS_ON_DEMAND, MODAL_FUNCTIONS, CLOUDFLARE_LOCATIONS as CF_LOCATIONS, MAX_CPU, MAX_JOB_MINUTES};
 use superci_core::spec::{Capacity, Spec};
 use superci_core::page::{document, esc, manifest_form, nearby_regions, region_name, region_said, region_short, REGIONS};
@@ -5034,7 +5034,7 @@ impl Dashboard {
                 let ours = superci_core::settings::diff(&before, &after, false);
                 if let Some(c) = self.put_settings(&plane, status.as_ref().unwrap_or(&serde_json::Value::Null), before.clone(), after, seen.is_some())? {
                     // (Set anyway: the same fields, as shown with what the other computer set in those it changed.)
-                    let changes: Vec<superci_core::settings::Change> = c.iter().map(|c| superci_core::settings::Change::Set { path: c.path.clone(), value: c.now.clone(), from: None }).collect();
+                    let changes: Vec<Change> = c.iter().map(|c| Change::Set { path: c.path.clone(), value: c.now.clone(), from: None }).collect();
                     // (Each way there is in what was shown: each change refused was made of that.)
                     let now = superci_core::settings::apply(&before, &changes).unwrap_or(before);
                     let again: Vec<_> = form.iter().filter(|(k, _)| k != "seen").cloned().chain([("seen".to_string(), now["routing"].to_string())]).collect();
@@ -11308,14 +11308,22 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
     // The new one's settings, as written through it (one from before: as its cloud keeps them), from what it has
     // now: it is on standby, and nothing but this move writes them.
     let to_status = cloudflare::status(to.url(), key).unwrap_or_default();
-    let mut kept = (to_status["settings"] == true).then(|| serde_json::json!({ "routing": to_status["routing"], "launchers": to_status["launchers"] }));
+    let queues = |s: &serde_json::Value| if s["queues_kept"] == true { s["queues"].clone() } else { serde_json::json!([]) };
+    let mut kept = (to_status["settings"] == true).then(|| serde_json::json!({ "routing": to_status["routing"], "launchers": to_status["launchers"], "queues": queues(&to_status) }));
+    let records = view::records_in(&old);
     [("GITHUB_APP", "app"), ("GITLAB", "gitlab"), ("ROUTING", "routing"), ("MACHINE", "machine")].into_iter().filter(|(_, k)| !out[k].is_null()).try_for_each(|(name, k)| {
         // (A budget in AWS itself is for the old control plane's role: not carried. The new one says there is none,
         // until it is made again; the old one's goes when the old control plane is deleted.)
         let mut carried = out[k].clone();
         if k == "routing" { if let Some(routing) = carried.as_object_mut() { routing.remove("aws_budget"); } }
-        // (Routing that is not one, a control plane's that is not as SuperCI makes it: not carried.)
-        if k == "routing" { return if serde_json::from_value::<Routing>(carried.clone()).is_ok() { carry_settings(w, to, key, &mut kept, Some(carried), None) } else { Ok(()) } }
+        // (With it the further accounts and runners, deleted ones too as what they spent comes along, and the queues, in one
+        // change: each names the others, and the order is one of the queues'. Only a control plane that keeps settings has
+        // them. Routing that is not one, a control plane's that is not as SuperCI makes it: not carried.)
+        if k == "routing" {
+            let mut fields = serde_json::json!({ "accounts": json_value(&records.accounts), "runners": json_value(&records.runners) });
+            if serde_json::from_value::<Routing>(carried.clone()).is_ok() { (fields["routing"], fields["queues"]) = (carried, queues(&old)) }
+            return carry_settings(w, to, key, &mut kept, &fields)
+        }
         w.put(to, name, &carried.to_string())
     })?;
     // Further organizations' Apps, each a secret of its own. One the new control plane has from an earlier move and
@@ -11393,7 +11401,6 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
         }
     }
     // (With its own workspace's sign-in: another may be in hand.)
-    let records = view::records_in(&old);
     let launcher_of = |word: &str| old["launchers"].as_array().into_iter().flatten().find(|a| a["cloud"] == word).and_then(|a| a["url"].as_str()).map(str::to_string);
     let session_of = |url: &str| w.modals.iter().find(|m| url.starts_with(&format!("https://{}--", m.workspace)));
     // (Its runners' workspace: the launcher's, or a Modal control plane's own; never another workspace in its place, where
@@ -11456,21 +11463,22 @@ fn move_plane(w: &Writer, key: &str, from: &Plane, to: &Plane, old: serde_json::
     }
     for c in plan { if let Carry::Cannot(p, why) = c { left.push(format!("{} runners stayed behind: {why}.", cloud_name(p))) } }
     if launchers.len() != launchers_before || plan.iter().any(|c| matches!(c, Carry::Comes("cloudflare") | Carry::Comes("modal"))) {
-        carry_settings(w, to, key, &mut kept, None, Some(json_value(&launchers)))?;
-    }
-    // (The further accounts and runners, deleted ones too: what they spent came along. Only a control plane that keeps
-    // settings has them.)
-    if let Some(now) = &mut kept {
-        let mut after = now.clone();
-        (after["accounts"], after["runners"]) = (json_value(&records.accounts), json_value(&records.runners));
-        if let Err(conflicts) = cloudflare::plane_settings(to.url(), key, &superci_core::settings::diff(now, &after, false))? { return Err(meanwhile(&conflicts)) }
-        *now = after;
+        carry_settings(w, to, key, &mut kept, &serde_json::json!({ "launchers": json_value(&launchers) }))?;
     }
     for body in &aws_after {
         let mut said = String::new();
         if tries(12, 3000, || match cloudflare::plane_post(to.url(), key, "/aws/accounts", body) { Ok(v) if v["connected"] == true => Some(()), Ok(v) => { said = v["error"].as_str().unwrap_or_default().to_string(); None } Err(e) => { said = e; None } }).is_none() { left.push(format!("{}: AWS did not let the new control plane use its role yet ({said}): add it again in a minute.", body["name"].as_str().unwrap_or_default())) }
     }
     if away || here { left.extend(place::here().before_the_switch(&old, from, key)?) }
+    // What was taken out of its order stays out: a provider connected anew, as each is here, went into it again.
+    if kept.is_some() {
+        let before: Routing = serde_json::from_value(out["routing"].clone()).unwrap_or_default();
+        let at = |field: &[&str]| ["routing"].iter().chain(field).map(|f| f.to_string()).collect();
+        let stays: Vec<Change> = before.known.iter().filter(|word| !before.order.iter().any(|p| p.cloud == **word)).flat_map(|word| [
+            Change::Add { path: at(&["known"]), value: word.as_str().into() }, Change::Set { path: at(&["order", word]), value: serde_json::Value::Null, from: None },
+        ]).collect();
+        cloudflare::plane_settings(to.url(), key, &stays)?.map_err(|conflicts| meanwhile(&conflicts))?;
+    }
     // The new one says each provider it was given is there, before any job is sent to it: a control plane given its
     // containers a moment ago starts again with them, and until it has, a job for them would find none.
     let brought: Vec<&str> = plan.iter().filter_map(|c| match c { Carry::Comes(cloud) => Some(*cloud), _ => None }).collect();
@@ -11552,19 +11560,19 @@ fn aws_named(creds: &superci_core::aws::Credentials, besides: &str, name: &str) 
 
 fn wait_online(url: &str) { tries(30, 2000, || cloudflare::health(url)); }
 
-/// Settings brought to the control plane moved to: through it, as changes from what it has (`kept`, then what they
-/// made), when it keeps them (see `Dashboard::put_settings`); into its cloud when it is one from before that (`None`).
-fn carry_settings(w: &Writer, to: &Plane, key: &str, kept: &mut Option<serde_json::Value>, routing: Option<serde_json::Value>, launchers: Option<serde_json::Value>) -> Result<()> {
+/// Settings brought to the control plane moved to (`fields`): through it, as changes from what it has (`kept`, then what
+/// they made), when it keeps them (see `Dashboard::put_settings`); into its cloud when it is one from before that (`None`),
+/// which has an order and launchers and no other of them.
+fn carry_settings(w: &Writer, to: &Plane, key: &str, kept: &mut Option<serde_json::Value>, fields: &serde_json::Value) -> Result<()> {
     if let Some(now) = kept {
         let mut after = now.clone();
-        if let Some(r) = routing { after["routing"] = r }
-        if let Some(l) = launchers { after["launchers"] = l }
+        for (field, value) in fields.as_object().into_iter().flatten() { after[field] = value.clone() }
         let changes = superci_core::settings::diff(now, &after, false);
         if let Err(conflicts) = cloudflare::plane_settings(to.url(), key, &changes)? { return Err(meanwhile(&conflicts)) }
         *now = after;
         return Ok(())
     }
-    [("ROUTING", routing), ("LAUNCHERS", launchers)].into_iter().filter_map(|(name, v)| Some((name, v?))).try_for_each(|(name, v)| w.put(to, name, &v.to_string()))
+    [("ROUTING", "routing"), ("LAUNCHERS", "launchers")].into_iter().filter_map(|(name, field)| Some((name, fields.get(field)?))).try_for_each(|(name, v)| w.put(to, name, &v.to_string()))
 }
 
 /// A part of the control plane's settings, as its changes are made of them (see `superci_core::settings`).

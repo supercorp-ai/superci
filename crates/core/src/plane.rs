@@ -1867,8 +1867,10 @@ impl Routing {
     pub fn knowing(&mut self) { for p in &self.order { if !self.known.contains(&p.cloud) { self.known.push(p.cloud.clone()) } } }
 
     /// A place connected anew (it was not before) is as one the order never had, though it was in it once: it goes into
-    /// it again. (One in the order stays where it is. A runner's Functions, and an account's on-demand machines, with it.)
+    /// it again, a runner's Functions and an account's on-demand machines with it. (One in the order already stays where it
+    /// is, and what was taken out beside it stays out: a control plane that moved here brought its order.)
     pub fn met_anew(&mut self, word: &str) {
+        if self.order.iter().any(|p| p.cloud == word) { return }
         let its = [word.to_string(), format!("{word}-on-demand"), format!("{word}-functions")];
         self.known.retain(|k| !its.contains(k) || self.order.iter().any(|p| p.cloud == *k));
     }

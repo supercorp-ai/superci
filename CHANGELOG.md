@@ -12,6 +12,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - Routing's menu says what holds a provider's jobs at once by that provider's name, or that your computers run as many as they have room for. It named your AWS account for all of them.
 - Trying a stopped AWS setup again goes on with the account that was picked, with several signed in to.
 - A connection to GitHub or a cloud that was interrupted for a moment is taken up again. It was said as no answer.
+- **Moving to another control plane brings every queue along**, with its machine, limits and rules, and a provider you took out of the order stays out. Only the default queue came along, and a move stopped where that one was not called `standard`.
 - A provider added to one queue alone (`superci runners create cloudflare --queue=NAME`) stays out of the default queue. It could be put at that one's end a moment later.
 - Cirrus Runners is no longer among the providers that are coming: it takes no new customers.
 
