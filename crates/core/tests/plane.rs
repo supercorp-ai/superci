@@ -16122,8 +16122,10 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     assert_eq!((calls("/generate-jitconfig"), route(1)["tries"].as_u64(), route(2)["waits"]["shut"].as_bool()), (made + 1, Some(1), Some(true)));
     assert_eq!(waiting(&config)[0], serde_json::json!({ "repo": "acme/app", "runs": [11], "why": "GitHub gave it to no runner in 20 s, though acme's Default runner group includes the repository: GitHub can take a while to apply a change to it. SuperCI keeps trying.",
         "page": null, "link": "https://github.com/acme/app/actions/runs/11" }));
-    // GitHub gives them out: each is routed, and none waits.
+    // GitHub gives them out: each is routed (the one taken again already after four minutes), and none waits.
     never.set(false);
+    sweep_after(&config, 120_000);
+    assert_eq!([1, 2, 3].map(|id| route(id)["state"].as_str().unwrap().to_string()), ["failed", "routed", "routed"]);
     sweep_after(&config, 120_000);
     assert_eq!(([1, 2, 3].map(|id| route(id)["state"].as_str().unwrap().to_string()), live(), waiting(&config)), (["routed"; 3].map(str::to_string), vec![], serde_json::json!([])));
     assert!(route(1).get("error").is_none() && route(1).get("waits").is_none(), "{}", route(1));

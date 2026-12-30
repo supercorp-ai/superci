@@ -14,6 +14,8 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - A connection to GitHub or a cloud that was interrupted for a moment is taken up again. It was said as no answer.
 - **Moving to another control plane brings every queue along**, with its machine, limits and rules, and a provider you took out of the order stays out. Only the default queue came along, and a move stopped where that one was not called `standard`.
 - A provider added to one queue alone (`superci runners create cloudflare --queue=NAME`) stays out of the default queue. It could be put at that one's end a moment later.
+- **A route job that no runner took is tried for as long as it waits**, up to a day: after 2, 4, 8, 16 and 32 minutes, then once an hour. SuperCI gave up after three tries, and the job stayed waiting until somebody ran it again. GitHub can take more than an hour to let a repository just added to a runner group use its runners.
+- A route job whose runner was handed another run's is tried again at once. It waited for the next look, up to five minutes later.
 - Cirrus Runners is no longer among the providers that are coming: it takes no new customers.
 
 ## 0.32.1 — 2026-12-30
