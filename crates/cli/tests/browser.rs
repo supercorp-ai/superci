@@ -5314,7 +5314,16 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.wait(&page_shows("Connect provider"));
     // In the list to connect: each with its logo, how it is reached, its machines, and its free amount last.
     b.wait("[...document.querySelectorAll('#connect-provider .pick')].some(p => p.innerText.includes('Blacksmith') && p.innerText.includes('Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month') && p.querySelector('img'))");
-    b.eval("document.getElementById('connect-provider').showModal(); [...document.querySelectorAll('#connect-provider .pick')].find(p => p.innerText.includes('Blacksmith')).querySelector('button').click(); true");
+    // The first eight, the others a press away, and a search over all of them, by what each says of itself too.
+    b.eval("document.getElementById('connect-provider').showModal(); true");
+    let shown = |b: &mut Browser| b.eval("[...document.querySelectorAll('#few-providers [data-find]')].filter(r => r.offsetParent).map(r => r.querySelector('strong').textContent)").as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!((shown(&mut b).len(), shown(&mut b)[3].as_str()), (8, "Your own computer"));
+    b.fill("#few-providers input", "macos");
+    let macs = shown(&mut b);
+    assert!(macs.contains(&"GitHub".to_string()) && macs.contains(&"GetMac".to_string()) && !macs.contains(&"Blacksmith".to_string()), "{macs:?}");
+    b.fill("#few-providers input", "blacks");
+    assert_eq!(shown(&mut b), ["Blacksmith"]);
+    b.eval("[...document.querySelectorAll('#connect-provider .pick')].find(p => p.innerText.includes('Blacksmith')).querySelector('button').click(); true");
     // On its page: whether GitHub has it installed there, this App may not read; so it is said, with where to look.
     b.wait(&format!("location.search.includes('id=blacksmith') && {}", reads("Not confirmed Through its GitHub App · 2–32 CPU · Linux, Arm · 3,000 free minutes a month SuperCI cannot see whether Blacksmith is installed on acme. If it is not, jobs sent there wait. Check on GitHub ↗")));
     assert_eq!(b.eval("document.querySelector('main .notice.asks a').href"), serde_json::json!("https://github.com/apps/blacksmith-sh"));

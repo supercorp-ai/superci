@@ -6009,10 +6009,11 @@ impl Dashboard {
     /// Providers: every account runners come from, a card each (its runners, whether it holds the control plane),
     /// opening its own page; a new one connected from a dialog.
     fn providers_page(&self, v: Option<&PlaneView>) -> String {
-        let connect = self.add_runners_page(v);
-        // (No control plane yet: that page says so, with its step.)
-        let Some(v) = v else { return connect };
-        let picks = connect.split_once(r#"<div class="picks page">"#).map(|(_, rest)| format!(r#"<div class="picks page">{rest}"#)).unwrap_or_default();
+        let Some(v) = v else {
+            return format!(r#"<div class="bar"><h1 class="page-title">Providers</h1></div><div class="cards"><section class="card">{}</section></div>"#,
+                empty_state(&icon("lock"), "Set up a control plane first", "Runners connect to a control plane: it registers each job's runner with GitHub and starts the machine.", r#"<a class="button primary" href="/?p=plane">Set up a control plane</a>"#))
+        };
+        let picks = self.connect_list(v);
         let close = r#"<button type="button" class="icon-btn" aria-label="Close" onclick="this.closest('dialog').close()"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>"#;
         let dialog = format!(r#"<dialog class="dlg" id="connect-provider" style="width:min(660px,94vw)" onclick="if(event.target===this)this.close()"><div class="dlg-body"><div class="dlg-head bare"><span><strong>Connect a provider</strong><small>Each one starts a fresh runner for every job: in your own cloud account, or on the provider's own machines</small></span>{close}</div>{picks}</div></dialog>"#);
         // (None connected yet: the page as it will be, empty, Connect provider its one step. A runner service alone is one.)
@@ -6267,11 +6268,10 @@ impl Dashboard {
             logo(&provider, 28), esc(&title))
     }
 
-    fn add_runners_page(&self, v: Option<&PlaneView>) -> String {
-        let Some(v) = v else {
-            return format!(r#"<div class="bar"><h1 class="page-title">Providers</h1></div><div class="cards"><section class="card">{}</section></div>"#,
-                empty_state(&icon("lock"), "Set up a control plane first", "Runners connect to a control plane: it registers each job's runner with GitHub and starts the machine.", r#"<a class="button primary" href="/?p=plane">Set up a control plane</a>"#))
-        };
+    /// What there is to connect: a row each with its state or its one step, the first ones shown, the others a press
+    /// away, and a search over all of them by name and by what each says (its systems, its free minutes).
+    fn connect_list(&self, v: &PlaneView) -> String {
+        let row = |provider: &str, what: &str, end: &str| (format!("{} {what}", provider_name(provider)), provider_row(provider, what, end));
         let launcher = |cloud: &str| v.launchers().into_iter().any(|a| a.cloud == cloud);
         let added = pill("good", "Added");
         let cloudflare = if launcher("cloudflare") || (matches!(v.plane, Plane::Cloudflare { .. }) && v.own_containers()) { added.clone() }
@@ -6303,18 +6303,18 @@ impl Dashboard {
         let launchers = v.launchers();
         let further = self.modal_accounts().into_iter().filter(|m| v.plane.workspace() != Some(m.workspace.as_str()) && !launchers.iter().any(|a| a.url.starts_with(&format!("https://{}--", m.workspace))) && modal_word(&launchers, &records, own_modal, &m.workspace, "").is_ok_and(|w| w != "modal")).map(|m| {
             let word = modal_word(&launchers, &records, own_modal, &m.workspace, "").unwrap_or_default();
-            provider_row("modal", &format!("Sandboxes, one per job, in the Modal workspace {}, as the runner {word}: its own limits and spend.", m.workspace), &row_form("/runners/modal", &format!(r#"<input type="hidden" name="account" value="{}">"#, esc(&m.workspace)), "Add"))
-        }).collect::<String>();
+            row("modal", &format!("Sandboxes, one per job, in the Modal workspace {}, as the runner {word}: its own limits and spend.", m.workspace), &row_form("/runners/modal", &format!(r#"<input type="hidden" name="account" value="{}">"#, esc(&m.workspace)), "Add"))
+        }).collect::<Vec<_>>();
         // And each further AWS account signed in to, with the first added.
         let first_aws = aws_account(v);
         let further_aws = self.aws_accounts().into_iter().filter(|a| v.aws && Some(&a.account_id) != first_aws.as_ref() && !records.accounts.iter().any(|r| r.cloud_id.as_deref() == Some(a.account_id.as_str()) && records.runners.iter().any(|x| x.account == r.name && !x.gone))).map(|a| {
-            provider_row("aws", &format!("Spot and on-demand machines, one per job, in account {}: its own limits and spend.", a.account_id), &format!(r#"<form method="post" action="/runners/aws" class="row-form"><input type="hidden" name="account" value="{}"><select name="region" aria-label="Region">{}</select><button class="button primary sm">Add</button></form>"#, esc(&a.account_id), region_select_options("us-east-1", &self.quotas, &closest(Some(v)), self.aws_look())))
-        }).collect::<String>();
+            row("aws", &format!("Spot and on-demand machines, one per job, in account {}: its own limits and spend.", a.account_id), &format!(r#"<form method="post" action="/runners/aws" class="row-form"><input type="hidden" name="account" value="{}"><select name="region" aria-label="Region">{}</select><button class="button primary sm">Add</button></form>"#, esc(&a.account_id), region_select_options("us-east-1", &self.quotas, &closest(Some(v)), self.aws_look())))
+        }).collect::<Vec<_>>();
         // And each further Cloudflare account this sign-in reaches, with the first added.
         let first_cf = launchers.iter().any(|a| a.cloud == "cloudflare") || matches!(v.plane, Plane::Cloudflare { .. });
         let further_cf = self.cf_accounts.iter().filter(|(id, _)| first_cf && self.cf_accounts.len() > 1 && !matches!(&v.plane, Plane::Cloudflare { account_id, .. } if account_id == id) && !records.accounts.iter().any(|a| a.cloud_id.as_deref() == Some(id.as_str()) && records.runners.iter().any(|r| r.account == a.name && !r.gone))).map(|(id, name)| {
-            provider_row("cloudflare", &format!("Containers, one per job, in the Cloudflare account {name}: its own limits and spend."), &row_form("/runners/cloudflare", &format!(r#"<input type="hidden" name="account" value="{}">"#, esc(id)), "Add"))
-        }).collect::<String>();
+            row("cloudflare", &format!("Containers, one per job, in the Cloudflare account {name}: its own limits and spend."), &row_form("/runners/cloudflare", &format!(r#"<input type="hidden" name="account" value="{}">"#, esc(id)), "Add"))
+        }).collect::<Vec<_>>();
         let containers = if matches!(v.plane, Plane::Cloudflare { .. }) { "Containers, one per job, started by your control plane." } else { "Containers, one per job, through a small launcher in your Cloudflare." };
         let aws_what = match &self.aws {
             Some(a) if !v.aws => {
@@ -6327,22 +6327,31 @@ impl Dashboard {
         // Runner services: their own machines, reached through their GitHub App; added, each goes at the end of the
         // default queue, as a cloud does.
         let in_order = v.order();
-        let services: String = superci_core::vendors::VENDORS.iter().map(|x| {
+        let services = superci_core::vendors::VENDORS.iter().map(|x| {
             let end = if in_order.iter().any(|p| p.cloud == x.word) { added.clone() } else {
                 row_form("/routing", &format!(r#"<input type="hidden" name="action" value="vendor_add"><input type="hidden" name="cloud" value="{}">"#, x.word), "Add")
             };
-            provider_row(x.word, &service_what(x), &end)
-        }).collect();
+            row(x.word, &service_what(x), &end)
+        });
         // Those reached with an API key: their page asks for it.
-        let keyed: String = superci_core::sandboxes::KEYED.iter().map(|s| {
+        let keyed = superci_core::sandboxes::KEYED.iter().map(|s| {
             let word = s.word();
-            provider_row(word, &keys_view::machines_said(*s), &if v.sandboxes().contains(s) { added.clone() } else { format!(r#"<a class="button secondary sm" href="/?p=provider&id={word}">Connect</a>"#) })
-        }).collect();
+            row(word, &keys_view::machines_said(*s), &if v.sandboxes().contains(s) { added.clone() } else { format!(r#"<a class="button secondary sm" href="/?p=provider&id={word}">Connect</a>"#) })
+        });
         // People's own computers: joined by a code; their page says how.
-        let computers = provider_row("machine", "Your own Mac, Windows or Linux machine, a clean VM per job", r#"<a class="button secondary sm" href="/?p=provider&id=machine">Set up</a>"#);
-        let rows = format!("{}{further_cf}{}{further_aws}{}{further}{keyed}{services}{computers}{}", provider_row("cloudflare", containers, &cloudflare), provider_row_html("aws", &aws_what, &aws),
-            provider_row("modal", &match modal_where { Some(w) => format!("Sandboxes, one per job, in the Modal workspace {w}. The first add builds a small image."), None => "Sandboxes, one per job, in your Modal workspace. The first add builds a small image.".to_string() }, &modal), more_clouds(&soon(|c| c.runners)));
-        format!(r#"<div class="bar"><h1 class="page-title">Providers</h1></div><p class="note" style="margin-bottom:22px">Where runners come from: each account here starts a fresh one for every job. Which jobs go where is Routing.</p><div class="picks page">{rows}</div>"#)
+        let computers = row("machine", "Your own Mac, Windows or Linux machine, a clean VM per job", r#"<a class="button secondary sm" href="/?p=provider&id=machine">Set up</a>"#);
+        // (Of each cloud signed in to with several accounts, all of them among the first.)
+        let first = 8 + further_cf.len() + further_aws.len() + further.len();
+        let modal_what = match modal_where { Some(w) => format!("Sandboxes, one per job, in the Modal workspace {w}. The first add builds a small image."), None => "Sandboxes, one per job, in your Modal workspace. The first add builds a small image.".to_string() };
+        let mut rows = vec![row("cloudflare", containers, &cloudflare)];
+        rows.extend(further_cf);
+        rows.push(("AWS Amazon spot on-demand Linux Arm Windows".to_string(), provider_row_html("aws", &aws_what, &aws)));
+        rows.extend(further_aws);
+        rows.push(row("modal", &modal_what, &modal));
+        rows.extend(further);
+        rows.push(computers);
+        rows.extend(services.chain(keyed));
+        format!(r#"{}<div class="picks page">{}</div>"#, few_of("provider", "few-providers", first, "picks page", &rows), more_clouds(&soon(|c| c.runners)))
     }
 
     /// Where jobs come from: a row per code host (GitHub, GitLab; the rest folded as coming), each with its state and
@@ -9004,12 +9013,15 @@ fn route_dialog(v: &PlaneView, q: &superci_core::plane::Queue, job_label: &str) 
 /// more are shown (five at least, twenty at most), twenty more each time they are asked for, and a search looks through
 /// all of them (`superciFew`, in the page's script). Eight or fewer, or all of them shown anyway: the rows alone.
 /// `rows`: each one's name, which the search reads, and its element.
-fn few(id: &str, in_use: usize, class: &str, rows: &[(String, String)]) -> String {
-    let (all, first) = (rows.len(), (in_use + 3).clamp(5, 20));
+fn few(id: &str, in_use: usize, class: &str, rows: &[(String, String)]) -> String { few_of("repository", id, (in_use + 3).clamp(5, 20), class, rows) }
+
+/// The same of something else (`what`: one of them, as the search asks for it), with so many shown at first.
+fn few_of(what: &str, id: &str, first: usize, class: &str, rows: &[(String, String)]) -> String {
+    let all = rows.len();
     let first = if all <= first.max(8) { all } else { first };
     let drawn: String = rows.iter().enumerate().map(|(i, (name, row))| row.replacen(' ', &format!(r#" data-find="{}"{} "#, esc(&name.to_lowercase()), if i < first { "" } else { " hidden" }), 1)).collect();
     if first == all { return format!(r#"<div class="{class}">{drawn}</div>"#) }
-    format!(r#"<div class="few" id="{id}" data-few="{first}"><label class="lt-find">{}<input type="search" placeholder="Find a repository" aria-label="Find a repository" autocomplete="off" spellcheck="false" oninput="superciFewFind(this)" onkeydown="if(event.key==='Enter')event.preventDefault()"></label><div class="{class}">{drawn}</div><div class="few-do"><button type="button" class="button secondary sm" onclick="superciFewMore(this)">Show {} more</button><span class="faint" role="status">{first} of {all}</span></div></div>"#,
+    format!(r#"<div class="few" id="{id}" data-few="{first}"><label class="lt-find">{}<input type="search" placeholder="Find a {what}" aria-label="Find a {what}" autocomplete="off" spellcheck="false" oninput="superciFewFind(this)" onkeydown="if(event.key==='Enter')event.preventDefault()"></label><div class="{class}">{drawn}</div><div class="few-do"><button type="button" class="button secondary sm" onclick="superciFewMore(this)">Show {} more</button><span class="faint" role="status">{first} of {all}</span></div></div>"#,
         superci_core::icons::icon("MagnifyingGlass", false), (all - first).min(20))
 }
 
@@ -10506,7 +10518,7 @@ fn repos_overview(v: &PlaneView) -> String {
     };
     // (None ran yet: with a code host connected, the next step is a workflow; else connecting one.)
     let connected = (v.github && v.installed) || v.gitlab;
-    let body = if repos.is_empty() && connected { empty_state(&icon("play"), "No repository ran jobs here yet", "Set up a workflow: its runs show here.", r#"<a class="button primary" href="/?p=workflows">Set up a workflow</a>"#) }
+    let body = if repos.is_empty() && connected { empty_state(&icon("play"), "No repository ran jobs here yet", "Set up a workflow: its runs show here.", r#"<a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>"#) }
         else if repos.is_empty() { empty_state(&icon("play"), "No repository ran jobs here yet", "Connect a code host, then set up a workflow.", r#"<a class="button primary" href="/?p=repos&manage=1">Code hosts</a>"#) }
         else { format!(r#"<div class="rp-table"><div class="rp-row rp-top"><span>Repository</span><span>Workflows</span><span>Runs</span><span>Recent runs</span><span>Latest</span><span></span></div>{rows}</div>"#) };
     format!(r#"<div class="bar"><h1 class="page-title">Repositories</h1><span class="pick-end"><a class="button secondary sm" href="/?p=repos&manage=1">Code hosts</a><button type="button" class="button primary sm" onclick="document.getElementById('connect-host').showModal()">{}Connect repository</button></span></div>{look}<div class="list-head rp-head"><h2>Connected <span class="count">{}</span></h2><span class="list-tools"><label class="lt-find">{}<input type="search" placeholder="Find a repository" aria-label="Find a repository" oninput="var q=this.value.trim().toLowerCase();document.querySelectorAll('.rp-row[data-find]').forEach(function(r){{r.hidden=!!q&&r.dataset.find.indexOf(q)<0}})"></label></span></div>{body}{wf}"#,
@@ -12405,7 +12417,17 @@ mod tests {
         let view = PlaneView { plane, online: true, github: true, installed: true, aws: false, runners: true, gitlab: false, moved_to: None, standby: false, version: Some(superci_core::plane::VERSION.into()), status: Some(serde_json::json!({ "containers": true, "launchers": [] })) };
         let html = d.render("providers", &[view.clone()], None);
         preview("providers", &html);
-        assert!(html.contains(r#"<div class="pick act">"#) && html.contains("Added") && html.contains(r#"action="/aws/signin""#) && html.contains(r#"action="/modal/signin""#));
+        assert!(html.contains(r#" class="pick act">"#) && html.contains("Added") && html.contains(r#"action="/aws/signin""#) && html.contains(r#"action="/modal/signin""#));
+        // The clouds, a computer of one's own, GitHub's and Blacksmith's are among the first eight; the search reads each
+        // one's name and what it says of itself.
+        let list = d.connect_list(&view);
+        let rows: Vec<&str> = list.split(r#"<div data-find=""#).skip(1).collect();
+        assert_eq!(rows.len(), 4 + superci_core::vendors::VENDORS.len() + superci_core::sandboxes::KEYED.len());
+        let named = |r: &&str| r.split_once("<strong>").unwrap().1.split('<').next().unwrap().to_string();
+        assert_eq!(rows.iter().take(6).map(named).collect::<Vec<_>>(), ["Cloudflare", "AWS", "Modal", "Your own computer", "GitHub", "Blacksmith"]);
+        assert_eq!(rows.iter().position(|r| r.contains(r#"" hidden class="#)), Some(8), "{list}");
+        assert!(list.contains(r#"placeholder="Find a provider""#) && list.contains(&format!("8 of {}<", rows.len())), "{list}");
+        assert!(rows[1].starts_with("aws amazon") && rows[3].starts_with("your own computer your own mac, windows or linux machine") && rows[5].contains("free minutes a month"), "{list}");
         assert!(html.contains("More providers") && html.contains("Hetzner") && !html.contains("CloudFormation"));
         // Your own computers: a page of their own, where one joins.
         assert!(html.contains("Your own Mac, Windows or Linux machine, a clean VM per job") && html.contains(r#"href="/?p=provider&id=machine""#) && !html.contains("Update available"));
@@ -13736,7 +13758,7 @@ mod tests {
         assert!(html.contains("More code hosts") && html.contains("Bitbucket") && !html.contains("runs-on: superci"), "{html}");
         // (On Repositories, GitHub connected and none run yet: a workflow is next.)
         *lock(repos_manage()) = false;
-        assert!(d.render("repos", &[view.clone()], None).contains(r#"<a class="button primary" href="/?p=workflows">Set up a workflow</a>"#));
+        assert!(d.render("repos", &[view.clone()], None).contains(r#"<a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>"#));
         // (Its App made but not installed yet: Code hosts is next.)
         let made = PlaneView { installed: false, ..view.clone() };
         assert!(d.render("repos", &[made], None).contains(r#"<a class="button primary" href="/?p=repos&manage=1">Code hosts</a>"#));
@@ -15201,7 +15223,7 @@ mod rest_tests {
     fn pages_without_a_control_plane_say_to_set_one_up() {
         let d = Dashboard::new();
         assert!(d.runners_page(None).contains("No runners yet"));
-        for page in [d.add_runners_page(None), d.repos_page(None), d.workflows_page(None)] { assert!(page.contains("Set up a control plane first"), "{page}") }
+        for page in [d.providers_page(None), d.repos_page(None), d.workflows_page(None)] { assert!(page.contains("Set up a control plane first"), "{page}") }
         assert!(d.run_page(None).contains(r#"<h1 class="page-title">Run</h1>"#) && d.job_page(None).contains(r#"<h1 class="page-title">Job</h1>"#));
     }
 
@@ -17606,7 +17628,7 @@ mod rest_tests {
             d.provider_shown = "cf-two".into();
             let cf = d.provider_page(Some(&v));
             assert!(cf.contains(r#"<h1 class="page-title">Cloudflare · cf-two</h1>"#) && plain(&cf).contains("Disconnect…") && cf.contains(r#"action="/runners/remove""#), "{}", plain(&cf));
-            let adds = plain(&d.add_runners_page(Some(&v)));
+            let adds = plain(&d.connect_list(&v));
             assert!(adds.contains("in account 555555555555") && adds.contains("Cloudflare account Four") && !adds.contains("in account 999999999999"), "{adds}");
             assert!(adds.contains("in account 444444444444") && !adds.contains("in account 222222222222") && adds.contains("Cloudflare account Three") && !adds.contains("Cloudflare account Two") && adds.contains("Modal workspace three"), "{adds}");
         }
