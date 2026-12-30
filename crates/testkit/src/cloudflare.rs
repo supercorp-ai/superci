@@ -6,7 +6,7 @@ use crate::worker::{self, Setup, Worker};
 pub struct CloudflarePlane { pub url: String, pub plane: String, pub key: String, pub run_key: String, _worker: Worker }
 
 /// Its Durable Objects, as a deploy binds them.
-const BINDINGS: &str = "[[durable_objects.bindings]]\nname = \"PLANE\"\nclass_name = \"PlaneObject\"\n\n[[durable_objects.bindings]]\nname = \"RUNNER\"\nclass_name = \"JobRunner\"\n\n[[durable_objects.bindings]]\nname = \"LEGACY\"\nclass_name = \"Runner\"\n\n[[migrations]]\ntag = \"v1\"\nnew_sqlite_classes = [\"PlaneObject\", \"JobRunner\", \"Runner\"]\n";
+pub(crate) const BINDINGS: &str = "[[durable_objects.bindings]]\nname = \"PLANE\"\nclass_name = \"PlaneObject\"\n\n[[durable_objects.bindings]]\nname = \"RUNNER\"\nclass_name = \"JobRunner\"\n\n[[durable_objects.bindings]]\nname = \"LEGACY\"\nclass_name = \"Runner\"\n\n[[migrations]]\ntag = \"v1\"\nnew_sqlite_classes = [\"PlaneObject\", \"JobRunner\", \"Runner\"]\n";
 
 pub fn serve_cloudflare() -> Option<CloudflarePlane> { serve_built(worker::built(&format!("{}/../plane-cloudflare", env!("CARGO_MANIFEST_DIR"))), Worker::start) }
 

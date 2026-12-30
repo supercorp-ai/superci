@@ -26,7 +26,7 @@ globalThis.fetch = (input, init) => {
 // container application), no runner image named, starts or keep-alives answered at once rather than as a promise, or
 // refused at once (thrown, `throwStart`, `throwKeep`), or starts not over for as long as `slowStart` says so; the Durable Objects' storage operations named in `failStorage`
 // failing (as Cloudflare's storage fails one: the promise rejected); `superci-job` as a deploy puts it beside the Worker
-// (`program`: what is in it); and the address the Worker is asked at (`address`: Cloudflare's, `https://…`, not this
+// (`program`: what is in it from then on; an upload has its own); and the address the Worker is asked at (`address`: Cloudflare's, `https://…`, not this
 // computer's).
 let mode = {};
 
@@ -102,7 +102,7 @@ export default class extends built.default {
     if (url.pathname === "/__test/ready") return new Response("ok");
     if (url.pathname === "/__test/containers") {
       mode = await request.json();
-      globalThis.SUPERCI_JOB = mode.program && new TextEncoder().encode(mode.program).buffer;
+      if (mode.program !== undefined) globalThis.SUPERCI_JOB = new TextEncoder().encode(mode.program).buffer;
       return new Response("ok");
     }
     if (url.pathname === "/__test/plane-alarm") return this.env.PLANE.get(this.env.PLANE.idFromName("plane")).fetch("https://plane/__test/alarm");

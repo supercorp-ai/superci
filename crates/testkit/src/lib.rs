@@ -17,6 +17,15 @@ pub mod sweep;
 /// A SuperCI Worker under `wrangler dev`, as Cloudflare runs it.
 #[cfg(unix)]
 pub mod worker;
+/// What is sent to a cloud to run there, started before the cloud's recorded answer to it is given.
+#[cfg(unix)]
+pub mod uploads;
+#[cfg(not(unix))]
+mod uploads {
+    pub fn script(_: &str, _: &[u8]) -> Option<String> { None }
+    pub fn package(_: &[u8]) -> Option<String> { None }
+    pub fn sandbox(_: &str, _: &[u8]) -> Option<String> { None }
+}
 pub use sweep::{sweep, sweep_with_outages, Fault, Faults, Outcome};
 #[cfg(unix)]
 mod browser;
@@ -525,6 +534,11 @@ pub struct Aws {
     pub github: Arc<Mutex<Option<GitHub>>>,
     /// The secrets written to each Worker (by its script's name), as Cloudflare keeps them for it: its settings.
     pub worker_secrets: Arc<Mutex<BTreeMap<String, BTreeMap<String, String>>>>,
+    /// Each Worker's script as it was uploaded last (by its name): the upload's content type, and its bytes. One that
+    /// Cloudflare's runtime does not take is refused, whatever a recording has (see `uploads`).
+    pub scripts: Arc<Mutex<BTreeMap<String, (String, Vec<u8>)>>>,
+    /// What each Modal sign-in's newest sandbox runs, and what it was given on its input so far (see `uploads`).
+    modal_given: Arc<Mutex<BTreeMap<String, (String, Vec<u8>)>>>,
     /// What Modal's settings Dicts were given (`DictUpdate`), by key: a Modal control plane's settings.
     pub modal_settings: Arc<Mutex<BTreeMap<String, String>>>,
     /// A Modal sign-in as Modal has it (see `modal_approve`): the calls waiting for its approval now, and whether it
@@ -652,6 +666,13 @@ fn modal_builder_refuses(method: &str, asked: &[u8]) -> bool {
     }
 }
 
+/// The package a call to Lambda gives a function: one made (`Code`), or one whose code is replaced.
+fn lambda_package(method: &str, url: &str, asked: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    let asked: Value = match (method, url.rsplit('/').next()) { ("POST", Some("functions")) | ("PUT", Some("code")) => serde_json::from_str(asked).ok()?, _ => return None };
+    base64::engine::general_purpose::STANDARD.decode(asked["ZipFile"].as_str().or(asked["Code"]["ZipFile"].as_str())?).ok()
+}
+
 /// EC2's error answer (and IAM's, STS's: the query APIs'), as AWS documents it.
 pub fn ec2_error(code: &str, message: &str) -> String {
     format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Response><Errors><Error><Code>{code}</Code><Message>{message}</Message></Error></Errors><RequestID>00000000-0000-4000-8000-00000000e001</RequestID></Response>")
@@ -720,6 +741,11 @@ impl Aws {
             self.asked.lock().unwrap().push(json!({ "method": "POST", "url": url, "target": "", "asked": asked, "status": 500, "answer": json!({ "error": format!("Modal {method}: {message}") }).to_string() }));
             return (vec![], Some((code, message)))
         }
+        // (What a sandbox is given to run is refused where it would not run there, once all of it came: see `uploads`.)
+        if let Some(why) = self.modal_sandbox(method, token, message) {
+            self.asked.lock().unwrap().push(json!({ "method": "POST", "url": url, "target": "", "asked": asked, "status": 500, "answer": json!({ "error": format!("Modal {method}: {why}") }).to_string() }));
+            return (vec![], Some((9, why)))
+        }
         // (What a Modal settings Dict is given, kept: a Modal control plane served here reads it.)
         if method == "DictUpdate" {
             match self.account_here() {
@@ -752,6 +778,24 @@ impl Aws {
             return (vec![self.modal_wait(timeout)], None)
         }
         (answers, None)
+    }
+
+    /// A sandbox made (its command kept), or given a piece of its input: why it would not run, once it has the last.
+    fn modal_sandbox(&self, method: &str, token: &str, message: &[u8]) -> Option<String> {
+        let field = |m: &[u8], no: u64| -> Vec<(u64, Vec<u8>)> { proto_fields(m).into_iter().filter(|(n, _, _)| *n == no).map(|(_, v, b)| (v, b)).collect() };
+        let mut given = self.modal_given.lock().unwrap();
+        if method == "SandboxCreate" {
+            // (Its command is `sh -c COMMAND`: the last of its arguments.)
+            let command = field(message, 2).first().and_then(|(_, definition)| field(definition, 1).pop()).map(|(_, c)| String::from_utf8_lossy(&c).into_owned()).unwrap_or_default();
+            given.insert(token.to_string(), (command, vec![]));
+        }
+        if method != "SandboxStdinWrite" { return None }
+        let (_, input) = given.get_mut(token)?;
+        field(message, 2).into_iter().for_each(|(_, piece)| input.extend(piece));
+        if field(message, 4).iter().all(|(last, _)| *last == 0) { return None }
+        let (command, input) = given.remove(token)?;
+        drop(given);
+        uploads::sandbox(&command, &input)
     }
 
     /// How what a client says it is (`x-modal-client-type` and the like) differs from what it said when the newest
@@ -885,6 +929,7 @@ impl Aws {
                 let asked = String::from_utf8_lossy(&body).to_string();
                 // (A Worker's secrets kept as written: what a control plane served here reads as its settings.)
                 let path = url.split('?').next().unwrap_or_default().to_string();
+                let mut uploaded = false;
                 if let Some((script, rest)) = path.split_once("/workers/scripts/").map(|(_, r)| r.split_once('/').unwrap_or((r, ""))) {
                     // (An account kept apart keeps its own: `ACCOUNT:script`.)
                     let account = path.split("/accounts/").nth(1).and_then(|r| r.split('/').next()).unwrap_or_default();
@@ -895,12 +940,16 @@ impl Aws {
                         ("PUT", "secrets") => if let Ok(v) = serde_json::from_str::<Value>(&asked) { if let (Some(n), Some(t)) = (v["name"].as_str(), v["text"].as_str()) { kept.entry(script.to_string()).or_default().insert(n.to_string(), t.to_string()); } },
                         ("DELETE", r) if r.starts_with("secrets/") => { if let Some(m) = kept.get_mut(script) { m.remove(&r["secrets/".len()..]); } }
                         ("DELETE", "") => { kept.remove(script); }
+                        ("PUT", "") => { uploaded = true; a.scripts.lock().unwrap().insert(script.to_string(), (header("content-type"), body.clone())); }
                         _ => {}
                     }
                 }
                 // (A Worker's secret written or taken out, with no recording of it: answered as Cloudflare answers.)
                 let secret_op = path.contains("/workers/scripts/") && path.contains("/secrets") && ["PUT", "DELETE"].contains(&method.as_str());
-                let (status, said, answer) = a.failed(&url, "", &asked).or_else(|| a.replay(&method, &url, "", &asked))
+                // (A script is refused as Cloudflare refuses one it cannot load: its error 10021.)
+                let refused = || uploaded.then(|| uploads::script(&header("content-type"), &body)).flatten()
+                    .map(|why| (400, vec![], json!({ "success": false, "errors": [{ "code": 10021, "message": why }], "messages": [], "result": null }).to_string()));
+                let (status, said, answer) = a.failed(&url, "", &asked).or_else(refused).or_else(|| a.replay(&method, &url, "", &asked))
                     .or_else(|| secret_op.then(|| (200, vec![], json!({ "success": true, "errors": [], "messages": [], "result": null }).to_string()))).unwrap_or_else(|| {
                     a.unanswered.lock().unwrap().push(format!("{method} {url}"));
                     (404, vec![], json!({ "success": false, "errors": [{ "code": 0, "message": format!("the test kit's Cloudflare has no answer for {method} {url}") }] }).to_string())
@@ -1118,6 +1167,12 @@ impl Aws {
         if let Some((status, headers, answer)) = self.failed(url, target, asked) {
             self.asked.lock().unwrap().push(json!({ "method": method, "url": url, "target": target, "asked": asked, "status": status, "answer": answer }));
             return (status, headers, answer)
+        }
+        // (A function's package that Lambda would not run is refused, whatever a recording has: see `uploads`.)
+        if let Some(why) = lambda_package(method, url, asked).and_then(|zip| uploads::package(&zip)) {
+            let answer = json_error("InvalidParameterValueException", &why);
+            self.asked.lock().unwrap().push(json!({ "method": method, "url": url, "target": target, "asked": asked, "status": 400, "answer": answer }));
+            return (400, vec![], answer)
         }
         let public = target == "AmazonSSM.GetParameter" && asked.contains("\"/aws/service/");
         let recorded = if public { self.replay(method, url, target, asked) } else { None };
