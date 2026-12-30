@@ -18,6 +18,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - **Overview and Runs follow your jobs by themselves**, every few seconds while something runs or the first job is waited for. The dashboard read them again only when its window came back to the front, so Overview went on saying "Waiting for your first job" after that job had passed.
 - **A job's wait is counted from when it could run**, on every page. Overview's median, the job's log and what Auto placement learns from counted from when GitHub made the job, so a deploy held an hour for an approval counted as an hour's wait for a machine.
 - Jobs on GitHub's own machines are not counted as cheaper than GitHub. Overview said "below GitHub" for a job on GitHub's free minutes.
+- The first time under Usage's chart stands at its own bar. It was at the left edge, up to six hours early.
 - Set up workflow says what each further job in the file needs when jobs go through a route job, and an empty Repositories page leads straight there.
 - **A route job that no runner took is tried for as long as it waits**, up to a day: after 2, 4, 8, 16 and 32 minutes, then once an hour. SuperCI gave up after three tries, and the job stayed waiting until somebody ran it again. GitHub can take more than an hour to let a repository just added to a runner group use its runners.
 - A route job whose runner was handed another run's is tried again at once. It waited for the next look, up to five minutes later.

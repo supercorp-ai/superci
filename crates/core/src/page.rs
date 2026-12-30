@@ -729,7 +729,7 @@ input::placeholder{color:var(--faint)}
 .uc-field{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:4px;align-items:end;height:150px;background:repeating-linear-gradient(to top,var(--rule-soft) 0 1px,transparent 1px 37.5px);border-bottom:1px solid var(--rule)}
 .uc-bar{display:flex;align-items:flex-end;height:100%;padding:0 12%}.uc-bar i{display:block;width:100%;border-radius:3px 3px 0 0;background:var(--blue)}.uc-bar:hover i{filter:brightness(1.2)}
 .uc-axis{position:relative;height:22px;margin-top:6px;font-size:var(--small);color:var(--muted)}.uc-axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}
-.uc-axis span:first-child{transform:none;left:0!important}.uc-axis span:last-child{transform:none;left:auto!important;right:0}
+.uc-axis span:last-child{transform:none;left:auto!important;right:0}
 .ub{padding-top:22px}.ub .sec-head{margin-bottom:10px}
 .ub-row{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,2.4fr) 70px 110px 100px 90px 18px;gap:18px;align-items:center;height:44px;padding:0 6px;border-bottom:1px solid var(--rule-soft);color:var(--ink);text-decoration:none;font-size:12.5px}
 a.ub-row:hover{background:var(--card-2);border-radius:8px}

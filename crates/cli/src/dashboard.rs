@@ -11714,7 +11714,12 @@ mod tests {
         assert!(arm > 0.0 && arm < x64, "{arm} {x64}");
         // One a route sent to GitHub's own runner: what it cost there, nothing within its free minutes. (On another's
         // machine, or named so with no route: GitHub's price, as any.)
-        let sent = |cloud: &str, there: bool| { let mut j = job("superci"); (j["cloud"], j["there"], j["usd_per_hour"], j["cost_usd"]) = (cloud.into(), there.into(), 0.0.into(), 0.0.into()); github_cost(&j) };
+        let sent = |cloud: &str, there: bool| {
+            let mut j = job("superci");
+            let more = serde_json::json!({ "job_id": 1, "run_id": 1, "installation_id": 1, "repo": "acme/app", "state": "done", "at_ms": 1, "seen_in_progress": true, "cloud": cloud, "there": there, "usd_per_hour": 0.0, "cost_usd": 0.0 });
+            j.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            github_cost(&j)
+        };
         assert_eq!([sent("github", true), sent("blacksmith", true), sent("github", false)], [Some(0.0), Some(x64), Some(x64)]);
     }
 
@@ -14773,7 +14778,7 @@ mod rest_tests {
         assert_eq!((job_start(&held)["steps"][0]["what"].as_str(), job_start(&held)["steps"][0]["ms"].as_u64()), (Some("AWS gave a machine"), Some(5_000)));
         for page in [runs_view::preview(&held), runs_view::run_jobs(std::slice::from_ref(&held)), job_table(std::slice::from_ref(&held))] {
             let page = plain(&page);
-            assert!(page.contains("20 s") && !page.contains("1 h"), "{page}");
+            assert!(page.contains(&span(20_000)) && !page.contains(&span(3_620_000)), "{page}");
         }
         // The first choice as dear as what was got is not said as a cheaper one; a price of nothing not said at all.
         let machine = |first: f64, got: f64| { let (a, b, c) = aws_machine(&serde_json::json!({ "cloud": "aws", "machine_type": "m8a.large", "cpu": 2, "asks": [
