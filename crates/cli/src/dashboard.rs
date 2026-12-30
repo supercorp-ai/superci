@@ -6271,7 +6271,8 @@ impl Dashboard {
     /// What there is to connect: a row each with its state or its one step, the first ones shown, the others a press
     /// away, and a search over all of them by name and by what each says (its systems, its free minutes).
     fn connect_list(&self, v: &PlaneView) -> String {
-        let row = |provider: &str, what: &str, end: &str| (format!("{} {what}", provider_name(provider)), provider_row(provider, what, end));
+        // (Not that it has nothing free: "free" finds those that have.)
+        let row = |provider: &str, what: &str, end: &str| (format!("{} {}", provider_name(provider), what.replace("nothing free", "")), provider_row(provider, what, end));
         let launcher = |cloud: &str| v.launchers().into_iter().any(|a| a.cloud == cloud);
         let added = pill("good", "Added");
         let cloudflare = if launcher("cloudflare") || (matches!(v.plane, Plane::Cloudflare { .. }) && v.own_containers()) { added.clone() }
@@ -12438,6 +12439,8 @@ mod tests {
         assert_eq!(rows.iter().take(6).map(named).collect::<Vec<_>>(), ["Cloudflare", "AWS", "Modal", "Your own computer", "GitHub", "Blacksmith"]);
         assert_eq!(rows.iter().position(|r| r.contains(r#"" hidden class="#)), Some(8), "{list}");
         assert!(list.contains(r#"placeholder="Find a provider""#) && list.contains(&format!("8 of {}<", rows.len())), "{list}");
+        let macci = rows.iter().find(|r| r.starts_with("macci ")).unwrap();
+        assert!(macci.contains("nothing free") && !macci.split('"').next().unwrap().contains("free"), "{macci}");
         assert!(rows[1].starts_with("aws amazon") && rows[3].starts_with("your own computer your own mac, windows or linux machine") && rows[5].contains("free minutes a month"), "{list}");
         assert!(html.contains("More providers") && html.contains("Hetzner") && !html.contains("CloudFormation"));
         // Your own computers: a page of their own, where one joins.
