@@ -67,7 +67,6 @@ field · /queue · action=update · max_cpu
 field · /queue · action=update · max_jobs
 field · /queue · action=update · max_minutes
 field · /queue · action=update · minute_usd
-field · /queue · action=update · monthly_usd
 field · /queue · action=update · name
 field · /queue · action=update · new_name
 field · /queue · action=update · nospot
@@ -80,9 +79,11 @@ field · /queue · action=update · region
 field · /queue · action=update · repos
 field · /queue · action=update · repos-any
 field · /queue · action=update · runner
+field · /queue · action=update · spend
 field · /queue · action=update · tags
 field · /queue · action=update · tags-any
 field · /queue · action=update · to
+field · /queue · action=update · usd
 field · /queue · action=update · workflows
 field · /queue · action=update · workflows-any
 field · /routing · action=account · cloud
@@ -121,6 +122,7 @@ field · /routing · action=monthly_usd · account
 field · /routing · action=monthly_usd · daily
 field · /routing · action=monthly_usd · seen
 field · /routing · action=monthly_usd · seen_plane
+field · /routing · action=monthly_usd · spend
 field · /routing · action=monthly_usd · usd
 field · /routing · action=pool · cloud
 field · /routing · action=pool · current
@@ -210,6 +212,7 @@ page · jobs
 page · overview
 page · planes
 page · planes · inspect=deployments
+page · planes · inspect=github
 page · planes · inspect=permissions
 page · provider
 page · providers
@@ -223,5 +226,6 @@ page · settings · tab=access
 page · settings · tab=cache
 page · settings · tab=general
 page · settings · tab=workspace
+page · share
 page · usage
 page · workflows
