@@ -21,6 +21,10 @@ pub(crate) const WRANGLER: &str = "wrangler@4.149.0";
 /// Whether supercov measures this run (it sets `SUPERCOV_RUN_ID` in every process of a measured command).
 fn measured() -> bool { std::env::var_os("SUPERCOV_RUN_ID").is_some() }
 
+/// Whether a Worker is built from its crate here, to be measured (where the run is): one taken from an upload is run as
+/// it was sent.
+fn built_here(built: &Path, measured: bool) -> bool { measured && built.parent().and_then(Path::parent).is_some_and(|c| c.join("Cargo.toml").exists()) }
+
 /// The command that starts wrangler: where supercov measures the run, the one on PATH (supercov's own, which reads
 /// what the Worker runs, before the run's wrangler); else this version through npx.
 fn wrangler(on_path: &str, measured: bool) -> Vec<String> {
@@ -183,8 +187,7 @@ impl Worker {
     pub(crate) fn start_with(setup: &Setup, settings: &[(String, String)], npx: &str) -> Option<Worker> {
         if !setup.built.exists() { eprintln!("the Worker is not built (./build.sh): skipped"); return None }
         if !Command::new(npx).arg("--version").output().is_ok_and(|o| o.status.success()) { eprintln!("no Node here: skipped"); return None }
-        // (One built from its crate here is measured where the run is; one taken from an upload is run as it was sent.)
-        let measured = measured() && setup.built.parent().and_then(Path::parent).is_some_and(|c| c.join("Cargo.toml").exists());
+        let measured = built_here(&setup.built, measured());
         if measured { build_once(&setup.built, std::env::var_os("SUPERCOV_RUN_ID"), "worker-build") }
         let aws = Aws::serve();
         let github = GitHub::default();
@@ -228,12 +231,11 @@ impl Worker {
         let dir = std::env::temp_dir().join(format!("superci-uploaded-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
         std::fs::create_dir_all(&dir).unwrap();
         let (metadata, modules) = crate::uploads::modules(content_type, body);
-        for m in &modules { std::fs::write(dir.join(&m.name), &m.bytes).unwrap() }
+        modules.iter().for_each(|m| std::fs::write(dir.join(&m.name), &m.bytes).unwrap());
         let vars: String = metadata["bindings"].as_array().into_iter().flatten().filter(|b| b["type"] == "plain_text").map(|b| format!("{} = {}\n", b["name"].as_str().unwrap(), b["text"])).collect();
-        let mut w = Worker::start(&Setup { built: dir.join(&modules[0].name), bindings: crate::cloudflare::BINDINGS, vars: &vars }, settings)?;
+        let started = Worker::start(&Setup { built: dir.join(&modules[0].name), bindings: crate::cloudflare::BINDINGS, vars: &vars }, settings);
         // (wrangler watches them: there until it ends.)
-        w.uploaded = Some(dir);
-        Some(w)
+        started.map(|mut w| { w.uploaded = Some(dir); w })
     }
 
     /// What wrangler and the Worker said.
@@ -492,6 +494,12 @@ mod tests {
         for all in ["HTTP/1.1 200 OK\r\nContent-Length: 2\r\nx: 9\r\n\r\nok", "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n", "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n"] {
             assert!(to(all) && !to(&all[..all.len() - 1]) && !to(&all[..20]), "{all}");
         }
+    }
+
+    #[test]
+    fn a_worker_is_built_here_only_where_measured_and_from_its_crate() {
+        let ours = Path::new(env!("CARGO_MANIFEST_DIR")).join("build/index.js");
+        assert_eq!([built_here(&ours, true), built_here(&ours, false), built_here(Path::new("/no/such/upload/index.js"), true)], [true, false, false]);
     }
 
     #[test]

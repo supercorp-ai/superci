@@ -6,6 +6,7 @@
 //! Each says why it is refused, or nothing. A program for another kind of machine than this one is not started, only
 //! held to being for the machine it is sent to.
 use std::fs::File;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
@@ -86,7 +87,7 @@ pub fn parts(content_type: &str, body: &[u8]) -> Vec<Part> {
         let at = part.windows(4).position(|w| w == b"\r\n\r\n")?;
         let head = String::from_utf8_lossy(&part[..at]).into_owned();
         let kind = head.lines().find_map(|l| l.strip_prefix("Content-Type: ")).unwrap_or_default().to_string();
-        Some(Part { name: head.split_once("name=\"")?.1.split('"').next()?.to_string(), kind, bytes: part[at + 4..].to_vec() })
+        Some(Part { name: head.split_once("name=\"")?.1.split('"').next().unwrap_or_default().to_string(), kind, bytes: part[at + 4..].to_vec() })
     }).collect()
 }
 
@@ -120,7 +121,7 @@ fn runtime(npx: &str, kept: &Path) -> Option<PathBuf> {
 /// Why Cloudflare would not take a Worker's script as it is uploaded. (Not looked at where there is no Node; a run that
 /// skips nothing fails there.)
 pub fn script(content_type: &str, body: &[u8]) -> Option<String> {
-    script_in(&here()?, content_type, body)
+    here().and_then(|workerd| script_in(&workerd, content_type, body))
 }
 
 /// Cloudflare's runtime on this computer, looked for once in a program.
@@ -136,17 +137,17 @@ fn here() -> Option<PathBuf> {
 fn script_in(workerd: &Path, content_type: &str, body: &[u8]) -> Option<String> {
     let (metadata, modules) = modules(content_type, body);
     let Some(main) = modules.first().filter(|m| metadata["main_module"] == m.name.as_str()) else { return Some(format!("No such module: {}", metadata["main_module"])) };
-    let classes: Vec<(&str, &str)> = metadata["bindings"].as_array().into_iter().flatten().filter_map(|b| Some((b["name"].as_str()?, b["class_name"].as_str()?))).collect();
+    let classes: Vec<(&str, &str)> = metadata["bindings"].as_array().into_iter().flatten().filter_map(|b| b["class_name"].as_str().map(|class| (b["name"].as_str().unwrap_or_default(), class))).collect();
     let mut sent = format!("{classes:?} {} {}", metadata["compatibility_date"], main.name).into_bytes();
     modules.iter().for_each(|m| { sent.extend(format!("\n{} {} {}\n", m.name, m.kind, m.bytes.len()).bytes()); sent.extend(&m.bytes) });
     once(sent, || {
         let dir = Folder::new();
-        let mut listed = vec![];
-        for (i, m) in modules.iter().enumerate() {
-            let kind = match m.kind.as_str() { "application/javascript+module" => "esModule", "application/wasm" => "wasm", "application/octet-stream" => "data", other => return Some(format!("{} is no module: its type is {other:?}", m.name)) };
+        let listed: Result<Vec<String>, String> = modules.iter().enumerate().map(|(i, m)| {
+            let kind = match m.kind.as_str() { "application/javascript+module" => "esModule", "application/wasm" => "wasm", "application/octet-stream" => "data", other => return Err(format!("{} is no module: its type is {other:?}", m.name)) };
             std::fs::write(dir.0.join(format!("m{i}")), &m.bytes).unwrap();
-            listed.push(format!("(name = {:?}, {kind} = embed \"m{i}\")", m.name));
-        }
+            Ok(format!("(name = {:?}, {kind} = embed \"m{i}\")", m.name))
+        }).collect();
+        let listed = match listed { Ok(listed) => listed, Err(why) => return Some(why) };
         let bound: Vec<String> = classes.iter().map(|(name, class)| format!("(name = {name:?}, durableObjectNamespace = {class:?})")).collect();
         let objects: Vec<String> = classes.iter().map(|(name, class)| format!("(className = {class:?}, uniqueKey = {name:?}, enableSql = true)")).collect();
         std::fs::write(dir.0.join("config.capnp"), format!("using Workerd = import \"/workerd/workerd.capnp\";
@@ -168,7 +169,6 @@ const uploaded :Workerd.Worker = (compatibilityDate = {}, modules = [{}], bindin
 pub fn package(zip: &[u8]) -> Option<String> { once(zip.to_vec(), || package_in(zip, TIME).err()) }
 
 fn package_in(zip: &[u8], time: Duration) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
     let dir = Folder::new();
     let task = dir.0.join("task");
     std::fs::write(dir.0.join("package.zip"), zip).unwrap();
@@ -176,11 +176,12 @@ fn package_in(zip: &[u8], time: Duration) -> Result<(), String> {
     if !unpacked.status.success() { return Err("Could not unzip uploaded file. Please check your file, then try to upload again.".into()) }
     let bootstrap = task.join("bootstrap");
     let here = runs_here(&bootstrap, ARM64)?;
-    for file in std::fs::read_dir(&task).unwrap().map(|f| f.unwrap().path()) {
+    std::fs::read_dir(&task).unwrap().map(|f| f.unwrap().path()).try_for_each(|file| -> Result<(), String> {
         let program = std::fs::read(&file).unwrap().starts_with(b"\x7fELF");
         if program { runs_here(&file, ARM64)?; }
         if (program || file == bootstrap) && std::fs::metadata(&file).unwrap().permissions().mode() & 0o555 != 0o555 { return Err(format!("{} may not be run", file.file_name().unwrap().to_string_lossy())) }
-    }
+        Ok(())
+    })?;
     if !here { return Ok(()) }
     let runtime = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     runtime.set_nonblocking(true).unwrap();
@@ -228,7 +229,7 @@ fn sandbox_in(command: &str, input: &[u8], time: Duration) -> Result<(), String>
     let Some(plane) = beside("superci-plane") else { return Ok(()) };
     if !runs_here(&plane, X64)? { return Ok(()) }
     // (Its image makes it one that may be run.)
-    assert!(Command::new("chmod").arg("+x").arg(&plane).status().unwrap().success());
+    std::fs::set_permissions(&plane, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(dir.0.join("request"), "{\"kind\":\"request\",\"method\":\"GET\",\"url\":\"https://plane.example/health\",\"headers\":{},\"body\":\"\",\"secrets\":{}}\n").unwrap();
     let up = started(Command::new(&plane).current_dir(&dir.0).env("PLANE_ID", "uploaded").stdin(File::open(dir.0.join("request")).unwrap()), &dir, time,
         || dir.says("out").lines().next().and_then(|l| serde_json::from_str::<Value>(l).ok()).is_some_and(|said| said["type"].is_string()));
@@ -314,7 +315,6 @@ mod tests {
 
     /// A package of these files (whether each may be run).
     fn zip(files: &[(&str, &[u8], bool)]) -> Vec<u8> {
-        use std::os::unix::fs::PermissionsExt;
         let dir = Folder::new();
         for (name, bytes, runs) in files {
             std::fs::write(dir.0.join(name), bytes).unwrap();
