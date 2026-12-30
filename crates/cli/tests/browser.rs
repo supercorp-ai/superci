@@ -5318,11 +5318,11 @@ fn a_runner_service_is_connected_on_providers_used_in_routing_and_removed_there(
     b.eval("document.getElementById('connect-provider').showModal(); true");
     let shown = |b: &mut Browser| b.eval("[...document.querySelectorAll('#few-providers [data-find]')].filter(r => r.offsetParent).map(r => r.querySelector('strong').textContent)").as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect::<Vec<_>>();
     assert_eq!((shown(&mut b).len(), shown(&mut b)[3].as_str()), (8, "Your own computer"));
+    assert_eq!(b.eval("!!document.querySelector('#connect-provider details.more').offsetParent"), serde_json::json!(true));
     b.fill("#few-providers input", "macos");
     let macs = shown(&mut b);
     assert!(macs.contains(&"GitHub".to_string()) && macs.contains(&"GetMac".to_string()) && !macs.contains(&"Blacksmith".to_string()), "{macs:?}");
     // (One that is coming is found and said to be, and the fold with all of those is gone while a search is on.)
-    assert_eq!(b.eval("!!document.querySelector('#connect-provider details.more').offsetParent"), serde_json::json!(true));
     b.fill("#few-providers input", "hetz");
     assert_eq!((shown(&mut b), b.eval("[document.querySelector('#few-providers .few-do').innerText.trim(), !document.querySelector('#connect-provider details.more').offsetParent]")), (vec!["Hetzner".to_string()], serde_json::json!(["1 found", true])));
     b.fill("#few-providers input", "blacks");
