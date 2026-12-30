@@ -502,7 +502,7 @@ pub struct Job {
     /// `aws::with_keep`): not ended when the job ends, only if it is still there `KEEPING_MS` later.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub keeps: bool,
     /// How its start went, to see where a slow one lost its time. When GitHub made the job (ms; `at_ms` is when this
-    /// control plane heard of it). Every request to AWS for its machine, in order (see `Ask`; the last two dozen). The
+    /// control plane heard of it), or let it go, once it had held it back (see `waits_since`). Every request to AWS for its machine, in order (see `Ask`; the last two dozen). The
     /// link its machine says its own part with (`hello`); what it said is kept apart from this record (see
     /// `MachineStart`) and given with it in the status, as `machine`.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub queued_ms: Option<u64>,
@@ -770,6 +770,17 @@ pub fn image_address(s: &str) -> Option<String> {
 impl Job {
     /// Whether it is a GitLab job (else GitHub's, or a run from a computer's).
     pub fn on_gitlab(&self) -> bool { self.provider == "gitlab" }
+    /// When its wait for a machine began (ms).
+    pub fn waits_since(&self) -> u64 { waits_since(self.at_ms, self.queued_ms, self.started_ms) }
+}
+
+/// When a job's wait for a machine began (ms), one rule for every figure: when this control plane heard of it, which is
+/// as GitHub queued it. Not when GitHub made it (`queued_ms`): one held back by a `concurrency` group or an approval was
+/// made long before anything could run it. One held back after it was heard of waits from when GitHub let it go
+/// (`queued_ms` is then the later); one heard of only once it had begun, from when GitHub made it.
+pub fn waits_since(heard: u64, queued: Option<u64>, started: Option<u64>) -> u64 {
+    let queued = queued.unwrap_or(heard);
+    if started.is_some_and(|s| s < heard) { queued } else { queued.max(heard) }
 }
 
 pub fn job_key(j: &Job) -> String { if j.on_gitlab() { format!("job:gl{}", gitlab::local(&j.gitlab, j.job_id)) } else { format!("job:{}", j.job_id) } }
@@ -972,7 +983,9 @@ pub fn hour_of(j: &Job, host_price: f64, now: u64) -> (u64, Hour) {
         // (What the code host's runners would have charged, by its own rule: GitHub's whole minutes, GitLab's seconds.)
         let host = crate::catalog::named(if j.on_gitlab() { "gitlab" } else { "github" }).billing(crate::catalog::Meter::Unit, &crate::catalog::Ctx::default(), start);
         (h.ran, h.ms, h.billed, h.host_usd) = (1, took, minutes, host.billable_ms(took.max(1)) as f64 / 60_000.0 * host_price);
-        h.wait(start.saturating_sub(j.queued_ms.unwrap_or(j.at_ms)));
+        // (One on GitHub's own machine, where a route sent it: GitHub charged what it cost. Nothing was saved there.)
+        if j.there && j.cloud == "github" { h.host_usd = h.usd }
+        h.wait(start.saturating_sub(j.waits_since()));
     }
     (j.at_ms / 3_600_000, h)
 }
@@ -4317,7 +4330,7 @@ impl<'a> ControlPlane<'a> {
         let queued: Vec<&String> = jobs.iter().map(|o| &o.name).collect();
         // (Its run began as its first job was queued, as its shape counts: the first of SuperCI's known, or as kept once
         // one of its jobs ended.)
-        let first = jobs.iter().chain([j]).map(|o| o.queued_ms.unwrap_or(o.at_ms)).min().unwrap_or(j.at_ms);
+        let first = jobs.iter().chain([j]).map(Job::waits_since).min().unwrap_or(j.at_ms);
         let kept = get_json::<u64>(self.store, &format!("runstart:{}:{}", j.run_id, attempt)).await?;
         let began = kept.map_or(first, |k| k.min(first));
         let now = self.clock.now_ms() as f64;
@@ -4374,7 +4387,7 @@ impl<'a> ControlPlane<'a> {
         let row = if j.cloud == "aws" && j.on_demand { AWS_ON_DEMAND.to_string() } else { j.cloud.clone() };
         if ok { self.tally_would(j, &row).await }
         let key = crate::estimate::job_key(&j.repo, workflow_of(j), &j.name);
-        let _ = crate::estimate::learn(self.store, &key, &crate::estimate::Place { row, cpu }, ok, ended.saturating_sub(began), began.saturating_sub(j.queued_ms.unwrap_or(j.at_ms)), self.clock.now_ms()).await;
+        let _ = crate::estimate::learn(self.store, &key, &crate::estimate::Place { row, cpu }, ok, ended.saturating_sub(began), began.saturating_sub(j.waits_since()), self.clock.now_ms()).await;
     }
 
     /// A job's record once it has ended, with where it ran when a machine of SuperCI's ran it.
@@ -4382,6 +4395,8 @@ impl<'a> ControlPlane<'a> {
         let Some(mut r) = crate::history::of_event(payload) else { return };
         let job = get_json::<Job>(self.store, &format!("job:{}", r.job_id)).await.ok().flatten();
         if let Some(j) = job.clone() {
+            // (Its wait, as it is counted everywhere: not what GitHub held it back for.)
+            r.queued_ms = waits_since(j.at_ms, j.queued_ms, Some(r.started_ms));
             r.place = Some(crate::history::Place { runner: j.cloud, computer: j.computer, region: j.region, machine_type: j.machine_type, cpu: j.cpu });
         }
         let now = self.clock.now_ms();
@@ -9279,7 +9294,8 @@ impl<'a> ControlPlane<'a> {
                 // (Its hold cleared only over the record as read before GitHub was asked: a runner event that
                 // began the job meanwhile wrote what stands, and no machine is started over it.)
                 Some("queued") => {
-                    j.held_by_github = false;
+                    // (Its wait for a machine begins now, however long GitHub held it.)
+                    (j.held_by_github, j.queued_ms) = (false, Some(now));
                     if !self.keep_unchanged(key, &j).await? { return Ok(Looked::Cared) }
                 }
                 Some(s) if github::held(s) => { return Ok(Looked::Cared) }

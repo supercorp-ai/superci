@@ -838,11 +838,15 @@ fn pill(kind: &str, text: &str) -> String {
     format!(r#"<span class="pill {kind}"><i></i>{}</span>"#, esc(&text))
 }
 
+/// When a job's wait for a machine began, as the control plane counts it.
+use superci_core::records::waits_since;
 /// A job's machine cost (estimated, the control plane's own estimate): its price per hour over the time it was paid for.
 fn job_cost(j: &serde_json::Value) -> Option<f64> { superci_core::records::job_cost(j, now_ms()) }
 
-/// What the same job would have cost on GitHub's hosted runner of its size (from when it began, in whole minutes).
+/// What the same job would have cost on GitHub's hosted runner of its size (from when it began, in whole minutes). One
+/// that ran there: what it cost.
 fn github_cost(j: &serde_json::Value) -> Option<f64> {
+    if j["there"] == true && j["cloud"] == "github" { return job_cost(j) }
     let (start, end) = (j["started_ms"].as_u64()?, j["ended_ms"].as_u64()?);
     let cpu = j["cpu"].as_u64().unwrap_or(2) as u32;
     let arm64 = j["label"].as_str().is_some_and(|l| l.split('-').any(|p| p == "arm64"));
@@ -922,7 +926,7 @@ fn job_table(jobs: &[serde_json::Value]) -> String {
         let (cloud, prov) = runs_view::ran_on(j);
         // (Its machine, on hover.)
         let provider = if cloud.is_empty() { format!(r#"<span class="faint">{}</span>"#, if state == "waiting" { "Pending" } else { "—" }) } else { format!(r#"<span class="pm">{}</span><span title="{}">{}</span>"#, logo(&runs_view::logo_key(j), 18), esc(&runner_text(j).1), esc(&prov)) };
-        let at = j["at_ms"].as_u64().unwrap_or(now);
+        let at = waits_since(j).unwrap_or(now);
         let started = j["started_ms"].as_u64();
         let stop = j["ended_ms"].as_u64().unwrap_or(now);
         let wait = if started.is_some() || state == "waiting" { span(started.unwrap_or(stop).saturating_sub(at)) } else { "—".into() };
@@ -1090,13 +1094,17 @@ pub fn choice_said(j: &serde_json::Value) -> Option<String> {
 /// said: a job from before, or a machine that could not say its part, has fewer steps.
 pub fn job_start(j: &serde_json::Value) -> serde_json::Value {
     let n = |v: &serde_json::Value| v.as_u64().filter(|t| *t != 0);
-    let (Some(heard), started) = (n(&j["at_ms"]), n(&j["started_ms"])) else { return serde_json::Value::Null };
+    let (Some(told), started) = (n(&j["at_ms"]), n(&j["started_ms"])) else { return serde_json::Value::Null };
+    // (From when it waited for a machine: what GitHub held it back for after telling of it is no part of its start.)
+    let heard = waits_since(j).unwrap_or(told);
     let mut steps: Vec<(String, u64, String)> = vec![];
     let mut step = |what: &str, from: u64, to: u64, more: String| if to >= from && to - from < 86_400_000 { steps.push((what.to_string(), to - from, more)) };
-    let queued = n(&j["queued_ms"]).filter(|q| *q <= heard);
+    let queued = n(&j["queued_ms"]).filter(|q| *q <= told);
     // (A run from a computer's job is the control plane's own: no GitHub tells of it or gives it out.)
     let local = j["provider"] == "local";
-    if let Some(q) = queued.filter(|_| !local) { step("GitHub told SuperCI of the job", q, heard, String::new()) }
+    // (GitHub tells of a job within seconds of queueing it, and makes it before it holds it back: from ten seconds on it
+    // is one or the other, and it does not say which.)
+    if let Some(q) = queued.filter(|_| !local) { step(if told - q < 10_000 { "GitHub told SuperCI of the job" } else { "GitHub held the job back, or was late to tell SuperCI of it" }, q, told, String::new()) }
     let Some(launched) = n(&j["launched_ms"]).filter(|_| j["machine_id"].is_string()) else {
         return serde_json::json!({ "steps": steps.iter().map(|(what, ms, more)| serde_json::json!({ "what": what, "ms": ms, "more": more })).collect::<Vec<_>>(), "asked": asks_said(j) })
     };
@@ -6847,7 +6855,7 @@ jobs:
         let (cloud, prov) = runs_view::ran_on(&j);
         let machine = runs_view::machine_said(&j);
         let now = now_ms();
-        let wait = j["started_ms"].as_u64().unwrap_or(j["ended_ms"].as_u64().unwrap_or(now)).saturating_sub(j["at_ms"].as_u64().unwrap_or(now));
+        let wait = j["started_ms"].as_u64().unwrap_or(j["ended_ms"].as_u64().unwrap_or(now)).saturating_sub(waits_since(&j).unwrap_or(now));
         let ran = j["started_ms"].as_u64().map(|s| j["ended_ms"].as_u64().unwrap_or(now).saturating_sub(s));
         let strip = format!(r#"<div class="job-strip">{}{}<span><span class="faint">Wait</span><strong>{}</strong></span><span><span class="faint">Run</span><strong>{}</strong></span><span><span class="faint">Est. cost</span><strong>{}</strong></span><button type="button" class="button secondary sm strip-more" onclick="var r=document.getElementById('job-route');r.hidden=!r.hidden;this.setAttribute('aria-expanded',!r.hidden);this.classList.toggle('on',!r.hidden)">{}<span>Routing &amp; timing</span></button></div>"#,
             if cloud.is_empty() { r#"<span class="faint">No machine yet</span>"#.to_string() } else { format!(r#"<span class="strong">{}{}</span>"#, logo(&runs_view::logo_key(&j), 16), esc(&prov)) },
@@ -6887,7 +6895,7 @@ jobs:
         let id_chip = format!(r#"<details class="id-chip"><summary>Job ID</summary><code onclick="navigator.clipboard.writeText(this.textContent)" title="Copy">id:{job_id}</code></details>"#);
         format!(r#"{}<div class="bar crumbs">{crumb}<span class="pick-end">{at}{copy}</span></div><div class="title-line"><h1 class="page-title">{}</h1><span class="state-pill {}">{}{word}</span><span class="pick-end">{switch}</span></div><div class="meta-line"><span>{host_logo}{}</span>{branch}<span>{}{}</span>{id_chip}</div>{strip}{details}{why}{log}"#,
             if going { r#"<div data-refresh="4"></div>"# } else { "" }, esc(&title), match kind { "good" => "good", "bad" => "bad", "accent" => "accent", "open" => "open", _ => "" }, runs_view::state_icon(kind),
-            esc(j["repo"].as_str().unwrap_or_default()), ico("Clock", false), runs_view::clock(j["at_ms"].as_u64().unwrap_or_default(), true))
+            esc(j["repo"].as_str().unwrap_or_default()), ico("Clock", false), runs_view::clock(waits_since(&j).unwrap_or_default(), true))
     }
 
     /// GitLab's settings: the projects whose jobs run here (each turned on or off, or all at once), and the connection.
@@ -10107,7 +10115,7 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
     let ran = day.iter().filter(|j| j["started_ms"].as_u64().is_some()).count();
     let settled = day.iter().filter(|j| !["waiting", "launching", "launched"].contains(&state(j).as_str())).count();
     // How long jobs waited for a machine: queued to running.
-    let mut waits: Vec<u64> = day.iter().filter_map(|j| Some(j["started_ms"].as_u64()?.saturating_sub(j["at_ms"].as_u64().unwrap_or_default()))).collect();
+    let mut waits: Vec<u64> = day.iter().filter_map(|j| Some(j["started_ms"].as_u64()?.saturating_sub(waits_since(j).unwrap_or_default()))).collect();
     waits.sort();
     let median = waits.get(waits.len() / 2).copied();
     let spent: f64 = day.iter().filter_map(|j| job_cost(j)).sum::<f64>() + 0.0;
@@ -10143,7 +10151,7 @@ fn overview_cards(v: &PlaneView, jobs: &[serde_json::Value], period: &str) -> St
         if failed.is_empty() { format!("{ran} ran") } else { format!(r#"{ran} ran<span class="sep">·</span><span class="bad-text">{} didn't start</span>"#, failed.len()) });
     // The wait, hour by hour: each hour's median.
     let mut per_hour: Vec<Vec<u64>> = vec![vec![]; 24];
-    for j in &day { if let (Some(st), Some(at)) = (j["started_ms"].as_u64(), j["at_ms"].as_u64()) { per_hour[slot(j)].push(st.saturating_sub(at)) } }
+    for j in &day { if let (Some(st), Some(at)) = (j["started_ms"].as_u64(), waits_since(j)) { per_hour[slot(j)].push(st.saturating_sub(at)) } }
     let wait_spark = spark(&per_hour.iter_mut().enumerate().map(|(i, w)| { w.sort(); let m = w.get(w.len() / 2).copied().unwrap_or(0); (m as f64, 0.0, if w.is_empty() { format!("{}: no jobs", hour_name(i)) } else { format!("{}: {} s median", hour_name(i), (m + 500) / 1000) }) }).collect::<Vec<_>>());
     let wait_kpi = kpi(median.map(wait_words).unwrap_or_else(|| "—".into()),
         "Median wait", wait_spark, if waits.is_empty() { "From queued to running".into() } else { format!("Fastest {} s · slowest {} s", waits[0] / 1000, waits[waits.len() - 1] / 1000) });
@@ -11704,6 +11712,10 @@ mod tests {
         let job = |label: &str| serde_json::json!({ "started_ms": 1_797_552_000_000u64, "ended_ms": 1_797_552_000_000u64 + 600_000, "cpu": 2, "label": label });
         let (x64, arm) = (github_cost(&job("superci")).unwrap(), github_cost(&job("superci-arm64")).unwrap());
         assert!(arm > 0.0 && arm < x64, "{arm} {x64}");
+        // One a route sent to GitHub's own runner: what it cost there, nothing within its free minutes. (On another's
+        // machine, or named so with no route: GitHub's price, as any.)
+        let sent = |cloud: &str, there: bool| { let mut j = job("superci"); (j["cloud"], j["there"], j["usd_per_hour"], j["cost_usd"]) = (cloud.into(), there.into(), 0.0.into(), 0.0.into()); github_cost(&j) };
+        assert_eq!([sent("github", true), sent("blacksmith", true), sent("github", false)], [Some(0.0), Some(x64), Some(x64)]);
     }
 
     /// What a runner service gives free, in its words: minutes by plan, and nothing where use is only included.
@@ -14753,6 +14765,16 @@ mod rest_tests {
         let q = 1_790_000_000_000u64;
         let steps = |heard: u64| job_start(&serde_json::json!({ "at_ms": heard, "queued_ms": q, "started_ms": heard + 1 }))["steps"].as_array().map_or(0, Vec::len);
         assert_eq!((steps(q + 86_400_000), steps(q + 86_399_999)), (0, 1));
+        // GitHub tells of a job within seconds: from ten on, it may as well have held the job back.
+        let told = |after: u64| job_start(&serde_json::json!({ "at_ms": q + after, "queued_ms": q }))["steps"][0]["what"].as_str().unwrap().to_string();
+        assert_eq!((told(9_999).as_str(), told(10_000).as_str()), ("GitHub told SuperCI of the job", "GitHub held the job back, or was late to tell SuperCI of it"));
+        // Held back after GitHub told of it: its start is counted from when it was let go, on its page and in the lists.
+        let held = serde_json::json!({ "job_id": 7, "repo": "acme/app", "state": "done", "cloud": "aws", "machine_id": "i-1", "at_ms": q, "queued_ms": q + 3_600_000, "launched_ms": q + 3_605_000, "started_ms": q + 3_620_000, "ended_ms": q + 3_680_000 });
+        assert_eq!((job_start(&held)["steps"][0]["what"].as_str(), job_start(&held)["steps"][0]["ms"].as_u64()), (Some("AWS gave a machine"), Some(5_000)));
+        for page in [runs_view::preview(&held), runs_view::run_jobs(std::slice::from_ref(&held)), job_table(std::slice::from_ref(&held))] {
+            let page = plain(&page);
+            assert!(page.contains("20 s") && !page.contains("1 h"), "{page}");
+        }
         // The first choice as dear as what was got is not said as a cheaper one; a price of nothing not said at all.
         let machine = |first: f64, got: f64| { let (a, b, c) = aws_machine(&serde_json::json!({ "cloud": "aws", "machine_type": "m8a.large", "cpu": 2, "asks": [
             { "kind": "m7a.large", "zone": "us-east-1a", "spot": true, "said": "InsufficientInstanceCapacity", "usd": first },

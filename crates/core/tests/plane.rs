@@ -905,6 +905,9 @@ fn a_job_github_holds_for_approval_waits_with_no_machine_and_gets_one_once_githu
     block_on(plane.alarm()).unwrap();
     let again = job(&store, 7);
     assert_eq!((starts(), again["state"].as_str(), again.get("held_by_github")), (2, Some("launched"), None), "{again}");
+    // Its wait for a machine is counted from then, not from when GitHub first told of it.
+    let let_go = clock.0.get();
+    assert_eq!((again["at_ms"].as_u64(), superci_core::records::waits_since(&again)), (Some(1_790_000_000_000), Some(let_go)), "{again}");
 }
 
 /// GitHub's `waiting` event (an environment's approval to give): the machine up for the job is ended at once, not at
@@ -10454,6 +10457,8 @@ fn every_job_that_ends_leaves_a_record_of_where_its_time_went() {
     run(signed_event(ended(7, serde_json::json!(["superci"]), "completed", Some("2026-12-14T10:01:10Z"))));
     let r: serde_json::Value = serde_json::from_str(&at(&at("historyjob:7").unwrap()).unwrap()).unwrap();
     assert_eq!((r["place"]["runner"].as_str(), r["place"]["region"].as_str(), r["place"]["machine_type"].is_string()), (Some("aws"), Some("us-east-1"), true), "{r}");
+    // (Its wait counted from when GitHub told of it, not from when GitHub says it made it.)
+    assert_eq!(r["queued_ms"].as_u64(), Some(1_790_000_000_000), "{r}");
     // Shown with its log, with what it moved: the first hundred, and how many more.
     for i in 0..101 { store.0.borrow_mut().insert(format!("moved:7:{i:013}-x"), serde_json::json!({ "kind": "cache", "way": "read", "name": "deps", "bytes": 1, "ms": 1, "from": "bucket" }).to_string()); }
     let log = json(&run(get("/job/log?id=7").with_header("authorization", "Bearer dashboard-session-key-1")));
@@ -11618,6 +11623,26 @@ fn usage_counts_every_job_of_a_period_its_minutes_and_what_the_code_host_would_h
     let week = usage(&jobs, &price, now, 86_400_000, 7);
     assert_eq!((week["jobs"].as_u64(), week["billed_minutes"].as_u64(), week["steps"].as_array().unwrap().len()), (Some(4), Some(13), 7));
     assert_eq!(usage(&jobs, &price, now, 86_400_000, 30)["jobs"].as_u64(), Some(4));
+}
+
+/// A wait is counted from when something could run the job, not from when GitHub made it: one that a `concurrency` group
+/// or an approval held back was made long before. And what GitHub ran itself, where a route sent it, saved nothing
+/// against GitHub: it charged what it cost.
+#[test]
+fn usage_counts_no_wait_for_what_github_held_back_and_no_saving_where_github_ran_the_job() {
+    use superci_core::plane::{hour_of, usage_of, Job};
+    let now = 100 * 86_400_000u64;
+    let (told, hour) = (now - 600_000, 3_600_000u64);
+    let day = |queued_ms: Option<u64>, cloud: &str, there: bool| {
+        let j = Job { job_id: 1, at_ms: told, queued_ms, started_ms: Some(told + 10_000), ended_ms: Some(told + 40_000), state: "done".into(), cloud: cloud.into(), there, cost_usd: Some(0.001), ..Default::default() };
+        let (at, h) = hour_of(&j, 0.006, now);
+        let day = usage_of(&[(at, h)].into_iter().collect(), now, hour, 24);
+        (day["wait_median_ms"].as_u64().unwrap(), day["usd"].as_f64().unwrap(), day["host_usd"].as_f64().unwrap())
+    };
+    // Made two seconds, or three hours, before GitHub told of it: ten seconds' wait. Let go four seconds after: six.
+    assert_eq!([None, Some(told - 2_000), Some(told - 3 * hour), Some(told + 4_000)].map(|q| day(q, "aws", false).0), [10_000, 10_000, 10_000, 6_000]);
+    // On another's machine, what GitHub would have charged for its minute; on GitHub's own, what it cost there.
+    assert_eq!([("aws", false), ("blacksmith", true), ("github", true)].map(|(cloud, there)| day(None, cloud, there)).map(|(_, usd, host)| (usd, host)), [(0.001, 0.006), (0.001, 0.006), (0.001, 0.001)]);
 }
 
 #[test]
@@ -16516,6 +16541,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_gitlab_machine_whose_jobs_event_never_came_learns_its_job_by_asking_gitlab,
         a_working_tree_goes_to_the_control_planes_bucket_in_one_and_its_checkout_is_sent_there,
         usage_counts_every_job_of_a_period_its_minutes_and_what_the_code_host_would_have_charged,
+        usage_counts_no_wait_for_what_github_held_back_and_no_saving_where_github_ran_the_job,
         a_store_without_ends_of_its_own_removes_a_record_at_its_end_and_not_one_written_again,
         jobs_kept_before_their_indexes_are_indexed_once_and_each_job_is_counted_in_its_days_totals_once,
         a_running_jobs_log_is_githubs_then_the_lines_its_machine_sent_after,

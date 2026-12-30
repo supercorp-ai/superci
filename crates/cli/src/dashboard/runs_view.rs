@@ -98,7 +98,7 @@ fn scale(total: u64) -> String {
 /// A run's jobs along one time axis from its first job queued: each job's wait for a machine hatched, its run solid.
 pub(super) fn timeline(jobs: &[&serde_json::Value], total: usize, open_run: &str) -> String {
     let now = now_ms();
-    let start = jobs.iter().filter_map(|j| j["at_ms"].as_u64()).min().unwrap_or(now);
+    let start = jobs.iter().filter_map(|j| waits_since(j)).min().unwrap_or(now);
     let end = jobs.iter().map(|j| j["ended_ms"].as_u64().unwrap_or(now)).max().unwrap_or(now).max(start + 1000);
     let width = (end - start) as f64;
     let pct = |t: u64| (t.saturating_sub(start) as f64 / width * 100.0).clamp(0.0, 100.0);
@@ -106,7 +106,7 @@ pub(super) fn timeline(jobs: &[&serde_json::Value], total: usize, open_run: &str
         let (kind, word) = job_ended(j);
         let (name, _) = job_names(j);
         let (cloud, prov) = ran_on(j);
-        let at = j["at_ms"].as_u64().unwrap_or(start);
+        let at = waits_since(j).unwrap_or(start);
         let started = j["started_ms"].as_u64();
         let stop = j["ended_ms"].as_u64().unwrap_or(now);
         let wait_ms = started.unwrap_or(stop.min(now)).saturating_sub(at);
@@ -208,7 +208,7 @@ pub(super) fn preview(j: &serde_json::Value) -> String {
     let now = now_ms();
     let (kind, word) = job_ended(j);
     let (cloud, prov) = ran_on(j);
-    let at = j["at_ms"].as_u64().unwrap_or(now);
+    let at = waits_since(j).unwrap_or(now);
     let started = j["started_ms"].as_u64();
     let ended = j["ended_ms"].as_u64();
     let stop = ended.unwrap_or(now);
@@ -256,7 +256,7 @@ pub(super) fn machine_said(j: &serde_json::Value) -> String {
 pub(super) fn run_jobs(jobs: &[serde_json::Value]) -> String {
     let refs: Vec<&serde_json::Value> = jobs.iter().collect();
     let now = now_ms();
-    let start = jobs.iter().filter_map(|j| j["at_ms"].as_u64()).min().unwrap_or(now);
+    let start = jobs.iter().filter_map(|j| waits_since(j)).min().unwrap_or(now);
     let end = jobs.iter().map(|j| j["ended_ms"].as_u64().unwrap_or(now)).max().unwrap_or(now).max(start + 1000);
     let width = (end - start) as f64;
     let pct = |t: u64| (t.saturating_sub(start) as f64 / width * 100.0).clamp(0.0, 100.0);
@@ -264,7 +264,7 @@ pub(super) fn run_jobs(jobs: &[serde_json::Value]) -> String {
         let (kind, _) = job_ended(j);
         let (name, _) = job_names(j);
         let (cloud, prov) = ran_on(j);
-        let at = j["at_ms"].as_u64().unwrap_or(start);
+        let at = waits_since(j).unwrap_or(start);
         let started = j["started_ms"].as_u64();
         let stop = j["ended_ms"].as_u64().unwrap_or(now);
         let wait_ms = started.unwrap_or(stop).saturating_sub(at);
