@@ -56,7 +56,9 @@ runs:
       run: ./scripts/worker-tools.sh
     - name: wrangler
       shell: bash
-      run: npm install -g wrangler@4.149.0
+      # (And as the test kit asks npx for it, to find Cloudflare's runtime in it: fetched here, or the first test that
+      # uploads a Worker waits for the download, longer than it gives the upload.)
+      run: npm install -g wrangler@4.149.0 && npx -y -p wrangler@4.149.0 node -e 0
     - name: The kernel's EROFS (the layer store's setup test mounts its files from a container, which loads no module)
       if: runner.arch == 'X64'
       shell: bash
