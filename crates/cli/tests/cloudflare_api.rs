@@ -60,6 +60,8 @@ fn a_cloudflare_control_plane_is_deployed_given_its_containers_shown_and_deleted
     let order = |queue: &str| { let (_, said) = run(&["queues", "retrieve", queue, "--plane=cfplane00001", "--json"]); serde_json::Deserializer::from_str(&said).into_iter::<serde_json::Value>().next().and_then(Result::ok).map(|v| v["queue"]["order"].clone()) };
     assert_eq!((order("small"), order("standard")), (Some(serde_json::json!(["cloudflare"])), Some(serde_json::json!(["cloudflare"]))));
     assert_eq!(served.aws.worker_settings("superci").into_iter().find(|(k, _)| k == "CONTAINERS").map(|(_, v)| v).as_deref(), Some("on"));
+    let upload = served.aws.scripts.lock().unwrap()["superci"].clone();
+    the_upload_runs(&upload);
     // With no number set, the 20 it runs at once is said, never left out as if there were no limit.
     let (ok, said) = run(&["runners", "list", "--plane=cfplane00001"]);
     assert!(ok && said.contains("1. cloudflare") && said.contains("up to 20 jobs at once"), "{said}");
@@ -96,6 +98,28 @@ fn a_cloudflare_control_plane_is_deployed_given_its_containers_shown_and_deleted
     // account did not need: it gives up quietly.)
     assert!(served.aws.unanswered.lock().unwrap().iter().all(|u| !u.contains("cloudflare.com") || u.ends_with("/workers/scripts/superci/secrets")), "{:?}", served.aws.unanswered.lock().unwrap());
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// What was uploaded for a control plane that runs jobs itself, run as Cloudflare runs it: a job with an image of its own
+/// has its container started, which gets the program that does the job from the Worker, the very file uploaded beside
+/// the script. (That each upload loads at all the stand-in for Cloudflare looks at itself.)
+fn the_upload_runs(upload: &(String, Vec<u8>)) {
+    use superci_testkit::{worker::Worker, GitHub};
+    let settings = [("DEVICE_KEY_4102444800_TEST", "dashboard-key-for-tests-0001".to_string()), ("CONTAINERS", "on".into()), ("GITHUB_APP", GitHub::app().to_string())].map(|(k, v)| (k.to_string(), v));
+    let Some(w) = Worker::start_uploaded(upload, &settings) else { return };
+    let health: serde_json::Value = serde_json::from_str(&w.get("/health").1).unwrap();
+    assert_eq!((health["plane"].as_str(), health["version"].as_str(), health["runners"].as_bool()), (Some("cfplane00001"), Some(env!("CARGO_PKG_VERSION")), Some(true)), "{health}");
+    let address = "https://superci.acme.workers.dev";
+    w.containers_are(serde_json::json!({ "address": address }));
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let (body, signature) = w.github.queue("build", &format!("{}/os=ubuntu-slim/image=api", health["label"].as_str().unwrap()), now).1;
+    assert_eq!(w.call("POST", "/webhook", &[("content-type", "application/json"), ("x-github-event", "workflow_job"), ("x-hub-signature-256", &signature)], &body).0 / 100, 2, "{}", w.log());
+    w.until("its container started", || !w.containers.ops("start").is_empty());
+    let order: serde_json::Value = serde_json::from_str(w.containers.ops("start")[0]["options"]["env"]["SUPERCI_ORDER"].as_str().expect("its order")).unwrap();
+    let link = order["link"].as_str().and_then(|l| l.strip_prefix(address)).expect("its link");
+    let (status, program) = w.bytes(&format!("{link}/image-program"));
+    let sent = superci_testkit::uploads::parts(&upload.0, &upload.1).into_iter().find(|p| p.name == "superci-job.bin").expect("the program, uploaded");
+    assert!(status == 200 && program == sent.bytes && program.starts_with(b"\x7fELF"), "{status}: {} bytes of {}", program.len(), sent.bytes.len());
 }
 
 #[test]
