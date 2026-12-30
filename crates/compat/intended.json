@@ -9,13 +9,13 @@
     "was": null,
     "now": "*",
     "why": "Promigence is one more provider, with the machine of its own that fits the label.",
-    "users": "none until it is added: a job reaches it only where somebody put it in the order"
+    "users": "none: it is used only once it is added, a job reaches it only where somebody put it in the order"
   },
   "* · testmu machine*": {
     "was": null,
     "now": "*",
     "why": "TestMu is one more provider, with the machine of its own that fits the label.",
-    "users": "none until it is added: a job reaches it only where somebody put it in the order"
+    "users": "none: it is used only once it is added, a job reaches it only where somebody put it in the order"
   },
   "runner services": {
     "was": [
@@ -101,6 +101,6 @@
       "zipline"
     ],
     "why": "Promigence and TestMu are two more providers.",
-    "users": "none until it is added: a job reaches it only where somebody put it in the order"
+    "users": "none: it is used only once it is added, a job reaches it only where somebody put it in the order"
   }
 }
