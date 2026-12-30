@@ -31,10 +31,13 @@
       "ram_gb": 8,
       "capabilities": {
         "docker": true,
-        "sudo": true
+        "sudo": true,
+        "kvm": false
       },
+      "disk_gb": 73,
       "from": "2026-12-30",
-      "source": "labels"
+      "source": "labels",
+      "notes": "Disk, sudo, Docker and no KVM as our own job found them (2026-12-30), with GitHub's tools on it."
     },
     {
       "id": "embody-4vcpu-ubuntu-2404",
@@ -50,7 +53,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-8vcpu-ubuntu-2404",
@@ -66,7 +69,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-16vcpu-ubuntu-2404",
@@ -82,7 +85,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-32vcpu-ubuntu-2404",
@@ -98,7 +101,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-2vcpu-ubuntu-2404-arm",
@@ -114,7 +117,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-4vcpu-ubuntu-2404-arm",
@@ -130,7 +133,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-8vcpu-ubuntu-2404-arm",
@@ -146,7 +149,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-16vcpu-ubuntu-2404-arm",
@@ -162,7 +165,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-32vcpu-ubuntu-2404-arm",
@@ -178,7 +181,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-2vcpu-ubuntu-2604",
@@ -190,10 +193,13 @@
       "ram_gb": 8,
       "capabilities": {
         "docker": true,
-        "sudo": true
+        "sudo": true,
+        "kvm": false
       },
+      "disk_gb": 73,
       "from": "2026-12-30",
-      "source": "labels"
+      "source": "labels",
+      "notes": "Disk, sudo, Docker and no KVM as our own job found them (2026-12-30), with GitHub's tools on it."
     },
     {
       "id": "embody-4vcpu-ubuntu-2604",
@@ -209,7 +215,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-8vcpu-ubuntu-2604",
@@ -225,7 +231,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-16vcpu-ubuntu-2604",
@@ -241,7 +247,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-32vcpu-ubuntu-2604",
@@ -257,7 +263,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-2vcpu-ubuntu-2604-arm",
@@ -273,7 +279,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-4vcpu-ubuntu-2604-arm",
@@ -289,7 +295,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-8vcpu-ubuntu-2604-arm",
@@ -305,7 +311,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-16vcpu-ubuntu-2604-arm",
@@ -321,7 +327,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-32vcpu-ubuntu-2604-arm",
@@ -337,7 +343,7 @@
       },
       "from": "2026-12-30",
       "source": "labels",
-      "notes": "Paid plans only."
+      "notes": "Paid plans only; not tried by us."
     },
     {
       "id": "embody-6vcpu-macos-26",
@@ -703,7 +709,7 @@
       ],
       "from": "2026-12-30",
       "source": "runners",
-      "notes": "Once, 10 hours in all, on x64 with 2 CPUs; no card. Its 500 credits are shared with TestMu's sandboxes, and none are given to an organization that had another TestMu trial."
+      "notes": "Once, 10 hours in all, on x64 with 2 CPUs; no card. Its 500 credits are shared with TestMu's sandboxes, claimed by a button in its dashboard (0 until then), and none are given to an organization that had another TestMu trial."
     }
   ],
   "limits": [
