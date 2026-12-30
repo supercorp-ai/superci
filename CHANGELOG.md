@@ -2,7 +2,9 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## Unreleased
+## 0.33.1
+
+The last step before a first job, made clear
 
 - **The last step before a first job says what to do**: Overview explains a route job in one sentence, and offers a prompt for your coding agent beside Set up workflow, which has it too. It spoke of the default queue and its runners.
 - A first job that did not start because its workflow has no route job keeps the setup open and says so. Overview went on to figures at zero, and the reason was cut off before the useful part. The job's own page has the button that writes the route job.
