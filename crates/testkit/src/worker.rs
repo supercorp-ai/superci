@@ -16,10 +16,14 @@ use crate::sweep::{Fault, Faults};
 use crate::{Aws, GitHub};
 
 /// The wrangler that runs the tests (its workerd: Cloudflare's runtime, as of this version), where none is on PATH.
-const WRANGLER: &str = "wrangler@4.149.0";
+pub(crate) const WRANGLER: &str = "wrangler@4.149.0";
 
 /// Whether supercov measures this run (it sets `SUPERCOV_RUN_ID` in every process of a measured command).
 fn measured() -> bool { std::env::var_os("SUPERCOV_RUN_ID").is_some() }
+
+/// Whether a Worker is built from its crate here, to be measured (where the run is): one taken from an upload is run as
+/// it was sent.
+fn built_here(built: &Path, measured: bool) -> bool { measured && built.parent().and_then(Path::parent).is_some_and(|c| c.join("Cargo.toml").exists()) }
 
 /// The command that starts wrangler: where supercov measures the run, the one on PATH (supercov's own, which reads
 /// what the Worker runs, before the run's wrangler); else this version through npx.
@@ -47,6 +51,12 @@ fn build_once(built: &Path, run: Option<std::ffi::OsString>, build: &str) {
 
 /// One HTTP request, its connection closed after: the status and the body.
 pub fn http(url: &str, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, String) {
+    let (status, body) = http_bytes(url, method, path, headers, body);
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+/// The same, the body byte for byte.
+fn http_bytes(url: &str, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, Vec<u8>) {
     let host = url.trim_start_matches("http://");
     let mut s = TcpStream::connect(host).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
@@ -60,12 +70,11 @@ pub fn http(url: &str, method: &str, path: &str, headers: &[(&str, &str)], body:
         out.extend_from_slice(&piece[..n]);
         if n == 0 || whole(&out) { break }
     }
-    let out = String::from_utf8_lossy(&out).into_owned();
-    let status = out.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(0);
-    let (head, body) = out.split_once("\r\n\r\n").unwrap_or((&out, ""));
+    let end = out.windows(4).position(|w| w == b"\r\n\r\n").unwrap_or(out.len());
+    let (head, body) = (String::from_utf8_lossy(&out[..end]).to_ascii_lowercase(), out.get(end + 4..).unwrap_or_default());
+    let status = head.get(9..12).and_then(|c| c.parse().ok()).unwrap_or(0);
     // (Chunked, as workerd sends a body it streams: its chunks put together.)
-    let body = if head.to_ascii_lowercase().contains("transfer-encoding: chunked") { unchunk(body) } else { body.to_string() };
-    (status, body)
+    (status, if head.contains("transfer-encoding: chunked") { unchunk(body) } else { body.to_vec() })
 }
 
 /// Whether an answer is there to its end: as long as its head says, or with its last chunk.
@@ -78,12 +87,13 @@ fn whole(got: &[u8]) -> bool {
     }
 }
 
-fn unchunk(mut s: &str) -> String {
-    let mut out = String::new();
-    while let Some((size, rest)) = s.split_once("\r\n") {
+fn unchunk(mut s: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    while let Some(at) = s.windows(2).position(|w| w == b"\r\n") {
+        let (size, rest) = (String::from_utf8_lossy(&s[..at]), &s[at + 2..]);
         let n = usize::from_str_radix(size.trim(), 16).unwrap_or(0);
         if n == 0 { break }
-        out.push_str(&rest[..n.min(rest.len())]);
+        out.extend(&rest[..n.min(rest.len())]);
         s = rest.get(n + 2..).unwrap_or_default();
     }
     out
@@ -137,7 +147,7 @@ impl Containers {
 pub struct Setup<'a> { pub built: PathBuf, pub bindings: &'a str, pub vars: &'a str }
 
 /// A Worker running under `wrangler dev`, with its settings as its secrets; the stand-ins it reaches.
-pub struct Worker { child: Child, pub url: String, dir: PathBuf, pub aws: Aws, pub github: GitHub, pub containers: Containers }
+pub struct Worker { child: Child, pub url: String, dir: PathBuf, uploaded: Option<PathBuf>, pub aws: Aws, pub github: GitHub, pub containers: Containers }
 
 impl Drop for Worker {
     fn drop(&mut self) {
@@ -149,6 +159,7 @@ impl Drop for Worker {
         unsafe { libc::kill(-(self.child.id() as i32), libc::SIGKILL); }
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
+        self.uploaded.iter().for_each(|dir| { let _ = std::fs::remove_dir_all(dir); });
     }
 }
 
@@ -176,7 +187,8 @@ impl Worker {
     pub(crate) fn start_with(setup: &Setup, settings: &[(String, String)], npx: &str) -> Option<Worker> {
         if !setup.built.exists() { eprintln!("the Worker is not built (./build.sh): skipped"); return None }
         if !Command::new(npx).arg("--version").output().is_ok_and(|o| o.status.success()) { eprintln!("no Node here: skipped"); return None }
-        build_once(&setup.built, std::env::var_os("SUPERCOV_RUN_ID"), "worker-build");
+        let measured = built_here(&setup.built, measured());
+        if measured { build_once(&setup.built, std::env::var_os("SUPERCOV_RUN_ID"), "worker-build") }
         let aws = Aws::serve();
         let github = GitHub::default();
         *aws.github.lock().unwrap() = Some(github.clone());
@@ -198,12 +210,12 @@ impl Worker {
         // (Its secrets, as `wrangler dev` reads them beside its settings.)
         std::fs::write(dir.join(".dev.vars"), dev_vars(settings)).unwrap();
         use std::os::unix::process::CommandExt;
-        let wrangler = wrangler("wrangler", measured());
+        let wrangler = wrangler("wrangler", measured);
         let (child, port) = started(&dir.join("log"), crate::free_port, |port, log| Command::new(&wrangler[0]).args(&wrangler[1..])
             .args(["dev", "-c", "wrangler.toml", "--local", "--ip", "127.0.0.1", "--port", &port.to_string(), "--inspector-port", &crate::free_port().to_string(), "--persist-to"])
             .arg(dir.join("state")).current_dir(&dir).env("WRANGLER_SEND_METRICS", "false").env("NO_COLOR", "1").env("CI", "1")
             .stdin(Stdio::null()).stdout(log.try_clone().unwrap()).stderr(log).process_group(0).spawn().unwrap(), Duration::from_secs(120));
-        let w = Worker { child, url: format!("http://127.0.0.1:{port}"), dir, aws, github, containers };
+        let w = Worker { child, url: format!("http://127.0.0.1:{port}"), dir, uploaded: None, aws, github, containers };
         w.until_within("wrangler did not start", Duration::from_secs(5), || w.log().contains("Ready on"));
         // ("Ready on" is wrangler's; the Worker's module may still be loading, and its first request on a busy machine
         // waited past a test's minute. A test gets it once it answers.)
@@ -212,10 +224,27 @@ impl Worker {
         Some(w)
     }
 
+    /// A control plane's script as it was uploaded (`Aws::scripts`), with these settings: its modules laid out as the
+    /// upload names them, and the plain settings the upload gives it.
+    pub fn start_uploaded((content_type, body): &(String, Vec<u8>), settings: &[(String, String)]) -> Option<Worker> {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("superci-uploaded-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (metadata, modules) = crate::uploads::modules(content_type, body);
+        modules.iter().for_each(|m| std::fs::write(dir.join(&m.name), &m.bytes).unwrap());
+        let vars: String = metadata["bindings"].as_array().into_iter().flatten().filter(|b| b["type"] == "plain_text").map(|b| format!("{} = {}\n", b["name"].as_str().unwrap(), b["text"])).collect();
+        let started = Worker::start(&Setup { built: dir.join(&modules[0].name), bindings: crate::cloudflare::BINDINGS, vars: &vars }, settings);
+        // (wrangler watches them: there until it ends.)
+        started.map(|mut w| { w.uploaded = Some(dir); w })
+    }
+
     /// What wrangler and the Worker said.
     pub fn log(&self) -> String { std::fs::read_to_string(self.dir.join("log")).unwrap_or_default() }
 
     pub fn get(&self, path: &str) -> (u16, String) { http(&self.url, "GET", path, &[], b"") }
+
+    /// What is at an address, byte for byte.
+    pub fn bytes(&self, path: &str) -> (u16, Vec<u8>) { http_bytes(&self.url, "GET", path, &[], b"") }
 
     /// A request with these headers.
     pub fn call(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, String) { http(&self.url, method, path, headers, body) }
@@ -456,7 +485,7 @@ mod tests {
         let aws = Aws::serve();
         let containers = Containers::serve(aws.faults.clone());
         let child = Command::new("sh").args(["-c", sh]).process_group(0).spawn().unwrap();
-        Worker { child, url: "http://127.0.0.1:1".into(), dir, aws, github: GitHub::default(), containers }
+        Worker { child, url: "http://127.0.0.1:1".into(), dir, uploaded: None, aws, github: GitHub::default(), containers }
     }
 
     #[test]
@@ -465,6 +494,12 @@ mod tests {
         for all in ["HTTP/1.1 200 OK\r\nContent-Length: 2\r\nx: 9\r\n\r\nok", "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n", "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\n\r\n"] {
             assert!(to(all) && !to(&all[..all.len() - 1]) && !to(&all[..20]), "{all}");
         }
+    }
+
+    #[test]
+    fn a_worker_is_built_here_only_where_measured_and_from_its_crate() {
+        let ours = Path::new(env!("CARGO_MANIFEST_DIR")).join("build/index.js");
+        assert_eq!([built_here(&ours, true), built_here(&ours, false), built_here(Path::new("/no/such/upload/index.js"), true)], [true, false, false]);
     }
 
     #[test]
@@ -492,10 +527,10 @@ mod tests {
 
     #[test]
     fn chunks_are_put_together_as_far_as_they_go() {
-        assert_eq!(unchunk(""), "");
-        assert_eq!(unchunk("no line end"), "");
-        assert_eq!(unchunk("5\r\nhello\r\n1\r\n!\r\n0\r\n\r\n"), "hello!");
-        assert_eq!(unchunk("5\r\nhe"), "he");
+        assert_eq!(unchunk(b""), b"");
+        assert_eq!(unchunk(b"no line end"), b"");
+        assert_eq!(unchunk(b"5\r\nhello\r\n1\r\n!\r\n0\r\n\r\n"), b"hello!");
+        assert_eq!(unchunk(b"5\r\nhe"), b"he");
     }
 
     #[test]

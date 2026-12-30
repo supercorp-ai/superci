@@ -1613,9 +1613,10 @@ fn a_jobs_tests_are_read_by_process_from_lines_that_only_look_like_a_runners_and
     served.webhook(served.github.finish(lint, "success", "2026-10-15T10:00:01.0000000Z lint ok", served.now_ms()));
     let (again, q) = served.github.queue("again", "superci", served.now_ms());
     served.webhook(q);
-    // (Both over within 200 ms of the first asked for: a second passing between the two here is not the run's.)
+    // (Both over within 200 ms of the first asked for: a second passing between the two here is not the run's. Their
+    // machines' launch too: one launched after the job's end, as it was here on a slow machine, cost nothing.)
     let from = served.store.under(&format!("job:{job_id}"))[0].1["at_ms"].as_u64().unwrap();
-    let times = |j: &mut serde_json::Value, asked: u64, ended: u64| for (k, ms) in [("at_ms", asked), ("started_ms", asked + 10), ("ended_ms", ended)] { j[k] = (from + ms).into() };
+    let times = |j: &mut serde_json::Value, asked: u64, ended: u64| for (k, ms) in [("at_ms", asked), ("launched_ms", asked + 5), ("started_ms", asked + 10), ("ended_ms", ended)] { j[k] = (from + ms).into() };
     edit(job_id, &|j| times(j, 0, 100));
     edit(lint, &|j| { j["run_id"] = run.clone(); j["machine_id"] = serde_json::Value::Null; times(j, 20, 200); });
     // (Asked for a second later: listed after the first, however long the test took to come here.)

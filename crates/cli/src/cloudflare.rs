@@ -394,8 +394,11 @@ fn upload_parts(metadata: &Value, js: &[u8], wasm: &[u8], job: Option<&[u8]>) ->
 
 /// The control plane's script with what does a job with an image of its own beside it (`superci-job`), which it gives
 /// its containers: a file of the Worker's own, that the script's first line has there under a name.
-fn with_job(js: &[u8]) -> Vec<u8> { [format!("import j from\"./{JOB_FILE}\";globalThis.SUPERCI_JOB=j;").as_bytes(), js].concat() }
+fn with_job(js: &[u8]) -> Vec<u8> { [format!("import {JOB_NAME} from\"./{JOB_FILE}\";globalThis.SUPERCI_JOB={JOB_NAME};").as_bytes(), js].concat() }
 const JOB_FILE: &str = "superci-job.bin";
+/// Longer than the names the control plane's script has once made small: with one it has too (`j`, as this was),
+/// Cloudflare refuses the whole script.
+const JOB_NAME: &str = "superciJobProgram";
 fn job_program() -> &'static [u8] { programs::JOB.iter().find(|(arch, _)| *arch == "x86_64").map_or(&[], |(_, p)| p) }
 
 /// Cloudflare's browser sign-in. Cloudflare has no OAuth apps for other tools, so this is the public client `wrangler
@@ -686,7 +689,9 @@ mod tests {
             // (The program itself, for the machines Cloudflare has.)
             assert_eq!(at(job_program()), job as usize);
             assert!(job_program().starts_with(b"\x7fELF") && job_program()[18] == 62);
-            assert_eq!((at(format!("import j from\"./{JOB_FILE}\";globalThis.SUPERCI_JOB=j;").as_bytes()), at(WORKER_JS) >= 1), (job as usize, true));
+            assert_eq!((at(format!("import {JOB_NAME} from\"./{JOB_FILE}\";globalThis.SUPERCI_JOB={JOB_NAME};").as_bytes()), at(WORKER_JS) >= 1), (job as usize, true));
+            // (Its name is in that line alone: declared twice, it is a syntax error, and Cloudflare takes no such script.)
+            assert_eq!(at(JOB_NAME.as_bytes()), if job { 2 } else { 0 });
         }
     }
 

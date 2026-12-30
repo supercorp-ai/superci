@@ -793,15 +793,15 @@ mod answers {
             ("SandboxStdinWrite", says(vec![kept(&pb::Empty {})]))]);
         let aws = modal(given);
         // (The script on the sandbox's input, an empty file after it.)
-        let said = with(&aws.url, || modal_run(&session(), "modal deploy app.py", "", &[("superci-plane", b"")])).unwrap_err();
+        let said = with(&aws.url, || modal_run(&session(), "modal deploy app.py", "", &[("one", b"")])).unwrap_err();
         assert!(said.contains("still running") && said.contains("deploying"), "{said}");
         // What goes beside the script comes after it.
         use base64::{engine::general_purpose::STANDARD, Engine};
-        let _ = with(&aws.url, || modal_run(&session(), "modal deploy app.py", "app", &[("superci-plane", b"the control plane"), ("superci-job", b"another")]));
+        let _ = with(&aws.url, || modal_run(&session(), "modal deploy app.py", "app", &[("one", b"the control plane"), ("two", b"another")]));
         // (Each by where it begins in them.)
         let asked = aws.asked.lock().unwrap().iter().rfind(|a| a["url"].as_str().unwrap().ends_with("SandboxCreate")).unwrap()["asked"].as_str().unwrap().to_string();
         let started = String::from_utf8_lossy(&STANDARD.decode(&asked).unwrap()).to_string();
-        assert!(started.contains("tail -c +1 /tmp/files | head -c 17 > /tmp/superci-plane && tail -c +18 /tmp/files | head -c 7 > /tmp/superci-job"), "{started}");
+        assert!(started.contains("tail -c +1 /tmp/files | head -c 17 > /tmp/one && tail -c +18 /tmp/files | head -c 7 > /tmp/two"), "{started}");
         let asked = aws.asked.lock().unwrap().iter().rfind(|a| a["url"].as_str().unwrap().ends_with("SandboxStdinWrite")).unwrap()["asked"].as_str().unwrap().to_string();
         let input = String::from_utf8_lossy(&STANDARD.decode(&asked).unwrap()).to_string();
         assert!(input.contains(&format!("{}\n{}", STANDARD.encode("app"), STANDARD.encode("the control planeanother"))), "{input}");

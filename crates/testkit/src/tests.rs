@@ -317,6 +317,49 @@ fn cloudflares_stand_in_keeps_a_workers_secrets_as_they_are_written() {
     assert!(aws.worker_secrets.lock().unwrap().is_empty());
 }
 
+/// What is sent to run in a cloud is refused where it would not run there, though a recording says it was taken: a
+/// Worker's script, a Lambda function's package, what a Modal sandbox is given.
+#[test]
+fn what_would_not_run_in_a_cloud_is_refused_whatever_its_recording_says() {
+    let aws = Aws::serve();
+    let taken = |method: &str, url: &str, answer: Value| json!({ "method": method, "url": url, "target": "", "asked": "", "status": 200, "answer": answer.to_string() }).to_string();
+    let (script, functions) = ("https://api.cloudflare.com/client/v4/accounts/a/workers/scripts/s", "https://lambda.us-east-1.amazonaws.com/2015-03-31/functions");
+    let code = format!("{functions}/f/code");
+    aws.replaying(&[taken("PUT", script, json!({ "success": true })), taken("POST", functions, json!({})), taken("PUT", &code, json!({})), taken("GET", &code, json!({})), recording("SandboxCreate", json!({ "answers": [""] }).to_string().into())].join("\n"), &[]);
+    // Cloudflare: no script in it. (What a test says fails, fails so first.)
+    let put = || http(&aws.url, "PUT", script.strip_prefix("https:/").unwrap(), &[("content-type", "multipart/form-data; boundary=b")], b"--b--\r\n");
+    if uploads::script("", b"").is_some() {
+        let (status, said) = put();
+        assert!(status == 400 && said.contains("10021") && said.contains("No such module"), "{status} {said}");
+    }
+    assert_eq!(aws.scripts.lock().unwrap()["s"], ("multipart/form-data; boundary=b".to_string(), b"--b--\r\n".to_vec()));
+    aws.fail("workers/scripts/s", 500, "{}", Some(1));
+    assert_eq!(put().0, 500);
+    // Lambda: a function made, or its code replaced, with what is no package; what gives it none is as recorded.
+    let bad = b64(b"no zip");
+    let refused = |method: &str, url: &str, asked: &str| { let (status, said) = aws.handle(method, url, "", asked); status == 400 && said.contains("Could not unzip") };
+    assert!(refused("POST", functions, &json!({ "Code": { "ZipFile": bad } }).to_string()));
+    assert!(refused("PUT", &code, &json!({ "ZipFile": bad }).to_string()));
+    for (method, url, asked) in [("GET", code.as_str(), json!({ "ZipFile": bad }).to_string()), ("PUT", code.as_str(), "not json".into()), ("PUT", code.as_str(), "{}".into()), ("PUT", code.as_str(), json!({ "ZipFile": "not base64!" }).to_string())] { assert!(!refused(method, url, &asked), "{method} {asked}") }
+    // Modal: a sandbox's input comes in pieces, looked at once the last is there; each sign-in's its own.
+    let command = "IFS= read -r script && printf %s \"$script\" | base64 -d > /tmp/app.py && cd /tmp && modal deploy app.py";
+    let create = field(2, &[field(1, b"sh"), field(1, b"-c"), field(1, command.as_bytes()), field(40, &field(1, &[field(1, b"MODAL_IMAGE_BUILDER_VERSION"), field(2, b"2025.06")].concat()))].concat());
+    let of = |token: &str| { let mut h = http::HeaderMap::new(); h.insert("x-modal-token-id", token.parse().unwrap()); h };
+    let script = b64(b"x = = 1") + "\n";
+    let (first, last) = script.split_at(4);
+    let piece = |text: &str, eof: u64| [field(2, text.as_bytes()), number(4, eof)].concat();
+    let write = |token: &str, message: &[u8]| aws.modal_answer("SandboxStdinWrite", &of(token), message).1;
+    assert_eq!(aws.modal_answer("SandboxCreate", &of("ak-one"), &create).1, None);
+    assert_eq!((write("ak-one", &field(2, first.as_bytes())), write("ak-two", &piece(last, 1))), (None, None));
+    let (code, why) = write("ak-one", &piece(last, 1)).unwrap();
+    assert!(code == 9 && why.contains("SyntaxError"), "{code} {why}");
+    // (Its input ended: what comes after is nobody's.)
+    assert_eq!(write("ak-one", &piece(last, 1)), None);
+    // A sandbox with no command, given nothing: nothing to refuse.
+    aws.modal_answer("SandboxCreate", &of("ak-one"), &[]);
+    assert_eq!(write("ak-one", &piece("", 1)), None);
+}
+
 #[test]
 fn a_worker_on_workers_dev_that_answers_nothing_is_answered_nothing() {
     let aws = Aws::serve();

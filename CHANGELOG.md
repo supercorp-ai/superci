@@ -14,6 +14,15 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - A connection to GitHub or a cloud that was interrupted for a moment is taken up again. It was said as no answer.
 - Cirrus Runners is no longer among the providers that are coming: it takes no new customers.
 
+## 0.32.1 — 2026-12-30
+
+Control planes at Cloudflare that also run jobs there can be updated again
+
+- **A control plane at Cloudflare that also runs jobs there can be updated again**, and Cloudflare's machines can be added to one that has none. Cloudflare refused both since 0.29.0: "Identifier 'j' has already been declared". Nothing was uploaded, so such a control plane went on as it was. The fix is in the program on your computer: bring that to 0.32.1, then update the control plane as always. Control planes at AWS and Modal, and those at Cloudflare that run no jobs there, were not affected. Found and fixed by Alex Pan ([@HelloAlexPan](https://github.com/HelloAlexPan)) in [#320](https://github.com/supercorp-ai/superci/pull/320).
+- **What a release sends to a cloud is started before it is released.** SuperCI's tests compared it with what was expected and never ran it, which is how this got out. Now they start it: for Cloudflare in Cloudflare's own runtime, for AWS Lambda and Modal the way each of them does. In [#321](https://github.com/supercorp-ai/superci/pull/321).
+
+Thanks to Alex Pan ([@HelloAlexPan](https://github.com/HelloAlexPan)), who found this, worked out which releases have it and sent the fix.
+
 ## 0.32.0 — 2026-12-29
 
 Free only, for the whole CI or a queue, and larger machines at Cloudflare
