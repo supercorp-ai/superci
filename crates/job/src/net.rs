@@ -79,7 +79,7 @@ fn a_question_that_cannot_be_asked_or_is_not_answered_whole_says_of_whom() {
 /// A name is looked up with no thread started for it, so with no time kept: one long over is no reason not to.
 #[test]
 fn a_name_is_looked_up_by_the_thread_that_asks() {
-    let over = NextTimeout { after: Due::from_secs(0), reason: ureq::Timeout::Global };
+    let over = NextTimeout { after: Due::from_secs(0), reason: ureq::Timeout::Global, ..NextTimeout::default() };
     let found = Names::default().resolve(&"http://127.0.0.1:81/x".parse().unwrap(), &ureq::config::Config::default(), over).unwrap();
     assert_eq!(found[..], ["127.0.0.1:81".parse().unwrap()]);
 }
