@@ -8627,7 +8627,7 @@ fn pool_caps(pool: &str, plan: Option<&str>) -> serde_json::Value {
             (Some(s), _) => serde_json::json!([s.capacity_on(plan)]),
             (None, Some(v)) => {
                 let now = now_ms();
-                let mut had: Vec<_> = v.picked().filter(|m| m.until_ms.is_none_or(|u| u > now)).collect();
+                let mut had: Vec<_> = v.picked().filter(|m| m.until_ms.unwrap_or(u64::MAX) > now).collect();
                 // (With no CPUs named its smallest of two or more, as at GitHub.)
                 had.sort_by_key(|m| (m.cpu < 2, m.cpu));
                 had.iter().map(|m| serde_json::json!({ "one": true, "cpu": m.cpu, "ram": m.ram_gb, "arch": m.arch, "os": m.os, "image": m.ubuntu })).collect()
@@ -11666,7 +11666,7 @@ fn wait_online(url: &str) { tries(30, 2000, || cloudflare::health(url)); }
 fn carry_settings(w: &Writer, to: &Plane, key: &str, kept: &mut Option<serde_json::Value>, fields: &serde_json::Value) -> Result<()> {
     if let Some(now) = kept {
         let mut after = now.clone();
-        for (field, value) in fields.as_object().into_iter().flatten() { after[field] = value.clone() }
+        fields.as_object().into_iter().flatten().for_each(|(field, value)| after[field] = value.clone());
         let changes = superci_core::settings::diff(now, &after, false);
         if let Err(conflicts) = cloudflare::plane_settings(to.url(), key, &changes)? { return Err(meanwhile(&conflicts)) }
         *now = after;

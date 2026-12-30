@@ -2667,8 +2667,8 @@ fn as_placed(q: superci_core::plane::Queue, name: &str, default: &str, kept_defa
 fn taken_out(now: &[superci_core::plane::Pool], word: &str) -> (Option<(Vec<String>, Vec<String>)>, bool) {
     let alone = !now.iter().any(|p| !p.off && p.cloud != word);
     if alone || now.iter().any(|p| p.cloud == word && p.off) { return (None, alone) }
-    let (mut on, mut out) = (vec![], vec![]);
-    for p in now { if p.off || p.cloud == word { &mut out } else { &mut on }.push(p.cloud.clone()) }
+    let (out, on): (Vec<_>, Vec<_>) = now.iter().partition(|p| p.off || p.cloud == word);
+    let [on, mut out] = [on, out].map(|its| its.into_iter().map(|p| p.cloud.clone()).collect::<Vec<_>>());
     if !out.iter().any(|o| o == word) { out.push(word.to_string()) }
     (Some((on, out)), false)
 }

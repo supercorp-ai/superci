@@ -450,13 +450,8 @@ fn answer(plane: &ControlPlane, base: &str, stream: TcpStream, old: Option<Strin
             // machine held to one region in 0.20.5, free only for a runner and an account in 0.22.0, for the whole CI and a
             // queue in 0.32.0, a month's minutes by place in 0.33.0.)
             let older = |than: &str| { let n = |s: &str| s.split('.').map(|p| p.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>(); n(&version) < n(than) };
-            if older("0.15.0") { o.remove("account_limits"); }
-            if older("0.16.0") { o.remove("daily_limits"); }
-            if older("0.20.5") { o.remove("region_label"); }
-            if older("0.22.0") { o.remove("spend_choices"); }
-            if older("0.26.0") { o.remove("account_plans"); }
-            if older("0.32.0") { o.remove("free_at_limit"); }
-            if older("0.33.0") { o.remove("minutes"); }
+            let came = [("0.15.0", "account_limits"), ("0.16.0", "daily_limits"), ("0.20.5", "region_label"), ("0.22.0", "spend_choices"), ("0.26.0", "account_plans"), ("0.32.0", "free_at_limit"), ("0.33.0", "minutes")];
+            came.into_iter().filter(|(than, _)| older(than)).for_each(|(_, what)| { o.remove(what); });
             v.to_string().into_bytes()
         }
         _ => res.body,
