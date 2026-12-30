@@ -2935,7 +2935,13 @@ fn a_move_to_cloudflare_whose_control_plane_refuses_the_aws_role_stops_and_says_
     until("both listed", || common::words(&plane_pages(&link, "/?p=planes&fragment=1").1).contains("Move to Cloudflare"));
     let (status, to, said) = common::post(&link, "/plane/move", &[("plane", "cfplane00003")]);
     assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
-    until("stopped", || common::words(&common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1).contains("AWS runners: the control plane refused the connection"));
+    // (What the page says when it does not come to that: a move that stopped for something else says so at once.)
+    let said = || common::words(&common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !said().contains("AWS runners: the control plane refused the connection") {
+        assert!(std::time::Instant::now() < end, "waited for the move to stop: {}", said());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     assert!(served.store.under("moved_to").is_empty());
     let _ = child.kill();
     let _ = std::fs::remove_dir_all(&home);
