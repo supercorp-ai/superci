@@ -13362,7 +13362,7 @@ mod github_in_browser {
                 let mut j: serde_json::Value = serde_json::from_str(&m[&key]).unwrap();
                 let at = now - (10 - i as u64) * 3_600_000;
                 for (k, v) in [("run_id", serde_json::json!(run)), ("attempt", serde_json::json!(attempt)), ("workflow", serde_json::json!(workflow)), ("name", serde_json::json!(name)), ("state", serde_json::json!(state)),
-                    ("conclusion", serde_json::json!(conclusion)), ("at_ms", serde_json::json!(at)), ("started_ms", serde_json::json!(at + started * 60_000))] { j[k] = v }
+                    ("conclusion", serde_json::json!(conclusion)), ("at_ms", serde_json::json!(at)), ("queued_ms", serde_json::json!(at)), ("started_ms", serde_json::json!(at + started * 60_000))] { j[k] = v }
                 if *state == "done" { j["ended_ms"] = serde_json::json!(at + ended * 60_000) }
                 m.insert(key, j.to_string());
             }
