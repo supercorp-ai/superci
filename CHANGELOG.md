@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.33.0
+## 0.33.0 — 2026-12-30
 
 Each provider's free minutes, used and left, and TestMu as one more provider
 
