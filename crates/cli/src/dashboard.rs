@@ -6874,7 +6874,7 @@ jobs:
         let waiting = j["state"] == "waiting" && j["started_ms"].is_null();
         let log = if !waiting { log } else {
             let (cloud, prov) = runs_view::ran_on(&j);
-            let reason = plain_reason(&j) + if j["runner_group"].is_string() { ". Once changed, it starts within five minutes." } else { "" };
+            let reason = plain_reason(&j) + if j["runner_group"].is_string() { ". Once changed, it starts by itself. GitHub can take hours to apply the change." } else { "" };
             format!(r#"<section class="wait-state"><div class="wait-art"><span class="plane-mark">{MARK}</span><span class="wait-prov">{}<i>{}</i></span></div><h2>Waiting for {}</h2><p>{}</p>{}</section>"#,
                 if cloud.is_empty() { superci_core::icons::icon("Cpu", false) } else { logo(&runs_view::logo_key(&j), 30) }, ico("Clock", true),
                 if prov.is_empty() { "a runner".to_string() } else { format!("{} runner", esc(&prov)) },

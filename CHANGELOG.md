@@ -21,6 +21,7 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 - The first time under Usage's chart stands at its own bar. It was at the left edge, up to six hours early.
 - Set up workflow says what each further job in the file needs when jobs go through a route job, and an empty Repositories page leads straight there.
 - **A route job that no runner took is tried for as long as it waits**, up to a day: after 2, 4, 8, 16 and 32 minutes, then once an hour. SuperCI gave up after three tries, and the job stayed waiting until somebody ran it again. GitHub can take more than an hour to let a repository just added to a runner group use its runners.
+- A job whose repository a runner group leaves out no longer promises a start within five minutes of the change: GitHub can take hours to apply it. It still starts by itself.
 - A route job whose runner was handed another run's is tried again at once. It waited for the next look, up to five minutes later.
 - Cirrus Runners is no longer among the providers that are coming: it takes no new customers.
 
