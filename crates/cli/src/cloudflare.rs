@@ -394,7 +394,10 @@ fn upload_parts(metadata: &Value, js: &[u8], wasm: &[u8], job: Option<&[u8]>) ->
 
 /// The control plane's script with what does a job with an image of its own beside it (`superci-job`), which it gives
 /// its containers: a file of the Worker's own, that the script's first line has there under a name.
-fn with_job(js: &[u8]) -> Vec<u8> { [format!("import j from\"./{JOB_FILE}\";globalThis.SUPERCI_JOB=j;").as_bytes(), js].concat() }
+/// (The name it is imported by is one of its own: the script's minifier names its own top-level things with a letter or
+/// two, and a second `j` beside one of its own, as 0.29.0 to 0.32.0 had, is a script Cloudflare refuses to load.)
+fn with_job(js: &[u8]) -> Vec<u8> { [format!("import {JOB_NAME} from\"./{JOB_FILE}\";globalThis.SUPERCI_JOB={JOB_NAME};").as_bytes(), js].concat() }
+const JOB_NAME: &str = "__superci_job_program";
 const JOB_FILE: &str = "superci-job.bin";
 fn job_program() -> &'static [u8] { programs::JOB.iter().find(|(arch, _)| *arch == "x86_64").map_or(&[], |(_, p)| p) }
 
@@ -686,8 +689,17 @@ mod tests {
             // (The program itself, for the machines Cloudflare has.)
             assert_eq!(at(job_program()), job as usize);
             assert!(job_program().starts_with(b"\x7fELF") && job_program()[18] == 62);
-            assert_eq!((at(format!("import j from\"./{JOB_FILE}\";globalThis.SUPERCI_JOB=j;").as_bytes()), at(WORKER_JS) >= 1), (job as usize, true));
+            assert_eq!((at(format!("import {JOB_NAME} from\"./{JOB_FILE}\";globalThis.SUPERCI_JOB={JOB_NAME};").as_bytes()), at(WORKER_JS) >= 1), (job as usize, true));
         }
+    }
+
+    #[test]
+    fn the_name_the_job_program_is_imported_by_is_none_of_the_control_planes_own() {
+        // Its minified script declares `j` itself (`…},j={construct(…`): imported as `j`, every update of a control plane
+        // with images failed at Cloudflare with "Identifier 'j' has already been declared".
+        let at = |name: &[u8]| WORKER_JS.windows(name.len()).any(|w| w == name);
+        assert!(!at(JOB_NAME.as_bytes()), "the control plane's script has {JOB_NAME} of its own");
+        assert!(JOB_NAME.len() > 3 && JOB_NAME.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
     }
 
     #[test]
