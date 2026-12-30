@@ -16047,6 +16047,13 @@ mod rest_tests {
         assert!(page(&only).contains(writes) && !page(&more).contains(writes));
         let shown = |job: serde_json::Value| { let mut v = one.clone(); v.status.as_mut().unwrap()["jobs"] = serde_json::json!([job]); (v.runners, v.installed) = (true, true); d.render("overview", &[v], None) };
         assert!(shown(only.clone()).contains("3 of 4 done") && shown(only.clone()).contains(r#"<a href="/?p=job&id=7">The last job</a> came without one, so it did not start."#) && !shown(only).contains("kpi-num") && !shown(more).contains("of 4 done"));
+        // (Set up again after jobs ran, its App no longer installed: their figures stay under it.)
+        let mut again = one.clone();
+        again.installed = false;
+        again.status.as_mut().unwrap()["jobs"] = serde_json::json!([{ "job_id": 8, "run_id": 4, "repo": "acme/app", "name": "build", "state": "done", "at_ms": now_ms(), "cloud": "aws" }]);
+        again.status.as_mut().unwrap()["usage"] = serde_json::json!({ "day": { "jobs": 1, "runs": 1 } });
+        let html = d.render("overview", &[again], None);
+        assert!(html.contains("of 4 done") && html.contains("kpi-num"), "{html}");
     }
 
     /// Only a Mac is connected, whose Linux VMs are arm64: every place that offers the label says so, as a job that names
@@ -17638,6 +17645,15 @@ mod rest_tests {
         let app = d.workflow_setup(&gone, "standard");
         *lock(wf_repo()) = String::new();
         assert!(app.contains("acme/app") && !app.contains("agent-switch"), "{app}");
+        // (With both connected: the prompt for the picked repository's own.)
+        v.github = true;
+        let prompts = [("acme/app", " data-gh=", " data-gl="), ("acme/lab", " data-gl=", " data-gh=")].map(|(repo, its, other)| {
+            *lock(wf_repo()) = repo.into();
+            let page = d.workflow_setup(&v, "standard");
+            (page.contains("agent-switch") && page.contains(its), page.contains(other))
+        });
+        *lock(wf_repo()) = String::new();
+        assert_eq!(prompts, [(true, false), (true, false)]);
     }
 
     /// A job's page: waiting with nothing said of why (its error empty), as every runner busy; started though still said waiting, its
