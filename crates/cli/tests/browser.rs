@@ -12755,7 +12755,7 @@ mod github_in_browser {
             b.goto(&format!("{link}&p=job&id={id}"));
             b.wait("document.querySelector('.wait-state a')");
             assert_eq!(b.eval("[document.querySelector('.wait-state').innerText.split(/\\n+/).filter(Boolean), document.querySelector('.wait-state a').href]"),
-                serde_json::json!([["Waiting for a runner", format!("{why}. Once changed, it starts by itself. GitHub can take hours to apply the change."), "Open runner group ↗"], page]));
+                serde_json::json!([["Waiting for a runner", format!("{why}. Once changed, it starts by itself. GitHub can take a while to apply the change."), "Open runner group ↗"], page]));
             let _ = child.kill();
         }
         // Let in: its machine is started by the upkeep, and nothing is said any more.
