@@ -6584,7 +6584,9 @@ jobs:
         let (code, note) = if routed { (route, format!("{} {} this queue's jobs only through a route job.", services.join(" and "), if services.len() == 1 { "takes" } else { "take" })) } else { (direct, String::new()) };
         let copy = r#"<button type="button" class="button primary sm" onclick="navigator.clipboard.writeText(this.closest('.wf-actions').querySelector('.wf-code .code-lines').innerText);this.lastChild.textContent='Copied'">"#.to_string() + &ph("CopySimple") + "<span>Copy workflow</span></button>";
         let note = if note.is_empty() { String::new() } else { format!(r#"<div class="wf-mode"><span class="faint">{}</span></div>"#, esc(&note)) };
-        let gh = format!(r#"<section class="wf-actions"><div class="sec-head"><h2>GitHub Actions</h2>{copy}</div>{note}<div class="wf-code">{}</div><p class="note">Keep your existing steps and dependencies. Push the file, then check the first run.</p></section>"#, code_windows(&code));
+        // (One job is shown: what each further one needs, where a label in its runs-on alone is not enough.)
+        let further = if routed { r#" For each further job, add a line under <code>jobs: |</code> and the same <code>needs</code> and <code>runs-on</code>, ending in its own name."# } else { "" };
+        let gh = format!(r#"<section class="wf-actions"><div class="sec-head"><h2>GitHub Actions</h2>{copy}</div>{note}<div class="wf-code">{}</div><p class="note">Keep your existing steps and dependencies.{further} Push the file, then check the first run.</p></section>"#, code_windows(&code));
         let gl = if v.gitlab_url().is_none() { String::new() } else { format!(r#"<section class="wf-actions gl"><div class="sec-head"><h2>GitLab CI</h2></div>{}<p class="note">Turn the project on in <a href="/?p=gitlab">GitLab settings</a>. Jobs run in Docker, on AWS and Cloudflare.</p></section>"#, code_windows(&format!(r#"<pre class="snippet labels">{}:
   <span class="hl">tags: [{}]</span>
   image: node:24
@@ -17116,6 +17118,9 @@ mod rest_tests {
         // (Only the route job: never the label in runs-on, which would keep the queue's jobs from Blacksmith.)
         assert!(release.contains("route.yml@v0") && !release.contains("runs-on: superci") && !release.contains("wfm"), "{said}");
         assert!(release.contains("superci/queue=release"), "{said}");
+        // (And what each job after that one needs, which a label in runs-on alone needs not.)
+        let further = "For each further job, add a line under <code>jobs: |</code> and the same <code>needs</code> and <code>runs-on</code>, ending in its own name.";
+        assert!(release.contains(further) && !d.workflow_setup(&v, "nope").contains(further), "{said}");
         // A queue not there: the default's, with no route needed for its own clouds.
         let other = d.workflow_setup(&v, "nope");
         let said = plain(&other.replace('<', " <"));
