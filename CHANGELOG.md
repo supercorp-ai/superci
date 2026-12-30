@@ -2,7 +2,7 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.33.1
+## 0.33.1 — 2026-12-30
 
 The last step before a first job, made clear
 
