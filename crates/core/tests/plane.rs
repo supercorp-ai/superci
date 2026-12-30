@@ -18302,9 +18302,9 @@ fn a_job_running_at_a_provider_is_held_at_what_its_last_runs_took_and_one_no_mac
     for id in 4..9 { tell("completed", id, "build", four, ran("15:10:00", &format!("15:11:0{id}"), "theirs".into())) }
     tell("queued", 10, "build", four, none());
     assert_eq!((counted("blacksmith").0, (counted("blacksmith").1 * 10.0).round()), (132.0, (2.0 * (68.0 / 60.0 * 1.5 + 5.0) * 10.0_f64).round()));
-    // A provider that counts by the CPU: Depot's machine of 8, half a minute each.
-    tell("queued", 11, "elsewhere", "depot-ubuntu-24.04-8", none());
-    assert_eq!(counted("depot").1, 240.0);
+    // Each provider's by its own machines' minutes: one of Windows at Depot uses two each.
+    tell("queued", 11, "elsewhere", "depot-windows-2025", none());
+    assert_eq!((counted("depot").1, counted("blacksmith").1.round()), (120.0, 13.0));
     // Its last runs not read: as one never seen to run.
     p.mem.refusing_on("list", "history:", 0);
     tell("queued", 12, "build", four, none());

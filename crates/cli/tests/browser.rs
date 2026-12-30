@@ -5604,15 +5604,17 @@ fn a_job_that_free_minutes_cover_is_said_to_cost_nothing() {
     served.connect_github();
     let home = signed_in(&served);
     served.aws.put(&format!("/superci/{PLANE}/ROUTING"), r#"{"order":[{"cloud":"blacksmith"},{"cloud":"cloudflare"}]}"#);
-    // A job that a route job sent to Blacksmith: a minute and a half there, two of its minutes.
+    // A job that a route job sent to Blacksmith: a minute and a half there to the second (however slow this machine
+    // is), two of its minutes.
     let (route, queued) = served.github.queue("superci", "superci/route", served.now_ms());
     assert_eq!(served.webhook(queued), 202);
     let label = served.store.under(&format!("route:{route}"))[0].1["routes"][0]["routed"].as_str().unwrap_or_default().to_string();
-    let (id, _) = served.github.queue("build", &label, served.now_ms());
+    let from = served.now_ms();
+    let (id, _) = served.github.queue("build", &label, from);
     assert_eq!(served.webhook(served.github.in_run_of(id, route)), 202);
     assert_eq!(served.webhook(served.github.start_elsewhere(id, "blacksmith-1")), 202);
     served.later(90_000);
-    assert_eq!(served.webhook(served.github.finish(id, "success", "ok", served.now_ms())), 202);
+    assert_eq!(served.webhook(served.github.finish(id, "success", "ok", from + 90_000)), 202);
     let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     let routing = |b: &mut Browser| {
         b.goto(&format!("{link}&p=routing"));
@@ -5677,11 +5679,12 @@ fn a_job_that_free_minutes_cover_is_said_to_cost_nothing() {
     let (there, _, _) = routing(&mut b);
     assert!(there[0] == "$0.0080" && there[1].as_str().is_some_and(|w| w.contains("), $0.0080 · ") && !w.contains("free")), "{there}");
     // One more there costs what it takes past them, one minute of its two: on its own page, in Usage and in its run.
-    let (more, _) = served.github.queue("build", &label, served.now_ms());
+    let from = served.now_ms();
+    let (more, _) = served.github.queue("build", &label, from);
     assert_eq!(served.webhook(served.github.in_run_of(more, route)), 202);
     assert_eq!(served.webhook(served.github.start_elsewhere(more, "blacksmith-2")), 202);
     served.later(90_000);
-    assert_eq!(served.webhook(served.github.finish(more, "success", "ok", served.now_ms())), 202);
+    assert_eq!(served.webhook(served.github.finish(more, "success", "ok", from + 90_000)), 202);
     assert_eq!((cost_of(&mut b, more), run_cost(&mut b)), ("$0.004".into(), "$0.004".into()));
     assert_eq!((usage(&mut b, "provider"), usage(&mut b, "pricing")), (serde_json::json!([["Blacksmith", "$0.004"]]), serde_json::json!([["List estimate", "$0.004"], ["Included minutes", "$0.00"]])));
     let runs = common::json(&home, &["runs", "list"]).1;
