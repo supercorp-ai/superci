@@ -5819,8 +5819,10 @@ mark();load()})();</script>"#;
         // Still reading it: the page's own loading shape (the same as before the first answer), looked at again.
         if v.status.is_none() && setup.is_empty() { return (skeleton("overview", "Overview"), true) }
         // (Before it is set up there is nothing to count: no zeros under what is still to be done.)
-        let jobs_card = if !setup.is_empty() && jobs.is_empty() { String::new() } else { overview_cards(v, &jobs, &usage_shown()) };
-        let period = if v.status.as_ref().is_some_and(|s| s["usage"].is_object()) && !jobs.is_empty() { usage_switch(&usage_shown()) } else { String::new() };
+        // (Nor of jobs that lacked a route job: none has run.)
+        let none_ran = jobs.iter().all(|j| lacked_a_route(j).is_some());
+        let jobs_card = if !setup.is_empty() && none_ran { String::new() } else { overview_cards(v, &jobs, &usage_shown()) };
+        let period = if v.status.as_ref().is_some_and(|s| s["usage"].is_object()) && !none_ran { usage_switch(&usage_shown()) } else { String::new() };
         (format!(r#"<div class="bar"><h1 class="page-title">Overview</h1>{period}</div><div class="cards">{setup}{jobs_card}</div>"#), waiting)
     }
 
@@ -6639,7 +6641,9 @@ jobs:
   image: node:24
   script:
     - npm test</pre>"#, esc(&job), esc(&runs_on)))) };
-        let (switch, prompt) = agent_switch(v, arm, "Use a coding agent");
+        // (A repository picked: a prompt for its own host's workflows. None for another queue: the prompt's label is the default's.)
+        let (on_gh, on_gl) = if !is_default { (false, false) } else { repo.as_ref().map_or((v.github, v.gitlab_url().is_some()), |(_, gitlab, _)| (!gitlab, *gitlab)) };
+        let (switch, prompt) = agent_switch((v, on_gh, on_gl), arm, "Use a coding agent");
         // (A repository picked: its own host's file alone.)
         let (gh, gl) = match &repo { Some((_, true, _)) if !gl.is_empty() => (String::new(), gl), Some((_, false, _)) => (gh, String::new()), _ => (gh, gl) };
         format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=workflows">{}Workflows</a></div><div class="bar"><h1 class="page-title">Set up workflow</h1><span class="pick-end">{switch}</span></div><div class="wf-two setup">{left}<div class="wf-right">{gh}{gl}</div></div>{picker}{prompt}"#, ph("ArrowLeft"))
@@ -9044,7 +9048,7 @@ pub(crate) fn default_route_services(v: &PlaneView) -> Vec<&'static superci_core
 fn route_why(v: &PlaneView) -> String {
     let xs = default_route_services(v);
     if xs.is_empty() { return String::new() }
-    let last = if v.jobs().is_empty() { "" } else { " The last job came without one, so it did not start." };
+    let last = v.jobs().first().map(|j| format!(r#" <a href="/?p=job&id={}">The last job</a> came without one, so it did not start."#, j["job_id"])).unwrap_or_default();
     format!("{} jobs through a route job: a short job in your workflow that asks SuperCI where the others run.{last}", esc(&services_take(&xs)))
 }
 
@@ -10441,14 +10445,13 @@ fn first_job(v: &PlaneView, arm: bool) -> String {
     let says = if why.is_empty() {
         format!("<p>Change one line in any workflow, and its jobs run here.{}</p>{}{}", if arm { ARM_ONLY } else { "" }, if v.github { swap("runs-on: ubuntu-latest", format!("runs-on: {}", esc(&label))) } else { String::new() }, if v.gitlab { swap("", format!("tags: [{}]", esc(&label))) } else { String::new() })
     } else { format!("<p>{why}</p>") };
-    let (switch, prompt) = agent_switch(v, arm, "Use a coding agent");
+    let (switch, prompt) = agent_switch((v, v.github, v.gitlab_url().is_some()), arm, "Use a coding agent");
     format!(r#"{says}<div class="do"><a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>{switch}<span class="waiting-for"><span class="mini-spin"></span>Waiting for your first job</span></div>{prompt}"#)
 }
 
 /// The button that opens a prompt for a coding agent, which changes the workflows, and the dialog it opens. (Neither
 /// where no code host is connected: there is no workflow to change.)
-fn agent_switch(v: &PlaneView, arm: bool, words: &str) -> (String, String) {
-    let (gh, gl) = (v.github, v.gitlab_url().is_some());
+fn agent_switch((v, gh, gl): (&PlaneView, bool, bool), arm: bool, words: &str) -> (String, String) {
     if !gh && !gl { return (String::new(), String::new()) }
     let marks = crate::agents::MARKS.iter().map(|(brand, svg)| format!(r#"<span class="jmark agent-{brand}">{svg}</span>"#)).collect::<String>();
     (format!(r#"<button type="button" class="button secondary sm agent-switch" aria-label="Switch workflows with a coding agent" aria-haspopup="dialog" onclick="superciPrompt()"><span class="agent-marks" aria-hidden="true">{marks}</span><span>{words}</span></button>"#), agent_prompt_dialog(v, arm, gh, gl))
@@ -10688,7 +10691,7 @@ fn workflow_inventory(v: &PlaneView, arm: bool) -> String {
     let body = if groups.is_empty() { empty_state(&icon("play"), "No workflows ran here yet", "Set one up: its runs show here.", r#"<a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>"#) }
         else { format!(r#"<div class="wf-table"><div class="wf-row wf-head"><span class="wf-name">Workflow</span><span class="wf-repo">Repository</span><span class="wf-queue">Queue</span><span class="wf-bars">Recent runs</span><span class="faint">Latest</span><span class="wf-go"></span></div>{rows}<p class="rt-none faint" hidden>No workflow matches.</p></div>"#) };
     // Switching workflows with a coding agent: a prompt to copy, beside setting one up by hand.
-    let (switch, prompt) = agent_switch(v, arm, "Switch workflows");
+    let (switch, prompt) = agent_switch((v, v.github, v.gitlab_url().is_some()), arm, "Switch workflows");
     format!(r#"<div class="bar"><h1 class="page-title">Workflows</h1><span class="pick-end">{switch}<a class="button secondary sm" href="/?p=workflows&check=1">{}Check YAML</a><a class="button primary sm" href="/?p=workflows&setup=1">{}Set up workflow</a></span></div><div class="list-head"><strong>{n} {}</strong><span class="faint">Latest jobs</span><button type="button" class="button secondary sm wf-idle-btn" data-wf-idle="/workflows/idle" aria-pressed="false" hidden>{}<span>No runs</span><b></b></button>{tools}</div><div class="wf-runs">{body}</div><div class="wf-idle" hidden></div>{prompt}"#,
         ph("FileCode"), ph("Code"), if n == 1 { "workflow" } else { "workflows" }, ph("FileCode"))
 }
@@ -16039,7 +16042,7 @@ mod rest_tests {
         let more = lacked(&format!("{}; AWS is turned off", route("GitHub")));
         assert!(plain_reason(&more).starts_with("Nowhere to run the default machine: GitHub takes a job"), "{}", plain_reason(&more));
         let shown = |job: serde_json::Value| { let mut v = one.clone(); v.status.as_mut().unwrap()["jobs"] = serde_json::json!([job]); (v.runners, v.installed) = (true, true); d.render("overview", &[v], None) };
-        assert!(shown(only.clone()).contains("3 of 4 done") && shown(only).contains("The last job came without one, so it did not start.") && !shown(more).contains("of 4 done"));
+        assert!(shown(only.clone()).contains("3 of 4 done") && shown(only.clone()).contains(r#"<a href="/?p=job&id=7">The last job</a> came without one, so it did not start."#) && !shown(only).contains("kpi-num") && !shown(more).contains("of 4 done"));
     }
 
     /// Only a Mac is connected, whose Linux VMs are arm64: every place that offers the label says so, as a job that names
@@ -16049,7 +16052,7 @@ mod rest_tests {
     fn a_first_job_for_a_mac_alone_names_its_architecture() {
         let with = |hosts: serde_json::Value, order: serde_json::Value| {
             let url = serving(move |_, path, _| if path == "/hosts" { (200, serde_json::json!({ "hosts": hosts }).to_string()) } else { (404, "{}".to_string()) });
-            let mut v = seen_as(aws_plane("p0", &url), serde_json::json!({ "jobs": [], "routing": { "order": order } }));
+            let mut v = seen_as(aws_plane("p0", &url), serde_json::json!({ "jobs": [], "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }], "routing": { "order": order } }));
             (v.github, v.installed, v.aws, v.runners) = (true, true, false, true);
             v
         };
