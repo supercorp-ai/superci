@@ -2642,14 +2642,17 @@ fn as_placed(q: superci_core::plane::Queue, name: &str, default: &str, kept_defa
 }
 
 /// The order with `word` taken out, for a runner made into another queue (`runners create … --queue`): the runners
-/// left in it and those out of it; none where it is out of it already, or is the only one there (`true`: the default
-/// queue keeps one runner at least). One not in it yet is named as out too: the control plane writes a runner the order
-/// never had into it at its next look (see `Routing::with_connected`), which may well come after this.
+/// left in it and those out of it, each in its place; none where it is out of it already, or is the only one there
+/// (`true`: the default queue keeps one runner at least). One not in it yet is named as out too, the last: the control
+/// plane writes a runner the order never had into it at its next look (see `Routing::with_connected`), which may well
+/// come after this.
 fn taken_out(now: &[superci_core::plane::Pool], word: &str) -> (Option<(Vec<String>, Vec<String>)>, bool) {
     let alone = !now.iter().any(|p| !p.off && p.cloud != word);
     if alone || now.iter().any(|p| p.cloud == word && p.off) { return (None, alone) }
-    let its = |on: bool| now.iter().filter(move |p| p.cloud != word && p.off != on).map(|p| p.cloud.clone());
-    (Some((its(true).collect(), its(false).chain([word.to_string()]).collect())), false)
+    let (mut on, mut out) = (vec![], vec![]);
+    for p in now { if p.off || p.cloud == word { &mut out } else { &mut on }.push(p.cloud.clone()) }
+    if !out.iter().any(|o| o == word) { out.push(word.to_string()) }
+    (Some((on, out)), false)
 }
 
 /// Each vendor's free minutes for each owner, and what keeps it from taking jobs (its App not installed, its jobs
@@ -2777,6 +2780,8 @@ mod tests {
         assert_eq!(taken_out(&now, "modal"), (Some((vec!["aws".to_string()], vec!["cloudflare".to_string(), "modal".into()])), false));
         assert_eq!((taken_out(&now, "cloudflare"), taken_out(&now, "daytona")), ((None, false), (Some((vec!["aws".to_string(), "modal".into()], vec!["cloudflare".to_string(), "daytona".into()])), false)));
         assert_eq!(taken_out(&[pool("modal", false), pool("cloudflare", true)], "modal"), (None, true));
+        // (Each stays in its place among those out: a runner before its Functions.)
+        assert_eq!(taken_out(&[pool("aws", false), pool("modal", false), pool("modal-functions", true)], "modal"), (Some((vec!["aws".to_string()], vec!["modal".to_string(), "modal-functions".into()])), false));
         // Said after a change: the default queue's runners as placed (renamed too), another's or one made the default
         // just now as kept; a runner the default queue lacks, with the others that have it.
         let q = |name: &str, order: &[&str]| superci_core::plane::Queue { name: name.into(), order: order.iter().map(|w| w.to_string()).collect(), ..Default::default() };
