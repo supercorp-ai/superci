@@ -15971,7 +15971,7 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     // taken again, three times at most.
     let sweep = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
     let stuck = |id: u64, state: &str, ago: u64, tries: u32| {
-        store.0.borrow_mut().insert(format!("route:{id}"), serde_json::json!({ "job_id": id, "repo": "acme/app", "installation_id": 42, "app_id": 99, "label": "superci/route", "state": state, "at_ms": 1_790_000_000_000u64 - ago, "runner_id": 70, "tries": tries }).to_string());
+        store.0.borrow_mut().insert(format!("route:{id}"), serde_json::json!({ "job_id": id, "repo": "acme/app", "installation_id": 42, "app_id": 99, "label": "superci/route", "state": state, "at_ms": 1_790_000_000_000u64 - ago, "runner_id": 70, "tries": tries, "stops": tries }).to_string());
         store.0.borrow_mut().insert(format!("route-live:{id}"), String::new());
     };
     stuck(12, "queued", 120_000, 0);
@@ -15983,7 +15983,7 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     store.0.borrow_mut().insert("route-live:17".into(), String::new());
     route_lists("build: superci/cpu=4");
     sweep(&config);
-    assert_eq!((route(12)["state"].as_str(), route(13)["state"].as_str(), route(13)["tries"].as_u64()), (Some("routed"), Some("routed"), Some(1)));
+    assert_eq!((route(12)["state"].as_str(), route(13)["state"].as_str(), route(13)["tries"].as_u64(), route(13)["stops"].as_u64()), (Some("routed"), Some("routed"), Some(1), Some(1)));
     assert!(route(14)["state"] == "failed" && route(14)["error"].as_str().is_some_and(|e| e.contains("3 times")), "{}", route(14));
     assert_eq!((route(15)["state"].as_str(), route(51)["state"].as_str()), (Some("taking"), Some("queued")));
     // (And those above that no runner got: GitHub still has them queued.)
@@ -16088,7 +16088,7 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     store.0.borrow_mut().insert("route:9".into(), serde_json::json!({ "job_id": 9, "repo": "acme/app", "installation_id": 42, "label": "superci/route", "state": "taking", "at_ms": 1_790_000_000_000u64 }).to_string());
     for id in [8, 9] { store.0.borrow_mut().insert(format!("route-live:{id}"), String::new()); }
     let said = |next: &str| serde_json::json!([{ "repo": "acme/app", "runs": [11, 12], "why": format!("{shut} {next}"), "page": page, "link": "https://github.com/acme/app/actions/runs/12" }]);
-    assert_eq!(waiting(&config), said("Once changed, SuperCI takes the job within five minutes."));
+    assert_eq!(waiting(&config), said("Once changed, SuperCI takes the job by itself."));
     for id in [8, 9] { store.0.borrow_mut().remove(&format!("route-live:{id}")); }
     // (One that is over and waits for nothing: its mark goes.)
     let mut over = route(1);
@@ -16106,7 +16106,7 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     assert_eq!((calls("/runner-groups?"), calls("/generate-jitconfig"), live()), (read + 1, made, vec![1, 2, 3]));
     *group.borrow_mut() = (500, serde_json::json!({ "message": "down" }));
     sweep_after(&config, 120_000);
-    assert_eq!((calls("/generate-jitconfig"), waiting(&config)), (made, said("Once changed, SuperCI takes the job within five minutes.")));
+    assert_eq!((calls("/generate-jitconfig"), waiting(&config)), (made, said("Once changed, SuperCI takes the job by itself.")));
     // (Nor when it gives no token to ask it with: looked at, and left waiting.)
     clock.0.set(clock.0.get() + 120_000);
     let (refusing, fresh) = (With(FakeClouds::default(), |r: &Request, _: &str| r.url.ends_with("/access_tokens").then(|| Response::new(500, "application/json", "{}"))), Cache::default());
@@ -16120,7 +16120,7 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     groups(default(false, false));
     sweep_after(&config, 1);
     assert_eq!((calls("/generate-jitconfig"), route(1)["tries"].as_u64(), route(2)["waits"]["shut"].as_bool()), (made + 1, Some(1), Some(true)));
-    assert_eq!(waiting(&config)[0], serde_json::json!({ "repo": "acme/app", "runs": [11], "why": "GitHub gave it to no runner in 20 s, though acme's Default runner group includes the repository. SuperCI tries again within five minutes.",
+    assert_eq!(waiting(&config)[0], serde_json::json!({ "repo": "acme/app", "runs": [11], "why": "GitHub gave it to no runner in 20 s, though acme's Default runner group includes the repository: GitHub can take a while to apply a change to it. SuperCI keeps trying.",
         "page": null, "link": "https://github.com/acme/app/actions/runs/11" }));
     // GitHub gives them out: each is routed, and none waits.
     never.set(false);
@@ -16128,14 +16128,23 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     assert_eq!(([1, 2, 3].map(|id| route(id)["state"].as_str().unwrap().to_string()), live(), waiting(&config)), (["routed"; 3].map(str::to_string), vec![], serde_json::json!([])));
     assert!(route(1).get("error").is_none() && route(1).get("waits").is_none(), "{}", route(1));
 
-    // Three tries in all; then it is left, and what to do is said, until GitHub gives the job up after a day.
+    // Taken again after 2, 4, 8, 16 and 32 minutes, then every hour, each time woken for it, until GitHub gives the job
+    // up after a day.
     never.set(true);
     queue(&config, 4, 14, "acme/app");
     let made = calls("/generate-jitconfig");
-    for _ in 0..4 { sweep_after(&config, 120_000); }
-    assert_eq!((calls("/generate-jitconfig"), route(4)["tries"].as_u64()), (made + 2, Some(2)));
-    assert!(waiting(&config)[0]["why"].as_str().unwrap().ends_with("includes the repository. Cancel the run and start it again."), "{}", waiting(&config));
-    sweep_after(&config, 86_400_000 - 240_000 - 1);
+    let mut passed = 0;
+    for (n, minutes) in [2, 4, 8, 16, 32, 60, 60].into_iter().enumerate() {
+        assert!(wakes.0.borrow().contains(&(minutes * 60_000)), "{minutes}: {:?}", wakes.0.borrow());
+        wakes.0.borrow_mut().clear();
+        sweep_after(&config, minutes * 60_000 - 1);
+        assert_eq!(calls("/generate-jitconfig"), made + n, "{minutes} minutes");
+        sweep_after(&config, 1);
+        assert_eq!((calls("/generate-jitconfig"), route(4)["tries"].as_u64()), (made + n + 1, Some(n as u64 + 1)));
+        passed += minutes * 60_000;
+    }
+    assert!(waiting(&config)[0]["why"].as_str().unwrap().ends_with("SuperCI keeps trying."), "{}", waiting(&config));
+    sweep_after(&config, 86_400_000 - passed - 1);
     assert_eq!(live(), [4]);
     sweep_after(&config, 1);
     assert_eq!((live(), route(4)["state"].as_str(), route(4).get("waits"), route(4)["ended_ms"].is_u64()), (vec![], Some("failed"), None, true));
@@ -16160,7 +16169,7 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     let none = "GitHub gave it to no runner in 20 s";
     assert_eq!(why(&config, 30, "acme/site-public"), ("acme's Default runner group does not allow public repositories.".to_string(), true, true));
     groups(default(true, false));
-    assert_eq!(why(&config, 31, "acme/site-public"), (format!("{none}, though acme's Default runner group includes the repository."), false, false));
+    assert_eq!(why(&config, 31, "acme/site-public"), (format!("{none}, though acme's Default runner group includes the repository: GitHub can take a while to apply a change to it."), false, false));
     groups(default(true, true));
     assert_eq!(why(&config, 32, "acme/app"), (format!("{none}. Likely acme's Default runner group takes chosen workflows only."), true, false));
     for (id, answer) in [(33, (500, serde_json::json!({ "message": "down" }))), (34, (200, serde_json::json!({})))] {
@@ -16180,6 +16189,57 @@ fn a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be() {
     assert_eq!(why(&config, 37, "acme/app"), ("SuperCI could not take it: GitHub's broker opened no session for the route job: 500 down.".to_string(), false, false));
     let now = clock.now_ms();
     assert_eq!((route(37)["waits"]["at_ms"].as_u64(), store.3.borrow().get("route:37").copied()), (Some(now), Some(now + 7 * 86_400_000)), "when it was said, and kept a week");
+}
+
+/// GitHub hands a route job's runner any route job with its label, such as one of another run that has waited there: that
+/// one is routed, and its own is taken again at once, unless a runner has it by then.
+#[test]
+fn a_route_job_whose_runner_got_another_runs_is_taken_again() {
+    let (store, wakes, after, cache) = (Mem::default(), Wakes::default(), Afterwards::default(), Cache::default());
+    let clock = MovingClock(std::cell::Cell::new(1_790_000_000_000));
+    // The runs whose route jobs GitHub hands over, in order, and how it says the runner's own stands then.
+    let (handed, stands) = (RefCell::new(Vec::<&str>::new()), std::cell::Cell::new("queued"));
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| match (r.method.as_str(), r.url.split('?').next().unwrap_or_default()) {
+        ("POST", u) if u.ends_with("/acquirejob") => {
+            let (mut job, run) = (route_job_message("acme/app", true), handed.borrow_mut().remove(0));
+            for e in job["contextData"]["github"]["d"].as_array_mut().unwrap() { if e["k"] == "run_id" { e["v"] = serde_json::json!(run) } }
+            Some(Response::new(200, "application/json", job.to_string()))
+        }
+        ("GET", u) if u.contains("/repos/acme/app/actions/jobs/") => Some(Response::new(200, "application/json", serde_json::json!({ "status": stands.get(), "runner_name": null }).to_string())),
+        _ => route_github(r, body),
+    });
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+    let with = |timer: &dyn superci_core::io::Timer, act: &dyn Fn(&ControlPlane)| act(&ControlPlane { store: &store, http: &clouds, clock: &clock, timer, config: &config, cache: &cache, containers: None });
+    let event = |id: u64, run: u64| signed_event(serde_json::json!({ "action": "queued", "installation": { "id": 42 }, "repository": { "full_name": "acme/app", "private": true },
+        "workflow_job": { "id": id, "run_id": run, "name": "superci", "labels": ["superci/route"], "created_at": "2026-09-21T13:46:00Z" } }));
+    let queue = |timer: &dyn superci_core::io::Timer, id: u64, run: u64| with(timer, &|p| { block_on(p.handle(event(id, run))); });
+    let route = |id: u64| serde_json::from_str::<serde_json::Value>(&store.0.borrow()[&format!("route:{id}")]).unwrap();
+    let made = || clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/generate-jitconfig")).count();
+
+    // Run 11's, though it was made for run 12's: GitHub still has that one queued, and the sweep takes it.
+    route_lists("build: superci");
+    handed.borrow_mut().extend(["11", "12"]);
+    queue(&wakes, 2, 12);
+    let r = route(2);
+    assert_eq!((r["state"].as_str(), r["tries"].as_u64(), r.get("routes"), r.get("runner_id"), wakes.0.borrow().last()), (Some("queued"), Some(1), None, None, Some(&60_000)), "{r}");
+    clock.0.set(clock.0.get() + 60_000);
+    with(&wakes, &|p| { let _ = block_on(p.alarm()); });
+    assert_eq!((route(2)["state"].as_str(), route(2)["routes"][0]["job"].as_str(), made(), handed.borrow().len()), (Some("routed"), Some("build"), 2, 0), "{}", route(2));
+    // Taken at once where the runtime goes on after it has answered.
+    handed.borrow_mut().extend(["13", "14"]);
+    queue(&after, 4, 14);
+    for left in [2, 3] {
+        with(&after, &|p| block_on(p.later(&format!("{PLANE_URL}/webhook"), "route 4")).unwrap());
+        assert_eq!(after.1.borrow().iter().filter(|w| *w == "route 4").count(), 2.min(left));
+    }
+    assert_eq!((route(4)["state"].as_str(), made()), (Some("routed"), 4), "{}", route(4));
+    // A runner has it by then: over.
+    stands.set("in_progress");
+    handed.borrow_mut().push("15");
+    queue(&wakes, 6, 16);
+    assert_eq!((route(6)["state"].as_str(), route(6).get("tries"), made()), (Some("routed"), None, 5), "{}", route(6));
 }
 
 /// A job of a repository the organization's default runner group leaves out waits with no machine, which GitHub would
@@ -16291,6 +16351,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_service_that_would_charge_past_what_it_gives_free_is_kept_within_it_by_supercis_own_count,
         a_job_the_runner_group_leaves_out_waits_with_no_machine_until_it_is_let_in,
         a_route_job_no_runner_got_says_why_and_is_taken_once_it_can_be,
+        a_route_job_whose_runner_got_another_runs_is_taken_again,
         a_run_from_a_computer_whose_first_row_is_a_vendors_is_carried_there_through_its_repositorys_carrier,
         a_queue_may_list_a_connected_runner_service_beside_superci_s_own_runners,
         a_further_modal_runner_takes_jobs_under_its_own_word_limits_and_account,
