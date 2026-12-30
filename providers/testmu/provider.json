@@ -32,7 +32,7 @@
       "capabilities": {
         "docker": true,
         "sudo": true,
-        "kvm": false
+        "nested_virt": false
       },
       "disk_gb": 73,
       "from": "2026-12-30",
@@ -194,7 +194,7 @@
       "capabilities": {
         "docker": true,
         "sudo": true,
-        "kvm": false
+        "nested_virt": false
       },
       "disk_gb": 73,
       "from": "2026-12-30",
