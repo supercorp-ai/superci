@@ -325,7 +325,7 @@ fn what_would_not_run_in_a_cloud_is_refused_whatever_its_recording_says() {
     let taken = |method: &str, url: &str, answer: Value| json!({ "method": method, "url": url, "target": "", "asked": "", "status": 200, "answer": answer.to_string() }).to_string();
     let (script, functions) = ("https://api.cloudflare.com/client/v4/accounts/a/workers/scripts/s", "https://lambda.us-east-1.amazonaws.com/2015-03-31/functions");
     let code = format!("{functions}/f/code");
-    aws.replaying(&[taken("PUT", script, json!({ "success": true })), taken("POST", functions, json!({})), taken("PUT", &code, json!({})), taken("GET", &code, json!({})), recording("SandboxCreate", json!({ "answers": [""] }))].join("\n"), &[]);
+    aws.replaying(&[taken("PUT", script, json!({ "success": true })), taken("POST", functions, json!({})), taken("PUT", &code, json!({})), taken("GET", &code, json!({})), recording("SandboxCreate", json!({ "answers": [""] }).to_string().into())].join("\n"), &[]);
     // Cloudflare: no script in it. (What a test says fails, fails so first.)
     let put = || http(&aws.url, "PUT", script.strip_prefix("https:/").unwrap(), &[("content-type", "multipart/form-data; boundary=b")], b"--b--\r\n");
     if uploads::script("", b"").is_some() {
