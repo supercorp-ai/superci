@@ -5850,7 +5850,7 @@ mark();load()})();</script>"#;
             })
         } else if !v.runners {
             format!(r#"<h3>Add runners</h3><p>Where jobs run. Add one or more providers; the control plane picks per job.</p>{}<div class="do"><a class="button primary" href="/?p=providers">Add runners</a></div>"#, runner_kinds())
-        } else { format!("<h3>Run your first job</h3>{}", first_job(v, default_arm_only(v, &self.status_key))) };
+        } else { format!("<h3>Run your first job</h3>{}", first_job(v, default_arm_only(v, &self.status_key), &newest_repos(v, &self.status_key))) };
         let now = format!("{now}{}", if gh_done { place::here().after_github() } else { String::new() });
         let card = SetUp { done: 1 + usize::from(from) + usize::from(v.runners), repos: from.then(|| (if gh_done { "github" } else { "gitlab" }.to_string(), connected.join(", "))), plane: Some(v.plane.place()),
             runners: v.runners.then(|| (runners.first().map(|r| r.0.clone()).unwrap_or_default(), runners.into_iter().map(|r| r.1).collect::<Vec<_>>().join(", "))), now }.card();
@@ -8422,6 +8422,7 @@ var cpu=c||k.std_cpu,ram=r||(c?Math.min(c*k.ram_per_cpu,k.max_unasked_ram_gb||k.
 var ok=cpu<=k.max_cpu&&ram<=k.max_ram_gb&&disk<=k.max_disk_gb&&k.arch.indexOf(arch)>=0&&k.os.indexOf(os)>=0&&!(os==='windows'&&arch!=='x64')&&!(img&&(k.images||[]).indexOf(img)<0);
 var g=!gpu?'':gpu==='gpu'?gs[0]:gs.indexOf(gpu)>=0?gpu:null;if(gpu&&(!g||os==='windows'||arch!=='x64'))ok=false;
 return !ok?null:k.ram_per_cpu?{cpu:cpu,ram:ram,gpu:g,last:!!u&&(cpu>u.cpu||ram>u.ram_gb||disk>u.disk_gb)}:{cpu:k.max_cpu,ram:k.max_ram_gb,gpu:g}}
+function superciFirst(b){var f=b.closest('.first-job'),m=b.closest('details');f.querySelector('summary span').textContent=b.textContent;f.querySelector('a.primary').href=b.dataset.to;m.querySelectorAll('button').forEach(function(x){x.setAttribute('aria-current',x===b)});m.open=false}
 function superciPrompt(){var d=document.getElementById('agent-prompt');if(!d)return;superciPromptUpdate(d);d.showModal()}
 function superciPromptUpdate(d){var g=document.getElementById('use-gl'),host=g?(g.checked?'gl':'gh'):d.dataset.host,c=d.querySelector('input[name=superci-prompt]:checked'),pv=d.querySelector('[data-preview]'),cp=d.querySelector('[data-copy]');
 d.superciText=c.dataset[host];pv.innerHTML='';d.superciText.split(/(`[^`\n]+`)/).forEach(function(p){if(/^`.*`$/.test(p)){var k=document.createElement('code');k.textContent=p.slice(1,-1);pv.appendChild(k)}else pv.appendChild(document.createTextNode(p))});
@@ -10437,9 +10438,57 @@ fn none_yet(list: &str) -> String {
     empty_state(&icon("play"), &format!("No {list} yet"), says, r#"<a class="button secondary" href="/?p=workflows&setup=1">Set up workflow</a>"#)
 }
 
+/// A repository SuperCI sees at GitHub, as a workflow is added to it.
+#[derive(Clone, Debug, PartialEq)]
+struct NewestRepo { name: String, url: String, branch: String, private: bool }
+
+/// Those the CI's App is installed on, the last pushed to first; a public one only once its jobs may run here (Settings).
+/// None: not said (a control plane from before it said them, or GitHub does not answer).
+fn newest_repos(v: &PlaneView, key: &str) -> Vec<NewestRepo> {
+    if !v.github { return vec![] }
+    let got = cloudflare::plane_get(v.plane.url(), key, "/github/public-repos").unwrap_or_default();
+    let routing = v.routing();
+    got["newest"].as_array().into_iter().flatten().filter_map(|r| Some(NewestRepo { name: r["name"].as_str().filter(|n| !n.is_empty())?.to_string(), url: r["url"].as_str().filter(|u| u.starts_with("https://"))?.to_string(), branch: r["branch"].as_str()?.to_string(), private: r["private"] == true }))
+        .filter(|r| r.private || routing.allows_public(&r.name)).collect()
+}
+
+/// The file the first job is: one job that says where it ran, run when the file is put there or changed, and by hand.
+fn first_job_yaml(v: &PlaneView, arm: bool) -> String {
+    let label = if arm { format!("{}/arch=arm64", v.label()) } else { v.label() };
+    let on = format!("name: SuperCI first job\non:\n  push:\n    paths: [{FIRST_JOB_FILE}]\n  workflow_dispatch:\njobs:\n");
+    let steps = "    steps:\n      - run: echo \"Hello from $RUNNER_NAME\"\n";
+    if route_why(v).is_empty() { return format!("{on}  hello:\n    runs-on: {label}\n{steps}") }
+    let other = if v.label() == "superci" { String::new() } else { format!("      label: {}\n", v.label()) };
+    format!("{on}  superci:\n    uses: {}\n    with:\n{other}      jobs: |\n        hello: {label}\n  hello:\n    needs: superci\n    runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).hello }}}}\n{steps}", superci_core::route::USES)
+}
+const FIRST_JOB_FILE: &str = ".github/workflows/superci-first-job.yml";
+
+/// Which repository, and the button that opens GitHub's own editor on that file, written: nothing is asked of GitHub by
+/// SuperCI, whose App may not write there. None: no repository is known.
+fn first_job_file(v: &PlaneView, arm: bool, repos: &[NewestRepo]) -> Option<String> {
+    // (With GitLab too, the step says both hosts' lines.)
+    let first = repos.first().filter(|_| !v.gitlab)?;
+    let yaml = first_job_yaml(v, arm);
+    let to = |r: &NewestRepo| format!("{}/new/{}?filename={}&value={}", r.url, r.branch.split('/').map(url_part).collect::<Vec<_>>().join("/"), url_part(FIRST_JOB_FILE), url_part(&yaml).replace('+', "%20"));
+    let mark = logo("github", 16);
+    // (A long list opens with its first few, the last pushed to; a search looks through them all.)
+    let items: String = repos.iter().enumerate().map(|(i, r)| format!(r#"<button type="button" data-find="{}" data-to="{}" aria-current="{}"{} onclick="superciFirst(this)">{}</button>"#,
+        esc(&r.name.to_lowercase()), esc(&to(r)), i == 0, if i < FIRST_REPOS { "" } else { " hidden" }, esc(&r.name))).collect();
+    let find = if repos.len() > FIRST_REPOS { format!(r#"<label class="lt-find">{}<input type="search" placeholder="Search {} repositories" aria-label="Find a repository" oninput="var q=this.value.trim().toLowerCase(),n=0;this.closest('.menu-pop').querySelectorAll('button').forEach(function(b){{var y=!q||b.dataset.find.indexOf(q)>=0;b.hidden=!y||n>={FIRST_REPOS};if(y)n++}})"></label>"#, superci_core::icons::icon("MagnifyingGlass", false), repos.len()) } else { String::new() };
+    Some(format!(r#"<div class="do first-job"><details class="menu lt-menu"><summary class="button secondary">{mark}<span>{}</span>{}</summary><div class="menu-pop">{find}{items}</div></details><a class="button primary" href="{}" target="_blank" rel="noopener">Add test workflow{}</a></div>"#,
+        esc(&first.name), superci_core::icons::icon("ArrowsLeftRight", false), esc(&to(first)), superci_core::icons::icon("ArrowUpRight", false)))
+}
+/// How many repositories are shown before a search.
+const FIRST_REPOS: usize = 8;
+
 /// The last step of Set up: the line a workflow needs, as it changes, and that the first job is waited for. (Where the
 /// default queue takes jobs only through a route job: why, and where that is made.)
-fn first_job(v: &PlaneView, arm: bool) -> String {
+fn first_job(v: &PlaneView, arm: bool, repos: &[NewestRepo]) -> String {
+    if let Some(form) = first_job_file(v, arm, repos) {
+        let (switch, prompt) = agent_switch((v, v.github, v.gitlab_url().is_some()), arm, "Use a coding agent");
+        let last = v.jobs().first().map(|j| format!(r#" <a href="/?p=job&id={}">The last job</a> did not start."#, j["job_id"])).filter(|_| !route_why(v).is_empty()).unwrap_or_default();
+        return format!(r#"<p>GitHub opens with a small test workflow. Press Commit changes there, and it runs here. Your own workflows stay as they are.{last}</p>{form}<div class="do first-more"><span class="waiting-for"><span class="mini-spin"></span>Waiting for your first job</span><span class="first-own">Or move your own jobs now: <a href="/?p=workflows&setup=1">Set up workflow</a></span>{switch}</div>{prompt}"#)
+    }
     let (label, why) = (if arm { format!("{}/arch=arm64", v.label()) } else { v.label() }, route_why(v));
     let swap = |was: &str, is: String| format!(r#"<div class="swap"><pre class="snippet">{}<span class="add">{is}</span></pre><button type="button" class="button secondary sm" data-copy="{is}" onclick="var b=this;navigator.clipboard.writeText(b.dataset.copy).then(function(){{b.textContent='Copied'}},function(){{}})">Copy</button></div>"#, if was.is_empty() { String::new() } else { format!("<span class=\"del\">{was}</span>\n") });
     let says = if why.is_empty() {
@@ -15928,6 +15977,33 @@ mod rest_tests {
         assert!(card(false).contains("aws-two, aws-two-on-demand are not added") || card(false).contains("not added"), "{}", card(false));
     }
 
+    /// The last step of Set up, once the repositories are known: GitHub's own editor opened on a file that is one small job,
+    /// at the page and default branch of the one picked, through a route job where the queue's providers take jobs only so.
+    #[test]
+    fn the_first_job_is_a_file_put_at_github_in_the_repository_picked() {
+        let repo = |name: &str, branch: &str| NewestRepo { name: name.into(), url: format!("https://github.example/{name}"), branch: branch.into(), private: true };
+        let v = |order: serde_json::Value, label: &str| PlaneView { github: true, installed: true, runners: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "label": label, "routing": { "order": order }, "jobs": [] })) };
+        let link = |html: &str| html.split(r#"<a class="button primary" href=""#).nth(1).unwrap().split('"').next().unwrap().replace("&amp;", "&");
+        let file = |html: &str| url::Url::parse(&link(html)).unwrap().query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect::<HashMap<_, _>>();
+        // On runners that take a label by itself.
+        let own = first_job(&v(serde_json::json!([{ "cloud": "aws" }]), "superci"), false, &[repo("acme/app", "release/next"), repo("acme/site", "main")]);
+        assert!(link(&own).starts_with("https://github.example/acme/app/new/release/next?filename=.github%2Fworkflows%2Fsuperci-first-job.yml&value=") && !link(&own).contains('+'), "{own}");
+        assert_eq!(file(&own)["value"], "name: SuperCI first job\non:\n  push:\n    paths: [.github/workflows/superci-first-job.yml]\n  workflow_dispatch:\njobs:\n  hello:\n    runs-on: superci\n    steps:\n      - run: echo \"Hello from $RUNNER_NAME\"\n");
+        assert!(own.contains(r#"data-to="https://github.example/acme/site/new/main?"#) && own.contains("Waiting for your first job") && own.contains(r#"href="/?p=workflows&setup=1""#) && !own.contains("Find a repository"), "{own}");
+        // Through a route job, for a label of one's own, on computers that are all arm64.
+        let routed = first_job(&v(serde_json::json!([{ "cloud": "blacksmith" }]), "acmeci"), true, &[repo("acme/app", "main")]);
+        assert_eq!(file(&routed)["value"].split("jobs:\n").nth(1).unwrap(), format!("  superci:\n    uses: {}\n    with:\n      label: acmeci\n      jobs: |\n        hello: acmeci/arch=arm64\n  hello:\n    needs: superci\n    runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).hello }}}}\n    steps:\n      - run: echo \"Hello from $RUNNER_NAME\"\n", superci_core::route::USES));
+        // Many: the first eight, and a search through them all.
+        let many: Vec<NewestRepo> = (0..30).map(|n| repo(&format!("acme/r{n}"), "main")).collect();
+        let html = first_job(&v(serde_json::json!([{ "cloud": "aws" }]), "superci"), false, &many);
+        assert!(html.contains("Search 30 repositories") && html.matches("data-to=").count() == 30 && html.matches(" hidden onclick").count() == 22, "{html}");
+        // None known, or GitLab beside it: the lines to change, as before.
+        for (v, repos) in [(v(serde_json::json!([{ "cloud": "aws" }]), "superci"), vec![]), (PlaneView { gitlab: true, ..v(serde_json::json!([{ "cloud": "aws" }]), "superci") }, vec![repo("acme/app", "main")])] {
+            let html = first_job(&v, false, &repos);
+            assert!(!html.contains("Add test workflow") && html.contains("runs-on: superci"), "{html}");
+        }
+    }
+
     /// New queue at the top of the Runners page: where the control plane keeps queues and has runners to put in one;
     /// not on one from before queues, nor on one with no runner yet (its page asks for runners first).
     #[test]
@@ -16005,7 +16081,7 @@ mod rest_tests {
         let card = jobs_card(Some(&v), 10, "");
         assert!(plain(&card).contains("No jobs yetEach one shows up here") && card.contains(r#"href="/?p=workflows&setup=1">Set up workflow</a>"#), "{card}");
         // (The last step of Set up: why a route job, and where it is made; no runs-on, which would keep jobs from them.)
-        let step = first_job(&v, false);
+        let step = first_job(&v, false, &[]);
         assert!(plain(&step).starts_with("Blacksmith and GitHub take jobs through a route job: a short job in your workflow that asks SuperCI where the others run.") && plain(&step).contains("Use a coding agent") && plain(&step).contains("Waiting for your first job") && !step.contains("runs-on: acmeci"), "{step}");
         let overview = d.render("overview", &[v.clone()], None);
         assert!(overview.contains("of 4 done") && !overview.contains("runs-on: acmeci<"), "{overview}");

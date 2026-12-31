@@ -8976,7 +8976,7 @@ fn moving_here_keeps_what_is_here_the_switch_says_an_app_not_moved_and_leaving_r
     let served = serve(move |c| c.move_token = Some(token.into()));
     served.connect_gitlab();
     // The public repositories, with no App: none.
-    assert_eq!(read(&served, "/github/public-repos", &served.key), (200, r#"{"failed":[],"private":[],"repos":[]}"#.to_string()));
+    assert_eq!(read(&served, "/github/public-repos", &served.key), (200, r#"{"failed":[],"newest":[],"private":[],"repos":[]}"#.to_string()));
     served.connect_github();
     served.github.set_public(true);
     let now = served.now_ms();

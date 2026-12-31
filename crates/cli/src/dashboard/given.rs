@@ -487,7 +487,7 @@ mod tests {
     #[test]
     fn set_up_says_the_line_of_the_code_host_there_is() {
         let v = |github: bool| PlaneView { github, installed: github, gitlab: !github, runners: true, ..rest_tests::seen_as(hosted(), serde_json::json!({ "label": "superci" })) };
-        let (gh, gl) = (first_job(&v(true), false), first_job(&v(false), false));
+        let (gh, gl) = (first_job(&v(true), false, &[]), first_job(&v(false), false, &[]));
         assert!(gh.contains("runs-on: superci") && !gh.contains("tags: ["), "{gh}");
         assert!(gl.contains("tags: [superci]") && !gl.contains("runs-on:"), "{gl}");
         assert_eq!((in_box("\na"), in_box("a<")), ("\n\na".into(), "a&lt;".into()));

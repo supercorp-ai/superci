@@ -402,7 +402,7 @@ pub struct Cache {
     /// Each GitLab connection's token as GitLab last said it (its scopes; its last day, or that GitLab refuses it).
     gitlab_tokens: RefCell<HashMap<String, (Option<Vec<String>>, serde_json::Value, u64)>>,
     /// The public repositories the App is installed on, and until when they are taken as current.
-    public_repos: RefCell<Option<(Vec<String>, Vec<String>, u64)>>,
+    public_repos: RefCell<Option<(serde_json::Value, u64)>>,
     /// The control plane's own network per AWS region (None: not made there), and until when it is taken as current.
     network: RefCell<HashMap<String, (Option<aws::Network>, u64)>>,
     /// Whether a region's cache bucket has this version's `superci-cache`, and until when that is taken as current.
@@ -2805,28 +2805,36 @@ impl<'a> ControlPlane<'a> {
             }
             // The public repositories the App is installed on, for the dashboard to allow them one by one, and its
             // private ones (with the public, where a runner service's carrier goes) (read again after five minutes).
+            // `newest`: those a workflow can be added to, the last pushed to first, each with its page and default branch.
             ("GET", "/github/public-repos") => {
-                if let Some((repos, private, until)) = self.cache.public_repos.borrow().clone() { if before(now, until) { return Ok(Response::json(&serde_json::json!({ "repos": repos, "private": private }))) } }
+                if let Some((said, until)) = self.cache.public_repos.borrow().clone() { if before(now, until) { return Ok(Response::json(&said)) } }
                 // (With no App yet there are none, which is an answer as any other: pages that show them are looked at before
                 // GitHub is there. Not kept, as an App may come any moment.)
                 // Each App by itself: one that GitHub no longer answers for (deleted there) does not hide the others'.
-                let (mut repos, mut private, mut failed) = (vec![], vec![], vec![]);
+                let (mut repos, mut private, mut newest, mut failed) = (vec![], vec![], vec![], vec![]);
                 for app in self.config.apps() {
-                    let of_app: Result<Vec<(String, u64, bool)>> = async {
+                    let of_app: Result<Vec<serde_json::Value>> = async {
                         let mut out = vec![];
                         for i in github::installations(self.http, app, now).await? {
                             let token = self.installation_token(app, i.id).await?;
-                            out.extend(github::installation_repos(self.http, &app.api(), &token).await?);
+                            out.extend(github::pages(self.http, &app.api(), &token, "/installation/repositories?per_page=100", Some("repositories")).await?);
                         }
                         Ok(out)
                     }.await;
-                    match of_app { Ok(r) => for (name, _, hidden) in r { if hidden { private.push(name) } else { repos.push(name) } }, Err(e) => failed.push(format!("{}: {}", app.owner, e.chars().take(200).collect::<String>())) }
+                    match of_app { Ok(r) => for x in r {
+                        let (name, hidden) = (x["full_name"].as_str().unwrap_or_default().to_string(), x["private"] == true);
+                        if x["archived"] != true { newest.push((x["pushed_at"].as_str().unwrap_or_default().to_string(), serde_json::json!({ "name": name, "url": x["html_url"], "branch": x["default_branch"].as_str().unwrap_or("main"), "private": hidden }))) }
+                        if hidden { private.push(name) } else { repos.push(name) }
+                    }, Err(e) => failed.push(format!("{}: {}", app.owner, e.chars().take(200).collect::<String>())) }
                 }
                 if !failed.is_empty() && repos.len() + private.len() == 0 { return Err(failed.join("; ")) }
                 repos.sort();
                 private.sort();
-                if failed.is_empty() && self.config.app.is_some() { *self.cache.public_repos.borrow_mut() = Some((repos.clone(), private.clone(), now + 300_000)); }
-                Ok(Response::json(&serde_json::json!({ "repos": repos, "private": private, "failed": failed })))
+                newest.sort_by(|a, b| b.0.cmp(&a.0));
+                let newest: Vec<serde_json::Value> = newest.into_iter().map(|(_, r)| r).collect();
+                let said = serde_json::json!({ "repos": repos, "private": private, "newest": newest });
+                if failed.is_empty() && self.config.app.is_some() { *self.cache.public_repos.borrow_mut() = Some((said.clone(), now + 300_000)); return Ok(Response::json(&said)) }
+                Ok(Response::json(&serde_json::json!({ "repos": repos, "private": private, "newest": newest, "failed": failed })))
             }
             // The dashboard gave a cloud the permissions this version asks for: what it refused before is forgotten.
             // An organization removed: its App (one of the further ones) is uninstalled where it is installed. The

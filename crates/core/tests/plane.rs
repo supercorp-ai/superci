@@ -12392,7 +12392,7 @@ fn an_app_installed_nowhere_has_no_public_repositories_and_nothing_to_uninstall_
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let run = |r: Request| block_on(plane.handle(r));
     let key = |r: Request| r.with_header("authorization", "Bearer dashboard-session-key-1");
-    assert_eq!(json(&run(key(get("/github/public-repos")))), serde_json::json!({ "repos": [], "private": [], "failed": [] }));
+    assert_eq!(json(&run(key(get("/github/public-repos")))), serde_json::json!({ "repos": [], "private": [], "newest": [], "failed": [] }));
     assert_eq!(json(&run(key(Request::new("POST", &format!("{PLANE_URL}/github/uninstall")).with_body(r#"{"app":100}"#))))["github_installations"], 0);
     // Leaving: GitHub fails for each App, said for each; GitLab's runner kept without its id is forgotten all the same.
     refused.set(true);
@@ -14885,7 +14885,7 @@ fn a_control_plane_with_no_github_yet_has_no_repositories_and_says_so_until_an_a
     config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
     let asked = |config: &Config| run_label(&store, &clouds, &wakes, &cache, config, get("/github/public-repos").with_header("authorization", "Bearer dashboard-session-key-1"));
     let none = asked(&config);
-    assert_eq!((none.status, json(&none)), (200, serde_json::json!({ "repos": [], "private": [], "failed": [] })));
+    assert_eq!((none.status, json(&none)), (200, serde_json::json!({ "repos": [], "private": [], "newest": [], "failed": [] })));
     assert!(clouds.calls.borrow().is_empty());
     // (Not kept: an App may come any moment.)
     config.app = Some(app());
@@ -14896,12 +14896,15 @@ fn a_control_plane_with_no_github_yet_has_no_repositories_and_says_so_until_an_a
     config.more_apps = vec![App { id: 100, owner: "beta".into(), ..app() }];
     let (cache, half) = (Cache::default(), With(FakeClouds::default(), |r: &Request, _: &str| {
         let answer = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json", v.to_string()));
-        if r.url.starts_with("https://api.github.com/installation/repositories") { return answer(200, serde_json::json!({ "total_count": 2, "repositories": [{ "full_name": "acme/site", "id": 1, "private": false }, { "full_name": "acme/app", "id": 2, "private": true }] })) }
+        if r.url.starts_with("https://api.github.com/installation/repositories") { return answer(200, serde_json::json!({ "total_count": 3, "repositories": [{ "full_name": "acme/site", "id": 1, "private": false, "html_url": "https://github.com/acme/site", "default_branch": "main", "pushed_at": "2026-12-01T10:00:00Z", "archived": false },
+            { "full_name": "acme/app", "id": 2, "private": true, "html_url": "https://github.com/acme/app", "default_branch": "trunk", "pushed_at": "2026-12-30T10:00:00Z", "archived": false }, { "full_name": "acme/old", "id": 3, "private": true, "html_url": "https://github.com/acme/old", "default_branch": "main", "pushed_at": "2026-12-31T10:00:00Z", "archived": true }] })) }
         (r.url.starts_with("https://api.github.com/app/installations") && app_of(r) == Some(100)).then(|| answer(401, serde_json::json!({ "message": "A JSON web token could not be decoded" })))?
     }));
     for asks in [2, 4] {
         let said = json(&run_label(&store, &half, &wakes, &cache, &config, get("/github/public-repos").with_header("authorization", "Bearer dashboard-session-key-1")));
-        assert_eq!((&said["repos"], &said["private"], said["failed"].as_array().map(Vec::len)), (&serde_json::json!(["acme/site"]), &serde_json::json!(["acme/app"]), Some(1)), "{said}");
+        assert_eq!((&said["repos"], &said["private"], said["failed"].as_array().map(Vec::len)), (&serde_json::json!(["acme/site"]), &serde_json::json!(["acme/app", "acme/old"]), Some(1)), "{said}");
+        // (Those a workflow can be added to, the last pushed to first: not an archived one.)
+        assert_eq!(said["newest"], serde_json::json!([{ "name": "acme/app", "url": "https://github.com/acme/app", "branch": "trunk", "private": true }, { "name": "acme/site", "url": "https://github.com/acme/site", "branch": "main", "private": false }]));
         assert!(said["failed"][0].as_str().is_some_and(|f| f.starts_with("beta: ")), "{said}");
         assert_eq!(half.0.calls.borrow().iter().filter(|c| c.1.starts_with("https://api.github.com/app/installations") && !c.1.contains("access_tokens")).count(), asks);
     }
