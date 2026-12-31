@@ -162,6 +162,8 @@ mod label_rows;
 pub mod route_jobs;
 #[path = "past_jobs.rs"]
 mod past_jobs;
+#[path = "skips.rs"]
+mod skips;
 pub use route_jobs::Route;
 pub use label_rows::{month_of, Usage, CARRIER_FILE, CARRIER_PS1, CARRIER_SH, CARRIER_YML, MARGIN_MIN, STALL_MS};
 
@@ -211,6 +213,8 @@ impl Config {
     pub fn machine_for(&self, label: &Spec) -> Spec {
         let mut s = label.or(&self.queue_for(label.queue.as_deref()).map(|q| q.machine).unwrap_or_else(|_| self.machine.clone()));
         s.folder = s.own_image().is_some_and(|i| !self.routing.images.contains_key(i));
+        // (As `Spec::or` takes a queue's: a label that names a system, a GPU or a machine family has its own.)
+        s.arch_unsaid = label.arch.is_none() && label.os.is_none() && label.gpu.is_none() && label.families.is_empty();
         s
     }
 
@@ -387,7 +391,7 @@ pub struct Cache {
     lines_seq: std::cell::Cell<u64>,
     /// When each dashboard key's use was last noted (by its name), so it is noted ten minutes apart at most.
     key_seen: RefCell<HashMap<String, u64>>,
-    installed: RefCell<Option<(bool, u64)>>,
+    installed: RefCell<Option<(Option<bool>, u64)>>,
     /// Each role's credentials, as last had.
     creds: RefCell<HashMap<String, Credentials>>,
     tokens: RefCell<HashMap<u64, (String, u64)>>,
@@ -457,6 +461,9 @@ pub struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")] pub computer_note: Option<String>,
     /// The Xcode it asks for and no Mac before its place in the order has: it waits for it, or went on without.
     #[serde(default, skip_serializing_if = "Option::is_none")] pub no_xcode: Option<String>,
+    /// Your own computers before its place that lack nothing for it but its architecture: it waits for one of the two to
+    /// change, or went on past them.
+    #[serde(default, skip_serializing_if = "Option::is_none")] pub no_arch: Option<crate::archs::Lack>,
     /// The runner services before the row it ran on, passed over: as its run's route job said of them ("Blacksmith has no
     /// free minutes left for another job"), or as the job names SuperCI's label itself, not through a route job
     /// ("Blacksmith passed over: …").
@@ -786,6 +793,9 @@ impl Job {
     pub fn on_gitlab(&self) -> bool { self.provider == "gitlab" }
     /// When its wait for a machine began (ms).
     pub fn waits_since(&self) -> u64 { waits_since(self.at_ms, self.queued_ms, self.started_ms) }
+    /// Whether it went past computers of your own that lack something for it for good (an Xcode, its architecture): that
+    /// stays said of it, wherever it runs.
+    fn past_computers(&self) -> bool { self.no_xcode.is_some() || self.no_arch.is_some() }
 }
 
 /// When a job's wait for a machine began (ms), one rule for every figure: when this control plane heard of it, which is
@@ -1693,6 +1703,10 @@ pub struct Routing {
     /// The queue a job whose label names none goes to (none set: `standard`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_queue: Option<String>,
+    /// Your own computers that jobs of an architecture may go past, as somebody said (`computers:x64`): no page asks for
+    /// that to be changed any more.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arch_fine: Vec<String>,
     /// Settings a newer SuperCI keeps here that this one does not know, kept as they were through its writes (but
     /// those an older one kept and this one gave up, see `RETIRED`).
     #[serde(flatten, deserialize_with = "newer_only")]
@@ -1956,10 +1970,10 @@ enum Placement { Run(Vec<(String, Runner, Size)>, Passed), Wait(String, Passed),
 /// What a job passed over first (one that waits: all it did): why the first computer row could not run it, and the runner
 /// services before its place (`route`): why each, for a route job and for a job one sent here; else that the job names
 /// SuperCI's label itself (they take a job through a route job). `routed`: its run's route job sent it here.
-/// `xcode`: the one the first row's Macs have not, and that in words. `limit`: the limit on what machines may cost that
-/// kept it from a place.
+/// `xcode`: the one the first row's Macs have not, and that in words. `arch`: the first row of computers that lack only its
+/// architecture (one that waits: that it waits for). `limit`: the limit on what machines may cost that kept it from a place.
 #[derive(Default)]
-struct Passed { computer: Option<String>, route: Option<String>, routed: bool, xcode: Option<(String, String)>, limit: Option<String> }
+struct Passed { computer: Option<String>, route: Option<String>, routed: bool, xcode: Option<(String, String)>, arch: Option<crate::archs::Lack>, limit: Option<String> }
 
 /// How a job comes to be placed: by the route job of its run; by its label (its run and that label), which that route job
 /// may have given it; or neither asked (a run from a computer, a job placed again).
@@ -2653,8 +2667,10 @@ impl<'a> ControlPlane<'a> {
             // The jobs stopped for want of an Xcode, run again (which those are: `/images`).
             ("POST", "/xcodes/again") => self.xcode_again(&req, None).await,
             ("GET", "/hosts") => {
-                let waits = crate::hosts::waiting_for_off(self.live_jobs().await?.into_iter().filter_map(|(_, j)| j.error));
-                crate::hosts::list(self.store, self.clock.now_ms(), waits).await
+                let live: Vec<Job> = self.live_jobs().await?.into_iter().map(|(_, j)| j).collect();
+                let waits = crate::hosts::waiting_for_off(live.iter().filter_map(|j| j.error.clone()));
+                let skips = self.skips(&crate::hosts::all(self.store).await?, &live).await.unwrap_or_default();
+                crate::hosts::list(self.store, self.clock.now_ms(), waits, skips).await
             }
             // (`/hosts/ID/clear`: no other route is left under it, see `people::need`.)
             ("POST", p) if p.starts_with("/hosts/") => crate::hosts::clear(self.store, now, p["/hosts/".len()..].trim_end_matches("/clear"), who.word()).await,
@@ -4125,18 +4141,21 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// Whether the App is installed anywhere (asked with its own key, at most once a minute).
-    async fn installed(&self) -> bool {
+    async fn installed(&self) -> bool { self.installed_since(60_000).await == Some(true) }
+
+    /// The same, told from GitHub not saying just now (none). `yes_ms`: how long it is taken as said that it is.
+    async fn installed_since(&self, yes_ms: u64) -> Option<bool> {
         // (None without an App, and nothing kept: an App made a moment later is asked of at once.)
-        if self.config.app.is_none() { return false }
+        if self.config.app.is_none() { return Some(false) }
         let now = self.clock.now_ms();
-        if let Some((yes, at)) = *self.cache.installed.borrow() { if now.saturating_sub(at) < 60_000 { return yes; } }
-        let (mut yes, mut apps) = (false, self.config.apps());
+        if let Some((said, at)) = *self.cache.installed.borrow() { if now.saturating_sub(at) < if said == Some(true) { yes_ms } else { 60_000 } { return said; } }
+        let (mut said, mut apps) = (Some(false), self.config.apps());
         loop {
             let Some(app) = apps.next() else { break };
-            yes |= github::installations(self.http, app, now).await.map(|i| !i.is_empty()).unwrap_or(false)
+            match github::installations(self.http, app, now).await { Ok(i) if !i.is_empty() => { said = Some(true); break } Ok(_) => {} Err(_) => said = None }
         }
-        self.cache.installed.replace(Some((yes, now)));
-        yes
+        self.cache.installed.replace(Some((said, now)));
+        said
     }
 
     /// Connected when the control plane can assume the role and see the machine image.
@@ -5140,7 +5159,9 @@ impl<'a> ControlPlane<'a> {
         // (Places that run it only when no other does, see `Capacity::usual`; and how many of `later` are such.)
         let (mut last, mut last_later) = (vec![], 0);
         let mut by_rule = false;
-        let (mut computer_note, mut no_xcode) = (None, None);
+        let (mut computer_note, mut no_xcode, mut no_arch) = (None, None, None);
+        // (Computers that will take it, or that somebody can have take it, by what they lack.)
+        let mut lacking = vec![];
         // (Whether its run's route job sent it here, and what that said of the runner services it passed over: asked only
         // where the order has one.)
         let route = matches!(comes, Comes::Route);
@@ -5285,12 +5306,23 @@ impl<'a> ControlPlane<'a> {
                         Err((temporary, why)) => {
                             // (An Xcode somebody can install is all its Macs lack: which Mac, and where to get it.)
                             let lacks = why.contains(crate::spec::NO_XCODE).then(|| crate::xcodes::lacking(&hosts, spec, self.clock.now_ms())).flatten();
-                            let reason = lacks.as_ref().map_or_else(|| format!("{name} {why}"), |(version, said)| format!("{said} ({})", crate::xcodes::page(version)));
+                            // (Or its architecture is: what each is, and who can change it. Not where the label or a rule keeps
+                            // it off them all the same.)
+                            let arch = if temporary || spec.region.is_some() || self.config.ruled_out(whose, cloud, None, spec.cpu).is_some() { None } else { crate::archs::lacking(cloud, &hosts, spec, public, self.clock.now_ms()) };
+                            let reason = match (&lacks, &arch) {
+                                (Some((version, said)), _) => format!("{said} ({})", crate::xcodes::page(version)),
+                                (_, Some(arch)) => arch.said(),
+                                _ => format!("{name} {why}"),
+                            };
                             if places.is_empty() {
                                 computer_note.get_or_insert_with(|| if lacks.is_some() { format!("Not the first choice: {reason}") } else { reason.clone() });
                                 if no_xcode.is_none() { no_xcode = lacks }
+                                if no_arch.is_none() { no_arch = arch.clone() }
                             }
-                            if temporary { later.push(reason) } else { never.push(reason) }
+                            match arch.filter(|a| a.changes()) {
+                                Some(arch) => lacking.push(arch),
+                                None => if temporary { later.push(reason) } else { never.push(reason) },
+                            }
                             continue
                         }
                     }
@@ -5342,6 +5374,19 @@ impl<'a> ControlPlane<'a> {
         }
         // Nothing else runs it, now or once there is room: those that run it only then.
         if places.is_empty() && later.len() == last_later { places = last }
+        // Nor does anything else, now: it waits for the computers that get ready for such jobs. With none, and nothing else
+        // that ever will, for somebody to have one take it, where it can only wait at GitHub: a cloud's machine fails it
+        // there at once, and says what to do (see `fail_fast`).
+        if places.is_empty() {
+            let fails = || connected.iter().any(|c| self.config.records.provider_of(c) != crate::hosts::PROVIDER);
+            let soon = lacking.iter().any(|a| a.soon);
+            let label = if default { self.config.label.clone() } else { format!("{}/queue={}", self.config.label, queue.name) };
+            if soon { lacking.retain(|a| a.soon) }
+            let waits = soon || later.is_empty() && !fails();
+            // (What it waits for alone: not beside a place it goes to once there is room.)
+            no_arch = lacking.first().filter(|_| waits && later.is_empty()).cloned();
+            if waits { &mut later } else { &mut never }.extend(lacking.iter().map(|a| a.said_how(&label, &queue.name)));
+        }
         // Spot is passed over only when something else can take the job: with nothing else, a spot machine it is.
         let all_out = |runner: &Runner, place: &str| matches!(runner, Runner::Aws(a) if self.place_regions(a, place, spec.region.as_deref()).iter().all(|r| out.region_out(a.account(), r)));
         let passed = |(c, runner, _): &(String, Runner, Size)| (no_spot || all_out(runner, c)) && self.config.records.aws_spot(c);
@@ -5358,7 +5403,7 @@ impl<'a> ControlPlane<'a> {
         // (At a limit, what a job waits for is all that costs nothing: said with the limit.)
         let limit = limit.map(|(_, why)| why.clone()).filter(|why| never.contains(why));
         let at_limit = limit.is_some();
-        let passed = Passed { computer: computer_note, route, routed, xcode: no_xcode, limit };
+        let passed = Passed { computer: computer_note, route, routed, xcode: no_xcode, arch: no_arch, limit };
         Ok(if !places.is_empty() { Placement::Run(places, passed) }
             else if !later.is_empty() { Placement::Wait(format!("waiting: {}{}", later.join("; "), and(&passed.limit)), passed) }
             else if at_limit && never.len() == 1 { Placement::Fail(never.remove(0)) }
@@ -6375,7 +6420,7 @@ impl<'a> ControlPlane<'a> {
             job.queue = queue.name.clone();
             // Who may use the queue, from GitHub's own record of the job's run (never its label, which anyone who
             // can push a workflow writes). Not for a run from a computer, which says its own branch and event.
-            job.refused = None;
+            (job.refused, job.no_arch) = (None, None);
             // Pinned to other queues: never here (no runner either: one of this queue's could take another of its jobs).
             if let Some(why) = self.config.pinned_elsewhere(&queue.name, &job.repo) { if gitlab { refused_gitlab = true } return Err(why) }
             if let Some(why) = self.queue_refuses(&queue, job).await {
@@ -6425,7 +6470,7 @@ impl<'a> ControlPlane<'a> {
                 let places = match self.place(whose.as_deref(), &queue, &spec, gitlab, !job.spot_again && (job.no_spot || taken_back.everywhere), &taken_back, job.no_spot, &job.failed_at, carry, public, if github { Comes::Label(job.run_id, &job.label) } else { Comes::Else }).await? {
                     Placement::Run(p, passed) => {
                         limit = and(&passed.limit);
-                        (job.computer_note, job.route_note, job.routed, job.no_xcode) = (passed.computer, passed.route, passed.routed, passed.xcode.map(|(v, _)| v));
+                        (job.computer_note, job.route_note, job.routed, job.no_xcode, job.no_arch) = (passed.computer, passed.route, passed.routed, passed.xcode.map(|(v, _)| v), passed.arch);
                         let (p, why, predicted) = self.auto_order(&queue, job, &spec, p, |(c, _, _)| c.as_str()).await;
                         (job.auto_note, job.auto_predicted) = (why, predicted);
                         p
@@ -6434,6 +6479,7 @@ impl<'a> ControlPlane<'a> {
                         job.state = "waiting".into();
                         (job.route_note, job.routed) = (passed.route, passed.routed);
                         job.no_xcode = crate::xcodes::of(&spec).filter(|v| why.contains(&crate::xcodes::page(v)));
+                        job.no_arch = passed.arch;
                         job.error = Some(why);
                         self.keep_own(&key, job).await?;
                         return self.timer.wake_in(20_000).await;
@@ -6978,8 +7024,8 @@ impl<'a> ControlPlane<'a> {
                                     let arch = if spec.arch() == "arm64" { "aarch64" } else { "x86_64" };
                                     let _ = cache::add_machine(self.store, t, &cache::Machine { region: crate::hosts::cache_region(&host), arch: arch.into(), until, runner: if gitlab { format!("gl:{}", gitlab::local(&job.gitlab, job.runner_id.unwrap_or_default())) } else { name.clone() }, job: key.clone(), image: false, ..Default::default() }).await;
                                 }
-                                // (That computers before it lack its Xcode stays said.)
-                                if job.no_xcode.is_none() { job.computer_note = None }
+                                // (That computers before it lack its Xcode, or its architecture, stays said.)
+                                if !job.past_computers() { job.computer_note = None }
                                 (job.cpu, job.computer) = (Some(size.cpu), Some(computer));
                                 // (Not woken: the sweep, each minute, places it again all the same.)
                                 let _ = self.timer.wake_in(crate::hosts::OFFER_MS).await;
@@ -6987,7 +7033,7 @@ impl<'a> ControlPlane<'a> {
                             }
                             // (No computer with room: all busy, too little free disk, or the room taken a moment ago by another job.)
                             None => {
-                                if job.no_xcode.is_none() { job.computer_note = Some(crate::hosts::no_room(&place, &hosts, &spec, self.clock.now_ms(), public, peak)) }
+                                if !job.past_computers() { job.computer_note = Some(crate::hosts::no_room(&place, &hosts, &spec, self.clock.now_ms(), public, peak)) }
                                 last = format!("{ROOM_TAKEN}{}{limit}", crate::hosts::waits_for(&place, &hosts, &spec, self.clock.now_ms(), public, peak));
                                 Ok(Tried::NoRoom)
                             }
@@ -7084,7 +7130,10 @@ impl<'a> ControlPlane<'a> {
             if let Some(since) = job.spot_limit_wait.take().or(job.spot_throttle_wait.take()) { job.spot_waited_ms = Some(began.saturating_sub(since)) }
             job.spot_throttle_wait = None;
             // (Counted once, whatever tries it takes.)
-            if job.launched_ms.is_none() { if let Some(v) = &job.no_xcode { let _ = crate::xcodes::went(self.store, v, self.clock.now_ms()).await; } }
+            if job.launched_ms.is_none() {
+                if let Some(v) = &job.no_xcode { let _ = crate::xcodes::went(self.store, v, self.clock.now_ms()).await; }
+                if let Some(a) = &job.no_arch { let _ = crate::archs::went(self.store, a, 1, self.clock.now_ms()).await; }
+            }
             job.launched_ms = Some(self.clock.now_ms());
             job.machine_id = Some(machine_id);
             // Its CPUs are the machine's (AWS may give a larger size than asked when the family has no such size).
@@ -7165,7 +7214,7 @@ impl<'a> ControlPlane<'a> {
             if e.starts_with(WAIT_FOR_SPOT) || e.starts_with(WAIT_FOR_SPOT_AT_LIMIT) || e.starts_with(ROOM_TAKEN) {
                 job.state = "waiting".into();
                 // (Why it waits says what a note of the same computers would.)
-                if e.starts_with(ROOM_TAKEN) && job.no_xcode.is_none() { job.computer_note = None }
+                if e.starts_with(ROOM_TAKEN) && !job.past_computers() { job.computer_note = None }
                 job.error = Some(match e.strip_prefix(ROOM_TAKEN) { Some(why) => format!("waiting: {why}"), None => format!("{})", e.chars().take(280).collect::<String>()) });
                 self.keep_own(&key, job).await?;
                 return self.timer.wake_in(30_000).await;
@@ -7437,7 +7486,7 @@ impl<'a> ControlPlane<'a> {
                         other.cpu = j.cpu;
                         // (On a computer: that one's name, and no longer that none had room.)
                         other.computer = j.computer.take();
-                        if other.computer.is_some() && other.no_xcode.is_none() { other.computer_note = None }
+                        if other.computer.is_some() && !other.past_computers() { other.computer_note = None }
                         other.usd_per_hour = j.usd_per_hour;
                         // The machine as it is: where it is, what it costs and since when, and what it says if AWS
                         // takes it back.
@@ -10368,14 +10417,20 @@ impl<'a> ControlPlane<'a> {
         Ok(Response::json(&serde_json::json!({ "removed": removed, "repo": ns })))
     }
 
-    /// A computer asks for work (see `hosts::hello`). A Mac asks now and then which Xcodes it lacks, too.
+    /// A computer asks for work (see `hosts::hello`). Now and then it asks what this CI is called and what is left until
+    /// jobs come to it, too (`lacks: true`, see `skips`); a Mac, which Xcodes it lacks.
     async fn host_hello(&self, req: &Request) -> Result<Response> {
         let key = req.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default();
         let r = crate::hosts::hello(self.store, self.clock.now_ms(), key, &req.body).await?;
-        if r.status != 200 || !serde_json::from_slice::<serde_json::Value>(&req.body).is_ok_and(|v| v["xcodes"] == true) { return Ok(r) }
+        let asks: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+        let (xcodes, lacks) = (asks["xcodes"] == true, asks["lacks"] == true);
+        if r.status != 200 || !(xcodes || lacks) { return Ok(r) }
         let mut said: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
         let id = said["host"].as_str().unwrap_or_default().to_string();
         let hosts = crate::hosts::all(self.store).await?;
+        // (Not known just now: not said, and it keeps what it was told before.)
+        if lacks { if let Ok(l) = self.lacks(&self.address(&req.url), &id, &hosts).await { (said["name"], said["lacks"]) = (self.config.name().into(), l.into()) } }
+        if !xcodes { return Ok(Response::json(&said)) }
         said["xcodes"] = self.xcodes_wanted(&hosts, Some(&id)).await?.into();
         let behind: Vec<serde_json::Value> = crate::hosts::behind(&hosts, self.clock.now_ms()).into_iter().filter(|b| b["id"] == id).collect();
         if !behind.is_empty() { said["xcodes_behind"] = behind.into() }

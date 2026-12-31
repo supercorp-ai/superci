@@ -332,6 +332,8 @@ impl<'a> ControlPlane<'a> {
         let sent = self.store.list(&format!("{}{}:{}:", super::route_jobs::SENT, ev.run_id, crate::estimate::key_part(label))).await?;
         let named = |k: &String| k.rsplit(':').next().is_some_and(|key| ev.name.split(" (").next() == Some(key));
         let Some((_, asked)) = sent.iter().find(|(k, _)| named(k)).or(sent.first()) else { return Ok(()) };
+        // (With what kept it from your own computers, where something did: see `route_placed`.)
+        let (asked, past) = asked.split_once('\n').map_or((asked.as_str(), None), |(asked, past)| (asked, serde_json::from_str::<crate::archs::Lack>(past).ok()));
         let key = format!("job:{}", ev.job_id);
         let (kept, now) = (get_json::<Job>(self.store, &key).await?, self.clock.now_ms());
         // (GitHub sends its events in no set order: what ended has ended.)
@@ -347,7 +349,7 @@ impl<'a> ControlPlane<'a> {
                 let u = self.vendor_usage(&owner, v).await?;
                 let covered = free || vendors::minutes_left(v, &plan, u.used, now).is_some_and(|left| left > 0.0);
                 Job { job_id: ev.job_id, run_id: ev.run_id, repo: ev.repo.clone(), state: "launched".into(), at_ms: now, installation_id: ev.installation_id, app_id: Some(app.id), there: true,
-                    cloud: v.word.into(), machine_type: Some(m.label.into()), cpu: Some(if ev.public { m.public.map_or(m.cpu, |p| p.0) } else { m.cpu }), label: asked.clone(), queue: queue.map(|q| q.name).unwrap_or_default(),
+                    cloud: v.word.into(), machine_type: Some(m.label.into()), cpu: Some(if ev.public { m.public.map_or(m.cpu, |p| p.0) } else { m.cpu }), label: asked.to_string(), queue: queue.map(|q| q.name).unwrap_or_default(), computer_note: past.as_ref().map(crate::archs::Lack::said), no_arch: past,
                     usd_per_hour: Some(if covered { 0.0 } else { v.usd_min(m, now) * 60.0 }), queued_ms: ev.created_ms, name: ev.name.clone(), workflow: ev.workflow.clone(), attempt: Some(ev.attempt), public: ev.public,
                     repo_id: ev.repo_id, branch: ev.branch.clone(), default_branch: ev.default_branch.clone(), ..Default::default() }
             }

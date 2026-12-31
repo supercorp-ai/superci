@@ -175,6 +175,9 @@ pub struct Room { pub jobs: u32, pub cpus: u32, pub memory_mb: u64, pub job_cpus
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub grows: bool,
     /// A Mac with Apple silicon that takes x64 Linux jobs too, run by Rosetta (their disk made).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub x64: bool,
+    /// One that is to, and is getting ready for them: their disk is made after the one for its own jobs. (An earlier
+    /// version says so only while that is made: see `Host::making`.)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub x64_soon: bool,
     /// Its Linux jobs of its own architecture can start VMs of their own (`/dev/kvm` in the job): a Linux computer
     /// whose KVM allows nesting, a Mac with nested virtualisation (M3 and later). Unsaid (an earlier version): no.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")] pub nested_virt: bool,
@@ -380,7 +383,7 @@ impl Host {
     }
     /// Whether it is on now (heard from lately).
     pub fn on(&self, now: u64) -> bool { now < self.last_ms + ON_MS }
-    fn fit_job(&self, spec: &Spec, public: Option<bool>) -> std::result::Result<Size, String> {
+    pub(crate) fn fit_job(&self, spec: &Spec, public: Option<bool>) -> std::result::Result<Size, String> {
         let mut c = self.capacity();
         if self.room.github_sizing && spec.os() == "linux" {
             if let Some(public) = public {
@@ -534,8 +537,9 @@ pub async fn approve(store: &dyn Store, now: u64, body: &[u8], by: &str, runners
 }
 
 /// The computers joined, and those waiting for an approval.
-/// (`off_waits`: how many jobs wait for each runner's computers, all of them off, as `waiting_for_off` counts.)
-pub async fn list(store: &dyn Store, now: u64, off_waits: std::collections::BTreeMap<String, usize>) -> Result<Response> {
+/// (`off_waits`: how many jobs wait for each runner's computers, all of them off, as `waiting_for_off` counts. `skips`: the
+/// queues whose plain label goes past them for their architecture, see `plane::skips`.)
+pub async fn list(store: &dyn Store, now: u64, off_waits: std::collections::BTreeMap<String, usize>, skips: Vec<Value>) -> Result<Response> {
     let mut hosts: Vec<Host> = store.list("host:").await?.into_iter().filter_map(|(_, v)| serde_json::from_str(&v).ok()).collect();
     hosts.sort_by(|a, b| (&a.runner, &a.machine.name, &a.id).cmp(&(&b.runner, &b.machine.name, &b.id)));
     let waiting: Vec<Value> = waiting(store, now).await?.into_iter().filter(|j| j.approved.is_none())
@@ -547,7 +551,7 @@ pub async fn list(store: &dyn Store, now: u64, off_waits: std::collections::BTre
         if let Some(n) = off_waits.get(&h.runner).filter(|_| !h.on(now)) { v["jobs_waiting"] = (*n).into() }
         v
     }).collect();
-    Ok(Response::json(&json!({ "hosts": hosts, "waiting": waiting, "now_ms": now })))
+    Ok(Response::json(&json!({ "hosts": hosts, "waiting": waiting, "now_ms": now, "skips": skips })))
 }
 
 /// A computer taken out: its key ends at once.
