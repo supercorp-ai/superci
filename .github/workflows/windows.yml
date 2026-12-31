@@ -4,6 +4,10 @@ name: Windows
 # model's tests, and the host's lint for Windows; SuperCI for Windows (the app) built as it ships, its pages drawn.
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "superci-host's Windows tests with this in their name, alone (ones that need no VM), in about ten minutes"
+        default: ""
   push:
     branches: [main]
     paths:
@@ -24,7 +28,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: windows-${{ github.ref }}
+  group: windows-${{ github.ref }}${{ inputs.only && '-only' }}
   cancel-in-progress: false
 
 env:
@@ -42,6 +46,7 @@ defaults:
 jobs:
   # What a job's VM starts with (Linux programs): superci-init, mke2fs, superci-cache and superci-job, as ./build.sh makes them.
   vm-programs:
+    if: ${{ !inputs.only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -75,6 +80,7 @@ jobs:
 
   # OpenVMM from its pinned source (eleven minutes or so), kept between runs.
   openvmm:
+    if: ${{ !inputs.only }}
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -157,9 +163,28 @@ jobs:
           cargo test -p superci-host --test windows -- --nocapture
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+  # A few of superci-host's tests by name (`only`), while something is worked on.
+  only:
+    if: ${{ inputs.only }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: windows
+          save-if: false
+      - env:
+          ONLY: ${{ inputs.only }}
+        run: cargo test -p superci-host --test windows -- --nocapture "$ONLY"
+
   # SuperCI for Windows: its native library and its window (WinUI 3, Native AOT), built as they ship; each page drawn
   # for a PC that runs jobs (a stand-in host), kept as pictures.
   windows-app:
+    if: ${{ !inputs.only }}
     runs-on: windows-2025
     timeout-minutes: 40
     steps:
