@@ -929,7 +929,7 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let d = signed_in();
             let plane = in_use(&d)?;
             let got = crate::cloudflare::plane_get(plane.url(), &d.status_key_value(), "/hosts")?;
-            let size = |h: &Value| format!("{} {} · {} CPU · {} GB", if h["os"] == "macos" { "macOS" } else { "Linux" }, h["arch"].as_str().unwrap_or_default(), h["cpus"], h["memory_mb"].as_u64().unwrap_or(0) / 1024);
+            let size = |h: &Value| format!("{} {} · {} CPU · {} GB", superci_core::spec::os_name(h["os"].as_str().unwrap_or("linux")), h["arch"].as_str().unwrap_or_default(), h["cpus"], h["memory_mb"].as_u64().unwrap_or(0) / 1024);
             let hosts = got["hosts"].as_array().cloned().unwrap_or_default();
             if w(1) == "retrieve" {
                 let Some(h) = hosts.iter().find(|h| h["id"] == w(2)) else { return Err(Fail::Failed(format!("No computer {} here: `superci hosts list` lists them.", w(2)))) };

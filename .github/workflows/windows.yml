@@ -115,10 +115,10 @@ jobs:
       # (They alone, --no-deps: the host has superci-core among what it is made of, which this does not look at.)
       - name: Lint (the host, its network, the job's program, the app model)
         run: cargo clippy --no-deps -p superci-host -p superci-net -p superci-job -p superci-app-model -- -D warnings
-      - name: superci-net, the app model, and the host's updates of SuperCI for Windows
+      - name: superci-net, the app model, the host's updates of SuperCI for Windows, and what it says when it joins
         run: |
           cargo test -p superci-net -p superci-app-model
-          cargo test -p superci-host --bin superci-host app_update_windows
+          cargo test -p superci-host --bin superci-host -- app_update_windows what_this_computer_says
       - name: A job's VM end to end
         shell: pwsh
         env:

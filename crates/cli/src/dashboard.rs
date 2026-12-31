@@ -8062,7 +8062,7 @@ fn computers_page(v: &PlaneView, key: &str) -> String {
     let got = cloudflare::plane_get(v.plane.url(), key, "/hosts").unwrap_or_default();
     let records = v.records();
     let runners = computer_runners(&records);
-    let size = |h: &serde_json::Value| format!("{} · {} · {} CPU · {} GB", if h["os"] == "macos" { "macOS" } else { "Linux" }, h["arch"].as_str().unwrap_or_default(), h["cpus"], h["memory_mb"].as_u64().unwrap_or(0) / 1024);
+    let size = |h: &serde_json::Value| format!("{} · {} · {} CPU · {} GB", superci_core::spec::os_name(h["os"].as_str().unwrap_or("linux")), h["arch"].as_str().unwrap_or_default(), h["cpus"], h["memory_mb"].as_u64().unwrap_or(0) / 1024);
     let pick = match runners.as_slice() {
         [_, _, ..] => format!(r#"<select name="runner" aria-label="Runner">{}</select>"#, runners.iter().map(|r| format!(r#"<option>{}</option>"#, esc(r))).collect::<String>()),
         _ => String::new(),

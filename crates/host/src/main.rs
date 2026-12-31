@@ -1647,6 +1647,14 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// What this computer says of itself, whichever system it runs, is what a control plane takes from one that joins.
+    #[test]
+    fn what_this_computer_says_of_itself_is_taken_by_a_control_plane() {
+        let said = super::machine(None);
+        let taken = superci_core::hosts::Machine::of(&said).unwrap_or_else(|| panic!("refused: {said}"));
+        assert_eq!((taken.os.as_str(), taken.arch.as_str()), (super::OS, super::ARCH));
+    }
+
     /// Where disks grow, what a running job was promised and has not used is not given to another; where they do not,
     /// the room said is as it was.
     #[test]
