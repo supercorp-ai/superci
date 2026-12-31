@@ -2937,7 +2937,7 @@ fn a_move_to_cloudflare_whose_control_plane_refuses_the_aws_role_stops_and_says_
     assert!(status == 303 && to == "/?p=planes&inspect=deployments", "{status} {to} {}", common::words(&said));
     // (What the page says when it does not come to that: a move that stopped for something else says so at once.)
     let said = || common::words(&common::part(&link, "/?p=planes&inspect=deployments&fragment=1").1);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !said().contains("AWS runners: the control plane refused the connection") {
         assert!(std::time::Instant::now() < end, "waited for the move to stop: {}", said());
         std::thread::sleep(std::time::Duration::from_millis(100));

@@ -5880,7 +5880,7 @@ mark();load()})();</script>"#;
                 // The App exists and is installed nowhere yet: that is done on GitHub, from Repositories.
                 r#"<p>Your GitHub App is made; it still has to be installed where your runners should take jobs.</p><div class="do"><a class="button primary" href="/?p=repos">Finish on Repositories</a></div>"#.to_string()
             } else {
-                r#"<p>Where your jobs come from; one is enough, both work.</p><div class="do"><a class="button primary" href="/?p=repos">Connect repositories</a></div>"#.to_string()
+                r#"<p>Where your jobs come from; one is enough, both work.</p><div class="do"><a class="button primary" href="/?p=repos&open=gh-add">Connect GitHub</a><a class="button secondary" href="/?p=repos&open=gl-add">Connect GitLab</a></div>"#.to_string()
             })
         } else if !v.runners {
             format!(r#"<h3>Add runners</h3><p>Where jobs run. Add one or more providers; the control plane picks per job.</p>{}<div class="do"><a class="button primary" href="/?p=providers">Add runners</a></div>"#, runner_kinds())
@@ -14116,7 +14116,10 @@ mod tests {
         waiting.planes = d.planes.clone();
         let mut not_yet = view.clone();
         not_yet.github = false;
-        assert!(!waiting.render("overview", &[not_yet.clone()], None).contains("data-refresh"));
+        let step = waiting.render("overview", &[not_yet.clone()], None);
+        assert!(!step.contains("data-refresh"));
+        // (Each leads to its dialog on Repositories, open.)
+        assert!([("gh", "GitHub"), ("gl", "GitLab")].iter().all(|(id, name)| step.contains(&format!(r#"href="/?p=repos&open={id}-add">Connect {name}</a>"#))), "{step}");
         waiting.github_expected = Some(now_ms() + 60_000);
         assert!(waiting.render("overview", &[not_yet.clone()], None).contains(r#"data-refresh="5""#));
         waiting.github_expected = Some(now_ms() - 1);
