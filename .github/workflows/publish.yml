@@ -639,7 +639,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
-        run: gh release upload "v$RELEASE_VERSION" host/* --clobber
+        run: |
+          for wait in 5 15 45 0; do
+            gh release upload "v$RELEASE_VERSION" host/* --clobber && break
+            [ "$wait" != 0 ] || exit 1
+            sleep "$wait"
+          done
       # (After superci-host is on the release: the launcher fetches it from there.)
       - name: "@superci/host (npx @superci/host)"
         env:
