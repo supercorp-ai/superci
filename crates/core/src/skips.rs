@@ -8,8 +8,8 @@ use crate::ways::{page, To};
 use serde_json::{json, Value};
 
 /// A queue's plain label, what it asks for, where a job with it goes now (none: nowhere), whether it never goes anywhere as
-/// things are set (it waits for somebody to change that, or fails), and the queue's rows in order.
-struct Plain { queue: String, label: String, spec: Spec, to: Option<String>, never: bool, order: Vec<String> }
+/// things are set (it waits for somebody to change that; or `fails`), and the queue's rows in order.
+struct Plain { queue: String, label: String, spec: Spec, to: Option<String>, never: bool, fails: bool, order: Vec<String> }
 
 impl Plain {
     /// Whether a row comes before another in the order (one that is none of its rows: after all).
@@ -20,6 +20,20 @@ impl Plain {
 fn this(h: &Host) -> &'static str { match h.machine.os.as_str() { "macos" => "this Mac", "windows" => "this PC", _ => "this computer" } }
 
 impl ControlPlane<'_> {
+    /// A queue's rows, in order. (A place connected that the default queue's order never had is written into it by the next
+    /// job: see `place`.)
+    fn rows_of(&self, q: &Queue, connected: &[String]) -> Vec<String> {
+        match self.config.routing.with_connected(connected).filter(|_| q.name == self.config.default_queue()) { Some(o) => o.into_iter().filter(|p| !p.off).map(|p| p.cloud).collect(), None => q.order.clone() }
+    }
+
+    /// A row of computers a job goes past for their architecture alone: it may go to them (its label names no other
+    /// provider), and none of those that are on takes it as it is.
+    pub(super) fn goes_past(&self, row: &str, its: &[Host], spec: &Spec) -> Option<Lack> {
+        let now = self.clock.now_ms();
+        if spec.cloud.as_deref().is_some_and(|c| !self.config.records.is_of(row, c)) || its.iter().any(|h| h.on(now) && h.fit_job(spec, None).is_ok()) { return None }
+        lacking(row, its, spec, None, now)
+    }
+
     /// Each queue's plain label, as a job with it would be placed now: by whoever the newest job was of, if there was one.
     async fn plain(&self) -> Result<(Vec<Plain>, bool)> {
         let newest = self.newest_jobs(1).await?.pop();
@@ -30,23 +44,22 @@ impl ControlPlane<'_> {
             let named = Some(q.name.clone()).filter(|n| *n != default);
             let label = named.as_ref().map_or_else(|| self.config.label.clone(), |n| format!("{}/queue={n}", self.config.label));
             let spec = self.config.machine_for(&Spec { queue: named.clone(), ..Default::default() });
-            // (A place connected that the order never had is written into it by the next job: see `place`.)
-            let order = match self.config.routing.with_connected(&connected).filter(|_| named.is_none()) { Some(o) => o.into_iter().filter(|p| !p.off).map(|p| p.cloud).collect(), None => q.order.clone() };
+            let order = self.rows_of(&q, &connected);
             let whose = newest.as_ref().map_or(("", false), |j| (j.repo.as_str(), j.public));
-            let (to, never) = match self.place(None, &q, &spec, false, false, &SpotOut::default(), false, &[], Some(whose), None, Comes::Route).await? {
-                Placement::Run(p, _) => (p.into_iter().next().map(|p| p.0), false),
-                Placement::Wait(_, passed) => (None, passed.arch.is_some_and(|a| !a.soon)),
-                _ => (None, true),
+            let (to, never, fails) = match self.place(None, &q, &spec, false, false, &SpotOut::default(), false, &[], Some(whose), None, Comes::Route).await? {
+                Placement::Run(p, _) => (p.into_iter().next().map(|p| p.0), false, false),
+                Placement::Wait(_, passed) => (None, passed.arch.is_some_and(|a| !a.soon), false),
+                _ => (None, true, true),
             };
-            out.push(Plain { queue: q.name.clone(), label, spec, to, never, order });
+            out.push(Plain { queue: q.name.clone(), label, spec, to, never, fails, order });
         }
         Ok((out, newest.is_some()))
     }
 
     /// The computers each queue's plain label goes past, as they are of another architecture than it asks for: `[{ "queue",
     /// "label", "runner", "lack" (see `archs::Lack`), "said", "to" (where such a job goes now; null: nowhere), "never" (nor
-    /// later, until somebody changes something), "first" (that comes after them in the order), "week" (jobs that went past
-    /// them), "waits" (jobs that wait for them now), "fine" (somebody said so) }]`.
+    /// later, until somebody changes something), "fails" (it does not wait for that), "first" (where it goes comes after them in
+    /// the order), "week" (jobs that went past them), "waits" (jobs that wait for them now), "fine" (somebody said so) }]`.
     pub(super) async fn skips(&self, hosts: &[Host], live: &[Job]) -> Result<Vec<Value>> {
         let runners = self.computer_runners();
         if hosts.is_empty() || runners.is_empty() { return Ok(vec![]) }
@@ -56,12 +69,25 @@ impl ControlPlane<'_> {
         for p in self.plain().await?.0 {
             for row in runners.iter().filter(|r| p.order.contains(r)) {
                 let its: Vec<Host> = hosts.iter().filter(|h| h.runner == *row).cloned().collect();
-                let Some(lack) = goes_past(row, &its, &p.spec, now) else { continue };
+                let Some(lack) = self.goes_past(row, &its, &p.spec) else { continue };
                 let week = went.iter().find(|w| w["runner"] == row.as_str() && w["arch"] == lack.arch.as_str()).map_or(0, |w| w["week"].as_u64().unwrap_or(0));
                 let waits = live.iter().filter(|j| j.state == "waiting" && j.no_arch.as_ref().is_some_and(|a| a.key() == lack.key()) && now_named(&j.queue, &queues) == p.queue).count();
                 let first = p.to.as_deref().is_some_and(|to| p.before(row, to));
-                out.push(json!({ "queue": p.queue, "label": p.label, "runner": row, "said": lack.said(), "to": p.to, "never": p.never, "first": first, "week": week, "waits": waits, "fine": self.config.routing.arch_fine.contains(&lack.key()), "lack": lack }));
+                out.push(json!({ "queue": p.queue, "label": p.label, "runner": row, "said": lack.said(), "to": p.to, "never": p.never, "fails": p.fails, "first": first, "week": week, "waits": waits, "fine": self.config.routing.arch_fine.contains(&lack.key()), "lack": lack }));
             }
+        }
+        Ok(out)
+    }
+
+    /// The rows of computers a job goes past for their architecture, as its queue has them, and why: `[{ "row", "why" }]`.
+    /// What it would take there is no part of its estimates (see `estimate_rows`).
+    pub(super) async fn skipped(&self, j: &Job) -> Result<Vec<Value>> {
+        let Some(Ok(label)) = self.config.parse(&j.label) else { return Ok(vec![]) };
+        let spec = Spec { gitlab: j.on_gitlab(), ..self.config.machine_for(&label) };
+        let Ok(queue) = self.config.queue_for(spec.queue.as_deref()) else { return Ok(vec![]) };
+        let (mut out, order) = (vec![], self.rows_of(&queue, &self.connected_places().await?));
+        for row in self.computer_runners().into_iter().filter(|r| *r != j.cloud && order.contains(r)) {
+            if let Some(l) = self.goes_past(&row, &crate::hosts::of_runner(self.store, &row).await?, &spec) { out.push(json!({ "row": row, "why": l.said() })) }
         }
         Ok(out)
     }
@@ -88,9 +114,9 @@ impl ControlPlane<'_> {
             return Ok(out)
         };
         // (Said while it is news: before the first job, and where one went past it or waits; not once somebody said it is fine.)
-        if let Some(l) = goes_past(&h.runner, std::slice::from_ref(h), &p.spec, now).filter(|l| !l.soon && !self.config.routing.arch_fine.contains(&l.key())) {
+        if let Some(l) = self.goes_past(&h.runner, std::slice::from_ref(h), &p.spec).filter(|l| !l.soon && !self.config.routing.arch_fine.contains(&l.key())) {
             if !any || p.never || past(self.store, now).await?.iter().any(|w| w["runner"] == l.runner.as_str() && w["arch"] == l.arch.as_str()) {
-                let title = format!("Jobs with runs-on: {} {}", p.label, if p.never { "wait".to_string() } else { format!("skip {this}") });
+                let title = format!("Jobs with runs-on: {} {}", p.label, if p.fails { "fail".to_string() } else if p.never { "wait".to_string() } else { format!("skip {this}") });
                 let asks = format!("They ask for an {} machine, and {this}", l.arch);
                 let detail = match &l.why {
                     Some(why) => format!("{asks} runs none yet: {why}."),
@@ -106,10 +132,4 @@ impl ControlPlane<'_> {
         }
         Ok(out)
     }
-}
-
-/// A row of computers a job goes past for their architecture alone: none of those that are on takes it as it is.
-fn goes_past(row: &str, its: &[Host], spec: &Spec, now: u64) -> Option<Lack> {
-    if its.iter().any(|h| h.on(now) && h.fit_job(spec, None).is_ok()) { return None }
-    lacking(row, its, spec, None, now)
 }

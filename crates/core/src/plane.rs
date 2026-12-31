@@ -3678,8 +3678,8 @@ impl<'a> ControlPlane<'a> {
         // Where its time went, once it has ended (a GitHub job's), and what its `superci-cache` moved (see `history`).
         let (record, moved) = if j.on_gitlab() { (None, None) } else { crate::history::of_job(self.store, j.job_id).await? };
         // (What it would take on each row of its queue: shown only.)
-        let estimates = self.estimates(&j).await.unwrap_or_default();
-        let log = match fetched { Ok(l) => l, Err(e) => return Ok(Response::json(&serde_json::json!({ "error": e, "steps": steps, "record": record, "moved": moved, "estimates": estimates }))) };
+        let (estimates, skipped) = (self.estimates(&j).await.unwrap_or_default(), self.skipped(&j).await.unwrap_or_default());
+        let log = match fetched { Ok(l) => l, Err(e) => return Ok(Response::json(&serde_json::json!({ "error": e, "steps": steps, "record": record, "moved": moved, "estimates": estimates, "skipped": skipped }))) };
         // (Four MB at most: what the runtimes answer with, written as JSON, stays within their six.)
         let want = q("bytes").and_then(|b| b.parse::<usize>().ok()).unwrap_or(200_000).clamp(1_000, 4_000_000);
         // Its steps' shape (which run in the background, in a parallel group, wait for which), as its runner was
@@ -3701,7 +3701,7 @@ impl<'a> ControlPlane<'a> {
                 if at > 0 { cut = true; s["text"] = String::from_utf8_lossy(&text[at..]).into_owned().into() }
             }
             let body = serde_json::json!({ "log": String::from_utf8_lossy(&log[from..]), "bytes": log.len(), "truncated": from > 0 || cut, "steps": steps, "shape": shape,
-                "source": source, "last_line_at": last_time(&log), "running": active(&j), "record": record, "moved": moved, "estimates": estimates, "image": made }).to_string();
+                "source": source, "last_line_at": last_time(&log), "running": active(&j), "record": record, "moved": moved, "estimates": estimates, "skipped": skipped, "image": made }).to_string();
             if body.len() <= ANSWER_MAX || budget <= 1_000 { return Ok(Response::new(200, "application/json", body)) }
             budget /= 2;
         }
@@ -4322,6 +4322,8 @@ impl<'a> ControlPlane<'a> {
                 Row { place: Place { row: word.clone(), cpu: size.cpu }, name: cloud_name(word).into(), provider: Some("aws".into()), arch: spec.arch().into(), ram_gb: size.ram_gb, cost, worth: 1.0, free_min: 0.0 }
             } else if provider == crate::hosts::PROVIDER {
                 let Ok(size) = Capacity::aws().fit(&spec) else { continue };
+                // (Of another architecture than it asks for: it goes past them. But where it went there, before that changed.)
+                if *word != j.cloud && self.goes_past(word, &crate::hosts::of_runner(self.store, word).await?, &spec).is_some() { continue }
                 Row { place: Place { row: word.clone(), cpu: size.cpu }, name: word.clone(), provider: None, arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::Free, worth: 1.0, free_min: 0.0 }
             } else {
                 // (Cloudflare's containers, Modal's, or a sandbox provider's machines.)

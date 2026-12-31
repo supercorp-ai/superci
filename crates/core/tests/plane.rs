@@ -3543,6 +3543,31 @@ fn jobs_that_go_past_a_mac_for_their_architecture_are_said_before_they_run_and_c
     // (A job that asks for arm64 is the Mac's: no more of them.)
     ask(&config, labelled("queued", 2, "acme/app", None, "superci/arch=arm64"));
     assert_eq!((job(&store, 2)["cloud"].as_str(), job(&store, 2)["no_arch"].is_null(), skips(&config)[0]["week"].as_u64()), (Some("computers"), true, Some(1)));
+    // What each would take leaves the Mac out for the first, saying why, and has it for the second; and for one that ran
+    // there while it took them.
+    let weighed = |config: &Config, id: u64| {
+        let log = json(&ask(config, get(&format!("/job/log?id={id}")).with_header("authorization", "Bearer dashboard-session-key-1")));
+        (log["estimates"].as_array().unwrap().iter().map(|e| e["row"].as_str().unwrap().to_string()).collect::<Vec<_>>(), log["skipped"].clone())
+    };
+    let why = serde_json::json!([{ "row": "computers", "why": "MacBook Pro runs arm64 jobs, and this one asks for x64" }]);
+    assert_eq!(weighed(&config, 1), (vec!["cloudflare".to_string()], why.clone()));
+    assert_eq!(weighed(&config, 2).1, serde_json::json!([]));
+    assert!(weighed(&config, 2).0.contains(&"computers".to_string()));
+    computer_in(&store, "h1", "MacBook Pro", MAC, serde_json::json!({ "x64": true }));
+    ask(&config, labelled("queued", 5, "acme/app", None, "superci"));
+    computer_in(&store, "h1", "MacBook Pro", MAC, serde_json::json!({}));
+    assert_eq!((job(&store, 5)["cloud"].as_str(), weighed(&config, 5)), (Some("computers"), (vec!["computers".to_string(), "cloudflare".into()], serde_json::json!([]))));
+    // (Computers no order has yet go to its end with the next job; in a queue without them, or for a label that names
+    // another provider, there is nothing to go past.)
+    let mut few = config.clone();
+    few.routing.order = vec![Pool::of("cloudflare")];
+    assert_eq!(weighed(&few, 1), (vec!["cloudflare".to_string()], why));
+    few.routing.order = config.routing.order.clone();
+    few.records.queues = [("standard", vec!["computers", "cloudflare"]), ("web", vec!["cloudflare"])].map(|(name, order)| superci_core::plane::Queue { name: name.into(), order: order.into_iter().map(String::from).collect(), allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }).to_vec();
+    for (id, label) in [(6, "superci/queue=web"), (7, "superci/provider=cloudflare")] {
+        ask(&few, labelled("queued", id, "acme/app", None, label));
+        assert_eq!(weighed(&few, id), (vec!["cloudflare".to_string()], serde_json::json!([])), "{label}");
+    }
     // The Mac after Cloudflare: jobs would not come to it anyway.
     let after = Config { routing: Routing { order: vec![Pool::of("cloudflare"), Pool::of("computers")], ..config.routing.clone() }, ..config.clone() };
     assert_eq!((skips(&after)[0]["first"].as_bool(), skips(&after)[0]["to"].as_str()), (Some(false), Some("cloudflare")));
@@ -3643,17 +3668,21 @@ fn a_computer_is_told_what_is_left_until_jobs_come_to_it() {
     // Too little room for what those start from: why, and where to choose something else.
     computer_in(&store, "h1", "MacBook Pro", MAC, serde_json::json!({ "notes": ["No x64 jobs: 12 GB is free here, and their image needs 40."] }));
     assert_eq!(lacks(&config)[0], serde_json::json!({ "what": "arch", "title": "Jobs with runs-on: superci wait", "detail": "They ask for an x64 machine, and this Mac runs none yet: 12 GB is free here, and their image needs 40. It is done in SuperCI's dashboard." }));
-    // A PC that lacks what the queue's jobs ask for: it can take no others. In a queue that is not the default one.
+    // A PC that lacks what the queue's jobs ask for: it can take no others. In a queue that is not the default one. (The Mac
+    // that takes them is gone; while it is there, they go to it.)
     let mut arm = config.clone();
     arm.records.queues = [("standard", vec!["cloudflare"]), ("web", vec!["computers"])].map(|(name, order)| superci_core::plane::Queue { name: name.into(), order: order.into_iter().map(String::from).collect(), allow: superci_core::plane::Allow { forks: true, ..Default::default() }, machine: superci_core::spec::Spec { arch: Some("arm64".into()), ..Default::default() }, ..Default::default() }).to_vec();
     arm.routing.order = vec![Pool::of("cloudflare"), Pool { off: true, ..Pool::of("computers") }];
     computer_in(&store, "h2", "Office PC", ("windows", "x64"), serde_json::json!({}));
     computer_in(&store, "h3", "rack", ("linux", "x64"), serde_json::json!({}));
+    assert_eq!(hello(&arm, "h2", serde_json::json!({ "lacks": true }))["lacks"][0]["title"], "Jobs with runs-on: superci/queue=web skip this PC");
+    store.0.borrow_mut().remove("host:h1");
     let l = hello(&arm, "h2", serde_json::json!({ "lacks": true }))["lacks"].clone();
     assert_eq!(l, serde_json::json!([{ "what": "arch", "title": "Jobs with runs-on: superci/queue=web wait", "detail": "They ask for an arm64 machine, and this PC runs x64 ones. Nothing else is connected that can run them. It is done in SuperCI's dashboard." }]));
     assert!(hello(&arm, "h3", serde_json::json!({ "lacks": true }))["lacks"][0]["detail"].as_str().is_some_and(|d| d.contains("and this computer runs x64 ones")));
 
     // Jobs came: what goes past it is said only once one did, and GitHub is asked no more.
+    for h in ["host:h2", "host:h3"] { store.0.borrow_mut().remove(h); }
     computer_in(&store, "h1", "MacBook Pro", MAC, serde_json::json!({}));
     let queued = |config: &Config, id: u64, label: &str| { block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.handle(labelled("queued", id, "acme/app", None, label))); };
     queued(&second, 1, "superci/arch=arm64");
