@@ -4301,7 +4301,8 @@ fn a_jobs_page_says_what_it_had_from_the_caches_docker_images() {
         j["images"] = serde_json::json!({ "served": 103, "served_bytes": 2_700_000_000u64, "pulled": 0, "pulled_bytes": 0, "uploaded": 0, "uploaded_bytes": 0, "at": 1 });
         store.insert(key, j.to_string());
     }
-    let (mut child, link) = dashboard(&home);
+    // (Each page reads the control plane anew: the job's record is changed under it, between two looks at one page.)
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     b.goto(&link);
     b.wait(&shows("Machine time"));
     b.click("nav a", "Runs");
@@ -4365,7 +4366,8 @@ fn a_jobs_page_says_each_step_of_its_start_and_its_runner_as_its_machine_said() 
         (key, j)
     };
     let t = first["at_ms"].as_u64().unwrap();
-    let (mut child, link) = dashboard(&home);
+    // (Each page reads the control plane anew: the job's record is changed under it, between two looks at one page.)
+    let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
     b.goto(&link);
     b.wait(&shows("Machine time"));
     b.click("nav a", "Runs");
