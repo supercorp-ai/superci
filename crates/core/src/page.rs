@@ -1264,7 +1264,13 @@ details.rel[open]::details-content,details.rec[open]::details-content,details.jr
 .jrow,.jrec>summary.jrow{grid-template-columns:minmax(0,1fr) 92px 64px!important}
 .jrow>.tl-bar,.jrow-head>.tl-bar,.jrow>.tl-head{display:none!important}
 }
-@media (max-width:640px){.jrow>.tl-scale{display:none!important}}"#;
+@media (max-width:640px){.jrow>.tl-scale{display:none!important}}
+.say{display:flex;align-items:center;gap:12px;min-width:0;font-size:12.5px;line-height:1.5;color:var(--muted)}.say>svg.ph{flex:none;width:17px;height:17px;color:var(--faint)}.say.warn>svg.ph{color:var(--open)}.say>span{flex:1;min-width:0;overflow-wrap:anywhere}.say b{display:block;color:var(--ink);font-weight:550;font-size:13px}.say code,.lead code,.fix code{font-size:.94em}.say>.button{flex:none}
+.route-list .say{padding:0 12px 13px 53px;cursor:default}.route-list .say>svg.ph{margin-left:0}.pc-sec>.say{padding:12px 4px 12px 14px;border-bottom:1px solid var(--rule-soft)}
+.say.box{padding:13px 16px;border:1px solid var(--rule);border-radius:12px;background:var(--card);margin-bottom:16px}.say.box.went{margin-top:16px}.say.box.warn{background:var(--open-soft);border-color:transparent}
+.avail.amb{color:var(--open-ink)}.avail.amb::before{background:var(--open)}.avail.soon{color:var(--blue)}.avail.none{color:var(--muted)}
+.lead{max-width:660px;margin:0 0 22px;font-size:14px;line-height:1.6;color:var(--muted)}.fixes{max-width:800px;border-top:1px solid var(--rule)}.fix{display:flex;align-items:center;gap:20px;padding:18px 0;border-bottom:1px solid var(--rule)}.fix>span{flex:1;min-width:0;font-size:13.5px;line-height:1.55;color:var(--muted)}.fix b{display:block;margin-bottom:3px;color:var(--ink);font-size:14.5px;font-weight:600}.fix .button{flex:none}.fix-tag{display:inline-block;margin-left:9px;padding:1px 8px;border-radius:7px;background:color-mix(in srgb,var(--blue) 13%,transparent);color:var(--blue);font-size:11.5px;font-style:normal;font-weight:550;vertical-align:1px}
+@media (max-width:640px){.say,.fix{flex-wrap:wrap}.say>.button{margin-left:29px}.route-list .say{padding-left:14px}.fix>span{flex-basis:100%}}"#;
 
 /// Follows the system's light or dark, also when it changes while the page is open.
 const THEME: &str = r#"<script>(function(){var m=matchMedia('(prefers-color-scheme: dark)');function f(){document.documentElement.dataset.theme=m.matches?'dark':'light'}f();if(m.addEventListener)m.addEventListener('change',f)})();</script>"#;

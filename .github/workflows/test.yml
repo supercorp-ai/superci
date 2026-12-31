@@ -88,7 +88,10 @@ jobs:
       - id: diff
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+          # (Run by hand: the desktop apps too, whatever changed.)
+          APPS: ${{ github.event_name == 'workflow_dispatch' && !inputs.mac }}
         run: |
+          if [ "$APPS" = true ]; then printf 'app=true\nlinux_app=true\n' >> "$GITHUB_OUTPUT"; fi
           if [ -z "$BASE" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           git cat-file -e "$BASE^{commit}" || git fetch --no-tags --depth=1 origin "$BASE"
           changed=$(git diff --name-only "$BASE" HEAD)

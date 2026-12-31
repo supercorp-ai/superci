@@ -304,7 +304,7 @@ fn what_gitlab_does_not_say_of_everybody_puts_nobody_out() {
     for (of, token) in [(&first, "away"), (&second, "2")] { lock(&s.team.state).renewals.insert(of.id.clone(), serde_json::from_value(json!({ "token": token, "asked_ms": 1 })).unwrap()); }
     // (The last is asked about first.)
     let said = s.team.who_left_gitlab(&http, &g, vec![first, second], now_ms()).unwrap_err();
-    assert!(said.contains("GitLab is away"), "{said}");
+    assert_eq!(said, "GitLab does not say who is still in acme: GitLab does not answer just now.");
     assert!(lock(&s.team.state).nobody_ms.is_none() && !s.changes().iter().any(|c| c.starts_with("DELETE ")));
 }
 
@@ -393,8 +393,8 @@ fn somebody_is_looked_up_where_they_would_sign_in() {
     assert!(s.team.person("github", "ann").is_err() && s.team.person("gitlab", "ann").is_err());
 }
 
-/// Back from GitHub or GitLab, for whom it is not, or with neither answering: said, and nothing has changed. And what is
-/// shown to nobody signed in is nothing.
+/// Back from GitHub or GitLab, for whom it is not: said. With neither answering, the page waits and asks again. Either way
+/// nothing has changed. And what is shown to nobody signed in is nothing.
 #[test]
 fn what_goes_wrong_on_the_way_back_is_said() {
     let mut own = github();
@@ -409,11 +409,12 @@ fn what_goes_wrong_on_the_way_back_is_said() {
         (r.status, r.body_text())
     };
     let app = |held: &str| back(held, "app", ways::GITHUB_MADE);
-    for ((status, text), says) in [(app(&ben), "What came back is not what was asked for"), (app(&ann), "People sign in with GitHub already."), (back(&ann, "github", ways::GITHUB_DONE), "You are not signed in"), (back(&ben, "install", ways::GITHUB_DONE), "You are not signed in"),
-        (back(&ann, "gitlab", ways::GITLAB_DONE), "You are not signed in")] { assert!(status == 400 && text.contains(says), "{says}: {text}") }
+    for ((status, text), says) in [(app(&ben), "What came back is not what was asked for"), (app(&ann), "People sign in with GitHub already.")] { assert!(status == 400 && text.contains(says), "{says}: {text}") }
+    let waits = |(status, text): (u16, String), who: &str| assert!(status == 503 && text.contains("One moment") && text.contains(&format!("{who} does not answer just now.")), "{who}: {status} {text}");
+    for (from, who) in [(back(&ann, "github", ways::GITHUB_DONE), "GitHub"), (back(&ben, "install", ways::GITHUB_DONE), "GitHub"), (back(&ann, "gitlab", ways::GITLAB_DONE), "GitLab")] { waits(from, who) }
     lock(&t.setup).github = None;
-    let (status, text) = app(&ann);
-    assert!(status == 400 && text.contains("This did not work") && lock(&t.setup).github.is_none(), "{text}");
+    waits(app(&ann), "GitHub");
+    assert!(lock(&t.setup).github.is_none());
     assert_eq!((s.changes(), t.signed_in()), (vec![], String::new()));
 }
 
