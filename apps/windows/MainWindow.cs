@@ -256,7 +256,8 @@ public sealed partial class MainWindow : Window
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         words.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = StrongWeight, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         if (detail.Length > 0) words.Children.Add(Dim(detail));
-        Grid.SetColumn(words, 1);
+        // (From the card's edge where nothing is before them, as its heading is.)
+        if (start is null) Grid.SetColumnSpan(words, 2); else Grid.SetColumn(words, 1);
         g.Children.Add(words);
         // (A number, a choice or a switch has no words of its own: a screen reader says the row's.)
         if (end is NumberBox or ComboBox or ToggleSwitch) Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(end, title);
@@ -471,7 +472,8 @@ public sealed partial class MainWindow : Window
         var c = Column("General");
         var rows = new List<UIElement> { Row(about.Text("versions"), "SuperCI Host updates itself with your control plane.") };
         if (about.Text("update") is { Length: > 0 } n) rows.Add(Row($"SuperCI {n} is out", "SuperCI Host updates the app between jobs.", Action("Update Now", async () => { await Native.CallAsync("update_now"); Say("SuperCI updates once no job is running.", InfoBarSeverity.Informational); })));
-        var login = new ToggleSwitch { IsOn = Startup.On, OnContent = "", OffContent = "" };
+        // (No wider than its switch, so that this is at the row's end, as buttons are.)
+        var login = new ToggleSwitch { IsOn = Startup.On, OnContent = "", OffContent = "", MinWidth = 0 };
         login.Toggled += (_, _) => { try { Startup.Set(login.IsOn); } catch (Exception e) { Say(e.Message); } };
         rows.Add(Row("Open at sign-in", "SuperCI runs jobs while it is open.", login));
         var log = about.Text("log");

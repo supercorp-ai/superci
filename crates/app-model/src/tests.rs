@@ -297,6 +297,11 @@ fn disk_notes_say_the_shortfall_against_the_disk_free_now() {
     assert_eq!(Issue::of(X64, Some(95)).detail, "Needs 1 GB more disk");
     let mac = Issue::of("No macOS jobs: their image needs about 60 GB here while it is made, with 10 GB kept free, and 41 GB is free. Free some room, or --macos-jobs=0.", Some(41));
     assert_eq!((mac.title.as_str(), mac.detail.as_str(), mac.fixes.clone()), ("No macOS jobs", "Needs 29 GB more disk", vec![Page::Images]));
+    // (A job's own disk alone, its image being there.)
+    let job = Issue::of("No further jobs: a job's disk is 60 GB, with 10 GB kept free; 12 GB is free here. Free some room, or lower --disk-gb.", Some(12));
+    assert_eq!((job.title.as_str(), job.detail.as_str(), job.fixes), ("No further jobs", "Needs 58 GB more disk", vec![Page::Resources, Page::Images]));
+    let grown = Issue::of("No macOS jobs: the disk of one can grow to 100 GB, with 10 GB kept free; 41 GB is free here.", None);
+    assert_eq!((grown.detail.as_str(), grown.fixes), ("Needs 69 GB more disk", vec![Page::Images]));
 }
 
 #[test]

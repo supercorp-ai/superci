@@ -498,7 +498,7 @@ impl Issue {
     /// Why, in a few words: how short of disk it is, when its words give the sums; else its first clause.
     pub fn reason(s: &str, free_now: Option<u64>) -> String {
         if let (Some(said), Some(kept)) = (number_before(s, " GB is free"), number_after(s, "with ", " GB kept free")) {
-            let need = number_after(s, "needs about ", " GB").unwrap_or(0) + number_after(s, "a job ", " GB").unwrap_or(0) + kept;
+            let need = ["needs about ", "a job ", "a job's disk is ", "the disk of one can grow to "].iter().filter_map(|w| number_after(s, w, " GB")).sum::<u64>() + kept;
             let free = free_now.unwrap_or(said);
             return if need > free { format!("Needs {} GB more disk", need - free) } else { "Not enough disk".into() };
         }

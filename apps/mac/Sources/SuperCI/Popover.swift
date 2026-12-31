@@ -367,7 +367,7 @@ struct Issue: Hashable {
                 .flatMap { Range($0.range(at: 1), in: s) }.flatMap { Int(s[$0]) }
         }
         if let said = gb(#"(\d+) GB is free"#), let kept = gb(#"with (\d+) GB kept free"#) {
-            let need = (gb(#"needs about (\d+) GB"#) ?? 0) + (gb(#"a job (\d+) GB"#) ?? 0) + kept
+            let need = [#"needs about (\d+) GB"#, #"a job (\d+) GB"#, #"a job's disk is (\d+) GB"#, #"the disk of one can grow to (\d+) GB"#].compactMap(gb).reduce(kept, +)
             let free = now ?? said
             return need > free ? "Needs \(need - free) GB more disk" : "Not enough disk"
         }
