@@ -12379,7 +12379,10 @@ fn a_job_whose_repository_github_gives_no_token_for_is_said_so_wherever_it_is_re
 fn a_past_run_with_a_route_job_has_its_jobs_here_already() {
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
     let answer = |v: serde_json::Value| Some(Response::new(200, "application/json", v.to_string()));
-    let job = |id: u64, name: &str, label: &str| serde_json::json!({ "id": id, "name": name, "labels": [label], "started_at": "2026-12-30T10:00:00Z", "completed_at": "2026-12-30T10:06:00Z", "conclusion": "success" });
+    // (As GitHub gives them: a route job done in a moment, and what needs it made once it is.)
+    let made = |at: &str, to: &str, id: u64, name: &str, label: &str| serde_json::json!({ "id": id, "name": name, "labels": [label], "created_at": format!("2026-12-30T{at}Z"), "started_at": format!("2026-12-30T{at}Z"), "completed_at": format!("2026-12-30T{to}Z"), "conclusion": "success" });
+    let (route, first) = (|id: u64, label: &str| made("10:00:00", "10:00:04", id, "superci / SuperCI", label), |id: u64, name: &str, label: &str| made("10:00:00", "10:06:00", id, name, label));
+    let job = |id: u64, name: &str, label: &str| made("10:00:04", "10:06:00", id, name, label);
     let names: Vec<String> = (0..12).map(|n| format!("a{n}")).chain(["ours".into(), "theirs".into()]).collect();
     let files: Vec<_> = names.iter().map(|n| serde_json::json!({ "path": format!(".github/workflows/{n}.yml"), "name": n, "state": "active" })).collect();
     // (The newest first, as GitHub lists runs: the last two files ran last.)
@@ -12388,8 +12391,8 @@ fn a_past_run_with_a_route_job_has_its_jobs_here_already() {
         "/repos/acme/web" => answer(serde_json::json!({ "private": true })),
         p if p.starts_with("/repos/acme/web/actions/workflows?") => answer(serde_json::json!({ "total_count": files.len(), "workflows": files })),
         p if p.starts_with("/repos/acme/web/actions/runs?") => answer(serde_json::json!({ "workflow_runs": runs })),
-        p if p.starts_with("/repos/acme/web/actions/runs/112/jobs?") => answer(serde_json::json!({ "jobs": [job(77, "superci / SuperCI", "superci/route"), job(78, "build", "blacksmith-4vcpu-ubuntu-2404"), job(79, "unit", "ubuntu-latest"), job(80, "docs", "ubuntu-24.04")] })),
-        p if p.starts_with("/repos/acme/web/actions/runs/113/jobs?") => answer(serde_json::json!({ "jobs": [job(87, "superci / SuperCI", "other/route"), job(88, "build", "ubuntu-latest")] })),
+        p if p.starts_with("/repos/acme/web/actions/runs/112/jobs?") => answer(serde_json::json!({ "jobs": [route(77, "superci/route"), job(78, "build", "blacksmith-4vcpu-ubuntu-2404"), job(79, "unit", "ubuntu-latest"), job(80, "docs", "ubuntu-24.04"), first(81, "lint", "ubuntu-latest")] })),
+        p if p.starts_with("/repos/acme/web/actions/runs/113/jobs?") => answer(serde_json::json!({ "jobs": [route(87, "other/route"), job(88, "build", "ubuntu-latest"), first(89, "lint", "ubuntu-latest")] })),
         p if p.contains("/jobs?") => answer(serde_json::json!({ "jobs": [job(1, "test", "ubuntu-latest")] })),
         _ => None,
     });
@@ -12401,21 +12404,22 @@ fn a_past_run_with_a_route_job_has_its_jobs_here_already() {
     let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
     let ask = || json(&block_on(plane.handle(get("/workflows/past?repo=acme/web").with_header("authorization", "Bearer dashboard-session-key-1"))));
     let states = |said: &serde_json::Value, f: &str| said["files"].as_array().unwrap().iter().find(|x| x["name"] == f).unwrap()["jobs"].as_array().unwrap().iter().map(|j| format!("{} {}", j["name"].as_str().unwrap(), j["state"].as_str().unwrap())).collect::<Vec<_>>();
-    // The route is kept here: what it sent, by the labels it gave.
+    // The route is kept here: what it sent, by the labels it gave. (`lint` has one of those too, and was made with the
+    // run: nothing it needed.)
     let routed = |to: &str| serde_json::json!({ "job": "x", "asked": "superci", "routed": to });
     store.0.borrow_mut().insert("route:77".into(), serde_json::json!({ "job_id": 77, "repo": "acme/web", "installation_id": 1, "label": "superci/route", "state": "routed", "at_ms": 1, "routes": [routed("blacksmith-4vcpu-ubuntu-2404"), routed("ubuntu-latest")] }).to_string());
     let said = ask();
-    assert_eq!(states(&said, "ours"), ["build here", "unit here", "docs moves"], "{said}");
+    assert_eq!(states(&said, "ours"), ["build here", "unit here", "docs moves", "lint moves"], "{said}");
     // Another SuperCI's route job: not this one's to move.
-    assert_eq!(states(&said, "theirs"), ["build stays"], "{said}");
+    assert_eq!(states(&said, "theirs"), ["build stays", "lint moves"], "{said}");
     let theirs = said["files"].as_array().unwrap().iter().find(|f| f["name"] == "theirs").unwrap();
     assert!(theirs["jobs"][0]["why"].as_str().unwrap().contains("another SuperCI"), "{theirs}");
     // Twelve files read, those run last; the others said not to have been.
     let unread: Vec<&str> = said["files"].as_array().unwrap().iter().filter(|f| f["unread"] == true).map(|f| f["name"].as_str().unwrap()).collect();
     assert_eq!(unread, ["a1", "a0"], "{said}");
-    // The route no longer kept (after a week): every job there that one could have sent.
+    // The route no longer kept (after a week): every job that was made once it was done.
     store.0.borrow_mut().remove("route:77");
-    assert_eq!(states(&ask(), "ours"), ["build here", "unit here", "docs here"]);
+    assert_eq!(states(&ask(), "ours"), ["build here", "unit here", "docs here", "lint moves"]);
 }
 
 /// A repository's jobs as GitHub ran them last, each with what becomes of it here: moved, asked about first, left with

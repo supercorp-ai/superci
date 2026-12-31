@@ -24,14 +24,14 @@ fn puts_out(name: &str) -> bool {
     name.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|w| PUTS_OUT.contains(&w))
 }
 
-/// How long a job ran, by GitHub's times.
-fn took_ms(j: &Value) -> u64 {
-    let at = |k: &str| j[k].as_str().and_then(crate::aws::parse_iso_ms).unwrap_or(0);
-    at("completed_at").saturating_sub(at("started_at"))
-}
+/// One of a job's times, by GitHub.
+fn at_ms(time: &Value) -> Option<u64> { time.as_str().and_then(crate::aws::parse_iso_ms) }
 
-/// A run's jobs, one for each name (a matrix's legs together, the longest's time): name, labels, legs, time, and whether
-/// all of it was skipped.
+/// How long a job ran, by GitHub's times.
+fn took_ms(j: &Value) -> u64 { at_ms(&j["completed_at"]).unwrap_or(0).saturating_sub(at_ms(&j["started_at"]).unwrap_or(0)) }
+
+/// A run's jobs, one for each name (a matrix's legs together, the longest's time): name, labels, legs, time, whether all
+/// of it was skipped, and when GitHub made it (one that needs others is made once they are done).
 fn jobs_of(run: &Value) -> Vec<Value> {
     let mut out: Vec<Value> = vec![];
     for j in run["jobs"].as_array().into_iter().flatten() {
@@ -39,7 +39,7 @@ fn jobs_of(run: &Value) -> Vec<Value> {
         let (ms, skipped) = (took_ms(j), j["conclusion"] == "skipped");
         match out.iter_mut().find(|o| o["name"] == name && o["labels"] == j["labels"]) {
             Some(o) => { o["legs"] = (o["legs"].as_u64().unwrap_or(1) + 1).into(); o["ms"] = o["ms"].as_u64().unwrap_or(0).max(ms).into(); o["skipped"] = (o["skipped"] == true && skipped).into(); }
-            None => out.push(json!({ "name": name, "labels": j["labels"], "legs": 1, "ms": ms, "skipped": skipped })),
+            None => out.push(json!({ "name": name, "labels": j["labels"], "legs": 1, "ms": ms, "skipped": skipped, "made_at": j["created_at"] })),
         }
     }
     out
@@ -68,12 +68,12 @@ impl<'a> ControlPlane<'a> {
         let mut said = std::collections::BTreeMap::<String, Option<String>>::new();
         for f in read["files"].as_array_mut().into_iter().flatten() {
             let jobs: Vec<Value> = f["jobs"].as_array().cloned().unwrap_or_default();
-            // A job a route job sent has the label it was given (GitHub's own, Blacksmith's), not SuperCI's: known by what
-            // the route gave, while it is kept (a week), else by there being one.
+            // A job a route job sent has the label it was given (GitHub's own, Blacksmith's), not SuperCI's. It is made once
+            // the route job is done, as one that needs it, and has a label the route gave, while that is kept (a week).
             let route = f["route"].take();
             let ours = route["label"].as_str().is_some_and(|l| self.is_route(l));
             let kept = match route["id"].as_u64().filter(|_| ours) { Some(id) => get_json::<super::route_jobs::Route>(self.store, &format!("route:{id}")).await?.filter(|r| !r.routes.is_empty()), None => None };
-            let sent = |l: &str| ours && kept.as_ref().is_none_or(|r| r.routes.iter().any(|to| to.routed == l));
+            let given = |l: &str| kept.as_ref().is_none_or(|r| r.routes.iter().any(|to| to.routed == l));
             // (`publish.yml`: its builds are what it puts out.)
             let releases = puts_out(f["path"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default());
             let mut out = vec![];
@@ -81,11 +81,12 @@ impl<'a> ControlPlane<'a> {
                 let labels: Vec<String> = j["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect();
                 // (The route job itself is no job of the repository's.)
                 if labels.iter().any(|l| l.ends_with("/route")) { continue }
+                let routed = at_ms(&route["done_at"]).zip(at_ms(&j["made_at"].take())).is_some_and(|(done, made)| made >= done);
                 let (state, label, why) = match labels.as_slice() {
                     [] => ("stays", None, Some("GitHub does not say what it runs on".to_string())),
                     _ if labels.iter().any(|l| matches!(self.config.parse(l), Some(Ok(_)))) => ("here", None, None),
-                    [l] if sent(l) => ("here", None, None),
-                    _ if route.is_object() && !ours => ("stays", None, Some("another SuperCI's route job sends this file's jobs".into())),
+                    [l] if routed && ours && given(l) => ("here", None, None),
+                    _ if routed && !ours => ("stays", None, Some("another SuperCI's route job sends it".into())),
                     [l] => match (route_lines::from_github(l, &base), crate::vendors::of_label(l)) {
                         (Some(mut label), _) => {
                             // (Only arm64 computers, a Mac's Linux VMs: the label says so, as a job without it asks for x64.)
@@ -145,7 +146,7 @@ impl<'a> ControlPlane<'a> {
                     Some(Ok(jobs)) => {
                         f["jobs"] = jobs_of(&jobs).into();
                         // (Its route job, by its label: what it sent is asked of here, not kept with this.)
-                        if let Some(r) = jobs["jobs"].as_array().into_iter().flatten().find(|j| j["labels"][0].as_str().is_some_and(|l| l.ends_with("/route"))) { f["route"] = json!({ "id": r["id"], "label": r["labels"][0] }) }
+                        if let Some(r) = jobs["jobs"].as_array().into_iter().flatten().find(|j| j["labels"][0].as_str().is_some_and(|l| l.ends_with("/route"))) { f["route"] = json!({ "id": r["id"], "label": r["labels"][0], "done_at": r["completed_at"] }) }
                     }
                     Some(Err(_)) => {}
                     None => f["unread"] = true.into(),
@@ -173,9 +174,9 @@ mod tests {
 
     #[test]
     fn a_runs_jobs_are_one_for_each_name_with_its_legs() {
-        let job = |name: &str, label: &str, to: &str, how: &str| json!({ "name": name, "labels": [label], "started_at": "2026-12-30T10:00:00Z", "completed_at": format!("2026-12-30T10:{to}Z"), "conclusion": how });
+        let job = |name: &str, label: &str, to: &str, how: &str| json!({ "name": name, "labels": [label], "created_at": "2026-12-30T09:59:58Z", "started_at": "2026-12-30T10:00:00Z", "completed_at": format!("2026-12-30T10:{to}Z"), "conclusion": how });
         let jobs = jobs_of(&json!({ "jobs": [job("test (1)", "ubuntu-latest", "02:00", "success"), job("test (2)", "ubuntu-latest", "05:00", "skipped"), job("(odd)", "macos-15", "00:30", "skipped")] }));
-        assert_eq!(jobs, [json!({ "name": "test", "labels": ["ubuntu-latest"], "legs": 2, "ms": 300_000, "skipped": false }), json!({ "name": "(odd)", "labels": ["macos-15"], "legs": 1, "ms": 30_000, "skipped": true })]);
+        assert_eq!(jobs, [json!({ "name": "test", "labels": ["ubuntu-latest"], "legs": 2, "ms": 300_000, "skipped": false, "made_at": "2026-12-30T09:59:58Z" }), json!({ "name": "(odd)", "labels": ["macos-15"], "legs": 1, "ms": 30_000, "skipped": true, "made_at": "2026-12-30T09:59:58Z" })]);
         assert_eq!(jobs_of(&json!({})), Vec::<Value>::new());
         assert_eq!(took_ms(&json!({ "started_at": null })), 0);
         assert_eq!(["deploy-web", "Sign and publish", "build / release", "design", "test"].map(puts_out), [true, true, true, false, false]);
