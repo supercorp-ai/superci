@@ -19,7 +19,7 @@ const PUTS_OUT: [&str; 4] = ["deploy", "release", "publish", "sign"];
 /// A job's name without its matrix leg ("test (20, linux)" is `test`).
 fn without_leg(name: &str) -> &str { match name.split_once(" (") { Some((n, rest)) if rest.ends_with(')') && !n.is_empty() => n, _ => name } }
 
-/// Whether a job's name says it puts something out, by a word of it.
+/// Whether a job's name, or its file's, says it puts something out, by a word of it.
 fn puts_out(name: &str) -> bool {
     name.to_ascii_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).any(|w| PUTS_OUT.contains(&w))
 }
@@ -74,6 +74,8 @@ impl<'a> ControlPlane<'a> {
             let ours = route["label"].as_str().is_some_and(|l| self.is_route(l));
             let kept = match route["id"].as_u64().filter(|_| ours) { Some(id) => get_json::<super::route_jobs::Route>(self.store, &format!("route:{id}")).await?.filter(|r| !r.routes.is_empty()), None => None };
             let sent = |l: &str| ours && kept.as_ref().is_none_or(|r| r.routes.iter().any(|to| to.routed == l));
+            // (`publish.yml`: its builds are what it puts out.)
+            let releases = puts_out(f["path"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default());
             let mut out = vec![];
             for mut j in jobs {
                 let labels: Vec<String> = j["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect();
@@ -93,7 +95,7 @@ impl<'a> ControlPlane<'a> {
                                 if said[&with].is_none() { label = with; break }
                                 if label.contains("/arch=") || label.contains("/os=") { break }
                             }
-                            match said[&label].clone() { Some(why) => ("stays", Some(label), Some(why)), None if puts_out(j["name"].as_str().unwrap_or_default()) => ("asks", Some(label), None), None => ("moves", Some(label), None) }
+                            match said[&label].clone() { Some(why) => ("stays", Some(label), Some(why)), None if releases || puts_out(j["name"].as_str().unwrap_or_default()) => ("asks", Some(label), None), None => ("moves", Some(label), None) }
                         }
                         (None, Some((v, _))) => ("stays", None, Some(format!("asks for {}'s runner by its own label", v.name))),
                         (None, None) if ["windows-", "macos-"].iter().any(|s| l.starts_with(s)) => ("stays", None, Some("asks for a processor or a size SuperCI has no label for".into())),
