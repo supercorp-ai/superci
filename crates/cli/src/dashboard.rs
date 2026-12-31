@@ -10539,15 +10539,20 @@ fn move_plan(v: &PlaneView, arm: bool, later: bool, repo: &str, past: &serde_jso
         format!(r#"<div class="mj-row"><span class="mj-job"><strong>{}{legs}</strong><small>{}</small></span><code class="{}">{}</code><span class="mj-to">{}</span>{after}<span class="mj-took">{}</span><span class="mj-end">{said}</span></div>"#,
             esc(&text(j, "name")), esc(file), if goes { "was" } else { "" }, esc(&labels(j)), if goes { ph("ArrowRight") } else { String::new() }, if j["skipped"] == true { "Skipped".to_string() } else { took(j["ms"].as_u64().unwrap_or(0)) })
     };
-    let rows: String = ["moves", "asks", "here", "stays"].iter().flat_map(|s| of(s)).map(row).collect();
+    let rows: Vec<String> = ["moves", "asks", "here", "stays"].iter().flat_map(|s| of(s)).map(row).collect();
     // (A file GitHub has no run of, or one past those read: by its name alone.)
-    let unread: String = files.iter().filter(|f| f["jobs"].as_array().is_none_or(|j| j.is_empty())).map(|f| format!(r#"<div class="mj-row mj-file"><span class="mj-job">{}<strong>{}</strong></span><span class="faint">{}</span></div>"#, ph("FileCode"), esc(f["path"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default()),
-        if f["ran_at"].is_null() { "No run to read: the agent looks in the file" } else { "Its last run says no jobs" })).collect();
-    let table = if rows.is_empty() { String::new() } else { format!(r#"<div class="mj-row mj-head"><span>Job</span><span>Now</span><span></span><span>After</span><span>Last run</span><span></span></div>{rows}"#) };
+    let unread: Vec<String> = files.iter().filter(|f| f["jobs"].as_array().is_none_or(|j| j.is_empty())).map(|f| format!(r#"<div class="mj-row mj-file"><span class="mj-job">{}<strong>{}</strong></span><span class="faint">{}</span></div>"#, ph("FileCode"), esc(f["path"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default()),
+        if f["unread"] == true { "Not read here: the agent looks in the file" } else if f["ran_at"].is_null() { "No run to read: the agent looks in the file" } else { "Its last run says no jobs" })).collect();
+    let head = if rows.is_empty() { "" } else { r#"<div class="mj-row mj-head"><span>Job</span><span>Now</span><span></span><span>After</span><span>Last run</span><span></span></div>"# };
     let none = if files.is_empty() && !repo.is_empty() { if past.is_null() { r#"<p class="note">GitHub did not say which jobs ran here. The agent lists them from the files.</p>"# } else { r#"<p class="note">No workflow files here yet. The agent proposes one that runs your tests.</p>"# } } else { "" };
     let first = if nothing { r#"<p class="note">No provider is connected yet, so a moved job has nowhere to run. <a href="/?p=providers">Connect one</a> before you merge.</p>"# } else { "" };
+    // (The first twelve: a repository can have a hundred.)
+    let all: Vec<&String> = rows.iter().chain(&unread).collect();
+    let (shown, more) = all.split_at(all.len().min(12));
+    let join = |xs: &[&String]| xs.iter().map(|x| x.as_str()).collect::<String>();
+    let table = head.to_string() + &join(shown) + &if more.is_empty() { String::new() } else { format!(r#"<details class="mj-more"><summary>Show {} more</summary>{}</details>"#, more.len(), join(more)) };
     let what = if rows.is_empty() && !unread.is_empty() { "Workflow files" } else { "What would change" };
-    format!(r#"{card}<div class="mj-what"><h2>{what}</h2><p class="note">{how} SuperCI picks the provider for each run, in your order.</p>{first}</div><div class="mj-table">{table}{unread}</div>{none}<p class="note"><a href="/?p=workflows&setup=1">Change the file by hand</a></p>"#)
+    format!(r#"{card}<div class="mj-what"><h2>{what}</h2><p class="note">{how} SuperCI picks the provider for each run, in your order.</p>{first}</div><div class="mj-table">{table}</div>{none}<p class="note"><a href="/?p=workflows&setup=1">Change the file by hand</a></p>"#)
 }
 
 /// How many repositories are shown before a search.

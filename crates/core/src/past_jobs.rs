@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::route_lines;
+use futures::future::{join3, join_all};
 use serde_json::{json, Value};
 
 /// How many workflow files' last runs are read, and for how many a run older than the repository's last hundred is looked
@@ -47,7 +48,8 @@ fn jobs_of(run: &Value) -> Vec<Value> {
 impl<'a> ControlPlane<'a> {
     /// `GET /workflows/past?repo=OWNER/NAME`: `{ repo, files: [{ path, name, ran_at, jobs: [{ name, labels, legs, ms,
     /// skipped, state, label, why }] }] }`. `state`: `moves` (as `label`), `asks` (it would, and it puts something out),
-    /// `stays` (with why), `here` (it asks for a runner of SuperCI's already). `connected`: whether any provider is.
+    /// `stays` (with why), `here` (it asks for a runner of SuperCI's already, or its route job sent it). `connected`:
+    /// whether any provider is. A file `unread`: past those read.
     pub(super) async fn past_jobs(&self, url: &url::Url) -> Result<Response> {
         let repo = url.query_pairs().find(|(k, _)| k == "repo").map(|(_, v)| v.into_owned()).unwrap_or_default();
         let now = self.clock.now_ms();
@@ -66,14 +68,22 @@ impl<'a> ControlPlane<'a> {
         let mut said = std::collections::BTreeMap::<String, Option<String>>::new();
         for f in read["files"].as_array_mut().into_iter().flatten() {
             let jobs: Vec<Value> = f["jobs"].as_array().cloned().unwrap_or_default();
+            // A job a route job sent has the label it was given (GitHub's own, Blacksmith's), not SuperCI's: known by what
+            // the route gave, while it is kept (a week), else by there being one.
+            let route = f["route"].take();
+            let ours = route["label"].as_str().is_some_and(|l| self.is_route(l));
+            let kept = match route["id"].as_u64().filter(|_| ours) { Some(id) => get_json::<super::route_jobs::Route>(self.store, &format!("route:{id}")).await?.filter(|r| !r.routes.is_empty()), None => None };
+            let sent = |l: &str| ours && kept.as_ref().is_none_or(|r| r.routes.iter().any(|to| to.routed == l));
             let mut out = vec![];
             for mut j in jobs {
                 let labels: Vec<String> = j["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str().map(str::to_string)).collect();
                 // (The route job itself is no job of the repository's.)
-                if labels.iter().any(|l| *l == format!("{base}/route")) { continue }
+                if labels.iter().any(|l| l.ends_with("/route")) { continue }
                 let (state, label, why) = match labels.as_slice() {
                     [] => ("stays", None, Some("GitHub does not say what it runs on".to_string())),
                     _ if labels.iter().any(|l| matches!(self.config.parse(l), Some(Ok(_)))) => ("here", None, None),
+                    [l] if sent(l) => ("here", None, None),
+                    _ if route.is_object() && !ours => ("stays", None, Some("another SuperCI's route job sends this file's jobs".into())),
                     [l] => match (route_lines::from_github(l, &base), crate::vendors::of_label(l)) {
                         (Some(mut label), _) => {
                             // (Only arm64 computers, a Mac's Linux VMs: the label says so, as a job without it asks for x64.)
@@ -105,30 +115,42 @@ impl<'a> ControlPlane<'a> {
         let (app, gh) = self.app_for(repo).await?;
         let api = app.api();
         let get = |path: String| { let (api, gh) = (api.clone(), gh.clone()); async move { github::gh(self.http, &api, "GET", &path, &gh, None).await } };
-        let public = github::repository(self.http, &api, &gh, repo).await?["private"] == false;
-        let files = github::workflows(self.http, &api, &gh, repo).await?;
-        let runs = get(format!("/repos/{repo}/actions/runs?status=completed&exclude_pull_requests=true&per_page=100")).await?;
+        // (Side by side: one after another they took a repository with many workflows ten seconds and more.)
+        let (about, files, runs) = join3(github::repository(self.http, &api, &gh, repo), github::workflows(self.http, &api, &gh, repo),
+            get(format!("/repos/{repo}/actions/runs?status=completed&exclude_pull_requests=true&per_page=100"))).await;
+        let (public, files, runs) = (about?["private"] == false, files?, runs?);
         // (A run's `path` may carry the ref it was called with.)
         let of = |path: &str| {
-            let all: Vec<&Value> = runs["workflow_runs"].as_array().into_iter().flatten().filter(|r| r["path"].as_str().is_some_and(|p| p.split('@').next() == Some(path))).collect();
-            all.iter().find(|r| r["conclusion"] == "success").or(all.first()).map(|r| (*r).clone())
+            let all: Vec<(usize, &Value)> = runs["workflow_runs"].as_array().into_iter().flatten().enumerate().filter(|(_, r)| r["path"].as_str().is_some_and(|p| p.split('@').next() == Some(path))).collect();
+            all.iter().find(|(_, r)| r["conclusion"] == "success").or(all.first()).map(|(_, r)| (all[0].0, (*r).clone()))
         };
-        let (mut out, mut older, mut read) = (vec![], 0, 0);
-        for (path, name) in files {
-            let mut run = of(&path);
-            if run.is_none() && older < OLDER {
-                older += 1;
-                let file = path.rsplit('/').next().unwrap_or_default();
-                run = get(format!("/repos/{repo}/actions/workflows/{file}/runs?status=completed&per_page=1")).await.ok().and_then(|r| r["workflow_runs"].get(0).cloned());
-            }
+        // The files run last first (GitHub lists the newest run first); then those with no run among these.
+        let mut found: Vec<(String, String, Option<(usize, Value)>)> = files.into_iter().map(|(path, name)| { let run = of(&path); (path, name, run) }).collect();
+        found.sort_by_key(|(_, _, run)| run.as_ref().map_or(usize::MAX, |(at, _)| *at));
+        let older = found.iter().filter(|(_, _, run)| run.is_none()).take(OLDER).map(|(path, _, _)| {
+            let last = get(format!("/repos/{repo}/actions/workflows/{}/runs?status=completed&per_page=1", path.rsplit('/').next().unwrap_or_default()));
+            async move { last.await.ok().and_then(|r| r["workflow_runs"].get(0).cloned()) }
+        });
+        let mut older = join_all(older).await.into_iter();
+        let runs: Vec<Option<Value>> = found.iter_mut().map(|(_, _, run)| match run.take() { Some((_, r)) => Some(r), None => older.next().flatten() }).collect();
+        let read = join_all(runs.iter().flatten().take(FILES).map(|run| get(format!("/repos/{repo}/actions/runs/{}/jobs?per_page=100", run["id"])))).await;
+        let mut read = read.into_iter();
+        let out: Vec<Value> = found.into_iter().zip(runs).map(|((path, name, _), run)| {
             let mut f = json!({ "path": path, "name": name, "ran_at": null, "jobs": [] });
-            if let Some(run) = run.filter(|_| read < FILES) {
-                read += 1;
+            if let Some(run) = run {
                 f["ran_at"] = run["run_started_at"].clone();
-                if let Ok(jobs) = get(format!("/repos/{repo}/actions/runs/{}/jobs?per_page=100", run["id"])).await { f["jobs"] = jobs_of(&jobs).into() }
+                match read.next() {
+                    Some(Ok(jobs)) => {
+                        f["jobs"] = jobs_of(&jobs).into();
+                        // (Its route job, by its label: what it sent is asked of here, not kept with this.)
+                        if let Some(r) = jobs["jobs"].as_array().into_iter().flatten().find(|j| j["labels"][0].as_str().is_some_and(|l| l.ends_with("/route"))) { f["route"] = json!({ "id": r["id"], "label": r["labels"][0] }) }
+                    }
+                    Some(Err(_)) => {}
+                    None => f["unread"] = true.into(),
+                }
             }
-            out.push(f);
-        }
+            f
+        }).collect();
         Ok(json!({ "repo": repo, "public": public, "files": out }))
     }
 
