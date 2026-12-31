@@ -1,6 +1,6 @@
 name: Windows
 # SuperCI on a Windows computer, on GitHub's Windows runner: superci-host's job VMs end to end (OpenVMM on the Windows
-# Hypervisor Platform, built from its pinned source; the VM's programs built on Linux), superci-net's and the app
+# Hypervisor Platform, built from its pinned source; the VM's programs built on Linux), superci-net's, superci's and the app
 # model's tests, and the host's lint for Windows; SuperCI for Windows (the app) built as it ships, its pages drawn.
 on:
   workflow_dispatch:
@@ -10,6 +10,9 @@ on:
       - crates/host/**
       # (What a computer says to its control plane, and what that takes.)
       - crates/core/src/hosts.rs
+      - crates/cli/src/**
+      - crates/cli/tests/hosts.rs
+      - crates/cli/tests/common/**
       - crates/testkit/**
       - crates/net/**
       - crates/vm-init/**
@@ -124,6 +127,16 @@ jobs:
           cargo test -p superci-host --bin superci-host app_update_windows
           # (A control plane as it runs, no stand-in: issue 335.)
           cargo test -p superci-host --test join
+      # (The programs it carries are empty stand-ins: none is sent anywhere here.)
+      - name: superci's own commands, asked of a control plane
+        shell: bash
+        run: |
+          for f in crates/plane-aws/build/bootstrap.zip crates/plane-cloudflare/build/index.js crates/plane-cloudflare/build/index_bg.wasm crates/plane-modal/build/superci-plane \
+            crates/runners-cloudflare/build/index.js crates/runners-cloudflare/build/index_bg.wasm \
+            target/{aarch64,x86_64}-unknown-linux-musl/release/{superci-cache,superci-job,superci-layers} target/x86_64-pc-windows-gnu/release/{superci-cache,superci-job}.exe; do
+            mkdir -p "$(dirname "$f")"; [ -e "$f" ] || echo placeholder > "$f"
+          done
+          cargo test -p superci --test hosts
       - name: A job's VM end to end
         shell: pwsh
         env:
