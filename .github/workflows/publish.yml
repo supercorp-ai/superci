@@ -284,6 +284,9 @@ jobs:
         env:
           RELEASE_VERSION: ${{ inputs.version }}
         run: '[ "$(host/${{ matrix.file }} --version)" = "superci-host $RELEASE_VERSION" ]'
+      - name: It joins a control plane (Linux's does in Coverage)
+        if: ${{ !matrix.zig }}
+        run: cargo test --locked -p superci-host --test join
       - name: SuperCI for Mac (the menu bar app, superci-host inside), signed with the Developer ID and notarized when they are set up
         if: ${{ !matrix.zig }}
         env:
@@ -412,6 +415,9 @@ jobs:
           carried=$(cat target/vm/x86_64/superci-init target/vm/x86_64/mke2fs target/vm/x86_64/openvmm.exe | wc -c)
           size=$(wc -c < host/superci-host-windows-x64.exe); [ "$size" -gt "$carried" ] || { echo "superci-host is $size bytes, less than the $carried it carries" >&2; exit 1; }
           [ "$(host/superci-host-windows-x64.exe --version | tr -d '\r')" = "superci-host $RELEASE_VERSION" ]
+      # (Asked of a control plane as it runs: a computer no control plane takes is not published. Issue 335.)
+      - name: It joins a control plane
+        run: cargo test --locked -p superci-host --test join
       - name: SuperCI for Windows, and its installer
         shell: pwsh
         env:
