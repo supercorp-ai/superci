@@ -21,6 +21,7 @@ case "$*" in
   "service retrieve") if [ -f "$SUPERCI_HOME/service" ]; then cat "$SUPERCI_HOME/service"; else echo '{"service":false,"by_app":false}'; fi ;;
   "service create"*) case "$*" in *--by-app*) b=true ;; *) b=false ;; esac; echo "{\"service\":true,\"by_app\":$b}" > "$SUPERCI_HOME/service"; echo "Serving." ;;
   "service delete"*) rm -f "$SUPERCI_HOME/service"; echo "Stopped." ;;
+  "join --plane=https://gone.example.com"*) echo "The control plane at https://gone.example.com did not answer." >&2; exit 1 ;;
   "join --plane=https://acmeci.example.com"*) echo '{"state":"joining","plane":"https://acmeci.example.com","code":"WXYZ-2345","at_ms":'"$(date +%s)"'000}' > "$SUPERCI_HOME/host/joining.json"; sleep 5; rm "$SUPERCI_HOME/host/joining.json" ;;
   *) echo "ok" ;;
 esac
@@ -68,14 +69,28 @@ for page in this recent log resources images workspaces general pair; do
   import -window root "$snaps/$page.png"
   kill $pid; wait $pid 2>/dev/null || true
 done
+# (No window manager here gives a window the keys.)
+keys() { xdotool search --onlyvisible --name SuperCI | tail -1 | xargs -I{} xdotool windowfocus --sync {}; }
+# (Not let in: it says why, and Enter tries again.)
+"$app" "superci://join?plane=https%3A%2F%2Fgone.example.com" > "$work/not-let-in.out" 2>&1 &
+pid=$!
+sleep 4
+keys
+xdotool key Return
+sleep 3
+import -window root "$snaps/not-let-in.png"
+xdotool key Return
+sleep 2
+kill -0 $pid || { echo "SuperCI for Linux ended as a workspace did not answer:"; cat "$work/not-let-in.out"; exit 1; }
+kill $pid; wait $pid 2>/dev/null || true
+[ "$(grep -c -- "^join --plane=https://gone.example.com" "$SUPERCI_HOME/asked")" = 2 ] || { echo "Not asked again after a workspace did not answer:"; cat "$SUPERCI_HOME/asked"; exit 1; }
 # (Issue 336: let in, a person is told the one thing left until jobs come, and its window says so after.)
 touch "$work/apart"
 write_status
 "$app" "superci://join?plane=https%3A%2F%2Facmeci.example.com" > "$work/let-in.out" 2>&1 &
 pid=$!
 sleep 4
-# (No window manager here gives a window the keys.)
-xdotool search --onlyvisible --name SuperCI | tail -1 | xargs -I{} xdotool windowfocus --sync {}
+keys
 xdotool key Return
 sleep 3
 import -window root "$snaps/code.png"

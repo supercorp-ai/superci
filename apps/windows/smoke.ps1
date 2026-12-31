@@ -181,6 +181,18 @@ Stop
 
 # (Issue 336: beside the fixtures' stand-in for superci-host, which is let in by a workspace not connected to GitHub yet.)
 if ($env:SUPERCI_HOST_PROGRAM) {
+  Say "A workspace that does not answer"
+  Start-Process "superci://join?plane=https%3A%2F%2Fgone.example.com"
+  Must "asking to pair with that address" (Wait 40 { Asks "https://gone.example.com" })
+  Start-Sleep 1
+  Must "its button takes a press" (Press "Get pairing code")
+  Must "it says why" (Wait 15 { Shows "The control plane at https://gone.example.com did not answer." })
+  Must "with what was typed" (Asks "https://gone.example.com")
+  Must "and its button to try again" ([bool](Its-Button "Get pairing code") -and (Its-Button "Get pairing code").Current.IsEnabled)
+  Picture "not-let-in"
+  Must "which asks once more" ((Press "Get pairing code") -and (Wait 5 { Shows "Waiting for approval" }))
+  Stop
+
   Say "Let in by a workspace that is not connected to GitHub yet"
   $its = Join-Path $env:SUPERCI_HOME host
   $kept = @{}; foreach ($f in "host.json", "status.json") { $kept[$f] = [IO.File]::ReadAllText((Join-Path $its $f)) }

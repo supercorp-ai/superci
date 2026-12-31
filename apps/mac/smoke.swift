@@ -100,12 +100,13 @@ func frame(_ e: AXUIElement) -> CGRect? {
     return CGRect(origin: o, size: s)
 }
 /// What the app shows that has this said of it (its title, or what a screen reader says): not its own menus' items.
-func find(_ words: String, in root: AXUIElement? = nil, depth: Int = 0) -> AXUIElement? {
-    guard let root else { return running().map(AXUIElementCreateApplication).flatMap { find(words, in: $0, depth: 0) } ?? extra().flatMap { find(words, in: $0, depth: 0) } }
+/// By how it begins, or `within` (a button is said with all that is on it).
+func find(_ words: String, within: Bool = false, in root: AXUIElement? = nil, depth: Int = 0) -> AXUIElement? {
+    guard let root else { return running().map(AXUIElementCreateApplication).flatMap { find(words, within: within, in: $0, depth: 0) } ?? extra().flatMap { find(words, within: within, in: $0, depth: 0) } }
     if value(root, kAXRoleAttribute) as? String == kAXMenuBarRole { return nil }
-    for n in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute] where (value(root, n) as? String)?.hasPrefix(words) == true { return root }
+    for n in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute] { if let s = value(root, n) as? String, within ? s.contains(words) : s.hasPrefix(words) { return root } }
     guard depth < 14 else { return nil }
-    for k in value(root, kAXChildrenAttribute) as? [AXUIElement] ?? [] { if let f = find(words, in: k, depth: depth + 1) { return f } }
+    for k in value(root, kAXChildrenAttribute) as? [AXUIElement] ?? [] { if let f = find(words, within: within, in: k, depth: depth + 1) { return f } }
     return nil
 }
 /// Its icon, as macOS tells other programs of it: it is there while the icon is off the screen too.
@@ -204,6 +205,7 @@ h="$SUPERCI_HOME/host"; now=$(date +%s)
 case "$1 $2" in
   "--version ") echo "superci-host 0.0.0" ;;
   "service retrieve") echo '{"service":true,"by_app":true}' ;;
+  "join --plane=https://gone.example.com") echo "The control plane at https://gone.example.com did not answer." >&2; exit 1 ;;
   "join --plane=\(plane)")
     echo '{"state":"joining","plane":"\(plane)","code":"WXYZ-2345","at_ms":'$now'000}' > "$h/joining.json"
     sleep 3
@@ -219,6 +221,13 @@ try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath:
 // (macOS jobs off, whose image is still here.)
 UserDefaults(suiteName: id)?.set(0, forKey: "macosJobs")
 CFPreferencesAppSynchronize(id as CFString)
+follow("superci://join?plane=https%3A%2F%2Fgone.example.com", with: lets.path)
+must("asking to pair with one that does not answer", wait(20) { find("https://gone.example.com") != nil })
+must("its button takes a press", push("Get pairing code"))
+let gone = "The control plane at https://gone.example.com did not answer."
+must("it says why", wait { find(gone, within: true) != nil })
+must("with what was typed, and its button to try again", find("https://gone.example.com") != nil && find("Get pairing code") != nil)
+picture("not-let-in")
 follow("superci://join?plane=https%3A%2F%2Fsuperci.example.com", with: lets.path)
 must("asking to pair with that address", wait(20) { find(plane) != nil })
 must("its button takes a press", push("Get pairing code"))
@@ -233,7 +242,7 @@ picture("let-in")
 must("put off, that window closes", push("Later") && wait(6) { window() == nil })
 rest(1)
 _ = press()
-must("its menu says that no jobs come yet", wait { menu() != nil && find("No jobs can come yet") != nil })
+must("its menu says that no jobs come yet", wait { menu() != nil && find("No jobs can come yet", within: true) != nil })
 must("and why", find("Acme is not connected to GitHub yet") != nil)
 rest(0.8)
 picture("no-jobs-yet")

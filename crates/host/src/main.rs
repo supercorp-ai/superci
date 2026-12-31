@@ -1146,7 +1146,7 @@ fn ask(plane: &str, path: &str, key: Option<&str>, body: &Value) -> std::result:
 
 /// Joins: asks for a code, says it (and in `joining.json`, for its app), and waits (ten minutes at most) for a person
 /// to approve it; kept with the CIs it joined before.
-fn join(plane: &str, name: Option<&str>, folder: &Path) -> Result<Kept> {
+fn join(plane: &str, name: Option<&str>, folder: &Path, again: &str) -> Result<Kept> {
     let joining = folder.join("joining.json");
     let said = |v: Value| { let _ = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&joining, v.to_string())); };
     let ended = (|| {
@@ -1160,7 +1160,7 @@ fn join(plane: &str, name: Option<&str>, folder: &Path) -> Result<Kept> {
             match ask(plane, "/hosts/join/poll", None, &json!({ "code": code, "device": device })) {
                 Ok((200, k)) => break Ok(Kept { plane: plane.to_string(), host: k["host"].as_str().unwrap_or_default().into(), runner: k["runner"].as_str().unwrap_or_default().into(), key: k["key"].as_str().unwrap_or_default().into() }),
                 Ok((202, _)) | Err(_) => {}
-                Ok((_, e)) => break Err(Fail::Failed(format!("{}. Run `superci-host serve` again for a new code.", e["error"].as_str().unwrap_or("The code is not waiting any more").trim_end_matches('.')))),
+                Ok((_, e)) => break Err(Fail::Failed(format!("{}.{again}", e["error"].as_str().unwrap_or("The code is not waiting any more").trim_end_matches('.')))),
             }
         }
     })();
@@ -1190,7 +1190,8 @@ fn join_only(args: &Args) -> Result<()> {
     let Some(plane) = plane_of(args)? else { return Err(Fail::Usage("--plane is the control plane's address: https://….".into())) };
     // (Joined to it already, as from its command line before its app: that one is this computer, its images kept.)
     if let Some(k) = joins(&folder).into_iter().find(|k| k.plane == plane) { println!("This computer is {} in {} already.", k.host, k.runner); return Ok(()) }
-    let k = join(&plane, args.get("name"), &folder)?;
+    // (What starts this is an app, whose own button asks for another code.)
+    let k = join(&plane, args.get("name"), &folder, "")?;
     println!("This computer is {} in {}.", k.host, k.runner);
     Ok(())
 }
@@ -1232,7 +1233,7 @@ fn serve(args: &Args) -> Result<()> {
     let failed = |e: std::io::Error| Fail::Failed(format!("{}: {e}", folder.display()));
     let lock = || std::fs::File::create(folder.join("serve.lock")).step().map_err(failed);
     if let Some(plane) = given.filter(|p| !joins(&folder).iter().any(|k| k.plane == *p)) {
-        let k = join(&plane, args.get("name"), &folder)?;
+        let k = join(&plane, args.get("name"), &folder, " Run `superci-host serve` again for a new code.")?;
         // (Another serve from this folder, as its service: that one asks it for jobs too, from its next round.)
         if let Err(std::fs::TryLockError::WouldBlock) = lock()?.try_lock() { println!("This computer is {} in {}: the superci-host serving from {} serves it too.", k.host, k.runner, folder.display()); return Ok(()) }
     }

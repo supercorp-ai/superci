@@ -1,6 +1,8 @@
 # The stand-in superci-host's join: its code shows for three seconds, then this PC is let in, by a workspace that is not
-# connected to GitHub yet (its status says so, as its control plane said it, and is fresh for ten minutes).
+# connected to GitHub yet (its status says so, as its control plane said it, and is fresh for ten minutes). One at
+# "gone" does not answer.
 $plane = [regex]::Match(($args -join " "), "https://[^ ""]+").Value
+if ($plane -like "*gone*") { [Console]::Error.WriteLine("The control plane at $plane did not answer."); exit 1 }
 $folder = Join-Path $env:SUPERCI_HOME host
 $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
 "{`"state`":`"joining`",`"plane`":`"$plane`",`"code`":`"WXYZ-2345`",`"at_ms`":$now}" | Set-Content -NoNewline (Join-Path $folder joining.json)

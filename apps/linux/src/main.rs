@@ -502,6 +502,7 @@ impl App {
         let me = row(&host::machine_name(), &format!("{} cores · {} GB RAM", m.cpus, m.memory_gb));
         me.add_prefix(&gtk::Image::builder().icon_name("dev.superci.SuperCI-computer-symbolic").pixel_size(32).build());
         let s = label(&state, &["heading"]);
+        s.set_wrap(false);
         tone(&s, t);
         me.add_suffix(&s);
         head.add(&me);
@@ -856,13 +857,17 @@ impl App {
         let plane = adw::EntryRow::builder().title("Control plane address").text(self.linked.borrow_mut().take().unwrap_or_default()).build();
         let name = adw::EntryRow::builder().title("Computer name").text(host::machine_name()).build();
         fields.append(&plane); fields.append(&name);
-        body.append(&label("Check the details from your dashboard.", &["dim-label"]));
-        body.append(&fields);
+        // (The form stays, out of sight, while its code waits: a join that ends without this computer in comes back to it.)
+        let form = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        body.append(&form);
+        form.append(&label("Check the details from your dashboard.", &["dim-label"]));
+        form.append(&fields);
         let said = label("", &["warning"]);
-        body.append(&said);
+        said.set_visible(false);
+        form.append(&said);
         let go = button("Get pairing code", &["pill", "suggested-action"]);
         go.set_halign(gtk::Align::Center);
-        body.append(&go);
+        form.append(&go);
         let check = { let go = go.clone(); move |p: &adw::EntryRow| go.set_sensitive(p.text().trim().starts_with("https://")) };
         check(&plane);
         plane.connect_changed(check);
@@ -882,12 +887,21 @@ impl App {
             go.set_sensitive(false);
             go.set_label("Asking…");
             let (p, n) = (plane.text().trim().to_string(), name.text().trim().to_string());
+            // (Not let in: what was typed again, with why, to try once more.)
+            let back = { let (d, plane, form, said, go) = (dialog.clone(), plane.clone(), form.clone(), said.clone(), go.clone()); move |why: &str| {
+                said.set_label(why);
+                said.set_visible(true);
+                go.set_sensitive(true);
+                go.set_label("Get pairing code");
+                form.set_visible(true);
+                d.set_focus(Some(&plane));
+            } };
             match host::join(&p, &n) {
-                Err(e) => { said.set_label(&e.to_string()); go.set_sensitive(true); go.set_label("Get pairing code"); }
+                Err(e) => back(&e.to_string()),
                 Ok(child) => {
-                    let id = child.id();
                     *a.pairing.borrow_mut() = Some(child);
-                    a.waiting(&dialog, &body, id, &p);
+                    form.set_visible(false);
+                    a.waiting(&dialog, &body, &p, back);
                 }
             }
         });
@@ -897,9 +911,10 @@ impl App {
         d.present(Some(&self.window));
     }
 
-    /// The code to approve and the time it has left, until the join ends: then served (or why not).
-    fn waiting(self: &Rc<Self>, d: &adw::Dialog, body: &gtk::Box, _pid: u32, plane: &str) {
-        clear(body);
+    /// The code to approve and the time it has left, until the join ends: then served, or `back` with why not.
+    fn waiting(self: &Rc<Self>, d: &adw::Dialog, body: &gtk::Box, plane: &str, back: impl Fn(&str) + 'static) {
+        let wait = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        body.append(&wait);
         let title = label("Approve on your dashboard", &["title-2"]);
         title.set_halign(gtk::Align::Center);
         let hint = label("Providers → Your computers, or superci hosts approve.", &["dim-label"]);
@@ -909,8 +924,13 @@ impl App {
         code.set_selectable(true);
         let left = label("Waiting for approval", &["dim-label", "numeric"]);
         left.set_halign(gtk::Align::Center);
-        let said = label("", &["warning"]);
-        for w in [title.upcast_ref::<gtk::Widget>(), hint.upcast_ref(), code.upcast_ref(), left.upcast_ref(), said.upcast_ref()] { body.append(w) }
+        let copy = button("Copy", &["pill"]);
+        copy.set_halign(gtk::Align::Center);
+        { let code = code.clone(); copy.connect_clicked(move |w| w.clipboard().set_text(&code.label())); }
+        for w in [title.upcast_ref::<gtk::Widget>(), hint.upcast_ref(), code.upcast_ref(), left.upcast_ref(), copy.upcast_ref()] { wait.append(w) }
+        // (Else the code has the keys, and their mark before its first letter reads as one more.)
+        d.set_focus(Some(&copy));
+        let back = { let (body, wait) = (body.clone(), wait.clone()); Rc::new(move |why: &str| { body.remove(&wait); back(why) }) };
         let (me, d, plane, body) = (Rc::downgrade(self), d.clone(), plane.to_string(), body.clone());
         glib::timeout_add_seconds_local(1, move || {
             let Some(a) = me.upgrade() else { return glib::ControlFlow::Break };
@@ -925,9 +945,10 @@ impl App {
             let child = slot.take().unwrap();
             drop(slot);
             let out = child.wait_with_output().map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
-            if !status.success() { said.set_label(out.trim().lines().last().unwrap_or("Not paired.")); return glib::ControlFlow::Break }
-            let (d, me, plane, body) = (d.clone(), Rc::downgrade(&a), plane.clone(), body.clone());
+            if !status.success() { back(out.trim().lines().last().filter(|l| !l.is_empty()).unwrap_or("Not paired.")); return glib::ControlFlow::Break }
+            let (d, me, plane, body, back) = (d.clone(), Rc::downgrade(&a), plane.clone(), body.clone(), back.clone());
             code.set_visible(false);
+            copy.set_visible(false);
             left.set_label("Paired. Asking what is left to do…");
             glib::spawn_future_local(async move {
                 // (Served already: that serve takes this workspace on.)
@@ -941,7 +962,7 @@ impl App {
                     if !ok || is.said || now_ms().saturating_sub(since) > SAYS_MS { break is }
                     glib::timeout_future_seconds(1).await;
                 };
-                if let Some(a) = me.upgrade() { if ok { a.paired(&d, &body, &is) } else { a.say(&why) } a.refresh() }
+                if let Some(a) = me.upgrade() { if ok { a.paired(&d, &body, &is) } else { back(&why) } a.refresh() }
             });
             glib::ControlFlow::Break
         });

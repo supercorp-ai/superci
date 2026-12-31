@@ -189,7 +189,7 @@ public sealed partial class MainWindow : Window
         // (A page that cannot be drawn says why in its place, and in the app's log: the app goes on.)
         try
         {
-            page.Content = shown switch
+            page.Content = Wide(shown switch
             {
                 "this" => DrawThis(),
                 "recent" => DrawRecent(),
@@ -197,7 +197,7 @@ public sealed partial class MainWindow : Window
                 "images" => await DrawImages(),
                 "workspaces" => DrawWorkspaces(),
                 _ => await DrawGeneral(),
-            };
+            });
         }
         catch (Exception e)
         {
@@ -210,10 +210,18 @@ public sealed partial class MainWindow : Window
 
     internal static readonly Windows.UI.Text.FontWeight StrongWeight = new() { Weight = 560 }, TitleWeight = new() { Weight = 625 };
 
+    /// <summary>A page's column: as wide as the window lets it, up to a width that reads well, at the left.</summary>
+    static Grid Wide(UIElement c)
+    {
+        var g = new Grid();
+        g.ColumnDefinitions.Add(new ColumnDefinition { MaxWidth = 820 });
+        g.Children.Add(c);
+        return g;
+    }
     /// <summary>A page: its title, as the dashboard's, then what it holds.</summary>
     static StackPanel Column(string title, double spacing = 28)
     {
-        var c = new StackPanel { Spacing = spacing, MaxWidth = 820, HorizontalAlignment = HorizontalAlignment.Left };
+        var c = new StackPanel { Spacing = spacing };
         c.Children.Add(new TextBlock { Text = title, FontSize = 23, FontWeight = TitleWeight, CharacterSpacing = -27, Margin = new Thickness(0, 0, 0, -8) });
         return c;
     }
@@ -543,7 +551,8 @@ public sealed partial class MainWindow : Window
         form.Children.Add(address);
         form.Children.Add(name);
         form.Children.Add(why);
-        var d = new ContentDialog { Title = "Pair this PC", Content = form, PrimaryButtonText = "Get pairing code", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary };
+        const string title = "Pair this PC";
+        var d = new ContentDialog { Title = title, Content = form, PrimaryButtonText = "Get pairing code", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary };
         void Check() => d.IsPrimaryButtonEnabled = address.Text.Trim().StartsWith("https://", StringComparison.Ordinal);
         address.TextChanged += (_, _) => Check();
         Check();
@@ -557,7 +566,13 @@ public sealed partial class MainWindow : Window
             deferral.Complete();
             if (!a.Flag("ok")) { why.Text = a.Text("said"); return; }
             waiting = true;
-            Waiting(d);
+            // (Not let in: what was typed again, with why, to try once more.)
+            Waiting(d, said =>
+            {
+                waiting = false;
+                (d.Title, d.Content, why.Text) = (title, form, said);
+                Check();
+            });
         };
         // (Not once it waits for a code's approval, unless it is the same one: then a new dialog, in its place.)
         Func<string, bool> fill = p => { if (p.Length == 0) return true; if (waiting) return p == address.Text.Trim(); address.Text = p; return true; };
@@ -568,17 +583,15 @@ public sealed partial class MainWindow : Window
         await Refresh();
     }
 
-    /// <summary>The code to approve and the time it has left, until the join ends: then served (or why not).</summary>
-    void Waiting(ContentDialog d)
+    /// <summary>The code to approve and the time it has left, until the join ends: then served, or `back` with why not.</summary>
+    void Waiting(ContentDialog d, Action<string> back)
     {
         var code = new TextBlock { Text = "…", FontSize = 32, FontFamily = new FontFamily("Cascadia Mono, Consolas"), HorizontalAlignment = HorizontalAlignment.Center, IsTextSelectionEnabled = true };
         var left = new TextBlock { Text = "Waiting for approval", HorizontalAlignment = HorizontalAlignment.Center, Foreground = Tone("neutral") };
-        var why = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Tone("warn") };
         var body = new StackPanel { Spacing = 12, MinWidth = 380 };
         body.Children.Add(Dim("Providers → Your computers, or superci hosts approve."));
         body.Children.Add(code);
         body.Children.Add(left);
-        body.Children.Add(why);
         d.Title = "Approve on your dashboard";
         d.Content = body;
         d.IsPrimaryButtonEnabled = false;
@@ -586,6 +599,8 @@ public sealed partial class MainWindow : Window
         t.Tick += async (_, _) =>
         {
             var p = await Native.CallAsync("pairing");
+            // (One asked before the last answer came: it is over.)
+            if (!t.IsEnabled) return;
             switch (p.Text("state"))
             {
                 case "waiting":
@@ -595,7 +610,7 @@ public sealed partial class MainWindow : Window
                     break;
                 case "paired" when p.Flag("asking"): (code.Visibility, left.Text) = (Visibility.Collapsed, "Paired. Asking what is left to do…"); break;
                 case "paired": t.Stop(); Paired(d, p); break;
-                default: t.Stop(); why.Text = p.Text("said") is { Length: > 0 } w ? w : "Not paired."; break;
+                default: t.Stop(); back(p.Text("said") is { Length: > 0 } w ? w : "Not paired."); break;
             }
         };
         d.Closed += (_, _) => t.Stop();

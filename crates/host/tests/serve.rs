@@ -512,6 +512,11 @@ fn a_join_waits_through_a_control_plane_that_drops_a_question_and_ends_when_its_
     assert!(asked[0].starts_with("POST /hosts/join ") && asked[0].contains(&format!(r#""name":"{}""#, hostname.chars().take(64).collect::<String>())) && asked[0].contains(r#""os":"linux""#) || cfg!(target_os = "macos"), "{}", asked[0]);
     assert!(asked[1..].iter().all(|a| a.starts_with("POST /hosts/join/poll ") && a.contains(r#""device":"d1""#)));
     assert!(!folder.join("host.json").exists());
+    // (`join`, which the apps start, names no command to run: a button of theirs asks for another code.)
+    let (plane, asked) = scripted(vec![Some((200, r#"{"code":"BCDF-GHJK","device":"d1","poll_s":0}"#)), Some((404, r#"{"error":"This code was used: ask for another"}"#))]);
+    let (code, said) = ended(&["join", &format!("--plane={plane}"), &format!("--folder={}", temp("gone-app").display())], &[]);
+    assert!(code == Some(1) && said.trim_end().ends_with("This code was used: ask for another."), "{said}");
+    asked.join().unwrap();
 }
 
 #[test]
