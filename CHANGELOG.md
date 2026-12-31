@@ -4,10 +4,11 @@ What changed in each version of SuperCI. The dashboard shows the entries your co
 
 ## 0.33.2
 
-Windows PCs can join, and the first job is one file away
+Windows PCs can join, and you see what moves before it does
 
 - **A Windows PC can be added as one of your computers.** Every control plane turned it away since 0.27.0, with "Say the computer's name, os (macos or linux)…". Update the control plane, then join it again: the PC's own program needs no update. The dashboard also names it Windows, where it would have said Linux.
-- **The first job is a small test workflow you add at GitHub.** Overview's last step lists the repositories SuperCI is installed on, and "Add test workflow" opens GitHub's own editor with the file written for your runners. Committing it runs it, and your own workflows stay as they are. Set up workflow and the coding agent's prompt are still there for those.
+- **Move your jobs shows what would change before anything does.** Overview's last step and Workflows open it. Pick a repository and see each job GitHub ran there last, what it asks for now, and whether it moves to SuperCI or stays, with why. One button copies a prompt that names those jobs for your coding agent, which opens a pull request. SuperCI needs no new GitHub permission for this and never reads your files.
+- **`superci workflows update` writes the route job.** With a provider such as Blacksmith, BuildPulse or GitHub in the order, it used to write a plain `runs-on` line, which those providers cannot take. It now adds the route job, points each job at it, and keeps existing `needs` and matrices. Check YAML suggests the same. A job that no provider in your order can run, such as a Mac job without a Mac, is left where it is, with why.
 
 Thanks to [@kyya](https://github.com/kyya), who found why Windows was turned away ([335](https://github.com/supercorp-ai/superci/issues/335)).
 

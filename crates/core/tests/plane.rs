@@ -12373,6 +12373,64 @@ fn a_job_whose_repository_github_gives_no_token_for_is_said_so_wherever_it_is_re
     assert_eq!(json(&run(key(Request::new("POST", &format!("{PLANE_URL}/runs/3/cancel")))))["error"], "GitHub gave no token for its repository");
 }
 
+/// A repository's jobs as GitHub ran them last, each with what becomes of it here: moved, asked about first, left with
+/// why, or here already; read from GitHub once in a while, and whatever GitHub does not have, said as not there.
+#[test]
+fn a_repositorys_past_jobs_are_said_with_what_becomes_of_each() {
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let asked = std::cell::RefCell::new(Vec::<String>::new());
+    let public = std::cell::Cell::new(false);
+    let answer = |v: serde_json::Value| Some(Response::new(200, "application/json", v.to_string()));
+    let job = |name: &str, labels: &[&str]| serde_json::json!({ "name": name, "labels": labels, "started_at": "2026-12-30T10:00:00Z", "completed_at": "2026-12-30T10:06:00Z", "conclusion": "success" });
+    let files = serde_json::Value::from(["ci", "release", "old", "never"].map(|n| serde_json::json!({ "path": format!(".github/workflows/{n}.yml"), "name": n, "state": "active" })).to_vec());
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        let path = r.url.strip_prefix("https://api.github.com").unwrap_or_default();
+        if path.starts_with("/repos/") { asked.borrow_mut().push(path.to_string()) }
+        let run = |id: u64, file: &str, how: &str| serde_json::json!({ "id": id, "path": format!(".github/workflows/{file}@main"), "conclusion": how, "run_started_at": "2026-12-30T10:00:00Z" });
+        match path {
+            "/repos/acme/web" => answer(serde_json::json!({ "private": !public.get() })),
+            p if p.starts_with("/repos/acme/web/actions/workflows?") => answer(serde_json::json!({ "total_count": 4, "workflows": files })),
+            p if p.starts_with("/repos/acme/web/actions/runs?") => answer(serde_json::json!({ "workflow_runs": [run(3, "ci.yml", "failure"), run(2, "ci.yml", "success"), run(4, "release.yml", "cancelled")] })),
+            p if p.starts_with("/repos/acme/web/actions/workflows/old.yml/runs?") => answer(serde_json::json!({ "workflow_runs": [run(1, "old.yml", "success")] })),
+            p if p.starts_with("/repos/acme/web/actions/workflows/never.yml/runs?") => answer(serde_json::json!({ "workflow_runs": [] })),
+            p if p.starts_with("/repos/acme/web/actions/runs/2/jobs?") => answer(serde_json::json!({ "jobs": [job("test (1)", &["ubuntu-latest"]), job("test (2)", &["ubuntu-latest"]), job("moved", &["superci/cpu=4"]), job("superci", &["superci/route"]), job("theirs", &["self-hosted", "gpu"]), job("fast", &["blacksmith-4vcpu-ubuntu-2404"]), job("own", &["our-machine"]), job("none", &[])] })),
+            p if p.starts_with("/repos/acme/web/actions/runs/4/jobs?") => answer(serde_json::json!({ "jobs": [job("build-mac", &["macos-15"]), job("deploy / web", &["ubuntu-latest"])] })),
+            p if p.starts_with("/repos/acme/web/actions/runs/1/jobs?") => Some(Response::new(500, "application/json", "{}")),
+            _ => None,
+        }
+    });
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    config.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+    config.routing.order = vec![Pool::of("cloudflare")];
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let ask = |path: &str| json(&block_on(plane.handle(get(path).with_header("authorization", "Bearer dashboard-session-key-1"))));
+    let said = ask("/workflows/past?repo=acme/web");
+    let states = |f: usize| said["files"][f]["jobs"].as_array().unwrap().iter().map(|j| format!("{} {} {}", j["name"].as_str().unwrap(), j["state"].as_str().unwrap(), j["label"].as_str().unwrap_or("-"))).collect::<Vec<_>>();
+    assert_eq!(states(0), ["test moves superci", "moved here -", "theirs stays -", "fast stays -", "own stays -", "none stays -"], "{said}");
+    assert_eq!((said["files"][0]["jobs"][0]["legs"].as_u64(), said["files"][0]["jobs"][0]["ms"].as_u64()), (Some(2), Some(360_000)));
+    assert!(said["files"][0]["jobs"][3]["why"].as_str().unwrap().contains("Blacksmith"), "{said}");
+    assert_eq!(states(1), ["build-mac stays superci/os=macos/image=macos15", "deploy / web asks superci"], "{said}");
+    assert!(!said["files"][1]["jobs"][0]["why"].as_str().unwrap().is_empty(), "{said}");
+    // (Its last run is there and GitHub does not say its jobs; and one that never ran.)
+    assert_eq!((said["files"][2]["ran_at"].is_string(), states(2).len()), (true, 0));
+    assert_eq!((said["files"][3]["ran_at"].is_null(), states(3).len()), (true, 0));
+    // Again within ten minutes: nothing asked of GitHub.
+    let before = asked.borrow().len();
+    assert_eq!(ask("/workflows/past?repo=acme/web"), said);
+    assert_eq!(asked.borrow().len(), before);
+    // A public repository not allowed on your own runners: its jobs stay, with why.
+    public.set(true);
+    store.0.borrow_mut().remove("pastjobs:acme/web");
+    let open = ask("/workflows/past?repo=acme/web");
+    assert_eq!(open["files"][0]["jobs"][0]["state"], "stays", "{open}");
+    assert!(open["files"][0]["jobs"][0]["why"].as_str().unwrap().contains("public"), "{open}");
+    // Labels asked of by themselves, as `superci workflows update` does.
+    let never = ask("/labels/check?label=superci&label=superci%2Fos%3Dmacos&label=other");
+    assert!(never["never"]["superci"].is_null() && never["never"]["superci/os=macos"].is_string() && never["never"]["other"].is_string(), "{never}");
+}
+
 #[test]
 fn an_app_installed_nowhere_has_no_public_repositories_and_nothing_to_uninstall_and_one_github_refuses_is_said_on_leaving() {
     let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
@@ -14903,8 +14961,8 @@ fn a_control_plane_with_no_github_yet_has_no_repositories_and_says_so_until_an_a
     for asks in [2, 4] {
         let said = json(&run_label(&store, &half, &wakes, &cache, &config, get("/github/public-repos").with_header("authorization", "Bearer dashboard-session-key-1")));
         assert_eq!((&said["repos"], &said["private"], said["failed"].as_array().map(Vec::len)), (&serde_json::json!(["acme/site"]), &serde_json::json!(["acme/app", "acme/old"]), Some(1)), "{said}");
-        // (Those a workflow can be added to, the last pushed to first: not an archived one.)
-        assert_eq!(said["newest"], serde_json::json!([{ "name": "acme/app", "url": "https://github.com/acme/app", "branch": "trunk", "private": true }, { "name": "acme/site", "url": "https://github.com/acme/site", "branch": "main", "private": false }]));
+        // (The last pushed to first: not an archived one.)
+        assert_eq!(said["newest"], serde_json::json!(["acme/app", "acme/site"]));
         assert!(said["failed"][0].as_str().is_some_and(|f| f.starts_with("beta: ")), "{said}");
         assert_eq!(half.0.calls.borrow().iter().filter(|c| c.1.starts_with("https://api.github.com/app/installations") && !c.1.contains("access_tokens")).count(), asks);
     }

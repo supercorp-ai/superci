@@ -390,7 +390,16 @@ fn a_checkouts_workflows_are_read_and_each_job_routed_through_superci_with_forks
     // A runner service in the order: its route job said where no workflow has one, and not once one has.
     assert!(common::command(&home).args(["runners", "create", "blacksmith"]).output().unwrap().status.success());
     let route = "Blacksmith takes its jobs only through a route job";
-    for args in [&["workflows", "list"][..], &["workflows", "update"]] { let said = String::from_utf8_lossy(&in_dir(args).stdout).into_owned(); assert!(said.contains(route), "{args:?}: {said}") }
+    let said = String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).into_owned();
+    assert!(said.contains(route), "{said}");
+    // The update then writes it, with each job placed by it; again, nothing is left.
+    let before = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
+    let said = String::from_utf8_lossy(&in_dir(&["workflows", "update"]).stdout).into_owned();
+    assert!(said.contains("Rewrote .github/workflows/ci.yml, each job placed by a route job."), "{said}");
+    let now = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
+    assert!(now.contains("jobs:\n  superci:\n    uses: supercorp-ai/superci/.github/workflows/route.yml@v0\n    with:\n      jobs: |\n        tests: superci/cpu=8\n") && now.contains("    needs: superci\n    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).tests }} # fast"), "{now}");
+    assert!(String::from_utf8_lossy(&in_dir(&["workflows", "update"]).stdout).contains("Every job that can be routed is."));
+    std::fs::write(dir.join(".github/workflows/ci.yml"), before).unwrap();
     std::fs::write(dir.join(".github/workflows/routed.yml"), "on: push\njobs:\n  superci:\n    uses: supercorp-ai/superci/.github/workflows/route.yml@v0\n    with:\n      jobs: |\n        build: superci\n  build:\n    needs: superci\n    runs-on: ${{ fromJSON(needs.superci.outputs.runs-on).build }}\n").unwrap();
     assert!(!String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).contains(route));
     std::fs::remove_file(dir.join(".github/workflows/routed.yml")).unwrap();

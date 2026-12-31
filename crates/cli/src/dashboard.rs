@@ -3394,6 +3394,16 @@ impl Dashboard {
                 return Ok(Response::new(200, "application/json", answer.to_string()))
             }
 
+            // Move your jobs' list (`move_plan`). A control plane that does not read past jobs, or GitHub not answering: the
+            // prompt alone, which has the agent list them.
+            ("GET", "/workflows/past") => {
+                let Some(v) = self.current()? else { return Ok(message(404, "No control plane", "")) };
+                let repo: String = q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "._/-".contains(*c)).take(140).collect();
+                let past = cloudflare::plane_get(v.plane.url(), &self.status_key, &format!("/workflows/past?repo={}", url_part(&repo))).unwrap_or_default();
+                let html = move_plan(&v, default_arm_only(&v, &self.status_key), &repo, &past);
+                return Ok(Response::new(200, "application/json", serde_json::json!({ "html": html }).to_string()))
+            }
+
             // A job's tests, as its whole log says them (`superci jobs retrieve --tests`): the job log's Tests.
             ("GET", "/job/tests") => {
                 let (id, gl) = (q("id"), q("gl"));
@@ -5157,6 +5167,7 @@ function keep(u){['w','c'].forEach(function(n){if(!u.searchParams.has(n)){if(qp(
 (function(){var u=new URL(location.href);if(u.searchParams.has('c')&&!u.searchParams.get('c')){u.searchParams.delete('c');history.replaceState(null,'',u.pathname+u.search+u.hash)}})();
 // A request of this page's own, for its workspace and control plane (as the link names them: another's is refused).
 function superciHere(path){var u=new URL(path,location.href);if(qp('w'))u.searchParams.set('w',qp('w'));if(cc())u.searchParams.set('c',cc());return u.pathname+u.search}
+function superciMove(){var b=main.querySelector('[data-move]');if(!b||b.superci)return;b.superci=1;fetch(superciHere(b.dataset.move),{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){if(document.contains(b))b.innerHTML=j.html}).catch(function(){b.superci=0})}
 function superciWfIdle(){var b=main.querySelector('[data-wf-idle]');if(!b||b.superci)return;b.superci=1;fetch(superciHere(b.dataset.wfIdle),{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(j){if(j.count==null||!document.contains(b))return;var p=main.querySelector('.wf-idle');p.innerHTML=j.html;b.querySelector('b').textContent=j.count;b.hidden=false;b.addEventListener('click',function(){var on=b.getAttribute('aria-pressed')!=='true';b.setAttribute('aria-pressed',on?'true':'false');b.classList.toggle('on',on);p.hidden=!on;main.querySelectorAll('.wf-runs').forEach(function(x){x.hidden=on})})}).catch(function(){})}
 function superciLogs(){main.querySelectorAll('[data-view]').forEach(function(el){if(el.superci)return;el.superci={open:{}};var s=el.querySelector('[data-log-search]'),t=el.querySelector('[data-log-times]');s.addEventListener('input',function(){superciLogFind(el)});t.addEventListener('click',function(){el.classList.toggle('times');t.classList.toggle('on')});var tb=el.querySelector('[data-log-tests]');if(tb)tb.addEventListener('click',function(){var on=tb.getAttribute('aria-pressed')!=='true',p=el.querySelector('.log-tests'),st=el.querySelector('[data-log-steps]');tb.setAttribute('aria-pressed',on?'true':'false');tb.lastChild.textContent=on?'Log':'Tests';tb.querySelector('.ic-tests').hidden=on;tb.querySelector('.ic-log').hidden=!on;p.hidden=!on;st.hidden=on;el.classList.toggle('tests-on',on);if(on&&!p.dataset.read){p.dataset.read='1';fetch(superciHere(p.dataset.tests),{credentials:'same-origin'}).then(function(r){if(!r.ok)throw r.status;return r.text()}).then(function(h){p.innerHTML=h}).catch(function(){p.dataset.read='';p.innerHTML='<div class="t-none">Test results unavailable</div>'})}});var eb=el.querySelector('[data-log-err]');if(eb)eb.addEventListener('click',function(){var d=el.querySelector('details.lstep.failure');if(!d)return;if(!d.open){d.prog=true;d.open=true;superciLogLines(el,d)}var x=d.querySelector('.ll.ke')||d;x.scrollIntoView({block:'center',behavior:'smooth'})});el.addEventListener('click',function(e){var b=e.target.closest('.lcopy');if(!b)return;e.preventDefault();e.stopPropagation();var d=b.closest('details'),s=el.superci.v&&el.superci.v.steps[d.step];if(!s)return;var t=s.lines.filter(function(l){return l[1]!='x'}).map(function(l){return l[2].replace(/<[^>]*>/g,'').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&')}).join('\n');navigator.clipboard.writeText(t).then(function(){b.classList.add('done');setTimeout(function(){b.classList.remove('done')},1200)})});superciLog(el)})}
 function superciLog(el){if(!document.body.contains(el))return;var u=new URL(el.dataset.view,location.href);if(qp('w'))u.searchParams.set('w',qp('w'));if(cc())u.searchParams.set('c',cc());fetch(u.pathname+u.search,{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(v){superciLogDraw(el,v);if(v.going)setTimeout(function(){superciLog(el)},2500)}).catch(function(){setTimeout(function(){superciLog(el)},5000)})}
@@ -5179,7 +5190,7 @@ function frag(){var q=location.search;return HOME+(q?q+'&fragment=1':'?fragment=
 function current(){var p=new URLSearchParams(location.search).get('p')||'overview';p=sections[p]||p;document.querySelectorAll('.side .nav a').forEach(function(a){a.setAttribute('aria-current',String(new URL(a.href).searchParams.get('p')===p))})}
 var shown='',nav=false,lay=document.querySelector('.layout'),only=lay.classList.contains('only');
 function spins(b,t){if(b.classList.contains('working'))return;b.classList.add('working');var s=document.createElement('span');s.className='mini-spin';if(b.classList.contains('pick')){b.querySelector('.pick-end').replaceChildren(s);return}b.replaceChildren(s,t||b.getAttribute('data-busy')||b.textContent)}
-function show(h){var to=h.match(/data-go="([^"]+)"/);if(to){if(new URL(to[1],location.href).pathname!==HOME){location.href=to[1];return}go(to[1]);return}document.body.classList.remove('busy');clearTimeout(timer);var ld=h.match(/data-loading="([^"]+)"/),cur=main.querySelector('[data-loading]'),again=h.match(/data-refresh="(\d+)"/);if((h===shown&&!nav)||(ld&&cur&&cur.getAttribute('data-loading')===ld[1])){if(again)timer=setTimeout(load,again[1]*1000);return}var busyEl=document.activeElement;if(!nav&&(main.querySelector('dialog[open]')||(busyEl&&main.contains(busyEl)&&/^(INPUT|TEXTAREA|SELECT)$/.test(busyEl.tagName)&&busyEl.type!=='checkbox'&&busyEl.type!=='radio'))){var od=main.querySelector('dialog[open]');if(od){var nt=document.createElement('template');nt.innerHTML=h;od.querySelectorAll('[data-live]').forEach(function(e){var n=nt.content.querySelector('[data-live="'+e.getAttribute('data-live')+'"]');if(n&&n.innerHTML!==e.innerHTML)e.innerHTML=n.innerHTML})}timer=setTimeout(load,2000);return}var fresh=nav||!!cur;nav=false;shown=h;var kept={},segWas=[].map.call(main.querySelectorAll('.thumbed>.seg-thumb'),function(t){return {k:t.parentNode.getAttribute('aria-label')||t.parentNode.className,l:getComputedStyle(t).left,w:getComputedStyle(t).width}});main.querySelectorAll('[data-keep]').forEach(function(e){kept[e.getAttribute('data-keep')]=e});var folds=[].map.call(main.querySelectorAll('details[data-fold][open]'),function(d){return d.id});main.innerHTML=h;folds.forEach(function(id){var d=document.getElementById(id);if(d)d.open=true});main.querySelectorAll('[data-keep]').forEach(function(e){var k=kept[e.getAttribute('data-keep')];if(k)e.replaceWith(k)});if(fresh){main.classList.remove('enter');void main.offsetWidth;main.classList.add('enter')}superciSegs(segWas);mark();superciTimes();superciLogs();superciWfIdle();if(window.superciPreview)superciPreview();if(window.superciWeave)superciWeave();if(window.superciRunsApply)superciRunsApply();if(window.superciFew)superciFew();main.querySelectorAll('form.picker').forEach(superciPick);if(location.hash){var hd=document.getElementById(location.hash.slice(1));if(hd){if(hd.tagName==='DETAILS')hd.open=true;hd.scrollIntoView({block:'center'})}}document.body.classList.toggle('gated',!!main.querySelector('[data-gated]'));lay.classList.toggle('only',only||!!main.querySelector('[data-solo]'));var cl=main.querySelector('[data-called]');if(cl){var cn=cl.getAttribute('data-called'),cb=document.querySelectorAll('[data-called-here]');cb.forEach(function(x){if(x.textContent!==cn)x.textContent=cn});var bn=document.querySelector('.brand-name'),bp=main.querySelector('[data-picture]');if(bn){bn.hidden=cn==='SuperCI';pictured(bn,bp?bp.getAttribute('data-picture'):'')}if(document.title!==cn)document.title=cn}var u=main.querySelector('[data-side]'),su=document.getElementById('side-update'),nx=u?u.innerHTML:'';if(u)u.remove();if(su.innerHTML!==nx)su.innerHTML=nx;var mk=main.querySelector('[data-marks]'),ms=mk?mk.getAttribute('data-marks').split(' '):[];document.querySelectorAll('.nav-dot').forEach(function(d){var a=d.parentNode,on=ms.indexOf(new URL(a.href).searchParams.get('p'))>=0,l=a.querySelector('span').textContent;d.hidden=!on;a.setAttribute('aria-label',on?l+': needs you':l)});document.querySelectorAll('input[name=next]').forEach(function(i){i.value=location.search+(i.dataset.open&&location.search?'&open='+i.dataset.open:'')});var op=new URLSearchParams(location.search).get('open');if(op){var od=document.getElementById(op);if(od&&od.showModal)od.showModal();if(od||!main.querySelector('[data-refresh]')){var ou=new URL(location.href);ou.searchParams.delete('open');history.replaceState(null,'',ou.pathname+ou.search+ou.hash)}}clearTimeout(timer);var t=main.querySelector('[data-refresh]');if(t)timer=setTimeout(load,t.getAttribute('data-refresh')*1000)}
+function show(h){var to=h.match(/data-go="([^"]+)"/);if(to){if(new URL(to[1],location.href).pathname!==HOME){location.href=to[1];return}go(to[1]);return}document.body.classList.remove('busy');clearTimeout(timer);var ld=h.match(/data-loading="([^"]+)"/),cur=main.querySelector('[data-loading]'),again=h.match(/data-refresh="(\d+)"/);if((h===shown&&!nav)||(ld&&cur&&cur.getAttribute('data-loading')===ld[1])){if(again)timer=setTimeout(load,again[1]*1000);return}var busyEl=document.activeElement;if(!nav&&(main.querySelector('dialog[open]')||(busyEl&&main.contains(busyEl)&&/^(INPUT|TEXTAREA|SELECT)$/.test(busyEl.tagName)&&busyEl.type!=='checkbox'&&busyEl.type!=='radio'))){var od=main.querySelector('dialog[open]');if(od){var nt=document.createElement('template');nt.innerHTML=h;od.querySelectorAll('[data-live]').forEach(function(e){var n=nt.content.querySelector('[data-live="'+e.getAttribute('data-live')+'"]');if(n&&n.innerHTML!==e.innerHTML)e.innerHTML=n.innerHTML})}timer=setTimeout(load,2000);return}var fresh=nav||!!cur;nav=false;shown=h;var kept={},segWas=[].map.call(main.querySelectorAll('.thumbed>.seg-thumb'),function(t){return {k:t.parentNode.getAttribute('aria-label')||t.parentNode.className,l:getComputedStyle(t).left,w:getComputedStyle(t).width}});main.querySelectorAll('[data-keep]').forEach(function(e){kept[e.getAttribute('data-keep')]=e});var folds=[].map.call(main.querySelectorAll('details[data-fold][open]'),function(d){return d.id});main.innerHTML=h;folds.forEach(function(id){var d=document.getElementById(id);if(d)d.open=true});main.querySelectorAll('[data-keep]').forEach(function(e){var k=kept[e.getAttribute('data-keep')];if(k)e.replaceWith(k)});if(fresh){main.classList.remove('enter');void main.offsetWidth;main.classList.add('enter')}superciSegs(segWas);mark();superciTimes();superciLogs();superciWfIdle();superciMove();if(window.superciPreview)superciPreview();if(window.superciWeave)superciWeave();if(window.superciRunsApply)superciRunsApply();if(window.superciFew)superciFew();main.querySelectorAll('form.picker').forEach(superciPick);if(location.hash){var hd=document.getElementById(location.hash.slice(1));if(hd){if(hd.tagName==='DETAILS')hd.open=true;hd.scrollIntoView({block:'center'})}}document.body.classList.toggle('gated',!!main.querySelector('[data-gated]'));lay.classList.toggle('only',only||!!main.querySelector('[data-solo]'));var cl=main.querySelector('[data-called]');if(cl){var cn=cl.getAttribute('data-called'),cb=document.querySelectorAll('[data-called-here]');cb.forEach(function(x){if(x.textContent!==cn)x.textContent=cn});var bn=document.querySelector('.brand-name'),bp=main.querySelector('[data-picture]');if(bn){bn.hidden=cn==='SuperCI';pictured(bn,bp?bp.getAttribute('data-picture'):'')}if(document.title!==cn)document.title=cn}var u=main.querySelector('[data-side]'),su=document.getElementById('side-update'),nx=u?u.innerHTML:'';if(u)u.remove();if(su.innerHTML!==nx)su.innerHTML=nx;var mk=main.querySelector('[data-marks]'),ms=mk?mk.getAttribute('data-marks').split(' '):[];document.querySelectorAll('.nav-dot').forEach(function(d){var a=d.parentNode,on=ms.indexOf(new URL(a.href).searchParams.get('p'))>=0,l=a.querySelector('span').textContent;d.hidden=!on;a.setAttribute('aria-label',on?l+': needs you':l)});document.querySelectorAll('input[name=next]').forEach(function(i){i.value=location.search+(i.dataset.open&&location.search?'&open='+i.dataset.open:'')});var op=new URLSearchParams(location.search).get('open');if(op){var od=document.getElementById(op);if(od&&od.showModal)od.showModal();if(od||!main.querySelector('[data-refresh]')){var ou=new URL(location.href);ou.searchParams.delete('open');history.replaceState(null,'',ou.pathname+ou.search+ou.hash)}}clearTimeout(timer);var t=main.querySelector('[data-refresh]');if(t)timer=setTimeout(load,t.getAttribute('data-refresh')*1000)}
 var loads=0,lastAt=0,shownAt='';
 function stale(fresh){if(shownAt&&shownAt!==location.pathname+location.search+location.hash){history.replaceState(null,'',shownAt);current()}var b=document.getElementById('stale-bar'),at=new Date(lastAt).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});document.body.classList.add('stale');if(!b){b=document.createElement('div');b.id='stale-bar';b.className='stale-bar';b.setAttribute('role','status');main.insertBefore(b,main.firstChild)}b.innerHTML=(fresh?'<i class="dot"></i>':'<span class="mini-spin"></span>')+'<span>'+superciPlace[fresh?'refused':'stopped'].replace('{at}',at)+'</span>'}
 var late=false;document.addEventListener('visibilitychange',function(){if(!document.hidden&&late){late=false;load()}});
@@ -5850,7 +5861,7 @@ mark();load()})();</script>"#;
             })
         } else if !v.runners {
             format!(r#"<h3>Add runners</h3><p>Where jobs run. Add one or more providers; the control plane picks per job.</p>{}<div class="do"><a class="button primary" href="/?p=providers">Add runners</a></div>"#, runner_kinds())
-        } else { format!("<h3>Run your first job</h3>{}", first_job(v, default_arm_only(v, &self.status_key), &newest_repos(v, &self.status_key))) };
+        } else { format!("<h3>Run your first job</h3>{}", first_job(v, default_arm_only(v, &self.status_key))) };
         let now = format!("{now}{}", if gh_done { place::here().after_github() } else { String::new() });
         let card = SetUp { done: 1 + usize::from(from) + usize::from(v.runners), repos: from.then(|| (if gh_done { "github" } else { "gitlab" }.to_string(), connected.join(", "))), plane: Some(v.plane.place()),
             runners: v.runners.then(|| (runners.first().map(|r| r.0.clone()).unwrap_or_default(), runners.into_iter().map(|r| r.1).collect::<Vec<_>>().join(", "))), now }.card();
@@ -6543,6 +6554,7 @@ impl Dashboard {
     fn workflows_page(&self, v: Option<&PlaneView>) -> String {
         if let Some(v) = v.filter(|_| *lock(wf_check())) { return workflow_check(v, &lock(wf_checked()).clone(), *lock(wf_check_edit())) }
         match (lock(wf_setup()).clone(), v) {
+            (None, Some(v)) if *lock(wf_move()) => self.move_jobs_page(v),
             (None, Some(v)) => workflow_inventory(v, default_arm_only(v, &self.status_key)),
             (Some(q), Some(v)) => self.workflow_setup(v, &q),
             (_, None) => {
@@ -6550,6 +6562,23 @@ impl Dashboard {
                 format!(r#"{bar}<div class="cards"><section class="card">{}</section></div>"#, empty_state(&icon("lock"), "Set up a control plane first", "Workflows use your runners through its label.", r#"<a class="button primary" href="/?p=plane">Set up a control plane</a>"#))
             }
         }
+    }
+
+    /// Move your jobs: a repository picked, and what would change in it, read beside the page (see `move_plan`): GitHub is
+    /// asked for its last runs, which takes a few seconds.
+    fn move_jobs_page(&self, v: &PlaneView) -> String {
+        let ph = |n: &str| superci_core::icons::icon(n, false);
+        let repos = newest_repos(v, &self.status_key);
+        let asked = lock(wf_repo()).clone();
+        let repo = repos.iter().find(|r| **r == asked).or(repos.first()).cloned().unwrap_or_default();
+        let items: String = repos.iter().enumerate().map(|(i, r)| format!(r#"<a href="/?p=workflows&move=1&repo={}" data-find="{}" aria-current="{}"{}>{}</a>"#,
+            url_part(r), esc(&r.to_lowercase()), *r == repo, if i < FIRST_REPOS { "" } else { " hidden" }, esc(r))).collect();
+        let find = if repos.len() > FIRST_REPOS { format!(r#"<label class="lt-find">{}<input type="search" placeholder="Search {} repositories" aria-label="Find a repository" oninput="var q=this.value.trim().toLowerCase(),n=0;this.closest('.menu-pop').querySelectorAll('a').forEach(function(b){{var y=!q||b.dataset.find.indexOf(q)>=0;b.hidden=!y||n>={FIRST_REPOS};if(y)n++}})"></label>"#, ph("MagnifyingGlass"), repos.len()) } else { String::new() };
+        let pick = if repo.is_empty() { String::new() } else { format!(r#"<details class="menu lt-menu"><summary class="button secondary sm">{}<span>{}</span>{}</summary><div class="menu-pop">{find}{items}</div></details>"#, logo("github", 16), esc(&repo), ph("ArrowsLeftRight")) };
+        // (No repository said, by a control plane from before it said them or to one who may not ask: the prompt alone.)
+        let body = if repo.is_empty() { move_plan(v, default_arm_only(v, &self.status_key), "", &serde_json::Value::Null) }
+            else { format!(r#"<div data-move="/workflows/past?repo={}"><p class="loading-note"><span class="mini-spin"></span>Reading {}'s last runs at GitHub</p>{}</div>"#, url_part(&repo), esc(&repo), sk_rows(4, 5)) };
+        format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=workflows">{}Workflows</a></div><div class="bar"><h1 class="page-title">Move your jobs</h1><span class="pick-end">{pick}</span></div><div class="mv">{body}</div>"#, ph("ArrowLeft"))
     }
 
     /// Set up workflow: the job's settings on the left (its queue, its machine, the runners it may go to), the workflow
@@ -7692,6 +7721,17 @@ fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permiss
 
 /// The prompts for switching workflows to SuperCI, each as (choice, what it does, for GitHub Actions, for GitLab CI).
 fn switch_prompts(v: &PlaneView, arm: bool) -> Vec<(&'static str, &'static str, String, String)> {
+    let (gh, gl) = (|task: &str| github_prompt(v, arm, task), |task: &str| gitlab_prompt(v, arm, task));
+    vec![
+        ("Every workflow", "Each job SuperCI can run, in one pull request; the rest stay, with why.", gh("Do every workflow."), gl("Do every job.")),
+        ("One workflow first", "The busiest one, to try it before the rest.",
+            gh("Start with one workflow only: the busiest (see `gh run list`)."), gl("Start with the busiest pipeline's jobs only.")),
+    ]
+}
+
+/// The prompt that moves a repository's GitHub Actions jobs: `task`, then how a job names its runner here (its label in
+/// `runs-on`; through a route job where the order has providers that take jobs only so).
+fn github_prompt(v: &PlaneView, arm: bool, task: &str) -> String {
     let l = &v.label();
     // (Runner services in the default queue take jobs only through a route job: the workflow gets one.)
     let services = default_route_services(v);
@@ -7705,22 +7745,23 @@ fn switch_prompts(v: &PlaneView, arm: bool) -> Vec<(&'static str, &'static str, 
     // (Through a route job: each label goes in its `jobs`, and it sends a public repository's forks to GitHub itself.)
     let (labels, fork) = if services.is_empty() { ("Linux jobs".to_string(), format!(" (`${{{{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || '{l}' }}}}`)")) }
         else { ("Each job's label, in the route job's `jobs`: Linux".to_string(), " (the route job sends those to GitHub's own runners itself)".to_string()) };
-    let gh = |task: &str| format!("Move this repository's GitHub Actions jobs to SuperCI runners ({how}, a fresh self-hosted machine per job). {task}
+    format!("Move this repository's GitHub Actions jobs to SuperCI runners ({how}, a fresh self-hosted machine per job). {task}
 
 {arm}- {labels}: `{l}`, keeping their size as key=value pairs after it (`{l}/cpu=8`, `{l}/cpu=16/ram=64`, `{l}/arch=arm64`). Windows: `{l}/os=windows`. GPU: `{l}/gpu=any`.
 - Keep on GitHub, with a `# stays on GitHub: <why>` comment: macOS, npm publishing with provenance, jobs needing KVM, and fork pull requests in public repositories{fork}.
 - Change matrix values rather than `runs-on: ${{{{ matrix.os }}}}`, and reusable workflows where they are defined. One label per job, not a list.
-{route}- Open one pull request with a before → after table. If a job fails only on the new runner, move it back and say why.");
-    let gl = |task: &str| format!("Move this project's GitLab CI jobs to SuperCI runners (tag `{l}`, a fresh machine per job, in Docker). {task}
+{route}- Open one pull request with a before → after table. If a job fails only on the new runner, move it back and say why.")
+}
+
+/// The same for a GitLab project's jobs.
+fn gitlab_prompt(v: &PlaneView, arm: bool, task: &str) -> String {
+    let l = &v.label();
+    let arm = if arm { format!("- Only arm64 computers run these jobs: every Linux job's label is `{l}/arch=arm64`, with its size after it. A job that needs x64 stays where it is.\n") } else { String::new() };
+    format!("Move this project's GitLab CI jobs to SuperCI runners (tag `{l}`, a fresh machine per job, in Docker). {task}
 
 {arm}- Tag jobs on GitLab's hosted Linux runners `{l}` (replacing `saas-linux-*`, or once in `default: tags`), keeping their size: `{l}/cpu=4` for medium, `{l}/cpu=8` for large, `{l}/cpu=16` for xlarge, `{l}/arch=arm64` for arm64. Keep `image:` and `services:`.
 - Keep macOS and Windows jobs on GitLab, with a `# stays on GitLab: <why>` comment. Change jobs from included files where they are defined.
-- Open one merge request with a before → after table. If a job fails only on the new runner, move it back and say why.");
-    vec![
-        ("Every workflow", "Each job SuperCI can run, in one pull request; the rest stay, with why.", gh("Do every workflow."), gl("Do every job.")),
-        ("One workflow first", "The busiest one, to try it before the rest.",
-            gh("Start with one workflow only: the busiest (see `gh run list`)."), gl("Start with the busiest pipeline's jobs only.")),
-    ]
+- Open one merge request with a before → after table. If a job fails only on the new runner, move it back and say why.")
 }
 
 /// Where a code host is, as two choices of a dialog's first step: the public one, or your own, which shows a field
@@ -8422,7 +8463,6 @@ var cpu=c||k.std_cpu,ram=r||(c?Math.min(c*k.ram_per_cpu,k.max_unasked_ram_gb||k.
 var ok=cpu<=k.max_cpu&&ram<=k.max_ram_gb&&disk<=k.max_disk_gb&&k.arch.indexOf(arch)>=0&&k.os.indexOf(os)>=0&&!(os==='windows'&&arch!=='x64')&&!(img&&(k.images||[]).indexOf(img)<0);
 var g=!gpu?'':gpu==='gpu'?gs[0]:gs.indexOf(gpu)>=0?gpu:null;if(gpu&&(!g||os==='windows'||arch!=='x64'))ok=false;
 return !ok?null:k.ram_per_cpu?{cpu:cpu,ram:ram,gpu:g,last:!!u&&(cpu>u.cpu||ram>u.ram_gb||disk>u.disk_gb)}:{cpu:k.max_cpu,ram:k.max_ram_gb,gpu:g}}
-function superciFirst(b){var f=b.closest('.first-job'),m=b.closest('details');f.querySelector('summary span').textContent=b.textContent;f.querySelector('a.primary').href=b.dataset.to;m.querySelectorAll('button').forEach(function(x){x.setAttribute('aria-current',x===b)});m.open=false}
 function superciPrompt(){var d=document.getElementById('agent-prompt');if(!d)return;superciPromptUpdate(d);d.showModal()}
 function superciPromptUpdate(d){var g=document.getElementById('use-gl'),host=g?(g.checked?'gl':'gh'):d.dataset.host,c=d.querySelector('input[name=superci-prompt]:checked'),pv=d.querySelector('[data-preview]'),cp=d.querySelector('[data-copy]');
 d.superciText=c.dataset[host];pv.innerHTML='';d.superciText.split(/(`[^`\n]+`)/).forEach(function(p){if(/^`.*`$/.test(p)){var k=document.createElement('code');k.textContent=p.slice(1,-1);pv.appendChild(k)}else pv.appendChild(document.createTextNode(p))});
@@ -10348,6 +10388,8 @@ asked!(wf_job, String, String::new());
 // Workflows' Check workflow (`?check=1`, `&edit=1` for the paste box), and the file pasted there: kept in memory only,
 // while this dashboard runs, never written anywhere.
 asked!(wf_check, bool, false);
+// Move your jobs (`?move=1`), for the repository in `&repo=`.
+asked!(wf_move, bool, false);
 asked!(wf_check_edit, bool, false);
 asked!(wf_checked, String, String::new());
 // Repositories' Code hosts page asked for (`?manage=1`).
@@ -10438,56 +10480,69 @@ fn none_yet(list: &str) -> String {
     empty_state(&icon("play"), &format!("No {list} yet"), says, r#"<a class="button secondary" href="/?p=workflows&setup=1">Set up workflow</a>"#)
 }
 
-/// A repository SuperCI sees at GitHub, as a workflow is added to it.
-#[derive(Clone, Debug, PartialEq)]
-struct NewestRepo { name: String, url: String, branch: String, private: bool }
-
-/// Those the CI's App is installed on, the last pushed to first; a public one only once its jobs may run here (Settings).
-/// None: not said (a control plane from before it said them, or GitHub does not answer).
-fn newest_repos(v: &PlaneView, key: &str) -> Vec<NewestRepo> {
+/// The repositories the CI's App is installed on, the last pushed to first. None: not said (a control plane from before
+/// it said them, or GitHub does not answer).
+fn newest_repos(v: &PlaneView, key: &str) -> Vec<String> {
     if !v.github { return vec![] }
     let got = cloudflare::plane_get(v.plane.url(), key, "/github/public-repos").unwrap_or_default();
-    let routing = v.routing();
-    got["newest"].as_array().into_iter().flatten().filter_map(|r| Some(NewestRepo { name: r["name"].as_str().filter(|n| !n.is_empty())?.to_string(), url: r["url"].as_str().filter(|u| u.starts_with("https://"))?.to_string(), branch: r["branch"].as_str()?.to_string(), private: r["private"] == true }))
-        .filter(|r| r.private || routing.allows_public(&r.name)).collect()
+    got["newest"].as_array().into_iter().flatten().filter_map(|r| r.as_str().map(str::to_string)).collect()
 }
 
-/// The file the first job is: one job that says where it ran, run when the file is put there or changed, and by hand.
-fn first_job_yaml(v: &PlaneView, arm: bool) -> String {
-    let label = if arm { format!("{}/arch=arm64", v.label()) } else { v.label() };
-    let on = format!("name: SuperCI first job\non:\n  push:\n    paths: [{FIRST_JOB_FILE}]\n  workflow_dispatch:\njobs:\n");
-    let steps = "    steps:\n      - run: echo \"Hello from $RUNNER_NAME\"\n";
-    if route_why(v).is_empty() { return format!("{on}  hello:\n    runs-on: {label}\n{steps}") }
-    let other = if v.label() == "superci" { String::new() } else { format!("      label: {}\n", v.label()) };
-    format!("{on}  superci:\n    uses: {}\n    with:\n{other}      jobs: |\n        hello: {label}\n  hello:\n    needs: superci\n    runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).hello }}}}\n{steps}", superci_core::route::USES)
+/// What would change in a repository, from its last runs (`past`: the control plane's `GET /workflows/past`): the prompt
+/// for a coding agent and the command that change it, then each job, what it asks for now and what becomes of it. A
+/// provider is not named: SuperCI picks one for each run.
+fn move_plan(v: &PlaneView, arm: bool, repo: &str, past: &serde_json::Value) -> String {
+    let ph = |n: &str| superci_core::icons::icon(n, false);
+    let files = past["files"].as_array().cloned().unwrap_or_default();
+    let jobs: Vec<(String, serde_json::Value)> = files.iter().flat_map(|f| { let file = f["path"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default().to_string(); f["jobs"].as_array().cloned().unwrap_or_default().into_iter().map(move |j| (file.clone(), j)) }).collect();
+    let of = |state: &str| jobs.iter().filter(|(_, j)| j["state"] == state).collect::<Vec<_>>();
+    let (moves, asks, stays) = (of("moves"), of("asks"), of("stays"));
+    let text = |j: &serde_json::Value, k: &str| j[k].as_str().unwrap_or_default().to_string();
+    let labels = |j: &serde_json::Value| j["labels"].as_array().into_iter().flatten().filter_map(|l| l.as_str()).collect::<Vec<_>>().join(", ");
+    // The prompt: the jobs as the page has them, which the agent holds against the files, as those are not seen here.
+    let list = |xs: &[&(String, serde_json::Value)], end: &dyn Fn(&serde_json::Value) -> String| xs.iter().map(|(f, j)| format!("\n- {f}: {} ({}){}", text(j, "name"), labels(j), end(j))).collect::<String>();
+    let mut task = if repo.is_empty() { "First list the jobs you would move and those that stay, with why, and ask me.".to_string() } else if jobs.is_empty() { format!("The repository is {repo}. First list the jobs you would move and those that stay, with why, and ask me. If it has no workflow yet, propose one that runs its tests.") }
+        else { format!("The repository is {repo}. SuperCI lists its jobs from their last runs, not from the files: check each against its file, and say where they differ.") };
+    if !moves.is_empty() { task += &format!("\n\nMove:{}", list(&moves, &|j| format!(" → {}", text(j, "label")))) }
+    if !asks.is_empty() { task += &format!("\n\nAsk me before you move these, as they seem to deploy or publish:{}", list(&asks, &|j| format!(" → {}", text(j, "label")))) }
+    if !stays.is_empty() { task += &format!("\n\nLeave where they are:{}", list(&stays, &|j| format!(": {}", text(j, "why")))) }
+    let prompt = github_prompt(v, arm, &task);
+    let route = !default_route_services(v).is_empty();
+    let command = "npx @superci/cli workflows update";
+    let marks = crate::agents::MARKS.iter().map(|(brand, svg)| format!(r#"<span class="jmark agent-{brand}">{svg}</span>"#)).collect::<String>();
+    let here = of("here").len();
+    let title = match moves.len() { 0 if !jobs.is_empty() && here == jobs.len() => "Every job here runs through SuperCI".to_string(), 0 => "Let your coding agent move your jobs".to_string(), 1 => "Let your coding agent change this job".into(), n => format!("Let your coding agent change these {n} jobs") };
+    let sub = if moves.is_empty() { "It lists the jobs it would move, asks you, then opens a pull request." } else { "Paste the prompt in a checkout of the repository. It opens a pull request, and you review it." };
+    let how = if route { "Each job gets its runner from a route job, which the prompt and the command both add." } else { "Each job names SuperCI in its runs-on line." };
+    let card = format!(r#"<div class="mv-do"><span class="mv-say"><strong>{title}</strong><small>{sub}</small></span><button type="button" class="button primary" data-text="{}" onclick="var b=this;navigator.clipboard.writeText(b.dataset.text).then(function(){{b.lastElementChild.textContent='Copied'}})"><span class="agent-marks" aria-hidden="true">{marks}</span><span>Copy prompt</span></button><div class="mv-or"><span>Or in a checkout</span><button type="button" class="mv-cmd" data-text="{1}" title="Copy" onclick="var b=this;navigator.clipboard.writeText(b.dataset.text).then(function(){{b.classList.add('done')}})"><code>{1}</code>{2}</button></div></div>"#, esc(&prompt), command, ph("CopySimple"));
+    let took = |ms: u64| match ms { 0 => String::new(), 1..=59_999 => format!("{} s", ms.div_ceil(1000)), _ => format!("{} min", (ms + 30_000) / 60_000) };
+    let row = |(file, j): &(String, serde_json::Value)| {
+        let state = j["state"].as_str().unwrap_or_default();
+        let goes = matches!(state, "moves" | "asks");
+        let legs = j["legs"].as_u64().filter(|n| *n > 1).map(|n| format!("<i>× {n}</i>")).unwrap_or_default();
+        let after = if state == "stays" { r#"<span class="faint">Stays</span>"#.to_string() } else { format!(r#"<span class="mv-on"><i class="mv-mark">{}</i>SuperCI</span>"#, MARK) };
+        let said = match state { "moves" => r#"<span class="chk-st good">Moves</span>"#.to_string(), "asks" => r#"<span class="chk-st warn">Agent asks first</span>"#.to_string(), "here" => r#"<span class="chk-st muted">There already</span>"#.to_string(), _ => { let why = text(j, "why"); let mut c = why.chars(); format!(r#"<small>{}</small>"#, esc(&c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default())) } };
+        format!(r#"<div class="mv-row"><span class="mv-job"><strong>{}{legs}</strong><small>{}</small></span><code class="{}">{}</code><span class="mv-to">{}</span>{after}<span class="mv-took">{}</span><span class="mv-end">{said}</span></div>"#,
+            esc(&text(j, "name")), esc(file), if goes { "was" } else { "" }, esc(&labels(j)), if goes { ph("ArrowRight") } else { String::new() }, if j["skipped"] == true { "Skipped".to_string() } else { took(j["ms"].as_u64().unwrap_or(0)) })
+    };
+    let rows: String = ["moves", "asks", "here", "stays"].iter().flat_map(|s| of(s)).map(row).collect();
+    // (A file GitHub has no run of, or one past those read: by its name alone.)
+    let unread: String = files.iter().filter(|f| f["jobs"].as_array().is_none_or(|j| j.is_empty())).map(|f| format!(r#"<div class="mv-row mv-file"><span class="mv-job">{}<strong>{}</strong></span><span class="faint">{}</span></div>"#, ph("FileCode"), esc(f["path"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default()),
+        if f["ran_at"].is_null() { "No run to read: the agent looks in the file" } else { "Its last run says no jobs" })).collect();
+    let table = if rows.is_empty() { String::new() } else { format!(r#"<div class="mv-row mv-head"><span>Job</span><span>Now</span><span></span><span>After</span><span>Last run</span><span></span></div>{rows}"#) };
+    let none = if files.is_empty() && !repo.is_empty() { if past.is_null() { r#"<p class="note">GitHub did not say which jobs ran here. The agent lists them from the files.</p>"# } else { r#"<p class="note">No workflow files here yet. The agent proposes one that runs your tests.</p>"# } } else { "" };
+    format!(r#"{card}<p class="note mv-how">{how} SuperCI picks the provider for each run, in your order.</p><div class="mv-table">{table}{unread}</div>{none}<p class="note"><a href="/?p=workflows&setup=1">Change the file by hand</a></p>"#)
 }
-const FIRST_JOB_FILE: &str = ".github/workflows/superci-first-job.yml";
 
-/// Which repository, and the button that opens GitHub's own editor on that file, written: nothing is asked of GitHub by
-/// SuperCI, whose App may not write there. None: no repository is known.
-fn first_job_file(v: &PlaneView, arm: bool, repos: &[NewestRepo]) -> Option<String> {
-    // (With GitLab too, the step says both hosts' lines.)
-    let first = repos.first().filter(|_| !v.gitlab)?;
-    let yaml = first_job_yaml(v, arm);
-    let to = |r: &NewestRepo| format!("{}/new/{}?filename={}&value={}", r.url, r.branch.split('/').map(url_part).collect::<Vec<_>>().join("/"), url_part(FIRST_JOB_FILE), url_part(&yaml).replace('+', "%20"));
-    let mark = logo("github", 16);
-    // (A long list opens with its first few, the last pushed to; a search looks through them all.)
-    let items: String = repos.iter().enumerate().map(|(i, r)| format!(r#"<button type="button" data-find="{}" data-to="{}" aria-current="{}"{} onclick="superciFirst(this)">{}</button>"#,
-        esc(&r.name.to_lowercase()), esc(&to(r)), i == 0, if i < FIRST_REPOS { "" } else { " hidden" }, esc(&r.name))).collect();
-    let find = if repos.len() > FIRST_REPOS { format!(r#"<label class="lt-find">{}<input type="search" placeholder="Search {} repositories" aria-label="Find a repository" oninput="var q=this.value.trim().toLowerCase(),n=0;this.closest('.menu-pop').querySelectorAll('button').forEach(function(b){{var y=!q||b.dataset.find.indexOf(q)>=0;b.hidden=!y||n>={FIRST_REPOS};if(y)n++}})"></label>"#, superci_core::icons::icon("MagnifyingGlass", false), repos.len()) } else { String::new() };
-    Some(format!(r#"<div class="do first-job"><details class="menu lt-menu"><summary class="button secondary">{mark}<span>{}</span>{}</summary><div class="menu-pop">{find}{items}</div></details><a class="button primary" href="{}" target="_blank" rel="noopener">Add test workflow{}</a></div>"#,
-        esc(&first.name), superci_core::icons::icon("ArrowsLeftRight", false), esc(&to(first)), superci_core::icons::icon("ArrowUpRight", false)))
-}
 /// How many repositories are shown before a search.
 const FIRST_REPOS: usize = 8;
 
 /// The last step of Set up: the line a workflow needs, as it changes, and that the first job is waited for. (Where the
 /// default queue takes jobs only through a route job: why, and where that is made.)
-fn first_job(v: &PlaneView, arm: bool, repos: &[NewestRepo]) -> String {
-    if let Some(form) = first_job_file(v, arm, repos) {
-        let (switch, prompt) = agent_switch((v, v.github, v.gitlab_url().is_some()), arm, "Use a coding agent");
-        let last = v.jobs().first().map(|j| format!(r#" <a href="/?p=job&id={}">The last job</a> did not start."#, j["job_id"])).filter(|_| !route_why(v).is_empty()).unwrap_or_default();
-        return format!(r#"<p>GitHub opens with a small test workflow. Press Commit changes there, and it runs here. Your own workflows stay as they are.{last}</p>{form}<div class="do first-more"><span class="waiting-for"><span class="mini-spin"></span>Waiting for your first job</span><span class="first-own">Or move your own jobs now: <a href="/?p=workflows&setup=1">Set up workflow</a></span>{switch}</div>{prompt}"#)
+fn first_job(v: &PlaneView, arm: bool) -> String {
+    if v.github && v.installed && !v.gitlab {
+        let last = v.jobs().first().filter(|_| !route_why(v).is_empty()).map(|j| format!(r#" <a href="/?p=job&id={}">The last job</a> did not start."#, j["job_id"])).unwrap_or_default();
+        return format!(r#"<p>See which of your jobs would move here, and have your coding agent change them.{last}</p><div class="do"><a class="button primary" href="/?p=workflows&move=1">Move your jobs</a><span class="waiting-for"><span class="mini-spin"></span>Waiting for your first job</span></div>"#)
     }
     let (label, why) = (if arm { format!("{}/arch=arm64", v.label()) } else { v.label() }, route_why(v));
     let swap = |was: &str, is: String| format!(r#"<div class="swap"><pre class="snippet">{}<span class="add">{is}</span></pre><button type="button" class="button secondary sm" data-copy="{is}" onclick="var b=this;navigator.clipboard.writeText(b.dataset.copy).then(function(){{b.textContent='Copied'}},function(){{}})">Copy</button></div>"#, if was.is_empty() { String::new() } else { format!("<span class=\"del\">{was}</span>\n") });
@@ -10739,10 +10794,11 @@ fn workflow_inventory(v: &PlaneView, arm: bool) -> String {
     let tools = format!(r#"<span class="list-tools">{}{}<label class="lt-find">{}<input type="search" placeholder="Find a workflow" aria-label="Find a workflow" oninput="superciWfFind(this.value)"></label></span>"#, menu("repo", "All repositories", &repos), menu("queues", "All queues", &all_queues), ph("MagnifyingGlass"));
     let body = if groups.is_empty() { empty_state(&icon("play"), "No workflows ran here yet", "Set one up: its runs show here.", r#"<a class="button primary" href="/?p=workflows&setup=1">Set up workflow</a>"#) }
         else { format!(r#"<div class="wf-table"><div class="wf-row wf-head"><span class="wf-name">Workflow</span><span class="wf-repo">Repository</span><span class="wf-queue">Queue</span><span class="wf-bars">Recent runs</span><span class="faint">Latest</span><span class="wf-go"></span></div>{rows}<p class="rt-none faint" hidden>No workflow matches.</p></div>"#) };
+    let by_hand = if v.github && v.installed { r#"<a class="button primary sm" href="/?p=workflows&move=1">Move your jobs</a>"#.to_string() } else { format!(r#"<a class="button primary sm" href="/?p=workflows&setup=1">{}Set up workflow</a>"#, ph("Code")) };
     // Switching workflows with a coding agent: a prompt to copy, beside setting one up by hand.
     let (switch, prompt) = agent_switch((v, v.github, v.gitlab_url().is_some()), arm, "Switch workflows");
-    format!(r#"<div class="bar"><h1 class="page-title">Workflows</h1><span class="pick-end">{switch}<a class="button secondary sm" href="/?p=workflows&check=1">{}Check YAML</a><a class="button primary sm" href="/?p=workflows&setup=1">{}Set up workflow</a></span></div><div class="list-head"><strong>{n} {}</strong><span class="faint">Latest jobs</span><button type="button" class="button secondary sm wf-idle-btn" data-wf-idle="/workflows/idle" aria-pressed="false" hidden>{}<span>No runs</span><b></b></button>{tools}</div><div class="wf-runs">{body}</div><div class="wf-idle" hidden></div>{prompt}"#,
-        ph("FileCode"), ph("Code"), if n == 1 { "workflow" } else { "workflows" }, ph("FileCode"))
+    format!(r#"<div class="bar"><h1 class="page-title">Workflows</h1><span class="pick-end">{switch}<a class="button secondary sm" href="/?p=workflows&check=1">{}Check YAML</a>{by_hand}</span></div><div class="list-head"><strong>{n} {}</strong><span class="faint">Latest jobs</span><button type="button" class="button secondary sm wf-idle-btn" data-wf-idle="/workflows/idle" aria-pressed="false" hidden>{}<span>No runs</span><b></b></button>{tools}</div><div class="wf-runs">{body}</div><div class="wf-idle" hidden></div>{prompt}"#,
+        ph("FileCode"), if n == 1 { "workflow" } else { "workflows" }, ph("FileCode"))
 }
 
 /// The most a pasted workflow file may be (characters).
@@ -10772,7 +10828,9 @@ fn workflow_check(v: &PlaneView, text: &str, edit: bool) -> String {
             ph("ArrowRight"), in_box(text))
     }
     let jobs = superci_core::route_lines::jobs(text, &base);
-    let fixed = superci_core::route_lines::update(text, &base);
+    // (Through a route job where the order has providers that take jobs only so.)
+    let through = !default_route_services(v).is_empty();
+    let fixed = if through { superci_core::route_lines::through_route(text, &base, &|_| None).text } else { superci_core::route_lines::update(text, &base) };
     let changed = fixed != text;
     let rows = jobs.iter().map(|j| {
         let (kind, word, why) = match &j.route {
@@ -10786,20 +10844,15 @@ fn workflow_check(v: &PlaneView, text: &str, edit: bool) -> String {
         format!(r#"<div class="chk-row"><span class="chk-id"><strong>{}</strong><span class="chk-st {kind}">{word}</span></span><small>{}</small>{vm}</div>"#, esc(&j.id), esc(&why))
     }).collect::<String>();
     let rows = if jobs.is_empty() { r#"<p class="note">No job here has a <code>runs-on</code>: is it a whole workflow file, with <code>jobs:</code>?</p>"#.to_string() } else { rows };
-    // (Runner services in the order take jobs only through a route job: said where the file has none.)
-    let kept: Vec<String> = v.order().into_iter().filter(|p| !p.off).map(|p| p.cloud).collect();
-    let services = crate::view::route_services(&v.status.clone().unwrap_or_default(), &kept);
     // (A route job: SuperCI's, or the same file in a repository of its own, as SuperCI's own repository has it.)
     let by_route = |j: &superci_core::route_lines::Job| matches!(&j.route, Other { runs_on } if runs_on.contains(".outputs.runs-on"));
-    let has_route = text.contains("/.github/workflows/route.yml") || jobs.iter().any(by_route);
-    let route_note = if services.is_empty() || has_route { String::new() } else {
-        format!(r#"<p class="note">{} {} jobs only through a route job. <a href="/?p=workflows&setup=1">Set up workflow</a> writes it.</p>"#, esc(&crate::view::names_said(&services.iter().map(|x| x.name).collect::<Vec<_>>())), if services.len() == 1 { "takes" } else { "take" })
-    };
+    let route_note = if through && changed { format!(r#"<p class="note">{} jobs only through a route job, so the file gets one.</p>"#, { let xs = default_route_services(v); format!("{} {}", esc(&crate::view::names_said(&xs.iter().map(|x| x.name).collect::<Vec<_>>())), if xs.len() == 1 { "takes" } else { "take" }) }) } else { String::new() };
     let said = if changed { "The marked lines route each job that can be. Review them before you commit." } else if jobs.iter().any(|j| matches!(j.route, Routed { .. }) || by_route(j)) { "Every job that can be routed is." } else { "Nothing here to route." };
     let left = format!(r#"<div class="wf-left"><h2 class="list-title">Job routing</h2><div class="chk-rows">{rows}</div><p class="note faint">{said}</p>{route_note}<form method="post" action="/workflows/check" data-part="/?p=workflows&check=1&edit=1"><textarea name="yaml" hidden>{}</textarea><input type="hidden" name="edit" value="1"><button class="button secondary sm">{}<span>Edit YAML</span></button></form></div>"#, in_box(text), ph("PencilSimple"));
     // The file, each changed line marked.
     let before: Vec<&str> = text.split('\n').collect();
-    let lines = fixed.split('\n').enumerate().map(|(i, l)| if changed && before.get(i) != Some(&l) { format!(r#"<span class="cl on"><span class="hl">{}</span></span>"#, esc(l)) } else { format!(r#"<span class="cl">{}</span>"#, esc(l)) }).collect::<String>();
+    let mut at = 0;
+    let lines = fixed.split('\n').map(|l| if before.iter().skip(at).take(3).position(|b| *b == l).map(|n| at += n + 1).is_none() { format!(r#"<span class="cl on"><span class="hl">{}</span></span>"#, esc(l)) } else { format!(r#"<span class="cl">{}</span>"#, esc(l)) }).collect::<String>();
     let copy = format!(r#"<button type="button" class="button primary sm" onclick="navigator.clipboard.writeText(this.closest('.wf-actions').querySelector('.code-lines').innerText);this.lastChild.textContent='Copied'">{}<span>{}</span></button>"#, ph("CopySimple"), if changed { "Copy fix" } else { "Copy workflow" });
     let right = format!(r#"<div class="wf-right"><section class="wf-actions"><div class="sec-head"><h2>{}</h2>{copy}</div><div class="wf-code"><div class="code-win"><div class="code-file">{}Pasted file</div><pre class="code-lines">{lines}</pre></div></div></section></div>"#, if changed { "Suggested" } else { "Pasted file" }, ph("FileCode"));
     format!(r#"{head}<div class="wf-two setup">{left}{right}</div>"#)
@@ -11333,6 +11386,7 @@ fn answered(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
                 *lock(wf_setup()) = Some(q("setup")).filter(|x| !x.is_empty()).map(|x| x.chars().take(64).collect());
                 *lock(wf_repo()) = q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "._/-".contains(*c)).take(140).collect();
                 *lock(wf_job()) = job_key(q("job"));
+                *lock(wf_move()) = q("move") == "1";
                 *lock(wf_check()) = q("check") == "1";
                 *lock(wf_check_edit()) = q("edit") == "1";
             }
@@ -15977,31 +16031,41 @@ mod rest_tests {
         assert!(card(false).contains("aws-two, aws-two-on-demand are not added") || card(false).contains("not added"), "{}", card(false));
     }
 
-    /// The last step of Set up, once the repositories are known: GitHub's own editor opened on a file that is one small job,
-    /// at the page and default branch of the one picked, through a route job where the queue's providers take jobs only so.
+    /// Move your jobs: each past job with what becomes of it, the prompt that names them, by a route job or the label
+    /// alone as the order needs; and what is said where nothing ran, nothing is there, or nothing is known.
     #[test]
-    fn the_first_job_is_a_file_put_at_github_in_the_repository_picked() {
-        let repo = |name: &str, branch: &str| NewestRepo { name: name.into(), url: format!("https://github.example/{name}"), branch: branch.into(), private: true };
-        let v = |order: serde_json::Value, label: &str| PlaneView { github: true, installed: true, runners: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "labels": [label], "routing": { "order": order }, "jobs": [] })) };
-        let link = |html: &str| html.split(r#"<a class="button primary" href=""#).nth(1).unwrap().split('"').next().unwrap().replace("&amp;", "&");
-        let file = |html: &str| url::Url::parse(&link(html)).unwrap().query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect::<HashMap<_, _>>();
-        // On runners that take a label by itself.
-        let own = first_job(&v(serde_json::json!([{ "cloud": "aws" }]), "superci"), false, &[repo("acme/app", "release/next"), repo("acme/site", "main")]);
-        assert!(link(&own).starts_with("https://github.example/acme/app/new/release/next?filename=.github%2Fworkflows%2Fsuperci-first-job.yml&value=") && !link(&own).contains('+'), "{own}");
-        assert_eq!(file(&own)["value"], "name: SuperCI first job\non:\n  push:\n    paths: [.github/workflows/superci-first-job.yml]\n  workflow_dispatch:\njobs:\n  hello:\n    runs-on: superci\n    steps:\n      - run: echo \"Hello from $RUNNER_NAME\"\n");
-        assert!(own.contains(r#"data-to="https://github.example/acme/site/new/main?"#) && own.contains("Waiting for your first job") && own.contains(r#"href="/?p=workflows&setup=1""#) && !own.contains("Find a repository"), "{own}");
-        // Through a route job, for a label of one's own, on computers that are all arm64.
-        let routed = first_job(&v(serde_json::json!([{ "cloud": "blacksmith" }]), "acmeci"), true, &[repo("acme/app", "main")]);
-        assert_eq!(file(&routed)["value"].split("jobs:\n").nth(1).unwrap(), format!("  superci:\n    uses: {}\n    with:\n      label: acmeci\n      jobs: |\n        hello: acmeci/arch=arm64\n  hello:\n    needs: superci\n    runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).hello }}}}\n    steps:\n      - run: echo \"Hello from $RUNNER_NAME\"\n", superci_core::route::USES));
-        // Many: the first eight, and a search through them all.
-        let many: Vec<NewestRepo> = (0..30).map(|n| repo(&format!("acme/r{n}"), "main")).collect();
-        let html = first_job(&v(serde_json::json!([{ "cloud": "aws" }]), "superci"), false, &many);
-        assert!(html.contains("Search 30 repositories") && html.matches("data-to=").count() == 30 && html.matches(" hidden onclick").count() == 22, "{html}");
-        // None known, or GitLab beside it: the lines to change, as before.
-        for (v, repos) in [(v(serde_json::json!([{ "cloud": "aws" }]), "superci"), vec![]), (PlaneView { gitlab: true, ..v(serde_json::json!([{ "cloud": "aws" }]), "superci") }, vec![repo("acme/app", "main")])] {
-            let html = first_job(&v, false, &repos);
-            assert!(!html.contains("Add test workflow") && html.contains("runs-on: superci"), "{html}");
-        }
+    fn move_your_jobs_shows_what_would_change_and_its_prompt_names_the_jobs() {
+        let v = |cloud: &str| PlaneView { github: true, installed: true, runners: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "labels": ["superci"], "routing": { "order": [{ "cloud": cloud }] }, "vendors": [{ "word": "blacksmith" }], "jobs": [] })) };
+        let job = |name: &str, on: &str, state: &str, label: serde_json::Value, why: serde_json::Value| serde_json::json!({ "name": name, "labels": [on], "legs": 1, "ms": 360_000, "skipped": false, "state": state, "label": label, "why": why });
+        let none = serde_json::Value::Null;
+        let mut twice = job("test", "ubuntu-latest", "moves", "superci".into(), none.clone());
+        twice["legs"] = 3.into();
+        let mut skipped = job("lint", "ubuntu-24.04", "moves", "superci/image=ubuntu24".into(), none.clone());
+        skipped["skipped"] = true.into();
+        let past = serde_json::json!({ "repo": "acme/web", "files": [
+            { "path": ".github/workflows/ci.yml", "name": "CI", "ran_at": "2026-12-30T10:00:00Z", "jobs": [twice, skipped, job("here", "superci", "here", none.clone(), none.clone())] },
+            { "path": ".github/workflows/release.yml", "name": "Release", "ran_at": "2026-12-30T10:00:00Z", "jobs": [job("mac", "macos-15", "stays", none.clone(), "no provider here has a Mac".into()), job("deploy", "ubuntu-latest", "asks", "superci".into(), none.clone())] },
+            { "path": ".github/workflows/old.yml", "name": "Old", "ran_at": null, "jobs": [] }] });
+        let prompt = |html: &str| html.split(r#"data-text=""#).nth(1).unwrap().split('"').next().unwrap().to_string();
+        let own = move_plan(&v("aws"), false, "acme/web", &past);
+        let words = plain(&own.replace('<', " <"));
+        for said in ["Let your coding agent change these 2 jobs", "npx @superci/cli workflows update", "× 3", "Moves", "Agent asks first", "There already", "No provider here has a Mac", "Skipped", "6 min", "old.yml", "No run to read: the agent looks in the file", "Each job names SuperCI in its runs-on line."] { assert!(words.contains(said), "{said}: {words}") }
+        let asked = prompt(&own);
+        assert!(asked.contains("The repository is acme/web.") && asked.contains("- ci.yml: lint (ubuntu-24.04) → superci/image=ubuntu24") && asked.contains("- release.yml: mac (macos-15): no provider here has a Mac") && !asked.contains("route.yml"), "{asked}");
+        // Providers that take jobs only through a route job: said, and in the prompt.
+        let routed = move_plan(&v("blacksmith"), false, "acme/web", &past);
+        assert!(plain(&routed).contains("Each job gets its runner from a route job") && prompt(&routed).contains("route.yml@v0"), "{routed}");
+        // Never a provider's name in a row: SuperCI picks one for each run.
+        assert!(!routed.split("mv-table").nth(1).unwrap().contains("Blacksmith"));
+        // One job; all here; no workflow; nothing said by the control plane; no repository.
+        let with = |jobs: serde_json::Value| move_plan(&v("aws"), false, "acme/web", &serde_json::json!({ "files": [{ "path": "a.yml", "ran_at": "x", "jobs": jobs }] }));
+        assert!(with(serde_json::json!([job("a", "ubuntu-latest", "moves", "superci".into(), none.clone())])).contains("change this job"));
+        assert!(with(serde_json::json!([job("a", "superci", "here", none.clone(), none.clone())])).contains("Every job here runs through SuperCI"));
+        assert!(with(serde_json::json!([])).contains("Its last run says no jobs"));
+        let empty = move_plan(&v("aws"), false, "acme/web", &serde_json::json!({ "files": [] }));
+        assert!(empty.contains("No workflow files here yet") && prompt(&empty).contains("propose one that runs its tests"), "{empty}");
+        assert!(move_plan(&v("aws"), false, "acme/web", &none).contains("GitHub did not say which jobs ran here"));
+        assert!(prompt(&move_plan(&v("aws"), true, "", &none)).contains("ask me"));
     }
 
     /// New queue at the top of the Runners page: where the control plane keeps queues and has runners to put in one;
@@ -16081,7 +16145,7 @@ mod rest_tests {
         let card = jobs_card(Some(&v), 10, "");
         assert!(plain(&card).contains("No jobs yetEach one shows up here") && card.contains(r#"href="/?p=workflows&setup=1">Set up workflow</a>"#), "{card}");
         // (The last step of Set up: why a route job, and where it is made; no runs-on, which would keep jobs from them.)
-        let step = first_job(&v, false, &[]);
+        let step = first_job(&v, false);
         assert!(plain(&step).starts_with("Blacksmith and GitHub take jobs through a route job: a short job in your workflow that asks SuperCI where the others run.") && plain(&step).contains("Use a coding agent") && plain(&step).contains("Waiting for your first job") && !step.contains("runs-on: acmeci"), "{step}");
         let overview = d.render("overview", &[v.clone()], None);
         assert!(overview.contains("of 4 done") && !overview.contains("runs-on: acmeci<"), "{overview}");
@@ -17612,8 +17676,9 @@ mod rest_tests {
         let with_service = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "routing": { "order": [{ "cloud": "blacksmith" }] }, "vendors": [{ "word": "blacksmith" }] }));
         let direct = file.split("  routed:").next().unwrap();
         let said = plain(&workflow_check(&with_service, direct, false));
-        assert!(said.contains("Blacksmith takes jobs only through a route job. Set up workflow writes it."), "{said}");
-        assert!(!plain(&workflow_check(&with_service, &format!("{direct}  superci:\n    uses: {}\n", superci_core::route::USES), false)).contains("only through a route job"));
+        assert!(said.contains("Blacksmith takes jobs only through a route job, so the file gets one."), "{said}");
+        let through = workflow_check(&with_service, direct, false);
+        assert!(through.contains(r#"<span class="cl on"><span class="hl">        test: superci</span></span>"#) && through.contains(r#"<span class="cl">    steps:</span>"#) && through.contains("needs.superci.outputs.runs-on).vm"), "{through}");
         let routed_said = plain(&workflow_check(&with_service, routed_file, false));
         assert!(routed_said.contains("Every job that can be routed is.") && !routed_said.contains("only through a route job") && routed_said.contains("Copy workflow"), "{routed_said}");
         // Two runner services in the order: both named. A file with only a job left as it is: nothing here to route.

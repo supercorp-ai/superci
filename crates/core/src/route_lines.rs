@@ -161,18 +161,143 @@ fn routable(v: &str, base: &str) -> Option<Route> {
 }
 
 /// The file with each routable job's `runs-on` line routed: only those lines changed.
-pub fn update(yaml: &str, base: &str) -> String {
-    let jobs = jobs(yaml, base);
+pub fn update(yaml: &str, base: &str) -> String { update_but(yaml, base, &|_| None).text }
+
+/// The same, each job whose label can never run here (`never`: why) left as it is.
+pub fn update_but(yaml: &str, base: &str, never: &dyn Fn(&str) -> Option<String>) -> Through {
+    let (mut moved, mut left) = (vec![], vec![]);
+    let jobs: Vec<Job> = jobs(yaml, base).into_iter().filter(|j| match &j.route {
+        Route::Routable { label, .. } => match never(label) { Some(why) => { left.push((j.id.clone(), why)); false } None => { moved.push(j.id.clone()); true } },
+        _ => false,
+    }).collect();
+    let text =
     yaml.split('\n').enumerate().map(|(i, l)| {
         let Some(Job { route: Route::Routable { label, fork }, .. }) = jobs.iter().find(|j| j.line == i) else { return l.to_string() };
         let (head, rest) = l.split_once("runs-on:").unwrap_or((l, ""));
         let comment = rest.split_once(" #").map(|(_, c)| format!(" #{c}")).unwrap_or_default();
         format!("{head}runs-on: {}{comment}", line(fork, label))
-    }).collect::<Vec<_>>().join("\n")
+    }).collect::<Vec<_>>().join("\n");
+    Through { text, moved, left }
+}
+
+/// A workflow file with jobs sent through its route job (see `through_route`): the file, the jobs sent, and those left as
+/// they are, each with why.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Through { pub text: String, pub moved: Vec<String>, pub left: Vec<(String, String)> }
+
+/// The file with each job that can be routed placed by a route job: providers such as Blacksmith take jobs only so. The
+/// route job is added (or the file's own given the lines), and each job waits for it and reads its `runs-on` from it;
+/// nothing else changes. `never`: why a label can never run here (such a job fails the whole route), None when it can.
+pub fn through_route(yaml: &str, base: &str, never: &dyn Fn(&str) -> Option<String>) -> Through {
+    let read = crate::workflow::parse(yaml).ok();
+    let node = |id: &str| read.as_ref().and_then(|r| r.get("jobs")).and_then(|j| j.get(id));
+    let mut lines: Vec<String> = yaml.split('\n').map(str::to_string).collect();
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let blank = |l: &str| l.trim().is_empty() || l.trim_start().starts_with('#');
+    let all = jobs(yaml, base);
+    let as_it_was = |left| Through { text: yaml.to_string(), moved: vec![], left };
+    let Some(top) = lines.iter().position(|l| indent(l) == 0 && key(l).is_some_and(|(k, _)| k == "jobs")) else { return as_it_was(vec![]) };
+    let Some(ji) = lines[top + 1..].iter().find(|l| !blank(l)).map(|l| indent(l)).filter(|n| *n > 0) else { return as_it_was(vec![]) };
+    // The route job there is, by what it uses; else one named `superci`, unless a job has that name.
+    let ids: Vec<(String, bool)> = read.as_ref().and_then(|r| r.get("jobs")).map(|j| j.pairs().iter().filter_map(|(k, v)| Some((k.text()?.to_string(), v.get("uses").and_then(|u| u.text()).is_some_and(|u| u.contains("/.github/workflows/route.yml"))))).collect()).unwrap_or_default();
+    let there = ids.iter().find(|(_, route)| *route).map(|(id, _)| id.clone());
+    let name = there.clone().unwrap_or_else(|| if ids.iter().any(|(id, _)| id == "superci") { "superci-route" } else { "superci" }.to_string());
+    let (mut moved, mut left, mut listed) = (vec![], vec![], vec![]);
+    // (From the last job up: a line put in moves only those below it.)
+    for j in all.iter().rev() {
+        let (Route::Routable { label, .. } | Route::Routed { label, .. }) = &j.route else { continue };
+        if let Some(why) = never(label) { left.push((j.id.clone(), why)); continue }
+        let Some(job) = node(&j.id) else { left.push((j.id.clone(), "this file cannot be read".into())); continue };
+        // (A matrix's legs each take their own of the route's answers.)
+        let legs = if crate::workflow::matrix_later(job) { None } else { crate::workflow::matrix(job).ok().map(|m| m.map(|m| m.len())) };
+        let Some(legs) = legs else { left.push((j.id.clone(), "its matrix is made while the run goes: its number of legs is not known here".into())); continue };
+        let own = indent(&lines[j.line]);
+        let start = lines[..j.line].iter().rposition(|l| !blank(l) && indent(l) == ji).unwrap_or(top);
+        let end = lines[j.line..].iter().position(|l| !blank(l) && indent(l) <= ji).map_or(lines.len(), |n| j.line + n);
+        let need = (start + 1..end).find(|i| !blank(&lines[*i]) && indent(&lines[*i]) == own && key(&lines[*i]).is_some_and(|(k, _)| k == "needs"));
+        let changed = match need {
+            None => None,
+            Some(i) => {
+                let (value, comment) = { let v = lines[i].split_once(':').map_or("", |(_, v)| v); let (v, c) = v.split_once(" #").map_or((v, None), |(v, c)| (v, Some(c))); (v.trim().to_string(), c.map(|c| format!(" #{c}")).unwrap_or_default()) };
+                let pad = " ".repeat(own);
+                if value.is_empty() {
+                    let first = lines[i + 1..end].iter().find(|l| !blank(l)).map_or(own, |l| indent(l));
+                    Some((i, format!("{}\n{}- {name}", lines[i], " ".repeat(first))))
+                } else if let Some(inner) = value.strip_prefix('[') {
+                    if !value.ends_with(']') { left.push((j.id.clone(), "its `needs` is a list over several lines".into())); continue }
+                    let inner = inner.trim_end_matches(']').trim();
+                    Some((i, format!("{pad}needs: [{name}{}{inner}]{comment}", if inner.is_empty() { "" } else { ", " })))
+                } else { Some((i, format!("{pad}needs: [{name}, {value}]{comment}"))) }
+            }
+        };
+        let comment = lines[j.line].split_once("runs-on:").and_then(|(_, r)| r.split_once(" #")).map(|(_, c)| format!(" #{c}")).unwrap_or_default();
+        let pad = " ".repeat(own);
+        let runs_on = format!("{pad}runs-on: ${{{{ fromJSON(needs.{name}.outputs.runs-on).{}{} }}}}{comment}", j.id, if legs.is_some() { "[strategy.job-index]" } else { "" });
+        match changed { Some((i, l)) => { lines[i] = l; lines[j.line] = runs_on } None => lines[j.line] = format!("{pad}needs: {name}\n{runs_on}") }
+        listed.push(match legs { Some(n) => format!("{}: {{ runs-on: {label}, count: {n} }}", j.id), None => format!("{}: {label}", j.id) });
+        moved.push(j.id.clone());
+    }
+    moved.reverse(); left.reverse(); listed.reverse();
+    if moved.is_empty() { return as_it_was(left) }
+    let (one, step) = (" ".repeat(ji), if ji >= 4 { ji } else { 2 });
+    let deeper = |n: usize| " ".repeat(ji + step * n);
+    if there.is_some() {
+        // (Its list, a block of lines: the new ones after its last.)
+        let at = lines.iter().position(|l| indent(l) == ji && key(l).is_some_and(|(k, _)| k == name)).unwrap_or(top);
+        let list = (at + 1..lines.len()).take_while(|i| lines[*i].trim().is_empty() || indent(&lines[*i]) > ji).find(|i| key(&lines[*i]).is_some_and(|(k, v)| k == "jobs" && v.trim_start().starts_with('|')));
+        let Some(list) = list else { return as_it_was(all.iter().filter(|j| moved.contains(&j.id)).map(|j| (j.id.clone(), format!("the route job {name} has its list in a form not written here"))).chain(left).collect()) };
+        let depth = indent(&lines[list]);
+        let last = (list + 1..lines.len()).take_while(|i| lines[*i].trim().is_empty() || indent(&lines[*i]) > depth).filter(|i| !lines[*i].trim().is_empty()).last();
+        let pad = " ".repeat(last.map_or(depth + 2, |l| indent(&lines[l])));
+        let new = listed.iter().map(|l| format!("\n{pad}{l}")).collect::<String>();
+        lines[last.unwrap_or(list)].push_str(&new);
+    } else {
+        let label = if base == "superci" { String::new() } else { format!("{}label: {base}\n", deeper(2)) };
+        let list = listed.iter().map(|l| format!("\n{}{l}", deeper(3))).collect::<String>();
+        lines[top].push_str(&format!("\n{one}{name}:\n{}uses: {}\n{}with:\n{label}{}jobs: |{list}", deeper(1), crate::route::USES, deeper(1), deeper(2)));
+    }
+    Through { text: lines.join("\n"), moved, left }
 }
 
 #[cfg(test)]
 mod tests {
+    /// Jobs sent through a route job: what the file says after, for each way `needs` is written, a matrix, a job that can
+    /// never run here, and a file that has its route job; every one read back as a workflow.
+    #[test]
+    fn jobs_go_through_a_route_job_added_or_there() {
+        let never = |l: &str| l.contains("os=macos").then(|| "no provider here has a Mac".to_string());
+        let yaml = "name: CI\non: push\njobs:\n  build:\n    runs-on: ubuntu-latest # fast\n    steps:\n      - run: make\n  test:\n    needs: build\n    runs-on: superci/cpu=8\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n    steps: []\n  lint:\n    needs: [build] # first\n    runs-on: ubuntu-24.04\n  docs:\n    needs:\n      - build\n    runs-on: ubuntu-latest\n  ios:\n    runs-on: macos-15\n  theirs:\n    runs-on: [self-hosted, linux]\n";
+        let t = through_route(yaml, "superci", &never);
+        assert_eq!(t.moved, ["build", "test", "lint", "docs"]);
+        assert_eq!(t.left, [("ios".to_string(), "no provider here has a Mac".to_string())]);
+        assert_eq!(t.text, format!("name: CI\non: push\njobs:\n  superci:\n    uses: {}\n    with:\n      jobs: |\n        build: superci\n        test: {{ runs-on: superci/cpu=8, count: 3 }}\n        lint: superci/image=ubuntu24\n        docs: superci\n  build:\n    needs: superci\n    runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).build }}}} # fast\n    steps:\n      - run: make\n  test:\n    needs: [superci, build]\n    runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).test[strategy.job-index] }}}}\n    strategy:\n      matrix:\n        shard: [1, 2, 3]\n    steps: []\n  lint:\n    needs: [superci, build] # first\n    runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).lint }}}}\n  docs:\n    needs:\n      - superci\n      - build\n    runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).docs }}}}\n  ios:\n    runs-on: macos-15\n  theirs:\n    runs-on: [self-hosted, linux]\n", crate::route::USES));
+        let read = crate::workflow::parse(&t.text).unwrap();
+        let job = |id: &str| crate::workflow::needs(read.get("jobs").unwrap().get(id).unwrap());
+        assert_eq!([job("build"), job("test"), job("docs")], [vec!["superci".to_string()], vec!["superci".into(), "build".into()], vec!["superci".into(), "build".into()]]);
+        // Again: nothing more to send. A job added later goes into the list there is.
+        assert_eq!(through_route(&t.text, "superci", &never).moved, Vec::<String>::new());
+        let more = through_route(&t.text.replace("  theirs:", "  new:\n    runs-on: ubuntu-latest\n  theirs:"), "superci", &never);
+        assert_eq!(more.moved, ["new"]);
+        assert!(more.text.contains("        docs: superci\n        new: superci\n  build:") && more.text.matches("route.yml").count() == 1, "{}", more.text);
+        // A label of one's own, a job named superci, four spaces, and an empty `needs`.
+        let own = through_route("jobs:\n    superci:\n        needs: []\n        runs-on: ubuntu-latest\n", "acmeci", &|_| None);
+        assert_eq!(own.text, format!("jobs:\n    superci-route:\n        uses: {}\n        with:\n            label: acmeci\n            jobs: |\n                superci: acmeci\n    superci:\n        needs: [superci-route]\n        runs-on: ${{{{ fromJSON(needs.superci-route.outputs.runs-on).superci }}}}\n", crate::route::USES));
+        // A line routed before, for machines of one's own: through the route job too.
+        assert_eq!(through_route(&format!("jobs:\n  a:\n    runs-on: {}\n", line("ubuntu-latest", "superci/cpu=4")), "superci", &|_| None).moved, ["a"]);
+    }
+
+    /// What it cannot write is left as it is, said with why.
+    #[test]
+    fn what_a_route_job_is_not_written_for_is_left_with_why() {
+        let left = |yaml: &str| { let t = through_route(yaml, "superci", &|_| None); assert_eq!((t.text.as_str(), t.moved.len()), (yaml, 0)); t.left.into_iter().map(|(_, why)| why).collect::<Vec<_>>().join("; ") };
+        assert_eq!(left("on: push\n"), "");
+        assert_eq!(left("jobs:\n"), "");
+        assert!(left("jobs:\n  a:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix: ${{ fromJSON(needs.x.outputs.m) }}\n").contains("its matrix is made while the run goes"));
+        assert!(left("jobs:\n  a:\n    needs: [b,\n      c]\n    runs-on: ubuntu-latest\n").contains("over several lines"));
+        assert!(left("jobs:\n  a:\n    runs-on: ubuntu-latest\n    x: [\n").contains("cannot be read"));
+        assert!(left("jobs:\n  r:\n    uses: supercorp-ai/superci/.github/workflows/route.yml@v0\n    with: { jobs: 'b: superci' }\n  a:\n    runs-on: ubuntu-latest\n").contains("has its list in a form not written here"));
+    }
+
 
     /// A job whose steps plainly start VMs is noted with the label that sends it where its jobs can, unless its
     /// label says so already; a comment, another job's steps or a label not SuperCI's say nothing.

@@ -160,6 +160,8 @@ mod beside;
 mod label_rows;
 #[path = "route_jobs.rs"]
 pub mod route_jobs;
+#[path = "past_jobs.rs"]
+mod past_jobs;
 pub use route_jobs::Route;
 pub use label_rows::{month_of, Usage, CARRIER_FILE, CARRIER_PS1, CARRIER_SH, CARRIER_YML, MARGIN_MIN, STALL_MS};
 
@@ -2759,6 +2761,8 @@ impl<'a> ControlPlane<'a> {
             ("GET", "/jobs") => self.jobs_listed(&url).await,
             ("GET", "/runs") => self.runs_listed(&url).await,
             ("GET", "/workflows") => self.workflows_listed().await,
+            ("GET", "/workflows/past") => self.past_jobs(&url).await,
+            ("GET", "/labels/check") => self.labels_checked(&url).await,
             ("GET", "/run") => self.run_kept(&url).await,
             // What GitHub says of the events it sent here lately, for whoever may read: whether each arrived, and (one
             // by its id) where it was sent and what was answered. To see why a job never got a machine.
@@ -2805,7 +2809,7 @@ impl<'a> ControlPlane<'a> {
             }
             // The public repositories the App is installed on, for the dashboard to allow them one by one, and its
             // private ones (with the public, where a runner service's carrier goes) (read again after five minutes).
-            // `newest`: those a workflow can be added to, the last pushed to first, each with its page and default branch.
+            // `newest`: all of them but archived ones, the last pushed to first.
             ("GET", "/github/public-repos") => {
                 if let Some((said, until)) = self.cache.public_repos.borrow().clone() { if before(now, until) { return Ok(Response::json(&said)) } }
                 // (With no App yet there are none, which is an answer as any other: pages that show them are looked at before
@@ -2823,7 +2827,7 @@ impl<'a> ControlPlane<'a> {
                     }.await;
                     match of_app { Ok(r) => for x in r {
                         let (name, hidden) = (x["full_name"].as_str().unwrap_or_default().to_string(), x["private"] == true);
-                        if x["archived"] != true { newest.push((x["pushed_at"].as_str().unwrap_or_default().to_string(), serde_json::json!({ "name": name, "url": x["html_url"], "branch": x["default_branch"].as_str().unwrap_or("main"), "private": hidden }))) }
+                        if x["archived"] != true { newest.push((x["pushed_at"].as_str().unwrap_or_default().to_string(), name.clone())) }
                         if hidden { private.push(name) } else { repos.push(name) }
                     }, Err(e) => failed.push(format!("{}: {}", app.owner, e.chars().take(200).collect::<String>())) }
                 }
@@ -2831,10 +2835,10 @@ impl<'a> ControlPlane<'a> {
                 repos.sort();
                 private.sort();
                 newest.sort_by(|a, b| b.0.cmp(&a.0));
-                let newest: Vec<serde_json::Value> = newest.into_iter().map(|(_, r)| r).collect();
-                let said = serde_json::json!({ "repos": repos, "private": private, "newest": newest });
-                if failed.is_empty() && self.config.app.is_some() { *self.cache.public_repos.borrow_mut() = Some((said.clone(), now + 300_000)); return Ok(Response::json(&said)) }
-                Ok(Response::json(&serde_json::json!({ "repos": repos, "private": private, "newest": newest, "failed": failed })))
+                let newest: Vec<String> = newest.into_iter().map(|(_, r)| r).collect();
+                let said = serde_json::json!({ "repos": repos, "private": private, "newest": newest, "failed": failed });
+                if failed.is_empty() && self.config.app.is_some() { *self.cache.public_repos.borrow_mut() = Some((said.clone(), now + 300_000)) }
+                Ok(Response::json(&said))
             }
             // The dashboard gave a cloud the permissions this version asks for: what it refused before is forgotten.
             // An organization removed: its App (one of the further ones) is uninstalled where it is installed. The

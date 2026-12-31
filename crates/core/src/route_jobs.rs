@@ -491,6 +491,17 @@ impl<'a> ControlPlane<'a> {
         (routes, Value::Object(out), (!fails.is_empty()).then(|| fails.join("; ")), notices)
     }
 
+    /// Why a job with this label can never run here, asked before any has been queued; None when it can. (`repo` and
+    /// `public`: whose job it would be, when that is known.)
+    pub(super) async fn never_runs(&self, asked: &str, repo: &str, public: bool) -> Option<String> {
+        let run = Job { repo: repo.to_string(), public, ..Default::default() };
+        match self.route_base(asked, None, &run, None).await {
+            Base::Fails(why) => Some(why),
+            Base::Places(_, places, _) if public && !self.config.routing.allows_public(repo) && !places.iter().any(|(_, r)| matches!(r, Runner::Carrier(..))) => Some("a public repository runs on your own runners only once Settings allows it".to_string()),
+            _ => None,
+        }
+    }
+
     /// What a label of a route's list comes to before its jobs are placed one by one: the rows that may run it, or a
     /// label given as it is (GitHub's own for a run from outside; the label asked for, when a queue's rule refuses the
     /// run, SuperCI's own path then saying why), or why it can never run.

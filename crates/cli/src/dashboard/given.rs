@@ -207,7 +207,7 @@ fn placed(mut r: Response) -> Response {
 /// its scripts ask for begins with it by itself: `superciPlace.base`.)
 pub fn under(base: &str, html: &str) -> String {
     let mut out = html.to_string();
-    for a in ["href", "action", "formaction", "data-go", "data-view", "data-tests", "data-wf-idle", "data-preview", "data-part"] {
+    for a in ["href", "action", "formaction", "data-go", "data-view", "data-tests", "data-wf-idle", "data-move", "data-preview", "data-part"] {
         out = out.replace(&format!(r#" {a}="/"#), &format!(r#" {a}="{base}/"#));
     }
     out
@@ -487,8 +487,8 @@ mod tests {
     #[test]
     fn set_up_says_the_line_of_the_code_host_there_is() {
         let v = |github: bool| PlaneView { github, installed: github, gitlab: !github, runners: true, ..rest_tests::seen_as(hosted(), serde_json::json!({ "label": "superci" })) };
-        let (gh, gl) = (first_job(&v(true), false, &[]), first_job(&v(false), false, &[]));
-        assert!(gh.contains("runs-on: superci") && !gh.contains("tags: ["), "{gh}");
+        let (gh, gl) = (first_job(&v(true), false), first_job(&v(false), false));
+        assert!(gh.contains(r#"href="/?p=workflows&move=1""#) && gh.contains("Waiting for your first job") && !gh.contains("tags: ["), "{gh}");
         assert!(gl.contains("tags: [superci]") && !gl.contains("runs-on:"), "{gl}");
         assert_eq!((in_box("\na"), in_box("a<")), ("\n\na".into(), "a&lt;".into()));
     }
