@@ -75,8 +75,14 @@ impl<'a> ControlPlane<'a> {
                     [] => ("stays", None, Some("GitHub does not say what it runs on".to_string())),
                     _ if labels.iter().any(|l| matches!(self.config.parse(l), Some(Ok(_)))) => ("here", None, None),
                     [l] => match (route_lines::from_github(l, &base), crate::vendors::of_label(l)) {
-                        (Some(label), _) => {
-                            if !said.contains_key(&label) { let why = self.never_runs(&label, &repo, public).await; said.insert(label.clone(), why); }
+                        (Some(mut label), _) => {
+                            // (Only arm64 computers, a Mac's Linux VMs: the label says so, as a job without it asks for x64.)
+                            for arch in ["", "/arch=arm64"] {
+                                let with = format!("{label}{arch}");
+                                if !said.contains_key(&with) { let why = self.never_runs(&with, &repo, public).await; said.insert(with.clone(), why); }
+                                if said[&with].is_none() { label = with; break }
+                                if label.contains("/arch=") || label.contains("/os=") { break }
+                            }
                             match said[&label].clone() { Some(why) => ("stays", Some(label), Some(why)), None if puts_out(j["name"].as_str().unwrap_or_default()) => ("asks", Some(label), None), None => ("moves", Some(label), None) }
                         }
                         (None, Some((v, _))) => ("stays", None, Some(format!("asks for {}'s runner by its own label", v.name))),

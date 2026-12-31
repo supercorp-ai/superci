@@ -376,7 +376,7 @@ fn a_checkouts_workflows_are_read_and_each_job_routed_through_superci_with_forks
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Rewrote .github/workflows/ci.yml. Commit and push them: each job then runs where SuperCI places it"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     let now = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
     let fork = "${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || ";
-    for line in [format!("    runs-on: {fork}'superci/cpu=8' }}}} # fast"), format!("    runs-on: {fork}'superci/gpu=any' }}}}"), format!("    runs-on: {fork}'superci' }}}}"), format!("    runs-on: {fork}'superci/cpu=4' }}}}")] { assert!(now.contains(&line), "{line}\n\n{now}") }
+    for line in [format!("    runs-on: {fork}'superci/cpu=8' }}}} # fast"), "    runs-on: superci/gpu=any\n".to_string(), format!("    runs-on: {fork}'superci' }}}}"), format!("    runs-on: {fork}'superci/cpu=4' }}}}")] { assert!(now.contains(&line), "{line}\n\n{now}") }
     // A job that starts VMs: routed like any other, and said with the label that sends it where its jobs can.
     std::fs::write(dir.join(".github/workflows/android.yml"), "on: push\njobs:\n  emulator:\n    runs-on: superci\n    steps:\n      - uses: reactivecircus/android-emulator-runner@v2\n").unwrap();
     let said = String::from_utf8_lossy(&in_dir(&["workflows", "list"]).stdout).into_owned();

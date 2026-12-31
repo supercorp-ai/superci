@@ -1613,23 +1613,24 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let through = !crate::view::route_services(&status, &kept).is_empty();
             let has_route = |t: &str| t.contains(superci_core::route::USES.split('@').next().unwrap_or_default());
             let route = route_line(&status, &kept, &base).filter(|_| !texts.iter().any(|(_, t)| has_route(t)));
-            if w(1) == "list" {
-                use superci_core::route_lines::Route::*;
-                let jobs: Vec<(String, superci_core::route_lines::Job)> = texts.iter().flat_map(|(f, t)| superci_core::route_lines::jobs(t, &base).into_iter().map(move |j| (name(f), j))).collect();
-                let said = jobs.iter().map(|(f, j)| format!("{f}  {}  {}{}", j.id, match &j.route {
-                    Routed { label, fork } => format!("routed ({label}; a fork's pull request on {fork})"),
-                    Routable { label, .. } => format!("not routed: `superci workflows update` routes it as {label}"),
-                    Other { runs_on } => format!("left as it is: runs-on {runs_on}"),
-                }, superci_core::route_lines::vm_note(j).map(|n| format!("; {n}")).unwrap_or_default())).chain(route.clone()).collect();
-                let data: Vec<Value> = jobs.iter().map(|(f, j)| json!({ "file": f, "job": j.id, "line": j.line + 1, "route": j.route })).collect();
-                return Ok(Done { said, data: json!({ "jobs": data }) })
-            }
             // (Jobs no provider here can ever run, a Mac's without a Mac: left where they are. A control plane from before it
             // said so: none.)
             let labels: std::collections::BTreeSet<String> = texts.iter().flat_map(|(_, t)| superci_core::route_lines::jobs(t, &base)).filter_map(|j| match j.route { superci_core::route_lines::Route::Routable { label, .. } | superci_core::route_lines::Route::Routed { label, .. } => Some(label), _ => None }).collect();
             let asked: String = labels.iter().take(50).map(|l| format!("&label={}", url::form_urlencoded::byte_serialize(l.as_bytes()).collect::<String>())).collect();
             let checked = if asked.is_empty() { Value::Null } else { plane_asked(&d).ok().and_then(|(url, key)| crate::cloudflare::plane_get(&url, &key, &format!("/labels/check?{}", &asked[1..])).ok()).unwrap_or_default() };
             let never = |l: &str| checked["never"][l].as_str().map(str::to_string);
+            if w(1) == "list" {
+                use superci_core::route_lines::Route::*;
+                let jobs: Vec<(String, superci_core::route_lines::Job)> = texts.iter().flat_map(|(f, t)| superci_core::route_lines::jobs(t, &base).into_iter().map(move |j| (name(f), j))).collect();
+                let said = jobs.iter().map(|(f, j)| format!("{f}  {}  {}{}", j.id, match &j.route {
+                    Routed { label, fork } => format!("routed ({label}; a fork's pull request on {fork})"),
+                    Routable { label, .. } if never(label).is_some() => format!("stays where it is ({})", never(label).unwrap_or_default()),
+                    Routable { label, .. } => format!("not routed: `superci workflows update` routes it as {label}"),
+                    Other { runs_on } => format!("left as it is: runs-on {runs_on}"),
+                }, superci_core::route_lines::vm_note(j).map(|n| format!("; {n}")).unwrap_or_default())).chain(route.clone()).collect();
+                let data: Vec<Value> = jobs.iter().map(|(f, j)| json!({ "file": f, "job": j.id, "line": j.line + 1, "route": j.route })).collect();
+                return Ok(Done { said, data: json!({ "jobs": data }) })
+            }
             let mut stays = vec![];
             let after: Vec<(std::path::PathBuf, String, bool)> = texts.into_iter().map(|(f, t)| {
                 let new = if through { superci_core::route_lines::through_route(&t, &base, &never) } else { superci_core::route_lines::update_but(&t, &base, &never) };

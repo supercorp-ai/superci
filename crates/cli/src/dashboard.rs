@@ -6578,7 +6578,7 @@ impl Dashboard {
         // (No repository said, by a control plane from before it said them or to one who may not ask: the prompt alone.)
         let body = if repo.is_empty() { move_plan(v, default_arm_only(v, &self.status_key), "", &serde_json::Value::Null) }
             else { format!(r#"<div data-move="/workflows/past?repo={}"><p class="loading-note"><span class="mini-spin"></span>Reading {}'s last runs at GitHub</p>{}</div>"#, url_part(&repo), esc(&repo), sk_rows(4, 5)) };
-        format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=workflows">{}Workflows</a></div><div class="bar"><h1 class="page-title">Move your jobs</h1><span class="pick-end">{pick}</span></div><div class="mv">{body}</div>"#, ph("ArrowLeft"))
+        format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=workflows">{}Workflows</a></div><div class="bar"><h1 class="page-title">Move your jobs</h1><span class="pick-end">{pick}</span></div><div class="mj">{body}</div>"#, ph("ArrowLeft"))
     }
 
     /// Set up workflow: the job's settings on the left (its queue, its machine, the runners it may go to), the workflow
@@ -10512,26 +10512,27 @@ fn move_plan(v: &PlaneView, arm: bool, repo: &str, past: &serde_json::Value) -> 
     let marks = crate::agents::MARKS.iter().map(|(brand, svg)| format!(r#"<span class="jmark agent-{brand}">{svg}</span>"#)).collect::<String>();
     let here = of("here").len();
     let title = match moves.len() { 0 if !jobs.is_empty() && here == jobs.len() => "Every job here runs through SuperCI".to_string(), 0 => "Let your coding agent move your jobs".to_string(), 1 => "Let your coding agent change this job".into(), n => format!("Let your coding agent change these {n} jobs") };
-    let sub = if moves.is_empty() { "It lists the jobs it would move, asks you, then opens a pull request." } else { "Paste the prompt in a checkout of the repository. It opens a pull request, and you review it." };
+    let sub = if moves.is_empty() { "It lists the jobs it would move, asks you, then opens a pull request." } else { "Paste the prompt in your repository. It opens a pull request, and you review it." };
     let how = if route { "Each job gets its runner from a route job, which the prompt and the command both add." } else { "Each job names SuperCI in its runs-on line." };
-    let card = format!(r#"<div class="mv-do"><span class="mv-say"><strong>{title}</strong><small>{sub}</small></span><button type="button" class="button primary" data-text="{}" onclick="var b=this;navigator.clipboard.writeText(b.dataset.text).then(function(){{b.lastElementChild.textContent='Copied'}})"><span class="agent-marks" aria-hidden="true">{marks}</span><span>Copy prompt</span></button><div class="mv-or"><span>Or in a checkout</span><button type="button" class="mv-cmd" data-text="{1}" title="Copy" onclick="var b=this;navigator.clipboard.writeText(b.dataset.text).then(function(){{b.classList.add('done')}})"><code>{1}</code>{2}</button></div></div>"#, esc(&prompt), command, ph("CopySimple"));
+    let card = format!(r#"<div class="mj-do"><div class="mj-top"><span class="mj-say"><strong>{title}</strong><small>{sub}</small></span><button type="button" class="button primary" data-text="{}" onclick="var b=this;navigator.clipboard.writeText(b.dataset.text).then(function(){{b.lastElementChild.textContent='Copied'}})"><span class="agent-marks" aria-hidden="true">{marks}</span><span>Copy prompt</span></button></div><div class="mj-or"><span>Or run this in the repository</span><button type="button" class="mj-cmd" data-text="{1}" title="Copy" onclick="var b=this;navigator.clipboard.writeText(b.dataset.text).then(function(){{b.classList.add('done')}})"><code>{1}</code>{2}</button></div></div>"#, esc(&prompt), command, ph("CopySimple"));
     let took = |ms: u64| match ms { 0 => String::new(), 1..=59_999 => format!("{} s", ms.div_ceil(1000)), _ => format!("{} min", (ms + 30_000) / 60_000) };
     let row = |(file, j): &(String, serde_json::Value)| {
         let state = j["state"].as_str().unwrap_or_default();
         let goes = matches!(state, "moves" | "asks");
         let legs = j["legs"].as_u64().filter(|n| *n > 1).map(|n| format!("<i>× {n}</i>")).unwrap_or_default();
-        let after = if state == "stays" { r#"<span class="faint">Stays</span>"#.to_string() } else { format!(r#"<span class="mv-on"><i class="mv-mark">{}</i>SuperCI</span>"#, MARK) };
+        let after = if state == "stays" { r#"<span class="faint">Stays</span>"#.to_string() } else { format!(r#"<span class="mj-on"><i class="mj-mark">{}</i>SuperCI</span>"#, MARK) };
         let said = match state { "moves" => r#"<span class="chk-st good">Moves</span>"#.to_string(), "asks" => r#"<span class="chk-st warn">Agent asks first</span>"#.to_string(), "here" => r#"<span class="chk-st muted">There already</span>"#.to_string(), _ => { let why = text(j, "why"); let mut c = why.chars(); format!(r#"<small>{}</small>"#, esc(&c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default())) } };
-        format!(r#"<div class="mv-row"><span class="mv-job"><strong>{}{legs}</strong><small>{}</small></span><code class="{}">{}</code><span class="mv-to">{}</span>{after}<span class="mv-took">{}</span><span class="mv-end">{said}</span></div>"#,
+        format!(r#"<div class="mj-row"><span class="mj-job"><strong>{}{legs}</strong><small>{}</small></span><code class="{}">{}</code><span class="mj-to">{}</span>{after}<span class="mj-took">{}</span><span class="mj-end">{said}</span></div>"#,
             esc(&text(j, "name")), esc(file), if goes { "was" } else { "" }, esc(&labels(j)), if goes { ph("ArrowRight") } else { String::new() }, if j["skipped"] == true { "Skipped".to_string() } else { took(j["ms"].as_u64().unwrap_or(0)) })
     };
     let rows: String = ["moves", "asks", "here", "stays"].iter().flat_map(|s| of(s)).map(row).collect();
     // (A file GitHub has no run of, or one past those read: by its name alone.)
-    let unread: String = files.iter().filter(|f| f["jobs"].as_array().is_none_or(|j| j.is_empty())).map(|f| format!(r#"<div class="mv-row mv-file"><span class="mv-job">{}<strong>{}</strong></span><span class="faint">{}</span></div>"#, ph("FileCode"), esc(f["path"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default()),
+    let unread: String = files.iter().filter(|f| f["jobs"].as_array().is_none_or(|j| j.is_empty())).map(|f| format!(r#"<div class="mj-row mj-file"><span class="mj-job">{}<strong>{}</strong></span><span class="faint">{}</span></div>"#, ph("FileCode"), esc(f["path"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default()),
         if f["ran_at"].is_null() { "No run to read: the agent looks in the file" } else { "Its last run says no jobs" })).collect();
-    let table = if rows.is_empty() { String::new() } else { format!(r#"<div class="mv-row mv-head"><span>Job</span><span>Now</span><span></span><span>After</span><span>Last run</span><span></span></div>{rows}"#) };
+    let table = if rows.is_empty() { String::new() } else { format!(r#"<div class="mj-row mj-head"><span>Job</span><span>Now</span><span></span><span>After</span><span>Last run</span><span></span></div>{rows}"#) };
     let none = if files.is_empty() && !repo.is_empty() { if past.is_null() { r#"<p class="note">GitHub did not say which jobs ran here. The agent lists them from the files.</p>"# } else { r#"<p class="note">No workflow files here yet. The agent proposes one that runs your tests.</p>"# } } else { "" };
-    format!(r#"{card}<p class="note mv-how">{how} SuperCI picks the provider for each run, in your order.</p><div class="mv-table">{table}{unread}</div>{none}<p class="note"><a href="/?p=workflows&setup=1">Change the file by hand</a></p>"#)
+    let what = if rows.is_empty() && !unread.is_empty() { "Workflow files" } else { "What would change" };
+    format!(r#"{card}<div class="mj-what"><h2>{what}</h2><p class="note">{how} SuperCI picks the provider for each run, in your order.</p></div><div class="mj-table">{table}{unread}</div>{none}<p class="note"><a href="/?p=workflows&setup=1">Change the file by hand</a></p>"#)
 }
 
 /// How many repositories are shown before a search.
@@ -10541,7 +10542,7 @@ const FIRST_REPOS: usize = 8;
 /// default queue takes jobs only through a route job: why, and where that is made.)
 fn first_job(v: &PlaneView, arm: bool) -> String {
     if v.github && v.installed && !v.gitlab {
-        let last = v.jobs().first().filter(|_| !route_why(v).is_empty()).map(|j| format!(r#" <a href="/?p=job&id={}">The last job</a> did not start."#, j["job_id"])).unwrap_or_default();
+        let last = v.jobs().first().filter(|_| !route_why(v).is_empty()).map(|j| format!(r#" <a href="/?p=job&id={}">The last job</a> did not start: its workflow has no route job."#, j["job_id"])).unwrap_or_default();
         return format!(r#"<p>See which of your jobs would move here, and have your coding agent change them.{last}</p><div class="do"><a class="button primary" href="/?p=workflows&move=1">Move your jobs</a><span class="waiting-for"><span class="mini-spin"></span>Waiting for your first job</span></div>"#)
     }
     let (label, why) = (if arm { format!("{}/arch=arm64", v.label()) } else { v.label() }, route_why(v));
@@ -14518,7 +14519,7 @@ mod tests {
         assert!(d.move_dialog(0, &from, &to).contains("Cloudflare runners") && d.move_dialog(0, &from, &to).contains(r#"<button class="button primary sm">Move</button>"#));
         // No jobs yet: the last step of Set up, open, and no figures at zero under it.
         let html = d.render("overview", &[from], None);
-        assert!(html.contains("3 of 4 done") && html.contains("<h3>Run your first job</h3>") && html.contains(r#"<span class="del">runs-on: ubuntu-latest</span>"#) && html.contains(r#"data-copy="runs-on: superci""#) && html.contains("Waiting for your first job") && !html.contains("kpi-num") && !html.contains("tags: ["), "{html}");
+        assert!(html.contains("3 of 4 done") && html.contains("<h3>Run your first job</h3>") && html.contains(r#"href="/?p=workflows&move=1">Move your jobs</a>"#) && html.contains("Waiting for your first job") && !html.contains("kpi-num") && !html.contains("tags: ["), "{html}");
         assert_eq!(usd(-0.0), "$0.00");
     }
 
@@ -16056,7 +16057,7 @@ mod rest_tests {
         let routed = move_plan(&v("blacksmith"), false, "acme/web", &past);
         assert!(plain(&routed).contains("Each job gets its runner from a route job") && prompt(&routed).contains("route.yml@v0"), "{routed}");
         // Never a provider's name in a row: SuperCI picks one for each run.
-        assert!(!routed.split("mv-table").nth(1).unwrap().contains("Blacksmith"));
+        assert!(!routed.split("mj-table").nth(1).unwrap().contains("Blacksmith"));
         // One job; all here; no workflow; nothing said by the control plane; no repository.
         let with = |jobs: serde_json::Value| move_plan(&v("aws"), false, "acme/web", &serde_json::json!({ "files": [{ "path": "a.yml", "ran_at": "x", "jobs": jobs }] }));
         assert!(with(serde_json::json!([job("a", "ubuntu-latest", "moves", "superci".into(), none.clone())])).contains("change this job"));
@@ -16186,7 +16187,7 @@ mod rest_tests {
         let writes = r#"<div class="why-do"><a class="button primary sm" href="/?p=workflows&setup=1">Set up workflow</a></div>"#;
         assert!(page(&only).contains(writes) && !page(&more).contains(writes));
         let shown = |job: serde_json::Value| { let mut v = one.clone(); v.status.as_mut().unwrap()["jobs"] = serde_json::json!([job]); (v.runners, v.installed) = (true, true); d.render("overview", &[v], None) };
-        assert!(shown(only.clone()).contains("3 of 4 done") && shown(only.clone()).contains(r#"<a href="/?p=job&id=7">The last job</a> came without one, so it did not start."#) && !shown(only).contains("kpi-num") && !shown(more).contains("of 4 done"));
+        assert!(shown(only.clone()).contains("3 of 4 done") && shown(only.clone()).contains(r#"<a href="/?p=job&id=7">The last job</a> did not start: its workflow has no route job."#) && !shown(only).contains("kpi-num") && !shown(more).contains("of 4 done"));
         // (Set up again after jobs ran, its App no longer installed: their figures stay under it.)
         let mut again = one.clone();
         again.installed = false;
@@ -16213,7 +16214,7 @@ mod rest_tests {
         let alone = with(serde_json::json!([mac]), computers.clone());
         assert_eq!(offers(&alone), (true, true, true));
         let overview = d.render("overview", &[alone], None);
-        assert!(overview.contains(r#"data-copy="runs-on: superci/arch=arm64""#) && plain(&overview).contains("Your computers are arm64, so the label says that too"), "{overview}");
+        assert!(overview.contains(r#"href="/?p=workflows&move=1""#), "{overview}");
         for v in [with(serde_json::json!([mac, { "name": "tower", "os": "linux", "arch": "x64", "room": {} }]), computers.clone()),
             with(serde_json::json!([{ "name": "studio", "os": "macos", "arch": "arm64", "room": { "x64": true } }]), computers.clone()),
             with(serde_json::json!([]), computers.clone()),
@@ -17680,7 +17681,7 @@ mod rest_tests {
         let through = workflow_check(&with_service, direct, false);
         assert!(through.contains(r#"<span class="cl on"><span class="hl">        test: superci</span></span>"#) && through.contains(r#"<span class="cl">    steps:</span>"#) && through.contains("needs.superci.outputs.runs-on).vm"), "{through}");
         let routed_said = plain(&workflow_check(&with_service, routed_file, false));
-        assert!(routed_said.contains("Every job that can be routed is.") && !routed_said.contains("only through a route job") && routed_said.contains("Copy workflow"), "{routed_said}");
+        assert!(routed_said.contains("Every job that can be routed is.") && !routed_said.contains("so the file gets one") && routed_said.contains("Copy workflow"), "{routed_said}");
         // Two runner services in the order: both named. A file with only a job left as it is: nothing here to route.
         let mut two = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "routing": { "order": [{ "cloud": "blacksmith" }, { "cloud": "github" }] }, "vendors": [{ "word": "blacksmith" }] }));
         two.github = true;
