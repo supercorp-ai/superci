@@ -27,8 +27,13 @@ public sealed partial class MainWindow : Window
     readonly Tray tray;
     string shown = "this", drawn = "";
     JsonObject view = new();
-    bool asking, quitting;
+    bool quitting;
     JobLog? log;
+    // The one dialog open, and when it is closed (WinUI stops an app that opens a second). The question before quitting,
+    // and the pairing dialog's own way to take a link's address.
+    ContentDialog? dialog, leaving;
+    Task closed = Task.CompletedTask;
+    Func<string, bool>? linked;
 
     public MainWindow(string? shots)
     {
@@ -36,7 +41,7 @@ public sealed partial class MainWindow : Window
         Title = "SuperCI";
         // (The dashboard's flat surfaces, as Windows is set, light or dark: no Mica.)
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "SuperCI.ico"));
-        AppWindow.Resize(new Windows.Graphics.SizeInt32(980, 700));
+        Place();
         // (The first page selected as it is made: a NavigationView told its selection before its items are realized
         // stops the app, "Element not found".)
         foreach (var (tag, title, glyph) in Pages) nav.MenuItems.Add(new NavigationViewItem { Content = title, Tag = tag, Icon = new FontIcon { Glyph = glyph }, IsSelected = tag == shown });
@@ -64,10 +69,41 @@ public sealed partial class MainWindow : Window
         timer.Tick += async (_, _) => await Refresh();
     }
 
+    /// <summary>Its window, as whoever opens SuperCI expects it: out of the taskbar when it was minimized, on a screen that
+    /// is there, and in front.</summary>
     public void ShowWindow()
     {
+        if (AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } p) p.Restore(true);
+        // (The screen it was closed on is there no more.)
+        if (DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.None) is null) Place();
         AppWindow.Show();
         Activate();
+        Front.Bring(WinRT.Interop.WindowNative.GetWindowHandle(this));
+    }
+
+    /// <summary>In the middle of its screen, as large as it should be in that screen's pixels, and never larger than it.</summary>
+    void Place()
+    {
+        var on = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
+        var scale = Front.Scale(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        int w = Math.Min((int)(980 * scale), on.Width), h = Math.Min((int)(700 * scale), on.Height);
+        AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(on.X + (on.Width - w) / 2, on.Y + (on.Height - h) / 2, w, h));
+    }
+
+    /// <summary>A question, in place of one still open (that one is as if the person closed it).</summary>
+    async Task<ContentDialogResult> Ask(ContentDialog d)
+    {
+        while (dialog is { } open) { open.Hide(); await Task.WhenAny(closed, Task.Delay(300)); }
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        (dialog, closed) = (d, done.Task);
+        try
+        {
+            // (A link that starts SuperCI asks before its window was drawn.)
+            while (Content.XamlRoot is null) await Task.Delay(50);
+            d.XamlRoot = Content.XamlRoot;
+            return await d.ShowAsync();
+        }
+        finally { dialog = null; done.SetResult(); }
     }
 
     /// <summary>As the app opens: the host started (or taken on), then drawn every two seconds.</summary>
@@ -85,6 +121,8 @@ public sealed partial class MainWindow : Window
     /// <summary>Another start, or a link: shown, and a join link's pairing opened.</summary>
     public void Reactivated(AppActivationArguments a)
     {
+        // (Started again as at sign-in: in the tray already.)
+        if (Links.Background(a)) return;
         ShowWindow();
         if (Links.Of(a) is { } link) Open(link);
     }
@@ -140,7 +178,7 @@ public sealed partial class MainWindow : Window
     {
         if (shown == "log" && log is { } l)
         {
-            if (page.Content != l.Root) { page.Content = l.Root; page.ChangeView(null, 0, null, true); }
+            if (!ReferenceEquals(page.Content, l.Root)) { page.Content = l.Root; page.ChangeView(null, 0, null, true); }
             // (A running job's newest lines in sight.)
             if (await l.Look() && l.Running) { page.UpdateLayout(); page.ChangeView(null, page.ScrollableHeight, null, true); }
             return;
@@ -414,16 +452,16 @@ public sealed partial class MainWindow : Window
 
     async Task Quit()
     {
-        if (asking) return;
+        // (Asked already: that question, in front.)
+        if (leaving is not null) { ShowWindow(); return; }
         var a = await Native.CallAsync("quit");
         if (a.Flag("quit")) { Exit(); return; }
         if (a["ask"] is not JsonObject ask) return;
         ShowWindow();
         var buttons = ask["buttons"]!.AsArray().Select(b => b!.GetValue<string>()).ToArray();
-        var d = new ContentDialog { XamlRoot = Content.XamlRoot, Title = ask.Text("title"), Content = new TextBlock { Text = ask.Text("detail"), TextWrapping = TextWrapping.Wrap }, PrimaryButtonText = buttons[0], SecondaryButtonText = buttons[1], CloseButtonText = buttons[2], DefaultButton = ContentDialogButton.Primary };
-        asking = true;
-        var r = await d.ShowAsync();
-        asking = false;
+        var d = leaving = new ContentDialog { Title = ask.Text("title"), Content = new TextBlock { Text = ask.Text("detail"), TextWrapping = TextWrapping.Wrap }, PrimaryButtonText = buttons[0], SecondaryButtonText = buttons[1], CloseButtonText = buttons[2], DefaultButton = ContentDialogButton.Primary };
+        var r = await Ask(d);
+        leaving = null;
         if (r == ContentDialogResult.Primary) { await Native.CallAsync("wait_to_quit"); quitting = true; await Refresh(); }
         else if (r == ContentDialogResult.Secondary) { await Native.CallAsync("stop_and_quit"); Exit(); }
     }
@@ -440,8 +478,8 @@ public sealed partial class MainWindow : Window
     async Task Leave()
     {
         var many = view.Items("cis").Count() > 1;
-        var d = new ContentDialog { XamlRoot = Content.XamlRoot, Title = many ? "Leave every workspace?" : "Leave this workspace?", Content = "Its jobs stop and this PC's key, images and caches are removed.", PrimaryButtonText = "Leave", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close };
-        if (await d.ShowAsync() != ContentDialogResult.Primary) return;
+        var d = new ContentDialog { Title = many ? "Leave every workspace?" : "Leave this workspace?", Content = "Its jobs stop and this PC's key, images and caches are removed.", PrimaryButtonText = "Leave", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close };
+        if (await Ask(d) != ContentDialogResult.Primary) return;
         var a = await Native.CallAsync("leave");
         Say(a.Flag("ok") ? "This PC left. Its images and caches were removed." : a.Text("said"), a.Flag("ok") ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
         await Refresh();
@@ -451,7 +489,8 @@ public sealed partial class MainWindow : Window
     /// to approve, until it is approved, refused, cancelled or expires.</summary>
     async Task Pair(string plane)
     {
-        if (asking) return;
+        // (Open already: the link's address goes in it.)
+        if (linked is { } take && take(plane)) return;
         var address = new TextBox { Header = "Control plane address", Text = plane, PlaceholderText = "https://" };
         var name = new TextBox { Header = "Computer name", Text = Environment.MachineName };
         var why = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Tone("warn") };
@@ -460,7 +499,7 @@ public sealed partial class MainWindow : Window
         form.Children.Add(address);
         form.Children.Add(name);
         form.Children.Add(why);
-        var d = new ContentDialog { XamlRoot = Content.XamlRoot, Title = "Pair this PC", Content = form, PrimaryButtonText = "Get pairing code", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary };
+        var d = new ContentDialog { Title = "Pair this PC", Content = form, PrimaryButtonText = "Get pairing code", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Primary };
         void Check() => d.IsPrimaryButtonEnabled = address.Text.Trim().StartsWith("https://", StringComparison.Ordinal);
         address.TextChanged += (_, _) => Check();
         Check();
@@ -476,10 +515,12 @@ public sealed partial class MainWindow : Window
             waiting = true;
             Waiting(d);
         };
-        asking = true;
-        var r = await d.ShowAsync();
-        asking = false;
-        if (r != ContentDialogResult.Primary) await Native.CallAsync("cancel_pair");
+        // (Not once it waits for a code's approval, unless it is the same one: then a new dialog, in its place.)
+        Func<string, bool> fill = p => { if (p.Length == 0) return true; if (waiting) return p == address.Text.Trim(); address.Text = p; return true; };
+        linked = fill;
+        await Ask(d);
+        if (linked == fill) linked = null;
+        await Native.CallAsync("cancel_pair");
         await Refresh();
     }
 

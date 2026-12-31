@@ -1,7 +1,7 @@
 // SuperCI for Mac, used as a person uses it, on a Mac with a screen (never your own: it opens and quits SuperCI, moves the
 // pointer and clicks): opened and opened again, with its window closed or in the Dock; opened at sign-in; its icon pressed
-// where it is seen, and while a menu bar manager, macOS or a full menu bar keeps it off the screen. Each time what must be
-// there is: a window or a menu wholly on a screen, that takes a click.
+// where it is seen, and while a menu bar manager, macOS or a full menu bar keeps it off the screen; a link of the
+// dashboard's followed. Each time what must be there is: a window or a menu wholly on a screen, that takes a click.
 //   swift apps/mac/smoke.swift PATH/TO/SuperCI.app [FOLDER FOR PICTURES]
 // (Pressing and clicking needs Accessibility: what runs this must be let, as GitHub's machines let their shells.)
 import AppKit
@@ -75,6 +75,14 @@ func open(signIn: Bool = false, _ more: [String: String] = [:]) {
     }
     var done = false
     NSWorkspace.shared.openApplication(at: app, configuration: c) { _, e in if let e { print("  not opened: \(e.localizedDescription)") }; done = true }
+    _ = wait(20) { done }
+}
+/// A link of the dashboard's followed, as a browser hands it on.
+func follow(_ link: String) {
+    let c = NSWorkspace.OpenConfiguration()
+    c.environment = ["SUPERCI_HOME": home.path, "SUPERCI_HOST_PROGRAM": host]
+    var done = false
+    NSWorkspace.shared.open([URL(string: link)!], withApplicationAt: app, configuration: c) { _, e in if let e { print("  not opened: \(e.localizedDescription)") }; done = true }
     _ = wait(20) { done }
 }
 func quit() {
@@ -167,6 +175,18 @@ must("the window is gone", wait(5) { window() == nil })
 rest(1)
 open()
 must("it is back", wait { window().map(whole) ?? false })
+quit()
+
+say("A link of the dashboard's that starts SuperCI")
+follow("superci://join?plane=https%3A%2F%2Fsuperci.example.com")
+must("asking to pair with that address", wait(20) { find("https://superci.example.com") != nil })
+must("in a window wholly on a screen", window().map(whole) ?? false)
+picture("link")
+
+say("Another link, with that window still open")
+follow("superci://join?plane=https%3A%2F%2Fci.example.org")
+must("it asks with the new address", wait { find("https://ci.example.org") != nil })
+must("in a window wholly on a screen", window().map(whole) ?? false)
 quit()
 
 say("Opened by macOS at sign-in")

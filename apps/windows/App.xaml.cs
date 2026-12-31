@@ -29,6 +29,8 @@ public static class Program
         {
             // (Redirected from another thread: this one's must not wait on itself.)
             var activated = AppInstance.GetCurrent().GetActivatedEventArgs();
+            // (The person opened this one: it may be in front, and hands that on to the one running.)
+            Front.Allow(me.ProcessId);
             Task.Run(() => me.RedirectActivationToAsync(activated).AsTask().Wait()).Wait();
             return 0;
         }
@@ -63,7 +65,7 @@ public partial class App : Application
         Program.Said("its window made");
         AppInstance.GetCurrent().Activated += (_, a) => window.DispatcherQueue.TryEnqueue(() => window.Reactivated(a));
         var first = AppInstance.GetCurrent().GetActivatedEventArgs();
-        var link = Links.Of(first) ?? args.FirstOrDefault(a => a.StartsWith("superci:", StringComparison.OrdinalIgnoreCase));
+        var link = Links.Of(first) ?? Links.In(args);
         if (link is not null) window.Open(link);
         else if (shots is not null || !args.Contains("--background")) window.ShowWindow();
         Program.Said("shown");
@@ -80,10 +82,16 @@ static class Links
         catch (Exception) { /* (Links then open nothing; the app works the same.) */ }
     }
 
+    /// <summary>Started as at sign-in (see `Startup`): nothing to show.</summary>
+    public static bool Background(AppActivationArguments a) => a.Kind == ExtendedActivationKind.Launch && (a.Data as Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs)?.Arguments.Contains("--background", StringComparison.Ordinal) == true;
+
+    /// <summary>The link in a command line's words (Windows starts the app with `----ms-protocol:superci://…`).</summary>
+    public static string? In(IEnumerable<string> words) => words.Select(w => w.IndexOf("superci:", StringComparison.OrdinalIgnoreCase) is >= 0 and var i ? w[i..].Trim('"') : null).FirstOrDefault(l => l is not null);
+
     public static string? Of(AppActivationArguments a) => a.Kind switch
     {
         ExtendedActivationKind.Protocol => (a.Data as Windows.ApplicationModel.Activation.IProtocolActivatedEventArgs)?.Uri.AbsoluteUri,
-        ExtendedActivationKind.Launch => (a.Data as Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs)?.Arguments.Split(' ').FirstOrDefault(w => w.Trim('"').StartsWith("superci:", StringComparison.OrdinalIgnoreCase))?.Trim('"'),
+        ExtendedActivationKind.Launch => (a.Data as Windows.ApplicationModel.Activation.ILaunchActivatedEventArgs) is { } l ? In(l.Arguments.Split(' ')) : null,
         _ => null,
     };
 }

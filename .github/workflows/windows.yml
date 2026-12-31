@@ -228,6 +228,14 @@ jobs:
           $p = Start-Process (Join-Path $app "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru -Wait
           Start-Sleep 3
           if (Test-Path (Join-Path $app "SuperCI.exe")) { throw "still there after uninstalling" }
+      # (Windows' own PowerShell: UI Automation, which it presses what it finds with, is not in the newer one.)
+      - name: Used as a person does
+        shell: powershell
+        env:
+          SUPERCI_HOME: ${{ runner.temp }}\superci
+        run: |
+          $env:SUPERCI_HOST_PROGRAM = (Resolve-Path apps/windows/fixtures/superci-host.cmd).Path
+          & apps/windows/smoke.ps1 "$pwd\out\SuperCI.exe" "$pwd\snaps"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

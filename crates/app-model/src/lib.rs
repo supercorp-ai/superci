@@ -333,9 +333,11 @@ impl Settings {
     }
 }
 
-/// superci://join?plane=https://… (the dashboard's "Add a computer"): its control plane, its %-escapes read.
+/// superci://join?plane=https://… (the dashboard's "Add a computer"): its control plane, its %-escapes read. (Windows
+/// hands it on as superci://join/?plane=…, so up to 0.33.1 no such link ever opened the pairing there.)
 pub fn join_link(uri: &str) -> Option<String> {
-    let q = uri.trim().strip_prefix("superci://join?")?;
+    let (at, q) = uri.trim().split_once('?')?;
+    if !at.trim_end_matches('/').eq_ignore_ascii_case("superci://join") { return None }
     let v = q.split('&').find_map(|kv| kv.strip_prefix("plane="))?;
     let b = v.as_bytes();
     let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);

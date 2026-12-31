@@ -75,7 +75,7 @@ fn main() -> glib::ExitCode {
             let Some(a) = me.borrow().clone() else { return };
             for f in files {
                 let uri = f.uri();
-                if let Some(plane) = join_link(&uri) { *a.linked.borrow_mut() = Some(plane); a.pair(); }
+                if let Some(plane) = superci_app_model::join_link(&uri) { *a.linked.borrow_mut() = Some(plane); a.pair(); }
             }
         });
     }
@@ -116,12 +116,6 @@ fn look() {
 
 /// A page's title, as the dashboard's.
 fn page_title(page: Page) -> gtk::Label { label(&page.title(COMPUTER).replace("This computer", "This Computer"), &["page-title"]) }
-
-/// superci://join?plane=https://… (the dashboard's "Add a computer"): its control plane.
-fn join_link(uri: &str) -> Option<String> {
-    let q = uri.strip_prefix("superci://join?")?;
-    q.split('&').find_map(|kv| kv.strip_prefix("plane=")).map(|v| glib::Uri::unescape_string(v, None::<&str>).map_or_else(|| v.to_string(), |s| s.to_string()))
-}
 
 fn label(text: &str, classes: &[&str]) -> gtk::Label {
     let l = gtk::Label::builder().label(text).xalign(0.0).wrap(true).build();
@@ -876,14 +870,6 @@ fn name(p: Page) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn join_links_give_their_control_plane() {
-        assert_eq!(super::join_link("superci://join?plane=https%3A%2F%2Fp.example.com").as_deref(), Some("https://p.example.com"));
-        assert_eq!(super::join_link("superci://join?x=1&plane=https://q").as_deref(), Some("https://q"));
-        assert_eq!(super::join_link("superci://other?plane=https://q"), None);
-        assert_eq!(super::join_link("superci://join?x=1"), None);
-    }
-
     /// The icons and font the app draws with are beside its source, where the packages take them from.
     #[test]
     fn its_icons_and_font_are_there() {

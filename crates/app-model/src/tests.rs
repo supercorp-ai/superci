@@ -879,6 +879,11 @@ fn join_links_name_their_control_plane() {
     assert_eq!(join_link("superci://join?plane=a%2"), Some("a%2".into()));
     assert_eq!(join_link("superci://join?plane=a%zz%41"), Some("a%zzA".into()));
     assert_eq!(join_link("superci://join?plane=%E2%86%92"), Some("→".into()));
+    // As Windows, and a browser, may hand it on.
+    assert_eq!(join_link("superci://join/?plane=https%3A%2F%2Fp.example.com").as_deref(), Some("https://p.example.com"));
+    assert_eq!(join_link("SuperCI://JOIN?plane=https://q").as_deref(), Some("https://q"));
+    assert_eq!(join_link("superci://join/more?plane=https://q"), None);
+    assert_eq!(join_link("superci://join"), None);
     assert_eq!(join_link("superci://join?plane="), None);
     assert_eq!(join_link("superci://other?plane=https://q"), None);
     assert_eq!(join_link("superci://join?x=1"), None);
