@@ -2,6 +2,15 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## 0.33.2
+
+Windows PCs can join, and the first job is one file away
+
+- **A Windows PC can be added as one of your computers.** Every control plane turned it away since 0.27.0, with "Say the computer's name, os (macos or linux)…". Update the control plane, then join it again: the PC's own program needs no update. The dashboard also names it Windows, where it would have said Linux.
+- **The first job is a small test workflow you add at GitHub.** Overview's last step lists the repositories SuperCI is installed on, and "Add test workflow" opens GitHub's own editor with the file written for your runners. Committing it runs it, and your own workflows stay as they are. Set up workflow and the coding agent's prompt are still there for those.
+
+Thanks to [@kyya](https://github.com/kyya), who found why Windows was turned away ([335](https://github.com/supercorp-ai/superci/issues/335)).
+
 ## 0.33.1 — 2026-12-30
 
 The last step before a first job, made clear

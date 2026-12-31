@@ -15982,7 +15982,7 @@ mod rest_tests {
     #[test]
     fn the_first_job_is_a_file_put_at_github_in_the_repository_picked() {
         let repo = |name: &str, branch: &str| NewestRepo { name: name.into(), url: format!("https://github.example/{name}"), branch: branch.into(), private: true };
-        let v = |order: serde_json::Value, label: &str| PlaneView { github: true, installed: true, runners: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "label": label, "routing": { "order": order }, "jobs": [] })) };
+        let v = |order: serde_json::Value, label: &str| PlaneView { github: true, installed: true, runners: true, ..seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "labels": [label], "routing": { "order": order }, "jobs": [] })) };
         let link = |html: &str| html.split(r#"<a class="button primary" href=""#).nth(1).unwrap().split('"').next().unwrap().replace("&amp;", "&");
         let file = |html: &str| url::Url::parse(&link(html)).unwrap().query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect::<HashMap<_, _>>();
         // On runners that take a label by itself.
