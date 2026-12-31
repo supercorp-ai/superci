@@ -1041,6 +1041,12 @@ fn the_app_runs_its_own_copy_of_the_host_it_brings_and_finds_its_folders_as_wind
     assert!(!ok && !said.is_empty());
     assert!(b.host.service().is_none());
     assert!(b.host.join("https://x", "").is_err());
+    // A HOME of theirs elsewhere: superci-host keeps its things there, so the app looks there; an empty one is none.
+    for (home, want) in [("/h", "/h/.superci"), ("", "/u/.superci")] {
+        let env = |k: &str| match k { "USERPROFILE" => Some("/u".into()), "HOME" => Some(home.into()), _ => None };
+        let h = api::App::windows(env, &dir.join("nowhere"), "box", Resources { cpus: 2, memory_gb: 4 }, "0.27.0");
+        assert_eq!((h.host.superci, h.host.kept_file), (Path::new(want).into(), Path::new("/u/AppData/Roaming/SuperCI/app.json").into()));
+    }
     // None brought, none given: said.
     let c = api::App::windows(|_| None, &dir.join("nowhere"), "box", Resources { cpus: 2, memory_gb: 4 }, "0.27.0");
     assert_eq!(c.host.run(&["service", "retrieve"]), (false, "superci-host is missing from this app.".into()));

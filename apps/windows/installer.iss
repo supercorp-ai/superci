@@ -55,9 +55,21 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 Filename: "{app}\SuperCI.exe"; Description: "Open SuperCI"; Flags: nowait postinstall skipifsilent
 
-[UninstallRun]
-; (Its host stopped: the service the app made, by the copy it ran.)
-Filename: "{%USERPROFILE}\.superci\bin\superci-host.exe"; Parameters: "service delete"; Flags: runhidden skipifdoesntexist; RunOnceId: "StopHost"
-
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+
+[Code]
+// Its host stopped first: the service the app made, by the copy it ran, in SuperCI's folder (where superci-host and the
+// app look for it: SUPERCI_HOME, else .superci in the person's folder).
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+var
+  Host: String;
+  Code: Integer;
+begin
+  if Step <> usUninstall then Exit;
+  Host := GetEnv('SUPERCI_HOME');
+  if (Host = '') and (GetEnv('HOME') <> '') then Host := GetEnv('HOME') + '\.superci';
+  if Host = '' then Host := GetEnv('USERPROFILE') + '\.superci';
+  Host := Host + '\bin\superci-host.exe';
+  if FileExists(Host) then Exec(Host, 'service delete', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;

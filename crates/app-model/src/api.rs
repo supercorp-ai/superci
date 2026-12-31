@@ -86,7 +86,9 @@ impl App {
     /// folder; its settings in `%APPDATA%\SuperCI\app.json`; superci-host beside the app, or `SUPERCI_HOST_PROGRAM`.
     pub fn windows(env: impl Fn(&str) -> Option<String>, app_dir: &Path, computer: &str, machine: Resources, version: &str) -> App {
         let profile = PathBuf::from(env("USERPROFILE").unwrap_or_default());
-        let superci = crate::superci_home(env("SUPERCI_HOME").as_deref(), &profile);
+        // (Where superci-host itself looks, or neither finds what the other wrote: a HOME of theirs goes first.)
+        let home = env("HOME").filter(|h| !h.is_empty()).map_or_else(|| profile.clone(), PathBuf::from);
+        let superci = crate::superci_home(env("SUPERCI_HOME").as_deref(), &home);
         let appdata = env("APPDATA").filter(|a| !a.is_empty()).map_or_else(|| profile.join("AppData/Roaming"), PathBuf::from);
         let bundled = Some(app_dir.join("superci-host.exe")).filter(|p| p.is_file());
         let given = env("SUPERCI_HOST_PROGRAM").filter(|p| !p.is_empty()).map(PathBuf::from);

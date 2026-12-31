@@ -1228,6 +1228,9 @@ fn ready_to_update(version: &str, images_ready: bool, menu_ready: bool) -> bool 
 /// `serve`: joins the CI given, if not yet, then stays: asks each CI joined for its jobs, until removed from all.
 fn serve(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
+    // (On Windows its service's says that it runs, waiting for its turn or not: the service ends it. See `service::runs`.)
+    #[cfg(windows)]
+    let _its = args.get("log").and_then(|_| service::runs(&folder));
     let given = plane_of(args)?;
     let give = Give::of(args, std::thread::available_parallelism().map_or(1, |n| n.get()) as u32, memory_mb()).step()?;
     let failed = |e: std::io::Error| Fail::Failed(format!("{}: {e}", folder.display()));
@@ -1246,9 +1249,6 @@ fn serve(args: &Args) -> Result<()> {
         lock.lock().step().map_err(failed)?;
     }
     served_at(&folder);
-    // (On Windows its process id, for `service delete` to end it should it outlive its service: see `serve_pid`.)
-    #[cfg(windows)]
-    let _ = std::fs::write(folder.join("serve.pid"), std::process::id().to_string());
     println!("{}", joins(&folder).iter().map(|k| format!("This computer is {} in {}, at {}.", k.host, k.runner, k.plane)).collect::<Vec<_>>().join("\n"));
     let (disk_said, macos_said) = (Said::default(), Said::default());
     let (disk, kit) = make_disk(args, &folder, give.job_disk_gb, &disk_said, false);
@@ -1544,21 +1544,26 @@ fn service(args: &Args) -> Result<()> {
             serve.insert(0, format!("--folder={}", folder.display()));
             let exe = std::env::current_exe().step().map_err(|e| Fail::Failed(e.to_string()))?;
             // (A program outside the home folder, as a package's in /usr/bin or Homebrew's, is not this user's to
-            // update: the service runs a copy of it in SuperCI's folder, which moves to its control plane's version.)
-            let exe = if exe.starts_with(&home) { exe } else {
-                let copy = superci_home().unwrap_or(home.join(".superci")).join(format!("bin/superci-host{}", std::env::consts::EXE_SUFFIX));
+            // update: the service runs a copy of it in SuperCI's folder, which moves to its control plane's version.
+            // That copy itself, where SuperCI's folder is outside the home folder, on another disk: as it is.)
+            let copy = superci_home().unwrap_or(home.join(".superci")).join(format!("bin/superci-host{}", std::env::consts::EXE_SUFFIX));
+            let is_copy = exe.canonicalize().ok().zip(copy.canonicalize().ok()).is_some_and(|(a, b)| a == b);
+            let exe = if exe.starts_with(&home) || is_copy { exe } else {
                 let part = copy.with_extension("part");
-                std::fs::create_dir_all(copy.parent().unwrap_or(&home)).and_then(|()| std::fs::copy(&exe, &part)).and_then(|_| std::fs::rename(&part, &copy)).step()
+                std::fs::create_dir_all(copy.parent().unwrap_or(&home)).and_then(|()| std::fs::copy(&exe, &part)).and_then(|_| os::put_program(&part, &copy)).step()
                     .map_err(|e| Fail::Failed(format!("{}: {e}", copy.display())))?;
                 copy
             };
-            let at = service::create(&home, &exe, &serve, &folder.join("serve.log")).map_err(Fail::Failed).step()?;
+            let at = service::create(&home, &exe, &serve, &folder).map_err(Fail::Failed).step()?;
+            // (What ran before ended with that: its file, if it had to make room, goes.)
+            #[cfg(windows)]
+            os::replaced_programs_gone(&exe);
             // (Whose it is: the app's, which stops it as it quits, or the command line's, which the app leaves on. Made
             // again, it is the last one's to make it.)
             let mark = folder.join(BY_APP);
             if args.flags.contains_key("by-app") { std::fs::write(&mark, b"") } else { std::fs::remove_file(&mark).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }) }
                 .step().map_err(|e| Fail::Failed(format!("{}: {e}", mark.display())))?;
-            println!("Serving with this computer ({}); its log: {}.", at.display(), folder.join("serve.log").display());
+            println!("Serving with this computer ({}); its log: {}.", at.display(), service::log(&folder).display());
             #[cfg(target_os = "linux")]
             println!("It starts when you sign in; `loginctl enable-linger` keeps it on without.");
             Ok(())
@@ -1568,9 +1573,7 @@ fn service(args: &Args) -> Result<()> {
             Ok(())
         }
         Some("delete") => {
-            let had = service::delete(&home).map_err(Fail::Failed).step()?;
-            #[cfg(windows)]
-            serve_pid(&folder).into_iter().for_each(os::end);
+            let had = service::delete(&home, &folder).map_err(Fail::Failed).step()?;
             let _ = std::fs::remove_file(folder.join(BY_APP));
             // (Its jobs too, when asked: the app's "Stop jobs and quit".)
             let end = args.flags.contains_key("end-jobs");
@@ -1615,7 +1618,7 @@ fn delete(args: &Args) -> Result<()> {
     // (Only the service of this folder: one serving another folder of this user goes on.)
     if let Some(home) = os::home().filter(|h| service::serves(h, &std::path::absolute(&folder).unwrap_or(folder.clone()))) {
         // (Its service's file was just read: there is one to take out.)
-        service::delete(&home).map_err(Fail::Failed).step()?;
+        service::delete(&home, &folder).map_err(Fail::Failed).step()?;
         println!("Its service is stopped and removed.")
     }
     end_jobs(&folder, None);
@@ -1634,14 +1637,6 @@ fn delete(args: &Args) -> Result<()> {
     let exe = std::env::current_exe().unwrap_or_default().display().to_string();
     println!("Nothing of superci-host is left here but the program ({exe}).");
     Ok(())
-}
-
-/// On Windows, the serve of this folder still running (it holds `serve.lock`), by the id it keeps: ended with its
-/// service, which may end only the window-less console it ran in.
-#[cfg(windows)]
-fn serve_pid(folder: &Path) -> Option<i32> {
-    let held = std::fs::File::open(folder.join("serve.lock")).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)));
-    held.then(|| std::fs::read_to_string(folder.join("serve.pid")).ok()?.trim().parse().ok()).flatten().filter(|p: &i32| *p as u32 != std::process::id())
 }
 
 /// `job --dir=DIR`: one job's VM, run to its end (started by `serve`, in a process of its own).

@@ -36,17 +36,60 @@ fn run(program: &str, args: &[&str]) -> Result<(), String> {
 #[cfg(target_os = "macos")]
 fn domain() -> String { format!("gui/{}", unsafe { libc::getuid() }) }
 
-/// Writes the service for `serve` with these arguments and starts it (again, when it ran: with them now).
-pub fn create(home: &Path, exe: &Path, serve: &[String], log: &Path) -> Result<PathBuf, String> {
+/// Writes the service for `serve` of `folder` with these arguments and starts it (again, when it ran: with them now).
+pub fn create(home: &Path, exe: &Path, serve: &[String], folder: &Path) -> Result<PathBuf, String> {
     let at = file(home);
     std::fs::create_dir_all(at.parent().unwrap_or(home)).step().map_err(|e| e.to_string())?;
     let program: Vec<String> = std::iter::once(exe.display().to_string()).chain(std::iter::once("serve".to_string())).chain(serve.iter().cloned()).collect();
-    start(&at, &program, log).map(|()| at)
+    start(&at, &program, folder).map(|()| at)
+}
+
+/// Its log, in its folder.
+pub fn log(folder: &Path) -> PathBuf { folder.join("serve.log") }
+
+/// The service's serves of a folder that run now, by their processes' ids: each holds a file here while it runs
+/// (`runs`). The end of its task leaves them: that ends the window-less console they ran in and no more, and one that
+/// updated itself is a process apart. One that waits for its turn is among them. (A file nobody holds is what one that
+/// ended left: taken away, held meanwhile, so that one starting just now sees that it has to say so again.)
+#[cfg(windows)]
+fn running(folder: &Path) -> Vec<i32> {
+    std::fs::read_dir(folder.join("serves")).into_iter().flatten().flatten().filter_map(|e| {
+        let pid = e.file_name().to_str()?.parse().ok()?;
+        let held = std::fs::File::open(e.path()).ok()?;
+        if let Err(std::fs::TryLockError::WouldBlock) = held.try_lock() { return Some(pid) }
+        let _ = std::fs::remove_file(e.path());
+        None
+    }).collect()
+}
+
+/// This process said to be one of them, for as long as what this gives is kept.
+#[cfg(windows)]
+pub fn runs(folder: &Path) -> Option<std::fs::File> {
+    let at = folder.join("serves").join(std::process::id().to_string());
+    (0..100).find_map(|n| {
+        if n > 0 { std::thread::sleep(std::time::Duration::from_millis(10)) }
+        std::fs::create_dir_all(at.parent()?).ok()?;
+        std::fs::File::create(&at).ok().filter(|f| f.try_lock().is_ok() && at.exists())
+    })
+}
+
+/// Waits, five seconds at most, until as many of its serves run as `ok` says.
+#[cfg(windows)]
+fn until(folder: &Path, ok: impl Fn(usize) -> bool) {
+    for _ in 0..100 { if ok(running(folder).len()) { return } std::thread::sleep(std::time::Duration::from_millis(50)) }
+}
+
+/// All of them ended, and gone.
+#[cfg(windows)]
+fn end_running(folder: &Path) {
+    running(folder).into_iter().for_each(crate::os::end);
+    until(folder, |n| n == 0);
 }
 
 #[cfg(target_os = "macos")]
-fn start(at: &Path, program: &[String], log: &Path) -> Result<(), String> {
+fn start(at: &Path, program: &[String], folder: &Path) -> Result<(), String> {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let log = log(folder);
     let args: String = program.iter().map(|a| arg(a)).collect();
     // (AbandonProcessGroup: its jobs' VMs outlive it.)
     std::fs::write(at, format!(r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -59,12 +102,13 @@ fn start(at: &Path, program: &[String], log: &Path) -> Result<(), String> {
 
 /// A task run at the person's sign-in, as the person, with no window (conhost without one: superci-host is a console
 /// program), writing to its log itself (`--log`), started again a minute after it fails; its jobs' processes break away
-/// from it (see `os::spawn_apart`). Registered from its file (UTF-16, as Task Scheduler reads it), then started now.
+/// from it (see `os::spawn_apart`). Registered from its file (UTF-16, as Task Scheduler reads it), then started now, the
+/// one that ran with what was said before ended first.
 #[cfg(windows)]
-fn start(at: &Path, program: &[String], log: &Path) -> Result<(), String> {
+fn start(at: &Path, program: &[String], folder: &Path) -> Result<(), String> {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
     let user = match (std::env::var("USERDOMAIN"), std::env::var("USERNAME")) { (Ok(d), Ok(u)) if !d.is_empty() => format!("{d}\\{u}"), (_, Ok(u)) => u, _ => return Err("no USERNAME: whose task is it?".into()) };
-    let args: Vec<String> = program.iter().map(|a| arg(a)).chain(std::iter::once(arg(&format!("--log={}", log.display())))).collect();
+    let args: Vec<String> = program.iter().map(|a| arg(a)).chain(std::iter::once(arg(&format!("--log={}", log(folder).display())))).collect();
     let xml = format!(r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>SuperCI: this computer's jobs</Description></RegistrationInfo>
@@ -86,12 +130,17 @@ fn start(at: &Path, program: &[String], log: &Path) -> Result<(), String> {
     let bytes: Vec<u8> = [0xFF, 0xFE].into_iter().chain(xml.encode_utf16().flat_map(u16::to_le_bytes)).collect();
     std::fs::write(at, bytes).step().map_err(|e| e.to_string())?;
     let _ = run("schtasks", &["/End", "/TN", TASK]);
+    end_running(folder);
     run("schtasks", &["/Create", "/F", "/TN", TASK, "/XML", &at.to_string_lossy()]).step()?;
-    run("schtasks", &["/Run", "/TN", TASK]).step()
+    run("schtasks", &["/Run", "/TN", TASK]).step()?;
+    // (Once it runs: made again right after, it is there to be ended.)
+    until(folder, |n| n > 0);
+    Ok(())
 }
 
 #[cfg(not(any(target_os = "macos", windows)))]
-fn start(at: &Path, program: &[String], log: &Path) -> Result<(), String> {
+fn start(at: &Path, program: &[String], folder: &Path) -> Result<(), String> {
+    let log = log(folder);
     let exec: Vec<String> = program.iter().map(|a| arg(a)).collect();
     // (KillMode=process: its jobs' VMs outlive it.)
     std::fs::write(at, format!("[Unit]\nDescription=SuperCI: this computer's jobs\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={}\nRestart=always\nRestartSec=5\nKillMode=process\nStandardOutput=append:{log}\nStandardError=append:{log}\n\n[Install]\nWantedBy=default.target\n", exec.join(" "), log = log.display())).step().map_err(|e| e.to_string())?;
@@ -141,11 +190,14 @@ fn read(at: &Path) -> Option<String> {
     std::fs::read_to_string(at).ok()
 }
 
-/// Stops the service and removes it; whether there was one.
-pub fn delete(home: &Path) -> Result<bool, String> {
+/// Stops the service of `folder` and removes it; whether there was one.
+pub fn delete(home: &Path, folder: &Path) -> Result<bool, String> {
     let at = file(home);
+    // (None: one that outlived its task is ended all the same.)
+    #[cfg(windows)]
+    if !at.exists() { end_running(folder) }
     if !at.exists() { return Ok(false) }
-    stop()?;
+    stop(folder)?;
     std::fs::remove_file(&at).step().map_err(|e| e.to_string())?;
     #[cfg(not(any(target_os = "macos", windows)))]
     run("systemctl", &["--user", "daemon-reload"]).step()?;
@@ -153,13 +205,14 @@ pub fn delete(home: &Path) -> Result<bool, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn stop() -> Result<(), String> { let _ = run("launchctl", &["bootout", &format!("{}/{AGENT}", domain())]); Ok(()) }
+fn stop(_: &Path) -> Result<(), String> { let _ = run("launchctl", &["bootout", &format!("{}/{AGENT}", domain())]); Ok(()) }
 #[cfg(not(any(target_os = "macos", windows)))]
-fn stop() -> Result<(), String> { run("systemctl", &["--user", "disable", "--now", UNIT]).step() }
-/// Ended and taken out of Task Scheduler (its serve, should it outlive the window-less console it ran in, is ended by
-/// `service delete`: see `serve_pid`).
+fn stop(_: &Path) -> Result<(), String> { run("systemctl", &["--user", "disable", "--now", UNIT]).step() }
+/// Ended and taken out of Task Scheduler, and what it ran ended.
 #[cfg(windows)]
-fn stop() -> Result<(), String> {
+fn stop(folder: &Path) -> Result<(), String> {
     let _ = run("schtasks", &["/End", "/TN", TASK]);
-    run("schtasks", &["/Delete", "/F", "/TN", TASK]).step()
+    let gone = run("schtasks", &["/Delete", "/F", "/TN", TASK]).step();
+    end_running(folder);
+    gone
 }

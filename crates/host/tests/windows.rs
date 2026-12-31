@@ -222,7 +222,7 @@ fn its_service_is_a_task_run_at_sign_in_with_its_own_log_and_ends_with_its_serve
     assert!(home.join("bin/superci-host.exe").is_file());
     // Its serve runs, writing to its log, and says it is the app's.
     until(Duration::from_secs(60), "its serve did not start", || std::fs::read_to_string(folder.join("serve.log")).unwrap_or_default().contains("This computer is habc"), || std::fs::read_to_string(folder.join("serve.log")).unwrap_or_default());
-    let pid: i32 = std::fs::read_to_string(folder.join("serve.pid")).unwrap().trim().parse().unwrap();
+    let pid: i32 = std::fs::read_dir(folder.join("serves")).unwrap().flatten().find_map(|e| e.file_name().to_string_lossy().parse().ok()).unwrap();
     assert!(alive(pid));
     let (_, out) = said(&["service", "retrieve", &f], &envs);
     assert_eq!(serde_json::from_str::<serde_json::Value>(out.trim()).unwrap(), serde_json::json!({ "service": true, "by_app": true }), "{out}");

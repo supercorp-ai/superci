@@ -736,11 +736,12 @@ fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete()
     std::fs::write(bin.join("systemctl"), format!("#!/bin/sh\necho \"$*\" >> {}\n", asked.display())).unwrap();
     std::fs::set_permissions(bin.join("systemctl"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
-    let run_of = |exe: &std::path::Path, args: &[&str]| (0..100).find_map(|_| match Command::new(exe).args(args).env("HOME", &home).env_remove("XDG_CONFIG_HOME").env_remove("SUPERCI_HOME").env("PATH", &path).output() {
+    let run_in = |superci: Option<&std::path::Path>, exe: &std::path::Path, args: &[&str]| (0..100).find_map(|_| match Command::new(exe).args(args).env("HOME", &home).env_remove("XDG_CONFIG_HOME").env_remove("SUPERCI_HOME").envs(superci.map(|s| ("SUPERCI_HOME", s))).env("PATH", &path).output() {
         // (Started while Linux says the copy is busy: another test's process, forked meanwhile, held it open.)
         Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => { std::thread::sleep(std::time::Duration::from_millis(20)); None }
         o => Some(o.unwrap()),
     }).expect("the program stayed busy");
+    let run_of = |exe: &std::path::Path, args: &[&str]| run_in(None, exe, args);
     let run = |args: &[&str]| run_of(std::path::Path::new(env!("CARGO_BIN_EXE_superci-host")), args);
     let folder_flag = format!("--folder={}", folder.display());
 
@@ -759,6 +760,13 @@ fn a_joined_computer_serves_as_a_service_started_with_it_and_stopped_by_delete()
     std::fs::copy(env!("CARGO_BIN_EXE_superci-host"), &copy).unwrap();
     assert!(run_of(&copy, &["service", "create", &folder_flag, "--jobs=1"]).status.success());
     assert!(std::fs::read_to_string(home.join(".config/systemd/user/superci-host.service")).unwrap().contains(&format!("ExecStart=\"{}\" \"serve\"", copy.display())));
+    // (SuperCI's folder outside the home folder, as on another disk: a copy goes there once, and that copy's own service
+    // is itself, not copied over itself.)
+    let (apart, inode) = (dir.join("apart/bin/superci-host"), |p: &std::path::Path| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(p).unwrap()));
+    assert!(run_in(Some(&dir.join("apart")), std::path::Path::new(env!("CARGO_BIN_EXE_superci-host")), &["service", "create", &folder_flag, "--jobs=1"]).status.success());
+    let first = inode(&apart);
+    assert!(run_in(Some(&dir.join("apart")), &apart, &["service", "create", &folder_flag, "--jobs=1"]).status.success());
+    assert!(std::fs::read_to_string(home.join(".config/systemd/user/superci-host.service")).unwrap().contains(&format!("ExecStart=\"{}\" \"serve\"", apart.display())) && inode(&apart) == first);
     std::fs::write(&asked, "").unwrap();
     run(&["service", "create", &folder_flag, "--jobs=1", "--image=ghcr.io/acmeci/image:1"]);
     assert!(unit.contains("KillMode=process") && unit.contains("Restart=always") && unit.contains(&format!("append:{}", folder.join("serve.log").display())), "{unit}");
