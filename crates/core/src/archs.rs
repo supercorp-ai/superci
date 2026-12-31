@@ -150,6 +150,6 @@ mod tests {
         assert_eq!(how(&[pro.clone()], "superci"), format!("MacBook Pro runs arm64 jobs, and this one asks for x64: turn on x64 jobs on MacBook Pro, or {arm}"));
         assert_eq!(how(&[pro.clone(), mini], "superci/arch=x64"), "MacBook Pro and Mac mini run arm64 jobs, and this one asks for x64: turn on x64 jobs on one of them");
         assert_eq!(full.said_how("superci", "standard"), "full runs no x64 jobs yet: 91 GB is free here. Free some room: let runs-on: superci ask for arm64 instead (`superci machine update --arch=arm64`)");
-        assert_eq!((how(&[soon], "superci"), how(&[pro], "superci/arch=x64/nested-virt=true")), ("soon is getting ready for x64 jobs".into(), "MacBook Pro runs arm64 jobs, and this one asks for x64".into()));
+        assert_eq!((how(&[soon], "superci"), how(&[mac("MacBook Pro", json!({ "nested_virt": true }))], "superci/arch=x64/nested-virt=true")), ("soon is getting ready for x64 jobs".into(), "MacBook Pro runs arm64 jobs, and this one asks for x64".into()));
     }
 }

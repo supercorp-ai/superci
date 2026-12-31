@@ -3451,7 +3451,7 @@ fn a_job_only_a_mac_of_another_architecture_could_run_waits_and_says_what_lets_i
     // In a queue of its own, that queue's machine; and one that names its size.
     let mut queues = config.clone();
     queues.records.queues = ["standard", "ios"].map(|name| superci_core::plane::Queue { name: name.into(), order: vec!["computers".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }).to_vec();
-    assert_eq!(comes(&queues, 3, "superci/queue=ios/cpu=8").1, format!("waiting: {asks}: turn on x64 jobs on MacBook Pro, or let runs-on: superci/queue=ios ask for arm64 instead (`superci machine update --arch=arm64 --queue=ios`)"));
+    assert_eq!(comes(&queues, 3, "superci/queue=ios/cpu=2").1, format!("waiting: {asks}: turn on x64 jobs on MacBook Pro, or let runs-on: superci/queue=ios ask for arm64 instead (`superci machine update --arch=arm64 --queue=ios`)"));
     // Untaken, no runner registered for one, and looked at again: the same while nothing is changed.
     again(&config);
     assert_eq!((given(1), job(&store, 1)["state"].as_str(), clouds.calls.borrow().iter().filter(|c| c.1.ends_with("/generate-jitconfig")).count()), (false, Some("waiting"), 0));
@@ -3646,7 +3646,7 @@ fn a_computer_is_told_what_is_left_until_jobs_come_to_it() {
     // A PC that lacks what the queue's jobs ask for: it can take no others. In a queue that is not the default one.
     let mut arm = config.clone();
     arm.records.queues = [("standard", vec!["cloudflare"]), ("web", vec!["computers"])].map(|(name, order)| superci_core::plane::Queue { name: name.into(), order: order.into_iter().map(String::from).collect(), allow: superci_core::plane::Allow { forks: true, ..Default::default() }, machine: superci_core::spec::Spec { arch: Some("arm64".into()), ..Default::default() }, ..Default::default() }).to_vec();
-    arm.routing.order = vec![];
+    arm.routing.order = vec![Pool::of("cloudflare"), Pool { off: true, ..Pool::of("computers") }];
     computer_in(&store, "h2", "Office PC", ("windows", "x64"), serde_json::json!({}));
     computer_in(&store, "h3", "rack", ("linux", "x64"), serde_json::json!({}));
     let l = hello(&arm, "h2", serde_json::json!({ "lacks": true }))["lacks"].clone();
@@ -16305,12 +16305,12 @@ fn a_route_placed_each_job_its_list_names_by_the_order_one_after_another() {
     // Its architecture is all the Mac lacks: a plain label goes to GitHub's x64 machine and says why not to the Mac, in its
     // record alone: nothing is amiss. The two are counted, and GitHub telling of one's job keeps that with it.
     queue_run(&macs, 991, "acme/app", "lint: superci\ntest: superci\nmac: superci/arch=arm64");
-    assert_eq!((out(), ended().get("annotations").is_none()), (serde_json::json!({ "lint": "ubuntu-24.04", "test": "ubuntu-24.04", "mac": "superci/arch=arm64" }), true), "{}", route(991));
+    assert_eq!((out(), ended().get("annotations").is_none()), (serde_json::json!({ "lint": "ubuntu-26.04", "test": "ubuntu-26.04", "mac": "superci/arch=arm64" }), true), "{}", route(991));
     let past = "studio runs arm64 jobs, and this one asks for x64";
     assert!(route(991)["routes"][0]["note"] == past && route(991)["routes"][2]["note"].as_str().is_none_or(|n| !n.contains("arm64 jobs")), "{}", route(991));
     let went: serde_json::Value = serde_json::from_str(&store.0.borrow()["arch:office:x64"]).unwrap();
     assert_eq!(went["went"].as_object().map(|d| d.values().map(|v| v.as_u64().unwrap()).sum::<u64>()), Some(2), "{went}");
-    run(&macs, service_event("queued", 9911, "lint", "ubuntu-24.04", "acme/app", serde_json::json!({ "run_id": 3 })));
+    run(&macs, service_event("queued", 9911, "lint", "ubuntu-26.04", "acme/app", serde_json::json!({ "run_id": 3 })));
     let j = job(&store, 9911);
     assert!(j["cloud"] == "github" && j["label"] == "superci" && j["computer_note"] == past && j["no_arch"]["runner"] == "office" && j["no_arch"]["runs"] == "arm64", "{j}");
     // Nothing after the Mac: each keeps its label and waits for somebody to have the Mac take it, and the run's page says
@@ -17007,6 +17007,10 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         an_image_of_a_repositorys_folder_is_made_in_a_container_a_launcher_starts,
         modal_s_functions_take_no_job_that_names_an_image,
         a_job_goes_past_the_macs_that_lack_its_xcode_and_that_is_counted_for_them,
+        a_job_only_a_mac_of_another_architecture_could_run_waits_and_says_what_lets_it_in,
+        a_job_a_mac_does_not_run_fails_at_once_where_a_cloud_can_say_so_and_waits_for_one_getting_ready,
+        jobs_that_go_past_a_mac_for_their_architecture_are_said_before_they_run_and_counted_after,
+        a_computer_is_told_what_is_left_until_jobs_come_to_it,
         jobs_stopped_for_an_xcode_are_run_again_at_their_own_site_or_say_why_not,
         a_gitlab_job_whose_tag_names_an_image_or_another_system_is_done_on_the_machine_itself,
         a_machine_keeps_githubs_cache_in_its_regions_bucket_as_its_jobs_token_allows,
