@@ -1057,6 +1057,98 @@ fn a_computer_says_what_it_keeps_and_clears_its_caches_when_told() {
     assert!(body["stored"]["caches"] == 0 && body["stored"]["layers"] == 0, "measured again once cleared: {body}");
 }
 
+/// What each CI says is left until its jobs come here is there for this computer's app (`status.json`), with the CI's
+/// name, and said once among its service's lines, with where it is done (issue 336); one from before says neither. And
+/// what all of it takes on this computer's disk, each image by itself (issue 339).
+#[test]
+fn what_is_left_until_jobs_come_and_what_it_takes_is_there_for_its_app() {
+    const FIRST: &str = r#"{"name":"Acme","lacks":[{"what":"github","title":"Acme is not connected to GitHub yet","detail":"No jobs can come until it is.","button":"Connect GitHub","page":"https://ci.acme.dev/connect"},{"what":"arch","title":"Jobs with runs-on: superci wait","detail":"They ask for an x64 machine, and this Mac runs arm64 ones.","button":"Run x64 jobs too"}]}"#;
+    const THEN: &str = r#"{"name":"Acme","lacks":[{"what":"arch","title":"Jobs with runs-on: superci wait","detail":"They ask for an x64 machine, and this Mac runs arm64 ones.","button":"Run x64 jobs too"},{"what":"order","title":"GitHub comes first","detail":"Jobs that GitHub can take go there before this Mac."},{"what":"new"},{"what":"new","title":"Something new"}]}"#;
+    const LAST: &str = r#"{"name":"Acme","lacks":[{"what":"order","title":"GitHub comes first","detail":"Jobs that GitHub can take go there before this Mac."}]}"#;
+    let folder = temp("lacks");
+    for (d, bytes) in [("disks", 30_000), ("x64/disks", 20_000), ("blobs", 10_000), ("cache/habc/ns/e1", 8_000), ("registry/habc", 4_000), ("jobs/none", 2_000)] {
+        std::fs::create_dir_all(folder.join(d)).unwrap();
+        std::fs::write(folder.join(d).join("f"), vec![1u8; bytes]).unwrap();
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let (keep, at) = (seen.clone(), folder.join("status.json"));
+    // (As it stands after each answer: read before the next is given.)
+    let (plane, asked) = scripted_as(vec![Some((200, "{}")), Some((200, FIRST)), Some((200, FIRST)), Some((200, THEN)), Some((200, LAST)), Some((401, REMOVED))],
+        move |_| keep.lock().unwrap().push(std::fs::read_to_string(&at).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()));
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
+    let (code, said) = ended(&["serve", &format!("--folder={}", folder.display())], &[]);
+    assert_eq!(code, Some(1), "{said}");
+    for a in asked.join().unwrap() { assert_eq!(serde_json::from_str::<serde_json::Value>(a.split("\r\n\r\n").nth(1).unwrap()).unwrap()["lacks"], true, "{a}") }
+    let seen = seen.lock().unwrap();
+    let ci = |n: usize| seen[n]["joins"][0].clone();
+    let of = |body: &str| serde_json::from_str::<serde_json::Value>(body).unwrap()["lacks"].clone();
+    assert!(ci(1)["plane"] == plane.as_str() && ci(1).get("name").is_none() && ci(1).get("lacks").is_none(), "{}", ci(1));
+    for (n, body) in [(2, FIRST), (3, FIRST), (4, THEN), (5, LAST)] { assert_eq!((&ci(n)["name"], &ci(n)["lacks"]), (&serde_json::json!("Acme"), &of(body)), "{n}") }
+    let lines = |what: &str| said.lines().filter(|l| l.contains(what)).collect::<Vec<_>>();
+    assert_eq!(lines("not connected"), ["Acme is not connected to GitHub yet. No jobs can come until it is. Connect GitHub: https://ci.acme.dev/connect"]);
+    assert_eq!(lines("superci wait"), ["Jobs with runs-on: superci wait. They ask for an x64 machine, and this Mac runs arm64 ones. Run x64 jobs too: superci-host serve --x64-jobs=true, or in SuperCI for Mac under Images & cache."]);
+    assert_eq!(lines("comes first"), ["GitHub comes first. Jobs that GitHub can take go there before this Mac."]);
+    assert!(lines("Something new").is_empty());
+    // What it takes: each at least its files' bytes, and all of them together.
+    let takes = |k: &str| seen[1]["takes"][k].as_u64().unwrap_or_else(|| panic!("{k}: {}", seen[1]));
+    for (k, bytes) in [("linux", 30_000), ("x64", 20_000), ("downloads", 10_000), ("caches", 12_000), ("jobs", 2_000)] { assert!(takes(k) >= bytes, "{k}: {}", seen[1]["takes"]) }
+    assert_eq!(takes("all"), ["linux", "x64", "macos", "own_images", "downloads", "caches", "jobs"].map(takes).iter().sum::<u64>());
+}
+
+/// The image of macOS or x64 jobs is kept though a Mac takes no more of them, and goes when it is asked for: not while
+/// they are on, while a job of theirs runs or while it is made; and what it took is no longer counted (issue 339).
+#[test]
+fn the_image_of_jobs_a_mac_takes_no_more_is_deleted_when_asked() {
+    let folder = temp("room-back");
+    let delete = |of: &str| ended(&["images", "delete", &format!("--of={of}"), &format!("--folder={}", folder.display())], &[]);
+    let refused = |of: &str, why: &str| { let (code, said) = delete(of); assert!(code == Some(1) && said.contains(why), "{of}: {code:?} {said}") };
+    std::fs::create_dir_all(&folder).unwrap();
+    for (of, jobs) in [("macos", "macOS"), ("x64", "x64")] { refused(of, &format!("No image of {jobs} jobs is here.")) }
+    assert_eq!((delete("windows").0, delete("").0), (Some(2), Some(2)));
+    let file = |at: &str, bytes: usize| { let p = folder.join(at); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, vec![1u8; bytes]).unwrap() };
+    for at in ["macos/26C62-2/disk.img", "macos-26/25G83-2/disk.img", "x64/disks/a.ext4", "disks/b.ext4"] { file(at, 40_000) }
+    file("macos.lock", 0);
+    file("x64/disk.lock", 0);
+
+    // On (its service's last word, though it does not run now): it would be made again.
+    std::fs::write(folder.join("status.json"), r#"{"state":"on","macos_image":{"state":"ready"},"x64_image":{"state":"making"}}"#).unwrap();
+    for (of, jobs) in [("macos", "macOS"), ("x64", "x64")] { refused(of, &format!("This Mac takes {jobs} jobs, so their image would be made again. Turn them off first.")) }
+    std::fs::write(folder.join("status.json"), r#"{"state":"on","macos_image":null,"x64_image":null}"#).unwrap();
+    // A job of theirs that still runs (its process holds its lock); one of the other kind, and one that is over, do not count.
+    let job = |name: &str, spec: &str| { file(&format!("jobs/{name}/job.json"), 0); std::fs::write(folder.join("jobs").join(name).join("job.json"), spec).unwrap(); let f = std::fs::File::create(folder.join("jobs").join(name).join("lock")).unwrap(); f.lock().unwrap(); f };
+    let (mac, x64) = (job("m", r#"{"os":"macos"}"#), job("x", r#"{"x64":true}"#));
+    refused("macos", "A macOS job runs on it now. Delete it once that is over.");
+    refused("x64", "An x64 job runs on it now. Delete it once that is over.");
+    let _its_own = job("l", r#"{"x64":false}"#);
+    drop((mac, x64));
+    // Being made, by one whose service was stopped meanwhile.
+    let making: Vec<std::fs::File> = ["macos.lock", "x64/disk.lock"].iter().map(|l| { let f = std::fs::File::open(folder.join(l)).unwrap(); f.lock().unwrap(); f }).collect();
+    for of in ["macos", "x64"] { refused(of, "It is still being made. Delete it once that is over.") }
+    drop(making);
+
+    // Off, while its service runs: gone, the older macOS with it, and no longer counted there.
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let (keep, at) = (seen.clone(), folder.join("status.json"));
+    let host = folder.clone();
+    let (plane, asked) = scripted_as((0..6).map(|_| Some((200, "{}"))).chain([Some((401, REMOVED))]).collect(), move |n| {
+        keep.lock().unwrap().push(std::fs::read_to_string(&at).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default());
+        if n == 3 {
+            for (of, said) in [("macos", "The macOS jobs' image is deleted: it took 0 GB. It is made again when macOS jobs are turned on again."), ("x64", "The x64 jobs' image is deleted: it took 0 GB. It is made again when x64 jobs are turned on again.")] {
+                let (code, out) = ended(&["images", "delete", &format!("--of={of}"), &format!("--folder={}", host.display())], &[]);
+                assert!(code == Some(0) && out.contains(said), "{out}");
+            }
+        }
+    });
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
+    let (code, said) = ended(&["serve", "--macos-jobs=0", &format!("--folder={}", folder.display())], &[]);
+    assert_eq!(code, Some(1), "{said}");
+    asked.join().unwrap();
+    let seen = seen.lock().unwrap();
+    let takes = |n: usize| ["linux", "x64", "macos"].map(|k| seen[n]["takes"][k].as_u64().unwrap_or(0) > 0);
+    assert_eq!((takes(2), takes(5)), ([true, true, true], [true, false, false]), "{} {}", seen[2], seen[5]);
+    assert_eq!([("macos", false), ("macos-26", false), ("x64", false), ("disks/b.ext4", true)].map(|(p, there)| folder.join(p).exists() == there), [true; 4]);
+}
+
 /// A Linux computer taken for a Mac (`SUPERCI_HOST_OS`, a debug build's): what a Mac does with macOS jobs' images
 /// that cannot be made here (`superci-host macos` is refused off a Mac), measured where coverage is.
 #[cfg(not(target_os = "macos"))]
@@ -1815,7 +1907,26 @@ fn an_images_disk_made_is_kept_and_what_it_replaces_goes() {
     let mut want = vec!["running.ext4".to_string(), "running.ext4.kernel".to_string(), format!("{name}.kernel"), name];
     want.sort();
     assert_eq!(disks, want);
-    assert!(!folder.join("blobs/sha256-old").exists() && folder.join("blobs").join(sha(b"layer one").replace(':', "-")).exists());
+    // (And all it was made of: the next image shares none of it.)
+    assert!(!folder.join("blobs").exists());
+    // Looked for again: found made, with nothing fetched (a registry with no layers) and no VM started.
+    let bare = registry(images().into_iter().filter(|r| !r.0.contains("/blobs/")).collect(), None, "");
+    let again = |ubuntu: &[(&'static str, String)]| {
+        let envs: Vec<(&str, &str)> = [("SUPERCI_HOST_REGISTRY", bare.as_str()), ("SUPERCI_HOST_FREE", free.as_str())].into_iter().chain(ubuntu.iter().map(|(k, v)| (*k, v.as_str()))).collect();
+        ended(&["disk", &format!("--folder={}", folder.display()), &format!("--kit={}", failing_kit().display()), "--image=reg.example/acme/app:1", "--job-disk-gb=1"], &envs)
+    };
+    std::fs::create_dir_all(folder.join("blobs")).unwrap();
+    std::fs::write(folder.join("blobs/kept-by-an-earlier-version"), "x").unwrap();
+    let (code, said) = again(&[]);
+    assert!(code == Some(0) && said.trim() == made && !folder.join("blobs").exists(), "{said}");
+    // Its kernel kept without a module this version boots: its packages alone fetched again. With them nowhere: said, the
+    // disk left as it is.
+    let module = std::path::PathBuf::from(format!("{made}.kernel")).join("modules/overlay.ko.zst");
+    std::fs::remove_file(&module).unwrap();
+    let (code, said) = again(&[(ubuntu()[0].0, "http://127.0.0.1:9".into())]);
+    assert!(code == Some(1) && said.contains("http://127.0.0.1:9") && !module.exists() && std::path::Path::new(&made).is_file(), "{said}");
+    let (code, said) = again(&[]);
+    assert!(code == Some(0) && said.contains("Getting GitHub's kernel") && !said.contains("Pulling") && module.is_file() && !folder.join("blobs").exists(), "{said}");
     // Said not made by its VM: why.
     let (code, said) = disk(&saying_kit("build: /dev/vda: no room"), &temp("not-made"));
     assert!(code == Some(1) && said.contains("the image's disk was not made: build: /dev/vda: no room"), "{said}");

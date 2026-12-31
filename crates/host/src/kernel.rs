@@ -155,8 +155,7 @@ pub fn beside(disk: &Path) -> PathBuf {
 /// at all; kept already, as it is): `vmlinuz`, as this computer's VMs boot it (an arm kernel uncompressed: Apple's
 /// framework and Cloud Hypervisor boot it so), and `modules/`.
 pub fn unpack(pin: &Pin, blobs: &Path, at: &Path) -> Result<(), String> {
-    // (Kept with every module taken now: one kept with fewer, as an earlier build took, made again.)
-    if at.join("vmlinuz").is_file() && at.join("modules").join(OPTIONAL_FILE).is_file() && FIRST.iter().chain(link()).all(|m| at.join("modules").join(kept_as(m)).is_file()) { return Ok(()) }
+    if whole(at) { return Ok(()) }
     let mut part = at.as_os_str().to_owned();
     part.push(".part");
     let part = PathBuf::from(part);
@@ -168,6 +167,10 @@ pub fn unpack(pin: &Pin, blobs: &Path, at: &Path) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(at);
     std::fs::rename(&part, at).step().map_err(|e| e.to_string())
 }
+
+/// Whether a kernel is kept at `at` with every module taken now: one kept with fewer, as an earlier build took, is made
+/// again.
+pub fn whole(at: &Path) -> bool { at.join("vmlinuz").is_file() && at.join("modules").join(OPTIONAL_FILE).is_file() && FIRST.iter().chain(link()).all(|m| at.join("modules").join(kept_as(m)).is_file()) }
 
 /// The kernel and its first modules unpacked into `part`.
 fn made(pin: &Pin, blobs: &Path, part: &Path) -> Result<(), String> {

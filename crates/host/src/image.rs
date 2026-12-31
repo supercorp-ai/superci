@@ -383,17 +383,14 @@ pub fn unwanted(disks: &Path, jobs: &Path) {
         .for_each(|p| { let _ = std::fs::remove_file(&p); let _ = std::fs::remove_dir_all(crate::kernel::beside(&p)); });
 }
 
-/// What an image's disk leaves behind once a newer one is made: the other disks and their kernels (but those a running
-/// job boots from, named in its folder's `job.json`: it keeps its disk to its end), unfinished ones, and the layers of
-/// no image in use.
-pub fn tidy(disk: &Path, images: &[Layers], blobs: &Path, jobs: &Path) {
+/// What an image's disk leaves behind once it is made: the other disks and their kernels (but those a running job boots
+/// from, named in its folder's `job.json`: it keeps its disk to its end), unfinished ones, and what they were made of.
+/// (The layers of GitHub's image are 11 GB, and the next week's shares none of them: kept, they were of no use.)
+pub fn tidy(disk: &Path, blobs: &Path, jobs: &Path) {
     let used = in_use(jobs);
     std::fs::read_dir(disk.parent().unwrap_or(disk)).into_iter().flatten().flatten().map(|e| e.path()).for_each(|p| {
         let kept = |d: &Path| p == d || p == crate::kernel::beside(d);
         if !kept(disk) && !used.iter().any(|u| kept(Path::new(u))) { let _ = if p.is_dir() { std::fs::remove_dir_all(&p) } else { std::fs::remove_file(&p) }; }
     });
-    let keep: Vec<String> = images.iter().flat_map(|i| &i.layers).map(|d| d.replace(':', "-")).collect();
-    std::fs::read_dir(blobs).into_iter().flatten().flatten().map(|e| e.path()).for_each(|p| {
-        if !p.file_name().is_some_and(|n| keep.iter().any(|k| n.to_string_lossy() == *k)) { let _ = std::fs::remove_file(&p); }
-    });
+    let _ = std::fs::remove_dir_all(blobs);
 }

@@ -43,6 +43,7 @@ const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, 
   superci-host images build NAME [--plane=URL] [--folder=DIR]
   superci-host images shell NAME [--plane=URL] [--folder=DIR]
   superci-host images list|delete ID [--plane=URL] [--folder=DIR]
+  superci-host images delete --of=macos|x64 [--folder=DIR]
   superci-host xcodes list [--folder=DIR]
   superci-host xcodes add FILE [--folder=DIR]
   superci-host xcodes retry|skip|unskip VERSION [--folder=DIR]
@@ -78,6 +79,9 @@ service Once joined: serve started with this computer and kept running (a system
 images  Images jobs run in, by hand, here (`superci images build` runs it): build makes the one of the folder
         .github/images/NAME (.gitlab/images/NAME) as it is on the disk, before any push; shell opens a
         terminal in it. What is made is kept as a job's is, so the next job that names it starts from it.
+        delete --of=macos (or x64), on a Mac that takes no more macOS (or x64) jobs: the image those started from,
+        about 60 GB (or 32), and your own images made from it. It is kept until then, as it takes long to make;
+        turned on again, it is made again.
 xcodes  On a Mac, the Xcodes jobs' images can have: those in Applications. list shows them, and the ones jobs ask
         for that this Mac lacks, with where to get each. add takes the file Apple gives (Xcode_26.3.xip, or an
         Xcode.app), checks that Apple signed it and puts it in Applications as Xcode_26.3.app. retry runs the jobs
@@ -349,8 +353,8 @@ impl Give {
         if !wait.is_empty() { room["images_wait"] = wait.into() }
         if !on.is_empty() { room["own_images"] = on.into_iter().map(|o| o.0).collect::<Vec<_>>().into() }
         if [false, true].into_iter().take(1 + macos as usize).all(images::able) { room["on_machine"] = true.into() }
-        // (x64 Linux jobs once their disk is made, by Rosetta.)
-        if self.x64_jobs && vms.x64_ready() { room["x64"] = true.into() }
+        // (x64 Linux jobs once their disk is made, by Rosetta; until it is, that it will be: those jobs wait for it.)
+        if self.x64_jobs { if vms.x64_ready() { room["x64"] = true.into() } else if vms.x64_soon() { room["x64_soon"] = true.into() } }
         // (Its own architecture's Linux jobs can start VMs: a job that asks for nested-virt=true can come here.)
         if vm::nested_virt() { room["nested_virt"] = true.into() }
         // (macOS jobs: none while their image is made, so they wait for it; then Apple's two at once at most, within
@@ -543,6 +547,9 @@ impl Vms {
     fn ready(&self) -> bool { stand_in().is_some() || matches!(*self.disk.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) }
     /// Whether x64 jobs can start here now (their disk made).
     fn x64_ready(&self) -> bool { stand_in().is_some() || matches!(*self.x64.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Ok(_))) }
+
+    /// Whether they are to: neither their disk nor the one made before it could not be made.
+    fn x64_soon(&self) -> bool { [&self.disk, &self.x64].iter().all(|d| !matches!(*d.lock().unwrap_or_else(std::sync::PoisonError::into_inner), Some(Err(_)))) }
 
     /// Why it takes no jobs, or no macOS jobs, till its image is made (again by itself, see `retry_due`): what its page says.
     /// The macOS jobs' image: `mac`, as `room` found it.
@@ -933,8 +940,8 @@ fn disk(args: &Args) -> Result<()> {
     // (Disks of an earlier version, which no job of this one can boot, give back their room first; and before a new
     // disk is made, the disks of the images before it, which no new job boots.)
     image::unbootable(&folder.join("disks"), &top.join("jobs"));
-    let wanted = image::disk_name(&parts, packages, boot);
-    if !folder.join("disks").join(&wanted).exists() {
+    let wanted = folder.join("disks").join(image::disk_name(&parts, packages, boot));
+    if !wanted.exists() {
         image::unwanted(&folder.join("disks"), &top.join("jobs"));
         let job = args.get("job-disk-gb").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
         let _ = std::fs::create_dir_all(&folder);
@@ -950,7 +957,16 @@ fn disk(args: &Args) -> Result<()> {
         Some(k) => vm::Kit::find(Some(&k)),
         None => { eprintln!("Getting the VM's programs."); vm::Kit::make(&vm::Kit::dir(&top)) }
     }.map_err(Fail::Failed).step()?;
-    let blobs = folder.join("blobs");
+    let (blobs, jobs) = (folder.join("blobs"), top.join("jobs"));
+    // (Made already: nothing of what it was made of is fetched again, but its kernel's packages where this version boots
+    // more of them than the one that kept them did.)
+    if wanted.exists() {
+        let its = kernel::beside(&wanted);
+        if !kernel::whole(&its) { kernel::layers(&kernel, &blobs).and_then(|_| kernel::unpack(&kernel, &blobs, &its)).map_err(Fail::Failed).step()? }
+        image::tidy(&wanted, &blobs, &jobs);
+        println!("{}", wanted.display());
+        return Ok(())
+    }
     let pull = |r: &str, only: &str| { eprintln!("Pulling {r}."); image::pull(r, only, &blobs).map_err(Fail::Failed) };
     let mut images = vec![pull(image, "")?];
     // (An x64 disk: the image's twins too, made by its CI with it and named by its digest, unpacked after its own layers:
@@ -968,7 +984,7 @@ fn disk(args: &Args) -> Result<()> {
     images.push(kernel::layers(&kernel, &blobs).map_err(Fail::Failed).step()?);
     eprintln!("Unpacking {} layers in a VM.", images.iter().map(|i| i.layers.len()).sum::<usize>());
     let made = image::disk(&kit, &images, &blobs, &folder.join("disks"), packages, &kernel).map_err(Fail::Failed).step()?;
-    image::tidy(&made, &images, &blobs, &top.join("jobs"));
+    image::tidy(&made, &blobs, &jobs);
     println!("{}", made.display());
     Ok(())
 }
@@ -1187,6 +1203,22 @@ fn newest<'a>(versions: impl Iterator<Item = &'a String>) -> Option<&'a String> 
     versions.max_by(|a, b| key(a).cmp(&key(b)).then(a.cmp(b)))
 }
 
+/// Whether a CI said that something is left until its jobs come here, but for another place that is asked first (which
+/// may well be what its people want).
+fn lacks_something(said: Option<&Value>) -> bool { said.and_then(|s| s["lacks"].as_array()).is_some_and(|l| l.iter().any(|l| l["what"] != "order")) }
+
+/// What a CI says now is left until its jobs come here, and did not say before (`was`): a line of each, with where it is
+/// done.
+fn news_of(was: Option<&Value>, now: &Value) -> Vec<String> {
+    let of = |v: &Value| -> Vec<Value> { v["lacks"].as_array().cloned().unwrap_or_default() };
+    let known: Vec<Value> = was.map(of).unwrap_or_default().iter().map(|l| l["title"].clone()).collect();
+    of(now).iter().filter(|l| !known.contains(&l["title"])).filter_map(|l| {
+        let of = |part: &str| l[part].as_str();
+        let how = match (of("button"), of("page")) { (Some(b), Some(p)) => format!(" {b}: {p}"), (Some(b), None) => format!(" {b}: superci-host serve --x64-jobs=true, or in SuperCI for Mac under Images & cache."), (None, _) => String::new() };
+        Some(format!("{}. {}{how}", of("title")?, of("detail")?))
+    }).collect()
+}
+
 /// Swapping the host executable must wait for both the VM images and the menu application.
 fn ready_to_update(version: &str, images_ready: bool, menu_ready: bool) -> bool {
     version != env!("CARGO_PKG_VERSION") && images_ready && menu_ready
@@ -1235,6 +1267,8 @@ fn serve(args: &Args) -> Result<()> {
     // What each CI was told last of its jobs' images; what it said of the Xcodes this Mac lacks, and when it was asked.
     let mut told: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Value>> = Default::default();
     let (mut wanted, mut wanted_at): (std::collections::BTreeMap<String, Value>, std::collections::BTreeMap<String, std::time::Instant>) = Default::default();
+    // What each CI is called, and what is left until its jobs come here, as it says; and when it was asked.
+    let (mut lacks, mut lacks_at): (std::collections::BTreeMap<String, Value>, std::collections::BTreeMap<String, std::time::Instant>) = Default::default();
     // Images a CI wants deleted (made anew by its next job): each once no job runs on it.
     let mut dropped: Vec<PathBuf> = Vec::new();
     let exe = std::env::current_exe().ok();
@@ -1250,7 +1284,7 @@ fn serve(args: &Args) -> Result<()> {
     let mut menu_check = None::<std::time::Instant>;
     #[cfg(any(target_os = "macos", windows))]
     let mut menu_task = None::<std::thread::JoinHandle<()>>;
-    let (mut stored, mut measured) = (std::collections::BTreeMap::<String, Value>::new(), None::<std::time::Instant>);
+    let (mut stored, mut takes, mut measured) = (std::collections::BTreeMap::<String, Value>::new(), json!({}), None::<std::time::Instant>);
     let mut said_short = None::<String>;
     // (A newer image looked for now and then: made beside the one in use, see below.)
     let (mut next_disk, mut looked, next_said) = (None::<Disk>, std::time::Instant::now(), Said::default());
@@ -1283,10 +1317,17 @@ fn serve(args: &Args) -> Result<()> {
         if made_again(&vms.macos, free, &mut macos_failed) { vms.macos = make_macos(give.macos_jobs, &folder, (give.job_cpus.min(4), give.job_memory_mb.min(16 << 10) >> 10 << 10), &vms.macos_said) }
         // What it keeps for each CI (its images, those of its own among them, and its caches and layers), measured once a minute (and
         // after its caches are cleared).
-        if measured.is_none_or(|m| m.elapsed() > Duration::from_secs(60)) {
-            let images = size_of(&folder.join("disks")) + size_of(&folder.join("x64"));
+        // (And at once where the image of jobs it takes no more was deleted: see `by_hand::delete_of`.)
+        if measured.is_none_or(|m| m.elapsed() > Duration::from_secs(60)) || ["x64", "macos"].iter().any(|d| takes[d].as_u64().is_some_and(|n| n > 0) && !folder.join(d).exists()) {
+            // (What an image is made of is there while it is being made.)
+            let [linux, x64, downloads] = ["disks", "x64", "blobs"].map(|d| size_of(&folder.join(d)));
+            let images = linux + x64 + downloads;
             images::tidy(&vms.images(), cache_gb(free, images::kept(&vms.images(), None).1 >> 30, None) << 30, give.disk_left(&vms).map(|gb| gb << 30));
             stored = joined.iter().map(|k| (k.host.clone(), { let (macos, theirs) = images::kept(&vms.images(), Some(&k.host)); json!({ "images": images + macos, "own_images": theirs, "caches": size_of(&own(&folder, "cache", &k.host)), "layers": size_of(&own(&folder, "registry", &k.host)) }) })).collect();
+            // (And all it takes here, for its app: each image by itself, and its jobs' disks as they are now.)
+            let (macos, own) = images::kept(&vms.images(), None);
+            let [caches, layers, running] = ["cache", "registry", "jobs"].map(|d| size_of(&folder.join(d)));
+            takes = json!({ "linux": linux, "x64": x64, "macos": macos, "own_images": own, "downloads": downloads, "caches": caches + layers, "jobs": running, "all": images + macos + own + caches + layers + running });
             measured = Some(std::time::Instant::now());
         }
         if let Some((name, why)) = vms.make_room(free) { println!("Job {name} stopped: {why}") }
@@ -1349,6 +1390,9 @@ fn serve(args: &Args) -> Result<()> {
             // (The Xcodes this Mac lacks that jobs wait for: once a minute, and as soon as one was stopped for one.)
             let asks_xcodes = os() == "macos" && (wanted_at.get(&k.host).is_none_or(|t: &std::time::Instant| t.elapsed() > Duration::from_secs(60)) || news.iter().any(|w| w["xcode"].is_string()) || folder.join(xcodes::CHANGED).exists());
             if asks_xcodes { hello["xcodes"] = true.into() }
+            // (What is left until jobs come to it: once a minute; sooner while somebody may just be doing it.)
+            let asks_lacks = lacks_at.get(&k.host).is_none_or(|t: &std::time::Instant| t.elapsed() > every(if lacks_something(lacks.get(&k.host)) { 15 } else { 60 }));
+            if asks_lacks { hello["lacks"] = true.into() }
             let was_down = down.get(&k.host).copied().unwrap_or(false);
             match ask(&k.plane, "/hosts/hello", Some(&k.key), &hello) {
                 Ok((200, said)) => {
@@ -1357,6 +1401,11 @@ fn serve(args: &Args) -> Result<()> {
                     vms.said.remove(&k.host);
                     told.insert(k.host.clone(), words);
                     if asks_xcodes { wanted_at.insert(k.host.clone(), std::time::Instant::now()); wanted.insert(k.host.clone(), json!({ "wanted": said["xcodes"], "behind": said["xcodes_behind"] })); }
+                    if asks_lacks {
+                        lacks_at.insert(k.host.clone(), std::time::Instant::now());
+                        let now = json!({ "name": said["name"], "lacks": said["lacks"] });
+                        for l in news_of(lacks.insert(k.host.clone(), now.clone()).as_ref(), &now) { println!("{l}") }
+                    }
                     if said["clear"] == true {
                         for d in ["cache", "registry"] { let _ = std::fs::remove_dir_all(own(&folder, d, &k.host)); }
                         println!("The caches of {} are cleared, as asked.", k.runner);
@@ -1436,9 +1485,14 @@ fn serve(args: &Args) -> Result<()> {
         let joined = joins(&folder);
         // (A job with an image of its own is known by its name before its VM starts, and says how its image comes along.)
         let jobs: Vec<Value> = vms.running.values().map(|v| (v, images::state(&v.dir))).map(|(v, own)| json!({ "name": v.name, "runner": joined.iter().find(|k| k.host == v.host).map(|k| k.runner.as_str()), "os": if v.macos { "macos" } else { "linux" }, "cpu": v.cpu, "memory_mb": v.memory_mb, "repo": v.about.repo, "title": assigned_title(&v.dir).as_deref().or_else(|| own.as_ref()?["title"].as_str()).unwrap_or(&v.about.title), "started_ms": v.about.started_ms, "steps": v.dir.join("steps"), "own_image": own })).collect();
-        let cis: Vec<Value> = joined.iter().map(|k| json!({ "plane": k.plane, "host": k.host, "runner": k.runner, "state": if down.get(&k.host).copied().unwrap_or(false) { "off" } else { "on" } })).collect();
+        let cis: Vec<Value> = joined.iter().map(|k| {
+            let mut ci = json!({ "plane": k.plane, "host": k.host, "runner": k.runner, "state": if down.get(&k.host).copied().unwrap_or(false) { "off" } else { "on" } });
+            // (Its name and what is left there, where it says them: one from before does not.)
+            for (part, v) in lacks.get(&k.host).and_then(Value::as_object).into_iter().flatten().filter(|(_, v)| !v.is_null()) { ci[part] = v.clone() }
+            ci
+        }).collect();
         let all_down = !joined.is_empty() && joined.iter().all(|k| down.get(&k.host).copied().unwrap_or(false));
-        write_status(&folder, json!({ "state": if joined.is_empty() { "removed" } else if all_down { "off" } else if paused { "paused" } else { "on" }, "joins": cis, "room": room_now(&vms), "running": jobs,
+        write_status(&folder, json!({ "state": if joined.is_empty() { "removed" } else if all_down { "off" } else if paused { "paused" } else { "on" }, "joins": cis, "room": room_now(&vms), "running": jobs, "takes": takes,
             "xcodes": if os() == "macos" { xcodes::status(&folder, &joined.iter().map(|k| (k.runner.clone(), k.plane.clone(), wanted.get(&k.host).cloned().unwrap_or_default())).collect::<Vec<_>>()) } else { Value::Null },
             "makes": makes(&vms), "image": making(&vms.disk, &vms.disk_said), "macos_image": if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null }, "x64_image": if give.x64_jobs { making(&vms.x64, &vms.x64_said) } else { Value::Null } }));
         std::thread::sleep(every(ASK_S));
@@ -1702,6 +1756,18 @@ mod tests {
     #[test]
     fn a_macs_own_vm_is_known_by_the_step_its_image_is_at() {
         for (step, has) in [("", false), ("Downloading macOS from Apple: 3% of 25 GB.", false), ("Installing macOS: 0%.", true), ("Setting macOS up (Setup Assistant, then the runner).", true), ("Saving a booted macOS for jobs of 4 CPUs and 9 GB.", true)] { assert_eq!(own_vm(step), has, "{step}") }
+    }
+
+    /// x64 jobs are to come here until their disk, or the one made before it, could not be made.
+    #[test]
+    fn x64_jobs_are_to_come_until_a_disk_of_theirs_cannot_be_made() {
+        let of = |disk: Option<std::result::Result<PathBuf, String>>, x64: Option<std::result::Result<PathBuf, String>>| {
+            let mut vms = super::Vms::new("/nowhere".into(), std::sync::Arc::new(std::sync::Mutex::new(disk)), None);
+            vms.x64 = std::sync::Arc::new(std::sync::Mutex::new(x64));
+            vms.x64_soon()
+        };
+        let (made, not) = (|| Some(Ok(PathBuf::from("disk"))), || Some(Err("ghcr.io is down".to_string())));
+        assert!(of(None, None) && of(made(), None) && !of(not(), None) && !of(made(), not()));
     }
 
     #[test]

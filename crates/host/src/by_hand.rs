@@ -24,7 +24,8 @@ pub fn run(args: &Args) -> Result<()> {
         (Some("shell"), Some(name)) => shell(args, &folder, name),
         (Some("list"), None) => store(args, &folder).map(|own| println!("{}", serde_json::to_string_pretty(&list(&own, &folder)).unwrap_or_default())),
         (Some("delete"), Some(id)) => delete(args, &folder, id),
-        _ => Err(Fail::Usage("images build NAME | shell NAME | list | delete ID".into())),
+        (Some("delete"), None) if args.get("of").is_some() => delete_of(&folder, args.get("of").unwrap_or_default()),
+        _ => Err(Fail::Usage("images build NAME | shell NAME | list | delete ID | delete --of=macos (or x64)".into())),
     }
 }
 
@@ -162,6 +163,29 @@ fn delete(args: &Args, folder: &Path, id: &str) -> Result<()> {
         println!("{name} is deleted. A job that asks for it makes it again.");
         Ok(())
     })
+}
+
+/// The image a Mac's macOS or x64 jobs start from, taken away once it takes no more of them: until then it is kept
+/// though they are off, as it takes tens of minutes to make, and tens of GB.
+fn delete_of(folder: &Path, of: &str) -> Result<()> {
+    let (jobs, status, lock) = match of {
+        "macos" => ("macOS", "macos_image", folder.join("macos.lock")),
+        "x64" => ("x64", "x64_image", folder.join("x64/disk.lock")),
+        _ => return Err(Fail::Usage("images delete --of=macos (or x64)".into())),
+    };
+    let no = |why: String| Err(Fail::Failed(why));
+    let read = |p: PathBuf| std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or_default();
+    let in_folder = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
+    // (The older macOS that images are made on too: beside it.)
+    let its: Vec<PathBuf> = in_folder(folder).into_iter().filter(|p| p.file_name().is_some_and(|n| n == of || (of == "macos" && n.to_string_lossy().starts_with("macos-")))).collect();
+    if its.is_empty() { return no(format!("No image of {jobs} jobs is here.")) }
+    if !read(folder.join("status.json"))[status].is_null() { return no(format!("This Mac takes {jobs} jobs, so their image would be made again. Turn them off first.")) }
+    if in_folder(&folder.join("jobs")).iter().any(|d| crate::held(d) && { let j = read(d.join("job.json")); if of == "x64" { j["x64"] == true } else { j["os"] == "macos" } }) { return no(format!("{} {jobs} job runs on it now. Delete it once that is over.", if of == "x64" { "An" } else { "A" })) }
+    if std::fs::File::open(lock).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))) { return no("It is still being made. Delete it once that is over.".into()) }
+    let gb = its.iter().map(|d| crate::size_of(d)).sum::<u64>() as f64 / (1u64 << 30) as f64;
+    its.iter().try_for_each(std::fs::remove_dir_all).step().map_err(|e| Fail::Failed(format!("It could not be deleted: {e}.")))?;
+    println!("The {jobs} jobs' image is deleted: it took {gb:.0} GB. It is made again when {jobs} jobs are turned on again.");
+    Ok(())
 }
 
 /// A shell in an image, made first unless it is there; in the build that broke, as its line left it, where it did. What
