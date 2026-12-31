@@ -5316,7 +5316,9 @@ impl<'a> ControlPlane<'a> {
                                 (_, Some(arch)) => arch.said(),
                                 _ => format!("{name} {why}"),
                             };
-                            if places.is_empty() {
+                            // (Somebody said that such jobs may go past them: no news, then.)
+                            let fine = arch.as_ref().is_some_and(|a| routing.arch_fine.contains(&a.key()));
+                            if places.is_empty() && !fine {
                                 computer_note.get_or_insert_with(|| if lacks.is_some() { format!("Not the first choice: {reason}") } else { reason.clone() });
                                 if no_xcode.is_none() { no_xcode = lacks }
                                 if no_arch.is_none() { no_arch = arch.clone() }

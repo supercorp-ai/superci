@@ -3533,7 +3533,7 @@ fn jobs_that_go_past_a_mac_for_their_architecture_are_said_before_they_run_and_c
     assert_eq!(skips(&config), serde_json::json!([]));
     computer_in(&store, "h1", "MacBook Pro", MAC, serde_json::json!({}));
     let lack = serde_json::json!({ "runner": "computers", "names": ["MacBook Pro"], "runs": "arm64", "arch": "x64", "unsaid": true, "could": true });
-    let first = serde_json::json!({ "queue": "standard", "label": "superci", "runner": "computers", "said": "MacBook Pro runs arm64 jobs, and this one asks for x64", "to": "cloudflare", "never": false, "first": true, "week": 0, "waits": 0, "fine": false, "lack": lack });
+    let first = serde_json::json!({ "queue": "standard", "label": "superci", "runner": "computers", "said": "MacBook Pro runs arm64 jobs, and this one asks for x64", "to": "cloudflare", "never": false, "fails": false, "first": true, "week": 0, "waits": 0, "fine": false, "lack": lack });
     assert_eq!(skips(&config), serde_json::json!([first]));
     // A job of it: at Cloudflare, with why not on the Mac; counted, and once whatever becomes of it.
     assert_eq!(ask(&config, labelled("queued", 1, "acme/app", None, "superci")).status, 202);
@@ -3593,6 +3593,14 @@ fn jobs_that_go_past_a_mac_for_their_architecture_are_said_before_they_run_and_c
     let mut fine = config.clone();
     fine.routing.arch_fine = vec!["computers:x64".into()];
     assert_eq!(skips(&fine)[0]["fine"], true);
+    // Then a job that goes past it is no news: nothing is said of it, or counted. One that waits for it still says why.
+    ask(&fine, labelled("queued", 8, "acme/app", None, "superci"));
+    let j = job(&store, 8);
+    assert!(j["cloud"] == "cloudflare" && j["no_arch"].is_null() && j["computer_note"].is_null() && skips(&fine)[0]["week"] == 1, "{j}");
+    let alone = Config { routing: Routing { arch_fine: fine.routing.arch_fine.clone(), ..alone.routing.clone() }, ..alone.clone() };
+    computer_in(&store, "h1", "MacBook Pro", MAC, serde_json::json!({}));
+    ask(&alone, labelled("queued", 9, "acme/app", None, "superci"));
+    assert!(job(&store, 9)["state"] == "waiting" && job(&store, 9)["no_arch"]["arch"] == "x64", "{}", job(&store, 9));
 }
 
 /// What is left until jobs come to a computer, as its own app asks now and then: GitHub first, then whether anything is
