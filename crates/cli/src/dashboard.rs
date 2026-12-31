@@ -16096,6 +16096,13 @@ mod rest_tests {
         assert!(empty.contains("No workflow files here yet") && prompt(&empty).contains("propose one that runs its tests"), "{empty}");
         assert!(move_plan(&v("aws"), false, false, "acme/web", &none).contains("GitHub did not say which jobs ran here"));
         assert!(prompt(&move_plan(&v("aws"), true, false, "", &none)).contains("ask me"));
+        // Many: the first twelve, the others behind one line; every job is in the prompt. A file not read is said so.
+        let many = move_plan(&v("aws"), false, false, "acme/web", &serde_json::json!({ "files": [
+            { "path": "a.yml", "ran_at": "x", "jobs": (0..30).map(|n| job(&format!("j{n}-"), "ubuntu-latest", "moves", "superci".into(), none.clone())).collect::<Vec<_>>() },
+            { "path": "z.yml", "ran_at": "x", "unread": true, "jobs": [] }] }));
+        let (shown, more) = many.split_once(r#"<details class="mj-more"><summary>Show 19 more</summary>"#).expect("the others behind one line");
+        assert!(shown.contains("<strong>j11-</strong>") && !shown.contains("<strong>j12-</strong>") && more.contains("<strong>j29-</strong>") && more.contains("Not read here: the agent looks in the file"), "{many}");
+        assert!(prompt(&many).contains("j29-") && !own.contains("mj-more"));
     }
 
     /// New queue at the top of the Runners page: where the control plane keeps queues and has runners to put in one;
