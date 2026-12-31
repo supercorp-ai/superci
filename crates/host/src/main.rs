@@ -1230,7 +1230,7 @@ fn serve(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder to keep this computer's key in: set --folder or SUPERCI_HOME.".into())) };
     // (On Windows its service's says that it runs, waiting for its turn or not: the service ends it. See `service::runs`.)
     #[cfg(windows)]
-    let _its = args.get("log").and_then(|_| service::runs(&folder));
+    let its = args.get("log").and_then(|_| service::runs(&folder));
     let given = plane_of(args)?;
     let give = Give::of(args, std::thread::available_parallelism().map_or(1, |n| n.get()) as u32, memory_mb()).step()?;
     let failed = |e: std::io::Error| Fail::Failed(format!("{}: {e}", folder.display()));
@@ -1496,6 +1496,14 @@ fn serve(args: &Args) -> Result<()> {
         write_status(&folder, json!({ "state": if joined.is_empty() { "removed" } else if all_down { "off" } else if paused { "paused" } else { "on" }, "joins": cis, "room": room_now(&vms), "running": jobs, "takes": takes,
             "xcodes": if os() == "macos" { xcodes::status(&folder, &joined.iter().map(|k| (k.runner.clone(), k.plane.clone(), wanted.get(&k.host).cloned().unwrap_or_default())).collect::<Vec<_>>()) } else { Value::Null },
             "makes": makes(&vms), "image": making(&vms.disk, &vms.disk_said), "macos_image": if give.macos_jobs > 0 { making(&vms.macos, &vms.macos_said) } else { Value::Null }, "x64_image": if give.x64_jobs { making(&vms.x64, &vms.x64_said) } else { Value::Null } }));
+        // (On Windows an update starts the new version apart from its service's task, which has ended then. The task starts
+        // one of its own within a minute, and that waits for its turn: this one gives way to it at a quiet moment, so the one
+        // that serves is started again whenever it ends.)
+        #[cfg(windows)]
+        if its.is_some() && vms.quiet() && menu_task.as_ref().is_none_or(|t| t.is_finished()) && service::another_waits(&folder) {
+            println!("Its service's task goes on from here.");
+            return Ok(());
+        }
         std::thread::sleep(every(ASK_S));
     };
     // (Its jobs' VMs ended with the last CI it served.)

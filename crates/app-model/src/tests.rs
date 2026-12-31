@@ -12,7 +12,7 @@ fn has(s: &Settings, flag: &str) -> bool { s.flags().iter().any(|f| f == flag) }
 
 #[test]
 fn github_defaults_respect_shared_limits_and_explicit_caps() {
-    let mut s = settings(16, 7, 8, MAC.half(), 120);
+    let mut s = settings(16, 7, 8, MAC.at_first(), 120);
     assert!(has(&s, "--github-sizing=true") && has(&s, "--shared-jobs=16") && has(&s, "--jobs=1"));
     s.macos_jobs = 2;
     assert!(has(&s, "--macos-jobs=1"));
@@ -21,12 +21,12 @@ fn github_defaults_respect_shared_limits_and_explicit_caps() {
     s.total_disk_gb = 120;
     s.macos_jobs = 0;
     assert_eq!(s.capacity(Some(151)).github_jobs(true), 0);
-    assert_eq!(s.capacity(Some(151)).github_jobs(false), 3);
+    assert_eq!(s.capacity(Some(151)).github_jobs(false), 1);
     s.total = MAC;
     assert_eq!(s.capacity(Some(151)).github_jobs(true), 0);
-    assert_eq!(s.capacity(Some(151)).github_jobs(false), 6);
+    assert_eq!(s.capacity(Some(151)).github_jobs(false), 3);
     s.memory_gb = 16;
-    assert_eq!(s.capacity(Some(151)).github_jobs(true), 3);
+    assert_eq!(s.capacity(Some(151)).github_jobs(true), 1);
     assert_eq!(s.capacity(Some(29)).github_jobs(false), 0);
     s.cpus = 3;
     assert_eq!(s.capacity(Some(151)).github_jobs(true), 0);
@@ -60,7 +60,7 @@ fn caches_are_automatic_until_a_limit_is_chosen_and_x64_is_asked_for() {
 
 #[test]
 fn allow_public_jobs_raises_only_the_limits_that_need_it() {
-    let mut s = settings(16, 7, 8, MAC.half(), 60);
+    let mut s = settings(16, 7, 8, MAC.at_first(), 60);
     let before = s.clone();
     s.allow_public_job(Resources { cpus: 8, memory_gb: 8 });
     assert_eq!(s, before);
@@ -98,7 +98,7 @@ fn existing_settings_keep_half_until_changed_and_save_round_trips() {
     s.save(&mut k);
     assert_eq!(Settings::load(&k, MAC), s);
     s.memory_gb = 16;
-    assert_eq!(s.capacity(Some(151)).jobs(), 3);
+    assert_eq!(s.capacity(Some(151)).jobs(), 1);
     s.cpus = 15;
     s.memory_gb = 24;
     assert_eq!(s.capacity(Some(151)).standard(), Resources { cpus: 4, memory_gb: 16 });
@@ -112,13 +112,33 @@ fn kept_values_are_held_within_what_the_computer_has() {
     assert_eq!(s.total, Resources { cpus: 15, memory_gb: 2 });
     assert_eq!((s.jobs, s.cpus, s.memory_gb, s.disk_gb, s.macos_jobs, s.total_disk_gb, s.cache_gb), (16, 1, 2, 14, 2, 14, 1000));
     let d = Settings::load(&Kept::default(), MAC);
-    assert_eq!((d.total, d.jobs, d.cpus, d.memory_gb, d.disk_gb, d.macos_jobs, d.slim, d.x64_jobs), (MAC.half(), 2, 4, 12, 60, 2, false, false));
+    assert_eq!((d.total, d.jobs, d.cpus, d.memory_gb, d.disk_gb, d.macos_jobs, d.slim, d.x64_jobs), (MAC.at_first(), 2, 4, 12, 60, 2, false, false));
     assert_eq!(d.total_disk_gb, 2 * 60 + 40);
     // (One macOS job at once, kept before: as many as fit now. None stays none.)
     assert_eq!([0, 1, 2].map(|n| Settings::load(&Kept { macos_jobs: Some(n), ..Kept::default() }, MAC).macos_jobs), [0, 2, 2]);
     let big = Kept { total_disk_gb: Some(20000), disk_gb: Some(5000), ..Kept::default() };
     assert_eq!((Settings::load(&big, MAC).total_disk_gb, Settings::load(&big, MAC).disk_gb), (16000, 1000));
-    assert_eq!(Resources { cpus: 1, memory_gb: 1 }.half(), Resources { cpus: 1, memory_gb: 2 });
+    assert_eq!(Resources { cpus: 1, memory_gb: 1 }.at_first(), Resources { cpus: 1, memory_gb: 2 });
+}
+
+/// What computers say they have, as Windows and Linux say it (a "16 GB" PC: 15), and what the app gives jobs at first: from
+/// 16 GB on one job of a private repository fits, from 32 GB on one of a public repository, each as GitHub sizes it. A
+/// computer with no more than such a job takes keeps half.
+#[test]
+fn what_a_computer_gives_jobs_at_first_fits_one_of_github_s_size() {
+    for ((cpus, memory_gb), (gives_cpus, gives_gb), private, public) in [
+        ((2, 3), (1, 2), 0, 0), ((4, 7), (2, 3), 0, 0), ((8, 11), (4, 5), 0, 0), ((2, 15), (1, 7), 0, 0),
+        ((3, 12), (2, 8), 1, 0), ((4, 13), (2, 8), 1, 0), ((4, 15), (2, 8), 1, 0), ((8, 15), (4, 8), 1, 0), ((8, 16), (4, 8), 1, 0),
+        ((8, 23), (4, 11), 1, 0), ((4, 31), (2, 15), 1, 0), ((8, 27), (4, 13), 1, 0),
+        ((6, 28), (4, 16), 2, 1), ((6, 31), (4, 16), 2, 1), ((16, 31), (8, 16), 2, 1), ((16, 32), (8, 16), 2, 1), ((24, 63), (12, 31), 2, 1),
+    ] {
+        let s = Settings::load(&Kept::default(), Resources { cpus, memory_gb });
+        let c = s.capacity(None);
+        assert_eq!((s.total, c.github_jobs(false), c.github_jobs(true)), (Resources { cpus: gives_cpus, memory_gb: gives_gb }, private, public), "of {cpus} CPUs and {memory_gb} GB");
+    }
+    // (What was saved stays, whatever fits.)
+    let kept = Kept { total_cpus: Some(2), total_memory_gb: Some(7), ..Kept::default() };
+    assert_eq!(Settings::load(&kept, Resources { cpus: 4, memory_gb: 15 }).total, Resources { cpus: 2, memory_gb: 7 });
 }
 
 #[test]
@@ -156,7 +176,7 @@ fn disk_reserve_and_job_count_limit_the_preview() {
 
 #[test]
 fn what_keeps_more_jobs_out_is_said_with_its_numbers() {
-    // (12 cores and 24 GB: 6 of a private repository's jobs, 3 of a public one's; and so much disk for theirs.)
+    // (12 cores and 24 GB: 3 of a private repository's jobs, 1 of a public one's; and so much disk for theirs.)
     let of = |jobs: u32, disk: u32, total: u32| Settings { disk_gb: disk, ..settings(jobs, 4, 16, Resources { cpus: 12, memory_gb: 24 }, total) };
     assert_eq!(of(16, 14, 200).held(None), None);
     assert_eq!(of(2, 14, 200).held(None).as_deref(), Some("Set to 2 jobs at once."));
@@ -164,13 +184,14 @@ fn what_keeps_more_jobs_out_is_said_with_its_numbers() {
     assert_eq!(of(16, 14, 20).held(Some(67)).as_deref(), Some("Job disks are limited to 20 GB, and each job counts as 14 GB."));
     assert_eq!(of(16, 14, 20).held(None).as_deref(), Some("Job disks are limited to 20 GB, and each job counts as 14 GB."));
     assert_eq!(of(16, 14, 200).held(Some(40)).as_deref(), Some("40 GB is free on this disk. 10 GB of it stays free, and each job counts as 14 GB."));
-    assert_eq!((of(16, 14, 200).capacity(None).room_for(false), of(16, 14, 200).capacity(None).room_for(true)), (6, 3));
+    assert_eq!((of(16, 14, 200).capacity(None).room_for(false), of(16, 14, 200).capacity(None).room_for(true)), (3, 1));
     assert_eq!(Capacity { slots: 9, available: Resources { cpus: 12, memory_gb: 12 }, per_job: MAC, grows: true }.room_for(true), 0);
     let (n, held) = api::fits(&of(16, 14, 20), None);
     assert_eq!((n, held.is_some()), (["1 job".to_string(), "1 job".to_string()], true));
     // (Settings that cannot be: what is wrong with them is said, not this.)
     assert_eq!(api::fits(&Settings { cpus: 13, ..of(1, 14, 200) }, None).1, None);
-    assert_eq!(api::fits(&of(16, 14, 200), Some(&status("on", 2, &[], "[]"))).0, ["6 jobs", "3 jobs"]);
+    assert_eq!(api::fits(&of(16, 14, 200), Some(&status("on", 2, &[], "[]"))).0, ["3 jobs", "1 job"]);
+    assert_eq!(api::fits(&Settings { memory_gb: 7, ..of(2, 14, 200) }, None), (["None".to_string(), "None".to_string()], None));
 }
 
 fn room(json: &str) -> Room { serde_json::from_str(json).unwrap() }
@@ -606,6 +627,8 @@ fn the_state_is_said_as_on_a_mac() {
     assert_eq!(now(true, false, Some(&on), true, false).no_jobs(), "Idle · waiting for a compatible job");
     assert_eq!(now(true, false, Some(&paused), true, false).no_jobs(), "No jobs running");
     assert_eq!(now(true, false, None, true, false).no_jobs(), "No jobs running");
+    // (Its host stopped: it waits for no job.)
+    assert_eq!(now(true, false, Some(&on), false, false).no_jobs(), "No jobs running");
     // What its CI lacks, before what this computer does by itself; its image being made, no fault.
     let waits = said("Acme", serde_json::json!([lack("github")]), serde_json::json!({ "image": { "state": "making" } }));
     let skips = said("Acme", serde_json::json!([lack("arch")]), serde_json::json!({}));
@@ -662,7 +685,7 @@ fn the_pages_say_where_the_computer_stands_what_to_do_first_and_its_jobs() {
     assert_eq!((v.state.as_str(), v.tone, v.look, v.primary, v.count), ("Running", "good", "running", "pause", 2));
     assert_eq!(v.jobs, [view::JobView { title: "build (1)".into(), detail: "acme/app · 4 CPUs · 8 GB · for 1m 00s".into(), steps: Some("/jobs/j1/steps".into()) }, view::JobView { title: "j2".into(), detail: "2 CPUs · 4 GB".into(), steps: None }]);
     let rows = |v: &view::View| v.allocated.iter().map(|r| (r.title.clone(), r.detail.clone())).collect::<Vec<_>>();
-    let two = [("Room for more".to_string(), "2 of a private repository's jobs, or 0 of a public one's".to_string()), ("Left for them".into(), "12 cores · 16 GB memory".into())];
+    let two = [("Room for more".to_string(), "2 of a private repository's jobs, or none of a public one's".to_string()), ("Left for them".into(), "12 cores · 16 GB memory".into())];
     assert_eq!(rows(&v), two);
     assert!(v.takes.is_empty() && v.image.is_none());
     // Paused: resume; quitting: keep running.

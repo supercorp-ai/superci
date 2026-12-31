@@ -1,6 +1,7 @@
 //! `superci-host service create|delete`: `serve` started with this computer and kept running (a systemd user unit on
-//! Linux, a LaunchAgent on a Mac, a task of the person's in Windows' Task Scheduler, run at sign-in), or no longer. Either leaves the jobs' VMs running when it stops or starts `serve`
-//! again (their processes are their own: see `job`), so an update or a restart disrupts no job.
+//! Linux, a LaunchAgent on a Mac, a task of the person's in Windows' Task Scheduler, run at sign-in and again whenever it
+//! ended), or no longer. Either leaves the jobs' VMs running when it stops or starts `serve` again (their processes are
+//! their own: see `job`), so an update or a restart disrupts no job.
 use crate::faults::Step;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -62,6 +63,10 @@ fn running(folder: &Path) -> Vec<i32> {
     }).collect()
 }
 
+/// Whether another of them waits for this one's turn: the task's own, after an update started this one apart from it.
+#[cfg(windows)]
+pub fn another_waits(folder: &Path) -> bool { running(folder).into_iter().any(|pid| pid != std::process::id() as i32) }
+
 /// This process said to be one of them, for as long as what this gives is kept.
 #[cfg(windows)]
 pub fn runs(folder: &Path) -> Option<std::fs::File> {
@@ -101,9 +106,11 @@ fn start(at: &Path, program: &[String], folder: &Path) -> Result<(), String> {
 }
 
 /// A task run at the person's sign-in, as the person, with no window (conhost without one: superci-host is a console
-/// program), writing to its log itself (`--log`), started again a minute after it fails; its jobs' processes break away
-/// from it (see `os::spawn_apart`). Registered from its file (UTF-16, as Task Scheduler reads it), then started now, the
-/// one that ran with what was said before ended first.
+/// program), writing to its log itself (`--log`); its jobs' processes break away from it (see `os::spawn_apart`). It is
+/// asked for again each minute, which does nothing while it runs (`IgnoreNew`): one that ended, however it did, is back
+/// within a minute. (Task Scheduler's own "restart on failure" is for a task it could not start: none that crashed came
+/// back by it.) Registered from its file (UTF-16, as Task Scheduler reads it), then started now, the one that ran with
+/// what was said before ended first.
 #[cfg(windows)]
 fn start(at: &Path, program: &[String], folder: &Path) -> Result<(), String> {
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
@@ -112,14 +119,16 @@ fn start(at: &Path, program: &[String], folder: &Path) -> Result<(), String> {
     let xml = format!(r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>SuperCI: this computer's jobs</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+  <Triggers>
+    <LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger>
+    <TimeTrigger><Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>2026-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>
+  </Triggers>
   <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
     <AllowHardTerminate>true</AllowHardTerminate>
     <StartWhenAvailable>true</StartWhenAvailable>
     <Hidden>true</Hidden>

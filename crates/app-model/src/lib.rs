@@ -21,9 +21,21 @@ pub use standing::{Look, Now, Tone};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Resources { pub cpus: u32, pub memory_gb: u32 }
 
+/// GitHub's standard Linux runner: for a public repository's jobs, or a private one's.
+pub fn github_size(public_repo: bool) -> Resources { if public_repo { Resources { cpus: 4, memory_gb: 16 } } else { Resources { cpus: 2, memory_gb: 8 } } }
+
 impl Resources {
-    /// Half of it: what the app gives jobs at first (one CPU and 2 GB at least).
-    pub fn half(self) -> Resources { Resources { cpus: (self.cpus / 2).max(1), memory_gb: (self.memory_gb / 2).max(2) } }
+    fn fits(self, job: Resources) -> bool { self.cpus >= job.cpus && self.memory_gb >= job.memory_gb }
+
+    /// What the app gives jobs at first: half of it (one CPU and 2 GB at least), and no less than one job of GitHub's size
+    /// takes, where this computer has that and some for itself. (A PC says a little less memory than it was sold with, 15 GB
+    /// for 16: at half of that, 7, none of a private repository's jobs would ever come, as they take 8. A Mac says all 16:
+    /// Host.swift's is half and no more.)
+    pub fn at_first(self) -> Resources {
+        let half = Resources { cpus: (self.cpus / 2).max(1), memory_gb: (self.memory_gb / 2).max(2) };
+        [(Resources { cpus: 3, memory_gb: 12 }, false), (Resources { cpus: 6, memory_gb: 28 }, true)].into_iter().filter(|(least, _)| self.fits(*least))
+            .map(|(_, public_repo)| github_size(public_repo)).fold(half, |r, job| Resources { cpus: r.cpus.max(job.cpus), memory_gb: r.memory_gb.max(job.memory_gb) })
+    }
 }
 
 /// How many jobs fit (Host.swift's `Capacity`; `Host::capacity` in crates/core/src/hosts.rs counts them so too).
@@ -52,18 +64,16 @@ impl Capacity {
 
     /// Jobs of GitHub's size at once: a public repository's (4 CPUs, 16 GB) or a private one's (2 CPUs, 8 GB).
     pub fn github_jobs(&self, public_repo: bool) -> u32 {
-        let cpu = if public_repo { 4 } else { 2 };
-        let ram = 4 * cpu;
-        if self.per_job.cpus < cpu || self.per_job.memory_gb < ram { return 0 }
-        self.slots.min(self.available.cpus / cpu).min(self.available.memory_gb / self.counted(ram))
+        let job = github_size(public_repo);
+        if !self.per_job.fits(job) { return 0 }
+        self.slots.min(self.available.cpus / job.cpus).min(self.available.memory_gb / self.counted(job.memory_gb))
     }
 
     /// The same by the cores and memory alone: what there would be room for with nothing else in the way.
     pub fn room_for(&self, public_repo: bool) -> u32 {
-        let cpu = if public_repo { 4 } else { 2 };
-        let ram = 4 * cpu;
-        if self.available.memory_gb < ram { return 0 }
-        (self.available.cpus / cpu).min(self.available.memory_gb / self.counted(ram))
+        let job = github_size(public_repo);
+        if self.available.memory_gb < job.memory_gb { return 0 }
+        (self.available.cpus / job.cpus).min(self.available.memory_gb / self.counted(job.memory_gb))
     }
 
     /// The most all jobs may take at once, each at its largest.
@@ -381,26 +391,28 @@ impl Settings {
         })
     }
 
-    /// How many jobs fit with these settings, given the disk free now.
+    /// How many jobs fit with these settings, given the disk free now. (Each counted at all its memory: Windows' and
+    /// Linux's VMs keep what they are given. A Mac's give it back, and its app counts them at half.)
     pub fn capacity(&self, free_gb: Option<u32>) -> Capacity {
         let slots = self.jobs.min(self.disks(free_gb));
         // (Even a custom request needs at least one CPU and one GB a VM.)
-        Capacity { slots: slots.min(self.total.cpus).min(self.total.memory_gb), available: self.total, per_job: Resources { cpus: self.cpus, memory_gb: self.memory_gb }, grows: true }
+        Capacity { slots: slots.min(self.total.cpus).min(self.total.memory_gb), available: self.total, per_job: Resources { cpus: self.cpus, memory_gb: self.memory_gb }, grows: false }
     }
 
     /// Raises only the limits a public repository's job (4 CPUs, 16 GB) needs, on a computer that has them.
     pub fn allow_public_job(&mut self, machine: Resources) {
-        if machine.cpus < 4 || machine.memory_gb < 16 { return }
-        self.total.cpus = self.total.cpus.max(4);
-        self.total.memory_gb = self.total.memory_gb.max(16);
-        self.cpus = self.cpus.max(4);
-        self.memory_gb = self.memory_gb.max(16);
+        let job = github_size(true);
+        if !machine.fits(job) { return }
+        self.total.cpus = self.total.cpus.max(job.cpus);
+        self.total.memory_gb = self.total.memory_gb.max(job.memory_gb);
+        self.cpus = self.cpus.max(job.cpus);
+        self.memory_gb = self.memory_gb.max(job.memory_gb);
     }
 
     /// As kept, within what this computer has.
     pub fn load(k: &Kept, machine: Resources) -> Settings {
-        let half = machine.half();
-        let total = Resources { cpus: machine.cpus.min(k.total_cpus.unwrap_or(half.cpus).max(1)), memory_gb: machine.memory_gb.min(k.total_memory_gb.unwrap_or(half.memory_gb).max(2)) };
+        let first = machine.at_first();
+        let total = Resources { cpus: machine.cpus.min(k.total_cpus.unwrap_or(first.cpus).max(1)), memory_gb: machine.memory_gb.min(k.total_memory_gb.unwrap_or(first.memory_gb).max(2)) };
         let jobs = k.jobs.unwrap_or(2).clamp(1, 16);
         let disk = k.disk_gb.unwrap_or(60).clamp(14, 1000);
         let macos = k.macos_jobs.unwrap_or(1).min(2);

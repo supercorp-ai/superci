@@ -2,7 +2,7 @@
 //! library) says what SuperCI for Linux and for Mac say, in their words.
 use crate::recent::{ago, Outcome, RecentJob};
 use crate::standing::{Look, Now, Tone};
-use crate::{gb, since, took, Ci, Issue, Joining, Lack, Page, Resources, Status};
+use crate::{gb, since, took, Ci, Issue, Joining, Lack, Page, Resources, Room, Status};
 use serde::Serialize;
 
 /// What one look at this computer gives the pages: its name and size, where it stands, what it asks of the person,
@@ -98,8 +98,13 @@ pub struct Seen<'a> {
 
 /// The room it has for jobs now, and last what SuperCI takes on the disk and what is free there.
 pub fn allocated(st: &Status) -> Vec<Row> {
+    let more = |room: &Room| match (room.github_count(false), room.github_count(true)) {
+        (0, 0) => "None now. A private repository's job takes 2 cores and 8 GB.".to_string(),
+        (private, 0) => format!("{private} of a private repository's jobs, or none of a public one's"),
+        (private, public) => format!("{private} of a private repository's jobs, or {public} of a public one's"),
+    };
     let mut rows = st.room.as_ref().map(|room| vec![
-        Row { title: "Room for more".into(), detail: format!("{} of a private repository's jobs, or {} of a public one's", room.github_count(false), room.github_count(true)) },
+        Row { title: "Room for more".into(), detail: more(room) },
         Row { title: "Left for them".into(), detail: format!("{} cores · {} GB memory", room.cpus, room.memory_mb / 1024) },
     ]).unwrap_or_default();
     let (takes, free) = (st.takes.filter(|t| t.all > 0).map(|t| format!("SuperCI takes {}", gb(t.all))), st.room.as_ref().and_then(|r| r.free_disk_gb).map(|f| format!("{f} GB free")));

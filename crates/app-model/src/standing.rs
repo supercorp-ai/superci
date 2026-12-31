@@ -32,9 +32,9 @@ impl Now<'_> {
         }
     }
 
-    /// What the jobs list says with none running.
+    /// What the jobs list says with none running (of a host that stopped, no more than that).
     pub fn no_jobs(&self) -> &'static str {
-        match self.status {
+        match self.status.filter(|_| self.fresh) {
             Some(s) if s.unheard() => "None can come yet",
             Some(s) if s.getting_ready() => "None yet: their image is being made",
             Some(s) if s.blocked() => "No room for a job now",
