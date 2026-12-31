@@ -154,13 +154,31 @@ jobs:
   mac-app:
     needs: changes
     if: needs.changes.outputs.app == 'true' || needs.changes.outputs.updater == 'true'
-    runs-on: macos-15
-    timeout-minutes: 12
+    # (The oldest macOS it is for, and the newest: the menu bar is another one there.)
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - run: swift test --package-path apps/mac
+      - name: SuperCI for Mac, used as a person does
+        run: |
+          # (A stand-in for superci-host: it says its version, and does nothing more.)
+          printf '#include <stdio.h>\nint main(void) { puts("superci-host 0.0.0"); return 0; }\n' > "$RUNNER_TEMP/host.c"
+          clang -arch arm64 "$RUNNER_TEMP/host.c" -o "$RUNNER_TEMP/superci-host"
+          apps/mac/build.sh "$RUNNER_TEMP/superci-host"
+          swift apps/mac/smoke.swift apps/mac/build/SuperCI.app snaps
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: mac-app-used-${{ matrix.os }}
+          path: snaps
+          if-no-files-found: ignore
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         if: needs.changes.outputs.updater == 'true'
         with:

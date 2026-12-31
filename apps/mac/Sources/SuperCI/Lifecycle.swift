@@ -25,6 +25,12 @@ enum Lifecycle {
         return .nothing
     }
 
+    /// Whether opening the app shows its window: when a person opened it, not when macOS did at sign-in (`signIn`: it said
+    /// so). Should macOS not say it: SuperCI opens at login (`atLogin`), and the session (`session`, seconds) just began.
+    static func opensWindow(signIn: Bool, atLogin: Bool, session: TimeInterval?) -> Bool {
+        !signIn && !(atLogin && session.map { $0 < 60 } == true)
+    }
+
     /// What quitting does: quit at once (not the app's to stop, or nothing running: its service stopped then), or ask
     /// about the jobs running here first. The app that starts again (`AppVersion.relaunch`) leaves its service as it is.
     enum Quit: Equatable { case now(stop: Bool), ask(running: Int) }
