@@ -260,12 +260,34 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     let _ = link_child.kill();
 }
 
+/// Each system `superci-host` is published for joins, and is called by its own name where it waits on the dashboard and where
+/// the CLI lists it: never another's (issue 335).
+#[test]
+fn a_computer_of_each_system_joins_and_is_called_by_its_name() {
+    for (os, arch, name) in [("linux", "x64", "Linux"), ("macos", "arm64", "macOS"), ("windows", "x64", "Windows")] {
+        let served = serve(|_| {});
+        let home = common::signed_in(&served);
+        let cli = |args: &[&str]| { let o = common::command(&home).args(args).output().unwrap(); format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)) };
+        let (status, j) = ask(&served, "/hosts/join", None, serde_json::json!({ "name": "office", "os": os, "arch": arch, "cpus": 16, "memory_mb": 65536, "version": "0.33.1" }));
+        assert_eq!(status, 200, "{os}: {j}");
+        let is = format!("{name} {arch}");
+        let (_dashboard, link) = common::dashboard(&home);
+        let on_page = |state: &str| (0..80).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=provider&id=machine&fragment=1").1) })
+            .find(|p| p.contains(state)).unwrap_or_default();
+        let page = on_page("Waiting");
+        assert!(page.contains(&format!("{name} · {arch}")), "{os}: {page}");
+        let approved = cli(&["hosts", "approve", j["code"].as_str().unwrap()]);
+        let listed = cli(&["hosts", "list"]);
+        assert!(listed.contains("office") && listed.contains(&is), "{approved} {listed}");
+    }
+}
+
 #[test]
 fn joins_are_refused_what_they_cannot_be() {
     let served = serve(|_| {});
     // What a computer says of itself must be one.
     for bad in [serde_json::json!({}), serde_json::json!({ "name": "", "os": "linux", "arch": "x64", "cpus": 1, "memory_mb": 1024, "version": "1" }),
-        serde_json::json!({ "name": "a", "os": "windows", "arch": "x64", "cpus": 1, "memory_mb": 1024, "version": "1" }), serde_json::json!({ "name": "a", "os": "linux", "arch": "x64", "cpus": 0, "memory_mb": 1024, "version": "1" }),
+        serde_json::json!({ "name": "a", "os": "freebsd", "arch": "x64", "cpus": 1, "memory_mb": 1024, "version": "1" }), serde_json::json!({ "name": "a", "os": "linux", "arch": "x64", "cpus": 0, "memory_mb": 1024, "version": "1" }),
         serde_json::json!({ "name": "a", "os": "linux", "arch": "x64", "cpus": 1, "memory_mb": 1024, "version": "1 2" })] {
         assert_eq!(ask(&served, "/hosts/join", None, bad.clone()).0, 400, "{bad}");
     }
