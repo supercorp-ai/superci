@@ -598,6 +598,11 @@ fn jobs_that_skip_a_mac_are_said_before_they_run_and_changed_from_where_it_is_sa
     hello(serde_json::json!({ "x64_soon": true }), serde_json::json!({ "x64_image": "Making the x64 image: 62%." }));
     let making = page("/?p=routing", "MacBook Pro is making its x64 image · 62%");
     assert!(making.contains("Getting ready for x64") && making.contains("Not yet") && making.contains("wait until then.") && !making.contains("Fix this"), "{making}");
+    // (Those that wait: once they are looked at again, a while later.)
+    served.later(30_000);
+    served.upkeep();
+    hello(serde_json::json!({ "x64_soon": true }), serde_json::json!({ "x64_image": "Making the x64 image: 62%." }));
+    page(&format!("/?p=job&id={first}"), "MacBook Pro is getting ready for x64 jobs. The job starts by itself once it is ready.");
     assert!(!page("/?p=overview", "Overview").contains("Fix this"));
     hello(serde_json::json!({ "x64": true }), none.clone());
     let ready = page("/?p=routing", "MacBook Pro · arm64, x64");

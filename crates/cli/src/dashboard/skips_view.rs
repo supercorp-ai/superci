@@ -284,7 +284,7 @@ mod tests {
         let mut v = seen_as(aws_plane("p0", NOWHERE), json!({
             "routing": { "default_queue": "standard", "order": order.iter().map(|c| json!({ "cloud": c })).collect::<Vec<_>>() }, "queues_kept": true,
             "queues": [{ "name": "standard", "order": order }, { "name": "web", "order": ["computers"] }],
-            "records": { "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] } }));
+            "accounts": [{ "name": "computers", "provider": "machine" }], "runners": [{ "name": "computers", "account": "computers" }] }));
         (v.github, v.installed, v.aws) = (true, true, order.contains(&"aws"));
         with(&mut v, &json!({ "hosts": hosts, "skips": skips }));
         v
@@ -467,7 +467,7 @@ mod tests {
         let go = json!({ "to": "aws", "never": false, "first": true });
         let beside = shown(&["computers", "aws"], go.clone());
         assert_eq!(titles(&beside), ["Run x64 jobs on MacBook Pro too Recommended", "Let superci ask for arm64", "Leave it"]);
-        assert!(plain(&beside).contains("the same kind of machine here and at AWS spot.") && plain(&beside).contains("At AWS spot they get arm64 machines too.") && beside.contains(r#"<a class="button primary sm" href="superci://x64">Open SuperCI on the Mac</a>"#), "{beside}");
+        assert!(plain(&beside).contains("the same kind of machine here and at AWS spot.") && plain(&beside).contains("At AWS spot and AWS on-demand they get arm64 machines too.") && beside.contains(r#"<a class="button primary sm" href="superci://x64">Open SuperCI on the Mac</a>"#), "{beside}");
         // One that has no such machines: these jobs would no longer go there.
         let mut v = ci(&["computers", "cloudflare"], json!([]), json!([skip(&["MacBook Pro"], json!({ "to": "cloudflare", "never": false, "first": true }))]));
         v.runners = true;

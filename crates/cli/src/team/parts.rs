@@ -405,7 +405,7 @@ fn what_goes_wrong_on_the_way_back_is_said() {
     let back = |held: &str, what: &str, path: &str| {
         let going = Going { state: "s".into(), what: what.into(), next: "/".into(), until_ms: now_ms() + MINUTE, verifier: Some("v".into()), host: Some("127.0.0.1".into()) };
         let cookies = format!("{}={held}; {}={}", t.cookie(""), t.cookie("-signin"), b64url(serde_json::to_string(&going).unwrap().as_bytes()));
-        let r = t.comes_from_there(&Asked::with(&[("cookie", &cookies)]), true, path, &|k| match k { "state" => "s", "code" => "c", _ => "" });
+        let r = t.comes_from_there(&Asked::with(&[("cookie", &cookies)]), true, path, &|k| match k { "state" => "s", "code" => "c0de-of-theirs", _ => "" });
         (r.status, r.body_text())
     };
     let app = |held: &str| back(held, "app", ways::GITHUB_MADE);
