@@ -372,6 +372,11 @@ fn a_checkouts_workflows_are_read_and_each_job_routed_through_superci_with_forks
     let would: serde_json::Value = serde_json::from_slice(&in_dir(&["workflows", "update", "--dry-run", "--json"]).stdout).unwrap();
     assert_eq!(would["would"], "rewrite 1 workflow file so each job runs through SuperCI", "{would}");
     assert_eq!(std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap(), ci);
+    // Providers that take jobs only through a route job planned on, none in the order yet: the route job is written.
+    let routed: serde_json::Value = serde_json::from_slice(&in_dir(&["workflows", "update", "--route-job", "--json"]).stdout).unwrap();
+    let with = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();
+    assert!(routed["route_job"] == true && with.contains(superci_core::route::USES) && with.contains("fromJSON(needs.superci.outputs.runs-on)"), "{routed}\n{with}");
+    std::fs::write(dir.join(".github/workflows/ci.yml"), &ci).unwrap();
     let o = in_dir(&["workflows", "update"]);
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("Rewrote .github/workflows/ci.yml. Commit and push them: each job then runs where SuperCI places it"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     let now = std::fs::read_to_string(dir.join(".github/workflows/ci.yml")).unwrap();

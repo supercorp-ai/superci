@@ -3400,7 +3400,7 @@ impl Dashboard {
                 let Some(v) = self.current()? else { return Ok(message(404, "No control plane", "")) };
                 let repo: String = q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "._/-".contains(*c)).take(140).collect();
                 let past = cloudflare::plane_get(v.plane.url(), &self.status_key, &format!("/workflows/past?repo={}", url_part(&repo))).unwrap_or_default();
-                let html = move_plan(&v, default_arm_only(&v, &self.status_key), &repo, &past);
+                let html = move_plan(&v, default_arm_only(&v, &self.status_key), q("later") == "1", &repo, &past);
                 return Ok(Response::new(200, "application/json", serde_json::json!({ "html": html }).to_string()))
             }
 
@@ -6570,14 +6570,16 @@ impl Dashboard {
         let ph = |n: &str| superci_core::icons::icon(n, false);
         let repos = newest_repos(v, &self.status_key);
         let asked = lock(wf_repo()).clone();
+        let later = *lock(wf_later());
+        let and = if later { "&later=1" } else { "" };
         let repo = repos.iter().find(|r| **r == asked).or(repos.first()).cloned().unwrap_or_default();
-        let items: String = repos.iter().enumerate().map(|(i, r)| format!(r#"<a href="/?p=workflows&move=1&repo={}" data-find="{}" aria-current="{}"{}>{}</a>"#,
+        let items: String = repos.iter().enumerate().map(|(i, r)| format!(r#"<a href="/?p=workflows&move=1&repo={}{and}" data-find="{}" aria-current="{}"{}>{}</a>"#,
             url_part(r), esc(&r.to_lowercase()), *r == repo, if i < FIRST_REPOS { "" } else { " hidden" }, esc(r))).collect();
         let find = if repos.len() > FIRST_REPOS { format!(r#"<label class="lt-find">{}<input type="search" placeholder="Search {} repositories" aria-label="Find a repository" oninput="var q=this.value.trim().toLowerCase(),n=0;this.closest('.menu-pop').querySelectorAll('a').forEach(function(b){{var y=!q||b.dataset.find.indexOf(q)>=0;b.hidden=!y||n>={FIRST_REPOS};if(y)n++}})"></label>"#, ph("MagnifyingGlass"), repos.len()) } else { String::new() };
         let pick = if repo.is_empty() { String::new() } else { format!(r#"<details class="menu lt-menu"><summary class="button secondary sm">{}<span>{}</span>{}</summary><div class="menu-pop">{find}{items}</div></details>"#, logo("github", 16), esc(&repo), ph("ArrowsLeftRight")) };
         // (No repository said, by a control plane from before it said them or to one who may not ask: the prompt alone.)
-        let body = if repo.is_empty() { move_plan(v, default_arm_only(v, &self.status_key), "", &serde_json::Value::Null) }
-            else { format!(r#"<div data-move="/workflows/past?repo={}"><p class="loading-note"><span class="mini-spin"></span>Reading {}'s last runs at GitHub</p>{}</div>"#, url_part(&repo), esc(&repo), sk_rows(4, 5)) };
+        let body = if repo.is_empty() { move_plan(v, default_arm_only(v, &self.status_key), later, "", &serde_json::Value::Null) }
+            else { format!(r#"<div data-move="/workflows/past?repo={}{and}"><p class="loading-note"><span class="mini-spin"></span>Reading {}'s last runs at GitHub</p>{}</div>"#, url_part(&repo), esc(&repo), sk_rows(4, 5)) };
         format!(r#"<div class="bar crumbs"><a class="crumb" href="/?p=workflows">{}Workflows</a></div><div class="bar"><h1 class="page-title">Move your jobs</h1><span class="pick-end">{pick}</span></div><div class="mj">{body}</div>"#, ph("ArrowLeft"))
     }
 
@@ -7721,7 +7723,7 @@ fn changes_page(views: &[PlaneView], aws_lacks: &[&'static superci_core::permiss
 
 /// The prompts for switching workflows to SuperCI, each as (choice, what it does, for GitHub Actions, for GitLab CI).
 fn switch_prompts(v: &PlaneView, arm: bool) -> Vec<(&'static str, &'static str, String, String)> {
-    let (gh, gl) = (|task: &str| github_prompt(v, arm, task), |task: &str| gitlab_prompt(v, arm, task));
+    let (gh, gl) = (|task: &str| github_prompt(v, arm, false, task), |task: &str| gitlab_prompt(v, arm, task));
     vec![
         ("Every workflow", "Each job SuperCI can run, in one pull request; the rest stay, with why.", gh("Do every workflow."), gl("Do every job.")),
         ("One workflow first", "The busiest one, to try it before the rest.",
@@ -7731,19 +7733,22 @@ fn switch_prompts(v: &PlaneView, arm: bool) -> Vec<(&'static str, &'static str, 
 
 /// The prompt that moves a repository's GitHub Actions jobs: `task`, then how a job names its runner here (its label in
 /// `runs-on`; through a route job where the order has providers that take jobs only so).
-fn github_prompt(v: &PlaneView, arm: bool, task: &str) -> String {
+fn github_prompt(v: &PlaneView, arm: bool, later: bool, task: &str) -> String {
     let l = &v.label();
     // (Runner services in the default queue take jobs only through a route job: the workflow gets one.)
     let services = default_route_services(v);
-    let route = if services.is_empty() { String::new() } else {
+    // (`later`: none does yet, and the team plans on some: the workflows are written so that they change once.)
+    let through = later || !services.is_empty();
+    let takes = if services.is_empty() { "GitHub's own runners, Blacksmith and others may be added later, and take".to_string() } else { services_take(&services) };
+    let route = if !through { String::new() } else {
         let with = if l == "superci" { String::new() } else { format!(" and `label: {l}`") };
-        format!("- {} jobs only through a route job: add one job `superci:` to each workflow with `uses: {}`{with} and `with: {{ jobs: … }}`, a line per job with the label it would have (`build: {l}`), and give each such job `needs: superci` and `runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).build }}}}` (its own name).\n", services_take(&services), superci_core::route::USES)
+        format!("- {} jobs only through a route job: add one job `superci:` to each workflow with `uses: {}`{with} and `with: {{ jobs: … }}`, a line per job with the label it would have (`build: {l}`), and give each such job `needs: superci` and `runs-on: ${{{{ fromJSON(needs.superci.outputs.runs-on).build }}}}` (its own name).\n", takes, superci_core::route::USES)
     };
     let route = route.as_str();
     let arm = if arm { format!("- Only arm64 computers run these jobs: every Linux job's label is `{l}/arch=arm64`, with its size after it. A job that needs x64 stays where it is.\n") } else { String::new() };
-    let how = if services.is_empty() { format!("`runs-on: {l}`") } else { "through a route job".to_string() };
+    let how = if !through { format!("`runs-on: {l}`") } else { "through a route job".to_string() };
     // (Through a route job: each label goes in its `jobs`, and it sends a public repository's forks to GitHub itself.)
-    let (labels, fork) = if services.is_empty() { ("Linux jobs".to_string(), format!(" (`${{{{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || '{l}' }}}}`)")) }
+    let (labels, fork) = if !through { ("Linux jobs".to_string(), format!(" (`${{{{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || '{l}' }}}}`)")) }
         else { ("Each job's label, in the route job's `jobs`: Linux".to_string(), " (the route job sends those to GitHub's own runners itself)".to_string()) };
     format!("Move this repository's GitHub Actions jobs to SuperCI runners ({how}, a fresh self-hosted machine per job). {task}
 
@@ -10390,6 +10395,8 @@ asked!(wf_job, String, String::new());
 asked!(wf_check, bool, false);
 // Move your jobs (`?move=1`), for the repository in `&repo=`.
 asked!(wf_move, bool, false);
+// Whether providers that take jobs only through a route job are planned on (`&later=1`), where none is in the order yet.
+asked!(wf_later, bool, false);
 asked!(wf_check_edit, bool, false);
 asked!(wf_checked, String, String::new());
 // Repositories' Code hosts page asked for (`?manage=1`).
@@ -10491,7 +10498,7 @@ fn newest_repos(v: &PlaneView, key: &str) -> Vec<String> {
 /// What would change in a repository, from its last runs (`past`: the control plane's `GET /workflows/past`): the prompt
 /// for a coding agent and the command that change it, then each job, what it asks for now and what becomes of it. A
 /// provider is not named: SuperCI picks one for each run.
-fn move_plan(v: &PlaneView, arm: bool, repo: &str, past: &serde_json::Value) -> String {
+fn move_plan(v: &PlaneView, arm: bool, later: bool, repo: &str, past: &serde_json::Value) -> String {
     let ph = |n: &str| superci_core::icons::icon(n, false);
     let files = past["files"].as_array().cloned().unwrap_or_default();
     let jobs: Vec<(String, serde_json::Value)> = files.iter().flat_map(|f| { let file = f["path"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default().to_string(); f["jobs"].as_array().cloned().unwrap_or_default().into_iter().map(move |j| (file.clone(), j)) }).collect();
@@ -10506,15 +10513,19 @@ fn move_plan(v: &PlaneView, arm: bool, repo: &str, past: &serde_json::Value) -> 
     if !moves.is_empty() { task += &format!("\n\nMove:{}", list(&moves, &|j| format!(" → {}", text(j, "label")))) }
     if !asks.is_empty() { task += &format!("\n\nAsk me before you move these, as they seem to deploy or publish:{}", list(&asks, &|j| format!(" → {}", text(j, "label")))) }
     if !stays.is_empty() { task += &format!("\n\nLeave where they are:{}", list(&stays, &|j| format!(": {}", text(j, "why")))) }
-    let prompt = github_prompt(v, arm, &task);
-    let route = !default_route_services(v).is_empty();
-    let command = "npx @superci/cli workflows update";
+    // (Where a provider in the order takes jobs only through a route job, there is nothing to ask.)
+    let needed = !default_route_services(v).is_empty();
+    let later = later && !needed;
+    let prompt = github_prompt(v, arm, later, &task);
+    let command = if later { "npx @superci/cli workflows update --route-job" } else { "npx @superci/cli workflows update" };
     let marks = crate::agents::MARKS.iter().map(|(brand, svg)| format!(r#"<span class="jmark agent-{brand}">{svg}</span>"#)).collect::<String>();
     let here = of("here").len();
     let title = match moves.len() { 0 if !jobs.is_empty() && here == jobs.len() => "Every job here runs through SuperCI".to_string(), 0 => "Let your coding agent move your jobs".to_string(), 1 => "Let your coding agent change this job".into(), n => format!("Let your coding agent change these {n} jobs") };
     let sub = if moves.is_empty() { "It lists the jobs it would move, asks you, then opens a pull request." } else { "Paste the prompt in your repository. It opens a pull request, and you review it." };
-    let how = if route { "Each job gets its runner from a route job, which the prompt and the command both add." } else { "Each job names SuperCI in its runs-on line." };
-    let card = format!(r#"<div class="mj-do"><div class="mj-top"><span class="mj-say"><strong>{title}</strong><small>{sub}</small></span><button type="button" class="button primary" data-text="{}" onclick="var b=this;navigator.clipboard.writeText(b.dataset.text).then(function(){{b.lastElementChild.textContent='Copied'}})"><span class="agent-marks" aria-hidden="true">{marks}</span><span>Copy prompt</span></button></div><div class="mj-or"><span>Or run this in the repository</span><button type="button" class="mj-cmd" data-text="{1}" title="Copy" onclick="var b=this;navigator.clipboard.writeText(b.dataset.text).then(function(){{b.classList.add('done')}})"><code>{1}</code>{2}</button></div></div>"#, esc(&prompt), command, ph("CopySimple"));
+    let how = if later { "Each job gets its runner from a route job, a short one at the start of each run, so those providers can be added without changing the workflows again." } else if needed { "Each job gets its runner from a route job, which the prompt and the command both add." } else { "Each job names SuperCI in its runs-on line." };
+    let to = |on: bool, said: &str| format!(r#"<a href="/?p=workflows&move=1&repo={}{}" aria-current="{}">{said}</a>"#, url_part(repo), if on { "&later=1" } else { "" }, on == later);
+    let ask = if needed { String::new() } else { format!(r#"<div class="mj-or mj-ask"><span>Planning to use GitHub's runners, Blacksmith or similar?</span><nav class="seg seg-links" aria-label="Providers planned">{}{}</nav></div>"#, to(false, "Not now"), to(true, "Yes")) };
+    let card = format!(r#"<div class="mj-do"><div class="mj-top"><span class="mj-say"><strong>{title}</strong><small>{sub}</small></span><button type="button" class="button primary" data-text="{}" onclick="var b=this;navigator.clipboard.writeText(b.dataset.text).then(function(){{b.lastElementChild.textContent='Copied'}})"><span class="agent-marks" aria-hidden="true">{marks}</span><span>Copy prompt</span></button></div>{ask}<div class="mj-or"><span>Or run this in the repository</span><button type="button" class="mj-cmd" data-text="{1}" title="Copy" onclick="var b=this;navigator.clipboard.writeText(b.dataset.text).then(function(){{b.classList.add('done')}})"><code>{1}</code>{2}</button></div></div>"#, esc(&prompt), command, ph("CopySimple"));
     let took = |ms: u64| match ms { 0 => String::new(), 1..=59_999 => format!("{} s", ms.div_ceil(1000)), _ => format!("{} min", (ms + 30_000) / 60_000) };
     let row = |(file, j): &(String, serde_json::Value)| {
         let state = j["state"].as_str().unwrap_or_default();
@@ -11388,6 +11399,7 @@ fn answered(shared: &Arc<Mutex<Dashboard>>, req: &Req) -> Response {
                 *lock(wf_repo()) = q("repo").chars().filter(|c| c.is_ascii_alphanumeric() || "._/-".contains(*c)).take(140).collect();
                 *lock(wf_job()) = job_key(q("job"));
                 *lock(wf_move()) = q("move") == "1";
+                *lock(wf_later()) = q("later") == "1";
                 *lock(wf_check()) = q("check") == "1";
                 *lock(wf_check_edit()) = q("edit") == "1";
             }
@@ -16048,25 +16060,33 @@ mod rest_tests {
             { "path": ".github/workflows/release.yml", "name": "Release", "ran_at": "2026-12-30T10:00:00Z", "jobs": [job("mac", "macos-15", "stays", none.clone(), "no provider here has a Mac".into()), job("deploy", "ubuntu-latest", "asks", "superci".into(), none.clone())] },
             { "path": ".github/workflows/old.yml", "name": "Old", "ran_at": null, "jobs": [] }] });
         let prompt = |html: &str| html.split(r#"data-text=""#).nth(1).unwrap().split('"').next().unwrap().to_string();
-        let own = move_plan(&v("aws"), false, "acme/web", &past);
+        let own = move_plan(&v("aws"), false, false, "acme/web", &past);
         let words = plain(&own.replace('<', " <"));
         for said in ["Let your coding agent change these 2 jobs", "npx @superci/cli workflows update", "× 3", "Moves", "Agent asks first", "There already", "No provider here has a Mac", "Skipped", "6 min", "old.yml", "No run to read: the agent looks in the file", "Each job names SuperCI in its runs-on line."] { assert!(words.contains(said), "{said}: {words}") }
         let asked = prompt(&own);
         assert!(asked.contains("The repository is acme/web.") && asked.contains("- ci.yml: lint (ubuntu-24.04) → superci/image=ubuntu24") && asked.contains("- release.yml: mac (macos-15): no provider here has a Mac") && !asked.contains("route.yml"), "{asked}");
         // Providers that take jobs only through a route job: said, and in the prompt.
-        let routed = move_plan(&v("blacksmith"), false, "acme/web", &past);
+        let routed = move_plan(&v("blacksmith"), false, false, "acme/web", &past);
         assert!(plain(&routed).contains("Each job gets its runner from a route job") && prompt(&routed).contains("route.yml@v0"), "{routed}");
+        // None in the order yet: asked whether some are planned on, and with a yes the route job is in the prompt and the
+        // command. With one in the order there is nothing to ask.
+        assert!(own.contains(r#"<a href="/?p=workflows&move=1&repo=acme%2Fweb" aria-current="true">Not now</a>"#) && own.contains(r#"<a href="/?p=workflows&move=1&repo=acme%2Fweb&later=1" aria-current="false">Yes</a>"#), "{own}");
+        assert!(!own.contains("--route-job") && !routed.contains("mj-ask") && !routed.contains("--route-job"));
+        let later = move_plan(&v("aws"), false, true, "acme/web", &past);
+        assert!(later.contains(r#"&later=1" aria-current="true">Yes</a>"#) && later.contains("npx @superci/cli workflows update --route-job") && plain(&later).contains("without changing the workflows again"), "{later}");
+        assert!(prompt(&later).contains("route.yml@v0") && prompt(&later).contains("may be added later") && !prompt(&later).contains("github.event.pull_request.head.repo.fork"), "{}", prompt(&later));
+        assert_eq!(prompt(&move_plan(&v("blacksmith"), false, true, "acme/web", &past)), prompt(&routed));
         // Never a provider's name in a row: SuperCI picks one for each run.
         assert!(!routed.split("mj-table").nth(1).unwrap().contains("Blacksmith"));
         // One job; all here; no workflow; nothing said by the control plane; no repository.
-        let with = |jobs: serde_json::Value| move_plan(&v("aws"), false, "acme/web", &serde_json::json!({ "files": [{ "path": "a.yml", "ran_at": "x", "jobs": jobs }] }));
+        let with = |jobs: serde_json::Value| move_plan(&v("aws"), false, false, "acme/web", &serde_json::json!({ "files": [{ "path": "a.yml", "ran_at": "x", "jobs": jobs }] }));
         assert!(with(serde_json::json!([job("a", "ubuntu-latest", "moves", "superci".into(), none.clone())])).contains("change this job"));
         assert!(with(serde_json::json!([job("a", "superci", "here", none.clone(), none.clone())])).contains("Every job here runs through SuperCI"));
         assert!(with(serde_json::json!([])).contains("Its last run says no jobs"));
-        let empty = move_plan(&v("aws"), false, "acme/web", &serde_json::json!({ "files": [] }));
+        let empty = move_plan(&v("aws"), false, false, "acme/web", &serde_json::json!({ "files": [] }));
         assert!(empty.contains("No workflow files here yet") && prompt(&empty).contains("propose one that runs its tests"), "{empty}");
-        assert!(move_plan(&v("aws"), false, "acme/web", &none).contains("GitHub did not say which jobs ran here"));
-        assert!(prompt(&move_plan(&v("aws"), true, "", &none)).contains("ask me"));
+        assert!(move_plan(&v("aws"), false, false, "acme/web", &none).contains("GitHub did not say which jobs ran here"));
+        assert!(prompt(&move_plan(&v("aws"), true, false, "", &none)).contains("ask me"));
     }
 
     /// New queue at the top of the Runners page: where the control plane keeps queues and has runners to put in one;
@@ -17686,7 +17706,7 @@ mod rest_tests {
         let mut two = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "jobs": [], "routing": { "order": [{ "cloud": "blacksmith" }, { "cloud": "github" }] }, "vendors": [{ "word": "blacksmith" }] }));
         two.github = true;
         let said = plain(&workflow_check(&two, direct, false));
-        assert!(said.contains("Blacksmith and GitHub take jobs only through a route job."), "{said}");
+        assert!(said.contains("Blacksmith and GitHub take jobs only through a route job, so the file gets one."), "{said}");
         let left = plain(&workflow_check(&v, "jobs:\n  gpu:\n    runs-on: [self-hosted, gpu]\n    steps:\n      - run: x\n", false));
         assert!(left.contains("Nothing here to route.") && left.contains("Left as it is"), "{left}");
     }

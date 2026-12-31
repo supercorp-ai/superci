@@ -620,4 +620,4 @@ jobs:
         env:
           SUPERCI_NO_SKIPS: "1"
           ONLY: ${{ inputs.only }}
-        run: cargo nextest run -p superci-host -E "${ONLY:-binary(mac)}" --no-fail-fast
+        run: cargo nextest run -p superci-host -E "${ONLY:-binary(mac) | binary(join)}" --no-fail-fast
