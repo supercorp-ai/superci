@@ -1943,6 +1943,53 @@ fn what_comes_back_to_a_way_that_changed_meanwhile_is_told_so() {
     assert_eq!(cyd.get(&from_gitlab).to(), "/");
 }
 
+/// GitHub or GitLab lets nobody in for a moment: whoever comes back from there waits on a page that asks again by itself,
+/// and begins nothing anew. The App GitHub just made is theirs to have once, so that waits too. (GitHub answers 429 now and
+/// then: it counts what it is asked by the address, and where many servers are hosted they have one in common.)
+#[test]
+fn whoever_comes_back_while_github_or_gitlab_is_busy_waits_and_is_let_in() {
+    let (served, home) = ci();
+    let mut t = common::team(&home, AT, &[FRESH]);
+    let waits = |v: &Visitor, at: &str, says: &str| for _ in 0..2 {
+        let r = v.get(at);
+        assert_eq!((r.status, r.header("refresh"), r.header("retry-after")), (503, "3", "3"), "{at}: {}", r.words());
+        assert!(r.words().contains(&format!("One moment {says} Leave this page open: it goes on by itself. Trying again")), "{}", r.words());
+    };
+    let ann = begins(&mut t);
+    let form = ann.post("/setup/github", &[("org", "acme")]);
+    let made = served.github.makes(&form.body);
+    served.github.fail("POST", "/conversions", 503, "Service Unavailable");
+    waits(&ann, &made, "GitHub is busy (it answered 503), and lets nobody in for a moment.");
+    served.github.fail_none();
+    let back = served.github.installs(ann.get(&made).to(), "ann");
+    served.github.fail("POST", "/login/oauth/access_token", 429, "Too Many Requests");
+    waits(&ann, &back, "GitHub is busy (it answered 429), and lets nobody in for a moment.");
+    served.github.fail_none();
+    assert_eq!((ann.get(&back).to(), who(&ann)), ("/", is("Ann Smith", "Admin")));
+    assert_eq!(ann.post("/setup/gitlab", &GROUP).to(), "/setup");
+    let finn = Visitor::of(&t);
+    let back = served.gitlab.signs_in(finn.get("/signin/gitlab").to(), "finn");
+    served.gitlab.fail("POST", "/oauth/token", 502);
+    waits(&finn, &back, "GitLab is busy (it answered 502), and lets nobody in for a moment.");
+    served.gitlab.fail_none();
+    assert_eq!(finn.get(&back).to(), "/");
+    // Their code is spent once it was taken: who they are is asked again there and then.
+    let ben = Visitor::of(&t);
+    let back = served.github.signs_in(ben.get("/signin/github").to(), "ben");
+    let asked = || served.github.asked.lock().unwrap().iter().filter(|a| *a == "GET https://api.github.com/user").count();
+    let before = asked();
+    served.github.fail("GET", "https://api.github.com/user", 502, "Server Error");
+    std::thread::scope(|s| {
+        s.spawn(|| { assert!(comes_to(|| asked() > before)); served.github.fail_none() });
+        assert_eq!(ben.get(&back).to(), "/");
+    });
+    // And when that goes on, they are told, and begin again.
+    let back = served.github.signs_in(ben.get("/signin/github?again=1").to(), "ben");
+    served.github.fail("GET", "https://api.github.com/user", 502, "Server Error");
+    let r = ben.get(&back);
+    assert!(r.status == 400 && r.words().contains("GitHub did not say who you are: Server Error."), "{} {}", r.status, r.words());
+}
+
 /// Nobody but Eve is left who could say what the group is called: when she leaves it, that waits for a day too.
 #[test]
 fn the_only_admin_who_leaves_a_gitlab_group_is_not_out_at_once() {

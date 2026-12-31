@@ -196,7 +196,7 @@ impl Team {
         match came {
             Ok(c) => { self.changes(|s| { s.unproven.remove(&p.id); }); Ok(Some(c)) }
             Err(Not::Ended) => { self.changes(|s| { s.renewals.remove(&p.id); s.end(|x| x.person == p.id); }); Ok(None) }
-            Err(Not::Said(e)) => Err(format!("GitLab does not say who is still in {}: {e}", g.group)),
+            Err(Not::Said(e) | Not::Busy(e)) => Err(format!("GitLab does not say who is still in {}: {e}", g.group)),
         }
     }
 

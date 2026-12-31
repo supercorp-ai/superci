@@ -603,12 +603,18 @@ impl Team {
             let (heading, back) = if setting_up || (may_set_up && going.what != "github" && going.what != "gitlab") { ("This did not work", ("/setup", "Back to set-up")) } else { ("You are not signed in", ("/signin", "Back")) };
             over(pages::said(400, heading, &superci_core::page::esc(why), Some(back)))
         };
+        // (Busy: what this browser holds is kept, and the page it is on comes back with the same.)
+        let or_waits = |e: ways::Not| match e {
+            ways::Not::Busy(e) => pages::waits(&e),
+            ways::Not::Said(e) => not(&e),
+            ways::Not::Ended => not("GitLab does not take the code it came back with: start again"),
+        };
         if !q("error").is_empty() { return not(&format!("{} said: {}.", if path == ways::GITLAB_DONE { "GitLab" } else { "GitHub" }, Some(q("error_description")).filter(|d| !d.is_empty()).unwrap_or(q("error")).chars().take(200).collect::<String>().trim_end_matches('.'))) }
         let http = Blocking::new();
         match (path, going.what.as_str()) {
             (ways::GITHUB_MADE, "app") if may_set_up && self.has_way("github") => not(&already("github")),
             (ways::GITHUB_MADE, "app") if may_set_up => {
-                let g = match ways::made(&http, going.host.as_deref(), q("code")) { Ok(g) => g, Err(e) => return not(&e) };
+                let g = match ways::made(&http, going.host.as_deref(), q("code")) { Ok(g) => g, Err(e) => return or_waits(e) };
                 let by = if let Who::One(p) = &who { Some(p.id.as_str()) } else { None };
                 if let Err(e) = self.adds(|s| s.github = Some(g.clone()), &g.from(), !g.owner_is_org, by) { return not(&e) }
                 // (Now on to where it is installed: GitHub sends them back from there signed in.)
@@ -618,11 +624,11 @@ impl Team {
                 // (Added by an Admin who is signed in already: they stay who they are.)
                 if going.what == "install" && !setting_up && may_set_up { return over(Response::redirect("/setup")) }
                 let Some(g) = lock(&self.setup).github.clone() else { return not("People do not sign in with GitHub here any more") };
-                match g.came(&http, &self.at, q("code"), going.verifier.as_deref(), now_ms()) { Ok(c) => over(self.lets_in(asked, c, "github", if going.what == "install" { "/" } else { &next }, setting_up)), Err(e) => not(&e) }
+                match g.came(&http, &self.at, q("code"), going.verifier.as_deref(), now_ms()) { Ok(c) => over(self.lets_in(asked, c, "github", if going.what == "install" { "/" } else { &next }, setting_up)), Err(e) => or_waits(e) }
             }
             (ways::GITLAB_DONE, "gitlab") => {
                 let (Some(g), Some(verifier)) = (lock(&self.setup).gitlab.clone(), going.verifier.as_deref()) else { return not("People do not sign in with GitLab here any more") };
-                match g.came(&http, &self.at, ways::With::Code { code: q("code"), verifier }) { Ok(c) => match if setting_up { Ok(c) } else { self.of_the_group(&g, c) } { Ok(c) => over(self.lets_in(asked, c, "gitlab", &next, setting_up)), Err(e) => not(&e) }, Err(ways::Not::Said(e)) => not(&e), Err(ways::Not::Ended) => not("GitLab does not take the code it came back with: start again") }
+                match g.came(&http, &self.at, ways::With::Code { code: q("code"), verifier }) { Ok(c) => match if setting_up { Ok(c) } else { self.of_the_group(&g, c) } { Ok(c) => over(self.lets_in(asked, c, "gitlab", &next, setting_up)), Err(e) => not(&e) }, Err(e) => or_waits(e) }
             }
             _ => not("What came back is not what was asked for"),
         }

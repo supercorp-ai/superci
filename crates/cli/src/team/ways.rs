@@ -83,12 +83,13 @@ pub fn manifest(at: &str, called: &str, owner: &Owner) -> Value {
 }
 
 /// The App GitHub made, from the code it came back with.
-pub fn made(http: &dyn Http, host: Option<&str>, code: &str) -> Result<GitHub> {
-    if !(8..=100).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)) { return Err("GitHub came back with no App.".into()) }
-    let (status, v) = asked(http, Request::new("POST", &format!("{}/app-manifests/{code}/conversions", github::api_base(host))))?;
-    if status >= 300 { return Err(format!("GitHub did not give the App it made: {}.", why(&v).trim_end_matches('.'))) }
+pub fn made(http: &dyn Http, host: Option<&str>, code: &str) -> std::result::Result<GitHub, Not> {
+    if !(8..=100).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)) { return Err(Not::Said("GitHub came back with no App.".into())) }
+    let (status, v) = asked(http, Request::new("POST", &format!("{}/app-manifests/{code}/conversions", github::api_base(host)))).map_err(|_| Not::busy("GitHub", None))?;
+    if busy(status) { return Err(Not::busy("GitHub", Some(status))) }
+    if status >= 300 { return Err(Not::Said(format!("GitHub did not give the App it made: {}.", why(&v).trim_end_matches('.')))) }
     let said = |k: &str| Some(text(&v, k)).filter(|t| !t.is_empty()).ok_or_else(|| format!("GitHub made the App and did not say its {k}. Delete it there and try again."));
-    Ok(GitHub { host: host.map(str::to_string), owner: text(&v["owner"], "login"), owner_id: v["owner"]["id"].as_u64().ok_or("GitHub made the App and did not say whose it is. Delete it there and try again.")?, owner_is_org: v["owner"]["type"] == "Organization", id: v["id"].as_u64().ok_or("GitHub made the App and did not say its id. Delete it there and try again.")?, slug: said("slug")?, client_id: said("client_id")?, client_secret: said("client_secret")?, pem: said("pem")? })
+    Ok(GitHub { host: host.map(str::to_string), owner: text(&v["owner"], "login"), owner_id: v["owner"]["id"].as_u64().ok_or_else(|| "GitHub made the App and did not say whose it is. Delete it there and try again.".to_string())?, owner_is_org: v["owner"]["type"] == "Organization", id: v["id"].as_u64().ok_or_else(|| "GitHub made the App and did not say its id. Delete it there and try again.".to_string())?, slug: said("slug")?, client_id: said("client_id")?, client_secret: said("client_secret")?, pem: said("pem")? })
 }
 
 impl GitHub {
@@ -103,15 +104,21 @@ impl GitHub {
     pub fn install_link(&self, state: &str) -> String { link(&github::install_link(self.host.as_deref(), &self.slug), &[("state", state)]) }
 
     /// Who came back with this code. `verifier`: none, where GitHub sent them on by itself, from installing it.
-    pub fn came(&self, http: &dyn Http, at: &str, code: &str, verifier: Option<&str>, now_ms: u64) -> Result<Came> {
+    pub fn came(&self, http: &dyn Http, at: &str, code: &str, verifier: Option<&str>, now_ms: u64) -> std::result::Result<Came, Not> {
         let back = format!("{at}{GITHUB_DONE}");
         let mut form = vec![("client_id", self.client_id.as_str()), ("client_secret", &self.client_secret), ("code", code), ("redirect_uri", &back)];
         if let Some(v) = verifier { form.push(("code_verifier", v)) }
         // (GitHub refuses with 200 too, saying why.)
-        let (_, v) = sent(http, &format!("{}/login/oauth/access_token", self.web()), &form)?;
-        let Some(token) = v["access_token"].as_str().filter(|t| !t.is_empty()) else { return Err(format!("GitHub did not sign you in: {}.", why(&v).trim_end_matches('.'))) };
-        let (status, me) = read(http, &format!("{}/user", self.api()), token)?;
-        let (Some(id), 200) = (me["id"].as_u64(), status) else { return Err(format!("GitHub did not say who you are: {}.", why(&me).trim_end_matches('.'))) };
+        let (status, v) = sent(http, &format!("{}/login/oauth/access_token", self.web()), &form).map_err(|_| Not::busy("GitHub", None))?;
+        if busy(status) { return Err(Not::busy("GitHub", Some(status))) }
+        let Some(token) = v["access_token"].as_str().filter(|t| !t.is_empty()) else { return Err(Not::Said(format!("GitHub did not sign you in: {}.", why(&v).trim_end_matches('.')))) };
+        thrice(|| self.whose(http, token, now_ms))
+    }
+
+    /// Whose a token is, and whether they are in the organization.
+    fn whose(&self, http: &dyn Http, token: &str, now_ms: u64) -> std::result::Result<Came, Not> {
+        let (status, me) = read(http, &format!("{}/user", self.api()), token).map_err(Not::Busy)?;
+        let (Some(id), 200) = (me["id"].as_u64(), status) else { return Err(Not::of(status, format!("GitHub did not say who you are: {}.", why(&me).trim_end_matches('.')))) };
         let login = text(&me, "login");
         let named = Some(text(&me, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| login.clone());
         let mut came = Came { id: github_id(self.host.as_deref().unwrap_or("github.com"), id), name: named, picture: text(&me, "avatar_url"), login, ..Came::default() };
@@ -119,7 +126,7 @@ impl GitHub {
             if id == self.owner_id { (came.from, came.owner) = (Some(self.from()), true) }
             return Ok(came)
         }
-        let (status, m) = read(http, &format!("{}/user/memberships/orgs/{}", self.api(), self.owner), token)?;
+        let (status, m) = read(http, &format!("{}/user/memberships/orgs/{}", self.api(), self.owner), token).map_err(Not::Busy)?;
         // (One that took the name after it was given up is not this one.)
         let its = m["organization"]["id"].as_u64() == Some(self.owner_id);
         match (status, m) {
@@ -128,8 +135,8 @@ impl GitHub {
             (200, _) if its => came.first = Some(format!("Accept the invitation to {} on GitHub first, then sign in again.", self.owner)),
             // (Said of an organization its App is not on too, or that has another name by now: the App itself is asked, and
             // an error is no answer. Whoever is not in it any more is out.)
-            (200 | 404 | 403, _) => if let Some(owns) = self.asks(http, now_ms)?.membership(&came.login)? { (came.from, came.owner) = (Some(self.from()), owns) },
-            (s, v) => return Err(format!("GitHub does not say whether you are in {}: {s}, {}.", self.owner, why(&v).trim_end_matches('.'))),
+            (200 | 404 | 403, _) => if let Some(owns) = self.asks(http, now_ms).and_then(|its| its.membership(&came.login)).map_err(Not::Busy)? { (came.from, came.owner) = (Some(self.from()), owns) },
+            (s, v) => return Err(Not::of(s, format!("GitHub does not say whether you are in {}: {s}, {}.", self.owner, why(&v).trim_end_matches('.')))),
         }
         Ok(came)
     }
@@ -169,12 +176,33 @@ impl Organization<'_> {
     pub fn token(&self) -> &str { &self.token }
 }
 
-// ---- GitLab
-
-/// Why GitLab did not say who somebody is: it no longer takes what it was asked with, or something else.
+/// Why GitHub or GitLab did not say who somebody is: it no longer takes what it was asked with; it is busy, or does not
+/// answer, and the same question is as good a moment later; or something else.
 #[derive(Debug, PartialEq)]
-pub enum Not { Ended, Said(String) }
+pub enum Not { Ended, Busy(String), Said(String) }
 impl From<String> for Not { fn from(e: String) -> Not { Not::Said(e) } }
+impl Not {
+    fn busy(who: &str, status: Option<u16>) -> Not { Not::Busy(status.map_or_else(|| format!("{who} does not answer just now."), |s| format!("{who} is busy (it answered {s}), and lets nobody in for a moment."))) }
+    fn of(status: u16, said: String) -> Not { if busy(status) { Not::Busy(said) } else { Not::Said(said) } }
+}
+
+/// Whether a question was turned away with nothing said of what it asks: too many of them, counted by the address they come
+/// from (which a server may have in common with others), or trouble there.
+fn busy(status: u16) -> bool { status == 429 || status >= 500 }
+
+/// Asked three times while it is busy: what somebody came back with is spent by now, so whoever fails here begins again.
+fn thrice(mut asks: impl FnMut() -> std::result::Result<Came, Not>) -> std::result::Result<Came, Not> {
+    let mut asked = 1;
+    loop {
+        match asks() {
+            Err(Not::Busy(_)) if asked < 3 => { crate::aws::pause(400 * asked); asked += 1 }
+            Err(Not::Busy(e)) => return Err(Not::Said(e)),
+            said => return said,
+        }
+    }
+}
+
+// ---- GitLab
 
 /// What GitLab is asked with: the code someone came back with, or what an earlier answer gave.
 pub enum With<'a> { Code { code: &'a str, verifier: &'a str }, Renewal(&'a str) }
@@ -186,7 +214,7 @@ impl GitLab {
 
     pub fn came(&self, http: &dyn Http, at: &str, with: With) -> std::result::Result<Came, Not> {
         let (token, renews) = self.gives(http, at, with)?;
-        self.whose(http, &token, renews)
+        thrice(|| self.whose(http, &token, renews.clone()))
     }
 
     /// What it gives for a code or a renewal: a token, and what is asked with next. (A renewal is good once: what comes in
@@ -198,7 +226,8 @@ impl GitLab {
             With::Code { code, verifier } => form.extend([("grant_type", "authorization_code"), ("code", code), ("code_verifier", verifier)]),
             With::Renewal(token) => form.extend([("grant_type", "refresh_token"), ("refresh_token", token)]),
         }
-        let (status, v) = sent(http, &format!("https://{}/oauth/token", self.host), &form)?;
+        let (status, v) = sent(http, &format!("https://{}/oauth/token", self.host), &form).map_err(|_| Not::busy("GitLab", None))?;
+        if busy(status) { return Err(Not::busy("GitLab", Some(status))) }
         let Some(token) = v["access_token"].as_str().filter(|t| !t.is_empty() && status < 300) else {
             return Err(if v["error"] == "invalid_grant" { Not::Ended } else { Not::Said(format!("GitLab did not sign you in: {}.", why(&v).trim_end_matches('.'))) })
         };
@@ -207,9 +236,9 @@ impl GitLab {
 
     /// Whose a token is, and whether they are in the group.
     pub fn whose(&self, http: &dyn Http, token: &str, renews: Option<String>) -> std::result::Result<Came, Not> {
-        let (status, me) = read(http, &format!("https://{}/oauth/userinfo", self.host), token)?;
+        let (status, me) = read(http, &format!("https://{}/oauth/userinfo", self.host), token).map_err(Not::Busy)?;
         let id = text(&me, "sub");
-        if status != 200 || id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) { return Err(Not::Said(format!("GitLab did not say who you are: {}.", why(&me).trim_end_matches('.')))) }
+        if status != 200 || id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) { return Err(Not::of(status, format!("GitLab did not say who you are: {}.", why(&me).trim_end_matches('.')))) }
         let login = Some(text(&me, "preferred_username")).filter(|l| !l.is_empty()).unwrap_or_else(|| text(&me, "nickname"));
         let in_it = |claim: &str| me[claim].as_array().is_some_and(|all| all.iter().any(|g| g.as_str().is_some_and(|g| g.eq_ignore_ascii_case(&self.group))));
         Ok(Came { id: format!("gl:{}:{id}", self.host), name: Some(text(&me, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| login.clone()), login, picture: text(&me, "picture"),
@@ -322,16 +351,34 @@ mod tests {
         // Only invited: they come from nowhere yet, and read what to do. GitHub does not say: nobody is taken for gone.
         let (c, _) = came(200, json!({ "state": "pending", "role": "member", "organization": { "login": "acme", "id": 9 } })).unwrap();
         assert!(c.from.is_none() && c.first.unwrap().contains("invitation"));
-        assert_eq!(came(500, json!({ "message": "Server Error" })).unwrap_err(), "GitHub does not say whether you are in acme: 500, Server Error.");
+        assert_eq!(came(500, json!({ "message": "Server Error" })).unwrap_err(), Not::Said("GitHub does not say whether you are in acme: 500, Server Error.".into()));
     }
 
     #[test]
     fn github_refuses_in_its_own_words() {
         let http = Says::new(vec![("access_token", 200, json!({ "error": "bad_verification_code", "error_description": "The code passed is incorrect or expired." }))]);
-        assert_eq!(app().came(&http, "https://ci.acme.dev", "x", None, 1_000).unwrap_err(), "GitHub did not sign you in: The code passed is incorrect or expired.");
+        assert_eq!(app().came(&http, "https://ci.acme.dev", "x", None, 1_000).unwrap_err(), Not::Said("GitHub did not sign you in: The code passed is incorrect or expired.".into()));
         assert!(!http.asked.borrow()[0].contains("code_verifier"));
         let http = Says::new(vec![("access_token", 200, json!({ "access_token": "t" })), ("/user", 401, json!({ "message": "Bad credentials" }))]);
-        assert_eq!(app().came(&http, "https://ci.acme.dev", "x", None, 1_000).unwrap_err(), "GitHub did not say who you are: Bad credentials.");
+        assert_eq!(app().came(&http, "https://ci.acme.dev", "x", None, 1_000).unwrap_err(), Not::Said("GitHub did not say who you are: Bad credentials.".into()));
+    }
+
+    /// Turned away with nothing said of what was asked: that is told from a no, as long as the code is still good; after
+    /// it, the same is asked three times.
+    #[test]
+    fn a_service_that_is_busy_is_told_from_one_that_says_no() {
+        let busy = |who: &str, status: u16| Not::Busy(format!("{who} is busy (it answered {status}), and lets nobody in for a moment."));
+        for status in [429, 500, 503] {
+            let http = Says::new(vec![("access_token", status, Value::Null), ("conversions", status, Value::Null), ("/oauth/token", status, json!({ "access_token": "a", "message": "Down" }))]);
+            assert_eq!(app().came(&http, "https://ci.acme.dev", "x", None, 1_000).unwrap_err(), busy("GitHub", status));
+            assert_eq!(made(&http, None, "abcdefgh12").err(), Some(busy("GitHub", status)));
+            assert_eq!(lab().came(&http, "https://ci.acme.dev", With::Renewal("r")).unwrap_err(), busy("GitLab", status));
+            assert_eq!(http.asked.borrow().len(), 3);
+            let http = Says::new(vec![("access_token", 200, json!({ "access_token": "t" })), ("/oauth/token", 200, json!({ "access_token": "a" })), ("/user", status, json!({ "message": "Down" })), ("/oauth/userinfo", status, json!({ "message": "Down" }))]);
+            assert_eq!(app().came(&http, "https://ci.acme.dev", "x", None, 1_000).unwrap_err(), Not::Said("GitHub did not say who you are: Down.".into()));
+            assert_eq!(lab().came(&http, "https://ci.acme.dev", With::Renewal("r")).unwrap_err(), Not::Said("GitLab did not say who you are: Down.".into()));
+            assert_eq!(http.asked.borrow().len(), 8, "a code and a renewal once, whose they are three times each");
+        }
     }
 
     /// An App of a person's own account: only that person comes from it, under any name, and nobody who took theirs.
@@ -382,8 +429,8 @@ mod tests {
         assert_eq!((g.id, g.owner_id, g.owner_is_org, g.from().as_str(), g.client_secret.as_str()), (7, 9, true, "github:acme", "shh"));
         let mut less = all;
         less["client_secret"] = Value::Null;
-        assert!(made(&Says::new(vec![("conversions", 201, less)]), None, "abcdefgh12").is_err_and(|e| e.contains("client_secret")));
-        assert!(made(&Says::new(vec![("conversions", 404, json!({ "message": "Not Found" }))]), None, "abcdefgh12").is_err_and(|e| e.ends_with("Not Found.")));
+        assert!(made(&Says::new(vec![("conversions", 201, less)]), None, "abcdefgh12").is_err_and(|e| matches!(e, Not::Said(why) if why.contains("client_secret"))));
+        assert!(made(&Says::new(vec![("conversions", 404, json!({ "message": "Not Found" }))]), None, "abcdefgh12").is_err_and(|e| matches!(e, Not::Said(why) if why.ends_with("Not Found."))));
         assert!(made(&Says::new(vec![]), None, "../../user").is_err());
         // (One's own GitHub server is asked at its own address.)
         let http = Says::new(vec![("https://ghe.acme.dev/api/v3/app-manifests/", 404, json!({}))]);
@@ -420,7 +467,7 @@ mod tests {
         let not = |status: u16, v: Value| lab().came(&Says::new(vec![("/oauth/token", status, v)]), "https://ci.acme.dev", With::Renewal("r1")).unwrap_err();
         assert_eq!(not(400, json!({ "error": "invalid_grant", "error_description": "The provided authorization grant is invalid" })), Not::Ended);
         assert_eq!(not(401, json!({ "error": "invalid_client", "error_description": "Client authentication failed" })), Not::Said("GitLab did not sign you in: Client authentication failed.".into()));
-        assert_eq!(not(502, Value::Null), Not::Said("GitLab did not sign you in: it did not say why.".into()));
+        assert_eq!(not(404, Value::Null), Not::Said("GitLab did not sign you in: it did not say why.".into()));
     }
 
     /// A service that does not answer from its `last`th call on.
@@ -442,17 +489,18 @@ mod tests {
     #[test]
     fn a_call_not_answered_is_said_and_never_taken_for_a_no() {
         let said = |e: String| e.contains("nobody answers");
+        let not = |e: Not| match e { Not::Said(why) => why.contains("nobody answers"), Not::Busy(why) => why.ends_with(" does not answer just now."), Not::Ended => false };
         let of_it = || vec![("/login/oauth/access_token", 200, json!({ "access_token": "ghu_x" })), ("/user/memberships/orgs/acme", 404, json!({ "message": "Not Found" })), ("/user/11", 200, ann()), ("/user", 200, ann()),
             ("/installations/5/access_tokens", 201, json!({ "token": "ghs_x", "expires_at": "2099-01-01T00:00:00Z" })), ("/app/installations", 200, json!([{ "id": 5, "account": { "login": "acme", "id": 9 } }])),
             ("/orgs/acme/memberships/ann", 200, json!({ "state": "active", "role": "admin" })), ("role=admin", 200, json!([{ "id": 11 }])), ("role=member", 200, json!([{ "id": 12 }, { "login": "no id" }]))];
-        let (calls, c) = whole(of_it, |http| app().came(http, "https://ci.acme.dev", "c", None, 1_000), said);
+        let (calls, c) = whole(of_it, |http| app().came(http, "https://ci.acme.dev", "c", None, 1_000), not);
         assert_eq!((calls, c.from.as_deref(), c.owner), (6, Some("github:acme"), true));
         let (calls, (login, all)) = whole(of_it, |http| { let a = app(); let o = a.asks(http, 1_000)?; Ok::<_, String>((o.login(11)?, o.everyone()?)) }, said);
         assert_eq!((calls, login.as_deref(), all), (5, Some("ann"), (BTreeSet::from([11]), BTreeSet::from([12]))));
         let manifest = || vec![("conversions", 201, json!({ "id": 7, "slug": "s", "client_id": "Iv1.a", "client_secret": "shh", "pem": "-----BEGIN", "owner": { "login": "acme", "id": 9, "type": "User" } }))];
-        assert!(!whole(manifest, |http| made(http, None, "abc-efgh_12"), said).1.owner_is_org);
+        assert!(!whole(manifest, |http| made(http, None, "abc-efgh_12"), not).1.owner_is_org);
         let gitlab = || vec![("/oauth/token", 200, json!({ "access_token": "a" })), ("/oauth/userinfo", 200, json!({ "sub": "5", "nickname": "ben" }))];
-        let (calls, c) = whole(gitlab, |http| lab().came(http, "https://ci.acme.dev", With::Renewal("r")), |e| matches!(e, Not::Said(why) if why.contains("nobody answers")));
+        let (calls, c) = whole(gitlab, |http| lab().came(http, "https://ci.acme.dev", With::Renewal("r")), not);
         // (Called by their name there, where that is all GitLab says.)
         assert_eq!((calls, c.login.as_str(), c.name.as_str(), c.from, c.renews), (2, "ben", "ben", None, None));
         whole(|| vec![("/oauth/token", 400, json!({ "error": "invalid_grant" }))], |http| lab().is_known(http, "https://ci.acme.dev"), said);
@@ -483,14 +531,14 @@ mod tests {
         for lacks in ["id", "slug", "client_id", "client_secret", "pem", "owner"] {
             let mut less = all.clone();
             less[lacks] = Value::Null;
-            assert!(made(&Says::new(vec![("conversions", 201, less)]), None, "abcdefgh12").is_err_and(|e| e.contains("Delete it there and try again.")), "{lacks}");
+            assert!(made(&Says::new(vec![("conversions", 201, less)]), None, "abcdefgh12").is_err_and(|e| matches!(e, Not::Said(why) if why.contains("Delete it there and try again."))), "{lacks}");
         }
         assert!(made(&Says::new(vec![]), None, "short").is_err());
         // Who GitLab says somebody is goes by the number it has them by.
         let not = |status: u16, me: Value| lab().came(&Says::new(vec![("/oauth/token", 200, json!({ "access_token": "a" })), ("/oauth/userinfo", status, me)]), "https://ci.acme.dev", With::Renewal("r")).unwrap_err();
         for (status, me) in [(401, json!({ "sub": "5", "error": "invalid_token" })), (200, json!({ "error": "invalid_token" })), (200, json!({ "sub": "5/../6", "error": "invalid_token" }))] { assert_eq!(not(status, me), Not::Said("GitLab did not say who you are: invalid_token.".into())) }
         let refused = |status: u16, v: Value| lab().came(&Says::new(vec![("/oauth/token", status, v)]), "https://ci.acme.dev", With::Renewal("r")).unwrap_err();
-        for (status, v) in [(500, json!({ "access_token": "a", "message": "Down" })), (200, json!({ "access_token": "", "message": "Down" }))] { assert_eq!(refused(status, v), Not::Said("GitLab did not sign you in: Down.".into())) }
+        for (status, v) in [(400, json!({ "access_token": "a", "message": "Down" })), (200, json!({ "access_token": "", "message": "Down" }))] { assert_eq!(refused(status, v), Not::Said("GitLab did not sign you in: Down.".into())) }
     }
 
     #[test]

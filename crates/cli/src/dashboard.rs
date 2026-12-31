@@ -11920,16 +11920,25 @@ fn plane_keys(url: &str) -> Result<serde_json::Value> {
 /// Until a launcher just deployed answers (its first answer can take a few seconds: a cold start).
 fn launcher_up(url: &str) { tries(20, 3000, || net::get(&crate::aws::stand_in(&format!("{url}/health"))).call().ok().filter(|r| r.status() == 200)); }
 
-/// The manifest flow's last step, from this machine: the code becomes the App's id, key and webhook secret.
 /// The manifest flow's last step, from this machine: GitHub's code becomes the App's id, key and webhook secret.
-/// `api`: that GitHub's API (see `github::api_base`).
+/// `api`: that GitHub's API (see `github::api_base`). (It gives them once: turned away for a moment, it is asked again, or
+/// there would be an App there that nobody has the key of.)
 fn convert_manifest_code(api: &str, host: Option<&str>, code: &str) -> Result<github::App> {
     if code.len() < 8 || code.len() > 100 || !code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') { return Err("invalid manifest code".into()) }
     let agent: net::Agent = net::Agent::config_builder().http_status_as_error(false).build().into();
-    let mut r = agent.post(&crate::aws::stand_in(&format!("{api}/app-manifests/{code}/conversions")))
-        .header("accept", "application/vnd.github+json").header("user-agent", "superci-cli").send_empty().map_err(|e| e.to_string())?;
-    let text = r.body_mut().read_to_string().map_err(|e| e.to_string())?;
-    if r.status().as_u16() >= 300 { return Err(format!("GitHub: {} {}", r.status(), text.chars().take(200).collect::<String>())) }
+    let ask = || {
+        let mut r = agent.post(&crate::aws::stand_in(&format!("{api}/app-manifests/{code}/conversions")))
+            .header("accept", "application/vnd.github+json").header("user-agent", "superci-cli").send_empty().map_err(|e| e.to_string())?;
+        Ok::<_, String>((r.status(), r.body_mut().read_to_string().map_err(|e| e.to_string())?))
+    };
+    let mut said = ask();
+    for _ in 0..2 {
+        if said.as_ref().is_ok_and(|(s, _)| s.as_u16() != 429 && !s.is_server_error()) { break }
+        aws::pause(1500);
+        said = ask();
+    }
+    let (status, text) = said?;
+    if status.as_u16() >= 300 { return Err(format!("GitHub: {status} {}", text.chars().take(200).collect::<String>())) }
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let s = |k: &str| v[k].as_str().map(str::to_string).ok_or_else(|| format!("App conversion without {k}"));
     Ok(github::App { id: v["id"].as_u64().ok_or("App conversion without id")?, slug: s("slug")?, pem: s("pem")?, webhook_secret: s("webhook_secret")?,
@@ -12921,7 +12930,7 @@ mod tests {
         let api = format!("http://127.0.0.1:{}/api/v3", listener.local_addr().unwrap().port());
         let asked = Arc::new(Mutex::new(Vec::<String>::new()));
         let noted = asked.clone();
-        std::thread::spawn(move || for stream in listener.incoming().take(3) {
+        std::thread::spawn(move || for (n, stream) in listener.incoming().take(5).enumerate() {
             let mut stream = stream.unwrap();
             let mut head = Vec::new();
             let mut byte = [0u8; 1];
@@ -12929,6 +12938,9 @@ mod tests {
             let line = String::from_utf8_lossy(&head).lines().next().unwrap_or_default().trim_end_matches(" HTTP/1.1").to_string();
             let (status, body) = match line.as_str() {
                 "GET /api/v3/users/corp" => ("200 OK", serde_json::json!({ "login": "Corp", "type": "Organization" }).to_string()),
+                // (Busy, and in trouble, before it makes it: what it made it says once, so it is asked again.)
+                "POST /api/v3/app-manifests/CODE12345/conversions" if n == 2 => ("429 Too Many Requests", String::new()),
+                "POST /api/v3/app-manifests/CODE12345/conversions" if n == 3 => ("502 Bad Gateway", String::new()),
                 "POST /api/v3/app-manifests/CODE12345/conversions" => ("201 Created", serde_json::json!({ "id": 7, "slug": "superci-corp-p1", "pem": "-----BEGIN RSA PRIVATE KEY-----", "webhook_secret": "whsec", "owner": { "login": "Corp", "type": "Organization" } }).to_string()),
                 // In private mode it tells nothing to someone not signed in.
                 _ => ("404 Not Found", r#"{"message":"Not Found"}"#.to_string()),
@@ -12946,7 +12958,8 @@ mod tests {
         assert_eq!(github::install_link(app.host.as_deref(), &app.slug), "https://ghe.corp.example/github-apps/superci-corp-p1/installations/new");
         assert_eq!(app_settings_link(host, "Corp", "superci-corp-p1", true), "https://ghe.corp.example/organizations/Corp/settings/apps/superci-corp-p1");
         assert_eq!(manifest_target(host, &Owner { org: true, login: "Corp".into() }, "s1"), "https://ghe.corp.example/organizations/Corp/settings/apps/new?state=s1");
-        assert_eq!(*asked.lock().unwrap(), ["GET /api/v3/users/corp", "GET /api/v3/users/hidden", "POST /api/v3/app-manifests/CODE12345/conversions"]);
+        let made = "POST /api/v3/app-manifests/CODE12345/conversions";
+        assert_eq!(*asked.lock().unwrap(), ["GET /api/v3/users/corp", "GET /api/v3/users/hidden", made, made, made]);
         // Its key is kept with where it is from, and github.com's Apps say nothing of a host.
         assert!(serde_json::to_string(&app).unwrap().contains(r#""host":"ghe.corp.example""#));
         assert!(!serde_json::to_string(&github::App { host: None, ..app }).unwrap().contains("host"));
