@@ -492,14 +492,22 @@ impl<'a> ControlPlane<'a> {
     }
 
     /// Why a job with this label can never run here, asked before any has been queued; None when it can. (`repo` and
-    /// `public`: whose job it would be, when that is known.)
+    /// `public`: whose job it would be, when that is known. With no provider connected yet nothing can be said to never
+    /// run, but a Mac's job, which few can.)
     pub(super) async fn never_runs(&self, asked: &str, repo: &str, public: bool) -> Option<String> {
         let run = Job { repo: repo.to_string(), public, ..Default::default() };
         match self.route_base(asked, None, &run, None).await {
+            Base::Fails(why) if why.starts_with(NOTHING_CONNECTED) => self.config.parse(asked).and_then(|s| s.ok()).filter(|s| s.os() == "macos").map(|_| "no provider with a Mac is connected yet".to_string()),
             Base::Fails(why) => Some(why),
             Base::Places(_, places, _) if public && !self.config.routing.allows_public(repo) && !places.iter().any(|(_, r)| matches!(r, Runner::Carrier(..))) => Some("a public repository runs on your own runners only once Settings allows it".to_string()),
             _ => None,
         }
+    }
+
+    /// Whether any provider is connected, so that a job with this CI's plain label has somewhere to go.
+    pub(super) async fn connected(&self) -> bool {
+        let plain = self.config.labels().first().cloned().unwrap_or_else(|| "superci".into());
+        !matches!(self.route_base(&plain, None, &Job::default(), None).await, Base::Fails(why) if why.starts_with(NOTHING_CONNECTED))
     }
 
     /// What a label of a route's list comes to before its jobs are placed one by one: the rows that may run it, or a

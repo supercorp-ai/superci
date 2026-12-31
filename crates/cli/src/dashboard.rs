@@ -10516,6 +10516,9 @@ fn move_plan(v: &PlaneView, arm: bool, later: bool, repo: &str, past: &serde_jso
     // (Where a provider in the order takes jobs only through a route job, there is nothing to ask.)
     let needed = !default_route_services(v).is_empty();
     let later = later && !needed;
+    // (Said by the control plane; one from before it said so: connected, as it was taken to be.)
+    let nothing = past["connected"] == false;
+    if nothing { task += "\n\nNo provider is connected to SuperCI yet: say in the pull request that it waits until one is." }
     let prompt = github_prompt(v, arm, later, &task);
     let command = if later { "npx @superci/cli workflows update --route-job" } else { "npx @superci/cli workflows update" };
     let marks = crate::agents::MARKS.iter().map(|(brand, svg)| format!(r#"<span class="jmark agent-{brand}">{svg}</span>"#)).collect::<String>();
@@ -10542,8 +10545,9 @@ fn move_plan(v: &PlaneView, arm: bool, later: bool, repo: &str, past: &serde_jso
         if f["ran_at"].is_null() { "No run to read: the agent looks in the file" } else { "Its last run says no jobs" })).collect();
     let table = if rows.is_empty() { String::new() } else { format!(r#"<div class="mj-row mj-head"><span>Job</span><span>Now</span><span></span><span>After</span><span>Last run</span><span></span></div>{rows}"#) };
     let none = if files.is_empty() && !repo.is_empty() { if past.is_null() { r#"<p class="note">GitHub did not say which jobs ran here. The agent lists them from the files.</p>"# } else { r#"<p class="note">No workflow files here yet. The agent proposes one that runs your tests.</p>"# } } else { "" };
+    let first = if nothing { r#"<p class="note">No provider is connected yet, so a moved job has nowhere to run. <a href="/?p=providers">Connect one</a> before you merge.</p>"# } else { "" };
     let what = if rows.is_empty() && !unread.is_empty() { "Workflow files" } else { "What would change" };
-    format!(r#"{card}<div class="mj-what"><h2>{what}</h2><p class="note">{how} SuperCI picks the provider for each run, in your order.</p></div><div class="mj-table">{table}{unread}</div>{none}<p class="note"><a href="/?p=workflows&setup=1">Change the file by hand</a></p>"#)
+    format!(r#"{card}<div class="mj-what"><h2>{what}</h2><p class="note">{how} SuperCI picks the provider for each run, in your order.</p>{first}</div><div class="mj-table">{table}{unread}</div>{none}<p class="note"><a href="/?p=workflows&setup=1">Change the file by hand</a></p>"#)
 }
 
 /// How many repositories are shown before a search.
@@ -16076,6 +16080,11 @@ mod rest_tests {
         assert!(later.contains(r#"&later=1" aria-current="true">Yes</a>"#) && later.contains("npx @superci/cli workflows update --route-job") && plain(&later).contains("without changing the workflows again"), "{later}");
         assert!(prompt(&later).contains("route.yml@v0") && prompt(&later).contains("may be added later") && !prompt(&later).contains("github.event.pull_request.head.repo.fork"), "{}", prompt(&later));
         assert_eq!(prompt(&move_plan(&v("blacksmith"), false, true, "acme/web", &past)), prompt(&routed));
+        // No provider connected: said before the list, and in the prompt.
+        let mut bare = past.clone();
+        bare["connected"] = false.into();
+        let bare = move_plan(&v("aws"), false, false, "acme/web", &bare);
+        assert!(plain(&bare).contains("No provider is connected yet, so a moved job has nowhere to run.") && prompt(&bare).contains("it waits until one is") && !own.contains("No provider is connected"), "{bare}");
         // Never a provider's name in a row: SuperCI picks one for each run.
         assert!(!routed.split("mj-table").nth(1).unwrap().contains("Blacksmith"));
         // One job; all here; no workflow; nothing said by the control plane; no repository.

@@ -1965,6 +1965,9 @@ struct Passed { computer: Option<String>, route: Option<String>, routed: bool, x
 /// may have given it; or neither asked (a run from a computer, a job placed again).
 enum Comes<'a> { Route, Label(u64, &'a str), Else }
 
+/// How a job is refused where no provider is connected at all.
+const NOTHING_CONNECTED: &str = "no cloud connected for jobs";
+
 /// When a job was queued and its id, from its key in the `recent:` index (`recent:<when>:<id>`).
 fn recent_of(key: &str) -> Option<(u64, String)> {
     let (at, id) = key["recent:".len()..].split_once(':')?;
@@ -5098,7 +5101,7 @@ impl<'a> ControlPlane<'a> {
             }
             None => order,
         };
-        if candidates.is_empty() { return Ok(Placement::Fail(format!("no cloud connected for jobs: connect one in the {} dashboard", self.config.name()))) }
+        if candidates.is_empty() { return Ok(Placement::Fail(format!("{NOTHING_CONNECTED}: connect one in the {} dashboard", self.config.name()))) }
         let Spent { month: spend, today, queue_month, queue_today } = self.spend().await?;
         // The rules over this CI: what they let it spend, the size its label asks for, and, for a job GitHub could give to
         // any runner of its queue, that all of those are where it may run.

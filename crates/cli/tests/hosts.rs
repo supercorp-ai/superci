@@ -277,6 +277,8 @@ fn a_computer_of_each_system_joins_and_is_called_by_its_name() {
         let page = on_page("Waiting");
         assert!(page.contains(&format!("{name} · {arch}")), "{os}: {page}");
         let approved = cli(&["hosts", "approve", j["code"].as_str().unwrap()]);
+        // (It is one of the computers once it has taken its key.)
+        assert_eq!(ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": j["code"], "device": j["device"] })).0, 200, "{approved}");
         let listed = cli(&["hosts", "list"]);
         assert!(listed.contains("office") && listed.contains(&is), "{approved} {listed}");
     }

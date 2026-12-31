@@ -1645,7 +1645,9 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             if let Some(done) = dry(args, &format!("rewrite {} workflow file{} so each job runs through SuperCI", files.len(), if files.len() == 1 { "" } else { "s" }), "", &[]) { return Ok(done) }
             changed.iter().try_for_each(|(f, text)| std::fs::write(f, text).map_err(|e| format!("{}: {e}", name(f))))?;
             let said = if files.is_empty() { vec!["Every job that can be routed is.".to_string()] } else { vec![format!("Rewrote {}{}. Commit and push them: each job then runs where SuperCI places it, and a fork's pull request on GitHub's own runners.", files.join(", "), if through { ", each job placed by a route job" } else { "" })] };
-            Ok(Done { said: said.into_iter().chain(stays.clone()).chain(notes).collect(), data: json!({ "ok": true, "files": files, "route_job": through, "left": stays }) })
+            // (Said by the control plane; one from before it said so says nothing.)
+            let nowhere = (checked["connected"] == false).then(|| "No provider is connected yet: connect one before you push these, or the jobs have nowhere to run.".to_string());
+            Ok(Done { said: said.into_iter().chain(nowhere).chain(stays.clone()).chain(notes).collect(), data: json!({ "ok": true, "files": files, "route_job": through, "left": stays }) })
         }
         ("runners", "create") if superci_core::vendors::vendor(w(2)).is_some() => {
             let v = superci_core::vendors::vendor(w(2)).unwrap_or(&superci_core::vendors::VENDORS[0]);

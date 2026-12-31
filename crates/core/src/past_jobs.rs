@@ -47,7 +47,7 @@ fn jobs_of(run: &Value) -> Vec<Value> {
 impl<'a> ControlPlane<'a> {
     /// `GET /workflows/past?repo=OWNER/NAME`: `{ repo, files: [{ path, name, ran_at, jobs: [{ name, labels, legs, ms,
     /// skipped, state, label, why }] }] }`. `state`: `moves` (as `label`), `asks` (it would, and it puts something out),
-    /// `stays` (with why), `here` (it asks for a runner of SuperCI's already).
+    /// `stays` (with why), `here` (it asks for a runner of SuperCI's already). `connected`: whether any provider is.
     pub(super) async fn past_jobs(&self, url: &url::Url) -> Result<Response> {
         let repo = url.query_pairs().find(|(k, _)| k == "repo").map(|(_, v)| v.into_owned()).unwrap_or_default();
         let now = self.clock.now_ms();
@@ -95,6 +95,7 @@ impl<'a> ControlPlane<'a> {
             }
             f["jobs"] = out.into();
         }
+        read["connected"] = self.connected().await.into();
         Ok(Response::json(&read))
     }
 
@@ -130,13 +131,14 @@ impl<'a> ControlPlane<'a> {
         Ok(json!({ "repo": repo, "public": public, "files": out }))
     }
 
-    /// `GET /labels/check?label=…&label=…[&repo=OWNER/NAME]`: for each label, why a job with it can never run here, or null.
+    /// `GET /labels/check?label=…&label=…[&repo=OWNER/NAME]`: for each label, why a job with it can never run here, or null;
+    /// and whether any provider is connected.
     pub(super) async fn labels_checked(&self, url: &url::Url) -> Result<Response> {
         let asked = |key: &str| url.query_pairs().filter(|(k, _)| k == key).map(|(_, v)| v.into_owned()).take(50).collect::<Vec<_>>();
         let repo = asked("repo").pop().unwrap_or_default();
         let mut out = serde_json::Map::new();
         for l in asked("label") { let why = self.never_runs(&l, &repo, false).await; out.insert(l, why.into()); }
-        Ok(Response::json(&json!({ "never": out })))
+        Ok(Response::json(&json!({ "never": out, "connected": self.connected().await })))
     }
 }
 

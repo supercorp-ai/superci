@@ -12429,6 +12429,19 @@ fn a_repositorys_past_jobs_are_said_with_what_becomes_of_each() {
     // Labels asked of by themselves, as `superci workflows update` does.
     let never = ask("/labels/check?label=superci&label=superci%2Fos%3Dmacos&label=other");
     assert!(never["never"]["superci"].is_null() && never["never"]["superci/os=macos"].is_string() && never["never"]["other"].is_string(), "{never}");
+    assert!(never["connected"] == true && said["connected"] == true, "{never}");
+    // No provider connected yet: how each job would move is said all the same, and that none is; a Mac's job stays.
+    public.set(false);
+    store.0.borrow_mut().remove("pastjobs:acme/web");
+    let mut bare = config.clone();
+    (bare.launchers, bare.routing.order) = (vec![], vec![]);
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config: &bare, cache: &cache, containers: None };
+    let ask = |path: &str| json(&block_on(plane.handle(get(path).with_header("authorization", "Bearer dashboard-session-key-1"))));
+    let new = ask("/workflows/past?repo=acme/web");
+    assert!(new["connected"] == false && new["files"][0]["jobs"][0]["state"] == "moves" && new["files"][1]["jobs"][1]["state"] == "asks", "{new}");
+    assert!(new["files"][1]["jobs"][0]["state"] == "stays" && new["files"][1]["jobs"][0]["why"] == "no provider with a Mac is connected yet", "{new}");
+    let labels = ask("/labels/check?label=superci&label=superci%2Fos%3Dmacos");
+    assert!(labels["connected"] == false && labels["never"]["superci"].is_null() && labels["never"]["superci/os=macos"].is_string(), "{labels}");
 }
 
 #[test]

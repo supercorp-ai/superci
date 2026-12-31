@@ -220,11 +220,15 @@ pub fn through_route(yaml: &str, base: &str, never: &dyn Fn(&str) -> Option<Stri
             Some(i) => {
                 let (value, comment) = { let v = lines[i].split_once(':').map_or("", |(_, v)| v); let (v, c) = v.split_once(" #").map_or((v, None), |(v, c)| (v, Some(c))); (v.trim().to_string(), c.map(|c| format!(" #{c}")).unwrap_or_default()) };
                 let pad = " ".repeat(own);
-                if value.is_empty() {
-                    let first = lines[i + 1..end].iter().find(|l| !blank(l)).map_or(own, |l| indent(l));
-                    Some((i, format!("{}\n{}- {name}", lines[i], " ".repeat(first))))
+                // (A list in brackets that goes on over lines, or starts on the next one: the first in it.)
+                let next = (i + 1..end).find(|n| !blank(&lines[*n]));
+                if let Some(n) = next.filter(|n| value.is_empty() && lines[*n].trim_start().starts_with('[')) {
+                    Some((n, lines[n].replacen('[', &format!("[{name}, "), 1)))
+                } else if value.is_empty() {
+                    Some((i, format!("{}\n{}- {name}", lines[i], " ".repeat(next.map_or(own, |n| indent(&lines[n]))))))
+                } else if value.starts_with('[') && !value.ends_with(']') {
+                    Some((i, lines[i].replacen('[', &format!("[{name}, "), 1)))
                 } else if let Some(inner) = value.strip_prefix('[') {
-                    if !value.ends_with(']') { left.push((j.id.clone(), "its `needs` is a list over several lines".into())); continue }
                     let inner = inner.trim_end_matches(']').trim();
                     Some((i, format!("{pad}needs: [{name}{}{inner}]{comment}", if inner.is_empty() { "" } else { ", " })))
                 } else { Some((i, format!("{pad}needs: [{name}, {value}]{comment}"))) }
@@ -282,6 +286,13 @@ mod tests {
         // A label of one's own, a job named superci, four spaces, and an empty `needs`.
         let own = through_route("jobs:\n    superci:\n        needs: []\n        runs-on: ubuntu-latest\n", "acmeci", &|_| None);
         assert_eq!(own.text, format!("jobs:\n    superci-route:\n        uses: {}\n        with:\n            label: acmeci\n            jobs: |\n                superci: acmeci\n    superci:\n        needs: [superci-route]\n        runs-on: ${{{{ fromJSON(needs.superci-route.outputs.runs-on).superci }}}}\n", crate::route::USES));
+        // `needs` in brackets over several lines, begun on its own line or the next, its last with a comma or none: read
+        // back, the route job is one of them, and the others stay.
+        for needs in ["needs: [b,\n      c]", "needs: [\n      b,\n      c,\n    ]", "needs:\n      [\n        b, # first\n        c,\n      ]", "needs:\n      # why\n      [b, c]"] {
+            let t = through_route(&format!("jobs:\n  a:\n    runs-on: ubuntu-latest\n    {needs}\n    steps: []\n"), "superci", &|_| None);
+            let read = crate::workflow::parse(&t.text).unwrap_or_else(|e| panic!("{e}\n{}", t.text));
+            assert_eq!((t.moved.len(), crate::workflow::needs(read.get("jobs").unwrap().get("a").unwrap())), (1, vec!["superci".to_string(), "b".into(), "c".into()]), "{}", t.text);
+        }
         // A line routed before, for machines of one's own: through the route job too.
         assert_eq!(through_route(&format!("jobs:\n  a:\n    runs-on: {}\n", line("ubuntu-latest", "superci/cpu=4")), "superci", &|_| None).moved, ["a"]);
     }
@@ -293,7 +304,6 @@ mod tests {
         assert_eq!(left("on: push\n"), "");
         assert_eq!(left("jobs:\n"), "");
         assert!(left("jobs:\n  a:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix: ${{ fromJSON(needs.x.outputs.m) }}\n").contains("its matrix is made while the run goes"));
-        assert!(left("jobs:\n  a:\n    needs: [b,\n      c]\n    runs-on: ubuntu-latest\n").contains("over several lines"));
         assert!(left("jobs:\n  a:\n    runs-on: ubuntu-latest\n    x: [\n").contains("cannot be read"));
         assert!(left("jobs:\n  r:\n    uses: supercorp-ai/superci/.github/workflows/route.yml@v0\n    with: { jobs: 'b: superci' }\n  a:\n    runs-on: ubuntu-latest\n").contains("has its list in a form not written here"));
     }
