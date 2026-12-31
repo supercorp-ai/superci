@@ -822,8 +822,9 @@ fn the_windows_app_asks_its_native_library_in_json_and_the_host_follows() {
     assert_eq!((s["settings"]["total"]["cpus"].as_u64(), s["settings"]["jobs"].as_u64()), (Some(4), Some(2)));
     assert_eq!((s["job_disks"].as_str(), s["github_sizes"].as_str()), (Some(JOB_DISKS), Some(GITHUB_SIZES)));
     let mut changed = s["settings"].clone();
-    // (How many fit with those, before they are saved; the disk free now, once its host says it.)
-    assert_eq!(call(&a, json!({ "op": "fits", "settings": changed })), json!({ "private": "2 jobs", "public": "1 job", "held": "Set to 2 jobs at once." }));
+    // (How many fit with those, before they are saved: 2 take all the cores, so nothing else keeps more out; the disk free
+    // now, once its host says it.)
+    assert_eq!(call(&a, json!({ "op": "fits", "settings": changed })), json!({ "private": "2 jobs", "public": "1 job", "held": null }));
     std::fs::write(folder.join("status.json"), format!(r#"{{"state":"on","at_ms":{},"room":{{"jobs":0,"cpus":4,"memory_mb":16384,"job_cpus":4,"job_memory_mb":16384,"free_disk_gb":75}}}}"#, api::now_ms())).unwrap();
     assert_eq!(call(&a, json!({ "op": "fits", "settings": changed })), json!({ "private": "1 job", "public": "1 job", "held": "75 GB is free on this disk. 10 GB of it stays free, and each job counts as 60 GB." }));
     std::fs::remove_file(folder.join("status.json")).unwrap();
