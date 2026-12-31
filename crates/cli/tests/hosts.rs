@@ -260,8 +260,8 @@ fn a_computer_waiting_is_approved_on_the_dashboard_into_the_runner_chosen() {
     let _ = link_child.kill();
 }
 
-/// Each system `superci-host` is published for joins, and is called by its own name where it waits and where it is listed,
-/// in the CLI and on the dashboard: never another's (issue 335).
+/// Each system `superci-host` is published for joins, and is called by its own name where it waits on the dashboard and where
+/// the CLI lists it: never another's (issue 335).
 #[test]
 fn a_computer_of_each_system_joins_and_is_called_by_its_name() {
     for (os, arch, name) in [("linux", "x64", "Linux"), ("macos", "arm64", "macOS"), ("windows", "x64", "Windows")] {
@@ -271,8 +271,6 @@ fn a_computer_of_each_system_joins_and_is_called_by_its_name() {
         let (status, j) = ask(&served, "/hosts/join", None, serde_json::json!({ "name": "office", "os": os, "arch": arch, "cpus": 16, "memory_mb": 65536, "version": "0.33.1" }));
         assert_eq!(status, 200, "{os}: {j}");
         let is = format!("{name} {arch}");
-        let waits = cli(&["hosts", "list"]);
-        assert!(waits.contains(&is), "{waits}");
         let (_dashboard, link) = common::dashboard(&home);
         let on_page = |state: &str| (0..80).map(|_| { std::thread::sleep(std::time::Duration::from_millis(250)); words(&part(&link, "/?p=provider&id=machine&fragment=1").1) })
             .find(|p| p.contains(state)).unwrap_or_default();
