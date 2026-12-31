@@ -12439,7 +12439,7 @@ fn a_repositorys_past_jobs_are_said_with_what_becomes_of_each() {
             p if p.starts_with("/repos/acme/web/actions/workflows/old.yml/runs?") => answer(serde_json::json!({ "workflow_runs": [run(1, "old.yml", "success")] })),
             p if p.starts_with("/repos/acme/web/actions/workflows/never.yml/runs?") => answer(serde_json::json!({ "workflow_runs": [] })),
             p if p.starts_with("/repos/acme/web/actions/runs/2/jobs?") => answer(serde_json::json!({ "jobs": [job("test (1)", &["ubuntu-latest"]), job("test (2)", &["ubuntu-latest"]), job("moved", &["superci/cpu=4"]), job("superci", &["superci/route"]), job("theirs", &["self-hosted", "gpu"]), job("fast", &["blacksmith-4vcpu-ubuntu-2404"]), job("own", &["our-machine"]), job("none", &[])] })),
-            p if p.starts_with("/repos/acme/web/actions/runs/4/jobs?") => answer(serde_json::json!({ "jobs": [job("build-mac", &["macos-15"]), job("deploy / web", &["ubuntu-latest"])] })),
+            p if p.starts_with("/repos/acme/web/actions/runs/4/jobs?") => answer(serde_json::json!({ "jobs": [job("build-mac", &["macos-15"]), job("deploy / web", &["ubuntu-latest"]), job("build", &["ubuntu-latest"])] })),
             p if p.starts_with("/repos/acme/web/actions/runs/1/jobs?") => Some(Response::new(500, "application/json", "{}")),
             _ => None,
         }
@@ -12456,7 +12456,8 @@ fn a_repositorys_past_jobs_are_said_with_what_becomes_of_each() {
     assert_eq!(states(0), ["test moves superci", "moved here -", "theirs stays -", "fast stays -", "own stays -", "none stays -"], "{said}");
     assert_eq!((said["files"][0]["jobs"][0]["legs"].as_u64(), said["files"][0]["jobs"][0]["ms"].as_u64()), (Some(2), Some(360_000)));
     assert!(said["files"][0]["jobs"][3]["why"].as_str().unwrap().contains("Blacksmith"), "{said}");
-    assert_eq!(states(1), ["build-mac stays superci/os=macos", "deploy / web asks superci"], "{said}");
+    // (A job of a file that releases is asked about too, whatever its own name.)
+    assert_eq!(states(1), ["build-mac stays superci/os=macos", "deploy / web asks superci", "build asks superci"], "{said}");
     assert!(!said["files"][1]["jobs"][0]["why"].as_str().unwrap().is_empty(), "{said}");
     // (Its last run is there and GitHub does not say its jobs; and one that never ran.)
     assert_eq!((said["files"][2]["ran_at"].is_string(), states(2).len()), (true, 0));
