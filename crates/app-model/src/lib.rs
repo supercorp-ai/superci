@@ -58,6 +58,14 @@ impl Capacity {
         self.slots.min(self.available.cpus / cpu).min(self.available.memory_gb / self.counted(ram))
     }
 
+    /// The same by the cores and memory alone: what there would be room for with nothing else in the way.
+    pub fn room_for(&self, public_repo: bool) -> u32 {
+        let cpu = if public_repo { 4 } else { 2 };
+        let ram = 4 * cpu;
+        if self.available.memory_gb < ram { return 0 }
+        (self.available.cpus / cpu).min(self.available.memory_gb / self.counted(ram))
+    }
+
     /// The most all jobs may take at once, each at its largest.
     pub fn peak(&self) -> Resources {
         Resources { cpus: self.available.cpus.min(self.slots * self.per_job.cpus), memory_gb: self.available.memory_gb.min(self.slots * self.per_job.memory_gb) }
@@ -106,6 +114,19 @@ pub struct Line { #[serde(default)] pub image: Option<String>, #[serde(default)]
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Making { pub state: String, pub said: Option<String> }
 
+impl Making {
+    /// How far it is, from the host's words, and those said short (Host.swift's `ImageProgress`).
+    pub fn progress(&self) -> (Option<f64>, String) {
+        let said = self.said.as_deref().unwrap_or_default().trim();
+        if let (Some(layer), Some(of)) = (number_after(said, "layer ", " of "), number_after(said, " of ", "").filter(|n| *n > 0)) {
+            // ("layer 3 of 16, 86 of 172 MB": and how far that layer is.)
+            let part = said.split_once(", ").and_then(|(_, rest)| Some((rest.split(' ').next()?.parse::<f64>().ok()?, number_after(rest, " of ", " MB").filter(|n| *n > 0)? as f64))).map_or(0.0, |(a, b)| (a / b).min(1.0));
+            return (Some(((layer.saturating_sub(1) as f64 + part) / of as f64).min(1.0)), format!("Downloading the image · layer {layer} of {of}"));
+        }
+        (None, if said.is_empty() { "Preparing the image…".into() } else { said.into() })
+    }
+}
+
 /// The room the host has for jobs now (Host.swift's `Room`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Room {
@@ -136,9 +157,70 @@ impl Room {
     pub fn mac_count(&self) -> Option<u32> { self.macos_jobs.map(|m| m.min(self.capacity(false).jobs())) }
 }
 
-/// A CI this computer joined: its control plane, this computer's id and runner there, and whether it answers.
+/// A CI this computer joined: its control plane, this computer's id and runner there, whether it answers, and, from one
+/// that says so, what it is called and what is left until its jobs come here (Host.swift's `CI`).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
-pub struct Ci { pub plane: String, pub host: String, pub runner: String, pub state: String }
+pub struct Ci {
+    pub plane: String,
+    pub host: String,
+    pub runner: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lacks: Option<Vec<Lack>>,
+}
+
+impl Ci {
+    /// What it goes by: its own name, or this computer's runner there where it says none (a control plane from before).
+    pub fn title(&self) -> &str { self.name.as_deref().filter(|n| !n.is_empty()).unwrap_or(&self.runner) }
+    /// Whether it answers.
+    pub fn answers(&self) -> bool { self.state != "off" }
+}
+
+/// What is left until a CI's jobs come here, in its control plane's words, and the one way on: a page of its dashboard's,
+/// or, with a button and no page, something the app does by itself (Host.swift's `Lack`).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub struct Lack {
+    /// `github` (no jobs reach it yet), `off` (none are sent to this computer), `arch` (they ask for another kind of
+    /// machine), `order` (another place is asked first).
+    pub what: String,
+    pub title: String,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+}
+
+impl Lack {
+    /// Whether no job of its CI's can come at all until it is done.
+    pub fn all(&self) -> bool { matches!(self.what.as_str(), "github" | "off") }
+    /// Whether it wants doing: one that only says who is asked first does not.
+    pub fn bad(&self) -> bool { self.what != "order" }
+    /// Its button's words and the page they open. (With a button and no page, it is a Mac's app that does it; and
+    /// nothing but a page of the web is opened for what a control plane says.)
+    pub fn way(&self) -> Option<(&str, &str)> { self.button.as_deref().zip(self.page.as_deref().filter(|p| p.starts_with("https://") || p.starts_with("http://"))) }
+}
+
+/// What the host takes on this computer's disk now, in bytes (Host.swift's `Takes`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Takes { pub linux: u64, pub x64: u64, pub macos: u64, pub own_images: u64, pub downloads: u64, pub caches: u64, pub jobs: u64, pub all: u64 }
+
+impl Takes {
+    /// Each part that takes room worth a word, by what it is.
+    pub fn parts(&self) -> Vec<(&'static str, u64)> {
+        [("Linux image", self.linux), ("x64 Linux image", self.x64), ("macOS image", self.macos), ("Your own images", self.own_images), ("Downloads, until the image is made", self.downloads),
+            ("Caches and artifacts", self.caches), ("Running jobs", self.jobs)].into_iter().filter(|(_, b)| *b >= 50 << 20).collect()
+    }
+}
+
+/// Room on a disk, in GB as everything else here is said: tenths under 10.
+pub fn gb(bytes: u64) -> String {
+    let tenths = (bytes as f64 / (1u64 << 30) as f64 * 10.0).round() as u64;
+    match tenths { 0 if bytes > 0 => "under 0.1 GB".into(), 0..=99 if !tenths.is_multiple_of(10) => format!("{}.{} GB", tenths / 10, tenths % 10), _ => format!("{} GB", (tenths + 5) / 10) }
+}
 
 /// `status.json`: where the host stands (written every few seconds while it serves): on, paused, off (no control plane
 /// answers) or removed, for the CIs it joined.
@@ -153,13 +235,24 @@ pub struct Status {
     pub image: Option<Making>,
     pub macos_image: Option<Making>,
     pub x64_image: Option<Making>,
+    pub takes: Option<Takes>,
 }
 
 impl Status {
+    fn idle(&self) -> bool { self.state == "on" && self.running.as_deref().unwrap_or_default().is_empty() }
+    /// The CIs it is in that answer.
+    fn heard(&self) -> impl Iterator<Item = &Ci> { self.joins.iter().flatten().filter(|c| c.answers()) }
+    /// What is left until jobs come here, each CI's.
+    pub fn lacks(&self) -> Vec<&Lack> { self.heard().flat_map(|c| c.lacks.iter().flatten()).collect() }
+    /// On, nothing running, and no job can come from any of its CIs until something is done there.
+    pub fn unheard(&self) -> bool {
+        self.idle() && self.heard().count() > 0 && self.heard().all(|c| c.lacks.iter().flatten().any(Lack::all))
+    }
+    /// On, nothing running, and its jobs' image still being made: none fits until it is, which is no fault.
+    pub fn getting_ready(&self) -> bool { self.idle() && self.image.as_ref().is_some_and(|i| i.state == "making") }
     /// On, nothing running, and no room for a job for a reason the host gives (pausing is said apart).
     pub fn blocked(&self) -> bool {
-        self.state == "on" && self.running.as_deref().unwrap_or_default().is_empty()
-            && self.room.as_ref().is_some_and(|r| r.linux_count() == 0 && r.notes.as_deref().unwrap_or_default().iter().any(|n| !n.starts_with("Paused")))
+        self.idle() && self.room.as_ref().is_some_and(|r| r.linux_count() == 0 && r.notes.as_deref().unwrap_or_default().iter().any(|n| !n.starts_with("Paused")))
     }
 }
 
@@ -266,14 +359,31 @@ impl Kept {
     }
 }
 
+/// What the numbers of Resources are, under them in every app (SettingsPages.swift's).
+pub const JOB_DISKS: &str = "The most that running jobs may use of this disk together. Nothing is set aside: a job's disk is made when it starts and deleted when it ends.";
+pub const GITHUB_SIZES: &str = "Jobs that ask for no size get GitHub's, by whether their repository is private or public. Each line: if every job were that kind.";
+
 impl Settings {
     pub fn valid(&self) -> bool { self.cpus <= self.total.cpus && self.memory_gb <= self.total.memory_gb && (14..=16000).contains(&self.total_disk_gb) }
     pub fn linux_disk_gb(&self) -> u32 { self.disk_gb.min(self.total_disk_gb.max(14)) }
 
-    /// How many jobs fit with these settings, given the disk free now (10 GB kept free beyond the jobs' disks).
+    /// How many jobs' disks there is room for, given the disk free now (10 GB kept free beyond them).
+    fn disks(&self, free_gb: Option<u32>) -> u32 { self.total_disk_gb.min(free_gb.map_or(self.total_disk_gb, |f| f.saturating_sub(10))) / self.linux_disk_gb() }
+
+    /// What keeps jobs from using all the cores and memory given, in a few words; none where nothing does.
+    pub fn held(&self, free_gb: Option<u32>) -> Option<String> {
+        let (plan, disks, each) = (self.capacity(free_gb), self.disks(free_gb), self.linux_disk_gb());
+        if ![false, true].iter().any(|p| plan.github_jobs(*p) == plan.slots && plan.room_for(*p) > plan.slots) { return None }
+        if self.jobs <= disks { return Some(format!("Set to {} job{} at once.", self.jobs, if self.jobs == 1 { "" } else { "s" })) }
+        Some(match free_gb.filter(|f| f.saturating_sub(10) < self.total_disk_gb) {
+            Some(f) => format!("{f} GB is free on this disk. 10 GB of it stays free, and each job counts as {each} GB."),
+            None => format!("Job disks are limited to {} GB, and each job counts as {each} GB.", self.total_disk_gb),
+        })
+    }
+
+    /// How many jobs fit with these settings, given the disk free now.
     pub fn capacity(&self, free_gb: Option<u32>) -> Capacity {
-        let space = self.total_disk_gb.min(free_gb.map_or(self.total_disk_gb, |f| f.saturating_sub(10)));
-        let slots = self.jobs.min(space / self.linux_disk_gb());
+        let slots = self.jobs.min(self.disks(free_gb));
         // (Even a custom request needs at least one CPU and one GB a VM.)
         Capacity { slots: slots.min(self.total.cpus).min(self.total.memory_gb), available: self.total, per_job: Resources { cpus: self.cpus, memory_gb: self.memory_gb }, grows: true }
     }

@@ -10,7 +10,8 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use superci_app_model::{lifecycle, since, took, versions, AppVersion, Issue, Joining, Launch, Now, Outcome, Page, Quit, RecentJob, Settings, Status, Tone};
+use superci_app_model::api::{JustIn, SAYS_MS};
+use superci_app_model::{lifecycle, since, took, versions, AppVersion, Issue, Joining, Lack, Launch, Now, Outcome, Page, Quit, RecentJob, Settings, Status, Tone};
 
 const APP_ID: &str = "dev.superci.SuperCI";
 const COMPUTER: &str = "computer";
@@ -504,6 +505,15 @@ impl App {
         tone(&s, t);
         me.add_suffix(&s);
         head.add(&me);
+        // (What its jobs start from, while it is being made: how far.)
+        if let Some(i) = seen.status.as_ref().filter(|s| seen.fresh && s.getting_ready()).and_then(|s| s.image.as_ref()) {
+            let (far, words) = i.progress();
+            let r = row("Getting the image jobs start from", &format!("{words} · Once, then a job starts in seconds."));
+            let bar = gtk::ProgressBar::builder().valign(gtk::Align::Center).width_request(160).build();
+            match far { Some(f) => bar.set_fraction(f), None => { r.add_suffix(&gtk::Spinner::builder().spinning(true).build()); bar.set_visible(false) } }
+            r.add_suffix(&bar);
+            head.add(&r);
+        }
         b.append(&head);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let a = Rc::downgrade(self);
@@ -538,8 +548,11 @@ impl App {
         if let Some(s) = seen.status.as_ref().filter(|_| seen.fresh) {
             let free = s.room.as_ref().and_then(|r| r.free_disk_gb);
             let notes = s.room.as_ref().and_then(|r| r.notes.clone()).unwrap_or_default();
-            if !notes.is_empty() {
+            let (loud, known): (Vec<&Lack>, Vec<&Lack>) = s.lacks().into_iter().partition(|l| l.bad());
+            // (What keeps jobs from coming, and what is up here; then what is only worth knowing.)
+            if !loud.is_empty() || !notes.is_empty() {
                 let g = group("Needs a look");
+                for l in loud { g.add(&self.lack_row(l)) }
                 for n in &notes {
                     let i = Issue::of(n, free);
                     let r = row(&i.title, &i.detail);
@@ -552,6 +565,11 @@ impl App {
                     }
                     g.add(&r);
                 }
+                b.append(&g);
+            }
+            if !known.is_empty() {
+                let g = group("");
+                for l in known { g.add(&self.lack_row(l)) }
                 b.append(&g);
             }
             let running = s.running.clone().unwrap_or_default();
@@ -571,10 +589,10 @@ impl App {
                 g.add(&r);
             }
             b.append(&g);
-            if let Some(room) = &s.room {
-                let g = group("Allocated to jobs");
-                g.add(&row("Jobs now", &format!("{} at GitHub's private size · {} at the public size", room.github_count(false), room.github_count(true))));
-                g.add(&row("For jobs", &format!("{} cores · {} GB memory{}", room.cpus, room.memory_mb / 1024, free.map(|f| format!(" · {f} GB disk free")).unwrap_or_default())));
+            let rows = superci_app_model::view::allocated(s);
+            if !rows.is_empty() {
+                let g = group("Room for jobs");
+                for r in rows { g.add(&row(&r.title, &r.detail)) }
                 let edit = button("Resources", &["flat"]);
                 let a = Rc::downgrade(self);
                 edit.connect_clicked(move |_| if let Some(a) = a.upgrade() { a.show(Page::Resources) });
@@ -582,6 +600,21 @@ impl App {
                 b.append(&g);
             }
         }
+    }
+
+    /// What is left until a workspace's jobs come here, with the page of its dashboard's where it is done.
+    fn lack_row(self: &Rc<Self>, l: &Lack) -> adw::ActionRow {
+        let r = row(&l.title, &l.detail);
+        r.add_prefix(&gtk::Image::from_icon_name(if l.bad() { "dialog-warning-symbolic" } else { "dialog-information-symbolic" }));
+        if let Some(f) = self.page_button(l, &["flat"]) { r.add_suffix(&f) }
+        r
+    }
+
+    fn page_button(self: &Rc<Self>, l: &Lack, classes: &[&str]) -> Option<gtk::Button> {
+        let (label, page) = l.way()?;
+        let (b, a, page) = (button(&format!("{label} ↗"), classes), Rc::downgrade(self), page.to_string());
+        b.connect_clicked(move |_| if let Some(a) = a.upgrade() { a.open_uri(&page) });
+        Some(b)
     }
 
     fn draw_recent(self: &Rc<Self>) {
@@ -636,9 +669,10 @@ impl App {
             g.set_description(Some("All workspaces share this computer's limits and pause state."));
         }
         for ci in &cis {
-            let r = row(&ci.runner, &ci.plane);
-            let s = label(if ci.state != "off" { "Connected" } else { "Can't reach it" }, &[]);
-            tone(&s, if ci.state != "off" { Tone::Good } else { Tone::Warn });
+            let r = row(ci.title(), &ci.plane);
+            // (Paired, not connected: whether its jobs reach it is another matter, said on this computer's page.)
+            let s = label(if ci.answers() { "Paired" } else { "Can't reach it" }, &[]);
+            tone(&s, if ci.answers() { Tone::Good } else { Tone::Warn });
             r.add_suffix(&s);
             g.add(&r);
         }
@@ -712,13 +746,27 @@ impl App {
         let s = host::settings();
         let m = host::machine();
         let draft = Rc::new(RefCell::new(s.clone()));
+        // (How many fit, as the numbers change, before they are saved.)
+        let counts: [gtk::Label; 3] = [label("", &["heading"]), label("", &["heading"]), label("", &["dim-label"])];
+        let fits = {
+            let (d, me, [private, public, held]) = (draft.clone(), Rc::downgrade(self), counts.clone());
+            Rc::new(move || {
+                let Some(a) = me.upgrade() else { return };
+                let seen = a.seen.borrow();
+                let (n, why) = superci_app_model::api::fits(&d.borrow(), seen.status.as_ref().filter(|_| seen.fresh));
+                private.set_label(&n[0]);
+                public.set_label(&n[1]);
+                held.set_label(why.as_deref().unwrap_or_default());
+                held.set_visible(why.is_some());
+            })
+        };
         let spin = |title: &str, sub: &str, v: u32, lo: u32, hi: u32, set: fn(&mut Settings, u32)| {
             let r = adw::SpinRow::with_range(lo as f64, hi.max(lo) as f64, 1.0);
             r.set_title(title);
             if !sub.is_empty() { r.set_subtitle(sub) }
             r.set_value(v as f64);
-            let d = draft.clone();
-            r.connect_value_notify(move |r| set(&mut d.borrow_mut(), r.value() as u32));
+            let (d, fits) = (draft.clone(), fits.clone());
+            r.connect_value_notify(move |r| { set(&mut d.borrow_mut(), r.value() as u32); fits() });
             r
         };
         let b = self.page_box(Page::Resources);
@@ -728,31 +776,52 @@ impl App {
         total.set_description(Some(&format!("This computer has {} cores and {} GB of memory.", m.cpus, m.memory_gb)));
         total.add(&spin("Cores", "", s.total.cpus, 1, m.cpus, |s, v| s.total.cpus = v));
         total.add(&spin("Memory", "GB", s.total.memory_gb, 2, m.memory_gb, |s, v| s.total.memory_gb = v));
-        total.add(&spin("Disk", "GB for job disks", s.total_disk_gb, 14, 16000, |s, v| s.total_disk_gb = v));
+        total.add(&spin("Job disks", &format!("GB. {}", superci_app_model::JOB_DISKS), s.total_disk_gb, 14, 16000, |s, v| s.total_disk_gb = v));
         total.add(&spin("Jobs at once", "", s.jobs, 1, 16, |s, v| s.jobs = v));
         b.append(&total);
         let each = group("Each job, at most");
-        each.set_description(Some("Jobs get GitHub's sizes: 4 cores and 16 GB for a public repository, 2 and 8 for a private one."));
         each.add(&spin("Cores", "", s.cpus, 1, m.cpus, |s, v| s.cpus = v));
         each.add(&spin("Memory", "GB", s.memory_gb, 2, m.memory_gb, |s, v| s.memory_gb = v));
         each.add(&spin("Disk", "GB", s.disk_gb, 14, 1000, |s, v| s.disk_gb = v));
         b.append(&each);
+        let fit = group("How many fit at once");
+        fit.set_description(Some(superci_app_model::GITHUB_SIZES));
+        for (n, (title, sub)) in counts.iter().zip([("Private repositories", "2 cores · 8 GB of memory"), ("Public repositories", "4 cores · 16 GB of memory")]) {
+            let r = row(title, sub);
+            r.add_suffix(n);
+            fit.add(&r);
+        }
+        b.append(&fit);
+        b.append(&counts[2]);
+        fits();
         b.append(&self.save_button(draft.clone()));
         let b = self.page_box(Page::Images);
         clear(&b);
         b.append(&page_title(Page::Images));
-        let g = group("Job image");
-        let image = adw::ComboRow::builder().title("Image").subtitle("Full has GitHub's tools; Slim is smaller and quicker to get.").model(&gtk::StringList::new(&["Full", "Slim"])).selected(u32::from(s.slim)).build();
+        let g = group("");
+        let image = adw::ComboRow::builder().title("Image").subtitle("What jobs start from, kept once for all of them. Full has GitHub's tools and takes about 32 GB; Slim has fewer and takes about 3 GB.").model(&gtk::StringList::new(&["Full", "Slim"])).selected(u32::from(s.slim)).build();
         let d = draft.clone();
         image.connect_selected_notify(move |r| d.borrow_mut().slim = r.selected() == 1);
         g.add(&image);
         let sizes = [0u32, 10, 25, 50, 100, 250];
-        let cache = adw::ComboRow::builder().title("Cache").subtitle("Automatic uses up to half the free disk, leaving at least 30 GB free.")
+        let cache = adw::ComboRow::builder().title("Caches and artifacts").subtitle("The most they may keep. Automatic uses up to half the free disk, leaving at least 30 GB free.")
             .model(&gtk::StringList::new(&["Automatic", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB"])).selected(sizes.iter().position(|c| *c == s.cache_gb).unwrap_or(0) as u32).build();
         let d = draft.clone();
         cache.connect_selected_notify(move |r| d.borrow_mut().cache_gb = sizes[r.selected() as usize]);
         g.add(&cache);
         b.append(&g);
+        // (What all of it takes, as the host said last. The image not chosen any more goes once the other is made.)
+        let seen = self.seen.borrow();
+        if let Some(s) = seen.status.as_ref().filter(|_| seen.fresh) {
+            let takes = s.takes.map(|t| t.parts()).unwrap_or_default();
+            if !takes.is_empty() {
+                let g = group("On this disk now");
+                if let Some(r) = superci_app_model::view::allocated(s).last() { g.set_description(Some(&format!("{}.", r.detail))) }
+                for (title, bytes) in takes { let r = row(title, ""); r.add_suffix(&label(&superci_app_model::gb(bytes), &["heading"])); g.add(&r) }
+                b.append(&g);
+            }
+        }
+        drop(seen);
         b.append(&self.save_button(draft));
     }
 
@@ -801,6 +870,11 @@ impl App {
         tool.add_top_bar(&adw::HeaderBar::new());
         tool.set_content(Some(&body));
         d.set_child(Some(&tool));
+        // (Enter in either field is the button's press.)
+        plane.set_activates_default(true);
+        name.set_activates_default(true);
+        d.set_default_widget(Some(&go));
+        d.set_focus(Some(&plane));
         let me = Rc::downgrade(self);
         let dialog = d.clone();
         go.connect_clicked(move |go| {
@@ -837,7 +911,7 @@ impl App {
         left.set_halign(gtk::Align::Center);
         let said = label("", &["warning"]);
         for w in [title.upcast_ref::<gtk::Widget>(), hint.upcast_ref(), code.upcast_ref(), left.upcast_ref(), said.upcast_ref()] { body.append(w) }
-        let (me, d, plane) = (Rc::downgrade(self), d.clone(), plane.to_string());
+        let (me, d, plane, body) = (Rc::downgrade(self), d.clone(), plane.to_string(), body.clone());
         glib::timeout_add_seconds_local(1, move || {
             let Some(a) = me.upgrade() else { return glib::ControlFlow::Break };
             if let Some(j) = host::folder().joining(now_ms()).filter(|j| j.plane.as_deref() == Some(plane.as_str())) {
@@ -852,15 +926,46 @@ impl App {
             drop(slot);
             let out = child.wait_with_output().map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
             if !status.success() { said.set_label(out.trim().lines().last().unwrap_or("Not paired.")); return glib::ControlFlow::Break }
-            let (d, me) = (d.clone(), Rc::downgrade(&a));
+            let (d, me, plane, body) = (d.clone(), Rc::downgrade(&a), plane.clone(), body.clone());
+            code.set_visible(false);
+            left.set_label("Paired. Asking what is left to do…");
             glib::spawn_future_local(async move {
                 // (Served already: that serve takes this workspace on.)
                 let serving = host::folder().status(now_ms()).1;
                 let (ok, why) = if serving { (true, String::new()) } else { gio::spawn_blocking(|| host::serve(&host::settings())).await.unwrap_or((false, String::new())) };
-                if let Some(a) = me.upgrade() { if ok { d.close(); } else { a.say(&why) } a.refresh() }
+                // (What is left there, once its workspace says so: one from before never does.)
+                let since = now_ms();
+                let is = loop {
+                    let (status, fresh) = host::folder().status(now_ms());
+                    let is = JustIn::of(status.as_ref().filter(|_| fresh), &plane);
+                    if !ok || is.said || now_ms().saturating_sub(since) > SAYS_MS { break is }
+                    glib::timeout_future_seconds(1).await;
+                };
+                if let Some(a) = me.upgrade() { if ok { a.paired(&d, &body, &is) } else { a.say(&why) } a.refresh() }
             });
             glib::ControlFlow::Break
         });
+    }
+
+    /// Paired: the one thing left until its jobs come here, with the page where it is done; or that nothing is.
+    fn paired(self: &Rc<Self>, d: &adw::Dialog, body: &gtk::Box, is: &JustIn) {
+        clear(body);
+        let line = |text: &str, class: &str| { let l = label(text, &[class]); l.set_halign(gtk::Align::Center); l.set_justify(gtk::Justification::Center); l.set_wrap(true); body.append(&l) };
+        line(&match &is.title { Some(t) => format!("This {COMPUTER} is in {t}"), None => format!("This {COMPUTER} is paired") }, "title-2");
+        match &is.left {
+            Some(l) => {
+                line("One thing is left to set up.", "dim-label");
+                line(&l.title, "heading");
+                line(&l.detail, "body");
+                if let Some(b) = self.page_button(l, &["pill", "suggested-action"]) { b.set_halign(gtk::Align::Center); body.append(&b) }
+            }
+            None => line(if is.making { "Its jobs can run here once the image they start from is made. That happens once, by itself, and takes a while." } else { "Its jobs can run here now." }, "body"),
+        }
+        let close = button(if is.left.is_some() { "Later" } else { "Done" }, &["pill"]);
+        close.set_halign(gtk::Align::Center);
+        let d = d.clone();
+        close.connect_clicked(move |_| { d.close(); });
+        body.append(&close);
     }
 }
 

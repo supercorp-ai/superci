@@ -24,6 +24,9 @@ impl Now<'_> {
             "paused" => (if n > 0 { format!("Paused, finishing {n}") } else { "Paused".into() }, Tone::Neutral),
             "off" => ("Can't reach its control plane".into(), Tone::Warn),
             _ if n > 0 => ("Running".into(), Tone::Good),
+            // (Somebody's to do, so said before what the computer does by itself.)
+            _ if s.unheard() => ("No jobs can come yet".into(), Tone::Warn),
+            _ if s.getting_ready() => ("Getting ready".into(), Tone::Neutral),
             _ if s.blocked() => ("Can't take jobs".into(), Tone::Warn),
             _ => ("Ready for jobs".into(), Tone::Good),
         }
@@ -32,6 +35,8 @@ impl Now<'_> {
     /// What the jobs list says with none running.
     pub fn no_jobs(&self) -> &'static str {
         match self.status {
+            Some(s) if s.unheard() => "None can come yet",
+            Some(s) if s.getting_ready() => "None yet: their image is being made",
             Some(s) if s.blocked() => "No room for a job now",
             Some(s) if s.state == "on" => "Idle · waiting for a compatible job",
             _ => "No jobs running",
@@ -44,6 +49,8 @@ impl Now<'_> {
         match self.status.filter(|_| self.fresh) {
             Some(s) if s.state == "paused" => Look::Paused,
             Some(s) if s.state == "on" && !s.room.as_ref().and_then(|r| r.notes.as_ref()).is_none_or(Vec::is_empty) => Look::Attention,
+            // (With jobs running, what some others lack here is no alarm.)
+            Some(s) if s.state == "on" && self.running() == 0 && s.lacks().iter().any(|l| l.bad()) => Look::Attention,
             Some(s) if s.state == "on" => if self.running() == 0 { Look::Idle } else { Look::Running },
             _ => Look::Attention,
         }

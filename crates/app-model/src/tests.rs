@@ -154,6 +154,25 @@ fn disk_reserve_and_job_count_limit_the_preview() {
     assert_eq!(Capacity { per_job: Resources { cpus: 4, memory_gb: 0 }, ..none }.jobs(), 0);
 }
 
+#[test]
+fn what_keeps_more_jobs_out_is_said_with_its_numbers() {
+    // (12 cores and 24 GB: 6 of a private repository's jobs, 3 of a public one's; and so much disk for theirs.)
+    let of = |jobs: u32, disk: u32, total: u32| Settings { disk_gb: disk, ..settings(jobs, 4, 16, Resources { cpus: 12, memory_gb: 24 }, total) };
+    assert_eq!(of(16, 14, 200).held(None), None);
+    assert_eq!(of(2, 14, 200).held(None).as_deref(), Some("Set to 2 jobs at once."));
+    assert_eq!(of(1, 14, 200).held(Some(500)).as_deref(), Some("Set to 1 job at once."));
+    assert_eq!(of(16, 14, 20).held(Some(67)).as_deref(), Some("Job disks are limited to 20 GB, and each job counts as 14 GB."));
+    assert_eq!(of(16, 14, 20).held(None).as_deref(), Some("Job disks are limited to 20 GB, and each job counts as 14 GB."));
+    assert_eq!(of(16, 14, 200).held(Some(40)).as_deref(), Some("40 GB is free on this disk. 10 GB of it stays free, and each job counts as 14 GB."));
+    assert_eq!((of(16, 14, 200).capacity(None).room_for(false), of(16, 14, 200).capacity(None).room_for(true)), (6, 3));
+    assert_eq!(Capacity { slots: 9, available: Resources { cpus: 12, memory_gb: 12 }, per_job: MAC, grows: true }.room_for(true), 0);
+    let (n, held) = api::fits(&of(16, 14, 20), None);
+    assert_eq!((n, held.is_some()), (["1 job".to_string(), "1 job".to_string()], true));
+    // (Settings that cannot be: what is wrong with them is said, not this.)
+    assert_eq!(api::fits(&Settings { cpus: 13, ..of(1, 14, 200) }, None).1, None);
+    assert_eq!(api::fits(&of(16, 14, 200), Some(&status("on", 2, &[], "[]"))).0, ["6 jobs", "3 jobs"]);
+}
+
 fn room(json: &str) -> Room { serde_json::from_str(json).unwrap() }
 
 #[test]
@@ -195,6 +214,74 @@ fn a_computer_on_with_no_room_for_a_reason_cannot_take_jobs() {
     let busy = r#"[{"name":"j1","os":"linux","cpu":4,"memory_mb":8192}]"#;
     assert!(!status("on", 0, &["No jobs: ghcr.io: operation timed out."], busy).blocked(), "its own jobs running");
     assert!(!serde_json::from_str::<Status>(r#"{"state":"on"}"#).unwrap().blocked());
+}
+
+/// A computer on, in a CI called `name` that says these things are left, with this besides (its image, its room).
+fn said(name: &str, lacks: serde_json::Value, more: serde_json::Value) -> Status {
+    let mut s = serde_json::json!({ "state": "on", "running": [], "image": { "state": "made" }, "joins": [{ "plane": "https://ci.example", "host": "h1", "runner": "computers", "state": "on", "name": name, "lacks": lacks }] });
+    for (k, v) in more.as_object().unwrap() { s[k] = v.clone() }
+    serde_json::from_value(s).unwrap()
+}
+fn lack(what: &str) -> serde_json::Value {
+    let page = format!("https://ci.example/{what}");
+    match what {
+        "github" => serde_json::json!({ "what": what, "title": "Acme is not connected to GitHub yet", "detail": "No jobs can come until it is.", "button": "Connect GitHub", "page": page }),
+        "off" => serde_json::json!({ "what": what, "title": "No jobs are sent to this PC", "detail": "Your computers are not in the order that jobs go by.", "button": "Change the order", "page": page }),
+        "arch" => serde_json::json!({ "what": what, "title": "Jobs with runs-on: superci wait", "detail": "They ask for an arm64 machine, and this PC runs x64 ones. Nothing else is connected that can run them.", "button": "Fix this", "page": page }),
+        _ => serde_json::json!({ "what": what, "title": "GitHub comes first", "detail": "Jobs that GitHub can take go there before this PC.", "button": "Change the order", "page": page }),
+    }
+}
+
+#[test]
+fn a_computer_is_ready_only_once_a_job_can_come_to_it() {
+    use serde_json::json;
+    let is = |s: &Status| (s.unheard(), s.getting_ready(), s.blocked());
+    // Its CI not connected to GitHub, or no job sent here: none can come at all, whatever else is so.
+    for what in ["github", "off"] { assert_eq!(is(&said("Acme", json!([lack("order"), lack(what)]), json!({}))), (true, false, false), "{what}") }
+    // Some skip it, or another place is asked first: others come.
+    for what in ["arch", "order"] { assert_eq!(is(&said("Acme", json!([lack(what)]), json!({}))), (false, false, false), "{what}") }
+    assert_eq!(is(&said("Acme", json!([]), json!({}))), (false, false, false));
+    // Jobs running, paused, not reached: said by those.
+    let github = || json!([lack("github")]);
+    assert!(!said("Acme", github(), json!({ "running": [{ "name": "j1", "os": "linux", "cpu": 2, "memory_mb": 8192 }] })).unheard());
+    assert!(!said("Acme", github(), json!({ "state": "paused" })).unheard());
+    // In several: only when none of those that answer can send any. (What one said before it stopped answering is not said.)
+    let two = |second: serde_json::Value| { let mut j = vec![json!({ "plane": "https://ci.example", "host": "h1", "runner": "computers", "state": "on", "lacks": [lack("github")] })]; j.push(second); said("", json!([]), json!({ "joins": j })) };
+    let other = |state: &str, lacks: serde_json::Value| json!({ "plane": "https://ci2.example", "host": "h2", "runner": "computers", "state": state, "lacks": lacks });
+    assert!(!two(other("on", json!([]))).unheard() && two(other("on", json!([lack("off")]))).unheard());
+    let gone = two(other("off", json!([lack("off")])));
+    assert!(gone.unheard() && gone.lacks().len() == 1);
+    assert!(!said("", json!([]), json!({ "joins": [other("off", json!([lack("off")]))] })).unheard());
+    // One from before says nothing of it.
+    let before = said("", json!([]), json!({ "joins": [{ "plane": "https://ci.example", "host": "h1", "runner": "computers", "state": "on" }] }));
+    assert_eq!((is(&before), before.lacks().len(), before.joins.as_ref().unwrap()[0].title()), ((false, false, false), 0, "computers"));
+    assert_eq!((said("Acme", json!([]), json!({})).joins.unwrap()[0].title(), said("", json!([]), json!({})).joins.unwrap()[0].title()), ("Acme", "computers"));
+    // Its image being made: none fits yet, which is no fault; what it lacks besides is.
+    let making = |more: serde_json::Value| { let mut m = json!({ "image": { "state": "making" }, "room": { "jobs": 2, "linux_jobs": 0, "cpus": 8, "memory_mb": 16384, "job_cpus": 4, "job_memory_mb": 8192, "notes": [] } }); for (k, v) in more.as_object().unwrap() { m[k] = v.clone() } said("Acme", json!([]), m) };
+    assert_eq!(is(&making(json!({}))), (false, true, false));
+    assert!(!making(json!({ "state": "off" })).getting_ready() && !making(json!({ "image": { "state": "failed" } })).getting_ready());
+}
+
+#[test]
+fn how_far_an_image_is_is_said_short() {
+    let of = |said: Option<&str>| Making { state: "making".into(), said: said.map(str::to_string) }.progress();
+    assert_eq!(of(Some("layer 3 of 16, 86 of 172 MB")), (Some(2.5 / 16.0), "Downloading the image · layer 3 of 16".into()));
+    assert_eq!(of(Some("layer 1 of 4")), (Some(0.0), "Downloading the image · layer 1 of 4".into()));
+    assert_eq!(of(Some("layer 4 of 4, 9 of 3 MB")), (Some(1.0), "Downloading the image · layer 4 of 4".into()));
+    assert_eq!(of(Some("layer 9 of 4, x of 0 MB")), (Some(1.0), "Downloading the image · layer 9 of 4".into()));
+    assert_eq!(of(Some("layer 2 of 0")), (None, "layer 2 of 0".into()));
+    assert_eq!(of(Some("Unpacking 12 GB")), (None, "Unpacking 12 GB".into()));
+    for none in [None, Some(""), Some(" ")] { assert_eq!(of(none), (None, "Preparing the image…".into())) }
+}
+
+#[test]
+fn what_it_takes_on_the_disk_is_said_part_by_part() {
+    let g = 1u64 << 30;
+    for (bytes, words) in [(0, "0 GB"), (1, "under 0.1 GB"), (g / 2, "0.5 GB"), (g, "1 GB"), (g * 14 / 10, "1.4 GB"), (g * 996 / 100, "10 GB"), (g * 32 + g / 2, "33 GB"), (g * 61, "61 GB")] { assert_eq!(gb(bytes), words, "{bytes}") }
+    let t: Takes = serde_json::from_value(serde_json::json!({ "linux": 32 * g, "x64": 0, "caches": g / 2, "downloads": 1 << 20, "jobs": 3 * g, "all": 35 * g + g / 2 })).unwrap();
+    assert_eq!(t.parts(), [("Linux image", 32 * g), ("Caches and artifacts", g / 2), ("Running jobs", 3 * g)]);
+    let all = Takes { linux: g, x64: g, macos: g, own_images: g, downloads: g, caches: g, jobs: g, all: 7 * g };
+    assert_eq!(all.parts().iter().map(|(n, _)| *n).collect::<Vec<_>>(), ["Linux image", "x64 Linux image", "macOS image", "Your own images", "Downloads, until the image is made", "Caches and artifacts", "Running jobs"]);
 }
 
 const X64: &str = "No x64 jobs: GitHub's full image needs about 66 GB and a job 20 GB, with 10 GB kept free; 91 GB is free here. Free some room, lower --disk-gb, or use --image=slim (fewer tools, about 3 GB).";
@@ -498,23 +585,35 @@ fn the_state_is_said_as_on_a_mac() {
     let blocked = st(r#"{"state":"on","running":[],"room":{"jobs":2,"linux_jobs":0,"cpus":1,"memory_mb":1024,"job_cpus":4,"job_memory_mb":8192,"notes":["No jobs: ghcr.io: timed out."]}}"#);
     let noted = st(r#"{"state":"on","running":[],"room":{"jobs":2,"linux_jobs":2,"cpus":12,"memory_mb":16384,"job_cpus":4,"job_memory_mb":8192,"notes":["No x64 jobs: x."]}}"#);
     let quiet = st(r#"{"state":"on","running":[],"room":{"jobs":2,"cpus":12,"memory_mb":16384,"job_cpus":4,"job_memory_mb":8192,"notes":[]}}"#);
-    let said = |n: Now| n.state();
-    assert_eq!(said(now(false, false, Some(&on), true, false)), ("Not paired".into(), Tone::Neutral));
-    assert_eq!(said(now(false, true, None, false, false)), ("Waiting for approval".into(), Tone::Neutral));
-    assert_eq!(said(now(true, false, Some(&on), false, false)), ("Host stopped".into(), Tone::Warn));
-    assert_eq!(said(now(true, false, None, true, false)), ("Host stopped".into(), Tone::Warn));
-    assert_eq!(said(now(true, false, Some(&busy), true, true)), ("Quitting after 2 jobs".into(), Tone::Neutral));
-    assert_eq!(said(now(true, false, Some(&paused), true, false)), ("Paused".into(), Tone::Neutral));
-    assert_eq!(said(now(true, false, Some(&paused_busy), true, false)), ("Paused, finishing 1".into(), Tone::Neutral));
-    assert_eq!(said(now(true, false, Some(&off), true, false)), ("Can't reach its control plane".into(), Tone::Warn));
-    assert_eq!(said(now(true, false, Some(&busy), true, false)), ("Running".into(), Tone::Good));
-    assert_eq!(said(now(true, false, Some(&blocked), true, false)), ("Can't take jobs".into(), Tone::Warn));
-    assert_eq!(said(now(true, false, Some(&on), true, false)), ("Ready for jobs".into(), Tone::Good));
+    let state = |n: Now| n.state();
+    assert_eq!(state(now(false, false, Some(&on), true, false)), ("Not paired".into(), Tone::Neutral));
+    assert_eq!(state(now(false, true, None, false, false)), ("Waiting for approval".into(), Tone::Neutral));
+    assert_eq!(state(now(true, false, Some(&on), false, false)), ("Host stopped".into(), Tone::Warn));
+    assert_eq!(state(now(true, false, None, true, false)), ("Host stopped".into(), Tone::Warn));
+    assert_eq!(state(now(true, false, Some(&busy), true, true)), ("Quitting after 2 jobs".into(), Tone::Neutral));
+    assert_eq!(state(now(true, false, Some(&paused), true, false)), ("Paused".into(), Tone::Neutral));
+    assert_eq!(state(now(true, false, Some(&paused_busy), true, false)), ("Paused, finishing 1".into(), Tone::Neutral));
+    assert_eq!(state(now(true, false, Some(&off), true, false)), ("Can't reach its control plane".into(), Tone::Warn));
+    assert_eq!(state(now(true, false, Some(&busy), true, false)), ("Running".into(), Tone::Good));
+    assert_eq!(state(now(true, false, Some(&blocked), true, false)), ("Can't take jobs".into(), Tone::Warn));
+    assert_eq!(state(now(true, false, Some(&on), true, false)), ("Ready for jobs".into(), Tone::Good));
     assert_eq!(now(true, false, Some(&blocked), true, false).no_jobs(), "No room for a job now");
     assert_eq!(now(true, false, Some(&on), true, false).no_jobs(), "Idle · waiting for a compatible job");
     assert_eq!(now(true, false, Some(&paused), true, false).no_jobs(), "No jobs running");
     assert_eq!(now(true, false, None, true, false).no_jobs(), "No jobs running");
+    // What its CI lacks, before what this computer does by itself; its image being made, no fault.
+    let waits = said("Acme", serde_json::json!([lack("github")]), serde_json::json!({ "image": { "state": "making" } }));
+    let skips = said("Acme", serde_json::json!([lack("arch")]), serde_json::json!({}));
+    let second = said("Acme", serde_json::json!([lack("order")]), serde_json::json!({}));
+    let making = said("Acme", serde_json::json!([]), serde_json::json!({ "image": { "state": "making" } }));
+    assert_eq!((state(now(true, false, Some(&waits), true, false)), now(true, false, Some(&waits), true, false).no_jobs()), (("No jobs can come yet".into(), Tone::Warn), "None can come yet"));
+    assert_eq!((state(now(true, false, Some(&making), true, false)), now(true, false, Some(&making), true, false).no_jobs()), (("Getting ready".into(), Tone::Neutral), "None yet: their image is being made"));
+    for s in [&skips, &second] { assert_eq!(state(now(true, false, Some(s), true, false)), ("Ready for jobs".into(), Tone::Good)) }
     let look = |n: Now| n.look();
+    assert_eq!([&waits, &skips, &second, &making].map(|s| look(now(true, false, Some(s), true, false))), [Look::Attention, Look::Attention, Look::Idle, Look::Idle]);
+    let mut skips_busy = skips.clone();
+    skips_busy.running = busy.running.clone();
+    assert_eq!(look(now(true, false, Some(&skips_busy), true, false)), Look::Running);
     assert_eq!(look(now(false, true, None, false, false)), Look::Joining);
     assert_eq!(look(now(false, false, Some(&busy), true, false)), Look::Out);
     assert_eq!(look(now(true, false, Some(&paused), true, false)), Look::Paused);
@@ -557,8 +656,10 @@ fn the_pages_say_where_the_computer_stands_what_to_do_first_and_its_jobs() {
     let v = view(&seen(true, None, Some(&on), true, false, false));
     assert_eq!((v.state.as_str(), v.tone, v.look, v.primary, v.count), ("Running", "good", "running", "pause", 2));
     assert_eq!(v.jobs, [view::JobView { title: "build (1)".into(), detail: "acme/app · 4 CPUs · 8 GB · for 1m 00s".into(), steps: Some("/jobs/j1/steps".into()) }, view::JobView { title: "j2".into(), detail: "2 CPUs · 4 GB".into(), steps: None }]);
-    assert_eq!(v.allocated.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Jobs now", "For jobs"]);
-    assert_eq!(v.allocated[1].detail, "12 cores · 16 GB memory");
+    let rows = |v: &view::View| v.allocated.iter().map(|r| (r.title.clone(), r.detail.clone())).collect::<Vec<_>>();
+    let two = [("Room for more".to_string(), "2 of a private repository's jobs, or 0 of a public one's".to_string()), ("Left for them".into(), "12 cores · 16 GB memory".into())];
+    assert_eq!(rows(&v), two);
+    assert!(v.takes.is_empty() && v.image.is_none());
     // Paused: resume; quitting: keep running.
     assert_eq!(view(&seen(true, None, Some(&on), true, true, false)).primary, "resume");
     let v = view(&seen(true, None, Some(&on), true, false, true));
@@ -570,12 +671,49 @@ fn the_pages_say_where_the_computer_stands_what_to_do_first_and_its_jobs() {
     assert_eq!((v.state.as_str(), v.look, v.no_jobs.as_str()), ("Can't take jobs", "attention", "No room for a job now"));
     assert_eq!(v.issues.len(), 1);
     assert_eq!(v.issues[0].fixes.iter().map(|f| (f.page, f.label.as_str())).collect::<Vec<_>>(), Issue::of(&full.room.as_ref().unwrap().notes.as_ref().unwrap()[0], Some(3)).fixes.into_iter().map(|p| (view::page_name(p), p.fixing("computer"))).collect::<Vec<_>>().iter().map(|(a, b)| (*a, b.as_str())).collect::<Vec<_>>());
-    assert!(v.allocated[1].detail.ends_with(" · 3 GB disk free"), "{}", v.allocated[1].detail);
-    // Its CIs, as its status says them.
+    assert_eq!(rows(&v)[2], ("Disk".into(), "3 GB free".into()));
+    // What SuperCI takes on the disk, beside what is free, and of what.
+    full.takes = Some(Takes { linux: 32 << 30, jobs: 5 << 30, all: 37 << 30, ..Takes::default() });
+    let v = view(&seen(true, None, Some(&full), true, false, false));
+    assert_eq!(rows(&v)[2], ("Disk".into(), "SuperCI takes 37 GB · 3 GB free".into()));
+    assert_eq!(v.takes, [view::Row { title: "Linux image".into(), detail: "32 GB".into() }, view::Row { title: "Running jobs".into(), detail: "5 GB".into() }]);
+    full.room.as_mut().unwrap().free_disk_gb = None;
+    assert_eq!(rows(&view(&seen(true, None, Some(&full), true, false, false)))[2].1, "SuperCI takes 37 GB");
+    full.takes = Some(Takes::default());
+    assert_eq!(rows(&view(&seen(true, None, Some(&full), true, false, false))).len(), 2);
+    // Its CIs, as its status says them: by their names, where they say one.
     let mut joined = status("on", 1, &[], "[]");
-    joined.joins = Some(vec![Ci { plane: "https://ci.example".into(), host: "h1".into(), runner: "computers".into(), state: "on".into() }]);
+    let ci = |name: Option<&str>, state: &str| Ci { plane: "https://ci.example".into(), host: "h1".into(), runner: "computers".into(), state: state.into(), name: name.map(str::to_string), lacks: None };
+    joined.joins = Some(vec![ci(None, "on"), ci(Some("Acme"), "off")]);
     let v = view(&seen(true, None, Some(&joined), true, false, false));
-    assert_eq!((v.cis.len(), v.no_jobs.as_str(), v.look), (1, "Idle · waiting for a compatible job", "idle"));
+    let shown = |title: &str, state, tone| view::CiView { title: title.into(), plane: "https://ci.example".into(), state, tone };
+    assert_eq!((v.cis, v.no_jobs.as_str(), v.look), (vec![shown("computers", "Paired", "good"), shown("Acme", "Can't reach it", "warn")], "Idle · waiting for a compatible job", "idle"));
+}
+
+#[test]
+fn what_is_left_until_jobs_come_is_said_first_with_the_page_where_it_is_done() {
+    use serde_json::json;
+    use view::{view, Fix, IssueView, Seen};
+    let shown = |s: &Status, fresh: bool| view(&Seen { computer: "build-box", machine: Resources { cpus: 8, memory_gb: 32 }, joined: true, joining: None, status: Some(s), fresh, paused: false, quitting: false, recent: &[], now_ms: 0 });
+    let room = json!({ "jobs": 2, "linux_jobs": 0, "cpus": 8, "memory_mb": 16384, "job_cpus": 4, "job_memory_mb": 8192, "free_disk_gb": 50, "notes": ["No jobs: ghcr.io: timed out."] });
+    let s = said("Acme", json!([lack("github"), lack("order")]), json!({ "room": room }));
+    let v = shown(&s, true);
+    assert_eq!((v.state.as_str(), v.tone, v.look, v.no_jobs.as_str()), ("No jobs can come yet", "warn", "attention", "None can come yet"));
+    let fix = |label: &str, url: &str| vec![Fix { page: "", url: Some(url.into()), label: label.into() }];
+    assert_eq!(v.issues, [
+        IssueView { title: "Acme is not connected to GitHub yet".into(), detail: "No jobs can come until it is.".into(), quiet: false, fixes: fix("Connect GitHub", "https://ci.example/github") },
+        IssueView { title: "GitHub comes first".into(), detail: "Jobs that GitHub can take go there before this PC.".into(), quiet: true, fixes: fix("Change the order", "https://ci.example/order") },
+        IssueView { title: "No jobs".into(), detail: "Couldn't download its image".into(), quiet: false, fixes: vec![] },
+    ]);
+    assert_eq!(json!(v)["issues"][0]["fixes"], json!([{ "page": "", "url": "https://ci.example/github", "label": "Connect GitHub" }]));
+    // (Nothing of a host that stopped; a button it has no page for is none of this app's.)
+    assert!(shown(&s, false).issues.is_empty());
+    let none = said("Acme", json!([{ "what": "arch", "title": "t", "detail": "d", "button": "Run x64 jobs too" }, { "what": "off", "title": "t", "detail": "d" }]), json!({}));
+    assert!(shown(&none, true).issues.iter().all(|i| i.fixes.is_empty()));
+    // Its image being made: how far.
+    let v = shown(&said("Acme", json!([]), json!({ "image": { "state": "making", "said": "layer 3 of 16, 86 of 172 MB" } })), true);
+    assert_eq!((v.state.as_str(), v.tone, v.look, v.no_jobs.as_str()), ("Getting ready", "neutral", "idle", "None yet: their image is being made"));
+    assert_eq!(v.image, Some(view::Making { fraction: Some(2.5 / 16.0), words: "Downloading the image · layer 3 of 16".into() }));
 }
 
 #[test]
@@ -627,7 +765,7 @@ case "$1" in
   --version) echo "superci-host {version}";;
   service) case "$2" in
     retrieve) cat "{d}/service.json" 2>/dev/null || echo '{{"service":false,"by_app":false}}';;
-    create) [ -f "{d}/no-serve" ] && {{ echo "no room"; exit 1; }}; echo '{{"service":true,"by_app":true}}' > "{d}/service.json"; echo Serving;;
+    create) sleep "$(cat "{d}/serve_s" 2>/dev/null || echo 0)"; [ -f "{d}/no-serve" ] && {{ echo "no room"; exit 1; }}; echo '{{"service":true,"by_app":true}}' > "{d}/service.json"; echo Serving;;
     delete) rm -f "{d}/service.json"; echo Stopped;;
   esac;;
   delete) rm -f "{f}/host.json"; echo "This computer is out of the CI.";;
@@ -652,7 +790,6 @@ fn app(name: &str) -> (api::App, std::path::PathBuf, std::path::PathBuf) {
     (api::App::new(host, "build-box", Resources { cpus: 8, memory_gb: 32 }, "0.27.0"), dir, folder)
 }
 
-#[cfg(unix)]
 fn call(a: &api::App, req: serde_json::Value) -> serde_json::Value { serde_json::from_str(&a.call(&req.to_string())).unwrap() }
 
 #[cfg(unix)]
@@ -683,7 +820,14 @@ fn the_windows_app_asks_its_native_library_in_json_and_the_host_follows() {
     let s = call(&a, json!({ "op": "settings" }));
     assert_eq!(s["machine"], json!({ "cpus": 8, "memory_gb": 32 }));
     assert_eq!((s["settings"]["total"]["cpus"].as_u64(), s["settings"]["jobs"].as_u64()), (Some(4), Some(2)));
+    assert_eq!((s["job_disks"].as_str(), s["github_sizes"].as_str()), (Some(JOB_DISKS), Some(GITHUB_SIZES)));
     let mut changed = s["settings"].clone();
+    // (How many fit with those, before they are saved; the disk free now, once its host says it.)
+    assert_eq!(call(&a, json!({ "op": "fits", "settings": changed })), json!({ "private": "2 jobs", "public": "1 job", "held": "Set to 2 jobs at once." }));
+    std::fs::write(folder.join("status.json"), format!(r#"{{"state":"on","at_ms":{},"room":{{"jobs":0,"cpus":4,"memory_mb":16384,"job_cpus":4,"job_memory_mb":16384,"free_disk_gb":75}}}}"#, api::now_ms())).unwrap();
+    assert_eq!(call(&a, json!({ "op": "fits", "settings": changed })), json!({ "private": "1 job", "public": "1 job", "held": "75 GB is free on this disk. 10 GB of it stays free, and each job counts as 60 GB." }));
+    std::fs::remove_file(folder.join("status.json")).unwrap();
+    assert!(call(&a, json!({ "op": "fits" }))["error"].as_str().unwrap().starts_with("settings: "));
     changed["jobs"] = json!(3);
     assert_eq!(call(&a, json!({ "op": "save", "settings": changed })), json!({ "ok": true, "said": "Serving" }));
     assert_eq!(a.host.kept().jobs, Some(3));
@@ -801,10 +945,35 @@ fn pairing_says_its_code_until_approved_then_serves_or_says_why_not() {
     std::fs::remove_file(dir.join("no-code")).unwrap();
     std::fs::write(dir.join("join_s"), "1").unwrap();
     call(&a, json!({ "op": "pair", "plane": "https://ci.example", "name": "box" }));
-    assert_eq!(until("paired"), json!({ "state": "paired" }));
+    // In, and its CI not heard of yet: asked for some seconds.
+    assert_eq!(until("paired"), json!({ "state": "paired", "asking": true }));
     assert!(folder.join("host.json").exists() && asked(&dir).contains("service create"));
-    // (How it ended stays said until the next.)
-    assert_eq!(call(&a, json!({ "op": "pairing" })), json!({ "state": "paired" }));
+    // (How it ended stays said until the next.) What is left there first, once it says so; or nothing is.
+    let says = |ci: serde_json::Value, more: &str| std::fs::write(folder.join("status.json"), format!(r#"{{"state":"on","at_ms":{},"running":[]{more},"joins":[{{"plane":"https://ci2.example","host":"h0","runner":"computers","state":"on"}},{ci}]}}"#, api::now_ms())).unwrap();
+    let ci = |lacks: serde_json::Value| json!({ "plane": "https://ci.example/", "host": "h1", "runner": "computers", "state": "on", "name": "Acme", "lacks": lacks });
+    says(ci(json!([lack("order"), lack("github")])), "");
+    let left = json!({ "title": "Acme is not connected to GitHub yet", "detail": "No jobs can come until it is.", "quiet": false, "fixes": [{ "page": "", "url": "https://ci.example/github", "label": "Connect GitHub" }] });
+    assert_eq!(call(&a, json!({ "op": "pairing" })), json!({ "state": "paired", "title": "Acme", "left": left, "making": false }));
+    says(ci(json!([])), r#","image":{"state":"making"}"#);
+    assert_eq!(call(&a, json!({ "op": "pairing" })), json!({ "state": "paired", "title": "Acme", "left": null, "making": true }));
+    // One from before never says: paired is all there is to say, after a while.
+    says(json!({ "plane": "https://ci.example", "host": "h1", "runner": "computers", "state": "on" }), "");
+    assert_eq!(call(&a, json!({ "op": "pairing" })), json!({ "state": "paired", "asking": true }));
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(api::SAYS_MS + 3000);
+    let last = loop { says(json!({ "plane": "https://ci.example", "host": "h1", "runner": "computers", "state": "on" }), ""); let p = call(&a, json!({ "op": "pairing" })); if p["asking"].is_null() || std::time::Instant::now() > end { break p } std::thread::sleep(std::time::Duration::from_millis(100)) };
+    assert_eq!(last, json!({ "state": "paired", "title": null, "left": null, "making": false }));
+    let _ = std::fs::remove_file(folder.join("status.json"));
+    // Asked again while it is being served, which takes a while on some computers: in, by each answer.
+    std::fs::write(dir.join("join_s"), "0").unwrap();
+    std::fs::write(dir.join("serve_s"), "2").unwrap();
+    call(&a, json!({ "op": "pair", "plane": "https://ci.example", "name": "box" }));
+    let begun = std::time::Instant::now();
+    let answers: Vec<serde_json::Value> = std::thread::scope(|s| {
+        let asks: Vec<_> = (0..12).map(|i| { let a = &a; s.spawn(move || { std::thread::sleep(std::time::Duration::from_millis(150 * i)); call(a, json!({ "op": "pairing" })) }) }).collect();
+        asks.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert!(answers.iter().all(|p| ["waiting", "paired"].contains(&p["state"].as_str().unwrap())) && answers.last().unwrap()["state"] == "paired" && begun.elapsed().as_millis() >= 2000, "{answers:?}");
+    std::fs::remove_file(dir.join("serve_s")).unwrap();
     // Refused: its last words.
     std::fs::write(dir.join("refuse"), "").unwrap();
     std::fs::write(dir.join("join_s"), "0").unwrap();
@@ -1127,8 +1296,9 @@ fn a_lines_colours_are_the_terminals_eight_and_every_other_control_is_left_out()
 
 #[test]
 fn the_windows_app_is_told_a_jobs_steps_and_one_steps_lines() {
-    let dir = kept_log("api");
-    let (a, home, _) = app("joblog");
+    let (dir, home) = (kept_log("api"), temp("joblog"));
+    let host = host::Host { superci: home.join("superci"), kept_file: home.join("app.json"), bundled: None, given: None, mac: false };
+    let a = api::App::new(host, "build-box", Resources { cpus: 8, memory_gb: 32 }, "0.27.0");
     let ask = |r: serde_json::Value| call(&a, r);
     let log = dir.join("job.log").display().to_string();
     let v = ask(serde_json::json!({ "op": "log", "log": log }));

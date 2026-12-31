@@ -1,8 +1,8 @@
 # SuperCI for Windows, used as a person uses it, on a Windows machine with a desktop (never your own: it opens and quits
 # SuperCI, starts Explorer again, moves the pointer and clicks): opened and opened again, with its window closed, minimized
 # or behind another; opened at sign-in; its icon there again after Explorer starts again; the icon pressed with the mouse,
-# from the keyboard and by a screen reader; a link of the dashboard's. Each time what must be there is: a window in front
-# and wholly on a screen, or a menu that takes a click.
+# from the keyboard and by a screen reader; a link of the dashboard's, and this PC let in from it. Each time what must be
+# there is: a window in front and wholly on a screen, or a menu that takes a click; and what is left to do until jobs come.
 #   powershell -File apps\windows\smoke.ps1 PATH\TO\SuperCI.exe [FOLDER FOR PICTURES]
 param([Parameter(Mandatory)][string]$App, [string]$Snaps = "snaps")
 $ErrorActionPreference = "Stop"
@@ -155,6 +155,15 @@ function Asks($address) {
   foreach ($x in $edits) { try { if ($x.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -eq $address) { return $true } } catch { } }
   $false
 }
+# Words its window shows, by how they begin; and a button of its, pressed.
+function Shows($words) {
+  $w = Window; if (-not $w) { return $false }
+  $texts = [System.Windows.Automation.AutomationElement]::FromHandle($w.H).FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)))
+  foreach ($x in $texts) { try { if ($x.Current.Name -like "$words*") { return $true } } catch { } }
+  $false
+}
+function Its-Button($words) { $w = Window; if ($w) { Find $words ([System.Windows.Automation.AutomationElement]::FromHandle($w.H)) } }
+function Press($words) { $b = Its-Button $words; if ($b) { $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }; [bool]$b }
 Say "A link of the dashboard's, with SuperCI minimized"
 if (Window) { [void][Win]::ShowWindow((Window).H, 6) }
 Start-Sleep 1
@@ -169,6 +178,29 @@ Start-Process "superci://join?plane=https%3A%2F%2Fci.example.org"
 Must "it asks with the new address" (Wait 15 { Asks "https://ci.example.org" })
 Must "SuperCI is still there" ([bool](Its))
 Stop
+
+# (Issue 336: beside the fixtures' stand-in for superci-host, which is let in by a workspace not connected to GitHub yet.)
+if ($env:SUPERCI_HOST_PROGRAM) {
+  Say "Let in by a workspace that is not connected to GitHub yet"
+  $its = Join-Path $env:SUPERCI_HOME host
+  $kept = @{}; foreach ($f in "host.json", "status.json") { $kept[$f] = [IO.File]::ReadAllText((Join-Path $its $f)) }
+  Start-Process "superci://join?plane=https%3A%2F%2Fsuperci.example.com"
+  Must "asking to pair with that address" (Wait 40 { Asks "https://superci.example.com" })
+  Start-Sleep 1
+  Must "its button takes a press" (Press "Get pairing code")
+  Must "the code to approve shows" (Wait 10 { Shows "WXYZ-2345" })
+  Picture "code"
+  Must "then that this PC is in" (Wait 20 { Shows "This PC is in Acme" })
+  Must "with what is left to do" (Shows "Acme is not connected to GitHub yet")
+  Must "and the button that does it" ([bool](Its-Button "Connect GitHub"))
+  Picture "let-in"
+  Must "put off, the dialog closes" ((Press "Later") -and (Wait 6 { -not (Shows "This PC is in Acme") }))
+  Must "its window says that no jobs come yet" (Wait 6 { Shows "No jobs can come yet" })
+  Must "and why" ((Shows "Acme is not connected to GitHub yet") -and [bool](Its-Button "Connect GitHub"))
+  Picture "no-jobs-yet"
+  Stop
+  foreach ($f in $kept.Keys) { [IO.File]::WriteAllText((Join-Path $its $f), $kept[$f]) }
+}
 
 Say "A link that starts SuperCI"
 Start-Process "superci://join?plane=https%3A%2F%2Fsuperci.example.com"

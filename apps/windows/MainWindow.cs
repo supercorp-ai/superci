@@ -278,6 +278,19 @@ public sealed partial class MainWindow : Window
         var o => WinRT.CastExtensions.As<T>(o),
     };
 
+    /// <summary>A page of a dashboard's, in the browser (nothing else: its address came from there).</summary>
+    static void OpenPage(string url)
+    {
+        if (Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp)) OpenPath(u.AbsoluteUri);
+    }
+
+    /// <summary>What fixes something: a page of this app's, or one of a dashboard's.</summary>
+    Button FixButton(JsonNode? f, bool accent = false)
+    {
+        var (to, url) = (f.Text("page"), f.Text("url"));
+        return Action(url.Length > 0 ? $"{f.Text("label")} ↗" : f.Text("label"), () => { if (url.Length > 0) OpenPage(url); else Show(to); return Task.CompletedTask; }, accent);
+    }
+
     internal static void OpenPath(string path)
     {
         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); } catch (Exception) { /* (Nothing to open it with: nothing happens.) */ }
@@ -289,7 +302,14 @@ public sealed partial class MainWindow : Window
     {
         var c = Column("This PC");
         var state = new TextBlock { Text = view.Text("state"), FontSize = 13, FontWeight = StrongWeight, Foreground = Tone(view.Text("tone")) };
-        c.Children.Add(Group("", [Row(view.Text("computer"), view.Text("machine"), state, new FontIcon { Glyph = "", FontSize = 28 })]));
+        var top = new List<UIElement> { Row(view.Text("computer"), view.Text("machine"), state, new FontIcon { Glyph = "", FontSize = 28 }) };
+        // (What its jobs start from, while it is being made: how far.)
+        if (view["image"] is JsonObject image)
+        {
+            var far = image["fraction"]?.GetValue<double>();
+            top.Add(Row("Getting the image jobs start from", $"{image.Text("words")} · Once, then a job starts in seconds.", new ProgressBar { Width = 160, Maximum = 1, Value = far ?? 0, IsIndeterminate = far is null }));
+        }
+        c.Children.Add(Group("", top));
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         actions.Children.Add(view.Text("primary") switch
         {
@@ -307,18 +327,20 @@ public sealed partial class MainWindow : Window
             var copy = Action("Copy", () => { var d = new Windows.ApplicationModel.DataTransfer.DataPackage(); d.SetText(code); Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(d); return Task.CompletedTask; });
             c.Children.Add(Group("Pairing", [Row(code, p.Text("hint"), copy)]));
         }
-        var issues = view.Items("issues").Select(i =>
+        // (What keeps jobs from coming, and what is up here; then what is only worth knowing.)
+        List<UIElement> Issues(bool quiet) => view.Items("issues").Where(i => i.Flag("quiet") == quiet).Select(i =>
         {
             var fixes = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-            foreach (var f in i.Items("fixes")) { var to = f.Text("page"); fixes.Children.Add(Action(f.Text("label"), () => { Show(to); return Task.CompletedTask; })); }
-            return (UIElement)Row(i.Text("title"), i.Text("detail"), fixes, new FontIcon { Glyph = "", Foreground = Tone("warn") });
+            foreach (var f in i.Items("fixes")) fixes.Children.Add(FixButton(f));
+            return (UIElement)Row(i.Text("title"), i.Text("detail"), fixes, new FontIcon { Glyph = quiet ? "" : "", Foreground = Tone(quiet ? "neutral" : "warn") });
         }).ToList();
-        if (issues.Count > 0) c.Children.Add(Group("Needs a look", issues));
+        if (Issues(false) is { Count: > 0 } loud) c.Children.Add(Group("Needs a look", loud));
+        if (Issues(true) is { Count: > 0 } known) c.Children.Add(Group("", known));
         var jobs = view.Items("jobs").Select(j => (UIElement)Row(j.Text("title"), j.Text("detail"), j.Text("steps") is { Length: > 0 } steps ? Action("Log", () => { ShowLog(j.Text("title"), j.Text("detail"), "", "steps", steps); return Task.CompletedTask; }) : null, new ProgressRing { IsActive = true, Width = 16, Height = 16, Foreground = Resource<Brush>("SuperBlue") })).ToList();
         if (jobs.Count == 0) jobs.Add(Row(view.Text("no_jobs"), ""));
         c.Children.Add(Group("Active jobs", jobs));
         var kept = view.Items("allocated").Select(r => (UIElement)Row(r.Text("title"), r.Text("detail"))).ToList();
-        if (kept.Count > 0) c.Children.Add(Group("Allocated", kept));
+        if (kept.Count > 0) c.Children.Add(Group("Room for jobs", kept));
         return c;
     }
 
@@ -343,10 +365,11 @@ public sealed partial class MainWindow : Window
         var a = await Native.CallAsync("settings");
         var s = a["settings"]!.AsObject();
         var m = a["machine"]!;
+        Action changed = () => { };
         NumberBox Box(double value, double lo, double hi, Action<int> set)
         {
             var b = new NumberBox { Value = value, Minimum = lo, Maximum = Math.Max(lo, hi), SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline, SmallChange = 1, MinWidth = 140 };
-            b.ValueChanged += (_, e) => { if (!double.IsNaN(e.NewValue)) set((int)e.NewValue); };
+            b.ValueChanged += (_, e) => { if (!double.IsNaN(e.NewValue)) { set((int)e.NewValue); changed(); } };
             return b;
         }
         var total = s["total"]!.AsObject();
@@ -354,14 +377,32 @@ public sealed partial class MainWindow : Window
         c.Children.Add(Group("For all jobs", [
             Row("Cores", "", Box(total.Number("cpus"), 1, m.Number("cpus"), v => total["cpus"] = v)),
             Row("Memory", "GB", Box(total.Number("memory_gb"), 2, m.Number("memory_gb"), v => total["memory_gb"] = v)),
-            Row("Disk", "GB for job disks", Box(s.Number("total_disk_gb"), 14, 16000, v => s["total_disk_gb"] = v)),
+            Row("Job disks", $"GB. {a.Text("job_disks")}", Box(s.Number("total_disk_gb"), 14, 16000, v => s["total_disk_gb"] = v)),
             Row("Jobs at once", "", Box(s.Number("jobs"), 1, 16, v => s["jobs"] = v)),
         ], $"This PC has {m.Number("cpus")} cores and {m.Number("memory_gb")} GB of memory."));
         c.Children.Add(Group("Each job, at most", [
             Row("Cores", "", Box(s.Number("cpus"), 1, m.Number("cpus"), v => s["cpus"] = v)),
             Row("Memory", "GB", Box(s.Number("memory_gb"), 2, m.Number("memory_gb"), v => s["memory_gb"] = v)),
             Row("Disk", "GB", Box(s.Number("disk_gb"), 14, 1000, v => s["disk_gb"] = v)),
-        ], "Jobs get GitHub's sizes: 4 cores and 16 GB for a public repository, 2 and 8 for a private one."));
+        ]));
+        // (As the numbers above change, before they are saved.)
+        TextBlock Count() => new() { FontSize = 13, FontWeight = StrongWeight };
+        var (its, others, held) = (Count(), Count(), Dim(""));
+        var fits = Group("How many fit at once", [Row("Private repositories", "2 cores · 8 GB of memory", its), Row("Public repositories", "4 cores · 16 GB of memory", others)], a.Text("github_sizes"));
+        fits.Children.Add(held);
+        c.Children.Add(fits);
+        var asked = 0;
+        async void Fits()
+        {
+            var mine = ++asked;
+            var f = await Native.CallAsync("fits", new JsonObject { ["settings"] = s.DeepClone() });
+            // (Changed again meanwhile: the later answer is the one.)
+            if (mine != asked) return;
+            (its.Text, others.Text, held.Text) = (f.Text("private"), f.Text("public"), f.Text("held"));
+            held.Visibility = held.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        changed = Fits;
+        Fits();
         c.Children.Add(SaveButton(s));
         return c;
     }
@@ -375,10 +416,13 @@ public sealed partial class MainWindow : Window
         var cache = new ComboBox { ItemsSource = new[] { "Automatic", "10 GB", "25 GB", "50 GB", "100 GB", "250 GB" }, SelectedIndex = Math.Max(0, Array.IndexOf(sizes, s.Number("cache_gb"))), MinWidth = 160 };
         cache.SelectionChanged += (_, _) => s["cache_gb"] = sizes[Math.Max(0, cache.SelectedIndex)];
         var c = Column("Images & cache");
-        c.Children.Add(Group("Job image", [
-            Row("Image", "Full has GitHub's tools; Slim is smaller and quicker to get.", image),
-            Row("Cache", "Automatic uses up to half the free disk, leaving at least 30 GB free.", cache),
+        c.Children.Add(Group("", [
+            Row("Image", "What jobs start from, kept once for all of them. Full has GitHub's tools and takes about 32 GB; Slim has fewer and takes about 3 GB.", image),
+            Row("Caches and artifacts", "The most they may keep. Automatic uses up to half the free disk, leaving at least 30 GB free.", cache),
         ]));
+        // (What all of it takes now. The image not chosen any more goes once the other is made.)
+        var takes = view.Items("takes").Select(r => (UIElement)Row(r.Text("title"), "", new TextBlock { Text = r.Text("detail"), FontSize = 13, FontWeight = StrongWeight })).ToList();
+        if (takes.Count > 0) c.Children.Add(Group("On this disk now", takes, $"{view.Items("allocated").Last().Text("detail")}."));
         c.Children.Add(SaveButton(s));
         return c;
     }
@@ -401,7 +445,7 @@ public sealed partial class MainWindow : Window
     UIElement DrawWorkspaces()
     {
         var c = Column("Workspaces");
-        var cis = view.Items("cis").Select(ci => (UIElement)Row(ci.Text("plane"), $"{ci.Text("runner")} · {ci.Text("state")}")).ToList();
+        var cis = view.Items("cis").Select(ci => (UIElement)Row(ci.Text("title"), ci.Text("plane"), new TextBlock { Text = ci.Text("state"), FontSize = 13, FontWeight = StrongWeight, Foreground = Tone(ci.Text("tone")) })).ToList();
         if (cis.Count == 0) cis.Add(Row("Not paired", "Pair this PC with your CI to take its jobs."));
         c.Children.Add(Group("", cis));
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -549,12 +593,34 @@ public sealed partial class MainWindow : Window
                     var s = p.Number("left_s");
                     left.Text = $"Waiting for approval · expires in {s / 60}:{s % 60:00}";
                     break;
-                case "paired": t.Stop(); d.Hide(); Say("This PC is paired.", InfoBarSeverity.Success); break;
+                case "paired" when p.Flag("asking"): (code.Visibility, left.Text) = (Visibility.Collapsed, "Paired. Asking what is left to do…"); break;
+                case "paired": t.Stop(); Paired(d, p); break;
                 default: t.Stop(); why.Text = p.Text("said") is { Length: > 0 } w ? w : "Not paired."; break;
             }
         };
         d.Closed += (_, _) => t.Stop();
         t.Start();
+    }
+
+    /// <summary>Paired: the one thing left until its jobs come here, with the page where it is done; or that nothing is.</summary>
+    void Paired(ContentDialog d, JsonNode p)
+    {
+        var (ci, left) = (p.Text("title"), p["left"]);
+        d.Title = ci.Length > 0 ? $"This PC is in {ci}" : "This PC is paired";
+        var body = new StackPanel { Spacing = 12, MinWidth = 380 };
+        if (left is not null)
+        {
+            body.Children.Add(Dim("One thing is left to set up."));
+            body.Children.Add(new TextBlock { Text = left.Text("title"), FontSize = 15, FontWeight = StrongWeight, TextWrapping = TextWrapping.Wrap });
+            body.Children.Add(new TextBlock { Text = left.Text("detail"), TextWrapping = TextWrapping.Wrap });
+            foreach (var f in left.Items("fixes")) body.Children.Add(FixButton(f, accent: true));
+        }
+        else body.Children.Add(new TextBlock { Text = p.Flag("making") ? "Its jobs can run here once the image they start from is made. That happens once, by itself, and takes a while." : "Its jobs can run here now.", TextWrapping = TextWrapping.Wrap });
+        d.Content = body;
+        d.PrimaryButtonText = "";
+        d.CloseButtonText = left is null ? "Done" : "Later";
+        d.DefaultButton = ContentDialogButton.Close;
+        _ = Refresh();
     }
 
     // MARK: screenshots
