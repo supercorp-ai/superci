@@ -30,6 +30,14 @@ concurrency:
 env:
   # OpenVMM 0.6.0 (microsoft/openvmm, tag openvmm-v0.6.0), by its commit.
   OPENVMM_COMMIT: f5fbeb5b0eacb8540bdf2a7103d747e756260b65
+  # (The tests' stack, as every other workflow that runs them gives them.)
+  RUST_MIN_STACK: "16777216"
+
+# (Windows' own default, PowerShell, goes on after a program of a step fails, and the step passes when its last one does:
+# the app model's tests did not even compile here for a while, and nothing said so. A step that needs PowerShell names it.)
+defaults:
+  run:
+    shell: bash
 
 jobs:
   # What a job's VM starts with (Linux programs): superci-init, mke2fs, superci-cache and superci-job, as ./build.sh makes them.
@@ -129,7 +137,6 @@ jobs:
           cargo test -p superci-host --test join
       # (The programs it carries are empty stand-ins: none is sent anywhere here.)
       - name: superci's own commands, asked of a control plane
-        shell: bash
         run: |
           for f in crates/plane-aws/build/bootstrap.zip crates/plane-cloudflare/build/index.js crates/plane-cloudflare/build/index_bg.wasm crates/plane-modal/build/superci-plane \
             crates/runners-cloudflare/build/index.js crates/runners-cloudflare/build/index_bg.wasm \
