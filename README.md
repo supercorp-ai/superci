@@ -230,6 +230,8 @@ cargo install superci                           # built from source by Rust
 - Shmuel Hizmi ([@shmuelhizmi](https://github.com/shmuelhizmi))
 - Alex Pan ([@HelloAlexPan](https://github.com/HelloAlexPan))
 - [@kyya](https://github.com/kyya)
+- Assaf Arkin ([@assaf](https://github.com/assaf))
+- Jackson Cantrell ([@CantrellJax](https://github.com/CantrellJax))
 
 ## License
 

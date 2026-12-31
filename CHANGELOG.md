@@ -2,15 +2,27 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
-## 0.33.2
+## 0.34.0
 
-Windows PCs can join, and you see what moves before it does
+Your computers say why no job comes, with a button that fixes it, and Windows PCs can join
 
+- **Your computers say why no job comes, and one button fixes it.** SuperCI for Mac, Windows and Linux said "Ready for jobs" even when none could come. Now it says what is missing right after pairing and on its first page: a workspace that is not connected to GitHub yet, computers that are not in the order, or jobs that ask for another processor. It also says when another provider goes first. Found by Assaf Arkin ([@assaf](https://github.com/assaf)) in [#336](https://github.com/supercorp-ai/superci/issues/336).
+- **You see which jobs skip your Mac before they run.** `runs-on: superci` asks for an x64 machine, and a Mac runs arm64 ones, so such jobs went elsewhere with nothing said. Routing, Overview, a job's page, `superci hosts list` and the app say so now. "Fix this" opens a page with the ways to change it: run x64 jobs on the Mac too, let `superci` ask for arm64, or leave it as it is.
+- **A job that only your Mac could run waits and says what for.** With a Mac alone, a job that asked for x64 failed at once. Now it waits, says that the Mac has to run x64 jobs first, and starts by itself once it does, also while the Mac is still making its x64 image.
 - **A Windows PC can be added as one of your computers.** Every control plane turned it away since 0.27.0, with "Say the computer's name, os (macos or linux)…". Update the control plane, then join it again: the PC's own program needs no update. The dashboard also names it Windows, where it would have said Linux.
+- **The disk numbers say what they are.** The apps showed seven sizes without saying which one a job needs. Now each has its own words: the image all jobs start from, kept once; a job's own disk, made when it starts and deleted when it ends; and the most all of those may take together, of which nothing is set aside. Resources says how many jobs of a private and of a public repository fit at once, and what keeps more out. Images & cache lists what SuperCI takes on your disk now. Asked for by [@assaf](https://github.com/assaf) in [#339](https://github.com/supercorp-ai/superci/issues/339).
+- **About 11 GB of your disk comes back**, twice that with x64 jobs on: what an image is made of is deleted once it is made. And when you turn macOS or x64 jobs off, their image can go too: "Delete it" in SuperCI for Mac, or `superci-host images delete --of=macos` and `--of=x64`. The macOS one takes about 60 GB, the x64 one about 32.
+- **SuperCI for Mac always opens.** With its menu bar icon hidden, by macOS or a menu bar manager, its menu opened off the screen and opening the app again showed nothing. The menu now opens under the menu bar, and opening the app always shows its window. Found by [@assaf](https://github.com/assaf) in [#337](https://github.com/supercorp-ai/superci/issues/337).
+- **SuperCI for Windows always opens too**, in front and wholly on the screen. Its icon comes back after Explorer starts again, and Quit works while a question is open. "Open in SuperCI" in the dashboard opens it on Windows, which it never did.
+- On Windows and Linux, a pairing that fails says why and can be tried again. The window went on saying "Waiting for approval".
 - **Move your jobs shows what would change before anything does.** Overview's last step and Workflows open it. Pick a repository and see each job GitHub ran there last, what it asks for now, and whether it moves to SuperCI or stays, with why. One button copies a prompt that names those jobs for your coding agent, which opens a pull request. SuperCI needs no new GitHub permission for this and never reads your files. If you plan to add GitHub's runners, Blacksmith or similar later, say so there (or `superci workflows update --route-job`): the workflows get a route job from the start, and need no second change.
 - **`superci workflows update` writes the route job.** With a provider such as Blacksmith, BuildPulse or GitHub in the order, it used to write a plain `runs-on` line, which those providers cannot take. It now adds the route job, points each job at it, and keeps existing `needs` and matrices. Check YAML suggests the same. A job that no provider in your order can run, such as a Mac job without a Mac, is left where it is, with why. So is one for another processor or a larger machine of GitHub's (`windows-11-arm`, `macos-15-intel`), which used to become a plain Windows or Mac job.
+- **Signing in to a team's `superci server` waits while GitHub or GitLab is busy**, and goes on by itself. When either answered "too many requests", the person was turned away.
+- Overview's first step leads straight to connecting GitHub or GitLab.
+- Sengi gets jobs in organizations that have its older GitHub App too. SuperCI looked for the newer one alone, and sent those jobs elsewhere. By Jackson Cantrell ([@CantrellJax](https://github.com/CantrellJax)) of Sengi in [#338](https://github.com/supercorp-ai/superci/pull/338).
+- Coreload gives $2 of free credit now, once, for jobs of up to 10 minutes. It was $6, for jobs of up to 30.
 
-Thanks to [@kyya](https://github.com/kyya), who found why Windows was turned away ([335](https://github.com/supercorp-ai/superci/issues/335)).
+Thanks to [@assaf](https://github.com/assaf), who wrote down three times exactly where the apps left people stuck, to [@kyya](https://github.com/kyya), who found why Windows was turned away ([#335](https://github.com/supercorp-ai/superci/issues/335)), and to [@CantrellJax](https://github.com/CantrellJax).
 
 ## 0.33.1 — 2026-12-30
 
