@@ -258,6 +258,8 @@ public sealed partial class MainWindow : Window
         if (detail.Length > 0) words.Children.Add(Dim(detail));
         Grid.SetColumn(words, 1);
         g.Children.Add(words);
+        // (A number, a choice or a switch has no words of its own: a screen reader says the row's.)
+        if (end is NumberBox or ComboBox or ToggleSwitch) Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(end, title);
         if (end is not null) { Grid.SetColumn((FrameworkElement)end, 2); ((FrameworkElement)end).VerticalAlignment = VerticalAlignment.Center; g.Children.Add(end); }
         return g;
     }
