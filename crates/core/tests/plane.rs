@@ -12411,7 +12411,7 @@ fn a_repositorys_past_jobs_are_said_with_what_becomes_of_each() {
     assert_eq!(states(0), ["test moves superci", "moved here -", "theirs stays -", "fast stays -", "own stays -", "none stays -"], "{said}");
     assert_eq!((said["files"][0]["jobs"][0]["legs"].as_u64(), said["files"][0]["jobs"][0]["ms"].as_u64()), (Some(2), Some(360_000)));
     assert!(said["files"][0]["jobs"][3]["why"].as_str().unwrap().contains("Blacksmith"), "{said}");
-    assert_eq!(states(1), ["build-mac stays superci/os=macos/image=macos15", "deploy / web asks superci"], "{said}");
+    assert_eq!(states(1), ["build-mac stays superci/os=macos", "deploy / web asks superci"], "{said}");
     assert!(!said["files"][1]["jobs"][0]["why"].as_str().unwrap().is_empty(), "{said}");
     // (Its last run is there and GitHub does not say its jobs; and one that never ran.)
     assert_eq!((said["files"][2]["ran_at"].is_string(), states(2).len()), (true, 0));
@@ -16817,7 +16817,8 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_stopped_for_an_xcode_is_run_again_from_its_own_mac_or_says_why_not,
         a_job_waits_while_modal_fetches_the_image_it_starts_from,
         a_run_from_a_computers_job_in_an_image_of_its_own_is_taken_from_the_control_plane,
-        cloudflares_larger_machines_run_a_job_that_names_it_or_that_nothing_else_runs
+        cloudflares_larger_machines_run_a_job_that_names_it_or_that_nothing_else_runs,
+        a_repositorys_past_jobs_are_said_with_what_becomes_of_each
     ];
     // (Each test of this file is in it but those that already step through every point of a flow themselves.)
     let stepping = ["a_sandbox_machine_given_another_job_as_it_starts_is_deleted_once_that_job_is_over", "a_limit_on_jobs_at_once_holds_for_jobs_that_start_in_the_same_moment", "a_job_cancelled_at_any_step_of_its_start_or_of_a_sweep_leaves_no_machine_and_stays_cancelled", "a_job_that_begins_at_any_step_of_a_sweep_keeps_its_machine",

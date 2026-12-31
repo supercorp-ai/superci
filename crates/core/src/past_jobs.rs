@@ -86,6 +86,7 @@ impl<'a> ControlPlane<'a> {
                             match said[&label].clone() { Some(why) => ("stays", Some(label), Some(why)), None if puts_out(j["name"].as_str().unwrap_or_default()) => ("asks", Some(label), None), None => ("moves", Some(label), None) }
                         }
                         (None, Some((v, _))) => ("stays", None, Some(format!("asks for {}'s runner by its own label", v.name))),
+                        (None, None) if ["windows-", "macos-"].iter().any(|s| l.starts_with(s)) => ("stays", None, Some("asks for a processor or a size SuperCI has no label for".into())),
                         (None, None) => ("stays", None, Some("asks for a runner that is not GitHub's".into())),
                     },
                     _ => ("stays", None, Some("asks for a runner of your own".into())),
