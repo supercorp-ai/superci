@@ -185,6 +185,12 @@ Must "its menu opens" (Wait 6 { [bool](Menu) })
 # (Its last entry, clicked as a person does.)
 $m = Menu
 if ($m) { $r = New-Object Win+RECT; [void][Win]::GetWindowRect($m, [ref]$r); Start-Sleep -Milliseconds 500; [Win]::Click([int](($r.Left + $r.Right) / 2), $r.Bottom - 16, $false) }
+# (While jobs run on this PC, as beside the fixtures' stand-in for superci-host, it asks first what of them.)
+function Asked { $w = Window; if ($w) { Find "Stop Jobs and Quit" ([System.Windows.Automation.AutomationElement]::FromHandle($w.H)) } }
+[void](Wait 10 { -not (Its) -or (Asked) })
+$stop = Asked
+if ($env:SUPERCI_HOST_PROGRAM) { Must "it asks what of the jobs that run" ([bool]$stop) }
+if ($stop) { Start-Sleep 1; Picture "quit-asks"; $stop.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
 Must "SuperCI quits" (Wait 15 { -not (Its) })
 Stop
 
