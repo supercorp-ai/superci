@@ -14876,6 +14876,26 @@ fn a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is(
     host.set("https://ghe.acme.example/api/v3");
     let own = Config { app: Some(App { host: Some("ghe.acme.example".into()), ..app() }), ..config.clone() };
     assert_eq!(blacksmith(&own, "/status")["app"], "https://ghe.acme.example/apps/blacksmith-sh");
+    // A service with an older App beside the one linked (Sengi): either is enough, and one on all repositories reaches
+    // them all, whatever the other was let on.
+    host.set("https://api.github.com");
+    let two = Config { routing: Routing { order: vec![Pool::of("sengi"), Pool::of("cloudflare")], ..config.routing.clone() }, ..config.clone() };
+    let on = |slug: &str, chosen: bool| serde_json::json!({ "id": 1, "app_slug": slug, "repository_selection": if chosen { "selected" } else { "all" }, "html_url": page, "suspended_at": null });
+    let (older, linked) = ("sengi-runners", "sengi-runners-for-organizations");
+    for (id, apps, place, installed, chosen_at) in [
+        (21, vec![], "cloudflare", false, None),
+        (22, vec![on(older, false)], "sengi", true, None),
+        (23, vec![on(linked, false)], "sengi", true, None),
+        (24, vec![on(older, true)], "sengi", true, Some(page)),
+        (25, vec![on(older, true), on(linked, false)], "sengi", true, None),
+    ] {
+        *there.borrow_mut() = serde_json::json!(apps);
+        store.0.borrow_mut().retain(|k, _| !k.starts_with("vendor-"));
+        clock.0.set(clock.0.get() + 20_000);
+        let s = blacksmith(&two, "/status");
+        assert_eq!((s["installed"].as_bool(), s["chosen_at"].as_str(), goes_by(&two, id).as_str()), (Some(installed), chosen_at, place), "{id}");
+        assert_eq!(s["app"], format!("https://github.com/apps/{linked}"));
+    }
 }
 
 #[test]

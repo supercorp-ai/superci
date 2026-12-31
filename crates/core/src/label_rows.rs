@@ -652,7 +652,7 @@ impl<'a> ControlPlane<'a> {
             Err(e) if e.contains("not accessible by integration") => { self.store.delete(&chosen).await?; return self.store.delete(&kept).await }
             said => said?,
         };
-        let of: Vec<_> = apps.into_iter().filter(|(a, _)| vendors::VENDORS.iter().any(|v| v.app == Some(a.as_str()))).collect();
+        let of: Vec<_> = apps.into_iter().filter(|(a, _)| vendors::VENDORS.iter().any(|v| v.apps().any(|x| x == a))).collect();
         put_json(self.store, &chosen, &of.iter().filter_map(|(a, at)| Some((a, at.as_ref()?))).collect::<std::collections::BTreeMap<_, _>>()).await?;
         put_json(self.store, &kept, &of.iter().map(|(a, _)| a).collect::<Vec<_>>()).await
     }
@@ -661,10 +661,15 @@ impl<'a> ControlPlane<'a> {
     /// there. None: not known (GitHub tells it only to an App that may read the organization's administration). And,
     /// where it is on chosen repositories only, the page they are chosen on: a job of any other one would wait there.
     async fn vendor_there(&self, owner: &str, v: &'static Vendor, used: f64) -> Result<(Option<bool>, Option<String>)> {
-        let Some(slug) = v.app else { return Ok((Some(true), None)) };
+        if v.app.is_none() { return Ok((Some(true), None)) }
         let kept = self.store.get_many(&[format!("{VENDOR_APPS}{owner}"), format!("{VENDOR_CHOSEN}{owner}")]).await?;
         let [apps, chosen] = [0, 1].map(|i| kept.get(i).and_then(|k| k.as_deref()).and_then(|k| serde_json::from_str::<serde_json::Value>(k).ok()));
-        if let Some(apps) = apps { return Ok((Some(apps.as_array().is_some_and(|a| a.iter().any(|a| a == slug))), chosen.and_then(|c| c[slug].as_str().map(str::to_string)))) }
+        if let Some(apps) = apps {
+            // (Any of its Apps will do. One on all repositories reaches them all, whatever another was let on.)
+            let there: Vec<_> = v.apps().filter(|slug| apps.as_array().is_some_and(|a| a.iter().any(|a| a == slug))).collect();
+            let pages: Option<Vec<_>> = there.iter().map(|slug| chosen.as_ref().and_then(|c| c[*slug].as_str().map(str::to_string))).collect();
+            return Ok((Some(!there.is_empty()), pages.and_then(|p| p.into_iter().next())))
+        }
         Ok(((used > 0.0 || self.store.get(&format!("{VENDOR_RAN}{owner}:{}", v.word)).await?.is_some()).then_some(true), None))
     }
 

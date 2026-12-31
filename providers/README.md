@@ -11,6 +11,8 @@ may hold; editors check against it.
 
 - `type`: `runner-service` (jobs reach it by its label: Blacksmith, Namespace…), `cloud` (SuperCI starts machines
   there: AWS, Cloudflare, Modal) or `code-host` (the CI's own runners: GitHub, GitLab).
+- `github_app`: a runner service's GitHub App, linked and checked to be installed. `other_github_apps`: its other Apps
+  that take jobs too, such as an older one; any of them installed is enough.
 - `sources`: where things were read, each with an id, its address and the day. Every row names one. A `quote` is the
   page's own words (pieces of them joined by " … "): each day `scripts/providers-freshness.py` checks that they are
   still on the page, that the page answers, and that it was read in the last 120 days.
