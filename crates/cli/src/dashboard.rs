@@ -4656,12 +4656,13 @@ impl Dashboard {
                         if let Err(e) = spec.check() { return Ok(message(400, "That machine does not go together", &esc(&e))) }
                         q.machine = spec;
                     }
-                    // What its plain label asks for, alone: the rest of its machine as it is.
-                    "arch" => {
-                        let arch = field("arch");
-                        if !["x64", "arm64"].contains(&arch.as_str()) { return Ok(message(400, "x64 or arm64", "Nothing has changed.")) }
+                    // What its plain label asks for of these alone: the rest of its machine as it is.
+                    "asks" => {
+                        for (key, value) in ["arch", "cpu", "ram"].map(|k| (k, field(k))).into_iter().filter(|(_, v)| !v.is_empty()) {
+                            if let Err(e) = q.machine.set(key, &value) { return Ok(message(400, "That machine is not understood", &esc(&e))) }
+                        }
                         // (x64 is the standard anyway: not kept.)
-                        q.machine.arch = Some(arch).filter(|a| a != "x64");
+                        q.machine.arch = q.machine.arch.filter(|a| a != "x64");
                         if let Err(e) = q.machine.check() { return Ok(message(400, "That machine does not go together", &esc(&e))) }
                     }
                     "limits" => {
@@ -5069,12 +5070,13 @@ impl Dashboard {
                         }
                         routing.order = order;
                     }
-                    // Jobs of an architecture may go past one's own computers, somebody says: no page asks for it to be
-                    // changed any more (`fine=no`: again; with no architecture, each of that runner's).
+                    // Jobs of an architecture, or too large for what one gets there (`size`), may go past one's own
+                    // computers, somebody says: no page asks for it to be changed any more (`fine=no`: again; with none
+                    // named, each of that runner's).
                     "arch_fine" => {
                         let (runner, arch, fine) = (field("runner"), field("arch"), field("fine") != "no");
-                        let known = ["x64", "arm64"].contains(&arch.as_str());
-                        if !computer_runners(&records).contains(&runner) || !(known || !fine && arch.is_empty()) { return Ok(message(400, "Which computers, and which jobs?", "A runner of your own computers, and x64 or arm64. Nothing has changed.")) }
+                        let known = ["x64", "arm64", superci_core::archs::SIZE].contains(&arch.as_str());
+                        if !computer_runners(&records).contains(&runner) || !(known || !fine && arch.is_empty()) { return Ok(message(400, "Which computers, and which jobs?", "A runner of your own computers, and x64, arm64 or size. Nothing has changed.")) }
                         if !cloudflare::plane_get(plane.url(), &self.status_key, "/hosts")?["skips"].is_array() {
                             return Ok(message(409, "Update the control plane first", "It does not know which jobs go past your computers: update it on the Control plane page (or `superci planes update`)."))
                         }
@@ -9455,8 +9457,8 @@ fn pools_card(v: &PlaneView, quotas: &HashMap<String, Result<u32>>, look: Option
         dialogs.push_str(&format!(r#"<dialog class="dlg" id="pool-{i}" onclick="if(event.target===this)this.close()"><form method="post" action="/routing" class="dlg-body" onsubmit="superciRegions(this)"><input type="hidden" name="action" value="pool"><input type="hidden" name="cloud" value="{}"><input type="hidden" name="current" value="{}"><div class="dlg-head">{}<span><strong>{}</strong><small>{}</small></span>{close}</div><label class="field"><span>Jobs at once</span><input type="number" name="max" min="1" max="999" placeholder="{}"{}><small>When this many run, the next job goes to the next provider (or waits). Left empty: {}.</small></label>{budget}{place}<div class="dlg-foot">{take_out}<button type="button" class="button secondary sm" onclick="this.closest('dialog').close()">Cancel</button><button class="button primary sm">Save</button></div></form></dialog>"#,
             esc(&p.cloud), esc(&current), logo(&logo_key, 36), esc(&name), esc(&what), esc(&v.default_jobs_at_once(v.records().provider_of(&p.cloud)).map_or("No limit".to_string(), |n| n.to_string())), value(p.max_jobs.map(|n| n.to_string())), esc(&default_jobs)));
     });
-    // (Those of a plain label that wait for a computer of another architecture are said under its row.)
-    let waiting: Vec<&serde_json::Value> = jobs.iter().filter(|j| j["state"] == "waiting" && j["no_arch"]["unsaid"] != true).collect();
+    // (Those of a plain label that wait for a computer as it is set are said under its row.)
+    let waiting: Vec<&serde_json::Value> = jobs.iter().filter(|j| j["state"] == "waiting" && !skips_view::said_in_row(j)).collect();
     let waiting = match waiting.as_slice() {
         [] => String::new(),
         [j, ..] => format!(r#"<div class="waiting">{} {} · {}</div>"#, pill("open", "Waiting"), if waiting.len() == 1 { "1 job".to_string() } else { format!("{} jobs", waiting.len()) },

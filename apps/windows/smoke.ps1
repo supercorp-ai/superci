@@ -214,6 +214,35 @@ if ($env:SUPERCI_HOST_PROGRAM) {
   foreach ($f in $kept.Keys) { [IO.File]::WriteAllText((Join-Path $its $f), $kept[$f]) }
 }
 
+# (As SuperCI up to 0.33.1 set a PC of 16 GB: a private repository's job takes 8 GB, and gets no room.)
+Say "The dashboard's link for what a job gets here, on a PC that gives it too little"
+function Link-To($words) {
+  $w = Window; if (-not $w) { return }
+  $all = [System.Windows.Automation.AutomationElement]::FromHandle($w.H).FindAll([System.Windows.Automation.TreeScope]::Descendants, (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Hyperlink)))
+  foreach ($x in $all) { try { if ($x.Current.Name -like "$words*" -and -not $x.Current.IsOffscreen) { return $x } } catch { } }
+}
+$set = Join-Path $env:APPDATA "SuperCI\app.json"
+$had = if (Test-Path $set) { [IO.File]::ReadAllText($set) }
+New-Item -ItemType Directory -Force (Split-Path $set) | Out-Null
+[IO.File]::WriteAllText($set, '{"totalCPUs":2,"totalMemoryGB":7,"cpus":2,"memoryGB":7,"jobs":1,"diskGB":14,"totalDiskGB":60}')
+Start-Process "superci://resources"
+Must "its window is wholly on a screen" (Wait 40 { Whole (Window) })
+Must "and in front" (Wait 5 { Front (Window) })
+Must "at how much a job gets" (Wait 15 { Shows "How many fit at once" })
+$room = "Make room for private repositories' jobs: 2 cores and 8 GB of memory"
+if ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory -ge 8GB) {
+  Must "with the way to give it enough" (Wait 6 { [bool](Link-To $room) })
+  Picture "too-little"
+  Start-Sleep 1
+  $b = Link-To $room; if ($b) { $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+  Must "taken, one fits" (Wait 6 { -not (Link-To $room) -and (Shows "1 job") })
+  Must "and it can be saved" (Press "Save")
+  Must "which keeps it" (Wait 10 { (([IO.File]::ReadAllText($set)) | ConvertFrom-Json).memoryGB -eq 8 })
+  Picture "room-made"
+}
+Stop
+if ($had) { [IO.File]::WriteAllText($set, $had) } else { Remove-Item $set -ErrorAction SilentlyContinue }
+
 Say "A link that starts SuperCI"
 Start-Process "superci://join?plane=https%3A%2F%2Fsuperci.example.com"
 Must "its window is wholly on a screen" (Wait 40 { Whole (Window) })

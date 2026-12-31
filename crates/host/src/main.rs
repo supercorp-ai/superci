@@ -47,7 +47,7 @@ const HELP: &str = "superci-host — runs a SuperCI CI's jobs on this computer, 
   superci-host xcodes list [--folder=DIR]
   superci-host xcodes add FILE [--folder=DIR]
   superci-host xcodes retry|skip|unskip VERSION [--folder=DIR]
-  superci-host delete [--plane=URL] --confirm [--folder=DIR]
+  superci-host delete [--plane=URL|--all] --confirm [--folder=DIR]
 
 serve   Shows a code, waits for its approval (on the dashboard: Providers → Your own computer, or
         `superci hosts approve CODE`), then runs jobs, each in a fresh VM of its own. It keeps only its
@@ -63,13 +63,13 @@ serve   Shows a code, waits for its approval (on the dashboard: Providers → Yo
         --cache-gb limits what jobs' caches and artifact copies keep, all CIs together; without it, up
         to half the free disk, always leaving 30 GB free.
         --github-sizing=true uses GitHub's standard Linux sizes for public and private jobs.
-        --image: the jobs' image: full (GitHub's tools, about 32 GB on a Mac), slim (fewer tools, about 3 GB) or
-        an image's name. A repository's own Linux images are made on full alone.
+        --image: the jobs' image: full (GitHub's tools: about 32 GB for arm64, 55 for x64), slim (fewer tools,
+        about 3 GB) or an image's name. A repository's own Linux images are made on full alone.
         --kit: the VM's programs (SUPERCI_HOST_KIT; else fetched).
         --macos-jobs: on a Mac, macOS jobs at once, as far as there is room (2, the most Apple allows; 0 for none): their image is made first,
         from Apple's (about 60 GB).
         --x64-jobs=true: on a Mac with Apple silicon, x64 Linux jobs too, run by Rosetta: the image's x64
-        build is made into a disk of its own first (as big again as the image's).
+        build is made into a disk of its own first (about 55 GB more, or 3 with --image=slim).
 join    Only joins, as serve does first (its app's way: then service create). A serve running from
         the folder runs that CI's jobs too.
 service Once joined: serve started with this computer and kept running (a systemd user unit on
@@ -80,7 +80,7 @@ images  Images jobs run in, by hand, here (`superci images build` runs it): buil
         .github/images/NAME (.gitlab/images/NAME) as it is on the disk, before any push; shell opens a
         terminal in it. What is made is kept as a job's is, so the next job that names it starts from it.
         delete --of=macos (or x64), on a Mac that takes no more macOS (or x64) jobs: the image those started from,
-        about 60 GB (or 32), and your own images made from it. It is kept until then, as it takes long to make;
+        about 60 GB (or 55), and your own images made from it. It is kept until then, as it takes long to make;
         turned on again, it is made again.
 xcodes  On a Mac, the Xcodes jobs' images can have: those in Applications. list shows them, and the ones jobs ask
         for that this Mac lacks, with where to get each. add takes the file Apple gives (Xcode_26.3.xip, or an
@@ -89,7 +89,8 @@ xcodes  On a Mac, the Xcodes jobs' images can have: those in Applications. list 
         longer asked for here.
 delete  Takes this computer out of its CI and leaves nothing of superci-host but this program: the
         service stopped, its jobs' VMs ended, its folder (key, images, caches) removed. Joined to
-        several: out of the one --plane names, its jobs ended and its caches removed.
+        several: out of the one --plane names, its jobs ended and its caches removed; --all: out of
+        each, and nothing is left.
 
   --version  This program's version.
 
@@ -1215,7 +1216,8 @@ fn news_of(was: Option<&Value>, now: &Value) -> Vec<String> {
     let known: Vec<Value> = was.map(of).unwrap_or_default().iter().map(|l| l["title"].clone()).collect();
     of(now).iter().filter(|l| !known.contains(&l["title"])).filter_map(|l| {
         let of = |part: &str| l[part].as_str();
-        let how = match (of("button"), of("page")) { (Some(b), Some(p)) => format!(" {b}: {p}"), (Some(b), None) => format!(" {b}: superci-host serve --x64-jobs=true, or in SuperCI for Mac under Images & cache."), (None, _) => String::new() };
+        let how = match (of("button"), of("page")) { (Some(b), Some(p)) => format!(" {b}: {p}"), (Some(b), None) if of("what") == Some("size") => format!(" {b}: superci-host serve's --cpus and --memory-gb, or in SuperCI under Resources."),
+            (Some(b), None) => format!(" {b}: superci-host serve --x64-jobs=true, or in SuperCI for Mac under Images & cache."), (None, _) => String::new() };
         Some(format!("{}. {}{how}", of("title")?, of("detail")?))
     }).collect()
 }
@@ -1597,8 +1599,8 @@ fn service(args: &Args) -> Result<()> {
     }
 }
 
-/// `delete [--plane=URL] --confirm`: this computer out of a CI it joined (by its own key), that CI's jobs ended and what
-/// it kept here removed. Out of its last (or only) one: its service stopped and its folder removed too.
+/// `delete [--plane=URL|--all] --confirm`: this computer out of a CI it joined (by its own key), that CI's jobs ended and
+/// what it kept here removed. Out of its last (or only) one, or of all: its service stopped and its folder removed too.
 fn delete(args: &Args) -> Result<()> {
     let Some(folder) = folder(args) else { return Err(Fail::Failed("No folder: set --folder or SUPERCI_HOME.".into())) };
     let joined = joins(&folder);
@@ -1619,8 +1621,8 @@ fn delete(args: &Args) -> Result<()> {
         leave(k);
         return Ok(())
     }
-    // (Several, none named: which one is the person's to say.)
-    if joined.len() > 1 { return Err(Fail::Usage(format!("This computer joined several CIs: say which to leave with --plane=URL.\n{}", list()))) }
+    // (Several, none named: which one is the person's to say, or that it is each of them.)
+    if joined.len() > 1 && !args.flags.contains_key("all") { return Err(Fail::Usage(format!("This computer joined several CIs: say which to leave with --plane=URL, or --all.\n{}", list()))) }
     if let Some(plane) = plane.filter(|p| joined.first().is_some_and(|k| k.plane != *p)) { return Err(Fail::Failed(format!("This computer did not join the CI at {plane}. It joined:\n{}", list()))) }
     if !args.flags.contains_key("confirm") { return Err(Fail::Usage(format!("This takes this computer out of its CI and removes {} (its key, images and caches), its service and its jobs' VMs. Add --confirm.", folder.display()))) }
     // (Only the service of this folder: one serving another folder of this user goes on.)

@@ -79,7 +79,7 @@ fn github_sizes_fall_through_without_shrinking_and_a_finishing_vm_gets_one_heart
         let j = job(&served, queued(&served, "superci"));
         if expected.is_empty() {
             assert_eq!(j["cloud"], "cloudflare", "{j}");
-            assert!(j["computer_note"].as_str().unwrap().contains("at most 8 GB memory"), "{j}");
+            assert_eq!(j["computer_note"], "build-box gives a job at most 4 CPUs and 8 GB of memory, and this one asks for 4 CPUs and 16 GB", "{j}");
             assert!(served.store.under("hwork:").is_empty());
         } else {
             assert_eq!(j["machine_type"], expected, "{j}");
@@ -319,10 +319,14 @@ fn a_job_waits_while_the_computers_are_off_or_busy_and_fails_when_none_could_run
     served.upkeep();
     assert_eq!(job(&served, id)["cloud"], "computers");
 
-    // Larger than any of its computers gives a job: it fails, saying so.
-    for (label, why) in [("superci/cpu=8", "computers runs at most 4 CPU"), ("superci/ram=64", "computers runs at most 16 GB memory")] {
-        let id = queued(&served, label);
-        let j = job(&served, id);
+    // Larger than any of its computers gives a job, and one has that much: it waits for that one to give it, saying so. Larger
+    // than any has: it fails, saying that.
+    for (label, asks) in [("superci/cpu=8", "8 CPUs"), ("superci/ram=64", "16 CPUs and 64 GB")] {
+        let j = job(&served, queued(&served, label));
+        assert_eq!((j["state"].as_str(), j["error"].as_str()), (Some("waiting"), Some(format!("waiting: build-box gives a job at most 4 CPUs and 16 GB of memory, and this one asks for {asks}: give a job more on build-box (SuperCI's Resources, or superci-host's --cpus and --memory-gb)").as_str())), "{j}");
+    }
+    for (label, why) in [("superci/cpu=32", "computers runs at most 4 CPU"), ("superci/ram=128", "computers runs at most 16 GB memory")] {
+        let j = job(&served, queued(&served, label));
         assert!(j["state"] == "failed" && j["error"].as_str().unwrap().contains(why), "{j}");
     }
     // A job naming an Ubuntu its computers' image is not: it fails, saying so (a computer that does not say its image's

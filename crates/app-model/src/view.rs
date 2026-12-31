@@ -68,7 +68,7 @@ pub struct Fix { pub page: &'static str, #[serde(skip_serializing_if = "Option::
 impl IssueView {
     /// What is left until a CI's jobs come here.
     pub fn of(l: &Lack) -> IssueView {
-        let fix = l.way().map(|(label, page)| Fix { page: "", url: Some(page.into()), label: label.into() });
+        let fix = l.way().map(|(label, page)| Fix { page: "", url: Some(page.into()), label: label.into() }).or_else(|| l.here().map(|(label, p)| Fix { page: page_name(p), url: None, label: label.into() }));
         IssueView { title: l.title.clone(), detail: l.detail.clone(), quiet: !l.bad(), fixes: fix.into_iter().collect() }
     }
 }

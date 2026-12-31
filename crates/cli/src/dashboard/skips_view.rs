@@ -1,10 +1,12 @@
 //! What keeps a queue's own jobs from one's own computers, said before any of them runs (a Mac runs arm64 jobs, and a plain
-//! `superci` asks for x64): a line under their row in Routing, on the computers' page, for a job that waits for one or went
-//! past it, on Overview, and in the CLI. And the page where somebody chooses what changes it
+//! `superci` asks for x64; a computer gives a job less than GitHub does): a line under their row in Routing, on the
+//! computers' page, for a job that waits for one or went past it, on Overview, and in the CLI. And the page where somebody
+//! chooses what changes it
 //! (`/?p=provider&id=RUNNER&takes=QUEUE`). All of it is the control plane's to know (`GET /hosts`' `skips`, a job's
 //! `no_arch`: see core's `skips` and `archs`), so of one from before that nothing is said.
 
 use super::*;
+use superci_core::archs::{size_said, size_short, Lack, Way};
 use superci_core::hosts::PROVIDER;
 use superci_core::icons::icon;
 
@@ -12,7 +14,19 @@ use superci_core::icons::icon;
 asked!(takes, (String, String), (String::new(), String::new()));
 
 fn text<'a>(v: &'a serde_json::Value, k: &str) -> &'a str { v[k].as_str().unwrap_or_default() }
-fn names(lack: &serde_json::Value) -> Vec<&str> { lack["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect() }
+/// What a row of `skips`, or a job, says these computers lack.
+fn lack(said: &serde_json::Value) -> Lack { serde_json::from_value(said.clone()).unwrap_or_default() }
+fn names(l: &Lack) -> Vec<&str> { l.names.iter().map(String::as_str).collect() }
+
+/// What such a job asks for of what they lack: "x64", "2 CPUs and 8 GB of memory", "x64, 2 CPUs and 8 GB of memory".
+fn asks(l: &Lack) -> String { Some(l.arch.clone()).filter(|_| l.other()).into_iter().chain(l.small.map(|s| s.asks_said())).collect::<Vec<_>>().join(", ") }
+/// And what those do: "runs arm64", "gives a job at most 2 CPUs and 7 GB", "run arm64 jobs of at most 4 CPUs and 4 GB".
+fn does(l: &Lack) -> String {
+    let (run, give) = if l.names.len() == 1 { ("runs", "gives") } else { ("run", "give") };
+    match l.small { None => format!("{run} {}", l.runs), Some(s) if l.other() => format!("{run} {} jobs of at most {}", l.runs, size_short(s.gives)), Some(s) => format!("{give} a job at most {}", size_short(s.gives)) }
+}
+/// Whether they are too small for the jobs of public repositories alone (GitHub's size for those is the larger).
+fn public_alone(l: &Lack) -> bool { l.small.is_some_and(|s| s.public == Some(true)) }
 /// What is written in backticks, as code.
 fn coded(s: &str) -> String { esc(s).split('`').enumerate().map(|(i, t)| if i % 2 == 1 { format!("<code>{t}</code>") } else { t.to_string() }).collect() }
 
@@ -62,9 +76,13 @@ pub(super) fn off(v: &PlaneView, row: &str) -> Option<String> {
 
 /// How the row stands for them, in its Availability column, and what the preview says of it.
 pub(super) fn state(s: &serde_json::Value) -> (String, &'static str) {
-    let (lack, tag) = (&s["lack"], |kind: &str, said: String| format!(r#"<span class="avail {kind}">{}</span>"#, esc(&said)));
-    if lack["soon"] == true { return (tag("soon", format!("Getting ready for {}", text(lack, "arch"))), "Not yet") }
-    (if s["fine"] == true { tag("none", format!("{} jobs only", text(lack, "runs"))) } else { tag("amb", format!("No {} jobs", text(lack, "arch"))) }, "Skipped")
+    let (l, tag) = (lack(&s["lack"]), |kind: &str, said: String| format!(r#"<span class="avail {kind}">{}</span>"#, esc(&said)));
+    if l.soon { return (tag("soon", format!("Getting ready for {}", l.arch)), "Not yet") }
+    let said = match (s["fine"] == true, l.other()) {
+        (true, true) => tag("none", format!("{} jobs only", l.runs)), (true, false) => tag("none", "Smaller jobs only".into()),
+        (false, true) => tag("amb", format!("No {} jobs", l.arch)), (false, false) => tag("amb", if public_alone(&l) { "Some jobs do not fit" } else { "Jobs do not fit" }.into()),
+    };
+    (said, "Skipped")
 }
 
 /// A row of any queue as people call it.
@@ -87,32 +105,32 @@ fn percent(v: &PlaneView, names: &[&str]) -> Option<String> {
 
 /// What is said of a row of computers that jobs go past: what happens to them, and why (code in backticks).
 pub(crate) fn said(v: &PlaneView, s: &serde_json::Value) -> (String, String) {
-    let lack = &s["lack"];
-    let names = names(lack);
-    let ((start, who), one) = (who(&names), names.len() == 1);
-    let (arch, runs, jobs) = (text(lack, "arch"), text(lack, "runs"), format!("Jobs with `runs-on: {}`", text(s, "label")));
-    let (run, it) = if one { ("runs", "it") } else { ("run", "them") };
+    let l = lack(&s["lack"]);
+    let names = names(&l);
+    let ((start, who), one, arch) = (who(&names), names.len() == 1, &l.arch);
+    let jobs = format!("{} with `runs-on: {}`", if public_alone(&l) { "Public repositories' jobs" } else { "Jobs" }, text(s, "label"));
+    let it = if one { "it" } else { "them" };
     let to = s["to"].as_str().map(|w| row_name(v, w));
     let past = to.as_ref().filter(|_| s["first"] == true);
     // (Where such a job goes meanwhile: to that place, past these where it comes before them anyway, or nowhere.)
     let goes = match (past, &to) { (Some(to), _) => format!("go to {to}"), (None, Some(_)) => format!("go past {it}"), _ => (if s["fails"] == true { "fail" } else { "wait" }).to_string() };
     let count = |n: &str, one: &str, more: &str, end: &str| match s[n].as_u64().unwrap_or(0) { 0 => String::new(), 1 => format!(" 1 job {one}{end}."), n => format!(" {n} jobs {more}{end}.") };
-    if lack["soon"] == true {
+    if l.soon {
         let title = match percent(v, &names) {
             Some(n) => format!("{start} {} {arch} image · {n}%", if one { "is making its" } else { "are making their" }),
             None => format!("{start} {} getting ready for {arch} jobs", if one { "is" } else { "are" }),
         };
         return (title, format!("{jobs} {goes} until then{}.", past.map(|_| format!(", and to {who} after")).unwrap_or_default()))
     }
-    if let Some(why) = lack["why"].as_str() { return (format!("{start} {run} no {arch} jobs yet"), format!("{}. {jobs} {goes} until {} does.", capitalized(why), if one { "it" } else { "one" })) }
+    if let Some(why) = &l.why { return (format!("{start} {} no {arch} jobs yet", if one { "runs" } else { "run" }), format!("{}. {jobs} {goes} until {} does.", capitalized(why), if one { "it" } else { "one" })) }
     if to.is_none() && (s["never"] == true || s["fails"] == true) {
         let records = v.records();
         let none = if !others(v, text(s, "queue")).is_empty() { "no other provider here can take them" }
             else if v.order().iter().any(|p| records.provider_of(&p.cloud) != PROVIDER) { "no other provider is in the order" } else { "no other provider is connected" };
-        return (format!("{jobs} have nowhere to run, so they {goes}"), format!("They ask for {arch}, {who} {run} {runs}, and {none}.{}", count("waits", "waits", "wait", " now")))
+        return (format!("{jobs} have nowhere to run, so they {goes}"), format!("They ask for {}, {who} {}, and {none}.{}", asks(&l), does(&l), count("waits", "waits", "wait", " now")))
     }
     let title = match past { Some(to) => format!("{jobs} go past {who} to {to}"), None => format!("{jobs} skip {who}") };
-    (title, format!("They ask for {arch}, and {} {runs}.{}", if one { "it runs" } else { "those run" }, count("week", "went past", "went past", &format!(" {it} this week"))))
+    (title, format!("They ask for {}, and {} {}.{}", asks(&l), if one { "it" } else { "those" }, does(&l), count("week", "went past", "went past", &format!(" {it} this week"))))
 }
 
 /// Where somebody chooses what changes it: the page of what these computers take of a queue's jobs.
@@ -127,10 +145,9 @@ fn say(class: &str, mark: &str, title: &str, detail: &str, button: Option<(&str,
 /// The line under a row of computers that a queue's own jobs go past: nothing once somebody said it is fine.
 pub(super) fn line(v: &PlaneView, s: &serde_json::Value) -> String {
     if s["fine"] == true { return String::new() }
-    let ((title, detail), lack) = (said(v, s), &s["lack"]);
-    let soon = lack["soon"] == true;
+    let ((title, detail), l) = (said(v, s), lack(&s["lack"]));
     let to = link(text(s, "runner"), text(s, "queue"), None);
-    say(if soon { "" } else { "warn" }, if soon { "Clock" } else { "Warning" }, &title, &detail, (!soon && (lack["could"] == true || lack["unsaid"] == true)).then_some(("Fix this", to.as_str())))
+    say(if l.soon { "" } else { "warn" }, if l.soon { "Clock" } else { "Warning" }, &title, &detail, (!l.ways().is_empty()).then_some(("Fix this", to.as_str())))
 }
 
 /// The same in the CLI, for `superci hosts list`: with the commands there are for each way to change it.
@@ -139,17 +156,35 @@ pub(crate) fn commands(v: &PlaneView, got: &serde_json::Value) -> Vec<String> {
     with(&mut v, got);
     let default = view_queues(&v).1;
     listed(&v, "skips").filter(|s| s["fine"] != true).flat_map(|s| {
-        let ((title, detail), lack) = (said(&v, s), &s["lack"]);
+        let ((title, detail), l) = (said(&v, s), lack(&s["lack"]));
         let mut out = vec![format!("{title}. {detail}")];
-        if lack["soon"] == true { return out }
-        let (arch, runs, queue) = (text(lack, "arch"), text(lack, "runs"), text(s, "queue"));
+        if l.soon { return out }
+        let queue = text(s, "queue");
         let of = if queue == default { String::new() } else { format!(" --queue={queue}") };
-        if lack["unsaid"] == true { out.push(format!("  `superci machine update{of} --arch={runs}`: they ask for {runs} instead, of every provider in the order.")) }
-        if lack["could"] == true { out.push(format!("  Or on the Mac, in SuperCI under Images & cache: Run {arch} Linux jobs.")) }
-        out.push(format!("  Or leave it so: `superci runners update {} --without={arch}`.", text(s, "runner")));
+        let mut ways = l.ways();
+        ways.sort_by_key(|w| w.there);
+        for (i, w) in ways.iter().enumerate() {
+            let or = if i == 0 && w.there { "On" } else { "Or on" };
+            let x64 = format!("in SuperCI under Images & cache: Run {} Linux jobs", l.arch);
+            let more = l.small.filter(|_| w.size).map(|s| (s.asks, s.gives));
+            out.push(match (w.there, more) {
+                (true, None) => format!("  {or} the Mac, {x64}."),
+                (true, Some((asks, _))) if w.arch => format!("  {or} the Mac, {x64}; and under Resources, {} for each job.", size_said(asks)),
+                (true, Some((asks, _))) => format!("  {or} {}, in SuperCI under Resources: {} for each job (superci-host's --cpus={} --memory-gb={}).", if l.names.len() == 1 { l.names[0].as_str() } else { "one of them" }, size_said(asks), asks.0, asks.1),
+                (false, more) => {
+                    let gives = more.map(|m| m.1);
+                    let flags = [w.arch.then(|| format!(" --arch={}", l.runs)), gives.map(|(cpu, gb)| format!(" --cpu={cpu} --ram={gb}"))].into_iter().flatten().collect::<String>();
+                    format!("  `superci machine update{of}{flags}`: they ask for {} instead, of every provider in the order.", asked(&l, w))
+                }
+            });
+        }
+        out.push(format!("  Or leave it so: `superci runners update {} --without={}`.", text(s, "runner"), l.what()));
         out
     }).collect()
 }
+
+/// What a label is to ask for instead: "arm64", "2 CPUs and 7 GB", "arm64, 4 CPUs and 4 GB".
+fn asked(l: &Lack, w: &Way) -> String { Some(l.runs.clone()).filter(|_| w.arch).into_iter().chain(l.small.filter(|_| w.size).map(|s| size_short(s.gives))).collect::<Vec<_>>().join(", ") }
 
 /// What the computers' page says of the jobs that do not come to them: GitHub not connected yet (unless every page says so
 /// already), no place in the order, a queue's own jobs that go past them, and who comes first.
@@ -168,41 +203,42 @@ pub(super) fn lines(v: &PlaneView, runners: &[String]) -> String {
 }
 
 /// What a job lacks at the computers that could run it otherwise.
-fn lack_of(j: &serde_json::Value) -> Option<superci_core::archs::Lack> { serde_json::from_value(j["no_arch"].clone()).ok() }
+fn lack_of(j: &serde_json::Value) -> Option<Lack> { serde_json::from_value(j["no_arch"].clone()).ok() }
 
-/// Why a job waits for a computer of another architecture, in a few words, without the commands its own record names.
+/// Whether what a job waits for is said under its queue's row of computers: what its plain label asks for.
+pub(super) fn said_in_row(j: &serde_json::Value) -> bool { lack_of(j).is_some_and(|l| l.plain()) }
+
+/// Why a job waits for a computer as it is set now, in a few words, without the commands its own record names.
 pub(super) fn waits_for(j: &serde_json::Value) -> Option<String> { lack_of(j).filter(|_| j["state"] == "waiting").map(|l| l.said()) }
 
-/// Where it is changed for a job: on its queue's page, unless its label says the architecture itself.
-fn job_link(v: &PlaneView, j: &serde_json::Value, l: &superci_core::archs::Lack) -> String {
+/// Where it is changed for a job: on its queue's page, unless its label says itself what it asks for.
+fn job_link(v: &PlaneView, j: &serde_json::Value, l: &Lack) -> String {
     let queue = Some(text(j, "queue")).filter(|q| !q.is_empty()).map_or_else(|| view_queues(v).1, str::to_string);
-    link(&l.runner, &queue, j["job_id"].as_u64().filter(|_| !l.unsaid))
+    link(&l.runner, &queue, j["job_id"].as_u64().filter(|_| !l.plain()))
 }
 
 /// On a waiting job's page, after why it waits: when it starts, and the button to what lets it.
 pub(super) fn job_waits(v: &PlaneView, j: &serde_json::Value) -> Option<(String, String)> {
     let l = lack_of(j).filter(|_| j["state"] == "waiting")?;
-    let button = if l.soon || !l.changes() { String::new() } else { format!(r#"<a class="button primary sm" href="{}">Fix this</a>"#, esc(&job_link(v, j, &l))) };
+    let button = if l.ways().is_empty() { String::new() } else { format!(r#"<a class="button primary sm" href="{}">Fix this</a>"#, esc(&job_link(v, j, &l))) };
     Some((format!("{}. The job starts by itself once {}.", l.said(), if l.soon { "it is ready" } else { "that changes" }), button))
 }
 
 /// On the page of a job that ran elsewhere: that it went past a computer, and why.
 pub(super) fn job_went(v: &PlaneView, j: &serde_json::Value) -> String {
     let Some(l) = lack_of(j).filter(|_| j["state"] != "waiting") else { return String::new() };
-    let names: Vec<&str> = l.names.iter().map(String::as_str).collect();
     let to = job_link(v, j, &l);
-    say("box went", "FlowArrow", &format!("It went past {}", who(&names).1), &format!("{}.", l.said()), (!l.soon && l.changes()).then_some(("Fix this", to.as_str())))
+    say("box went", "FlowArrow", &format!("It went past {}", who(&names(&l)).1), &format!("{}.", l.said()), (!l.ways().is_empty()).then_some(("Fix this", to.as_str())))
 }
 
 /// Overview's line of the jobs that wait for one, the newest named.
 pub(super) fn jobs_wait(v: &PlaneView, jobs: &[serde_json::Value]) -> String {
-    let its: Vec<(&serde_json::Value, superci_core::archs::Lack)> = jobs.iter().filter(|j| j["state"] == "waiting").filter_map(|j| Some((j, lack_of(j).filter(|l| !l.soon)?))).collect();
+    let its: Vec<(&serde_json::Value, Lack)> = jobs.iter().filter(|j| j["state"] == "waiting").filter_map(|j| Some((j, lack_of(j).filter(|l| !l.soon)?))).collect();
     let Some((j, l)) = its.first() else { return String::new() };
-    let names: Vec<&str> = l.names.iter().map(String::as_str).collect();
-    let (who, run) = (who(&names).1, if names.len() == 1 { "runs" } else { "run" });
-    let runs = match &l.why { Some(why) => format!("none yet: {why}"), None => l.runs.clone() };
+    let who = who(&names(l)).1;
+    let does = match &l.why { Some(why) => format!("{} none yet: {why}", if l.names.len() == 1 { "runs" } else { "run" }), None => does(l) };
     let (wait, more) = match its.len() { 1 => ("1 job waits: it asks".to_string(), String::new()), n => (format!("{n} jobs wait: they ask"), format!(", and {} more", n - 1)) };
-    say("box warn", "Warning", &format!("{wait} for {}, and {who} {run} {runs}", l.arch), &format!("{} in {}{more}.", job_names(j).0, text(j, "repo")), Some(("Fix this", &job_link(v, j, l))))
+    say("box warn", "Warning", &format!("{wait} for {}, and {who} {does}", asks(l)), &format!("{} in {}{more}.", job_names(j).0, text(j, "repo")), Some(("Fix this", &job_link(v, j, l))))
 }
 
 /// Whether a row's provider has Linux machines of an architecture.
@@ -232,38 +268,73 @@ fn page_of(v: &PlaneView, runner: &str, queue: &str, job: &str) -> String {
         let all = computers(v, runner);
         let who = who(&all.iter().map(|h| text(h, "name")).collect::<Vec<_>>()).1;
         return format!(r#"{back}<div class="bar"><h1 class="page-title">Jobs for {}</h1></div><div class="cards"><section class="card">{}</section></div>"#, esc(&who),
-            empty_state(&icon("CheckCircle", false), "Nothing to change here", &format!("No job goes past {} for its architecture now.", esc(&who)), r#"<a class="button secondary" href="/?p=routing">Routing</a>"#))
+            empty_state(&icon("CheckCircle", false), "Nothing to change here", &format!("Nothing set here keeps jobs from {} now.", esc(&who)), r#"<a class="button secondary" href="/?p=routing">Routing</a>"#))
     };
-    let lack = &s["lack"];
-    let (names, label) = (names(lack), text(&s, "label"));
+    let l = lack(&s["lack"]);
+    let (names, label) = (names(&l), text(&s, "label"));
     let ((_, who), one) = (who(&names), names.len() == 1);
-    let (arch, runs) = (text(lack, "arch"), text(lack, "runs"));
+    let (arch, runs) = (l.arch.as_str(), l.runs.as_str());
     let (title, detail) = said(v, &s);
-    let head = format!(r#"{back}<div class="bar"><h1 class="page-title">Jobs for {}</h1></div><p class="lead">{}. {}</p>"#, esc(&who), coded(&title), coded(&detail));
-    if lack["soon"] == true { return head }
-    let (could, unsaid, to) = (lack["could"] == true && lack["why"].is_null(), lack["unsaid"] == true, s["to"].as_str().map(|w| row_name(v, w)));
-    let (with, without): (Vec<String>, Vec<String>) = others(v, text(&s, "queue")).into_iter().partition(|w| has(v, w, runs));
+    let head = format!(r#"{back}<div class="bar"><h1 class="page-title">Jobs for {}</h1></div><p class="lead">{}. {}{}</p>"#, esc(&who), coded(&title), coded(&detail), if l.whole() { "" } else { " It takes both of these changes." });
+    if l.soon { return head }
+    let of = |there: bool| l.ways().into_iter().find(|w| w.there == there);
+    let (there, asking, to) = (of(true), of(false), s["to"].as_str().map(|w| row_name(v, w)));
+    // (Other providers that have no such machines, were it another architecture that they are asked for.)
+    let (with, without): (Vec<String>, Vec<String>) = others(v, text(&s, "queue")).into_iter().partition(|w| !asking.is_some_and(|a| a.arch) || has(v, w, runs));
     let called = |rows: &[String]| view::names_said(&rows.iter().map(|w| row_name(v, w)).collect::<Vec<_>>().iter().map(String::as_str).collect::<Vec<_>>());
-    // (Best where another provider takes these jobs: the same kind of machine in both places. Where none does: what works
-    // right away, unless it would keep them from a provider.)
-    let best = match (could, unsaid && without.is_empty()) { (true, false) => "computer", (true, true) if to.is_some() => "computer", (_, true) => "queue", _ => "" };
     let fine = s["fine"] == true;
+    // (Of another architecture, best where another provider takes these jobs: the same kind of machine in both places. Where
+    // none does: what works right away, unless it would keep them from a provider. Only too small: the size they ask for; and
+    // where only public repositories' jobs are too large, and another provider takes those, to leave it so: what the label
+    // asks for is every job's.)
+    let best = match (there.is_some(), asking.is_some() && without.is_empty()) {
+        _ if !l.whole() => "",
+        (true, false) => "computer",
+        (true, true) if to.is_some() || !l.other() => "computer",
+        (false, true) if to.is_some() && public_alone(&l) && !l.other() => if fine { "" } else { "leave" },
+        (_, true) => "queue",
+        _ => "",
+    };
+    let (on, what) = (if one { who.clone() } else { "one of them".into() }, l.what());
     let mut ways: Vec<(&str, String, String, Box<dyn Fn(&str) -> String>)> = vec![];
-    if could {
-        let same = match &to { Some(to) => format!("Your workflows stay as they are, and a job gets the same kind of machine here and at {to}."), None => format!("For jobs that need {arch}.") };
-        ways.push(("computer", format!("Run {arch} jobs on {} too", if one { who.clone() } else { "one of them".into() }),
-            format!("{same} Rust, Go and C builds run about as fast as at GitHub; Node, Python and Docker steps can take twice as long. Uses about 32 GB more disk. On the Mac: SuperCI, Images & cache, Run {arch} Linux jobs."),
-            Box::new(|kind| format!(r#"<a class="button {kind} sm" href="superci://x64">Open SuperCI on the Mac</a>"#))));
+    if let Some(w) = there {
+        let more = l.small.filter(|_| w.size).map(|s| (s.asks, match s.public { Some(true) => "as GitHub gives a public repository's job", Some(false) => "as GitHub gives a private repository's job", None => "what these jobs ask for" }));
+        let (title, detail, open, link) = if w.arch {
+            let same = match &to { Some(to) => format!("Your workflows stay as they are, and a job gets the same kind of machine here and at {to}."), None => format!("For jobs that need {arch}.") };
+            let then = more.map(|(asks, of)| format!(" Then, under Resources: {} for each job, {of}.", size_said(asks))).unwrap_or_default();
+            (format!("Run {arch} jobs on {on} too{}", if w.size { ", and give each more" } else { "" }),
+                format!("{same} Rust, Go and C builds run about as fast as at GitHub; Node, Python and Docker steps can take twice as long. Uses about 55 GB more disk. On the Mac: SuperCI, Images & cache, Run {arch} Linux jobs.{then}"), "Open SuperCI on the Mac", "superci://x64")
+        } else {
+            let (asks, of) = more.unwrap_or_default();
+            (format!("Give each job more on {on}"), format!("{}, {of}. Your workflows stay as they are. On that computer: SuperCI, Resources. Without the app: `superci-host serve --cpus={} --memory-gb={}`.", size_said(asks), asks.0, asks.1), "Open SuperCI there", "superci://resources")
+        };
+        ways.push(("computer", title, detail, Box::new(move |kind| format!(r#"<a class="button {kind} sm" href="{link}">{open}</a>"#))));
     }
-    if unsaid {
-        let there = if with.is_empty() { String::new() } else { format!(" At {} they get {runs} machines too.", called(&with)) };
+    if let Some(w) = asking {
+        let gives = l.small.filter(|_| w.size).map(|s| s.gives);
         let kept = if without.is_empty() { String::new() } else { format!(" {} {} no {runs} machines, so these jobs no longer go there.", called(&without), if without.len() == 1 { "has" } else { "have" }) };
-        ways.push(("queue", format!("Let `{label}` ask for {runs}"), format!("Works right away, at {who}'s full speed.{there} Most jobs run as they are. What they build is {runs} too: programs, Docker images.{kept}"),
-            Box::new(|kind| format!(r#"<form method="post" action="/queue"><input type="hidden" name="action" value="update"><input type="hidden" name="name" value="{}"><input type="hidden" name="part" value="arch"><input type="hidden" name="arch" value="{}"><input type="hidden" name="to" value="runners"><button class="button {kind} sm">Use {1}</button></form>"#, esc(text(&s, "queue")), esc(runs)))));
+        let there = if with.is_empty() { String::new() } else { format!(" At {} they get {} too.", called(&with), if w.arch { format!("{runs} machines") } else { "that size".into() }) };
+        let (title, detail) = if w.arch {
+            (format!("Let `{label}` ask for {}", asked(&l, &w)), format!("Works right away, at {who}'s full speed.{there} Most jobs run as they are. What they build is {runs} too: programs, Docker images.{kept}"))
+        } else {
+            let (cpu, gb) = gives.unwrap_or_default();
+            (format!("Let `{label}` ask for less"), format!("{}, what {who} {} a job now. Works right away.{} A job that needs more says so: `runs-on: {label}/cpu={}/ram={}`.", size_said((cpu, gb)), if one { "gives" } else { "give" },
+                if public_alone(&l) { format!(" Private repositories' jobs ask for that too then.{there}") } else { there }, cpu.max(4), 2 * gb.max(8)))
+        };
+        let field = |name: &str, value: String| format!(r#"<input type="hidden" name="{name}" value="{}">"#, esc(&value));
+        let asks: String = [w.arch.then(|| field("arch", runs.to_string())), gives.map(|(cpu, gb)| field("cpu", cpu.to_string()) + &field("ram", gb.to_string()))].into_iter().flatten().collect();
+        let (queue, use_it) = (field("name", text(&s, "queue").to_string()), esc(&asked(&l, &w)));
+        ways.push(("queue", title, detail, Box::new(move |kind| format!(r#"<form method="post" action="/queue"><input type="hidden" name="action" value="update">{queue}<input type="hidden" name="part" value="asks">{asks}<input type="hidden" name="to" value="runners"><button class="button {kind} sm">Use {use_it}</button></form>"#))));
     }
-    let only = if unsaid { format!("Only jobs that say so come here: `runs-on: {label}/arch={runs}`.") } else { format!("Only jobs that ask for {runs} come here.") };
+    // (Which jobs still come, by the label that says so where theirs says nothing.)
+    let says: String = [Some(format!("/arch={runs}")).filter(|_| l.other()), l.small.map(|s| format!("/cpu={}/ram={}", s.gives.0, s.gives.1))].into_iter().flatten().collect();
+    let only = match (l.plain(), l.other()) {
+        (true, _) if public_alone(&l) && !l.other() => format!("Private repositories' jobs come here, and those that ask for less: `runs-on: {label}{says}`."),
+        (true, true) => format!("Only jobs that say so come here: `runs-on: {label}{says}`."), (true, false) => format!("Only jobs that ask for less come here: `runs-on: {label}{says}`."),
+        (false, true) => format!("Only jobs that ask for {runs} come here."), (false, false) => "Only smaller jobs come here.".into(),
+    };
     ways.push(("leave", "Leave it".into(), format!("{only}{}{}", if to.is_none() { " The others wait until another provider takes them." } else { "" }, if fine { "" } else { " This note goes away." }),
-        Box::new(|kind| format!(r#"<form method="post" action="/routing"><input type="hidden" name="action" value="arch_fine"><input type="hidden" name="runner" value="{}"><input type="hidden" name="arch" value="{}"><input type="hidden" name="fine" value="{}"><button class="button {kind} sm">{}</button></form>"#, esc(text(&s, "runner")), esc(arch), if fine { "no" } else { "yes" }, if fine { "Show the note again" } else { "Leave it" }))));
+        Box::new(|kind| format!(r#"<form method="post" action="/routing"><input type="hidden" name="action" value="arch_fine"><input type="hidden" name="runner" value="{}"><input type="hidden" name="arch" value="{}"><input type="hidden" name="fine" value="{}"><button class="button {kind} sm">{}</button></form>"#, esc(text(&s, "runner")), esc(what), if fine { "no" } else { "yes" }, if fine { "Show the note again" } else { "Leave it" }))));
     ways.sort_by_key(|w| w.0 != best);
     let list: String = ways.iter().map(|(id, title, detail, button)| {
         let tag = if *id == best { r#"<i class="fix-tag">Recommended</i>"# } else if *id == "leave" && fine { r#"<i class="fix-tag">Chosen</i>"# } else { "" };
@@ -295,6 +366,23 @@ mod tests {
             "lack": { "runner": "computers", "names": names, "runs": "arm64", "arch": "x64", "unsaid": true, "could": true } });
         for (k, v) in more.as_object().into_iter().flatten() { if let Some(l) = k.strip_prefix("lack.") { s["lack"][l] = v.clone() } else { s[k] = v.clone() } }
         s
+    }
+    /// The same of x64 PCs that give a job 2 CPUs and 7 GB, where a private repository's asks for 8: what they give and it asks
+    /// for with these changes.
+    fn short(names: &[&str], small: Value, more: Value) -> Value {
+        let mut s = json!({ "gives": [2, 7], "asks": [2, 8], "could": true, "unsaid": true, "public": false });
+        for (k, v) in small.as_object().into_iter().flatten() { s[k] = v.clone() }
+        let mut all = json!({ "lack.runs": "x64", "lack.unsaid": false, "lack.could": false, "lack.small": s });
+        for (k, v) in more.as_object().into_iter().flatten() { all[k] = v.clone() }
+        skip(names, all)
+    }
+    /// One of a public repository's job alone, on a PC of 16 GB: more than it has.
+    fn public_short(more: Value) -> Value { short(&["Office PC"], json!({ "gives": [4, 8], "asks": [4, 16], "could": false, "public": true }), more) }
+    /// One of a Mac that is both: arm64, and of 4 CPUs and 4 GB a job.
+    fn both_short(more: Value) -> Value {
+        let mut all = json!({ "lack.runs": "arm64", "lack.unsaid": true, "lack.could": true });
+        for (k, v) in more.as_object().into_iter().flatten() { all[k] = v.clone() }
+        short(&["MacBook Air"], json!({ "gives": [4, 4] }), all)
     }
     fn mac(name: &str, more: Value) -> Value {
         let mut h = json!({ "name": name, "runner": "computers", "arch": "arm64", "on": true, "room": {} });
@@ -343,6 +431,16 @@ mod tests {
         let full = json!({ "lack.why": "its image needs about 32 GB more disk", "to": "aws", "first": true, "never": false });
         assert_eq!(both(&beside, skip(pro, full.clone())), "MacBook Pro runs no x64 jobs yet | Its image needs about 32 GB more disk. Jobs with `runs-on: superci` go to AWS spot until it does.");
         assert_eq!(both(&beside, skip(two, full)), "MacBook Pro and Mac mini run no x64 jobs yet | Its image needs about 32 GB more disk. Jobs with `runs-on: superci` go to AWS spot until one does.");
+        // They give a job too little: how much, and what it asks for. All of them, or only those of public repositories.
+        let (pc, pcs) = (&["Office PC"][..], &["Office PC", "Lab PC"][..]);
+        assert_eq!(both(&alone, short(pc, json!({}), json!({ "waits": 1 }))), "Jobs with `runs-on: superci` have nowhere to run, so they wait | They ask for 2 CPUs and 8 GB of memory, Office PC gives a job at most 2 CPUs and 7 GB, and no other provider is connected. 1 job waits now.");
+        assert_eq!(both(&beside, short(pcs, json!({}), json!({ "to": "aws", "never": false, "first": true, "week": 3 }))), "Jobs with `runs-on: superci` go past Office PC and Lab PC to AWS spot | They ask for 2 CPUs and 8 GB of memory, and those give a job at most 2 CPUs and 7 GB. 3 jobs went past them this week.");
+        assert_eq!(both(&beside, public_short(json!({ "to": "aws", "never": false }))), "Public repositories' jobs with `runs-on: superci` skip Office PC | They ask for 4 CPUs and 16 GB of memory, and it gives a job at most 4 CPUs and 8 GB.");
+        // (Its CPUs alone are too few.)
+        assert_eq!(both(&beside, short(pc, json!({ "gives": [1, 12] }), json!({ "to": "aws", "never": false }))), "Jobs with `runs-on: superci` skip Office PC | They ask for 2 CPUs, and it gives a job at most 1 CPU and 12 GB.");
+        // Another architecture as well.
+        assert_eq!(both(&alone, both_short(json!({}))), "Jobs with `runs-on: superci` have nowhere to run, so they wait | They ask for x64, 2 CPUs and 8 GB of memory, MacBook Air runs arm64 jobs of at most 4 CPUs and 4 GB, and no other provider is connected.");
+        assert!(both(&beside, both_short(json!({ "lack.names": ["a", "b"], "to": "aws", "never": false }))).ends_with("and those run arm64 jobs of at most 4 CPUs and 4 GB."));
     }
 
     /// A row of computers in Routing: which they are and what they run, that none is on, and how it stands for the queue's
@@ -361,12 +459,18 @@ mod tests {
         assert_eq!(stands(json!({})), ("avail amb".into(), "No x64 jobs".into(), "Skipped"));
         assert_eq!(stands(json!({ "lack.soon": true })), ("avail soon".into(), "Getting ready for x64".into(), "Not yet"));
         assert_eq!(stands(json!({ "fine": true })), ("avail none".into(), "arm64 jobs only".into(), "Skipped"));
+        for (s, tag, said) in [(short(&["Office PC"], json!({}), json!({})), "avail amb", "Jobs do not fit"), (public_short(json!({})), "avail amb", "Some jobs do not fit"), (public_short(json!({ "fine": true })), "avail none", "Smaller jobs only"),
+            (both_short(json!({})), "avail amb", "No x64 jobs"), (both_short(json!({ "fine": true })), "avail none", "arm64 jobs only")] {
+            let (html, pick) = state(&s);
+            assert_eq!((html.split('"').nth(1).unwrap(), plain(&html).as_str(), pick), (tag, said, "Skipped"));
+        }
         // The line under it: none once somebody said it is fine; with no button while there is only to wait, or nothing to do.
         let v = of_these(json!([pro]));
         let said = |more: Value| line(&v, &skip(&["MacBook Pro"], more));
         assert!(said(json!({})).contains(r#"class="say warn""#) && said(json!({})).contains(r#"<a class="button secondary sm" href="/?p=provider&amp;id=computers&amp;takes=standard">Fix this</a>"#), "{}", said(json!({})));
         assert!(said(json!({ "lack.unsaid": false })).contains("Fix this") && said(json!({ "lack.could": false })).contains("Fix this"));
         assert!(!said(json!({ "lack.unsaid": false, "lack.could": false })).contains("Fix this"));
+        assert!(line(&v, &short(&["Office PC"], json!({}), json!({}))).contains("Fix this") && !line(&v, &short(&["Office PC"], json!({ "unsaid": false, "could": false }), json!({}))).contains("Fix this"));
         assert!(!said(json!({ "lack.soon": true })).contains("Fix this") && !said(json!({ "lack.soon": true })).contains("warn"));
         assert_eq!(said(json!({ "fine": true })), "");
         // (A queue and a row that nothing is said of.)
@@ -427,6 +531,8 @@ mod tests {
         assert_eq!(waits_for(&waits).as_deref(), Some("MacBook Pro runs arm64 jobs, and this one asks for x64"));
         assert_eq!(plain_reason(&waits), "MacBook Pro runs arm64 jobs, and this one asks for x64");
         assert_eq!((waits_for(&job(1, "done", json!({}))), waits_for(&json!({ "state": "waiting" }))), (None, None));
+        // (Said under its row in Routing too, unless its label says what it asks for itself.)
+        assert_eq!([&waits, &job(1, "waiting", json!({ "lack.unsaid": false })), &json!({ "state": "waiting" })].map(said_in_row), [true, false, false]);
         let (said, button) = job_waits(&v, &waits).unwrap();
         assert_eq!(said, "MacBook Pro runs arm64 jobs, and this one asks for x64. The job starts by itself once that changes.");
         assert!(button.contains(r#"href="/?p=provider&amp;id=computers&amp;takes=web">Fix this</a>"#), "{button}");
@@ -450,7 +556,21 @@ mod tests {
         assert_eq!(over(&[soon, waits.clone()]), "1 job waits: it asks for x64, and MacBook Pro runs arm64 test 1 in acme/site. Fix this");
         let mut two = job(4, "waiting", json!({ "lack.why": "its image needs about 32 GB more disk" }));
         two["no_arch"]["names"] = json!(["a", "b"]);
-        assert_eq!(over(&[two, waits]), "2 jobs wait: they ask for x64, and a and b run none yet: its image needs about 32 GB more disk test 4 in acme/site, and 1 more. Fix this");
+        assert_eq!(over(&[two, waits.clone()]), "2 jobs wait: they ask for x64, and a and b run none yet: its image needs about 32 GB more disk test 4 in acme/site, and 1 more. Fix this");
+        let mut one = job(6, "waiting", json!({ "lack.why": "its image needs about 32 GB more disk" }));
+        assert!(over(&[one.clone()]).contains("and MacBook Pro runs none yet: its image needs about 32 GB more disk"), "{}", over(&[one]));
+        // Given too little: how much, each time. One whose label says its size: the page is about it alone.
+        one = waits;
+        one["no_arch"] = short(&["Office PC"], json!({}), json!({}))["lack"].clone();
+        assert_eq!(job_waits(&v, &one).unwrap().0, "Office PC gives a job at most 2 CPUs and 7 GB of memory, and this one asks for 2 CPUs and 8 GB. The job starts by itself once that changes.");
+        assert!(job_waits(&v, &one).unwrap().1.contains(r#"takes=web">Fix this"#) && said_in_row(&one));
+        assert_eq!(over(&[one.clone()]), "1 job waits: it asks for 2 CPUs and 8 GB of memory, and Office PC gives a job at most 2 CPUs and 7 GB test 1 in acme/site. Fix this");
+        one["no_arch"] = short(&["Office PC"], json!({ "asks": [4, 7], "unsaid": false, "public": null }), json!({}))["lack"].clone();
+        assert_eq!(job_waits(&v, &one).unwrap().0, "Office PC gives a job at most 2 CPUs and 7 GB of memory, and this one asks for 4 CPUs. The job starts by itself once that changes.");
+        assert!(job_waits(&v, &one).unwrap().1.contains("takes=web&amp;job=1") && !said_in_row(&one));
+        // Nothing anybody could change: no button.
+        one["no_arch"]["small"]["could"] = false.into();
+        assert_eq!(job_waits(&v, &one).unwrap().1, "");
     }
 
     /// The page of what changes it: the ways there are, the one that suits this CI first.
@@ -462,7 +582,7 @@ mod tests {
         let alone = shown(&["computers"], json!({}));
         assert_eq!(titles(&alone), ["Let superci ask for arm64 Recommended", "Run x64 jobs on MacBook Pro too", "Leave it"]);
         assert!(plain(&alone).contains("For jobs that need x64.") && plain(&alone).contains("The others wait until another provider takes them. This note goes away.") && !plain(&alone).contains("machines too"), "{alone}");
-        assert!(alone.contains(r#"<input type="hidden" name="part" value="arch"><input type="hidden" name="arch" value="arm64"><input type="hidden" name="to" value="runners"><button class="button primary sm">Use arm64</button>"#), "{alone}");
+        assert!(alone.contains(r#"<input type="hidden" name="part" value="asks"><input type="hidden" name="arch" value="arm64"><input type="hidden" name="to" value="runners"><button class="button primary sm">Use arm64</button>"#), "{alone}");
         // Another provider takes them: the same kind of machine in both places.
         let go = json!({ "to": "aws", "never": false, "first": true });
         let beside = shown(&["computers", "aws"], go.clone());
@@ -488,7 +608,10 @@ mod tests {
         let soon = shown(&["computers"], json!({ "lack.soon": true }));
         assert!(titles(&soon).is_empty() && plain(&soon).contains("MacBook Pro is getting ready for x64 jobs. Jobs with runs-on: superci wait until then."), "{soon}");
         let v = ci(&["computers"], json!([mac("MacBook Pro", json!({}))]), json!([]));
-        assert!(plain(&page_of(&v, "computers", "standard", "9")).contains("No job goes past MacBook Pro for its architecture now."));
+        assert!(plain(&page_of(&v, "computers", "standard", "9")).contains("Nothing set here keeps jobs from MacBook Pro now."));
+        // Several others that have none of its machines; one whose arm64 machines are Macs is none for these jobs.
+        let v = ci(&["computers", "cloudflare", "modal"], json!([]), json!([skip(&["MacBook Pro"], json!({ "to": "modal", "never": false }))]));
+        assert!(plain(&page_of(&v, "computers", "standard", "")).contains("Cloudflare and Modal have no arm64 machines, so these jobs no longer go there."));
         // For one job, whose label names x64: about it alone.
         let mut v = ci(&["computers", "aws"], json!([]), json!([]));
         let lack = skip(&["MacBook Pro", "Mac mini"], json!({ "lack.unsaid": false }))["lack"].clone();
@@ -497,6 +620,59 @@ mod tests {
         assert_eq!(titles(&one("8")), ["Run x64 jobs on one of them too Recommended", "Leave it"]);
         assert!(plain(&one("8")).contains("Jobs with runs-on: superci/arch=x64 have nowhere to run, so they wait.") && plain(&one("8")).contains("Only jobs that ask for arm64 come here."), "{}", one("8"));
         assert!(plain(&one("9")).contains("Jobs with runs-on: superci/arch=x64 go past MacBook Pro and Mac mini to AWS spot."), "{}", one("9"));
+        // (One that lacks nothing: its queue's.)
+        v.status.as_mut().unwrap()["jobs"].as_array_mut().unwrap().push(json!({ "job_id": 10, "state": "done", "queue": "standard", "label": "superci", "cloud": "aws" }));
+        assert!(plain(&page_of(&v, "computers", "standard", "10")).contains("Nothing to change here"));
+    }
+
+    /// The same for computers that give a job too little: more there, or less asked for; and what is said where only public
+    /// repositories' jobs do not fit, or they are of another architecture as well.
+    #[test]
+    fn the_ways_to_have_jobs_fit_are_offered_with_the_one_that_suits_first() {
+        let shown = |order: &[&str], s: Value| { let v = ci(order, json!([]), json!([s])); page_of(&v, "computers", "standard", "") };
+        let ways = |html: &str| html.split(r#"<div class="fix">"#).skip(1).map(plain).collect::<Vec<_>>();
+        let (pc, go) = (&["Office PC"][..], json!({ "to": "aws", "never": false, "first": true }));
+        let html = shown(&["computers"], short(pc, json!({}), json!({})));
+        assert_eq!(ways(&html), [
+            "Give each job more on Office PC Recommended 2 CPUs and 8 GB of memory, as GitHub gives a private repository's job. Your workflows stay as they are. On that computer: SuperCI, Resources. Without the app: superci-host serve --cpus=2 --memory-gb=8. Open SuperCI there",
+            "Let superci ask for less 2 CPUs and 7 GB of memory, what Office PC gives a job now. Works right away. A job that needs more says so: runs-on: superci/cpu=4/ram=16. Use 2 CPUs and 7 GB",
+            "Leave it Only jobs that ask for less come here: runs-on: superci/cpu=2/ram=7. The others wait until another provider takes them. This note goes away. Leave it"]);
+        assert!(html.contains(r#"<a class="button primary sm" href="superci://resources">Open SuperCI there</a>"#) && html.contains(r#"<input type="hidden" name="part" value="asks"><input type="hidden" name="cpu" value="2"><input type="hidden" name="ram" value="7"><input type="hidden" name="to" value="runners">"#)
+            && html.contains(r#"<input type="hidden" name="arch" value="size"><input type="hidden" name="fine" value="yes">"#), "{html}");
+        // Beside others, which get that size too; of several PCs.
+        let beside = ways(&shown(&["computers", "aws"], short(&["Office PC", "Lab PC"], json!({}), go.clone())));
+        assert!(beside[0].starts_with("Give each job more on one of them Recommended") && beside[1].contains("what Office PC and Lab PC give a job now. Works right away. At AWS spot and AWS on-demand they get that size too. A job"), "{beside:?}");
+        // Public repositories' jobs alone: another provider takes those, so it may stay so; with none, less is asked for.
+        let public = ways(&shown(&["computers", "aws"], public_short(go.clone())));
+        assert_eq!(public, ["Leave it Recommended Private repositories' jobs come here, and those that ask for less: runs-on: superci/cpu=4/ram=8. This note goes away. Leave it",
+            "Let superci ask for less 4 CPUs and 8 GB of memory, what Office PC gives a job now. Works right away. Private repositories' jobs ask for that too then. At AWS spot and AWS on-demand they get that size too. A job that needs more says so: runs-on: superci/cpu=4/ram=16. Use 4 CPUs and 8 GB"]);
+        assert!(ways(&shown(&["computers"], public_short(json!({}))))[0].starts_with("Let superci ask for less Recommended"));
+        let mut left = go.clone();
+        left["fine"] = true.into();
+        assert!(ways(&shown(&["computers", "aws"], public_short(left)))[1].starts_with("Leave it Chosen Private repositories' jobs come here"));
+        let room = short(pc, json!({ "asks": [4, 16], "public": true }), json!({}));
+        assert!(ways(&shown(&["computers"], room))[0].starts_with("Give each job more on Office PC Recommended 4 CPUs and 16 GB of memory, as GitHub gives a public repository's job."));
+        // Both: each way settles both.
+        let both = ways(&shown(&["computers"], both_short(json!({}))));
+        assert!(both[0].starts_with("Let superci ask for arm64, 4 CPUs and 4 GB Recommended Works right away, at MacBook Air's full speed. Most jobs") && both[0].ends_with("Use arm64, 4 CPUs and 4 GB"), "{both:?}");
+        assert!(both[1].starts_with("Run x64 jobs on MacBook Air too, and give each more For jobs that need x64.") && both[1].contains("Run x64 Linux jobs. Then, under Resources: 2 CPUs and 8 GB of memory for each job, as GitHub gives a private repository's job."), "{both:?}");
+        assert!(both[2].contains("Only jobs that say so come here: runs-on: superci/arch=arm64/cpu=4/ram=4. The others"), "{both:?}");
+        // For one job, by its label: what it asks for itself, and where it takes both.
+        let of_job = |lack: Value| {
+            let mut v = ci(&["computers"], json!([]), json!([]));
+            v.status.as_mut().unwrap()["jobs"] = json!([{ "job_id": 8, "state": "waiting", "queue": "standard", "label": "superci/cpu=4", "no_arch": lack }]);
+            page_of(&v, "computers", "standard", "8")
+        };
+        let named = ways(&of_job(short(pc, json!({ "asks": [4, 7], "unsaid": false, "public": null }), json!({}))["lack"].clone()));
+        assert_eq!(named.len(), 2);
+        assert!(named[0].starts_with("Give each job more on Office PC Recommended 4 CPUs and 7 GB of memory, what these jobs ask for.") && named[1].starts_with("Leave it Only smaller jobs come here."), "{named:?}");
+        let html = of_job(both_short(json!({ "lack.could": false }))["lack"].clone());
+        assert!(!plain(&html).contains("It takes both"), "{html}");
+        let mut lack = both_short(json!({ "lack.could": false }))["lack"].clone();
+        (lack["small"]["unsaid"], lack["small"]["public"]) = (false.into(), Value::Null);
+        let html = of_job(lack);
+        assert!(plain(&html).contains("no other provider is connected. It takes both of these changes.") && !html.contains("Recommended"), "{html}");
+        assert_eq!(ways(&html).iter().map(|w| w.split(' ').take(4).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>(), ["Give each job more", "Let superci/cpu=4 ask for", "Leave it Only jobs"]);
     }
 
     /// Which places have arm64 machines for Linux: by their own word lists.
@@ -504,6 +680,9 @@ mod tests {
     fn a_place_has_machines_of_an_architecture_as_its_own_list_says() {
         let v = ci(&["computers"], json!([]), json!([]));
         for (row, arm) in [("aws", true), ("cloudflare", false), ("modal", false), ("github", true), ("e2b", false)] { assert_eq!((has(&v, row, "arm64"), has(&v, row, "x64")), (arm, true), "{row}") }
+        // (Of Linux: an arm64 Mac there is none for these jobs.)
+        let macs = superci_core::vendors::VENDORS.iter().find(|x| x.picked().any(|m| m.arch == "arm64" && m.os != "linux") && !x.picked().any(|m| m.arch == "arm64" && m.os == "linux")).expect("one that has arm64 Macs alone");
+        assert!(!has(&v, macs.word, "arm64"), "{}", macs.word);
     }
 
     /// `superci hosts list`: the same, with the command of each way.
@@ -514,8 +693,16 @@ mod tests {
         assert_eq!(of(json!({})), ["Jobs with `runs-on: superci` have nowhere to run, so they wait. They ask for x64, MacBook Pro runs arm64, and no other provider is connected.",
             "  `superci machine update --arch=arm64`: they ask for arm64 instead, of every provider in the order.", "  Or on the Mac, in SuperCI under Images & cache: Run x64 Linux jobs.", "  Or leave it so: `superci runners update computers --without=x64`."]);
         assert_eq!(of(json!({ "queue": "web", "label": "superci/queue=web", "lack.could": false }))[1..], ["  `superci machine update --queue=web --arch=arm64`: they ask for arm64 instead, of every provider in the order.", "  Or leave it so: `superci runners update computers --without=x64`."]);
-        assert_eq!(of(json!({ "lack.unsaid": false }))[1..], ["  Or on the Mac, in SuperCI under Images & cache: Run x64 Linux jobs.", "  Or leave it so: `superci runners update computers --without=x64`."]);
+        assert_eq!(of(json!({ "lack.unsaid": false }))[1..], ["  On the Mac, in SuperCI under Images & cache: Run x64 Linux jobs.", "  Or leave it so: `superci runners update computers --without=x64`."]);
         assert_eq!(of(json!({ "lack.soon": true })).len(), 1);
         assert!(of(json!({ "fine": true })).is_empty());
+        // Given too little; of public repositories' jobs alone; and both.
+        let of = |s: Value| commands(&v, &json!({ "skips": [s] }));
+        assert_eq!(of(short(&["Office PC"], json!({}), json!({}))), ["Jobs with `runs-on: superci` have nowhere to run, so they wait. They ask for 2 CPUs and 8 GB of memory, Office PC gives a job at most 2 CPUs and 7 GB, and no other provider is connected.",
+            "  `superci machine update --cpu=2 --ram=7`: they ask for 2 CPUs and 7 GB instead, of every provider in the order.", "  Or on Office PC, in SuperCI under Resources: 2 CPUs and 8 GB of memory for each job (superci-host's --cpus=2 --memory-gb=8).", "  Or leave it so: `superci runners update computers --without=size`."]);
+        assert_eq!(of(public_short(json!({ "queue": "web" })))[1..], ["  `superci machine update --queue=web --cpu=4 --ram=8`: they ask for 4 CPUs and 8 GB instead, of every provider in the order.", "  Or leave it so: `superci runners update computers --without=size`."]);
+        assert_eq!(of(short(&["a", "b"], json!({ "unsaid": false }), json!({})))[1], "  On one of them, in SuperCI under Resources: 2 CPUs and 8 GB of memory for each job (superci-host's --cpus=2 --memory-gb=8).");
+        assert_eq!(of(both_short(json!({})))[1..], ["  `superci machine update --arch=arm64 --cpu=4 --ram=4`: they ask for arm64, 4 CPUs and 4 GB instead, of every provider in the order.",
+            "  Or on the Mac, in SuperCI under Images & cache: Run x64 Linux jobs; and under Resources, 2 CPUs and 8 GB of memory for each job.", "  Or leave it so: `superci runners update computers --without=x64`."]);
     }
 }

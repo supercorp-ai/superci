@@ -46,7 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let close = { [weak self] (f: @escaping () -> Void) in { self?.popover.performClose(nil); f() } }
         act = MenuActions(pause: { [weak self] in self?.pause() }, start: { [weak self] in self?.start() }, copyCode: { [weak self] in self?.copyCode() },
                           showLog: close { [weak self] in self?.showLog() }, quit: { NSApp.terminate(nil) },
-                          history: close { [weak self] in self?.open(.recent) }, settings: close { [weak self] in self?.open(.general) }, join: close { [weak self] in self?.pair() }, images: close { [weak self] in self?.open(.images) },
+                          history: close { [weak self] in self?.open(.recent) }, settings: close { [weak self] in self?.open(.general) }, join: close { [weak self] in self?.pair() }, images: close { [weak self] in self?.open(.images) }, resources: close { [weak self] in self?.open(.resources) },
                           thisMac: close { [weak self] in self?.open(.thisMac) }, memory: close { [weak self] in self?.open(.thisMac); self?.window.showMemory() }, keepRunning: { [weak self] in self?.keepRunning() },
                           getXcode: { [weak self] v in self?.getXcode(v) })
         if let snap { pictures(to: snap); return }
@@ -116,10 +116,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// superci://join?plane=https://… (the dashboard's "Add a computer"): the join window, its control plane given.
     /// superci://xcode?version=26.3 (that Xcode's page on superci.dev): the window that helps to get it.
     /// superci://x64 (the dashboard's, where jobs ask for x64 and this Mac runs none): where x64 jobs are turned on.
+    /// superci://resources (the same, where jobs ask for more than one gets here): where that is set.
     @objc func url(_ event: NSAppleEventDescriptor, with reply: NSAppleEventDescriptor) {
         guard let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let u = URLComponents(string: s) else { return }
         if u.host == "xcode", let v = u.queryItems?.first(where: { $0.name == "version" })?.value, XcodeList.valid(v) { getXcode(v); return }
         if u.host == "x64" { open(.images); return }
+        if u.host == "resources" { open(.resources); return }
         guard u.host == "join" else { return }
         linked = u.queryItems?.first { $0.name == "plane" }?.value
         // (A pairing window already open takes the link's control plane too: made before, it had none or another.)

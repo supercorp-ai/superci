@@ -65,7 +65,7 @@ public sealed partial class MainWindow : Window
         Content = nav;
         // Closed: hidden, SuperCI stays in the tray.
         AppWindow.Closing += (_, e) => { if (!quitting) { e.Cancel = true; AppWindow.Hide(); } };
-        tray = new Tray(ShowWindow, () => _ = Pause(), () => _ = Quit());
+        tray = new Tray(ShowWindow, () => _ = Pause(), () => _ = Quit(), () => DispatcherQueue.TryEnqueue(Exit));
         timer.Tick += async (_, _) => await Refresh();
     }
 
@@ -130,8 +130,9 @@ public sealed partial class MainWindow : Window
     public async void Open(string link)
     {
         ShowWindow();
-        var plane = (await Native.CallAsync("link", new JsonObject { ["uri"] = link })).Text("plane");
-        if (plane.Length > 0) await Pair(plane);
+        var said = await Native.CallAsync("link", new JsonObject { ["uri"] = link });
+        if (said.Text("page") is { Length: > 0 } to) Show(to);
+        if (said.Text("plane") is { Length: > 0 } plane) await Pair(plane);
     }
 
     void Say(string text, InfoBarSeverity severity = InfoBarSeverity.Warning)
@@ -371,10 +372,14 @@ public sealed partial class MainWindow : Window
         return c;
     }
 
+    /// <summary>The settings a button changed, for Resources to be drawn with: not saved yet.</summary>
+    JsonObject? draft;
+
     async Task<UIElement> DrawResources()
     {
         var a = await Native.CallAsync("settings");
-        var s = a["settings"]!.AsObject();
+        var s = draft ?? a["settings"]!.AsObject();
+        draft = null;
         var m = a["machine"]!;
         Action changed = () => { };
         NumberBox Box(double value, double lo, double hi, Action<int> set)
@@ -401,6 +406,18 @@ public sealed partial class MainWindow : Window
         var (its, others, held) = (Count(), Count(), Dim(""));
         var fits = Group("How many fit at once", [Row("Private repositories", "2 cores · 8 GB of memory", its), Row("Public repositories", "4 cores · 16 GB of memory", others)], a.Text("github_sizes"));
         fits.Children.Add(held);
+        // (Whose jobs get no room by the numbers above, on a PC that has it.)
+        JsonNode? room = null;
+        var words = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var make = new HyperlinkButton { Content = words, Padding = new Thickness(0, 4, 0, 4), Visibility = Visibility.Collapsed };
+        make.Click += async (_, _) =>
+        {
+            var more = await Native.CallAsync("make_room", new JsonObject { ["settings"] = s.DeepClone(), ["public"] = room.Flag("public") });
+            if (more["settings"] is not JsonObject with) return;
+            (draft, drawn) = (with, "");
+            await Draw();
+        };
+        fits.Children.Add(make);
         c.Children.Add(fits);
         var asked = 0;
         async void Fits()
@@ -411,6 +428,9 @@ public sealed partial class MainWindow : Window
             if (mine != asked) return;
             (its.Text, others.Text, held.Text) = (f.Text("private"), f.Text("public"), f.Text("held"));
             held.Visibility = held.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            (room, words.Text) = (f["make"], f["make"].Text("label"));
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(make, words.Text);
+            make.Visibility = room is null ? Visibility.Collapsed : Visibility.Visible;
         }
         changed = Fits;
         Fits();
@@ -420,7 +440,8 @@ public sealed partial class MainWindow : Window
 
     async Task<UIElement> DrawImages()
     {
-        var s = (await Native.CallAsync("settings"))["settings"]!.AsObject();
+        var a = await Native.CallAsync("settings");
+        var s = a["settings"]!.AsObject();
         var image = new ComboBox { ItemsSource = new[] { "Full", "Slim" }, SelectedIndex = s.Flag("slim") ? 1 : 0, MinWidth = 160 };
         image.SelectionChanged += (_, _) => s["slim"] = image.SelectedIndex == 1;
         int[] sizes = [0, 10, 25, 50, 100, 250];
@@ -428,7 +449,7 @@ public sealed partial class MainWindow : Window
         cache.SelectionChanged += (_, _) => s["cache_gb"] = sizes[Math.Max(0, cache.SelectedIndex)];
         var c = Column("Images & cache");
         c.Children.Add(Group("", [
-            Row("Image", "What jobs start from, kept once for all of them. Full has GitHub's tools and takes about 32 GB; Slim has fewer and takes about 3 GB.", image),
+            Row("Image", a.Text("image"), image),
             Row("Caches and artifacts", "The most they may keep. Automatic uses up to half the free disk, leaving at least 30 GB free.", cache),
         ]));
         // (What all of it takes now. The image not chosen any more goes once the other is made.)
@@ -632,7 +653,13 @@ public sealed partial class MainWindow : Window
             body.Children.Add(Dim("One thing is left to set up."));
             body.Children.Add(new TextBlock { Text = left.Text("title"), FontSize = 15, FontWeight = StrongWeight, TextWrapping = TextWrapping.Wrap });
             body.Children.Add(new TextBlock { Text = left.Text("detail"), TextWrapping = TextWrapping.Wrap });
-            foreach (var f in left.Items("fixes")) body.Children.Add(FixButton(f, accent: true));
+            foreach (var f in left.Items("fixes"))
+            {
+                var fix = FixButton(f, accent: true);
+                // (A page of this window's, behind the dialog.)
+                if (f.Text("page").Length > 0) fix.Click += (_, _) => d.Hide();
+                body.Children.Add(fix);
+            }
         }
         else body.Children.Add(new TextBlock { Text = p.Flag("making") ? "Its jobs can run here once the image they start from is made. That happens once, by itself, and takes a while." : "Its jobs can run here now.", TextWrapping = TextWrapping.Wrap });
         d.Content = body;

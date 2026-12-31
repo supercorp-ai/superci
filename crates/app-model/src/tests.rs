@@ -59,22 +59,53 @@ fn caches_are_automatic_until_a_limit_is_chosen_and_x64_is_asked_for() {
 }
 
 #[test]
-fn allow_public_jobs_raises_only_the_limits_that_need_it() {
+fn room_for_a_job_of_githubs_size_raises_only_the_limits_that_need_it() {
     let mut s = settings(16, 7, 8, MAC.at_first(), 60);
     let before = s.clone();
-    s.allow_public_job(Resources { cpus: 8, memory_gb: 8 });
+    s.allow_job(Resources { cpus: 8, memory_gb: 8 }, true);
     assert_eq!(s, before);
-    s.allow_public_job(Resources { cpus: 3, memory_gb: 64 });
+    s.allow_job(Resources { cpus: 3, memory_gb: 64 }, true);
     assert_eq!(s, before);
-    s.allow_public_job(MAC);
+    s.allow_job(MAC, true);
     assert_eq!(s.total, Resources { cpus: 7, memory_gb: 16 });
     assert_eq!((s.cpus, s.memory_gb), (7, 16));
     assert_eq!(s.capacity(Some(151)).github_jobs(true), 1);
     assert_eq!((s.total_disk_gb, s.disk_gb), (60, 20));
     assert!(has(&s, "--jobs=1"));
     let mut small = settings(1, 1, 2, Resources { cpus: 2, memory_gb: 4 }, 60);
-    small.allow_public_job(Resources { cpus: 4, memory_gb: 16 });
+    // (A private repository's first: 2 CPUs and 8 GB.)
+    small.allow_job(Resources { cpus: 4, memory_gb: 16 }, false);
+    assert_eq!((small.total, small.cpus, small.memory_gb), (Resources { cpus: 2, memory_gb: 8 }, 2, 8));
+    small.allow_job(Resources { cpus: 4, memory_gb: 16 }, true);
     assert_eq!((small.total, small.cpus, small.memory_gb), (Resources { cpus: 4, memory_gb: 16 }, 4, 16));
+}
+
+/// Where a job of GitHub's size gets no room by what is given, on a computer that has it, a button makes some: for a private
+/// repository's before a public one's. What no setting changes is said.
+#[test]
+fn a_computer_that_gives_a_job_too_little_offers_to_make_room() {
+    let pc = Resources { cpus: 4, memory_gb: 15 };
+    let of = |cpus: u32, memory_gb: u32, total: Resources| settings(2, cpus, memory_gb, total, 200);
+    let private = Some((false, "Make room for private repositories' jobs: 2 cores and 8 GB of memory".to_string()));
+    let public = Some((true, "Make room for public repositories' jobs: 4 cores and 16 GB of memory".to_string()));
+    // Half of a "16 GB" PC, as it was at first before 0.34.0; each limit alone; enough.
+    assert_eq!(of(2, 7, Resources { cpus: 2, memory_gb: 7 }).room_to_make(pc), private);
+    for s in [of(2, 7, pc), of(1, 8, pc), of(2, 8, Resources { cpus: 2, memory_gb: 7 }), of(2, 8, Resources { cpus: 1, memory_gb: 8 })] { assert_eq!(s.room_to_make(pc), private, "{s:?}") }
+    assert_eq!(of(2, 8, Resources { cpus: 2, memory_gb: 8 }).room_to_make(pc), None);
+    // One of 32 GB: then a public repository's; nothing once both fit.
+    let big = Resources { cpus: 8, memory_gb: 31 };
+    let mut s = of(4, 7, Resources { cpus: 4, memory_gb: 15 });
+    assert_eq!(s.room_to_make(big), private);
+    s.allow_job(big, false);
+    assert_eq!((s.room_to_make(big), s.memory_gb), (public, 8));
+    s.allow_job(big, true);
+    assert_eq!((s.room_to_make(big), s.total, s.memory_gb), (None, Resources { cpus: 4, memory_gb: 16 }, 16));
+    // More than it has: whose.
+    assert_eq!(Settings::beyond(pc, "PC").as_deref(), Some("Public repositories' jobs need 4 cores and 16 GB of memory: more than this PC has."));
+    assert_eq!(Settings::beyond(Resources { cpus: 4, memory_gb: 7 }, "computer").as_deref(), Some("Private repositories' jobs need 2 cores and 8 GB of memory: more than this computer has."));
+    assert_eq!(Settings::beyond(big, "PC"), None);
+    // GitHub's image is larger for x64.
+    assert!(image_words("x86_64").contains("takes about 55 GB; Slim") && image_words("aarch64").contains("takes about 32 GB; Slim"));
 }
 
 #[test]
@@ -186,12 +217,22 @@ fn what_keeps_more_jobs_out_is_said_with_its_numbers() {
     assert_eq!(of(16, 14, 200).held(Some(40)).as_deref(), Some("40 GB is free on this disk. 10 GB of it stays free, and each job counts as 14 GB."));
     assert_eq!((of(16, 14, 200).capacity(None).room_for(false), of(16, 14, 200).capacity(None).room_for(true)), (3, 1));
     assert_eq!(Capacity { slots: 9, available: Resources { cpus: 12, memory_gb: 12 }, per_job: MAC, grows: true }.room_for(true), 0);
-    let (n, held) = api::fits(&of(16, 14, 20), None);
-    assert_eq!((n, held.is_some()), (["1 job".to_string(), "1 job".to_string()], true));
+    let pc = Resources { cpus: 12, memory_gb: 31 };
+    let fits = |s: &Settings, machine: Resources, status: Option<&Status>| { let f = api::fits(s, machine, "PC", status); (f.private, f.public, f.held, f.make.map(|m| m.0)) };
+    let said = |private: &str, public: &str, held: Option<&str>, make: Option<bool>| (private.to_string(), public.to_string(), held.map(str::to_string), make);
+    assert_eq!(fits(&of(16, 14, 20), pc, None), said("1 job", "1 job", Some("Job disks are limited to 20 GB, and each job counts as 14 GB."), None));
     // (Settings that cannot be: what is wrong with them is said, not this.)
-    assert_eq!(api::fits(&Settings { cpus: 13, ..of(1, 14, 200) }, None).1, None);
-    assert_eq!(api::fits(&of(16, 14, 200), Some(&status("on", 2, &[], "[]"))).0, ["3 jobs", "1 job"]);
-    assert_eq!(api::fits(&Settings { memory_gb: 7, ..of(2, 14, 200) }, None), (["None".to_string(), "None".to_string()], None));
+    assert_eq!(fits(&Settings { cpus: 13, ..of(1, 14, 200) }, Resources { cpus: 12, memory_gb: 15 }, None), said("1 job", "1 job", None, None));
+    assert_eq!(fits(&of(16, 14, 200), pc, Some(&status("on", 2, &[], "[]"))), said("3 jobs", "1 job", None, None));
+    // Too little for each, on a PC that has it: a button makes room. On one that has only a private repository's: that, and
+    // what stays out however it is set, after what else keeps jobs out.
+    assert_eq!(fits(&Settings { memory_gb: 7, ..of(2, 14, 200) }, pc, None), said("None", "None", None, Some(false)));
+    let small = Resources { cpus: 4, memory_gb: 15 };
+    let little = settings(1, 2, 7, Resources { cpus: 4, memory_gb: 15 }, 200);
+    let beyond = "Public repositories' jobs need 4 cores and 16 GB of memory: more than this PC has.";
+    assert_eq!(fits(&little, small, None), said("None", "None", Some(beyond), Some(false)));
+    assert_eq!(fits(&Settings { memory_gb: 8, ..little }, small, None), said("1 job", "None", Some(beyond), None));
+    assert_eq!(fits(&Settings { memory_gb: 8, jobs: 2, total_disk_gb: 20, ..settings(1, 2, 8, Resources { cpus: 4, memory_gb: 16 }, 20) }, small, None).2.as_deref(), Some(format!("Job disks are limited to 20 GB, and each job counts as 20 GB. {beyond}").as_str()));
 }
 
 fn room(json: &str) -> Room { serde_json::from_str(json).unwrap() }
@@ -738,6 +779,12 @@ fn what_is_left_until_jobs_come_is_said_first_with_the_page_where_it_is_done() {
     assert!(shown(&s, false).issues.is_empty());
     let none = said("Acme", json!([{ "what": "arch", "title": "t", "detail": "d", "button": "Run x64 jobs too" }, { "what": "off", "title": "t", "detail": "d" }]), json!({}));
     assert!(shown(&none, true).issues.iter().all(|i| i.fixes.is_empty()));
+    // What a job gets here is this app's own to change: its page. One that only the dashboard can (more than the PC has) has
+    // its page, or none; and only pages of the web are opened.
+    let size = |more: serde_json::Value| { let mut l = json!({ "what": "size", "title": "Jobs with runs-on: superci wait", "detail": "They ask for 2 CPUs and 8 GB of memory, and this PC gives a job at most 2 CPUs and 7 GB.", "button": "Give jobs more" }); for (k, v) in more.as_object().unwrap() { l[k] = v.clone() } shown(&said("Acme", json!([l]), json!({})), true).issues[0].clone() };
+    assert_eq!((size(json!({})).fixes, size(json!({})).quiet), (vec![Fix { page: "resources", url: None, label: "Give jobs more".into() }], false));
+    assert_eq!(size(json!({ "button": "Fix this", "page": "http://localhost:8976/?p=provider&id=machine" })).fixes, fix("Fix this", "http://localhost:8976/?p=provider&id=machine"));
+    for no in [json!({ "button": null }), json!({ "page": "file:///C:/Windows/System32/calc.exe" }), json!({ "page": "superci://resources" })] { assert!(size(no.clone()).fixes.is_empty(), "{no}") }
     // Its image being made: how far.
     let v = shown(&said("Acme", json!([]), json!({ "image": { "state": "making", "said": "layer 3 of 16, 86 of 172 MB" } })), true);
     assert_eq!((v.state.as_str(), v.tone, v.look, v.no_jobs.as_str()), ("Getting ready", "neutral", "idle", "None yet: their image is being made"));
@@ -848,13 +895,23 @@ fn the_windows_app_asks_its_native_library_in_json_and_the_host_follows() {
     let s = call(&a, json!({ "op": "settings" }));
     assert_eq!(s["machine"], json!({ "cpus": 8, "memory_gb": 32 }));
     assert_eq!((s["settings"]["total"]["cpus"].as_u64(), s["settings"]["jobs"].as_u64()), (Some(4), Some(2)));
-    assert_eq!((s["job_disks"].as_str(), s["github_sizes"].as_str()), (Some(JOB_DISKS), Some(GITHUB_SIZES)));
+    assert_eq!((s["job_disks"].as_str(), s["github_sizes"].as_str(), s["image"].as_str()), (Some(JOB_DISKS), Some(GITHUB_SIZES), Some(image_words(std::env::consts::ARCH).as_str())));
     let mut changed = s["settings"].clone();
     // (How many fit with those, before they are saved: 2 take all the cores, so nothing else keeps more out; the disk free
     // now, once its host says it.)
-    assert_eq!(call(&a, json!({ "op": "fits", "settings": changed })), json!({ "private": "2 jobs", "public": "1 job", "held": null }));
+    assert_eq!(call(&a, json!({ "op": "fits", "settings": changed })), json!({ "private": "2 jobs", "public": "1 job", "held": null, "make": null }));
+    // (Too little for a private repository's job: a button, which makes room for one, and leaves the rest.)
+    let mut little = changed.clone();
+    little["memory_gb"] = json!(7);
+    assert_eq!(call(&a, json!({ "op": "fits", "settings": little })), json!({ "private": "None", "public": "None", "held": null, "make": { "public": false, "label": "Make room for private repositories' jobs: 2 cores and 8 GB of memory" } }));
+    let roomy = call(&a, json!({ "op": "make_room", "settings": little, "public": false }));
+    little["memory_gb"] = json!(8);
+    assert_eq!(roomy, json!({ "settings": little }));
+    little["memory_gb"] = json!(16);
+    assert_eq!(call(&a, json!({ "op": "make_room", "settings": roomy["settings"], "public": true })), json!({ "settings": little }));
+    assert!(call(&a, json!({ "op": "make_room" }))["error"].as_str().unwrap().starts_with("settings: "));
     std::fs::write(folder.join("status.json"), format!(r#"{{"state":"on","at_ms":{},"room":{{"jobs":0,"cpus":4,"memory_mb":16384,"job_cpus":4,"job_memory_mb":16384,"free_disk_gb":75}}}}"#, api::now_ms())).unwrap();
-    assert_eq!(call(&a, json!({ "op": "fits", "settings": changed })), json!({ "private": "1 job", "public": "1 job", "held": "75 GB is free on this disk. 10 GB of it stays free, and each job counts as 60 GB." }));
+    assert_eq!(call(&a, json!({ "op": "fits", "settings": changed })), json!({ "private": "1 job", "public": "1 job", "held": "75 GB is free on this disk. 10 GB of it stays free, and each job counts as 60 GB.", "make": null }));
     std::fs::remove_file(folder.join("status.json")).unwrap();
     assert!(call(&a, json!({ "op": "fits" }))["error"].as_str().unwrap().starts_with("settings: "));
     changed["jobs"] = json!(3);
@@ -882,8 +939,9 @@ fn the_windows_app_asks_its_native_library_in_json_and_the_host_follows() {
     // Unknown calls and text that is not JSON are said.
     assert_eq!(call(&a, json!({ "op": "fly" })), json!({ "error": "no such call: \"fly\"" }));
     assert!(a.call("{").contains("\"error\":\"not JSON"));
-    assert_eq!(call(&a, json!({ "op": "link", "uri": "superci://join?plane=https%3A%2F%2Fci.example" })), json!({ "plane": "https://ci.example" }));
-    assert_eq!(call(&a, json!({ "op": "link" })), json!({ "plane": null }));
+    assert_eq!(call(&a, json!({ "op": "link", "uri": "superci://join?plane=https%3A%2F%2Fci.example" })), json!({ "plane": "https://ci.example", "page": null }));
+    assert_eq!(call(&a, json!({ "op": "link", "uri": "superci://resources/" })), json!({ "plane": null, "page": "resources" }));
+    assert_eq!(call(&a, json!({ "op": "link" })), json!({ "plane": null, "page": null }));
     assert_eq!(call(&a, json!({ "op": "update_now" })), json!({}));
     assert!(a.host.superci.join("app-update-once").exists());
     std::fs::remove_dir_all(&a.host.superci).unwrap();
@@ -1091,6 +1149,9 @@ fn join_links_name_their_control_plane() {
     assert_eq!(join_link("superci://join?plane="), None);
     assert_eq!(join_link("superci://other?plane=https://q"), None);
     assert_eq!(join_link("superci://join?x=1"), None);
+    // The dashboard's other one: the page where what a job gets is set.
+    for uri in ["superci://resources", "superci://resources/", " SuperCI://Resources "] { assert_eq!((page_link(uri), join_link(uri)), (Some(Page::Resources), None), "{uri}") }
+    for uri in ["superci://join?plane=https://q", "superci://resources/more", "superci://x64", "https://resources", ""] { assert_eq!(page_link(uri), None, "{uri}") }
 }
 
 #[test]

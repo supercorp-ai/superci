@@ -93,11 +93,12 @@ struct ResourcesPage: View {
                 warn("Raise the total or lower the per-job limit in Advanced limits.")
             } else {
                 if plan.slots == 0 { warn("Free at least \(d.linuxDiskGB + 10) GB to start a Linux job.") }
-                if plan.slots > 0 && plan.githubJobs(publicRepo: true) == 0 {
-                    if mac.cpus >= 4 && mac.memoryGB >= 16 {
-                        Button("Make room for public repositories' jobs: 4 CPUs and 16 GB of memory") { w.draft.allowPublicJob(on: mac) }.buttonStyle(.link)
+                if plan.slots > 0, let of = d.short {
+                    let job = Resources.github(publicRepo: of), size = "\(job.cpus) CPUs and \(job.memoryGB) GB of memory"
+                    if mac.fits(job) {
+                        Button("Make room for \(of ? "public" : "private") repositories' jobs: \(size)") { w.draft.allowJob(publicRepo: of, on: mac) }.buttonStyle(.link)
                             .help("Raises the total and per-job limits as needed. Review them before saving.")
-                    } else { warn("Public repositories' jobs need 4 CPUs and 16 GB of memory: more than this Mac has.") }
+                    } else { warn("\(of ? "Public" : "Private") repositories' jobs need \(size): more than this Mac has.") }
                 }
                 if peak.cpus == mac.cpus || peak.memoryGB == mac.memoryGB { warn("Using all CPUs or memory can slow down this Mac and its jobs.") }
                 if d.macosJobs > 0 && d.totalDiskGB < 100 { warn("A macOS job needs 100 GB of the job disks.") }
@@ -204,7 +205,7 @@ struct ImagesPage: View {
                     Picker("", selection: $w.draft.slim) { Text("Full").tag(false); Text("Slim").tag(true) }.pickerStyle(.segmented).labelsHidden().frame(width: 110, alignment: .trailing)
                 }
                 Divider().padding(.vertical, 10)
-                row("Run x64 Linux jobs", "By Rosetta · Another image, built for x64 · \(takes(w.draft.x64Jobs, s?.x64_image, t?.x64, "about \(w.draft.slim ? 3 : 32) GB"))", w.draft.x64Jobs ? s?.x64_image : nil, left: .x64) {
+                row("Run x64 Linux jobs", "By Rosetta · Another image, built for x64 · \(takes(w.draft.x64Jobs, s?.x64_image, t?.x64, "about \(w.draft.slim ? 3 : 55) GB"))", w.draft.x64Jobs ? s?.x64_image : nil, left: .x64) {
                     Toggle("", isOn: $w.draft.x64Jobs).toggleStyle(OnOff())
                 }
                 Divider().padding(.vertical, 10)

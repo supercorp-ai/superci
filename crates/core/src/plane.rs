@@ -215,6 +215,7 @@ impl Config {
         s.folder = s.own_image().is_some_and(|i| !self.routing.images.contains_key(i));
         // (As `Spec::or` takes a queue's: a label that names a system, a GPU or a machine family has its own.)
         s.arch_unsaid = label.arch.is_none() && label.os.is_none() && label.gpu.is_none() && label.families.is_empty();
+        s.size_unsaid = label.cpu.is_none() && label.ram_gb.is_none();
         s
     }
 
@@ -791,10 +792,13 @@ pub fn image_address(s: &str) -> Option<String> {
 impl Job {
     /// Whether it is a GitLab job (else GitHub's, or a run from a computer's).
     pub fn on_gitlab(&self) -> bool { self.provider == "gitlab" }
+    /// Whether its repository is public, where GitHub's sizes go by that on computers of your own (a GitHub job; GitLab's and
+    /// a run from a computer have none).
+    pub(crate) fn sized_public(&self) -> Option<bool> { self.provider.is_empty().then_some(self.public) }
     /// When its wait for a machine began (ms).
     pub fn waits_since(&self) -> u64 { waits_since(self.at_ms, self.queued_ms, self.started_ms) }
-    /// Whether it went past computers of your own that lack something for it for good (an Xcode, its architecture): that
-    /// stays said of it, wherever it runs.
+    /// Whether it went past computers of your own that lack something for it for good (an Xcode, its architecture, enough for
+    /// its size): that stays said of it, wherever it runs.
     fn past_computers(&self) -> bool { self.no_xcode.is_some() || self.no_arch.is_some() }
 }
 
@@ -4323,7 +4327,7 @@ impl<'a> ControlPlane<'a> {
             } else if provider == crate::hosts::PROVIDER {
                 let Ok(size) = Capacity::aws().fit(&spec) else { continue };
                 // (Of another architecture than it asks for: it goes past them. But where it went there, before that changed.)
-                if *word != j.cloud && self.goes_past(word, &crate::hosts::of_runner(self.store, word).await?, &spec).is_some() { continue }
+                if *word != j.cloud && self.goes_past(word, &crate::hosts::of_runner(self.store, word).await?, &spec, j.sized_public()).is_some() { continue }
                 Row { place: Place { row: word.clone(), cpu: size.cpu }, name: word.clone(), provider: None, arch: spec.arch().into(), ram_gb: size.ram_gb, cost: Cost::Free, worth: 1.0, free_min: 0.0 }
             } else {
                 // (Cloudflare's containers, Modal's, or a sandbox provider's machines.)
@@ -5308,8 +5312,8 @@ impl<'a> ControlPlane<'a> {
                         Err((temporary, why)) => {
                             // (An Xcode somebody can install is all its Macs lack: which Mac, and where to get it.)
                             let lacks = why.contains(crate::spec::NO_XCODE).then(|| crate::xcodes::lacking(&hosts, spec, self.clock.now_ms())).flatten();
-                            // (Or its architecture is: what each is, and who can change it. Not where the label or a rule keeps
-                            // it off them all the same.)
+                            // (Or its architecture is, or how little they give a job: what each is, and who can change it. Not
+                            // where the label or a rule keeps it off them all the same.)
                             let arch = if temporary || spec.region.is_some() || self.config.ruled_out(whose, cloud, None, spec.cpu).is_some() { None } else { crate::archs::lacking(cloud, &hosts, spec, public, self.clock.now_ms()) };
                             let reason = match (&lacks, &arch) {
                                 (Some((version, said)), _) => format!("{said} ({})", crate::xcodes::page(version)),
@@ -6457,7 +6461,7 @@ impl<'a> ControlPlane<'a> {
             // (A runner service's machine through the repository's carrier: for a run from a computer only. A GitHub job
             // reaches a runner service through a route job, which gives it the service's own label.)
             let carry = (job.provider == "local" && !job.api_only).then_some((job.repo.as_str(), job.public));
-            let public = (!gitlab && job.provider != "local").then_some(job.public);
+            let public = job.sized_public();
             // (GitHub's own job: its run's route job may have sent it here.)
             let github = job.provider.is_empty();
             // (A place with a limit on jobs at once: one job at a time counts what runs there and is written there, or
@@ -10433,7 +10437,9 @@ impl<'a> ControlPlane<'a> {
         let id = said["host"].as_str().unwrap_or_default().to_string();
         let hosts = crate::hosts::all(self.store).await?;
         // (Not known just now: not said, and it keeps what it was told before.)
-        if lacks { if let Ok(l) = self.lacks(&self.address(&req.url), &id, &hosts).await { (said["name"], said["lacks"]) = (self.config.name().into(), l.into()) } }
+        for h in hosts.iter().filter(|h| lacks && h.id == id) {
+            if let Ok(l) = self.lacks(&self.address(&req.url), h).await { (said["name"], said["lacks"]) = (self.config.name().into(), l.into()) }
+        }
         if !xcodes { return Ok(Response::json(&said)) }
         said["xcodes"] = self.xcodes_wanted(&hosts, Some(&id)).await?.into();
         let behind: Vec<serde_json::Value> = crate::hosts::behind(&hosts, self.clock.now_ms()).into_iter().filter(|b| b["id"] == id).collect();

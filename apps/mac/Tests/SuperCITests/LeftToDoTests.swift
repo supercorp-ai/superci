@@ -57,10 +57,18 @@ final class LeftToDoTests: XCTestCase {
 
     /// Its button opens a page of the web's, or this app's own; nothing else is opened for what a control plane says.
     func testItsButtonOpensAPageOfTheWebOrThisAppsOwnAndNothingElse() throws {
-        func way(_ rest: String) throws -> Lack.Way? { try JSONDecoder().decode(Lack.self, from: Data(#"{"what":"arch","title":"t","detail":"d"\#(rest)}"#.utf8)).way }
+        func lack(_ rest: String, what: String = "arch") throws -> Lack { try JSONDecoder().decode(Lack.self, from: Data(#"{"what":"\#(what)","title":"t","detail":"d"\#(rest)}"#.utf8)) }
+        func way(_ rest: String) throws -> Lack.Way? { try lack(rest).way }
         XCTAssertEqual(try way(#","button":"Go","page":"https://ci.acme.dev/connect""#), .page(URL(string: "https://ci.acme.dev/connect")!))
         XCTAssertEqual(try way(#","button":"Go","page":"HTTP://localhost:8976/""#), .page(URL(string: "HTTP://localhost:8976/")!))
-        XCTAssertEqual(try way(#","button":"Run x64 jobs too""#), .here)
+        XCTAssertEqual(try way(#","button":"Run x64 jobs too""#), .here(.images))
+        // (What a job gets here is set in Resources; more than the Mac has, in the dashboard.)
+        let more = try lack(#","button":"Give jobs more""#, what: "size")
+        XCTAssertEqual(more.way, .here(.resources))
+        XCTAssertFalse(more.out)
+        XCTAssertTrue(more.bad)
+        XCTAssertTrue(try lack(#","button":"Fix this","page":"https://ci.acme.dev/?p=provider""#, what: "size").out)
+        XCTAssertFalse(try lack("", what: "size").out)
         for none in ["", #","button":"""#, #","page":"https://ci.acme.dev""#] { XCTAssertNil(try way(none), none) }
         for page in ["file:///System/Applications/Calculator.app", "superci://xcode?version=26.3", "javascript:alert(1)", "https://", "/Applications", "x-apple.systempreferences:", ""] { XCTAssertNil(try way(#","button":"Go","page":"\#(page)""#), page) }
     }

@@ -12,8 +12,9 @@
 //! | `stop_and_quit` |                                        | `quit: true`: its jobs stopped                      |
 //! | `keep_running`  |                                        | `{}`                                                |
 //! | `tick`          |                                        | `quit`: whether the app quits now                   |
-//! | `settings`      |                                        | `settings`, `machine`, `job_disks` and `github_sizes`: what they are, in words |
-//! | `fits`          | `settings`                             | `private`, `public`: how many of each repository's jobs fit at once, each with its size; `held`: what keeps more out, if anything |
+//! | `settings`      |                                        | `settings`, `machine`, and in words what they are: `job_disks`, `github_sizes`, `image` |
+//! | `fits`          | `settings`                             | `private`, `public`: how many of each repository's jobs fit at once; `held`: what keeps more out, if anything; `make`: whose get no room by the cores and memory given (`public`), and the words of the button that makes it (`label`) |
+//! | `make_room`     | `settings`, `public`                   | `settings`: with room for a job of a private repository, or of a public one |
 //! | `save`          | `settings`                             | `ok`, `said`                                        |
 //! | `pair`          | `plane`, `name`                        | `ok`, `said`                                        |
 //! | `pairing`       |                                        | `state` (`waiting`, `paired`, `failed`, `none`), `code`, `left_s`, `said`; once paired, `asking` until its CI says what is left, then `title` (its name), `left` (the first thing to do, as an issue) and `making` (its jobs' image is) |
@@ -21,7 +22,7 @@
 //! | `leave`         |                                        | `ok`, `said`                                        |
 //! | `about`         |                                        | `versions`, `update`, `log`                         |
 //! | `update_now`    |                                        | `{}`: its host updates the app once it can          |
-//! | `link`          | `uri`: a superci:// link               | `plane`: the control plane it names, if any         |
+//! | `link`          | `uri`: a superci:// link               | `plane`: the control plane it names, if any; `page`: the page of the app's |
 use crate::host::Host;
 use crate::lifecycle::{self, Quit};
 use crate::recent::{Logs, RecentJob};
@@ -136,12 +137,17 @@ impl App {
                 if now { self.quitting.store(false, Ordering::SeqCst); self.host.finish_quitting(); }
                 json!({ "quit": now })
             }
-            "settings" => json!({ "settings": self.settings(), "machine": self.machine, "job_disks": crate::JOB_DISKS, "github_sizes": crate::GITHUB_SIZES }),
+            "settings" => json!({ "settings": self.settings(), "machine": self.machine, "job_disks": crate::JOB_DISKS, "github_sizes": crate::GITHUB_SIZES, "image": crate::image_words(std::env::consts::ARCH) }),
             "fits" => {
                 let s: Settings = serde_json::from_value(r["settings"].clone()).map_err(|e| format!("settings: {e}"))?;
                 let (status, fresh) = self.host.folder().status(now_ms());
-                let (counts, held) = fits(&s, status.as_ref().filter(|_| fresh));
-                json!({ "private": counts[0], "public": counts[1], "held": held })
+                let f = fits(&s, self.machine, self.word, status.as_ref().filter(|_| fresh));
+                json!({ "private": f.private, "public": f.public, "held": f.held, "make": f.make.map(|(public, label)| json!({ "public": public, "label": label })) })
+            }
+            "make_room" => {
+                let mut s: Settings = serde_json::from_value(r["settings"].clone()).map_err(|e| format!("settings: {e}"))?;
+                s.allow_job(self.machine, r["public"] == true);
+                json!({ "settings": s })
             }
             "save" => {
                 let s: Settings = serde_json::from_value(r["settings"].clone()).map_err(|e| format!("settings: {e}"))?;
@@ -166,7 +172,7 @@ impl App {
                     json!({ "lines": lines, "left": left })
                 }
             }
-            "link" => json!({ "plane": crate::join_link(&text("uri")) }),
+            "link" => json!({ "plane": crate::join_link(&text("uri")), "page": crate::page_link(&text("uri")).map(crate::view::page_name) }),
             "update_now" => {
                 // (Its host updates the app once it can, updates turned off or not: as SuperCI for Mac's Update Now.)
                 std::fs::create_dir_all(&self.host.superci).map_err(|e| e.to_string())?;
@@ -251,13 +257,19 @@ impl App {
     }
 }
 
-/// How many jobs of a private repository, and of a public one, fit at once with these settings, in words; and what keeps
-/// more out, if anything.
-pub fn fits(s: &Settings, status: Option<&Status>) -> ([String; 2], Option<String>) {
+/// How many jobs of a private repository, and of a public one, fit at once with some settings, in words; what keeps more
+/// out, if anything; and whose get no room by the cores and memory given (a public one's?), with the words of the button
+/// that makes it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fits { pub private: String, pub public: String, pub held: Option<String>, pub make: Option<(bool, String)> }
+
+/// With these settings, on this computer (`word`: what it is called).
+pub fn fits(s: &Settings, machine: Resources, word: &str, status: Option<&Status>) -> Fits {
     let free = status.and_then(|s| s.room.as_ref()).and_then(|r| r.free_disk_gb).map(|f| u32::try_from(f).unwrap_or(u32::MAX));
     let c = s.capacity(free);
     let said = |n: u32| match n { 0 => "None".into(), 1 => "1 job".into(), n => format!("{n} jobs") };
-    ([said(c.github_jobs(false)), said(c.github_jobs(true))], if s.valid() { s.held(free) } else { None })
+    let why: Vec<String> = if s.valid() { s.held(free).into_iter().chain(Settings::beyond(machine, word)).collect() } else { vec![] };
+    Fits { private: said(c.github_jobs(false)), public: said(c.github_jobs(true)), held: Some(why.join(" ")).filter(|w| !w.is_empty()), make: s.room_to_make(machine).filter(|_| s.valid()) }
 }
 
 /// Its lock, held: one a thread panicked holding still taken (what it guards is whole between calls).

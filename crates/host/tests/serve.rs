@@ -647,6 +647,25 @@ fn a_second_ci_joined_beside_a_serve_is_served_by_it_and_left_alone() {
     let _ = first.wait();
 }
 
+/// Out of every CI it joined at once, as SuperCI for Windows' uninstaller has it when the person wants nothing kept: one
+/// that does not answer is said, and nothing is left here either way.
+#[test]
+fn a_computer_leaves_every_ci_it_joined_when_all_is_said() {
+    let (plane, asked) = scripted(vec![Some((200, "{}"))]);
+    let folder = temp("leaves-all");
+    let join = |plane: &str, host: &str| serde_json::json!({ "plane": plane, "host": host, "runner": "computers", "key": format!("superci_host_{host}") });
+    std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [join(&plane, "hone"), join("http://127.0.0.1:9", "htwo")] }).to_string()).unwrap();
+    std::fs::create_dir_all(folder.join("images")).unwrap();
+    std::fs::write(folder.join("images/disk.raw"), "an image").unwrap();
+    let home = temp("leaves-all-home").display().to_string();
+    let (all, envs) = ([&format!("--folder={}", folder.display()), "--all"], [("HOME", home.as_str())]);
+    let (code, said) = ended(&["delete", all[0], all[1]], &envs);
+    assert!(code == Some(2) && said.contains("Add --confirm.") && folder.join("host.json").is_file(), "{said}");
+    let (code, said) = ended(&["delete", all[0], all[1], "--confirm"], &envs);
+    assert!(code == Some(0) && said.contains(&format!("This computer is out of the CI at {plane}.")) && said.contains("`superci hosts delete htwo --confirm`") && said.contains("Nothing of superci-host is left here"), "{said}");
+    assert!(!folder.exists() && asked.join().unwrap()[0].contains("superci_host_hone"));
+}
+
 /// A control plane naming this computer by what is no id, or by the id another CI it joined named it: not joined (each
 /// CI's things here are kept under its id).
 #[test]

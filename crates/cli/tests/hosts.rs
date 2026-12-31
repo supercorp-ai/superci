@@ -524,6 +524,75 @@ fn a_computer_the_control_plane_does_not_take_out_with_its_runner_is_said_as_lef
     assert_eq!(ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": room, "running": [] })).0, 200);
 }
 
+/// A PC that gives a job less than GitHub does, as SuperCI up to 0.33.1 set one of 16 GB (half of it, rounded down: 7 GB,
+/// where a private repository's job takes 8): said before any job runs, on Routing, on the page that changes it and by the
+/// CLI; a job waits for it and says so on its page; and once the plain label asks for less, from that page, it runs there.
+#[test]
+fn a_pc_that_gives_a_job_too_little_is_said_and_its_jobs_ask_for_less_from_where_it_is_said() {
+    let served = serve(|c| c.containers = false);
+    served.connect_github();
+    let home = common::signed_in(&served);
+    let (_, j) = ask(&served, "/hosts/join", None, serde_json::json!({ "name": "Office PC", "os": "windows", "arch": "x64", "cpus": 4, "memory_mb": 15 * 1024, "version": "0.34.0" }));
+    assert_eq!(json(&home, &["hosts", "approve", j["code"].as_str().unwrap()]).0, 0);
+    let (_, got) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": j["code"], "device": j["device"] }));
+    let key = got["key"].as_str().unwrap().to_string();
+    let hello = |gb: u64| {
+        let room = serde_json::json!({ "jobs": 1, "cpus": 2, "memory_mb": gb * 1024, "job_cpus": 2, "job_memory_mb": gb * 1024, "job_disk_gb": 60, "github_sizing": true });
+        let (status, said) = ask(&served, "/hosts/hello", Some(&key), serde_json::json!({ "room": room, "running": [] }));
+        assert_eq!(status, 200, "{said}");
+        said
+    };
+    hello(7);
+    let (mut child, link) = common::dashboard(&home);
+    let on = || std::thread::sleep(std::time::Duration::from_millis(250));
+    let page = |path: &str, has: &str| (0..80).map(|_| { on(); words(&part(&link, &format!("{path}&fragment=1")).1) }).find(|p| p.contains(has))
+        .unwrap_or_else(|| panic!("{path} never said {has:?}: {}", words(&part(&link, &format!("{path}&fragment=1")).1)));
+    let list = || String::from_utf8_lossy(&common::superci(&home, &["hosts", "list"]).stdout).to_string();
+    let takes = "/?p=provider&id=computers&takes=standard";
+
+    let routing = page("/?p=routing", "have nowhere to run, so they wait");
+    for said in ["Office PC · x64 Jobs do not fit", "They ask for 2 CPUs and 8 GB of memory, Office PC gives a job at most 2 CPUs and 7 GB, and no other provider is connected. Fix this"] { assert!(routing.contains(said), "{said}: {routing}") }
+    let ways = page(takes, "Jobs for Office PC");
+    for said in ["Give each job more on Office PC Recommended 2 CPUs and 8 GB of memory, as GitHub gives a private repository's job.", "ask for less 2 CPUs and 7 GB of memory, what Office PC gives a job now.", "Use 2 CPUs and 7 GB"] { assert!(ways.contains(said), "{said}: {ways}") }
+    let said = list();
+    assert!(said.contains("Office PC gives a job at most 2 CPUs and 7 GB, and no other provider is connected.") && said.contains("superci-host's --cpus=2 --memory-gb=8") && said.contains("`superci machine update --cpu=2 --ram=7`") && said.contains("`superci runners update computers --without=size`"), "{said}");
+
+    // A job waits for it, and says so.
+    let (id, queued) = served.github.queue("tests", "superci", served.now_ms());
+    assert_eq!(served.webhook(queued), 202);
+    let job = page(&format!("/?p=job&id={id}"), "Waiting for a runner");
+    assert!(job.contains("Office PC gives a job at most 2 CPUs and 7 GB of memory, and this one asks for 2 CPUs and 8 GB. The job starts by itself once that changes. Fix this"), "{job}");
+    assert!(page("/?p=overview", "1 job waits: it asks for 2 CPUs and 8 GB of memory, and Office PC gives a job at most 2 CPUs and 7 GB").contains("tests in acme/app. Fix this"));
+
+    // Left as it is, by the CLI: said no more, beside what it runs. And taken back, of a size as of an architecture.
+    let (status, done) = json(&home, &["runners", "update", "computers", "--without=size", "--dry-run"]);
+    assert!(status == 0 && done.to_string().contains("let jobs that ask for more than they give one go past computers"), "{done}");
+    let (status, done) = json(&home, &["runners", "update", "computers", "--without=size"]);
+    assert!(status == 0 && done["without"] == "size", "{done}");
+    let left = page("/?p=routing", "Smaller jobs only");
+    assert!(!left.contains("nowhere to run, so") && !list().contains("nowhere to run"), "{left}");
+    assert!(page(takes, "Leave it Chosen").contains("Show the note again"));
+    assert_eq!(post(&link, "/routing", &[("action", "arch_fine"), ("runner", "computers"), ("arch", "size"), ("fine", "no")]).0, 303);
+    page("/?p=routing", "have nowhere to run, so they wait");
+
+    // Asked for less, from its page: the default queue's machine says so, and the job that waited is this PC's.
+    let (status, _, said) = post(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "asks"), ("cpu", "none"), ("ram", "7"), ("to", "runners")]);
+    assert!(status == 400 && words(&said).contains("That machine is not understood"), "{}", words(&said));
+    let (status, to, said) = post(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "asks"), ("cpu", "2"), ("ram", "7"), ("to", "runners")]);
+    assert_eq!((status, to.as_str()), (303, "/?p=routing&q=standard"), "{}", words(&said));
+    let asked = page("/?p=routing", "Office PC · x64 Available").replace("Skipped runners are left out.", "");
+    assert!(!asked.contains("Fix this") && !asked.contains("Skipped"), "{asked}");
+    assert_eq!(json(&home, &["machine", "retrieve"]).1["machine"], serde_json::json!({ "cpu": 2, "ram_gb": 7 }));
+    assert!(page(takes, "Nothing to change here").contains("Nothing set here keeps jobs from Office PC now."));
+    // (The PC is heard from again first: one silent for so long gets none.)
+    served.later(30_000);
+    let first = hello(7);
+    served.upkeep();
+    let given = if first["work"][0].is_object() { first } else { hello(7) };
+    assert!(given["work"][0]["cpu"] == 2 && given["work"][0]["ram_gb"] == 7, "{given}");
+    let _ = child.kill();
+}
+
 /// A Mac let in with nothing else connected, then beside Cloudflare: that `runs-on: superci` asks for x64 and skips it is
 /// said before any job runs, on Routing, on the computers' page and by the CLI; a job that waits for it says so on its page
 /// and on Overview, and one that went on says it went past; and each way to change it is taken from where it is said
@@ -593,6 +662,13 @@ fn jobs_that_skip_a_mac_are_said_before_they_run_and_changed_from_where_it_is_sa
         let (status, _, said) = post(&link, "/routing", &[("action", "arch_fine"), ("runner", runner), ("arch", arch), ("fine", fine)]);
         assert!(status == 400 && words(&said).contains("Nothing has changed."), "{runner} {arch} {fine}: {status} {}", words(&said));
     }
+    // (One from before says nothing of them: neither can be left out there, nor is it listed.)
+    served.then_answer("", &[("/hosts", &["skips"])]);
+    let (status, _, said) = post(&link, "/routing", &[("action", "arch_fine"), ("runner", "computers"), ("arch", "x64"), ("fine", "yes")]);
+    assert!(status == 409 && words(&said).contains("Update the control plane first"), "{status} {}", words(&said));
+    served.then_answer("", &[("/hosts", &["skips"])]);
+    let (_, old) = json(&home, &["hosts", "list"]);
+    assert!(old["hosts"][0]["name"] == "MacBook Pro" && old["skips"].is_null(), "{old}");
 
     // Its x64 image being made, then done.
     hello(serde_json::json!({ "x64_soon": true }), serde_json::json!({ "x64_image": "Making the x64 image: 62%." }));
@@ -608,7 +684,7 @@ fn jobs_that_skip_a_mac_are_said_before_they_run_and_changed_from_where_it_is_sa
     // (Its row no more; Preview's own sentence has the word.)
     let ready = page("/?p=routing", "MacBook Pro · arm64, x64").replace("Skipped runners are left out.", "");
     assert!(ready.contains("Available") && !ready.contains("Skipped") && !ready.contains("Fix this"), "{ready}");
-    assert!(page(takes, "Nothing to change here").contains("No job goes past MacBook Pro for its architecture now."));
+    assert!(page(takes, "Nothing to change here").contains("Nothing set here keeps jobs from MacBook Pro now."));
     hello(none.clone(), none.clone());
 
     // Cloudflare beside it, after it in the order: such jobs go there, and the row they go to is marked.
@@ -633,15 +709,20 @@ fn jobs_that_skip_a_mac_are_said_before_they_run_and_changed_from_where_it_is_sa
     hello(none.clone(), none.clone());
 
     // arm64 for the plain label, from the page: no more of it, and the default queue's machine says so.
-    let (status, _, said) = post(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "arch"), ("arch", "mips"), ("to", "runners")]);
-    assert!(status == 400 && words(&said).contains("x64 or arm64"), "{}", words(&said));
-    let (status, to, said) = post(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "arch"), ("arch", "arm64"), ("to", "runners")]);
+    let (status, _, said) = post(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "asks"), ("arch", "mips"), ("to", "runners")]);
+    assert!(status == 400 && words(&said).contains("That machine is not understood"), "{}", words(&said));
+    // (Machines of a family that is x64's: nothing changes.)
+    assert_eq!(json(&home, &["machine", "update", "--family=m8a"]).0, 0);
+    let (status, _, said) = post(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "asks"), ("arch", "arm64"), ("to", "runners")]);
+    assert!(status == 400 && words(&said).contains("That machine does not go together") && words(&said).contains("m8a machines are x64"), "{}", words(&said));
+    assert_eq!(json(&home, &["machine", "update", "--family=default"]).0, 0);
+    let (status, to, said) = post(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "asks"), ("arch", "arm64"), ("to", "runners")]);
     assert_eq!((status, to.as_str()), (303, "/?p=routing&q=standard"), "{}", words(&said));
     let asked = page("/?p=routing", "MacBook Pro · arm64 Available").replace("Skipped runners are left out.", "");
     assert!(!asked.contains("Fix this") && !asked.contains("Skipped"), "{asked}");
     assert_eq!(json(&home, &["machine", "retrieve"]).1["machine"]["arch"], "arm64");
     // (And back: x64 is what it asks for anyway, so it is not kept.)
-    assert_eq!(post(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "arch"), ("arch", "x64"), ("to", "runners")]).0, 303);
+    assert_eq!(post(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "asks"), ("arch", "x64"), ("to", "runners")]).0, 303);
     page("/?p=routing", "go past MacBook Pro to Cloudflare");
     assert!(json(&home, &["machine", "retrieve"]).1["machine"]["arch"].is_null());
     let _ = child.kill();

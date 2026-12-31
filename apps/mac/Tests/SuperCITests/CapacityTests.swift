@@ -42,12 +42,14 @@ final class CapacityTests: XCTestCase {
         XCTAssertTrue(s.flags.contains("--cache-gb=50"))
     }
 
-    func testAllowPublicJobsRaisesOnlyTheLimitsThatNeedIt() {
+    func testRoomForAJobOfGitHubsSizeRaisesOnlyTheLimitsThatNeedIt() {
         var s = Settings(jobs: 16, cpus: 7, memoryGB: 8, diskGB: 20, macosJobs: 0, slim: true, total: mac.half, totalDiskGB: 60)
         let before = s
-        s.allowPublicJob(on: Resources(cpus: 8, memoryGB: 8))
+        s.allowJob(publicRepo: true, on: Resources(cpus: 8, memoryGB: 8))
         XCTAssertEqual(s, before)
-        s.allowPublicJob(on: mac)
+        XCTAssertEqual(s.short, true)
+        s.allowJob(publicRepo: true, on: mac)
+        XCTAssertNil(s.short)
         XCTAssertEqual(s.total, Resources(cpus: 7, memoryGB: 16))
         XCTAssertEqual(s.cpus, 7)
         XCTAssertEqual(s.memoryGB, 16)
@@ -55,6 +57,16 @@ final class CapacityTests: XCTestCase {
         XCTAssertEqual(s.totalDiskGB, 60)
         XCTAssertEqual(s.diskGB, 20)
         XCTAssertTrue(s.flags.contains("--jobs=1"))
+        // A Mac of 8 GB gives a job half of it at first: too little for a private repository's, and each limit counts.
+        var air = Settings(jobs: 0, cpus: 4, memoryGB: 4, diskGB: 14, macosJobs: 0, slim: true, total: Resources(cpus: 4, memoryGB: 4), totalDiskGB: 60)
+        XCTAssertEqual(air.short, false)
+        air.allowJob(publicRepo: false, on: Resources(cpus: 8, memoryGB: 8))
+        XCTAssertEqual([air.total, Resources(cpus: air.cpus, memoryGB: air.memoryGB)], [Resources(cpus: 4, memoryGB: 8), Resources(cpus: 4, memoryGB: 8)])
+        XCTAssertEqual(air.short, true)
+        (air.cpus, air.memoryGB) = (1, 8)
+        XCTAssertEqual(air.short, false)
+        (air.cpus, air.total.cpus) = (2, 1)
+        XCTAssertEqual(air.short, false)
     }
 
     func testExistingSettingsKeepHalfUntilChanged() throws {

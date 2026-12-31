@@ -193,7 +193,7 @@ impl Ci {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub struct Lack {
     /// `github` (no jobs reach it yet), `off` (none are sent to this computer), `arch` (they ask for another kind of
-    /// machine), `order` (another place is asked first).
+    /// machine), `size` (for more than a job gets here), `order` (another place is asked first).
     pub what: String,
     pub title: String,
     pub detail: String,
@@ -208,9 +208,11 @@ impl Lack {
     pub fn all(&self) -> bool { matches!(self.what.as_str(), "github" | "off") }
     /// Whether it wants doing: one that only says who is asked first does not.
     pub fn bad(&self) -> bool { self.what != "order" }
-    /// Its button's words and the page they open. (With a button and no page, it is a Mac's app that does it; and
-    /// nothing but a page of the web is opened for what a control plane says.)
+    /// Its button's words and the page they open. (With a button and no page, it is this app that does it, or a Mac's:
+    /// see `here`. And nothing but a page of the web is opened for what a control plane says.)
     pub fn way(&self) -> Option<(&str, &str)> { self.button.as_deref().zip(self.page.as_deref().filter(|p| p.starts_with("https://") || p.starts_with("http://"))) }
+    /// Its button's words and the page of this app's own that does it: what a job gets here.
+    pub fn here(&self) -> Option<(&str, Page)> { self.button.as_deref().filter(|_| self.what == "size" && self.page.is_none()).map(|b| (b, Page::Resources)) }
 }
 
 /// What the host takes on this computer's disk now, in bytes (Host.swift's `Takes`).
@@ -373,6 +375,17 @@ impl Kept {
 pub const JOB_DISKS: &str = "The most that running jobs may use of this disk together. Nothing is set aside: a job's disk is made when it starts and deleted when it ends.";
 pub const GITHUB_SIZES: &str = "Jobs that ask for no size get GitHub's, by whether their repository is private or public. Each line: if every job were that kind.";
 
+/// What the image jobs start from is, under it in every app: GitHub's for x64 has more in it than the one for arm64.
+pub fn image_words(arch: &str) -> String {
+    format!("What jobs start from, kept once for all of them. Full has GitHub's tools and takes about {} GB; Slim has fewer and takes about 3 GB.", if arch == "aarch64" { 32 } else { 55 })
+}
+
+/// Whose jobs a size of GitHub's is of, and what one takes: "private repositories' jobs", "2 cores and 8 GB of memory".
+fn size_words(public_repo: bool) -> (&'static str, String) {
+    let job = github_size(public_repo);
+    (if public_repo { "public repositories' jobs" } else { "private repositories' jobs" }, format!("{} cores and {} GB of memory", job.cpus, job.memory_gb))
+}
+
 impl Settings {
     pub fn valid(&self) -> bool { self.cpus <= self.total.cpus && self.memory_gb <= self.total.memory_gb && (14..=16000).contains(&self.total_disk_gb) }
     pub fn linux_disk_gb(&self) -> u32 { self.disk_gb.min(self.total_disk_gb.max(14)) }
@@ -399,9 +412,25 @@ impl Settings {
         Capacity { slots: slots.min(self.total.cpus).min(self.total.memory_gb), available: self.total, per_job: Resources { cpus: self.cpus, memory_gb: self.memory_gb }, grows: false }
     }
 
-    /// Raises only the limits a public repository's job (4 CPUs, 16 GB) needs, on a computer that has them.
-    pub fn allow_public_job(&mut self, machine: Resources) {
-        let job = github_size(true);
+    /// Whose jobs of GitHub's size get no room by the cores and memory given, on a computer that has them: a private
+    /// repository's before a public one's, which take more; and the words of the button that makes it (`allow_job`).
+    pub fn room_to_make(&self, machine: Resources) -> Option<(bool, String)> {
+        let each = Resources { cpus: self.cpus, memory_gb: self.memory_gb };
+        let public_repo = [false, true].into_iter().find(|p| { let job = github_size(*p); machine.fits(job) && !(self.total.fits(job) && each.fits(job)) })?;
+        let (whose, size) = size_words(public_repo);
+        Some((public_repo, format!("Make room for {whose}: {size}")))
+    }
+
+    /// Whose jobs of GitHub's size no computer of this one's size can run, however it is set.
+    pub fn beyond(machine: Resources, computer: &str) -> Option<String> {
+        let (whose, size) = size_words([false, true].into_iter().find(|p| !machine.fits(github_size(*p)))?);
+        Some(format!("{}{} need {size}: more than this {computer} has.", whose[..1].to_uppercase(), &whose[1..]))
+    }
+
+    /// Raises only the limits that a job of GitHub's size needs (a private repository's: 2 CPUs, 8 GB; a public one's: 4
+    /// CPUs, 16 GB), on a computer that has them.
+    pub fn allow_job(&mut self, machine: Resources, public_repo: bool) {
+        let job = github_size(public_repo);
         if !machine.fits(job) { return }
         self.total.cpus = self.total.cpus.max(job.cpus);
         self.total.memory_gb = self.total.memory_gb.max(job.memory_gb);
@@ -469,6 +498,9 @@ pub fn join_link(uri: &str) -> Option<String> {
     }
     Some(String::from_utf8_lossy(&out).into_owned()).filter(|p| !p.is_empty())
 }
+
+/// superci://resources (the dashboard's, where jobs ask for more than one gets here): the page where that is set.
+pub fn page_link(uri: &str) -> Option<Page> { uri.trim().trim_end_matches('/').eq_ignore_ascii_case("superci://resources").then_some(Page::Resources) }
 
 /// A page of the app's window, by its name (MainWindow.swift's `Page`; "This Mac" is this computer's).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

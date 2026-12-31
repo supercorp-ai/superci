@@ -3603,6 +3603,101 @@ fn jobs_that_go_past_a_mac_for_their_architecture_are_said_before_they_run_and_c
     assert!(job(&store, 9)["state"] == "waiting" && job(&store, 9)["no_arch"]["arch"] == "x64", "{}", job(&store, 9));
 }
 
+/// A PC of 16 GB that gives a job half of what Windows says it has (as SuperCI for Windows set it before 0.34.0): GitHub's
+/// size for a private repository's job is more. With nothing else connected such a job waits, untaken, and says what lets it
+/// in; it starts once the PC gives it more, or its label asks for less. Where a cloud can take it, it goes there and is
+/// counted. It is said before any job ran too, and of whose repositories' jobs.
+#[test]
+fn jobs_a_computer_gives_too_little_are_said_and_wait_for_it_or_are_counted() {
+    let (store, clouds, wakes, cache) = (Mem::default(), FakeClouds::default(), Wakes::default(), Cache::default());
+    let mut config = on_computers();
+    config.routing.public_repos = vec!["acme/site-public".into()];
+    let run = |config: &Config, r: Request| { block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.handle(r)) };
+    let again = |config: &Config| { block_on(ControlPlane { store: &store, http: &clouds, clock: &FixedClock, timer: &wakes, config, cache: &cache, containers: None }.alarm()).unwrap() };
+    let seen = |config: &Config, path: &str| json(&run(config, get(path).with_header("authorization", "Bearer dashboard-session-key-1")));
+    let skips = |config: &Config| seen(config, "/hosts")["skips"].clone();
+    let lacks = |config: &Config| {
+        let host: serde_json::Value = serde_json::from_str(&store.0.borrow()["host:h1"]).unwrap();
+        let r = Request::new("POST", &format!("{PLANE_URL}/hosts/hello")).with_header("authorization", "Bearer superci_host_key-of-h1").with_body(serde_json::json!({ "room": host["room"], "running": [], "lacks": true }).to_string());
+        json(&run(config, r))["lacks"].clone()
+    };
+    let pc = |gb: u64| {
+        computer_in(&store, "h1", "Office PC", ("windows", "x64"), serde_json::json!({ "github_sizing": true, "cpus": 4, "memory_mb": gb * 1024, "job_cpus": 4, "job_memory_mb": gb * 1024 }));
+        let mut h: serde_json::Value = serde_json::from_str(&store.0.borrow()["host:h1"]).unwrap();
+        (h["machine"]["cpus"], h["machine"]["memory_mb"]) = (4.into(), (15 * 1024).into());
+        store.0.borrow_mut().insert("host:h1".into(), h.to_string());
+    };
+    let given = |id: u64| store.0.borrow().keys().any(|k| k.starts_with("hwork:h1:") && k.ends_with(&format!("-{id}")));
+    pc(7);
+    // Before any job: as a private repository's. (Its computers that no queue has are nobody's to go past; what other
+    // runners' went past, or for another reason, is not theirs; and a record nobody can read is none.)
+    let said = "Office PC gives a job at most 4 CPUs and 7 GB of memory, and this one asks for 2 CPUs and 8 GB";
+    let lack = serde_json::json!({ "runner": "computers", "names": ["Office PC"], "runs": "x64", "arch": "x64", "small": { "gives": [4, 7], "asks": [2, 8], "could": true, "unsaid": true, "public": false } });
+    let first = serde_json::json!({ "queue": "standard", "label": "superci", "runner": "computers", "said": said, "to": null, "never": true, "fails": false, "first": false, "week": 0, "waits": 0, "fine": false, "lack": lack });
+    assert_eq!(skips(&config), serde_json::json!([first]));
+    let mut more = config.clone();
+    more.records.accounts.push(superci_core::plane::Account { name: "lab".into(), provider: "machine".into(), cloud_id: None });
+    more.records.runners.push(superci_core::plane::RunnerRecord { name: "lab".into(), account: "lab".into(), gone: false, on_demand: false, function: false });
+    more.records.queues = vec![superci_core::plane::Queue { name: "standard".into(), order: vec!["computers".into()], allow: superci_core::plane::Allow { forks: true, ..Default::default() }, ..Default::default() }];
+    let went = serde_json::json!({ "version": "x64", "went": { "20717": 3 }, "last_ms": 1_790_000_000_000u64 }).to_string();
+    for (k, v) in [("arch:lab:size", went.as_str()), ("arch:computers:x64", &went), ("arch:odd", &went), ("arch:computers:size", "{")] { store.0.borrow_mut().insert(k.into(), v.into()); }
+    assert_eq!(skips(&more), serde_json::json!([first]));
+    store.0.borrow_mut().retain(|k, _| !k.starts_with("arch:"));
+    // Its own app says it, with a page of its own to change it.
+    assert_eq!(lacks(&config), serde_json::json!([{ "what": "size", "title": "Jobs with runs-on: superci wait", "detail": "They ask for 2 CPUs and 8 GB of memory, and this PC gives a job at most 4 CPUs and 7 GB. Nothing else is connected that can run them.", "button": "Give jobs more" }]));
+    // GitLab's jobs, and runs from a computer, get what is there: with only GitLab connected, nothing goes past it.
+    let gitlab = Config { app: None, gitlab: Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() }), ..config.clone() };
+    assert_eq!((skips(&gitlab), lacks(&gitlab)), (serde_json::json!([]), serde_json::json!([])));
+
+    // Such a job waits, and says what lets it in.
+    let comes = |config: &Config, id: u64, repo: &str, label: &str| { assert!([200, 202].contains(&run(config, labelled("queued", id, repo, None, label)).status)); job(&store, id) };
+    let j = comes(&config, 1, "acme/app", "superci");
+    assert_eq!((j["state"].as_str(), j["error"].as_str(), &j["no_arch"], given(1)), (Some("waiting"), Some(format!("waiting: {said}: give a job more on Office PC (SuperCI's Resources, or superci-host's --cpus and --memory-gb), or let runs-on: superci ask for 4 CPUs and 7 GB instead (`superci machine update --cpu=4 --ram=7`)").as_str()), &lack, false), "{j}");
+    assert_eq!((skips(&config)[0]["waits"].as_u64(), lacks(&config)[0]["title"].as_str()), (Some(1), Some("Jobs with runs-on: superci wait")));
+    // One that asks for more than the PC has fails, as before: nobody can change that.
+    let j = comes(&config, 2, "acme/app", "superci/cpu=8");
+    assert!(j["state"] == "failed" && j["error"].as_str().unwrap().ends_with(": computers runs at most 4 CPU") && j["no_arch"].is_null(), "{j}");
+    // It asks for less, by the queue's machine; or the PC gives more.
+    let mut less = config.clone();
+    (less.machine.cpu, less.machine.ram_gb) = (Some(4), Some(7));
+    assert_eq!(skips(&less), serde_json::json!([]));
+    let j = comes(&less, 3, "acme/app", "superci");
+    assert!(given(3) && j["cloud"] == "computers", "{j}");
+    store.0.borrow_mut().retain(|k, _| !k.starts_with("hwork:"));
+    pc(8);
+    again(&config);
+    assert!(given(1) && job(&store, 1)["no_arch"].is_null(), "{}", job(&store, 1));
+
+    // Beside a cloud: such jobs go there, with why not here; counted, and what each would take leaves the PC out.
+    let mut beside = config.clone();
+    beside.launchers = vec![Launcher { cloud: "cloudflare".into(), url: "https://runners.acme.workers.dev".into() }];
+    beside.routing.order = vec![Pool::of("computers"), Pool::of("cloudflare")];
+    pc(7);
+    let j = comes(&beside, 4, "acme/app", "superci");
+    assert!(j["cloud"] == "cloudflare" && j["no_arch"] == lack && j["computer_note"] == said, "{j}");
+    assert_eq!(seen(&beside, "/job/log?id=4")["skipped"], serde_json::json!([{ "row": "computers", "why": said }]));
+    let s = skips(&beside)[0].clone();
+    assert_eq!((s["to"].as_str(), s["week"].as_u64(), s["never"].as_bool(), s["first"].as_bool()), (Some("cloudflare"), Some(1), Some(false), Some(true)), "{s}");
+    // Room for a private repository's: a public one's ask for more, which this PC has not. (Jobs of both came.)
+    pc(8);
+    assert_eq!(skips(&beside), serde_json::json!([]));
+    comes(&beside, 5, "acme/site-public", "superci");
+    let s = skips(&beside)[0].clone();
+    assert_eq!((&s["lack"]["small"], s["week"].as_u64()), (&serde_json::json!({ "gives": [4, 8], "asks": [4, 16], "unsaid": true, "public": true }), Some(2)), "{s}");
+    assert_eq!(lacks(&beside)[0], serde_json::json!({ "what": "size", "title": "Public repositories' jobs with runs-on: superci skip this PC", "detail": "They ask for 4 CPUs and 16 GB of memory, and this PC gives a job at most 4 CPUs and 8 GB. It is done in SuperCI's dashboard." }));
+    // Somebody says it may stay so: the next is no news.
+    let mut fine = beside.clone();
+    fine.routing.arch_fine = vec!["computers:size".into()];
+    let j = comes(&fine, 6, "acme/site-public", "superci");
+    assert!(j["cloud"] == "cloudflare" && j["no_arch"].is_null() && j["computer_note"].is_null(), "{j}");
+    assert_eq!((skips(&fine)[0]["fine"].as_bool(), skips(&fine)[0]["week"].as_u64(), lacks(&fine)), (Some(true), Some(2), serde_json::json!([])));
+    // Only runs from a computer so far: as before any job of a repository's.
+    store.0.borrow_mut().retain(|k, _| k.starts_with("host:") || k.starts_with("hkey:"));
+    pc(7);
+    store.0.borrow_mut().insert("job:9".into(), serde_json::json!({ "job_id": 9, "run_id": 41, "repo": "acme/app", "state": "done", "at_ms": 1_790_000_000_000u64, "installation_id": 0, "cloud": "computers", "provider": "local", "local": "abc", "label": "superci" }).to_string());
+    assert_eq!((skips(&config), lacks(&config)[0]["what"].as_str()), (serde_json::json!([first]), Some("size")));
+}
+
 /// What is left until jobs come to a computer, as its own app asks now and then: GitHub first, then whether anything is
 /// sent to it at all, what its jobs ask for, and who comes before it. Each with what its button does; where a control
 /// plane cannot say a page's address, that it is done in the dashboard.
@@ -3700,6 +3795,11 @@ fn a_computer_is_told_what_is_left_until_jobs_come_to_it() {
     assert_eq!(whats(&lacks(&second)), Vec::<String>::new());
     queued(&second, 2, "superci");
     assert_eq!(whats(&lacks(&second)), ["arch"]);
+    // (Alone, though none waits now: that they would. Beside a cloud that is turned off and can say so at GitHub: they fail.)
+    assert_eq!(lacks(&config).as_array().unwrap().last().unwrap()["title"], "Jobs with runs-on: superci wait");
+    let mut stopped = second.clone();
+    stopped.routing.order = vec![Pool::of("computers"), Pool { off: true, ..Pool::of("cloudflare") }];
+    assert_eq!(lacks(&stopped)[0]["title"], "Jobs with runs-on: superci fail");
     // (With its Xcodes in the same breath.)
     let both = hello(&second, "h1", serde_json::json!({ "lacks": true, "xcodes": true }));
     assert!(both["xcodes"].is_array() && both["lacks"].is_array(), "{both}");
@@ -5636,10 +5736,10 @@ fn no_gpu_allowance_is_said_at_once_even_when_spot_refuses_for_another_reason() 
     assert!(e.starts_with("AWS lets this account run no GPU machines yet") && e.contains("L-DB2E81BA") && !e.contains("L-3819A6DF"), "{e}");
 }
 
-/// The fake clouds, with two jobs' logs: GitHub answers the first with where it is (to be fetched without the
-/// token), and has none for the second; GitLab gives a job's trace.
 thread_local!(static WORKFLOWS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 thread_local!(static RUN_NUMBERS_ASKED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+/// The fake clouds, with two jobs' logs: GitHub answers the first with where it is (to be fetched without the
+/// token), and has none for the second; GitLab gives a job's trace.
 struct Logs(FakeClouds);
 #[async_trait(?Send)]
 impl Http for Logs {
@@ -17066,6 +17166,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_job_goes_past_the_macs_that_lack_its_xcode_and_that_is_counted_for_them,
         a_job_only_a_mac_of_another_architecture_could_run_waits_and_says_what_lets_it_in,
         a_job_a_mac_does_not_run_fails_at_once_where_a_cloud_can_say_so_and_waits_for_one_getting_ready,
+        jobs_a_computer_gives_too_little_are_said_and_wait_for_it_or_are_counted,
         jobs_that_go_past_a_mac_for_their_architecture_are_said_before_they_run_and_counted_after,
         a_computer_is_told_what_is_left_until_jobs_come_to_it,
         jobs_stopped_for_an_xcode_are_run_again_at_their_own_site_or_say_why_not,

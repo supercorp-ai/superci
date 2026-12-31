@@ -6,7 +6,7 @@ namespace SuperCI;
 
 sealed unsafe partial class Tray : IDisposable
 {
-    const uint WM_APP_TRAY = 0x8000 + 1, WM_NULL = 0, WM_COMMAND = 0x0111, WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205, WM_CONTEXTMENU = 0x007B;
+    const uint WM_APP_TRAY = 0x8000 + 1, WM_NULL = 0, WM_CLOSE = 0x0010, WM_COMMAND = 0x0111, WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205, WM_CONTEXTMENU = 0x007B;
     // (Version 4: the icon chosen, with the mouse, or from the keyboard and by a screen reader.)
     const uint NIN_SELECT = 0x0400, NIN_KEYSELECT = 0x0401;
     const uint WS_POPUP = 0x80000000, WS_EX_TOOLWINDOW = 0x80;
@@ -59,15 +59,15 @@ sealed unsafe partial class Tray : IDisposable
     static readonly uint TaskbarCreated = RegisterWindowMessageW("TaskbarCreated");
 
     readonly nint window;
-    readonly Action open, pause, quit;
+    readonly Action open, pause, quit, close;
     nint icon;
     string look = "out", said = "SuperCI";
     // (`shown`: the taskbar has it. `four`: it tells of the icon as version 4 does.)
     bool paused, canPause, shown, four, menu;
 
-    public Tray(Action open, Action pause, Action quit)
+    public Tray(Action open, Action pause, Action quit, Action close)
     {
-        (this.open, this.pause, this.quit) = (open, pause, quit);
+        (this.open, this.pause, this.quit, this.close) = (open, pause, quit, close);
         current = this;
         fixed (char* name = "SuperCI.Tray")
         {
@@ -152,6 +152,8 @@ sealed unsafe partial class Tray : IDisposable
         }
         // Explorer started again: the icon added again.
         if (t is not null && m == TaskbarCreated && TaskbarCreated != 0) { t.shown = false; t.Show(); Program.Said("the taskbar is there again"); return 0; }
+        // Told to close, as its uninstaller does (installer.iss): SuperCI is gone then, not this window alone.
+        if (t is not null && m == WM_CLOSE) { t.close(); return 0; }
         if (t is not null && m == WM_COMMAND) return 0;
         return DefWindowProcW(h, m, w, l);
     }

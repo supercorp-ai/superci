@@ -184,7 +184,7 @@ struct CI: Decodable {
 /// can be missing: one that only a person let into the dashboard can do says so in its words.)
 struct Lack: Decodable, Hashable {
     /// `github` (no jobs reach it yet), `off` (none are sent to this Mac), `arch` (they ask for another kind of machine),
-    /// `order` (another place is asked first).
+    /// `size` (for more than a job gets here), `order` (another place is asked first).
     let what: String
     let title: String
     let detail: String
@@ -196,15 +196,17 @@ struct Lack: Decodable, Hashable {
     /// Whether it wants doing: one that only says who is asked first does not.
     var bad: Bool { what != "order" }
 
-    /// Where its button leads: a page of the web's, or, with no page, this app's own (Images & cache). (Nothing but a page
-    /// of the web is opened for what a control plane says.)
-    enum Way: Hashable { case page(URL), here }
+    /// Where its button leads: a page of the web's, or, with no page, this app's own (Resources for what a job gets, else
+    /// Images & cache). (Nothing but a page of the web is opened for what a control plane says.)
+    enum Way: Hashable { case page(URL), here(Page) }
     var way: Way? {
         guard let button, !button.isEmpty else { return nil }
-        guard let page else { return .here }
+        guard let page else { return .here(what == "size" ? .resources : .images) }
         guard let u = URL(string: page), ["https", "http"].contains(u.scheme?.lowercased() ?? ""), u.host?.isEmpty == false else { return nil }
         return .page(u)
     }
+    /// Whether it leads to the browser.
+    var out: Bool { if case .page = way { return true } else { return false } }
 }
 
 /// What SuperCI takes on this Mac's disk, in bytes, by what it is.
@@ -358,6 +360,10 @@ struct Resources: Equatable {
     static let machine = Resources(cpus: ProcessInfo.processInfo.activeProcessorCount,
                                    memoryGB: Int(ProcessInfo.processInfo.physicalMemory >> 30))
     var half: Resources { Resources(cpus: max(1, cpus / 2), memoryGB: max(2, memoryGB / 2)) }
+
+    /// GitHub's standard machine: what a job that names no size gets, by its repository.
+    static func github(publicRepo: Bool) -> Resources { publicRepo ? Resources(cpus: 4, memoryGB: 16) : Resources(cpus: 2, memoryGB: 8) }
+    func fits(_ job: Resources) -> Bool { cpus >= job.cpus && memoryGB >= job.memoryGB }
 }
 
 struct Capacity {
@@ -378,17 +384,15 @@ struct Capacity {
         return min(slots, available.cpus / standard.cpus, available.memoryGB / counted(standard.memoryGB))
     }
     func githubJobs(publicRepo: Bool) -> Int {
-        let cpu = publicRepo ? 4 : 2
-        let ram = 4 * cpu
-        guard perJob.cpus >= cpu, perJob.memoryGB >= ram else { return 0 }
-        return min(slots, available.cpus / cpu, available.memoryGB / counted(ram))
+        let job = Resources.github(publicRepo: publicRepo)
+        guard perJob.fits(job) else { return 0 }
+        return min(slots, available.cpus / job.cpus, available.memoryGB / counted(job.memoryGB))
     }
     /// The same by the CPUs and memory alone: what there would be room for with nothing else in the way.
     func roomFor(publicRepo: Bool) -> Int {
-        let cpu = publicRepo ? 4 : 2
-        let ram = 4 * cpu
-        guard available.memoryGB >= ram else { return 0 }
-        return min(available.cpus / cpu, available.memoryGB / counted(ram))
+        let job = Resources.github(publicRepo: publicRepo)
+        guard available.memoryGB >= job.memoryGB else { return 0 }
+        return min(available.cpus / job.cpus, available.memoryGB / counted(job.memoryGB))
     }
     // Upper bounds for jobs with explicit resource requests, which can differ in size.
     var peak: Resources {
@@ -471,12 +475,22 @@ struct Settings: Equatable {
         return Capacity(slots: min(slots, total.cpus, total.memoryGB), available: total, perJob: Resources(cpus: cpus, memoryGB: memoryGB), grows: true)
     }
 
-    mutating func allowPublicJob(on machine: Resources) {
-        guard machine.cpus >= 4, machine.memoryGB >= 16 else { return }
-        total.cpus = max(4, total.cpus)
-        total.memoryGB = max(16, total.memoryGB)
-        cpus = max(4, cpus)
-        memoryGB = max(16, memoryGB)
+    /// Raises only the limits that a job of GitHub's size needs (a private repository's, or a public one's), on a Mac that
+    /// has them.
+    mutating func allowJob(publicRepo: Bool, on machine: Resources) {
+        let job = Resources.github(publicRepo: publicRepo)
+        guard machine.fits(job) else { return }
+        total.cpus = max(job.cpus, total.cpus)
+        total.memoryGB = max(job.memoryGB, total.memoryGB)
+        cpus = max(job.cpus, cpus)
+        memoryGB = max(job.memoryGB, memoryGB)
+    }
+
+    /// Whose jobs of GitHub's size get no room by the CPUs and memory given: a private repository's before a public one's,
+    /// which take more.
+    var short: Bool? {
+        let each = Resources(cpus: cpus, memoryGB: memoryGB)
+        return [false, true].first { let job = Resources.github(publicRepo: $0); return !(total.fits(job) && each.fits(job)) }
     }
 
     static var saved: Settings { load(.standard, machine: .machine, joined: HostProgram.joined) }

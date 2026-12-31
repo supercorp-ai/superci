@@ -41,8 +41,8 @@ final class MenuModel: ObservableObject {
 struct MenuActions {
     let pause: () -> Void, start: () -> Void, copyCode: () -> Void, showLog: () -> Void, quit: () -> Void
     let history: () -> Void, settings: () -> Void, join: () -> Void
-    /// The window at Images & cache.
-    var images: () -> Void = {}
+    /// The window at Images & cache, and at Resources.
+    var images: () -> Void = {}, resources: () -> Void = {}
     /// The window at This Mac (SuperCI's name in the popover, and its Resources).
     var thisMac: () -> Void = {}
     /// The window at what uses this Mac's memory.
@@ -95,7 +95,7 @@ struct MenuPopover: View {
                                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warn).font(.system(size: 11))
                                     Text(l.title).fontWeight(.medium).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).layoutPriority(1)
                                     Spacer(minLength: 4)
-                                    Image(systemName: l.way.map { $0 != .here } == true ? "arrow.up.right" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
+                                    Image(systemName: l.out ? "arrow.up.right" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
                                 }.font(.inter(11.5)).padding(.horizontal, 10).padding(.vertical, 7).frame(minHeight: 30)
                                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.warn.opacity(0.1)))
                                 .contentShape(Rectangle())
@@ -315,7 +315,7 @@ extension Lack {
     func settle(_ act: MenuActions, else other: () -> Void = {}) {
         switch way {
         case .page(let u): NSWorkspace.shared.open(u)
-        case .here: act.images()
+        case .here(let own): (own == .resources ? act.resources : act.images)()
         case nil: other()
         }
     }
@@ -324,7 +324,7 @@ extension Lack {
     @ViewBuilder var label: some View {
         HStack(spacing: 5) {
             Text(button ?? "")
-            if way.map({ $0 != .here }) == true { Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)) }
+            if out { Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)) }
         }.fixedSize()
     }
 }

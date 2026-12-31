@@ -77,6 +77,7 @@ fn main() -> glib::ExitCode {
             for f in files {
                 let uri = f.uri();
                 if let Some(plane) = superci_app_model::join_link(&uri) { *a.linked.borrow_mut() = Some(plane); a.pair(); }
+                if let Some(page) = superci_app_model::page_link(&uri) { a.window.present(); a.show(page) }
             }
         });
     }
@@ -611,7 +612,13 @@ impl App {
         r
     }
 
+    /// The button of what is left: a page of its dashboard's, or one of this app's own.
     fn page_button(self: &Rc<Self>, l: &Lack, classes: &[&str]) -> Option<gtk::Button> {
+        if let Some((label, page)) = l.here() {
+            let (b, a) = (button(label, classes), Rc::downgrade(self));
+            b.connect_clicked(move |_| if let Some(a) = a.upgrade() { a.show(page) });
+            return Some(b);
+        }
         let (label, page) = l.way()?;
         let (b, a, page) = (button(&format!("{label} ↗"), classes), Rc::downgrade(self), page.to_string());
         b.connect_clicked(move |_| if let Some(a) = a.upgrade() { a.open_uri(&page) });
@@ -749,16 +756,23 @@ impl App {
         let draft = Rc::new(RefCell::new(s.clone()));
         // (How many fit, as the numbers change, before they are saved.)
         let counts: [gtk::Label; 3] = [label("", &["heading"]), label("", &["heading"]), label("", &["dim-label"])];
+        // (And what makes room for the jobs that get none by the cores and memory given, on a computer that has them.)
+        let (make, words) = (button("", &["flat"]), label("", &[]));
+        words.set_wrap(true);
+        make.set_child(Some(&words));
+        make.set_halign(gtk::Align::Start);
         let fits = {
-            let (d, me, [private, public, held]) = (draft.clone(), Rc::downgrade(self), counts.clone());
+            let (d, me, [private, public, held], make) = (draft.clone(), Rc::downgrade(self), counts.clone(), make.clone());
             Rc::new(move || {
                 let Some(a) = me.upgrade() else { return };
                 let seen = a.seen.borrow();
-                let (n, why) = superci_app_model::api::fits(&d.borrow(), seen.status.as_ref().filter(|_| seen.fresh));
-                private.set_label(&n[0]);
-                public.set_label(&n[1]);
-                held.set_label(why.as_deref().unwrap_or_default());
-                held.set_visible(why.is_some());
+                let f = superci_app_model::api::fits(&d.borrow(), m, COMPUTER, seen.status.as_ref().filter(|_| seen.fresh));
+                private.set_label(&f.private);
+                public.set_label(&f.public);
+                held.set_label(f.held.as_deref().unwrap_or_default());
+                held.set_visible(f.held.is_some());
+                words.set_label(f.make.as_ref().map_or("", |(_, said)| said));
+                make.set_visible(f.make.is_some());
             })
         };
         let spin = |title: &str, sub: &str, v: u32, lo: u32, hi: u32, set: fn(&mut Settings, u32)| {
@@ -775,14 +789,16 @@ impl App {
         b.append(&page_title(Page::Resources));
         let total = group("For all jobs");
         total.set_description(Some(&format!("This computer has {} cores and {} GB of memory.", m.cpus, m.memory_gb)));
-        total.add(&spin("Cores", "", s.total.cpus, 1, m.cpus, |s, v| s.total.cpus = v));
-        total.add(&spin("Memory", "GB", s.total.memory_gb, 2, m.memory_gb, |s, v| s.total.memory_gb = v));
+        let (cores, memory) = (spin("Cores", "", s.total.cpus, 1, m.cpus, |s, v| s.total.cpus = v), spin("Memory", "GB", s.total.memory_gb, 2, m.memory_gb, |s, v| s.total.memory_gb = v));
+        total.add(&cores);
+        total.add(&memory);
         total.add(&spin("Job disks", &format!("GB. {}", superci_app_model::JOB_DISKS), s.total_disk_gb, 14, 16000, |s, v| s.total_disk_gb = v));
         total.add(&spin("Jobs at once", "", s.jobs, 1, 16, |s, v| s.jobs = v));
         b.append(&total);
         let each = group("Each job, at most");
-        each.add(&spin("Cores", "", s.cpus, 1, m.cpus, |s, v| s.cpus = v));
-        each.add(&spin("Memory", "GB", s.memory_gb, 2, m.memory_gb, |s, v| s.memory_gb = v));
+        let (job_cores, job_memory) = (spin("Cores", "", s.cpus, 1, m.cpus, |s, v| s.cpus = v), spin("Memory", "GB", s.memory_gb, 2, m.memory_gb, |s, v| s.memory_gb = v));
+        each.add(&job_cores);
+        each.add(&job_memory);
         each.add(&spin("Disk", "GB", s.disk_gb, 14, 1000, |s, v| s.disk_gb = v));
         b.append(&each);
         let fit = group("How many fit at once");
@@ -794,13 +810,22 @@ impl App {
         }
         b.append(&fit);
         b.append(&counts[2]);
+        let d = draft.clone();
+        make.connect_clicked(move |_| {
+            let mut s = d.borrow().clone();
+            let Some((public_repo, _)) = s.room_to_make(m) else { return };
+            s.allow_job(m, public_repo);
+            // (Each row sets its own number, and what fits is said again.)
+            for (row, v) in [(&cores, s.total.cpus), (&memory, s.total.memory_gb), (&job_cores, s.cpus), (&job_memory, s.memory_gb)] { row.set_value(v as f64) }
+        });
+        b.append(&make);
         fits();
         b.append(&self.save_button(draft.clone()));
         let b = self.page_box(Page::Images);
         clear(&b);
         b.append(&page_title(Page::Images));
         let g = group("");
-        let image = adw::ComboRow::builder().title("Image").subtitle("What jobs start from, kept once for all of them. Full has GitHub's tools and takes about 32 GB; Slim has fewer and takes about 3 GB.").model(&gtk::StringList::new(&["Full", "Slim"])).selected(u32::from(s.slim)).build();
+        let image = adw::ComboRow::builder().title("Image").subtitle(superci_app_model::image_words(std::env::consts::ARCH)).model(&gtk::StringList::new(&["Full", "Slim"])).selected(u32::from(s.slim)).build();
         let d = draft.clone();
         image.connect_selected_notify(move |r| d.borrow_mut().slim = r.selected() == 1);
         g.add(&image);
@@ -982,7 +1007,12 @@ impl App {
                 line("One thing is left to set up.", "dim-label");
                 line(&l.title, "heading");
                 line(&l.detail, "body");
-                if let Some(b) = self.page_button(l, &["pill", "suggested-action"]) { b.set_halign(gtk::Align::Center); body.append(&b) }
+                if let Some(b) = self.page_button(l, &["pill", "suggested-action"]) {
+                    b.set_halign(gtk::Align::Center);
+                    // (A page of this window's, behind the dialog.)
+                    if l.here().is_some() { let d = d.clone(); b.connect_clicked(move |_| { d.close(); }); }
+                    body.append(&b)
+                }
             }
             None => line(if is.making { "Its jobs can run here once the image they start from is made. That happens once, by itself, and takes a while." } else { "Its jobs can run here now." }, "body"),
         }

@@ -29,9 +29,9 @@ pub enum To<'a> {
     Update,
     /// Put this version's programs in a region's bucket: "… puts it there".
     Programs,
-    /// Have the jobs of a queue whose label names no architecture ask for this one: "or have labels that name none ask for
-    /// arm64 (…)".
-    Arch { queue: &'a str, arch: &'a str },
+    /// Have the jobs of a queue whose label does not say it ask for this architecture, for this size (CPUs, GB of memory), or
+    /// for both: "or let runs-on: superci ask for arm64 instead (…)".
+    Machine { queue: &'a str, arch: Option<&'a str>, size: Option<(u32, u32)> },
     /// Say which jobs a computer takes: the page that says why some go past it.
     Computers,
     /// Connect the repositories jobs come from.
@@ -77,7 +77,10 @@ impl Ways for Commands {
             To::Runners => "runners list".into(),
             To::Update | To::Programs | To::Launcher(None) => "planes update".into(),
             To::Launcher(Some(runner)) => format!("runners create {runner}"),
-            To::Arch { queue, arch } => format!("machine update --arch={arch}{}", if queue == crate::plane::STANDARD { String::new() } else { format!(" --queue={queue}") }),
+            To::Machine { queue, arch, size } => {
+                let flags = [arch.map(|a| format!(" --arch={a}")), size.map(|(cpu, gb)| format!(" --cpu={cpu} --ram={gb}")), Some(format!(" --queue={queue}")).filter(|_| queue != crate::plane::STANDARD)];
+                format!("machine update{}", flags.into_iter().flatten().collect::<String>())
+            }
             To::Computers => "hosts list".into(),
             To::CodeHost => "connections create github OWNER".into(),
             To::Order(queue) => format!("runners order CLOUD... --queue={queue}"),
