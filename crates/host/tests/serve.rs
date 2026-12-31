@@ -1094,9 +1094,11 @@ fn what_is_left_until_jobs_come_and_what_it_takes_is_there_for_its_app() {
     assert_eq!(lines("superci wait"), ["Jobs with runs-on: superci wait. They ask for an x64 machine, and this Mac runs arm64 ones. Run x64 jobs too: superci-host serve --x64-jobs=true, or in SuperCI for Mac under Images & cache."]);
     assert_eq!(lines("comes first"), ["GitHub comes first. Jobs that GitHub can take go there before this Mac."]);
     assert!(lines("Something new").is_empty());
-    // What it takes: each at least its files' bytes, and all of them together.
+    // What it takes: each at least its files' bytes, and all of them together. (What a job that is over left was removed
+    // as it started.)
     let takes = |k: &str| seen[1]["takes"][k].as_u64().unwrap_or_else(|| panic!("{k}: {}", seen[1]));
-    for (k, bytes) in [("linux", 30_000), ("x64", 20_000), ("downloads", 10_000), ("caches", 12_000), ("jobs", 2_000)] { assert!(takes(k) >= bytes, "{k}: {}", seen[1]["takes"]) }
+    for (k, bytes) in [("linux", 30_000), ("x64", 20_000), ("downloads", 10_000), ("caches", 12_000)] { assert!(takes(k) >= bytes, "{k}: {}", seen[1]["takes"]) }
+    assert!(takes("jobs") == 0 && !folder.join("jobs/none").exists(), "{}", seen[1]["takes"]);
     assert_eq!(takes("all"), ["linux", "x64", "macos", "own_images", "downloads", "caches", "jobs"].map(takes).iter().sum::<u64>());
 }
 
@@ -1145,7 +1147,7 @@ fn the_image_of_jobs_a_mac_takes_no_more_is_deleted_when_asked() {
         }
     });
     std::fs::write(folder.join("host.json"), serde_json::json!({ "joins": [{ "plane": plane, "host": "habc", "runner": "computers", "key": "superci_host_x" }] }).to_string()).unwrap();
-    let (code, said) = ended(&["serve", "--macos-jobs=0", &format!("--folder={}", folder.display())], &[]);
+    let (code, said) = ended(&["serve", "--macos-jobs=0", &format!("--folder={}", folder.display())], &[("SUPERCI_HOST_OS", "macos")]);
     assert_eq!(code, Some(1), "{said}");
     asked.join().unwrap();
     let seen = seen.lock().unwrap();

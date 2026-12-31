@@ -605,7 +605,8 @@ fn jobs_that_skip_a_mac_are_said_before_they_run_and_changed_from_where_it_is_sa
     page(&format!("/?p=job&id={first}"), "MacBook Pro is getting ready for x64 jobs. The job starts by itself once it is ready.");
     assert!(!page("/?p=overview", "Overview").contains("Fix this"));
     hello(serde_json::json!({ "x64": true }), none.clone());
-    let ready = page("/?p=routing", "MacBook Pro · arm64, x64");
+    // (Its row no more; Preview's own sentence has the word.)
+    let ready = page("/?p=routing", "MacBook Pro · arm64, x64").replace("Skipped runners are left out.", "");
     assert!(ready.contains("Available") && !ready.contains("Skipped") && !ready.contains("Fix this"), "{ready}");
     assert!(page(takes, "Nothing to change here").contains("No job goes past MacBook Pro for its architecture now."));
     hello(none.clone(), none.clone());
@@ -636,7 +637,7 @@ fn jobs_that_skip_a_mac_are_said_before_they_run_and_changed_from_where_it_is_sa
     assert!(status == 400 && words(&said).contains("x64 or arm64"), "{}", words(&said));
     let (status, to, said) = post(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "arch"), ("arch", "arm64"), ("to", "runners")]);
     assert_eq!((status, to.as_str()), (303, "/?p=routing&q=standard"), "{}", words(&said));
-    let asked = page("/?p=routing", "MacBook Pro · arm64 Available");
+    let asked = page("/?p=routing", "MacBook Pro · arm64 Available").replace("Skipped runners are left out.", "");
     assert!(!asked.contains("Fix this") && !asked.contains("Skipped"), "{asked}");
     assert_eq!(json(&home, &["machine", "retrieve"]).1["machine"]["arch"], "arm64");
     // (And back: x64 is what it asks for anyway, so it is not kept.)

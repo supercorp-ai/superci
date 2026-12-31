@@ -136,7 +136,9 @@ jobs:
           # (A control plane as it runs, no stand-in: issue 335.)
           cargo test -p superci-host --test join
       # (The programs it carries are empty stand-ins: none is sent anywhere here.)
+      # (These two run also after one before them failed: each tells something of its own.)
       - name: superci's own commands, asked of a control plane
+        if: ${{ !cancelled() }}
         run: |
           for f in crates/plane-aws/build/bootstrap.zip crates/plane-cloudflare/build/index.js crates/plane-cloudflare/build/index_bg.wasm crates/plane-modal/build/superci-plane \
             crates/runners-cloudflare/build/index.js crates/runners-cloudflare/build/index_bg.wasm \
@@ -145,6 +147,7 @@ jobs:
           done
           cargo test -p superci --test hosts
       - name: A job's VM end to end
+        if: ${{ !cancelled() }}
         shell: pwsh
         env:
           SUPERCI_NO_SKIPS: "1"
