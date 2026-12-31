@@ -894,7 +894,11 @@ impl App {
                 go.set_sensitive(true);
                 go.set_label("Get pairing code");
                 form.set_visible(true);
-                d.set_focus(Some(&plane));
+                // (GTK takes Enter from a button that goes out of sight, and gives it back to none. The address asks for
+                // the keys itself: given to its row, nothing is typed anywhere.)
+                d.set_default_widget(gtk::Widget::NONE);
+                d.set_default_widget(Some(&go));
+                plane.grab_focus();
             } };
             match host::join(&p, &n) {
                 Err(e) => back(&e.to_string()),
