@@ -24,23 +24,21 @@ struct ResourcesPage: View {
                 slider("Memory", "memorychip", $w.draft.total.memoryGB, 2...max(2, mac.memoryGB), "GB")
                 slider("Job disks", "internaldrive", $w.draft.totalDiskGB, 14...max(w.draft.totalDiskGB, min(16000, max(100, (freeGB ?? 990) - 10))), "GB", step: 10)
             }.padding(.top, 16)
+            Text(Settings.jobDisks).font(.inter(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
             warnings(plan, peak).padding(.top, 10)
             Divider().padding(.top, 14)
-            HStack {
-                Text("Capacity by job type").font(.inter(14, .semibold))
-                Image(systemName: "info.circle").foregroundStyle(.secondary).help("Each row is another use of the same room: jobs of one kind at once.")
-                Spacer()
-                Text("Max. at once").font(.inter(12)).foregroundStyle(.secondary)
-            }.padding(.top, 14).padding(.bottom, 4)
-            capacityRow("Private Linux", "2 CPU · 8 GB", plan.githubJobs(publicRepo: false), of: plan.roomFor(publicRepo: false), linux: true)
-            capacityRow("Public Linux", "4 CPU · 16 GB", plan.githubJobs(publicRepo: true), of: plan.roomFor(publicRepo: true), linux: true)
-            capacityRow("macOS", "\(plan.standard.cpus) CPU · \(plan.standard.memoryGB) GB · 100 GB disk", w.draft.macosRoom(freeGB: freeGB), linux: false)
+            Text("How many fit at once").font(.inter(14, .semibold)).padding(.top, 14)
+            Text(Settings.githubSizes).font(.inter(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 4).padding(.bottom, 6)
+            capacityRow("Linux, private repositories", "2 CPU · 8 GB memory", plan.githubJobs(publicRepo: false), of: plan.roomFor(publicRepo: false), linux: true)
+            capacityRow("Linux, public repositories", "4 CPU · 16 GB memory", plan.githubJobs(publicRepo: true), of: plan.roomFor(publicRepo: true), linux: true)
+            capacityRow("macOS", "\(plan.standard.cpus) CPU · \(plan.standard.memoryGB) GB memory · 100 GB disk", w.draft.macosRoom(freeGB: freeGB), linux: false, off: !w.draft.macosOn)
             if let held = w.draft.held(freeGB: freeGB) {
                 HStack(spacing: 5) {
                     RoundedRectangle(cornerRadius: 2.5).strokeBorder(superBlue.opacity(0.6), lineWidth: 1).frame(width: 11, height: 11)
-                    Text(held).foregroundStyle(.secondary)
+                    Text(held).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if w.draft.jobsHold(freeGB: freeGB) { Button("Remove this limit") { w.draft.jobs = 0 }.buttonStyle(.link) }
-                    else { Button("Change") { w.advanced = true }.buttonStyle(.link) }
+                    else if let more = w.draft.diskForAll(freeGB: freeGB) { Button("Raise it to \(more) GB") { w.draft.totalDiskGB = more }.buttonStyle(.link) }
+                    else if w.draft.diskGB > 14 { Button("Advanced limits") { w.advanced = true }.buttonStyle(.link).help("Count each job at less.") }
                 }.font(.inter(12)).padding(.top, 8)
             }
         } foot: {
@@ -97,9 +95,9 @@ struct ResourcesPage: View {
                 if plan.slots == 0 { warn("Free at least \(d.linuxDiskGB + 10) GB to start a Linux job.") }
                 if plan.slots > 0 && plan.githubJobs(publicRepo: true) == 0 {
                     if mac.cpus >= 4 && mac.memoryGB >= 16 {
-                        Button("Allow public jobs at 4 CPUs and 16 GB") { w.draft.allowPublicJob(on: mac) }.buttonStyle(.link)
+                        Button("Make room for public repositories' jobs: 4 CPUs and 16 GB of memory") { w.draft.allowPublicJob(on: mac) }.buttonStyle(.link)
                             .help("Raises the total and per-job limits as needed. Review them before saving.")
-                    } else { warn("Public jobs need more than this Mac has.") }
+                    } else { warn("Public repositories' jobs need 4 CPUs and 16 GB of memory: more than this Mac has.") }
                 }
                 if peak.cpus == mac.cpus || peak.memoryGB == mac.memoryGB { warn("Using all CPUs or memory can slow down this Mac and its jobs.") }
                 if d.macosJobs > 0 && d.totalDiskGB < 100 { warn("A macOS job needs 100 GB of the job disks.") }
@@ -110,18 +108,18 @@ struct ResourcesPage: View {
 
     /// A kind of job, its size, and how many fit at once (a square each); in outline, those the CPUs and memory have
     /// room for (`of`) that something else keeps out.
-    func capacityRow(_ name: String, _ size: String, _ n: Int, of room: Int = 0, linux: Bool) -> some View {
+    func capacityRow(_ name: String, _ size: String, _ n: Int, of room: Int = 0, linux: Bool, off: Bool = false) -> some View {
         HStack(spacing: 10) {
             Image(systemName: linux ? "terminal" : "apple.logo").frame(width: 16).foregroundStyle(.secondary)
-            Text(name).frame(width: 140, alignment: .leading)
-            Text(size).foregroundStyle(.secondary)
-            Spacer()
+            Text(name).frame(width: 164, alignment: .leading)
+            Text(size).foregroundStyle(.secondary).lineLimit(1)
+            Spacer(minLength: 0)
             HStack(spacing: 3) { ForEach(0..<min(max(n, room), 8), id: \.self) { i in
                 RoundedRectangle(cornerRadius: 2.5).fill(i < n ? superBlue : .clear)
                     .overlay(RoundedRectangle(cornerRadius: 2.5).strokeBorder(superBlue.opacity(i < n ? 0 : 0.6), lineWidth: 1))
                     .frame(width: 11, height: 11).transition(.scale.combined(with: .opacity))
             } }
-            Text(n == 0 ? "None" : "\(n) job\(n == 1 ? "" : "s")").font(.inter(12.5, .semibold)).monospacedDigit().frame(width: 52, alignment: .trailing)
+            Text(off ? "Off" : n == 0 ? "None" : "\(n) job\(n == 1 ? "" : "s")").font(.inter(12.5, .semibold)).monospacedDigit().frame(width: 46, alignment: .trailing)
         }
         .padding(.vertical, 6)
         .animation(.quick, value: [n, room])
@@ -183,6 +181,11 @@ struct OnOff: ToggleStyle {
     }
 }
 
+/// What SuperCI takes on this Mac's disk and what is free there, as far as each is known.
+func onDisk(_ t: Takes?, free: Int?) -> String {
+    [t.flatMap { $0.all > 0 ? "SuperCI takes \(gb($0.all))" : nil }, free.map { "\($0) GB free" }].compactMap { $0 }.joined(separator: " · ")
+}
+
 struct ImagesPage: View {
     @ObservedObject var model: MenuModel
     @ObservedObject var w: WindowModel
@@ -192,19 +195,31 @@ struct ImagesPage: View {
         PageFrame(title: "Images & cache") {
             EmptyView()
         } content: {
-            let s = model.fresh ? model.status : nil
+            let s = model.fresh ? model.status : nil, t = s?.takes
             Card {
                 // (Whatever it is, a job has another by naming it: `image=ubuntu-slim`, or one of its repository's.)
-                row("Default Linux image", w.draft.slim ? "For jobs that name none · Fewer tools, about 3 GB · Your own images need Full" : "For jobs that name none · GitHub’s tools, about 32 GB", s?.image) {
+                // (What it takes: once made, as it is; until then, or for the other one picked, about how much.)
+                let here = w.draft.slim == Settings.saved.slim && s?.image?.state == "made" ? t?.linux ?? 0 : 0
+                row("Default Linux image", "For jobs that name none, kept once for all of them · \(w.draft.slim ? "Fewer tools" : "GitHub’s tools") · \(here > 0 ? "takes \(gb(here))" : w.draft.slim ? "about 3 GB" : "about 32 GB")\(w.draft.slim ? " · Your own images need Full" : "")", s?.image) {
                     Picker("", selection: $w.draft.slim) { Text("Full").tag(false); Text("Slim").tag(true) }.pickerStyle(.segmented).labelsHidden().frame(width: 110, alignment: .trailing)
                 }
                 Divider().padding(.vertical, 10)
-                row("Run x64 Linux jobs", "Rosetta · Another image, built for x64", w.draft.x64Jobs ? s?.x64_image : nil) {
+                row("Run x64 Linux jobs", "By Rosetta · Another image, built for x64 · \(takes(w.draft.x64Jobs, s?.x64_image, t?.x64, "about \(w.draft.slim ? 3 : 32) GB"))", w.draft.x64Jobs ? s?.x64_image : nil, left: .x64) {
                     Toggle("", isOn: $w.draft.x64Jobs).toggleStyle(OnOff())
                 }
                 Divider().padding(.vertical, 10)
-                row("macOS jobs", "About 60 GB for the image · 100 GB per job", w.draft.macosJobs > 0 ? s?.macos_image : nil) {
+                row("macOS jobs", "Their image: \(takes(w.draft.macosOn, s?.macos_image, t?.macos, "about 60 GB")) · A running job: up to 100 GB, gone when it ends", w.draft.macosJobs > 0 ? s?.macos_image : nil, left: .macos) {
                     Toggle("", isOn: $w.draft.macosOn).toggleStyle(OnOff())
+                }
+            }
+            if let t, t.all > 0 {
+                SectionHead(title: "On this disk now") { Text(onDisk(t, free: s?.room?.free_disk_gb)).font(.inter(12)).foregroundStyle(.secondary) }
+                Card {
+                    VStack(spacing: 8) {
+                        ForEach(t.parts, id: \.name) { p in
+                            HStack { Text(p.name); Spacer(); Text(gb(p.bytes)).font(.inter(12.5, .semibold)).monospacedDigit() }
+                        }
+                    }
                 }
             }
             if w.draft.macosJobs > 0, let x = s?.xcodes {
@@ -219,17 +234,35 @@ struct ImagesPage: View {
                 }.pickerStyle(.segmented).labelsHidden()
                 Text("GB").foregroundStyle(.secondary)
             }
-            Text("Automatic uses up to half the free disk, leaving at least 30 GB free.").font(.inter(12)).foregroundStyle(.secondary).padding(.top, 8)
+            Text("The most they may keep. Automatic uses up to half the free disk, leaving at least 30 GB free.").font(.inter(12)).foregroundStyle(.secondary).padding(.top, 8)
         } foot: {
             SaveFoot(w: w, fresh: model.status?.room?.github_sizing == true)
         }
+        .confirmationDialog(w.deleting == .macos ? "Delete the macOS image?" : "Delete the x64 image?", isPresented: Binding(get: { w.deleting != nil }, set: { if !$0 { w.deleting = nil } }), presenting: w.deleting) { k in
+            Button("Delete", role: .destructive) { w.delete(k) }
+        } message: { k in
+            Text("It frees \(w.left(k, model.status).map(gb) ?? "its room"). Turned on again, \(k == .macos ? "macOS" : "x64") jobs need it made anew\(k == .macos ? ", from about 25 GB downloaded from Apple" : "").\(k == .macos && (model.status?.takes?.own_images ?? 0) > 0 ? " Your own macOS images, made from it, are deleted too." : "")")
+        }
     }
 
-    /// A setting's row: what it is, what it takes, how its image stands (being made, made, or why not), its control.
-    func row<C: View>(_ title: String, _ sub: String, _ image: Making?, @ViewBuilder control: () -> C) -> some View {
+    /// What the image of a kind of jobs takes: as it is, once made and on; else about how much.
+    func takes(_ on: Bool, _ image: Making?, _ bytes: Int?, _ about: String) -> String {
+        guard on, image?.state == "made", let bytes, bytes > 0 else { return about }
+        return gb(bytes)
+    }
+
+    /// A setting's row: what it is, what it takes, how its image stands (being made, made, or why not), its control; and,
+    /// once it is off, the room its image still takes (`left`), with the way to have that back.
+    func row<C: View>(_ title: String, _ sub: String, _ image: Making?, left kind: WindowModel.Kind? = nil, @ViewBuilder control: () -> C) -> some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 3) {
                 RowText(title: title, sub: sub)
+                if let kind, let bytes = w.left(kind, model.fresh ? model.status : nil) {
+                    HStack(spacing: 6) {
+                        Text("Its image still takes \(gb(bytes)).").foregroundStyle(.secondary)
+                        Button("Delete it") { w.deleting = kind }.buttonStyle(.link)
+                    }.font(.inter(11.5)).padding(.top, 2)
+                }
                 switch image?.state {
                 case "making": Progress(ImageProgress(image?.said)).padding(.top, 3)
                 case "failed": Label(image?.said.map { Issue.reason($0, free: model.status?.room?.free_disk_gb) } ?? "Not made", systemImage: "exclamationmark.triangle.fill").font(.inter(11.5)).foregroundStyle(Color.warn).lineLimit(1)
@@ -262,10 +295,10 @@ struct WorkspacesPage: View {
                     Card {
                         HStack(spacing: 9) {
                             ProviderTile(provider: planeProvider(ci.plane))
-                            Text(ci.runner).font(.inter(14, .semibold))
+                            Text(ci.title).font(.inter(14, .semibold))
                             Spacer()
-                            Dot(color: ci.state != "off" ? .good : .warn)
-                            Text(ci.state != "off" ? "Connected" : "Can't reach it").foregroundStyle(ci.state != "off" ? Color.good : Color.warn)
+                            Dot(color: ci.answers ? .good : .warn)
+                            Text(ci.answers ? "Paired" : "Can't reach it").foregroundStyle(ci.answers ? Color.good : Color.warn)
                         }
                         Text([HostProgram.machineName, planeProvider(ci.plane)].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(.secondary).padding(.top, 6)
                         HStack(spacing: 6) {
@@ -273,6 +306,16 @@ struct WorkspacesPage: View {
                             Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(ci.plane, forType: .string) } label: { Image(systemName: "doc.on.doc") }
                                 .buttonStyle(.plain).foregroundStyle(.secondary).help("Copy its address")
                         }.padding(.top, 6)
+                        // (What is left there, in a line each: with its numbers and its button on This Mac.)
+                        ForEach((ci.answers ? ci.lacks ?? [] : []).filter(\.bad), id: \.self) { l in
+                            Button { l.settle(act, else: act.thisMac) } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warn).font(.system(size: 11))
+                                    Text(l.title)
+                                    if l.way != nil { l.label.foregroundStyle(superBlue) }
+                                }.font(.inter(12)).contentShape(Rectangle())
+                            }.buttonStyle(.plain).padding(.top, 8)
+                        }
                     }
                 }
             }

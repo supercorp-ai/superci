@@ -46,7 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let close = { [weak self] (f: @escaping () -> Void) in { self?.popover.performClose(nil); f() } }
         act = MenuActions(pause: { [weak self] in self?.pause() }, start: { [weak self] in self?.start() }, copyCode: { [weak self] in self?.copyCode() },
                           showLog: close { [weak self] in self?.showLog() }, quit: { NSApp.terminate(nil) },
-                          history: close { [weak self] in self?.open(.recent) }, settings: close { [weak self] in self?.open(.general) }, join: close { [weak self] in self?.pair() },
+                          history: close { [weak self] in self?.open(.recent) }, settings: close { [weak self] in self?.open(.general) }, join: close { [weak self] in self?.pair() }, images: close { [weak self] in self?.open(.images) },
                           thisMac: close { [weak self] in self?.open(.thisMac) }, memory: close { [weak self] in self?.open(.thisMac); self?.window.showMemory() }, keepRunning: { [weak self] in self?.keepRunning() },
                           getXcode: { [weak self] v in self?.getXcode(v) })
         if let snap { pictures(to: snap); return }
@@ -115,9 +115,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// superci://join?plane=https://… (the dashboard's "Add a computer"): the join window, its control plane given.
     /// superci://xcode?version=26.3 (that Xcode's page on superci.dev): the window that helps to get it.
+    /// superci://x64 (the dashboard's, where jobs ask for x64 and this Mac runs none): where x64 jobs are turned on.
     @objc func url(_ event: NSAppleEventDescriptor, with reply: NSAppleEventDescriptor) {
         guard let s = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let u = URLComponents(string: s) else { return }
         if u.host == "xcode", let v = u.queryItems?.first(where: { $0.name == "version" })?.value, XcodeList.valid(v) { getXcode(v); return }
+        if u.host == "x64" { open(.images); return }
         guard u.host == "join" else { return }
         linked = u.queryItems?.first { $0.name == "plane" }?.value
         // (A pairing window already open takes the link's control plane too: made before, it had none or another.)
@@ -158,6 +160,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         case (false, _, _): look = .out
         case (true, "paused", true): look = .paused
         case (true, "on", true) where !(s?.room?.notes ?? []).isEmpty: look = .attention
+        // (With jobs running, what some others lack here is no alarm.)
+        case (true, "on", true) where (s?.running ?? []).isEmpty && s?.lacks.contains(where: \.bad) == true: look = .attention
         case (true, "on", true): look = (s?.running ?? []).isEmpty ? .idle : .running
         default: look = .attention
         }
@@ -273,7 +277,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let w = NSWindow(contentViewController: NSHostingController(rootView: MainView(model: model, w: window, act: act).font(.inter(13))))
         w.title = "SuperCI"
         w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        w.setContentSize(NSSize(width: 734, height: 538))
+        // (As tall as its longest page of settings, where the screen has it.)
+        w.setContentSize(NSSize(width: 734, height: 620))
         w.contentMinSize = NSSize(width: 734, height: 538)
         w.titlebarAppearsTransparent = true
         w.titleVisibility = .hidden
@@ -286,7 +291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Pairing, in a panel of its own (joining another workspace leaves the ones it is in serving).
     func pair() {
         if let w = windows["join"] { forward(w); return }
-        let w = NSWindow(contentViewController: NSHostingController(rootView: PairView(plane: linked ?? "", close: { [weak self] in self?.windows["join"]?.close() }).font(.inter(13))))
+        let w = NSWindow(contentViewController: NSHostingController(rootView: PairView(plane: linked ?? "", settle: { [weak self] l in if let act = self?.act { l.settle(act) } }, close: { [weak self] in self?.windows["join"]?.close() }).font(.inter(13))))
         w.title = HostProgram.joined ? "Add a Workspace" : "Pair this Mac"
         w.styleMask = [.titled, .closable, .fullSizeContentView]
         w.titlebarAppearsTransparent = true
@@ -349,10 +354,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             w.orderFront(nil)
             return w
         }
-        let main = host(MainView(model: model, w: window, act: act), NSSize(width: 734, height: 538))
+        let main = host(MainView(model: model, w: window, act: act), NSSize(width: 734, height: 620))
         let menu = host(MenuPopover(model: model, act: act).background(Color.page), NSSize(width: 334, height: 560))
         let guide = host(XcodeGuide(g: GuideModel((model.status?.xcodes?.missing.first?.version) ?? "26.3"), model: model, close: {}), NSSize(width: 440, height: 420))
         let join = host(PairView(plane: linked ?? "https://2al4f2hwekqga77ypv6keqrvui0ahhjw.lambda-url.us-east-1.on.aws", close: {}), NSSize(width: 380, height: 420))
+        let at = model.status?.joins?.first?.plane ?? ""
+        let paired = host(PairView(plane: at, just: JustIn(model.status, plane: at), close: {}), NSSize(width: 380, height: 420))
         let cost = host(GitHubCost(jobs: RecentJob.read(from: hostFolder.appendingPathComponent("logs"))).background(Color.page), NSSize(width: 300, height: 300))
         var pages = Page.allCases
         // (Then a job's log: one running, when its host keeps its steps, and the latest that failed, else the latest.)
@@ -376,6 +383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 }
                 if let v = menu.contentView { v.setFrameSize(v.fittingSize); picture(v, "menu") }
                 if let v = join.contentView { v.setFrameSize(v.fittingSize); picture(v, "pair") }
+                if let v = paired.contentView { v.setFrameSize(v.fittingSize); picture(v, "paired") }
                 if let v = cost.contentView { v.setFrameSize(v.fittingSize); picture(v, "github-cost") }
                 if let v = guide.contentView { v.setFrameSize(v.fittingSize); picture(v, "xcode") }
                 NSApp.terminate(nil)

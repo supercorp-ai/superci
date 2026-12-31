@@ -41,6 +41,8 @@ final class MenuModel: ObservableObject {
 struct MenuActions {
     let pause: () -> Void, start: () -> Void, copyCode: () -> Void, showLog: () -> Void, quit: () -> Void
     let history: () -> Void, settings: () -> Void, join: () -> Void
+    /// The window at Images & cache.
+    var images: () -> Void = {}
     /// The window at This Mac (SuperCI's name in the popover, and its Resources).
     var thisMac: () -> Void = {}
     /// The window at what uses this Mac's memory.
@@ -81,6 +83,23 @@ struct MenuPopover: View {
                                 .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.warn.opacity(0.1)))
                                 .contentShape(Rectangle())
                             }.buttonStyle(.plain)
+                        }
+                    }.padding(.bottom, 12)
+                }
+                let lacks = s.lacks.filter(\.bad)
+                if !lacks.isEmpty {
+                    VStack(spacing: 6) {
+                        ForEach(lacks, id: \.self) { l in
+                            Button { l.settle(act, else: act.thisMac) } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warn).font(.system(size: 11))
+                                    Text(l.title).fontWeight(.medium).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true).layoutPriority(1)
+                                    Spacer(minLength: 4)
+                                    Image(systemName: l.way.map { $0 != .here } == true ? "arrow.up.right" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
+                                }.font(.inter(11.5)).padding(.horizontal, 10).padding(.vertical, 7).frame(minHeight: 30)
+                                .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.warn.opacity(0.1)))
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain).help(l.detail)
                         }
                     }.padding(.bottom, 12)
                 }
@@ -164,7 +183,8 @@ struct MenuPopover: View {
         switch s.state {
         case "paused": return (n > 0 ? "Paused, finishing \(n)" : "Paused", .secondary)
         case "off": return ("Can't reach its control plane", .warn)
-        default: return n > 0 ? ("Running", .good) : s.gettingReady ? ("Getting ready", .secondary) : s.blocked ? ("Can't take jobs", .warn) : ("Ready for jobs", .good)
+        // (Somebody's to do, so said before what this Mac does by itself.)
+        default: return n > 0 ? ("Running", .good) : s.unheard ? ("No jobs can come yet", .warn) : s.gettingReady ? ("Getting ready", .secondary) : s.blocked ? ("Can't take jobs", .warn) : ("Ready for jobs", .good)
         }
     }
 
@@ -178,7 +198,7 @@ struct MenuPopover: View {
                 Text(running.isEmpty ? "" : "\(running.count) job\(running.count == 1 ? "" : "s")").foregroundStyle(.tertiary)
             }.font(.inter(11.5))
             if running.isEmpty {
-                Text(s.blocked ? "No room for a job now" : s.state == "on" ? "Idle · waiting for a compatible job" : "No jobs running").foregroundStyle(.secondary)
+                Text(noJobs(s)).foregroundStyle(.secondary)
                 if let last = model.lastFinished {
                     Button(action: act.history) { Label(last.menuText(now: Date()), systemImage: last.result.icon).foregroundStyle(.secondary) }.buttonStyle(.plain)
                 }
@@ -239,12 +259,12 @@ struct MenuPopover: View {
             ForEach(Array(cis.enumerated()), id: \.offset) { _, ci in
                 HStack(spacing: 8) {
                     ProviderTile(provider: planeProvider(ci.plane), size: 20)
-                    Text(ci.runner).fontWeight(.semibold)
-                    if let p = planeProvider(ci.plane) { Text(p).foregroundStyle(.secondary) }
+                    Text(ci.title).fontWeight(.semibold).lineLimit(1)
+                    if let p = planeProvider(ci.plane) { Text(p).foregroundStyle(.secondary).lineLimit(1) }
                     Spacer()
-                    let up = ci.state != "off"
-                    Text(up ? "Connected" : "Can't reach it").font(.inter(11.5)).foregroundStyle(.secondary)
-                    Dot(color: up ? .good : .warn)
+                    // (Paired, not connected: whether its jobs reach this Mac is another matter, said above.)
+                    Text(ci.answers ? "Paired" : "Can't reach it").font(.inter(11.5)).foregroundStyle(.secondary).fixedSize()
+                    Dot(color: ci.answers ? .good : .warn)
                 }
             }
         }
@@ -281,6 +301,32 @@ struct MenuPopover: View {
         }.buttonStyle(.plain)
     }
 
+}
+
+/// What a list of jobs says with none running.
+func noJobs(_ s: Status) -> String {
+    if s.unheard { return "None can come yet" }
+    if s.gettingReady { return "None yet: their image is being made" }
+    return s.blocked ? "No room for a job now" : s.state == "on" ? "Idle · waiting for a compatible job" : "No jobs running"
+}
+
+extension Lack {
+    /// What its button does: its page opened in the browser, or this app's own; and what is done where it has none.
+    func settle(_ act: MenuActions, else other: () -> Void = {}) {
+        switch way {
+        case .page(let u): NSWorkspace.shared.open(u)
+        case .here: act.images()
+        case nil: other()
+        }
+    }
+
+    /// Its button: its words, with an arrow out where it leads to the browser.
+    @ViewBuilder var label: some View {
+        HStack(spacing: 5) {
+            Text(button ?? "")
+            if way.map({ $0 != .here }) == true { Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold)) }
+        }.fixedSize()
+    }
 }
 
 /// Where a control plane runs, from its address.

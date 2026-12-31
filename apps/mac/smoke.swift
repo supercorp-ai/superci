@@ -1,7 +1,8 @@
 // SuperCI for Mac, used as a person uses it, on a Mac with a screen (never your own: it opens and quits SuperCI, moves the
 // pointer and clicks): opened and opened again, with its window closed or in the Dock; opened at sign-in; its icon pressed
 // where it is seen, and while a menu bar manager, macOS or a full menu bar keeps it off the screen; a link of the
-// dashboard's followed. Each time what must be there is: a window or a menu wholly on a screen, that takes a click.
+// dashboard's followed, and this Mac let in. Each time what must be there is: a window or a menu wholly on a screen, that
+// takes a click; and what is left to do until jobs come, with the button that does it.
 //   swift apps/mac/smoke.swift PATH/TO/SuperCI.app [FOLDER FOR PICTURES]
 // (Pressing and clicking needs Accessibility: what runs this must be let, as GitHub's machines let their shells.)
 import AppKit
@@ -78,9 +79,9 @@ func open(signIn: Bool = false, _ more: [String: String] = [:]) {
     _ = wait(20) { done }
 }
 /// A link of the dashboard's followed, as a browser hands it on.
-func follow(_ link: String) {
+func follow(_ link: String, with program: String = host) {
     let c = NSWorkspace.OpenConfiguration()
-    c.environment = ["SUPERCI_HOME": home.path, "SUPERCI_HOST_PROGRAM": host]
+    c.environment = ["SUPERCI_HOME": home.path, "SUPERCI_HOST_PROGRAM": program]
     var done = false
     NSWorkspace.shared.open([URL(string: link)!], withApplicationAt: app, configuration: c) { _, e in if let e { print("  not opened: \(e.localizedDescription)") }; done = true }
     _ = wait(20) { done }
@@ -128,6 +129,8 @@ func allow(_ on: Bool) -> Bool {
     CFPreferencesSetValue(key, out as CFData, list, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
     return CFPreferencesSynchronize(list, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
 }
+/// A button of its pressed, found by its words.
+func push(_ words: String) -> Bool { find(words).map { AXUIElementPerformAction($0, kAXPressAction as CFString) == .success } ?? false }
 func move(_ to: CGPoint) { CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: to, mouseButton: .left)?.post(tap: .cghidEventTap); rest(0.15) }
 func click(_ at: CGPoint) {
     move(at)
@@ -188,6 +191,63 @@ follow("superci://join?plane=https%3A%2F%2Fci.example.org")
 must("it asks with the new address", wait { find("https://ci.example.org") != nil })
 must("in a window wholly on a screen", window().map(whole) ?? false)
 quit()
+
+// (Issue 336: a workspace that is not connected to GitHub yet. A stand-in for superci-host, let in after three seconds, whose
+// status says what that workspace lacks, as its control plane said it; issue 339: what is taken on the disk, part by part.)
+say("Let in by a workspace that is not connected to GitHub yet")
+let lets = home.appendingPathComponent("lets-in"), plane = "https://superci.example.com"
+let gb = 1 << 30
+let lacks = #"[{"what":"github","title":"Acme is not connected to GitHub yet","detail":"No jobs can come until it is.","button":"Connect GitHub","page":"\#(plane)/connect/github"},{"what":"order","title":"GitHub comes first","detail":"Jobs that GitHub can take go there before this Mac.","button":"Change the order","page":"\#(plane)/?p=routing"}]"#
+try? """
+#!/bin/sh
+h="$SUPERCI_HOME/host"; now=$(date +%s)
+case "$1 $2" in
+  "--version ") echo "superci-host 0.0.0" ;;
+  "service retrieve") echo '{"service":true,"by_app":true}' ;;
+  "join --plane=\(plane)")
+    echo '{"state":"joining","plane":"\(plane)","code":"WXYZ-2345","at_ms":'$now'000}' > "$h/joining.json"
+    sleep 3
+    rm "$h/joining.json"
+    echo '{"joins":[]}' > "$h/host.json"
+    echo '{"version":"0.0.0","state":"on","at_ms":'$((now + 600))'000,"running":[],"image":{"state":"made"},"macos_image":null,"x64_image":null,
+      "joins":[{"plane":"\(plane)","host":"h1","runner":"computers","state":"on","name":"Acme","lacks":\(lacks)}],
+      "room":{"jobs":1,"linux_jobs":1,"cpus":4,"memory_mb":12288,"job_cpus":4,"job_memory_mb":12288,"grows":true,"github_sizing":true,"free_disk_gb":67,"notes":[]},
+      "takes":{"linux":\(32 * gb),"x64":0,"macos":\(61 * gb),"own_images":0,"downloads":0,"caches":\(gb / 2),"jobs":0,"all":\(93 * gb)}}' > "$h/status.json" ;;
+esac
+""".write(to: lets, atomically: true, encoding: .utf8)
+try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: lets.path)
+// (macOS jobs off, whose image is still here.)
+UserDefaults(suiteName: id)?.set(0, forKey: "macosJobs")
+CFPreferencesAppSynchronize(id as CFString)
+follow("superci://join?plane=https%3A%2F%2Fsuperci.example.com", with: lets.path)
+must("asking to pair with that address", wait(20) { find(plane) != nil })
+must("its button takes a press", push("Get pairing code"))
+must("the code to approve shows", wait { find("WXYZ-2345") != nil })
+picture("code")
+must("then that this Mac is in", wait(20) { find("This Mac is in Acme") != nil })
+rest(1)
+must("with what is left to do", find("Acme is not connected to GitHub yet") != nil)
+must("and the button that does it", find("Connect GitHub") != nil)
+must("in a window wholly on a screen", window().map(whole) ?? false)
+picture("let-in")
+must("put off, that window closes", push("Later") && wait(6) { window() == nil })
+rest(1)
+_ = press()
+must("its menu says that no jobs come yet", wait { menu() != nil && find("No jobs can come yet") != nil })
+must("and why", find("Acme is not connected to GitHub yet") != nil)
+rest(0.8)
+picture("no-jobs-yet")
+if let s = screens().first { click(CGPoint(x: s.midX, y: s.midY)) }
+_ = wait(4) { menu() == nil }
+follow("superci://x64")
+must("the dashboard's link for x64 jobs opens where they are turned on", wait { find("Run x64 Linux jobs") != nil && window().map(whole) ?? false })
+must("what is taken on the disk is said", find("On this disk now") != nil && find("SuperCI takes 93 GB · 67 GB free") != nil)
+must("with the way to have a macOS image's room back", find("Its image still takes 61 GB.") != nil && find("Delete it") != nil)
+picture("on-this-disk")
+quit()
+UserDefaults(suiteName: id)?.removeObject(forKey: "macosJobs")
+CFPreferencesAppSynchronize(id as CFString)
+for f in ["host.json", "status.json"] { try? FileManager.default.removeItem(at: home.appendingPathComponent("host").appendingPathComponent(f)) }
 
 say("Opened by macOS at sign-in")
 open(signIn: true)

@@ -35,6 +35,30 @@ final class WindowModel: ObservableObject {
     @Published var jobs: [RecentJob] = []
     @Published var advanced = false
     @Published var leaving = false
+    /// The kind of jobs whose image may be deleted, once it is asked for; and those just deleted (the host measures what
+    /// it takes once a minute).
+    @Published var deleting: Kind?
+    @Published var deleted: Set<Kind> = []
+    enum Kind: String { case macos, x64 }
+
+    /// What the image of a kind of jobs still takes, in bytes, once they are off: none while they are on (or being turned
+    /// on), and where it is not worth a word.
+    func left(_ k: Kind, _ s: Status?) -> Int? { deleted.contains(k) ? nil : WindowModel.left(k, s, saved: Settings.saved, draft: draft) }
+    static func left(_ k: Kind, _ s: Status?, saved: Settings, draft: Settings) -> Int? {
+        let on = k == .macos ? saved.macosOn || draft.macosOn : saved.x64Jobs || draft.x64Jobs
+        guard let s, let t = s.takes, !on, (k == .macos ? s.macos_image : s.x64_image) == nil else { return nil }
+        let bytes = k == .macos ? t.macos : t.x64
+        return bytes >= 1 << 30 ? bytes : nil
+    }
+
+    /// The image of a kind of jobs that is off, deleted: what the host says of it.
+    func delete(_ k: Kind) {
+        Task { @MainActor in
+            let (ok, out) = await Task.detached { HostProgram.run(["images", "delete", "--of=\(k.rawValue)", "--folder=\(hostFolder.path)"]) }.value
+            if ok { deleted.insert(k) }
+            said = out
+        }
+    }
     @Published var atLogin = SMAppService.mainApp.status == .enabled
     @Published var autoUpdate = !FileManager.default.fileExists(atPath: AppVersion.optOut.path)
     @Published var updateAsked = FileManager.default.fileExists(atPath: AppVersion.once.path)
@@ -55,6 +79,8 @@ final class WindowModel: ObservableObject {
             guard ok else { said = out; return }
         }
         draft.save()
+        if draft.macosOn { deleted.remove(.macos) }
+        if draft.x64Jobs { deleted.remove(.x64) }
         said = "Saved. New jobs get the new limits."
     }
     var unsaved: Bool { draft != Settings.saved }
@@ -201,7 +227,8 @@ struct MainView: View {
         switch s.state {
         case "paused": return (n > 0 ? "Paused · finishing \(jobs)" : "Paused", .secondary)
         case "off": return ("Can't reach its control plane", .warn)
-        default: return n > 0 ? ("\(jobs) running", .good) : s.gettingReady ? ("Getting ready", .secondary) : s.blocked ? ("Can't take jobs", .warn) : ("Ready for jobs", .good)
+        // (Somebody's to do, so said before what this Mac does by itself.)
+        default: return n > 0 ? ("\(jobs) running", .good) : s.unheard ? ("No jobs can come yet", .warn) : s.gettingReady ? ("Getting ready", .secondary) : s.blocked ? ("Can't take jobs", .warn) : ("Ready for jobs", .good)
         }
     }
 

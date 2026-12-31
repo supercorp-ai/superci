@@ -82,7 +82,7 @@ struct AppTile: View {
     }
 }
 
-/// A control plane's provider as a small tile: AWS, Cloudflare, Modal, or a server.
+/// A control plane's provider as a small tile: SuperCI Cloud, AWS, Cloudflare, Modal, or a server.
 struct ProviderTile: View {
     let provider: String?
     var size: CGFloat = 22
@@ -90,6 +90,7 @@ struct ProviderTile: View {
         let r = RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
         Group {
             switch provider {
+            case "superci.dev": AppTile(size: size)
             case "AWS":
                 r.fill(Color(red: 0.14, green: 0.18, blue: 0.24)).overlay(VStack(spacing: -size * 0.1) {
                     Text("aws").font(.system(size: size * 0.36, weight: .heavy)).foregroundStyle(.white)

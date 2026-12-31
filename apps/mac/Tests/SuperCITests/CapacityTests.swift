@@ -98,7 +98,21 @@ final class CapacityTests: XCTestCase {
         XCTAssertEqual(s.capacity(freeGB: 122).githubJobs(publicRepo: false), 1)
         XCTAssertEqual(s.capacity(freeGB: 122).roomFor(publicRepo: false), 3)
         XCTAssertEqual(s.capacity(freeGB: 122).roomFor(publicRepo: true), 0)
-        XCTAssertEqual(s.held(freeGB: 122), "Disk has room for 1 Linux job at 60 GB each.")
+        XCTAssertEqual(s.held(freeGB: 122), "122 GB is free on this disk. 10 GB of it stays free, and each job counts as 60 GB.")
+        XCTAssertNil(s.diskForAll(freeGB: 122), "this disk has no more")
+        // (With room on the disk: the limit on what jobs may use of it, and what it would be for as many as the rest has room for.)
+        s.totalDiskGB = 100
+        XCTAssertEqual(s.held(freeGB: 500), "Job disks are limited to 100 GB, and each job counts as 60 GB.")
+        XCTAssertEqual(s.diskForAll(freeGB: 500), 120, "two jobs at once, 60 GB each")
+        XCTAssertNil(s.diskForAll(freeGB: 125), "no room for a second")
+        s.jobs = 0
+        XCTAssertEqual(s.diskForAll(freeGB: 500), 180)
+        XCTAssertEqual(s.diskForAll(freeGB: 135), 120)
+        XCTAssertEqual(s.diskForAll(freeGB: nil), 180)
+        s.totalDiskGB = s.diskForAll(freeGB: 500)!
+        XCTAssertNil(s.held(freeGB: 500))
+        XCTAssertNil(s.diskForAll(freeGB: 500))
+        (s.jobs, s.totalDiskGB) = (2, 160)
         s.diskGB = 30
         XCTAssertEqual(s.held(freeGB: 122), "Set to 2 jobs at once.")
         s.jobs = 3
@@ -107,7 +121,11 @@ final class CapacityTests: XCTestCase {
         s.total = mac
         XCTAssertEqual(s.capacity(freeGB: 122).roomFor(publicRepo: false), 6)
         XCTAssertEqual(s.capacity(freeGB: 122).roomFor(publicRepo: true), 3)
-        XCTAssertEqual(s.held(freeGB: 122), "Disk has room for 3 Linux jobs at 30 GB each.")
+        // (The jobs at once and the disk both let in three: the one a click takes away is said first.)
+        XCTAssertEqual(s.held(freeGB: 122), "Set to 3 jobs at once.")
+        s.jobs = 0
+        XCTAssertEqual(s.held(freeGB: 122), "122 GB is free on this disk. 10 GB of it stays free, and each job counts as 30 GB.")
+        XCTAssertNil(s.diskForAll(freeGB: 122))
         // (No room for one: said apart, as what to free.)
         XCTAssertNil(s.held(freeGB: 20))
     }
