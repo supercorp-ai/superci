@@ -220,8 +220,14 @@ open()
 must("it is back", wait { window().map(whole) ?? false })
 
 say("Its window in the Dock, and SuperCI opened again")
-if let p = running(), let w = (value(AXUIElementCreateApplication(p), kAXWindowsAttribute) as? [AXUIElement])?.first { AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue) }
-must("the window is gone", wait(5) { window() == nil })
+// (A window still opening takes no such asking, and says nothing of it: left to open, and asked until it is there.)
+rest(1)
+must("the window is gone", wait(8) {
+    if window() == nil { return true }
+    if let p = running(), let w = (value(AXUIElementCreateApplication(p), kAXWindowsAttribute) as? [AXUIElement])?.first { AXUIElementSetAttributeValue(w, kAXMinimizedAttribute as CFString, kCFBooleanTrue) }
+    rest(0.5)
+    return false
+})
 rest(1)
 open()
 must("it is back", wait { window().map(whole) ?? false })
