@@ -136,7 +136,7 @@ struct MemoryPage: View {
             if let m = model.memory { summary(m); list(m) } else { Spinner().frame(maxWidth: .infinity).padding(.vertical, 60) }
         }
         .onAppear { model.measure() }
-        .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in model.measure() }
+        .every(3) { model.measure() }
         .onExitCommand(perform: back)
     }
 

@@ -241,7 +241,6 @@ struct XcodeGuide: View {
     @ObservedObject var g: GuideModel
     @ObservedObject var model: MenuModel
     let close: () -> Void
-    let timer = Timer.publish(every: 2, on: .main, in: .common).autoconnect()
     @Kept private var over = false
 
     /// It is in Applications, by whatever way it came there: the same as done here.
@@ -261,7 +260,7 @@ struct XcodeGuide: View {
         .background(Color.page)
         .font(.inter(12.5))
         .task { await g.load() }
-        .onReceive(timer) { _ in g.look(); model.refresh() }
+        .every(2) { g.look(); model.refresh() }
         .onDrop(of: [.fileURL], isTargeted: $over) { items in
             _ = items.first?.loadObject(ofClass: URL.self) { u, _ in if let u { DispatchQueue.main.async { g.add(u) } } }
             return true

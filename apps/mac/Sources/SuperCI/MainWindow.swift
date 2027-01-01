@@ -139,7 +139,8 @@ struct MainView: View {
         .frame(minWidth: 734, maxWidth: .infinity, minHeight: 538, maxHeight: .infinity)
         .font(.inter(12.5))
         .onAppear { w.reload() }
-        .onReceive(Timer.publish(every: 10, on: .main, in: .common).autoconnect()) { _ in w.reload() }
+        .every(10) { w.reload() }
+        .onChange(of: w.page) { _, page in if page == .recent { w.reload() } }
     }
 
     // MARK: Sidebar

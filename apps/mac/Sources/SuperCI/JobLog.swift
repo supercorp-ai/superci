@@ -243,7 +243,7 @@ struct JobLogPage: View {
                 .onChange(of: rows.count) { _, _ in if of.console == nil && log.find.isEmpty { to.scrollTo("end", anchor: .bottom) } }
             }
         }
-        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in if of.console == nil { log.look() } }
+        .every(1) { if of.console == nil { log.look() } }
         .onExitCommand(perform: back)
     }
 

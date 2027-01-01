@@ -79,7 +79,6 @@ struct PairView: View {
     /// Does what is left (its page in the browser, or this app's own).
     var settle: (Lack) -> Void = { _ in }
     let close: () -> Void
-    let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
     @Kept private var now = Date()
     @Environment(\.accessibilityReduceMotion) private var still
     @Kept private var march = false
@@ -141,7 +140,8 @@ struct PairView: View {
         .onReceive(NotificationCenter.default.publisher(for: .pairLink)) { n in
             (plane, name) = PairView.linked(plane: plane, name: name, link: n.object as? String, busy: joining != nil || code != nil)
         }
-        .onReceive(timer) { t in
+        .every(1) {
+            let t = Date()
             now = t
             if let paired, just == nil {
                 let (s, fresh) = HostProgram.status(), known = JustIn(fresh ? s : nil, plane: plane, host: host)

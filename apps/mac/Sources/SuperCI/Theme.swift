@@ -51,6 +51,15 @@ func registerInter() {
 }
 
 /// Motion as the design's: short, eased; none when the system asks for less.
+extension View {
+    /// Does something every so many seconds while this view shows. (Never by a timer made in a view's body, or kept in the
+    /// view: it starts again each time the view is drawn. The app's windows are drawn again every two seconds, so the one
+    /// that had the recent jobs read every ten never came: issue 346.)
+    func every(_ seconds: Double, _ what: @escaping @MainActor () -> Void) -> some View {
+        task { while (try? await Task.sleep(for: .seconds(seconds))) != nil { await MainActor.run { what() } } }
+    }
+}
+
 extension Animation {
     static let quick = Animation.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.18)
     static let float = Animation.timingCurve(0.15, 0.84, 0.28, 1, duration: 0.22)
