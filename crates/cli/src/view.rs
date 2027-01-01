@@ -30,6 +30,8 @@ impl PlaneView {
     /// Online, but older than this dashboard: an update brings it to this dashboard's version.
     /// (One known by its address is updated where it is looked after.)
     pub fn outdated(&self) -> bool { !matches!(self.plane, Plane::Given { .. }) && self.online && older(self.version.as_deref(), DASHBOARD_VERSION) }
+    /// From before that version, as it said itself. (One that does not answer said none: it is not taken for an old one.)
+    pub fn is_before(&self, version: &str) -> bool { self.online && older(self.version.as_deref(), version) }
     pub fn version_name(&self) -> String { self.version.clone().unwrap_or_default() }
     /// Jobs can come (GitHub's App installed, or GitLab connected) and run (a runner provider).
     pub fn ready(&self) -> bool { self.online && ((self.github && self.installed) || self.gitlab) && self.runners }
@@ -352,6 +354,9 @@ mod tests {
             assert!(!older(Some(b), a), "{b} not before {a}");
         }
         assert!(older(None, "0.22.0") && !older(Some("0.22.0"), "0.22.0"));
+        // (One that does not answer said no version: nothing is known of how old it is.)
+        let v = |online: bool, version: Option<&str>| PlaneView { online, version: version.map(str::to_string), ..seen(None) };
+        assert!(v(true, Some("0.21.9")).is_before("0.22.0") && !v(true, Some("0.22.0")).is_before("0.22.0") && !v(false, None).is_before("0.22.0"));
     }
 
     /// A GitLab token is said by how it stands: its end, a new one needed (refused, or ending within two weeks), not
