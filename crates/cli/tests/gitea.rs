@@ -41,6 +41,16 @@ fn hello(served: &Served, key: &str, running: &[&str]) -> Value {
     serde_json::from_str::<Value>(&said).unwrap()["work"].clone()
 }
 
+/// A page's words, once the dashboard has read the control plane: its first look takes a moment.
+fn read(link: &str, page: &str) -> String {
+    for _ in 0..200 {
+        let words = common::words(&common::part(link, page).1);
+        if !words.contains("Reading your control plane") { return words }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{page} was not read in ten seconds")
+}
+
 fn record(served: &Served, which: &str) -> Value { let key = format!("job:gt{which}"); served.store.under(&key).into_iter().find(|(k, _)| *k == key).map(|(_, j)| j).unwrap_or_default() }
 
 fn sh(script: &str) -> String {
@@ -93,16 +103,18 @@ fn a_gitea_job_gets_a_computer_and_a_runner_of_its_own_and_ends_as_gitea_says() 
     assert!(common::part(&link, &format!("/job/view?id={id}&gl=gt--0")).1.contains("all good"));
     // What it took, beside nobody's price: a Gitea has no runners that charge, and no minute of its jobs is billed.
     let said = || { let (code, u) = common::json(&home, &["usage", "retrieve"]); assert_eq!(code, 0, "{u}"); u["usage"].clone() };
-    let pages = || ["/?p=overview&fragment=1", "/?p=usage&fragment=1"].map(|p| common::words(&common::part(&link, p).1));
+    let pages = || ["/?p=overview&fragment=1", "/?p=usage&fragment=1"].map(|p| read(&link, p));
     let lines = || String::from_utf8_lossy(&common::superci(&home, &["usage", "retrieve"]).stdout).to_string();
     let u = said();
     assert!(u["ran"] == 1 && u["billed_minutes"] == 0 && u["host_usd"] == 0.0, "{u}");
     for words in pages() { assert!(words.contains("Gitea bills no minutes") && !words.contains("billable") && !words.contains("would charge") && !words.contains("GitHub"), "{words}") }
     assert!(lines().contains("1.0 machine minutes.") && !lines().contains("GitHub") && !lines().contains("code host"), "{}", lines());
     // One from GitHub beside it: GitHub's alone is counted.
-    assert_eq!(served.webhook(served.github.start(9001)), 202);
+    let (beside, queued) = served.github.queue("build", "superci", served.now_ms());
+    assert_eq!(served.webhook(queued), 202);
+    assert_eq!(served.webhook(served.github.start(beside)), 202);
     served.later(60_000);
-    assert_eq!(served.webhook(served.github.finish(9001, "success", "ok", served.now_ms())), 202);
+    assert_eq!(served.webhook(served.github.finish(beside, "success", "ok", served.now_ms())), 202);
     let u = said();
     assert!(u["ran"] == 2 && u["billed_minutes"].as_u64().is_some_and(|m| m > 0), "{u}");
     let [overview, usage] = pages();
@@ -465,11 +477,11 @@ fn with_gitea_alone_nothing_says_that_github_is_missing() {
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("runs-on: acmeci"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     let (_child, link) = common::dashboard(&home);
     for page in ["/", "/?p=overview", "/?p=repos", "/?p=computers", "/?p=provider&id=computers", "/?p=workflows"] {
-        let words = common::words(&common::part(&link, page).1);
+        let words = read(&link, page);
         for asks in ["Connect GitHub or GitLab", "is not connected to GitHub yet", "Connect a code host", "Run from a computer: it has no page"] { assert!(!words.contains(asks), "{page} says \"{asks}\": {words}") }
     }
     // What is left is a first job, by the line a workflow of Gitea's needs.
-    let words = common::words(&common::part(&link, "/").1);
+    let words = read(&link, "/");
     assert!(words.contains("Gitea · gitea.com") && words.contains("Run your first job") && words.contains("runs-on: acmeci") && !words.contains("tags: ["), "{words}");
     let _ = std::fs::remove_dir_all(&home);
 }

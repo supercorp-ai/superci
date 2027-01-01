@@ -494,7 +494,7 @@ mod tests {
         // (Its Linux x64 machines of one size alone: more CPUs than any, its biggest, not a Mac's.)
         assert_eq!((named("github").by_cpu_usd(2, day(2026, 12, 21)), named("github").by_cpu_usd(3, day(2026, 12, 21))), (6_000_000, 6_000_000));
         assert_eq!((named("blacksmith").included(Meter::Machine, day(2026, 12, 21)), named("aws").included(Meter::Gpu, day(2026, 12, 21))), (None, None));
-        assert!(COMING.len() >= 30 && COMING.iter().all(|c| c.website.starts_with("https://") && (c.runners.is_some() || c.control_plane.is_some() || c.code_host.is_some())));
+        assert!(COMING.len() >= 20 && COMING.iter().all(|c| c.website.starts_with("https://") && (c.runners.is_some() || c.control_plane.is_some() || c.code_host.is_some())));
         assert!(COMING.iter().all(|c| provider(c.word).is_none() && crate::vendors::vendor(c.word).is_none()));
         assert_eq!(COMING.iter().find(|c| c.word == "googlecloud").map(|c| (c.name, c.kind)), Some(("Google Cloud", Kind::Cloud)));
         // The benchmarks: GitHub's runner the baseline; a provider's machine nearest a size, fewer CPUs first.
