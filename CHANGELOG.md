@@ -2,6 +2,10 @@
 
 What changed in each version of SuperCI. The dashboard shows the entries your control plane does not have yet.
 
+## Unreleased
+
+- **Promigence is one more provider**: x64 Linux of 2, 4 and 8 CPUs, billed by the second, with $10 of free credit, once, and no card asked for. Signing up there is by invitation for now, and its machines have an image of their own, not GitHub's. Like Blacksmith, it takes jobs through a route job.
+
 ## 0.36.0 — 2027-01-01
 
 Dead AWS machines are replaced in two minutes, and jobs missed in an outage start

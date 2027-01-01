@@ -1,0 +1,173 @@
+{
+  "$schema": "../schema.json",
+  "id": "promigence",
+  "name": "Promigence",
+  "type": "runner-service",
+  "website": "https://www.promigence.ai",
+  "notes": "Sign-up is by invitation, and it calls itself a beta. Each repository is also added under CI in its console, where its default size and jobs at once are set. Its image is its own, of Ubuntu 24.04 with git, Python, Node.js 24 and compilers, not GitHub's: other tools need their setup step. Ubuntu, disk, Docker and sudo as its published command has them (npm promigence 0.1.0-beta.27); not tried by us.",
+  "github_app": "promigence-app",
+  "runs_from_a_computer": false,
+  "spend_cap": "superci-counts",
+  "sources": {
+    "runner": {
+      "url": "https://www.promigence.ai/docs/guides/github-actions-runner",
+      "read_on": "2027-01-01",
+      "quote": "Up to 10 of the repository's jobs run at once unless you change it there, and each job is billed for the seconds it runs."
+    },
+    "pricing": {
+      "url": "https://www.promigence.ai/pricing.md",
+      "read_on": "2027-01-01",
+      "quote": "$0.000046 per second ($0.1656 per hour) … $0.000128 per second ($0.4608 per hour) … $0.000256 per second ($0.9216 per hour) … $10 free, no card. $40 more when you add one."
+    },
+    "ci-runners": {
+      "url": "https://www.promigence.ai/for/ci-runners",
+      "read_on": "2027-01-01",
+      "quote": "New accounts start with $10 of free credit for 30 days, claimed without a card"
+    },
+    "limits": {
+      "url": "https://www.promigence.ai/docs/limits",
+      "read_on": "2027-01-01",
+      "quote": "A new account runs 20 sandboxes at once, each for up to an hour … A trial whose credits run out is paused the same way"
+    }
+  },
+  "offerings": [
+    {
+      "id": "promigence-small",
+      "label": "promigence-small",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 2,
+      "ram_gb": 4,
+      "disk_gb": 10,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2027-01-01",
+      "source": "runner"
+    },
+    {
+      "id": "promigence-medium",
+      "label": "promigence-medium",
+      "aliases": [
+        "promigence"
+      ],
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 4,
+      "ram_gb": 16,
+      "disk_gb": 20,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2027-01-01",
+      "source": "runner",
+      "notes": "`promigence` alone is this size unless the repository's in its console is another."
+    },
+    {
+      "id": "promigence-large",
+      "label": "promigence-large",
+      "os": "linux",
+      "arch": "x64",
+      "image": "ubuntu24",
+      "cpu": 8,
+      "ram_gb": 32,
+      "disk_gb": 40,
+      "capabilities": {
+        "docker": true,
+        "sudo": true
+      },
+      "from": "2027-01-01",
+      "source": "runner"
+    }
+  ],
+  "prices": [
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 2
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000046",
+      "from": "2027-01-01",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 4
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000128",
+      "from": "2027-01-01",
+      "source": "pricing"
+    },
+    {
+      "where": {
+        "os": "linux",
+        "arch": "x64",
+        "cpu": 8
+      },
+      "meter": "machine",
+      "per": "second",
+      "amount": "0.000256",
+      "from": "2027-01-01",
+      "source": "pricing"
+    }
+  ],
+  "billing": [
+    {
+      "increment_seconds": 1.0,
+      "minimum_seconds": 1.0,
+      "scope": "job",
+      "basis": "stated",
+      "from": "2027-01-01",
+      "source": "runner"
+    }
+  ],
+  "free": [
+    {
+      "kind": "credit",
+      "credit_usd": "10",
+      "resets": "never",
+      "per": "organization",
+      "valid_days": 30,
+      "from": "2027-01-01",
+      "source": "ci-runners",
+      "notes": "Once a person, no card, claimed in its console before the first job. Once it is used up, machines pause until credit is added.",
+      "on_exceed": "pause"
+    },
+    {
+      "kind": "credit",
+      "credit_usd": "40",
+      "resets": "never",
+      "per": "organization",
+      "requires": [
+        "card"
+      ],
+      "where": {
+        "trial": true
+      },
+      "from": "2027-01-01",
+      "source": "pricing",
+      "notes": "More, once a card is added; the card is charged for use past it.",
+      "on_exceed": "bill"
+    }
+  ],
+  "limits": [
+    {
+      "longest_job_minutes": 60,
+      "concurrent_jobs": 20,
+      "from": "2027-01-01",
+      "source": "limits",
+      "notes": "A new account's; more on request. 10 jobs at once a repository unless changed in its console."
+    }
+  ]
+}
