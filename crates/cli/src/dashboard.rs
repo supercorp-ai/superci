@@ -18716,10 +18716,10 @@ mod rest_tests {
         assert!(html.contains(r#"name="label" value="acmeci""#) && html.contains("data-beside") && !html.contains(">Remove</button>") && said.contains("2. Write the new label in your workflows") && said.contains("2 of the last 3 jobs named superci, in acme/app."), "{html}");
         // The other way first: its App taken off, where the account of the job it took looks after its Apps; this one's
         // named, to be kept. With this one's not known to be there, no link, and nothing named.
-        assert!(said.starts_with("Settings Two SuperCIs take the same jobs") && said.contains("If you no longer use the other one Uninstall its GitHub App Jobs then come only here, and the warning goes within a day. If you use both 1. Add a label of its own It is the workspace's: the computers in it need none."), "{said}");
+        assert!(said.starts_with("SettingsTwo SuperCIs take the same jobsAnother SuperCI") && said.contains("If you no longer use the other oneUninstall its GitHub AppJobs then come only here, and the warning goes within a day.If you use both1. Add a label of its ownIt is the workspace's: the computers in it need none."), "{said}");
         let with = |app: serde_json::Value| { let mut v = at(json!(["superci"]), json!([]), other, "Acme CI"); let s = v.status.as_mut().unwrap(); s["apps"] = json!([app]); s["installations"] = json!([{ "id": 42, "account": "Acme", "app_id": app["id"] }]); d.label_page(&v) };
         let of_org = with(json!({ "id": 9, "slug": "superci-acme", "owner": "acme", "org": true }));
-        assert!(plain(&of_org).contains("Uninstall its GitHub App Keep this one's, superci-acme. Jobs then come only here") && of_org.contains(r#"href="https://github.com/organizations/acme/settings/installations" target="_blank" rel="noopener">Installed Apps ↗</a>"#), "{of_org}");
+        assert!(plain(&of_org).contains("Uninstall its GitHub AppKeep this one's, superci-acme. Jobs then come only here") && of_org.contains(r#"href="https://github.com/organizations/acme/settings/installations" target="_blank" rel="noopener">Installed Apps ↗</a>"#), "{of_org}");
         let of_person = with(json!({ "id": 9, "slug": "superci-acme", "owner": "acme", "org": false, "host": "ghe.acme.example" }));
         assert!(of_person.contains(r#"href="https://ghe.acme.example/settings/installations""#), "{of_person}");
         // Added: the workflows are next, and the old one may go, not as what to do now.
@@ -18730,14 +18730,14 @@ mod rest_tests {
         assert!(html.contains(r#"<button class="button primary sm">Remove</button>"#) && plain(&html).contains("No job listed here names superci.") && html.contains("Done</span>"), "{html}");
         // Nobody beside: the one it has had longest is the old one.
         let html = d.label_page(&at(json!(["newci", "acmeci", "superci"]), json!([]), "", "Acme CI"));
-        assert!(!html.contains("data-beside") && plain(&html).contains("Change label Workflows say") && !html.contains("Uninstall") && plain(&html).contains("both work until you remove the old.") && plain(&html).contains("3. Remove superci"), "{html}");
+        assert!(!html.contains("data-beside") && plain(&html).contains("Change labelWorkflows say") && !html.contains("Uninstall") && plain(&html).contains("both work until you remove the old.") && plain(&html).contains("3. Remove superci"), "{html}");
         // The other one is a workspace on this computer: named. (Beside it, one with no control plane yet.)
         Store::under(&home.0, "begun").write(&Kept::default()).unwrap();
         Store::under(&home.0, "trial").write(&Kept { plane: Some(aws_plane("gm8muzk538gi", NOWHERE)), ..Default::default() }).unwrap();
         d.store = Some(Store::under(&home.0, "acme"));
         let html = d.label_page(&at(json!(["superci"]), json!([]), other, "Acme CI"));
         assert!(html.contains(r#"That is your workspace <a href="/?w=trial&p=label">trial</a>. GitHub gives"#), "{html}");
-        assert!(plain(&html).contains("If you no longer use trial Delete trial Stop using SuperCI, in the menu beside its control plane, uninstalls its GitHub App and deletes what it runs on. Its control plane If you use both 1. Add a label") && html.contains(&format!(r#"href="{DEPLOYMENTS}&w=trial""#)) && !html.contains("Installed Apps"), "{html}");
+        assert!(plain(&html).contains("If you no longer use trialDelete trialStop using SuperCI, in the menu beside its control plane, uninstalls its GitHub App and deletes what it runs on.Its control planeIf you use both1. Add a label") && html.contains(&format!(r#"href="{DEPLOYMENTS}&w=trial""#)) && !html.contains("Installed Apps"), "{html}");
         // What is offered: its name as a label, unless that is none, is one it has, or the other one is named the same.
         let offers = |name: &str, labels: serde_json::Value, runners: &str| label_offered(&at(labels, json!([]), runners, name), runners);
         assert_eq!(offers("Acme CI", json!(["superci"]), other).as_deref(), Some("acmeci"));

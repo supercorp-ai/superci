@@ -2915,7 +2915,7 @@ mod tests {
     #[test]
     fn another_superci_that_takes_the_same_jobs_is_in_the_status_with_what_to_do() {
         let said = |beside: Value| status_lines(&json!({ "signed_in": "AWS", "control_plane": { "where": "AWS", "url": "https://a", "ready": true }, "status": { "jobs": [], "beside": beside } })).into_iter().filter(|l| l.starts_with("Two SuperCIs")).collect::<Vec<_>>();
-        assert_eq!(said(json!({ "runners": "tryci-gm8muzk538gi", "label": "acmeci", "repo": "acme/app", "job_id": 7, "at_ms": 1 })), ["Two SuperCIs  Another SuperCI on your GitHub answers to the label acmeci too. Its machines, named tryci-gm8muzk538gi-…, took a job in acme/app. Give this one a label of its own; its name can stay. Add it with `superci labels create NAME`, name it in your workflows, then `superci labels delete acmeci --confirm`."]);
+        assert_eq!(said(json!({ "runners": "tryci-gm8muzk538gi", "label": "acmeci", "repo": "acme/app", "job_id": 7, "at_ms": 1 })), ["Two SuperCIs  Another SuperCI on your GitHub answers to the label acmeci too. Its machines, named tryci-gm8muzk538gi-…, took a job in acme/app. If you no longer use it, uninstall its GitHub App. If you do, give this one a label of its own; its name can stay. Add it with `superci labels create NAME`, name it in your workflows, then `superci labels delete acmeci --confirm`."]);
         assert!(said(Value::Null).is_empty());
     }
 
