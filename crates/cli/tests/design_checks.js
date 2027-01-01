@@ -48,9 +48,19 @@ window.superciDesign = (root) => {
     const L1 = lum(f), L2 = lum(b), ratio = (Math.max(L1, L2) + 0.05) / (Math.min(L1, L2) + 0.05);
     if (ratio < 3) out.push(`hard to read (${ratio.toFixed(2)}:1): ` + name(e));
   }
-  // 5. Pictures that did not load; icons with nothing drawn.
+  // 5. Pictures that did not load; icons that show nothing: no shape in them, lines with no stroke, or no size where they
+  // are put (a button's own height and gap are there all the same, so it looks as if its words were off the middle).
   for (const i of root.querySelectorAll('img')) if (seen(i) && (!i.complete || !i.naturalWidth)) out.push('picture not loaded: ' + (i.getAttribute('src') || '').slice(0, 60));
   for (const s of root.querySelectorAll('svg')) if (seen(s) && !s.querySelector('path,circle,rect,line,polyline,polygon,ellipse,use,text,g')) out.push('empty icon: ' + name(s));
+  const paints = p => { const s = getComputedStyle(p); if (s.stroke !== 'none' && parseFloat(s.strokeWidth) > 0) return true; if (s.fill === 'none') return false;
+    const b = p.getBBox(); for (let i = 1; i < 24; i++) for (let j = 1; j < 24; j++) if (p.isPointInFill(new DOMPoint(b.x + b.width * i / 24.3, b.y + b.height * j / 24.3))) return true; return false; };
+  for (const s of root.querySelectorAll('svg')) {
+    // (Most are hidden from screen readers, which `seen` takes for not there: what holds one is asked instead.)
+    if (!s.parentElement || !seen(s.parentElement) || getComputedStyle(s).display === 'none') continue;
+    const r = s.getBoundingClientRect(), shapes = [...s.querySelectorAll('path,circle,rect,line,polyline,polygon,ellipse')];
+    if (r.width < 2 || r.height < 2) out.push('icon with no size: ' + name(s));
+    else if (r.width <= 32 && r.height <= 32 && shapes.length && !shapes.some(paints)) out.push('icon that shows nothing: ' + name(s));
+  }
   // 6. Tap targets on a phone: a control at least 24 px each way.
   // (A box or a choice is tapped through its whole label; a link in running text is part of its sentence.)
   if (W < 640) for (let i = 0; i < ctl.length; i++) { const t = ctl[i].closest('label') || ctl[i], r = t.getBoundingClientRect(); if ((Math.round(r.width) < 24 || Math.round(r.height) < 24) && !ctl[i].closest('p,li>small,.note') && ctl[i].tagName !== 'A') out.push(`too small to tap (${Math.round(r.width)}×${Math.round(r.height)}): ` + name(ctl[i])); }
