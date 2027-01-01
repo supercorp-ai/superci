@@ -56,13 +56,14 @@ impl ControlPlane<'_> {
         let label = named.as_ref().map_or_else(|| self.config.label.clone(), |n| format!("{}/queue={n}", self.config.label));
         let spec = self.config.machine_for(&Spec { queue: named.clone(), ..Default::default() });
         let mut out = Plain { queue: q.name.clone(), label, spec, order: self.rows_of(q, connected), kinds: vec![] };
-        for (repo, public) in kinds {
-            let (to, never, fails) = match self.place(None, q, &out.spec, false, false, &SpotOut::default(), false, &[], Some((repo, *public == Some(true))), *public, Comes::Route).await? {
+        for public in [Some(false), Some(true), None] {
+            let Some((repo, _)) = kinds.iter().find(|(_, k)| *k == public) else { continue };
+            let (to, never, fails) = match self.place(None, q, &out.spec, false, false, &SpotOut::default(), false, &[], Some((repo, public == Some(true))), public, Comes::Route).await? {
                 Placement::Run(p, _) => (p.into_iter().next().map(|p| p.0), false, false),
                 Placement::Wait(_, passed) => (None, passed.arch.is_some_and(|a| !a.soon), false),
                 _ => (None, true, true),
             };
-            out.kinds.push(Kind { public: *public, to, never, fails });
+            out.kinds.push(Kind { public, to, never, fails });
         }
         Ok(out)
     }

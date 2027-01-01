@@ -1095,7 +1095,7 @@ fn a_computer_says_what_it_keeps_and_clears_its_caches_when_told() {
 #[test]
 fn what_is_left_until_jobs_come_and_what_it_takes_is_there_for_its_app() {
     const FIRST: &str = r#"{"name":"Acme","lacks":[{"what":"github","title":"Acme is not connected to GitHub yet","detail":"No jobs can come until it is.","button":"Connect GitHub","page":"https://ci.acme.dev/connect"},{"what":"arch","title":"Jobs with runs-on: superci wait","detail":"They ask for an x64 machine, and this Mac runs arm64 ones.","button":"Run x64 jobs too"}]}"#;
-    const THEN: &str = r#"{"name":"Acme","lacks":[{"what":"arch","title":"Jobs with runs-on: superci wait","detail":"They ask for an x64 machine, and this Mac runs arm64 ones.","button":"Run x64 jobs too"},{"what":"order","title":"GitHub comes first","detail":"Jobs that GitHub can take go there before this Mac."},{"what":"new"},{"what":"new","title":"Something new"}]}"#;
+    const THEN: &str = r#"{"name":"Acme","lacks":[{"what":"arch","title":"Jobs with runs-on: superci wait","detail":"They ask for an x64 machine, and this Mac runs arm64 ones.","button":"Run x64 jobs too"},{"what":"order","title":"GitHub comes first","detail":"Jobs that GitHub can take go there before this Mac."},{"what":"size","title":"Public repositories' jobs with runs-on: superci skip this Mac","detail":"They ask for 4 CPUs and 16 GB of memory, and this Mac gives a job at most 4 CPUs and 8 GB.","button":"Give jobs more"},{"what":"new"},{"what":"new","title":"Something new"}]}"#;
     const LAST: &str = r#"{"name":"Acme","lacks":[{"what":"order","title":"GitHub comes first","detail":"Jobs that GitHub can take go there before this Mac."}]}"#;
     let folder = temp("lacks");
     for (d, bytes) in [("disks", 30_000), ("x64/disks", 20_000), ("blobs", 10_000), ("cache/habc/ns/e1", 8_000), ("registry/habc", 4_000), ("jobs/none", 2_000)] {
@@ -1123,6 +1123,7 @@ fn what_is_left_until_jobs_come_and_what_it_takes_is_there_for_its_app() {
     let lines = |what: &str| said.lines().filter(|l| l.contains(what)).collect::<Vec<_>>();
     assert_eq!(lines("not connected"), ["Acme is not connected to GitHub yet. No jobs can come until it is. Connect GitHub: https://ci.acme.dev/connect"]);
     assert_eq!(lines("superci wait"), ["Jobs with runs-on: superci wait. They ask for an x64 machine, and this Mac runs arm64 ones. Run x64 jobs too: superci-host serve --x64-jobs=true, or in SuperCI for Mac under Images & cache."]);
+    assert_eq!(lines("skip this Mac"), ["Public repositories' jobs with runs-on: superci skip this Mac. They ask for 4 CPUs and 16 GB of memory, and this Mac gives a job at most 4 CPUs and 8 GB. Give jobs more: superci-host serve's --cpus and --memory-gb, or in SuperCI under Resources."]);
     assert_eq!(lines("comes first"), ["GitHub comes first. Jobs that GitHub can take go there before this Mac."]);
     assert!(lines("Something new").is_empty());
     // What it takes: each at least its files' bytes, and all of them together. (What a job that is over left was removed

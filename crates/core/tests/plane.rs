@@ -3689,6 +3689,13 @@ fn jobs_a_computer_gives_too_little_are_said_and_wait_for_it_or_are_counted() {
     let s = skips(&beside)[0].clone();
     assert_eq!((&s["lack"]["small"], s["week"].as_u64()), (&serde_json::json!({ "gives": [4, 8], "asks": [4, 16], "unsaid": true, "public": true }), Some(2)), "{s}");
     assert_eq!(lacks(&beside)[0], serde_json::json!({ "what": "size", "title": "Public repositories' jobs with runs-on: superci skip this PC", "detail": "They ask for 4 CPUs and 16 GB of memory, and this PC gives a job at most 4 CPUs and 8 GB. It is done in SuperCI's dashboard." }));
+    // (Its app says so for as long as one went past it this week: not for what went past another runner's, or for another
+    // reason.)
+    let kept = store.0.borrow_mut().remove("arch:computers:size").unwrap();
+    for k in ["arch:lab:size", "arch:computers:x64"] { store.0.borrow_mut().insert(k.into(), went.clone()); }
+    assert_eq!(lacks(&beside), serde_json::json!([]));
+    store.0.borrow_mut().retain(|k, _| !k.starts_with("arch:"));
+    store.0.borrow_mut().insert("arch:computers:size".into(), kept);
     // Somebody says it may stay so: the next is no news.
     let mut fine = beside.clone();
     fine.routing.arch_fine = vec!["computers:size".into()];

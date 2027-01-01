@@ -237,8 +237,7 @@ impl Served {
     /// a test counts over a month stays in one).
     pub fn within_a_month(&self, ms: u64) {
         let now = self.now_ms();
-        let next = superci_core::plane::month_start_ms(now + ms);
-        if next > now { self.later(next - now) }
+        self.later(superci_core::plane::month_start_ms(now + ms).saturating_sub(now));
     }
 
     /// SuperCI's App for the organization `acme`, as the dashboard leaves it once made and installed (`GitHub`).

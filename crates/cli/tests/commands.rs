@@ -335,6 +335,22 @@ fn queues_are_made_changed_made_default_and_deleted_from_the_cli() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+/// Jobs moved before any provider is connected: the files are rewritten, and it is said that the jobs have nowhere to run
+/// yet.
+#[test]
+fn jobs_moved_before_a_provider_is_connected_are_said_to_have_nowhere_to_run() {
+    let served = serve(|c| c.containers = false);
+    let home = common::signed_in(&served);
+    let dir = home.join("checkout");
+    std::fs::create_dir_all(dir.join(".github/workflows")).unwrap();
+    std::fs::write(dir.join(".github/workflows/ci.yml"), "on: push\njobs:\n  tests:\n    runs-on: ubuntu-latest\n").unwrap();
+    assert!(std::process::Command::new("git").current_dir(&dir).args(["init", "-q"]).status().unwrap().success());
+    let o = common::command(&home).current_dir(&dir).args(["workflows", "update"]).output().unwrap();
+    let said = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(said.contains("Rewrote .github/workflows/ci.yml.") && said.contains("No provider is connected yet: connect one before you push these, or the jobs have nowhere to run."), "{said}{}", String::from_utf8_lossy(&o.stderr));
+    let _ = std::fs::remove_dir_all(&home);
+}
+
 #[test]
 fn a_checkouts_workflows_are_read_and_each_job_routed_through_superci_with_forks_on_githubs_runners() {
     let served = serve(|_| {});

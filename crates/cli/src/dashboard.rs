@@ -5081,7 +5081,8 @@ impl Dashboard {
                             return Ok(message(409, "Update the control plane first", "It does not know which jobs go past your computers: update it on the Control plane page (or `superci planes update`)."))
                         }
                         let key = format!("{runner}:{arch}");
-                        routing.arch_fine.retain(|k| *k != key && !(arch.is_empty() && k.starts_with(&key)));
+                        // (With none named, `computers:` is what each of that runner's begins with.)
+                        routing.arch_fine.retain(|k| !k.starts_with(&key));
                         if fine { routing.arch_fine.push(key) }
                     }
                     _ => return Ok(message(400, "Unknown change", "")),
@@ -16145,14 +16146,18 @@ mod rest_tests {
         twice["legs"] = 3.into();
         let mut skipped = job("lint", "ubuntu-24.04", "moves", "superci/image=ubuntu24".into(), none.clone());
         skipped["skipped"] = true.into();
+        // (One whose time GitHub did not say.)
+        let mut here = job("here", "superci", "here", none.clone(), none.clone());
+        here["ms"] = 0.into();
         let past = serde_json::json!({ "repo": "acme/web", "files": [
-            { "path": ".github/workflows/ci.yml", "name": "CI", "ran_at": "2026-12-30T10:00:00Z", "jobs": [twice, skipped, job("here", "superci", "here", none.clone(), none.clone())] },
+            { "path": ".github/workflows/ci.yml", "name": "CI", "ran_at": "2026-12-30T10:00:00Z", "jobs": [twice, skipped, here] },
             { "path": ".github/workflows/release.yml", "name": "Release", "ran_at": "2026-12-30T10:00:00Z", "jobs": [job("mac", "macos-15", "stays", none.clone(), "no provider here has a Mac".into()), job("deploy", "ubuntu-latest", "asks", "superci".into(), none.clone())] },
             { "path": ".github/workflows/old.yml", "name": "Old", "ran_at": null, "jobs": [] }] });
         let prompt = |html: &str| html.split(r#"data-text=""#).nth(1).unwrap().split('"').next().unwrap().to_string();
         let own = move_plan(&v("aws"), false, false, "acme/web", &past);
         let words = plain(&own.replace('<', " <"));
         for said in ["Let your coding agent change these 2 jobs", "npx @superci/cli workflows update", "× 3", "Moves", "Agent asks first", "There already", "No provider here has a Mac", "Skipped", "6 min", "old.yml", "No run to read: the agent looks in the file", "Each job names SuperCI in its runs-on line."] { assert!(words.contains(said), "{said}: {words}") }
+        assert_eq!(own.matches(r#"<span class="mj-took"></span>"#).count(), 1, "{own}");
         let asked = prompt(&own);
         assert!(asked.contains("The repository is acme/web.") && asked.contains("- ci.yml: lint (ubuntu-24.04) → superci/image=ubuntu24") && asked.contains("- release.yml: mac (macos-15): no provider here has a Mac") && !asked.contains("route.yml"), "{asked}");
         // Providers that take jobs only through a route job: said, and in the prompt.

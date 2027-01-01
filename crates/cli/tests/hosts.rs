@@ -513,10 +513,17 @@ fn a_computer_the_control_plane_does_not_take_out_with_its_runner_is_said_as_lef
     assert_eq!(json(&home, &["hosts", "approve", j["code"].as_str().unwrap()]).0, 0);
     let (_, got) = ask(&served, "/hosts/join/poll", None, serde_json::json!({ "code": j["code"], "device": j["device"] }));
     let key = got["key"].as_str().unwrap().to_string();
-    // (The control plane busy for each computer's own address: the runner goes, its computer is not taken out.)
-    let busy = superci_testkit::busy_for(&served.url, "/hosts/h", 1000);
+    // (The control plane busy for all that is asked of its computers: what goes past them is left as it is, saying why.)
+    let down = superci_testkit::busy_for(&served.url, "/hosts", 1000);
     let file = home.join("workspaces/default/sign-ins.json");
-    std::fs::write(&file, std::fs::read_to_string(&file).unwrap().replace(&served.url, &busy)).unwrap();
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap().replace(&served.url, &down)).unwrap();
+    let (mut child, link) = common::dashboard(&home);
+    let (_, _, said) = post(&link, "/routing", &[("action", "arch_fine"), ("runner", "computers"), ("arch", "x64"), ("fine", "yes")]);
+    assert!(words(&said).contains("the control plane answered 503"), "{}", words(&said));
+    let _ = child.kill();
+    // (Busy for each computer's own address: the runner goes, its computer is not taken out.)
+    let busy = superci_testkit::busy_for(&served.url, "/hosts/h", 1000);
+    std::fs::write(&file, std::fs::read_to_string(&file).unwrap().replace(&down, &busy)).unwrap();
     let (status, done) = json(&home, &["runners", "delete", "computers", "--confirm"]);
     assert!(status == 0 && done.to_string().contains("the computer ") && done.to_string().contains("(503)"), "{done}");
     // Still in the CI, its key working: taken out by hand.
@@ -652,6 +659,9 @@ fn jobs_that_skip_a_mac_are_said_before_they_run_and_changed_from_where_it_is_sa
     assert!(page(takes, "Leave it Chosen").contains("Show the note again") && !list().contains("nowhere to run"));
     for bad in [&["--without=mips"][..], &["--without="]] { assert_eq!(json(&home, &[&["runners", "update", "computers"][..], bad].concat()).0, 2, "{bad:?}") }
     assert_eq!(json(&home, &["runners", "update", "--without=x64"]).0, 2);
+    // (Too large a job as well: each is kept beside the other, and both are taken back at once.)
+    let (status, done) = json(&home, &["runners", "update", "computers", "--without=size"]);
+    assert!(status == 0 && done["without"] == "size" && !list().contains("nowhere to run"), "{done}");
     let (status, done) = json(&home, &["runners", "update", "computers", "--without=none"]);
     assert!(status == 0 && done["without"].is_null(), "{done}");
     page("/?p=routing", "have nowhere to run, so they wait");
@@ -724,6 +734,10 @@ fn jobs_that_skip_a_mac_are_said_before_they_run_and_changed_from_where_it_is_sa
     // (And back: x64 is what it asks for anyway, so it is not kept.)
     assert_eq!(post(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "asks"), ("arch", "x64"), ("to", "runners")]).0, 303);
     page("/?p=routing", "go past MacBook Pro to Cloudflare");
-    assert!(json(&home, &["machine", "retrieve"]).1["machine"]["arch"].is_null());
+    let before = json(&home, &["machine", "retrieve"]).1["machine"].clone();
+    assert!(before["arch"].is_null());
+    // (Asked for nothing: it stays as it is.)
+    assert_eq!(post(&link, "/queue", &[("action", "update"), ("name", "standard"), ("part", "asks"), ("to", "runners")]).0, 303);
+    assert_eq!(json(&home, &["machine", "retrieve"]).1["machine"], before);
     let _ = child.kill();
 }

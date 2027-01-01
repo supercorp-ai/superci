@@ -672,6 +672,14 @@ mod tests {
         assert_eq!(public, ["Leave it Recommended Private repositories' jobs come here, and those that ask for less: runs-on: superci/cpu=4/ram=8. This note goes away. Leave it",
             "Let superci ask for less 4 CPUs and 8 GB of memory, what Office PC gives a job now. Works right away. Private repositories' jobs ask for that too then. At AWS spot and AWS on-demand they get that size too. A job that needs more says so: runs-on: superci/cpu=4/ram=16. Use 4 CPUs and 8 GB"]);
         assert!(ways(&shown(&["computers"], public_short(json!({}))))[0].starts_with("Let superci ask for less Recommended"));
+        // (A private one's too large as well, and nobody can give it more; or theirs alone, and another architecture besides:
+        // they ask for what there is.)
+        let fewer = ways(&shown(&["computers", "aws"], short(pc, json!({ "could": false }), go.clone())));
+        assert!(fewer[0].starts_with("Let superci ask for less Recommended") && fewer[1].starts_with("Leave it Only jobs that ask for less come here"), "{fewer:?}");
+        let mut other = go.clone();
+        (other["lack.could"], other["lack.small"]) = (false.into(), json!({ "gives": [4, 4], "asks": [4, 16], "could": false, "unsaid": true, "public": true }));
+        let other = ways(&shown(&["computers", "aws"], both_short(other)));
+        assert!(other[0].starts_with("Let superci ask for arm64, 4 CPUs and 4 GB Recommended") && other[1].starts_with("Leave it Only jobs that say so come here: runs-on: superci/arch=arm64/cpu=4/ram=4."), "{other:?}");
         let mut left = go.clone();
         left["fine"] = true.into();
         assert!(ways(&shown(&["computers", "aws"], public_short(left)))[1].starts_with("Leave it Chosen Private repositories' jobs come here"));
@@ -719,6 +727,8 @@ mod tests {
             "  `superci machine update --arch=arm64`: they ask for arm64 instead, of every provider in the order.", "  Or on the Mac, in SuperCI under Images & cache: Run x64 Linux jobs.", "  Or leave it so: `superci runners update computers --without=x64`."]);
         assert_eq!(of(json!({ "queue": "web", "label": "superci/queue=web", "lack.could": false }))[1..], ["  `superci machine update --queue=web --arch=arm64`: they ask for arm64 instead, of every provider in the order.", "  Or leave it so: `superci runners update computers --without=x64`."]);
         assert_eq!(of(json!({ "lack.unsaid": false }))[1..], ["  On the Mac, in SuperCI under Images & cache: Run x64 Linux jobs.", "  Or leave it so: `superci runners update computers --without=x64`."]);
+        // (Nothing there changes it, nor its label.)
+        assert_eq!(of(json!({ "lack.unsaid": false, "lack.could": false }))[1..], ["  Or leave it so: `superci runners update computers --without=x64`."]);
         assert_eq!(of(json!({ "lack.soon": true })).len(), 1);
         assert!(of(json!({ "fine": true })).is_empty());
         // Given too little; of public repositories' jobs alone; and both.

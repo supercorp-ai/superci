@@ -294,6 +294,18 @@ mod tests {
         assert_eq!(of(&[Host { room: crate::hosts::Room { github_sizing: false, ..office.room.clone() }, ..office.clone() }], "superci", Some(false)), None);
     }
 
+    /// A macOS job that asks for more than a Mac gives one: what it asks for, and that the Mac has it. (GitHub's sizes are
+    /// of Linux jobs alone.)
+    #[test]
+    fn a_macos_job_that_a_mac_gives_too_little_for() {
+        let mut pro = giving("MacBook Pro", "macos", "arm64", (12, 64), (6, 32));
+        pro.room.macos_jobs = Some(2);
+        let of = |cpu: u32| lacking("computers", &[pro.clone()], &Spec { os: Some("macos".into()), arch: Some("arm64".into()), cpu: Some(cpu), ..Default::default() }, Some(true), 1_000_000);
+        let l = of(8).unwrap();
+        assert_eq!((l.small, l.said().as_str()), (Some(Small { gives: (6, 32), asks: (8, 32), could: true, unsaid: false, public: None }), "MacBook Pro gives a job at most 6 CPUs and 32 GB of memory, and this one asks for 8 CPUs"));
+        assert_eq!(of(4), None);
+    }
+
     /// The computer that is nearest to taking the job is the one said: one that has only to give more, then one of another
     /// architecture, then one that has no more to give, then one that is both.
     #[test]

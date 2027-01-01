@@ -731,6 +731,10 @@ fn the_pages_say_where_the_computer_stands_what_to_do_first_and_its_jobs() {
     let two = [("Room for more".to_string(), "2 of a private repository's jobs, or none of a public one's".to_string()), ("Left for them".into(), "12 cores · 16 GB memory".into())];
     assert_eq!(rows(&v), two);
     assert!(v.takes.is_empty() && v.image.is_none());
+    // (Enough for one of a public repository's too.)
+    let mut more = on.clone();
+    more.room.as_mut().unwrap().job_memory_mb = 16384;
+    assert_eq!(rows(&view(&seen(true, None, Some(&more), true, false, false)))[0].1, "2 of a private repository's jobs, or 1 of a public one's");
     // Paused: resume; quitting: keep running.
     assert_eq!(view(&seen(true, None, Some(&on), true, true, false)).primary, "resume");
     let v = view(&seen(true, None, Some(&on), true, false, true));

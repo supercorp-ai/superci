@@ -202,7 +202,7 @@ pub fn through_route(yaml: &str, base: &str, never: &dyn Fn(&str) -> Option<Stri
     let Some(top) = lines.iter().position(|l| indent(l) == 0 && key(l).is_some_and(|(k, _)| k == "jobs")) else { return as_it_was(vec![]) };
     let Some(ji) = lines[top + 1..].iter().find(|l| !blank(l)).map(|l| indent(l)).filter(|n| *n > 0) else { return as_it_was(vec![]) };
     // The route job there is, by what it uses; else one named `superci`, unless a job has that name.
-    let ids: Vec<(String, bool)> = read.as_ref().and_then(|r| r.get("jobs")).map(|j| j.pairs().iter().filter_map(|(k, v)| Some((k.text()?.to_string(), v.get("uses").and_then(|u| u.text()).is_some_and(|u| u.contains("/.github/workflows/route.yml"))))).collect()).unwrap_or_default();
+    let ids: Vec<(String, bool)> = read.as_ref().and_then(|r| r.get("jobs")).map(|j| j.pairs().iter().map(|(k, v)| (k.text().unwrap_or_default().to_string(), v.get("uses").and_then(|u| u.text()).is_some_and(|u| u.contains("/.github/workflows/route.yml")))).collect()).unwrap_or_default();
     let there = ids.iter().find(|(_, route)| *route).map(|(id, _)| id.clone());
     let name = there.clone().unwrap_or_else(|| if ids.iter().any(|(id, _)| id == "superci") { "superci-route" } else { "superci" }.to_string());
     let (mut moved, mut left, mut listed) = (vec![], vec![], vec![]);
@@ -316,6 +316,7 @@ mod tests {
         let left = |yaml: &str| { let t = through_route(yaml, "superci", &|_| None); assert_eq!((t.text.as_str(), t.moved.len()), (yaml, 0)); t.left.into_iter().map(|(_, why)| why).collect::<Vec<_>>().join("; ") };
         assert_eq!(left("on: push\n"), "");
         assert_eq!(left("jobs:\n"), "");
+        assert_eq!(left("jobs:\n  a:\n    uses: ./.github/workflows/other.yml\n"), "");
         assert!(left("jobs:\n  a:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix: ${{ fromJSON(needs.x.outputs.m) }}\n").contains("its matrix is made while the run goes"));
         assert!(left("jobs:\n  a:\n    runs-on: ubuntu-latest\n    x: [\n").contains("cannot be read"));
         for with in ["{ jobs: 'b: superci' }", "\n      jobs: 'b: superci'"] {
