@@ -1626,7 +1626,9 @@ impl Dashboard {
         let modal_on = self.modal.is_some() || !self.modal_others.is_empty();
         if self.modal_still_ended() && !modal_on { notes.push(format!("Modal no longer accepts the sign-in: what is in Modal was not looked at. {}", sign_in_again("modal"))) }
         if modal_on { for w in &self.modal_ended_in { notes.push(modal_ended_in(w)) } }
-        if self.aws.is_some() || !self.aws_others.is_empty() { for a in &self.aws_ended_in { notes.push(aws_ended_in(a)) } }
+        let aws_on = self.aws.is_some() || !self.aws_others.is_empty();
+        if self.aws_ended && !aws_on { notes.push(format!("The AWS sign-in has ended (AWS ends one after twelve hours at most): what is in AWS was not looked at. {}", sign_in_again("aws"))) }
+        if aws_on { for a in &self.aws_ended_in { notes.push(aws_ended_in(a)) } }
         for u in &self.unanswered { let (cloud, why) = u.split_once(": ").unwrap_or((u, "")); notes.push(format!("{cloud} did not answer ({why}): what is there was not looked at.")) }
         notes
     }

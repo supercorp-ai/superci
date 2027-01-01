@@ -1231,8 +1231,13 @@ pub fn run(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
             let d = signed_in();
             let mut accounts: Vec<Value> = d.aws_accounts_signed_in().into_iter().map(|(id, who)| json!({ "cloud": "aws", "id": id, "signed_in_as": who })).collect();
             accounts.extend(d.other_accounts_signed_in().into_iter().map(|(cloud, id)| json!({ "cloud": cloud, "id": id })));
-            let said = if accounts.is_empty() { vec![NOT_SIGNED_IN.to_string()] } else { accounts.iter().map(|a| format!("{:<11} {}{}", a["cloud"].as_str().unwrap_or_default(), a["id"].as_str().unwrap_or_default(), a["signed_in_as"].as_str().map(|w| format!("  {w}")).unwrap_or_default()).trim_end().to_string()).collect() };
-            Ok(Done { said, data: json!({ "accounts": accounts }) })
+            // (A sign-in that is over is listed no more: said beside the others, with what signs in again.)
+            let notes = d.ended_notes();
+            let mut said: Vec<String> = if accounts.is_empty() && notes.is_empty() { vec![NOT_SIGNED_IN.to_string()] } else { accounts.iter().map(|a| format!("{:<11} {}{}", a["cloud"].as_str().unwrap_or_default(), a["id"].as_str().unwrap_or_default(), a["signed_in_as"].as_str().map(|w| format!("  {w}")).unwrap_or_default()).trim_end().to_string()).collect() };
+            said.extend(notes.iter().cloned());
+            let mut data = json!({ "accounts": accounts });
+            if !notes.is_empty() { data["notes"] = json!(notes) }
+            Ok(Done { said, data })
         }
         // An account's limit for a month, its providers together (AWS: spot and on-demand machines).
         ("accounts", "update") => {
