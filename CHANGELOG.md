@@ -24,13 +24,15 @@ Dead AWS machines are replaced in two minutes, and jobs missed in an outage star
 - Fixed: an event that GitHub sent hours late, or that someone had it send again on its page, started a machine even when its job was over by then. SuperCI now asks GitHub first.
 - The empty field for a new label showed "acmeci", which read as the one to take. It now shows an example made from your workspace's name. From [#346](https://github.com/supercorp-ai/superci/issues/346).
 - Fixed: SuperCI for Mac read its "Recent jobs" only when its window opened. In a window left open, jobs that ended since did not show. Found by [@assaf](https://github.com/assaf) in [#346](https://github.com/supercorp-ai/superci/issues/346).
+- **SuperCI for Mac's window comes to the front when you ask for it.** With another app in front, it opened behind that app, at its start and from "Settings" in its menu, until you went to it with Command-Tab. Found by [@assaf](https://github.com/assaf) in [#337](https://github.com/supercorp-ai/superci/issues/337).
+- Fixed: on macOS 26, SuperCI for Mac's menu hung well below the menu bar. And with its icon kept by a menu bar manager, it opened where the icon used to be; it now opens where you press it. Also from [#337](https://github.com/supercorp-ai/superci/issues/337).
 - Fixed: a label that was added and removed again within five minutes was not remembered, so jobs that waited for it were not shown.
 - Fixed: `superci accounts list` and `superci status` did not say that an AWS sign-in had ended.
 - Fixed: while GitHub did not answer, the dashboard asked you to install the GitHub App again, and `superci connections list` said that it was not installed yet. They now say that GitHub did not answer.
 - Fixed: leaving SuperCI, moving to another control plane or switching all GitLab projects off passed over a project whose webhooks GitLab did not answer about, and its webhook stayed behind. SuperCI now asks once more, then stops and names the project. The list of projects says which ones GitLab did not answer about.
-- Fixed: on a phone, the window of a queue with a route job was wider than the screen, a long workflow name cut off its run's number, and the steps of "Change label" were squeezed into a thin column.
+- Fixed: on a phone, the window of a queue with a route job was wider than the screen, a long workflow name cut off its run's number, the steps of "Change label" were squeezed into a thin column, and so was what is said of a provider's key and free credit.
 
-Thanks to [@ilterugur](https://github.com/ilterugur), who measured how long a dead machine was waited for, and to [@assaf](https://github.com/assaf), whose report is behind four of these.
+Thanks to [@ilterugur](https://github.com/ilterugur), who measured how long a dead machine was waited for, and to [@assaf](https://github.com/assaf), whose reports are behind six of these.
 
 ## 0.35.0 — 2027-01-01
 

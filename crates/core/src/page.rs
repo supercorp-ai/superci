@@ -1159,6 +1159,8 @@ svg.ph{stroke:none!important}.button svg.ph{fill:currentColor!important}
 .hosts>.note{margin-top:12px}
 .prov-acct .qsec.flat,.set-page .qsec.flat{flex-direction:row;align-items:center;justify-content:space-between}
 .prov-acct .qsec.flat:has(.qsec-val),.set-page .qsec.flat:has(.qsec-val){flex-direction:column;align-items:flex-start;justify-content:center}
+@media (max-width:640px){.prov-acct .qsec.flat:has(>.qsec-use){display:grid;gap:9px;justify-content:stretch;align-items:stretch}
+.set-row:not(.who,.elig,.host-row,.gp-row){flex-wrap:wrap;row-gap:10px;padding:10px 0}.set-row:not(.who,.elig,.host-row,.gp-row)>span:first-child{flex:1 1 200px;min-width:0}.set-row:not(.who,.elig,.host-row,.gp-row)>.pick-end{margin-left:0;max-width:100%;flex-wrap:wrap}}
 .prov-acct .qsec{border-radius:0!important;border-left:0!important;border-right:0!important;border-top:0!important;border-bottom:1px solid var(--rule-soft)!important;background:none!important}
 .host-main .rchips{margin-left:0!important;padding-left:0!important}
 .set-page .sub-h{font-size:18px;font-weight:600;margin:30px 0 0;padding-bottom:12px;border-bottom:1px solid var(--rule-soft)}

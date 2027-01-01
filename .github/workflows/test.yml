@@ -195,11 +195,11 @@ jobs:
   mac-app:
     needs: changes
     if: needs.changes.outputs.app == 'true' || needs.changes.outputs.updater == 'true'
-    # (The oldest macOS it is for, and the newest: the menu bar is another one there.)
+    # (Every macOS it is for: each has another menu bar, and its own way with a window that wants to come forward.)
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, xcode-27]
+        os: [macos-15, macos-26, xcode-27]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
