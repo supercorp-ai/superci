@@ -114,7 +114,9 @@ fn one(fault: Fault, (served, home, dir): Setup, envs: &[(&str, &str)], before: 
     if std::env::var("SUPERCI_SWEEP_ONLY").is_ok() || (fault == Fault::None && std::env::var("SUPERCI_SWEEP_SAY").is_ok()) { eprintln!("$ superci {} → {}\n{}{}", r.args.join(" "), r.code, r.out, r.err) }
     let out = Outcome::new(served);
     held(&out, &r);
-    if r.code == 0 { let said = lists(&r); out.check(full.iter().all(|l| said.contains(l)), || format!("`{}` says that there is nothing of {full:?}, which it could not read: {}", r.args.join(" "), r.out)) }
+    // (`null` is no lie: it says that it is not known.)
+    let unknown = |l: &String| serde_json::from_str::<Value>(&r.out).is_ok_and(|v| v.get(l).is_some_and(Value::is_null));
+    if r.code == 0 { let said = lists(&r); out.check(full.iter().all(|l| said.contains(l) || unknown(l)), || format!("`{}` says that there is nothing of {full:?}, which it could not read: {}", r.args.join(" "), r.out)) }
     after(&out, &home, envs);
     let _ = std::fs::remove_dir_all(&home);
     out

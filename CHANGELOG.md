@@ -15,7 +15,7 @@ Jobs stuck on a removed label are shown, and AWS machines no longer power off at
 - Fixed: a job at AWS, on your own computer or in a Mac's VM that ended every `sleep` (`sudo pkill sleep`) ended its machine with them.
 - Fixed: with several workspaces on a computer, the button on a page that asks first ("Set it anyway") did nothing but ask which workspace, and its links opened the first one.
 - Setting up `superci server` goes on for as long as you are at it. It ended an hour after the link was opened, and then said "You are signed out" with a button that led nowhere. Now it ends after an hour without use, and says how to get another link.
-- While a control plane does not answer, commands say so and fail. `superci jobs list` said "No jobs yet", `superci limits retrieve` said $0.00 and `superci keys list` said there were no keys, as if they had been told so.
+- While a control plane does not answer, commands say so and fail. `superci jobs list` said "No jobs yet", `superci limits retrieve` said $0.00 and `superci keys list` said there were no keys, as if they had been told so. In `superci jobs retrieve --json`, estimates that could not be read are `null`, where they were an empty list.
 
 Thanks to [@assaf](https://github.com/assaf), who wrote down each place where the labels and the address led them astray, and to [@ilterugur](https://github.com/ilterugur), who found the line that powered the machines off and proved it on real ones.
 

@@ -3689,8 +3689,9 @@ impl<'a> ControlPlane<'a> {
         let made = made.map(without_log);
         // Where its time went, once it has ended (a GitHub job's), and what its `superci-cache` moved (see `history`).
         let (record, moved) = if j.on_gitlab() { (None, None) } else { crate::history::of_job(self.store, j.job_id).await? };
-        // (What it would take on each row of its queue: shown only.)
-        let (estimates, skipped) = (self.estimates(&j).await.unwrap_or_default(), self.skipped(&j).await.unwrap_or_default());
+        // (What it would take on each row of its queue, and the computers it went past: shown only. `null`, not an empty
+        // list, where they could not be read.)
+        let (estimates, skipped) = (self.estimates(&j).await.ok(), self.skipped(&j).await.ok());
         let log = match fetched { Ok(l) => l, Err(e) => return Ok(Response::json(&serde_json::json!({ "error": e, "steps": steps, "record": record, "moved": moved, "estimates": estimates, "skipped": skipped }))) };
         // (Four MB at most: what the runtimes answer with, written as JSON, stays within their six.)
         let want = q("bytes").and_then(|b| b.parse::<usize>().ok()).unwrap_or(200_000).clamp(1_000, 4_000_000);
