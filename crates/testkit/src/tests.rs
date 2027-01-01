@@ -547,6 +547,8 @@ fn github_sends_again_each_event_it_is_asked_for_once() {
     assert_eq!(listed("?status=failure&per_page=1"), (200, vec![(2, 503, false, true)], Some(format!("<{next}>; rel=\"next\""))));
     assert_eq!(listed(next.split_once("deliveries").unwrap().1), (200, vec![(1, 503, false, true)], None));
     assert_eq!((listed("?redelivery=true").0, listed("?status=amiss").0), (422, 422));
+    // (A length or a place in the list that is none: nothing it answers.)
+    for amiss in ["?per_page=many", "?cursor=2", "?cursor=v1_second"] { assert_eq!(listed(amiss), (404, vec![], None), "{amiss}") }
 }
 
 #[test]

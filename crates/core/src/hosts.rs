@@ -1260,6 +1260,10 @@ mod tests {
         available.room.macos_jobs = Some(1);
         let mac_job = crate::spec::Spec { os: Some("macos".into()), ..spec.clone() };
         assert!(note(&[available.clone()], &mac_job).ends_with(": Mac is short of disk (10 GB left for jobs, 100 GB needed)"));
+        // (Busy, a macOS job is told of the room its own disk needs.)
+        let mut at_work = available.clone();
+        at_work.given = vec!["a".into()];
+        assert!(note(&[at_work], &mac_job).ends_with(": Mac is busy with 1 job (10 GB of disk left for jobs, 100 GB needed)"));
         // (With no slot at all for a reason of its own, that one; of macOS jobs alone, to those.)
         let said = |notes: &[&str], jobs: u32, spec: &crate::spec::Spec| {
             let mut h = available.clone();
