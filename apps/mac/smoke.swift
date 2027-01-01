@@ -256,6 +256,17 @@ picture("on-this-disk")
 follow("superci://resources")
 must("and the one for what a job gets, where that is set", wait { find("How many fit at once") != nil && window().map(whole) ?? false })
 picture("what-a-job-gets")
+
+// (Issue 346: a window left open stayed as it was when it was opened, its list of jobs empty while this Mac ran some.)
+say("A job ends while its window is open at Recent jobs")
+if let r = find("Recent jobs", within: true).flatMap(frame) { click(CGPoint(x: r.midX, y: r.midY)) }
+must("the page opens", wait { find("No recent jobs") != nil })
+let logs = home.appendingPathComponent("host/logs")
+try? FileManager.default.createDirectory(at: logs, withIntermediateDirectories: true)
+try? "SuperCI allocation 2 8192 20\n2027-01-01 10:00:00Z: Running job: unit-tests\n2027-01-01 10:00:40Z: Job unit-tests completed with result: Succeeded\n"
+    .write(to: logs.appendingPathComponent("h1-acme-1.log"), atomically: true, encoding: .utf8)
+must("the job shows, the window left open", wait(25) { find("unit-tests") != nil })
+picture("job-ended")
 quit()
 UserDefaults(suiteName: id)?.removeObject(forKey: "macosJobs")
 CFPreferencesAppSynchronize(id as CFString)
