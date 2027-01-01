@@ -12843,7 +12843,7 @@ mod github_in_browser {
         assert!(!done && said.contains("Update the control plane first"), "{said}");
         served.answer_as("", &[]);
         // (One whose store is down while it is asked: said, and the label is as it was.)
-        let down = superci_testkit::front(&served.url, |_, target, status, body| if target.starts_with("/labels/ignore") { (500, br#"{"error":"the store is down"}"#.to_vec()) } else { (status, body) });
+        let down = superci_testkit::front_refusing(&served.url, |_, target| target.starts_with("/labels/ignore").then(|| (500, br#"{"error":"the store is down"}"#.to_vec())));
         let file = home.join("workspaces/default/sign-ins.json");
         let reached_at = |url: &str| {
             *served.aws.plane_url.lock().unwrap() = url.to_string();
