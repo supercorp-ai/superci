@@ -199,13 +199,15 @@ fn a_computers_key_there_is_renewed_before_it_ends() {
     did(&home, &["status"]);
     assert_eq!(kept(&home, "acme")["key"]["name"], name);
 
-    // Less than that, and one of them cannot take another now: the one they both take goes on.
+    // Less than that, and one of them does not answer now: the one they both take goes on, and however often it is tried
+    // meanwhile, nothing is left behind at the other.
     let name = left(40, &[&one, &two]);
     two.stops();
-    did(&home, &["status"]);
-    assert_eq!(kept(&home, "acme")["key"]["name"], name);
+    for _ in 0..3 { did(&home, &["status"]); }
+    assert_eq!((kept(&home, "acme")["key"]["name"].as_str(), keys(&one)), (Some(name.as_str()), vec![name.clone()]));
 
-    // Both answer: each has the new one, and the old is no key any more.
+    // Both answer: each has the new one, also the one that was away. (The old one ends by itself: a command that runs
+    // with it goes on.)
     two.starts();
     let was = folder(&home, "acme");
     did(&home, &["status"]);
@@ -219,6 +221,14 @@ fn a_computers_key_there_is_renewed_before_it_ends() {
     assert!(words.contains("does not take this computer's key") && words.contains(&format!("superci join {} --code=CODE", one.at)), "{words}");
     did(&home, &["join", &one.at, &format!("--code={}", one.code()), "--workspace=acme", "--no-browser"]);
     did(&home, &["secrets", "list"]);
+
+    // One that is gone for good keeps nobody out of the other: with the key about to end, that one goes on with a new one.
+    left(3, &[&one]);
+    two.stops();
+    did(&home, &["status"]);
+    let k = kept(&home, "acme");
+    assert!(until(&k["key"]["name"]) > now() + 88 * DAY, "{}", k["key"]);
+    assert_eq!(one.asks(&folder(&home, "acme"), "GET", "/config", json!({})).0, 200);
 }
 
 /// What stands before a server here, and has its control plane say it is of this version.

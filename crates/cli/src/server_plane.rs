@@ -46,6 +46,11 @@ pub fn names(url: &str, key: &str) -> Result<Vec<String>> {
     }
 }
 
+/// Whether one takes this computer's key now; none where it does not say (it does not answer, or not as itself).
+pub fn takes(url: &str, key: &str) -> Option<bool> {
+    match plane_send("GET", url, key, "/config", &Value::Null).0 { 200 => Some(true), 401 => Some(false), _ => None }
+}
+
 /// The one at an address, as it says of itself to anyone.
 pub fn at(url: &str) -> Result<Plane> {
     let said = health(url).unwrap_or_default();

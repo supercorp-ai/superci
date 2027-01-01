@@ -11,9 +11,9 @@ use superci_core::people::{Person, Role};
 /// `superci join URL`: this computer works in a team's CI as whoever approves its code there, in a workspace of its own.
 pub(super) fn join(args: &Args, steps: &mut dyn FnMut(&str)) -> Result<Done> {
     if args.word(1).is_empty() { return usage("Say where your team's dashboard is: `superci join https://ci.acme.dev`.") }
-    let at = joined::address(args.word(1))?;
     let root = store::root().ok_or("SuperCI keeps nothing on this machine (it has no home folder), so no CI is joined from it.")?;
     if let Some(code) = args.get("code") { return at_its_server(args, &root, code) }
+    let at = joined::address(args.word(1))?;
     let into = goes_into(&root, &at, args)?;
     if let Some(done) = dry(args, &format!("ask to join the CI at {at}, in {}", into.as_deref().map_or("a new workspace".to_string(), |id| format!("the workspace {id}"))), "/join", &[]) { return Ok(done) }
     let waits = joined::ask(&at)?;

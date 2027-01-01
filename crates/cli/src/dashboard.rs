@@ -3581,7 +3581,7 @@ impl Dashboard {
                 Ok(leave(&link, "Modal").with_header("set-cookie", &last_used_cookie("modal")))
             }
             ("POST", "/plane/server") => {
-                let plane = server_view::address(&field("at")).and_then(|at| self.lets_in(&at, &field("code")))?;
+                let plane = match server_view::address(&field("at")).and_then(|at| self.lets_in(&at, &field("code"))) { Ok(p) => p, Err(why) => return Ok(message(400, "That server was not connected", &esc(&why))) };
                 self.flash = Some(format!("This computer is let in at {}.", plane.url()));
                 Ok(Response::redirect(if self.planes.len() == 1 { "/" } else { DEPLOYMENTS }))
             }
@@ -16117,10 +16117,11 @@ mod rest_tests {
         // Setting a control plane up in one AWS account of two signed in to, none looked at yet.
         d.aws = Some(aws::Session::for_test_until("111111111111", u64::MAX));
         d.aws_others = vec![aws::Session::for_test_until("222222222222", u64::MAX)];
-        let actions = d.setup_actions(&[]);
-        assert!(actions[1].2.as_deref().is_some_and(|a| a.contains(r#"<option value="111111111111">account 111111111111</option><option value="222222222222">"#)), "{actions:?}");
+        let in_aws = |d: &Dashboard, planes: &[Plane]| d.setup_actions(planes).into_iter().find(|(cloud, ..)| *cloud == "aws").unwrap();
+        let actions = in_aws(&d, &[]);
+        assert!(actions.2.as_deref().is_some_and(|a| a.contains(r#"<option value="111111111111">account 111111111111</option><option value="222222222222">"#)), "{actions:?}");
         let in_first = Plane::Aws { account_id: "111111111111".into(), region: "us-east-1".into(), url: NOWHERE.into(), plane_id: "p0".into(), label: "superci".into() };
-        assert!(d.setup_actions(&[in_first])[1].2.as_deref().is_some_and(|a| a.contains(r#"<input type="hidden" name="account" value="222222222222">"#)));
+        assert!(in_aws(&d, &[in_first]).2.as_deref().is_some_and(|a| a.contains(r#"<input type="hidden" name="account" value="222222222222">"#)));
         // Keys: one that ends tomorrow, and no device listed.
         let keys = plain(&d.keys_card(Some(&serde_json::json!({ "read": [{ "name": "AGENT", "until_ms": now_ms() + 86_400_000 + 60_000 }] }))));
         assert!(keys.contains("agentRead key: reads only · 1 more day"), "{keys}");
@@ -16941,7 +16942,7 @@ mod rest_tests {
         *lock(planes_inspect()) = "deployments".into();
         let page = d.planes_page(&[seen_as(modal_plane("p2", NOWHERE), serde_json::json!({}))]);
         let idle: Vec<&str> = page.split(r#"class="pick act idle""#).skip(1).collect();
-        assert!(page.matches("Setting up in AWS").count() == 1 && idle.len() == 1 && idle[0].contains("<strong>Cloudflare</strong>"), "{page}");
+        assert!(page.matches("Setting up in AWS").count() == 1 && idle.len() == 2 && idle[0].contains("<strong>Your own server</strong>") && idle[1].contains("<strong>Cloudflare</strong>"), "{page}");
     }
 
     /// A provider's page: its name as the title, how it is, whether the control plane runs with it; its runners as

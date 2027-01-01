@@ -56,28 +56,38 @@ impl Dashboard {
     }
 
     /// This computer's key at a control plane on a server is replaced well before it ends, with itself: there is no
-    /// cloud's sign-in to hand it another with. (Every control plane of the workspace is asked with the same: one that
-    /// cannot be handed the new one now keeps the old one in use, until it is about to end anyway.)
+    /// cloud's sign-in to hand it another with. Every control plane of the workspace is asked with the same: while one of
+    /// them does not answer the old one stays in use everywhere, and nothing is written. Once it is about to end, whichever
+    /// answer go on with a new one (one gone for good keeps nobody out of the others).
     pub(super) fn renews_at_servers(&mut self) {
         let now = now_ms() / 1000;
         let due = |d: &Dashboard, days: u64| key_until(&d.status_secret) < now + days * 86_400;
-        let has = |d: &Dashboard| d.joined.is_none() && d.servers().iter().any(|p| d.keyed.contains(p.plane_id()));
+        // (A server that did not answer a moment ago is one of them still: left out, it would never take this computer again.)
+        let has = |d: &Dashboard| d.joined.is_none() && d.status_key.folder.starts_with(cloudflare::FOLDER_KEY) && !d.servers().is_empty();
         if !has(self) || !due(self, server_plane::RENEWED_DAYS) { return }
         // (By one SuperCI at a time on this computer; what another did meanwhile is taken.)
         let _held = self.store.clone().and_then(|s| s.renewing());
         self.take_in();
         if !has(self) || !due(self, server_plane::RENEWED_DAYS) { return }
-        let ends = due(self, 5);
-        let (servers, others): (Vec<Plane>, Vec<Plane>) = self.planes.iter().filter(|p| !matches!(p, Plane::Seen { .. }) && self.keyed.contains(p.plane_id())).cloned().partition(|p| matches!(p, Plane::Server { .. }));
-        if !ends && !others.iter().all(|p| self.signed_in_at(p)) { return }
-        let (new, name, old) = (folder_key(), key_name(server_plane::KEY_DAYS), self.status_key.folder.clone());
+        let (ends, old) = (due(self, 5), self.status_key.folder.clone());
+        let asked: Vec<(Plane, Option<bool>)> = thread::scope(|s| {
+            let hs: Vec<_> = self.servers().into_iter().map(|p| { let old = &old; s.spawn(move || { let takes = server_plane::takes(p.url(), old); (p, takes) }) }).collect();
+            hs.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        if !ends && asked.iter().any(|(_, takes)| takes.is_none()) { return }
+        // (One that takes this computer no more is let in to with a code, see `lets_in`.)
+        let servers: Vec<Plane> = asked.into_iter().filter(|(_, takes)| *takes == Some(true)).map(|(p, _)| p).collect();
+        let others: Vec<Plane> = self.planes.iter().filter(|p| !matches!(p, Plane::Seen { .. } | Plane::Server { .. }) && self.keyed.contains(p.plane_id())).cloned().collect();
+        if servers.is_empty() || (!ends && !others.iter().all(|p| self.signed_in_at(p))) { return }
+        let (new, name) = (folder_key(), key_name(server_plane::KEY_DAYS));
         let writer = self.writer();
         let hands = |p: &Plane| { let key = cloudflare::plane_key(&new, p.url()); match p { Plane::Server { url, .. } => server_plane::set(url, &old, &name, Some(&key)), p => writer.put(p, &name, &key) }.is_ok() };
-        let taken: Vec<Plane> = others.iter().filter(|p| hands(p)).cloned().collect();
-        if taken.len() < others.len() && !ends { return }
-        let its: Vec<Plane> = servers.iter().filter(|p| hands(p)).cloned().collect();
-        if its.len() < servers.len() { return }
-        let taken: Vec<Plane> = taken.into_iter().chain(its).collect();
+        let all = servers.len() + others.len();
+        let taken: Vec<Plane> = servers.into_iter().chain(others).filter(|p| hands(p)).collect();
+        if taken.is_empty() || (taken.len() < all && !ends) {
+            for p in &taken { let _ = match p { Plane::Server { url, .. } => server_plane::set(url, &old, &name, None), p => writer.drop(p, &name) }; }
+            return
+        }
         taken.iter().for_each(|p| say_device(p.url(), &new));
         self.status_secret = name;
         self.status_key.becomes(new);
