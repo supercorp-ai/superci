@@ -93,7 +93,7 @@ impl ControlPlane<'_> {
     /// The rows of computers a job goes past as they are set, as its queue has them, and why: `[{ "row", "why" }]`. What it
     /// would take there is no part of its estimates (see `estimate_rows`).
     pub(super) async fn skipped(&self, j: &Job) -> Result<Vec<Value>> {
-        let Some(Ok(label)) = self.config.parse(&j.label) else { return Ok(vec![]) };
+        let Some(Ok(label)) = self.config.parse_taken(&j.label) else { return Ok(vec![]) };
         let spec = Spec { gitlab: j.on_gitlab(), ..self.config.machine_for(&label) };
         let Ok(queue) = self.config.queue_for(spec.queue.as_deref()) else { return Ok(vec![]) };
         let (mut out, order) = (vec![], self.rows_of(&queue, &self.connected_places().await?));

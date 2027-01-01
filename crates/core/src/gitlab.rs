@@ -30,7 +30,7 @@ pub fn local(connection: &str, id: u64) -> String {
 }
 
 /// A job event from a project's webhook.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JobEvent { pub job_id: u64, pub status: String, pub project_id: u64, pub project: String, pub pipeline_id: u64, pub name: String, pub stage: String, pub runner_id: Option<u64>,
     /// The branch or tag it runs for (`tag`: a tag), and its project's default branch (for the cache).
     pub git_ref: Option<String>, pub tag: bool, pub default_branch: Option<String> }

@@ -39,14 +39,27 @@ const PAIRING_MS: u64 = 600_000;
 /// How long a CI just joined is waited for to say what is left until its jobs come here (one from before says nothing).
 pub const SAYS_MS: u64 = 8_000;
 
-/// What is known of a CI just joined, at `plane`: what it is called and the first thing left to do there, once it said so.
+/// Whether a control plane can be asked for at what was typed, as `superci-host join` takes it: an https address, its
+/// `https://` left out as a browser shows it too, or one on this computer.
+pub fn is_address(typed: &str) -> bool {
+    let t = typed.trim();
+    let (scheme, rest) = t.split_once("://").unwrap_or(("", t));
+    let here = ["127.0.0.1", "localhost"].contains(&rest.split([':', '/', '?', '#']).next().unwrap_or_default());
+    !t.contains(char::is_whitespace) && match scheme { "https" => !rest.is_empty(), "http" => here, "" => here || rest.contains('.'), _ => false }
+}
+
+/// What this computer is called in the CI `superci-host join` ended in, of what that said ("This computer is h1 in office.").
+pub fn joined_as(said: &str) -> &str { said.trim().lines().last().and_then(|l| l.strip_prefix("This computer is ")).and_then(|l| l.split(' ').next()).unwrap_or_default() }
+
+/// What is known of a CI just joined, where this computer is `host` (or else at `plane`, as typed: its own address may be
+/// another, see `superci-host join`): what it is called and the first thing left to do there, once it said so.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct JustIn { pub title: Option<String>, pub left: Option<Lack>, pub said: bool, pub making: bool }
 
 impl JustIn {
-    pub fn of(status: Option<&Status>, plane: &str) -> JustIn {
+    pub fn of(status: Option<&Status>, plane: &str, host: &str) -> JustIn {
         let at = plane.trim_end_matches('/');
-        let ci = status.and_then(|s| s.joins.as_ref()).into_iter().flatten().find(|c| c.plane.trim_end_matches('/') == at);
+        let ci = status.and_then(|s| s.joins.as_ref()).into_iter().flatten().find(|c| c.host == host || c.plane.trim_end_matches('/') == at);
         JustIn {
             title: ci.and_then(|c| c.name.clone()).filter(|n| !n.is_empty()), said: ci.is_some_and(|c| c.lacks.is_some()),
             left: ci.and_then(|c| c.lacks.iter().flatten().find(|l| l.bad()).cloned()), making: status.is_some_and(Status::getting_ready),
@@ -54,9 +67,9 @@ impl JustIn {
     }
 }
 
-/// How a join ended: this computer is in the CI at an address (since when, in ms), or why not.
+/// How a join ended: this computer is in the CI at an address, as whom there (since when, in ms), or why not.
 #[derive(Clone)]
-enum Ended { In(String, u64), Not(String) }
+enum Ended { In(String, String, u64), Not(String) }
 
 /// What the app is: where superci-host is, this computer and the app's version.
 pub struct App {
@@ -199,9 +212,9 @@ impl App {
         view(&Seen { computer: &self.computer, machine: self.machine, joined: f.joined(), joining: joining.as_ref(), status: status.as_ref(), fresh, paused: f.paused(), quitting: self.quitting(), recent: &recent, now_ms: now })
     }
 
-    /// Starts joining the control plane at `plane` (an https:// address), as `name`.
+    /// Starts joining the control plane at `plane` (as typed: see `is_address`), as `name`.
     fn pair(&self, plane: &str, name: &str) -> Value {
-        if !plane.starts_with("https://") { return json!({ "ok": false, "said": "The control plane's address starts with https://." }) }
+        if !is_address(plane) { return json!({ "ok": false, "said": "The control plane's address starts with https://." }) }
         self.cancel_pair();
         *lock(&self.paired) = None;
         match self.host.join(plane, name) {
@@ -226,7 +239,8 @@ impl App {
                 let (child, _) = slot.take().expect("a join");
                 let ok = matches!(ended, Ok(Some(s)) if s.success());
                 let out = child.wait_with_output().map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
-                let mut ended = if ok { Ended::In(plane.clone(), now_ms()) } else { Ended::Not(out.trim().lines().last().unwrap_or("Not paired.").into()) };
+                let host = joined_as(&out).to_string();
+                let mut ended = if ok { Ended::In(plane.clone(), host.clone(), now_ms()) } else { Ended::Not(out.trim().lines().last().unwrap_or("Not paired.").into()) };
                 // (Said before the next is asked, each second, while it is served: that takes longer on some computers.)
                 *lock(&self.paired) = Some(ended.clone());
                 drop(slot);
@@ -234,7 +248,7 @@ impl App {
                     // (Served already: that serve takes this workspace on.)
                     let serving = self.host.folder().status(now_ms()).1;
                     let (ok, why) = if serving { (true, String::new()) } else { self.host.serve(&self.settings()) };
-                    ended = if ok { Ended::In(plane, now_ms()) } else { Ended::Not(why) };
+                    ended = if ok { Ended::In(plane, host, now_ms()) } else { Ended::Not(why) };
                     *lock(&self.paired) = Some(ended.clone());
                 }
                 self.ended(&ended)
@@ -244,9 +258,9 @@ impl App {
 
     /// How a join ended, as its dialog says it: in, with what is left until its jobs come, once its CI said that.
     fn ended(&self, e: &Ended) -> Value {
-        let (plane, since) = match e { Ended::Not(why) => return json!({ "state": "failed", "said": why }), Ended::In(plane, since) => (plane, *since) };
+        let (plane, host, since) = match e { Ended::Not(why) => return json!({ "state": "failed", "said": why }), Ended::In(plane, host, since) => (plane, host, *since) };
         let (status, fresh) = self.host.folder().status(now_ms());
-        let is = JustIn::of(status.as_ref().filter(|_| fresh), plane);
+        let is = JustIn::of(status.as_ref().filter(|_| fresh), plane, host);
         if !is.said && now_ms().saturating_sub(since) < SAYS_MS { return json!({ "state": "paired", "asking": true }) }
         json!({ "state": "paired", "title": is.title, "left": is.left.as_ref().map(IssueView::of), "making": is.making })
     }

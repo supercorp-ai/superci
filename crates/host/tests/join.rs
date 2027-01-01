@@ -86,3 +86,107 @@ fn every_system_superci_host_is_published_for_can_join() {
     }).collect();
     assert!(refused.is_empty(), "published, and turned away by every control plane: {refused:?}");
 }
+
+/// What answers where no control plane does (a page's address): with `says`, whatever is asked; and what it was asked.
+fn page(status: u16, says: impl Into<String>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let (at, says) = (std::net::TcpListener::bind("127.0.0.1:0").unwrap(), says.into());
+    let (url, asked) = (format!("http://{}", at.local_addr().unwrap()), std::sync::Arc::new(std::sync::Mutex::new(vec![])));
+    let seen = asked.clone();
+    std::thread::spawn(move || for mut c in at.incoming().map_while(Result::ok) {
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        let (mut first, mut long) = (String::new(), 0);
+        let _ = r.read_line(&mut first);
+        loop {
+            let mut line = String::new();
+            if r.read_line(&mut line).unwrap_or(0) < 3 { break }
+            if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") { long = n.trim().parse().unwrap() }
+        }
+        let _ = r.read_exact(&mut vec![0; long]);
+        seen.lock().unwrap().push(first.split(' ').nth(1).unwrap_or_default().to_string());
+        let _ = std::io::Write::write_all(&mut c, format!("HTTP/1.1 {status} Said\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{says}", says.len()).as_bytes());
+    });
+    (url, asked)
+}
+
+/// Joins at `address` as an app does, approved on the way when it is given a code: whether it did, what it said last, and
+/// what its app is told meanwhile (`joining.json`).
+fn joins(served: &Served, folder: &std::path::Path, address: &str) -> (bool, String, serde_json::Value) {
+    std::fs::create_dir_all(folder).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_superci-host"))
+        .args(["join", &format!("--plane={address}"), "--name=office", &format!("--folder={}", folder.display())])
+        .env("SUPERCI_HOST_EVERY_MS", "50").env("SUPERCI_HOME", folder.join("home")).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut told = serde_json::Value::Null;
+    until(&format!("{address}: it did not end"), || {
+        let now = std::fs::read_to_string(folder.join("joining.json")).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).unwrap_or_default();
+        if let Some(code) = now["code"].as_str().filter(|_| told.is_null()) {
+            let (status, out) = ask(served, "POST", "/hosts/approve", Some(&served.key), serde_json::json!({ "code": code, "runner": "computers" }));
+            assert_eq!(status, 200, "{out}");
+            told = now.clone();
+        }
+        child.try_wait().unwrap()
+    });
+    let out = child.wait_with_output().unwrap();
+    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    (out.status.success(), said.trim().lines().last().unwrap_or_default().to_string(), told)
+}
+
+fn with_computers() -> Served {
+    serve(|c| {
+        c.records = serde_json::from_str(r#"{"accounts":[{"name":"computers","provider":"machine"}],"runners":[{"name":"computers","account":"computers"}]}"#).unwrap();
+        c.routing.order = vec![superci_core::plane::Pool::of("computers")];
+    })
+}
+
+/// The control planes a folder's computer is in.
+fn kept(folder: &std::path::Path) -> Vec<String> {
+    let j: serde_json::Value = std::fs::read_to_string(folder.join("host.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    j["joins"].as_array().into_iter().flatten().map(|k| k["plane"].as_str().unwrap().to_string()).collect()
+}
+
+/// An address is pasted as it was copied: with what a browser has after it, or without what it hides before it. It is the
+/// same control plane's, kept once and by its own address (issue 344).
+#[test]
+fn an_address_joins_however_it_was_copied() {
+    let served = with_computers();
+    let folder = std::env::temp_dir().join(format!("superci-host-copied-{}", std::process::id()));
+    let bare = served.url.strip_prefix("http://").unwrap().to_string();
+    let mut wrong = vec![];
+    for (n, address) in [format!("{}/?p=planes", served.url), format!("{}/#computers", served.url), format!("  {}/  ", served.url), bare.clone(), format!("{bare}/?p=planes")].into_iter().enumerate() {
+        let here = folder.join(n.to_string());
+        let (ok, said, told) = joins(&served, &here, &address);
+        // (Its app knows the join by what was typed in it.)
+        if !ok || kept(&here) != [served.url.clone()] || told["plane"] != address.trim() { wrong.push(format!("{address:?}: {said} {told} {:?}", kept(&here))) }
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The address of a page is not the control plane's. Where who answers there says which that is, it is joined; where it
+/// says nothing, or something that is no address, that is said in words a person can go by (issue 344).
+#[test]
+fn a_pages_address_leads_to_its_control_plane() {
+    let served = with_computers();
+    let folder = std::env::temp_dir().join(format!("superci-host-page-{}", std::process::id()));
+    let (at, asked) = page(409, serde_json::json!({ "error": "That is the address of a page", "plane": served.url }).to_string());
+    let (ok, said, told) = joins(&served, &folder.join("a"), &format!("{at}/abc/?p=planes"));
+    assert!(ok, "{said}");
+    assert_eq!((kept(&folder.join("a")), told["plane"].as_str()), (vec![served.url.clone()], Some(format!("{at}/abc/?p=planes").as_str())));
+    assert_eq!(*asked.lock().unwrap(), ["/abc/hosts/join"]);
+    // Pasted again: in it already, and asked for no code.
+    let (ok, said, told) = joins(&served, &folder.join("a"), &format!("{at}/abc/"));
+    assert!(ok && said.ends_with(" in computers already.") && told.is_null(), "{said}");
+    // One that says what to do, and no address.
+    let (at, _) = page(409, r#"{"error":"Open your workspace first"}"#);
+    assert_eq!(joins(&served, &folder.join("b"), &at).1, "Open your workspace first");
+    // One that leads to another page, or to nothing that is an address: not followed any further.
+    let (other, asked) = page(409, serde_json::json!({ "error": "Not here either", "plane": served.url }).to_string());
+    let (at, _) = page(409, serde_json::json!({ "error": "x", "plane": other }).to_string());
+    assert_eq!((joins(&served, &folder.join("c"), &at).1.as_str(), asked.lock().unwrap().len()), ("Not here either", 1));
+    let (at, _) = page(409, r#"{"error":"Somewhere else","plane":"ftp://example.com"}"#);
+    assert_eq!(joins(&served, &folder.join("d"), &at).1, "Somewhere else");
+    // A site that is no SuperCI at all.
+    let (at, _) = page(404, "<h1>Not found</h1>");
+    assert_eq!(joins(&served, &folder.join("e"), &at).1, format!("No SuperCI control plane is at {at}. Its address is in the dashboard, under Providers, Your computers, Add a computer."));
+    for f in ["b", "c", "d", "e"] { assert!(kept(&folder.join(f)).is_empty()) }
+    let _ = std::fs::remove_dir_all(&folder);
+}

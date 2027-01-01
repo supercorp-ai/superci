@@ -886,7 +886,7 @@ impl App {
         // (The form stays, out of sight, while its code waits: a join that ends without this computer in comes back to it.)
         let form = gtk::Box::new(gtk::Orientation::Vertical, 12);
         body.append(&form);
-        form.append(&label("Check the details from your dashboard.", &["dim-label"]));
+        form.append(&label("Paste its address from your dashboard: Providers, Your computers, Add a computer. On SuperCI Cloud, the address of any page of your workspace works.", &["dim-label"]));
         form.append(&fields);
         let said = label("", &["warning"]);
         said.set_visible(false);
@@ -894,7 +894,12 @@ impl App {
         let go = button("Get pairing code", &["pill", "suggested-action"]);
         go.set_halign(gtk::Align::Center);
         form.append(&go);
-        let check = { let go = go.clone(); move |p: &adw::EntryRow| go.set_sensitive(p.text().trim().starts_with("https://")) };
+        // (Where a workspace's address is, until there is one here.)
+        let cloud = button("Open SuperCI Cloud ↗", &["flat"]);
+        cloud.set_halign(gtk::Align::Center);
+        { let a = Rc::downgrade(self); cloud.connect_clicked(move |_| if let Some(a) = a.upgrade() { a.open_uri("https://superci.dev/cloud") }); }
+        form.append(&cloud);
+        let check = { let go = go.clone(); move |p: &adw::EntryRow| { let is = superci_app_model::api::is_address(&p.text()); go.set_sensitive(is); cloud.set_visible(!is) } };
         check(&plane);
         plane.connect_changed(check);
         let tool = adw::ToolbarView::new();
@@ -977,6 +982,7 @@ impl App {
             let out = child.wait_with_output().map(|o| format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))).unwrap_or_default();
             if !status.success() { back(out.trim().lines().last().filter(|l| !l.is_empty()).unwrap_or("Not paired.")); return glib::ControlFlow::Break }
             let (d, me, plane, body, back) = (d.clone(), Rc::downgrade(&a), plane.clone(), body.clone(), back.clone());
+            let host_there = superci_app_model::api::joined_as(&out).to_string();
             code.set_visible(false);
             copy.set_visible(false);
             left.set_label("Paired. Asking what is left to do…");
@@ -988,7 +994,7 @@ impl App {
                 let since = now_ms();
                 let is = loop {
                     let (status, fresh) = host::folder().status(now_ms());
-                    let is = JustIn::of(status.as_ref().filter(|_| fresh), &plane);
+                    let is = JustIn::of(status.as_ref().filter(|_| fresh), &plane, &host_there);
                     if !ok || is.said || now_ms().saturating_sub(since) > SAYS_MS { break is }
                     glib::timeout_future_seconds(1).await;
                 };

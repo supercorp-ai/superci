@@ -87,9 +87,13 @@ fn a_ci_lives_on_the_server_alone() {
     let (served, home) = outside();
     let mut t = common::team(&home, AT, &[FRESH]);
     assert_eq!(plane(&t, "/health").to(), "/signin?next=%2Fcontrol-plane%2Fhealth");
+    // (A computer given a page's address here: told where to look, and once there is a control plane here, which it is.)
+    let joins = |t: &Team| { let r = Visitor::of(t).asks("POST", "/?p=planes/hosts/join", &[("content-type", "application/json"), ("sec-fetch-site", "")], b"{}"); (r.status, r.json()) };
+    assert_eq!(joins(&t), (409, serde_json::json!({ "error": "That is your team's dashboard. Open it there, then Providers, Your computers, Add a computer" })));
     let mut ann = set_up(&served, &mut t);
     let id = its_id(&t);
     assert_eq!(Visitor::of(&t).get("/ready").json()["ok"], true);
+    assert_eq!(joins(&t), (409, serde_json::json!({ "error": "That is your team's dashboard. Its control plane is at https://ci.acme.dev/control-plane", "plane": "https://ci.acme.dev/control-plane" })));
 
     // GitHub is told to send its jobs there.
     let form = ann.post("/github/start", &[("login", "acme")]).body.replace("&quot;", "\"").replace("&amp;", "&");

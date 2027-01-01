@@ -73,6 +73,17 @@ final class LeftToDoTests: XCTestCase {
         for page in ["file:///System/Applications/Calculator.app", "superci://xcode?version=26.3", "javascript:alert(1)", "https://", "/Applications", "x-apple.systempreferences:", ""] { XCTAssertNil(try way(#","button":"Go","page":"\#(page)""#), page) }
     }
 
+    /// What a person pastes for a control plane's address, however it was copied (issue 344); and which workspace a join
+    /// ended in, by what this Mac is called there, when its own address is another than what was pasted.
+    func testAnAddressIsTakenAsItWasCopiedAndTheWorkspaceJoinedIsKnownByThisMac() throws {
+        for yes in ["https://ci.acme.dev", " https://ci.acme.dev/a/?p=planes#x ", "ci.acme.dev/a", "ci.acme.dev:8443", "localhost:8976/?p=planes", "http://127.0.0.1:8976", "http://localhost"] { XCTAssertTrue(isAddress(yes), yes) }
+        for no in ["", "https://", "http://ci.acme.dev", "ftp://ci.acme.dev", "acmeci", "my control plane.", "http://localhost.acme.dev"] { XCTAssertFalse(isAddress(no), no) }
+        XCTAssertEqual(["This computer is h1 in office.", "This computer is h1 in office already.", "ok", ""].map(joinedAs), ["h1", "h1", "", ""])
+        let s = try status(#""joins":[\#(ci("https://ci.acme.dev/ci/b", #","name":"B""#))]"#)
+        XCTAssertEqual(JustIn(s, plane: "https://ci.acme.dev/b/?p=planes", host: "h").title, "B")
+        XCTAssertNil(JustIn(s, plane: "https://ci.acme.dev/b/?p=planes", host: "").title)
+    }
+
     func testAWorkspaceJustJoinedSaysWhatIsLeftOnceItKnows() throws {
         let plane = "https://ci.acme.dev"
         let before = JustIn(nil, plane: plane)
