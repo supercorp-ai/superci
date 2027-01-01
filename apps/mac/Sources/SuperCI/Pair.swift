@@ -111,7 +111,7 @@ struct PairView: View {
                 Button("Cancel") { joining?.terminate(); close() }.buttonStyle(QuietButton()).padding(.top, 14)
             } else {
                 Text("Pair this Mac").font(.inter(19, .semibold)).padding(.top, 16)
-                Text("Paste its address from your dashboard: Providers, Your computers, Add a computer. On SuperCI Cloud, the address of any page of your workspace works.").foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
+                Text("Paste the address from your dashboard: Providers, Your computers, Add a computer. On SuperCI Cloud, the address of any page of your workspace works.").foregroundStyle(.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).padding(.top, 6)
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Control plane address").font(.inter(12.5, .semibold))
                     field("https://…", $plane)

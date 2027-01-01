@@ -583,7 +583,7 @@ public sealed partial class MainWindow : Window
         var name = new TextBox { Header = "Computer name", Text = Environment.MachineName };
         var why = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = Tone("warn") };
         var form = new StackPanel { Spacing = 12, MinWidth = 380 };
-        form.Children.Add(Dim("Paste its address from your dashboard: Providers, Your computers, Add a computer. On SuperCI Cloud, the address of any page of your workspace works."));
+        form.Children.Add(Dim("Paste the address from your dashboard: Providers, Your computers, Add a computer. On SuperCI Cloud, the address of any page of your workspace works."));
         form.Children.Add(address);
         var cloud = new HyperlinkButton { Content = "Open SuperCI Cloud ↗", NavigateUri = new Uri("https://superci.dev/cloud"), Padding = new Thickness(0) };
         form.Children.Add(cloud);
