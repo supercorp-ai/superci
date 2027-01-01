@@ -202,9 +202,14 @@ fn a_gitea_that_is_one_has_its_jobs_run() {
         let (gated, log) = machine(&served, &key, &mut given);
         assert!(gated);
         (ran, logs) = (ran + 1, logs + &log);
-        let main = until("how main's job stands", || jobs(&served).into_iter().find(|j| j["branch"] == "main" && (j["state"] == "done" || j["state"] == "launched")));
-        if main["state"] == "done" { break main }
-        assert!(ran < 3, "{main}\n{logs}");
+        // (Its events come a moment later: it has ended, or the computer has its next machine.)
+        let ended = until("how main's job stands", || {
+            given.extend(if given.is_empty() { hello(&served.url, &key, &[]) } else { vec![] });
+            let ended = jobs(&served).into_iter().find(|j| j["branch"] == "main" && j["conclusion"].is_string());
+            (ended.is_some() || !given.is_empty()).then_some(ended)
+        });
+        if let Some(main) = ended { break main }
+        assert!(ran < 3, "{logs}");
     };
     assert_eq!(main["conclusion"], "success", "{main}\n{logs}");
     let other = lab.job("lib", refused_id);
