@@ -1,14 +1,44 @@
 {
-  "plane · * · calls to POST https://ec2.*.amazonaws.com/ · * · boot script": {
-    "was": "*",
-    "now": "*",
-    "why": "A machine's time limits end it at their time and never before (#347): the second is set with systemd itself (`systemd-run --on-active`), not with `shutdown -P +MINUTES`, which powers the machine off at once where D-Bus is not up yet; and a job that ends every `sleep` no longer ends its machine (`&&`, not `;`). The same minutes; nothing else of the script changed.",
-    "users": "none: a machine ends at the same time as before, and no longer at its start."
+  "plane · * · calls to POST https://ec2.*.amazonaws.com/ · * · aws.Action": {
+    "was": null,
+    "now": "DescribeInstances",
+    "why": "A machine at AWS that had a minute and a half to start and began no job is asked after: one that is gone is replaced then, not after eight minutes (#347). One question for all such machines of an account in a region, at each look a minute apart.",
+    "users": "none: the role of every control plane may ask AWS about its machines already, and AWS bills nothing for it. A job whose machine died starts about six minutes sooner."
   },
-  "plane · * · POST /hosts/hello #* · answer · body.work[*].work.script": {
-    "was": "*",
+  "plane · * · calls to POST https://ec2.*.amazonaws.com/ · * · aws.Filter.1.Name": {
+    "was": null,
+    "now": "instance-id",
+    "why": "A machine at AWS that had a minute and a half to start and began no job is asked after: one that is gone is replaced then, not after eight minutes (#347). One question for all such machines of an account in a region, at each look a minute apart.",
+    "users": "none: the role of every control plane may ask AWS about its machines already, and AWS bills nothing for it. A job whose machine died starts about six minutes sooner."
+  },
+  "plane · * · calls to POST https://ec2.*.amazonaws.com/ · * · aws.Filter.1.Value.*": {
+    "was": null,
     "now": "*",
-    "why": "A machine's time limits end it at their time and never before (#347): the second is set with systemd itself (`systemd-run --on-active`), not with `shutdown -P +MINUTES`, which powers the machine off at once where D-Bus is not up yet; and a job that ends every `sleep` no longer ends its machine (`&&`, not `;`). The same minutes; nothing else of the script changed.",
-    "users": "none: a machine ends at the same time as before, and no longer at its start."
+    "why": "A machine at AWS that had a minute and a half to start and began no job is asked after: one that is gone is replaced then, not after eight minutes (#347). One question for all such machines of an account in a region, at each look a minute apart.",
+    "users": "none: the role of every control plane may ask AWS about its machines already, and AWS bills nothing for it. A job whose machine died starts about six minutes sooner."
+  },
+  "plane · * · calls to POST https://ec2.*.amazonaws.com/ · * · aws.Version": {
+    "was": null,
+    "now": "2016-11-15",
+    "why": "A machine at AWS that had a minute and a half to start and began no job is asked after: one that is gone is replaced then, not after eight minutes (#347). One question for all such machines of an account in a region, at each look a minute apart.",
+    "users": "none: the role of every control plane may ask AWS about its machines already, and AWS bills nothing for it. A job whose machine died starts about six minutes sooner."
+  },
+  "plane · github down* · GET /status #* · answer · body.installations": {
+    "was": [],
+    "now": null,
+    "why": "While GitHub does not answer, the status says that it does not know where the App is installed (null), where it said nowhere ([]), on which the dashboard asked to install it again.",
+    "users": "none: a dashboard or CLI of the last release reads null as it read an empty list, and says the same."
+  },
+  "cli reads · github down · the last release's CLI on this control plane · status --json · status.installations": {
+    "was": [],
+    "now": null,
+    "why": "While GitHub does not answer, the status says that it does not know where the App is installed (null), where it said nowhere ([]), on which the dashboard asked to install it again.",
+    "users": "none: a dashboard or CLI of the last release reads null as it read an empty list, and says the same."
+  },
+  "cli reads · github down · the last release's CLI on this control plane · connections list --json · installations": {
+    "was": [],
+    "now": null,
+    "why": "While GitHub does not answer, the status says that it does not know where the App is installed (null), where it said nowhere ([]), on which the dashboard asked to install it again.",
+    "users": "none: a dashboard or CLI of the last release reads null as it read an empty list, and says the same."
   }
 }
