@@ -413,3 +413,36 @@ fn a_ci_moves_to_the_server_and_back() {
     let said = does(&home, &format!("planes move testplane0001 --plane={id} --confirm"));
     assert!(said.contains("Moved.") && does(&home, "limits retrieve --plane=testplane0001").contains("$80"), "{said}");
 }
+
+/// How many jobs at once one server takes (measured, not part of the suite): each event's answer, and each job's machine.
+#[test]
+fn measures_how_many_jobs_one_server_takes() {
+    for jobs in [100usize, 400] {
+        let (served, home) = outside();
+        let mut t = common::team(&home, AT, &[FRESH]);
+        let ann = set_up(&served, &mut t);
+        setting(&home, AT, "GITHUB_APP", Some(&superci_testkit::github::GitHub::app().to_string()));
+        assert_eq!(ann.post("/runners/key", &[("provider", "daytona"), ("token", KEY), ("address", "https://app.daytona.io/api")]).status, 303);
+        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let events: Vec<_> = (0..jobs).map(|i| served.github.queue(&format!("build-{i}"), "superci/provider=daytona", now()).1).collect();
+        let (next, began, took) = (std::sync::atomic::AtomicUsize::new(0), Instant::now(), std::sync::Mutex::new(vec![]));
+        std::thread::scope(|s| for _ in 0..32 { s.spawn(|| loop {
+            let Some(e) = events.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) else { return };
+            let t0 = Instant::now();
+            let status = sent(&t, e.clone());
+            took.lock().unwrap().push((t0.elapsed().as_millis(), status));
+        }); });
+        let answered = began.elapsed();
+        let boxes = || served.github.sandboxes.machines("daytona").len();
+        let (mut most, until) = (0, Instant::now() + Duration::from_secs(120));
+        while most < jobs && Instant::now() < until { most = most.max(boxes()); std::thread::sleep(Duration::from_millis(100)) }
+        let placed = began.elapsed();
+        let mut took = took.into_inner().unwrap();
+        took.sort();
+        let bad = took.iter().filter(|(_, s)| *s != 202).count();
+        let rss = std::fs::read_to_string(format!("/proc/{}/status", t.child.id())).unwrap_or_default().lines().find(|l| l.starts_with("VmHWM")).unwrap_or_default().to_string();
+        let db = std::fs::metadata(folder(&home).join("plane.db")).unwrap().len() + std::fs::metadata(folder(&home).join("plane.db-wal")).map(|m| m.len()).unwrap_or(0);
+        println!("LOAD {jobs} jobs: all answered in {answered:?}, half within {} ms, 95% within {} ms, longest {} ms, not taken {bad}; machines asked for {most} in {placed:?}; most memory {rss}; files {} KB", took[jobs / 2].0, took[jobs * 95 / 100].0, took[jobs - 1].0, db / 1024);
+    }
+    panic!("measured");
+}
