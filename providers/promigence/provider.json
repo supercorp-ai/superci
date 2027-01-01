@@ -4,7 +4,7 @@
   "name": "Promigence",
   "type": "runner-service",
   "website": "https://www.promigence.ai",
-  "notes": "Sign-up is by invitation, and it calls itself a beta. Each repository is also added under CI in its console, where its default size and jobs at once are set. Its image is its own, of Ubuntu 24.04 with git, Python, Node.js 24 and compilers, not GitHub's: other tools need their setup step. Ubuntu, disk, Docker and sudo as its published command has them (npm promigence 0.1.0-beta.27); not tried by us.",
+  "notes": "Sign-up is by invitation, and it calls itself a beta. Each repository is also added under CI in its console, where its default size and jobs at once are set. Its image is its own, of Ubuntu 24.04 with git, Python, Node.js 24 and compilers, not GitHub's: other tools need their setup step. Ubuntu, disk, Docker and sudo as its published command has them (npm promigence 0.1.0-beta.27); a job on promigence-small on 2027-01-02 found them so. A project's monthly cap of $0 keeps its jobs waiting: it is under the project's settings, Limits.",
   "github_app": "promigence-app",
   "runs_from_a_computer": false,
   "spend_cap": "superci-counts",
@@ -129,7 +129,8 @@
       "scope": "job",
       "basis": "stated",
       "from": "2027-01-01",
-      "source": "runner"
+      "source": "runner",
+      "notes": "The seconds are its machine's, not the job's: on 2027-01-02 a job GitHub timed at 4 seconds was charged as 28 ($0.00129 on promigence-small)."
     }
   ],
   "free": [
