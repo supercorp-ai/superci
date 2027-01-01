@@ -1276,9 +1276,11 @@ pub async fn terminate_instance(http: &dyn Http, region: &str, creds: &Credentia
 /// The runner machine's user data: GitHub's runner (already in the image, /home/runner) for exactly one job, or
 /// GitLab's runner (downloaded at boot) for the next job with its tags, in Docker (privileged, as GitLab's own runners).
 /// The machine's own time bound, whatever happens to the control plane: it powers off (and so terminates) after the
-/// job's longest time. Twice: a timer a job might end (`pkill sleep`), and the system's scheduled shutdown a minute
-/// later, which only `shutdown -c` cancels.
-macro_rules! bound { () => { "( sleep {secs}; poweroff ) > /dev/null 2>&1 &\nshutdown -P +{minutes} > /dev/null 2>&1 || true" } }
+/// job's longest time. Twice: a timer a job might end (`pkill sleep`), and one of systemd's a minute later. (Never
+/// `shutdown` with a delay: it asks logind, and powers the machine off at once where that does not answer, as seconds
+/// after a start, #347. systemd is asked itself, which is there from the first moment; a limit it could not set is in
+/// the log, and ends nothing. Without systemd, as in some job VMs: the first alone.)
+macro_rules! bound { () => { "( sleep {secs}; poweroff ) > /dev/null 2>&1 &\n[ ! -d /run/systemd/system ]||systemd-run -q --no-block --on-active={minutes}m poweroff||:" } }
 
 /// What a spot machine does when AWS gives its two minutes' notice (instance metadata's `spot/instance-action`): it
 /// tells the control plane (`NOTICE_URL`, a link only this machine has), and lets the job go on for what is left of
@@ -2347,7 +2349,7 @@ mod tests {
         assert_eq!(xml_tag("<a/>", "instanceId"), None);
         let gh = |jit: &str| crate::io::Work::GitHub { jit: jit.into(), check: None };
         let script = runner_user_data(&gh("abc+/="), 70).unwrap();
-        assert!(script.contains("--jitconfig abc+/=") && script.contains("( sleep 4200; poweroff )") && script.contains("shutdown -P +71"));
+        assert!(script.contains("--jitconfig abc+/=") && script.contains("( sleep 4200; poweroff )") && script.contains("--on-active=71m poweroff"));
         assert!(runner_user_data(&gh("abc; rm -rf /"), 70).is_err());
         let gl = runner_user_data(&crate::io::Work::GitLab { url: "https://gitlab.com".into(), token: "glrt-abc_123".into() }, 70).unwrap();
         assert!(gl.contains("GL_URL=https://gitlab.com GL_TOKEN=glrt-abc_123") && gl.contains("run-single"));
