@@ -56,9 +56,6 @@ pub(crate) fn needed<T>(got: Option<T>, what: &str, skips: bool) -> Option<T> {
 /// Whether a test may be skipped for want of what it needs: not where `SUPERCI_NO_SKIPS` is set.
 pub(crate) fn skips() -> bool { std::env::var_os("SUPERCI_NO_SKIPS").is_none() }
 
-/// A port free now, for a program a test starts to listen on: below the ports the system gives out (from 32768 on
-/// Linux, 49152 on macOS), so that no other test's listener and no connection is given it meanwhile, and another each
-/// time in this program.
 /// The port a program started on one it chose (port 0) says it serves at, in the line of its stderr that begins with
 /// `said` and ends `:PORT`; its stderr is read on after it, so it never stops on a full pipe. (A port picked here and
 /// handed to it could be taken by another test before it binds it.)
@@ -70,10 +67,24 @@ pub fn said_port(child: &mut std::process::Child, said: &str) -> u16 {
     line[line.rfind(':').expect("HOST:PORT") + 1..].trim().parse().expect("a port")
 }
 
+/// A port free now, for a program a test starts to listen on: below the ports the system gives out (from 32768 on
+/// Linux, 49152 on macOS), so that no other test's listener and no connection is given it meanwhile, and another each
+/// time in this program. And no other test program's: each holds the ports it was given until it ends (two that looked
+/// at once both found one free, and the second to listen on it could not).
 pub fn free_port() -> u16 {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     std::iter::repeat_with(|| 20_000 + (std::process::id().wrapping_mul(131).wrapping_add(NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)) % 12_000) as u16)
-        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok()).expect("it goes on until one is free")
+        .find(|port| held(*port) && TcpListener::bind(("127.0.0.1", *port)).is_ok()).expect("it goes on until one is free")
+}
+
+/// Whether a port is this program's from now on: a file of its name among every test program's, locked until this one ends.
+pub(crate) fn held(port: u16) -> bool {
+    static HELD: Mutex<Vec<std::fs::File>> = Mutex::new(vec![]);
+    let ports = std::env::temp_dir().join("superci-test-ports");
+    let file = std::fs::create_dir_all(&ports).and_then(|()| std::fs::File::create(ports.join(port.to_string()))).expect("the temporary folder takes files");
+    let first = file.try_lock().is_ok();
+    if first { HELD.lock().unwrap().push(file) }
+    first
 }
 
 /// Whether `holds` comes to hold within `time`, looked at every tenth of a second.

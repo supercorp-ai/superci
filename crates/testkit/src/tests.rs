@@ -38,6 +38,8 @@ fn a_port_given_is_another_each_time_and_below_what_the_system_gives_out() {
     let (a, b) = (free_port(), free_port());
     assert_ne!(a, b);
     assert!((20_000..32_000).contains(&a));
+    // (Held: another program that looks at it is refused it, as is whoever asks here again.)
+    assert!(!held(a) && !held(b));
 }
 
 #[test]

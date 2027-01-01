@@ -886,7 +886,7 @@ impl App {
         // (The form stays, out of sight, while its code waits: a join that ends without this computer in comes back to it.)
         let form = gtk::Box::new(gtk::Orientation::Vertical, 12);
         body.append(&form);
-        form.append(&label("Paste its address from your dashboard: Providers, Your computers, Add a computer. On SuperCI Cloud, the address of any page of your workspace works.", &["dim-label"]));
+        form.append(&label("Paste the address from your dashboard: Providers, Your computers, Add a computer. On SuperCI Cloud, the address of any page of your workspace works.", &["dim-label"]));
         form.append(&fields);
         let said = label("", &["warning"]);
         said.set_visible(false);
