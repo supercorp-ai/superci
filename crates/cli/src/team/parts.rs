@@ -120,7 +120,7 @@ fn whoever_is_let_in_first_is_known_before_the_others_are_read() {
 /// A link that begins set-up is the one it printed, within its hour.
 #[test]
 fn only_the_link_it_printed_begins_set_up() {
-    let s = server(json!({ "key": "none", "github": github() }), None, |_, _| None);
+    let s: &'static Its = Box::leak(Box::new(server(json!({ "key": "none", "github": github() }), None, |_, _| None)));
     let t = &s.team;
     assert_eq!(t.begins_set_up("", "").status, 410);
     // (No control plane yet, though people can sign in: that is set up too.)
@@ -132,6 +132,17 @@ fn only_the_link_it_printed_begins_set_up() {
     lock(&t.setting_up).link.as_mut().unwrap().1 = now_ms() + MINUTE;
     assert_eq!(t.begins_set_up(&link, "").status, 303);
     assert_eq!(t.begins_set_up(&link, "").status, 410);
+    // It lasts an hour from when it was last used. Left longer, a press says so and what to do, with no button to sign
+    // in by, as nobody can yet.
+    let held = lock(&t.setting_up).by.clone().unwrap().0;
+    let sets = Asked::with(&[("cookie", &format!("{}={held}", t.cookie("-setup")))]);
+    lock(&t.setting_up).by.as_mut().unwrap().1 = now_ms() + MINUTE;
+    assert!(matches!(t.whoever(&sets, true, 0), Who::SettingUp) && lock(&t.setting_up).by.as_ref().unwrap().1 > now_ms() + 50 * MINUTE);
+    lock(&t.setting_up).by.as_mut().unwrap().1 = now_ms() - 1;
+    *lock(&t.setup) = Setup::default();
+    let at = url::Url::parse("https://ci.acme.dev/setup/github").unwrap();
+    let page = t.answered(&sets, true, false, &at, &[], &[]).body_text();
+    assert!(page.contains("This dashboard is not set up yet") && page.contains("Nothing has changed.") && page.contains("docker compose restart superci") && !page.contains("/signin") && !page.contains("signed out"), "{page}");
     // A computer that would join meanwhile reads why it cannot.
     let r = t.joins("/join", b"{}", "");
     assert!(r.status == 503 && r.body_text().contains("The dashboard at https://ci.acme.dev is not set up yet"));
