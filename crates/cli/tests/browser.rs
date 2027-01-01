@@ -12819,6 +12819,46 @@ mod github_in_browser {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// A label taken out because others take its jobs now: the notice's second button says what ignoring it means, and
+    /// does it; so does a command. Nothing more is said of its jobs, until the label was added and taken out again.
+    #[test]
+    fn a_removed_label_that_others_take_the_jobs_of_is_ignored_from_its_notice_or_by_a_command() {
+        let served = serve(|_| {});
+        served.connect_github();
+        let home = signed_in(&served);
+        served.upkeep();
+        let run = |line: &str| { let o = common::superci(&home, &line.split(' ').collect::<Vec<_>>()); (o.status.success(), format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr))) };
+        let take_out = || for line in ["labels create acmeci", "labels create superci", "labels delete superci --confirm"] { let (done, said) = run(line); assert!(done, "{line}: {said}"); served.upkeep() };
+        // (How many wait, a minute after another job that names it was told of.)
+        let waits = || { assert_eq!(served.webhook(served.github.queue("deploy", "superci", served.now_ms()).1), 202); served.later(60_000); json(&home, &["jobs", "list"]).1["waiting_for_labels"].as_array().map_or(0, Vec::len) };
+        take_out();
+        assert_eq!(waits(), 1);
+        assert!(run("status").1.contains("(`superci labels create superci`, or `superci labels ignore superci` if other runners take its jobs)"));
+        // What cannot be: one it answers to, one never removed; and, of a control plane from before, any.
+        for (label, why) in [("acmeci", "It still answers to that label"), ("nosuch", "No such label was removed")] { let (done, said) = run(&format!("labels ignore {label}")); assert!(!done && said.contains(why), "{said}") }
+        served.answer_as("", &["labels_removed"]);
+        let (done, said) = run("labels ignore superci");
+        assert!(!done && said.contains("Update the control plane first"), "{said}");
+        served.answer_as("", &[]);
+        if let Some(mut b) = Browser::open(1300, 900) {
+            let (mut child, link) = common::dashboard_with(&home, &[("SUPERCI_VIEWS_S", "0")]);
+            b.goto(&link);
+            b.wait("document.querySelector('.notice.warn')");
+            b.click(".notice.warn button", "Ignore superci");
+            b.wait(&page_shows("SuperCI then says nothing when a job waits for superci."));
+            b.click("button", "Ignore superci");
+            b.wait("document.querySelector('.page-title') && !document.querySelector('.notice.warn') && !document.body.classList.contains('busy')");
+            let _ = child.kill();
+            assert_eq!(waits(), 0);
+            take_out();
+            assert_eq!(waits(), 1);
+        }
+        let (done, said) = run("labels ignore superci");
+        assert!(done && said.contains("Jobs that wait for superci are no longer shown."), "{said}");
+        assert_eq!((waits(), run("status").1.contains("Old label")), (0, false));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     /// A route job in a repository the organization's runner group leaves out: GitHub gives it to no runner, and its
     /// run is in no list. The pages and the CLI say so, with GitHub's page; once the group takes it, it is routed.
     #[test]

@@ -1314,13 +1314,18 @@ pub fn labels_gone(status: &serde_json::Value) -> Vec<(String, serde_json::Value
     }).collect()
 }
 
-/// On every page, while jobs wait so: which, with the button that adds the label back. (They are in no list here: none
-/// is this CI's until then.)
+/// Whether a label is one taken out whose jobs are looked for still: what can be ignored.
+fn label_removed(status: &serde_json::Value, label: &str) -> bool { status["labels_removed"].as_array().is_some_and(|l| l.iter().any(|l| l == label)) }
+
+/// On every page, while jobs wait so: which, with the button that adds the label back, and the one for a label that
+/// another's runners serve. (They are in no list here: none is this CI's until then.)
 fn labels_gone_notice(views: &[PlaneView]) -> String {
     let Some(status) = views.get(view::in_use(views)).and_then(|v| v.status.as_ref()) else { return String::new() };
     labels_gone(status).iter().map(|(said, w)| {
         let label = esc(w["label"].as_str().unwrap_or_default());
-        format!(r#"<div class="notice warn"><span>{}</span><form method="post" action="/labels"><input type="hidden" name="label" value="{label}"><button class="button secondary sm">Add {label} back</button></form></div>"#, esc(said))
+        // (A control plane from before it could be told so does not say which were removed.)
+        let ignore = if label_removed(status, &label) { format!(r#"<form method="post" action="/labels"><input type="hidden" name="action" value="ignore"><input type="hidden" name="label" value="{label}"><button class="button secondary sm">Ignore {label}</button></form>"#) } else { String::new() };
+        format!(r#"<div class="notice warn"><span>{}</span><form method="post" action="/labels"><input type="hidden" name="label" value="{label}"><button class="button secondary sm">Add {label} back</button></form>{ignore}</div>"#, esc(said))
     }).collect()
 }
 
@@ -4557,6 +4562,19 @@ impl Dashboard {
                 let label = field("label").to_ascii_lowercase();
                 // (From the page that changes one step by step: back to it.)
                 let back_to = if field("from") == "label" { "/?p=label" } else { "/?p=settings&tab=general" };
+                // (One taken out that another's runners serve: what that means is said first. A command said so itself.)
+                if field("action") == "ignore" {
+                    if labels.contains(&label) { return Ok(message(409, "It still answers to that label", "Remove it first: only a label that was removed can be ignored.")) }
+                    if status["labels_removed"].is_null() { return Ok(message(409, "Update the control plane first", "This one is from before a removed label could be ignored (Control plane → Update).")) }
+                    if !label_removed(&status, &label) { return Ok(message(400, "No such label was removed", "Jobs that name it are not looked for: there is nothing to ignore.")) }
+                    if !self.commanding && field("anyway") != "yes" {
+                        let l = esc(&label);
+                        return Ok(superci_core::page::message_with(409, &format!("Ignore {label}?"), &format!("For a label that another workspace, or other runners, take the jobs of. SuperCI then says nothing when a job waits for <code>{l}</code>. To undo it, add the label and remove it again."),
+                            &format!(r#"<form method="post" action="/labels" class="msg-do" style="margin:0"><input type="hidden" name="action" value="ignore"><input type="hidden" name="label" value="{l}"><input type="hidden" name="anyway" value="yes"><a class="button primary" href="/">Keep showing them</a><button class="button secondary">Ignore {l}</button></form>"#)))
+                    }
+                    cloudflare::plane_post(plane.url(), &self.status_key, "/labels/ignore", &serde_json::json!({ "label": label }))?;
+                    return Ok(Response::redirect("/"))
+                }
                 if field("action") == "remove" {
                     if !labels.contains(&label) { return Ok(message(400, "It does not answer to that label", "")) }
                     if labels.len() == 1 { return Ok(message(409, "This is its only label", "Add another first: a control plane answers to at least one.")) }
@@ -12871,6 +12889,12 @@ mod tests {
         assert_eq!(gone(1, serde_json::json!({ "labels": ["acmeci", "ci"] })), "acme/app: 1 job waits for the label superci, which was removed. Add it back and the job starts, or name acmeci in its workflow.");
         assert_eq!(gone(3, serde_json::json!({ "label": "ci" })), "acme/app: 3 jobs wait for the label superci, which was removed. Add it back and they start, or name ci in its workflow.");
         assert!(labels_gone(&serde_json::json!({})).is_empty());
+        // (On a page: with both buttons, or the one where the control plane cannot be told to ignore it.)
+        let notice = |removed: serde_json::Value| labels_gone_notice(&[PlaneView { status: Some(serde_json::json!({ "labels": ["acmeci"], "labels_gone": [{ "label": "superci", "repo": "acme/app", "jobs": 1 }], "labels_removed": removed })), ..rest_tests::seen_as(Plane::Seen { url: "https://plane.example".into(), plane_id: "aaaaaaaaaaaa".into() }, serde_json::json!({})) }]);
+        for (removed, buttons) in [(serde_json::json!(["ci", "superci"]), 2), (serde_json::json!(["ci"]), 1), (serde_json::Value::Null, 1)] {
+            let html = notice(removed);
+            assert!(html.contains("Add superci back</button>") && html.matches("<button").count() == buttons && html.contains("Ignore superci</button>") == (buttons == 2), "{html}");
+        }
         let job = |repo: &str, label: &str| serde_json::json!({ "repo": repo, "label": label });
         let used = |jobs: Vec<serde_json::Value>| label_in_use(&serde_json::json!({ "jobs": jobs }), "superci");
         assert_eq!(used(vec![job("acme/app", "SuperCI/cpu=8")]).as_deref(), Some("The last job named it, in acme/app."));

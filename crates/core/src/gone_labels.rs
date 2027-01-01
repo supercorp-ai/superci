@@ -127,6 +127,23 @@ impl<'a> ControlPlane<'a> {
         Ok(out.into_iter().map(|(label, repo, jobs, link)| serde_json::json!({ "label": label, "repo": repo, "jobs": jobs, "link": link })).collect())
     }
 
+    /// For the status: the labels taken out whose jobs are looked for, of those kept as it was read.
+    pub(super) fn labels_removed(&self, known: Option<String>) -> Vec<String> {
+        let now = self.config.labels();
+        known.and_then(|k| serde_json::from_str::<BTreeMap<String, u64>>(&k).ok()).unwrap_or_default().into_keys().filter(|l| !now.contains(l)).collect()
+    }
+
+    /// `POST /labels/ignore`: another's runners serve a label taken out, somebody says. Its jobs are nobody's here from
+    /// now on, as those of a label it never had, until it has had the label again.
+    pub(super) async fn ignore_label(&self, req: &Request) -> Result<Response> {
+        let label = base(serde_json::from_slice::<serde_json::Value>(&req.body).unwrap_or_default()["label"].as_str().unwrap_or_default());
+        if self.config.labels().contains(&label) { return Ok(Response::text(409, &format!("{label} is one of this CI's labels: remove it first"))) }
+        let mut known = self.known_labels().await?;
+        if known.remove(&label).is_some() { put_json(self.store, KNOWN, &known).await? }
+        for (key, _) in self.kept_gone().await?.into_iter().filter(|(_, g)| base(&g.label) == label) { self.store.delete(&key).await? }
+        Ok(Response::json(&serde_json::json!({ "ok": true, "label": label })))
+    }
+
     /// From the sweep: those whose label is back are started, each once the request is answered where the runtime can.
     pub(super) async fn labels_back(&self, plane_url: &str) -> Result<()> {
         let labels = self.config.labels();

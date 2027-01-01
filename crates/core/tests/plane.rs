@@ -5940,7 +5940,7 @@ fn a_key_that_only_reads_sees_the_status_and_a_jobs_log_and_changes_nothing() {
     for (key, status) in [("superci_read_one-that-ended", 401), ("superci_read_never-made-here", 401), ("", 404)] { assert_eq!(ask("GET", "/status", key).status, status, "{key}") }
     assert!(String::from_utf8_lossy(&ask("GET", "/status", "superci_read_one-that-ended").body).starts_with(superci_core::plane::KEY_REFUSED));
     // It changes nothing: what the dashboard's key may do is refused to it, as needing a device's key.
-    for path in ["/costs", "/gitlab/projects", "/leave", "/aws/forget", "/sandboxes/stop", "/move/export", "/github/uninstall", "/permissions/given", "/permissions/later"] {
+    for path in ["/costs", "/gitlab/projects", "/leave", "/aws/forget", "/sandboxes/stop", "/move/export", "/github/uninstall", "/permissions/given", "/permissions/later", "/labels/ignore"] {
         assert_eq!(ask("POST", path, agent).status, 403, "{path}");
     }
     assert_ne!(ask("POST", "/permissions/given", dashboard).status, 404);
@@ -15662,6 +15662,53 @@ fn a_gitlab_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_star
     assert!(!store.0.borrow().keys().any(|k| k.contains("1982")));
 }
 
+/// A label taken out because another's runners have it now: once somebody says so, its jobs are nobody's here, those that
+/// wait and those to come, at GitHub and at GitLab, until this CI has had the label again.
+#[test]
+fn a_removed_label_that_others_serve_is_ignored_once_somebody_says_so() {
+    let clouds = FakeClouds::default();
+    let (store, wakes, cache, clock) = (Mem::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(1_790_000_000_000)));
+    let mut both = Config::new(PLANE_ID.into());
+    both.app = Some(app());
+    both.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    both.gitlab = Some(superci_core::gitlab::GitLab { url: "https://gitlab.example".into(), token: "glpat-test".into(), hook_secret: "hook-secret-0123456789".into(), id: String::new() });
+    (both.label, both.more_labels) = ("acmeci".into(), vec!["superci".into()]);
+    (both.aws_own, both.aws_own_creds) = own_aws();
+    let dropped = Config { more_labels: vec![], ..both.clone() };
+    let on = |config: &Config, r: Request| block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.handle(r));
+    let sweep = |config: &Config| { let _ = block_on(ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config, cache: &cache, containers: None }.alarm()); };
+    // How many wait for a label taken out, a minute after the last was told of, and which are looked for.
+    let said = || {
+        clock.0.set(clock.0.get() + 60_000);
+        let s = json(&on(&dropped, get("/status").with_header("authorization", "Bearer dashboard-session-key-1")));
+        (s["labels_gone"].as_array().into_iter().flatten().filter_map(|w| w["jobs"].as_u64()).sum::<u64>(), s["labels_removed"].as_array().map(|l| l.iter().filter_map(|l| l.as_str().map(str::to_string)).collect::<Vec<_>>()))
+    };
+    let ignore = |config: &Config, label: &str| on(config, Request::new("POST", &format!("{PLANE_URL}/labels/ignore")).with_header("authorization", "Bearer dashboard-session-key-1").with_body(serde_json::json!({ "label": label }).to_string())).status;
+    let waits = |id: u64| assert_eq!(on(&dropped, labelled("queued", id, "acme/app", None, "superci/cpu=2")).status, 202);
+    let (none, looked) = ((0, Some(vec![])), |jobs: u64| (jobs, Some(vec!["superci".to_string()])));
+
+    // (Nothing kept of labels yet: none was taken out.)
+    assert_eq!(said(), none);
+    sweep(&both);
+    waits(8);
+    assert_eq!(on(&dropped, gitlab_event(1977, "pending", "hook-secret-0123456789")).status, 200);
+    assert_eq!(said(), looked(2));
+    // One it answers to is not ignored: its jobs are this CI's.
+    assert_eq!((ignore(&dropped, "acmeci"), ignore(&both, "superci"), said()), (409, 409, looked(2)));
+    assert_eq!((ignore(&dropped, "SuperCI/cpu=2"), said()), (200, none.clone()));
+    waits(9);
+    assert_eq!(on(&dropped, gitlab_event(1979, "pending", "hook-secret-0123456789")).status, 200);
+    sweep(&dropped);
+    assert_eq!(said(), none);
+    assert!(!store.0.borrow().keys().any(|k| k.starts_with("gone-label:")));
+    // Said twice, or of one it never had: as it is already.
+    assert_eq!((ignore(&dropped, "superci"), ignore(&dropped, "gpu-box"), ignore(&dropped, ""), said()), (200, 200, 200, none));
+    // Had again, and taken out again: looked for as before.
+    sweep(&both);
+    waits(10);
+    assert_eq!(said(), looked(1));
+}
+
 #[test]
 fn a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is() {
     use std::cell::{Cell, RefCell as Cel};
@@ -17384,6 +17431,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         jobs_that_waited_for_a_label_are_started_a_few_at_a_time_and_none_is_lost,
         a_label_taken_out_before_an_update_is_known_by_the_jobs_it_ran,
         a_gitlab_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once_it_is_back,
+        a_removed_label_that_others_serve_is_ignored_once_somebody_says_so,
         a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is,
         a_control_plane_with_no_github_yet_has_no_repositories_and_says_so_until_an_app_is_there,
         a_route_placed_each_job_its_list_names_by_the_order_one_after_another,

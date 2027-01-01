@@ -2802,6 +2802,7 @@ impl<'a> ControlPlane<'a> {
             ("GET", "/workflows") => self.workflows_listed().await,
             ("GET", "/workflows/past") => self.past_jobs(&url).await,
             ("GET", "/labels/check") => self.labels_checked(&url).await,
+            ("POST", "/labels/ignore") => self.ignore_label(&req).await,
             ("GET", "/run") => self.run_kept(&url).await,
             // What GitHub says of the events it sent here lately, for whoever may read: whether each arrived, and (one
             // by its id) where it was sent and what was answered. To see why a job never got a machine.
@@ -3736,10 +3737,10 @@ impl<'a> ControlPlane<'a> {
         let mut installed = vec![];
         for app in self.config.apps().filter(|_| !light) { installed.extend(github::installations(self.http, app, self.clock.now_ms()).await.unwrap_or_default().into_iter().map(|i| (app.id, i))) }
         // (What is kept as one record each, read together: a store may be a tenth of a second away, every time.)
-        let keys: Vec<String> = [BILLS.to_string(), BUDGET_STOPPED_KEY.to_string(), CLOUD_SAYS_KEY.to_string(), format!("autowould:{}", label_rows::month_of(self.clock.now_ms())), beside::BESIDE.to_string(), MINUTES_COUNTED.to_string()].into_iter()
+        let keys: Vec<String> = [BILLS.to_string(), BUDGET_STOPPED_KEY.to_string(), CLOUD_SAYS_KEY.to_string(), format!("autowould:{}", label_rows::month_of(self.clock.now_ms())), beside::BESIDE.to_string(), MINUTES_COUNTED.to_string(), gone_labels::KNOWN.to_string()].into_iter()
             .chain(installed.iter().map(|(_, i)| app_asks::later(i.id))).collect();
         let mut kept = self.store.get_many(&keys).await?.into_iter();
-        let [bills, budget_stopped, cloud_says, auto_would, beside, minutes_counted] = std::array::from_fn(|_| kept.next().flatten());
+        let [bills, budget_stopped, cloud_says, auto_would, beside, minutes_counted, labels_known] = std::array::from_fn(|_| kept.next().flatten());
         let read = |kept: Option<String>| kept.and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok());
         let installations: Vec<serde_json::Value> = installed.into_iter().zip(kept).map(|((app, i), later)| serde_json::json!({ "account": i.account, "repositories": i.selection, "id": i.id, "permissions": i.permissions, "app": app, "later": read(later).unwrap_or_else(|| serde_json::json!([])) })).collect();
         // Each App (one per organization), with what it asks GitHub for.
@@ -3879,6 +3880,7 @@ impl<'a> ControlPlane<'a> {
             "routes_waiting": self.routes_waiting().await?,
             // Jobs that wait for a label this CI answers to no more (see `gone_labels`).
             "labels_gone": self.labels_gone().await?,
+            "labels_removed": self.labels_removed(labels_known),
             // Another SuperCI whose machines take jobs labelled for this one.
             "beside": self.beside(beside),
             "jobs": with_machines,
