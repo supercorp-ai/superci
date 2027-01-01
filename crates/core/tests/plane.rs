@@ -16176,6 +16176,37 @@ fn app_of(r: &Request) -> Option<u64> {
     claims["iss"].as_u64().or_else(|| claims["iss"].as_str()?.parse().ok())
 }
 
+/// Where GitHub does not say where an App is installed, that is said as not known: never as installed nowhere, which has
+/// its organization asked to install it again. What GitHub says of another App is told all the same.
+#[test]
+fn an_app_github_says_nothing_of_is_not_said_to_be_installed_nowhere() {
+    let says = std::cell::Cell::new((200, 200));
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        if !r.url.ends_with("/app/installations") { return None }
+        let (id, login, status) = if app_of(r) == Some(100) { (43, "beta", says.get().1) } else { (42, "acme", says.get().0) };
+        Some(Response::new(if status == 1 { 200 } else { status }, "application/json", match status { 200 => serde_json::json!([{ "id": id, "account": { "login": login }, "repository_selection": "all" }]).to_string(), 1 => "[]".into(), _ => r#"{"message":"Bad Gateway"}"#.into() }))
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    config.more_apps = vec![App { id: 100, owner: "beta".into(), ..app() }];
+    config.device_keys = vec![(u64::MAX, "dashboard-session-key-1".into())];
+    let asked = |path: &str| json(&run_label(&store, &clouds, &wakes, &cache, &config, get(path).with_header("authorization", "Bearer dashboard-session-key-1")));
+    // Each App: whether it is installed anywhere (none: not known), and the accounts told.
+    let said = |path: &str| { let s = asked(path); (s["apps"].as_array().unwrap().iter().map(|a| a.get("installed").map(|i| i.as_bool())).collect::<Vec<_>>(), s["installations"].as_array().map(|l| l.iter().filter_map(|i| i["account"].as_str().map(str::to_string)).collect::<Vec<_>>())) };
+    let names = |l: &[&str]| Some(l.iter().map(|n| n.to_string()).collect::<Vec<_>>());
+    assert_eq!(said("/status"), (vec![Some(Some(true)), Some(Some(true))], names(&["acme", "beta"])));
+    says.set((502, 200));
+    assert_eq!(said("/status"), (vec![Some(None), Some(Some(true))], names(&["beta"])));
+    says.set((1, 502));
+    assert_eq!(said("/status"), (vec![Some(Some(false)), Some(None)], None));
+    says.set((1, 1));
+    assert_eq!(said("/status"), (vec![Some(Some(false)), Some(Some(false))], names(&[])));
+    // (Not asked for, as where only a setting is looked at: not known either.)
+    says.set((200, 200));
+    assert_eq!(said("/status?light=1"), (vec![Some(None), Some(None)], None));
+}
+
 /// One request to a control plane of these settings.
 fn run_label(store: &Mem, http: &dyn Http, wakes: &Wakes, cache: &Cache, config: &Config, r: Request) -> Response {
     block_on(ControlPlane { store, http, clock: &FixedClock, timer: wakes, config, cache, containers: None }.handle(r))
@@ -17432,6 +17463,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_label_taken_out_before_an_update_is_known_by_the_jobs_it_ran,
         a_gitlab_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once_it_is_back,
         a_removed_label_that_others_serve_is_ignored_once_somebody_says_so,
+        an_app_github_says_nothing_of_is_not_said_to_be_installed_nowhere,
         a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is,
         a_control_plane_with_no_github_yet_has_no_repositories_and_says_so_until_an_app_is_there,
         a_route_placed_each_job_its_list_names_by_the_order_one_after_another,

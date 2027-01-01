@@ -305,6 +305,8 @@ fn connecting_and_disconnecting_code_hosts_holds_with_each_call_and_store_operat
     let project = superci_testkit::gitlab::PROJECT.to_string();
     let envs = [("SUPERCI_GITLAB_TOKEN", superci_testkit::gitlab::TOKEN)];
     each(plane_with_github, &envs, &[], &[&["connections", "create", "gitlab", "--json"], &["connections", "delete", "github", "acme-corp", "--confirm", "--json"], &["deliveries", "list"]]);
+    // (With one organization alone: where its App is installed is all there is of that list.)
+    each(|| { let s = plane(); s.0.connect_github(); s }, &[], &[], &[&["connections", "list", "--json"]]);
     each(plane_with_github, &envs, &[&["connections", "create", "gitlab"]], &[
         &["projects", "list", "--json"], &["projects", "update", &project, "--enabled=true", "--json"], &["projects", "update", "--all", "--enabled=true", "--json"],
         &["connections", "list"], &["connections", "delete", "gitlab", "--confirm", "--json"],
