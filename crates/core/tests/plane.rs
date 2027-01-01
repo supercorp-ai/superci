@@ -7242,6 +7242,187 @@ fn an_event_asked_for_again_is_remembered_for_a_day() {
     assert_eq!(asked(), 1);
 }
 
+/// GitHub's deliveries of an App, as it was asked about ours on 2027-01-01: the newest first, a hundred a page at most,
+/// the next page by the cursor in `Link`; the failed ones alone (400 and up) or those that went well (200 to 399) where
+/// asked for, 422 to any other question; numbers of 19 digits. One asked for again is a delivery of its own, with the
+/// event's id, answered 202 itself whether it then arrives or not; one it does not have is a 404.
+struct Hook { now: std::rc::Rc<MovingClock>, all: RefCell<Vec<(u64, String, u64, u64, bool)>>, asked: RefCell<Vec<String>>,
+    /// What comes back for those asked for again (the control plane's own 202, or what stands before it), but for the one
+    /// event that never arrives; what GitHub answers when asked for one again; whether it knows `status` (a GitHub
+    /// Enterprise Server may not).
+    comes: std::cell::Cell<u64>, never: RefCell<Option<String>>, takes: std::cell::Cell<u16>, sifts: std::cell::Cell<bool> }
+impl Hook {
+    fn new(now: &std::rc::Rc<MovingClock>) -> Hook { Hook { now: now.clone(), all: Default::default(), asked: Default::default(), comes: std::cell::Cell::new(202), never: RefCell::new(None), takes: std::cell::Cell::new(202), sifts: std::cell::Cell::new(true) } }
+    /// An event sent at a time, and what came back.
+    fn sent(&self, at_ms: u64, guid: &str, status: u64, again: bool) {
+        let id = 3_862_945_000_000_000_001 + self.all.borrow().len() as u64;
+        self.all.borrow_mut().push((id, guid.into(), at_ms, status, again));
+    }
+    /// The events asked for again since this was last read, in the order they were.
+    fn asked(&self) -> Vec<String> { std::mem::take(&mut *self.asked.borrow_mut()) }
+    fn answer(&self, r: &Request) -> Option<Response> {
+        let url = url::Url::parse(&r.url).ok()?;
+        let path = url.path().strip_prefix("/app/hook/deliveries").or_else(|| url.path().strip_prefix("/api/v3/app/hook/deliveries"))?;
+        let said = |status: u16, v: serde_json::Value| Some(Response::new(status, "application/json; charset=utf-8", v.to_string()));
+        if let Some(id) = path.strip_prefix('/').and_then(|p| p.strip_suffix("/attempts")) {
+            assert_eq!(r.method, "POST");
+            if self.takes.get() != 202 { return said(self.takes.get(), serde_json::json!({ "message": "no" })) }
+            let one = self.all.borrow().iter().find(|d| d.0.to_string() == id).map(|d| d.1.clone());
+            let Some(guid) = one else { return said(404, serde_json::json!({ "message": "Not Found" })) };
+            self.asked.borrow_mut().push(guid.clone());
+            let comes = if self.never.borrow().as_ref() == Some(&guid) { 502 } else { self.comes.get() };
+            self.sent(self.now.now_ms(), &guid, comes, true);
+            return said(202, serde_json::json!({}))
+        }
+        let (mut per, mut status, mut before) = (30, None, u64::MAX);
+        for (k, v) in url.query_pairs() {
+            match k.as_ref() {
+                "per_page" => per = v.parse::<usize>().unwrap().min(100),
+                "status" if self.sifts.get() => status = Some(v.to_string()),
+                "cursor" => before = v.strip_prefix("v1_").unwrap().parse().unwrap(),
+                _ => return said(422, serde_json::json!({ "message": format!("Invalid request.\n\n\"{k}\" is not a permitted key."), "status": "422" })),
+            }
+        }
+        let listed: Vec<_> = self.all.borrow().iter().rev().filter(|d| d.0 < before)
+            .filter(|d| status.as_deref().is_none_or(|s| (s == "failure") == (d.3 >= 400))).take(per + 1).cloned().collect();
+        let page: Vec<_> = listed.iter().take(per).map(|(id, guid, at, code, again)| serde_json::json!({ "id": id, "guid": guid, "delivered_at": superci_core::aws::amz_iso(*at), "redelivery": again, "duration": 0.01,
+            "status": if *code == 202 { "OK" } else { "failed to connect to host" }, "status_code": code, "event": if guid.starts_with("i-") { "installation" } else { "workflow_job" }, "action": "queued", "installation_id": 42, "repository_id": 77, "throttled_at": null })).collect();
+        let answer = said(200, page.into()).unwrap();
+        // (A question's other words stay in the next page's address, as GitHub writes it.)
+        let next = (listed.len() > per).then(|| format!("<{}?per_page={per}{}&cursor=v1_{}>; rel=\"next\"", r.url.split('?').next().unwrap(), status.map(|s| format!("&status={s}")).unwrap_or_default(), listed[per - 1].0));
+        Some(match next { Some(link) => answer.with_header("link", &link), None => answer })
+    }
+}
+
+/// A control plane that nothing reached for hours (a server switched off, a tunnel that ended): every event GitHub could
+/// not hand over since the last look is asked for again, the oldest first, three hundred a look, one soon after the other.
+#[test]
+fn every_event_of_an_outage_is_asked_for_again_however_long_it_was() {
+    let t = 1_790_000_000_000;
+    let clock = std::rc::Rc::new(MovingClock(std::cell::Cell::new(t)));
+    let hook = Hook::new(&clock);
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| hook.answer(r));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &*clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let looked = |at: u64| { clock.0.set(at); block_on(plane.alarm()).unwrap(); (hook.asked(), wakes.0.borrow().last().copied()) };
+    // (Long before SuperCI was here: none of its business. Then it hears all.)
+    hook.sent(t - 40 * 60_000, "g-before", 502, false);
+    hook.sent(t - 60_000, "g-0", 202, false);
+    assert_eq!(looked(t), (vec![], Some(300_000)));
+    // Five hours in which nothing reaches it. (An App's other events, and what it refused itself, are not asked for.)
+    for n in 1..=350 { hook.sent(t + n * 50_000, &format!("g-{n}"), [502, 504, 530, 404, 403, 503, 429, 408, 0][n as usize % 9], false) }
+    hook.sent(t + 351 * 50_000, "i-1", 502, false);
+    hook.sent(t + 352 * 50_000, "g-refused", 401, false);
+    let back = t + 5 * 3_600_000;
+    let of = |r: std::ops::RangeInclusive<u64>| r.map(|n| format!("g-{n}")).collect::<Vec<_>>();
+    assert_eq!(looked(back), (of(1..=300), Some(20_000)));
+    assert_eq!(looked(back + 20_000), (of(301..=350), Some(300_000)));
+    assert_eq!(looked(back + 320_000), (vec![], Some(300_000)));
+    // Each is marked with when it was asked for, which of its deliveries that was, and the times it failed since others
+    // got in: kept for as long as GitHub has the event, and a day.
+    assert_eq!(store.0.borrow()["redelivered:g-1"].split(' ').collect::<Vec<_>>(), [&back.to_string(), "3862945000000000003", "0"]);
+    assert_eq!(store.3.borrow().get("redelivered:g-1"), Some(&(back + 4 * 86_400_000)));
+    assert_eq!(clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/app/hook/deliveries?")).count(), 1 + (4 + 1) + (4 + 1) + 1);
+}
+
+/// One that fails again is not given up, and not asked for all the time: while GitHub gets nothing through, the newest
+/// alone, every five minutes, tells when it does; then all the others. One that fails while others come, three times more.
+#[test]
+fn an_event_that_fails_again_is_asked_for_again_once_github_gets_through() {
+    let t = 1_790_000_000_000;
+    let clock = std::rc::Rc::new(MovingClock(std::cell::Cell::new(t)));
+    let hook = Hook::new(&clock);
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| hook.answer(r));
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(app());
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &*clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let looked = |after: u64| { clock.0.set(t + after); block_on(plane.alarm()).unwrap(); hook.asked() };
+    let min = 60_000;
+    hook.comes.set(530);
+    for n in 1..=3 { hook.sent(t - 10 * min + n, &format!("g-{n}"), 530, false) }
+    assert_eq!(looked(0), ["g-1", "g-2", "g-3"]);
+    assert_eq!((looked(min), looked(5 * min - 1)), (vec![], vec![]));
+    assert_eq!((looked(5 * min), looked(9 * min)), (vec!["g-3".to_string()], vec![]));
+    // It gets through: the one that tells comes, and with it known, the others.
+    hook.comes.set(202);
+    assert_eq!((looked(10 * min), looked(11 * min), looked(12 * min)), (vec!["g-3".to_string()], vec!["g-1".to_string(), "g-2".to_string()], vec![]));
+    // (Hours later too, and a store that holds the marks of a version before this one: theirs are asked for no more.)
+    hook.comes.set(504);
+    hook.sent(t + 13 * min, "g-4", 504, false);
+    hook.sent(t + 13 * min, "g-5", 504, false);
+    store.0.borrow_mut().insert("redelivered:g-5".into(), (t + 13 * min).to_string());
+    assert_eq!(looked(14 * min), ["g-4"]);
+    hook.comes.set(202);
+    hook.sent(t + 400 * min, "g-6", 202, false);
+    assert_eq!((looked(401 * min), looked(402 * min)), (vec!["g-4".to_string()], vec![]));
+    // One that never comes, while the others do.
+    *hook.never.borrow_mut() = Some("g-7".into());
+    hook.sent(t + 500 * min, "g-7", 504, false);
+    let times = (501..520).filter(|n| { hook.sent(t + n * min - 1, &format!("h-{n}"), 202, false); looked(n * min) == ["g-7"] }).count();
+    assert_eq!(times, 1 + 3);
+}
+
+/// GitHub may not take it that an event is asked for again (an error of its own, too many questions): as if it had not
+/// been. An event it no longer has is let go.
+#[test]
+fn an_event_github_does_not_send_again_just_now_is_asked_for_at_the_next_look() {
+    for (status, again) in [(500, true), (502, true), (403, true), (408, true), (429, true), (404, false), (422, false)] {
+        let t = 1_790_000_000_000;
+        let clock = std::rc::Rc::new(MovingClock(std::cell::Cell::new(t)));
+        let hook = Hook::new(&clock);
+        let clouds = With(FakeClouds::default(), |r: &Request, _: &str| hook.answer(r));
+        let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+        let mut config = Config::new(PLANE_ID.into());
+        config.app = Some(app());
+        let plane = ControlPlane { store: &store, http: &clouds, clock: &*clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+        let asks = || clouds.0.calls.borrow().iter().filter(|c| c.1.ends_with("/attempts")).count();
+        for n in 1..=25 { hook.sent(t - 60_000 + n, &format!("g-{n}"), 502, false) }
+        hook.takes.set(status);
+        block_on(plane.alarm()).unwrap();
+        // (Refused, it is not asked for the rest: it would say the same to each.)
+        assert_eq!((asks(), store.0.borrow().keys().filter(|k| k.starts_with("redelivered:")).count()), if again { (10, 0) } else { (25, 25) }, "{status}");
+        // An hour later, and it takes them: all that were not asked for, though none of them is of the last half hour.
+        hook.takes.set(202);
+        clock.0.set(t + 3_600_000);
+        block_on(plane.alarm()).unwrap();
+        assert_eq!(hook.asked().len(), if again { 25 } else { 0 }, "{status}");
+    }
+}
+
+/// A GitHub Enterprise Server that cannot be asked for the failed ones alone is asked for all of them, page after page;
+/// an App whose key the runtime keeps has its events asked for too, each call saying which App it is of.
+#[test]
+fn missed_events_are_asked_for_at_a_github_of_ones_own_and_for_an_app_whose_key_is_kept_elsewhere() {
+    let t = 1_790_000_000_000;
+    let clock = std::rc::Rc::new(MovingClock(std::cell::Cell::new(t)));
+    let hook = Hook::new(&clock);
+    hook.sifts.set(false);
+    let clouds = With(FakeClouds::default(), |r: &Request, _: &str| {
+        assert!(r.url.starts_with("https://github.acme.example/api/v3/") && r.header("authorization").is_none() && r.header("x-superci-app") == Some("99"), "{} {:?}", r.url, r.headers);
+        hook.answer(r)
+    });
+    let (store, wakes, cache) = (Mem::default(), Wakes::default(), Cache::default());
+    let mut config = Config::new(PLANE_ID.into());
+    config.app = Some(App { pem: String::new(), host: Some("github.acme.example".into()), ..app() });
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &*clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    hook.sent(t - 20 * 60_000, "g-1", 502, false);
+    hook.sent(t - 19 * 60_000, "g-2", 502, false);
+    for n in 3..=260 { hook.sent(t - 18 * 60_000 + n, &format!("g-{n}"), 202, false) }
+    // (One came after all: somebody asked GitHub for it by hand.)
+    hook.sent(t - 60_000, "g-2", 202, true);
+    block_on(plane.alarm()).unwrap();
+    assert_eq!(hook.asked(), ["g-1"]);
+    // None left: what was looked through is not read again, but for the last ten minutes of it.
+    let pages = || clouds.0.calls.borrow().iter().filter(|c| c.1.contains("/app/hook/deliveries?per_page=100&") || c.1.ends_with("/app/hook/deliveries?per_page=100")).count();
+    let first = pages();
+    clock.0.set(t + 60_000);
+    block_on(plane.alarm()).unwrap();
+    assert_eq!((hook.asked(), first, pages() - first), (vec![], 1 + 3, 1 + 1));
+}
+
 #[test]
 fn an_event_sent_again_asks_github_whether_its_job_still_waits_and_one_sent_once_does_not() {
     let no_token = std::cell::Cell::new(false);
@@ -17664,6 +17845,10 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         ends_github_did_not_tell_are_asked_for_twenty_at_a_time_by_turns_for_half_an_hour,
         a_machine_that_is_no_longer_idle_when_the_sweep_comes_to_it_is_left_alone,
         an_event_asked_for_again_is_remembered_for_a_day,
+        every_event_of_an_outage_is_asked_for_again_however_long_it_was,
+        an_event_that_fails_again_is_asked_for_again_once_github_gets_through,
+        an_event_github_does_not_send_again_just_now_is_asked_for_at_the_next_look,
+        missed_events_are_asked_for_at_a_github_of_ones_own_and_for_an_app_whose_key_is_kept_elsewhere,
         a_jobs_start_is_kept_what_aws_was_asked_and_what_its_machine_said_of_itself,
         a_job_waits_for_a_spot_machine_only_when_on_demand_was_refused_for_the_limit_alone_and_spot_was_asked,
         a_job_run_again_after_a_reclaim_goes_back_on_spot_when_the_on_demand_limit_cannot_take_it,
