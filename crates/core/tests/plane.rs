@@ -12379,6 +12379,79 @@ fn gitlabs_projects_are_switched_one_by_one_or_all_and_the_record_says_which() {
     ] { assert_eq!(switched(body.clone()), (Some(changed), are_on), "{body}") }
 }
 
+/// GitLab does not say of a project whether its jobs come here (an error of its own, too many requests): that is no "no".
+/// Leaving, moving here, switching all off and the secret given anew ask once more, then stop saying so, rather than leave
+/// its webhook behind; the dashboard is told that it is not known; and its jobs are still looked for. A project whose
+/// webhooks GitLab refuses to show is none this token looks after: passed over, as before.
+#[test]
+fn a_gitlab_project_whose_webhooks_gitlab_did_not_tell_is_not_passed_over() {
+    const NEW_URL: &str = "https://superci.other-account.workers.dev";
+    let (store, wakes, cache, clock) = (Mem::default(), Wakes::default(), Cache::default(), MovingClock(std::cell::Cell::new(1_790_000_000_000)));
+    let here = format!("{PLANE_URL}/gitlab/webhook");
+    // Both send their jobs here; of the second GitLab answers `says` so many times, then as it is.
+    let hooks: RefCell<BTreeMap<u64, Vec<String>>> = RefCell::new([(380, vec![here.clone()]), (381, vec![here.clone()])].into());
+    let (says, waiting) = (std::cell::Cell::new((502, 0)), RefCell::new(vec![]));
+    let clouds = With(FakeClouds::default(), |r: &Request, body: &str| {
+        let at = r.url.strip_prefix("https://gitlab.example/api/v4/projects")?;
+        let said = |v: serde_json::Value| Some(Response::new(200, "application/json", v.to_string()));
+        if at.starts_with('?') { return said(serde_json::json!([{ "id": 380, "path_with_namespace": "acme/app" }, { "id": 381, "path_with_namespace": "acme/site" }])) }
+        let id: u64 = at.split('/').nth(1)?.parse().ok()?;
+        if at.contains("/jobs?") { waiting.borrow_mut().push(id); return said(serde_json::json!([])) }
+        let url = url::form_urlencoded::parse(body.as_bytes()).find(|(k, _)| k == "url").map(|(_, v)| v.to_string());
+        match r.method.as_str() {
+            "GET" if id == 381 && says.get().1 > 0 => { says.set((says.get().0, says.get().1 - 1)); Some(Response::new(says.get().0, "application/json", r#"{"message":"not now"}"#)) }
+            "GET" => said(hooks.borrow()[&id].iter().enumerate().map(|(n, u)| serde_json::json!({ "id": n, "url": u })).collect()),
+            "POST" => { hooks.borrow_mut().get_mut(&id)?.push(url?); said(serde_json::json!({})) }
+            "DELETE" => { let n: usize = at.rsplit('/').next()?.parse().ok()?; hooks.borrow_mut().get_mut(&id)?.remove(n); Some(Response::new(204, "text/plain", "")) }
+            _ => said(serde_json::json!({})),
+        }
+    });
+    let mut config = Config::new(PLANE_ID.into());
+    odd_plane(&mut config);
+    let plane = ControlPlane { store: &store, http: &clouds, clock: &clock, timer: &wakes, config: &config, cache: &cache, containers: None };
+    let ask = |r: Request| { clock.0.set(clock.0.get() + 1); block_on(plane.handle(r.with_header("authorization", "Bearer dashboard-session-key-1"))) };
+    let post = |at: &str, path: &str, body: serde_json::Value| ask(Request::new("POST", &format!("{at}{path}")).with_body(body.to_string()));
+    let left = || hooks.borrow().values().map(|h| h.clone()).collect::<Vec<_>>();
+    let both = || { hooks.borrow_mut().values_mut().for_each(|h| *h = vec![here.clone()]); };
+
+    // Each of them, GitLab failing for as long as it asks: an error that names the project, and its webhook as it was.
+    for (at, path, body) in [(PLANE_URL, "/leave", serde_json::json!({})), (NEW_URL, "/move/claim", serde_json::json!({ "from": PLANE_URL })), (PLANE_URL, "/gitlab/projects", serde_json::json!({ "all_off": true })), (PLANE_URL, "/gitlab/projects", serde_json::json!({ "refresh": true }))] {
+        for status in [502, 429] {
+            says.set((status, 9));
+            let answer = post(at, path, body.clone());
+            assert!(answer.status >= 400 && answer.body_text().contains("acme/site"), "{path} {body} {status}: {} {}", answer.status, answer.body_text());
+            assert_eq!(left()[1], [here.as_str()], "{path} {body}");
+            both();
+        }
+        // Once alone: asked again, and done as if nothing had been.
+        says.set((502, 1));
+        assert_eq!(post(at, path, body.clone()).status, 200, "{path} {body}");
+        let now: Vec<String> = match (path, body["refresh"] == true) { ("/move/claim", _) => vec![format!("{NEW_URL}/gitlab/webhook")], (_, true) => vec![here.clone()], _ => vec![] };
+        assert_eq!(left(), [now.clone(), now], "{path} {body}");
+        both();
+    }
+    // Refused, not failed: the other's are done.
+    says.set((403, 9));
+    assert_eq!((post(PLANE_URL, "/leave", serde_json::json!({})).status, left()), (200, vec![vec![], vec![here.clone()]]));
+    both();
+
+    // For the dashboard: not known, which is neither on nor off.
+    let listed = || json(&ask(get("/gitlab/projects")))["projects"].as_array().unwrap().iter().map(|p| (p["enabled"] == true, p["unread"] == true)).collect::<Vec<_>>();
+    says.set((502, 1));
+    assert_eq!(listed(), [(true, false), (false, true)]);
+    says.set((403, 1));
+    assert_eq!(listed(), [(true, false), (false, false)]);
+    assert_eq!(listed(), [(true, false), (true, false)]);
+
+    // Jobs GitLab did not tell of are looked for in those that were on when it last said so.
+    let sweep = || { waiting.borrow_mut().clear(); clock.0.set(clock.0.get() + 16 * 60_000); let _ = block_on(plane.alarm()); waiting.borrow().clone() };
+    assert_eq!(sweep(), [380, 381]);
+    says.set((502, 1));
+    assert_eq!(sweep(), [380, 381]);
+    hooks.borrow_mut().insert(381, vec![]);
+    assert_eq!(sweep(), [380]);
+}
+
 /// The fake clouds with CloudWatch answering what a machine sent (`sum` bytes), or refusing (a role from before).
 struct Sent { clouds: FakeClouds, sum: Option<f64> }
 #[async_trait(?Send)]
@@ -17464,6 +17537,7 @@ fn every_test_here_holds_with_each_call_and_store_operation_failing() {
         a_gitlab_job_that_names_a_label_taken_out_of_this_ci_is_said_to_wait_and_starts_once_it_is_back,
         a_removed_label_that_others_serve_is_ignored_once_somebody_says_so,
         an_app_github_says_nothing_of_is_not_said_to_be_installed_nowhere,
+        a_gitlab_project_whose_webhooks_gitlab_did_not_tell_is_not_passed_over,
         a_runner_service_known_not_to_be_on_the_organization_gets_no_job_until_it_is,
         a_control_plane_with_no_github_yet_has_no_repositories_and_says_so_until_an_app_is_there,
         a_route_placed_each_job_its_list_names_by_the_order_one_after_another,

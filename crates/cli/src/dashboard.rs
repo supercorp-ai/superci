@@ -16012,13 +16012,14 @@ mod rest_tests {
         let url = serving(|_, path, _| match path {
             "/gitlab/projects" => (200, serde_json::json!({ "last_event_ms": now_ms() - 120_000, "projects": [
                 { "id": 1, "path": "acme/paused", "enabled": true, "hook_status": "temporarily_disabled", "hook_paused_until": "2026-10-25T12:00:00Z" },
-                { "id": 2, "path": "acme/off", "enabled": true, "hook_status": "disabled" }] }).to_string()),
+                { "id": 2, "path": "acme/off", "enabled": true, "hook_status": "disabled" },
+                { "id": 3, "path": "acme/quiet", "enabled": false, "unread": true }] }).to_string()),
             _ => (500, "{}".into()),
         });
         let mut d = Dashboard::new();
         let v = seen_as(aws_plane("p0", &url), serde_json::json!({ "gitlab": { "url": "https://gitlab.com" } }));
         let page = plain(&d.gitlab_page(Some(&v)));
-        assert!(page.contains("GitLab paused its webhook after failed deliveries, until 2026-10-25 12:00") && page.contains("GitLab disabled its webhook") && page.contains("Last event from GitLab 2m ago"), "{page}");
+        assert!(page.contains("GitLab paused its webhook after failed deliveries, until 2026-10-25 12:00") && page.contains("GitLab disabled its webhook") && page.contains("Last event from GitLab 2m ago") && page.contains("acme/quietGitLab did not say whether its jobs come hereTurn on"), "{page}");
         let v = seen_as(aws_plane("p0", NOWHERE), serde_json::json!({ "gitlab": { "url": "https://gitlab.com" } }));
         assert!(plain(&d.gitlab_page(Some(&v))).contains("GitLab did not answer"));
         d.gitlab_shown = "nope".into();
