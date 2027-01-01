@@ -286,6 +286,29 @@ _ = press()
 usable("icon")
 quit()
 
+// (A click on the wallpaper has macOS move every window past the edges of the screen. On macOS 26 and 27 a menu still
+// there as that begins went with them, and opened there from then on: once in a hundred runs of the above, on a slow Mac.
+// Here the app is held for that moment, each time.)
+say("Its icon pressed after the wallpaper was clicked with its menu open")
+open(signIn: true)
+_ = wait { icon() != nil }
+rest(1)
+for n in 1...4 {
+    _ = press()
+    must("its menu opens (\(n))", wait { menu().map { whole($0) && hangs($0) } ?? false })
+    if let s = screens().first, let p = running() {
+        kill(p, SIGSTOP)
+        click(CGPoint(x: s.minX + 60, y: s.midY))
+        rest(1)
+        kill(p, SIGCONT)
+    }
+    must("the click closes it (\(n))", wait(4) { menu() == nil })
+    rest(2)
+}
+_ = press()
+usable("wallpaper-clicked")
+quit()
+
 // (Issue 337: macOS 27's switch, and the menu bar managers that turn it. The icon can still be pressed.)
 say("Its icon switched off in macOS's own list")
 open(signIn: true)

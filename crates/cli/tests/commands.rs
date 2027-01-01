@@ -2597,6 +2597,13 @@ fn jobs_and_runs_no_longer_among_the_latest_are_read_by_id_and_listed_by_a_filte
         let (code, v) = json(&home, args);
         assert!(code == 2 && v["error"].as_str().unwrap().starts_with(e), "{args:?}: {v}");
     }
+    // Not answered for the one asked for: said as that, never as one the control plane does not keep.
+    for (asked, of) in [("/job?", ["jobs", "retrieve", "777"]), ("/run?", ["runs", "retrieve", "5"])] {
+        common::kept_at(&home, &superci_testkit::busy_for(&served.url, asked, 1));
+        let (code, v) = json(&home, &of);
+        assert!(code == 1 && v["error"].as_str().is_some_and(|e| e.contains("the control plane answered 503")), "{of:?}: {v}");
+    }
+    common::kept_at(&home, &served.url);
     // A control plane from before either: its latest, the filter held here, said as that; by id, only the latest.
     // (As 0.20.5 answers: its version in its status, and a route it does not have refused as a key asking for what it
     // may not.)
