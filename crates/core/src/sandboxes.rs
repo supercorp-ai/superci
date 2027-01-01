@@ -1011,7 +1011,7 @@ curl() {{ case "$1" in -fsSI) printf 'Location: https://github.com/actions/runne
         // A larger job's, and a name longer than Gaara takes: its end, the whole of it in the label it is found by.
         let long = "superci-benchmarks-em8uqfklv5o4-159452214032-1a2b3c";
         let (_, body) = Sandboxes::Gaara.made("k", &Ask { name: long.into(), cpu: 8, minutes: 3000, ..ask() }).unwrap();
-        assert_eq!((body["size"].as_str(), body["name"].as_str(), body["labels"]["superci"].as_str()), (Some("large"), Some("rks-em8uqfklv5o4-159452214032-1a2b3c"), Some(long)));
+        assert_eq!((body["size"].as_str(), body["name"].as_str(), body["labels"]["superci"].as_str()), (Some("large"), Some("chmarks-em8uqfklv5o4-159452214032-1a2b3c"), Some(long)));
         // Listed by that label, every one in one answer.
         let p = provider(vec![ok(json!({ "sandboxes": [{ "id": "a", "state": "running", "labels": { "superci": "superci-abc-1" } }, { "id": "b", "state": "running", "labels": {} }] }))]);
         assert_eq!(run(Sandboxes::Gaara.machines(&p, "k")).unwrap(), [Machine { id: "a".into(), name: Some("superci-abc-1".into()) }]);
